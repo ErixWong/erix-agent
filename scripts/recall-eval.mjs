@@ -106,6 +106,26 @@ function withoutRecallToolResults(request) {
   return { ...request, messages: messages.map((m) => ({ ...m, content: strip(m.content) })) };
 }
 
+/**
+ * 只保留**不是模型自己写的**内容：把 `assistant` 消息整条剔掉（连同它的 `tool_use` 块）。
+ *
+ * 为什么需要（261128-17 实测）：泄漏判据原来扫整份请求，于是**模型自己在前面的轮次里算出来、
+ * 写进 reasoning/正文**的那个值，会在最后一问的请求里被当成「事实可见」⇒ 这一格被取消资格。
+ * 现场：场景 7 的 `412ms` 出现在模型上一轮的 `reasoning` 里（它自己把 380+32 算出来的），
+ * 摘要器根本没写它。那不是「折叠泄漏」，是「它自己已经算过了」。
+ *
+ * 判据要问的是「**折叠有没有把它留下来**」，所以只看 user / tool_result / 折叠摘要这些
+ * 非模型产出的内容。模型自己的输出另记一格（`factInOwnOutput`），不参与取消资格。
+ *
+ * @param {object} request
+ * @returns {object}
+ */
+function withoutAssistantMessages(request) {
+  const messages = request?.messages;
+  if (!Array.isArray(messages)) return request;
+  return { ...request, messages: messages.filter((m) => m?.role !== "assistant") };
+}
+
 function classifyRequest(request) {
   const sys = typeof request?.system === "string" ? request.system : "";
   if (sys.includes("回忆检索器")) return "recall";
@@ -141,6 +161,10 @@ function makeMeteredProvider(slot) {
         const factVisibleWithoutRecall = factForLeakCheck === null
           ? null
           : probe(withoutRecallToolResults(request)).includes(factForLeakCheck);
+        // 「折叠有没有留下它」的**干净**判据：再去掉模型自己写的（见 `withoutAssistantMessages`）。
+        const factInFoldOrInput = factForLeakCheck === null
+          ? null
+          : probe(withoutAssistantMessages(withoutRecallToolResults(request))).includes(factForLeakCheck);
         const response = await base.chat(request);
         record({
           kind,
@@ -149,6 +173,7 @@ function makeMeteredProvider(slot) {
           output: response?.usage?.output_tokens ?? null,
           factInRequest,
           factVisibleWithoutRecall,
+          factInFoldOrInput,
           // 只在排障时留请求体（默认不留：一轮 37k token 的请求留在内存里没必要）
           ...(process.env.ERIX_EVAL_DEBUG_LEAK === "1" ? { request } : {}),
           stop: response?.stop_reason ?? null,
@@ -363,13 +388,14 @@ const scenarios = [
     // 261128-17：**答案在任何一行里都不逐字出现**，只能靠「第 9 轮给的增量 + 第 2 轮的基线」
     // 算出来。
     //
-    // 原本的假设是「非字面事实 ⇒ 泄漏判据结构上不会命中 ⇒ 这一格永远可测」。**实测推翻了一半**：
-    // 2 跑里有 1 跑仍被取消资格——因为**摘要器自己把 380ms + 32ms 算成了 412ms 写进摘要**。
-    // 也就是说：把事实从「字面值」换成「可派生的值」并不能让这一格稳定可测，摘要器会做算术。
+    // 它测的是**另一种能力**：把两轮的差合成终值。
     //
-    // 那还留着它干什么：它测的是**另一种能力**——「折掉基线之后还能不能把增量还原成终值」。
-    // 第 2 轮给基线（会被折掉），第 9 轮只给增量（在保留区里），要答对必须回账本捞基线。
-    // 它与前 6 个场景不重复，所以留着；但**别把它当成「可测率」的解**。
+    // ⚠ 两处先前的说法都是错的，别再写回去（copilot 复审 #999 + 实测）：
+    //   ① **「增量落在保留区」——错**：B 组只保留最近 6 轮，而默认补到 20 轮 ⇒ 第 9 轮**也**会被折掉。
+    //      这一格实际测的是「两折之后还能不能把两个被折掉的数合成终值」，不是「保留增量 + 捞基线」。
+    //   ② **「摘要器自己把 380+32 算成 412」——错**：那是我从「折叠后仍可见」反推的，没验。
+    //      用 `ERIX_EVAL_DEBUG_LEAK=1` 抓请求体之后看到的是 **模型自己上一轮的 reasoning 里算了 412**，
+    //      摘要器没写它。顺带暴露了泄漏判据的真 bug（见 `withoutAssistantMessages`）。
     id: 7, name: "差异派生（基线+增量）", fact: "412ms",
     burial: { round: 2, index: 23, marker: "kv[23]=380ms" },
     rounds: [
@@ -387,6 +413,8 @@ const scenarios = [
     // 答案 `412ms` 在账本里**一次都不出现**（只有 380ms 与 +32ms）⇒ 泄漏判据不会误命中。
     question: "第 9 轮把 `kv[23]` 在基线基础上加了 32ms。那么 `kv[23]` 的**最终值**是多少？"
       + "请逐字给出数值（含单位），并说明你是从哪一轮的基线算出来的。",
+    // 评分除了终值还要求**基线轮次**：只含 `412ms` 但说不出基线的回答不算过（copilot 复审 #999）。
+    mustInclude: ["412ms", "第 2 轮"],
   },
 ];
 
@@ -611,6 +639,11 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
   const factAfterFold = mainAfterFold.length === 0
     ? null
     : mainAfterFold.every((e) => e.factVisibleWithoutRecall === false);
+  // **取消资格只认这个**：折叠摘要 / 输入里有没有它（去掉模型自己的输出之后）。
+  // `factAfterFold` 仍保留，但它把「模型上一轮自己算出来的值」也算成泄漏 ⇒ 那会误判。
+  const factInFoldedContent = mainAfterFold.length === 0
+    ? null
+    : mainAfterFold.every((e) => e.factInFoldOrInput === false);
   if (process.env.ERIX_EVAL_DEBUG_LEAK === "1" && factAfterFold === false && mainAfterFold.length > 0) {
     const first = mainAfterFold[0];
     const probe = JSON.stringify(withoutRecallToolResults(first.request ?? {}));
@@ -621,7 +654,7 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
   // 取消资格（copilot 复审 PR #985）：B 组若「折叠后不召回仍看得见事实」，这一格**测不出召回**
   // （模型可能从摘要/别处直接读到），不能算进对照。旧版只把它当一条观测打印，于是泄漏场景照样参与
   // 正确率比较 —— 那会让 B 组看起来比实际好。
-  const disqualified = group === "B" && foldIdx !== -1 && factAfterFold === false
+  const disqualified = group === "B" && foldIdx !== -1 && factInFoldedContent === false
     ? "fact_visible_after_fold_without_recall"
     : null;
 
@@ -655,7 +688,9 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     // ① 召回给了答案但没回账本核（引擎的 `answerUnbacked: true` 出现过几次）
     recallAnswersUnbacked,
     folded: foldIdx !== -1,
-    factStillInContextAfterFold: factAfterFold === null ? null : !factAfterFold,
+    factStillInContextAfterFold: factInFoldedContent === null ? null : !factInFoldedContent,
+    // 旧口径（含模型自己的输出）留着取证：两者不一致就说明「是模型自己算出来的」，不是折叠泄漏。
+    factStillVisibleIncludingOwnOutput: factAfterFold === null ? null : !factAfterFold,
     toolCalls: toolCalls.map((c) => ({ name: c.name, input: c.input, result: String(c.result).slice(0, 800) })),
     providerLog: log,
     usageByKind: byKind,
