@@ -2454,7 +2454,16 @@ export async function runToolLoop(options) {
       foldIdentity.seed(foldRecordLedger);
       // issue #469（裁决 A）：把账本留给「续写基底播种」用——resume 出来的 run 第一次折叠
       // 拿不到 in-run 闭包（策略实例是新造的），只能靠这份账本。非 resume ⇒ 永不赋值。
-      resumedLedgerRecords = records;
+      //
+      // 261128-18：播种源改成**合并后的账本**（`folds` 通道 ∪ 轮记录，通道优先），不再是
+      // 「只有轮记录」。理由：切片 2 之后折叠事实的**权威**在通道里，轮记录那份是兼容期双写；
+      // 一旦某天只写通道（形状稿 §5 的下一刀），只读轮记录会让播种**静默失效**——而它正是
+      // 「resume 后第一次折叠有没有脉络」的唯一来源。
+      // 形状适配：`pickCoveringFoldAlternative` 吃的是**轮记录**（从里面找 `foldedSummary` /
+      // `foldedFacts`），而合并账本是 `foldedFacts` 的列表 ⇒ 包一层。
+      // 通道缺席时 `mergeFoldRecords({channelRows: [], roundFacts})` 逐字等于原来的
+      // `foldRecordsFromRoundRecords(records)`，所以旧 transcript 的行为一字不变。
+      resumedLedgerRecords = foldRecordLedger.map((fact) => ({ foldedFacts: fact }));
     },
     get currentRunState() {
       return runLoopState.currentRunState;

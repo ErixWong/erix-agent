@@ -185,3 +185,63 @@ test("#469-A 端到端：resume 出来的 run 第一次折叠带账本基底（�
     assert.equal(ledgerSeeded[0].foldSummary.source, "llm", "没有调用 ⇒ 必须是复用命中那份摘要");
   }
 });
+
+// ── 261128-18：播种源改成**合并账本**（通道优先），不再只读轮记录 ──────────────
+// 切片 2 之后折叠事实的权威在 `folds` 通道里，轮记录那份是兼容期双写。这一格构造
+// 「通道里有折叠事实、轮记录里**没有**」的现场（形状稿 §5 的下一刀就是这个形状），
+// 断言 resume 之后第一次折叠仍然拿得到基底。
+test("#261128-18 播种源是**合并账本**（通道优先）：通道里那条更新的事实会被选中", async () => {
+  const runId = `261128-18-channel-seed-${process.pid}`;
+  const store = createMemoryTranscriptStore();
+  const first = createProvider();
+  await runDirect({
+    provider: first,
+    initialUserMessage: `start ${"y".repeat(600)}`,
+    executeTool: async ({ id }) => `tool output for ${id} ${"z".repeat(400)}`,
+    maxRounds: 14,
+    config: { folding: { context: { budgetTokens: 1200, keepRounds: 0 } }, run: { completion: false } },
+    store,
+    runId,
+  });
+  const records = await store.load(runId);
+  const facts = records
+    .map((record) => record?.foldedFacts)
+    .filter((fact) => fact !== undefined && typeof fact.text === "string" && fact.text !== "");
+  assert.ok(facts.length > 0, "前提：这一跑必须真的折过");
+  const maxTo = Math.max(...facts.map((fact) => (Number.isSafeInteger(fact.to) ? fact.to : 0)));
+  assert.ok(maxTo >= 1, "前提：折叠事实必须带区间");
+
+  // 只在**通道**里追加一条更「新」的事实（`to` 不小于轮记录那条）⇒ 播种应当选它。
+  // 这一条**不在**轮记录里，所以它能被选中就证明播种源是合并账本，不是只读轮记录。
+  const CHANNEL_MARK = "CHANNEL-ONLY-SEED-261128";
+  await store.appendFold(runId, {
+    ...facts[0],
+    foldId: "fold-channel-only-261128",
+    seq: undefined,
+    text: `## 阶段\n${CHANNEL_MARK} 通道里那份更新。`,
+    from: facts[0].from,
+    to: maxTo,
+    rounds: facts[0].rounds,
+    fingerprint: "fold-channel-only-261128",
+  });
+
+  const resumed = createProvider();
+  const result = await runToolLoop({
+    provider: resumed,
+    store,
+    executeTool: async ({ id }) => `tool output for ${id} ${"z".repeat(400)}`,
+    config: {
+      run: { resume: true, runId, maxRounds: 6, completion: false, reflection: false },
+      metadata: { task: "继续" },
+      folding: { context: { budgetTokens: 1200, keepRounds: 1 } },
+    },
+  });
+  const stats = (result.compactionStats ?? []).filter((stat) => stat.foldSummary !== undefined);
+  const ledgerSeeded = stats.filter((stat) => stat.foldSummary.priorSummaryOrigin === "ledger");
+  assert.ok(ledgerSeeded.length > 0,
+    `resume 后必须有一格基底来自账本：${JSON.stringify(stats.map((s) => s.foldSummary))}`);
+  // 基底正文必须来自**通道那条**（只在通道里的标记）——这才是「合并账本、通道优先」的判据。
+  const bodies = resumed.summaryRequests.map((request) => textOf(request.messages[0])).join("\n");
+  assert.ok(bodies.includes(CHANNEL_MARK),
+    `播种的基底必须来自通道那条事实（找不到 ${CHANNEL_MARK}）`);
+});
