@@ -825,7 +825,10 @@ const summary = {
 
 // 逐场景：**可测率**才是这一格的性质（不是单跑那一次的资格）。reps>1 时才打。
 if (reps > 1) {
-  console.log("\n逐场景（可测 = 折叠后事实确实不在上下文里；正确率只在可测那几跑里算）：");
+  // 表头说清两组口径不同（copilot 复审 #1001）：B 组的正确率**只在可测那几跑里**算；
+  // A / C 不折叠（或没有召回工具）⇒ 没有「可测」这回事，显示的是**全部跑次**的正确数。
+  console.log("\n逐场景（B 组：可测 = 折叠后事实确实不在上下文里，正确率只在可测那几跑里算；"
+    + "A / C 组：不折叠 ⇒ 无「可测」，显示全部跑次的正确数）：");
   const byScenario = new Map();
   for (const r of results) {
     const key = `${r.scenario}|${r.group}`;
@@ -836,16 +839,18 @@ if (reps > 1) {
     const [sid, g] = key.split("|");
     const recalls = rows.reduce((sum, r) => sum + r.recallToolCalls, 0);
     const tokens = rows.reduce((sum, r) => sum + (r.usageByKind.main?.input ?? 0), 0);
-    if (g === "A") {
+    if (g === "A" || g === "C") {
       // A 组不折叠 ⇒ 没有「可测」这回事，只报**基线**：不折叠时答得对不对。
-      console.log(`  场景 ${sid} 组 A：基线答对 ${rows.filter((r) => r.correct).length}/${rows.length}`
+      console.log(`  场景 ${sid} 组 ${g}：答对 ${rows.filter((r) => r.correct).length}/${rows.length}`
         + `｜召回 ${recalls} 次｜↑${tokens}`);
       continue;
     }
     const measurable = rows.filter(isMeasurable);
     const correct = measurable.filter((r) => r.correct).length;
     const notMeasured = rows.filter((r) => !isMeasurable(r));
-    console.log(`  场景 ${sid} 组 B：可测 ${measurable.length}/${rows.length}`
+    // 组名用真的 `g`，不许写死 "B"（261128-19：加 C 组之后这里把 C 也印成 B，
+    // 一轮跑完看到「场景 1 组 B」出现两次、一次全 0 —— 读的人会以为 B 组有两套结果）。
+    console.log(`  场景 ${sid} 组 ${g}：可测 ${measurable.length}/${rows.length}`
       + `｜可测里答对 ${correct}/${measurable.length}`
       + `｜未测到 ${notMeasured.length} 跑（没折叠 / 折叠后事实仍可见 / 跑错）`
       + `｜召回 ${recalls} 次｜↑${tokens}`);
