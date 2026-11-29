@@ -280,9 +280,11 @@ for compatibility but deprecated.
 
 `writeToolNames` (`["writeFile", "edit"]`) and `writeToolPathKeys` (`["path", "file_path"]`) are
 engine-internal defaults, not host knobs (issue #229 retired the `config.run.writeToolNames` /
-`config.run.writeToolPathKeys` leaves — no host ever passed them). They are used only for judge
-file-footprint reporting; the engine does not infer write tools. For each of those write tools,
-the path keys are tried in that order to extract a path.
+`config.run.writeToolPathKeys` leaves — no host ever passed them). They are **not** judge-only: the
+same pair feeds the engine's own ledgers — `rawWritePaths` (the `fileWrites` ledger, issue #388/#711)
+and `buildTimeline` (the timeline rebuilt on resume, `src/loop/resume-manager.js`). The engine does
+not infer write tools from their names. For each of those write tools, the path keys are tried in
+that order to extract a path.
 
 #### Completion, retries, and termination
 

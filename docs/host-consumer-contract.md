@@ -1185,11 +1185,11 @@ config leaf today; what is left of `maxTokenContinuations` is the engine's own d
 **What did not move is the meaning, and nothing on the read side was touched.** Since issue #229 the
 number is no longer written in by the expansion phase at all: the reader is the same-round
 continuation budget in `src/loop/orchestrator.js` (the destructuring default `maxTokenContinuations = 3`
-and the `continuationExhausted` branch), and `3` is the only value a host can get. `0` would still make
-the first `max_tokens` response terminal (`termination.reason = "continuation_exhausted"`), `1` would
-still allow one more request — pinned
-behaviourally, not just structurally (the default of 3 is pinned by
-`test/loop-run-knobs-retired-261129.test.js`). The leaf itself left `CONFIG_NAMESPACE_SCHEMA.run` in
+and the `continuationExhausted` branch), and `3` is the only value a host can get (pinned by
+`test/loop-run-knobs-retired-261129.test.js`). **Historically** (before #229 retired the leaf) `0` made
+the first `max_tokens` response terminal (`termination.reason = "continuation_exhausted"`) and `1`
+allowed one more request; those values are no longer reachable from a host, so no current behaviour
+test pins them. The leaf itself left `CONFIG_NAMESPACE_SCHEMA.run` in
 #229: deleting the flat key was **not** deleting the leaf, and #229 is the separate step that did.
 
 The pin file is `test/loop-run-slice-498s3a14.test.js` (P: rejection text verbatim; G: the gate-2

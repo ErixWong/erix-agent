@@ -962,9 +962,10 @@ A12 落的翻译点（`test/helpers/run-direct.js` 的 `withRunFamily`）本来�
 
 **没有搬走的是含义，读侧一行未改。** issue #229 之后展开相不再写进这个数字：读它的是
 `src/loop/orchestrator.js` 里的同轮续写预算（解构默认值 `maxTokenContinuations = 3` 与
-`continuationExhausted` 分支），宿主能拿到的值只有 `3`。`0` 仍会让首个 `max_tokens` 响应即终局
-（`termination.reason = "continuation_exhausted"`），`1` 仍会允许再请求一次——这条是**行为**钉，
-不只是结构钉（默认 3 由 `test/loop-run-knobs-retired-261129.test.js` 钉住）。叶子本身已在 #229 离开
+`continuationExhausted` 分支），宿主能拿到的值只有 `3`（由 `test/loop-run-knobs-retired-261129.test.js`
+钉住）。**历史上**（#229 退役这条叶子之前）`0` 会让首个 `max_tokens` 响应即终局
+（`termination.reason = "continuation_exhausted"`）、`1` 会允许再请求一次；那两个值今天宿主已经拿不到，
+所以没有任何现行行为测试再钉它们。叶子本身已在 #229 离开
 `CONFIG_NAMESPACE_SCHEMA.run`：删扁平键**不是**删叶子，#229 才是真正删叶子那一步。
 
 钉子文件是 `test/loop-run-slice-498s3a14.test.js`（P：拒绝文案逐字；G：上面那张闸口二矩阵；F：规位里给函数值

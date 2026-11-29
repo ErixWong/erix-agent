@@ -773,10 +773,9 @@ decide whether to consume the result.
   folded.
 - `writeToolNames` defaults to `["writeFile", "edit"]` (`edit` joined the default
   set in 0.18.0, issue #191 — an `edit` that the judge could not see was a write
-  it silently never counted); custom write tools must still be
-  named explicitly. `writeToolPathKeys` defaults to `["path", "file_path"]`.
-  The judge's `filesWritten` footprint does not infer arbitrary write tools
-  from their names.
+  it silently never counted). The set is an engine default, not a host knob
+  (issue #229 retired the config leaf): a host cannot add to it, and the judge
+  does not infer write tools from their names.
 - `TranscriptStore` implementations provide idempotent `appendRound` and
   `load` (the two required methods) plus optional run-state
   (`saveRunState`/`loadRunState`/`markRunState`) and ledger recovery-row

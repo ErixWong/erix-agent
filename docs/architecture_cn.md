@@ -221,7 +221,7 @@ snapshot。
 
 结构化形式会接收合并后的 `toolContext`，以及 `expert`、`user`、`task`、`session` 和 `requestId` 值。结构化结果使用 `data` 作为工具结果内容；循环会添加执行元数据，并将失败结果转换为带有 `is_error` 的规范 `tool_result` 块。
 
-`writeToolNames`（`["writeFile", "edit"]`）与 `writeToolPathKeys`（`["path", "file_path"]`）是**引擎内部默认值，不是宿主旋钮**（issue #229 退役了 `config.run.writeToolNames` / `config.run.writeToolPathKeys` 两个叶子：没有任何宿主传入过）。它们只用于 judge 文件足迹报告；引擎不会推断写工具。对这些写工具，路径按上述顺序取第一个非空字符串。
+`writeToolNames`（`["writeFile", "edit"]`）与 `writeToolPathKeys`（`["path", "file_path"]`）是**引擎内部默认值，不是宿主旋钮**（issue #229 退役了 `config.run.writeToolNames` / `config.run.writeToolPathKeys` 两个叶子：没有任何宿主传入过）。它们**不只是** judge 用的：同一对默认值还喂引擎自己的台账——`rawWritePaths`（`fileWrites` 台账，issue #388/#711）与 `buildTimeline`（resume 时重建时间线，`src/loop/resume-manager.js`）。引擎不会从工具名推断写工具；对这些写工具，路径按上述顺序取第一个非空字符串。
 
 #### 完成、重试与终止
 
