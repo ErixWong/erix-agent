@@ -616,12 +616,12 @@ function mergeFoldedRoundRanges(first, second) {
  *   deliverables?: {name: string, check: (facts: object) => any}[], // issue #386 slice 2: host-declared delivery checks, verified before every guard call (the canonical home is `capabilities.checks.deliverables`; the flat spelling is a live option).
  *   config?: { // issue #497（S2）：嵌套配置命名空间，八组见下（叶子名逐字等于同名顶层选项，类型也一致；唯一例外是 `input.messages` → `initialMessages`，见 `CONFIG_LEAF_ALIASES`）。
  *     input?: {system?: string, initialUserMessage?: string, messages?: object[], wrapup?: boolean, tools?: object[]},
- *     run?: {maxRounds?: number, maxTokenContinuations?: number,
+ *     run?: {maxRounds?: number,
  *       stallDetection?: {window?: number, mode?: "appear"|"consecutive"}|false,
  *       completion?: {signals?: string[], maxNoToolRounds?: number}|false,
  *       replayPolicy?: "always-replay"|"per-tool-declaration", invalidArguments?: "reject"|"execute",
  *       partialPersistence?: false|{intervalMs: number, minBytes?: number}, persistence?: "none"|"required",
- *       outputHygiene?: false|{limit?: number}, writeToolNames?: string[], writeToolPathKeys?: string[],
+ *       outputHygiene?: false|{limit?: number}, // #229: writeToolNames / writeToolPathKeys / maxTokenContinuations are NOT here — engine-internal defaults, not host knobs.
  *       resume?: boolean, stream?: boolean, reflection?: object|false,
  *       runId?: string, cwd?: string, parentRunId?: string},
  *     tuning?: {maxTokens?: number, temperature?: number, topP?: number, cacheCapable?: boolean},
@@ -715,11 +715,14 @@ function mergeFoldedRoundRanges(first, second) {
  *   round record, so resume semantics are unchanged.
  *   The layer is off when budgetTokens is absent or outputHygiene is false.
  *
- * `config.run.writeToolNames`:
- *   Defaults to ["writeFile", "edit"] (DEFAULT_WRITE_TOOL_NAMES in src/reflection/judge.js — the single
- *   truth shared by this default, the normalizeToolNameSet fallback below, and the judge
- *   timeline; issue #191 added `edit`). An explicit host value always wins: it replaces the
- *   default outright and is never merged with it.
+ * `writeToolNames` / `writeToolPathKeys` / `maxTokenContinuations`（引擎内部默认值，不是宿主旋钮）:
+ *   They are engine-internal defaults, not host-configurable leaves (issue #229 retired the three
+ *   `config.run.*` leaves: no host ever passed them, so they were internal defaults mis-exposed as
+ *   knobs). `writeToolNames` defaults to ["writeFile", "edit"] (DEFAULT_WRITE_TOOL_NAMES in
+ *   src/reflection/judge.js — the single truth shared by this default, the normalizeToolNameSet
+ *   fallback below, and the judge timeline; issue #191 added `edit`); `writeToolPathKeys` defaults to
+ *   ["path", "file_path"]; `maxTokenContinuations` defaults to 3. Writing `config.run.<name>` is now
+ *   an unknown leaf and throws at startup.
  *
  * `config.run.stallDetection`:
  *   {window:4, mode:"consecutive"} (the entire window must hold the same signature);

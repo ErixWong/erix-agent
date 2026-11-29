@@ -586,15 +586,14 @@ const RETIRED_FLAT_VALUES = {
   // #498 S3 A9：`task`——judge 简报 / 工具上下文 / `finalGuard` 的 `taskBrief` 都从展开后的
   // `effectiveOptions.task` 读（`task-brief.js` 只做字符串检查），读侧一行未改。
   task: "task-497",
-  // #498 S3（`run` 片 A11 段）：`run` 组的小四件。两个**枚举标量**（引擎只认两个字面量）、
-  // 两个**名字数组**（`string[]`，元素不是子键）。扁平写法一退役就只剩 `config.run.*` 一个家；
-  // 展开相仍逐字写回 `effectiveOptions.replayPolicy` / `.invalidArguments` /
-  // `.writeToolNames` / `.writeToolPathKeys`（读侧一行未改：resume 重放分支、引数裁决、
-  // judge 的写工具集与路径键优先级）。
+  // #498 S3（`run` 片 A11 段）：`run` 组的小四件里的两个**枚举标量**（引擎只认两个字面量）。
+  // 扁平写法一退役就只剩 `config.run.*` 一个家；展开相仍逐字写回
+  // `effectiveOptions.replayPolicy` / `.invalidArguments`（读侧一行未改：resume 重放分支、引数裁决）。
+  // **#229**：同组那两个**名字数组** `writeToolNames` / `writeToolPathKeys` 已从本表**整条退出**——
+  // 退役的是整条叶子（没宿主传过；只剩 `orchestrator.js` 的引擎内部默认值），因此它们连配置面
+  // 名单都不在了（同上面的 `cacheStablePrefix`），`config.run.<name>` 现在是未知叶子。
   replayPolicy: "per-tool-declaration",
   invalidArguments: "execute",
-  writeToolNames: ["writeFile"],
-  writeToolPathKeys: ["path"],
   // #498 S3 A12（`run` 片）：`partialPersistence` 也退役了扁平写法，家在
   // `config.run.partialPersistence`；展开相仍逐字写回 `effectiveOptions.partialPersistence`
   // （读侧一行未改：`src/loop/orchestrator.js` 的定时器分支与 `resume-manager.js` 的快照采样）。
@@ -611,10 +610,9 @@ const RETIRED_FLAT_VALUES = {
   // 字面量）；展开相仍逐字写回 `effectiveOptions.persistence`（读侧一行未改：`orchestrator.js`
   // 的 `persistenceMode` 派生与 `validateTranscriptStore` 的 required 分支）。
   persistence: "required",
-  // #498 S3 A14（`run` 片）：`maxTokenContinuations` 退役。**标量**键（默认 3）；展开相仍逐字写回
-  // `effectiveOptions.maxTokenContinuations`（读侧一行未改：`orchestrator.js` 的解构默认值
-  // `maxTokenContinuations = 3` 与同轮续写预算分支）。
-  maxTokenContinuations: 2,
+  // #498 S3 A14（`run` 片）：`maxTokenContinuations` 曾住在这里。**#229 整条叶子退役** ⇒ 它和上面的
+  // `cacheStablePrefix` 同形：不是「扁平写法退役、nested 家还在」，而是连配置面名单都不在了
+  // （引擎内部默认值 `maxTokenContinuations = 3` 一字未动，只是不再是宿主旋钮）。
   // #498 S3 A15（`run` 片）：`cwd` 退役。**字符串标量**（默认 `undefined`）；展开相仍逐字写回
   // `effectiveOptions.cwd`（读侧一行未改：`orchestrator.js` 的 `typeof cwd !== "string"` 校验与
   // `finalGuard` / deliverables 事实载荷里那个键）。
@@ -1071,7 +1069,7 @@ test("F1 未知分组 / 未知叶子 / 扁平键写进 config / 组内放错位�
 
   const unknownLeaf = await directError({ config: { run: { maxRond: 1 } } });
   assert.match(unknownLeaf.message, /unknown config\.run option: "maxRond"/u);
-  assert.match(unknownLeaf.message, /accepted: maxRounds, maxTokenContinuations/u);
+  assert.match(unknownLeaf.message, /accepted: maxRounds, stallDetection/u, "#229：maxTokenContinuations 已退役，不在 run 组的 accepted 名单里");
 
   const flatInside = await directError({ config: { maxRounds: 1 } });
   assert.match(flatInside.message, /config\.maxRounds: flat option keys are not accepted at the top of config/u);

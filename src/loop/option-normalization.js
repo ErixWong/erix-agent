@@ -144,13 +144,16 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
   // #498 S3 A18: `wrapup` retired (last flat twin of `input`; see slice a18 segment N).
   "tools",
   // #498 S3 (`run` slice, segment A11): `writeToolNames` / `writeToolPathKeys` / `replayPolicy` /
-  // `invalidArguments` left the allowlist here. Their canonical home is `config.run.*`
-  // (`CONFIG_NAMESPACE_SCHEMA.run` in `src/loop/config-namespace.js`), and the expansion phase writes
+  // `invalidArguments` left the allowlist here. Their canonical home was `config.run.*`
+  // (`CONFIG_NAMESPACE_SCHEMA.run` in `src/loop/config-namespace.js`), and the expansion phase wrote
   // them back onto `effectiveOptions.writeToolNames` / `.writeToolPathKeys` / `.replayPolicy` /
   // `.invalidArguments` — so every engine-side reader is unchanged (`normalizeToolNameSet` in
   // `src/loop/budget.js`, the write-path key picker in `src/reflection/judge.js`, the resume replay
   // branch and the invalid-arguments verdict in `src/loop/orchestrator.js`). Only the *write*
   // spelling moved: the flat four are rejected at the name gate, and the message names the new home.
+  // **issue #229 then retired the two write leaves entirely** (`writeToolNames` /
+  // `writeToolPathKeys`): no home is left to point at, and those two values are engine-internal
+  // defaults in `orchestrator.js` — the read side named above is still unchanged.
   //
   // The gate-2 reachability check ran all eight legal value shapes through the real `runToolLoop`
   // (two enum literals each for the two policy keys, one non-empty and one empty array for the two
@@ -219,8 +222,9 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
   // naming the new home. `finalGuard` itself is **not** part of this slice: it is a hook whose value
   // must be a function, so it lives in `capabilities.hooks.finalGuard` and retires in S9.
   // #498 S3 A14: `maxTokenContinuations` left this list too.
-  // Its canonical home is `config.run.maxTokenContinuations`;
-  // expansion writes the value back onto
+  // Its canonical home was `config.run.maxTokenContinuations` until issue #229 retired that leaf:
+  // the name is now rejected in every spelling and `3` is an engine-internal default;
+  // expansion no longer writes the value back onto
   // `effectiveOptions.maxTokenContinuations`, so the same-round
   // continuation budget reader in `src/loop/orchestrator.js` is
   // untouched. Red cells: 18 before the fixture, 8 after it, 0 once
