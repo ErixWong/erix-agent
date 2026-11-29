@@ -721,8 +721,17 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     // 引擎视角「到底有没有压过」：`compactionStats` 只要有一条就说明压缩路径跑过（策略折 /
     // 机械兜底 / 安全层都算）。`folded` 只看 provider 日志里有没有 `fold` 调用 ⇒ **看不见**
     // 机械兜底与安全截断（copilot 复审 #1003 的第二个阻塞点）。A 组的纯净性判据必须用这个。
-    engineCompacted: (runResult?.compactionStats ?? []).length > 0
-      || (runResult?.foldedRounds ?? 0) > 0,
+    //
+    // ⚠ run 抛错时 `runResult` 是 undefined ⇒ 只看它会让「压过之后请求仍然失败」这一格漏掉
+    // （copilot 复审 #1003 的第二个阻塞点残留）。所以错误路径去**账本**里看：引擎每轮
+    // `saveRunState` 都写 `deterministic.compactionStats`（落盘时窗口截到 8 条，但「有没有」
+    // 仍然看得出来）。`null` = 判不了（账本读失败），守卫遇到它会**拒绝下结论**而不是放过。
+    engineCompacted: runResult
+      // **判据是「折掉了几轮」，不是「压缩统计有没有条目」**：`ttl` 那种逐条削减也写
+      // `compactionStats`（实测一跑 41 条），把它当成「折过」会让基线永远红。
+      ? ((runResult.compactionStats ?? []).some((st) => (st?.foldedRounds ?? 0) > 0)
+        || (runResult.foldedRounds ?? 0) > 0)
+      : await engineCompactedFromStore(store, runId),
     factStillInContextAfterFold: factInFoldedContent === null ? null : !factInFoldedContent,
     // 旧口径（含模型自己的输出）留着取证：两者不一致就说明「是模型自己算出来的」，不是折叠泄漏。
     factStillVisibleIncludingOwnOutput: factAfterFold === null ? null : !factAfterFold,
@@ -900,12 +909,35 @@ if (reps > 1) {
   }
 }
 
+// 错误路径的引擎侧判据：run 抛错后 `runResult` 没了，只能查账本。返回 `true/false/null`
+// （`null` = 读不出来，调用方必须拒绝下结论）。
+async function engineCompactedFromStore(store, runId) {
+  try {
+    if (typeof store?.loadRunState !== "function") return null;
+    const snapshot = await store.loadRunState(runId);
+    // 没有落盘 ⇒ 这一跑连一轮都没走完 ⇒ 不可能压过。
+    if (snapshot === undefined || snapshot === null) return false;
+    // 同上：认「折掉了几轮」，不认「有压缩条目」（`ttl` 逐条削减也写条目）。
+    return /"foldedRounds"\s*:\s*[1-9]/.test(JSON.stringify(snapshot));
+  } catch {
+    return null;
+  }
+}
+
 // A 组**必须**不折叠：它的全部意义就是「不折叠会怎样」。折叠了说明「不给预算 ⇒ 压缩关掉」
 // 这条假设失效了（引擎改了开关口径 / 脚本自己塞了元数据）⇒ 当场炸掉，不许把一组成分混杂的
 // 跑次印成「不折叠基线」的读数。
 const foldedInBaseline = results.filter(
   (r) => r.group === "A" && (r.engineCompacted === true || r.folded === true),
 );
+const undecidable = results.filter((r) => r.group === "A" && r.engineCompacted === null);
+if (undecidable.length > 0) {
+  throw new Error(
+    `A 组有 ${undecidable.length} 跑**判不出**有没有被压缩过（账本读不出来）：`
+    + undecidable.map((r) => `${r.scenario}${r.runId ? `/${r.runId}` : ""}`).join("、")
+    + "\n「不折叠基线」的纯净性不能被「不知道」冒充。",
+  );
+}
 if (foldedInBaseline.length > 0) {
   throw new Error(
     `A 组（不折叠基线）里有 ${foldedInBaseline.length} 跑发生了折叠：`
