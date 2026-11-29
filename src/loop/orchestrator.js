@@ -189,6 +189,10 @@ import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
 import { foldWithinBudget, prependFoldSummary } from "../compact/budget-fit.js";
+// issue 261129-07：机械兜底那一折的替代物改成「用折叠账本渲染的分层历史」——
+// 适配器（账本 → 渲染器输入）与渲染器（四层历史）各一个 import。
+import { renderInputFromFoldRecords } from "../compact/render-input.js";
+import { renderHistoryLayers } from "../compact/history-render.js";
 // issue #892：派生预算需要把工具定义这一项扣掉，`computeBudget` 仍是公式的唯一之家。
 import { computeBudget } from "../compact/budget.js";
 import { createRunSnapshotExecutor } from "./run-snapshot-executor.js";
@@ -4749,21 +4753,69 @@ export async function runToolLoop(options) {
               recoveryHint: compactionContext.recoveryHint,
             })
             : undefined);
+        // issue 261129-07：兜底那一折**塞进消息流的替代物**从「一整块机械摘要」换成
+        // 「用折叠账本渲染的分层历史」（`renderInputFromFoldRecords` + `renderHistoryLayers`）。
+        // 账本用 run 作用域那份 `foldRecordLedger`（**不新建账本**）。
+        //
+        // ⚠ **`board` 必须传 `undefined`**：白板已经由 run-state 块注入进请求
+        //   （`src/run-state.js` 的 `renderRunStateBoard` + `BOARD_MARKER`），这里再传一份
+        //   board 会让它在同一次请求里**出现两次**。
+        //
+        // `contextWindowTokens` 取引擎已有的那个（`metadata.contextWindowTokens`，与预算推导
+        //   同源）。**没有窗口 ⇒ 不算分层预算，保持旧行为**：拿不到时退回今天的整块机械摘要，
+        //   **不发明默认值**（渲染器的 `budgetTokens = floor(window * 0.025)` 需要真窗口才能算）。
+        //
+        // `cannotFit === true` 时 `renderedHistory.text` 只有一行说明（CANNOT_FIT_NOTE），照常塞——
+        //   它比「什么都没有」诚实，且走的是下面**同一条** `summaryFits` 预算判据（装不下仍不塞）。
+        const historyWindowTokens = Number.isSafeInteger(metadata?.contextWindowTokens)
+          && metadata.contextWindowTokens > 0
+          ? metadata.contextWindowTokens
+          : undefined;
+        let prependSummaryText = fallbackSummaryText;
+        if (historyWindowTokens !== undefined) {
+          const renderInput = renderInputFromFoldRecords(foldRecordLedger);
+          if (renderInput.skipped.length > 0) {
+            // `skipped` 非空 ⇒ **不静默**：口径照抄同文件的 `notifyFoldsChannelWriteFailed`，
+            // 经统一记账口 `reportObserverError` 留一条（带 `reason` 与数量）。
+            reportObserverError(
+              new Error(
+                `分层历史渲染跳过了 ${renderInput.skipped.length} 条折叠账本记录`,
+              ),
+              {
+                channel: "history_render",
+                reason: "fold_render_skipped",
+                skippedCount: renderInput.skipped.length,
+                reasons: [...new Set(renderInput.skipped.map((s) => s.reason))],
+              },
+            );
+          }
+          const renderedHistory = renderHistoryLayers({
+            folds: renderInput.folds,
+            // 白板由 run-state 块注入 ⇒ 这里传 undefined，绝不重复带 board（见上方注释）。
+            board: undefined,
+            contextWindowTokens: historyWindowTokens,
+          });
+          // 分层文本为空（账本无折且未触发 cannotFit）⇒ 没有可塞的分层块，退回整块机械摘要；
+          // cannotFit 时 text 是那行说明（非空），会用上，走同一条 summaryFits 判据。
+          if (typeof renderedHistory.text === "string" && renderedHistory.text !== "") {
+            prependSummaryText = renderedHistory.text;
+          }
+        }
         // 摘要也是模型要读的 token：**预算装不下它就不塞**（否则这一发会把真正的正文挤给
         // 安全层去剪，比不塞更差——实测 budgetTokens=99 那类夹具就是被 127 tok 的摘要挤红的）。
         // 阈值口径与 `foldWithinBudget` 的 `fits` 同一个：折后估算 + 摘要块开销 ≤ 预算。
         const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
-        const summaryTokens = typeof fallbackSummaryText === "string"
-          ? estimateTokens(fallbackSummaryText)
+        const summaryTokens = typeof prependSummaryText === "string"
+          ? estimateTokens(prependSummaryText)
           : 0;
         const summaryFits = budgetTokens === undefined
           || tokensBeforeSummary + summaryTokens <= budgetTokens;
         prependedFallbackSummary = summaryFits
-          && typeof fallbackSummaryText === "string" && fallbackSummaryText !== "";
+          && typeof prependSummaryText === "string" && prependSummaryText !== "";
         compactedMessages = prependedFallbackSummary
           ? prependFoldSummary(
             compactedMessages,
-            fallbackSummaryText,
+            prependSummaryText,
             compactionContext.summaryRole,
           )
           : compactedMessages;

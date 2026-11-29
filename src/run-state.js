@@ -27,7 +27,9 @@ export const RUN_STATE_MAX_LAST_TOOL_CHARS = 60;
 export const RUN_STATE_BOARD_MAX_TOKENS = 1500;
 /** 白板注入进上下文的**独立**预算上限（与会话状态块的 `MAX_RENDERED_CHARS` 分开算）。 */
 export const RUN_STATE_BOARD_MAX_RENDER_CHARS = 6000;
-const BOARD_MARKER = "[白板 runs.board｜本 run 现状・整块]";
+// issue 261129-07：导出给判据断言「白板在一次请求里恰好出现一次」（分层历史渲染不再
+// 重复带 board）；引擎内部仍按常量用。
+export const BOARD_MARKER = "[白板 runs.board｜本 run 现状・整块]";
 const DETERMINISTIC_MARKER = "[run state deterministic v1]";
 const SEMANTIC_MARKER = "[run state semantic derived]";
 const END_MARKER = "[/run state]";
