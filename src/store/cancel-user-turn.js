@@ -94,6 +94,15 @@ export async function cancelUserTurn(store, { key, messageId, ts } = {}) {
   }
   const target = records[targetIndex];
 
+  // 幂等的第二判据（issue #1013 验收补丁）：内置两个 store 的 `load()` 会经 `projectCancelledRows`
+  // 把标记行**吃掉**，所以第二次调用在 `load()` 里看不见自己那条标记 ⇒ 上面的 `existing` 判据只对
+  // 「load 返回原始行」的宿主有效。真实 store 上认「已撤回」要读**投影后的目标行**：`cancelled === true`
+  // 就是「这条已经撤回过」。两种写法（宿主自己投影 / 本 helper 追加标记行）在这一格收敛成同一个判据，
+  // 否则第二次调用会谎报 `status:"cancelled" / written:true`（实测：真实 memory store 上必现）。
+  if (target !== null && typeof target === "object" && target.cancelled === true) {
+    return { key, dedupKey, messageId, status: "already_cancelled", written: false, record: target };
+  }
+
   if (!isHostPreWrittenUserRow(target)) {
     return { status: "refused", reason: "not_a_user_turn" };
   }

@@ -117,7 +117,34 @@ test("#1013 判据3：无标记账本 foldMessageRows 返回同一引用、load/
 });
 
 // ── 判据 4：连调两次 → 第二次 already_cancelled、账本只一条标记行 ────────────────
-test("#1013 判据4：幂等——第二次 already_cancelled、written:false、账本只一条标记行", async () => {
+// **必须用真实 store**：`load()` 会经 `projectCancelledRows` 把标记行吃掉，自定义「load 返回原始行」
+// 的桩会把这一格测成假绿（issue #1013 验收现场：真实 memory store 上第二次曾谎报 written:true）。
+test("#1013 判据4：幂等——真实 store 上第二次 already_cancelled、written:false、账本只一条标记行", async () => {
+  const store = createMemoryTranscriptStore();
+  await appendUserTurn(store, { key: KEY, text: "甲", messageId: "m1", ts: TS });
+
+  const first = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: TS });
+  assert.equal(first.status, "cancelled");
+  assert.equal(first.written, true);
+
+  // 第二次刻意换一个 `ts`：`ts` 在 `PAYLOAD_VOLATILE_FIELDS` 里 ⇒ 即便真追加也会被 dedup 吞掉，
+  // 所以「账本只有一条标记行」这条不能证明幂等；能证明的是**返回值**不再谎报写入。
+  const second = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: "2026-02-02T00:00:00.000Z" });
+  assert.equal(second.status, "already_cancelled");
+  assert.equal(second.written, false);
+
+  const raw = await store.loadRawRows(KEY);
+  const markers = raw.filter((record) => record.kind === "cancel");
+  assert.equal(markers.length, 1, "账本里只有一条标记行");
+  // 第三次也一样（不靠「第二次刚好在窗口内」的巧合）。
+  const third = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: "2026-03-03T00:00:00.000Z" });
+  assert.equal(third.status, "already_cancelled");
+  assert.equal(third.written, false);
+});
+
+// 判据 4 的辅助格：`load()` 返回**原始行**的宿主（标记行在 load 里可见）也必须幂等——
+// 那一格走的是 helper 的第一判据（找到同 dedupKey 的标记行），不是投影后的 `cancelled`。
+test("#1013 判据4b：load 返回原始行的 store 上，标记行同样命中幂等", async () => {
   const store = rawStore();
   await appendUserTurn(store, { key: KEY, text: "甲", messageId: "m1" });
 

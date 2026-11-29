@@ -2678,9 +2678,10 @@ assistant 回应，下一次 resume 会把它当待办交给模型重做。撤�
    摘要（折叠输入取自装配结果，故未折轮次里的撤回项自然不进摘要——见设计稿
    `docs/design/2026-11-27-context-and-fold-shape.md`）。
 
-宿主经 `recall` / `evidenceRef` 回查一条被撤回的轮时，结果是 `found: false` 且
-**`reasonCode: "retracted"`**——一个显式原因，而非笼统的 `not_folded`——宿主由此能把
-「这轮被取消了」与「这轮从未折叠」区分开。
+宿主经 `recall_read` 的 `evidenceRef` 模式回查一条被撤回的轮时，结果是
+`status: "invalid"` 且 **`reasonCode: "retracted"`**（另带人读的 `reason`）——一个显式原因，
+而非笼统的「台账里没有这个 ref」——宿主由此能把「这轮被取消了」与「这个 ref 根本不存在」
+以及「这轮从未折叠」区分开。
 
 ## 持久化失败上报
 

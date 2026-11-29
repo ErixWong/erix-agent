@@ -3364,10 +3364,11 @@ ledger row `cancelled` so the assembly side skips it while the ledger keeps the 
    un-folded round's retracted row simply never enters a summary — see the design
    doc `docs/design/2026-11-27-context-and-fold-shape.md`).
 
-When a host looks a retracted turn up through `recall` / `evidenceRef`, the result is
-`found: false` with **`reasonCode: "retracted"`** — an explicit reason, not the generic
-`not_folded` — so the host can tell "this turn was cancelled" apart from "this round
-was never folded".
+When a host looks a retracted turn up through `recall_read`'s `evidenceRef` mode, the
+result is `status: "invalid"` with **`reasonCode: "retracted"`** (plus a human-readable
+`reason`) — an explicit reason rather than the generic "no such ref in the ledger", so
+the host can tell "this turn was cancelled" apart from "this ref never existed" and
+from "this round was never folded".
 
 ## Persistence failure reporting
 
