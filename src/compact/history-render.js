@@ -8,12 +8,32 @@
 // 三档预算（§3.2 / §3.3）：B = floor(窗口 × 2.5%)；详细日志 60%、遥远的回忆 30%、分组行余额。
 // §3.1「越近越详细」+ §3.2「从最新一折往回：①60%B 给 description ②30%B 给 title ③剩下给分组行」
 // 读作**一次往回走、切成三段互不重叠**：每个折至多进一层。
-// 不变量：每个折的 (fromRound, toRound) 在 text 里至多出现一次。
+//
+// **硬不变量（§3.4 硬前提 4「必须有分组行」+ 工单 261129-02 ①）：每个折恰好出现一次。**
+// 「至多一次」不够——老折无声消失意味着模型以为自己只看到那些折。所以分组行**先保**：
+// 组行装不进 grouped 余额时，**从详细段末尾（最老的那条）借预算**，被借出的折退回待分组池，
+// 直到组行装得下或详细段空；详细段空了还装不下 ⇒ 把 title 层的预算也让给组行、只保最新的
+// 1 组（此时放弃覆盖，换 §3.5「永远不出现零历史」）；连 1 组都装不下 ⇒ cannotFit。
+//
+// §3.5 的降级顺序第一档「最新一条 description」= **只给正文、不给 title**（工单 ②）：
+// 带 title 的完整行装不下时，再试一次 `第 a–b 轮：<description>`；装上它之后详细段就此结束
+// （梯度不许在降级形态之后又跳回完整形态），更老的折继续走 title 段。
+//
+// §1.5：真实折叠区间**可能有口子**（真机现场 `1–5, 6–6, 8–8, 9–14`，第 7 轮没折）。组行写
+// `第 a–b 轮` 会被读成连续覆盖，所以组内不连续时加后缀 `（不连续）`（工单 ③）。
+//
+// 输入归一化（工单 ④）：`description` 空串/纯空白 ⇒ 当作没有正文（这种折只能走 title 行，
+// 不许渲染出 `第 a–b 轮：` 这种空壳）；`title` 纯空白 ⇒ 当作没有 title（走无标题形态，且不进
+// title 层）。只判空白、不裁剪内容（不重写原则）。
 //
 // 与形状稿的两处已知偏差（详见工单回报）：
 //   ① 分组行格式用工单口径 `第 a–b 轮 · 共 n 折`（文档 §3.2 草图 `第 a–b 折 · <首折 title>` 在
 //      title 缺失时无定义）；
 //   ② §3.5 的「按 0.9B 渲染 + provider 报超窗降一档重试」属于调用方/编排层职责，本纯函数不做。
+//
+// **不采纳** copilot 建议「title 段遇无 title 改 continue」：`rest = folds[0..j]` 的游标已经越过
+// 那个折，continue 会让它**同时**掉出 title 段和待分组池 ⇒ 直接消失，比「停下来让它进组行」更糟。
+// ①落地之后这条不再有争议：任何没进 detailed/title 的折都由组行兜住。
 
 import { estimateTokens } from "../tokens.js";
 
@@ -54,6 +74,9 @@ export const DEFAULT_BOARD_BUDGET_TOKENS = 1500;
 /** cannotFit 时顶替历史层的说明行（§3.5：不许静默零历史）。 */
 export const CANNOT_FIT_NOTE = "（历史层：预算装不下任何记录）";
 
+/** 组内区间有缺口时的后缀（§1.5：不许让 `第 a–b 轮` 暗示连续覆盖）。 */
+export const GROUP_GAP_SUFFIX = "（不连续）";
+
 const GROUP_SIZE = 10;
 
 /**
@@ -68,21 +91,63 @@ function lineCost(line) {
 }
 
 /**
- * @param {HistoryFold} fold
- * @returns {string}
+ * 归一化（工单 ④）：空串 / 纯空白 ⇒ 没有这一项；非空白内容**原样保留**（不重写）。
+ *
+ * @param {unknown} value
+ * @returns {string | null}
  */
-function detailedLine(fold) {
-  const head = `第 ${fold.fromRound}–${fold.toRound} 轮`;
-  // title 缺失（undefined / 空串）⇒ 无标题形态；**不许**拿 description 首行顶替（§3.4 硬前提 1）。
-  return fold.title ? `${head} · ${fold.title}：${fold.description}` : `${head}：${fold.description}`;
+function normalizeText(value) {
+  if (typeof value !== "string") return null;
+  return value.trim().length === 0 ? null : value;
 }
 
 /**
- * @param {HistoryFold} fold
+ * @param {HistoryFold & { description: string | null, title: string | null }} fold
+ * @param {string | null} title 传 null 走 §3.5 首级降级的「只给正文」形态
+ * @returns {string}
+ */
+function detailedLine(fold, title) {
+  const head = `第 ${fold.fromRound}–${fold.toRound} 轮`;
+  // title 缺失（undefined / 空串 / 纯空白）⇒ 无标题形态；**不许**拿 description 首行顶替（§3.4 硬前提 1）。
+  return title ? `${head} · ${title}：${fold.description}` : `${head}：${fold.description}`;
+}
+
+/**
+ * @param {HistoryFold & { description: string | null, title: string | null }} fold
  * @returns {string}
  */
 function titleLine(fold) {
   return `第 ${fold.fromRound}–${fold.toRound} 轮 · ${fold.title}`;
+}
+
+/**
+ * 组行：`第 a–b 轮 · 共 n 折`；组内区间不连续 ⇒ 追加 `（不连续）`（工单 ③）。
+ * 判据：组内各折覆盖的轮数之和 === 首尾跨度 ⇒ 无缺口。
+ *
+ * @param {Array<HistoryFold & { description: string | null, title: string | null }>} group
+ * @returns {string}
+ */
+function groupLine(group) {
+  const first = group[0];
+  const last = group[group.length - 1];
+  let covered = 0;
+  for (const fold of group) covered += fold.toRound - fold.fromRound + 1;
+  const span = last.toRound - first.fromRound + 1;
+  const gap = covered !== span ? GROUP_GAP_SUFFIX : "";
+  return `第 ${first.fromRound}–${last.toRound} 轮 · 共 ${group.length} 折${gap}`;
+}
+
+/**
+ * @param {Array<HistoryFold & { description: string | null, title: string | null }>} folds
+ * @returns {Array<Array<HistoryFold & { description: string | null, title: string | null }>>}
+ */
+function chunkGroups(folds) {
+  /** @type {Array<Array<HistoryFold & { description: string | null, title: string | null }>>} */
+  const groups = [];
+  for (let g = 0; g < folds.length; g += GROUP_SIZE) {
+    groups.push(folds.slice(g, g + GROUP_SIZE));
+  }
+  return groups;
 }
 
 /**
@@ -92,7 +157,13 @@ function titleLine(fold) {
  * @returns {RenderHistoryLayersResult}
  */
 export function renderHistoryLayers(input) {
-  const folds = Array.isArray(input.folds) ? input.folds : [];
+  const rawFolds = Array.isArray(input.folds) ? input.folds : [];
+  /** @type {Array<HistoryFold & { description: string | null, title: string | null }>} */
+  const folds = rawFolds.map((fold) => ({
+    ...fold,
+    title: normalizeText(fold.title),
+    description: normalizeText(fold.description),
+  }));
   const board = typeof input.board === "string" ? input.board : "";
   const boardBudgetTokens = input.boardBudgetTokens ?? DEFAULT_BOARD_BUDGET_TOKENS;
 
@@ -101,95 +172,132 @@ export function renderHistoryLayers(input) {
   const distantBudget = Math.floor(budgetTokens * 0.3);
   const groupedBudget = budgetTokens - detailedBudget - distantBudget;
 
-  // 三段互不重叠：i 是单一游标，从最新一折往回单向走，每折只会被一段认领。
-  let i = folds.length - 1;
+  // ── 段 1（详细日志）：从最新一折往回，每条整条塞，装不下就**停**（不夹断、不跳条）。
+  // 无正文（④）⇒ 当场停，这种折退回待分组池走 title 行；带 title 的完整行装不下 ⇒ 再试一次
+  // 「只给正文」的降级形态（§3.5 第一档），装上它之后详细段结束（②）。
+  /** @type {Array<{ line: string, cost: number, degraded: boolean }>} 最新在前 */
+  const detailedNewestFirst = [];
+  {
+    let used = 0;
+    for (let i = folds.length - 1; i >= 0; i -= 1) {
+      const fold = folds[i];
+      if (fold.description === null) break; // ④ 无正文 ⇒ 不许渲染 `第 a–b 轮：` 空壳
+      /** @type {{ line: string, cost: number, degraded: boolean } | null} */
+      let candidate = null;
+      if (fold.title !== null) {
+        const full = detailedLine(fold, fold.title);
+        const fullCost = lineCost(full);
+        if (used + fullCost <= detailedBudget) {
+          candidate = { line: full, cost: fullCost, degraded: false };
+        } else {
+          // ② §3.5 第一级降级：最新一条 description（只给正文，不给 title）。
+          const bare = detailedLine(fold, null);
+          const bareCost = lineCost(bare);
+          if (used + bareCost <= detailedBudget) candidate = { line: bare, cost: bareCost, degraded: true };
+        }
+      } else {
+        const bare = detailedLine(fold, null);
+        const bareCost = lineCost(bare);
+        if (used + bareCost <= detailedBudget) candidate = { line: bare, cost: bareCost, degraded: false };
+      }
+      if (candidate === null) break;
+      used += candidate.cost;
+      detailedNewestFirst.push(candidate);
+      if (candidate.degraded) break; // ② 降级形态收尾即止：梯度不许在降级形态后又跳回完整形态
+    }
+  }
 
-  // ── 段 1（详细日志）：从最新一折往回，每条整条塞，装不下就停（不夹断、不跳条）。
+  // ── ① 分组行先保：组行装不下就从详细段**最老**的一端借预算，借出的折退回待分组池，重算。
   /** @type {string[]} */
-  const detailedReversed = [];
+  let detailedLines = [];
   let detailedTokens = 0;
-  for (; i >= 0; i -= 1) {
-    const line = detailedLine(folds[i]);
-    const cost = lineCost(line);
-    if (detailedTokens + cost > detailedBudget) break;
-    detailedTokens += cost;
-    detailedReversed.push(line);
-  }
-  const detailedLines = detailedReversed.reverse();
-
-  // ── 段 2（遥远的回忆）：只给带 title 的折；走到无 title 的折**就停**——梯度必须从最新端
-  // 连续，跳过它去捞更老的折会在段 1 与段 2 之间留出空洞，且该折没别处可去（§3.4 硬前提 1）。
   /** @type {string[]} */
-  const titleReversed = [];
+  let titleLines = [];
   let titleTokens = 0;
-  for (; i >= 0; i -= 1) {
-    const fold = folds[i];
-    if (typeof fold.title !== "string" || fold.title.length === 0) break;
-    const line = titleLine(fold);
-    const cost = lineCost(line);
-    if (titleTokens + cost > distantBudget) break;
-    titleTokens += cost;
-    titleReversed.push(line);
-  }
-  const titleLines = titleReversed.reverse();
-
-  // ── 段 3（分组行）：剩下的全部折 folds[0..i]，每 GROUP_SIZE 折一组；从最新组往回塞，
-  // 装不下就停 ⇒ 从**最老**的组开始丢，只保最新的若干组。
-  const rest = folds.slice(0, i + 1);
-  /** @type {HistoryFold[][]} */
-  const groups = [];
-  for (let g = 0; g < rest.length; g += GROUP_SIZE) {
-    groups.push(rest.slice(g, g + GROUP_SIZE));
-  }
   /** @type {string[]} */
-  const groupLinesNewestFirst = [];
+  let groupedLines = [];
   let groupedTokens = 0;
-  for (let g = groups.length - 1; g >= 0; g -= 1) {
-    const group = groups[g];
-    const line = `第 ${group[0].fromRound}–${group[group.length - 1].toRound} 轮 · 共 ${group.length} 折`;
-    const cost = lineCost(line);
-    if (groupedTokens + cost > groupedBudget) break;
-    groupedTokens += cost;
-    groupLinesNewestFirst.push(line);
+  let cannotFit = false;
+
+  let kept = detailedNewestFirst.length;
+  for (;;) {
+    // 借出的折退回池里 ⇒ 详细段留 newest-first 的前 kept 条（即最老的若干条被挪走）。
+    detailedLines = detailedNewestFirst.slice(0, kept).map((item) => item.line).reverse();
+    detailedTokens = detailedNewestFirst.slice(0, kept).reduce((sum, item) => sum + item.cost, 0);
+    let freed = 0;
+    for (let k = kept; k < detailedNewestFirst.length; k += 1) freed += detailedNewestFirst[k].cost;
+
+    // ── 段 2（遥远的回忆）：只给带 title 的折；走到无 title 的折**就停**——梯度必须从最新端
+    // 连续，跳过它去捞更老的折会在段 1 与段 2 之间留出空洞，而 rest 的游标已经越过它，
+    // 那个折会**同时**掉出两段直接消失（比停下来更糟，见文件头「不采纳」注）。
+    /** @type {string[]} */
+    const titleReversed = [];
+    titleTokens = 0;
+    let j = folds.length - 1 - kept;
+    for (; j >= 0; j -= 1) {
+      const fold = folds[j];
+      if (fold.title === null) break;
+      const line = titleLine(fold);
+      const cost = lineCost(line);
+      if (titleTokens + cost > distantBudget) break;
+      titleTokens += cost;
+      titleReversed.push(line);
+    }
+    titleLines = titleReversed.reverse();
+
+    // ── 段 3（分组行）：剩下的全部折 folds[0..j]，每 GROUP_SIZE 折一组，最老在前，**全都要**。
+    const rest = folds.slice(0, j + 1);
+    /** @type {Array<{ line: string, cost: number }>} */
+    const groupItems = chunkGroups(rest).map((group) => {
+      const line = groupLine(group);
+      return { line, cost: lineCost(line) };
+    });
+    const groupTotal = groupItems.reduce((sum, item) => sum + item.cost, 0);
+
+    if (groupTotal <= groupedBudget + freed) {
+      groupedLines = groupItems.map((item) => item.line);
+      groupedTokens = groupTotal;
+      break;
+    }
+    if (kept > 0) {
+      kept -= 1; // 借最老的一条详细行的预算，重算 rest / 组行
+      continue;
+    }
+
+    // ── 详细段空了、组行还是装不下 ⇒ title 层的预算也让给组行，只保**最新的 1 组**；
+    // 此时放弃覆盖（宁可少几折，不许零历史，§3.5）；连 1 组都装不下 ⇒ cannotFit。
+    titleLines = [];
+    titleTokens = 0;
+    const allGroups = chunkGroups(folds);
+    const newestGroup = allGroups[allGroups.length - 1];
+    const avail = groupedBudget + distantBudget + freed;
+    if (newestGroup) {
+      const line = groupLine(newestGroup);
+      const cost = lineCost(line);
+      if (cost <= avail) {
+        groupedLines = [line];
+        groupedTokens = cost;
+        break;
+      }
+    }
+    groupedLines = [];
+    groupedTokens = 0;
+    cannotFit = folds.length > 0;
+    break;
   }
-  const groupedLines = groupLinesNewestFirst.reverse();
 
   // ── 降级判定（§3.5，互斥回退）：详细日志空 ⇒ 只给 title；title 也空 ⇒ 只给分组行；分组也空 ⇒ cannotFit。
   /** @type {undefined | "no_description_fit" | "grouped_only"} */
   let degradeReason = undefined;
-  let cannotFit = false;
-  if (folds.length > 0 && detailedLines.length === 0) {
-    if (titleLines.length === 0) {
-      if (groupedLines.length === 0) {
-        cannotFit = true;
-      } else {
-        degradeReason = "grouped_only";
-      }
-    } else {
-      degradeReason = "no_description_fit";
-    }
-  }
-
-  // ── 互斥回退下被略过的档，报告里记 0（layers 报告的是 text 里实际有什么）。
-  let renderedGrouped = groupedLines;
-  let renderedGroupedTokens = groupedTokens;
-  let renderedTitle = titleLines;
-  let renderedTitleTokens = titleTokens;
-  let renderedDetailed = detailedLines;
-  let renderedDetailedTokens = detailedTokens;
-  if (cannotFit) {
-    renderedGrouped = [];
-    renderedGroupedTokens = 0;
-  } else if (degradeReason === "no_description_fit") {
-    renderedGrouped = [];
-    renderedGroupedTokens = 0;
+  if (!cannotFit && folds.length > 0 && detailedLines.length === 0) {
+    degradeReason = titleLines.length > 0 ? "no_description_fit" : "grouped_only";
   }
 
   // ── 拼装：白板在前，空行，历史层按轮次升序（分组行最老 → 遥远的回忆 → 详细日志最新）。
   /** @type {string[]} */
   const parts = [];
   if (board.length > 0) parts.push(board);
-  const historyLines = [...renderedGrouped, ...renderedTitle, ...renderedDetailed];
+  const historyLines = [...groupedLines, ...titleLines, ...detailedLines];
   if (historyLines.length > 0) {
     parts.push(historyLines.join("\n"));
   } else if (cannotFit) {
@@ -205,9 +313,9 @@ export function renderHistoryLayers(input) {
         tokens: board.length > 0 ? estimateTokens(board) : 0,
         budgetTokens: boardBudgetTokens,
       },
-      detailed: { entries: renderedDetailed.length, tokens: renderedDetailedTokens },
-      distant: { entries: renderedTitle.length, tokens: renderedTitleTokens },
-      grouped: { entries: renderedGrouped.length, tokens: renderedGroupedTokens },
+      detailed: { entries: detailedLines.length, tokens: detailedTokens },
+      distant: { entries: titleLines.length, tokens: titleTokens },
+      grouped: { entries: groupedLines.length, tokens: groupedTokens },
     },
     budgetTokens,
     degradeReason,

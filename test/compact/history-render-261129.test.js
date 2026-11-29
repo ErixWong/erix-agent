@@ -2,24 +2,41 @@
 // 工单 261129-02：四层历史渲染（形状稿 §3.1–3.5，docs/design/2026-11-27-context-and-fold-shape.md）。
 // 纯函数判据，零 LLM、零 npm 依赖。每格钉具体字面（整段文本 assert.equal），不只断「包含」。
 //
-// 算法口径（本版修正）：§3.1「越近越详细」+ §3.2「从最新一折往回：①60%B 给 description
-// ②30%B 给 title ③剩下给分组行」= **一次往回走、切成三段互不重叠**，不是各层独立遍历。
-// 不变量：每个折的 (fromRound, toRound) 在 text 里至多出现一次——落进段 1/段 2 的折
-// 不再出现在分组行里（旧版「各层独立渲染」会让同一折最多出现三遍，是错的）。
+// 算法口径（261129-02 第二版修正）：
+//   §3.2「从最新一折往回：①60%B 给 description ②30%B 给 title ③剩下给分组行」= **一次往回走、
+//   切成三段互不重叠**；**但分组行先保**（§3.4 硬前提 4）：组行装不进分组余额时**从详细段最老
+//   的一端借预算**，被借出的折退回待分组池 ⇒ 不变量是「每个折**恰好**出现一次」，不是「至多一次」。
+//   §3.5 降级第一档 = 「最新一条 description」= 只给正文不给 title（详细段里带 title 的完整行
+//   装不下时改试裸正文形态，装上即结束详细段）。
+//   §1.5 真实折叠区间可能有缺口 ⇒ 组内不连续的组行加后缀 `（不连续）`。
+//   输入归一化：空白 description ⇒ 无正文；空白 title ⇒ 无 title。
 //
-// 判据（10 格）：
+// 判据（19 格）：
 //   1. 完整三层：8 折、ctx=200000 ⇒ 段 1 七折 + 段 2 一折（折 1）、段 3 空，整段 text 逐字相等；
 //   2. title 缺失的折在段 1 用无标题形态（§3.4 硬前提 1：不许顶替），仍完整在场；
 //   3. 降档不夹断：description 每条约 600 token ⇒ 段 1 只装 2 条、段 2 兜住溢出折，且没有半条；
-//   4. 分组行：30 折 ⇒ 段 1 装 2 折、段 2 装 3 折、剩下 25 折每 10 折一组共 3 组；预算紧从最老组丢；
+//   4. 分组行 + 借预算（**期望值因 ①/② 变了**）：30 折 ctx=20000 ⇒ 段 1 三折（折 28 走裸正文
+//      形态）+ 段 2 三折 + 3 组；ctx=12800 分组档只剩 32 ⇒ **不丢最老组**，改借段 1 最老一条；
 //   5. cannotFit：ctx=100（B=2）⇒ cannotFit=true，text 带说明行、不为空；
 //   6. 确定性：同一输入连调两次输出逐字相同；
 //   7. 不重写旧行（§3.1）：调用前后 folds 数组 JSON 逐字相等；
 //   8. folds 为空 ⇒ text 只剩 board（无 board 则空串），各档 0；
-//   9. 不重叠（新增）：12 折 ⇒ 段 1 装 4 条、段 2 装 3 条、剩下 5 折成 1 组；
-//      正则收集所有 `第 (\d+)–(\d+) 轮` 断言无重复；
-//  10. 段 2 遇无 title 就停（新增）：段 1 之后第一个折没有 title ⇒ 段 2 为空，
-//      它和更老的折全部落进段 3（变异：把该 break 改成 continue ⇒ 本格必须红）。
+//   9. 不重叠 + 不遗漏（**期望值变了**）：12 折 ⇒ 段 1 五条（含折 8 裸正文）+ 段 2 三条 + 1 组；
+//      正则收集所有 `第 a–b 轮` 断言无重复，且 12 折全部有归属；
+//  10. 段 2 遇无 title 就停：段 2 为空，它和更老的折落进段 3（变异：break 改 continue ⇒ 红）；
+//  11. 降级（**期望值变了**）：段 1 装不下、组行也装不下 ⇒ 让 title 层给组行，只保最新 1 组，
+//      degradeReason="grouped_only"（§3.4 硬前提 4 优先于「只给 title」）；
+//  12. cannotFit 与 grouped_only 的分界（**期望值变了**）：ctx=2000 ⇒ grouped_only 一条组行；
+//      ctx=400 ⇒ 连一条组行都装不下 ⇒ cannotFit；
+//  13. 函数**不排序**：乱序输入按乱序渲染；
+//  14. ①新增·覆盖不变量：30 折 ctx=12800 ⇒ 每一折恰好有一个归属行、至少一条组行
+//      （变异：短路「从 detailed 借预算」⇒ 本格必须红）；
+//  15. ①新增·工单现场：10 折 / 折 8 无 title / desc 600 字 / ctx=8000 ⇒ 轮 1–100 全被覆盖；
+//  16. ②新增·§3.5 首级降级：带 title 的完整行装不下 ⇒ 用裸正文形态，且详细段到此为止；
+//  17. ③新增·缺口标记：真实现场 `1–5, 6–6, 8–8, 9–14` ⇒ 组行带 `（不连续）`；连续组不带
+//      （变异：缺口判定恒 false ⇒ 本格必须红）；
+//  18. ④新增·空串/纯空白 description ⇒ 当作没有正文（不许出现 `第 a–b 轮：` 空壳）；
+//  19. ④新增·纯空白 title ⇒ 当作没有 title（走无标题形态，且**不进** title 层）。
 //
 // ⚠ 行代价口径（实现侧规则，测试同式钉住）：cost(行) = estimateTokens(行 + "\n")，逐行整条累加。
 
@@ -35,13 +52,13 @@ const BOARD = "白板：约束甲\n待办：乙";
 const shortDesc = (i) => `描述${i}${"内容段落补充说明。".repeat(28)}`;
 /** 约 600 token 的描述（判据 3 用，逼出详细日志溢出）。 */
 const longDesc = (i) => `描述${i}${"超长说明段落内容。".repeat(42)}`;
-/** 中等描述（判据 4 用：段 1 每行约 111 token ⇒ 300 预算只装得下 2 条）。 */
+/** 中等描述（判据 4/14 用：段 1 每行约 111 token ⇒ 300 预算只装得下 2 条）。 */
 const mediumDesc = (i) => `描述${i}${"内容段落补充说明。".repeat(4)}`;
-/** 短描述（判据 9/10 用：配长 title 后段 1 每行约 61 token ⇒ 300 预算装 4 条）。 */
+/** 短描述（判据 9/10/16 用：配长 title 后段 1 每行约 61 token、裸正文约 18）。 */
 const tinyDesc = (i) => `描述${i}内容段落。`;
 /** 折 8（判据 10）的长描述：det 行 67 token，段 1 剩 56 ⇒ 恰好挤不进，落进段 2 门口。 */
 const stopDesc = (i) => `描述${i}${"内容段落补充说明。".repeat(4)}`;
-/** 加长 title（判据 4/9/10：title 行约 49 token ⇒ distant 150 只装 3 条）。 */
+/** 加长 title（判据 4/9/10/16：title 行约 49 token ⇒ distant 150 只装 3 条）。 */
 const longTitle = (i) => `标题${i}${"题".repeat(22)}`;
 
 /**
@@ -63,11 +80,45 @@ function makeFold(i, desc, withTitle = true, rounds = null, title = null) {
 const detLine = (f) => f.title === undefined
   ? `第 ${f.fromRound}–${f.toRound} 轮：${f.description}`
   : `第 ${f.fromRound}–${f.toRound} 轮 · ${f.title}：${f.description}`;
+/** §3.5 首级降级形态：只给正文、不给 title（工单 ②）。 */
+const bareLine = (f) => `第 ${f.fromRound}–${f.toRound} 轮：${f.description}`;
 const ttlLine = (f) => `第 ${f.fromRound}–${f.toRound} 轮 · ${f.title}`;
 const grpLine = (a, b, n) => `第 ${a}–${b} 轮 · 共 ${n} 折`;
+/** 组内区间有缺口时的组行（工单 ③）。 */
+const grpGap = (a, b, n) => `第 ${a}–${b} 轮 · 共 ${n} 折（不连续）`;
 
 /** 收集 text 里所有 `第 a–b 轮` 区间（分组行与单折行共用该形状）。 */
 const roundPairs = (text) => [...text.matchAll(/第 (\d+)–(\d+) 轮/g)].map((m) => `${m[1]}–${m[2]}`);
+
+/**
+ * ①的核心不变量：**每个折恰好出现一次**——每个折的区间必须被**恰好一个**渲染区间完整覆盖，
+ * 且所有渲染区间合起来必须盖住全部被折轮次（组行覆盖也算，只要能推出每一折都有归属）。
+ *
+ * @param {string} text
+ * @param {Array<{ fromRound: number, toRound: number }>} folds
+ */
+function assertEveryFoldCoveredOnce(text, folds) {
+  const pairs = roundPairs(text).map((p) => p.split("–").map(Number));
+  for (const fold of folds) {
+    const owners = pairs.filter(([a, b]) => a <= fold.fromRound && fold.toRound <= b);
+    assert.equal(
+      owners.length,
+      1,
+      `折 ${fold.seq}（第 ${fold.fromRound}–${fold.toRound} 轮）的归属行数必须恰好 1，实得 ${owners.length}：`
+      + `${owners.map(([a, b]) => `${a}–${b}`).join(",")}`,
+    );
+  }
+  // 轮次层面的并集：不许有缺口（组行覆盖的轮次也算覆盖）。
+  const covered = new Set();
+  for (const [a, b] of pairs) {
+    for (let r = a; r <= b; r += 1) covered.add(r);
+  }
+  for (const fold of folds) {
+    for (let r = fold.fromRound; r <= fold.toRound; r += 1) {
+      assert.ok(covered.has(r), `第 ${r} 轮（折 ${fold.seq}）没有任何归属行`);
+    }
+  }
+}
 
 test("判据1 完整三层：8 折 / ctx=200000 ⇒ 段1七折 + 段2一折，整段 text 逐字相等", () => {
   const folds = [];
@@ -157,45 +208,51 @@ test("判据3 降档不夹断：约 600 token 的 description 只装 2 条，且
   }
 });
 
-test("判据4 分组行：30 折 ⇒ 段1两折+段2三折+剩下 25 折成 3 组；预算紧从最老组丢", () => {
+test("判据4 分组行先保：30 折 ⇒ ctx=20000 三组 + 段1三折（折28 裸正文）；ctx=12800 借段1预算不丢最老组", () => {
   const folds = [];
   for (let i = 1; i <= 30; i += 1) folds.push(makeFold(i, mediumDesc(i), true, [i, i], longTitle(i)));
 
-  // ctx=20000 ⇒ B=500：段 1（300）每行约 111 ⇒ 装折 30、29（222）；段 2（150）每行约 49 ⇒
-  // 装折 28、27、26（150，第 4 条溢出）；剩下折 1..25 ⇒ 3 组，分组预算 200 全装得下。
+  // ctx=20000 ⇒ B=500：段 1（300）完整行约 111 ⇒ 装折 30、29（222）；折 28 的完整行 333 溢出
+  // ⇒ §3.5 首级降级：裸正文行 68 ⇒ 290 装得下 ⇒ 段 1 三条（折 28 无 title）；段 2（150）装
+  // 折 27、26、25（150）；剩下折 1..24 ⇒ 3 组（分组预算 200 装得下，不需要借）。
   const res = renderHistoryLayers({ folds, contextWindowTokens: 20000 });
   assert.equal(res.budgetTokens, 500);
   const expected = [
     grpLine(1, 10, 10),
     grpLine(11, 20, 10),
-    grpLine(21, 25, 5),
-    ...folds.slice(25, 28).map(ttlLine), // 折 26..28
+    grpLine(21, 24, 4),
+    ...folds.slice(24, 27).map(ttlLine), // 折 25..27
+    bareLine(folds[27]), // 折 28：只给正文（②）
     ...folds.slice(28).map(detLine), // 折 29、30
   ].join("\n");
   assert.equal(res.text, expected);
-  assert.equal(res.layers.detailed.entries, 2);
-  assert.equal(res.layers.detailed.tokens, 222);
+  assert.equal(res.layers.detailed.entries, 3);
+  assert.equal(res.layers.detailed.tokens, 290);
   assert.equal(res.layers.distant.entries, 3);
   assert.equal(res.layers.distant.tokens, 150);
   assert.equal(res.layers.grouped.entries, 3);
   assert.equal(res.layers.grouped.tokens, 36);
   assert.equal(res.degradeReason, undefined);
+  assertEveryFoldCoveredOnce(res.text, folds);
 
-  // 预算紧（ctx=12800 ⇒ B=320，分组档 32 < 3 条 ×12）⇒ 丢最老组，保最新两组。
+  // 预算紧（ctx=12800 ⇒ B=320，分组档 32 < 3 条 ×12）⇒ **不再丢最老组**：从段 1 借最老一条
+  // （折 29 的裸正文行 68）⇒ 分组可用 32+68=100 ⇒ 三组全在，30 折一个不少。
   const tight = renderHistoryLayers({ folds, contextWindowTokens: 12800 });
   assert.equal(tight.budgetTokens, 320);
-  assert.equal(tight.layers.detailed.entries, 1); // 段 1（192）只装得下折 30（111）
-  assert.equal(tight.layers.distant.entries, 1); // 段 2（96）只装得下折 29（50，第二条 100 溢出）
-  assert.equal(tight.layers.grouped.entries, 2);
-  assert.equal(tight.layers.grouped.tokens, 24);
+  assert.equal(tight.layers.detailed.entries, 1); // 借出折 29 的裸正文行 ⇒ 只剩折 30（111）
+  assert.equal(tight.layers.distant.entries, 1); // 段 2（96）装折 29（50），折 28 的 100 溢出
+  assert.equal(tight.layers.grouped.entries, 3);
+  assert.equal(tight.layers.grouped.tokens, 36);
   const tightExpected = [
+    grpLine(1, 10, 10),
     grpLine(11, 20, 10),
     grpLine(21, 28, 8),
     ttlLine(folds[28]),
     detLine(folds[29]),
   ].join("\n");
   assert.equal(tight.text, tightExpected);
-  assert.ok(!tight.text.includes(grpLine(1, 10, 10)));
+  assert.ok(tight.text.includes(grpLine(1, 10, 10)), "老组行必须还在：老折不许无声消失");
+  assertEveryFoldCoveredOnce(tight.text, folds);
 });
 
 test("判据5 cannotFit：ctx=100（B=2）⇒ 不许返回空，text 带说明行", () => {
@@ -248,36 +305,37 @@ test("判据8 folds 为空：text 只剩 board；无 board 则空串；各档 0"
   assert.equal(bare.text, "");
 });
 
-test("判据9 不重叠：12 折 ⇒ 段1装4条 + 段2装3条 + 剩下5折成1组，每个轮次区间至多出现一次", () => {
+test("判据9 不重叠也不遗漏：12 折 ⇒ 段1五条（折8裸正文）+ 段2三条 + 剩下4折成1组", () => {
   const folds = [];
   for (let i = 1; i <= 12; i += 1) folds.push(makeFold(i, tinyDesc(i), true, null, longTitle(i)));
-  // ctx=20000 ⇒ B=500：段 1（300）每行约 61 ⇒ 装折 12..9（244，折 8 的 305 溢出）；
-  // 段 2（150）每行约 49 ⇒ 装折 8、7、6（147，折 5 的 196 溢出）；剩下折 1..5 ⇒ 1 组。
+  // ctx=20000 ⇒ B=500：段 1（300）每行约 61 ⇒ 装折 12..9（244）；折 8 的完整行 305 溢出 ⇒
+  // 裸正文行 18 ⇒ 262 装得下 ⇒ 段 1 五条并以裸正文收尾（②）。
+  // 段 2（150）每行约 49 ⇒ 装折 7、6、5（147，折 4 的 196 溢出）；剩下折 1..4 ⇒ 1 组。
   const res = renderHistoryLayers({ folds, contextWindowTokens: 20000 });
   const expected = [
-    grpLine(1, 10, 5),
-    ...folds.slice(5, 8).map(ttlLine), // 折 6..8
+    grpLine(1, 8, 4),
+    ...folds.slice(4, 7).map(ttlLine), // 折 5..7
+    bareLine(folds[7]), // 折 8：只给正文（②）
     ...folds.slice(8).map(detLine), // 折 9..12
   ].join("\n");
   assert.equal(res.text, expected);
-  assert.equal(res.layers.detailed.entries, 4);
-  assert.equal(res.layers.detailed.tokens, 244);
+  assert.equal(res.layers.detailed.entries, 5);
+  assert.equal(res.layers.detailed.tokens, 262);
   assert.equal(res.layers.distant.entries, 3);
   assert.equal(res.layers.distant.tokens, 147);
   assert.equal(res.layers.grouped.entries, 1);
-  assert.equal(res.layers.grouped.tokens, 12);
+  assert.equal(res.layers.grouped.tokens, 11);
 
-  // 核心不变量：正则收集所有 `第 a–b 轮`，无重复。
+  // 核心不变量：正则收集所有 `第 a–b 轮`，无重复，且 12 折恰好各有一个归属行。
   const pairs = roundPairs(res.text);
   assert.equal(new Set(pairs).size, pairs.length, `轮次区间不得重复出现：${pairs.join(",")}`);
-  // 段 2/段 1 的 7 折各以自身区间恰好出现一次；段 3 的 5 折只以组合区间 1–10 出现，
-  // 各自的单折区间（1–2、3–4、5–6、7–8、9–10）不得再单独现身。
   assert.deepEqual(pairs, [
-    "1–10", "11–12", "13–14", "15–16", "17–18", "19–20", "21–22", "23–24",
+    "1–8", "9–10", "11–12", "13–14", "15–16", "17–18", "19–20", "21–22", "23–24",
   ]);
-  for (const own of ["1–2", "3–4", "5–6", "7–8", "9–10"]) {
+  for (const own of ["1–2", "3–4", "5–6", "7–8"]) {
     assert.ok(!pairs.includes(own), `被分组覆盖的折不得再单独出现：第 ${own} 轮`);
   }
+  assertEveryFoldCoveredOnce(res.text, folds);
 });
 
 test("判据10 段2遇无 title 就停：段1后第一个折没 title ⇒ 段2为空、它和更老的折进段3", () => {
@@ -287,7 +345,8 @@ test("判据10 段2遇无 title 就停：段1后第一个折没 title ⇒ 段2�
     else if (i >= 9) folds.push(makeFold(i, tinyDesc(i), true, null, longTitle(i)));
     else folds.push(makeFold(i, tinyDesc(i), true)); // 更老的折都有（短）title
   }
-  // 段 1（300）装折 12..9（244）；折 8 的 det 行 67 ⇒ 311 溢出。段 2 走到折 8：没 title ⇒
+  // 段 1（300）装折 12..9（244）；折 8 的 det 行 67 ⇒ 311 溢出，且它没 title ⇒ **没有裸正文
+  // 之外的第二种形态**（②只适用于带 title 的完整行）⇒ 当场停。段 2 走到折 8：没 title ⇒
   // **当场停**（不许跳过它去捞折 7..1）⇒ 段 2 为空。折 1..8 全进段 3：一组 8 折。
   const res = renderHistoryLayers({ folds, contextWindowTokens: 20000 });
   const expected = [
@@ -311,35 +370,48 @@ test("判据10 段2遇无 title 就停：段1后第一个折没 title ⇒ 段2�
   assert.ok(!res.text.includes(stopDesc(8))); // 折 8 不进段 1，其 description 不整段出现
   const pairs = roundPairs(res.text);
   assert.deepEqual(pairs, ["1–16", "17–18", "19–20", "21–22", "23–24"]);
+  assertEveryFoldCoveredOnce(res.text, folds);
 });
 
-// ── 判据 11–13（261129 主 agent 补：worker 交付时明说这三格没钉）────────────
-
-test("判据11 降级 no_description_fit：段 1 一条都装不下、段 2 兜住，分组行被剔出", () => {
+test("判据11 降级：段1装不下且组行装不下 ⇒ title 层让给组行，只保最新 1 组（grouped_only）", () => {
   // B = floor(2000*0.025) = 50 ⇒ detailed 30 / distant 15 / grouped 5
-  // description 每条 4000 字符 ⇒ 段 1 一条都塞不进；title 行 13 tok ⇒ 段 2 只装得下 1 条。
+  // description 每条 4000 字符 ⇒ 段 1 一条都塞不进；组行 `第 1–4 轮 · 共 2 折` 要 11 > 5，
+  // 段 1 已空没法再借 ⇒ §3.5「永远不出现零历史」+ §3.4 硬前提 4 优先：把 title 层的预算让给
+  // 组行、只保最新的 1 组 ⇒ 两折都在组行里（旧版「只给 title、折 1 消失」是错的）。
   const folds = [makeFold(1, "x".repeat(4000)), makeFold(2, "y".repeat(4000))];
   const res = renderHistoryLayers({ folds, contextWindowTokens: 2000 });
-  assert.equal(res.degradeReason, "no_description_fit");
+  assert.equal(res.degradeReason, "grouped_only");
   assert.equal(res.cannotFit, false);
   assert.equal(res.layers.detailed.entries, 0);
-  assert.equal(res.layers.distant.entries, 1);
-  // 降级是**互斥**的：只给 title 层，分组行不进 text（§3.5「只给 title」）。
-  assert.equal(res.layers.grouped.entries, 0);
-  assert.equal(res.text, ttlLine(folds[1]));
+  assert.equal(res.layers.distant.entries, 0); // title 层让位
+  assert.equal(res.layers.grouped.entries, 1);
+  assert.equal(res.layers.grouped.tokens, 11);
+  assert.equal(res.text, grpLine(1, 4, 2));
+  assertEveryFoldCoveredOnce(res.text, folds);
 });
 
-test("判据12 cannotFit：连分组行都装不下 ⇒ 显式失败，text 只剩说明行", () => {
-  // 12 折全无 title（段 2 无候选）+ description 很长（段 1 空）⇒ 段 3 的组行也装不下。
+test("判据12 grouped_only 与 cannotFit 的分界：ctx=2000 一条组行；ctx=400 显式失败", () => {
+  // 12 折全无 title（段 2 无候选）+ description 很长（段 1 空）。
   const folds = [];
   for (let i = 1; i <= 12; i += 1) {
     folds.push({ seq: i, fromRound: i * 5 - 4, toRound: i * 5, description: "z".repeat(4000) });
   }
+
+  // ctx=2000 ⇒ B=50、分组档 5 装不下 12 ⇒ 让出 title 档 15 ⇒ 可用 20 ≥ 12 ⇒ 保最新 1 组。
   const res = renderHistoryLayers({ folds, contextWindowTokens: 2000 });
-  assert.equal(res.cannotFit, true);
+  assert.equal(res.cannotFit, false);
+  assert.equal(res.degradeReason, "grouped_only");
+  assert.equal(res.layers.grouped.entries, 1);
+  assert.equal(res.layers.grouped.tokens, 12);
+  assert.equal(res.text, grpLine(51, 60, 2));
+
+  // ctx=400 ⇒ B=10、全部预算借给组行仍装不下 `第 51–60 轮 · 共 2 折` ⇒ 显式失败。
+  const tiny = renderHistoryLayers({ folds, contextWindowTokens: 400 });
+  assert.equal(tiny.budgetTokens, 10);
+  assert.equal(tiny.cannotFit, true);
   // cannotFit 由布尔表达，不借用 degradeReason（两者不是同一件事）。
-  assert.equal(res.degradeReason, undefined);
-  assert.equal(res.text, "（历史层：预算装不下任何记录）");
+  assert.equal(tiny.degradeReason, undefined);
+  assert.equal(tiny.text, "（历史层：预算装不下任何记录）");
 });
 
 test("判据13 函数**不排序**：调用方必须按 seq 升序传入，乱序输入就按乱序渲染", () => {
@@ -351,4 +423,160 @@ test("判据13 函数**不排序**：调用方必须按 seq 升序传入，乱�
   const reversed = renderHistoryLayers({ folds: [b, a], contextWindowTokens: 200000 });
   assert.equal(inOrder.text, `${detLine(a)}\n${detLine(b)}`);
   assert.equal(reversed.text, `${detLine(b)}\n${detLine(a)}`);
+});
+
+// ── 判据 14–19（工单 261129-02 四项修复各自的钉子）────────────────────────
+
+test("判据14 ①覆盖不变量：30 折 ctx=12800 ⇒ 每折恰好一个归属行 + 至少一条组行", () => {
+  // 分组档只剩 32、三组要 36 ⇒ 必须从段 1 借预算（而不是丢最老组）。
+  // 变异：把「kept > 0 ⇒ 借一条」短路掉 ⇒ 老折 1..20 只剩「最新 1 组」⇒ 本格必须红。
+  const folds = [];
+  for (let i = 1; i <= 30; i += 1) folds.push(makeFold(i, mediumDesc(i), true, [i, i], longTitle(i)));
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 12800 });
+
+  assert.ok(res.layers.grouped.entries >= 1, "§3.4 硬前提 4：必须有分组行");
+  assertEveryFoldCoveredOnce(res.text, folds);
+  // 借来的额度确实落到了组行上：分组档名义只有 32，实得 36。
+  assert.equal(res.layers.grouped.tokens, 36);
+  assert.ok(res.layers.grouped.tokens > 32, "组行总代价超过分组档时必须靠借 detailed 预算兜住");
+  assert.equal(res.text, [
+    grpLine(1, 10, 10),
+    grpLine(11, 20, 10),
+    grpLine(21, 28, 8),
+    ttlLine(folds[28]),
+    detLine(folds[29]),
+  ].join("\n"));
+});
+
+test("判据15 ①工单现场：10 折 / 折 8 无 title / desc 600 字 / ctx=8000 ⇒ 轮 1–100 全覆盖", () => {
+  const folds = [];
+  for (let i = 1; i <= 10; i += 1) {
+    folds.push(makeFold(i, "d".repeat(600), i !== 8, [(i - 1) * 10 + 1, i * 10]));
+  }
+  // B=200 ⇒ detailed 120 / distant 60 / grouped 20：desc 行远超 120 ⇒ 段 1 空；段 2 装折 10、9
+  // （23），折 8 没 title ⇒ 停；折 1..8 成一组 `第 1–80 轮 · 共 8 折`（12 ≤ 20）。
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 8000 });
+  assert.equal(res.budgetTokens, 200);
+  assert.equal(res.degradeReason, "no_description_fit");
+  assert.equal(res.cannotFit, false);
+  assert.equal(res.layers.detailed.entries, 0);
+  assert.equal(res.layers.distant.entries, 2);
+  assert.equal(res.layers.distant.tokens, 23);
+  assert.equal(res.layers.grouped.entries, 1);
+  assert.equal(res.layers.grouped.tokens, 12);
+  assert.equal(res.text, [grpLine(1, 80, 8), ttlLine(folds[8]), ttlLine(folds[9])].join("\n"));
+
+  // 硬判据：折 1–10（轮 1–100）每一折都有归属，且 text 里至少一条分组行。
+  assert.ok(res.layers.grouped.entries >= 1);
+  assertEveryFoldCoveredOnce(res.text, folds);
+  assert.deepEqual(roundPairs(res.text), ["1–80", "81–90", "91–100"]);
+});
+
+test("判据16 ②§3.5 首级降级：带 title 的完整行装不下 ⇒ 只给正文，且详细段到此为止", () => {
+  const folds = [];
+  for (let i = 1; i <= 4; i += 1) folds.push(makeFold(i, tinyDesc(i), true, null, longTitle(i)));
+  // ctx=10000 ⇒ B=250：段 1（150）完整行 61 ⇒ 折 4、3 共 122；折 2 的完整行 183 溢出，
+  // **裸正文行 15 ≤ 150** ⇒ 用它（`第 3–4 轮：描述2内容段落。`），并且这一条之后段 1 结束；
+  // 段 2（75）：游标已停在折 1 ⇒ 只有折 1（49）；段 3：没有剩下的折。
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 10000 });
+  assert.equal(res.budgetTokens, 250);
+  assert.equal(res.layers.detailed.entries, 3);
+  assert.equal(res.layers.detailed.tokens, 137);
+  assert.equal(res.layers.distant.entries, 1);
+  assert.equal(res.layers.distant.tokens, 49);
+  assert.equal(res.layers.grouped.entries, 0);
+  assert.equal(res.degradeReason, undefined); // 段 1 非空 ⇒ 不算降级
+  assert.equal(res.text, [
+    ttlLine(folds[0]),
+    bareLine(folds[1]), // ← 只给正文、不给 title
+    ...folds.slice(2).map(detLine),
+  ].join("\n"));
+
+  // 降级形态那一行**不得**带 title；且降级之后的折（折 1）不得再以完整形态出现在段 1。
+  assert.ok(res.text.includes(bareLine(folds[1])));
+  assert.ok(!res.text.includes(detLine(folds[1])), "折 2 必须以裸正文形态出现，不得带 title");
+  assert.deepEqual(roundPairs(res.text), ["1–2", "3–4", "5–6", "7–8"]);
+  assertEveryFoldCoveredOnce(res.text, folds);
+});
+
+test("判据17 ③缺口标记：真实现场 1–5, 6–6, 8–8, 9–14 ⇒ 组行带（不连续）；连续组不带", () => {
+  // §1.5 的真机现场（第 7 轮没折）。变异：缺口判定恒 false ⇒ 本格必须红。
+  const rounds = [[1, 5], [6, 6], [8, 8], [9, 14]];
+  const folds = rounds.map(([fromRound, toRound], idx) => ({
+    seq: idx + 1,
+    fromRound,
+    toRound,
+    description: "w".repeat(4000),
+    title: `标题${idx + 1}`,
+  }));
+  // ctx=2000 ⇒ 段 1、段 2 都装不下 ⇒ 组行兜住全部 4 折。
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 2000 });
+  assert.equal(res.degradeReason, "grouped_only");
+  assert.equal(res.layers.grouped.entries, 1);
+  assert.equal(res.layers.grouped.tokens, 18);
+  assert.equal(res.text, grpGap(1, 14, 4));
+  // 组行必须**整行**带后缀（`grpLine` 是 `grpGap` 的前缀，所以只能按整行判）。
+  assert.deepEqual(res.text.split("\n"), [grpGap(1, 14, 4)]);
+  assert.ok(!res.text.split("\n").some((l) => l === grpLine(1, 14, 4)), "有缺口时不得写成暗示连续的组行");
+
+  // 对照：同样形状但没有缺口（1–5, 6–6, 7–8 ⇒ 覆盖 6 轮 = 跨度 6）⇒ 不带后缀。
+  const cont = [
+    { seq: 1, fromRound: 1, toRound: 5, description: "z".repeat(4000), title: "标题1" },
+    { seq: 2, fromRound: 6, toRound: 6, description: "z".repeat(4000), title: "标题2" },
+    { seq: 3, fromRound: 7, toRound: 8, description: "z".repeat(4000), title: "标题3" },
+  ];
+  const ok = renderHistoryLayers({ folds: cont, contextWindowTokens: 2000 });
+  assert.equal(ok.text, grpLine(1, 8, 3));
+});
+
+test("判据18 ④空串/纯空白 description ⇒ 当作没有正文，不许渲染空壳", () => {
+  const folds = [
+    { seq: 1, fromRound: 1, toRound: 2, description: "第一段正文", title: "标题1" },
+    { seq: 2, fromRound: 3, toRound: 4, description: "   ", title: "标题2" },
+  ];
+  // ctx=200000：段 1 走到折 2 ⇒ 没有正文 ⇒ **当场停**（不许出现 `第 3–4 轮：` 空壳）；
+  // 段 2 有 title ⇒ 两折各一行 title。
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 200000 });
+  assert.equal(res.layers.detailed.entries, 0);
+  assert.equal(res.layers.distant.entries, 2);
+  assert.equal(res.layers.distant.tokens, 22);
+  assert.equal(res.degradeReason, "no_description_fit");
+  assert.equal(res.text, `${ttlLine(folds[0])}\n${ttlLine(folds[1])}`);
+  assert.ok(!res.text.includes("第 3–4 轮："), "空正文不得渲染成 `第 a–b 轮：` 空壳");
+
+  // 空正文的折由 title 行 / 组行兜住：这里由 title 行兜住（每折恰好一次）。
+  assertEveryFoldCoveredOnce(res.text, folds);
+});
+
+test("判据19 ④纯空白 title ⇒ 当作没有 title：走无标题形态，且不进 title 层", () => {
+  // (a) 段 1 够用 ⇒ 空白 title 的折用无标题形态，行里不出现空白 title。
+  const folds = [
+    { seq: 1, fromRound: 1, toRound: 2, description: "第一段正文", title: "标题1" },
+    { seq: 2, fromRound: 3, toRound: 4, description: "第二段正文", title: "   \t " },
+  ];
+  const a = renderHistoryLayers({ folds, contextWindowTokens: 200000 });
+  assert.equal(a.layers.detailed.entries, 2);
+  assert.equal(a.layers.detailed.tokens, 35);
+  assert.equal(a.layers.distant.entries, 0);
+  assert.equal(a.text, `第 1–2 轮 · 标题1：第一段正文\n第 3–4 轮：第二段正文`);
+  assert.ok(!a.text.includes("第 3–4 轮 · "), "纯空白 title 不得进 title 形状");
+
+  // (b) 段 1 不够 ⇒ 段 2 走到空白 title 的折**当场停**（与「没有 title」同权，§3.4 硬前提 1），
+  // 它和更老的折一起进组行：ctx=2000 ⇒ B=50 段 1（30）只装下折 3 的完整行，组行要 11 > 5 ⇒
+  // 借出那一行 ⇒ 段 1 空、段 2 只剩折 3、折 1、2 成组。
+  const folds2 = [
+    { seq: 1, fromRound: 1, toRound: 2, description: "第一段正文", title: "标题1" },
+    { seq: 2, fromRound: 3, toRound: 4, description: "第二段正文", title: "  " },
+    { seq: 3, fromRound: 5, toRound: 6, description: "第三段正文", title: "标题3" },
+  ];
+  const b = renderHistoryLayers({ folds: folds2, contextWindowTokens: 2000 });
+  assert.equal(b.layers.detailed.entries, 0);
+  assert.equal(b.layers.distant.entries, 1);
+  assert.equal(b.layers.distant.tokens, 11);
+  assert.equal(b.layers.grouped.entries, 1);
+  assert.equal(b.layers.grouped.tokens, 11);
+  assert.equal(b.degradeReason, "no_description_fit");
+  assert.equal(b.text, `${grpLine(1, 4, 2)}\n第 5–6 轮 · 标题3`);
+  assert.ok(!b.text.includes("第 3–4 轮 · "), "空白 title 不得被顶替进 title 层");
+  assertEveryFoldCoveredOnce(b.text, folds2);
 });
