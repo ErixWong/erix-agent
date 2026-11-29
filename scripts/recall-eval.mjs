@@ -134,6 +134,14 @@ function classifyRequest(request) {
   return "main";
 }
 
+// 「非 ttl 的压缩层动过手」——`enforceSize` 是安全层（`safeTruncateMessages` 直接删历史），
+// 它**不**加 `foldedRounds`，只看轮数会漏掉它。
+const NON_TTL_COMPACTION_LAYERS = ["slidingWindow", "foldStatistical", "foldLlm", "enforceSize"];
+function foldedByStats(stats) {
+  return (stats ?? []).some((st) => NON_TTL_COMPACTION_LAYERS
+    .some((id) => (st?.layers?.[id]?.triggered ?? 0) > 0));
+}
+
 // `exposeWindowMetadata: false` ⇒ **不告诉引擎窗口**（A 组用）。
 //
 // 这是「不折叠」唯一**合法**的构造方式：`modelMetadataFor`（`src/loop/budget.js`）会从 provider
@@ -727,10 +735,12 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     // `saveRunState` 都写 `deterministic.compactionStats`（落盘时窗口截到 8 条，但「有没有」
     // 仍然看得出来）。`null` = 判不了（账本读失败），守卫遇到它会**拒绝下结论**而不是放过。
     engineCompacted: runResult
-      // **判据是「折掉了几轮」，不是「压缩统计有没有条目」**：`ttl` 那种逐条削减也写
-      // `compactionStats`（实测一跑 41 条），把它当成「折过」会让基线永远红。
-      ? ((runResult.compactionStats ?? []).some((st) => (st?.foldedRounds ?? 0) > 0)
-        || (runResult.foldedRounds ?? 0) > 0)
+      // **判据 = 「有轮被折掉」或「非 ttl 的压缩层真的动过手」**，不是「压缩统计有没有条目」：
+      // `ttl` 那种逐条削减也写 `compactionStats`（实测一跑 41 条），把它当「折过」会让基线永远红；
+      // 但反过来只看 `foldedRounds` 又会漏掉**安全层** `enforceSize`（`safeTruncateMessages`
+      // 会直接删历史消息、把 `messages` 换掉，却不加 `foldedRounds`）——copilot 复审 #1003 的
+      // 最后一拦。两个信号都认，唯独排除 `ttl`。
+      ? ((runResult.foldedRounds ?? 0) > 0 || foldedByStats(runResult.compactionStats))
       : await engineCompactedFromStore(store, runId),
     factStillInContextAfterFold: factInFoldedContent === null ? null : !factInFoldedContent,
     // 旧口径（含模型自己的输出）留着取证：两者不一致就说明「是模型自己算出来的」，不是折叠泄漏。
@@ -912,16 +922,31 @@ if (reps > 1) {
 // 错误路径的引擎侧判据：run 抛错后 `runResult` 没了，只能查账本。返回 `true/false/null`
 // （`null` = 读不出来，调用方必须拒绝下结论）。
 async function engineCompactedFromStore(store, runId) {
+  let readable = false;
+  // 账本里出现过折叠 / 安全层 ⇒ true。字符串化之后按两条正则找（`loadRunState` 的快照形状
+  // 不需要在这里固定：`foldedRounds` 与各层的 `triggered` 计数都在其中）。
+  const probe = (json) => /"foldedRounds":\s*[1-9]/.test(json)
+    || /"(?:slidingWindow|foldStatistical|foldLlm|enforceSize)":\{[^}]*"triggered":\s*[1-9]/.test(json);
   try {
-    if (typeof store?.loadRunState !== "function") return null;
-    const snapshot = await store.loadRunState(runId);
-    // 没有落盘 ⇒ 这一跑连一轮都没走完 ⇒ 不可能压过。
-    if (snapshot === undefined || snapshot === null) return false;
-    // 同上：认「折掉了几轮」，不认「有压缩条目」（`ttl` 逐条削减也写条目）。
-    return /"foldedRounds"\s*:\s*[1-9]/.test(JSON.stringify(snapshot));
-  } catch {
-    return null;
-  }
+    if (typeof store?.loadRunState === "function") {
+      const snapshot = await store.loadRunState(runId);
+      // 没有落盘 ⇒ 这一跑连一轮都没走完 ⇒ 不可能压过。
+      readable = true;
+      if (snapshot !== undefined && snapshot !== null && probe(JSON.stringify(snapshot))) return true;
+    }
+  } catch { /* 判不了，往下试第二条来源 */ }
+  // **第二条独立来源**：折叠通道。`saveRunState` 失败（快照是压缩前的旧账）时账本会说谎，
+  // 而折叠是逐条 append 的（copilot 复审 #1003：只读账本会被旧快照骗成 false）。
+  try {
+    if (typeof store?.loadFolds === "function") {
+      const rows = await store.loadFolds(runId);
+      if (Array.isArray(rows)) {
+        readable = true;
+        if (rows.length > 0) return true;
+      }
+    }
+  } catch { /* 判不了 */ }
+  return readable ? false : null;
 }
 
 // A 组**必须**不折叠：它的全部意义就是「不折叠会怎样」。折叠了说明「不给预算 ⇒ 压缩关掉」
