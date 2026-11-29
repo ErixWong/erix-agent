@@ -15,12 +15,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createAssemblyPort, assemblyPortOptions } from "../../src/assembly.js";
-import { FOLD_SUMMARIZER_CAP_NAMES } from "../../src/assembly-validators.js";
+import {
+  CONTEXT_OPTION_NAMES,
+  FOLD_SUMMARIZER_CAP_NAMES,
+  isSummarizerKnobKey,
+} from "../../src/assembly-validators.js";
 import {
   CONFIG_NAMESPACE_GROUPS,
   CONFIG_NAMESPACE_SCHEMA,
   NAMESPACE_CONTAINER_OPTION_NAMES,
 } from "../../src/loop/config-namespace.js";
+import {
+  RUN_TOOL_LOOP_OPTION_NAMES,
+  assertRunToolLoopOptionNames,
+  normalizeRunToolLoopOptions,
+} from "../../src/loop/option-normalization.js";
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 
 function createValidProvider() {
@@ -455,4 +464,134 @@ test("boundary parity: 调用期未知选项名在两条路线上都启动期拒
   assert.equal(helperError.message.match(suggestion)[1], "provider");
   assert.equal(directError.message.match(suggestion)[1], "provider");
   assert.ok(helperError.message.includes('"providr"') && directError.message.includes('"providr"'));
+});
+
+// ---------------------------------------------------------------- issue #495（S1，上游 #496）判据④：
+// **逐名** parity，名单派生自闸口的两份闭集，不抽样。上面既有的逐名循环只覆盖
+// `FOLD_SUMMARIZER_CAP_NAMES`（旋钮家族，闭集的一个派生子集），`RUN_TOOL_LOOP_OPTION_NAMES`
+// 与 `CONTEXT_OPTION_NAMES` 的其余名字此前只有抽样格（`providr` 那一格）。下面两条把
+// 「每个名字的拼错在两条路线报同样的错」从抽样升成名单全量：
+//   · 顶层：每个名字的拼错必须**两条路线都在启动期抛**（防空比较），文案逐字相同，且与
+//     共用闸口函数 `assertRunToolLoopOptionNames` 对同一名字产出的文案逐字相等——三个证人、
+//     一份来源：任何一侧私设第二套文案（病根的形状）都会红；
+//     ⚠ **这一格钉的是「预检相」那一次闸口**（`option-normalization.js` 派生前对调用方显式
+//     选项的检查），不是合并之后那道 `assertMergedOptionNames`——把合并后那道调用整行删掉，
+//     本文件仍是 11 绿 1 红（红的是下面那条专门钉合并闸口的格）。两者分开钉，别把预检相的
+//     绿当成合并闸口的证据；
+//   · `context`：每个名字的拼错两条路线**同判**——旋钮家族拼错必抛同一条（判据派生自
+//     `isSummarizerKnobKey`，不手抄），其余必两条都放行（宿主元数据口径，#469 的既有判据；
+//     任何一侧单独收紧都会红）。非空守卫：抛出的格必须盖满旋钮家族、放行的格必须非空。
+
+test("boundary parity: 顶层白名单逐名——每个名字的手滑在两条路线抛同一句，且等于共用闸口的文案（派生自 RUN_TOOL_LOOP_OPTION_NAMES）", async () => {
+  assert.ok(RUN_TOOL_LOOP_OPTION_NAMES.length > 0, "前提：顶层白名单非空");
+  const known = new Set(RUN_TOOL_LOOP_OPTION_NAMES);
+  for (const name of RUN_TOOL_LOOP_OPTION_NAMES) {
+    // 手滑形状：抄一个尾字母（编辑距离 1）。先钉「拼错后仍是未知名」，否则样本退化成合法名。
+    const typo = `${name}r`;
+    assert.equal(known.has(typo), false, `前提：${typo} 不得本来就在白名单里`);
+    // 第三个证人：文案必须等于共用闸口函数对这个名字自己的产出（单一来源的直接证词）。
+    let gateMessage = null;
+    try {
+      assertRunToolLoopOptionNames({ [typo]: 1 });
+    } catch (error) {
+      gateMessage = error.message;
+    }
+    assert.ok(gateMessage !== null, `前提：共用闸口必须拒 ${typo}`);
+
+    // ① 各自成立 + ② 逐字等价。预检相先于路线标签（两相分工见 `test/loop-option-gate-496.test.js`
+    // 头注释），所以这里的两条错误都**不带** `via`——比「只差 via」更强：文案里不存在路线元素。
+    const { direct, assembly } = await errorsOnBothRoutes({ [typo]: 1 });
+    assert.ok(direct instanceof TypeError, `${typo}: 直连必须启动期拒，实测 ${String(direct)}`);
+    assert.ok(assembly instanceof TypeError, `${typo}: 装配口必须启动期拒，实测 ${String(assembly)}`);
+    assert.equal(direct.message, gateMessage, `${typo}: 直连文案必须等于共用闸口文案`);
+    assert.equal(assembly.message, gateMessage, `${typo}: 装配口文案必须等于共用闸口文案`);
+    assert.equal(Object.getPrototypeOf(direct), Object.getPrototypeOf(assembly), `${typo}: 同错误类`);
+    assert.equal(direct.via, undefined, `${typo}: 直连——预检相不带路线标签`);
+    assert.equal(assembly.via, undefined, `${typo}: 装配口——同一相，同样不带`);
+  }
+});
+
+test("boundary parity: context 子名逐名——每个名字的手滑两条路线同判（派生自 CONTEXT_OPTION_NAMES，家族判据派生自 isSummarizerKnobKey）", async () => {
+  assert.ok(CONTEXT_OPTION_NAMES.length > 0, "前提：context 白名单非空");
+  const known = new Set(CONTEXT_OPTION_NAMES);
+  let throwCells = 0;
+  let passCells = 0;
+  for (const name of CONTEXT_OPTION_NAMES) {
+    const typo = `${name}s`;
+    assert.equal(known.has(typo), false, `前提：${typo} 不得本来就在白名单里`);
+    // 判据的唯一来源就是生产侧那个谓词（#493 裁决：只有旋钮家族的手滑才抛），不手抄名单。
+    const expectThrow = isSummarizerKnobKey(typo);
+    const { direct, assembly } = await errorsOnBothRoutes({
+      config: { folding: { context: { [typo]: 1024 } } },
+    });
+    if (expectThrow) {
+      throwCells += 1;
+      const message = `unknown assembly policy context option: ${JSON.stringify(typo)}`;
+      assert.ok(direct instanceof TypeError, `${typo}: 旋钮手滑直连必须抛，实测 ${String(direct)}`);
+      assert.equal(direct.message, message, `${typo}: 直连文案`);
+      assert.equal(direct.via, "direct", `${typo}: 直连路线标签`);
+      assert.ok(assembly instanceof TypeError, `${typo}: 旋钮手滑装配口必须抛，实测 ${String(assembly)}`);
+      assert.equal(assembly.message, message, `${typo}: 装配口文案必须同一条`);
+      assert.equal(assembly.via, "assembly", `${typo}: 装配口路线标签`);
+      assert.notEqual(assembly.via, direct.via, `${typo}: 只差 via`);
+    } else {
+      passCells += 1;
+      assert.equal(direct, null, `${typo}: 宿主元数据键直连必须放行（#469），实测 ${String(direct?.message)}`);
+      assert.equal(assembly, null, `${typo}: 宿主元数据键装配口必须放行（#469），实测 ${String(assembly?.message)}`);
+    }
+  }
+  assert.ok(
+    throwCells >= FOLD_SUMMARIZER_CAP_NAMES.length,
+    `抛出的格必须盖满旋钮家族（实测 ${throwCells} < ${FOLD_SUMMARIZER_CAP_NAMES.length}），否则本用例退化成空比较`,
+  );
+  assert.ok(
+    passCells > 0,
+    "放行的格必须非空（白名单不止旋钮家族；空 = 名单退化，#469 口径失去守卫）",
+  );
+});
+
+// ---------------------------------------------------------------- issue #495（S1，上游 #496）判据①：
+// **合并之后那道闸口（`assertMergedOptionNames`）是可触发的，不是「结构上不可达」。**
+//
+// 这条格是被复审打回来的第二版：第一版我写了个「手搭 port + policy 非法叶子」的用例，断言
+// 它「在启动期被拒」——那格其实被更早的「port 缺方法」错误短路，既没测到 policy 翻译、也没
+// 测到合并闸口（宽泛的 `assert.match` 让缺失方法的文案就满足了它）。第一版还据此写下「合并
+// 闸口今天不可达」的结论，**那是错的**。
+//
+// 真实的触发面：`normalizeRunToolLoopOptions` 先枚举选项名、再读 `config`、之后才做 rest
+// 拷贝。一个 `config` 上的 getter 能在这两步之间往同一个对象上新增一个陌生顶层键 ⇒ 它进
+// 合并树 ⇒ 合并闸口接住它。这就是闸口存在的理由（「名字是谁写的都算」，包括引擎自己派生
+// 的和在枚举之后才出现的）。
+//
+// 判别力：把 `option-normalization.js` 里 `assertMergedOptionNames(mergedOptions);` 整行删掉
+// ⇒ 本格红（不抛）；恢复 ⇒ 绿。这也是「合并闸口有判据」的唯一证据。
+test("boundary parity: 枚举之后才出现的陌生顶层键被合并闸口接住（getter 在 config 读取时新增键）", async () => {
+  const options = {
+    provider: { chat: async () => ({ text: "x" }) },
+    modelConfig: { resolve: () => ({}) },
+    tools: [],
+    store: {},
+    executeTool: () => {},
+  };
+  Object.defineProperty(options, "config", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      // 读 `config` 的瞬间往同一个对象上新增一个陌生顶层键——它不在任何白名单里。
+      Object.defineProperty(options, "bogusKnob", {
+        value: 1,
+        enumerable: true,
+        configurable: true,
+      });
+      return {};
+    },
+  });
+  // `normalizeRunToolLoopOptions` 是 **async** ⇒ 必须 `await`，否则拒绝逃到 unhandled
+  // rejection 里、`assert.throws` 什么都看不到（第一版第二稿就栽在这：格是绿的，而抛错
+  // 发生在进程退出时）。
+  await assert.rejects(
+    normalizeRunToolLoopOptions(options),
+    // 精确到名字：宽泛匹配会让「缺方法」之类的更早错误冒充这一格。
+    /unknown runToolLoop option: "bogusKnob"/,
+  );
 });
