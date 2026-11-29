@@ -200,3 +200,76 @@ test("#437 run state 经 saveRunState/loadRunState 往返后 roundOutputTokens �
     "序列化往返后逐轮输出账必须逐字不变（含窗口尾条）",
   );
 });
+
+// ────────────── 判据 6（copilot 复审 P1）：续跑不许把续跑前的逐轮账清空 ──────────────
+// 现场与 #986 白板被清空**同一个形状**：`runLoopState.roundOutputTokens` 从空数组起，而
+// `applyRestoredRunState`（`src/loop/resume-manager.js`）当时**没有**把它灌回来 ⇒ 随后的
+// `refreshRunState()` 用这份空数组重建并落盘 ⇒ 续跑一次之后，存档里只剩续跑期间那几条。
+// 上面判据 5 只验了序列化往返（同一进程、同一 `runLoopState`），抓不到这一格——白板那边
+// 也是同样原因补了「真跑一次续跑」的判据 10（`test/compact/fold-board-261128.test.js:237`）。
+
+test("#437 跑 2 轮 ⇒ resume ⇒ 续跑前的两条仍在，再跑 2 轮总共 4 条且轮号连续（P1）", async () => {
+  const runId = "round-output-437-resume";
+  const store = createMemoryTranscriptStore();
+
+  const runWith = (steps, config = {}) => runDirect({
+    provider: createFakeProvider(steps),
+    initialUserMessage: "跑起来",
+    tools: [NOOP_TOOL],
+    executeTool: async () => ({ content: "ok" }),
+    maxRounds: 8,
+    completion: false,
+    store,
+    runId,
+    capabilities: { hooks: { onEvent: (event) => runWith.events.push(event) }, ports: { sleepImpl: async () => {} } },
+    config: { run: { stallDetection: false }, ...config },
+  });
+  runWith.events = [];
+
+  // 第一跑：2 轮，把 {1:111, 2:222} 写进存档。
+  const first = await runWith([
+    toolStep(1, 111, 11),
+    finalStep(222, 22),
+  ]);
+  assert.deepEqual(first.runState.deterministic.roundOutputTokens, [
+    { round: 1, outputTokens: 111 },
+    { round: 2, outputTokens: 222 },
+  ], "第一跑：存档里有两条");
+
+  // 续跑：同一个 `store` + `resume: true`，再跑 2 轮（轮号从账本接着 ⇒ 3、4）。
+  const eventsBeforeResume = runWith.events.length;
+  const second = await runWith([
+    toolStep(3, 333, 33),
+    finalStep(444, 44),
+  ], { run: { stallDetection: false, resume: true, runId } });
+
+  // ① 续跑前那两轮**必须在**（这就是 P1 的洞：旧码这里是空数组 ⇒ 只剩 3、4）。
+  const resumed = second.runState.deterministic.roundOutputTokens;
+  assert.ok(Array.isArray(resumed), "roundOutputTokens 必须是数组");
+  assert.deepEqual(
+    resumed.filter((entry) => entry.round === 1 || entry.round === 2),
+    [{ round: 1, outputTokens: 111 }, { round: 2, outputTokens: 222 }],
+    "续跑必须把续跑前那两轮原值灌回来（不许被空账覆盖）",
+  );
+  // ② 总共 4 条、轮号连续 1..4、值逐条钉死。
+  assert.deepEqual(resumed, [
+    { round: 1, outputTokens: 111 },
+    { round: 2, outputTokens: 222 },
+    { round: 3, outputTokens: 333 },
+    { round: 4, outputTokens: 444 },
+  ], "四笔账必须连续完整：续跑期间的新条追加在后面，不是替换");
+  for (let index = 0; index < resumed.length; index += 1) {
+    assert.equal(resumed[index].round, index + 1, `轮号必须连续：index ${String(index)} ⇒ round ${String(index + 1)}`);
+  }
+  // ③ 存档（真实落盘通道）里同样是四笔 —— 防「只在内存里对，落盘又被空账盖掉」。
+  const persisted = await store.loadRunState(runId);
+  assert.deepEqual(persisted.deterministic.roundOutputTokens, resumed,
+    "续跑落盘的逐轮账必须与内存里那份逐字相同");
+
+  // ④ 续跑**只**为它自己跑的两轮发 `round_usage`（恢复是灌账，不是重发事件）。
+  const resumedEvents = runWith.events.slice(eventsBeforeResume)
+    .filter((event) => event.type === "round_usage");
+  assert.deepEqual(resumedEvents.map((event) => event.round), [3, 4],
+    "恢复已发生的那两轮不许重发事件 ⇒ 续跑只发自己那两轮");
+});
+

@@ -2669,6 +2669,18 @@ export async function runToolLoop(options) {
     set boardEvents(value) {
       runLoopState.boardEvents = Array.isArray(value) ? value : [];
     },
+    // 逐轮输出账（issue #437，copilot 复审 P1）：`restoreResume` 经这对访问器把存档里的
+    // `deterministic.roundOutputTokens` 灌回来，写法与上面 `board` / `boardEvents` **同构**。
+    // 没有它，`runLoopState.roundOutputTokens` 恒为初值 `[]`，随后的 `refreshRunState()` 会用这份
+    // 空账重建并保存状态 ⇒ **续跑一次之后，逐轮账只剩续跑期间那几条**（与 #986 白板被清空同一个
+    // 形状、同一个修法）。`set` 里做 `Array.isArray` 守卫（同 `boardEvents`）：坏形状读成空账，
+    // 绝不让非数组进到后面按数组用的地方（轮尾的 `push` / `.at(-1)` 与 `refreshRunState`）。
+    get roundOutputTokens() {
+      return runLoopState.roundOutputTokens;
+    },
+    set roundOutputTokens(value) {
+      runLoopState.roundOutputTokens = Array.isArray(value) ? value : [];
+    },
     get judgeInterceptCount() {
       return runLoopState.judgeInterceptCount;
     },
@@ -6565,6 +6577,17 @@ export async function runToolLoop(options) {
     //   · 「同一轮只有一条」用 merge-by-round 保证：同 `round` 号则更新最后一条（取整轮终值，
     //     不是增量），否则追加新条——因此重试/续写都**绝不重复占位**。
     // 窗口：只留最后 32 条（与 `compactionStats` 的 `COMPACTION_STATS_STATE_LIMIT` 同口径），超出丢最老。
+    //
+    // **事件与落盘的先后（copilot 复审提出，这里定论：留在原地不挪）**：`round_usage` 发在
+    // `refreshRunState()` 落盘与轮记录 `appendRound` **之前** ⇒ 事件与账目**不保证原子**：
+    //   ① 持久化失败或中途崩溃 ⇒ 宿主可能「已收到事件、账上还没这一条」；
+    //   ② 崩溃后 resume 重放同一轮 ⇒ 同一 `round` 可能**再发一条**（重放那一轮确实又跑了一次）。
+    // 为什么不挪到落盘之后：这是分工不是省事——事件是「这一轮**发生了**」的即时信号（宿主看进度用），
+    // `deterministic.roundOutputTokens` 与轮记录 `usage` 才是「已落盘」的事实；挪过去等于让一次 I/O
+    // 失败吃掉即时信号（模型确实产出了那么多 token，跟存档成不成功无关），还要在每轮多等一次写。
+    // 本仓先例同样是「载荷先发、通道后写，分歧处留痕而不重排」（见下方 `appendFold` 与
+    // `onFoldSummary` 的 `seq` 分歧注释）。⇒ 宿主读法：**以落盘账目为准，事件按 `round` 幂等去重**；
+    // 这个边界同样写进两份 host-consumer-contract 的 `round_usage` 行。
     const ROUND_OUTPUT_TOKENS_WINDOW = 32;
     const roundOutputLedger = runLoopState.roundOutputTokens;
     // **没拿到 usage ⇒ 不写、不发**（`roundSawUsage`）：provider 不回报 usage 与「真的产出 0」

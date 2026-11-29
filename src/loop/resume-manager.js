@@ -11,6 +11,9 @@ import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
 import { injectFoldSummaryIntoHead, planFoldedHistoryTrim } from "../compact/resume-fold-trim.js";
 import { validateRunState } from "../run-state.js";
+// issue #437（copilot 复审 P1）：逐轮输出账的窗口常量——与写侧（`run-state.js` 的
+// `normalizeRoundOutputTokens`）同一个口径，不另写一个 32。
+import { COMPACTION_STATS_STATE_LIMIT } from "../compact/pipeline.js";
 
 /**
  * issue #769 R3（B）：恢复行**读失败**的宿主可见错误码。
@@ -526,6 +529,14 @@ export async function restoreResume(ctx) {
     // 判 P1 的现场）。旧档没有这一格（增量字段）⇒ 读成空串，与今天的 run 等价。
     ctx.board = typeof deterministic.board === "string" ? deterministic.board : "";
     ctx.boardEvents = Array.isArray(deterministic.boardEvents) ? deterministic.boardEvents : [];
+    // 逐轮输出账（`deterministic.roundOutputTokens`，issue #437）：**必须跟白板那两行同一个形状**
+    // ——它是本 run 的账目（谁输出了多少），不是本次预算类状态，要跟这个 run 走完。不恢复的话
+    // orchestrator 侧仍是初值 `[]`，随后的 `refreshRunState()` 会拿这份空账重建并保存 ⇒
+    // **续跑一次后，续跑之前那几轮的逐轮账被清空**（copilot 复审判 P1 的现场，与 #986 白板同形状）。
+    // 窗口与写侧同源（只留最后 32 条）；旧档没有这一格（增量字段）⇒ 读成空账，与今天的 run 等价。
+    ctx.roundOutputTokens = Array.isArray(deterministic.roundOutputTokens)
+      ? deterministic.roundOutputTokens.slice(-COMPACTION_STATS_STATE_LIMIT)
+      : [];
     ctx.semanticState = restored.semantic;
   };
 
