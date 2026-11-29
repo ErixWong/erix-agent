@@ -138,6 +138,12 @@ export const EVENT_TIERS = Object.freeze({
   // 为什么是 `fact`：这条事件是「你的输入被丢了」的**唯一**副本——请求体里根本不含那段文本，
   // 事后无法从账本反推，只有这里说了一句。
   resume_input_dropped: EVENT_TIER_FACT,
+  history_block_budget: EVENT_TIER_FACT,
+  // issue #1012 ②（新格）：插入/刷新分层历史块后，对**最终** `compactedMessages` 统一重算的两个
+  // 预算估算（`tokensAfter` 与同源 `apiInputAfter`）。为什么是 `fact` 而不是 `derived`：这层自洽
+  // 重算发生在压缩点与安全层之间，是安全层**实际拿来做判定**的那对数——内存态的
+  // `compaction_budget` stat 是 `buildCompactionStats` 事后按它自己的口径另算的，与本事件不同源；
+  // 删了它，「安全层当时用的就是最终消息的估算、不是插块前的旧值」这个事实就没有第二份副本。
   user_turn_guard_unrecoverable: EVENT_TIER_FACT,
   // issue #862（新格）：终稿正文是一段**被文本化的工具调用**（上游把 tool call 编进了
   // `content`）——引擎认出它并发一条告警。
