@@ -14,7 +14,7 @@ import {
   messageRowPosition,
   projectCancelledRows,
 } from "../../src/store/message-rows.js";
-import { countResumeAnchor, roundZeroSeedMessages } from "../../src/loop/resume-manager.js";
+import { countResumeAnchor, restoreResume, roundZeroSeedMessages } from "../../src/loop/resume-manager.js";
 import { validateMessages } from "../../src/messages/rounds.js";
 import { collectRoundMessagesInRange, createBuiltinRecallTools } from "../../src/tools/recall.js";
 
@@ -379,4 +379,66 @@ test("#1013 判据9：taskBriefSource 的 round-0 种子排除被撤回的行", 
   await appendUserTurn(control, { key: KEY, text: "甲", messageId: "m1", ts: TS });
   await appendUserTurn(control, { key: KEY, text: "乙", messageId: "m2", ts: TS });
   assert.equal(roundZeroSeedMessages(await control.load(KEY)).length, 2);
+});
+
+// ── 判据 9b（评审 nit）：接线层也锁住——`restoreResume` 赋给 ctx.taskBriefSource 的值 ────
+// 判据 9 只测 `roundZeroSeedMessages` 本身；若 `restoreResume` 那行被改回旧筛选，9 仍然绿。
+// 这一格直接调 `restoreResume`（最小 ctx），断言它真正写进 `ctx.taskBriefSource` 的东西不含撤回正文
+// ——那是 taskBriefSource 进 judge 提示词之前的最后一个可观察点。
+test("#1013 判据9b：restoreResume 写进 ctx.taskBriefSource 的值不含撤回行", async () => {
+  const runId = "retract-task-brief";
+  const store = createMemoryTranscriptStore();
+  await appendUserTurn(store, { key: runId, text: "被撤回的任务甲", messageId: "m1", ts: TS });
+  await cancelUserTurn(store, { key: runId, messageId: "m1", ts: TS });
+  await store.appendRound(runId, {
+    round: 1,
+    roundKey: `${runId}:round:1`,
+    dedupKey: `${runId}:msg:1:0`,
+    kind: "message",
+    seq: 0,
+    messages: [{ role: "assistant", content: [{ type: "text", text: "上一轮的结论" }] }],
+    ts: TS,
+  });
+
+  // 最小 ctx：只喂 restoreResume 真会读/写的那些格子（它的其余入参都是可选访问器）。
+  const ctx = {
+    store,
+    runId,
+    resume: true,
+    persistenceRequired: true,
+    messages: [],
+    messageRounds: new Map(),
+    messageSeqByRound: new Map(),
+    toolStats: new Map(),
+    governorState: { timeline: [] },
+    compactionStats: [],
+    executedEvidenceToolIds: new Set(),
+    archivedOutputs: [],
+    resolvedWriteToolNames: [],
+    resolvedWriteToolPathKeys: [],
+    board: "",
+    boardEvents: [],
+    judgeInterceptCount: 0,
+    rounds: 0,
+    lowBudgetPrompted: false,
+    resumePendingTools: [],
+    resumeTailMessages: [],
+    resumeMidSequenceToolResults: [],
+    resumeMidSequenceAbandons: [],
+    resumeUnledgeredToolResults: [],
+    resumeLedgerToolResults: [],
+    resumeExecutedToolIds: new Set(),
+    markRunState: async () => {},
+    persist: async () => true,
+    fail: async (error) => { throw error; },
+    addGovernorHistory: () => {},
+    notifyCapabilitySkipped: () => {},
+    recordFileWrites: () => {},
+    restoreErrorSeen: () => {},
+  };
+  await restoreResume(ctx);
+
+  assert.ok(Array.isArray(ctx.taskBriefSource), "restoreResume 必须写 taskBriefSource（否则这格什么也没证明）");
+  assert.equal(ctx.taskBriefSource.length, 0, "唯一一条 round-0 行被撤回 ⇒ 种子为空");
+  assert.doesNotMatch(JSON.stringify(ctx.taskBriefSource), /被撤回的任务甲/, "撤回正文不得成为 taskBriefSource");
 });
