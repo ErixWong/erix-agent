@@ -510,28 +510,23 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     return JSON.stringify({ status: "no_such_tool" });
   };
 
-  const folding = group === "C"
+  // **C 组已删（261129）**。它原来的构造是「预算 = 窗口 × 2」⇒ 引擎认为装得下、不折、不兜底
+  // ⇒ 请求带着完整历史被上游按窗口拒（那是「不折叠会怎样」的唯一对照）。
+  //
+  // #996 裁决之后这个构造**不再合法**：宿主声明的预算装不下窗口 ⇒ 启动期 `invalid_budget`。
+  // 而且「不折叠」在引擎里已经**不可达**——只要超预算，兜底 `foldWithinBudget` 必然跑
+  // （`orchestrator.js:4674` 那条判据与策略无关）。所以「不折叠」不是一个能被配置出来的运行态，
+  // C 组声称测量的那个东西不存在。
+  const folding = group === "A"
     ? {
-      // **C 组 = A'（261128 新增）**：唯一能证明「折叠层必需」的对照。
+      // A 组 = **真实窗口内不折叠**（261128 修）：旧版写 8_000_000 —— 没有任何模型能吃 8M
+      // 上下文，那是个不存在的基线。
       //
-      // A 组（预算 = 模型窗口）在体量超窗时**自己会折**（引擎不变量：策略折完仍超预算 ⇒ 必跑
-      // `sliding-window` 兜底，`orchestrator.js:4645-4669`），所以它证明不了「不折叠会怎样」。
-      // C 组把预算抬到窗口的 **2 倍** ⇒ 引擎认为装得下、不折、不兜底 ⇒ 请求带着完整历史发出去，
-      // 由**上游**按窗口拒绝（#930 记着 relay 会回 400 `context_length_exceeded`）。
-      // 这一组该**失败**；它失败才说明折叠层不是可选项。
+      // 261129：**不再显式给 `budgetTokens`**。宿主声明「预算 = 窗口」现在会被引擎在启动期拒掉
+      // （#996 裁决「谁给参数谁负责」：预算 + 输出预留装不下窗口 ⇒ `invalid_budget`）。不给 ⇒
+      // 引擎按 `computeBudget(窗口 − 输出预留 − 工具定义 − 估算余量)` 派生，那才是「模型能吃下
+      // 的最大输入」这个基线的正确写法。
       context: {
-        budgetTokens: (slot.contextWindowTokens ?? 128_000) * 2,
-        keepRounds: 999,
-        task: `recall-eval C${scenario.id}`,
-      },
-      toolResultTtl: 8,
-    }
-    : group === "A"
-    ? {
-      // A 组 = **真实窗口内不折叠**（261128 修）：旧版写 8_000_000 —— 没有任何模型能吃 8M 上下文，
-      // 那是个不存在的基线。现在取模型自己的窗口（`contextWindowTokens`，本机 262144），保留轮拉满。
-      context: {
-        budgetTokens: slot.contextWindowTokens ?? 128_000,
         keepRounds: 999,
         task: `recall-eval A${scenario.id}`,
       },
@@ -573,6 +568,16 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     });
   } catch (error) {
     runError = { message: String(error?.message ?? error), code: error?.code ?? null };
+    // 261129（#996 裁决的连带）：`invalid_budget` 是**评测脚本自己配错了**（预算 + 输出预留装不下
+    // 模型窗口），不是被测行为。它必须**当场炸掉整个评测**——记进结果的话，终端会把它印成
+    // 「A 组 0/N 答对」，读的人会以为「不折叠答不出来」，而实际上一次请求都没发出去。
+    // 静默降级成读数，比报错更贵。
+    if (runError.code === "invalid_budget") {
+      throw new Error(
+        `评测配置非法（不是被测行为）：${runError.message}\n`
+        + "按 #996 裁决，宿主声明的 budgetTokens 必须装得下模型窗口；不给则由引擎派生。",
+      );
+    }
   }
   const wallMs = Date.now() - started;
 
@@ -669,7 +674,9 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     rounds: runResult?.rounds ?? null,
     termination: runResult?.termination?.reason ?? (runError ? `error:${runError.code ?? "unknown"}` : null),
     runError,
-    // C 组（A'）的**预期失败形态**：上游按窗口拒绝（#930 的 relay 回 400 `context_length_exceeded`）。
+    // **上游按窗口拒绝**的判据（A 组在体量超窗时会走到这里：#930 的 relay 回 400
+    // `context_length_exceeded`）。C 组删掉之后它仍是 A 组的关键信号——「没答对」到底是
+    // 「答错」还是「根本没发出去」，靠它分开。
     // 判据按**文本**取（引擎的 `classifyHttpError` 把这一类归成 `context_window_exceeded`，
     // 但它在 error 里未必以结构化字段暴露到这一层）⇒ 三个词全都要，避免把普通 400 记成超窗。
     contextWindowRejected: (() => {
@@ -707,7 +714,7 @@ const { values: cli } = parseArgs({
     scenarios: { type: "string", default: "1" },
     groups: { type: "string", default: "A,B" },
     // A = 预算取模型窗口（体量超窗时**引擎自己会折**，见下面的注释）；
-    // B = 折叠 + 召回工具；C = A'（预算 = 窗口 ×2 ⇒ 不折、不兜底，让请求真的超窗撞上游 400）。
+    // B = 折叠 + 召回工具；A = 不给预算（引擎按窗口派生，尽可能大）。游 400）。
     slot: { type: "string", default: "default" },
     out: { type: "string", default: "/tmp/recall-eval-results.json" },
     "max-rounds": { type: "string", default: "12" },
@@ -721,15 +728,15 @@ const { values: cli } = parseArgs({
     //   · **20 轮（≈37.6k）**：问「窗口内不折叠行不行」——A 组必然答对，答案就是「行」。
     //     它**回答不了**折叠层的价值（离 262k 窗口太远）。要复现 #896 里的历史数字用 `--rounds 20`。
     //   · **140 轮（≈266k）**：问「体量真的超过窗口时谁还能答」。这一档 A 组**不再是「不折叠基线」**
-    //     （它的预算就是窗口，超了会走兜底折叠，且实测 12 跑里 10 跑直接被上游拒绝）——
-    //     要「不折」的对照看 **C 组**（预算 = 窗口 ×2）。数字不能与 20 轮那批混比。
-    // 代价：140 轮一轮全量（6 场景 × A/B/C × 2 跑）≈ ↑1.09M token、约 13 分钟；C 组被拒时不产生 usage。
+    //     （它的预算由引擎按窗口派生，超了会走兜底折叠；实测 12 跑里 10 跑直接被上游拒绝）。
+    //     数字不能与 20 轮那批混比。
+    // 代价：140 轮一轮全量（6 场景 × A/B × 2 跑）≈ ↑0.8M token、约 10 分钟；被上游拒绝的那几跑不产生 usage。
     //
     // ⚠ **这个参数不是「A 组不折叠的体量旋钮」**（261128 更正，copilot 复审 #992）：引擎有一条
     // 不变量——策略折完仍超预算，就一定会再跑 `sliding-window` 兜底（`orchestrator.js:4645-4669`），
     // 而 A 组的预算就是模型窗口 ⇒ **一旦历史超窗，A 组自己就折了**，不再是「不折叠基线」。
-    // 真要「不折叠」的基线得另做 A'：预算设到窗口之上 + 一个 no-op 策略对象，让请求**真的超窗**
-    // 去撞上游 400（#930 的 relay 会回 `context_length_exceeded`）。那是一个独立的实验，不在本参数里。
+    // 而「不折叠」在 #996 裁决之后**已不可构造**：预算超窗口 ⇒ 启动期 `invalid_budget`；
+    // 只要超预算，兜底必然跑。真要那个对照得先让引擎能表达「不折叠」，那是独立的一单。
     rounds: { type: "string", default: "20" },
   },
 });
@@ -747,7 +754,7 @@ if (!Number.isSafeInteger(targetRounds) || targetRounds < 8) {
 }
 const wantScenarios = cli.scenarios.split(",").map((s) => Number(s.trim())).filter(Number.isSafeInteger);
 const wantGroups = cli.groups.split(",").map((s) => s.trim().toUpperCase())
-  .filter((g) => g === "A" || g === "B" || g === "C");
+  .filter((g) => g === "A" || g === "B");
 
 const slotInfo = readSlot(cli.slot);
 console.log(`#896 §5 recall-eval · slot=${cli.slot} model=${slotInfo.slot.model} endpoint=${slotInfo.slot.endpoint} config=${slotInfo.configPath}`);
@@ -826,9 +833,9 @@ const summary = {
 // 逐场景：**可测率**才是这一格的性质（不是单跑那一次的资格）。reps>1 时才打。
 if (reps > 1) {
   // 表头说清两组口径不同（copilot 复审 #1001）：B 组的正确率**只在可测那几跑里**算；
-  // A / C 不折叠（或没有召回工具）⇒ 没有「可测」这回事，显示的是**全部跑次**的正确数。
+  // A 组不折叠 ⇒ 没有「可测」这回事，显示的是**全部跑次**的正确数。
   console.log("\n逐场景（B 组：可测 = 折叠后事实确实不在上下文里，正确率只在可测那几跑里算；"
-    + "A / C 组：不折叠 ⇒ 无「可测」，显示全部跑次的正确数）：");
+    + "A 组：不折叠 ⇒ 无「可测」，显示全部跑次的正确数）：");
   const byScenario = new Map();
   for (const r of results) {
     const key = `${r.scenario}|${r.group}`;
@@ -839,7 +846,7 @@ if (reps > 1) {
     const [sid, g] = key.split("|");
     const recalls = rows.reduce((sum, r) => sum + r.recallToolCalls, 0);
     const tokens = rows.reduce((sum, r) => sum + (r.usageByKind.main?.input ?? 0), 0);
-    if (g === "A" || g === "C") {
+    if (g === "A") {
       // A 组不折叠 ⇒ 没有「可测」这回事，只报**基线**：不折叠时答得对不对。
       console.log(`  场景 ${sid} 组 ${g}：答对 ${rows.filter((r) => r.correct).length}/${rows.length}`
         + `｜召回 ${recalls} 次｜↑${tokens}`);
@@ -859,16 +866,8 @@ if (reps > 1) {
 
 // 终端汇总直接读落盘的同一份 `summary`（**不许各算一套** —— copilot 复审 #990 第二次就是
 // 「终端改了、JSON 没改」，等于存了一份掺了「没测」的分母）。
-const cRows = results.filter((r) => r.group === "C");
-if (cRows.length > 0) {
-  const rejected = cRows.filter((r) => r.contextWindowRejected).length;
-  const answered = cRows.filter((r) => r.correct).length;
-  console.log(`\nC 组（A'：预算 = 窗口×2 ⇒ 不折、不兜底）：`
-    + `因超窗被上游拒绝 ${rejected}/${cRows.length}｜仍然答对 ${answered}/${cRows.length}`
-    + `｜折叠 ${cRows.filter((r) => r.folded).length} 次`);
-}
 console.log(`\n汇总：`
-  + `A（预算=窗口；高体量下会自己折或被上游拒，不是「不折叠基线」）`
+  + `A（不给预算 ⇒ 引擎按窗口派生；高体量下会自己折或被上游拒，不是「不折叠基线」）`
   + ` ${summary.baseline.correct}/${summary.baseline.runs}`
   + `｜B 可测 ${summary.foldAndRecall.measured}/${summary.foldAndRecall.runs}`
   + `，可测内答对 ${summary.foldAndRecall.correct}/${summary.foldAndRecall.measured}`
