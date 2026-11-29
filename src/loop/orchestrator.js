@@ -5069,15 +5069,16 @@ export async function runToolLoop(options) {
       //   消息的本地估算。三者应自洽：apiInputAfter === projectedApiInputTokens(apiInputBefore,
       //   apiEstimateBefore, tokensAfter)。只在 apiTokensAfter 有限时发（无 usage ⇒ undefined ⇒ 不发）。
       if (Number.isFinite(apiTokensAfter)) {
+        // 载荷形状与 `LoopEvent` 的声明**逐字对齐**（copilot 复审 #1020）：四个数都是
+        // **顶层数值字段**，不是塞进 `fields`——`fields` 在类型里是 `string[]`，专给
+        // `resume_input_dropped` 用；把数值放进去会让 TS 宿主按声明读不到。
         emitEvent({
           type: "history_block_budget",
           round,
-          fields: {
-            apiInputBefore: apiInputTokens,
-            apiEstimateBefore,
-            apiInputAfter: apiTokensAfter,
-            tokensAfter,
-          },
+          apiInputBefore: apiInputTokens,
+          apiEstimateBefore,
+          apiInputAfter: apiTokensAfter,
+          tokensAfter,
         });
       }
       const fedSummaryPin = pinFedSummaryBlock({

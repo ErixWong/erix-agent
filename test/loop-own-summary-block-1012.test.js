@@ -483,7 +483,9 @@ test("#1012-9 插入块改变总估算 ⇒ 定稿后 apiTokensAfter 与最终 co
   // 「插入块后 apiTokensAfter 按最终 compactedMessages 重算」时成立；旧代码里
   // apiTokensAfter 停在剥块前 ⇒ 事件里的 apiInputAfter 与同定稿的 tokensAfter 不自洽。
   const budgetEvents = events.filter((event) => (
-    event?.type === "history_block_budget" && Number.isFinite(event?.fields?.apiInputAfter)
+    // 载荷是**顶层数值字段**（与 `LoopEvent` 声明一致）；不是 `fields` 里那坨
+    // （`fields` 是 `string[]`，专给 `resume_input_dropped`）。
+    event?.type === "history_block_budget" && Number.isFinite(event?.apiInputAfter)
   ));
   assert.ok(
     budgetEvents.length >= 1,
@@ -492,7 +494,8 @@ test("#1012-9 插入块改变总估算 ⇒ 定稿后 apiTokensAfter 与最终 co
   );
   const projected = await import("../src/loop/budget.js").then((m) => m.projectedApiInputTokens);
   for (const event of budgetEvents) {
-    const f = event.fields;
+    // 顶层数值字段（见上）；`fields` 是 `string[]`，不承载这些数。
+    const f = event;
     assert.equal(
       f.apiInputAfter,
       projected(f.apiInputBefore, f.apiEstimateBefore, f.tokensAfter),
