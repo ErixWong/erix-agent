@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { buildSettlementStubFor } from "../loop/pending-tool-result.js";
 import { blocksFor } from "../loop/block-helpers.js";
-import { MESSAGE_ROW_KIND, isRoundCarrier, nextMessageSeqByRound } from "./message-rows.js";
+import { MESSAGE_ROW_KIND, isRoundCarrier, nextMessageSeqByRound, projectCancelledRows } from "./message-rows.js";
 import {
   readExecutedToolIdRecoveryRows,
   readUnledgeredToolResultRecoveryRows,
@@ -314,7 +314,12 @@ export async function appendUserTurn(store, { key, text, messageId, ts } = {}) {
     // `loadRawRows`（#714 为同一件事加的那根）。探针缺席 ⇒ **拒写并出声**（返回值里点名原因），
     // 绝不退回去整本读一次，也绝不静默把悬空留在账本里。
     const settle = await settleUnsettledToolUses(store, key,
-      typeof store.loadRawRows === "function" ? await store.loadRawRows(key) : undefined, ts);
+      // issue #1013（验收评审必修①）：快路径拿到的是**原始行**，撤回标记还没投影到目标行上
+      // （标记是旁边一条 `kind:"cancel"` 行）⇒ 不先投影的话 `settleUnsettledToolUses` 的
+      // `cancelled !== true` 过滤对这条目标行无效，被撤回的行仍会被当尾行 ⇒ 悬空 `tool_use` 被误判
+      // 成 clean、不写结清行 ⇒ 宿主随后追加新用户行时 wire 上 `assistant[tool_use] → user(text)` 本地 400。
+      // 慢路径（`store.load`）本身已折过（标记已投影、标记行已吃掉），重复投影是幂等空操作。
+      typeof store.loadRawRows === "function" ? projectCancelledRows(await store.loadRawRows(key)) : undefined, ts);
     const probeRecord = {
       round: probeRound,
       messages: [{ role: "user", content: [{ type: "text", text }] }],

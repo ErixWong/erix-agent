@@ -14,7 +14,7 @@ import {
   messageRowPosition,
   projectCancelledRows,
 } from "../../src/store/message-rows.js";
-import { countResumeAnchor } from "../../src/loop/resume-manager.js";
+import { countResumeAnchor, roundZeroSeedMessages } from "../../src/loop/resume-manager.js";
 import { validateMessages } from "../../src/messages/rounds.js";
 import { collectRoundMessagesInRange, createBuiltinRecallTools } from "../../src/tools/recall.js";
 
@@ -317,4 +317,66 @@ test("#1013 判据6：collectRoundMessagesInRange 排除撤回正文；evidenceR
   const result = JSON.parse(await executeTool({ name: "recall_read", input: { evidenceRef: ref } }));
   assert.equal(result.reasonCode, "retracted", "evidenceRef 给 retracted 专门原因码");
   assert.ok(!JSON.stringify(result).includes("not_folded") && !/台账里没有这个 ref/.test(result.reason ?? ""), "不得冒充 not_folded / 通用找不到");
+});
+
+// ── 判据 8（验收评审必修①）：快路径的结清也要先投影撤回标记 ──────────────────────
+/**
+ * 把内存 store 包成「实现了 #157 两根点查探针」的宿主 store：`appendUserTurn` 会走快路径，
+ * 账本行只能来自 `loadRawRows`（**原始行**，撤回标记还没投到目标行上）。
+ */
+function fastPathStore(inner) {
+  return {
+    appendRound: (key, record) => inner.appendRound(key, record),
+    load: (key) => inner.load(key),
+    loadRawRows: (key) => inner.loadRawRows(key),
+    async loadByDedupKey(key, dedupKey) {
+      const rows = await inner.loadRawRows(key);
+      return rows.find((row) => (row?.dedupKey ?? row?.roundKey) === dedupKey) ?? null;
+    },
+    async loadMaxRound(key) {
+      const rows = await inner.loadRawRows(key);
+      return Math.max(0, ...rows.map((row) => (Number.isSafeInteger(row?.round) ? row.round : 0)));
+    },
+  };
+}
+
+test("#1013 判据8：快路径（loadRawRows）结清悬空 tool_use 前先投影撤回标记", async () => {
+  const store = fastPathStore(createMemoryTranscriptStore());
+  const toolUse = (id) => ({ type: "tool_use", id, name: "work", input: {} });
+  await store.appendRound(KEY, {
+    round: 0,
+    kind: "message",
+    seq: 0,
+    dedupKey: `${KEY}:msg:0:0`,
+    messages: [{ role: "assistant", content: [toolUse("tu1")] }],
+  });
+  await store.appendRound(KEY, hostInput("m1", "甲", 0));
+  assert.equal((await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: TS })).status, "cancelled");
+
+  const appended = await appendUserTurn(store, { key: KEY, text: "乙", messageId: "m2" });
+  assert.ok(appended.unsettledToolUses, "快路径同样要把悬空判出来（撤回行不是尾行）");
+  assert.equal(appended.unsettledToolUses.status, "settled", "悬空必须结清，不能因为撤回行挡在尾行就判 clean");
+
+  const shape = foldLedgerMessages(await store.load(KEY))
+    .map((entry) => `${entry.message.role}[${(Array.isArray(entry.message.content) ? entry.message.content : []).map((b) => b?.type).join(",")}]`);
+  assert.deepEqual(shape, ["assistant[tool_use]", "user[tool_result]", "user[text]"], "出网序不得是 assistant[TU]→user[text]");
+});
+
+// ── 判据 9（验收评审必修②）：taskBriefSource 的 round-0 种子不含被撤回的行 ──────
+test("#1013 判据9：taskBriefSource 的 round-0 种子排除被撤回的行", async () => {
+  const store = createMemoryTranscriptStore();
+  await appendUserTurn(store, { key: KEY, text: "甲", messageId: "m1", ts: TS });
+  await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: TS });
+  await appendUserTurn(store, { key: KEY, text: "乙", messageId: "m2", ts: TS });
+
+  const seeds = roundZeroSeedMessages(await store.load(KEY));
+  assert.equal(seeds.length, 1, "round-0 只剩未撤回的那条");
+  assert.match(JSON.stringify(seeds), /乙/);
+  assert.doesNotMatch(JSON.stringify(seeds), /甲/, "被撤回的正文不得从 taskBriefSource 这条旁路回到 judge 眼前");
+
+  // 对照：同一形状但不撤回 ⇒ 两条都在（证明是撤回改变了它，不是种子口径变了）。
+  const control = createMemoryTranscriptStore();
+  await appendUserTurn(control, { key: KEY, text: "甲", messageId: "m1", ts: TS });
+  await appendUserTurn(control, { key: KEY, text: "乙", messageId: "m2", ts: TS });
+  assert.equal(roundZeroSeedMessages(await control.load(KEY)).length, 2);
 });
