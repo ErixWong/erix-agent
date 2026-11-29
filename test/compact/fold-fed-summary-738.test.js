@@ -44,6 +44,7 @@ import assert from "node:assert/strict";
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { HISTORY_BLOCK_PREFIX } from "../../src/compact/history-block.js";
 import {
   FOLDED_SUMMARY_FED_TEXT_KEY,
   FOLD_SUMMARY_RECORD_FIELD,
@@ -285,9 +286,16 @@ test("#738-C 端到端：续跑回填的首块逐字等于当年 fed 的那一�
   const head = resumed.mainRequests[0].messages[0];
   assert.equal(head.role, "user", "前置：续跑上下文首条必须还是那条 head user 消息（不新造消息）");
   const headBlocks = blocksOf(head);
+  // issue #1012 ①：续跑注入的块现在带循环身份前缀（那块的所有权交给前缀）。回填仍**逐字**
+  // 回放 fed 串，只是前面加那一层身份头（已有前缀不重复拼）。所以「逐字」现在 = `前缀 + fed 串`
+  //（去重拼一次），与 `resume-manager.js` 的 `resumeSummaryText` 逐字同口径。
+  const fedText = String(covering[FOLDED_SUMMARY_FED_TEXT_KEY]);
+  const expectedHead = fedText.startsWith(HISTORY_BLOCK_PREFIX)
+    ? fedText
+    : `${HISTORY_BLOCK_PREFIX}\n${fedText}`;
   assert.equal(Buffer.compare(
     Buffer.from(String(headBlocks[0]), "utf8"),
-    Buffer.from(covering[FOLDED_SUMMARY_FED_TEXT_KEY], "utf8"),
+    Buffer.from(expectedHead, "utf8"),
   ), 0, `回填必须逐字（实测块首 ${JSON.stringify(String(headBlocks[0]).slice(0, 46))}）`);
   assert.notEqual(headBlocks[0], covering.summary,
     "旧路径在这里回填的是 `.summary`（摘要器原文）——本条用例在改前就是红的");

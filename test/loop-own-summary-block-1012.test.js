@@ -16,6 +16,8 @@ import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.j
 import { CANNOT_FIT_NOTE } from "../src/compact/history-render.js";
 import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
+import { restoreResume } from "../src/loop/resume-manager.js";
+import { buildFoldedFacts, FOLDED_FACTS_RECORD_FIELD } from "../src/compact/fold-summary-journal.js";
 import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 
@@ -154,19 +156,26 @@ function foldRangesOf(rows) {
 }
 
 /** 机械兜底那一发**跑过**的痕迹（`foldedFacts.degradeReason`）。 */
-function mechanicalFallbackRan(rows) {
-  return rows.some((row) => (
-    row?.foldedFacts?.degradeReason === "budget_fallback_mechanical"
+/**
+ * issue #1012 ③：机械兵底（预算层的 `sliding-window` 兵底）**真的干活**的直接证据 =
+ * `compactionStats` 里有一条 `layers.slidingWindow.triggered > 0`。不再用 `foldedFacts.degradeReason`
+ * 间接推（那个标记只在兵底真折了轮时才设；兵底分支跑了却折 0 轮仍会被旧判据当作“没跑”放过）。
+ * 真值来源：`orchestrator.js` 里 `observeCompactionLayer(layers, "slidingWindow")` 只在
+ * `fallback.foldedRounds > 0` 时才 increment。
+ */
+function fallbackFolded(result) {
+  return (result?.compactionStats ?? []).some((stat) => (
+    (stat?.layers?.slidingWindow?.triggered ?? 0) > 0
   ));
 }
 
 // ─── 格 1：策略折完已经装得下（不触发机械兜底）⇒ 前缀块仍然恰好一块 ──────────────
 test("#1012-1 策略折完已装得下（机械兜底没跑）⇒ 前缀块恰好一块且覆盖到本次折的 to", async () => {
-  const { provider, rows } = await runFold({ budgetTokens: 3000, rounds: 16, keepRounds: 1 });
+  const { provider, rows, result } = await runFold({ budgetTokens: 3000, rounds: 16, keepRounds: 1 });
   const ranges = foldRangesOf(rows);
   assert.ok(ranges.length >= 1, `必须至少折一次，实测行：${JSON.stringify(rows.map((r) => r.foldedRoundRange))}`);
   assert.equal(
-    mechanicalFallbackRan(rows),
+    fallbackFolded(result),
     false,
     "本格的**前提**是机械兜底没跑（策略折完就装得下）——否则测的就不是唯一插入点，而是兜底分支",
   );
@@ -311,3 +320,184 @@ test("#1012-7 无窗口元数据 ⇒ 不接管：无前缀块，退回今天的�
   );
 });
 
+
+// ─── 格 8（issue #1012 ①）：续跑注入的块**也带前缀**，删掉 ownsHistoryBlock 后无条件注入 ────────
+// 判据现场：「折过 → 续跑 → 续跑这一轮不触发压缩」。续跑裁掉已折历史并注入快照；这一轮没有
+// 新的折叠 ⇒ 循环那个唯一插入点不会跑 ⇒ 注入的块必须**原样留着**（这一轮的真相就是这份快照）。
+// 关键回归：旧 `ownsHistoryBlock`（元数据在场 ⇒ 假设插入点必运行）会**不注入** ⇒ 上下文丢掉头部
+// 摘要。新做法把所有权交给前缀：注入的块带 `HISTORY_BLOCK_PREFIX`，且只有一块。
+// 用直接 `restoreResume(ctx)` 夹具（不依赖 run-state 持久化，裁切与注入完全由 records 驱动）。
+function resumeHarness(records) {
+  const store = createMemoryTranscriptStore();
+  const rows = records.map((record) => ({ ...record, runId: "own-1012-8" }));
+  store.load = async () => rows.map((record) => ({ ...record }));
+  const ctx = {
+    runId: "own-1012-8",
+    store,
+    persistenceRequired: true,
+    resume: true,
+    markRunState: async () => undefined,
+    setRunStateDirty: () => undefined,
+    messages: [],
+    messageRounds: new Map(),
+    messageSeqByRound: new Map(),
+    toolStats: new Map(),
+    persistedTranscriptLength: 0,
+    governorState: { errorSeen: {}, runningLog: [], l0Facts: [], historyLimit: 50 },
+    restoreErrorSeen: () => {},
+    addGovernorHistory: () => undefined,
+    resumeUnpersistedToolResults: [],
+    resumePendingTools: [],
+    recordFileWrites: () => undefined,
+    trimFilesWritten: () => undefined,
+    persist: async () => true,
+    fail: (error) => { throw error; },
+  };
+  return ctx;
+}
+
+function textsOfMessages(messages) {
+  const out = [];
+  for (const message of messages) {
+    const content = typeof message?.content === "string"
+      ? [{ type: "text", text: message.content }]
+      : (Array.isArray(message?.content) ? message.content : []);
+    for (const block of content) {
+      if (block?.type === "text" && typeof block.text === "string") out.push(block.text);
+    }
+  }
+  return out;
+}
+
+test("#1012-8 续跑裁掉已折历史但这一轮不触发压缩 ⇒ 上下文仍有且仅有一块带前缀摘要（删掉 ownsHistoryBlock 的回归）", async () => {
+  const fact = buildFoldedFacts({
+    text: "【历史层】第 1–3 轮被折叠：改了 X，跑了 Y。",
+    source: "strategy",
+    strategy: "sliding-window",
+    roundRange: { from: 1, to: 3 },
+    rounds: 3,
+  });
+  assert.ok(fact && typeof fact.text === "string", "夹具的折叠事实必须是真的平铺对象");
+
+  const head = { role: "user", content: [{ type: "text", text: "开始任务 TASKHEAD_1012" }] };
+  const m1 = { role: "user", content: [{ type: "text", text: "R1 body AAAA" }] };
+  const m2 = { role: "user", content: [{ type: "text", text: "R2 body BBBB" }] };
+  const m3 = { role: "user", content: [{ type: "text", text: "R3 body CCCC" }] };
+
+  const ctx = resumeHarness([
+    { round: 0, roundKey: "r0", messages: [head] },
+    { round: 1, roundKey: "r1", messages: [m1] },
+    { round: 2, roundKey: "r2", messages: [m2] },
+    { round: 3, roundKey: "r3", messages: [m3], foldedRoundRange: { from: 1, to: 3 }, [FOLDED_FACTS_RECORD_FIELD]: fact },
+  ]);
+  // 续跑上下文 = 完整账本；水位线由 records 的 foldedRoundRange.to 自算（restoreResume L730）。
+  ctx.messages = [head, m1, m2, m3];
+  ctx.messageRounds.set(head, 0);
+  ctx.messageRounds.set(m1, 1);
+  ctx.messageRounds.set(m2, 2);
+  ctx.messageRounds.set(m3, 3);
+
+  await restoreResume(ctx);
+
+  const texts = textsOfMessages(ctx.messages);
+  const prefixBlocks = texts.filter((text) => text.startsWith(HISTORY_BLOCK_PREFIX));
+  assert.equal(
+    prefixBlocks.length,
+    1,
+    `续跑注入的摘要块必须带前缀且只有一块（旧 ownsHistoryBlock 有元数据时不注入 ⇒ 0 块是回归；`
+    + `重复拼前缀 ⇒ 2 块也是回归）。实测块数=${prefixBlocks.length}，全部块：${JSON.stringify(texts)}`,
+  );
+  assert.ok(
+    prefixBlocks[0].includes("第 1–3 轮被折叠"),
+    `那块必须是这一折的替代物正文，实测：${JSON.stringify(prefixBlocks[0])}`,
+  );
+  // 已折的轮正文被裁走（水位线以下的 m1/m2/m3 不再原样在场）。
+  assert.ok(
+    !texts.some((text) => text === "R2 body BBBB"),
+    "已折轮正文不得留在续跑上下文里（证明裁切确实发生了，块不是凭空多出来的）",
+  );
+});
+
+// ─── 格 9（issue #1012 ②）：插入块后两个预算估算按最终消息统一重算 ────────────────────────
+// 判据：造「插入后总估算变化」的现场 ⇒ `compactionStats` 末项里 `apiInputAfter` 与最终
+// `compactedMessages`（即 `tokensAfter`）按既有 `projectedApiInputTokens` 口径**自洽**：
+//   apiInputAfter === projectedApiInputTokens(apiInputBefore, apiEstimateBefore, tokensAfter)。
+// 旧代码：插入块后只补 tokensAfter、apiTokensAfter 停在剥块前 ⇒ 等式不成立（漏报 API 超限的根因）。
+test("#1012-9 插入块改变总估算 ⇒ 定稿后 apiTokensAfter 与最终 compactedMessages 估算一致（重算不变量）", async () => {
+  // 带 usage 的 fake provider：input_tokens 让 latestApiInputTokens 有限（apiTokensAfter 才成数）。
+  const rounds = 10;
+  const steps = [];
+  for (let index = 0; index < rounds; index += 1) {
+    steps.push({
+      content: [{
+        type: "tool_use",
+        id: `tu_${index + 1}`,
+        name: "echo",
+        input: { text: `R${index + 1}_` + "x".repeat(900) },
+      }],
+      stopReason: "tool_use",
+      usage: { input_tokens: 1200, output_tokens: 40 },
+    });
+  }
+  steps.push({ content: [{ type: "text", text: "收尾结论" }], stopReason: "end_turn" });
+
+  const runId = `own-1012-9-${Math.random().toString(36).slice(2, 10)}`;
+  const store = createMemoryTranscriptStore();
+  const provider = createFakeProvider(steps);
+  const events = [];
+  const result = await runDirect({
+    seed: "开始任务 TASKBRIEF_1012",
+    provider,
+    store,
+    runId,
+    tools: TOOLS,
+    executeTool: async (call) => `ECHO:${String(call?.input?.text ?? "").slice(0, 40)}`,
+    completion: false,
+    maxRounds: rounds + 6,
+    wrapup: false,
+    stallDetection: false,
+    config: {
+      run: { maxRounds: rounds + 6 },
+      input: {},
+      folding: { context: { budgetTokens: 2600, keepRounds: 1 } },
+      metadata: { modelMetadata: { contextWindowTokens: 100000, maxOutputTokens: 1024 } },
+    },
+    capabilities: {
+      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
+      hooks: { onEvent: (/** @type {any} */ event) => { events.push(event); } },
+    },
+  });
+
+  // 必须真的折过（否则没有插入块可验）。
+  assert.ok(
+    (result?.compactionStats ?? []).some((stat) => stat?.compacted === true),
+    `必须真的折过，实测 compactionStats=${JSON.stringify(result?.compactionStats)}`,
+  );
+  // 必须有一发把块插进去了（否则「插入后总估算变化」这个现场没造出来）。
+  assert.ok(
+    countPrefixBlocks(lastMainRequest(provider)) >= 1,
+    `必须真的插入了带前缀的历史块，实测前缀块数=${countPrefixBlocks(lastMainRequest(provider))}`,
+  );
+
+  // 读定稿时发的 `history_block_budget` 诊断事件：每个都该自洽。这条不变量只在
+  // 「插入块后 apiTokensAfter 按最终 compactedMessages 重算」时成立；旧代码里
+  // apiTokensAfter 停在剥块前 ⇒ 事件里的 apiInputAfter 与同定稿的 tokensAfter 不自洽。
+  const budgetEvents = events.filter((event) => (
+    event?.type === "history_block_budget" && Number.isFinite(event?.fields?.apiInputAfter)
+  ));
+  assert.ok(
+    budgetEvents.length >= 1,
+    `必须至少一条 history_block_budget 诊断事件（否则现场没造出来；无 usage 不会发，本用例已喂 usage），` 
+    + `实测事件类型：${JSON.stringify([...new Set(events.map((e) => e?.type))])}`,
+  );
+  const projected = await import("../src/loop/budget.js").then((m) => m.projectedApiInputTokens);
+  for (const event of budgetEvents) {
+    const f = event.fields;
+    assert.equal(
+      f.apiInputAfter,
+      projected(f.apiInputBefore, f.apiEstimateBefore, f.tokensAfter),
+      `apiInputAfter 必须 === projectedApiInputTokens(apiInputBefore, apiEstimateBefore, tokensAfter)：` 
+      + `否则说明插入块后 apiTokensAfter 没按最终 compactedMessages 重算。实测：${JSON.stringify(f)}`,
+    );
+  }
+});

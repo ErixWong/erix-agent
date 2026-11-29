@@ -10,6 +10,7 @@ import { planResumeNotice } from "./resume-notice.js";
 import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
 import { injectFoldSummaryIntoHead, planFoldedHistoryTrim } from "../compact/resume-fold-trim.js";
+import { HISTORY_BLOCK_PREFIX } from "../compact/history-block.js";
 import { validateRunState } from "../run-state.js";
 // issue #437（copilot 复审 P1）：逐轮输出账的窗口常量——与写侧（`run-state.js` 的
 // `normalizeRoundOutputTokens`）同一个口径，不另写一个 32。
@@ -997,17 +998,17 @@ export async function restoreResume(ctx) {
       });
       if (foldTrim.applied) {
         const keptMessages = foldTrim.messages.map((entry) => entry.message);
-        // issue #1012 ④：**运行时接管那块时不再注入旧块快照**。摘要块的所有权现在在循环手上：
-        // 它在「折叠层定稿后、安全层之前」那个唯一插入点按「账本 + 本次折」**重渲染**。
-        // 注回来没用且有害：那是崩溃前的旧字节，而它既不带循环的前缀也不带策略的 marker——
-        // 唯一插入点按身份摘不到它，结果是「旧快照 + 新渲染块」两份同时在场。
-        // 结论（本条要给的那一个）：**不是无条件删掉**。注入只在运行时**不会**接管时保留——
-        // 渲染器需要窗口元数据才能算 `B`，元数据缺席时运行时会退回今天的机械整块摘要，这里
-        // 不注入就等于续跑直接丢掉头部摘要（#462 的回归）。轮号搬运与「长度是否相等」那两条
-        // 分支不因此改变：不注入时 `trimmedMessages === keptMessages`，逐条对齐那条照旧成立。
-        const trimmedMessages = ctx.ownsHistoryBlock === true
-          ? keptMessages
-          : injectFoldSummaryIntoHead(keptMessages, foldTrim.summaryText);
+        // issue #1012 ①：resume 注入的块**也带循环前缀** `HISTORY_BLOCK_PREFIX`，于是那块的所有权
+        // 交给前缀（身份），不再靠运行时猜「那个唯一插入点这轮会不会跑」：
+        //   · 插入点运行 ⇒ 它按前缀把这块摘掉、换成分层重渲染（正确）；
+        //   · 插入点不运行（这一轮没再触发压缩）⇒ 它原样留着，而这一轮没有新折叠、快照就是当前真相（也正确）。
+        // 旧 `ownsHistoryBlock` 判据（元数据在场 ⇒ 假设插入点必运行）删掉：元数据在场 ≠ 插入点必然运行——
+        // 续跑裁掉已折历史但这一轮没再压 ⇒ 不注入就丢了头部摘要（正是被拦下的回归）。恢复因此**无条件**注入。
+        // 前缀只拼一次：账本那格 `fedSummaryText` 可能已含前缀，重复拼会叠出两块开头。
+        const resumeSummaryText = foldTrim.summaryText.startsWith(HISTORY_BLOCK_PREFIX)
+          ? foldTrim.summaryText
+          : `${HISTORY_BLOCK_PREFIX}\n${foldTrim.summaryText}`;
+        const trimmedMessages = injectFoldSummaryIntoHead(keptMessages, resumeSummaryText);
         // 轮号表按**对象身份**查（`orchestrator.js#roundNumbersForMessages`），而注入会换掉那条
         // head 消息的对象（或插一条新的）⇒ 必须把轮号一并搬过去，否则那条 seed 任务的轮号会从
         // 0 掉进兜底分支，把已折区间重新数进轮号。

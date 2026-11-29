@@ -5278,6 +5278,7 @@ T1 承诺的双写期到一个 minor 为止，本刀就是结束它的那一刀�
 | `run_outcome` | `fact` | 不可删 | 终局的 run 级汇总记录（`runOutcomeRecord()`，append-only，跟在 `markRunState` **之后**），宿主按 `runId` 把它与 judge 记录 join。 |
 | `judge` | `fact` | 不可删 | `onJudge` 通道的那条决策记录。它**不是** `LoopEvent` 的一格 —— 那条记录里根本没有 `type` 字段（`emitJudge` 铺的是 `{ ...correlation, ...info }`）—— 所以档位按「宿主拿它入库时用的通道名」登记。 |
 | `resume_journal_skipped` | `fact` | 不可删 | 一个持久化决定：日志被跳过了。事件本身就是记录。 |
+| `history_block_budget` | `fact` | 不可删 | issue #1012 ②：插入/刷新分层历史块后，引擎对**最终** `compactedMessages` 统一重算两个预算估算（`tokensAfter` 与同源的 `apiInputAfter`）。这是压缩点与安全层之间、安全层**实际拿来判定**的那对数——内存态的 `compaction_budget` stat 由 `buildCompactionStats` 按它自己的口径另算，与本事件不同源；这条事件是「安全层当时用的是最终消息的估算、不是插块前的旧值」的唯一 durable 副本。 |
 | `resume_input_dropped` | `fact` | 不可删 | 续跑**真的从账本重建了对话**，而调用方递了 `initialUserMessage` / `initialMessages`（它们不被读）。事件用 `fields[]` 点名被丢掉的字段（**只记字段名，不存文本**）；没有别处记录这一轮被丢，这是唯一一条痕迹。要喂新一轮请用 `appendUserTurn`。 |
 | `continuity_written` | `fact` | 不可删 | 接力写盘落了 —— 哪一条接力可回读，只这里有记录。 |
 | `continuity_write_failed` | `fact` | 不可删 | 接力写盘失败了而 run 仍然成功 —— 除了它没有别的东西能说明这件事。 |

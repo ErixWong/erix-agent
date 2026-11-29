@@ -507,12 +507,21 @@ function mergeFoldedRoundRanges(first, second) {
  * "the additive table is a subset of the union" does not imply "the emitters are a subset".
  *
  * @typedef {object} LoopEvent
- * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"compaction_strategy_fallback"|"board_rejected"|"continuity_injection_skipped"|"continuity_written"|"continuity_write_failed"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"run_outcome"} type
+ * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"compaction_strategy_fallback"|"board_rejected"|"continuity_injection_skipped"|"continuity_written"|"continuity_write_failed"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
  * @property {number} [round]
  * @property {string[]} [fields] issue #261127-17（additive）：`resume_input_dropped` 专用——这次续跑
  *   被丢掉的调用方输入字段名（`initialUserMessage` / `initialMessages`）。续跑只认账本，这些字段本来
  *   就不进上下文；本事件只是把「一声不响地丢」变成可观测。其它事件不带这个键。
  * @property {number} [attempt] 1-based provider attempt within the round.
+ * @property {number} [apiInputBefore] issue #1012 ②（additive）：`history_block_budget` 专用——插入/刷新
+ *   分层历史块**之前**的原 API 输入 token（`apiInputTokens`，未估算时的原值）。只在有限时写键；其余事件不写。
+ * @property {number} [apiEstimateBefore] issue #1012 ②（additive）：`history_block_budget` 专用——插入**前**
+ *   引擎对「将被发给 API 的那些消息」的估算（`apiEstimateBefore`）；与 `projectedApiInputTokens` 同源。
+ * @property {number} [apiInputAfter] issue #1012 ②（additive）：`history_block_budget` 专用——块定稿后
+ *   重算的 API 输入投影（`projectedApiInputTokens(apiInputBefore, apiEstimateBefore, tokensAfter)`），
+ *   与下面的 `tokensAfter` 同源于最终 `compactedMessages`（格 9 钉这条自洽）。
+ * @property {number} [tokensAfter] issue #1012 ②（additive）：`history_block_budget` 专用——对最终
+ *   `compactedMessages` 的统一引擎估算（`estimateMessageTokens`），与 `apiInputAfter` 同一口径同一时刻。
  * @property {number} [maxAttempts] Retry count plus the initial attempt.
  * @property {object} [usage] Provider usage reported after a successful call.
  * @property {object} [toolUse] Completed canonical tool_use block.
@@ -2482,11 +2491,8 @@ export async function runToolLoop(options) {
     persistenceRequired,
     runId,
     archivedOutputs,
-    // issue #1012 ④：本次 run 的运行时**会**接管摘要块（窗口元数据在场 ⇒ 渲染器有 `B` 可算，
-    // 那个唯一插入点会按「账本 + 本次折」重渲染）⇒ 续跑侧不必再把旧块快照注回头部。
-    // 元数据缺席 ⇒ 这里是 `false`，续跑照旧注入（运行时那一发不会跑，不注入就是丢摘要）。
-    ownsHistoryBlock: Number.isFinite(metadata?.contextWindowTokens)
-      && /** @type {number} */ (metadata?.contextWindowTokens) > 0,
+    // issue #1012 ①：续跑侧现在**无条件**注入历史块（带 `HISTORY_BLOCK_PREFIX`，见 resume-manager
+    // 的注入点）——那块的所有权交给前缀身份，不再传 `ownsHistoryBlock` 去猜「唯一插入点这轮会不会跑」。
     // issue #78 验收修正：resume 消费可选能力（loadRunState）缺失时走与 persist 守卫同一的单条去重诊断通道。
     notifyCapabilitySkipped,
     // issue #326（wo-C）：恢复时把**已入账的折叠摘要**灌回引擎的复用账本 ⇒ 同一折叠输入不再调摘要器。
@@ -5048,9 +5054,31 @@ export async function runToolLoop(options) {
               content: [{ type: "text", text: blockText }],
             });
             compactedMessages = withBlock;
-            tokensAfter = estimateMessageTokens(compactedMessages);
           }
         }
+      }
+      // issue #1012 ②：唯一插入点已把 `compactedMessages` 定稿（可能插了块、也可能剥掉旧块后没插）。
+      //   两个预算估算按**最终**那份消息统一重算——不在两处各算一半：插在分支里只补 `tokensAfter`
+      //   会漏 `apiTokensAfter`；剥块后不插时 `tokensAfter` 又停在剥块前的旧值。两者都会让下面的
+      //   安全层判定漏报 API 超限、或按旧估算多裁一刀。口径与首次计算（`projectedApiInputTokens(
+      //   apiInputTokens, apiEstimateBefore, tokensAfter)`）逐字一致。
+      tokensAfter = estimateMessageTokens(compactedMessages);
+      apiTokensAfter = projectedApiInputTokens(apiInputTokens, apiEstimateBefore, tokensAfter);
+      // issue #1012 ②：留一条独立诊断事件（故意不进 compactionStats 形状，以免动既有的精确断言
+      //   与「内存态 == run-state」的 deepEqual）：定稿那一刻安全层真正读到的两个预算估算 + 定稿
+      //   消息的本地估算。三者应自洽：apiInputAfter === projectedApiInputTokens(apiInputBefore,
+      //   apiEstimateBefore, tokensAfter)。只在 apiTokensAfter 有限时发（无 usage ⇒ undefined ⇒ 不发）。
+      if (Number.isFinite(apiTokensAfter)) {
+        emitEvent({
+          type: "history_block_budget",
+          round,
+          fields: {
+            apiInputBefore: apiInputTokens,
+            apiEstimateBefore,
+            apiInputAfter: apiTokensAfter,
+            tokensAfter,
+          },
+        });
       }
       const fedSummaryPin = pinFedSummaryBlock({
         // issue #1012（⑤）：候选 = **这次真正插入的那块**（含前缀）；没插 ⇒ 退回策略那份。
