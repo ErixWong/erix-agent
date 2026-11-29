@@ -1,0 +1,203 @@
+// issue #1013（撤回语义）M1 判据：helper + 读侧投影 + 两个 fold 函数。
+// 覆盖判据 2 / 3 / 4 / 7（工单主判据 1、悬空 tool_use 判据 5、recall 判据 6 留 M2）。
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { createMemoryTranscriptStore } from "../../src/store/memory.js";
+import { appendUserTurn } from "../../src/store/append-user-turn.js";
+import { cancelUserTurn, CANCEL_ROW_KIND as CANCEL_KIND_HELPER } from "../../src/store/cancel-user-turn.js";
+import {
+  CANCEL_ROW_KIND as CANCEL_KIND_ROWS,
+  MESSAGE_ROW_KIND,
+  foldLedgerMessages,
+  foldMessageRows,
+  projectCancelledRows,
+} from "../../src/store/message-rows.js";
+
+const KEY = "r1";
+const TS = "2026-01-01T00:00:00.000Z";
+const text = (t) => ({ type: "text", text: t });
+const msg = (role, t) => ({ role, content: [text(t)] });
+
+/** 宿主预写 user 行（与 appendUserTurn 落盘形状一致：无 `kind`、单条 user 正文、`<key>:input:<id>`）。 */
+const hostInput = (messageId, t, round = 0) => ({
+  round,
+  dedupKey: `${KEY}:input:${String(messageId)}`,
+  messages: [msg("user", t)],
+});
+
+/** 取消标记行（写侧 helper 追加的形状）。 */
+const cancelMarker = (messageId, round = 0) => ({
+  round,
+  messages: [],
+  kind: "cancel",
+  dedupKey: `${KEY}:cancel:${String(messageId)}`,
+  targetKey: `${KEY}:input:${String(messageId)}`,
+  ts: TS,
+});
+
+/** 引擎轮载体行。 */
+const engineRound = (round, messages = []) => ({
+  round,
+  dedupKey: `${KEY}:engine:round:${String(round)}`,
+  roundKey: `${KEY}:round:${String(round)}`,
+  messages,
+});
+
+/** `load()` 返回原始行（不折叠、不投影）的极简 store：让标记在 load 里可见，专供幂等判据 4。 */
+function rawStore() {
+  const rows = [];
+  const keyOf = (record) => record?.dedupKey ?? record?.roundKey;
+  return {
+    rows,
+    async appendRound(_runId, record) {
+      if (!Number.isSafeInteger(record?.round)) throw new TypeError("rawStore: unsafe round");
+      if (rows.some((item) => keyOf(item) === keyOf(record))) return; // 同键同 payload 幂等跳过
+      rows.push(structuredClone(record));
+    },
+    async load() { return rows.map((item) => structuredClone(item)); },
+  };
+}
+
+const countMessagesWithText = (messages, needle) => messages
+  .flatMap((message) => (Array.isArray(message?.content) ? message.content : []))
+  .filter((block) => block?.type === "text" && typeof block.text === "string" && block.text.includes(needle))
+  .length;
+
+// ── 契约字面量一致：两份 CANCEL_ROW_KIND 必须同值 ──────────────────────────────
+test("#1013 CANCEL_ROW_KIND 两处导出同值（各自声明、不互相 import）", () => {
+  assert.equal(CANCEL_KIND_HELPER, "cancel");
+  assert.equal(CANCEL_KIND_ROWS, "cancel");
+  assert.equal(CANCEL_KIND_HELPER, CANCEL_KIND_ROWS);
+});
+
+// ── 判据 2：load() 里 A 仍带 cancelled、无 kind:cancel；loadRawRows() 标记可见 ──
+test("#1013 判据2：load() 投影出 cancelled、吃掉标记行；loadRawRows() 标记可见", async () => {
+  const store = createMemoryTranscriptStore();
+  const appended = await appendUserTurn(store, { key: KEY, text: "甲消息", messageId: "m1" });
+  assert.equal(appended.written, true);
+
+  const result = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: TS });
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.written, true);
+  assert.equal(result.round, 0);
+  assert.equal(result.dedupKey, `${KEY}:cancel:m1`);
+
+  const loaded = await store.load(KEY);
+  const aRow = loaded.find((record) => record.dedupKey === `${KEY}:input:m1`);
+  assert.ok(aRow, "load() 仍交出 A 行（账本仍是账本）");
+  assert.equal(aRow.cancelled, true, "load() 里 A 带 cancelled: true");
+  assert.equal(loaded.some((record) => record.kind === "cancel"), false, "load() 里无 kind:cancel");
+
+  const raw = await store.loadRawRows(KEY);
+  const markers = raw.filter((record) => record.kind === "cancel");
+  assert.equal(markers.length, 1, "loadRawRows() 里标记行可见");
+  assert.equal(markers[0].targetKey, `${KEY}:input:m1`);
+  const rawA = raw.find((record) => record.dedupKey === `${KEY}:input:m1`);
+  assert.equal("cancelled" in rawA, false, "raw A 未被改写（cancelled 只是读侧投影字段）");
+});
+
+// ── 判据 3：未取消账本逐字不变（同一引用 + 无 cancelled 键 / 无 kind:cancel）─────
+test("#1013 判据3：无标记账本 foldMessageRows 返回同一引用、load/loadRawRows 无 cancelled", async () => {
+  const rows = [hostInput("m1", "甲"), hostInput("m2", "乙", 1)];
+  assert.strictEqual(projectCancelledRows(rows), rows, "projectCancelledRows 空集返回入参同一引用");
+  assert.strictEqual(foldMessageRows(rows), rows, "foldMessageRows 未取消账本返回同一引用");
+
+  const store = createMemoryTranscriptStore();
+  await appendUserTurn(store, { key: KEY, text: "甲", messageId: "m1" });
+  await appendUserTurn(store, { key: KEY, text: "乙", messageId: "m2", round: 1 });
+  for (const snapshot of [await store.load(KEY), await store.loadRawRows(KEY)]) {
+    assert.equal(snapshot.some((record) => "cancelled" in record), false);
+    assert.equal(snapshot.some((record) => record.kind === "cancel"), false);
+  }
+});
+
+// ── 判据 4：连调两次 → 第二次 already_cancelled、账本只一条标记行 ────────────────
+test("#1013 判据4：幂等——第二次 already_cancelled、written:false、账本只一条标记行", async () => {
+  const store = rawStore();
+  await appendUserTurn(store, { key: KEY, text: "甲", messageId: "m1" });
+
+  const first = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: TS });
+  assert.equal(first.status, "cancelled");
+  assert.equal(first.written, true);
+
+  const second = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: "2026-02-02T00:00:00.000Z" });
+  assert.equal(second.status, "already_cancelled");
+  assert.equal(second.written, false);
+  assert.equal(second.record.kind, "cancel");
+
+  const markers = store.rows.filter((record) => record.kind === "cancel");
+  assert.equal(markers.length, 1, "账本里只有一条标记行");
+});
+
+// ── 判据 7：含 kind:cancel 的账本喂三方不炸、正文不翻倍、二次调用同引用 ──────────
+test("#1013 判据7：含 cancel 标记的账本喂 fold 三方不炸、正文不翻倍、二次调用同引用", () => {
+  const rows = [hostInput("m1", "甲"), cancelMarker("m1")];
+
+  const folded = foldMessageRows(rows);
+  assert.equal(folded.length, 1, "标记行被吃掉、只剩 A");
+  assert.equal(folded[0].cancelled, true);
+  assert.equal(folded.some((record) => record.kind === "cancel"), false);
+  assert.equal(countMessagesWithText(folded.flatMap((record) => record.messages ?? []), "甲"), 1, "正文不翻倍");
+
+  const foldedAgain = foldMessageRows(folded);
+  assert.strictEqual(foldedAgain, folded, "二次调用返回同一引用（幂等）");
+
+  // foldLedgerMessages 返回 `{ message, round }`，且只对**已投影**（带 cancelled）的行做跳过：
+  // 真实管线是 load → foldMessageRows 投影 → foldLedgerMessages，所以这里喂投影后的行、取正文读 `entry.message`。
+  const entries = foldLedgerMessages(folded);
+  assert.equal(countMessagesWithText(entries.map((entry) => entry.message), "甲"), 0, "撤回项不进模型视图");
+
+  // 引擎轮 + 标记：撤回项不进、引擎正文只出现一次。
+  const mixed = [hostInput("m1", "甲"), engineRound(0, [msg("assistant", "回应")]), cancelMarker("m1")];
+  const mixedFolded = foldMessageRows(mixed);
+  assert.equal(countMessagesWithText(mixedFolded.flatMap((record) => record.messages ?? []), "回应"), 1);
+  assert.equal(countMessagesWithText(mixedFolded.flatMap((record) => record.messages ?? []), "甲"), 1);
+  // foldLedgerMessages 接**投影后**的行；它返回 `{ message, round }`，取正文要读 `entry.message`。
+  assert.equal(countMessagesWithText(foldLedgerMessages(mixedFolded).map((entry) => entry.message), "回应"), 1, "引擎回应只出现一次");
+  assert.equal(countMessagesWithText(foldLedgerMessages(mixedFolded).map((entry) => entry.message), "甲"), 0, "撤回项不进模型视图（引擎侧）");
+  // 直接把含 kind:cancel 的原始账本喂进去也不炸（标记行 messages 为空、不该翻倍）。
+  assert.doesNotThrow(() => foldLedgerMessages(mixed));
+});
+
+// ── cancelUserTurn：参数校验 + 拒绝路径（用 rawStore，load 见原始行）─────────────
+test("#1013 cancelUserTurn 参数校验：store / key / messageId 违约抛 TypeError", async () => {
+  const store = rawStore();
+  await assert.rejects(() => cancelUserTurn(null, { key: KEY, messageId: "m1" }), TypeError);
+  await assert.rejects(() => cancelUserTurn({ load() {} }, { key: KEY, messageId: "m1" }), TypeError);
+  await assert.rejects(() => cancelUserTurn(store, { key: "", messageId: "m1" }), TypeError);
+  await assert.rejects(() => cancelUserTurn(store, { key: KEY, messageId: {} }), TypeError);
+});
+
+test("#1013 cancelUserTurn 拒绝：目标不在 / 非 user 轮 / 已被消费", async () => {
+  const absent = rawStore();
+  assert.deepEqual(await cancelUserTurn(absent, { key: KEY, messageId: "m9" }), {
+    status: "refused", reason: "turn_absent",
+  });
+
+  const notUser = rawStore();
+  await notUser.appendRound(KEY, {
+    round: 0, dedupKey: `${KEY}:input:m1`, messages: [msg("assistant", "不是用户轮")],
+  });
+  assert.deepEqual(await cancelUserTurn(notUser, { key: KEY, messageId: "m1" }), {
+    status: "refused", reason: "not_a_user_turn",
+  });
+
+  const consumed = rawStore();
+  await appendUserTurn(consumed, { key: KEY, text: "甲", messageId: "m1" });
+  await consumed.appendRound(KEY, engineRound(0, [msg("assistant", "回应")]));
+  assert.deepEqual(await cancelUserTurn(consumed, { key: KEY, messageId: "m1" }), {
+    status: "refused", reason: "turn_already_consumed",
+  });
+  assert.equal(consumed.rows.filter((record) => record.kind === "cancel").length, 0, "拒撤不写任何行");
+});
+
+test("#1013 cancelUserTurn：目标行 round 非安全整数 → 抛 TypeError", async () => {
+  const store = rawStore();
+  // 直接 push 绕过 stub 自身的 safe-round 守卫：要造的是「账本里已躺了一条坏 round 的目标行」。
+  store.rows.push({ round: 1.5, dedupKey: `${KEY}:input:m1`, messages: [msg("user", "甲")] });
+  await assert.rejects(
+    () => cancelUserTurn(store, { key: KEY, messageId: "m1" }),
+    (error) => error instanceof TypeError && /round/.test(error.message) && /m1/.test(error.message),
+  );
+});
