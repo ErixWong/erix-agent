@@ -52,6 +52,10 @@ import { estimateTokens } from "../tokens.js";
  * @property {HistoryFold[]} [folds] 按 seq 升序
  * @property {string} [board] runs.board 整块；上限由调用方控制，本函数不裁
  * @property {number} contextWindowTokens 用于算 B
+ * @property {number} [budgetTokens] issue #1012（预算口径统一）：调用方给的**上限**，通常是插入点的
+ *   剩余预算（`budgetTokens − tokensBeforeSummary`）。给了 ⇒ `B = min(floor(窗口 × 2.5%), 该值)`，
+ *   **非正数视为 0**（不是「回退窗口口径」：回退会把装不下的块照样渲染出来）。不给 ⇒ 逐字保持
+ *   今天的窗口口径。
  * @property {number} [boardBudgetTokens] 默认 1500，**只用于报告**（layers.board.budgetTokens），不裁 board
  */
 
@@ -183,7 +187,16 @@ export function renderHistoryLayers(input) {
   const board = typeof input.board === "string" ? input.board : "";
   const boardBudgetTokens = input.boardBudgetTokens ?? DEFAULT_BOARD_BUDGET_TOKENS;
 
-  const budgetTokens = Math.floor(input.contextWindowTokens * 0.025);
+  // issue #1012（预算口径统一）：`B` 的上限可以由调用方收窄到「插入点还剩多少预算」，于是渲染器
+  // 与插入点用**同一条口径**——#1018 复审那两条口径不一致的代价：要么绕过闸门把正文挤给安全层，
+  // 要么留下旧块。没给 `budgetTokens` 时逐字保持今天的窗口口径（现有金样不受影响）。
+  const capTokens = Number.isFinite(input.budgetTokens)
+    ? Math.max(0, Math.floor(/** @type {number} */ (input.budgetTokens)))
+    : undefined;
+  const windowBudgetTokens = Math.floor(input.contextWindowTokens * 0.025);
+  const budgetTokens = capTokens === undefined
+    ? windowBudgetTokens
+    : Math.min(windowBudgetTokens, capTokens);
   const detailedBudget = Math.floor(budgetTokens * 0.6);
   const distantBudget = Math.floor(budgetTokens * 0.3);
   const groupedBudget = budgetTokens - detailedBudget - distantBudget;
