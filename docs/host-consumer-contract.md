@@ -3321,6 +3321,54 @@ integer. When a hit record's own `round` is not a safe integer, the helper
 falls back to deriving it from `loadMaxRound`. The built-in file store
 implements neither probe (point queries are meaningless for JSONL).
 
+### Retracting a pre-written user turn (issue #1006)
+
+When the host cancels a run **before the run ever started**, the pre-written user
+turn (`<key>:input:<messageId>`) will never get an assistant reply, so the next
+resume feeds it to the model as a to-do and it gets redone. Retracting it marks that
+ledger row `cancelled` so the assembly side skips it while the ledger keeps the row
+(a ledger is still a ledger). These are the rules that make that safe:
+
+1. **`cancelled` lives only on a ledger row.** A missing key means *not cancelled*;
+   never write `cancelled: false`. Only `cancelled === true` is meaningful, and the
+   engine's read side tests exactly that.
+2. **`cancelled` is a read-side projection field — it must never enter the row
+   payload.** The dedup identity hashes the payload minus `PAYLOAD_VOLATILE_FIELDS`,
+   and `cancelled` is deliberately **not** in that volatile list. If it landed in a
+   payload, replaying the same `dedupKey` after toggling it would raise
+   `TranscriptDedupConflictError` (`dedup_payload_conflict`) — so a host that owns a
+   mutable row surface must project `cancelled` *out of the stored payload*.
+3. **Two equivalent, legitimate writings.** (a) A host with its own writable row
+   surface projects `cancelled: true` onto the row at read time. (b) The built-in
+   store has no in-place update, so it uses `cancelUserTurn(store, { key, messageId,
+   ts })`, which appends **one marker row into the same ledger** (`kind: "cancel"`,
+   `targetKey = <key>:input:<messageId>`) and the read side (`foldMessageRows`) folds
+   that marker back onto the target row as `cancelled: true`. The marker row itself is
+   consumed by the fold and never surfaces in `load()` output.
+4. **Cancelling does not release the `dedupKey`.** The pre-written row stays in the
+   ledger with its `dedupKey`, so to ask the same thing again the host must issue a
+   **new `messageId`**. Re-sending the same `messageId` makes `appendUserTurn` hit its
+   idempotent branch (`written: false`), and the assembly side then skips the
+   cancelled row — the message would **silently disappear**.
+5. **`load()` and `loadRawRows()` must project the same cancellation marks.** A host
+   that owns a mutable row store must set `cancelled` on both read surfaces; filtering
+   only one is forbidden. The built-in store needs nothing here: `load()` folds the
+   marker, `loadRawRows()` shows the raw `kind: "cancel"` marker row as-is, and both
+   are correct because the engine's consumers fold the raw rows before use.
+6. **Only set it when the run never started.** A run that started and *then* was
+   cancelled is the mid-run abandonment contract, not this retract semantics; do not
+   mark those rows `cancelled`.
+7. **Already-folded round summaries are not rewritten.** Retraction only affects the
+   model-side assembly and the recall view; it never edits the ledger or an
+   already-written fold summary (fold input is taken from the assembly result, so an
+   un-folded round's retracted row simply never enters a summary — see the design
+   doc `docs/design/2026-11-27-context-and-fold-shape.md`).
+
+When a host looks a retracted turn up through `recall` / `evidenceRef`, the result is
+`found: false` with **`reasonCode: "retracted"`** — an explicit reason, not the generic
+`not_folded` — so the host can tell "this turn was cancelled" apart from "this round
+was never folded".
+
 ## Persistence failure reporting
 
 Persistence failures are reported through two reliable channels; neither
