@@ -9,7 +9,7 @@ import { runRepl } from "../bin/repl.js";
 import { cancelUserTurn } from "../src/index.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
-import { directError } from "./helpers/run-direct.js";
+import { runDirect } from "./helpers/run-direct.js";
 import { projectCancelledRows } from "../src/store/message-rows.js";
 
 // issue #1013 接线判据：REPL 在「这一轮被用户中断、引擎一个字都没写出」时，必须把那条
@@ -229,15 +229,21 @@ test("#1013 接线契约：真实 runToolLoop 被 abort ⇒ 抛错且 terminatio
   controller.abort();
   const DONE = [{ content: [{ type: "text", text: "never" }], stopReason: "end_turn" }];
 
-  const error = await directError({
-    provider: createFakeProvider(DONE),
-    executeTool: async () => "unused",
-    maxRounds: 1,
-    config: { input: { wrapup: false } },
-    store,
-    runId: SESSION,
-    signal: controller.signal,
-  });
-  assert.ok(error, "abort 必须以抛错收场（引擎 fail() 在 signal.aborted 时 throw annotated）");
-  assert.equal(error?.termination?.reason, "aborted", "终止原因必须是 aborted（接线判据就是它）");
+  await assert.rejects(
+    () => runDirect({
+      provider: createFakeProvider(DONE),
+      executeTool: async () => "unused",
+      maxRounds: 1,
+      config: { input: { wrapup: false } },
+      store,
+      runId: SESSION,
+      signal: controller.signal,
+    }),
+    (error) => {
+      // 引擎 fail() 在 signal.aborted 时 throw annotated（issue #180「abort 仍然抛错」）。
+      assert.equal(error?.termination?.reason, "aborted", "终止原因必须是 aborted（接线判据就是它）");
+      return true;
+    },
+    "abort 必须以抛错收场；若改成正常返回 aborted 结果，撤回分支会静默永不触发",
+  );
 });
