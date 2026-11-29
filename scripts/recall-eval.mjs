@@ -23,7 +23,8 @@
 // 它答错是「找不到」而不是「记不住」，于是 B 组答错时无法归因。点名之后 A 只要看第 2 轮
 // （必答对），B 的第 2 轮被折掉了（必须回账本捞）—— 变量被隔离出来。
 //
-// 两组基线（261128 修）：A = **模型自己的窗口**（`contextWindowTokens`，本机 262144），不再写
+// 两组基线（261129 重新定义）：A = **不折叠**（provider 不带窗口元数据 ⇒ 引擎认为没有预算 ⇒
+// 压缩整条路径不跑，见 `makeMeteredProvider` 的注释），262144），不再写
 // 8_000_000（没有任何模型能吃 8M，那是不存在的基线）；B = 16k（窗口的 1/16）+ keepRounds 6（引擎默认）。
 //   A 组：不折叠（预算巨大），无 recall 工具 ⇒ 基线。
 //   B 组：折叠（小预算 + fold-llm）+ recall_read/recall_ask + capabilities.ports.recallProvider。
@@ -133,7 +134,21 @@ function classifyRequest(request) {
   return "main";
 }
 
-function makeMeteredProvider(slot) {
+// 「非 ttl 的压缩层动过手」——`enforceSize` 是安全层（`safeTruncateMessages` 直接删历史），
+// 它**不**加 `foldedRounds`，只看轮数会漏掉它。
+const NON_TTL_COMPACTION_LAYERS = ["slidingWindow", "foldStatistical", "foldLlm", "enforceSize"];
+function foldedByStats(stats) {
+  return (stats ?? []).some((st) => NON_TTL_COMPACTION_LAYERS
+    .some((id) => (st?.layers?.[id]?.triggered ?? 0) > 0));
+}
+
+// `exposeWindowMetadata: false` ⇒ **不告诉引擎窗口**（A 组用）。
+//
+// 这是「不折叠」唯一**合法**的构造方式：`modelMetadataFor`（`src/loop/budget.js`）会从 provider
+// 上取 `contextWindowTokens` / `maxOutputTokens`，两项齐 ⇒ `resolveBudgetTokens` 自己派生预算
+// ⇒ 压缩总开关打开（#182）。所以「不传 `context.budgetTokens`」**不等于**没有预算——provider
+// 带着窗口元数据时引擎照样会折（copilot 复审 #1003 第一版就是栽在这里）。
+function makeMeteredProvider(slot, { exposeWindowMetadata = true } = {}) {
   const log = [];
   let factForLeakCheck = null; // 每次 run 前设置；用于「请求里是否还看得到事实」
   const record = (entry) => { log.push(entry); };
@@ -142,8 +157,10 @@ function makeMeteredProvider(slot) {
     endpoint: slot.endpoint,
     apiKey: slot.apiKey,
     model: slot.model,
-    ...(slot.maxOutputTokens === undefined ? {} : { maxOutputTokens: slot.maxOutputTokens }),
-    ...(slot.contextWindowTokens === undefined ? {} : { contextWindowTokens: slot.contextWindowTokens }),
+    ...(exposeWindowMetadata && slot.maxOutputTokens !== undefined
+      ? { maxOutputTokens: slot.maxOutputTokens } : {}),
+    ...(exposeWindowMetadata && slot.contextWindowTokens !== undefined
+      ? { contextWindowTokens: slot.contextWindowTokens } : {}),
     ...(slot.reasoning_effort === undefined ? {} : { reasoning_effort: slot.reasoning_effort }),
     requestTimeoutMs: 120_000,
   });
@@ -491,7 +508,10 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
   const recallTools = createBuiltinRecallTools({ readLedgerRows });
   const recallAsk = createRecallAskTool({ readLedgerRows });
 
-  const { log, provider, setFact } = makeMeteredProvider(slot);
+  // A 组：provider 不带窗口元数据 ⇒ 引擎认为没有预算 ⇒ 压缩整条路径不跑（见上面的注释）。
+  const { log, provider, setFact } = makeMeteredProvider(slot, {
+    exposeWindowMetadata: group !== "A",
+  });
   setFact(scenario.fact);
 
   const toolCalls = [];
@@ -510,28 +530,33 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     return JSON.stringify({ status: "no_such_tool" });
   };
 
-  const folding = group === "C"
+  // **C 组已删（261129）**。它原来的构造是「预算 = 窗口 × 2」⇒ 引擎认为装得下、不折、不兜底
+  // ⇒ 请求带着完整历史被上游按窗口拒（那是「不折叠会怎样」的唯一对照）。
+  //
+  // #996 裁决之后这个构造**不再合法**：宿主声明的预算装不下窗口 ⇒ 启动期 `invalid_budget`。
+  // 而且「不折叠」在引擎里已经**不可达**——只要超预算，兜底 `foldWithinBudget` 必然跑
+  // （`orchestrator.js:4674` 那条判据与策略无关）。所以「不折叠」不是一个能被配置出来的运行态，
+  // C 组声称测量的那个东西不存在。
+  const folding = group === "A"
     ? {
-      // **C 组 = A'（261128 新增）**：唯一能证明「折叠层必需」的对照。
+      // A 组 = **不折叠基线**（261129 重新定义）。
       //
-      // A 组（预算 = 模型窗口）在体量超窗时**自己会折**（引擎不变量：策略折完仍超预算 ⇒ 必跑
-      // `sliding-window` 兜底，`orchestrator.js:4645-4669`），所以它证明不了「不折叠会怎样」。
-      // C 组把预算抬到窗口的 **2 倍** ⇒ 引擎认为装得下、不折、不兜底 ⇒ 请求带着完整历史发出去，
-      // 由**上游**按窗口拒绝（#930 记着 relay 会回 400 `context_length_exceeded`）。
-      // 这一组该**失败**；它失败才说明折叠层不是可选项。
+      // 历史：旧版写 `budgetTokens = 8_000_000`（没有任何模型能吃 8M，不存在的基线）；后来改成
+      // 「预算 = 模型窗口 262144」；#996 裁决之后**这两个写法都不合法**了——预算 + 输出预留
+      // 装不下窗口 ⇒ 启动期 `invalid_budget`（硬上限 260096）。
+      //
+      // 现在**不给 `budgetTokens`，也不给窗口元数据** ⇒ 引擎认为没有预算 ⇒ `shouldCompact`
+      // 恒 false（`fold-llm.js:305`：`estimate > undefined` 恒 false）⇒ **整条压缩路径都不跑**
+      // （策略折 / 兜底 `foldWithinBudget` / 安全层都在 `compactBeforeRound` 里）⇒ 请求带着
+      // 完整历史发出，超窗就由上游拒。
+      //
+      // 这**正是**原来 C 组（A'，预算 = 窗口 ×2）想测而不可构造的那个对照——「不折叠会怎样」，
+      // 只是换了一条**合法**路径：#182 说得很清楚，预算元数据是压缩的隐含总开关，关掉它就是
+      // 「不折叠」，不需要一个装不下的预算去骗引擎。
+      //
+      // ⚠ 本组**必须**不折叠：`folded === true` 说明这条「关掉总开关」的路失效了，脚本会在
+      // 汇总前当场炸掉（见 `assertNoFoldInBaseline`）。
       context: {
-        budgetTokens: (slot.contextWindowTokens ?? 128_000) * 2,
-        keepRounds: 999,
-        task: `recall-eval C${scenario.id}`,
-      },
-      toolResultTtl: 8,
-    }
-    : group === "A"
-    ? {
-      // A 组 = **真实窗口内不折叠**（261128 修）：旧版写 8_000_000 —— 没有任何模型能吃 8M 上下文，
-      // 那是个不存在的基线。现在取模型自己的窗口（`contextWindowTokens`，本机 262144），保留轮拉满。
-      context: {
-        budgetTokens: slot.contextWindowTokens ?? 128_000,
         keepRounds: 999,
         task: `recall-eval A${scenario.id}`,
       },
@@ -573,6 +598,16 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     });
   } catch (error) {
     runError = { message: String(error?.message ?? error), code: error?.code ?? null };
+    // 261129（#996 裁决的连带）：`invalid_budget` 是**评测脚本自己配错了**（预算 + 输出预留装不下
+    // 模型窗口），不是被测行为。它必须**当场炸掉整个评测**——记进结果的话，终端会把它印成
+    // 「A 组 0/N 答对」，读的人会以为「不折叠答不出来」，而实际上一次请求都没发出去。
+    // 静默降级成读数，比报错更贵。
+    if (runError.code === "invalid_budget") {
+      throw new Error(
+        `评测配置非法（不是被测行为）：${runError.message}\n`
+        + "按 #996 裁决，宿主声明的 budgetTokens 必须装得下模型窗口；不给则由引擎派生。",
+      );
+    }
   }
   const wallMs = Date.now() - started;
 
@@ -669,7 +704,9 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     rounds: runResult?.rounds ?? null,
     termination: runResult?.termination?.reason ?? (runError ? `error:${runError.code ?? "unknown"}` : null),
     runError,
-    // C 组（A'）的**预期失败形态**：上游按窗口拒绝（#930 的 relay 回 400 `context_length_exceeded`）。
+    // **上游按窗口拒绝**的判据（A 组在体量超窗时会走到这里：#930 的 relay 回 400
+    // `context_length_exceeded`）。C 组删掉之后它仍是 A 组的关键信号——「没答对」到底是
+    // 「答错」还是「根本没发出去」，靠它分开。
     // 判据按**文本**取（引擎的 `classifyHttpError` 把这一类归成 `context_window_exceeded`，
     // 但它在 error 里未必以结构化字段暴露到这一层）⇒ 三个词全都要，避免把普通 400 记成超窗。
     contextWindowRejected: (() => {
@@ -689,6 +726,22 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     // ① 召回给了答案但没回账本核（引擎的 `answerUnbacked: true` 出现过几次）
     recallAnswersUnbacked,
     folded: foldIdx !== -1,
+    // 引擎视角「到底有没有压过」：`compactionStats` 只要有一条就说明压缩路径跑过（策略折 /
+    // 机械兜底 / 安全层都算）。`folded` 只看 provider 日志里有没有 `fold` 调用 ⇒ **看不见**
+    // 机械兜底与安全截断（copilot 复审 #1003 的第二个阻塞点）。A 组的纯净性判据必须用这个。
+    //
+    // ⚠ run 抛错时 `runResult` 是 undefined ⇒ 只看它会让「压过之后请求仍然失败」这一格漏掉
+    // （copilot 复审 #1003 的第二个阻塞点残留）。所以错误路径去**账本**里看：引擎每轮
+    // `saveRunState` 都写 `deterministic.compactionStats`（落盘时窗口截到 8 条，但「有没有」
+    // 仍然看得出来）。`null` = 判不了（账本读失败），守卫遇到它会**拒绝下结论**而不是放过。
+    engineCompacted: runResult
+      // **判据 = 「有轮被折掉」或「非 ttl 的压缩层真的动过手」**，不是「压缩统计有没有条目」：
+      // `ttl` 那种逐条削减也写 `compactionStats`（实测一跑 41 条），把它当「折过」会让基线永远红；
+      // 但反过来只看 `foldedRounds` 又会漏掉**安全层** `enforceSize`（`safeTruncateMessages`
+      // 会直接删历史消息、把 `messages` 换掉，却不加 `foldedRounds`）——copilot 复审 #1003 的
+      // 最后一拦。两个信号都认，唯独排除 `ttl`。
+      ? ((runResult.foldedRounds ?? 0) > 0 || foldedByStats(runResult.compactionStats))
+      : await engineCompactedFromStore(store, runId),
     factStillInContextAfterFold: factInFoldedContent === null ? null : !factInFoldedContent,
     // 旧口径（含模型自己的输出）留着取证：两者不一致就说明「是模型自己算出来的」，不是折叠泄漏。
     factStillVisibleIncludingOwnOutput: factAfterFold === null ? null : !factAfterFold,
@@ -707,7 +760,7 @@ const { values: cli } = parseArgs({
     scenarios: { type: "string", default: "1" },
     groups: { type: "string", default: "A,B" },
     // A = 预算取模型窗口（体量超窗时**引擎自己会折**，见下面的注释）；
-    // B = 折叠 + 召回工具；C = A'（预算 = 窗口 ×2 ⇒ 不折、不兜底，让请求真的超窗撞上游 400）。
+    // B = 折叠 + 召回工具；A = 不给预算（引擎按窗口派生，尽可能大）。游 400）。
     slot: { type: "string", default: "default" },
     out: { type: "string", default: "/tmp/recall-eval-results.json" },
     "max-rounds": { type: "string", default: "12" },
@@ -721,15 +774,15 @@ const { values: cli } = parseArgs({
     //   · **20 轮（≈37.6k）**：问「窗口内不折叠行不行」——A 组必然答对，答案就是「行」。
     //     它**回答不了**折叠层的价值（离 262k 窗口太远）。要复现 #896 里的历史数字用 `--rounds 20`。
     //   · **140 轮（≈266k）**：问「体量真的超过窗口时谁还能答」。这一档 A 组**不再是「不折叠基线」**
-    //     （它的预算就是窗口，超了会走兜底折叠，且实测 12 跑里 10 跑直接被上游拒绝）——
-    //     要「不折」的对照看 **C 组**（预算 = 窗口 ×2）。数字不能与 20 轮那批混比。
-    // 代价：140 轮一轮全量（6 场景 × A/B/C × 2 跑）≈ ↑1.09M token、约 13 分钟；C 组被拒时不产生 usage。
+    //     （它的预算由引擎按窗口派生，超了会走兜底折叠；实测 12 跑里 10 跑直接被上游拒绝）。
+    //     数字不能与 20 轮那批混比。
+    // 代价：140 轮一轮全量（6 场景 × A/B × 2 跑）≈ ↑0.8M token、约 10 分钟；被上游拒绝的那几跑不产生 usage。
     //
     // ⚠ **这个参数不是「A 组不折叠的体量旋钮」**（261128 更正，copilot 复审 #992）：引擎有一条
     // 不变量——策略折完仍超预算，就一定会再跑 `sliding-window` 兜底（`orchestrator.js:4645-4669`），
     // 而 A 组的预算就是模型窗口 ⇒ **一旦历史超窗，A 组自己就折了**，不再是「不折叠基线」。
-    // 真要「不折叠」的基线得另做 A'：预算设到窗口之上 + 一个 no-op 策略对象，让请求**真的超窗**
-    // 去撞上游 400（#930 的 relay 会回 `context_length_exceeded`）。那是一个独立的实验，不在本参数里。
+    // 而「不折叠」在 #996 裁决之后**已不可构造**：预算超窗口 ⇒ 启动期 `invalid_budget`；
+    // 只要超预算，兜底必然跑。真要那个对照得先让引擎能表达「不折叠」，那是独立的一单。
     rounds: { type: "string", default: "20" },
   },
 });
@@ -747,7 +800,12 @@ if (!Number.isSafeInteger(targetRounds) || targetRounds < 8) {
 }
 const wantScenarios = cli.scenarios.split(",").map((s) => Number(s.trim())).filter(Number.isSafeInteger);
 const wantGroups = cli.groups.split(",").map((s) => s.trim().toUpperCase())
-  .filter((g) => g === "A" || g === "B" || g === "C");
+  .filter((g) => g === "A" || g === "B");
+if (wantGroups.length === 0) {
+  // 静默产出「零跑次」结果比报错贵：终端会印一张空表，看起来像「跑完了、没问题」。
+  // （C 组已删：`--groups C` 会落到这里。）
+  throw new Error(`--groups 只接受 A / B（收到 "${cli.groups}"）；C 组已删，理由见脚本内注释`);
+}
 
 const slotInfo = readSlot(cli.slot);
 console.log(`#896 §5 recall-eval · slot=${cli.slot} model=${slotInfo.slot.model} endpoint=${slotInfo.slot.endpoint} config=${slotInfo.configPath}`);
@@ -826,9 +884,9 @@ const summary = {
 // 逐场景：**可测率**才是这一格的性质（不是单跑那一次的资格）。reps>1 时才打。
 if (reps > 1) {
   // 表头说清两组口径不同（copilot 复审 #1001）：B 组的正确率**只在可测那几跑里**算；
-  // A / C 不折叠（或没有召回工具）⇒ 没有「可测」这回事，显示的是**全部跑次**的正确数。
+  // A 组不折叠 ⇒ 没有「可测」这回事，显示的是**全部跑次**的正确数。
   console.log("\n逐场景（B 组：可测 = 折叠后事实确实不在上下文里，正确率只在可测那几跑里算；"
-    + "A / C 组：不折叠 ⇒ 无「可测」，显示全部跑次的正确数）：");
+    + "A 组：不折叠 ⇒ 无「可测」，显示全部跑次的正确数）：");
   const byScenario = new Map();
   for (const r of results) {
     const key = `${r.scenario}|${r.group}`;
@@ -839,9 +897,13 @@ if (reps > 1) {
     const [sid, g] = key.split("|");
     const recalls = rows.reduce((sum, r) => sum + r.recallToolCalls, 0);
     const tokens = rows.reduce((sum, r) => sum + (r.usageByKind.main?.input ?? 0), 0);
-    if (g === "A" || g === "C") {
-      // A 组不折叠 ⇒ 没有「可测」这回事，只报**基线**：不折叠时答得对不对。
+    if (g === "A") {
+      // A 组不折叠 ⇒ 没有「可测」这回事，只报**基线**。但「答错」与「根本没发出去」必须分开：
+      // 体量超窗时 A 组会被上游拒（`context_window_rejected`），那读作「答错」会得出反的结论
+      // （copilot 复审 #1003）。
+      const rejected = rows.filter((r) => r.contextWindowRejected).length;
       console.log(`  场景 ${sid} 组 ${g}：答对 ${rows.filter((r) => r.correct).length}/${rows.length}`
+        + `｜上游按窗口拒绝 ${rejected}/${rows.length}`
         + `｜召回 ${recalls} 次｜↑${tokens}`);
       continue;
     }
@@ -857,18 +919,62 @@ if (reps > 1) {
   }
 }
 
+// 错误路径的引擎侧判据：run 抛错后 `runResult` 没了，只能查账本。返回 `true/false/null`
+// （`null` = 读不出来，调用方必须拒绝下结论）。
+async function engineCompactedFromStore(store, runId) {
+  let readable = false;
+  // 账本里出现过折叠 / 安全层 ⇒ true。字符串化之后按两条正则找（`loadRunState` 的快照形状
+  // 不需要在这里固定：`foldedRounds` 与各层的 `triggered` 计数都在其中）。
+  const probe = (json) => /"foldedRounds":\s*[1-9]/.test(json)
+    || /"(?:slidingWindow|foldStatistical|foldLlm|enforceSize)":\{[^}]*"triggered":\s*[1-9]/.test(json);
+  try {
+    if (typeof store?.loadRunState === "function") {
+      const snapshot = await store.loadRunState(runId);
+      // 没有落盘 ⇒ 这一跑连一轮都没走完 ⇒ 不可能压过。
+      readable = true;
+      if (snapshot !== undefined && snapshot !== null && probe(JSON.stringify(snapshot))) return true;
+    }
+  } catch { /* 判不了，往下试第二条来源 */ }
+  // **第二条独立来源**：折叠通道。`saveRunState` 失败（快照是压缩前的旧账）时账本会说谎，
+  // 而折叠是逐条 append 的（copilot 复审 #1003：只读账本会被旧快照骗成 false）。
+  try {
+    if (typeof store?.loadFolds === "function") {
+      const rows = await store.loadFolds(runId);
+      if (Array.isArray(rows)) {
+        readable = true;
+        if (rows.length > 0) return true;
+      }
+    }
+  } catch { /* 判不了 */ }
+  return readable ? false : null;
+}
+
+// A 组**必须**不折叠：它的全部意义就是「不折叠会怎样」。折叠了说明「不给预算 ⇒ 压缩关掉」
+// 这条假设失效了（引擎改了开关口径 / 脚本自己塞了元数据）⇒ 当场炸掉，不许把一组成分混杂的
+// 跑次印成「不折叠基线」的读数。
+const foldedInBaseline = results.filter(
+  (r) => r.group === "A" && (r.engineCompacted === true || r.folded === true),
+);
+const undecidable = results.filter((r) => r.group === "A" && r.engineCompacted === null);
+if (undecidable.length > 0) {
+  throw new Error(
+    `A 组有 ${undecidable.length} 跑**判不出**有没有被压缩过（账本读不出来）：`
+    + undecidable.map((r) => `${r.scenario}${r.runId ? `/${r.runId}` : ""}`).join("、")
+    + "\n「不折叠基线」的纯净性不能被「不知道」冒充。",
+  );
+}
+if (foldedInBaseline.length > 0) {
+  throw new Error(
+    `A 组（不折叠基线）里有 ${foldedInBaseline.length} 跑发生了折叠：`
+    + foldedInBaseline.map((r) => `${r.scenario}${r.runId ? `/${r.runId}` : ""}`).join("、")
+    + "\n这条基线靠「不给预算 ⇒ 压缩总开关关掉」成立，折叠说明假设失效，读数不可用。",
+  );
+}
+
 // 终端汇总直接读落盘的同一份 `summary`（**不许各算一套** —— copilot 复审 #990 第二次就是
 // 「终端改了、JSON 没改」，等于存了一份掺了「没测」的分母）。
-const cRows = results.filter((r) => r.group === "C");
-if (cRows.length > 0) {
-  const rejected = cRows.filter((r) => r.contextWindowRejected).length;
-  const answered = cRows.filter((r) => r.correct).length;
-  console.log(`\nC 组（A'：预算 = 窗口×2 ⇒ 不折、不兜底）：`
-    + `因超窗被上游拒绝 ${rejected}/${cRows.length}｜仍然答对 ${answered}/${cRows.length}`
-    + `｜折叠 ${cRows.filter((r) => r.folded).length} 次`);
-}
 console.log(`\n汇总：`
-  + `A（预算=窗口；高体量下会自己折或被上游拒，不是「不折叠基线」）`
+  + `A（不给预算 ⇒ 压缩总开关关掉 = 真正的不折叠基线；超窗时由上游拒绝）`
   + ` ${summary.baseline.correct}/${summary.baseline.runs}`
   + `｜B 可测 ${summary.foldAndRecall.measured}/${summary.foldAndRecall.runs}`
   + `，可测内答对 ${summary.foldAndRecall.correct}/${summary.foldAndRecall.measured}`
