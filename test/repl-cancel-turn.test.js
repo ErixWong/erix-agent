@@ -8,6 +8,8 @@ import { PassThrough } from "node:stream";
 import { runRepl } from "../bin/repl.js";
 import { cancelUserTurn } from "../src/index.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
+import { createFakeProvider } from "./helpers/fake-provider.js";
+import { directError } from "./helpers/run-direct.js";
 import { projectCancelledRows } from "../src/store/message-rows.js";
 
 // issue #1013 接线判据：REPL 在「这一轮被用户中断、引擎一个字都没写出」时，必须把那条
@@ -216,4 +218,26 @@ test("#1013 接线：新会话 abort 不落取消标记、也不打未撤回噪�
   assert.equal(cancelRowsOf(raw).length, 0, "新会话没有可寻址的 :input: 行 ⇒ 不得落取消标记");
   assert.equal(inputRowsOf(raw).length, 0, "新会话的用户正文由引擎写种子，不走 appendUserTurn");
   assert.doesNotMatch(err, /未撤回|turn_absent/, "不得打未撤回噪音");
+});
+
+// —— 接线契约（评审 nit）：真实 runToolLoop 被 abort 时**抛错**，且 termination.reason === "aborted" ——
+// 这条钉住接线赖以生效的前提：`handleInput` 的 catch 只认抛出来的 `termination.reason === "aborted"`。
+// 若哪天引擎把 abort 改成「正常返回一个 aborted 结果」，撤回分支会静默永不触发——那时这条必红。
+test("#1013 接线契约：真实 runToolLoop 被 abort ⇒ 抛错且 termination.reason=aborted", async () => {
+  const store = createMemoryTranscriptStore();
+  const controller = new AbortController();
+  controller.abort();
+  const DONE = [{ content: [{ type: "text", text: "never" }], stopReason: "end_turn" }];
+
+  const error = await directError({
+    provider: createFakeProvider(DONE),
+    executeTool: async () => "unused",
+    maxRounds: 1,
+    config: { input: { wrapup: false } },
+    store,
+    runId: SESSION,
+    signal: controller.signal,
+  });
+  assert.ok(error, "abort 必须以抛错收场（引擎 fail() 在 signal.aborted 时 throw annotated）");
+  assert.equal(error?.termination?.reason, "aborted", "终止原因必须是 aborted（接线判据就是它）");
 });
