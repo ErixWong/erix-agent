@@ -28,6 +28,7 @@ import {
 import {
   RUN_TOOL_LOOP_OPTION_NAMES,
   assertRunToolLoopOptionNames,
+  normalizeRunToolLoopOptions,
 } from "../../src/loop/option-normalization.js";
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 
@@ -474,10 +475,9 @@ test("boundary parity: 调用期未知选项名在两条路线上都启动期拒
 //     共用闸口函数 `assertRunToolLoopOptionNames` 对同一名字产出的文案逐字相等——三个证人、
 //     一份来源：任何一侧私设第二套文案（病根的形状）都会红；
 //     ⚠ **这一格钉的是「预检相」那一次闸口**（`option-normalization.js` 派生前对调用方显式
-//     选项的检查），不是合并之后那道 `assertMergedOptionNames`。实测：把合并后那道调用整行
-//     删掉，本文件 11 格全绿、全量 3906/3893/0 全绿——**合并闸口今天没有任何判据**，原因见
-//     下面「合并闸口可达性」那条格：它今天**结构上不可达**（#545 把 `policy` 的每个叶子都
-//     翻译成规范配置路径 ⇒ 合并树里长不出非法名），所以没有输入能触发它；
+//     选项的检查），不是合并之后那道 `assertMergedOptionNames`——把合并后那道调用整行删掉，
+//     本文件仍是 11 绿 1 红（红的是下面那条专门钉合并闸口的格）。两者分开钉，别把预检相的
+//     绿当成合并闸口的证据；
 //   · `context`：每个名字的拼错两条路线**同判**——旋钮家族拼错必抛同一条（判据派生自
 //     `isSummarizerKnobKey`，不手抄），其余必两条都放行（宿主元数据口径，#469 的既有判据；
 //     任何一侧单独收紧都会红）。非空守卫：抛出的格必须盖满旋钮家族、放行的格必须非空。
@@ -551,41 +551,47 @@ test("boundary parity: context 子名逐名——每个名字的手滑两条路�
 });
 
 // ---------------------------------------------------------------- issue #495（S1，上游 #496）判据①：
-// **合并之后那道闸口（`assertMergedOptionNames`）今天结构上不可达**——把它整行删掉，全量
-// 3906/3893/0 依然全绿。这条格不假装能钉住它（没有输入能触发），而是把**不可达的理由**钉住：
-// 手搭一个绕过 `createAssemblyPort` 校验的 port，`policy` 里塞非法叶子，看它死在哪一道闸口。
+// **合并之后那道闸口（`assertMergedOptionNames`）是可触发的，不是「结构上不可达」。**
 //
-// 为什么值得钉：`assertMergedOptionNames` 是「引擎自己派生的名字也要过同一道闸」的皮带（#496
-// 的 S1 就是为它建的）。今天它抓不到东西**是因为上游 #545 的翻译让它无货可抓**，不是因为它是
-// 死代码——如果哪天 `policy` 的翻译漏了一个叶子，它就是唯一能接住的那道。这条格把「今天靠谁
-// 接住」写成可复核的事实，免得下一次有人看到全量绿就以为它是冗余。
-test("boundary parity: 手搭 port 的非法 policy 叶子死在 port 形状闸口（合并闸口今天不可达，理由钉住）", async () => {
-  const handBuiltPort = {
-    policy: { context: { notAKnob: 1 } },
+// 这条格是被复审打回来的第二版：第一版我写了个「手搭 port + policy 非法叶子」的用例，断言
+// 它「在启动期被拒」——那格其实被更早的「port 缺方法」错误短路，既没测到 policy 翻译、也没
+// 测到合并闸口（宽泛的 `assert.match` 让缺失方法的文案就满足了它）。第一版还据此写下「合并
+// 闸口今天不可达」的结论，**那是错的**。
+//
+// 真实的触发面：`normalizeRunToolLoopOptions` 先枚举选项名、再读 `config`、之后才做 rest
+// 拷贝。一个 `config` 上的 getter 能在这两步之间往同一个对象上新增一个陌生顶层键 ⇒ 它进
+// 合并树 ⇒ 合并闸口接住它。这就是闸口存在的理由（「名字是谁写的都算」，包括引擎自己派生
+// 的和在枚举之后才出现的）。
+//
+// 判别力：把 `option-normalization.js` 里 `assertMergedOptionNames(mergedOptions);` 整行删掉
+// ⇒ 本格红（不抛）；恢复 ⇒ 绿。这也是「合并闸口有判据」的唯一证据。
+test("boundary parity: 枚举之后才出现的陌生顶层键被合并闸口接住（getter 在 config 读取时新增键）", async () => {
+  const options = {
+    provider: { chat: async () => ({ text: "x" }) },
     modelConfig: { resolve: () => ({}) },
-    provider: { chat: async () => ({ text: "x" }), chatStream: async () => ({}) },
-    tools: { definitions: [] },
+    tools: [],
     store: {},
+    executeTool: () => {},
   };
-  let error = null;
-  try {
-    await runToolLoop({
-      provider: handBuiltPort.provider,
-      modelConfig: handBuiltPort.modelConfig,
-      tools: [],
-      store: {},
-      executeTool: () => {},
-      assemblyPort: handBuiltPort,
-    });
-  } catch (caught) {
-    error = caught;
-  }
-  assert.ok(error !== null, "手搭 port 的非法 policy 叶子必须在启动期被拒，不许静默跑");
-  // 死因钉在「port 形状」这一层（缺方法先于任何名字校验），不是合并闸口：这条断言的作用是
-  // 让「今天是谁接住的」成为一个可复核的事实，而不是靠记忆。
-  assert.match(
-    error.message,
-    /missing methods|policy|option/i,
-    `死因应落在 port 形状/名字校验上，实测：${error.message.slice(0, 200)}`,
+  Object.defineProperty(options, "config", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      // 读 `config` 的瞬间往同一个对象上新增一个陌生顶层键——它不在任何白名单里。
+      Object.defineProperty(options, "bogusKnob", {
+        value: 1,
+        enumerable: true,
+        configurable: true,
+      });
+      return {};
+    },
+  });
+  // `normalizeRunToolLoopOptions` 是 **async** ⇒ 必须 `await`，否则拒绝逃到 unhandled
+  // rejection 里、`assert.throws` 什么都看不到（第一版第二稿就栽在这：格是绿的，而抛错
+  // 发生在进程退出时）。
+  await assert.rejects(
+    normalizeRunToolLoopOptions(options),
+    // 精确到名字：宽泛匹配会让「缺方法」之类的更早错误冒充这一格。
+    /unknown runToolLoop option: "bogusKnob"/,
   );
 });
