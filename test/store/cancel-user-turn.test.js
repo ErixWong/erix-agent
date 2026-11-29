@@ -14,6 +14,8 @@ import {
   messageRowPosition,
   projectCancelledRows,
 } from "../../src/store/message-rows.js";
+import { createFakeProvider } from "../helpers/fake-provider.js";
+import { runDirect } from "../helpers/run-direct.js";
 import { countResumeAnchor, restoreResume, roundZeroSeedMessages } from "../../src/loop/resume-manager.js";
 import { validateMessages } from "../../src/messages/rounds.js";
 import { collectRoundMessagesInRange, createBuiltinRecallTools } from "../../src/tools/recall.js";
@@ -441,4 +443,33 @@ test("#1013 判据9b：restoreResume 写进 ctx.taskBriefSource 的值不含撤�
   assert.ok(Array.isArray(ctx.taskBriefSource), "restoreResume 必须写 taskBriefSource（否则这格什么也没证明）");
   assert.equal(ctx.taskBriefSource.length, 0, "唯一一条 round-0 行被撤回 ⇒ 种子为空");
   assert.doesNotMatch(JSON.stringify(ctx.taskBriefSource), /被撤回的任务甲/, "撤回正文不得成为 taskBriefSource");
+});
+
+// ── 判据 10（issue #1006 判据 4 的用户可见面）：续跑时**真实 provider 请求**里没有撤回正文 ──
+// 上面各格都止于 foldLedgerMessages / restoreResume / REPL 接线；这一格走完整 resume 路径，
+// 断言模型**真的收到**的那份请求：撤回 A 后追加 B ⇒ 首发给模型的 messages 只含 B。
+test("#1013 判据10：续跑首发的真实 provider 请求不含被撤回正文（只含后追加的那条）", async () => {
+  const runId = "retract-request-face";
+  const store = createMemoryTranscriptStore();
+  await appendUserTurn(store, { key: runId, text: "甲：请执行 sleep 240", messageId: "m1", ts: TS });
+  assert.equal((await cancelUserTurn(store, { key: runId, messageId: "m1", ts: TS })).status, "cancelled");
+  await appendUserTurn(store, { key: runId, text: "乙：回 ok 即可", messageId: "m2", ts: TS });
+
+  const provider = createFakeProvider([
+    { content: [{ type: "text", text: "ok" }], stopReason: "end_turn" },
+  ]);
+  await runDirect({
+    provider,
+    store,
+    executeTool: async () => "unused",
+    config: {
+      input: { wrapup: false },
+      run: { resume: true, runId, maxRounds: 1, completion: false },
+    },
+  });
+
+  assert.ok(provider.requests.length >= 1, "必须有真实请求（否则这格什么也没证明）");
+  const wire = JSON.stringify(provider.requests[0]?.messages ?? []);
+  assert.match(wire, /乙：回 ok 即可/, "后追加的那条必须进请求");
+  assert.doesNotMatch(wire, /甲：请执行 sleep 240/, "被撤回的正文不得出现在模型收到的请求里");
 });
