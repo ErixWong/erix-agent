@@ -47,6 +47,7 @@ export { foldMessageRows } from "./store/message-rows.js";
 // 渲染口味，不是库的契约。实现搬到了 `bin/display/projection.js`（活示例 + `erix transcript` 消费），
 // 想继续用这份投影的宿主把那个文件抄进自己项目即可（对 `src/` 只有一处 `FOLD_SUMMARY_MARKER` 依赖）。
 export { appendUserTurn } from "./store/append-user-turn.js";
+export { cancelUserTurn, CANCEL_ROW_KIND } from "./store/cancel-user-turn.js";
 export {
   createAssemblyPort,
   assemblyPortOptions,

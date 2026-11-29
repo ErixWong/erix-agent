@@ -246,6 +246,24 @@ export function countResumeAnchor(records) {
 }
 
 /**
+ * round-0 种子正文（`taskBriefSource` 的来源）。
+ *
+ * issue #1013（验收评审必修②）：`taskBriefSource` 进 `resolveTaskBrief`（`src/loop/orchestrator.js:2683`）
+ * ⇒ 再进 judge 的提示词。被撤回的 round-0 行（`cancelled === true`；`records` 已经是 `store.load()`
+ * 折过的形状）必须在这里就剔掉：它不进模型上下文（`foldLedgerMessages` 已跳），若还能从这条旁路回到
+ * judge 眼前，就是「撤回不彻底」的第二种形状。
+ *
+ * 无撤回时逐字返回原口径（`round === 0` 那些行的 `messages` 展平）。
+ * @param {Array<{ round?: number, cancelled?: boolean, messages?: object[] }>} records
+ * @returns {object[]}
+ */
+export function roundZeroSeedMessages(records) {
+  return (Array.isArray(records) ? records : [])
+    .filter((record) => (record?.round ?? 0) === 0 && record?.cancelled !== true)
+    .flatMap((record) => record.messages ?? []);
+}
+
+/**
  * issue #736：**崩溃边界必须从账本推导**。
  *
  * 边界依据账本中的未结清工具行与恢复行，不依赖可覆盖的缓存状态。
@@ -331,6 +349,9 @@ function ledgerRowAttribution(records, expected) {
   /** @type {Map<string, number>} 与 `foldLedgerMessages` 同一个 key → 下标表（分片 key 指向「下一条」） */
   const keyToIndex = new Map();
   for (const record of rows) {
+    // issue #1013：被撤回的轮不进模型视图 ⇒ 这里必须同样跳过，否则 flags 条数与
+    // `foldLedgerMessages` 不一致 ⇒ 本函数 `return undefined` ⇒ 崩溃边界静默退回宽松档。
+    if (record?.cancelled === true) continue;
     const key = rowKeyOf(record);
     if (key !== "") keyToIndex.set(key, flags.length);
     const messages = Array.isArray(record?.messages) ? record.messages : [];
@@ -624,9 +645,8 @@ export async function restoreResume(ctx) {
       const ledgerPartialCrashRound = readPartialTextRecoveryRounds(recoveryRows)
         .filter((round) => !ledgerAssistantTextRounds.has(round))
         .at(-1);
-      const seedRecords = records.filter((record) => (record.round ?? 0) === 0);
-      const seedMessages = seedRecords.flatMap((record) => record.messages ?? []);
-      ctx.taskBriefSource = seedRecords.length > 0 ? seedMessages : [];
+      const seedMessages = roundZeroSeedMessages(records);
+      ctx.taskBriefSource = seedMessages.length > 0 ? seedMessages : [];
       // 工单 261021（第三刀·恢复只认账本）：逻辑消息序列是崩溃/续跑上下文的**唯一正文来源**。
       // 口径不是裸 `records.flatMap(record.messages)`，而是 `foldLedgerMessages(records)`：
       // 它把 `partOf` 分片接回它指认的那条消息（分片不加一条），**与载体行在场无关**

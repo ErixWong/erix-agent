@@ -604,8 +604,8 @@ function copySrcInto(destDir) {
 }
 
 /** 透传分支的原文与「破坏版」——反向证只换这一行（`foldable === 0` 时强制清空 `messages`）。 */
-const PASSTHROUGH_LINE = "  if (foldable === 0) return records;";
-const BROKEN_PASSTHROUGH_LINE = "  if (foldable === 0) return records.map((record) => ({ ...record, messages: [] }));";
+const PASSTHROUGH_LINE = "  if (foldable === 0) return rows;";
+const BROKEN_PASSTHROUGH_LINE = "  if (foldable === 0) return rows.map((record) => ({ ...record, messages: [] }));";
 
 /**
  * 反向证用的子进程脚本：**同一份** `legacyReadProbe`（`toString()` 搬过去）跑在**新进程**里，

@@ -863,3 +863,22 @@ CREATE INDEX messages_search_trgm ON messages USING gin (search_text gin_trgm_op
 - **不在 `folds` 里存向量**：会话内它永远不会触发——200k 窗口下 10 折（约 6000 轮）全部能按完整
   description 放下；而跨库语义检索的索引是**宿主的职责**（键是项目/用户/折，引擎手里只有一 run 一个文件）。
   引擎侧也不能实现 embedding（零依赖）。形状对索引的唯一承诺是：**每一折都能被单独编码**（§3.4 ③）。
+
+## 7. 撤回的形状（retraction，issue #1006 / #1013）
+
+宿主在 run 从未起跑前取消一条预写用户轮时，那条轮会被下一次 resume 当待办重做。撤回的
+形状只碰**读侧**，账本本身一个字节都不改写：
+
+- **撤回只影响模型侧装配与 recall 视图。** `cancelled` 是读侧投影字段（缺键即未取消，绝不
+  写 `false`，绝不进 payload），装配侧（`foldLedgerMessages` 的中心判据）与 recall 视图整行
+  跳过它；`load()` 照旧交出这一行——账本仍是账本。内置 store 无原地改写，故 `cancelUserTurn`
+  往**同一本账**追加一行 `kind:"cancel"` 标记，读侧折叠把它折回目标行；标记行被折叠消化，
+  不出现在 `load()` 里。为什么是「同账本追加一行」而非另开文件/给 store 加 update：见契约
+  `host-consumer-contract.md`「Retracting a pre-written user turn」节。
+- **不改写已落账的折叠摘要。** 折叠一旦落账，其摘要文本就固定；撤回不回溯改写它。
+- **折叠输入取自装配结果 ⇒ 未折轮次里的撤回项自动不进摘要。** 折叠喂给模型的成员序列是先经
+  过 `foldLedgerMessages` 装配的产物（§3.7 折叠一次调用产三件事、§3.9 折叠闸门），撤回项在装配
+  阶段已被剔除，所以它既不进本轮上下文的模型侧，也不会作为折叠成员进入待生成摘要——不需要为
+  撤回单设一条「折叠时再过滤」的支路，装配这一处判据一改，折叠输入自动跟着对。
+- **不变量对齐 §4。** 撤回不引入新的行可变性：行仍不可变（标记是追加的新行），recall 的行主键
+  `(round_no, row_key, msg_seq)` 不受影响；`load()` 与 `loadRawRows()` 投影同一份取消标记。

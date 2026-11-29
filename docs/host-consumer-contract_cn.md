@@ -2647,6 +2647,42 @@ dedupKey, written?, reason? }`。在追写调用方那一行**之前**，助手�
 number 不是安全整数。命中记录自身 `round` 不是安全整数时，助手回落由
 `loadMaxRound` 推导。内置 file store 两个探针都不实现（点查对 JSONL 无意义）。
 
+### 撤回一条预写用户轮（issue #1006）
+
+宿主在 run **从未起跑**时就取消，那条预写用户轮（`<key>:input:<messageId>`）永远不会有
+assistant 回应，下一次 resume 会把它当待办交给模型重做。撤回就是把那条账本行标 `cancelled`，
+让装配侧整行不读，而账本仍保留这行（账本还是账本）。以下规则保证它安全：
+
+1. **`cancelled` 只出现在账本行上。** 缺键即未取消；绝不写 `cancelled: false`。只有
+   `cancelled === true` 有意义，引擎读侧判的也正是这个。
+2. **`cancelled` 是读侧投影字段，绝不进入 payload。** dedup 身份哈希的是 payload 挖去
+   `PAYLOAD_VOLATILE_FIELDS` 后的内容，而 `cancelled` 故意**不在**那个 volatile 名单里。若它
+   进了 payload，同 `dedupKey` 在切换它之后重放会抛 `TranscriptDedupConflictError`
+   （`dedup_payload_conflict`）——所以自有可写行面的宿主必须把 `cancelled` 从**落盘 payload
+   中投影掉**。
+3. **两种合法且等价的写法。**（a）自有可写行面的宿主在读时给该行投上 `cancelled: true`。
+   （b）内置 store 没有原地改写，故用 `cancelUserTurn(store, { key, messageId, ts })`，它
+   **往同一本账追加一行标记**（`kind: "cancel"`、`targetKey = <key>:input:<messageId>`），读侧
+   （`foldMessageRows`）把这条标记折回目标行成 `cancelled: true`。标记行本身被折叠消化，
+   从不出现在 `load()` 输出里。
+4. **取消不释放 `dedupKey`。** 预写行仍带着它的 `dedupKey` 留在账里，所以要重问同一件事，
+   宿主必须换一个**新 `messageId`**。重发同一 `messageId` 会让 `appendUserTurn` 命中幂等分支
+   （`written: false`），而装配侧又跳过被取消的行——消息会**静默消失**。
+5. **`load()` 与 `loadRawRows()` 必须投影同一份取消标记。** 自有可写行 store 的宿主必须在两个
+   读面上都置 `cancelled`，只过滤一侧是被禁止的。内置 store 此处无需做事：`load()` 折叠标记，
+   `loadRawRows()` 原样交出那条 `kind: "cancel"` 标记行，两者都对，因为引擎消费者在使用前会
+   先折叠原始行。
+6. **只允许在 run 从未起跑时置位。** 已起跑才取消的是 run 中途弃单契约，不属于本撤回语义；
+   不要把那些行标 `cancelled`。
+7. **已折轮次的摘要不改写。** 撤回只影响模型侧装配与 recall 视图，从不改写账本或已落账的折叠
+   摘要（折叠输入取自装配结果，故未折轮次里的撤回项自然不进摘要——见设计稿
+   `docs/design/2026-11-27-context-and-fold-shape.md`）。
+
+宿主经 `recall_read` 的 `evidenceRef` 模式回查一条被撤回的轮时，结果是
+`status: "invalid"` 且 **`reasonCode: "retracted"`**（另带人读的 `reason`）——一个显式原因，
+而非笼统的「台账里没有这个 ref」——宿主由此能把「这轮被取消了」与「这个 ref 根本不存在」
+以及「这轮从未折叠」区分开。
+
 ## 持久化失败上报
 
 持久化失败有两条可靠通道，都不依赖模型是否读提示：

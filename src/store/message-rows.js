@@ -49,6 +49,49 @@ import { isDeepStrictEqual } from "node:util";
 export const MESSAGE_ROW_KIND = "message";
 
 /**
+ * 取消标记行的 `kind`。**与 `cancel-user-turn.js#CANCEL_ROW_KIND` 同值**：两边各自声明字面量、
+ * 不互相 import（互相 import 会成环），改值时**两处一起改**。
+ */
+export const CANCEL_ROW_KIND = "cancel";
+
+/**
+ * 读侧投影（issue #1013）：把「同账本里的取消标记行」还原成目标行上的 `cancelled: true`，
+ * 并把标记行本身从输出里**吃掉**（它只用于记账，不进任何模型视图）。
+ *
+ * - 第一趟扫 `kind === CANCEL_ROW_KIND` 且 `targetKey` 是非空字符串的行 ⇒ 收进集合；
+ * - **集合为空 ⇒ 返回入参本身（同一引用）**：老账本零改写，与 `foldMessageRows` 既有承诺一致；
+ * - 否则标记行不吃进输出，`(dedupKey ?? roundKey)` 命中集合的行 ⇒ `{ ...record, cancelled: true }`，
+ *   其余原样。幂等：对输出再跑一次，标记行已被吃掉 ⇒ 集合空 ⇒ 返回同一引用。
+ *
+ * `cancelled` 是**读侧投影字段**：只在真取消时出现，绝不写 `false`，绝不进 payload。
+ *
+ * @param {Array<object>} records
+ * @returns {Array<object>} 命中取消时是新数组，否则**入参同一引用**
+ */
+export function projectCancelledRows(records) {
+  if (!Array.isArray(records)) return records;
+  const cancelledTargets = new Set();
+  for (const record of records) {
+    if (record?.kind === CANCEL_ROW_KIND
+      && typeof record.targetKey === "string" && record.targetKey !== "") {
+      cancelledTargets.add(record.targetKey);
+    }
+  }
+  if (cancelledTargets.size === 0) return records; // 老账本：同一引用，一个字节都不改
+  const projected = [];
+  for (const record of records) {
+    if (record?.kind === CANCEL_ROW_KIND) continue; // 标记行不吃进输出
+    const key = record?.dedupKey ?? record?.roundKey;
+    if (key !== undefined && cancelledTargets.has(key)) {
+      projected.push({ ...record, cancelled: true });
+    } else {
+      projected.push(record);
+    }
+  }
+  return projected;
+}
+
+/**
  * 可折叠的消息行：`kind === "message"` 且带轮内序号 `seq` 且带非空 `messages`。
  * @param {any} record
  * @returns {boolean}
@@ -283,11 +326,14 @@ export function messageRowPosition(message, row, index) {
  */
 export function foldMessageRows(records) {
   if (!Array.isArray(records)) return records;
+  // 投影先行（issue #1013）：纯宿主驱动账本恒 foldable===0，投影放在早退之后会静默失效，必须先做。
+  // 无取消标记时 projectCancelledRows 返回同一引用；有标记时 rows 是投影副本，后续所有下标对齐同一个 rows。
+  const rows = projectCancelledRows(records);
   /** @type {Map<number, { carrier: number, rows: number[] }>} */
   const groups = new Map();
   let foldable = 0;
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index];
+  for (let index = 0; index < rows.length; index += 1) {
+    const record = rows[index];
     const round = Number.isSafeInteger(record?.round) ? record.round : undefined;
     if (round === undefined) continue;
     let group = groups.get(round);
@@ -302,7 +348,7 @@ export function foldMessageRows(records) {
       group.carrier = index;
     }
   }
-  if (foldable === 0) return records;
+  if (foldable === 0) return rows;
 
   /** @type {Set<number>} 被吸收（不再单独出现在返回数组里）的行下标 */
   const consumed = new Set();
@@ -311,13 +357,13 @@ export function foldMessageRows(records) {
   for (const group of groups.values()) {
     if (group.carrier === -1 || group.rows.length === 0) continue; // 无载体：消息行原样留着
     const ordered = [...group.rows].sort((left, right) => (
-      (records[left].seq ?? 0) - (records[right].seq ?? 0) || left - right
+      (rows[left].seq ?? 0) - (rows[right].seq ?? 0) || left - right
     ));
     const messages = [];
     /** @type {Map<string, number>} partOf 目标行 key → messages 里的下标 */
     const parts = new Map();
     for (const index of ordered) {
-      const row = records[index];
+      const row = rows[index];
       consumed.add(index);
       const key = rowKey(row);
       const partOf = typeof row.partOf === "string" ? row.partOf : "";
@@ -340,18 +386,18 @@ export function foldMessageRows(records) {
     //
     // issue #439：比较两侧都剥掉信封 `ts`（`withoutJournalTs`）。上一版折叠产出的载体里消息**没有**
     // 这个键，原始消息行有 ⇒ 不剥就判不等 ⇒ 升级现场正文静默翻倍（见本函数 JSDoc「守卫」一段）。
-    const carrier = records[group.carrier];
+    const carrier = rows[group.carrier];
     const existing = Array.isArray(carrier?.messages) ? carrier.messages : [];
     if (existing.length > 0
       && isDeepStrictEqual(existing.map(withoutJournalTs), messages.map(withoutJournalTs))) continue; // 已折过：消息行当重复副本丢弃
     attached.set(group.carrier, messages);
   }
-  if (consumed.size === 0) return records;
+  if (consumed.size === 0) return rows;
 
   const folded = [];
-  for (let index = 0; index < records.length; index += 1) {
+  for (let index = 0; index < rows.length; index += 1) {
     if (consumed.has(index)) continue;
-    const record = records[index];
+    const record = rows[index];
     const messages = attached.get(index);
     folded.push(messages === undefined
       ? record
@@ -417,6 +463,10 @@ export function foldLedgerMessages(records) {
   /** @type {Map<string, number>} 行 key → 该行第一条逻辑消息在 `entries` 里的下标 */
   const keyToIndex = new Map();
   for (const record of Array.isArray(records) ? records : []) {
+    // issue #1013：被撤回的轮**整行不进模型视图**——既不登记 `keyToIndex`、也不交 `messages`、
+    // 也不参与 `partOf` 合并。这是中心判据：它一改，`countResumeAnchor` / `deriveLedgerCrashBoundary`
+    // / `ctx.messages` / `resumeTailMessages` / `tail.js` / 折叠输入全部自动跟着对。
+    if (record?.cancelled === true) continue;
     // issue #811：轮号不可用 ⇒ 不拿 `0` 冒充（见上方 JSDoc「轮号不可用的行不参与折叠」）。
     const round = Number.isSafeInteger(record?.round) ? record.round : undefined;
     const key = rowKey(record);
