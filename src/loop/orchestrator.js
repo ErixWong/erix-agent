@@ -189,6 +189,12 @@ import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
 import { foldWithinBudget, prependFoldSummary } from "../compact/budget-fit.js";
+// issue 261129-09：机械兜底改分层渲染。不读通道（`store.loadFolds`），就地合成当前折行，
+// 渲染输入 = 内存账本（`foldRecordLedger`，已折的）+ 当前这一折。`renderInputFromFoldRecords`
+// 把两种形状（账本列 / `mergeFoldRecords` 的派生事实）归一成渲染器输入并剥 `FOLD_SUMMARY_MARKER`，
+// `renderHistoryLayers` 产分层块（不传 board ⇒ 白板仍只走 `requestStateBlock` 那一份，不重复）。
+import { renderInputFromFoldRecords } from "../compact/render-input.js";
+import { renderHistoryLayers } from "../compact/history-render.js";
 // issue #892：派生预算需要把工具定义这一项扣掉，`computeBudget` 仍是公式的唯一之家。
 import { computeBudget } from "../compact/budget.js";
 import { createRunSnapshotExecutor } from "./run-snapshot-executor.js";
@@ -4753,17 +4759,67 @@ export async function runToolLoop(options) {
         // 安全层去剪，比不塞更差——实测 budgetTokens=99 那类夹具就是被 127 tok 的摘要挤红的）。
         // 阈值口径与 `foldWithinBudget` 的 `fits` 同一个：折后估算 + 摘要块开销 ≤ 预算。
         const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
-        const summaryTokens = typeof fallbackSummaryText === "string"
-          ? estimateTokens(fallbackSummaryText)
-          : 0;
+        // ── issue 261129-09：机械兜底改分层渲染（就地合成当前折行，不读通道）──────────
+        //
+        // 上一版（PR #1010）错在把 `store.loadFolds(runId)` 当渲染输入，但**读在写之前**
+        // （`appendFold` 在下游才把本次折叠写进通道）⇒ 首折读到空通道（退机械摘要）、之后
+        // 永远读到旧行、漏最新一折 = 那批轮次既不在消息流也不在历史块。
+        //
+        // 这一版**不读通道**：渲染输入 = 内存账本（已折的 `foldRecordLedger`）+ 就地合成的
+        // 当前折行 `currentRow`（本次折此刻还没 `appendFold`，通道里没有它）。既然不读 store，
+        // 「同步抛错中断 run」（上一版 `.catch()` 接不住同步抛）这个面自然消失；仍用 try/catch
+        // 包住，保证分层渲染任何异常都退回机械摘要，绝不中断 run。
+        //
+        // 没有 contextWindowTokens ⇒ 不算分层块（`historyLayerText` 保持 undefined）⇒ 旧行为。
+        let historyLayerText;
+        if (Number.isSafeInteger(metadata?.contextWindowTokens)
+          && /** @type {number} */ (metadata?.contextWindowTokens) > 0
+          && foldedRoundRange !== undefined && foldedRounds > 0) {
+          try {
+            // 进消息流的正文：策略给了就用策略的，否则用兜底刚算的这份（都是“这次真正会
+            // 进消息流的那段”，不是新造摘要）。此刻 `strategyFoldSummary` 还是策略那一折的
+            // 正文（兜底的进账在下方 :4790 区），符合“策略优先”的口径。
+            const currentFoldText = strategyFoldSummary?.text ?? fallbackSummaryText;
+            // `seq` 只用于渲染器排序，**不是**通道的 seq（通道里还没有这一行）。
+            const currentRow = {
+              seq: foldRecordLedger.length + 1,
+              fromRound: foldedRoundRange?.from,
+              cutRound: foldedRoundRange?.to,
+              description: typeof currentFoldText === "string" ? currentFoldText : "",
+              ...(typeof strategyFoldSummary?.title === "string"
+                && strategyFoldSummary.title.trim() !== ""
+                ? { title: strategyFoldSummary.title } : {}),
+            };
+            // 派生形状的行（`foldRecordLedger`）经 `renderInputFromFoldRecords` 的后备被接受；
+            // 带 `FOLD_SUMMARY_MARKER` 的正文在那里被剥成空串 ⇒ 走分组行，不渲染空壳。
+            const { folds } = renderInputFromFoldRecords([...foldRecordLedger, currentRow]);
+            if (folds.length > 0) {
+              // 不传 board：白板仍只走 `requestStateBlock` 那一份，分层块不带白板 ⇒ 不重复。
+              const rendered = renderHistoryLayers({
+                folds,
+                contextWindowTokens: /** @type {number} */ (metadata?.contextWindowTokens),
+              });
+              if (typeof rendered?.text === "string" && rendered.text.trim() !== "") {
+                historyLayerText = rendered.text;
+              }
+            }
+          } catch {
+            // 分层渲染失败 ⇒ 退回机械摘要（同步抛错也不中断 run）。
+            historyLayerText = undefined;
+          }
+        }
+        // 分层块（有窗口元数据时）优先；否则旧行为：直接塞机械摘要正文。
+        const summaryBlockText = historyLayerText !== undefined
+          ? historyLayerText
+          : (typeof fallbackSummaryText === "string" ? fallbackSummaryText : "");
+        const summaryTokens = summaryBlockText !== "" ? estimateTokens(summaryBlockText) : 0;
         const summaryFits = budgetTokens === undefined
           || tokensBeforeSummary + summaryTokens <= budgetTokens;
-        prependedFallbackSummary = summaryFits
-          && typeof fallbackSummaryText === "string" && fallbackSummaryText !== "";
+        prependedFallbackSummary = summaryFits && summaryBlockText !== "";
         compactedMessages = prependedFallbackSummary
           ? prependFoldSummary(
             compactedMessages,
-            fallbackSummaryText,
+            summaryBlockText,
             compactionContext.summaryRole,
           )
           : compactedMessages;

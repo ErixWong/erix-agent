@@ -6,9 +6,11 @@
 // 并把不满足数据前提的行标进 `skipped`（带 reason）。
 //
 // 纪律：
-//   - 零 npm 依赖，只 import 本地模块（当前不需要任何 import）。
+//   - 零 npm 依赖，只 import 本地模块（只 import `FOLD_SUMMARY_MARKER` 常量，见规则 3 之后）。
 //   - 不修改输入（调用前后 JSON.stringify(rows) 逐字相等）。
 //   - 输出对象只有 seq/fromRound/toRound/description（+ 可选 title），防止把整行漏进渲染器。
+
+import { FOLD_SUMMARY_MARKER } from "./fold-statistical.js";
 
 /**
  * @typedef {Object} RenderFold
@@ -62,8 +64,16 @@ export function renderInputFromFoldRecords(rows) {
     // `fromFoldRecords` 里 `const to = intColumn(last.record.cutRound)`）。
     // 只认 `toRound` 会让**真实账本每一行都被跳过**——而手写夹具看不出来，正是
     // 「测试按想象的数据形状写」那个坑。两个名字都收，`toRound` 优先（派生对象走它）。
-    const fromRound = row.fromRound;
-    const toRound = Number.isSafeInteger(row.toRound) ? row.toRound : row.cutRound;
+    //
+    // 261129-09 加**派生事实**后备（`foldRecordLedger` = `mergeFoldRecords(...)` 的产物，
+    // 形状是 `{from, to, text, summary, increment, title, seq}`，**没有** fromRound/cutRound）：
+    //   · `fromRound = row.fromRound ?? row.from`
+    //   · `toRound   = row.toRound ?? row.cutRound ?? row.to`
+    // 加后备**不是替换**：列形状优先，派生字段只在列缺失时兜。
+    const fromRound = row.fromRound ?? row.from;
+    const toRound = Number.isSafeInteger(row.toRound)
+      ? row.toRound
+      : (Number.isSafeInteger(row.cutRound) ? row.cutRound : row.to);
     if (
       !Number.isSafeInteger(fromRound) ||
       !Number.isSafeInteger(toRound) ||
@@ -73,11 +83,26 @@ export function renderInputFromFoldRecords(rows) {
       continue;
     }
 
-    // 规则 3：description 必须是非空字符串（trim 后非空）
-    const description = row.description;
+    // 规则 3：description 必须是一个非空字符串来源（trim 后非空）。
+    //
+    // 261129-09 加**派生事实**后备：`description = row.description ?? row.summary ?? row.increment?.text`。
+    // 三个来源全缺 / 全不是字符串 / trim 后为空 ⇒ `no_description`（跳过，与旧行为一致）。
+    let description = row.description ?? row.summary ?? row.increment?.text;
     if (typeof description !== "string" || description.trim() === "") {
       skipped.push({ ...(foldId !== undefined ? { foldId } : {}), seq, reason: "no_description" });
       continue;
+    }
+
+    // 规则 3 之续（261129-09 ②）：**进渲染器之前**把 description 里的 `FOLD_SUMMARY_MARKER` 段剥掉。
+    // `fold-statistical` 在文本**任意位置**搜这个 marker，并从 marker **删到块尾**（见
+    // `src/compact/fold-statistical.js` 的 `stripMarkedFoldSummaries`，`indexOf(marker)` → 切到末尾）。
+    // 分层块把每折 description 逐字嵌进去 ⇒ 机械折的 description 自带 marker ⇒ 后续统计折会把
+    // 后面的内容当摘要剥掉。剥法：从 marker 起整段去掉（marker 到 description 末尾），再 `trim()`。
+    // 剥完为空 ⇒ 保留为空串（**不**跳过）：`renderHistoryLayers` 把空 description 当「没有正文」
+    // （走 title 行或分组行，`第 a–b 轮 · 共 n 折`），既不渲染空壳、也不让这一折消失。
+    const markerIndex = description.indexOf(FOLD_SUMMARY_MARKER);
+    if (markerIndex >= 0) {
+      description = description.slice(0, markerIndex).trim();
     }
 
     // 规则 4：title 仅在 typeof string 且 trim 非空时带上（键缺席 vs 存在）
