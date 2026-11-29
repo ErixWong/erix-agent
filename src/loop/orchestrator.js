@@ -1784,8 +1784,43 @@ export async function runToolLoop(options) {
         ? resolvedBudgetTokens - toolDefinitionTokens
         : resolvedBudgetTokens))
     : resolvedBudgetTokens;
+  // 261128-21（#996 用户裁决）：**谁给参数谁负责**。宿主声明了 `budgetTokens` 就必须自己保证
+  // 它能装下——装不下的声明是**永远失败**的配置（模型窗口是硬上限），引擎不替它夹小
+  // （夹小 = 宿主永远看不到自己的错），而是在启动期直接拒掉。
+  //
+  // 判据用**硬上限**，不是 `computeBudget` 的派生值（copilot 复审 #1002 拦下的第一版）：
+  // `computeBudget` 额外扣了 `max(2000, 10% 窗口)` 的**估算余量**（framing / 估算偏差），那是
+  // 建议值不是物理上限。窗口 262144 / 输出预留 2048 / 无工具时派生值是 233881，但宿主声明
+  // 250000（250000 + 2048 < 262144，物理上装得下）会被那一版误拒。
+  // 物理上限 = 窗口 − 输出预留 − 工具定义：`messages` 估算要与 `budgetTokens` 比，
+  // 而请求里还带 `payload.tools`（#892：工具定义从来没算进估算）与 `maxOutputTokens` 的生成位。
+  // 元数据不全或不是安全整数 ⇒ 判不了 ⇒ **不校验**，照旧跑；此时宿主给的数就是唯一依据，
+  // 超了由上游 400 兜，失败照样回到宿主。
   const budgetTokens = /** @type {any} */ (derivedBudgetTokens);
   if (budgetTokens !== undefined) validateBudget(budgetTokens);
+  const windowInputLimitTokens = Number.isSafeInteger(metadata?.contextWindowTokens)
+    && metadata.contextWindowTokens > 0
+    && Number.isSafeInteger(metadata?.maxOutputTokens)
+    && metadata.maxOutputTokens >= 0
+    ? metadata.contextWindowTokens - metadata.maxOutputTokens - toolDefinitionTokens
+    : undefined;
+  // 261128-21：宿主声明的预算大于模型能装下的量 ⇒ 拒绝，并把两个数与算式都摆出来。
+  // 只在 `resolvedBudget.source !== "derived"` 时可能成立——派生值本来就小于这个上限。
+  // 上限本身 ≤ 0（窗口连输出预留都装不下）⇒ **任何**正预算都装不下，一并拒掉：
+  // 只判 `budgetTokens > 上限` 会漏掉这一格（copilot 复审 #1002 的第二个漏拒现场：
+  // 窗口 2048 / 输出预留 2048 ⇒ 上限 0，宿主声明 1 会被放过，而 1 + 2048 > 2048）。
+  if (budgetTokens !== undefined
+    && windowInputLimitTokens !== undefined
+    && (windowInputLimitTokens <= 0 || budgetTokens > windowInputLimitTokens)) {
+    throw new KitError(
+      "invalid_budget",
+      `budgetTokens (${budgetTokens}) exceeds what the model window can hold`
+        + ` (${windowInputLimitTokens} = contextWindowTokens ${metadata.contextWindowTokens}`
+        + ` - maxOutputTokens ${metadata.maxOutputTokens} - tool definitions ${toolDefinitionTokens});`
+        + " lower it, or omit it and let the engine derive it from the window",
+      { retryable: false },
+    );
+  }
   // issue #182：预算推不出来且原因确实是元数据不齐（宿主自己给了 context.budgetTokens 时
   // 压缩仍然启用，不该告警）——发一次性诊断事件。
   // issue #173 PR-B 决策③：启动期这条直调 onEvent 路径不再是 run 的终止机制。原先「宿主回调
