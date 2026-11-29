@@ -12,8 +12,9 @@
 // **硬不变量（§3.4 硬前提 4「必须有分组行」+ 工单 261129-02 ①）：每个折恰好出现一次。**
 // 「至多一次」不够——老折无声消失意味着模型以为自己只看到那些折。所以分组行**先保**：
 // 组行装不进 grouped 余额时，**从详细段末尾（最老的那条）借预算**，被借出的折退回待分组池，
-// 直到组行装得下或详细段空；详细段空了还装不下 ⇒ 把 title 层的预算也让给组行、只保最新的
-// 1 组（此时放弃覆盖，换 §3.5「永远不出现零历史」）；连 1 组都装不下 ⇒ cannotFit。
+// 直到组行装得下或详细段空；详细段空了还装不下 ⇒ 把 title 层的预算也让给组行、退化成**一条
+// 塌缩行**（`第 首–末 轮 · 共 n 折（预算不足，未展开）`）兜住全部折 ⇒ 硬不变量「cannotFit 或全覆盖」
+// 成立（工单 261129-02：旧路径「只保最新 1 组」会丢更老的组）；连塌缩行都装不下 ⇒ cannotFit。
 //
 // §3.5 的降级顺序第一档「最新一条 description」= **只给正文、不给 title**（工单 ②）：
 // 带 title 的完整行装不下时，再试一次 `第 a–b 轮：<description>`；装上它之后详细段就此结束
@@ -151,6 +152,21 @@ function chunkGroups(folds) {
 }
 
 /**
+ * 塌缩行：组行也装不下时的**最后兜底**——用一条行覆盖全部未渲染的折（工单 261129-02）。
+ * 形如 `第 <首折起>–<末折止> 轮 · 共 <n> 折（预算不足，未展开）`。首尾跨度是**超集**（含缺口），
+ * 所以这一行覆盖 rest 里每个折的每个轮次 ⇒ 硬不变量「cannotFit 或全覆盖」成立。
+ * 这条取代旧路径「只保最新 1 组、丢掉更老的组」——那条是丢折，正是本切片要修的病。
+ *
+ * @param {Array<HistoryFold & { description: string | null, title: string | null }>} rest 未渲染的折（升序，非空）
+ * @returns {string}
+ */
+function collapseLine(rest) {
+  const first = rest[0];
+  const last = rest[rest.length - 1];
+  return `第 ${first.fromRound}–${last.toRound} 轮 · 共 ${rest.length} 折（预算不足，未展开）`;
+}
+
+/**
  * 渲染四层历史（白板 + 分组行 + 遥远的回忆 + 详细日志），确定性、零 LLM。
  *
  * @param {RenderHistoryLayersInput} input
@@ -264,15 +280,14 @@ export function renderHistoryLayers(input) {
       continue;
     }
 
-    // ── 详细段空了、组行还是装不下 ⇒ title 层的预算也让给组行，只保**最新的 1 组**；
-    // 此时放弃覆盖（宁可少几折，不许零历史，§3.5）；连 1 组都装不下 ⇒ cannotFit。
+    // ── 详细段空了、组行还是装不下 ⇒ title 层的预算也让给组行，改成**一条塌缩行**兜住全部未渲染的折
+    // （放弃 detailed 与 title 后未渲染 = 全部 folds）；连塌缩行都装不下 ⇒ cannotFit（显式失败，不静默丢折，§3.5）。
+    // 不再走旧的「只保最新 1 组」——那条会丢掉更老的组（丢折），正是本切片要修的病。
     titleLines = [];
     titleTokens = 0;
-    const allGroups = chunkGroups(folds);
-    const newestGroup = allGroups[allGroups.length - 1];
     const avail = groupedBudget + distantBudget + freed;
-    if (newestGroup) {
-      const line = groupLine(newestGroup);
+    if (folds.length > 0) {
+      const line = collapseLine(folds);
       const cost = lineCost(line);
       if (cost <= avail) {
         groupedLines = [line];
