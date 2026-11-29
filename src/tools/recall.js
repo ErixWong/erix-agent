@@ -377,6 +377,19 @@ export function createBuiltinRecallTools(options = {}) {
 
     const text = ledgerTextAtRowKey(rows, round_no, row_key, msg_seq);
     if (text === null) {
+      // issue #1013：ref 指向的行被撤回（账本里仍在、但不再进模型视图）⇒ 给一条**专门原因**，
+      // 不混进通用的「找不到」，也不冒充 `not_folded`（撤回与「没折」是两回事）。原因码 `retracted`。
+      const retracted = rows.some((row) => row?.cancelled === true
+        && row?.round === round_no
+        && (row?.dedupKey ?? row?.roundKey) === row_key);
+      if (retracted) {
+        return JSON.stringify({
+          status: "invalid",
+          reasonCode: "retracted",
+          reason: "该 ref 指向的轮次已被撤回（retracted）：那一行仍在账本里，但不再进任何模型视图，evidence 也不再回验",
+          evidenceRef: ref,
+        });
+      }
       return JSON.stringify({
         status: "invalid",
         reason: `台账里没有这个 ref（第 ${round_no} 轮里没有 msg_seq=${msg_seq} 那条可寻址的消息）`,
@@ -704,10 +717,11 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
     const numbered = safeRows
       .map((/** @type {any} */ row, /** @type {number} */ index) => ({ row, index }));
     const fromMessageRows = numbered
-      .filter(({ row }) => isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
+      // issue #1013：recall 绕开装配自己遍历账本，宿主过滤覆盖不到这一面；evidence 回验共用本函数 ⇒ 一处生效两处对。
+      .filter(({ row }) => row?.cancelled !== true && isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
       .sort((/** @type {any} */ a, /** @type {any} */ b) => (a.row.seq - b.row.seq) || (a.index - b.index));
     const fromCarrierRows = numbered
-      .filter(({ row }) => !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages));
+      .filter(({ row }) => row?.cancelled !== true && !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages));
     // 轮内顺序照旧（消息行在前、轮载体行在后）；地址不再自己算，逐条问 `messageRowPosition`。
     for (const { row } of [...fromMessageRows, ...fromCarrierRows]) {
       row.messages.forEach((/** @type {any} */ message, /** @type {number} */ index) => {

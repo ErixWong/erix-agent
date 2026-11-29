@@ -293,7 +293,14 @@ export async function readLedger(store, runId) {
   try {
     const loaded = await store.load(runId);
     const records = Array.isArray(loaded) ? loaded : [];
-    return { records, messages: records.flatMap((record) => record?.messages ?? []), unreadable: false };
+    // issue #1013：撤回行不进 guard 的正文视图；`records` 本身是账本，原样返回（别删）。
+    return {
+      records,
+      messages: records
+        .filter((record) => record?.cancelled !== true)
+        .flatMap((record) => record?.messages ?? []),
+      unreadable: false,
+    };
   } catch (error) {
     return { records: [], messages: undefined, unreadable: true, error: error?.message ?? String(error) };
   }

@@ -331,6 +331,9 @@ function ledgerRowAttribution(records, expected) {
   /** @type {Map<string, number>} 与 `foldLedgerMessages` 同一个 key → 下标表（分片 key 指向「下一条」） */
   const keyToIndex = new Map();
   for (const record of rows) {
+    // issue #1013：被撤回的轮不进模型视图 ⇒ 这里必须同样跳过，否则 flags 条数与
+    // `foldLedgerMessages` 不一致 ⇒ 本函数 `return undefined` ⇒ 崩溃边界静默退回宽松档。
+    if (record?.cancelled === true) continue;
     const key = rowKeyOf(record);
     if (key !== "") keyToIndex.set(key, flags.length);
     const messages = Array.isArray(record?.messages) ? record.messages : [];

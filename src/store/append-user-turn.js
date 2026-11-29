@@ -91,7 +91,11 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
   if (!Array.isArray(rows)) {
     return { status: "refused", reason: SETTLE_REFUSED_LEDGER_PROBE_ABSENT, toolUseIds: [] };
   }
-  const tail = trailingToolUseRow(rows);
+  // issue #1013：判尾行要用**过滤掉被撤回行之后**的行集。取消行当尾行会让 `trailingToolUseRow`
+  // 判 `clean` ⇒ 悬空 `tool_use` 不结清 ⇒ 宿主随后追加新用户行时 wire 上出现
+  // `assistant[tool_use] → user(text)`，本地 `validateMessages` 直接 400。
+  // 其余判据（`settled` 集合、`isRoundCarrier` 守卫、dedup 命中）仍看整本，**不过滤**。
+  const tail = trailingToolUseRow(rows.filter((row) => row?.cancelled !== true));
   if (tail === null) return { status: "clean", toolUseIds: [] };
   // 「没有任何对应 `tool_result`」的口径 = **整本账本**（与 issue #765 判据同一条）。
   // 不用 `src/messages/rounds.js#collectToolUseIds`：那一份的语义是「最后一条 assistant 的未答 tool_use」

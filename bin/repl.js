@@ -686,8 +686,11 @@ export async function runRepl(argv, io = {}) {
   const restoreRecords = storedRecords.length > 0
     ? storedRecords
     : [{ round: 0, messages: await loadSession(sessionDir, options.session) }];
-  let messages = messagesOfRecords(restoreRecords);
-  const bodyMessageCount = conversationMessages(restoreRecords).length;
+  // issue #1013：撤回行不进 REPL 的恢复视图（只滤可见副本；`restoreRecords` 是账本本身，别动；
+  // 也不动 `bin/session-scan.js` 的通用 `messagesOfRecords`，改它波及别的消费者）。
+  const restoreVisible = restoreRecords.filter((record) => record?.cancelled !== true);
+  let messages = messagesOfRecords(restoreVisible);
+  const bodyMessageCount = conversationMessages(restoreVisible).length;
   const hiddenEngineNotes = messages.length - bodyMessageCount;
   let usage = { input_tokens: 0, output_tokens: 0 };
 

@@ -11,8 +11,12 @@ import {
   MESSAGE_ROW_KIND,
   foldLedgerMessages,
   foldMessageRows,
+  messageRowPosition,
   projectCancelledRows,
 } from "../../src/store/message-rows.js";
+import { countResumeAnchor } from "../../src/loop/resume-manager.js";
+import { validateMessages } from "../../src/messages/rounds.js";
+import { collectRoundMessagesInRange, createBuiltinRecallTools } from "../../src/tools/recall.js";
 
 const KEY = "r1";
 const TS = "2026-01-01T00:00:00.000Z";
@@ -200,4 +204,90 @@ test("#1013 cancelUserTurn：目标行 round 非安全整数 → 抛 TypeError",
     () => cancelUserTurn(store, { key: KEY, messageId: "m1" }),
     (error) => error instanceof TypeError && /round/.test(error.message) && /m1/.test(error.message),
   );
+});
+
+// ── 判据 1（主判据）：撤回 A → 追加 B ⇒ 下一次 resume 的模型输入只含 B ────────
+test("#1013 判据1：撤回 A→追加 B ⇒ resume 模型输入只含 B（折叠视图 + 续跑锥点）", async () => {
+  const store = createMemoryTranscriptStore();
+  await appendUserTurn(store, { key: KEY, text: "甲", messageId: "m1" });
+  const cancel = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: TS });
+  assert.equal(cancel.status, "cancelled");
+  await appendUserTurn(store, { key: KEY, text: "乙", messageId: "m2" });
+
+  const rows = await store.load(KEY);
+  // 选「restoreResume 的最小等价断言」：resume-manager.js:639 把 `foldLedgerMessages(...)` 直接
+  // 赋给 `ctx.messages`（模型输入），故断言折叠视图即等价（不跑整引擎）。
+  const model = foldLedgerMessages(rows).map((entry) => entry.message);
+  assert.equal(countMessagesWithText(model, "乙"), 1, "B 进模型输入");
+  assert.equal(countMessagesWithText(model, "甲"), 0, "A 不进模型输入");
+  assert.equal(model.length, 1, "模型输入只含 B 一条");
+
+  // 续跑锥点（countResumeAnchor 同样经 foldLedgerMessages）：撤回项被算没了 ⇒ 0。
+  assert.equal(countResumeAnchor(rows), 0, "撤回 A 后锥点不含撤回项");
+  // 对照：同一本账但 A 没撤回 ⇒ 锥点会把 A 当宿主预写行算进去 ⇒ 1（证明确实是撤回改变了它）。
+  const control = createMemoryTranscriptStore();
+  await appendUserTurn(control, { key: KEY, text: "甲", messageId: "m1" });
+  await appendUserTurn(control, { key: KEY, text: "乙", messageId: "m2" });
+  assert.equal(countResumeAnchor(await control.load(KEY)), 1, "未撤回时锥点会含 A");
+});
+
+// ── 判据 5：尾行是被取消的 user 行 + 更早处悬空 tool_use ⇒ 仍结清 ────────────
+test("#1013 判据5：取消尾行不挡悬空 tool_use 结清（折叠序 assistant[TU]→user[TR]→user[text]）", async () => {
+  const store = createMemoryTranscriptStore();
+  const toolUse = (id) => ({ type: "tool_use", id, name: "work", input: {} });
+  // 悬空 assistant[tool_use] 与尾行 user 都用 appendRound 直落（绕开 appendUserTurn 自带的结清时机）。
+  // 悬空行用 `kind:"message"`、不带 `roundKey`（与 765 测试同口径）：带正文的 `:round:0` 载体行
+  // 会触发与撤回无关的「同轮载体已有正文⇒拒写」（SETTLE_REFUSED_ROUND_CARRIER_HAS_BODY）。
+  await store.appendRound(KEY, {
+    round: 0,
+    kind: "message",
+    seq: 0,
+    dedupKey: `${KEY}:msg:0:0`,
+    messages: [{ role: "assistant", content: [toolUse("tu1")] }],
+  });
+  await store.appendRound(KEY, hostInput("m1", "甲", 0));
+  const cancel = await cancelUserTurn(store, { key: KEY, messageId: "m1", ts: TS });
+  assert.equal(cancel.status, "cancelled");
+
+  const appended = await appendUserTurn(store, { key: KEY, text: "乙", messageId: "m2" });
+  assert.ok(appended.unsettledToolUses, "取消尾行被滤掉后悬空重新可见 ⇒ 必须结清");
+  assert.equal(appended.unsettledToolUses.status, "settled");
+
+  const messages = foldLedgerMessages(await store.load(KEY)).map((entry) => entry.message);
+  const shape = messages.map((message) => `${message.role}[${(Array.isArray(message.content) ? message.content : []).map((b) => b?.type).join(",")}]`);
+  assert.deepEqual(shape, ["assistant[tool_use]", "user[tool_result]", "user[text]"], "出网序不得是 assistant[TU]→user[text]");
+  assert.equal(countMessagesWithText(messages, "甲"), 0, "被取消的尾行不进模型视图");
+  assert.doesNotThrow(() => validateMessages(messages), "assistant[TU] 紧邻 tool_result ⇒ 不 400");
+});
+
+// ── 判据 6：recall 视图排除撤回正文；evidenceRef 回查给显式原因（retracted）──────
+test("#1013 判据6：collectRoundMessagesInRange 排除撤回正文；evidenceRef 给 retracted 显式原因", async () => {
+  // 撤回轮放在 round 1（evidenceRef.round_no 必须 ≥1）。
+  const retractedInput = { round: 1, dedupKey: `${KEY}:input:m1`, messages: [msg("user", "甲")] };
+  const rows = [
+    retractedInput,
+    { round: 1, messages: [], kind: "cancel", dedupKey: `${KEY}:cancel:m1`, targetKey: `${KEY}:input:m1`, ts: TS },
+    engineRound(1, [msg("assistant", "回应")]),
+  ];
+  const projected = foldMessageRows(rows);
+
+  // 6a：collectRoundMessagesInRange 不含撤回正文、引擎正文仍在。
+  const texts = collectRoundMessagesInRange(projected, 1, 1).map((entry) => entry.text);
+  assert.ok(!texts.some((t) => t.includes("甲")), "撤回正文不进 recall 取回");
+  assert.ok(texts.some((t) => t.includes("回应")), "同轮引擎正文仍在");
+
+  // 6b：evidenceRef 回查被撤回轮 ⇒ 专门原因码 retracted，而不是通用「找不到」/not_folded。
+  const pos = messageRowPosition(retractedInput.messages[0], retractedInput, 0);
+  const ref = {
+    round_no: pos.round_no,
+    row_key: pos.row_key,
+    msg_seq: pos.msg_seq,
+    charRange: [0, 1],
+    bytes: 1,
+    sha256: "0".repeat(64),
+  };
+  const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => projected });
+  const result = JSON.parse(await executeTool({ name: "recall_read", input: { evidenceRef: ref } }));
+  assert.equal(result.reasonCode, "retracted", "evidenceRef 给 retracted 专门原因码");
+  assert.ok(!JSON.stringify(result).includes("not_folded") && !/台账里没有这个 ref/.test(result.reason ?? ""), "不得冒充 not_folded / 通用找不到");
 });
