@@ -6,8 +6,9 @@
 // 每折日志行只在渲染时现拼，旧折的内容永不被改写或再摘要。
 //
 // 三档预算（§3.2 / §3.3）：B = floor(窗口 × 2.5%)；详细日志 60%、遥远的回忆 30%、分组行余额。
-// 「剩下给分组行」按工单口径读作**剩余预算**：三层各自从自己的预算里装，
-// 有 title 的折可同时出现在详细日志与 title 层（梯度按预算，不做互斥分区）。
+// §3.1「越近越详细」+ §3.2「从最新一折往回：①60%B 给 description ②30%B 给 title ③剩下给分组行」
+// 读作**一次往回走、切成三段互不重叠**：每个折至多进一层。
+// 不变量：每个折的 (fromRound, toRound) 在 text 里至多出现一次。
 //
 // 与形状稿的两处已知偏差（详见工单回报）：
 //   ① 分组行格式用工单口径 `第 a–b 轮 · 共 n 折`（文档 §3.2 草图 `第 a–b 折 · <首折 title>` 在
@@ -100,11 +101,14 @@ export function renderHistoryLayers(input) {
   const distantBudget = Math.floor(budgetTokens * 0.3);
   const groupedBudget = budgetTokens - detailedBudget - distantBudget;
 
-  // ── 详细日志层：从最新一折往回，每条整条塞，装不下就停（不夹断、不跳条）。
+  // 三段互不重叠：i 是单一游标，从最新一折往回单向走，每折只会被一段认领。
+  let i = folds.length - 1;
+
+  // ── 段 1（详细日志）：从最新一折往回，每条整条塞，装不下就停（不夹断、不跳条）。
   /** @type {string[]} */
   const detailedReversed = [];
   let detailedTokens = 0;
-  for (let i = folds.length - 1; i >= 0; i -= 1) {
+  for (; i >= 0; i -= 1) {
     const line = detailedLine(folds[i]);
     const cost = lineCost(line);
     if (detailedTokens + cost > detailedBudget) break;
@@ -113,14 +117,14 @@ export function renderHistoryLayers(input) {
   }
   const detailedLines = detailedReversed.reverse();
 
-  // ── 遥远的回忆层：只有 title 存在且非空的折有资格（§3.4 硬前提 1）；同样从最新往回、装不下即停。
-  // 无 title 的折只是「不进这一层」，不打断更老的有 title 折。
+  // ── 段 2（遥远的回忆）：只给带 title 的折；走到无 title 的折**就停**——梯度必须从最新端
+  // 连续，跳过它去捞更老的折会在段 1 与段 2 之间留出空洞，且该折没别处可去（§3.4 硬前提 1）。
   /** @type {string[]} */
   const titleReversed = [];
   let titleTokens = 0;
-  for (let i = folds.length - 1; i >= 0; i -= 1) {
+  for (; i >= 0; i -= 1) {
     const fold = folds[i];
-    if (typeof fold.title !== "string" || fold.title.length === 0) continue;
+    if (typeof fold.title !== "string" || fold.title.length === 0) break;
     const line = titleLine(fold);
     const cost = lineCost(line);
     if (titleTokens + cost > distantBudget) break;
@@ -129,17 +133,19 @@ export function renderHistoryLayers(input) {
   }
   const titleLines = titleReversed.reverse();
 
-  // ── 分组行层：按 folds 顺序（最老在前）每 10 折一组；装不下从**最老**的组开始丢，保最新组。
+  // ── 段 3（分组行）：剩下的全部折 folds[0..i]，每 GROUP_SIZE 折一组；从最新组往回塞，
+  // 装不下就停 ⇒ 从**最老**的组开始丢，只保最新的若干组。
+  const rest = folds.slice(0, i + 1);
   /** @type {HistoryFold[][]} */
   const groups = [];
-  for (let i = 0; i < folds.length; i += GROUP_SIZE) {
-    groups.push(folds.slice(i, i + GROUP_SIZE));
+  for (let g = 0; g < rest.length; g += GROUP_SIZE) {
+    groups.push(rest.slice(g, g + GROUP_SIZE));
   }
   /** @type {string[]} */
   const groupLinesNewestFirst = [];
   let groupedTokens = 0;
-  for (let i = groups.length - 1; i >= 0; i -= 1) {
-    const group = groups[i];
+  for (let g = groups.length - 1; g >= 0; g -= 1) {
+    const group = groups[g];
     const line = `第 ${group[0].fromRound}–${group[group.length - 1].toRound} 轮 · 共 ${group.length} 折`;
     const cost = lineCost(line);
     if (groupedTokens + cost > groupedBudget) break;
