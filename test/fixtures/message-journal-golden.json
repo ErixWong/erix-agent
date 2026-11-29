@@ -166,7 +166,13 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a2\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -254,7 +260,17 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a2\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 2,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -396,7 +412,21 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a3\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 2,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 3,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -484,7 +514,25 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a3\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 2,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 3,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 4,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -599,7 +647,29 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a3\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 2,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 3,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 4,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 5,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -1033,7 +1103,13 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a1\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -1121,7 +1197,17 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a1\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 2,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -1263,7 +1349,21 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a2\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 1,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 2,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 3,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -1394,7 +1494,13 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a3\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 4,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,
@@ -1484,7 +1590,17 @@
               },
               "lastToolCall": {
                 "summary": "work {\"step\":\"a3\"}"
-              }
+              },
+              "roundOutputTokens": [
+                {
+                  "round": 4,
+                  "outputTokens": 0
+                },
+                {
+                  "round": 5,
+                  "outputTokens": 0
+                }
+              ]
             },
             "bounds": {
               "maxSerializedBytes": 65536,

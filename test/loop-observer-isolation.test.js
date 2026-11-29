@@ -127,8 +127,9 @@ test("pr-b #173: a throwing onEvent is isolated into onObserverError and the run
   // 事件流不再断裂：抛错之后引擎照常继续发事件（对比 PR-A：只到第一个事件就死）
   assert.deepEqual(events, [
     "model_metadata_missing",
-    "round_start", "attempt", "tool_use", "tool_result", "round_end",
-    "round_start", "attempt", "round_end",
+    // issue #437（additive）：每轮尾一条 `round_usage`，落在 `round_end` 之前。
+    "round_start", "attempt", "tool_use", "tool_result", "round_usage", "round_end",
+    "round_start", "attempt", "round_usage", "round_end",
     // #165 后成功终局追加 run_outcome 汇总事件（append-only，不影响本用例语义）
     "run_outcome",
   ]);
