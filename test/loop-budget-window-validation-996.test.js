@@ -15,16 +15,20 @@ const DONE_SCRIPT = [{ content: [{ type: "text", text: "ok" }], stopReason: "end
 
 // noop 策略：shouldCompact 记 budgetTokens 后返回 false（不折），让 run 正常结束。
 function createRecordingStrategy() {
-  const seen = { budgetTokens: null, called: false };
+  const seen = { budgetTokens: null, called: false, compactBudgetTokens: null, compacted: false };
   return {
     name: "recording-noop-strategy",
     seen,
+    // 返回 true ⇒ 引擎真的调 `compact`，这样「宿主的 1200 一路透传到折叠那一发」才有证据；
+    // 只断 `shouldCompact` 的话证明不了透传（copilot 复审 #1002）。
     async shouldCompact(_messages, budgetTokens) {
       seen.called = true;
       seen.budgetTokens = budgetTokens;
-      return false;
+      return true;
     },
-    async compact(messages) {
+    async compact(messages, options) {
+      seen.compacted = true;
+      seen.compactBudgetTokens = options?.budgetTokens ?? null;
       return { messages, compacted: false, foldedRounds: 0 };
     },
   };
@@ -59,26 +63,28 @@ function makeOptions({ budgetTokens, contextWindowTokens, maxOutputTokens, strat
   };
 }
 
-// ① 主判据：budgetTokens=524288 > windowBudget=233881 ⇒ invalid_budget，
-//    错误文案里同时出现 524288 与 233881。
-test("① 宿主声明 524288 > 窗口派生 233881 ⇒ 启动期 invalid_budget（两个数都在文案里）", async () => {
-  const err = await directError(makeOptions({
+// ① 主判据：budgetTokens=524288 > 硬上限 260096（= 262144 − 2048 − 0）⇒ invalid_budget，
+//    错误文案里同时出现 524288 与 260096；且**一次 provider 请求都没发**（拒绝发生在花 token 之前）。
+test("① 宿主声明 524288 > 窗口硬上限 260096 ⇒ 启动期 invalid_budget（两个数都在文案里、零请求）", async () => {
+  const options = makeOptions({
     budgetTokens: 524288,
     contextWindowTokens: 262144,
     maxOutputTokens: 2048,
-  }));
+  });
+  const err = await directError(options);
+  assert.equal(options.provider.calls.length, 0, "拒绝发生在花 token 之前（零请求）");
   assert.ok(err instanceof KitError, "应抛 KitError");
   assert.equal(err.code, "invalid_budget");
   // 两个数同时出现
   assert.match(err.message, /524288/, "文案包含宿主声明的 524288");
-  assert.match(err.message, /233881/, "文案包含窗口派生的 233881");
+  assert.match(err.message, /260096/, "文案包含窗口硬上限的 260096");
 });
 
-// ② 边界：budgetTokens 恰好等于窗口派生 233881 ⇒ 不拒，run 正常跑完。
-test("② budgetTokens === 窗口派生 233881 ⇒ 不拒，run 正常完成", async () => {
+// ② 边界：budgetTokens 恰好等于硬上限 260096 ⇒ 不拒，run 正常跑完。
+test("② budgetTokens === 窗口硬上限 260096 ⇒ 不拒，run 正常完成", async () => {
   const strategy = createRecordingStrategy();
   const result = await runDirect(makeOptions({
-    budgetTokens: 233881,
+    budgetTokens: 260096,
     contextWindowTokens: 262144,
     maxOutputTokens: 2048,
     strategy,
@@ -98,6 +104,8 @@ test("③ budgetTokens=1200 < 窗口派生 ⇒ 不拒，策略收到逐字透传
   }));
   assert.ok(result, "run 返回结果");
   assert.ok(strategy.seen.called, "shouldCompact 被调过");
+  assert.ok(strategy.seen.compacted, "compact 被调过（这一格要证明的是**透传**，不是只被问一句）");
+  assert.equal(strategy.seen.compactBudgetTokens, 1200, "折叠那一发拿到的也是宿主的 1200");
   assert.equal(strategy.seen.budgetTokens, 1200, "策略拿到的 budgetTokens 是宿主的 1200（未被引擎改过）");
 });
 
@@ -111,4 +119,19 @@ test("④ 元数据不全（无窗口/输出预留）⇒ 不校验，budgetToken
     strategy,
   }));
   assert.ok(result, "run 正常跑完（判不了就不拦）");
+});
+
+// ⑤ copilot 复审 #1002 拦下的那类**合法**配置：预算高于 `computeBudget` 的派生值（233881），
+//    但物理上装得下（250000 + 2048 < 262144）⇒ 必须**不拒**。这一格钉住「判据是硬上限，
+//    不是派生值」——退回 `computeBudget` 口径时它会红。
+test("⑤ budgetTokens=250000（> 派生 233881 但 + 输出预留仍装得下）⇒ 不拒", async () => {
+  const strategy = createRecordingStrategy();
+  const result = await runDirect(makeOptions({
+    budgetTokens: 250000,
+    contextWindowTokens: 262144,
+    maxOutputTokens: 2048,
+    strategy,
+  }));
+  assert.ok(result, "run 正常跑完（物理装得下 ⇒ 不许拒）");
+  assert.equal(strategy.seen.budgetTokens, 250000, "宿主的值逐字透传");
 });
