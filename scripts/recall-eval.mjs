@@ -23,7 +23,8 @@
 // 它答错是「找不到」而不是「记不住」，于是 B 组答错时无法归因。点名之后 A 只要看第 2 轮
 // （必答对），B 的第 2 轮被折掉了（必须回账本捞）—— 变量被隔离出来。
 //
-// 两组基线（261129 重新定义）：A = **不折叠**（不给预算 ⇒ 压缩总开关关掉，见下面 A 组注释），262144），不再写
+// 两组基线（261129 重新定义）：A = **不折叠**（provider 不带窗口元数据 ⇒ 引擎认为没有预算 ⇒
+// 压缩整条路径不跑，见 `makeMeteredProvider` 的注释），262144），不再写
 // 8_000_000（没有任何模型能吃 8M，那是不存在的基线）；B = 16k（窗口的 1/16）+ keepRounds 6（引擎默认）。
 //   A 组：不折叠（预算巨大），无 recall 工具 ⇒ 基线。
 //   B 组：折叠（小预算 + fold-llm）+ recall_read/recall_ask + capabilities.ports.recallProvider。
@@ -133,7 +134,13 @@ function classifyRequest(request) {
   return "main";
 }
 
-function makeMeteredProvider(slot) {
+// `exposeWindowMetadata: false` ⇒ **不告诉引擎窗口**（A 组用）。
+//
+// 这是「不折叠」唯一**合法**的构造方式：`modelMetadataFor`（`src/loop/budget.js`）会从 provider
+// 上取 `contextWindowTokens` / `maxOutputTokens`，两项齐 ⇒ `resolveBudgetTokens` 自己派生预算
+// ⇒ 压缩总开关打开（#182）。所以「不传 `context.budgetTokens`」**不等于**没有预算——provider
+// 带着窗口元数据时引擎照样会折（copilot 复审 #1003 第一版就是栽在这里）。
+function makeMeteredProvider(slot, { exposeWindowMetadata = true } = {}) {
   const log = [];
   let factForLeakCheck = null; // 每次 run 前设置；用于「请求里是否还看得到事实」
   const record = (entry) => { log.push(entry); };
@@ -142,8 +149,10 @@ function makeMeteredProvider(slot) {
     endpoint: slot.endpoint,
     apiKey: slot.apiKey,
     model: slot.model,
-    ...(slot.maxOutputTokens === undefined ? {} : { maxOutputTokens: slot.maxOutputTokens }),
-    ...(slot.contextWindowTokens === undefined ? {} : { contextWindowTokens: slot.contextWindowTokens }),
+    ...(exposeWindowMetadata && slot.maxOutputTokens !== undefined
+      ? { maxOutputTokens: slot.maxOutputTokens } : {}),
+    ...(exposeWindowMetadata && slot.contextWindowTokens !== undefined
+      ? { contextWindowTokens: slot.contextWindowTokens } : {}),
     ...(slot.reasoning_effort === undefined ? {} : { reasoning_effort: slot.reasoning_effort }),
     requestTimeoutMs: 120_000,
   });
@@ -491,7 +500,10 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
   const recallTools = createBuiltinRecallTools({ readLedgerRows });
   const recallAsk = createRecallAskTool({ readLedgerRows });
 
-  const { log, provider, setFact } = makeMeteredProvider(slot);
+  // A 组：provider 不带窗口元数据 ⇒ 引擎认为没有预算 ⇒ 压缩整条路径不跑（见上面的注释）。
+  const { log, provider, setFact } = makeMeteredProvider(slot, {
+    exposeWindowMetadata: group !== "A",
+  });
   setFact(scenario.fact);
 
   const toolCalls = [];
@@ -706,6 +718,11 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
     // ① 召回给了答案但没回账本核（引擎的 `answerUnbacked: true` 出现过几次）
     recallAnswersUnbacked,
     folded: foldIdx !== -1,
+    // 引擎视角「到底有没有压过」：`compactionStats` 只要有一条就说明压缩路径跑过（策略折 /
+    // 机械兜底 / 安全层都算）。`folded` 只看 provider 日志里有没有 `fold` 调用 ⇒ **看不见**
+    // 机械兜底与安全截断（copilot 复审 #1003 的第二个阻塞点）。A 组的纯净性判据必须用这个。
+    engineCompacted: (runResult?.compactionStats ?? []).length > 0
+      || (runResult?.foldedRounds ?? 0) > 0,
     factStillInContextAfterFold: factInFoldedContent === null ? null : !factInFoldedContent,
     // 旧口径（含模型自己的输出）留着取证：两者不一致就说明「是模型自己算出来的」，不是折叠泄漏。
     factStillVisibleIncludingOwnOutput: factAfterFold === null ? null : !factAfterFold,
@@ -765,6 +782,11 @@ if (!Number.isSafeInteger(targetRounds) || targetRounds < 8) {
 const wantScenarios = cli.scenarios.split(",").map((s) => Number(s.trim())).filter(Number.isSafeInteger);
 const wantGroups = cli.groups.split(",").map((s) => s.trim().toUpperCase())
   .filter((g) => g === "A" || g === "B");
+if (wantGroups.length === 0) {
+  // 静默产出「零跑次」结果比报错贵：终端会印一张空表，看起来像「跑完了、没问题」。
+  // （C 组已删：`--groups C` 会落到这里。）
+  throw new Error(`--groups 只接受 A / B（收到 "${cli.groups}"）；C 组已删，理由见脚本内注释`);
+}
 
 const slotInfo = readSlot(cli.slot);
 console.log(`#896 §5 recall-eval · slot=${cli.slot} model=${slotInfo.slot.model} endpoint=${slotInfo.slot.endpoint} config=${slotInfo.configPath}`);
@@ -857,8 +879,12 @@ if (reps > 1) {
     const recalls = rows.reduce((sum, r) => sum + r.recallToolCalls, 0);
     const tokens = rows.reduce((sum, r) => sum + (r.usageByKind.main?.input ?? 0), 0);
     if (g === "A") {
-      // A 组不折叠 ⇒ 没有「可测」这回事，只报**基线**：不折叠时答得对不对。
+      // A 组不折叠 ⇒ 没有「可测」这回事，只报**基线**。但「答错」与「根本没发出去」必须分开：
+      // 体量超窗时 A 组会被上游拒（`context_window_rejected`），那读作「答错」会得出反的结论
+      // （copilot 复审 #1003）。
+      const rejected = rows.filter((r) => r.contextWindowRejected).length;
       console.log(`  场景 ${sid} 组 ${g}：答对 ${rows.filter((r) => r.correct).length}/${rows.length}`
+        + `｜上游按窗口拒绝 ${rejected}/${rows.length}`
         + `｜召回 ${recalls} 次｜↑${tokens}`);
       continue;
     }
@@ -877,7 +903,9 @@ if (reps > 1) {
 // A 组**必须**不折叠：它的全部意义就是「不折叠会怎样」。折叠了说明「不给预算 ⇒ 压缩关掉」
 // 这条假设失效了（引擎改了开关口径 / 脚本自己塞了元数据）⇒ 当场炸掉，不许把一组成分混杂的
 // 跑次印成「不折叠基线」的读数。
-const foldedInBaseline = results.filter((r) => r.group === "A" && r.folded === true);
+const foldedInBaseline = results.filter(
+  (r) => r.group === "A" && (r.engineCompacted === true || r.folded === true),
+);
 if (foldedInBaseline.length > 0) {
   throw new Error(
     `A 组（不折叠基线）里有 ${foldedInBaseline.length} 跑发生了折叠：`
