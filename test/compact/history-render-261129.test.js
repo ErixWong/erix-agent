@@ -312,3 +312,43 @@ test("判据10 段2遇无 title 就停：段1后第一个折没 title ⇒ 段2�
   const pairs = roundPairs(res.text);
   assert.deepEqual(pairs, ["1–16", "17–18", "19–20", "21–22", "23–24"]);
 });
+
+// ── 判据 11–13（261129 主 agent 补：worker 交付时明说这三格没钉）────────────
+
+test("判据11 降级 no_description_fit：段 1 一条都装不下、段 2 兜住，分组行被剔出", () => {
+  // B = floor(2000*0.025) = 50 ⇒ detailed 30 / distant 15 / grouped 5
+  // description 每条 4000 字符 ⇒ 段 1 一条都塞不进；title 行 13 tok ⇒ 段 2 只装得下 1 条。
+  const folds = [makeFold(1, "x".repeat(4000)), makeFold(2, "y".repeat(4000))];
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 2000 });
+  assert.equal(res.degradeReason, "no_description_fit");
+  assert.equal(res.cannotFit, false);
+  assert.equal(res.layers.detailed.entries, 0);
+  assert.equal(res.layers.distant.entries, 1);
+  // 降级是**互斥**的：只给 title 层，分组行不进 text（§3.5「只给 title」）。
+  assert.equal(res.layers.grouped.entries, 0);
+  assert.equal(res.text, ttlLine(folds[1]));
+});
+
+test("判据12 cannotFit：连分组行都装不下 ⇒ 显式失败，text 只剩说明行", () => {
+  // 12 折全无 title（段 2 无候选）+ description 很长（段 1 空）⇒ 段 3 的组行也装不下。
+  const folds = [];
+  for (let i = 1; i <= 12; i += 1) {
+    folds.push({ seq: i, fromRound: i * 5 - 4, toRound: i * 5, description: "z".repeat(4000) });
+  }
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 2000 });
+  assert.equal(res.cannotFit, true);
+  // cannotFit 由布尔表达，不借用 degradeReason（两者不是同一件事）。
+  assert.equal(res.degradeReason, undefined);
+  assert.equal(res.text, "（历史层：预算装不下任何记录）");
+});
+
+test("判据13 函数**不排序**：调用方必须按 seq 升序传入，乱序输入就按乱序渲染", () => {
+  // 形状稿要求 folds 按 seq 升序；本函数不做排序（排序是读侧的事，见 §1.4「身份是 PK」）。
+  // 这一格把「不排序」钉成契约：传入倒序 ⇒ 末位元素被当成「最新」。
+  const a = makeFold(1, shortDesc(1));
+  const b = makeFold(2, shortDesc(2));
+  const inOrder = renderHistoryLayers({ folds: [a, b], contextWindowTokens: 200000 });
+  const reversed = renderHistoryLayers({ folds: [b, a], contextWindowTokens: 200000 });
+  assert.equal(inOrder.text, `${detLine(a)}\n${detLine(b)}`);
+  assert.equal(reversed.text, `${detLine(b)}\n${detLine(a)}`);
+});
