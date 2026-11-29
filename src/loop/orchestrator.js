@@ -189,6 +189,14 @@ import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
 import { foldWithinBudget, prependFoldSummary } from "../compact/budget-fit.js";
+// issue #1012：摘要块所有权交给循环——检测策略自插块 + 循环自己的前缀块（拆旧块）+ 分层渲染 + 预算口径。
+import {
+  hasFoldSummaryMarkerBlock,
+  stripHistorySummaryBlocks,
+  strategyInsertedSummaryBlock,
+} from "../compact/budget-fit.js";
+import { renderInputFromFoldRecords } from "../compact/render-input.js";
+import { CANNOT_FIT_NOTE, HISTORY_BLOCK_PREFIX, renderHistoryLayers } from "../compact/history-render.js";
 // issue #892：派生预算需要把工具定义这一项扣掉，`computeBudget` 仍是公式的唯一之家。
 import { computeBudget } from "../compact/budget.js";
 import { createRunSnapshotExecutor } from "./run-snapshot-executor.js";
@@ -4425,6 +4433,14 @@ export async function runToolLoop(options) {
     // 才需要策略显式给出（今天只有 `fold-llm`：它的 `text` 是历次摘要叠起来的累计体）。
     /** @type {{ source: string, text?: string, increment?: string, incrementOrigin?: string, degradeReason?: string, title?: string, description?: string, descriptionTruncated?: boolean }|undefined} */
     let strategyFoldSummary = undefined;
+    // issue #1012 ①②④：本次折叠的摘要块所有权判定。
+    //   · `strategyInsertedBlock` —— 策略在 `compact()` 返回里**自己新插了文本块**（多重集合差，或机械
+    //     摘要形状兼标）⇒ 循环不再插，只更新账本。
+    //   · `historyLayerText` —— 循环这次**真正插入**的那块文本（含 `HISTORY_BLOCK_PREFIX`），pin 与
+    //     `fedSummaryText` 都跟着它写。未插 ⇒ `undefined`（pin 退回 `strategyFoldSummary?.text`）。
+    let strategyInsertedBlock = false;
+    /** @type {string|undefined} */
+    let historyLayerText = undefined;
     /** @type {ReturnType<typeof buildFoldedFacts>} 投影到本轮轮记录的 `foldedFacts`（#470-B 已夹字节） */
     let pendingFoldedFacts = undefined;
     let /** @type {"protected_message_exceeds_budget"|"cannot_fit"|undefined} */ budgetUnreachable;
@@ -4586,6 +4602,13 @@ export async function runToolLoop(options) {
         throw new TypeError("Compaction strategy must return a messages array");
       }
       let compactedMessages = result.messages;
+      // issue #1012 ①：检测策略在 `compact()` 返回里有没有**自己插摘要块**——**不按形状猜**。
+      // 主判据：入参 messages 与返回 messages 的 text 块内容做**多重集合差**（返回里有、入参里
+      // 没有 ⇒ 策略新插）；兼标兜底：返回里有以 `FOLD_SUMMARY_MARKER` 开头的 text 块（策略的
+      // 机械摘要形状，即便它把摘要替换进已有 user 消息使差集为空也能兼住）。命中 ⇒ 循环不再插。
+      // ⚠ 必须在后面 `messages = compactedMessages`（写回）之前做——现在 `messages` 还是 `compact()` 的入参。
+      strategyInsertedBlock = strategyInsertedSummaryBlock(messages, result.messages)
+        || hasFoldSummaryMarkerBlock(result.messages);
       foldedPayload = Array.isArray(result.foldedPayload)
         ? result.foldedPayload
         : [];
@@ -4753,23 +4776,81 @@ export async function runToolLoop(options) {
         // 安全层去剪，比不塞更差——实测 budgetTokens=99 那类夹具就是被 127 tok 的摘要挤红的）。
         // 阈值口径与 `foldWithinBudget` 的 `fits` 同一个：折后估算 + 摘要块开销 ≤ 预算。
         const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
-        const summaryTokens = typeof fallbackSummaryText === "string"
-          ? estimateTokens(fallbackSummaryText)
-          : 0;
-        const summaryFits = budgetTokens === undefined
-          || tokensBeforeSummary + summaryTokens <= budgetTokens;
-        prependedFallbackSummary = summaryFits
-          && typeof fallbackSummaryText === "string" && fallbackSummaryText !== "";
-        compactedMessages = prependedFallbackSummary
-          ? prependFoldSummary(
-            compactedMessages,
-            fallbackSummaryText,
-            compactionContext.summaryRole,
-          )
-          : compactedMessages;
-        tokensAfter = summaryFits
-          ? tokensBeforeSummary + summaryTokens
-          : tokensBeforeSummary;
+        // issue #1012 ②③④：**统一插入点**——摘要块所有权交给循环。
+        //   · 策略自己在 `compact()` 里插了块（`strategyInsertedBlock`）⇒ 循环**不插**，只把账留在下面更新；
+        //   · 有窗口元数据 ⇒ 循环插自己那一块：先按前缀拆旧块，再用 `renderHistoryLayers(账本 + 当前折行)`
+        //     拼 `HISTORY_BLOCK_PREFIX` 前缀块；预算 = `max(0, budgetTokens - 基线估算)`，插入后总估算
+        //     超预算 ⇒ 降级成只有 `CANNOT_FIT_NOTE` 那一行；
+        //   · 无窗口元数据 / 渲染器没产出 ⇒ 退回今天行为（机械摘要 prepend，旧 `summaryFits` 闸门、无前缀）。
+        let loopBlockInserted = false;
+        if (!strategyInsertedBlock && typeof metadata?.contextWindowTokens === "number") {
+          // 只拆以 `HISTORY_BLOCK_PREFIX` 开头的旧块（来源证明），在**无块基线**上量剩余预算。
+          const stripped = stripHistorySummaryBlocks(compactedMessages);
+          const baselineTokens = estimateMessageTokens(stripped);
+          const currentRow = {
+            seq: foldRecordLedger.length + 1,
+            ...(foldedRoundRange?.from !== undefined ? { fromRound: foldedRoundRange.from } : {}),
+            ...(foldedRoundRange?.to !== undefined ? { cutRound: foldedRoundRange.to } : {}),
+            description: strategyFoldSummary?.text ?? fallbackSummaryText ?? "",
+            ...(typeof strategyFoldSummary?.title === "string" && strategyFoldSummary.title !== ""
+              ? { title: strategyFoldSummary.title }
+              : {}),
+          };
+          /** @type {string|undefined} */
+          let blockText = undefined;
+          try {
+            const { folds } = renderInputFromFoldRecords([...foldRecordLedger, currentRow]);
+            const rendered = renderHistoryLayers({
+              folds,
+              contextWindowTokens: metadata.contextWindowTokens,
+              // ③ 调用方口径：传「折完还剩多少」（渲染器 B = min(窗口×2.5%, 该值)）。
+              ...(budgetTokens === undefined
+                ? {}
+                : { budgetTokens: Math.max(0, budgetTokens - baselineTokens) }),
+            });
+            const body = typeof rendered?.text === "string" ? rendered.text.trim() : "";
+            if (body !== "") blockText = `${HISTORY_BLOCK_PREFIX}\n${body}`;
+          } catch {
+            blockText = undefined;
+          }
+          if (blockText !== undefined) {
+            let trial = prependFoldSummary(stripped, blockText, compactionContext.summaryRole);
+            // ③ 插入后总估算必须 ≤ budgetTokens；超了降级成只有那一行说明（不留旧块、不静默不塞）。
+            if (budgetTokens !== undefined && estimateMessageTokens(trial) > budgetTokens) {
+              const noteText = `${HISTORY_BLOCK_PREFIX}\n${CANNOT_FIT_NOTE}`;
+              trial = prependFoldSummary(stripped, noteText, compactionContext.summaryRole);
+              blockText = noteText;
+            }
+            compactedMessages = trial;
+            historyLayerText = blockText;
+            prependedFallbackSummary = true;
+            loopBlockInserted = true;
+            tokensAfter = estimateMessageTokens(compactedMessages);
+          }
+        }
+        // 策略自己插了块 ⇒ 循环不再插**分层块**（上面那个 `if` 已用 `!strategyInsertedBlock` 挡住）。
+        // 但预算兜底这一发若还额外折了轮，**机械摘要仍照今天 prepend**（它盖的是兜底那一折新折的轮，
+        // 与策略那块不重叠）——走下面 `!loopBlockInserted` 那一路（策略插时 `loopBlockInserted` 恒 false）。
+        if (!loopBlockInserted) {
+          // 今天的行为：把兜底算好的机械摘要 prepend（旧闸门：折后估算 + 摘要开销 ≤ 预算才塞）。
+          const summaryTokens = typeof fallbackSummaryText === "string"
+            ? estimateTokens(fallbackSummaryText)
+            : 0;
+          const summaryFits = budgetTokens === undefined
+            || tokensBeforeSummary + summaryTokens <= budgetTokens;
+          prependedFallbackSummary = summaryFits
+            && typeof fallbackSummaryText === "string" && fallbackSummaryText !== "";
+          compactedMessages = prependedFallbackSummary
+            ? prependFoldSummary(
+              compactedMessages,
+              fallbackSummaryText,
+              compactionContext.summaryRole,
+            )
+            : compactedMessages;
+          tokensAfter = summaryFits
+            ? tokensBeforeSummary + summaryTokens
+            : tokensBeforeSummary;
+        }
         // issue #643：**兜底那一折的替代物也要进账**。此前 `strategyFoldSummary` 只从策略返回值取
         // （`result.foldSummary` / `result.foldedSummaryText`），策略折 0 轮时它是空的 ⇒ 账上的
         // `foldedFacts.text` 只能退到 `fedSummaryText`（= 折叠后那条 user 消息的**全文**，含任务原文
@@ -4905,7 +4986,9 @@ export async function runToolLoop(options) {
       //   **都还没动手**的这一刻，把块对象身份钉下来（三条硬条件见 `pinFedSummaryBlock`：新消息 +
       //   插入约定那个下标 + 唯一）。钉不住 ⇒ 后面直接证不过 ⇒ 不写这一格。
       const fedSummaryPin = pinFedSummaryBlock({
-        candidate: strategyFoldSummary?.text,
+        // issue #1012 ④：候选 = 这次**真正插入**的块文本（含 `HISTORY_BLOCK_PREFIX`），不是策略自称
+        // 的那一份；循环没插（策略自插 / 无窗口元数据）⇒ 退回 `strategyFoldSummary?.text`（今天行为）。
+        candidate: historyLayerText ?? strategyFoldSummary?.text,
         messages: compactedMessages,
         preCompactionMessages,
       });
@@ -5038,7 +5121,8 @@ export async function runToolLoop(options) {
         //（`fedSummaryText` 局部变量）或策略估算值（定稿处现算的 `summarizeFoldedPayload`）凑一份逐字承诺。
         // 读侧的选择在 `src/compact/resume-fold-trim.js#pickFoldSummaryReplay`（这一格在场 ⇒ 逐字回放）。
         const fedSummaryExactBlock = pickFedSummaryTextBlock({
-          candidate: strategyFoldSummary?.text,
+          // issue #1012 ④：候选与 `fedSummaryPin` 同一个——这次真正插入的那块（含前缀）；循环没插 ⇒ 退回策略那份。
+          candidate: historyLayerText ?? strategyFoldSummary?.text,
           messages,
           pin: fedSummaryPin,
         });

@@ -169,3 +169,100 @@ export function prependFoldSummary(messages, summaryText, summaryRole = "user") 
   updated[userIndex] = { ...user, content: [block, ...content] };
   return updated;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// issue #1012 —— 摘要块所有权交给循环：检测「策略有没有自己插块」+ 循环自己的块
+//   （带 HISTORY_BLOCK_PREFIX、按前缀替换、只认前缀不认形状）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+// 循环自己的块身份来源：history-render.js 的前缀常量；机械摘要的身份：FOLD_SUMMARY_MARKER。
+import { HISTORY_BLOCK_PREFIX } from "./history-render.js";
+import { FOLD_SUMMARY_MARKER } from "./fold-statistical.js";
+
+/** 抽出 messages 里所有 text 块的文本（顺序保留，不去重）。 @param {object[]} messages @returns {string[]} */
+function textBlockTexts(messages) {
+  /** @type {string[]} */
+  const out = [];
+  for (const message of Array.isArray(messages) ? messages : []) {
+    const content = Array.isArray(message?.content) ? message.content : [];
+    for (const block of content) {
+      if (block?.type === "text" && typeof block.text === "string") out.push(block.text);
+    }
+  }
+  return out;
+}
+
+/**
+ * 检测：策略在 `compact()` 返回的 messages 里**是否新插了文本**（issue #1012 ①，不按形状猜）。
+ *
+ * 口径 = **多重集合差**：把入参 messages 的 text 块内容当多重集合，逐个从返回 messages 的 text 块
+ * 里扣；只要「返回里有、入参里没有」的那一块存在 ⇒ 策略自己插了文本 ⇒ 返回 true。差集为空 ⇒ false。
+ * 用户原文 / 宿主文本在入参与返回里**逐字相同**，会被集合差扣掉，绝不会被误判成「策略新插」。
+ *
+ * @param {object[]} inputMessages 传给 `strategy.compact()` 的入参 messages
+ * @param {object[]} outputMessages `compact()` 返回的 messages
+ * @returns {boolean}
+ */
+export function strategyInsertedSummaryBlock(inputMessages, outputMessages) {
+  const remaining = new Map();
+  for (const text of textBlockTexts(inputMessages)) {
+    remaining.set(text, (remaining.get(text) ?? 0) + 1);
+  }
+  for (const text of textBlockTexts(outputMessages)) {
+    const count = remaining.get(text);
+    if (count === undefined || count === 0) return true; // 返回里有、入参里没有
+    remaining.set(text, count - 1);
+  }
+  return false;
+}
+
+/**
+ * 兜底检测（issue #1012 ①）：返回的 messages 里存在**以 `FOLD_SUMMARY_MARKER` 开头**的 text 块
+ * （策略的机械摘要形状）⇒ 视为「策略已插」，即便多重集合差为空（策略把摘要替换进已有 user 消息时）。
+ *
+ * @param {object[]} messages
+ * @returns {boolean}
+ */
+export function hasFoldSummaryMarkerBlock(messages) {
+  for (const text of textBlockTexts(messages)) {
+    if (text.startsWith(FOLD_SUMMARY_MARKER)) return true;
+  }
+  return false;
+}
+
+/**
+ * 这块是不是**循环自己写的**历史层块：只认 `HISTORY_BLOCK_PREFIX` 前缀（**来源证明**，不认形状）。
+ * 用户原文 / 宿主文本 / 策略块（用 FOLD_SUMMARY_MARKER）都不以它开头。
+ *
+ * @param {unknown} block @returns {boolean}
+ */
+export function isHistorySummaryBlock(block) {
+  return /** @type {any} */ (block)?.type === "text"
+    && typeof /** @type {any} */ (block).text === "string"
+    && /** @type {any} */ (block).text.startsWith(HISTORY_BLOCK_PREFIX);
+}
+
+/**
+ * 拆掉 messages 里**以 `HISTORY_BLOCK_PREFIX` 开头**的旧块（只认前缀），返回新列表；没有可删的 ⇒
+ * 原样返回（不重建）。消息内容删空 ⇒ 整条消息一起丢（循环块永远独占一条内容时不出现这种情形）。
+ *
+ * @param {object[]} messages @returns {object[]}
+ */
+export function stripHistorySummaryBlocks(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  let changed = false;
+  /** @type {object[]} */
+  const next = [];
+  for (const message of list) {
+    const content = Array.isArray(message?.content) ? message.content : null;
+    if (content === null || !content.some((block) => isHistorySummaryBlock(block))) {
+      next.push(message);
+      continue;
+    }
+    const kept = content.filter((block) => !isHistorySummaryBlock(block));
+    changed = true;
+    if (kept.length === 0) continue;
+    next.push({ ...message, content: kept });
+  }
+  return changed ? next : list;
+}

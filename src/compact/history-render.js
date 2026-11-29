@@ -52,6 +52,11 @@ import { estimateTokens } from "../tokens.js";
  * @property {HistoryFold[]} [folds] 按 seq 升序
  * @property {string} [board] runs.board 整块；上限由调用方控制，本函数不裁
  * @property {number} contextWindowTokens 用于算 B
+ * @property {number} [budgetTokens] **调用方给的更紧预算**（issue #1012 ③）：调用方传「折完还剩多少」
+ *   （`budgetTokens - tokensBeforeSummary`），把历史层塞进自己那里剩余的空间。
+ *   `undefined` ⇒ 窗口口径（向后兼容）；给了正安全整数 ⇒ `B = min(窗口×2.5%, budgetTokens)`；
+ *   给了但**不是正安全整数**（0 / 负数 / 非整数）⇒ **视为 0**（不是「忽略」——忽略会把预算
+ *   放大回窗口口径，正是要防的）。只收紧、永不放大到窗口口径之上。
  * @property {number} [boardBudgetTokens] 默认 1500，**只用于报告**（layers.board.budgetTokens），不裁 board
  */
 
@@ -77,6 +82,16 @@ export const CANNOT_FIT_NOTE = "（历史层：预算装不下任何记录）";
 
 /** 组内区间有缺口时的后缀（§1.5：不许让 `第 a–b 轮` 暗示连续覆盖）。 */
 export const GROUP_GAP_SUFFIX = "（不连续）";
+
+/**
+ * 循环（引擎）自己写的摘要块前缀（issue #1012 ②）。
+ *
+ * 用途只有一个：下一次插入时认得自己上一折写的那一块（按前缀匹配、不按形状猜——这就是「来源证明」）。
+ * 用户原文 / 宿主文本 / 策略自己插的块（fold-llm / fold-statistical 用 FOLD_SUMMARY_MARKER）都不会
+ * 以它开头，所以拆旧块时不会误删它们。⚠ 不用 FOLD_SUMMARY_MARKER 作身份：那个 token 同时是「这块
+ * 是摘要」的身份标记与「从这里删到块尾」的截断点（矛盾 5），分层块内嵌 description 时两个语义打架。
+ */
+export const HISTORY_BLOCK_PREFIX = "【历史层·v1】";
 
 const GROUP_SIZE = 10;
 
@@ -183,7 +198,17 @@ export function renderHistoryLayers(input) {
   const board = typeof input.board === "string" ? input.board : "";
   const boardBudgetTokens = input.boardBudgetTokens ?? DEFAULT_BOARD_BUDGET_TOKENS;
 
-  const budgetTokens = Math.floor(input.contextWindowTokens * 0.025);
+  // B 的口径（issue #1012 ③）：窗口比例（2.5%）与**调用方给的更紧预算**取小。只有正安全整数才
+  // 参与 min；`undefined` 退回窗口口径；给了但非正安全整数（0/负/非整数）⇒ 视为 0（不是忽略）。
+  const windowBudgetTokens = Math.floor(input.contextWindowTokens * 0.025);
+  const callerBudgetTokens = input.budgetTokens === undefined
+    ? undefined
+    : (Number.isSafeInteger(input.budgetTokens) && input.budgetTokens > 0
+      ? input.budgetTokens
+      : 0);
+  const budgetTokens = callerBudgetTokens === undefined
+    ? windowBudgetTokens
+    : Math.min(windowBudgetTokens, callerBudgetTokens);
   const detailedBudget = Math.floor(budgetTokens * 0.6);
   const distantBudget = Math.floor(budgetTokens * 0.3);
   const groupedBudget = budgetTokens - detailedBudget - distantBudget;
@@ -318,7 +343,20 @@ export function renderHistoryLayers(input) {
   } else if (cannotFit) {
     parts.push(CANNOT_FIT_NOTE);
   }
-  const text = parts.join("\n\n");
+  let text = parts.join("\n\n");
+
+  // issue #1012 ③：`CANNOT_FIT_NOTE` 与块内分隔符计入 B。行内换行已由 `lineCost` 逐行计入；
+  // 这里对**拼好的历史层行**（不含白板，白板有自己的预算）复核一次：估算 > B ⇒ 把历史层降级成
+  // 只有那条说明行（§3.5 的显式失败兜底，不留旧内容、不静默丢折）。只处理「有行但装不下」这一
+  // 档；已经是 cannotFit（三档全空）的情形说明行本就在，不重写 degradeReason（与 §3.5 互斥回退同口径）。
+  if (historyLines.length > 0 && estimateTokens(historyLines.join("\n")) > budgetTokens) {
+    const degradedParts = [];
+    if (board.length > 0) degradedParts.push(board);
+    degradedParts.push(CANNOT_FIT_NOTE);
+    text = degradedParts.join("\n\n");
+    cannotFit = true;
+    degradeReason = undefined;
+  }
 
   return {
     text,
