@@ -58,7 +58,8 @@ export function renderInputFromFoldRecords(rows) {
     //
     // ⚠ **`toRound` 不是账本列**：`folds` 表的 12 列里表达「这一折吃到哪一轮」的列叫
     // `cutRound`（`src/store/folds.js` 的 `FOLD_RECORD_COLUMNS` 没有 `toRound`），
-    // `fromFoldRecords` 也是拿 `cutRound` 当 `to` 用（`src/store/fold-record.js:19`）。
+    // `fromFoldRecords` 也是拿 `cutRound` 当 `to` 用（`src/store/fold-record.js` 的
+    // `fromFoldRecords` 里 `const to = intColumn(last.record.cutRound)`）。
     // 只认 `toRound` 会让**真实账本每一行都被跳过**——而手写夹具看不出来，正是
     // 「测试按想象的数据形状写」那个坑。两个名字都收，`toRound` 优先（派生对象走它）。
     const fromRound = row.fromRound;

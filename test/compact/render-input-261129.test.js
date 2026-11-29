@@ -150,11 +150,12 @@ describe("renderInputFromFoldRecords", () => {
 // 手写夹具永远长成「我以为的样子」。这一格用 `toFoldRecord`（写侧唯一入口）造行，
 // 它只产出 `cutRound`、**没有** `toRound` —— 适配器只认 `toRound` 时真实账本会被整份跳过。
 test("判据10 真实写入端形状：toFoldRecord 产出的行（只有 cutRound）必须被接受", () => {
-  // 照真实写入点（`orchestrator.js:6663`）的 extras 传法：`cutRound` 是**列名**，
-  // `fromRound` / `rounds` 也由调用方给；`toFoldRecord` 本身不产出 `toRound`。
+  // 照真实写入点（`orchestrator.js` 里调 `toFoldRecord(compaction.foldedFacts, {...})` 那处）
+  // 的传法：`seq` 来自 **facts**（`intColumn(facts.seq, 1)`），区间三列来自 extras；
+  // `toFoldRecord` 本身不产出 `toRound`。
   const row = toFoldRecord(
-    { foldId: "fold-real-1", summary: "第 1–5 轮做了什么" },
-    { seq: 1, cutRound: 5, fromRound: 1, rounds: 5 },
+    { foldId: "fold-real-1", seq: 1, summary: "第 1–5 轮做了什么" },
+    { cutRound: 5, fromRound: 1, rounds: 5 },
   );
   assert.ok(!("toRound" in row), "写入端不产出 toRound（这一格的前提）");
   const out = renderInputFromFoldRecords([row]);
