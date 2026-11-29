@@ -376,6 +376,11 @@ export function boundRunState(state) {
       ...(deterministic.compactionStatsWindow === undefined
         ? {}
         : { compactionStatsWindow: deterministic.compactionStatsWindow }),
+      // issue #437：与 `compactionStats` 同一条纪律——最后一级体积兜底也不许丢逐轮输出账
+      // （丢掉 = 「每轮输出了多少」事后查不到）；它已是定长 ≤32 条短对象，不占多少体积。
+      ...(Array.isArray(deterministic.roundOutputTokens) && deterministic.roundOutputTokens.length > 0
+        ? { roundOutputTokens: deterministic.roundOutputTokens.slice(-COMPACTION_STATS_STATE_LIMIT) }
+        : {}),
       // issue #386 切片 3：最后一级体积兜底也**不许把配额丢掉**——丢掉就等于「状态被压小过一次」
       // 让同一个 run 又能领一份补跑（无界成本）。它只有一个布尔，留着不占体积。
       ...(deterministic.guardExtension === undefined
@@ -512,6 +517,22 @@ function normalizeUnpersisted(value) {
 }
 
 /**
+ * issue #437：`deterministic.roundOutputTokens` 的归一化（唯一口径）。
+ * 只保留形状合法的条目（`round` / `outputTokens` 均为非负安全整数），按入参顺序取最后
+ * `limit` 条（与 `compactionStats` 同一个定长窗口），输出固定为 `{ round, outputTokens }` 两键。
+ * 非数组 / 空 ⇒ 空数组（调用方据此不写键）。
+ */
+function normalizeRoundOutputTokens(value, limit = COMPACTION_STATS_STATE_LIMIT) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => ({
+      round: safeInteger(entry?.round),
+      outputTokens: safeInteger(entry?.outputTokens),
+    }))
+    .slice(-limit);
+}
+
+/**
  * @param {{
  *   runId?: string,
  *   stateVersion?: number,
@@ -534,6 +555,7 @@ function normalizeUnpersisted(value) {
  *   contextWindowRecoveryUsed?: boolean,
  *   storeFoldsChannelAbsent?: boolean,
  *   storeFoldsChannelWriteFailed?: boolean,
+ *   roundOutputTokens?: { round: number, outputTokens: number }[],
  * }} [options]
  */
 export function createDeterministicRunState({
@@ -572,6 +594,11 @@ export function createDeterministicRunState({
   // `boardEvents` = 拒收审计（`board_rejected` 事件列表）。两者缺席 ⇒ 不写键（旧 run 逐字不变）。
   board,
   boardEvents,
+  // issue #437 观测面（纯加法）：**逐轮输出账** `{ round, outputTokens }[]`（每轮一条，同一轮重试/续写
+  // 已累加到同一条）。落进 `deterministic.roundOutputTokens`，与 `compactionStats` 同一个定长窗口
+  // （`COMPACTION_STATS_STATE_LIMIT` = 32，只留最后 32 条）；空/未给 ⇒ 不写键（旧 run 的 state.json 逐字不变）。
+  // 存在的理由：此前逐轮输出只活在闭包 `roundUsage`（每轮清零）与轮记录 `record.usage` 里，**不进 run state**。
+  roundOutputTokens,
 } = {}) {
   const safeRounds = safeInteger(rounds);
   // 双计数器（issue #32 #8）：rounds = 会话累计身份轮号（跨 resume 单调递增）；
@@ -587,6 +614,8 @@ export function createDeterministicRunState({
   // 但窗口账必须与数组同时落盘：读者不读源码就知道「这份是尾巴、丢了几条、原本几条」。
   const compactionStatsTotal = Array.isArray(compactionStats) ? compactionStats.length : 0;
   const persistedCompactionStats = normalizeCompactionStats(compactionStats);
+  // issue #437：逐轮输出账（定长窗口 32，同 `compactionStats`）。
+  const persistedRoundOutputTokens = normalizeRoundOutputTokens(roundOutputTokens);
   const state = {
     schemaVersion: RUN_STATE_SCHEMA_VERSION,
     runId: safeText(runId, 120),
@@ -631,6 +660,10 @@ export function createDeterministicRunState({
             COMPACTION_STATS_STATE_LIMIT,
           ),
         }
+        : {}),
+      // issue #437 观测面：逐轮输出账只在**有内容时**写（空 ⇒ 不写键，旧 run 逐字不变）。
+      ...(persistedRoundOutputTokens.length > 0
+        ? { roundOutputTokens: persistedRoundOutputTokens }
         : {}),
       // issue #386 切片 3：**只在真的用过配额时才出现这个键**（未 opt-in / opt-in 但没补跑的 run
       // 的 state.json 与今天逐字一致，与 `compactionStatsWindow` 同一个「缺席不是歧义」口径）。

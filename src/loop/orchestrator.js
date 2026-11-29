@@ -496,7 +496,7 @@ function mergeFoldedRoundRanges(first, second) {
  * "the additive table is a subset of the union" does not imply "the emitters are a subset".
  *
  * @typedef {object} LoopEvent
- * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"compaction_strategy_fallback"|"board_rejected"|"continuity_injection_skipped"|"continuity_written"|"continuity_write_failed"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"run_outcome"} type
+ * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"compaction_strategy_fallback"|"board_rejected"|"continuity_injection_skipped"|"continuity_written"|"continuity_write_failed"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"run_outcome"} type
  * @property {number} [round]
  * @property {string[]} [fields] issue #261127-17（additive）：`resume_input_dropped` 专用——这次续跑
  *   被丢掉的调用方输入字段名（`initialUserMessage` / `initialMessages`）。续跑只认账本，这些字段本来
@@ -1140,7 +1140,7 @@ export async function runToolLoop(options) {
   // 已初始化不改变可观察行为；其余声明（含 `emitEvent` 在 `notifyModelMetadataMissing` 下方
   // 这个次序）一行没动。
   // 【C resume 尾队列】`resumePendingTools` / `resumeTailMessages` 与 `resumeTranscriptStart`。
-  /** @type {{ rounds: number, foldedThrough: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundEventDeltas: any[] }} */
+  /** @type {{ rounds: number, foldedThrough: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundEventDeltas: any[], roundOutputTokens: { round: number, outputTokens: number }[] }} */
   const runLoopState = {
     rounds: 0,
     foldedThrough: 0,
@@ -1342,6 +1342,11 @@ export async function runToolLoop(options) {
     declaredFindings: undefined,
     roundStopReason: undefined,
     roundEventDeltas: [],
+    // issue #437 观测面（纯加法，不改任何行为）：**逐轮输出账**，每元素 `{ round, outputTokens }`，
+    // 每轮收尾追加一条、同一轮重试/续写累加到同一条，只留最后 32 条（与 compactionStats 同窗口口径）。
+    // 此前逐轮输出只活在闭包 `roundUsage`（每轮清零）与轮记录 `record.usage` 里——**不进 run state**，
+    // 事后无法从 `state.json` 查「每轮输出了多少」。本格补的就是这一层可事后查的账。
+    roundOutputTokens: [],
   };
   const errorLedger = createErrorLedger();
 
@@ -2664,6 +2669,18 @@ export async function runToolLoop(options) {
     set boardEvents(value) {
       runLoopState.boardEvents = Array.isArray(value) ? value : [];
     },
+    // 逐轮输出账（issue #437，copilot 复审 P1）：`restoreResume` 经这对访问器把存档里的
+    // `deterministic.roundOutputTokens` 灌回来，写法与上面 `board` / `boardEvents` **同构**。
+    // 没有它，`runLoopState.roundOutputTokens` 恒为初值 `[]`，随后的 `refreshRunState()` 会用这份
+    // 空账重建并保存状态 ⇒ **续跑一次之后，逐轮账只剩续跑期间那几条**（与 #986 白板被清空同一个
+    // 形状、同一个修法）。`set` 里做 `Array.isArray` 守卫（同 `boardEvents`）：坏形状读成空账，
+    // 绝不让非数组进到后面按数组用的地方（轮尾的 `push` / `.at(-1)` 与 `refreshRunState`）。
+    get roundOutputTokens() {
+      return runLoopState.roundOutputTokens;
+    },
+    set roundOutputTokens(value) {
+      runLoopState.roundOutputTokens = Array.isArray(value) ? value : [];
+    },
     get judgeInterceptCount() {
       return runLoopState.judgeInterceptCount;
     },
@@ -2711,6 +2728,11 @@ export async function runToolLoop(options) {
   const modelUsage = { input_tokens: 0, output_tokens: 0 };
   const engineUsage = { input_tokens: 0, output_tokens: 0 };
   let roundUsage = { input_tokens: 0, output_tokens: 0 };
+  // issue #437 观测面：**这一轮到底有没有拿到过 usage**。
+  // 为什么需要它：`roundUsage` 初值是 `{0, 0}`，provider 不回报 usage 与「真的产出 0 个
+  // token」在它上面长得一模一样。把后者写成 0 是**假事实**（仓里的规矩是「拿不到就缺席，
+  // 不用 0 顶替」），所以只在见过 usage 时才写 `roundOutputTokens` / 发 `round_usage`。
+  let roundSawUsage = false;
   let roundEngineUsage = { input_tokens: 0, output_tokens: 0 };
   let roundEngineCallCount = 0;
   // `latestApiInputTokens` / `latestApiEstimatedTokens` 已迁入上方 `runLoopState`（issue #246 第 1 步，
@@ -2891,6 +2913,7 @@ export async function runToolLoop(options) {
     } else {
       accumulateUsage(modelUsage, source);
       accumulateUsage(roundUsage, source);
+      if (Number.isFinite(source?.output_tokens)) roundSawUsage = true;
     }
     const inputTokens = source?.input_tokens;
     if (Number.isFinite(inputTokens) && trackLatest) {
@@ -3695,6 +3718,8 @@ export async function runToolLoop(options) {
       // 白板（第一刀）：本 run 现状整块 + 拒收审计随 run-state 落盘（每轮整块注入、resume 可读回）。
       board: runLoopState.board,
       boardEvents: runLoopState.boardEvents,
+      // issue #437 观测面：逐轮输出账随 run-state 落盘（可事后从 state.json 查每轮输出）。
+      roundOutputTokens: runLoopState.roundOutputTokens,
     });
     if (semantic && typeof semanticStateProvider === "function") {
       try {
@@ -5874,6 +5899,7 @@ export async function runToolLoop(options) {
     emitEvent({ type: "round_start", round });
     // issue #438：本轮两个桶从零开始（放在 `compactBeforeRound` 之前——折叠摘要器的用量属于本轮）。
     roundUsage = { input_tokens: 0, output_tokens: 0 };
+    roundSawUsage = false;
     roundEngineUsage = { input_tokens: 0, output_tokens: 0 };
     roundEngineCallCount = 0;
     const compactionStatsStart = compactionStats.length;
@@ -6540,6 +6566,52 @@ export async function runToolLoop(options) {
       wrapupJson,
       judgeDecision,
     );
+    // issue #437 观测面（纯加法，不改任何行为）：把本轮主模型的输出量记进可事后查的逐轮账，
+    // 并沿既有 `emitEvent` 通道发一条 `round_usage` 事件（不新开事件通道）。
+    // **语义钉死**（写进 JSDoc 与判据）：
+    //   · 本条 `outputTokens` = 本轮 `roundUsage.output_tokens` 的**整轮终值**——`roundUsage`
+    //     在圈顶清零（见上方 `roundUsage = { input_tokens: 0, output_tokens: 0 }`），并在本轮每一次
+    //     **成功的主模型响应**上累加（初次响应 + `max_tokens` 续写每一发），故续写天然并入同一条；
+    //   · 被重试丢弃的 attempt 从不产出响应、从不调 `addUsage` ⇒ **不贡献** output（与轮记录
+    //     `record.usage` 的 roundUsage 逐字同口径：被丢弃的那一发本来也不在 roundUsage 里）；
+    //   · 「同一轮只有一条」用 merge-by-round 保证：同 `round` 号则更新最后一条（取整轮终值，
+    //     不是增量），否则追加新条——因此重试/续写都**绝不重复占位**。
+    // 窗口：只留最后 32 条（与 `compactionStats` 的 `COMPACTION_STATS_STATE_LIMIT` 同口径），超出丢最老。
+    //
+    // **事件与落盘的先后（copilot 复审提出，这里定论：留在原地不挪）**：`round_usage` 发在
+    // `refreshRunState()` 落盘与轮记录 `appendRound` **之前** ⇒ 事件与账目**不保证原子**：
+    //   ① 持久化失败或中途崩溃 ⇒ 宿主可能「已收到事件、账上还没这一条」；
+    //   ② 崩溃后 resume 重放同一轮 ⇒ 同一 `round` 可能**再发一条**（重放那一轮确实又跑了一次）。
+    // 为什么不挪到落盘之后：这是分工不是省事——事件是「这一轮**发生了**」的即时信号（宿主看进度用），
+    // `deterministic.roundOutputTokens` 与轮记录 `usage` 才是「已落盘」的事实；挪过去等于让一次 I/O
+    // 失败吃掉即时信号（模型确实产出了那么多 token，跟存档成不成功无关），还要在每轮多等一次写。
+    // 本仓先例同样是「载荷先发、通道后写，分歧处留痕而不重排」（见下方 `appendFold` 与
+    // `onFoldSummary` 的 `seq` 分歧注释）。⇒ 宿主读法：**以落盘账目为准，事件按 `round` 幂等去重**；
+    // 这个边界同样写进两份 host-consumer-contract 的 `round_usage` 行。
+    const ROUND_OUTPUT_TOKENS_WINDOW = 32;
+    const roundOutputLedger = runLoopState.roundOutputTokens;
+    // **没拿到 usage ⇒ 不写、不发**（`roundSawUsage`）：provider 不回报 usage 与「真的产出 0」
+    // 在这条账上必须分得开，否则 run state 会声称「这些轮产出了 0 个 token」——那是假事实。
+    if (roundSawUsage) {
+      const roundOutputValue = Number.isFinite(roundUsage.output_tokens) ? roundUsage.output_tokens : 0;
+      const lastRoundOutputEntry = roundOutputLedger.at(-1);
+      if (lastRoundOutputEntry !== undefined && lastRoundOutputEntry.round === round) {
+        lastRoundOutputEntry.outputTokens = roundOutputValue;
+      } else {
+        roundOutputLedger.push({ round, outputTokens: roundOutputValue });
+        if (roundOutputLedger.length > ROUND_OUTPUT_TOKENS_WINDOW) {
+          roundOutputLedger.splice(0, roundOutputLedger.length - ROUND_OUTPUT_TOKENS_WINDOW);
+        }
+      }
+      emitEvent({
+        type: "round_usage",
+        round,
+        outputTokens: roundOutputValue,
+        ...(Number.isFinite(roundUsage.input_tokens) && roundUsage.input_tokens > 0
+          ? { inputTokens: roundUsage.input_tokens }
+          : {}),
+      });
+    }
     const roundRunState = await refreshRunState();
     // issue #843：无论走哪条持久化通道，都观测本轮的 run-state 快照体积。
     // 先 clone，保证元数据量的是回退轮记录会写下的同一份 JSON 值；独立通道只有读写方法齐备才闭环。

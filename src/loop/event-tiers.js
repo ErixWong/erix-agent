@@ -101,6 +101,10 @@ export const EVENT_TIERS = Object.freeze({
   host_steer_injected: EVENT_TIER_FACT,
   attempt: EVENT_TIER_FACT,
   usage: EVENT_TIER_FACT,
+  // issue #437（观测面，纯加法）：逐轮输出账线——`round_usage` 是 `usage` 的轮界同族（每轮收尾
+  // 一条，报本轮主模型的 `outputTokens`/`inputTokens`）。与 `usage`/`round_end` 同一个先例：
+  // 轮界上的那一条账线 = `fact`（宿主「每轮 vs 引擎开销」的读面就靠它），不可删。
+  round_usage: EVENT_TIER_FACT,
   tool_use: EVENT_TIER_FACT,
   tool_result: EVENT_TIER_FACT,
   tool_replay_decision_required: EVENT_TIER_FACT,
