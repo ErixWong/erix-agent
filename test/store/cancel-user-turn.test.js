@@ -469,7 +469,8 @@ test("#1013 判据10：续跑首发的真实 provider 请求不含被撤回正�
   });
 
   assert.ok(provider.requests.length >= 1, "必须有真实请求（否则这格什么也没证明）");
-  const wire = JSON.stringify(provider.requests[0]?.messages ?? []);
+  // 断言**整个请求对象**（不只 `messages`）：正文若被错放到 `system` / 工具描述等字段，这格也要红。
+  const wire = JSON.stringify(provider.requests[0] ?? {});
   assert.match(wire, /乙：回 ok 即可/, "后追加的那条必须进请求");
   assert.doesNotMatch(wire, /甲：请执行 sleep 240/, "被撤回的正文不得出现在模型收到的请求里");
 });
