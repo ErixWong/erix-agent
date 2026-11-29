@@ -204,3 +204,16 @@ test("#1013 失败不致命：撤回抛错仍 rethrow 原 abort 错误，且只�
   assert.equal(inputRowsOf(raw).length, 1, "预写的 :input: 行仍在（撤回失败但没弄坏账本）");
   assert.equal(cancelRowsOf(raw).length, 0, "标记行 appendRound 抛错 ⇒ 未落取消标记行");
 });
+
+// —— 判据 6：新会话（resume=false）abort 不撤回、也不打「未撤回」噪音 ——
+// 新会话这一轮的用户正文是引擎自己写的 round-0 种子（`initialUserMessage`），账本里没有
+// `<key>:input:<id>` 行 ⇒ 撤回无从谈起；不加 `resume` 闸会白打一行「本轮输入未撤回（turn_absent）」。
+test("#1013 接线：新会话 abort 不落取消标记、也不打未撤回噪音", async () => {
+  const store = createMemoryTranscriptStore(); // 空账本 ⇒ resume=false
+  const { err } = await drive({ store, lines: ["新会话第一句就中断"], loop: abortLoop });
+
+  const raw = await store.loadRawRows(SESSION);
+  assert.equal(cancelRowsOf(raw).length, 0, "新会话没有可寻址的 :input: 行 ⇒ 不得落取消标记");
+  assert.equal(inputRowsOf(raw).length, 0, "新会话的用户正文由引擎写种子，不走 appendUserTurn");
+  assert.doesNotMatch(err, /未撤回|turn_absent/, "不得打未撤回噪音");
+});

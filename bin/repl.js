@@ -1109,7 +1109,10 @@ export async function runRepl(argv, io = {}) {
         // 判据用引擎 fail() 在 signal.aborted 时给出的 termination.reason——run 已 unwind，没有别的写者，
         // 这一格判据才是决定性的（放 handleSigint 会与还在跑的引擎抢账本，造出孤儿形状）。
         // best-effort：撤回失败不得弄死 REPL，且原 abort 错误优先——只打一行警告、继续 rethrow。
-        if (error?.termination?.reason === "aborted") {
+        // `resume === false`（新会话）时这一轮的用户正文是引擎自己写的 round-0 种子（`initialUserMessage`），
+        // 账本里没有 `<key>:input:<id>` 行 ⇒ 撤回无从谈起（`cancelUserTurn` 只会回 `turn_absent`）。
+        // 不加这道闸，新会话第一句按 Ctrl-C 会白打一行「本轮输入未撤回（turn_absent）」。
+        if (resume && error?.termination?.reason === "aborted") {
           try {
             const retraction = await cancelUserTurn(store, {
               key: options.session,
