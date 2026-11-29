@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { makeTmp } from "./helpers/tmp.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
 import { projectTranscriptForDisplay } from "../bin/display/projection.js";
+import { formatTranscriptText } from "../bin/cli.js";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CLI_PATH = join(REPO_ROOT, "bin", "cli.js");
@@ -124,4 +125,32 @@ test("④ runId 找不到 ⇒ 复用已有退出码 1，错误文案点名 runId
   assert.match(result.stderr, /transcript/, "错误应说明找不到 transcript");
   // 不能把整份 HELP_TEXT 倾泻到 stderr（showHelp 应为 false，保持「会话不存在」的窄文案）。
   assert.ok(!result.stderr.includes("退出码："), "不该 dump 整份主 HELP_TEXT");
+});
+
+// issue #328 B6：`meta.source` 除已处理的 `judge-control` 外还有 `fold-summary` / `wrapup` /
+// `audit-intercept`。本格钉住 CLI **可读渲染**（`formatTranscriptText`）对这三个取值的现状：
+// 既不跳过、也不降级成 `unknown`/空白（读的人不会误以为数据坏了）；raw source 字符串从不进正文。
+test("⑤ readable 渲染对 fold-summary/wrapup/audit-intercept 三个 meta.source 不跳过、不降级成 unknown/空白", () => {
+  const records = [
+    // fold-summary：折叠轮（无正文）⇒ composedFoldText 产出「早期第 1–2 轮已折叠。」
+    { round: 3, folded: true, foldedRoundRange: { from: 1, to: 2 } },
+    // wrapup：无 assistant/response ⇒ 投影合成 source:"wrapup" 的 system 条目
+    { round: 4, wrapup: { summary: "ZZZ-WRAPUP-SUMMARY-TEXT", done: true } },
+    // audit-intercept：user 正文以【审计拦截】开头 ⇒ 投影按前缀推断 source:"audit-intercept"
+    { round: 5, messages: [
+      { role: "user", content: [{ type: "text", text: "【审计拦截】YYY-AUDIT-INTERCEPT-BODY" }] },
+    ] },
+  ];
+  const projected = projectTranscriptForDisplay(records);
+  // 投影确实给这三条打了各自的 meta.source（展示层读的就是它）。
+  assert.ok(projected.some((e) => e.meta.source === "fold-summary"), "应有 fold-summary 条目");
+  assert.ok(projected.some((e) => e.meta.source === "wrapup"), "应有 wrapup 条目");
+  assert.ok(projected.some((e) => e.meta.source === "audit-intercept"), "应有 audit-intercept 条目");
+  // 渲染侧**只读 `text` / `blocks`，从不读 `meta`**（`formatTranscriptText` 里没有 meta 的分支）
+  // ⇒ 这里不能断言「source 没被降级成 unknown」——那条断言恒真、钉不住任何东西
+  // （copilot 复审 #1019）。能钉的是：三条正文都真的被渲染出来。
+  const text = formatTranscriptText(projected);
+  assert.match(text, /早期第 1–2 轮已折叠/, "fold-summary 正文应渲染");
+  assert.match(text, /ZZZ-WRAPUP-SUMMARY-TEXT/, "wrapup 正文应渲染");
+  assert.match(text, /YYY-AUDIT-INTERCEPT-BODY/, "audit-intercept 正文应渲染");
 });

@@ -135,6 +135,13 @@ function insertRecoveredToolResult(ledgerEntries, recovered) {
   const next = ledgerEntries[assistantIndex + 1];
   if (next?.round === round && next.message?.role === "user"
     && blocksFor(next.message.content).some((block) => block?.type === "tool_result")) {
+    // issue #328 A3：这处 `.filter((block) => block?.type === "tool_use")` **必须保留**（本来删了，
+    // copilot 复审 #1019 拦下）。它不是冗余防御，两条理由：
+    //   ① `blocksFor` 原样返回内容数组，里面**可能有 `null`**（畸形存档）；`block?.type` 会跳过它，
+    //      而裸 `block.id` 直接抛 TypeError ⇒ 续跑崩在畸形数据上。
+    //   ② 没有 `type` 却带 `id` 的块（其它协议/宿主塞进来的块）若 id 恰好等于某个
+    //      `tool_result.tool_use_id`，它的下标会参与 `indexOf` ⇒ 改变 `uses` 的排序键；
+    //      而「键值」不是「稳定排序」能弥补的东西。
     const uses = blocksFor(assistant.content)
       .filter((block) => block?.type === "tool_use")
       .map((block) => block.id);
@@ -877,10 +884,14 @@ export async function restoreResume(ctx) {
           }
         }
         pendingTail = pendingTailToolUses(ctx.messages);
+        // issue #328 A3：此处原先有 `.filter((block) => block?.type === "tool_use")`，已删。
+        // `pendingTools` 的唯一消费者是下面的 `pendingTools.filter((toolUse) => replayableToolUses.has(toolUse))`，
+        // 而 `replayableToolUses` 只装 `tool_use` 块对象（取自 `findUnpairedToolUseGroups(...).uses`）；非 `tool_use`
+        // 块永远不在该集合里 ⇒ 被同一层 `.has` 滤掉，`resumePendingTools` 结果逐字不变。实验：删掉该过滤后
+        // 全量 3891 格 3878 通过 / fail 0（红 0 格）——不掩盖任何可观测行为，是冗余防御，故删。
         const pendingTools = ledgerEntries
           .filter((entry) => entry.round === crashRound)
-          .flatMap((entry) => blocksFor(entry.message?.content))
-          .filter((block) => block?.type === "tool_use");
+          .flatMap((entry) => blocksFor(entry.message?.content));
         const replayableToolUses = new Set();
         for (const group of findUnpairedToolUseGroups(ledgerMessages)) {
           if (ledgerEntries[group.assistantIndex]?.round !== crashRound) continue;
