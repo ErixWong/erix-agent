@@ -163,51 +163,56 @@ test("P4 三个 tuning 数据键没有行为成员 ⇒ 文案只点一站，且�
 // 另加两个旁证面（装配口 `policy.maxTokens`、provider 请求字段），因为「同一个词四张面」正是
 // 这一刀最容易被顺手改错的地方。
 
-test("P5-a 专项：maxTokenContinuations 是另一个键，家在 config.run（A14 退役扁平写法后仍是另一个键）", async () => {
-  // ① 名字与家：整词 grep `maxTokens` 会把它捞出来，但它属于 `config.run`，不在本刀。
-  // #498 S3 A14：它自己的扁平拼写也退役了（家 = `config.run.maxTokenContinuations`），所以这里从
-  // 「仍在白名单」翻成**反向钉**——两条断言仍然钉住「它与 `maxTokens` 不同物」，只是翻了一面。
+test("P5-a 专项：maxTokenContinuations 是另一个键（#229 后连家都被拆），仍与 maxTokens 不同物", async () => {
+  // ① 名字与家：整词 grep `maxTokens` 会把它捞出来，但它不属于 tuning 组、不在本刀。
+  // #498 S3 A14 退了它的扁平拼写（当时家 = `config.run.maxTokenContinuations`）；
+  // **#229 把那枚叶子也退役了** ⇒ 这里从「规位是 run.maxTokenContinuations」再翻一面成「无家」。
+  // 三条断言的职责没变：钉住「它与 `maxTokens` 不同物、更不属于 tuning 组」，只是随叶子退役
+  // 换了一次形状（而不是删格——本刀的红线是不许把 tuning 的邻居一起拆了）。
   assert.equal(
     RUN_TOOL_LOOP_OPTION_NAMES.includes("maxTokenContinuations"),
     false,
-    "#498 S3 A14：扁平 maxTokenContinuations 已退役（家 = config.run.maxTokenContinuations）",
+    "#498 S3 A14：扁平 maxTokenContinuations 已退役",
   );
   assert.equal(
     RUN_TOOL_LOOP_OPTION_NAMES.includes("maxTokens"),
     false,
-    "maxTokens 由 A5 退役（两条都在名单外，但家不同：run.* 与 tuning.*）",
+    "maxTokens 由 A5 退役（两条都在名单外，但本单没把它们并成同一个键）",
   );
   assert.equal(
     configPathForOption("maxTokenContinuations"),
-    "run.maxTokenContinuations",
-    "maxTokenContinuations 的规位是 run.maxTokenContinuations（不是 tuning.*）",
+    undefined,
+    "#229：该叶子已退役 ⇒ 不再有 config.run 家（家还在 = 旋钮还在 = 被回滚）",
   );
+  assert.equal(configPathForOption("maxTokens"), "tuning.maxTokens",
+    "本刀的家必须照旧在 tuning.*（#229 没碰 tuning 组）");
   assert.equal(CONFIG_NAMESPACE_SCHEMA.tuning.includes("maxTokenContinuations"), false, "它不许出现在 tuning 组里");
+  assert.equal(CONFIG_NAMESPACE_SCHEMA.run.includes("maxTokenContinuations"), false, "#229 已把它从 run 组删掉");
 
-  // ② 规位写法逐字落到 effectiveOptions（A14 之后扁平写法被名称闸口拒，见 A14 切片测试的 P1）。
-  const { effectiveOptions } = await normalizeRunToolLoopOptions({
-    config: { run: { maxTokenContinuations: 0 } },
-  });
-  assert.equal(effectiveOptions.maxTokenContinuations, 0, "config.run.maxTokenContinuations 逐字落到 effectiveOptions");
+  // ② 写法不再被接受：两种拼写都抛「未知叶子」，也不再有「逐字落到 effectiveOptions」这一步。
+  await assert.rejects(
+    () => normalizeRunToolLoopOptions({ config: { run: { maxTokenContinuations: 0 } } }),
+    /unknown config\.run option: "maxTokenContinuations"/u,
+    "config.run.maxTokenContinuations 现在是未知叶子，不是被收下后忽略",
+  );
+  const { effectiveOptions } = await normalizeRunToolLoopOptions({ config: { run: { maxRounds: 2 } } });
+  assert.equal(Object.hasOwn(effectiveOptions, "maxTokenContinuations"), false,
+    "没有任何路径再把它写进 effectiveOptions（引擎读的是自己的默认值 3）");
 
-  // ③ 行为证据：预算 0 ⇒ 首个 max_tokens 响应即判用尽；预算 1 ⇒ 还能续写一次。
-  //    两个值给出两个不同的终局原因，证明这条通路真的还在工作（不是「名字在、没人读」）。
-  const script = [
-    { content: [{ type: "text", text: "partial" }], stopReason: "max_tokens" },
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ];
-  const exhausted = await runDirect({
-    provider: createFakeProvider(script),
-    maxRounds: 4,
-    maxTokenContinuations: 0, // 夹具入参（A14）：翻译进 `config.run.maxTokenContinuations`
-  });
-  assert.equal(exhausted.termination.reason, "continuation_exhausted", "预算 0 ⇒ 首发即用尽");
+  // ③ 行为证据：预算不再是宿主可传项 ⇒ 钉**内部默认值 3** 仍在驱动这条通路（不是「名字在、没人读」）：
+  //    三个截断响应后仍正常收尾，第四个截断响应立刻 `continuation_exhausted`。
+  const trunc = (n) => ({ content: [{ type: "text", text: `partial ${n}` }], stopReason: "max_tokens" });
+  const done = { content: [{ type: "text", text: "done" }], stopReason: "end_turn" };
   const continued = await runDirect({
-    provider: createFakeProvider(script),
+    provider: createFakeProvider([trunc(1), trunc(2), trunc(3), done]),
     maxRounds: 4,
-    maxTokenContinuations: 1,
   });
-  assert.equal(continued.termination.reason, "end_turn", "预算 1 ⇒ 续写一次后正常收尾");
+  assert.equal(continued.termination.reason, "end_turn", "默认预算 3 ⇒ 三次续写以内正常收尾");
+  const exhausted = await runDirect({
+    provider: createFakeProvider([trunc(1), trunc(2), trunc(3), trunc(4), done]),
+    maxRounds: 4,
+  });
+  assert.equal(exhausted.termination.reason, "continuation_exhausted", "第四个截断 ⇒ 默认预算 3 用尽");
 });
 
 test("P5-b 专项：槽位面同名字段 slots.default.maxTokens 没被本刀动过（真构造，真请求体）", async () => {

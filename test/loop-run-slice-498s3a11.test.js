@@ -62,7 +62,7 @@ import {
 } from "../src/loop/option-normalization.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { capabilityDestinationsForShell } from "../src/loop/capabilities-namespace.js";
-import { rawWritePath } from "../src/reflection/judge.js";
+import { DEFAULT_WRITE_TOOL_NAMES, rawWritePath } from "../src/reflection/judge.js";
 import { runDirect, directError } from "./helpers/run-direct.js";
 
 // ================================================================ 夹具
@@ -82,29 +82,40 @@ function createFakeProvider(script) {
 }
 
 /**
- * 本片退役的四个键 → 它们的规范之家 + 一个**合法**取值。**表只在这里出现一次**；
- * 后面的拒绝钉、写回钉、闸口二矩阵全部从它派生。
+ * #498 S3 A11 退役**扁平拼写**、但叶子仍在 `config.run` 的两个键 → 家 + 一个合法取值。
+ * **表只在这里出现一次**；拒绝钉、写回钉、闸口二矩阵全部从它派生。
+ *
+ * ⚠ issue #229 把这张表从四行删到两行：`writeToolNames` / `writeToolPathKeys` 退役的不是拼写而是
+ * **叶子本身**（引擎内部默认值被误暴露成宿主旋钮），于是它们不再是「有家的旧拼写」，而是
+ * 「无家可归的名字」——它们改由下面的 `GONE_229` 派生。
  */
 const RETIRED = [
   { key: "invalidArguments", home: "run.invalidArguments", value: "execute" },
   { key: "replayPolicy", home: "run.replayPolicy", value: "per-tool-declaration" },
-  { key: "writeToolNames", home: "run.writeToolNames", value: ["work"] },
-  { key: "writeToolPathKeys", home: "run.writeToolPathKeys", value: ["path", "file_path"] },
 ];
 
 /**
- * 闸口二的对照样本：每个键的**每一个**合法取值形状各一条（两个枚举各两档，两个名字数组
- * 各给「非空」与「空」——空数组是「显式关掉」那一档，不能漏）。
+ * issue #229 **连叶子一起**退役的三个名字：`config.run.<name>` 不再是可写的键，两种拼写都被名称
+ * 闸口拒，文案也不再指向任何家。内部默认值一字未动（`DEFAULT_WRITE_TOOL_NAMES` = `["writeFile",
+ * "edit"]`、路径键 `["path","file_path"]`、续写预算 `3`），其**可观测行为**由
+ * `test/loop-run-knobs-retired-261129.test.js` 的 B1–B3 钉；本文件只钉「这个名字现在是未知叶子」。
+ */
+const GONE_229 = [
+  { key: "writeToolNames", value: ["work"] },
+  { key: "writeToolPathKeys", value: ["path", "file_path"] },
+  { key: "maxTokenContinuations", value: 3 },
+];
+
+/**
+ * 闸口二的对照样本：**在册两键**的每一个合法取值形状各一条（两个枚举各两档）。
+ * ⚠ #229 删掉了原来那四条（`writeToolNames` / `writeToolPathKeys` 的非空与空数组）——它们的
+ * 规位写法随叶子一起没了，可达性判据翻成「规位侧现在必须 exit 1」，见 G1 后半段。
  */
 const SHAPES = [
   { key: "invalidArguments", value: "reject" },
   { key: "invalidArguments", value: "execute" },
   { key: "replayPolicy", value: "always-replay" },
   { key: "replayPolicy", value: "per-tool-declaration" },
-  { key: "writeToolNames", value: ["work"] },
-  { key: "writeToolNames", value: [] },
-  { key: "writeToolPathKeys", value: ["path", "file_path"] },
-  { key: "writeToolPathKeys", value: [] },
 ];
 
 /** `run` 组里**仍是顶层扁平选项**的叶子（派生；本片收口后应为空）。 */
@@ -139,7 +150,7 @@ async function exitCode(options) {
 
 // ================================================================ P. 旧名反向拒绝钉（逐字）
 
-test("P1 四个旧扁平名逐字拒收并指向新家，且不给任何建议（精确拼写退役 ⇒ 零建议）", async () => {
+test("P1 在册两键逐字指向新家；#229 退役三名逐字是「未知叶子」且不再指向任何家（零建议）", async () => {
   for (const { key, home } of RETIRED) {
     assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes(key), false, `${key} 必须已离开白名单`);
     assert.equal(configPathForOption(key), home, `${key} 的规位必须是 ${home}`);
@@ -153,9 +164,27 @@ test("P1 四个旧扁平名逐字拒收并指向新家，且不给任何建议�
       `${key}：文案必须逐字点名新家（少一个 config.run. 宿主就没了路标）`,
     );
   }
+  // #229：这三个名字**连家都没了** ⇒ 扁平侧仍是名称闸口，但文案不许再把宿主指向不存在的叶子。
+  for (const { key } of GONE_229) {
+    assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes(key), false, `${key} 必须已离开白名单`);
+    assert.equal(configPathForOption(key), undefined, `${key} 的家已随叶子一起消失`);
+    assert.equal(optionSuggestion(key), undefined, `${key} 已不在候选池 ⇒ 不许给出任何建议`);
+    const error = await directError({ [key]: 1 });
+    assert.equal(error instanceof TypeError, true, `${key}：扁平侧必须抛 TypeError，不是静默忽略`);
+    assert.match(
+      error.message,
+      new RegExp(`^unknown runToolLoop option: "${key}"`, "u"),
+      `${key}：文案必须点名这个被退役的名字，实得：${error.message}`,
+    );
+    assert.doesNotMatch(
+      error.message,
+      new RegExp(`its canonical home is config\\.run\\.${key}`, "u"),
+      `${key}：家已被删 ⇒ 文案不许再指向 config.run.${key}`,
+    );
+  }
 });
 
-test("P2 新家写回：config.run.<key> 展开后逐字写回 effectiveOptions.<key>，自检仍 []", async () => {
+test("P2 新家写回：config.run.<key> 展开后逐字写回 effectiveOptions.<key>，自检仍 []（#229 三名连写回资格都没了）", async () => {
   for (const { key } of RETIRED) {
     assert.equal(RETIRED_RUN.includes(key), true, `${key} 必须出现在「已退役叶子」派生集合里`);
     assert.deepEqual(configSchemaSelfCheck(RUN_TOOL_LOOP_OPTION_NAMES), [], "四向自检必须仍 []");
@@ -174,25 +203,46 @@ test("P2 新家写回：config.run.<key> 展开后逐字写回 effectiveOptions.
     const result = await runDirect(minimalRun({ config: { run: { [key]: value } } }));
     assert.equal(result.termination.reason, "end_turn", `${key}：新家写法必须能真跑起来`);
   }
+  // #229：退役三名**不再出现在派生的「已退役叶子」集合里**（schema 那一行被删掉，不是搬走），
+  // 写进 `config.run` 直接是未知叶子 ⇒ 根本走不到「写回 effectiveOptions」那一步。
+  for (const { key, value } of GONE_229) {
+    assert.equal(RETIRED_RUN.includes(key), false, `${key} 已不是 run 组叶子 ⇒ 不在派生退役集合里`);
+    const error = await directError(minimalRun({ config: { run: { [key]: value } } }));
+    assert.match(
+      error.message,
+      new RegExp(`unknown config\\.run option: "${key}"`, "u"),
+      `${key}：规位写法必须是「未知叶子」，实得：${error?.message}`,
+    );
+  }
 });
 
-test("P3 叶子仍在 schema 里：config.run.<key> 被接受，删的是顶层拼写不是叶子", async () => {
+test("P3 在册叶子仍在 schema 里：config.run.<key> 被接受；#229 退役三名已从 accepted 名单消失", async () => {
   for (const { key } of RETIRED) {
     assert.equal(CONFIG_NAMESPACE_SCHEMA.run.includes(key), true, `${key} 叶子必须仍在 schema 里`);
     assert.equal(configPathForOption(key), `run.${key}`);
   }
-  // 拼错叶子 ⇒ 接受名单里四个叶子都在（这就是「叶子没被删」的机器证据）。
+  // 拼错叶子 ⇒ 接受名单里在册叶子都在（这就是「叶子没被删」的机器证据）。
   const typo = await directError(minimalRun({ config: { run: { invaldArguments: "execute" } } }));
   assert.match(typo.message, /^unknown config\.run option: "invaldArguments" \(accepted:/u);
   for (const { key } of RETIRED) {
     assert.match(typo.message, new RegExp(`\\b${key}\\b`, "u"), `接受名单里必须列出 ${key}`);
   }
+  // #229 的反向钉：退役三名**不许**再出现在 accepted 名单里（出现就说明叶子被加回去了）。
+  for (const { key } of GONE_229) {
+    assert.equal(CONFIG_NAMESPACE_SCHEMA.run.includes(key), false, `${key} 必须已离开 schema.run`);
+    assert.equal(configPathForOption(key), undefined, `${key} 不再有嵌套家`);
+    assert.doesNotMatch(
+      typo.message,
+      new RegExp(`accepted:[^)]*\\b${key}\\b`, "u"),
+      `${key} 已退役 ⇒ 不许再出现在 run 组的 accepted 名单里`,
+    );
+  }
 });
 
 // ================================================================ G. 闸口二矩阵（扁平 vs 规位）
 
-test("G1 八格合法形状：扁平与规位两侧都必须 exit 0（形状可达性，不是叙述）", async () => {
-  assert.equal(SHAPES.length, 8, "闸口二的样本数变了 ⇒ 先确认工单要求再改这条断言");
+test("G1 在册四格合法形状：规位 exit 0 / 扁平 exit 1；#229 退役三名的规位侧现在是 exit 1（未知叶子）", async () => {
+  assert.equal(SHAPES.length, 4, "闸口二的样本数变了 ⇒ 先确认工单要求再改这条断言（#229 删掉四条数组形状）");
   for (const { key, value } of SHAPES) {
     const label = `${key}=${JSON.stringify(value)}`;
     const flat = await exitCode({
@@ -213,10 +263,29 @@ test("G1 八格合法形状：扁平与规位两侧都必须 exit 0（形状可�
     assert.equal(flat.code, 1, `${label}：扁平拼写已退役 ⇒ 必须当场拒（不是静默忽略）`);
     assert.match(flat.message, /^unknown runToolLoop option:/u, `${label}：拒的理由必须是名称闸口`);
   }
+  // #229：那四条形状的**规位可达性**随叶子一起消失 ⇒ 期望从 exit 0 翻成 exit 1，且理由必须是
+  // 「未知叶子」。这不是能力收窄：内部默认值照旧生效，行为面见 `test/loop-run-knobs-retired-261129.test.js`。
+  for (const { key, value } of GONE_229) {
+    const nested = await exitCode({
+      provider: createFakeProvider(DONE),
+      executeTool: async () => "ok",
+      config: {
+        input: { initialUserMessage: "go", wrapup: false },
+        run: { completion: false, [key]: value },
+      },
+    });
+    assert.equal(nested.code, 1, `${key}=${JSON.stringify(value)}：叶子已退役 ⇒ 规位侧必须 exit 1`);
+    assert.match(
+      nested.message,
+      new RegExp(`unknown config\\.run option: "${key}"`, "u"),
+      `${key}：必须被闸口二判成「未知叶子」，实得：${nested.message}`,
+    );
+  }
 });
 
-test("G2 闸口二的历史值（删键前两侧都 0）由形状本身保证：四个键的值都是纯数据", async () => {
-  // 判据：四个键的合法取值形状里**没有一个**能装函数成员——枚举标量两个、字符串数组两个。
+test("G2 闸口二的历史值（删键前两侧都 0）由形状本身保证：在册两键的值都是纯数据（#229 退役三名已不在表上）", async () => {
+  // 判据：在册两键的合法取值形状里**没有一个**能装函数成员——两个枚举标量。
+  // （#229 之前这里还有两个字符串数组，它们连同叶子本身一起退役了。）
   // 这条断言是「为什么闸口二当时两侧都 exit 0」的机器解释：规位拒的只有函数值，而这些形状
   // 里没有函数。反过来，若哪天有人把其中某个键改成对象壳（可能夹函数），这里会红。
   for (const { key, value } of RETIRED) {
@@ -248,10 +317,13 @@ test("F1 规位里给函数值：逐字两句话（只装数据 + 引擎从没�
   }
 });
 
-test("F2 数组夹函数：扁平侧静默过滤、规位侧当场拒 —— as-is 钉住（不是退回理由）", async () => {
-  // 这一格是闸口二唯一的差异，且差异落在**非法形状**上（`writeToolNames` / `writeToolPathKeys`
-  // 的文档形状是 `string[]`）。扁平侧过去靠 `normalizeToolNameSet` 把非字符串元素滤掉，
-  // 规位侧按「config 只装数据」拒 —— 与 A8 为 `metadata.*` 钉下的收窄同一条。
+test("F2 数组夹函数：#229 后 `writeToolNames` 先撞名称闸口 ⇒ 同一条「规位拒函数 + 点名下标」判词搬到来册叶子 `run.completion.signals`", async () => {
+  // 这一格原来是闸口二唯一的差异，且落在**非法形状**上（`writeToolNames` / `writeToolPathKeys` 的
+  // 文档形状是 `string[]`）：扁平侧靠 `normalizeToolNameSet` 静默滤掉非字符串元素，规位侧按
+  // 「config 只装数据」当场拒（A8 为 `metadata.*` 钉下的同一条收窄）。
+  // **#229 把这两枚叶子删了** ⇒ 规位侧现在连「值闸口」都到不了（名称闸口先响，判词换成「未知叶子」，
+  // 那条点名下标的 as-is 判词随叶子一起消失）。判据不换靶子就空转，所以同一条不变量搬到**仍在册**
+  // 的数组成员 `config.run.completion.signals` 上继续钉：形状不同、闸口同一条、文案逐字同形。
   const marker = () => "not-a-tool-name";
   const flat = await exitCode({
     provider: createFakeProvider(DONE),
@@ -262,12 +334,31 @@ test("F2 数组夹函数：扁平侧静默过滤、规位侧当场拒 —— as-
     writeToolNames: ["work", marker],
   });
   assert.equal(flat.code, 1, "扁平拼写已退役 ⇒ 这一格现在也是名称闸口（不再是静默过滤）");
-  const nested = await directError(minimalRun({
+  const nestedRetired = await directError(minimalRun({
     config: { run: { writeToolNames: ["work", marker] } },
   }));
+  assert.equal(nestedRetired instanceof TypeError, true, "退役名字的规位侧必须抛");
+  assert.match(nestedRetired.message, /^unknown config\.run option: "writeToolNames"/u,
+    "#229 之后名称闸口先响 ⇒ 不再是值闸口的下标判词");
+  assert.doesNotMatch(nestedRetired.message, /writeToolNames\[1\] is not accepted/u,
+    "旧的「点名下标」判词的前提（那枚叶子）已退役");
+
+  // 同一条收窄现在钉在册叶子上：数组里夹函数 ⇒ 规位侧拒，且路径**点名下标**。
+  // ⚠ 不走 `minimalRun`：它带扁平 `completion: false`，夹具会把那个键搬进 `config.run` 并**盖掉**
+  //   这里给的 `completion` 壳（规位赢扁平的同一条优先级），判据就打在错的键上。
+  const nested = await directError({
+    provider: createFakeProvider(DONE),
+    executeTool: async () => "ok",
+    config: {
+      input: { initialUserMessage: "go", wrapup: false },
+      run: { completion: { signals: ["work", marker] } },
+    },
+  });
   assert.equal(nested instanceof TypeError, true, "规位侧必须拒数组里的函数元素");
-  assert.match(nested.message, /^config\.run\.writeToolNames\[1\] is not accepted/u, "路径必须点名下标");
-  assert.match(nested.message, /the config subtree must survive a JSON round-trip unchanged/u);
+  assert.match(nested.message, /^config\.run\.completion\.signals\[1\] is not accepted/u, "路径必须点名下标");
+  assert.match(nested.message, /the config namespace holds data only/u);
+  assert.match(nested.message, /the config subtree must survive a JSON round-trip unchanged/u,
+    "数组元素那一格的判词（与 F1 的整值函数格不同形，与退役前逐字一致）");
 });
 
 // ================================================================ R. 读侧不动（真 run）
@@ -311,35 +402,20 @@ test("R2 replayPolicy 仍决定 resume 重放：per-tool-declaration 档把 unsa
   assert.equal(effectiveOptions.replayPolicy, "per-tool-declaration");
 });
 
-test("R3 writeToolNames 仍整体替换默认写工具集（judge 的 filesWritten 读侧未改）", async () => {
-  const provider = createFakeProvider([
-    { content: [{ type: "tool_use", id: "e1", name: "edit", input: { path: "touched.txt", edits: [] } }], stopReason: "tool_use" },
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-  const judge = createFakeProvider([
-    { content: [{ type: "text", text: JSON.stringify({ done: true, confidence: 1, reason: "done", evidence: "e" }) }], stopReason: "end_turn" },
-  ]);
-  await runDirect({
-    provider,
-    seed: "edit one file",
-    executeTool: async () => "已编辑 touched.txt：0 处替换",
-    maxRounds: 2,
-    completion: false,
-    wrapup: false,
-    config: { run: { writeToolNames: ["fs_write"] } },
-    reflection: { enabled: true, judgeIntercept: false, maxExtensions: 0, judge: { provider: judge } },
-  });
-  const prompt = judge.requests[0].messages[0].content[0].text;
-  assert.doesNotMatch(
-    prompt,
-    /touched\.txt\(R1\)/u,
-    "显式集合整体替换默认集（edit 不再算写工具）——judge 读侧一字未改，读的仍是展开后的值",
-  );
-});
+// 【#229 退役该叶子 ⇒ 这一格的前提消失，已删】
+// 本格钉的是「宿主显式传 `writeToolNames` ⇒ **整体替换**默认写工具集（edit 不再算写工具）」。
+// 叶子退役后宿主没有替换入口（`writeToolNames` 两种拼写都被闸口判成未知叶子），「替换 vs 合并」
+// 这个区分本身不存在了。默认集仍认 `writeFile` / `edit` 的可观测行为由
+// `test/loop-run-knobs-retired-261129.test.js` 的 B1/B2 与 `test/judge.test.js` 的默认集格兜住；
+// 「这个名字现在是未知叶子」由本文件 P1/P2/P3/G1 与那条闸口格的 R1–R3 共同钉住。
 
-test("R4 writeToolPathKeys 仍是路径键优先级（judge 摘要按序取第一个非空字符串）", async () => {
+test("R4 默认路径键优先级：`path` 排在 `file_path` 之前 ⇒ judge 摘要只取第一个非空字符串（#229 后默认值不可配）", async () => {
+  // #229 退役了 `writeToolPathKeys` 叶子：宿主不能再排优先级，但**默认顺序本身**仍是活行为
+  // （引擎内部 `["path","file_path"]`）。所以这一格从「宿主排的顺序被照用」改写成「默认顺序被
+  // 照用」：同一个 `writeFile` 同时给两个键，judge 必须取 `path` 那一个，且不许把 `file_path` 也
+  // 当成一次写入——读侧（`resolvePathKey` 按序取第一个非空字符串）一字未改。
   const provider = createFakeProvider([
-    { content: [{ type: "tool_use", id: "w1", name: "fs_write", input: { file_path: "custom.txt", contents: "x" } }], stopReason: "tool_use" },
+    { content: [{ type: "tool_use", id: "w1", name: "writeFile", input: { path: "picked.txt", file_path: "fallback.txt" } }], stopReason: "tool_use" },
     { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
   ]);
   const judge = createFakeProvider([
@@ -352,11 +428,12 @@ test("R4 writeToolPathKeys 仍是路径键优先级（judge 摘要按序取第�
     maxRounds: 2,
     completion: false,
     wrapup: false,
-    config: { run: { writeToolNames: ["fs_write"], writeToolPathKeys: ["file_path"] } },
     reflection: { enabled: true, judgeIntercept: false, maxExtensions: 0, judge: { provider: judge } },
   });
   const prompt = judge.requests[0].messages[0].content[0].text;
-  assert.match(prompt, /custom\.txt\(R1\)/u, "`writeToolPathKeys` 仍决定摘要取哪个键（读侧未改）");
+  assert.match(prompt, /picked\.txt\(R1\)/u, "默认路径键的第一位 `path` 必须被摘要取到");
+  assert.doesNotMatch(prompt, /fallback\.txt\(R1\)/u,
+    "按序取**第一个**非空字符串 ⇒ 第二个键不许再算一次写入（读侧未改）");
 });
 
 // ================================================================ N. 撞名与邻接（每个名字只碰一张面）
@@ -391,33 +468,50 @@ test("N2 `replayPolicy` 与 `session.resume` 是两张面：#531 的裁决原样
   assert.equal(configPathForOption("replayPolicy"), "run.replayPolicy", "`replayPolicy` 的家是 config.run");
 });
 
-test("N3 `writeToolNames` / `writeToolPathKeys` 在 judge / termination 侧是**读侧**（本片只改拼写）", async () => {
-  // 读侧不动的机器证据：judge 的公开入口 `rawWritePath` 收的是**展开后的值**，本片一行未改；
-  // 而宿主面唯一变的是「那个值从哪来」（扁平 → `config.run.*`，由展开相写回）。
-  const { effectiveOptions } = await normalizeRunToolLoopOptions({
-    config: { run: { writeToolNames: ["fs_write"], writeToolPathKeys: ["file_path"] } },
-  });
-  assert.deepEqual(effectiveOptions.writeToolNames, ["fs_write"]);
-  assert.deepEqual(effectiveOptions.writeToolPathKeys, ["file_path"]);
+test("N3 `writeToolNames` / `writeToolPathKeys` 在 judge 侧是**读侧**：#229 后值不再由宿主提供，默认值照旧喂进同一条读侧", async () => {
+  // 原本的判据是「展开相把宿主给的两个值写回 effectiveOptions ⇒ judge 的读侧一行未改」。
+  // #229 之后**没有宿主值**了：那两个键连 `config.run` 都进不去（未知叶子 ⇒ 展开相不会被调用），
+  // 读侧的输入换成引擎内部默认值。所以这一格改写成两件事：
+  //   ① 那两个键不再被展开相写回（写 `config.run.<name>` 直接抛）；
+  //   ② judge 的公开入口 `rawWritePath` 收默认值时行为逐字不变（默认写工具集 + 默认路径键优先级）。
+  for (const { key, value } of GONE_229) {
+    await assert.rejects(
+      () => normalizeRunToolLoopOptions({ config: { run: { [key]: value } } }),
+      new RegExp(`unknown config\\.run option: "${key}"`, "u"),
+      `${key} 已退役 ⇒ 不再有「展开相写回 effectiveOptions.${key}」这一步`,
+    );
+  }
   // `rawWritePath` 的入参形状是 `{ writeToolNames: Set, writeToolPathKeys: string[] }`——那是
   // `resolveWriteOptions` 的产物（引擎内部），不是宿主拼写；这里按引擎实际喂的形状调它。
-  assert.equal(
-    rawWritePath("fs_write", { file_path: "a.txt" }, {
-      writeToolNames: new Set(effectiveOptions.writeToolNames),
-      writeToolPathKeys: effectiveOptions.writeToolPathKeys,
-    }),
-    "a.txt",
-    "judge 读侧仍按 `writeToolPathKeys` 的顺序取路径键（一行未改）",
-  );
+  const engineReadSide = {
+    writeToolNames: new Set(DEFAULT_WRITE_TOOL_NAMES),
+    writeToolPathKeys: ["path", "file_path"],
+  };
+  assert.equal(rawWritePath("writeFile", { path: "a.txt" }, engineReadSide), "a.txt",
+    "默认写工具集 + 默认第一个路径键：judge 读侧仍认 `writeFile` / `path`");
+  assert.equal(rawWritePath("edit", { file_path: "b.txt" }, engineReadSide), "b.txt",
+    "默认第二个路径键 `file_path` 仍被取到（读侧一行未改）");
+  assert.equal(rawWritePath("fs_write", { path: "c.txt" }, engineReadSide), undefined,
+    "默认集外的工具名不算写工具 ⇒ 默认值就是宿主能得到的全部（旋钮已退役）");
 });
 
-test("N4 `maxTokenContinuations`（run 组）与已退役的 `maxTokens`（tuning 组）不同物", async () => {
-  // #498 S3 A14：本键的扁平拼写也退役了，所以第一条从「仍在白名单」翻成反向钉；两条的家仍然不同物。
+test("N4 `maxTokenContinuations` 与已退役的 `maxTokens`（tuning 组）仍是两个不同的名字（#229：前者连家都没了）", async () => {
+  // #498 S3 A14 退了 `maxTokenContinuations` 的扁平拼写（当时家还在 `config.run`）；
+  // **#229 把那个家也拆了** ⇒ 第一条从「规位是 run.maxTokenContinuations」翻成反向钉「无家」，
+  // 而 `maxTokens`（A5 退役扁平拼写，家 `config.tuning.maxTokens`）不受影响 —— 两个词仍然是两回事，
+  // 谁也没被顺手并成同一个键。
   assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes("maxTokenContinuations"), false);
   assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes("maxTokens"), false, "`maxTokens` 由 A5 退役");
-  assert.equal(configPathForOption("maxTokenContinuations"), "run.maxTokenContinuations");
-  assert.equal(configPathForOption("maxTokens"), "tuning.maxTokens");
+  assert.equal(configPathForOption("maxTokenContinuations"), undefined,
+    "#229：这个叶子已退役 ⇒ 不再有嵌套家");
+  assert.equal(configPathForOption("maxTokens"), "tuning.maxTokens",
+    "`maxTokens` 的家必须还在 tuning（本单没碰 tuning 组）");
   assert.notEqual(configPathForOption("maxTokenContinuations"), configPathForOption("maxTokens"));
+  // 撞名面也没动：写 `config.tuning.maxTokens` 仍合法，写 `config.run.maxTokenContinuations` 是未知叶子。
+  const tuningOk = await directError(minimalRun({ config: { tuning: { maxTokens: 512 } } }));
+  assert.equal(tuningOk, null, `config.tuning.maxTokens 必须照旧可写，实得：${tuningOk?.message}`);
+  const gone = await directError(minimalRun({ config: { run: { maxTokenContinuations: 3 } } }));
+  assert.match(gone.message, /unknown config\.run option: "maxTokenContinuations"/u);
 });
 
 // ================================================================ A. 账目派生化

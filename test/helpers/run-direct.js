@@ -79,10 +79,10 @@ const RUN_FAMILY_FIXTURE_KEYS = Object.freeze([
   "outputHygiene",
   "persistence",
   "partialPersistence",
-  // #498 S3 A14: `maxTokenContinuations` joins the same group (home `config.run.maxTokenContinuations`).
-  // It is a **scalar** rather than a data shell, but the fixture only moves spellings, so the same
-  // translation applies verbatim. `undefined` is treated as "not given" (same rule as the seed below).
-  "maxTokenContinuations",
+  // #229：`maxTokenContinuations` 从这张翻译表里删掉了。它的家 `config.run.maxTokenContinuations`
+  // 已随 #229 退役 ⇒ 它不再是「可翻译的键」（两种拼写都被名称闸口拒），夹具若还把它搬进
+  // `config.run`，只会把「未知叶子」的拒收伪装成夹具的错。要造「续写用尽」的形状请改用默认预算
+  // （引擎内部 `maxTokenContinuations = 3`）：四个 `max_tokens` 响应 ⇒ 1 首发 + 3 续写即耗尽。
   // #498 S3 A15: `cwd` (home `config.run.cwd`). Same reasoning; the value is a plain string, and the
   // engine's own type check still runs after expansion (a non-string is still `cwd must be a string`).
   "cwd",

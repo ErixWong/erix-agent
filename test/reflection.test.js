@@ -378,7 +378,13 @@ test("resume judge sees the rebuilt L1 and L0 evidence", async () => {
 
 test("continuation exhaustion stops before reflection can extend", async () => {
   const provider = createFakeProvider([
+    // #229 退役了 `config.run.maxTokenContinuations` ⇒ 预算不可配，用引擎内部默认 3：
+    // 四个 `max_tokens`（1 首发 + 3 续写）即耗尽。这一格钉的是「续写用尽先于 reflection 扩轮」，
+    // 与预算数字无关；请求数从 2 变为 5（4 截断 + 1 次 judge），仍然没有第 6 发。
     { content: [{ type: "text", text: "partial" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "partial 2" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "partial 3" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "partial 4" }], stopReason: "max_tokens" },
     { content: [{ type: "text", text: "{\"continue\":true,\"plan\":\"more\"}" }] },
     { content: [{ type: "text", text: "cannot recover" }], stopReason: "end_turn" },
   ]);
@@ -387,7 +393,6 @@ test("continuation exhaustion stops before reflection can extend", async () => {
     initialUserMessage: "limited",
     executeTool: async () => "unused",
     maxRounds: 1,
-    maxTokenContinuations: 0,
     completion: false,
     reflection: {
       enabled: true,
@@ -396,7 +401,7 @@ test("continuation exhaustion stops before reflection can extend", async () => {
     },
   });
   assert.equal(result.truncated, true);
-  assert.equal(provider.requests.length, 2);
+  assert.equal(provider.requests.length, 5, "4 发截断 + 1 发 judge，无扩轮请求");
 });
 
 // --- issue #305：顶层平衡扫描 + via 来源标记（工单 261016-305 C1/C2/C4 用例） ---

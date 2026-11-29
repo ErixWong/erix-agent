@@ -224,7 +224,8 @@ test("#436 ② continuation_exhausted 走同一个闭包（两条出口都接上
   const { result, events } = await runBudgetCell({
     label: "continuation-gap",
     maxRounds: 5,
-    config: { run: { maxTokenContinuations: 0 } },
+    // #229 退役了 `config.run.maxTokenContinuations` ⇒ 不再传预算；脚本本就是 12 发全截断，
+    // 引擎内部默认 3 照样把续写耗光（1 首发 + 3 续写）⇒ 同一个 `continuation_exhausted` 出口。
     script: () => [{ times: 12, content: [{ type: "text", text: "被截断" }], stopReason: "max_tokens" }],
     deliverables: () => [{ name: "never.txt", check: () => false }],
   });
