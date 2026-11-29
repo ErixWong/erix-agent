@@ -23,7 +23,7 @@
 // 它答错是「找不到」而不是「记不住」，于是 B 组答错时无法归因。点名之后 A 只要看第 2 轮
 // （必答对），B 的第 2 轮被折掉了（必须回账本捞）—— 变量被隔离出来。
 //
-// 两组基线（261128 修）：A = **模型自己的窗口**（`contextWindowTokens`，本机 262144），不再写
+// 两组基线（261129 重新定义）：A = **不折叠**（不给预算 ⇒ 压缩总开关关掉，见下面 A 组注释），262144），不再写
 // 8_000_000（没有任何模型能吃 8M，那是不存在的基线）；B = 16k（窗口的 1/16）+ keepRounds 6（引擎默认）。
 //   A 组：不折叠（预算巨大），无 recall 工具 ⇒ 基线。
 //   B 组：折叠（小预算 + fold-llm）+ recall_read/recall_ask + capabilities.ports.recallProvider。
@@ -519,13 +519,23 @@ async function runOne({ scenario, group, slot, maxRounds, targetRounds = 20 }) {
   // C 组声称测量的那个东西不存在。
   const folding = group === "A"
     ? {
-      // A 组 = **真实窗口内不折叠**（261128 修）：旧版写 8_000_000 —— 没有任何模型能吃 8M
-      // 上下文，那是个不存在的基线。
+      // A 组 = **不折叠基线**（261129 重新定义）。
       //
-      // 261129：**不再显式给 `budgetTokens`**。宿主声明「预算 = 窗口」现在会被引擎在启动期拒掉
-      // （#996 裁决「谁给参数谁负责」：预算 + 输出预留装不下窗口 ⇒ `invalid_budget`）。不给 ⇒
-      // 引擎按 `computeBudget(窗口 − 输出预留 − 工具定义 − 估算余量)` 派生，那才是「模型能吃下
-      // 的最大输入」这个基线的正确写法。
+      // 历史：旧版写 `budgetTokens = 8_000_000`（没有任何模型能吃 8M，不存在的基线）；后来改成
+      // 「预算 = 模型窗口 262144」；#996 裁决之后**这两个写法都不合法**了——预算 + 输出预留
+      // 装不下窗口 ⇒ 启动期 `invalid_budget`（硬上限 260096）。
+      //
+      // 现在**不给 `budgetTokens`，也不给窗口元数据** ⇒ 引擎认为没有预算 ⇒ `shouldCompact`
+      // 恒 false（`fold-llm.js:305`：`estimate > undefined` 恒 false）⇒ **整条压缩路径都不跑**
+      // （策略折 / 兜底 `foldWithinBudget` / 安全层都在 `compactBeforeRound` 里）⇒ 请求带着
+      // 完整历史发出，超窗就由上游拒。
+      //
+      // 这**正是**原来 C 组（A'，预算 = 窗口 ×2）想测而不可构造的那个对照——「不折叠会怎样」，
+      // 只是换了一条**合法**路径：#182 说得很清楚，预算元数据是压缩的隐含总开关，关掉它就是
+      // 「不折叠」，不需要一个装不下的预算去骗引擎。
+      //
+      // ⚠ 本组**必须**不折叠：`folded === true` 说明这条「关掉总开关」的路失效了，脚本会在
+      // 汇总前当场炸掉（见 `assertNoFoldInBaseline`）。
       context: {
         keepRounds: 999,
         task: `recall-eval A${scenario.id}`,
@@ -864,10 +874,22 @@ if (reps > 1) {
   }
 }
 
+// A 组**必须**不折叠：它的全部意义就是「不折叠会怎样」。折叠了说明「不给预算 ⇒ 压缩关掉」
+// 这条假设失效了（引擎改了开关口径 / 脚本自己塞了元数据）⇒ 当场炸掉，不许把一组成分混杂的
+// 跑次印成「不折叠基线」的读数。
+const foldedInBaseline = results.filter((r) => r.group === "A" && r.folded === true);
+if (foldedInBaseline.length > 0) {
+  throw new Error(
+    `A 组（不折叠基线）里有 ${foldedInBaseline.length} 跑发生了折叠：`
+    + foldedInBaseline.map((r) => `${r.scenario}${r.runId ? `/${r.runId}` : ""}`).join("、")
+    + "\n这条基线靠「不给预算 ⇒ 压缩总开关关掉」成立，折叠说明假设失效，读数不可用。",
+  );
+}
+
 // 终端汇总直接读落盘的同一份 `summary`（**不许各算一套** —— copilot 复审 #990 第二次就是
 // 「终端改了、JSON 没改」，等于存了一份掺了「没测」的分母）。
 console.log(`\n汇总：`
-  + `A（不给预算 ⇒ 引擎按窗口派生；高体量下会自己折或被上游拒，不是「不折叠基线」）`
+  + `A（不给预算 ⇒ 压缩总开关关掉 = 真正的不折叠基线；超窗时由上游拒绝）`
   + ` ${summary.baseline.correct}/${summary.baseline.runs}`
   + `｜B 可测 ${summary.foldAndRecall.measured}/${summary.foldAndRecall.runs}`
   + `，可测内答对 ${summary.foldAndRecall.correct}/${summary.foldAndRecall.measured}`
