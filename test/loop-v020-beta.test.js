@@ -62,9 +62,6 @@ test("restores a round snapshot and flushes only the successful attempt events",
     "recovering",
     "attempt",
     "recovered",
-    // issue #437（additive）：轮尾一条逐轮输出账事件，落在 `round_end` 之前（与正文入账同一轮尾点）。
-    // 它是**成功轮次**的账线，不是 attempt 级事件——本用例的「只 flush 成功 attempt 事件」意图不受影响。
-    "round_usage",
     "round_end",
     // issue #165：run 终局追加一条 `run_outcome` 汇总记录（走既有 onEvent 通道，additive），
     // 既有事件顺序不变。

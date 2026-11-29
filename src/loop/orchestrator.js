@@ -2716,6 +2716,11 @@ export async function runToolLoop(options) {
   const modelUsage = { input_tokens: 0, output_tokens: 0 };
   const engineUsage = { input_tokens: 0, output_tokens: 0 };
   let roundUsage = { input_tokens: 0, output_tokens: 0 };
+  // issue #437 观测面：**这一轮到底有没有拿到过 usage**。
+  // 为什么需要它：`roundUsage` 初值是 `{0, 0}`，provider 不回报 usage 与「真的产出 0 个
+  // token」在它上面长得一模一样。把后者写成 0 是**假事实**（仓里的规矩是「拿不到就缺席，
+  // 不用 0 顶替」），所以只在见过 usage 时才写 `roundOutputTokens` / 发 `round_usage`。
+  let roundSawUsage = false;
   let roundEngineUsage = { input_tokens: 0, output_tokens: 0 };
   let roundEngineCallCount = 0;
   // `latestApiInputTokens` / `latestApiEstimatedTokens` 已迁入上方 `runLoopState`（issue #246 第 1 步，
@@ -2896,6 +2901,7 @@ export async function runToolLoop(options) {
     } else {
       accumulateUsage(modelUsage, source);
       accumulateUsage(roundUsage, source);
+      if (Number.isFinite(source?.output_tokens)) roundSawUsage = true;
     }
     const inputTokens = source?.input_tokens;
     if (Number.isFinite(inputTokens) && trackLatest) {
@@ -5881,6 +5887,7 @@ export async function runToolLoop(options) {
     emitEvent({ type: "round_start", round });
     // issue #438：本轮两个桶从零开始（放在 `compactBeforeRound` 之前——折叠摘要器的用量属于本轮）。
     roundUsage = { input_tokens: 0, output_tokens: 0 };
+    roundSawUsage = false;
     roundEngineUsage = { input_tokens: 0, output_tokens: 0 };
     roundEngineCallCount = 0;
     const compactionStatsStart = compactionStats.length;
@@ -6560,24 +6567,28 @@ export async function runToolLoop(options) {
     // 窗口：只留最后 32 条（与 `compactionStats` 的 `COMPACTION_STATS_STATE_LIMIT` 同口径），超出丢最老。
     const ROUND_OUTPUT_TOKENS_WINDOW = 32;
     const roundOutputLedger = runLoopState.roundOutputTokens;
-    const roundOutputValue = Number.isFinite(roundUsage.output_tokens) ? roundUsage.output_tokens : 0;
-    const lastRoundOutputEntry = roundOutputLedger.at(-1);
-    if (lastRoundOutputEntry !== undefined && lastRoundOutputEntry.round === round) {
-      lastRoundOutputEntry.outputTokens = roundOutputValue;
-    } else {
-      roundOutputLedger.push({ round, outputTokens: roundOutputValue });
-      if (roundOutputLedger.length > ROUND_OUTPUT_TOKENS_WINDOW) {
-        roundOutputLedger.splice(0, roundOutputLedger.length - ROUND_OUTPUT_TOKENS_WINDOW);
+    // **没拿到 usage ⇒ 不写、不发**（`roundSawUsage`）：provider 不回报 usage 与「真的产出 0」
+    // 在这条账上必须分得开，否则 run state 会声称「这些轮产出了 0 个 token」——那是假事实。
+    if (roundSawUsage) {
+      const roundOutputValue = Number.isFinite(roundUsage.output_tokens) ? roundUsage.output_tokens : 0;
+      const lastRoundOutputEntry = roundOutputLedger.at(-1);
+      if (lastRoundOutputEntry !== undefined && lastRoundOutputEntry.round === round) {
+        lastRoundOutputEntry.outputTokens = roundOutputValue;
+      } else {
+        roundOutputLedger.push({ round, outputTokens: roundOutputValue });
+        if (roundOutputLedger.length > ROUND_OUTPUT_TOKENS_WINDOW) {
+          roundOutputLedger.splice(0, roundOutputLedger.length - ROUND_OUTPUT_TOKENS_WINDOW);
+        }
       }
+      emitEvent({
+        type: "round_usage",
+        round,
+        outputTokens: roundOutputValue,
+        ...(Number.isFinite(roundUsage.input_tokens) && roundUsage.input_tokens > 0
+          ? { inputTokens: roundUsage.input_tokens }
+          : {}),
+      });
     }
-    emitEvent({
-      type: "round_usage",
-      round,
-      outputTokens: roundOutputValue,
-      ...(Number.isFinite(roundUsage.input_tokens) && roundUsage.input_tokens > 0
-        ? { inputTokens: roundUsage.input_tokens }
-        : {}),
-    });
     const roundRunState = await refreshRunState();
     // issue #843：无论走哪条持久化通道，都观测本轮的 run-state 快照体积。
     // 先 clone，保证元数据量的是回退轮记录会写下的同一份 JSON 值；独立通道只有读写方法齐备才闭环。
