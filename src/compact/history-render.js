@@ -52,6 +52,10 @@ import { estimateTokens } from "../tokens.js";
  * @property {HistoryFold[]} [folds] 按 seq 升序
  * @property {string} [board] runs.board 整块；上限由调用方控制，本函数不裁
  * @property {number} contextWindowTokens 用于算 B
+ * @property {number} [budgetTokens] **调用方给的更紧预算**（261129-09 修复轮）：调用方拿它把历史层
+ *   塞进**自己那里还剩多少空间**（例如折叠后只剩 `预算 - 已用` 时传这个差值）。给了正安全整数
+ *   ⇒ `B = min(窗口×2.5%, budgetTokens)`；不是正安全整数（undefined / 0 / 负数 / 非整数）⇒ 忽略，
+ *   退回窗口口径。语义上它只是**收紧**，永远不会把预算放大到窗口口径之上。
  * @property {number} [boardBudgetTokens] 默认 1500，**只用于报告**（layers.board.budgetTokens），不裁 board
  */
 
@@ -183,7 +187,17 @@ export function renderHistoryLayers(input) {
   const board = typeof input.board === "string" ? input.board : "";
   const boardBudgetTokens = input.boardBudgetTokens ?? DEFAULT_BOARD_BUDGET_TOKENS;
 
-  const budgetTokens = Math.floor(input.contextWindowTokens * 0.025);
+  // B 的口径：窗口比例（2.5%）与**调用方给的更紧预算**取小。调用方拿它把历史层塞进剩余空间
+  // （`orchestrator` 兜底那一发传的是 `budgetTokens - tokensBeforeSummary`，即「折完还剩多少」），
+  // 于是「渲染出的块多大」由调用方的真实剩余决定，而不需要调用方自己判断「装得下就不塞」。
+  // 只有正安全整数才算数；其余（含 0）退回窗口口径——只能收紧，不许放大。
+  const windowBudgetTokens = Math.floor(input.contextWindowTokens * 0.025);
+  const callerBudgetTokens = Number.isSafeInteger(input.budgetTokens) && input.budgetTokens > 0
+    ? input.budgetTokens
+    : undefined;
+  const budgetTokens = callerBudgetTokens === undefined
+    ? windowBudgetTokens
+    : Math.min(windowBudgetTokens, callerBudgetTokens);
   const detailedBudget = Math.floor(budgetTokens * 0.6);
   const distantBudget = Math.floor(budgetTokens * 0.3);
   const groupedBudget = budgetTokens - detailedBudget - distantBudget;

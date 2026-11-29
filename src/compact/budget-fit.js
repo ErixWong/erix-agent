@@ -28,6 +28,11 @@
 import { groupIntoRounds } from "../messages/rounds.js";
 import { estimateMessageTokens, estimateTokens } from "../tokens.js";
 import { isRealUser } from "./helpers.js";
+// 261129-09 修复轮：判「这一块是不是引擎自己写进去的摘要块」要用到那两个形状（分层块降级行与
+// 机械摘要 marker）。两边都不 import 本模块（`history-render.js` 只 import `../tokens.js`，
+// `fold-statistical.js` 不碰 `budget-fit.js`）⇒ 无循环依赖。
+import { CANNOT_FIT_NOTE } from "./history-render.js";
+import { FOLD_SUMMARY_MARKER } from "./fold-statistical.js";
 
 /**
  * 换 `keepRounds` 而**保住非枚举选项**（`roundNumbers` / `foldRecords` / `workingSetRecentRounds`
@@ -168,4 +173,104 @@ export function prependFoldSummary(messages, summaryText, summaryRole = "user") 
   const updated = list.slice();
   updated[userIndex] = { ...user, content: [block, ...content] };
   return updated;
+}
+
+/** 分层块的块头：`history-render.js` 的分组行 / title 行 / 详细行 / 塌缩行**都以它开头**。 */
+const LAYERED_BLOCK_HEAD_PATTERN = /^第 \d+–\d+ 轮/;
+
+/**
+ * 一块 text 是不是**引擎自己写进去的摘要块**（机械摘要或分层历块）。
+ *
+ * 为什么需要这个判据：`prependFoldSummary` 只会**追加**（它只把新块放到 `content` 首位，从不碰
+ * 已有的块），所以连折两次就会**堆两块**（实测：4 次兜底折 ⇒ head 里 4 个块头）。而它也不能
+ * 无条件拆掉首位那块：首位完全可能是用户的**任务原文**（首折时就是）。所以拆之前先问一句：
+ * 这块像不像引擎自己写的？
+ *
+ * 三条形状都是引擎自己产的，不猜用户的写法：
+ *   · 开头是 `第 a–b 轮` ⇒ 分层块（分组行 / title 行 / 详细行 / 塌缩行都仍它开头）；
+ *   · 开头是 `CANNOT_FIT_NOTE` ⇒ 分层块的「什到装不下」降级行；
+ *   · 开头是 `FOLD_SUMMARY_MARKER` ⇒ 机械摘要（`formatFoldSummary` 的首行就是 marker）。
+ *
+ * 口径边界（故意窄）：只看**开头**，不做子串搜索 ⇒ 一段提到 marker 的用户任务原文不会被误拆。
+ * 代价：策略（`fold-llm` 等）写的摘要块如果既不仍 `第 a–b 轮` 也不以 marker 开头，本函数**不拆**
+ * ⇒ 分层块可能与策略块共存。那是**不同作者**的两块，不在本片的替换范围内。
+ *
+ * @param {unknown} text
+ * @returns {boolean}
+ */
+export function isFoldSummaryBlock(text) {
+  if (typeof text !== "string") return false;
+  const head = text.replace(/^\s+/, "");
+  return LAYERED_BLOCK_HEAD_PATTERN.test(head)
+    || head.startsWith(CANNOT_FIT_NOTE)
+    || head.startsWith(FOLD_SUMMARY_MARKER);
+}
+
+/** 宿主控制句的锚子（`bin/final-guard.js` 的「[本 run 状态] …」那一句）。 */
+const HOST_CONTROL_TEXT_MARK = "[本 run 状态]";
+
+/**
+ * 这一块**可以**被新一轮摘要块替掉吗？= 是摘要块形状，**且不载着别的东西**。
+ *
+ * 为什么要多这一道（S4 现场）：宿主会把控制句 `[本 run 状态] 已折叠 N 条早期输出…` **拼在**
+ * 已有的折叠摘要块里（`src/run-state.js` 的 `upsertRunStateInMessages` 就按那个块就地更新）。
+ * 如果只按形状就把它替掉，状态句会跟着旧块一起静默消失（实测：memento S4 末次请求里
+ * `[本 run 状态]` 从 1 变成 0）——那与缺陷 1 同性质（内容倒退），比留一块旧摘要更糟。
+ * 代价：那一角上旧块会多留一发（到下一轮重注状态句后照旧），而它至少不谎报内容。
+ *
+ * @param {unknown} text
+ * @returns {boolean}
+ */
+function isDroppableSummaryBlock(text) {
+  if (!isFoldSummaryBlock(text)) return false;
+  return !String(text).includes(HOST_CONTROL_TEXT_MARK);
+}
+
+/**
+ * 把摘要块**替换**进消息流（而不是像 `prependFoldSummary` 那样**追加**）。
+ *
+ * 为什么需要（261129-09 缺陷 2）：兜底每一折都要把「到目前为止的全量历史」那块重发一次，而
+ * `prependFoldSummary` 是 append 语义 ⇒ 要么堆出一串旧块（旧块只覆盖到它那一折，新折的轮次在旧块
+ * 里根本没出现），要么调用方为了不堆块而「装不下就不塞」⇒ 消息流里留下的恰好是**那一折之前的旧块**
+ * ⇒ 后来折掉的轮次**无声消失**。两者都是「老折无声消失」的变体，所以这里把它做成**替换**：
+ * 先把目标消息首位那些「引擎自己写的旧摘要块」拆掉（按 `isFoldSummaryBlock`，从首位往下连续拆，
+ * 顺便治好已经堆起来的存量），再走 `prependFoldSummary` 把新块放到同一个首位上。
+ *
+ * 落点与 `prependFoldSummary` **逐字同一套定位**（同一个 `summaryRole` 口径），只是多一步拆旧块；
+ * 拆完还是交给它插入 ⇒ 块仍落在 `content[FOLD_SUMMARY_BLOCK_SLOT]`（= 首位），`pinFedSummaryBlock`
+ * 那套「插入约定在下标 0」的身份钢依旧成立。
+ *
+ * 不拆的情况（直接等同 `prependFoldSummary`）：找不到目标消息、首位那块不像摘要块、或那块**载着
+ * 宿主的控制句**（见 `isDroppableSummaryBlock`）。
+ *
+ * @param {object[]} messages
+ * @param {string | undefined} summaryText
+ * @param {"user" | "system"} [summaryRole]
+ * @returns {object[]}
+ */
+export function replaceFoldSummary(messages, summaryText, summaryRole = "user") {
+  if (typeof summaryText !== "string" || summaryText.trim() === "") return messages;
+  const list = Array.isArray(messages) ? messages : [];
+  const index = summaryRole === "system"
+    ? list.findLastIndex((message) => message?.role === "system")
+    : list.findIndex((message) => isRealUser(message));
+  const dropStale = (candidates) => {
+    let dropped = 0;
+    while (dropped < candidates.length
+      && candidates[dropped]?.type === "text"
+      && isDroppableSummaryBlock(candidates[dropped].text)) {
+      dropped += 1;
+    }
+    return dropped;
+  };
+  if (index < 0) return prependFoldSummary(list, summaryText, summaryRole);
+  const message = list[index];
+  const content = typeof message?.content === "string"
+    ? [{ type: "text", text: message.content }]
+    : Array.isArray(message?.content) ? message.content : [];
+  const dropped = dropStale(content);
+  if (dropped === 0) return prependFoldSummary(list, summaryText, summaryRole);
+  const updated = list.slice();
+  updated[index] = { ...message, content: content.slice(dropped) };
+  return prependFoldSummary(updated, summaryText, summaryRole);
 }

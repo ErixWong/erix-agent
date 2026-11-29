@@ -188,7 +188,7 @@ import {
 import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
-import { foldWithinBudget, prependFoldSummary } from "../compact/budget-fit.js";
+import { foldWithinBudget, replaceFoldSummary } from "../compact/budget-fit.js";
 // issue 261129-09：机械兜底改分层渲染。不读通道（`store.loadFolds`），就地合成当前折行，
 // 渲染输入 = 内存账本（`foldRecordLedger`，已折的）+ 当前这一折。`renderInputFromFoldRecords`
 // 把两种形状（账本列 / `mergeFoldRecords` 的派生事实）归一成渲染器输入并剥 `FOLD_SUMMARY_MARKER`，
@@ -4755,9 +4755,9 @@ export async function runToolLoop(options) {
               recoveryHint: compactionContext.recoveryHint,
             })
             : undefined);
-        // 摘要也是模型要读的 token：**预算装不下它就不塞**（否则这一发会把真正的正文挤给
-        // 安全层去剪，比不塞更差——实测 budgetTokens=99 那类夹具就是被 127 tok 的摘要挤红的）。
-        // 阈值口径与 `foldWithinBudget` 的 `fits` 同一个：折后估算 + 摘要块开销 ≤ 预算。
+        // 摘要也是模型要读的 token。**261129-09 修复轮：不再由这里判「装不下就不塞」**——那是
+        // 旧块残留的根源（下面块尾的注释）。现在把「折完还剩多少」交给渲染器，由它降级。
+        // 估算口径与 `foldWithinBudget` 的 `fits` 同一个（逐消息可加）。
         const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
         // ── issue 261129-09：机械兜底改分层渲染（就地合成当前折行，不读通道）──────────
         //
@@ -4798,6 +4798,12 @@ export async function runToolLoop(options) {
               const rendered = renderHistoryLayers({
                 folds,
                 contextWindowTokens: /** @type {number} */ (metadata?.contextWindowTokens),
+                // 261129-09 修复轮：把「这次真的还剩多少」告诉渲染器（没给 budgetTokens 就**不传**，
+                // 退回窗口口径）。渲染器按 `min(窗口×2.5%, 它)` 渲染 ⇒ 块的大小由真实剩余决定，
+                // 装不下时它自己降级（塌缩行 / cannotFit 一行说明），调用方因此不需要「装不下就不塞」。
+                ...(budgetTokens === undefined
+                  ? {}
+                  : { budgetTokens: Math.max(0, budgetTokens - tokensBeforeSummary) }),
               });
               if (typeof rendered?.text === "string" && rendered.text.trim() !== "") {
                 historyLayerText = rendered.text;
@@ -4813,17 +4819,32 @@ export async function runToolLoop(options) {
           ? historyLayerText
           : (typeof fallbackSummaryText === "string" ? fallbackSummaryText : "");
         const summaryTokens = summaryBlockText !== "" ? estimateTokens(summaryBlockText) : 0;
-        const summaryFits = budgetTokens === undefined
+        // ── 261129-09 修复轮（缺陷 2）：**分层块那一路没有「装不下就不塞」这条路了**─────
+        // 旧写法：`summaryFits = budgetTokens === undefined || tokensBeforeSummary + summaryTokens
+        // <= budgetTokens`，装不下 ⇒ **不塞** ⇒ 消息流里留着**上一折的旧块**，而那块覆盖不到本次
+        // 折掉的轮次（实测跑了 1–1 / 2–3 / 4–5 三折，末次请求里只剩 `第 1–1 轮`——4–5 那批轮次
+        // 既不在消息流也不在块里，又回到「老折无声消失」）。
+        // 现在分层块那一路**恒塞**：渲染器已按「折完还剩多少」渲染（上面传的 budgetTokens），装不下
+        // 时它自己降级（塌缩行 / `CANNOT_FIT_NOTE` 一行说明）⇒ 块每次都被**替换**；降级那一行也比
+        // 旧块诚实。
+        // 但**机械摘要那一路**（无 `contextWindowTokens`，判据 5 要求逐字退回旧行为）留着旧闸门：
+        // 那里没有渲染器替我们降级，硬塞会把真正文挤给安全层去剪（#589 判据 4a 的 budgetTokens=99
+        // 夹具、#898 的 protected 轮、#172 A2 的 tokensSaved 可复算链都是那一格钉着的既有行为）。
+        // 插入两条路都用 `replaceFoldSummary` 而不是 `prependFoldSummary`：后者是 **append** 语义
+        // （只把新块放到首位、从不碰旧块），连折两次就会堆两块（实测 4 次兜底折 ⇒ head 里 4 个块头），
+        // 旧块同样是残留；`replaceFoldSummary` 先拆掉首位那些引擎自己写的旧摘要块再插入。
+        const summaryFits = historyLayerText !== undefined
+          || budgetTokens === undefined
           || tokensBeforeSummary + summaryTokens <= budgetTokens;
         prependedFallbackSummary = summaryFits && summaryBlockText !== "";
         compactedMessages = prependedFallbackSummary
-          ? prependFoldSummary(
+          ? replaceFoldSummary(
             compactedMessages,
             summaryBlockText,
             compactionContext.summaryRole,
           )
           : compactedMessages;
-        tokensAfter = summaryFits
+        tokensAfter = prependedFallbackSummary
           ? tokensBeforeSummary + summaryTokens
           : tokensBeforeSummary;
         // issue #643：**兜底那一折的替代物也要进账**。此前 `strategyFoldSummary` 只从策略返回值取

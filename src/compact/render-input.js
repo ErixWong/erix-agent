@@ -93,16 +93,24 @@ export function renderInputFromFoldRecords(rows) {
       continue;
     }
 
-    // 规则 3 之续（261129-09 ②）：**进渲染器之前**把 description 里的 `FOLD_SUMMARY_MARKER` 段剥掉。
-    // `fold-statistical` 在文本**任意位置**搜这个 marker，并从 marker **删到块尾**（见
-    // `src/compact/fold-statistical.js` 的 `stripMarkedFoldSummaries`，`indexOf(marker)` → 切到末尾）。
-    // 分层块把每折 description 逐字嵌进去 ⇒ 机械折的 description 自带 marker ⇒ 后续统计折会把
-    // 后面的内容当摘要剥掉。剥法：从 marker 起整段去掉（marker 到 description 末尾），再 `trim()`。
-    // 剥完为空 ⇒ 保留为空串（**不**跳过）：`renderHistoryLayers` 把空 description 当「没有正文」
-    // （走 title 行或分组行，`第 a–b 轮 · 共 n 折`），既不渲染空壳、也不让这一折消失。
-    const markerIndex = description.indexOf(FOLD_SUMMARY_MARKER);
-    if (markerIndex >= 0) {
-      description = description.slice(0, markerIndex).trim();
+    // 规则 3 之续（261129-09 ②）：**进渲染器之前**把 description 里的 `FOLD_SUMMARY_MARKER`
+    // **这一个 token** 剥掉，**正文留着**（261129-09 修复轮：上一版把正文整段删掉了）。
+    //
+    // 为什么要剥：`fold-statistical` 在文本**任意位置**搜这个 marker（见 `src/compact/fold-statistical.js`
+    // 的 `stripMarkedFoldSummaries` / `foldSummarySegments`）。分层块把每折 description 逐字嵌进去
+    // ⇒ 机械折的 description 自带 marker ⇒ 后续统计折会把 marker 后面的内容当摘要剥掉。
+    //
+    // 为什么**只**剥 token：机械摘要的形状是「marker + 区间行 + 足迹行 + …」（marker 是**首行前缀**，
+    // 正文排在它**后面**，`formatFoldSummary` 的首行就是 `lines.slice(0, 2).join("")`）。上一版照
+    // `stripMarkedFoldSummaries` 的口径「从 marker 起删到 description 末尾」，正好把**整段正文**删光
+    // ⇒ 机械折的 description 恒为空 ⇒ 分层块只剩分组行，比今天的整块机械摘要**内容更少**（内容倒退）。
+    // 所以这里只把 marker 这个 token 摘掉，写法照 `fold-summary-journal.js` 的 `foldedFactsTitle`
+    // （`startsWith` → `slice`）与 `fold-statistical.js:684`（同一条剥法）：只用常量，不写字面量。
+    // 剥完为空（description 本来就只有 marker）⇒ 保留为空串（**不**跳过）：`renderHistoryLayers`
+    // 把空 description 当「没有正文」（走 title 行或分组行，`第 a–b 轮 · 共 n 折`），既不渲染空壳、
+    // 也不让这一折消失。
+    if (description.includes(FOLD_SUMMARY_MARKER)) {
+      description = description.split(FOLD_SUMMARY_MARKER).join("").trim();
     }
 
     // 规则 4：title 仅在 typeof string 且 trim 非空时带上（键缺席 vs 存在）
