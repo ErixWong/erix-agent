@@ -1784,8 +1784,38 @@ export async function runToolLoop(options) {
         ? resolvedBudgetTokens - toolDefinitionTokens
         : resolvedBudgetTokens))
     : resolvedBudgetTokens;
+  // 261128-21（#996 用户裁决）：**谁给参数谁负责**。宿主声明了 `budgetTokens` 就必须自己保证
+  // 它能装下——大于「窗口派生预算」的声明是**永远装不下**的配置（模型窗口是硬上限），
+  // 引擎不替它夹小（那是擦屁股：宿主看不到自己的错），而是在启动期直接拒掉。
+  // 元数据不全（拿不到窗口/输出预留）⇒ 判不了 ⇒ **不校验**，照旧跑；此时宿主给的数就是唯一
+  // 依据，超了由上游 400 兜，失败照样回到宿主。
+  // `computeBudget` 在窗口小到装不下输出预留时会抛 `invalid_budget`——这里**吞掉**退化成
+  // `undefined`（判不了 ⇒ 不校验），不要让它变成第二条与本次无关的启动期抛错。
+  let windowBudgetTokens;
+  if (budgetMetadataComplete) {
+    try {
+      windowBudgetTokens = computeBudget({
+        contextWindowTokens: metadata.contextWindowTokens,
+        maxOutputTokens: metadata.maxOutputTokens,
+        toolDefinitionTokens,
+      });
+    } catch {
+      windowBudgetTokens = undefined;
+    }
+  }
   const budgetTokens = /** @type {any} */ (derivedBudgetTokens);
   if (budgetTokens !== undefined) validateBudget(budgetTokens);
+  // 261128-21：宿主声明的预算大于模型能装下的量 ⇒ 拒绝，并把两个数都摆出来（宿主据此改配置）。
+  // 只在 `resolvedBudget.source !== "derived"` 时可能成立——派生值本来就等于 `windowBudgetTokens`。
+  if (budgetTokens !== undefined && windowBudgetTokens !== undefined && budgetTokens > windowBudgetTokens) {
+    throw new KitError(
+      "invalid_budget",
+      `budgetTokens (${budgetTokens}) exceeds the model window budget (${windowBudgetTokens}`
+        + ` = contextWindowTokens ${metadata.contextWindowTokens} - maxOutputTokens ${metadata.maxOutputTokens}`
+        + ` - tool definitions ${toolDefinitionTokens}); lower it, or omit it and let the engine derive it`,
+      { retryable: false },
+    );
+  }
   // issue #182：预算推不出来且原因确实是元数据不齐（宿主自己给了 context.budgetTokens 时
   // 压缩仍然启用，不该告警）——发一次性诊断事件。
   // issue #173 PR-B 决策③：启动期这条直调 onEvent 路径不再是 run 的终止机制。原先「宿主回调
