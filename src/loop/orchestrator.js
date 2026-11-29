@@ -1806,10 +1806,12 @@ export async function runToolLoop(options) {
     : undefined;
   // 261128-21：宿主声明的预算大于模型能装下的量 ⇒ 拒绝，并把两个数与算式都摆出来。
   // 只在 `resolvedBudget.source !== "derived"` 时可能成立——派生值本来就小于这个上限。
+  // 上限本身 ≤ 0（窗口连输出预留都装不下）⇒ **任何**正预算都装不下，一并拒掉：
+  // 只判 `budgetTokens > 上限` 会漏掉这一格（copilot 复审 #1002 的第二个漏拒现场：
+  // 窗口 2048 / 输出预留 2048 ⇒ 上限 0，宿主声明 1 会被放过，而 1 + 2048 > 2048）。
   if (budgetTokens !== undefined
     && windowInputLimitTokens !== undefined
-    && windowInputLimitTokens > 0
-    && budgetTokens > windowInputLimitTokens) {
+    && (windowInputLimitTokens <= 0 || budgetTokens > windowInputLimitTokens)) {
     throw new KitError(
       "invalid_budget",
       `budgetTokens (${budgetTokens}) exceeds what the model window can hold`

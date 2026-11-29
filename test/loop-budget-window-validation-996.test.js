@@ -13,7 +13,8 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 // —— 最小 provider：1 轮 end_turn，够 run 跑完 ——
 const DONE_SCRIPT = [{ content: [{ type: "text", text: "ok" }], stopReason: "end_turn" }];
 
-// noop 策略：shouldCompact 记 budgetTokens 后返回 false（不折），让 run 正常结束。
+// 记录型策略：`shouldCompact` 记下 budgetTokens 后返回 **true**（让引擎真的调 `compact`，
+// 这样「宿主的预算一路透传到折叠那一发」才有证据）；`compact` 原样返回（不折）。
 function createRecordingStrategy() {
   const seen = { budgetTokens: null, called: false, compactBudgetTokens: null, compacted: false };
   return {
@@ -134,4 +135,16 @@ test("⑤ budgetTokens=250000（> 派生 233881 但 + 输出预留仍装得下�
   }));
   assert.ok(result, "run 正常跑完（物理装得下 ⇒ 不许拒）");
   assert.equal(strategy.seen.budgetTokens, 250000, "宿主的值逐字透传");
+});
+
+// ⑥ 上限本身 ≤ 0（窗口连输出预留都装不下）⇒ 任何正预算都装不下，必须拒。
+//    只判 `budgetTokens > 上限` 会漏掉这一格（copilot 复审 #1002）：上限 0、宿主声明 1 ⇒ 放过。
+test("⑥ 窗口 2048 / 输出预留 2048 ⇒ 上限 0，宿主声明 1 也必须拒", async () => {
+  const err = await directError(makeOptions({
+    budgetTokens: 1,
+    contextWindowTokens: 2048,
+    maxOutputTokens: 2048,
+  }));
+  assert.ok(err instanceof KitError, "应抛 KitError");
+  assert.equal(err.code, "invalid_budget");
 });
