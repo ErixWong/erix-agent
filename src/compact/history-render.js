@@ -84,6 +84,11 @@ export const GROUP_GAP_SUFFIX = "（不连续）";
 
 const GROUP_SIZE = 10;
 
+/** issue #1012：窗口比例是历史层预算的**上界**（不是唯一口径）——小窗口按比例，大窗口被绝对上界夹住。 */
+const WINDOW_RATIO = 0.025;
+/** issue #1012：历史层绝对上界，不随窗口缩放——与白板（§3.3 固定 1500）同一档常驻文本，共用同一个绝对上界。 */
+const ABSOLUTE_MAX_TOKENS = 1500;
+
 /**
  * 一行的代价 = 行文本 + 结尾换行的 token 估算。
  * 每行**整条**装，装不下就换下一档（§3.5「降档，不夹断」）。
@@ -193,7 +198,16 @@ export function renderHistoryLayers(input) {
   const capTokens = Number.isFinite(input.budgetTokens)
     ? Math.max(0, Math.floor(/** @type {number} */ (input.budgetTokens)))
     : undefined;
-  const windowBudgetTokens = Math.floor(input.contextWindowTokens * 0.025);
+  // 窗口不是正安全整数 ⇒ **不能**让它算出 `NaN`（`Math.min(NaN, 1500)` 仍是 `NaN`，
+  // 下游所有 `tokens <= budget` 判定恒假 ⇒ 标题层会失去预算约束）。渲染器的契约要求
+  // `contextWindowTokens` 必填，但纯函数不该靠调用方守约：拿不到就退到绝对上界。
+  const windowBudgetTokens = Number.isSafeInteger(input.contextWindowTokens)
+    && /** @type {number} */ (input.contextWindowTokens) > 0
+    ? Math.min(
+      Math.floor(/** @type {number} */ (input.contextWindowTokens) * WINDOW_RATIO),
+      ABSOLUTE_MAX_TOKENS,
+    )
+    : ABSOLUTE_MAX_TOKENS;
   const budgetTokens = capTokens === undefined
     ? windowBudgetTokens
     : Math.min(windowBudgetTokens, capTokens);

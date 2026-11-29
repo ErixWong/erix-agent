@@ -11,7 +11,7 @@
 //   §1.5 真实折叠区间可能有缺口 ⇒ 组内不连续的组行加后缀 `（不连续）`。
 //   输入归一化：空白 description ⇒ 无正文；空白 title ⇒ 无 title。
 //
-// 判据（21 格）：
+// 判据（22 格）：
 //   1. 完整三层：8 折、ctx=200000 ⇒ 段 1 七折 + 段 2 一折（折 1）、段 3 空，整段 text 逐字相等；
 //   2. title 缺失的折在段 1 用无标题形态（§3.4 硬前提 1：不许顶替），仍完整在场；
 //   3. 降档不夹断：description 每条约 600 token ⇒ 段 1 只装 2 条、段 2 兜住溢出折，且没有半条；
@@ -129,22 +129,22 @@ test("判据1 完整三层：8 折 / ctx=200000 ⇒ 段1七折 + 段2一折，�
   for (let i = 1; i <= 8; i += 1) folds.push(makeFold(i, shortDesc(i)));
   const res = renderHistoryLayers({ folds, board: BOARD, contextWindowTokens: 200000 });
 
-  // 段 1（预算 3000）：从折 8 往回整条塞，7 条 2874 装得下，折 1 溢出 ⇒ i 停在折 1。
-  // 段 2（预算 1500）：折 1 有 title ⇒ 一行 11 token 进段 2。段 3：没有剩下的折 ⇒ 空。
+  // 段 1（预算 900 = floor(1500×0.6)）：每行约 411 ⇒ 装折 8、7（822），折 6 溢出即停。
+  // 段 2（预算 450）：折 6..1 都有 title ⇒ 各 11 token，6 条共 66 装得下 ⇒ 进段 2。段 3：无剩余折 ⇒ 空。
   const expected = [
     BOARD,
     [
-      ttlLine(folds[0]),
-      ...folds.slice(1).map(detLine),
+      ...folds.slice(0, 6).map(ttlLine), // 折 1..6
+      ...folds.slice(6).map(detLine),    // 折 7、8
     ].join("\n"),
   ].join("\n\n");
 
   assert.equal(res.text, expected);
-  assert.equal(res.budgetTokens, 5000);
-  assert.equal(res.layers.detailed.entries, 7);
-  assert.equal(res.layers.detailed.tokens, 2874);
-  assert.equal(res.layers.distant.entries, 1);
-  assert.equal(res.layers.distant.tokens, 11);
+  assert.equal(res.budgetTokens, 1500);
+  assert.equal(res.layers.detailed.entries, 2);
+  assert.equal(res.layers.detailed.tokens, 822);
+  assert.equal(res.layers.distant.entries, 6);
+  assert.equal(res.layers.distant.tokens, 66);
   assert.equal(res.layers.grouped.entries, 0);
   assert.equal(res.layers.grouped.tokens, 0);
   assert.equal(res.layers.board.text, BOARD);
@@ -161,26 +161,30 @@ test("判据2 title 缺失的折在段 1 用无标题形态，仍完整在场", 
   }
   const res = renderHistoryLayers({ folds, board: BOARD, contextWindowTokens: 200000 });
 
-  // 分段与判据 1 同形：段 1 = 折 2..8（含无 title 的 3、6，用无标题形态），段 2 = 折 1。
+  // 绝对上界把 B 夹到 1500：段 1（900）装折 8、7（822）⇒ 折 6（无 title，裸正文 406）溢出即停；
+  // 段 2（450）走到折 6（无 title）当场停 ⇒ 段 2 空；折 1..6 全落段 3 ⇒ 1 条组行（§3.4 不许给
+  // 无 title 的折顶造 title，故折 3、6 只进组行、不出现「轮 · 标题」形状）。
   const expected = [
     BOARD,
     [
-      ttlLine(folds[0]),
-      ...folds.slice(1).map(detLine),
+      grpLine(1, 12, 6),
+      ...folds.slice(6).map(detLine),
     ].join("\n"),
   ].join("\n\n");
   assert.equal(res.text, expected);
 
-  // 轮次 5–6（折 3）、11–12（折 6）只以无标题形态出现一次；不产生「轮 · 标题」形状。
+  // 折 3、6 没有 title ⇒ 渲染里绝不出现「第 5–6 轮 · …」「第 11–12 轮 · …」的顶替形状。
   assert.ok(!res.text.includes("第 5–6 轮 · "));
   assert.ok(!res.text.includes("第 11–12 轮 · "));
-  assert.ok(res.text.includes(`第 5–6 轮：${shortDesc(3)}`));
-  assert.ok(res.text.includes(`第 11–12 轮：${shortDesc(6)}`));
-  assert.deepEqual(roundPairs(res.text), ["1–2", "3–4", "5–6", "7–8", "9–10", "11–12", "13–14", "15–16"]);
-  assert.equal(res.layers.distant.entries, 1);
-  assert.equal(res.layers.distant.tokens, 11);
-  assert.equal(res.layers.detailed.entries, 7);
-  assert.equal(res.layers.detailed.tokens, 2865);
+  // 折 3、6 由组行 1–12 兜住（不丢折）；折 7、8 走详细段完整形态。
+  assert.deepEqual(roundPairs(res.text), ["1–12", "13–14", "15–16"]);
+  assert.equal(res.layers.distant.entries, 0);
+  assert.equal(res.layers.distant.tokens, 0);
+  assert.equal(res.layers.detailed.entries, 2);
+  assert.equal(res.layers.detailed.tokens, 822);
+  assert.equal(res.layers.grouped.entries, 1);
+  assert.equal(res.layers.grouped.tokens, 12);
+  assertEveryFoldCoveredOnce(res.text, folds);
 });
 
 test("判据3 降档不夹断：约 600 token 的 description 只装 2 条，且没有半条", () => {
@@ -188,26 +192,26 @@ test("判据3 降档不夹断：约 600 token 的 description 只装 2 条，且
   for (let i = 1; i <= 4; i += 1) folds.push(makeFold(i, longDesc(i)));
   const res = renderHistoryLayers({ folds, contextWindowTokens: 100000 }); // B=2500, 段1 1500
 
-  // 段 1：每行约 608 token ⇒ 折 4、3 共 1216 装得下，折 2 溢出 ⇒ 停在折 2。
-  // 段 2（预算 750）：折 2、1 都有 title ⇒ 各 11 token 进段 2。段 3 空。
+  // 绝对上界：B 从 2500 夹到 1500 ⇒ 段 1（900）每行 608 ⇒ 只装折 4（608），折 3 溢出即停（**不夹断**）。
+  // 段 2（预算 450）：折 3、2、1 都有 title ⇒ 各 11 token，共 33 进段 2。段 3 空。
   const expected = [
-    ...folds.slice(0, 2).map(ttlLine),
-    ...folds.slice(2).map(detLine),
+    ...folds.slice(0, 3).map(ttlLine), // 折 1..3
+    ...folds.slice(3).map(detLine),    // 折 4
   ].join("\n");
   assert.equal(res.text, expected);
-  assert.equal(res.budgetTokens, 2500);
-  assert.equal(res.layers.detailed.entries, 2);
-  assert.equal(res.layers.detailed.tokens, 1216);
-  assert.equal(res.layers.distant.entries, 2);
-  assert.equal(res.layers.distant.tokens, 22);
+  assert.equal(res.budgetTokens, 1500);
+  assert.equal(res.layers.detailed.entries, 1);
+  assert.equal(res.layers.detailed.tokens, 608);
+  assert.equal(res.layers.distant.entries, 3);
+  assert.equal(res.layers.distant.tokens, 33);
   assert.equal(res.layers.grouped.entries, 0);
   assert.equal(res.degradeReason, undefined); // 段 1 非空 ⇒ 不触发降级
 
-  // 没有半条：每行都从「第 」起头；留在段 1 的（折 3、4）以完整 description 收尾。
+  // 没有半条：每行都从「第 」起头；留在段 1 的（折 4）以完整 description 收尾。
   for (const line of res.text.split("\n")) {
     assert.match(line, /^第 \d+–\d+ 轮/);
   }
-  for (const fold of folds.slice(2)) {
+  for (const fold of folds.slice(3)) {
     assert.ok(res.text.includes(fold.description), `折 ${fold.seq} 的 description 必须完整在场`);
   }
 });
@@ -297,7 +301,7 @@ test("判据7 不重写旧行：调用前后 folds 数组逐字未变", () => {
 test("判据8 folds 为空：text 只剩 board；无 board 则空串；各档 0", () => {
   const withBoard = renderHistoryLayers({ folds: [], board: BOARD, contextWindowTokens: 200000 });
   assert.equal(withBoard.text, BOARD);
-  assert.equal(withBoard.budgetTokens, 5000);
+  assert.equal(withBoard.budgetTokens, 1500);
   assert.equal(withBoard.degradeReason, undefined);
   assert.equal(withBoard.cannotFit, false);
   for (const layer of ["detailed", "distant", "grouped"]) {
@@ -681,3 +685,27 @@ test("判据21 兜底塌缩行：组行总代价超预算、但一行塌缩行�
   assert.ok(grpTotal > res.layers.grouped.tokens, `组行总代价 ${grpTotal} 必须超过单条塌缩行 ${res.layers.grouped.tokens}`);
 });
 
+// ── 判据 22（261130 补，copilot 复审 #1022）：多折 + 无 title 时的 grouped_only 边界 ──
+//
+// 为什么补这一格：PR #1022 把 B 封到 1500 之后，「很多折 + 没有 title」会让分组行借走
+// 详细层的预算（`grouped_only` 降级）。原来 10 折的现场覆盖不到这条路径，而它正是
+// 小预算下最可能发生的降级。
+test("判据22 多折且全部无 title ⇒ 降级到 grouped_only（分组行借详细层预算）", () => {
+  // B = min(floor(20000*0.025)=500, 1500) = 500 ⇒ detailed 300 / distant 150 / grouped 50
+  // 120 折、每折 description 都超过 detailed 档 ⇒ 段 1 空；无 title ⇒ 段 2 空；
+  // 组行（12 组）总代价远超 50 ⇒ 只能装下最新若干组 ⇒ grouped_only。
+  const folds = [];
+  for (let i = 1; i <= 120; i += 1) {
+    folds.push({ seq: i, fromRound: i, toRound: i, description: "x".repeat(1200) });
+  }
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 20000 });
+  assert.equal(res.degradeReason, "grouped_only");
+  assert.equal(res.cannotFit, false);
+  assert.equal(res.layers.detailed.entries, 0);
+  assert.equal(res.layers.distant.entries, 0);
+  assert.ok(res.layers.grouped.entries >= 1, "至少要有最新的组行");
+  // 覆盖不变量：降级后仍不许丢折（组行覆盖到最新折）。
+  const pairs = roundPairs(res.text);
+  assert.ok(pairs.length >= 1, "text 里必须有组行");
+  assert.ok(pairs.at(-1).endsWith("120"), `最新一折（第 120 轮）必须被覆盖，实测 ${pairs.at(-1)}`);
+});
