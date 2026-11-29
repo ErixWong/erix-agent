@@ -146,15 +146,11 @@ test("⑤ readable 渲染对 fold-summary/wrapup/audit-intercept 三个 meta.sou
   assert.ok(projected.some((e) => e.meta.source === "fold-summary"), "应有 fold-summary 条目");
   assert.ok(projected.some((e) => e.meta.source === "wrapup"), "应有 wrapup 条目");
   assert.ok(projected.some((e) => e.meta.source === "audit-intercept"), "应有 audit-intercept 条目");
+  // 渲染侧**只读 `text` / `blocks`，从不读 `meta`**（`formatTranscriptText` 里没有 meta 的分支）
+  // ⇒ 这里不能断言「source 没被降级成 unknown」——那条断言恒真、钉不住任何东西
+  // （copilot 复审 #1019）。能钉的是：三条正文都真的被渲染出来。
   const text = formatTranscriptText(projected);
-  // 三条正文都被渲染出来（没被跳过、不是空白）。
   assert.match(text, /早期第 1–2 轮已折叠/, "fold-summary 正文应渲染");
   assert.match(text, /ZZZ-WRAPUP-SUMMARY-TEXT/, "wrapup 正文应渲染");
   assert.match(text, /YYY-AUDIT-INTERCEPT-BODY/, "audit-intercept 正文应渲染");
-  // 绝不被降级成 unknown。
-  assert.doesNotMatch(text, /unknown/i, "可读文本不应出现 unknown");
-  // raw source 字符串从不进入可读正文（不会被读成坏数据）。
-  for (const source of ["fold-summary", "wrapup", "audit-intercept"]) {
-    assert.ok(!text.includes(source), `readable 不应把 raw source 值 ${source} 打进正文`);
-  }
 });
