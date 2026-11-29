@@ -1,7 +1,8 @@
 // @ts-check
-import { describe, it } from "node:test";
+import { describe, it, test } from "node:test";
 import assert from "node:assert/strict";
 import { renderInputFromFoldRecords } from "../../src/compact/render-input.js";
+import { toFoldRecord } from "../../src/store/fold-record.js";
 
 describe("renderInputFromFoldRecords", () => {
   // 判据 1：正常三行乱序 ⇒ 输出按 seq 升序
@@ -142,4 +143,23 @@ describe("renderInputFromFoldRecords", () => {
     const out = renderInputFromFoldRecords([]);
     assert.deepEqual(out, { folds: [], skipped: [] });
   });
+});
+
+// ── 判据 10（主 agent 补）：用**真实写入端**产出的行，不是手写形状 ──────────
+//
+// 手写夹具永远长成「我以为的样子」。这一格用 `toFoldRecord`（写侧唯一入口）造行，
+// 它只产出 `cutRound`、**没有** `toRound` —— 适配器只认 `toRound` 时真实账本会被整份跳过。
+test("判据10 真实写入端形状：toFoldRecord 产出的行（只有 cutRound）必须被接受", () => {
+  // 照真实写入点（`orchestrator.js:6663`）的 extras 传法：`cutRound` 是**列名**，
+  // `fromRound` / `rounds` 也由调用方给；`toFoldRecord` 本身不产出 `toRound`。
+  const row = toFoldRecord(
+    { foldId: "fold-real-1", summary: "第 1–5 轮做了什么" },
+    { seq: 1, cutRound: 5, fromRound: 1, rounds: 5 },
+  );
+  assert.ok(!("toRound" in row), "写入端不产出 toRound（这一格的前提）");
+  const out = renderInputFromFoldRecords([row]);
+  assert.equal(out.skipped.length, 0);
+  assert.deepEqual(out.folds, [
+    { seq: 1, fromRound: 1, toRound: 5, description: "第 1–5 轮做了什么" },
+  ]);
 });
