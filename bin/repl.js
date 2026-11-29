@@ -13,6 +13,7 @@ import { createInterface } from "node:readline";
 
 import {
   appendUserTurn,
+  cancelUserTurn,
   createBuiltinNotesTools,
   createOpenAIProvider,
   resolveNotesDir,
@@ -897,10 +898,13 @@ export async function runRepl(argv, io = {}) {
       ];
       const existingRecords = await store.load(options.session);
       const resume = existingRecords.length > 0;
+      // issue #1013：本轮一个稳定的 messageId ⇒ appendUserTurn 的 dedupKey 稳定（<key>:input:<id>），
+      // abort 时 cancelUserTurn 才能寻址到这一行；缺省（无 messageId）会退化成时间戳+UUID 而不可寻址。
+      const turnMessageId = randomUUID();
       if (resume) {
         // issue #97：预写入 user 轮收敛为引擎能力 appendUserTurn（round 推导、
         // dedupKey 唯一性与幂等判据由引擎负责，REPL 不再手搓记录）。
-        await appendUserTurn(store, { key: options.session, text: line });
+        await appendUserTurn(store, { key: options.session, text: line, messageId: turnMessageId });
       }
       // issue #682：恢复提示的开关与预算同源（旗标 > 配置叶子 > 窗口派生 > 关闭）。
       const compactionBudgetEnabled = resolveCompactionBudget(config, options.compactBudget).budgetTokens !== undefined;
@@ -1098,6 +1102,33 @@ export async function runRepl(argv, io = {}) {
         // 构造**就地**在 `throw` 里完成（`replIdleFailure`）：事后改写载荷的写法会让
         // test/repl-idle-payload.test.js 的结构守卫立刻红（评审实测过那种变异形状）。
         if (idle?.timedOut()) throw replIdleFailure(options, error);
+        // issue #1013：本轮被用户中断、且引擎一个字都没写出 ⇒ 撤回那条预写的 user 轮，
+        // 否则下次 `erix repl -c` 续跑会把这条永无 assistant 回应的 user 行当待办重做（#1006 真机症状）。
+        // 只在 abort 分支调：idle 超时（上一行已 return）与正常收口（end_turn/judge_done/max_rounds_cap）
+        // 引擎都已写过 assistant 行，调了也只会拿到 turn_already_consumed、白读一遍整本账本。
+        // 判据用引擎 fail() 在 signal.aborted 时给出的 termination.reason——run 已 unwind，没有别的写者，
+        // 这一格判据才是决定性的（放 handleSigint 会与还在跑的引擎抢账本，造出孤儿形状）。
+        // best-effort：撤回失败不得弄死 REPL，且原 abort 错误优先——只打一行警告、继续 rethrow。
+        // `resume === false`（新会话）时这一轮的用户正文是引擎自己写的 round-0 种子（`initialUserMessage`），
+        // 账本里没有 `<key>:input:<id>` 行 ⇒ 撤回无从谈起（`cancelUserTurn` 只会回 `turn_absent`）。
+        // 不加这道闸，新会话第一句按 Ctrl-C 会白打一行「本轮输入未撤回（turn_absent）」。
+        if (resume && error?.termination?.reason === "aborted") {
+          try {
+            const retraction = await cancelUserTurn(store, {
+              key: options.session,
+              messageId: turnMessageId,
+            });
+            if (retraction.status === "cancelled") {
+              writeLine(errorOutput, "已撤回本轮输入（未执行）：下次续跑不会再把它当待办");
+            } else if (retraction.status === "refused") {
+              writeLine(errorOutput, retraction.reason === "turn_already_consumed"
+                ? "引擎已经写下了回应，这一轮按已执行处理"
+                : `本轮输入未撤回（${retraction.reason}）`);
+            }
+          } catch (cancelError) {
+            writeLine(errorOutput, `撤回本轮输入失败：${cancelError?.message ?? String(cancelError)}`);
+          }
+        }
         throw error;
       } finally {
         idle?.dispose();
