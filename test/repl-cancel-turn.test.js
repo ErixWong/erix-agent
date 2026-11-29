@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { runRepl } from "../bin/repl.js";
+import { cancelUserTurn } from "../src/index.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { projectCancelledRows } from "../src/store/message-rows.js";
 
@@ -152,4 +153,54 @@ test("#1013 messageId 稳定：appendUserTurn 拿到的 messageId 非空且逐�
   }
   assert.notEqual(messageIds[0], messageIds[1], "不同轮次的 messageId 必须不同");
   assert.equal(cancelRowsOf(raw).length, 2, "两轮都被撤回 ⇒ 两条标记行，且各自 targetKey 唯一");
+});
+
+// —— 判据 3：幂等/不重复。同一 messageId 的撤回再调一次（等价 handler 被调两次）⇒ 只有一条标记行。
+test("#1013 接线幂等：同一稳定 messageId 重复撤回只落一条标记行", async () => {
+  const store = createMemoryTranscriptStore();
+  await seedResume(store, SESSION);
+  await drive({ store, lines: ["中断一次"], loop: abortLoop });
+
+  const firstRaw = await store.loadRawRows(SESSION);
+  const inputs = inputRowsOf(firstRaw);
+  assert.equal(cancelRowsOf(firstRaw).length, 1);
+  const messageId = rowKeyOf(inputs[0]).split(":input:")[1];
+
+  // 接线用的是稳定 messageId ⇒ 重复撤回（第二次 Ctrl-C / handler 再进一次）寻址到同一格；
+  // 这是真实 store 上的二次调用 ⇒ 必须 already_cancelled，且不再追加第二行。
+  const second = await cancelUserTurn(store, { key: SESSION, messageId });
+  assert.equal(second.status, "already_cancelled", "同一 messageId 的重复撤回必须识别为已撤回");
+  assert.equal(second.written, false);
+
+  const afterRaw = await store.loadRawRows(SESSION);
+  assert.equal(cancelRowsOf(afterRaw).length, 1, "重复撤回后账本里仍只有一条标记行");
+});
+
+// —— 判据 5：失败不致命。撤回路径抛错 ⇒ REPL 仍把原 abort 错误抛出（消息不变），只多打一行警告。
+test("#1013 失败不致命：撤回抛错仍 rethrow 原 abort 错误，且只多打一行警告", async () => {
+  const base = createMemoryTranscriptStore();
+  const originalAppend = base.appendRound.bind(base);
+  base.appendRound = async (key, record) => {
+    // 只在写取消标记行那一步炸：appendUserTurn（无 kind）照写，cancelUserTurn 的 marker appendRound 抛。
+    if (record?.kind === "cancel") throw new Error("append-round-boom");
+    return originalAppend(key, record);
+  };
+  await seedResume(base, SESSION);
+
+  const marker = "boom-abort-original-error";
+  const { out, err } = await drive({
+    store: base,
+    lines: ["中断且撤回失败"],
+    loop: async () => { throw abortError(marker); },
+  });
+
+  // drive() 的 await run 已 resolve ⇒ REPL 没被撤回失败弄死。
+  assert.match(out, new RegExp(marker, "u"), "原 abort 错误必须原样抛到上层（错误消息不变）");
+  assert.doesNotMatch(out, /append-round-boom/u, "撤回失败不得变成抛出的错误（原错误优先）");
+  assert.match(err, /撤回本轮输入失败/u, "撤回抛错必须打一行警告");
+  assert.match(err, /append-round-boom/u, "警告行点名撤回失败的成因");
+
+  const raw = await base.loadRawRows(SESSION);
+  assert.equal(inputRowsOf(raw).length, 1, "预写的 :input: 行仍在（撤回失败但没弄坏账本）");
+  assert.equal(cancelRowsOf(raw).length, 0, "标记行 appendRound 抛错 ⇒ 未落取消标记行");
 });
