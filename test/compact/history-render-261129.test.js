@@ -685,3 +685,27 @@ test("判据21 兜底塌缩行：组行总代价超预算、但一行塌缩行�
   assert.ok(grpTotal > res.layers.grouped.tokens, `组行总代价 ${grpTotal} 必须超过单条塌缩行 ${res.layers.grouped.tokens}`);
 });
 
+// ── 判据 22（261130 补，copilot 复审 #1022）：多折 + 无 title 时的 grouped_only 边界 ──
+//
+// 为什么补这一格：PR #1022 把 B 封到 1500 之后，「很多折 + 没有 title」会让分组行借走
+// 详细层的预算（`grouped_only` 降级）。原来 10 折的现场覆盖不到这条路径，而它正是
+// 小预算下最可能发生的降级。
+test("判据22 多折且全部无 title ⇒ 降级到 grouped_only（分组行借详细层预算）", () => {
+  // B = min(floor(20000*0.025)=500, 1500) = 500 ⇒ detailed 300 / distant 150 / grouped 50
+  // 120 折、每折 description 都超过 detailed 档 ⇒ 段 1 空；无 title ⇒ 段 2 空；
+  // 组行（12 组）总代价远超 50 ⇒ 只能装下最新若干组 ⇒ grouped_only。
+  const folds = [];
+  for (let i = 1; i <= 120; i += 1) {
+    folds.push({ seq: i, fromRound: i, toRound: i, description: "x".repeat(1200) });
+  }
+  const res = renderHistoryLayers({ folds, contextWindowTokens: 20000 });
+  assert.equal(res.degradeReason, "grouped_only");
+  assert.equal(res.cannotFit, false);
+  assert.equal(res.layers.detailed.entries, 0);
+  assert.equal(res.layers.distant.entries, 0);
+  assert.ok(res.layers.grouped.entries >= 1, "至少要有最新的组行");
+  // 覆盖不变量：降级后仍不许丢折（组行覆盖到最新折）。
+  const pairs = roundPairs(res.text);
+  assert.ok(pairs.length >= 1, "text 里必须有组行");
+  assert.ok(pairs.at(-1).endsWith("120"), `最新一折（第 120 轮）必须被覆盖，实测 ${pairs.at(-1)}`);
+});

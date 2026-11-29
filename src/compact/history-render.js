@@ -198,10 +198,16 @@ export function renderHistoryLayers(input) {
   const capTokens = Number.isFinite(input.budgetTokens)
     ? Math.max(0, Math.floor(/** @type {number} */ (input.budgetTokens)))
     : undefined;
-  const windowBudgetTokens = Math.min(
-    Math.floor(input.contextWindowTokens * WINDOW_RATIO),
-    ABSOLUTE_MAX_TOKENS,
-  );
+  // 窗口不是正安全整数 ⇒ **不能**让它算出 `NaN`（`Math.min(NaN, 1500)` 仍是 `NaN`，
+  // 下游所有 `tokens <= budget` 判定恒假 ⇒ 标题层会失去预算约束）。渲染器的契约要求
+  // `contextWindowTokens` 必填，但纯函数不该靠调用方守约：拿不到就退到绝对上界。
+  const windowBudgetTokens = Number.isSafeInteger(input.contextWindowTokens)
+    && /** @type {number} */ (input.contextWindowTokens) > 0
+    ? Math.min(
+      Math.floor(/** @type {number} */ (input.contextWindowTokens) * WINDOW_RATIO),
+      ABSOLUTE_MAX_TOKENS,
+    )
+    : ABSOLUTE_MAX_TOKENS;
   const budgetTokens = capTokens === undefined
     ? windowBudgetTokens
     : Math.min(windowBudgetTokens, capTokens);
