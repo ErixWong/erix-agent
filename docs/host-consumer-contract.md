@@ -271,12 +271,20 @@ total that goes stale the next time a group moves.
 | namespace | knobs |
 | --- | --- |
 | `config.input` | `system`, `cacheStablePrefix`, `initialUserMessage`, `messages` (the flat `initialMessages`), `wrapup` — **none** of them is still writable flat (the group is closed since A18); **not** `tools` (issue #527: it is a permanent top-level option, the third station) |
-| `config.run` | `maxRounds`, `maxTokenContinuations`, `stallDetection`, `completion`, `replayPolicy`, `invalidArguments`, `partialPersistence`, `persistence`, `outputHygiene`, `writeToolNames`, `writeToolPathKeys`, `resume`, `stream`, `reflection`, `runId`, `cwd`, `parentRunId` (issue #617: nested-only from birth — it never had a flat twin, so the flat spelling is rejected on the spot; the engine only mirrors the value onto judge records / `run_outcome` / events that already carry `runId`, and omits the field entirely when the host does not set it) |
+| `config.run` | `maxRounds`, `stallDetection`, `completion`, `replayPolicy`, `invalidArguments`, `partialPersistence`, `persistence`, `outputHygiene`, `resume`, `stream`, `reflection`, `runId`, `cwd`, `parentRunId` (issue #617: nested-only from birth — it never had a flat twin, so the flat spelling is rejected on the spot; the engine only mirrors the value onto judge records / `run_outcome` / events that already carry `runId`, and omits the field entirely when the host does not set it) |
 | `config.tuning` | `maxTokens`, `temperature`, `topP`, `cacheCapable` |
 | `config.timing` | `timeoutMs`, `deadlineMs`, `retry` |
 | `config.folding` | `context`, `toolResultTtl`, `toolResultFoldMinTokens` |
 | `config.guard` | `finalGuardMaxRetries`, `finalGuardTimeoutMs`, `finalGuardExtend` |
 | `config.metadata` | `expert`, `user`, `task`, `requestId`, `toolContext`, `model`, `modelMetadata` — **not** `session`: the identity container is a permanent top-level option, the third station (issue #531), and the opaque payload lives in `config.folding.context.session` (issue #551) |
+
+**Issue #229 took three names off that list.** `writeToolNames` (`["writeFile", "edit"]`),
+`writeToolPathKeys` (`["path", "file_path"]`) and `maxTokenContinuations` (`3`) are **engine-internal
+defaults, not host knobs**: no host ever passed them, so they were internal defaults mis-exposed as
+leaves. Writing `config.run.writeToolNames` / `.writeToolPathKeys` / `.maxTokenContinuations` is now an
+**unknown leaf** and throws at startup. The default *values* are untouched — the engine still treats
+`writeFile`/`edit` as write tools, still reads `path` then `file_path`, and still allows three
+same-round continuations (behaviour pinned by `test/loop-run-knobs-retired-261129.test.js`).
 
 **The opaque per-run payload has exactly one home: `config.folding.context.session` (issue #551,
 ruling 甲).** `config.folding.context` is a free-form shell for the fold strategy, and `session` is
@@ -502,9 +510,10 @@ option that just retired, and migrating any of the rest would be a regression. C
 | assembly `policy.maxTokens` | `src/assembly.js` — a port member, not a top-level option | **untouched**; it still reaches the request body |
 | provider request fields `maxTokens` / `temperature` / `topP` | `src/providers/openai.js` | **untouched** — that is the engine's *read* side, and the expansion phase feeds it |
 
-One near-miss worth naming: `maxTokenContinuations` is a **different key** (its home is
-`config.run.maxTokenContinuations`, and it stays a legal flat option). A whole-word grep for
-`maxTokens` drags it in; it is not part of this slice and the flat spelling keeps working.
+One near-miss worth naming: `maxTokenContinuations` is a **different key**. At the time of this slice
+it lived at `config.run.maxTokenContinuations` and still accepted the flat spelling; issue #229 later
+took the leaf away — it is an **engine-internal default (`3`), not a host knob** any more. A
+whole-word grep for `maxTokens` drags it in; it is not part of this slice.
 
 **Flat-spelling version policy for the `input` group's A6 segment** (issue #498 S3, the eighth
 slice — the one that was supposed to close `config.input`; it does **not**, see below):
@@ -986,7 +995,7 @@ slice — the group's *small four*: `invalidArguments`, `replayPolicy`, `writeTo
 | --- | --- |
 | 0.26.0 and earlier (the last **published** release) | accepted at the top level — that is the only spelling those versions know |
 | 0.27.0 | **never published** (`versions` has no `0.27.0` — the published line skips it, and the gate reconciles that list live), so no host ever installed a tree in which this mattered |
-| 0.28.0 and later (issue #498 S3, eleventh slice) | **rejected on the spot** — write `config.run.invalidArguments` / `.replayPolicy` / `.writeToolNames` / `.writeToolPathKeys`. The name gate throws `unknown runToolLoop option: "invalidArguments" (its canonical home is config.run.invalidArguments; the flat spelling is rejected)` |
+| 0.28.0 and later (issue #498 S3, eleventh slice) | **rejected on the spot** — write `config.run.invalidArguments` / `.replayPolicy`. The name gate throws `unknown runToolLoop option: "invalidArguments" (its canonical home is config.run.invalidArguments; the flat spelling is rejected)`. **Issue #229 went further for two of the four**: `config.run.writeToolNames` / `config.run.writeToolPathKeys` were retired as leaves, so those two names are rejected in **every** spelling and their values are engine-internal defaults |
 
 The slice was sized **before** it was written, and that measurement is why it needed no fixture: with
 only one key removed from the allowlist the full suite went red in **4 cells for `invalidArguments`,
@@ -1013,17 +1022,23 @@ function element used to be *silently filtered* flat (the name-set normaliser ke
 is now **refused** at the canonical home (the `config` subtree holds data only). That is the same
 narrowing the A8 slice pinned for `metadata.*`, and it is pinned as-is rather than papered over —
 `test/loop-run-slice-498s3a11.test.js` (F2) is that pin. It is not a lost capability: the engine never
-calls those elements, it only reads the string entries.
+calls those elements, it only reads the string entries. (The table is the measurement taken while all
+four were still writable; issue #229 has since retired the two write keys, so their values now come
+from the engine-internal defaults.)
 
 Two properties hold, both machine-checked (`test/loop-run-slice-498s3a11.test.js`):
 
 * the expansion phase still writes each of them onto `effectiveOptions.invalidArguments` /
-  `.replayPolicy` / `.writeToolNames` / `.writeToolPathKeys`, so **the engine's read side is
+  `.replayPolicy` (and until issue #229 also `.writeToolNames` / `.writeToolPathKeys` — those two now
+  take their values from the engine-internal defaults in `src/loop/orchestrator.js` instead), so
+  **the engine's read side is
   unchanged** — the readers are the invalid-arguments verdict and the resume replay branch in
   `src/loop/orchestrator.js`, the name-set normaliser in `src/loop/budget.js` and the write-path key
-  picker in `src/reflection/judge.js`, none of which was touched. The leaves stay in
-  `CONFIG_NAMESPACE_SCHEMA.run` even though the top-level keys left
-  `RUN_TOOL_LOOP_OPTION_NAMES`: deleting the flat key is **not** deleting the leaf (P2/P3);
+  picker in `src/reflection/judge.js`, none of which was touched. `invalidArguments` and `replayPolicy`
+  stay in `CONFIG_NAMESPACE_SCHEMA.run` even though the top-level keys left
+  `RUN_TOOL_LOOP_OPTION_NAMES`: deleting the flat key is **not** deleting the leaf (P2/P3). Issue #229
+  went one step further for the two write keys and deleted the leaves themselves (their default
+  values did not move);
 * the rejection message names **one station and only one**. Nothing is registered for these four names
   in `CAPABILITY_SLOT_DESTINATIONS` (`src/loop/capabilities-namespace.js`), so the message carries
   **no** `capabilities.*` hint (N1) — derived, not promised.
@@ -1032,11 +1047,11 @@ Two properties hold, both machine-checked (`test/loop-run-slice-498s3a11.test.js
 
 | name | other plane | evidence | moved? |
 | --- | --- | --- | --- |
-| `writeToolNames` / `writeToolPathKeys` | the judge's *read* side: the write-tool set and the path-key priority that produce `filesWritten` | `src/reflection/judge.js` (`rawWritePath` / `rawWritePaths`), `src/loop/termination.js` | **no** — read side (R3/R4, N3) |
+| `writeToolNames` / `writeToolPathKeys` | the judge's *read* side: the write-tool set and the path-key priority that produce `filesWritten` (since #229 these are engine-internal defaults, not host-configurable) | `src/reflection/judge.js` (`rawWritePath` / `rawWritePaths`), `src/loop/termination.js` | **no** — read side (R3/R4, N3) |
 | `replayPolicy` | the tool-declaration switch `replay: "safe" \| "unsafe"` on each tool entry (a *different* key, rejected with its own message) | `src/loop/orchestrator.js`, `test/loop-resume.test.js` | **no** |
 | `replayPolicy` | the `session.resume` ruling (#531: `session` is a third-station member, `config.metadata.session` is a closed door) | `src/loop/config-namespace.js`, `test/loop-metadata-keys-slice-498s3a9.test.js` | **no** — untouched (N2) |
 | `invalidArguments` | the arguments-repair pipeline and the parser verdict text | `src/messages/tool-arguments.js`, `src/text/repair-json.js` | **no** — read side (R1) |
-| `maxTokenContinuations` | **not** the retired `maxTokens` (a `tuning` group key, retired by A5); two different knobs | `CONFIG_NAMESPACE_SCHEMA.run` vs `.tuning` | **no** (N4) |
+| `maxTokenContinuations` | **not** the retired `maxTokens` (a `tuning` group key, retired by A5); two different things — and since #229 `maxTokenContinuations` is an engine-internal default rather than a knob | `CONFIG_NAMESPACE_SCHEMA.run` vs `.tuning` | **no** (N4) |
 
 **Flat-spelling version policy for the `run` group's A12 segment** (issue #498 S3, the twelfth
 slice — `partialPersistence`, the first of the group's four):
@@ -1127,7 +1142,7 @@ the leaf.
 | --- | --- | --- | --- |
 | `store` | the third-station **port** (a `TranscriptStore` implementation), not a mode | `src/assembly-validators.js` (`TRANSCRIPT_STORE_METHODS`), `test/loop-run-slice-498s3a13.test.js` (N2) | **no** |
 | `partialPersistence` | the interval-throttled snapshot knob, retired by A12 — a *different* key with its own home `config.run.partialPersistence` | `src/loop/resume-manager.js`, `test/loop-run-slice-498s3a12.test.js` | **no** — not re-spelled back |
-| `writeToolNames` / `writeToolPathKeys` | the judge's write-tool set and path-key priority, retired by A11 — a different family that also starts with `write` | `src/reflection/judge.js` | **no** |
+| `writeToolNames` / `writeToolPathKeys` | the judge's write-tool set and path-key priority, retired by A11 — a different family that also starts with `write` (engine-internal defaults since #229) | `src/reflection/judge.js` | **no** |
 | `maxRounds` / `deadlineMs` | the round budget (a flat option until A21, now `config.run.maxRounds` only) and the retired run deadline (`config.timing.deadlineMs`) — neither is stall detection | `CONFIG_NAMESPACE_SCHEMA.run` vs `.timing` | **no** |
 
 The pin file is `test/loop-run-slice-498s3a13.test.js`. Its P case asserts each rejection **text**
@@ -1143,7 +1158,7 @@ slice — `maxTokenContinuations`, the group's only **scalar** member to leave s
 | --- | --- |
 | 0.26.0 and earlier (the last **published** release) | accepted at the top level — that is the only spelling those versions know |
 | 0.27.0 | **never published** (`versions` has no `0.27.0` — the published line skips it, and the gate reconciles that list live), so no host ever installed a tree in which this mattered |
-| 0.28.0 and later (issue #498 S3, fourteenth slice) | **rejected on the spot** — write `config.run.maxTokenContinuations`. The name gate throws `unknown runToolLoop option: "maxTokenContinuations" (its canonical home is config.run.maxTokenContinuations; the flat spelling is rejected)` |
+| 0.28.0 and later (issue #498 S3, fourteenth slice) | **rejected on the spot** — at that time write `config.run.maxTokenContinuations`; **issue #229 retired the leaf**, so the name is now rejected in every spelling and `3` is an engine-internal default. The name gate throws `unknown runToolLoop option: "maxTokenContinuations"` |
 
 **A scalar, not a data shell — and the fixture needed no new code.** The value is a number (default
 `3`), so gate 2 is two numeric shapes rather than two object shapes; the conclusion is the same: pure
@@ -1163,17 +1178,19 @@ line-capacity anchors that went red only because deleting a short allowlist line
 average line length (see the A14 slice report).
 
 **The near-miss worth naming twice:** `maxTokenContinuations` is **not** the retired `maxTokens`
-(a `tuning` group key, retired by A5). Whole-word grepping `maxTokens` finds both; their homes are
-`CONFIG_NAMESPACE_SCHEMA.run` and `.tuning` respectively. A5 pinned that distinction; this slice only
-flipped the "is it still on the allowlist" half of it.
+(a `tuning` group key, retired by A5). Whole-word grepping `maxTokens` finds both. Issue #229 then
+removed the `config.run.maxTokenContinuations` leaf, so only the `.tuning` side of that name pair is a
+config leaf today; what is left of `maxTokenContinuations` is the engine's own default.
 
-**What did not move is the meaning, and nothing on the read side was touched.** The expansion phase
-still writes the number onto `effectiveOptions.maxTokenContinuations`; the reader is the same-round
+**What did not move is the meaning, and nothing on the read side was touched.** Since issue #229 the
+number is no longer written in by the expansion phase at all: the reader is the same-round
 continuation budget in `src/loop/orchestrator.js` (the destructuring default `maxTokenContinuations = 3`
-and the `continuationExhausted` branch). `0` still makes the first `max_tokens` response terminal
-(`termination.reason = "continuation_exhausted"`), `1` still allows one more request — pinned
-behaviourally, not just structurally. The leaf stays in `CONFIG_NAMESPACE_SCHEMA.run` even though the
-top-level key left `RUN_TOOL_LOOP_OPTION_NAMES`: deleting the flat key is **not** deleting the leaf.
+and the `continuationExhausted` branch), and `3` is the only value a host can get (pinned by
+`test/loop-run-knobs-retired-261129.test.js`). **Historically** (before #229 retired the leaf) `0` made
+the first `max_tokens` response terminal (`termination.reason = "continuation_exhausted"`) and `1`
+allowed one more request; those values are no longer reachable from a host, so no current behaviour
+test pins them. The leaf itself left `CONFIG_NAMESPACE_SCHEMA.run` in
+#229: deleting the flat key was **not** deleting the leaf, and #229 is the separate step that did.
 
 The pin file is `test/loop-run-slice-498s3a14.test.js` (P: rejection text verbatim; G: the gate-2
 matrix above; F: a function value at the canonical home gets the two data-only sentences; R: value
@@ -2083,7 +2100,8 @@ Do not extrapolate it to the rest of the engine:
   (`normalizeWrapupWithLlm` at `src/reflection/wrapup.js`), and the `fold-llm` default summarizer
   (`finalPersistence` at `src/loop/orchestrator.js`). None of them consumes this budget.
 - **The run itself is never retried.** Whole-run rerun/requeue policy belongs to
-  the host (ADR-012), and `maxTokenContinuations` (default `3`) and
+  the host (ADR-012), and `maxTokenContinuations` (engine-internal default `3`, no longer a host knob
+  since issue #229) and
   `finalGuardMaxRetries` are separate budgets: the first continues a response
   truncated by `max_tokens`, the second re-asks the final-answer guard. Neither
   is an error-retry budget, and neither is affected by `retry`.
@@ -2595,7 +2613,7 @@ of the key are the startup validator (`partialPersistenceConfig` at `src/loop/or
 Turning `"per-tool-declaration"` on without labelling anything therefore marks **every**
 pending call unsafe on **every** resume — including the pure reads, which come back as an
 `interrupted` error result exactly like `exec` does. The engine infers nothing: it does
-not look at the tool name, at the executor, or at `writeToolNames` (that option only feeds
+not look at the tool name, at the executor, or at `writeToolNames` (that engine-internal default only feeds
 the judge's filesWritten counter, `src/loop/orchestrator.js`). Snapshots whose
 pending entries carry no recorded field resolve the same way
 (`docs/host-upgrade-guide-0.14.0.md`).
@@ -3641,7 +3659,8 @@ Four things a host has to read correctly, because getting them wrong silently mi
 
 - **`record.response.usage` is not the round's bill.** It is literally the `usage` of the last
   provider response merged into the round. A round that hits `stopReason: "max_tokens"` is
-  continued **inside the same round** (up to `maxTokenContinuations` extra requests, all merged
+  continued **inside the same round** (up to the engine's internal `maxTokenContinuations` limit of 3
+  extra requests — an internal default, not a host knob since #229 — all merged
   into one assistant message and one `RoundRecord`), so `response.usage` then carries only the
   final shot. Measured on a real round: three shots of 700 + 700 + 7 `output_tokens` (1407 in
   total) left `response.usage.output_tokens === 7` — a 200× undercount. Before issue #438 this
@@ -3871,7 +3890,7 @@ is listed too. `truncated` is `true` exactly for `max_rounds_cap`,
 | `judge_done` | round judge `done:true` with `confidence >= 0.7` on an end-turn round (`isEndTurn` (`src/loop/orchestrator.js`)), mapped at `terminationReasonForAction` (`src/loop/termination.js`). **Since issue #473** it also requires that the judged round produced a **deliverable** (`text`) block, or that the model's own envelope did not say `done:false` — see step 6 of the round chain above. **Since issue #865** a `text` block that is a textualized tool call is **not** such a deliverable block | highest stop in the round: evaluated before the governor, so it outranks stall and completion | `reflection:false`, `reflection:{roundJudge:false}`, `ERIX_NO_ROUND_JUDGE=1`, `ERIX_NO_REFLECTION=1` (`src/loop/orchestrator.js`). Note reflection auto-enables at `maxRounds >= 16` (`src/loop/orchestrator.js`, `DEFAULT_REFLECTION_MIN_ROUNDS` (`src/loop/reflection.js`)) | **accept then verify**: this is a model-side claim, not a check. Route it through `finalGuard` / CI before downstream use |
 | `no_tool` | governance stop `noTool` (`src/reflection/governor.js`), gated by `noToolRound` (`src/loop/orchestrator.js`) and a streak `>= maxNoToolRounds`, default 3 (`maxNoToolRounds` at `src/loop/orchestrator.js`) | below the completion stop, above the `complete` fall-through | `completion:false` makes `noToolRound` permanently false, so the reason becomes **unreachable** and the run ends `end_turn` instead; `completion:{maxNoToolRounds:n}` moves the threshold (`0` stops on the first occurrence) | **retry / re-prompt**: the run stopped with no completion claim and `truncated:false`, so nothing was truncated — it stalled in prose. Alert if it repeats |
 | `stall` | identical tool-call signature inside the detection window (`stallWindow` (`src/loop/orchestrator.js`)), streak accumulation (`stallStreak` (`src/loop/orchestrator.js`)), stop in `decideRoundAction` (`src/reflection/governor.js`) with `STALL_STREAK_LIMIT` = 3 (`src/reflection/governor.js`), mapped at `terminationReasonForAction` (`src/loop/termination.js`) | second-highest stop — only `continuation_exhausted` outranks it; deliberately ordered above the wrap-up and repeated-error nudges so it cannot be starved — the ordering lives in `decideRoundAction` (`src/reflection/governor.js`) | `stallDetection:false` makes it **unreachable** (`errorHashes` at `src/loop/orchestrator.js`); `stallDetection:{window,mode}` re-tunes it; `ERIX_STALL_MODE` overrides the mode unless the option is `false` | **alert + retry differently**: `truncated:true`, so never accept the text as an answer. The host's own repeat-guard should trip here |
-| `continuation_exhausted` | provider kept answering `max_tokens` and the continuation budget ran out (`continuationExhausted` at `src/loop/orchestrator.js`, the token-continuation loop that reads it); governance stop `cap` (`src/reflection/governor.js`) mapped to this reason **before** `max_rounds_cap` (`src/loop/termination.js`) | **first** check in both governance entry points — the top of the chain | `maxTokenContinuations` (`messageRounds` at `src/loop/orchestrator.js`, default 3; `0` makes the first `max_tokens` response terminal) | **retry with more output room** (larger `maxTokens`/`maxOutputTokens`), or accept the partial text and alert; `truncated:true` |
+| `continuation_exhausted` | provider kept answering `max_tokens` and the continuation budget ran out (`continuationExhausted` at `src/loop/orchestrator.js`, the token-continuation loop that reads it); governance stop `cap` (`src/reflection/governor.js`) mapped to this reason **before** `max_rounds_cap` (`src/loop/termination.js`) | **first** check in both governance entry points — the top of the chain | `maxTokenContinuations` (`messageRounds` at `src/loop/orchestrator.js`, **engine-internal default 3** — since #229 the host cannot set it; `0` would make the first `max_tokens` response terminal) | **retry with more output room** (larger `maxTokens`/`maxOutputTokens`), or accept the partial text and alert; `truncated:true` |
 | `max_rounds_cap` | (a) governance stop `cap` from `decideWithEvaluation` (`src/reflection/governor.js`) when the limit is near and extension is not allowed; (b) the round loop simply runs out (`runToolLoop` at `src/loop/orchestrator.js`, its tail after the last round) | (a) budget boundary, below stall; (b) runs after the last round, before any post-stop guard verdict stands | `maxRounds` (required option); extension headroom via `reflection:{maxExtensions, maxRoundsCap, extensionStep}` (`termination` at `src/loop/orchestrator.js`); `ERIX_NO_REFLECTION=1` disables auto-reflection | **resume or accept-partial**: use the multi-turn resume contract to continue, otherwise book the partial result and alert; `truncated:true` |
 | `final_guard_unverified` | a configured `finalGuard` ran and could not certify: non-continuable stop (`FINAL_GUARD_NON_CONTINUABLE_REASONS` (`src/loop/termination.js`)), revision limit (`finalGuardRetryLimit` (`src/loop/orchestrator.js`)), or the budget-exhaustion tail (`forceFinalIfNeeded` (`src/loop/termination.js`)). Only reachable for the six guard-eligible reasons listed in `FINAL_GUARD_TERMINATION_REASONS` (`src/loop/termination.js`) and only when `finalGuard` is a function (`src/loop/orchestrator.js`) | strictly **post-stop**: it replaces the reason after forced wrap-up and guard evaluation, never during round governance | omit `finalGuard` entirely (then `verification` is `skipped` / `no_final_guard` (`src/loop/orchestrator.js`)); `finalGuardMaxRetries` moves the revision limit (default 2, `budgetRounds` at `src/loop/orchestrator.js`) | **do not consume as a verified fact**: `verification.status === "unverified"` (`non_continuable` / `max_retries`). Route to human review or the test system |
 | `aborted` | the terminal `fail` (`src/loop/orchestrator.js`) path while the host signal is aborted | overrides failure classification on the throw path — the signal is checked first. Since issue #173 a host callback cannot reach this row by throwing: `signal.abort()` is the only callback-side trigger, and the issue #180 payload rule above still applies to it. Since issue #282 the same check also runs at the head of the terminal `stop` branch and again before `finish(reason)`, so a pre-terminal value-added call (round judge / final guard) can no longer rewrite a user abort into `judge_done` or `final_guard_unverified` — see "Value-added calls before the terminal decision (issue #282)" | nothing to disable: the trigger is the host's own `AbortSignal` | **bill, do not auto-retry**: read `error.usage` / `error.rounds` / `error.finalText` (issue #180) and `termination.partial`; the user asked for this stop. A **silent** run is no longer guaranteed to land here: since issue #441 the CLI wires the engine's retryable phase deadlines, so silence ends `failed` / `errorCode: "timeout"` once the retries are exhausted (see "Silence is a retryable deadline"); this row now means the signal was really aborted — by the host, or by the idle watchdog when no phase deadline could fire. When the watchdog is the one that fired, the payload still rides on the thrown error under `code: "idle_timeout"` (issue #440, see "The CLI's idle kill keeps the payload") |
@@ -5676,7 +5695,7 @@ What a host can code against:
 | Result | a summary line (`已编辑 <path>，替换 N 处，首个变更行 N，写入 N 字节`, plus the BOM/CRLF notes when they apply) followed by a unified-style diff with 3 context lines, grouped per edit region and capped at 8 hunks / 200 diff lines. A capped diff appends a truncation marker with the remaining count and a `readFile` next step (ADR-010: denoising stays revocable) |
 | Diff fidelity | the diff is a **self-verification aid, not a patch**: hunks are per edit region with whole-line boundaries and prefix/suffix trimming, so it can show more changed lines than a minimal LCS diff (never fewer) and nothing promises `git apply` works. For byte-exact confirmation use `readFile` |
 | Guards | a target over 4 MiB, more than 64 edits in one call, a NUL-containing (binary) file, a directory, and a missing path all return error results that name the next step (`writeFile` for new files, `readFile` to re-read) |
-| Judge | `edit` is in the default `writeToolNames` (`["writeFile", "edit"]`), so its `path` reaches the judge's `filesWritten` without host configuration. An explicit host `writeToolNames` **replaces** that default outright — it is never merged with it |
+| Judge | `edit` is in the `writeToolNames` set (`["writeFile", "edit"]`), so its `path` reaches the judge's `filesWritten` without host configuration. That set is an **engine-internal default**: issue #229 retired `config.run.writeToolNames`, so there is no host spelling and nothing to merge with |
 
 **Why there is no fuzzy fallback in this round.** pi's `edit` carries NFKC
 normalisation, curly-quote folding and trailing-whitespace tolerance, added

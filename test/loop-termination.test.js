@@ -96,13 +96,16 @@ test("returns max_rounds_cap when the effective round limit is reached", async (
 test("returns continuation_exhausted after max-token continuations run out", async () => {
   const result = await runDirect({
     provider: createFakeProvider([
+      // #229 退役了 `config.run.maxTokenContinuations` ⇒ 预算不再是宿主可传项，用引擎内部默认 3：
+      // 四个 `max_tokens`（1 首发 + 3 续写）就是「续写真的用尽」的形状。
       { content: [{ type: "text", text: "part one" }], stopReason: "max_tokens" },
       { content: [{ type: "text", text: "part two" }], stopReason: "max_tokens" },
+      { content: [{ type: "text", text: "part three" }], stopReason: "max_tokens" },
+      { content: [{ type: "text", text: "part four" }], stopReason: "max_tokens" },
       { content: [{ type: "text", text: "cannot recover" }], stopReason: "end_turn" },
     ]),
     initialUserMessage: "write",
     executeTool: async () => "unused",
-    maxTokenContinuations: 1,
   });
 
   assert.deepEqual(result.termination, { reason: "continuation_exhausted", forcedFinal: true });

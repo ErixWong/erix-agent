@@ -182,6 +182,10 @@ test("returns truncated when max-token continuations are exhausted", async () =>
     { content: [{ type: "text", text: "one" }], stopReason: "max_tokens" },
     { content: [{ type: "text", text: "two" }], stopReason: "max_tokens" },
     { content: [{ type: "text", text: "three" }], stopReason: "max_tokens" },
+    // #229：`config.run.maxTokenContinuations` 已退役 ⇒ 预算不可配，引擎内部默认 3。
+    // 这一格钉的不变量（用尽 ⇒ truncated=true、下一轮拿到正文就收尾）还在，只是形状变了：
+    // 四个截断响应（1 首发 + 3 续写）就是新的「最小用尽形状」。
+    { content: [{ type: "text", text: "four" }], stopReason: "max_tokens" },
     { content: [{ type: "text", text: "cannot recover" }], stopReason: "end_turn" },
   ]);
 
@@ -189,13 +193,12 @@ test("returns truncated when max-token continuations are exhausted", async () =>
     provider,
     initialUserMessage: "write",
     executeTool: async () => "unused",
-    maxTokenContinuations: 2,
   });
 
   assert.equal(result.finalText, "cannot recover");
   assert.equal(result.rounds, 1);
   assert.equal(result.truncated, true);
-  assert.equal(provider.requests.length, 4);
+  assert.equal(provider.requests.length, 5, "1 首发 + 3 续写（默认预算 3）+ 1 轮收尾");
 });
 
 test("includes the canonical response summary in onRound records", async () => {

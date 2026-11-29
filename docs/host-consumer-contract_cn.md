@@ -215,12 +215,19 @@ executeTool({ id, name, input, context, signal })
 | 命名空间 | 旋钮 |
 | --- | --- |
 | `config.input` | `system`、`cacheStablePrefix`、`initialUserMessage`、`messages`（扁平 `initialMessages`）、`wrapup`——**没有一个是还能扁平写的**（本组自 A18 起收口）；**没有** `tools`（issue #527：它是永久顶层面，第三站） |
-| `config.run` | `maxRounds`、`maxTokenContinuations`、`stallDetection`、`completion`、`replayPolicy`、`invalidArguments`、`partialPersistence`、`persistence`、`outputHygiene`、`writeToolNames`、`writeToolPathKeys`、`resume`、`stream`、`reflection`、`runId`、`cwd`、`parentRunId`（issue #617：自出生即 nested-only——从来没有过扁平孪生，扁平拼写当场被拒；引擎只把该值镜像到已带 `runId` 的 judge 记录 / `run_outcome` / 事件上，宿主没给就整字段省略） |
+| `config.run` | `maxRounds`、`stallDetection`、`completion`、`replayPolicy`、`invalidArguments`、`partialPersistence`、`persistence`、`outputHygiene`、`resume`、`stream`、`reflection`、`runId`、`cwd`、`parentRunId`（issue #617：自出生即 nested-only——从来没有过扁平孪生，扁平拼写当场被拒；引擎只把该值镜像到已带 `runId` 的 judge 记录 / `run_outcome` / 事件上，宿主没给就整字段省略） |
 | `config.tuning` | `maxTokens`、`temperature`、`topP`、`cacheCapable` |
 | `config.timing` | `timeoutMs`、`deadlineMs`、`retry` |
 | `config.folding` | `context`、`toolResultTtl`、`toolResultFoldMinTokens` |
 | `config.guard` | `finalGuardMaxRetries`、`finalGuardTimeoutMs`、`finalGuardExtend` |
 | `config.metadata` | `expert`、`user`、`task`、`requestId`、`toolContext`、`model`、`modelMetadata`——**没有** `session`：身份容器是永久顶层面、第三站（issue #531），而不透明载荷住在 `config.folding.context.session`（issue #551） |
+
+**issue #229 从这份名单里拿走了三个名字。**`writeToolNames`（`["writeFile", "edit"]`）、
+`writeToolPathKeys`（`["path", "file_path"]`）与 `maxTokenContinuations`（`3`）是**引擎内部默认值，
+不是宿主旋钮**：没有任何宿主传入过它们，它们本来只是被误暴露成叶子的内部默认值。现在写
+`config.run.writeToolNames` / `.writeToolPathKeys` / `.maxTokenContinuations` 是**未知叶子**，启动即抛。
+默认**值**一字未动——引擎仍把 `writeFile`/`edit` 当写工具、仍按 `path` 然后 `file_path` 取路径、
+仍允许同轮三次续写（行为由 `test/loop-run-knobs-retired-261129.test.js` 钉住）。
 
 **不透明 per-run 载荷只有一个家：`config.folding.context.session`（issue #551，裁决甲）。**
 `config.folding.context` 是折叠策略的**自由壳**，`session` 是它的**保留键**：引擎把它的值作为
@@ -402,8 +409,9 @@ feeder **不退役**：它是端口对种子的写法（issue #513 / #544 / #550
 | 装配口 `policy.maxTokens` | `src/assembly.js`——它是端口成员，不是顶层选项 | **一字未动**；它照旧到达请求体 |
 | provider 请求字段 `maxTokens` / `temperature` / `topP` | `src/providers/openai.js` | **一字未动**——那是引擎的**读侧**，展开相就是喂它的 |
 
-一个差点被误伤的邻居：`maxTokenContinuations` 是**另一个键**（家在 `config.run.maxTokenContinuations`，
-扁平写法照旧合法）。整词 grep `maxTokens` 会把它一起捞出来；它不属于本片，扁平写法继续可用。
+一个差点被误伤的邻居：`maxTokenContinuations` 是**另一个键**。本片当时它住在
+`config.run.maxTokenContinuations`，扁平写法照旧合法；issue #229 后来退役了这条叶子——它现在是
+**引擎内部默认值（`3`），不再是宿主旋钮**。整词 grep `maxTokens` 会把它一起捞出来；它不属于本片。
 
 **扁平写法的版本口径（issue #498 S3，`input` 组 A6 段——第八片，也是本该把 `config.input` 收口的一片；
 它**没有**收口，原因见下）**：
@@ -795,7 +803,7 @@ config.metadata.session: the opaque per-run payload's home is config.folding.con
 | --- | --- |
 | 0.26.0 及更早（最后一个**已发布**版本） | 顶层照收——那些版本只认这个写法 |
 | 0.27.0 | **从未发布**（`versions` 里没有 `0.27.0`——发布行跳过了它，而这份名单由门禁当场对账），所以没有任何宿主装到过「这件事有影响」的那棵树 |
-| 0.28.0 及以后（issue #498 S3，第十一片） | **当场拒**——写 `config.run.invalidArguments` / `.replayPolicy` / `.writeToolNames` / `.writeToolPathKeys`。名称闸口抛 `unknown runToolLoop option: "invalidArguments" (its canonical home is config.run.invalidArguments; the flat spelling is rejected)` |
+| 0.28.0 及以后（issue #498 S3，第十一片） | **当场拒**——写 `config.run.invalidArguments` / `.replayPolicy`。名称闸口抛 `unknown runToolLoop option: "invalidArguments" (its canonical home is config.run.invalidArguments; the flat spelling is rejected)`。**issue #229 对四键中的两个走得更远**：`config.run.writeToolNames` / `config.run.writeToolPathKeys` 连叶子一起退役，所以这两个名字**任何**拼法都被拒，取值是引擎内部默认值 |
 
 本片是**先量后写**：只从白名单删一个键、跑全量，实测红格 **`invalidArguments` 4 /
 `replayPolicy` 9 / `writeToolNames` 6 / `writeToolPathKeys` 5**（和 24；四键同删 **14** ⇒ 重叠 10），
@@ -817,15 +825,18 @@ config.metadata.session: the opaque per-run payload's home is config.folding.con
 对照里唯一的差异落在**非法形状**上：数组里夹函数元素过去在扁平侧被**静默过滤**（名字集规范化只留
 字符串），现在在规位侧被**当场拒**（`config` 子树只装数据）。这与 A8 为 `metadata.*` 钉下的收窄
 是同一条，钉成 as-is 而不是抹平——`test/loop-run-slice-498s3a11.test.js` 的 F2 就是那颗钉子。
-它不是丢能力：引擎从不调用那些元素，只读字符串项。
+它不是丢能力：引擎从不调用那些元素，只读字符串项。（那张表是四键当时仍可写时做的测量；issue #229
+已将两个 write 键整条退役，它们的取值现在来自引擎内部默认值。）
 
 两条性质成立，都有机器判据（`test/loop-run-slice-498s3a11.test.js`）：
 
-* 展开相仍逐字写回 `effectiveOptions.invalidArguments` / `.replayPolicy` / `.writeToolNames` /
-  `.writeToolPathKeys`，所以**引擎读侧一行未改**——读侧是 `src/loop/orchestrator.js` 的引数裁决与
+* 展开相仍逐字写回 `effectiveOptions.invalidArguments` / `.replayPolicy`（直到 issue #229 之前还包括
+  `.writeToolNames` / `.writeToolPathKeys`——这两个现在的取值改为来自 `src/loop/orchestrator.js` 里的
+  引擎内部默认值），所以**引擎读侧一行未改**——读侧是 `src/loop/orchestrator.js` 的引数裁决与
   resume 重放分支、`src/loop/budget.js` 的名字集规范化、`src/reflection/judge.js` 的路径键选取，
-  三个文件都没动。叶子仍留在 `CONFIG_NAMESPACE_SCHEMA.run` 里，尽管顶层键已离开
-  `RUN_TOOL_LOOP_OPTION_NAMES`：**删扁平键 ≠ 删叶子**（P2/P3）；
+  三个文件都没动。`invalidArguments` 与 `replayPolicy` 仍留在 `CONFIG_NAMESPACE_SCHEMA.run` 里，
+  尽管顶层键已离开 `RUN_TOOL_LOOP_OPTION_NAMES`：**删扁平键 ≠ 删叶子**（P2/P3）；issue #229 对两个
+  write 键走得更远，把叶子本身也删了（默认值没动）；
 * 拒绝文案只点**一站**。这四个名字在 `CAPABILITY_SLOT_DESTINATIONS`
   （`src/loop/capabilities-namespace.js`）里一条都没登记，所以文案里**没有** `capabilities.*` 提示
   （N1）——这是派生结果，不是承诺。
@@ -834,11 +845,11 @@ config.metadata.session: the opaque per-run payload's home is config.folding.con
 
 | 名字 | 另一张面 | 证据 | 动了吗 |
 | --- | --- | --- | --- |
-| `writeToolNames` / `writeToolPathKeys` | judge 的**读侧**：写工具集与路径键优先级，产出 `filesWritten` | `src/reflection/judge.js`（`rawWritePath` / `rawWritePaths`）、`src/loop/termination.js` | **没动**——读侧（R3/R4、N3） |
+| `writeToolNames` / `writeToolPathKeys` | judge 的**读侧**：写工具集与路径键优先级，产出 `filesWritten`（#229 之后这两个是引擎内部默认值，不可配置） | `src/reflection/judge.js`（`rawWritePath` / `rawWritePaths`）、`src/loop/termination.js` | **没动**——读侧（R3/R4、N3） |
 | `replayPolicy` | 每个工具项上的重放声明 `replay: "safe" \| "unsafe"`（**另一个键**，有自己的拒绝文案） | `src/loop/orchestrator.js`、`test/loop-resume.test.js` | **没动** |
 | `replayPolicy` | `session.resume` 那条裁决（#531：`session` 是第三站成员，`config.metadata.session` 是闭门） | `src/loop/config-namespace.js`、`test/loop-metadata-keys-slice-498s3a9.test.js` | **没动**（N2） |
 | `invalidArguments` | 引数修复流水线与解析器判词文本 | `src/messages/tool-arguments.js`、`src/text/repair-json.js` | **没动**——读侧（R1） |
-| `maxTokenContinuations` | **不是**已退役的 `maxTokens`（`tuning` 组的键，A5 退役）；两个不同的旋钮 | `CONFIG_NAMESPACE_SCHEMA.run` 与 `.tuning` | **没动**（N4） |
+| `maxTokenContinuations` | **不是**已退役的 `maxTokens`（`tuning` 组的键，A5 退役）；两个不同的东西——而且 #229 之后 `maxTokenContinuations` 是引擎内部默认值，不再是旋钮 | `CONFIG_NAMESPACE_SCHEMA.run` 与 `.tuning` | **没动**（N4） |
 
 **`run` 组 A12 段的扁平拼写版本口径**（issue #498 S3，第十二片——`partialPersistence`，该组四件里的第一件）：
 
@@ -915,7 +926,7 @@ R 格断言写在规位里的值逐字到达 `effectiveOptions.partialPersistenc
 | --- | --- | --- | --- |
 | `store` | 第三站的**端口**（一个 `TranscriptStore` 实现），不是模式 | `src/assembly-validators.js`（`TRANSCRIPT_STORE_METHODS`）、`test/loop-run-slice-498s3a13.test.js`（N2） | **没有** |
 | `partialPersistence` | 间隔节流的快照旋钮，由 A12 退役——**另一个键**，自己的家在 `config.run.partialPersistence` | `src/loop/resume-manager.js`、`test/loop-run-slice-498s3a12.test.js` | **没有**——不许改回扁平 |
-| `writeToolNames` / `writeToolPathKeys` | judge 的写工具集与路径键优先级，由 A11 退役——同样以 `write` 开头的**另一族** | `src/reflection/judge.js` | **没有** |
+| `writeToolNames` / `writeToolPathKeys` | judge 的写工具集与路径键优先级，由 A11 退役——同样以 `write` 开头的**另一族**（#229 之后是引擎内部默认值） | `src/reflection/judge.js` | **没有** |
 | `maxRounds` / `deadlineMs` | 轮数预算（A21 之前是扁平选项，现在只剩 `config.run.maxRounds`）与已退役的 run 死线（`config.timing.deadlineMs`）——都不是停顿检测 | `CONFIG_NAMESPACE_SCHEMA.run` vs `.timing` | **没有** |
 
 钉子文件是 `test/loop-run-slice-498s3a13.test.js`。P 格逐字断言每个键的拒绝**文案**（一个站，且只有一个），
@@ -929,7 +940,7 @@ G 格就是上面那张闸口二矩阵（`outputHygiene` 与 `persistence` 两�
 | --- | --- |
 | 0.26.0 及更早（最后一个**已发布**版本） | 顶层接受——那些版本只认这个拼写 |
 | 0.27.0 | **从未发布**（`versions` 里没有 `0.27.0`——发布行跳过了它，而这份名单由门禁当场对账），所以没有任何宿主装过「这件事有影响」的树 |
-| 0.28.0 及以后（issue #498 S3，第十四片） | **当场拒**——改写 `config.run.maxTokenContinuations`。名称闸口抛 `unknown runToolLoop option: "maxTokenContinuations" (its canonical home is config.run.maxTokenContinuations; the flat spelling is rejected)` |
+| 0.28.0 及以后（issue #498 S3，第十四片） | **当场拒**——当时改写 `config.run.maxTokenContinuations`；**issue #229 退役了这条叶子**，所以这个名字现在任何拼法都被拒，`3` 是引擎内部默认值。名称闸口抛 `unknown runToolLoop option: "maxTokenContinuations"` |
 
 **它是标量，不是数据壳；夹具一行新代码都没加。** 值是数字（默认 `3`），所以闸口二抽查的是两个数字形状
 而不是两个对象形状，结论一样：纯数据、无回调，没有东西要提升到 `capabilities.hooks`。
@@ -945,14 +956,17 @@ A12 落的翻译点（`test/helpers/run-direct.js` 的 `withRunFamily`）本来�
 锚点：它们变红只因为删掉一行短白名单键推高了本文件的平均行长（见 A14 切片报告）。
 
 **要点名两次的撞名面：** `maxTokenContinuations` **不是**已退役的 `maxTokens`（`tuning` 组的键，A5 退役）。
-整词 grep `maxTokens` 会把两个都捞出来；它们的家分别是 `CONFIG_NAMESPACE_SCHEMA.run` 与 `.tuning`。A5 钉住了
-这条区分，本片只翻了其中「还在不在白名单」那一半。
+整词 grep `maxTokens` 会把两个都捞出来。issue #229 随后删掉了 `config.run.maxTokenContinuations` 这条
+叶子，所以那对名字里今天只有 `.tuning` 那一侧还是配置叶子；`maxTokenContinuations` 剩下的只是引擎
+自己的默认值。
 
-**没有搬走的是含义，读侧一行未改。** 展开相仍把这个数字逐字写回 `effectiveOptions.maxTokenContinuations`；
-读它的是 `src/loop/orchestrator.js` 里的同轮续写预算（解构默认值 `maxTokenContinuations = 3` 与
-`continuationExhausted` 分支）。`0` 仍让首个 `max_tokens` 响应即终局（`termination.reason =
-"continuation_exhausted"`），`1` 仍允许再请求一次——这条是**行为**钉，不只是结构钉。叶子仍然留在
-`CONFIG_NAMESPACE_SCHEMA.run` 里，虽然顶层键已经离开 `RUN_TOOL_LOOP_OPTION_NAMES`：删扁平键**不是**删叶子。
+**没有搬走的是含义，读侧一行未改。** issue #229 之后展开相不再写进这个数字：读它的是
+`src/loop/orchestrator.js` 里的同轮续写预算（解构默认值 `maxTokenContinuations = 3` 与
+`continuationExhausted` 分支），宿主能拿到的值只有 `3`（由 `test/loop-run-knobs-retired-261129.test.js`
+钉住）。**历史上**（#229 退役这条叶子之前）`0` 会让首个 `max_tokens` 响应即终局
+（`termination.reason = "continuation_exhausted"`）、`1` 会允许再请求一次；那两个值今天宿主已经拿不到，
+所以没有任何现行行为测试再钉它们。叶子本身已在 #229 离开
+`CONFIG_NAMESPACE_SCHEMA.run`：删扁平键**不是**删叶子，#229 才是真正删叶子那一步。
 
 钉子文件是 `test/loop-run-slice-498s3a14.test.js`（P：拒绝文案逐字；G：上面那张闸口二矩阵；F：规位里给函数值
 得到「只装数据」那两句；R：值逐字到达 `effectiveOptions` **并且**上面两个终局原因成立；N：`maxTokens` 仍是
@@ -1696,7 +1710,7 @@ await provider.chat({ messages });
   文本归一化器（`normalizeWrapupWithLlm`，`src/reflection/wrapup.js`）、以及 `fold-llm` 默认 summarizer
   （`finalPersistence`，`src/loop/orchestrator.js`）。它们都不消耗本预算。
 - **run 本身从不重试。** 整 run 重跑/重排队策略属于宿主（ADR-012），而
-  `maxTokenContinuations`（默认 `3`）与 `finalGuardMaxRetries` 是另外的预算：前者续写被
+  `maxTokenContinuations`（引擎内部默认值 `3`，issue #229 之后不再是宿主旋钮）与 `finalGuardMaxRetries` 是另外的预算：前者续写被
   `max_tokens` 截断的响应，后者重新询问终答 guard。两者都不是错误重试预算，也不受
   `retry` 影响。
 
@@ -2080,7 +2094,7 @@ provider、工具与 transcript 适配器，因此没有宿主需要一次性迁
 **默认取向：没标就是 `unsafe`，而整支出厂工具队都是没标的。**所以不打标注就打开
 `"per-tool-declaration"`，等于把**每一次**续跑的**每一个**挂起调用都当成 unsafe——
 连纯读类工具也一样回来一条 `interrupted` 错误结果，与 `exec` 完全同形。引擎不做任何
-推断：它不看工具名，不看 executor，也不看 `writeToolNames`（该选项只喂 judge 的
+推断：它不看工具名，不看 executor，也不看 `writeToolNames`（那个引擎内部默认值只喂 judge 的
 filesWritten 计数器，`src/loop/orchestrator.js`）。挂起条目里没记录该字段的旧快照
 同样按这个方向解析（`docs/host-upgrade-guide-0.14.0.md`）。
 
@@ -2882,7 +2896,8 @@ issue #282 之后它收口在终局判定本身，而不是在每个调用点各
 宿主必须读对的四件事（读错就是静默算错钱）：
 
 - **`record.response.usage` 不是这一轮的花费。** 它就是本轮最后那一次 provider 响应的 `usage`。
-  撞上 `stopReason: "max_tokens"` 的轮会**在同一轮内**续写（最多 `maxTokenContinuations` 次额外请求，
+  撞上 `stopReason: "max_tokens"` 的轮会**在同一轮内**续写（最多引擎内部的 `maxTokenContinuations` 上限 3 次额外请求——
+  #229 之后是内部默认值、不是宿主旋钮，
   全部并进同一条 assistant 消息与同一条 `RoundRecord`），于是 `response.usage` 只带最后一发。
   真实轮上的实测：三发 700 + 700 + 7 个 `output_tokens`（共 1407）留下的是
   `response.usage.output_tokens === 7`——200 倍量级失真。issue #438 之前契约从没写过它是哪一种，
@@ -3056,7 +3071,7 @@ judge 决策经 `onJudge` 交给宿主消费（CLI 把它们追加进 `judge.log
 | `judge_done` | 本轮 judge `done:true` 且 `confidence >= 0.7` 且发生在 end-turn 轮（`isEndTurn`（`src/loop/orchestrator.js`）），映射在 `terminationReasonForAction`（`src/loop/termination.js`）。**issue #473 起**还要求被判的那一轮产出了**交付物**（`text`）块，或模型自己的信封没有写 `done:false`——见上文轮内链条第 6 步；**issue #865 起**，一段内容是被文本化的工具调用的 `text` 块**不算**这种交付物块 | 轮内**最高**的 stop：先于治理层评估，因此压过 stall 与 completion | `reflection:false`、`reflection:{roundJudge:false}`、`ERIX_NO_ROUND_JUDGE=1`、`ERIX_NO_REFLECTION=1`（`src/loop/orchestrator.js`）。注意 `maxRounds >= 16` 时 reflection 默认自动开启（`src/loop/orchestrator.js`、`DEFAULT_REFLECTION_MIN_ROUNDS`（`src/loop/reflection.js`）） | **先接受再核验**：这是模型侧的主张而不是检查。交给下游前先过 `finalGuard` / CI |
 | `no_tool` | 治理层 stop `noTool`（`src/reflection/governor.js`），门在 `noToolRound`（`src/loop/orchestrator.js`）且连续数 `>= maxNoToolRounds`（默认 3，`maxNoToolRounds`，`src/loop/orchestrator.js`） | 在 completion stop 之下、`complete` 兜底之上 | `completion:false` 使 `noToolRound` 恒为 `false`，此 reason 因此**不可达**，run 会改以 `end_turn` 结束；`completion:{maxNoToolRounds:n}` 可调阈值（`0` 为首次即停） | **重试 / 重新提问**：既没声明完成、`truncated` 又为 `false`（什么都没被截断）——它只是在散文里空转。反复出现则告警 |
 | `stall` | 同一工具调用签名在处理窗口内重复（`stallWindow`（`src/loop/orchestrator.js`））叠加 streak 累加（`stallStreak`（`src/loop/orchestrator.js`）），stop 在 `decideRoundAction`（`src/reflection/governor.js`），`STALL_STREAK_LIMIT` = 3（`src/reflection/governor.js`），映射在 `terminationReasonForAction`（`src/loop/termination.js`） | 仅次于 `continuation_exhausted` 的 stop；设计上就高于收尾/错误重复 nudge，不能被饿死——这个排序就在 `decideRoundAction`（`src/reflection/governor.js`）里 | `stallDetection:false` 使其**不可达**（`errorHashes`，`src/loop/orchestrator.js`）；`stallDetection:{window,mode}` 可调；`ERIX_STALL_MODE` 覆盖 mode（选项为 `false` 时不覆盖） | **告警 + 换思路重试**：`truncated:true`，不要把文本当答案接受。宿主自己的重复检测应当在这一点上触发 |
-| `continuation_exhausted` | provider 连续返 `max_tokens` 且补全预算耗尽（`continuationExhausted`，`src/loop/orchestrator.js`，读它的 token 补全循环）；治理层 stop `cap`（`src/reflection/governor.js`）被映射成本 reason，**优先于** `max_rounds_cap`（`src/loop/termination.js`） | 两个治理入口的**首要**检查——链顶 | `maxTokenContinuations`（`messageRounds`，`src/loop/orchestrator.js`，默认 3；`0` 使首次 `max_tokens` 就终局） | **用更多输出空间重试**（抬高 `maxTokens`/`maxOutputTokens`），或接受部分文本并告警；`truncated:true` |
+| `continuation_exhausted` | provider 连续返 `max_tokens` 且补全预算耗尽（`continuationExhausted`，`src/loop/orchestrator.js`，读它的 token 补全循环）；治理层 stop `cap`（`src/reflection/governor.js`）被映射成本 reason，**优先于** `max_rounds_cap`（`src/loop/termination.js`） | 两个治理入口的**首要**检查——链顶 | `maxTokenContinuations`（`messageRounds`，`src/loop/orchestrator.js`，**引擎内部默认值 3**——#229 之后宿主无法设置；`0` 会使首次 `max_tokens` 就终局） | **用更多输出空间重试**（抬高 `maxTokens`/`maxOutputTokens`），或接受部分文本并告警；`truncated:true` |
 | `max_rounds_cap` | (a) `decideWithEvaluation`（`src/reflection/governor.js`）的治理层 stop `cap`：接近上限且不允许扩轮；(b) 轮循环自然跑完（`runToolLoop`，`src/loop/orchestrator.js`，最后一轮之后的收尾） | (a) 预算边界，在 stall 之下；(b) 在最后一轮之后、任何停止后核验结论生效之前 | `maxRounds`（必需选项）；扩轮余量走 `reflection:{maxExtensions, maxRoundsCap, extensionStep}`（`termination`，`src/loop/orchestrator.js`）；`ERIX_NO_REFLECTION=1` 关掉自动 reflection | **续跑或按部分交付记账**：用多轮续跑契约继续，否则拿部分结果记账并告警；`truncated:true` |
 | `final_guard_unverified` | 配了 `finalGuard` 且它没能认证：不可续跑降级（`FINAL_GUARD_NON_CONTINUABLE_REASONS`（`src/loop/termination.js`））、修订次数触顶（`finalGuardRetryLimit`（`src/loop/orchestrator.js`））、或轮循环跑完的收尾（`forceFinalIfNeeded`（`src/loop/termination.js`））。只对 6 个 guard 适用 reason 生效（名单在 `FINAL_GUARD_TERMINATION_REASONS`（`src/loop/termination.js`）），且仅当 `finalGuard` 是函数（`src/loop/orchestrator.js`） | 严格位于 stop 之后的**后阶段**：它替换 reason，不介入轮内治理 | 整体不传 `finalGuard`（此时 `verification` 为 `skipped` / `no_final_guard`（`src/loop/orchestrator.js`））；`finalGuardMaxRetries` 调修订上限（默认 2，`budgetRounds`，`src/loop/orchestrator.js`） | **不得当已验事实消费**：`verification.status === "unverified"`（`non_continuable` / `max_retries`）。转人工复核或测试系统 |
 | `aborted` | 终局 `fail`（`src/loop/orchestrator.js`）路径且宿主 signal 已 abort | 在抛错路径上压过失败分类——信号先被检查。issue #173 之后，宿主回调无法靠抛错抵达本行：`signal.abort()` 是回调侧唯一的触发器，上面那条 issue #180 载荷规则对它照常生效。issue #282 之后，同一个检查也跑到终局 `stop` 分支的入口以及 `finish(reason)` 之前，因此「终局前的增值调用」（end-turn judge / finalGuard）再也不能把用户的中止改写成 `judge_done` 或 `final_guard_unverified`——见「终局前的增值调用在中止时的行为（issue #282）」 | 没有可关项：触发者是宿主自己的 `AbortSignal` | **记账，不自建重跑**：读 `error.usage` / `error.rounds` / `error.finalText`（issue #180）与 `termination.partial`；是用户要停的。**静默** run 不再必然落到这一行：issue #441 之后 CLI 接上了引擎的可重试相位截止，静默在重试用尽后以 `failed` / `errorCode: "timeout"` 收尾（见「静默是一条可重试的截止」）；本行现在的含义是「信号真的被 abort 了」——宿主动的手，或者没有任何相位截止能先响时 idle 看门狗动的手；看门狗动的手时，载荷仍以 `code: "idle_timeout"` 挂在抛出的错误上（issue #440，见「CLI 的 idle 判死保留载荷」） |
@@ -4481,7 +4496,7 @@ const denied = await createFileTools({ cwd, allowWrite: () => false })
 | 结果 | 一行摘要（`已编辑 <path>，替换 N 处，首个变更行 N，写入 N 字节`，按实际情况追加 BOM/CRLF 说明），随后是 3 行上下文的 unified 风格 diff，按编辑区间分组，上限 8 段 / 200 行。被截断时追加一条带剩余计数与 `readFile` 下一步的截断 marker（ADR-010：去噪必须可撤销） |
 | diff 保真度 | 这个 diff 是**自证凭证，不是补丁**：hunk 按编辑区间切、取整行边界并剪公共前后缀，因此它可能比最小 LCS diff **多**报变更行（绝不会少报），并且不承诺 `git apply` 可用。要逐字节确认请用 `readFile` |
 | 护栏 | 目标超过 4 MiB、单次超过 64 条、含 NUL 的（二进制）文件、目录、不存在的路径，全部返回错误结果并给出下一步（新建走 `writeFile`，回读走 `readFile`） |
-| judge | `edit` 在默认 `writeToolNames`（`["writeFile", "edit"]`）里，因此宿主不配置也能让它的 `path` 进入 judge 的 `filesWritten`。宿主显式传入的 `writeToolNames` 是**整体替换**那个默认值——绝不与它合并 |
+| judge | `edit` 在 `writeToolNames`（`["writeFile", "edit"]`）里，因此它的 `path` 不需要宿主配置就能进入 judge 的 `filesWritten`。那个集合是**引擎内部默认值**：issue #229 退役了 `config.run.writeToolNames`，所以既没有宿主拼法，也没有可合并的东西 |
 
 **为什么本轮不做模糊兜底。** pi 的 `edit` 带 NFKC 归一、弯引号折叠与行尾空白容忍，
 那是它的 transcript **踩坑之后**加的：模型从 `readFile` 回显里抄错一个字符就 0 命中。

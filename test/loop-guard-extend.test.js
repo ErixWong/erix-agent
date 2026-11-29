@@ -494,8 +494,12 @@ test("#386-3 补充 continuation_exhausted + opt-in ⇒ 同样可以补跑一次
   const events = [];
   let guardCalls = 0;
   const provider = createFakeProvider([
-    // 第 1 轮：模型输出被 max_tokens 截断，且补全预算为 0 ⇒ 治理层 stop cap ⇒ continuation_exhausted。
+    // 第 1 轮：模型输出被 max_tokens 截断，且默认续写预算（引擎内部 3，#229 后不可配）
+    // 全被截断吃光 ⇒ 治理层 stop cap ⇒ continuation_exhausted。
     { content: [{ type: "text", text: "截断的正文" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "截断的正文 2" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "截断的正文 3" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "截断的正文 4" }], stopReason: "max_tokens" },
     text("强制收尾"),
     toolUse("fix"),
     wrapup({ done: true, summary: "已补做", output: "完成" }),
@@ -505,7 +509,7 @@ test("#386-3 补充 continuation_exhausted + opt-in ⇒ 同样可以补跑一次
     provider,
     initialUserMessage: "做点事",
     maxRounds: 6,
-    maxTokenContinuations: 0,
+    // #229 退役了 `config.run.maxTokenContinuations` ⇒ 预算改用引擎内部默认 3（上面四个截断响应）。
     reflection: REFLECTION,
     executeTool: async () => "ok",
     config: { guard: { finalGuardExtend: true } },

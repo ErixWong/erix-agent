@@ -35,6 +35,12 @@ const truncatedToolUse = (id, { text = undefined } = {}) => ({
   stopReason: "max_tokens",
 });
 
+/** 纯正文的 `max_tokens` 续写：接进同一条 assistant，不会新增悬空 `tool_use`（#229 后造用尽用）。 */
+const truncatedText = (value) => ({
+  content: [{ type: "text", text: value }],
+  stopReason: "max_tokens",
+});
+
 const settleWith = (id) => ({
   content: [{ type: "tool_use", id, name: "noop", input: {} }],
   stopReason: "tool_use",
@@ -56,22 +62,26 @@ const assertSettledForcedFinal = (result, expectedRequests, provider) => {
     `请求数必须是 ${expectedRequests}（1 次首发${expectedRequests === 5 ? " + 3 次续写" : ""} + 1 次强制收尾）`);
 };
 
-// ── 1（最小形状）：一次响应就够 —— `maxTokenContinuations: 0` ⇒ 立刻 continuation_exhausted ──────
-// 为什么这条是「最小」：续写预算为 0 ⇒ 首个响应直接判定用尽，provider 只被调用 **1 次**，
-// 于是「崩溃点在收尾注入」这件事可以被请求次数直接证明（不是续写、不是压缩、不是 guard）。
-test("#394 R1-1 默认关（不传 finalGuard / finalGuardExtend）：continuation_exhausted + 尾部悬空 tool_use ⇒ 结清后正常收尾（2 次请求）", async () => {
+// ── 1（默认预算的最小形状）：四个截断响应 —— #229 之后「立刻用尽」只能靠引擎内部默认 3 ──
+// 形状来源：`maxTokenContinuations` 曾经是宿主旋钮（`maxTokenContinuations: 0` ⇒ 首发即判定用尽、
+// provider 只被叫 **1 次**）。**#229 退役了 `config.run.maxTokenContinuations` 这个叶子** ⇒ 「预算为 0」
+// 这个前提消失，最小用尽形状变成 1 首发 + 3 续写 = 4 发截断。本格钉的不变量一字未动：默认关
+// finalGuard 时 `continuation_exhausted` + 悬空尾部仍是「先结清再注入收尾」，终稿落进结果。
+test("#394 R1-1 默认关（不传 finalGuard / finalGuardExtend）：continuation_exhausted + 尾部悬空 tool_use ⇒ 结清后正常收尾（5 次请求）", async () => {
   const provider = createFakeProvider([
     truncatedToolUse("t1"),
+    truncatedText("续写一"),
+    truncatedText("续写二"),
+    truncatedText("续写三"),
     text("收尾"),
   ]);
   const result = await runDirect({
     provider,
     initialUserMessage: "做点事",
     maxRounds: 3,
-    maxTokenContinuations: 0,
     executeTool: async () => "ok",
   });
-  assertSettledForcedFinal(result, 2, provider);
+  assertSettledForcedFinal(result, 5, provider);
 });
 
 // ── 2（真实形状）：截断的响应里同时有正文与半截工具调用 ────────────────────────────────────
@@ -81,16 +91,20 @@ test("#394 R1-1 默认关（不传 finalGuard / finalGuardExtend）：continuati
 test("#394 R1-2 截断轮带正文 + 悬空 tool_use ⇒ 同样结清后收尾（正文不构成终稿，收尾仍会注入）", async () => {
   const provider = createFakeProvider([
     truncatedToolUse("t1", { text: "我先看一眼目录结构，然后" }),
+    // #229 退役了续写预算叶子 ⇒ 用引擎内部默认 3 凑到用尽（下面三发纯正文续写，
+    // 接进同一条 assistant，尾部仍然只有 t1 一条悬空 tool_use）。
+    truncatedText("续写一"),
+    truncatedText("续写二"),
+    truncatedText("续写三"),
     text("收尾"),
   ]);
   const result = await runDirect({
     provider,
     initialUserMessage: "做点事",
     maxRounds: 3,
-    maxTokenContinuations: 0,
     executeTool: async () => "ok",
   });
-  assertSettledForcedFinal(result, 2, provider);
+  assertSettledForcedFinal(result, 5, provider);
   // 截断轮那句正文还在历史里（它没被吞掉，只是不构成终稿）。
   assert.ok(
     result.messages.some((message) => Array.isArray(message.content)
@@ -125,7 +139,14 @@ test("#394 R1-3 默认续写预算（3）全截断 ⇒ 同样结清后收尾（5
 // 这条是「谁才是触发器」的判据：悬空尾部**本身**不抛（`runToolLoop` 正常返回），抛的是收尾注入。
 // 它同时钉住 reason 真的是 `continuation_exhausted`（不是 max_rounds_cap / stall）。
 test("#394 R1-4 反证：同形状 + ERIX_NO_FORCED_FINAL=1 ⇒ 不注入 ⇒ 正常返回 continuation_exhausted，尾部仍悬空", async () => {
-  const provider = createFakeProvider([truncatedToolUse("t1"), text("收尾")]);
+  // #229 退役了续写预算叶子 ⇒ 同形状的「立刻用尽」现在只能走默认 3（四个截断响应）。
+  const provider = createFakeProvider([
+    truncatedToolUse("t1"),
+    truncatedText("续写一"),
+    truncatedText("续写二"),
+    truncatedText("续写三"),
+    text("收尾"),
+  ]);
   const previous = process.env.ERIX_NO_FORCED_FINAL;
   process.env.ERIX_NO_FORCED_FINAL = "1";
   let result;
@@ -134,7 +155,6 @@ test("#394 R1-4 反证：同形状 + ERIX_NO_FORCED_FINAL=1 ⇒ 不注入 ⇒ �
       provider,
       initialUserMessage: "做点事",
       maxRounds: 3,
-      maxTokenContinuations: 0,
       executeTool: async () => "ok",
     });
   } finally {

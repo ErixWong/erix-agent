@@ -207,9 +207,14 @@ test("buildTimeline labels errors, interceptions, pending calls, and repeated pa
   );
 });
 
-test("counts configured write tools and extracts file_path for judge filesWritten", async () => {
+// #229 退役了 `config.run.writeToolNames` / `config.run.writeToolPathKeys` 两个叶子：
+// 「宿主配置写工具集与路径键」这个前提消失了，但**默认值本身的行为**还在（引擎内部
+// `DEFAULT_WRITE_TOOL_NAMES = ["writeFile","edit"]`、路径键 `["path","file_path"]`）。
+// 于是这一格从「宿主传 fs_write/file_path 被认」改写成「默认集里的 writeFile + 默认第二个
+// 路径键 file_path 被认」——钉的是同一条读侧链路，只是不再依赖被删的叶子。
+test("默认写工具集里的 writeFile 走默认第二个路径键 file_path，judge 的 filesWritten 仍能提取", async () => {
   const provider = createFakeProvider([
-    toolResponse("write-1", "fs_write", { file_path: "custom.txt", contents: "x" }),
+    toolResponse("write-1", "writeFile", { file_path: "custom.txt", contents: "x" }),
     { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
   ]);
   const judge = createFakeProvider([
@@ -227,9 +232,6 @@ test("counts configured write tools and extracts file_path for judge filesWritte
     executeTool: async () => "written",
     maxRounds: 2,
     completion: false,
-    // #498 S3（`run` 片 A11）：扁平 `writeToolNames` / `writeToolPathKeys` 已退役，
-    // 规位是 `config.run.*`（展开相逐字写回 `effectiveOptions.*`，judge 的读侧一行未改）。
-    config: { run: { writeToolNames: ["fs_write"], writeToolPathKeys: ["file_path"] } },
     reflection: {
       enabled: true,
       judgeIntercept: false,
@@ -271,33 +273,13 @@ test("默认写工具集把 edit 计入 judge 的 filesWritten（issue #191）",
   assert.match(prompt, /touched\.txt\(R1\)/, `edit 的 path 必须进 judge 的文件足迹：${prompt}`);
 });
 
-test("宿主显式传 writeToolNames 时整体替换默认集，edit 不再算写工具（issue #191）", async () => {
-  const provider = createFakeProvider([
-    toolResponse("edit-1", "edit", { path: "touched.txt", edits: [{ oldText: "a", newText: "b" }] }),
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-  const judge = createFakeProvider([
-    judgeResponse({ done: true, confidence: 1, reason: "done", evidence: "done" }),
-  ]);
-
-  await runDirect({
-    provider,
-    initialUserMessage: "edit one file",
-    executeTool: async () => "已编辑 touched.txt：1 处替换",
-    maxRounds: 2,
-    completion: false,
-    config: { run: { writeToolNames: ["fs_write"] } },
-    reflection: {
-      enabled: true,
-      judgeIntercept: false,
-      maxExtensions: 0,
-      judge: { provider: judge },
-    },
-  });
-
-  const prompt = judge.requests[0].messages[0].content[0].text;
-  assert.doesNotMatch(prompt, /touched\.txt\(R1\)/, "默认集是缺省值，不得与宿主显式集合合并");
-});
+// 【#229 退役该叶子 ⇒ 这一格的前提消失，已删】
+// 本格钉的是「宿主显式传 `writeToolNames` 时**整体替换**默认集（不与默认值合并）」。
+// `config.run.writeToolNames` 随 #229 退役后，宿主再没有替换默认集的入口（两种拼写都被
+// 名称闸口拒），「替换 vs 合并」这个区分本身不存在了。默认集仍认 writeFile/edit 由
+// 上面两格（`默认写工具集把 edit 计入…` 与 file_path 那格）以及
+// `test/loop-run-knobs-retired-261129.test.js` 的 B1/B2 兜住；「传这个名字现在是未知叶子」
+// 由同一条闸口的 R1–R3 格钉。
 
 test("loop keeps at most the latest 50 distinct written files for the judge", async () => {
   const provider = createFakeProvider([

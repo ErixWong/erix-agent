@@ -179,13 +179,17 @@ const rowsCarrying = (records, needle) => records.filter((record) => (
 async function forcedFinalWithPendingTail(store, runId) {
   const provider = createFakeProvider([
     { content: [{ type: "tool_use", id: "t1", name: "noop", input: {} }], stopReason: "max_tokens" },
+    // #229 退役了 `config.run.maxTokenContinuations` ⇒ 预算用引擎内部默认 3：三条纯正文续写
+    // （接进同一条 assistant，不会新添悬空 tool_use）凑成用尽，尾部仍然只有 `t1` 悬空。
+    { content: [{ type: "text", text: "续写一" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "续写二" }], stopReason: "max_tokens" },
+    { content: [{ type: "text", text: "续写三" }], stopReason: "max_tokens" },
     textTurn("收尾"),
   ]);
   const result = await runDirect({
     provider,
     initialUserMessage: "做点事",
     maxRounds: 3,
-    maxTokenContinuations: 0,
     executeTool: async () => "ok",
     store,
     runId,

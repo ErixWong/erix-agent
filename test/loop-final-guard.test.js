@@ -235,9 +235,14 @@ test("finalGuard is called for non-continuable stop paths without another model 
     {
       name: "continuation_exhausted",
       options: {
-        maxTokenContinuations: 0,
+        // #229 退役了 `config.run.maxTokenContinuations` ⇒ 预算不可配，只能用引擎内部默认 3：
+        // 四个截断响应（1 首发 + 3 续写）即达用尽。这一格钉的是「非可续型停机也要跑 finalGuard」，
+        // 与预算数字无关。
         providerResponses: [
           { content: [{ type: "text", text: "truncated" }], stopReason: "max_tokens" },
+          { content: [{ type: "text", text: "truncated 2" }], stopReason: "max_tokens" },
+          { content: [{ type: "text", text: "truncated 3" }], stopReason: "max_tokens" },
+          { content: [{ type: "text", text: "truncated 4" }], stopReason: "max_tokens" },
           { content: [{ type: "text", text: "cannot recover" }], stopReason: "end_turn" },
         ],
       },
@@ -289,9 +294,6 @@ test("finalGuard is called for non-continuable stop paths without another model 
       ...(testCase.options.maxRounds === undefined
         ? {}
         : { maxRounds: testCase.options.maxRounds }),
-      ...(testCase.options.maxTokenContinuations === undefined
-        ? {}
-        : { maxTokenContinuations: testCase.options.maxTokenContinuations }),
       ...(testCase.options.reflection === undefined
         ? {}
         : { reflection: testCase.options.reflection }),

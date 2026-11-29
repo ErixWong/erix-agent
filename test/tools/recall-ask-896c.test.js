@@ -121,7 +121,8 @@ test("#896A-2 可达性：真经 orchestrator，recall_ask 从工具上下文拿
     capabilities: { ports: { recallProvider: recall.provider } },
     initialUserMessage: "开始",
     maxRounds: 8,
-    maxTokenContinuations: 0,
+    // #229 退役了 `config.run.maxTokenContinuations`：这一格的 provider 只发 tool_use / end_turn，
+    // 一次也不截断 ⇒ 那个入参从来是饰物，随叶子一起摘掉。
   });
 
   // 端口被 recall_ask 真调用了一次 ⇒ orchestrator 把 recallProvider 送进了工具上下文（断线即不通过）。
@@ -164,7 +165,7 @@ test("#896A-3 端口不提供 ⇒ unavailable；不降级到主 provider（经 o
     executeTool,
     initialUserMessage: "开始",
     maxRounds: 8,
-    maxTokenContinuations: 0,
+    // #229 退役了 `config.run.maxTokenContinuations`：同上，脚本不截断，该入参从来是饰物。
   });
   const parsed = JSON.parse(toolResults[0]);
   assert.equal(parsed.status, "unavailable", "端口缺失 ⇒ unavailable");

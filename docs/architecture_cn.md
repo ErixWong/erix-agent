@@ -179,9 +179,8 @@ runToolLoop({
       reflection,
       stallDetection = { window: 4 },
       completion = { signals: [], maxNoToolRounds: 3 },
-      maxTokenContinuations = 3,
-      writeToolNames = ["writeFile", "edit"],
-      writeToolPathKeys = ["path", "file_path"],
+      // maxTokenContinuations / writeToolNames / writeToolPathKeys 不是叶子：它们是引擎内部默认值
+      // （3 / ["writeFile","edit"] / ["path","file_path"]），issue #229 已退役曾暴露它们的三个 config.run 叶子。
       runId,
       resume = false,
       stream = false,
@@ -222,7 +221,7 @@ snapshot。
 
 结构化形式会接收合并后的 `toolContext`，以及 `expert`、`user`、`task`、`session` 和 `requestId` 值。结构化结果使用 `data` 作为工具结果内容；循环会添加执行元数据，并将失败结果转换为带有 `is_error` 的规范 `tool_result` 块。
 
-`config.run.writeToolNames` 是仅用于 judge 文件足迹报告的显式集合；它不会推断写工具。对于每个配置的写工具，`config.run.writeToolPathKeys` 提供提取路径的优先级顺序。
+`writeToolNames`（`["writeFile", "edit"]`）与 `writeToolPathKeys`（`["path", "file_path"]`）是**引擎内部默认值，不是宿主旋钮**（issue #229 退役了 `config.run.writeToolNames` / `config.run.writeToolPathKeys` 两个叶子：没有任何宿主传入过）。它们**不只是** judge 用的：同一对默认值还喂引擎自己的台账——`rawWritePaths`（`fileWrites` 台账，issue #388/#711）与 `buildTimeline`（resume 时重建时间线，`src/loop/resume-manager.js`）。引擎不会从工具名推断写工具；对这些写工具，路径按上述顺序取第一个非空字符串。
 
 #### 完成、重试与终止
 
@@ -230,7 +229,7 @@ snapshot。
 - 存在但没有文本、工具调用或 reasoning block 的 assistant 消息会被标记为可重试。`config.timing.retry: {}` 因此会在初始调用后默认重试两次；CLI 读取 `ERIX_RETRY_ATTEMPTS`（默认 `2`）使用同一策略。
 - `config.run.completion` 默认为 `{ signals: [], maxNoToolRounds: 3 }`。完成信号可以停止无工具响应；工具使用后，无工具连续轮次在达到 `maxNoToolRounds` 时停止。`config.run.completion: false` 会禁用此策略。
 - `config.run.stallDetection` 默认为 `{ window: 4, mode: "consecutive" }`：整个窗口内必须是同一个工具签名。传 `{ mode: "appear" }` 表示窗口内出现过同一签名即判停滞，传 `false` 会禁用检测。除非选项显式为 `false`，否则 `ERIX_STALL_MODE` 可以提供该模式。
-- `config.run.maxTokenContinuations` 默认为 `3`。因此，以 `stopReason === "max_tokens"` 结束的响应可以在同一轮中最多接收三次续接调用。
+- `maxTokenContinuations` 是**引擎内部默认值** `3`（issue #229 退役了 `config.run.maxTokenContinuations` 叶子：没有任何宿主传入过，它本来只是被误暴露成旋钮的内部默认值）。因此，以 `stopReason === "max_tokens"` 结束的响应可以在同一轮中最多接收三次续接调用。
 - `config.run.maxRounds` 默认为 `8`，且必须是正的安全整数。正常终止原因包括 `end_turn`、`no_tool`、`stall`、`max_rounds_cap`、`judge_done` 和 `continuation_exhausted`；中止和未捕获失败使用 `aborted` 和 `failed`。
 
 启用时，`config.input.wrapup` 会追加要求以下 JSON 形状的回合结束指令：

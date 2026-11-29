@@ -638,7 +638,7 @@ const REPRESENTATIVE_CONFIG_VALUES = {
   wrapup: false,
   // run
   maxRounds: 3,
-  maxTokenContinuations: 2,
+  // #229：`maxTokenContinuations` 不再是配置叶子（引擎内部默认值 3），因此不在本表里。
   stallDetection: false,
   completion: false,
   replayPolicy: "per-tool-declaration",
@@ -646,8 +646,7 @@ const REPRESENTATIVE_CONFIG_VALUES = {
   partialPersistence: false,
   persistence: "none",
   outputHygiene: false,
-  writeToolNames: ["writeFile"],
-  writeToolPathKeys: ["path"],
+  // #229：`writeToolNames` / `writeToolPathKeys` 同样不再是配置叶子（引擎内部默认值），不在本表里。
   resume: false,
   stream: false,
   reflection: false,

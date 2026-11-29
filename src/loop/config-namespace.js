@@ -181,7 +181,10 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
   // `partialPersistence` / `replayPolicy` 同族；它以前被错归进能力面，见文件头约束 3）。
   run: Object.freeze([
     "maxRounds",
-    "maxTokenContinuations",
+    // issue #229：`maxTokenContinuations` / `writeToolNames` / `writeToolPathKeys` 三个叶子已退役——
+    // 没有任何宿主传入过它们，它们是引擎内部默认值（`orchestrator.js` 的解构默认值
+    // `maxTokenContinuations = 3` / `writeToolNames = DEFAULT_WRITE_TOOL_NAMES` /
+    // `["path", "file_path"]`）被误暴露成宿主旋钮。默认值一字未动，旋钮没了。
     "stallDetection",
     "completion",
     "replayPolicy",
@@ -189,8 +192,6 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
     "partialPersistence",
     "persistence",
     "outputHygiene",
-    "writeToolNames",
-    "writeToolPathKeys",
     "resume",
     "stream",
     "reflection",
@@ -697,8 +698,9 @@ export const CONFIG_LEAF_BINDING = Object.freeze({
   "input.wrapup": "init",
   // run —— 循环与持久化**策略**属 init（跑多久、什么算卡住、什么时候续、什么时候落盘），
   // 而「这次续跑吗 / 这次流式吗 / 这次的身份是什么」属 call。
+  // #229：`maxTokenContinuations` / `writeToolNames` / `writeToolPathKeys` 三条绑定随叶子同删
+  // （`configSchemaSelfCheck` 钉住两边不得一存一亡）。
   "run.maxRounds": "init",
-  "run.maxTokenContinuations": "init",
   "run.stallDetection": "init",
   "run.completion": "init",
   "run.replayPolicy": "init",
@@ -706,8 +708,6 @@ export const CONFIG_LEAF_BINDING = Object.freeze({
   "run.partialPersistence": "init",
   "run.persistence": "init",
   "run.outputHygiene": "init",
-  "run.writeToolNames": "init",
-  "run.writeToolPathKeys": "init",
   "run.resume": "call",
   "run.stream": "call",
   "run.reflection": "init",

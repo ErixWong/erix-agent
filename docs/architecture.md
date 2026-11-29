@@ -217,9 +217,9 @@ runToolLoop({
       reflection,
       stallDetection = { window: 4 },
       completion = { signals: [], maxNoToolRounds: 3 },
-      maxTokenContinuations = 3,
-      writeToolNames = ["writeFile", "edit"],
-      writeToolPathKeys = ["path", "file_path"],
+      // maxTokenContinuations / writeToolNames / writeToolPathKeys are NOT leaves: they are
+      // engine-internal defaults (3 / ["writeFile","edit"] / ["path","file_path"]) and issue #229
+      // retired the three config.run leaves that used to expose them.
       runId,
       resume = false,
       stream = false,
@@ -278,9 +278,13 @@ converts failed results to canonical `tool_result` blocks with `is_error`.
 Legacy duck-typed results, including `{ data, success, ... }`, are normalized
 for compatibility but deprecated.
 
-`config.run.writeToolNames` is an explicit set used only for judge file-footprint
-reporting; it does not infer write tools. For each configured write tool,
-`config.run.writeToolPathKeys` supplies the priority order for extracting a path.
+`writeToolNames` (`["writeFile", "edit"]`) and `writeToolPathKeys` (`["path", "file_path"]`) are
+engine-internal defaults, not host knobs (issue #229 retired the `config.run.writeToolNames` /
+`config.run.writeToolPathKeys` leaves — no host ever passed them). They are **not** judge-only: the
+same pair feeds the engine's own ledgers — `rawWritePaths` (the `fileWrites` ledger, issue #388/#711)
+and `buildTimeline` (the timeline rebuilt on resume, `src/loop/resume-manager.js`). The engine does
+not infer write tools from their names. For each of those write tools, the path keys are tried in
+that order to extract a path.
 
 #### Completion, retries, and termination
 
@@ -302,7 +306,9 @@ reporting; it does not infer write tools. For each configured write tool,
   to treat a signature anywhere in the window as a stall, or `false` to disable
   detection. `ERIX_STALL_MODE` can provide the mode unless the option is
   explicitly `false`.
-- `config.run.maxTokenContinuations` defaults to `3`. A response ending with
+- `maxTokenContinuations` is an engine-internal default of `3` (issue #229 retired the
+  `config.run.maxTokenContinuations` leaf: no host ever passed it, so it was an internal default
+  mis-exposed as a knob). A response ending with
   `stopReason === "max_tokens"` can therefore receive up to three continuation
   calls in the same round.
 - `config.run.maxRounds` defaults to `8` and must be a positive safe integer. Normal
