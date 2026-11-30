@@ -145,6 +145,7 @@ export function createRecallAskTool(options = {}) {
           awaitWithAbort: typeof context?.awaitWithAbort === "function" ? context.awaitWithAbort : PASS_THROUGH_AWAIT,
           signal: context?.signal,
           timeoutMs: Number.isFinite(context?.recallTimeoutMs) ? context.recallTimeoutMs : undefined,
+          contextWindowTokens: Number.isFinite(context?.recallContextWindowTokens) ? context.recallContextWindowTokens : undefined,
         },
         { question, folds },
       );

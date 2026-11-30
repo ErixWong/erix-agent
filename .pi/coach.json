@@ -2,7 +2,7 @@
   "goal": "(未登记)",
   "intervalMs": 600000,
   "armed": true,
-  "lastSettledAt": 1796009084579,
+  "lastSettledAt": 1796009385576,
   "nudgeCount": 0,
   "lastVerdict": "BLOCKED",
   "lastAdvice": "工作树干净，`main` 与 `origin/main` 同在 `0a480570`，自述的 3907/3894/0 在 transcript 里有跑测记录，done 各项与提交一一对应，没有半途改动。剩下的四项（`recall_ask` 截断报「不存在」是否修、分层块留不留、有损拆块是否拦、§1.5 前缀 vs 有洞区间）全是等用户拍板的设计取舍，agent 已把证据和倾向都摆出来了，再催只会让它替你决定。",
@@ -12,6 +12,6 @@
     "rpcSpawn": false,
     "lease": false
   },
-  "updatedAt": 1796009084579,
+  "updatedAt": 1796009385576,
   "lastRpcError": null
 }

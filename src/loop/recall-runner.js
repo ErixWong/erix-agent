@@ -67,8 +67,42 @@ export function sha256Hex(slice) {
 }
 
 /**
- * 组装单发回忆请求。`folds` 里每一折只贡献它的**归档正文**（截到 ≤2 KiB 的切片），拼成 user 文本；
+ * 粗略 token 估算（不依赖真实 tokenizer，保守偏少估算 ⇒ 只在"确定装不下"时才截断，
+ * provider 真装不下会报错，按 #996 口径传出去）。规则：
+ *   · CJK 及全角（cp ≥ 0x2E80）：1 token/char
+ *   · ASCII：0.25 token/char
+ *   · 其他（拉丁扩展、希腊、西里尔等）：0.4 token/char
+ * @param {string} text
+ * @returns {number}
+ */
+function estimateTokens(text) {
+  let tokens = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp >= 0x2E80) tokens += 1;
+    else if (cp <= 0x7F) tokens += 0.25;
+    else tokens += 0.4;
+  }
+  return Math.ceil(tokens);
+}
+
+/** 固定的纪律文案（视野提示词）。 */
+const DISCIPLINE_TEXT =
+  "纪律：只许在已装入的可见正文内作答；可见范围外一律说「未装入/可见范围内未见」并说明还需要哪一轮/哪个关键词，禁止断言「不存在」「未出现」。";
+
+/** 固定的 system 提示词。 */
+const RECALL_SYSTEM_PROMPT =
+  "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON。纪律：只许在已装入的可见正文内作答；可见范围外一律说「未装入/可见范围内未见」并说明还需要哪一轮/哪个关键词，禁止断言「不存在」「未出现」。";
+
+/**
+ * 组装单发回忆请求。`folds` 里每一折只贡献它的**归档正文**（完整全文），拼成 user 文本；
  * 未被传进来的折（诱饵）不会出现在请求里。同时按「引擎实际读进请求的那段切片」算指纹。
+ *
+ * fix-261201-01：视野 = 全文（不截断）；RECALL_MAX_EVIDENCE_BYTES 只约束 evidence[] 的证据单元上界。
+ * 宿主声明了 `contextWindowTokens` ⇒ 按它算预算，装不下则截断并明说哪些轮未装入；
+ * 未声明 ⇒ 不截断，provider 装不下会报错（按 #996 口径把失败传出去）。
+ * 典型触发场景：宿主从 1M 窗口模型换到 256k 窗口模型，而归档正文是按 1M 攒的。
+ *
  * 指纹的地址口径（issue #261127-15：**行主键**）：`round_no` + `row_key` + `msg_seq` ——稳定消息地址
  * （定义在 `src/store/message-rows.js` 的 `messageRowPosition`，由调用方从 `store.load()` 的消息上读出
  * 后透传）：消息行取行上的 `seq`、轮载体行取该消息在该行自己 `messages` 里的下标，两者都是行上的
@@ -77,12 +111,15 @@ export function sha256Hex(slice) {
  * 第几次出现）——它们存在的唯一理由是「折进载体后位置会变」，那个前提不再成立。）
  * @param {string} question
  * @param {any[]} folds
+ * @param {{ contextWindowTokens?: number }} [opts]
  * @returns {{ text: string, evidence: Array<{ round_no: number, row_key: string, msg_seq: number, charRange: [number, number], sha256: string, bytes: number }> }}
  */
-export function buildRecallRequest(question, folds) {
+export function buildRecallRequest(question, folds, opts) {
   /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, charRange: [number, number], sha256: string, bytes: number }>} */
   const evidence = [];
-  const parts = [];
+  /** @type {Array<{ body: string, tokens: number, round_no: number, msg_seq: number }>} */
+  const entries = [];
+
   for (const fold of folds ?? []) {
     const body = archivedBody(fold);
     const { slice, bytes } = prefixWithinBytes(body, RECALL_MAX_EVIDENCE_BYTES);
@@ -96,7 +133,6 @@ export function buildRecallRequest(question, folds) {
     // charRange 单位是 UTF-16 下标（`slice` 是 `body` 的前缀）；recall_read 在同一 (round_no, row_key, msg_seq)
     // 定位出的整段正文上按同样的下标切片，两侧口径一致才能比对 sha256。
     const charRange = /** @type {[number, number]} */ ([0, slice.length]);
-    parts.push(body);
     evidence.push({
       round_no,
       row_key,
@@ -105,18 +141,62 @@ export function buildRecallRequest(question, folds) {
       sha256: sha256Hex(slice),
       bytes,
     });
+    entries.push({ body, tokens: estimateTokens(body), round_no, msg_seq });
   }
+
+  // fix-261201-01：视野 = 全文（不截断）；RECALL_MAX_EVIDENCE_BYTES 只约束 evidence[] 的证据单元上界。
+  // 宿主声明了 `contextWindowTokens` ⇒ 按它算预算，装不下则截断并明说哪些轮未装入；
+  // 未声明 ⇒ 不截断，provider 装不下会报错（按 #996 口径把失败传出去）。
+  const contextWindowTokens = opts?.contextWindowTokens;
+
+  /** @type {string[]} */
+  let parts;
+  /** @type {string} */
+  let truncationNotice = "";
+
+  if (contextWindowTokens === undefined || contextWindowTokens === null) {
+    // 未声明窗口：全文发，不截断。
+    parts = entries.map((e) => e.body);
+  } else {
+    // 已声明窗口：算预算，判断装不装得下。
+    // 固定开销 = system + 指令与固定文案 + 问题 + 输出保留
+    const fixedUserText =
+      "问题：\n" + (question ?? "") + "\n\n以下是可回忆的归档正文（每段是一条折的完整原文，只许指不许说）。\n" + DISCIPLINE_TEXT + "\n";
+    const overheadTokens = estimateTokens(RECALL_SYSTEM_PROMPT) + estimateTokens(fixedUserText) + RECALL_MAX_TOKENS;
+    const bodyBudget = contextWindowTokens - overheadTokens;
+
+    // 按折累计 token，装不下的整折丢弃（不拆折）
+    let accumulated = 0;
+    parts = [];
+    /** @type {string[]} */
+    const droppedRounds = [];
+    for (const entry of entries) {
+      // 每折之间用 "\n\n---\n\n" 分隔（约 2 tokens）
+      const separatorCost = parts.length > 0 ? 2 : 0;
+      if (accumulated + separatorCost + entry.tokens > bodyBudget) {
+        droppedRounds.push(`round ${entry.round_no} (msg_seq ${entry.msg_seq})`);
+      } else {
+        accumulated += separatorCost + entry.tokens;
+        parts.push(entry.body);
+      }
+    }
+
+    if (droppedRounds.length > 0) {
+      truncationNotice = "\n[以下内容未装入可见范围：" + droppedRounds.join("、") +
+        "。若答案在其中，请用 recall_read({pattern, fromRound, toRound}) 在全文检索。]\n";
+    }
+  }
+
   const text = [
     "问题：",
     question ?? "",
     "",
     "以下是可回忆的归档正文（每段是一条折的完整原文，只许指不许说）。",
-    "纪律：只许在以上可见正文内作答；可见范围内找不到就回答「可见范围内未见」并说明还需要哪一轮/哪个关键词，禁止断言「不存在」「未出现」。\n",
+    DISCIPLINE_TEXT + "\n",
     parts.join("\n\n---\n\n"),
-    "",
+    truncationNotice,
   ].join("\n");
-  // fix-261201-01：视野 = 全文（不截断）；RECALL_MAX_EVIDENCE_BYTES 只约束 evidence[] 的证据单元上界。
-  // 宿主给的 provider 若因上下文过长而报错，按 #996 的口径把失败传出去，不许静默截断。
+
   return { text, evidence };
 }
 
@@ -159,12 +239,13 @@ export function parseRecallDecision(rawText) {
  *   addUsage: (response: any, round: number | undefined, opts: { trackLatest: boolean, account: string }) => void,
  *   awaitWithAbort: (promise: Promise<any>) => Promise<any>,
  *   timeoutMs?: number,
+ *   contextWindowTokens?: number,
  * }} deps
  * @param {{ question: string, folds: any[] }} input
  * @returns {Promise<any>}
  */
 export async function recallOnce(deps, { question, folds }) {
-  const { recallProviderPort, signal, addUsage, awaitWithAbort, timeoutMs } = deps;
+  const { recallProviderPort, signal, addUsage, awaitWithAbort, timeoutMs, contextWindowTokens } = deps;
 
   // 端口优先，且**没有主 provider 兜底**：不提供 ⇒ 不可用（不抛、不降级）。
   const evaluator = recallProviderPort;
@@ -172,9 +253,9 @@ export async function recallOnce(deps, { question, folds }) {
     return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
   }
 
-  const { text, evidence } = buildRecallRequest(question, folds);
+  const { text, evidence } = buildRecallRequest(question, folds, { contextWindowTokens });
   const request = {
-    system: "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON。纪律：只许在可见正文内作答；可见范围内找不到就回答「可见范围内未见」并说明还需要哪一轮/哪个关键词，禁止断言「不存在」「未出现」。",
+    system: RECALL_SYSTEM_PROMPT,
     messages: [{ role: "user", content: [{ type: "text", text }] }],
     maxTokens: RECALL_MAX_TOKENS,
     temperature: 0,
