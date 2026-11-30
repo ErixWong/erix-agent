@@ -5,7 +5,7 @@ import { createStaticModelConfigProvider } from "../../src/config/static.js";
 import { assemblyPortOptions, createAssemblyPort } from "../../src/assembly.js";
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { RUN_TOOL_LOOP_OPTION_SET } from "../../src/loop/option-normalization.js";
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { assemblyPortContract } from "./assembly-port.js";
 
 function createProvider() {

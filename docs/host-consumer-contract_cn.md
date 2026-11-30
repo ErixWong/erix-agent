@@ -4820,7 +4820,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 是静默损坏」也不成立：`git show f6a8dab` 会**响亮地报错**。所以精确值就写在散文里（"commit f6a8da8"），
 被折轮次的逐字取回是 `recall_read` 的活（issue #896）。退役的 `anchors` 键在每个入口都没了，而三个入口行为不同（实测，issue #261127-19）：
 `context.anchors` 在装配口报一条 `context_unknown_option`、在细粒度那一路静默容忍；策略级
-`anchors`（`createFoldStatisticalStrategy({ anchors })` 或 `compact(…, { anchors })`）**静默忽略**——
+`anchors`（策略工厂选项，或 `compact(…, { anchors })`；机械折叠策略 `createFoldStatisticalStrategy` 已由 261130-02 退役，示例不再点名它）**静默忽略**——
 不报事件也不抛错；而顶层 `runToolLoop({ anchors })` 与其它未知顶层选项一样，由
 `assertRunToolLoopOptionNames` 抛 **TypeError**。
 

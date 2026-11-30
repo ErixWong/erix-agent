@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 
 const toolStep = (index) => ({
   content: [{

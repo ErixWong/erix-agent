@@ -20,7 +20,8 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createOpenAIProvider, runToolLoop, createMemoryTranscriptStore, createFoldStatisticalStrategy } from "../src/index.js";
+import { createOpenAIProvider, runToolLoop, createMemoryTranscriptStore } from "../src/index.js";
+import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 
 /**
  * demo 侧的模型偏好表——**只是本 demo 的口味**，不是仓库规则：

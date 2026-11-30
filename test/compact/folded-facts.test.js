@@ -15,7 +15,8 @@ import test from "node:test";
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
-import { createFoldStatisticalStrategy, FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
+import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../../src/compact/fold-statistical.js";
 import {
   injectFoldSummaryIntoHead,
   pickCoveringFoldAlternative,

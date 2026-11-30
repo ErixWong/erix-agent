@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 // refactor-261201-07 / issue #1027：多重集合差三件套 (addedTextBlockCounts / multisetOfTextBlocks /
 // removeStrategySummaryBlocks) 已随 issue #1027 退役 ⇒ 原 ②-坑② / ②-坑③ 两格同步删除（C 类前提消失）。

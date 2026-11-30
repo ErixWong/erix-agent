@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
 
 function conversationWithImage() {

@@ -50,7 +50,7 @@ import { readFileSync } from "node:fs";
 
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 
 const filler = (count, char) => char.repeat(count);
 

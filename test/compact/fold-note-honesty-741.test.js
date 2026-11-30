@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { normalizeCompactionStats } from "../../src/compact/pipeline.js";
 import { DEFAULT_RECOVERY_HINT, ENGINE_RECOVERY_HINTS } from "../../src/compact/helpers.js";
 import {

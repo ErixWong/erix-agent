@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { runDirect } from "./helpers/run-direct.js";
 import { createFoldLlmStrategy } from "../src/compact/fold-llm.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 
 const SUMMARY_SYSTEM = "你是对话历史压缩器";

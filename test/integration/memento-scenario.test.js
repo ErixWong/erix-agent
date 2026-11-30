@@ -6,7 +6,7 @@ import path from "node:path";
 import { buildCaptureRecoveryHint, buildCaptureStub } from "../../bin/final-guard.js";
 import { createCliTools, wrapExecuteTool } from "../../bin/tools.js";
 import { splitCompactionContext } from "../../bin/config.js";
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { runDirect } from "./../helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { estimateMessageTokens } from "../../src/tokens.js";

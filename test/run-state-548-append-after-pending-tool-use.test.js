@@ -37,7 +37,7 @@ import assert from "node:assert/strict";
 import { appendRunStateToRequestView, renderRunState } from "../src/run-state.js";
 import { validateMessages } from "../src/messages/rounds.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 
 const filler = (count, char) => char.repeat(count);
 const MARKER = "[run state deterministic v1]";

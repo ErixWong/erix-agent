@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { projectTranscriptForDisplay } from "../../bin/display/projection.js";
 import { runDirect } from "./../helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 
 // issue #928：`projectTranscriptForDisplay` 已从 `src/index.js` 公共面摘除（搬到

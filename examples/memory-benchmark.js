@@ -5,10 +5,8 @@
 // 这是发布前 E2E 集合中的确定性检查：不依赖模型是否使用笔记，
 // 但仍读取 relay 配置，确保发布环境的配置入口可用。
 
-import {
-  createFoldStatisticalStrategy,
-  createMemoryTranscriptStore,
-} from "../src/index.js";
+import { createMemoryTranscriptStore } from "../src/index.js";
+import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 import { loadRelayConfig } from "./exec-demo.js";
 
 /** 植入的事实：特意不可猜，便于确认 foldedPayload 保存的是原文。 */

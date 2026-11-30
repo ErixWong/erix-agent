@@ -6157,7 +6157,7 @@ values therefore live **in the prose** ("commit f6a8da8"), and verbatim recovery
 `recall_read`'s job (issue #896). The retired `anchors` key is gone from every entry point, and the three
 of them behave differently (measured, issue #261127-19): `context.anchors` reports one
 `context_unknown_option` on the assembly-port route and is silently tolerated on the fine-grained route;
-a strategy-level `anchors` (`createFoldStatisticalStrategy({ anchors })` or `compact(…, { anchors })`) is
+a strategy-level `anchors` (a strategy factory option, or `compact(…, { anchors })`) is
 **silently ignored** — no event, no throw; and `runToolLoop({ anchors })` at the top level is a **hard
 TypeError** from `assertRunToolLoopOptionNames` like any other unknown top-level option.
 

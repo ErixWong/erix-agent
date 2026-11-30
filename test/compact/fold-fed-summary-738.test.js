@@ -43,7 +43,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { HISTORY_BLOCK_PREFIX } from "../../src/compact/history-block.js";
 import {
   FOLDED_SUMMARY_FED_TEXT_KEY,

@@ -7,7 +7,7 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { KitError } from "../src/providers/errors.js";
 import { computeBudget } from "../src/compact/budget.js";
 import { estimateMessageTokens } from "../src/tokens.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
 import { createModelConfigResolver } from "../src/config/static.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";

@@ -365,7 +365,6 @@ computeBudget({ contextWindowTokens, maxOutputTokens }) => number
 
 ```js
 createSlidingWindowStrategy(options = {})
-createFoldStatisticalStrategy(options = {})
 createFoldLlmStrategy({
   summarizer,
   maxSummaryTokens = 1400, // src/compact/fold-llm.js 的 DEFAULT_SUMMARY_MAX_TOKENS
@@ -373,7 +372,7 @@ createFoldLlmStrategy({
 })
 ```
 
-三者都会分组并移除完整轮次。`fold-statistical` 会记录确定性的工具足迹、折叠存根和有界的产物导航记录。`fold-llm` 使用折叠载荷调用注入的 `summarizer`，并通过 `enforceSize` 确定性地强制摘要大小。两种折叠策略都会保留 `foldedPayload` 以便归档恢复。
+内置策略都会分组并移除完整轮次。`sliding-window` 是预算兜底策略（引擎内部对象形态，不再是可选名字）。`fold-llm`——产品的唯一折叠路径——使用折叠载荷调用注入的 `summarizer`，并通过 `enforceSize` 确定性地强制摘要大小，同时保留 `foldedPayload` 以便归档恢复。**机械折叠策略已退役（261130-02）**：`createFoldStatisticalStrategy` 已从包入口导出面移除，只作为测试夹具存活（`test/helpers/fold-statistical-strategy.js`），产品只走 LLM 折叠。（它原先用到的机械文本零件——`summarizeFoldedPayload`、`formatFoldSummary`、`toolCallInventory`、`buildFoldNavigationRecord`——仍留在 `src`，由 `sliding-window` 与 `fold-llm` 共用。）
 
 当配置的策略仍使请求超出预算时，循环首先回退到保留数为零的滑动窗口，然后使用确定性的安全截断。最终回退会按需裁剪字段、移除图像、清空工具输入并整条删除消息。issue #898 退役了 `protectedMessage` 旋钮与 `compactionStats[].protectedDowngraded`：不再有任何消息例外，而安全层逐条删掉的消息现在全部进 `foldedPayload`，所以它们的原文仍在归档里（也仍可用 `recall_read`（issue #896）逐字取回）。装不下时仍不抛错：安全层交出尽力而为的消息，并通过既有 `compaction` 事件与 CLI stderr 明示 `budgetUnreachable`。
 

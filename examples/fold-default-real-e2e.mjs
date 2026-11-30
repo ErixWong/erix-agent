@@ -86,7 +86,8 @@ import { test } from "node:test";
 
 import { createOpenAIProvider, runToolLoop } from "../src/index.js";
 import { SUMMARIZER_PROMPT_GUIDE } from "../src/compact/fold-llm.js";
-import { FOLD_SUMMARY_MARKER, createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { FOLD_SUMMARY_MARKER } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 import { estimateMessageTokens } from "../src/tokens.js";
 import { assertGateNotRetired, formatSkip, printableEndpoint, resolveRealUpstream } from "./e2e-real-gate.mjs";
 
