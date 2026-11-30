@@ -639,7 +639,8 @@ export function createTerminationManager(ctx) {
     // 所以它天然会漏：把停机 reason 全集穷举一遍，未覆盖的是且仅是 `end_turn` / `no_tool`（`aborted`
     // 结构上不经过本收口点），而这两格上「末轮只出 reasoning ⇒ 终局零正文」与 #467 完全同构。
     // 现在判据自己说话：
-    //   · 被预算/截断掐断的（`FORCED_FINAL_TRUNCATED_REASONS`）→ 沿用 `hasFinalDraft()`，**逐字不变**；
+    //   · 被预算/截断掐断的（`FORCED_FINAL_TRUNCATED_REASONS`）→ 沿用 `hasFinalDraft()`（它的判据
+    //     本身在 #1029 之后多了一条「文本化工具调用不算终稿」，见上面那个函数）；
     //   · 其余 reason（`end_turn` / `no_tool` / `judge_done` / 未来新增的）→ 只看「终稿正文是否为空」。
     // ⇒ 对未来新增的 reason 免疫（不再需要「新增一个 reason 就记得回来贴一条」），且 `judge_done` 的
     //   口径**实际没变**：评审卡是 end_turn 轮的后置调用，那条路上 `hasFinalDraft()` 的后两个条件与

@@ -461,8 +461,9 @@ test("final budget round keeps tools and finishes with text (no max_rounds_cap t
   assert.notEqual(result.termination.reason, "max_rounds_cap");
 });
 
-test("final budget round skips intercept audit (no tools to judge)", async () => {
-  // maxRounds=1 → 唯一一轮即最后一轮：即使审计间隔已到也不调 intercept judge
+test("final budget round skips intercept audit (interval not reached)", async () => {
+  // maxRounds=1 → 唯一一轮即最后一轮：审计间隔（judgeIntervalRound=1）还没到 ⇒ 不调 intercept judge。
+  // ⚠ 旧名字里的「no tools to judge」自 #1029 起不再成立（最后一轮保留工具面），跳过的原因一直是这个计数器。
   const provider = createFakeProvider([
     { content: [{ type: "tool_use", id: "t1", name: "step", input: { n: 1 } }], stopReason: "tool_use" },
     // 循环耗尽预算后 forceFinalIfNeeded 会向主 provider 再要一次强制收尾
