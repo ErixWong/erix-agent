@@ -15,10 +15,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  createFoldStatisticalStrategy,
   createOpenAIProvider,
   runToolLoop,
 } from "../src/index.js";
+import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 import { CLI_TOOLS_SYSTEM_PROMPT, createCliTools } from "../bin/tools.js";
 import { loadRelayConfig } from "./exec-demo.js";
 import { createScriptedUpstream, jsonResponse } from "../fixtures/upstream.mjs";

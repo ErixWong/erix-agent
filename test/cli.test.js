@@ -19,7 +19,7 @@ import {
   CLI_TOOLS_SYSTEM_PROMPT,
 } from "../bin/tools.js";
 import * as notes from "../src/tools/notes.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
 import { createFileNotesStore } from "../src/store/notes.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";

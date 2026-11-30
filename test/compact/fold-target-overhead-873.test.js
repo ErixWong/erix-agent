@@ -24,10 +24,10 @@ import {
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
 import {
   buildFoldNavigationRecord,
-  createFoldStatisticalStrategy,
   formatFoldSummary,
   toolCallInventory,
 } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
 
 // 6 个「user → tool_use → tool_result」轮；总量约 2.9k，预算 4200 ⇒ 目标 ≈ 2730。

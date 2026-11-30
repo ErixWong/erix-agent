@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 import { GROUP_GAP_SUFFIX, renderHistoryLayers } from "../src/compact/history-render.js";
 import { renderInputFromFoldRecords } from "../src/compact/render-input.js";

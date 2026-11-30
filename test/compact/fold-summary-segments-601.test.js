@@ -17,7 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { buildFoldedFacts } from "../../src/compact/fold-summary-journal.js";
 import { foldRowToRenderInput } from "../../src/compact/history-block.js";
 import { renderHistoryLayers } from "../../src/compact/history-render.js";

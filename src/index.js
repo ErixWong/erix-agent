@@ -30,7 +30,6 @@ export {
 } from "./tokens.js";
 export { computeBudget } from "./compact/budget.js";
 export { createSlidingWindowStrategy } from "./compact/sliding-window.js";
-export { createFoldStatisticalStrategy } from "./compact/fold-statistical.js";
 export {
   buildFoldNavigationRecord,
   mergeFoldNavigationRecords,

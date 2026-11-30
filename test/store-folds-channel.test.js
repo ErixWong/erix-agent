@@ -15,7 +15,7 @@ import { createFileTranscriptStore, foldsPath, transcriptPath } from "../src/sto
 import { buildFoldedFacts } from "../src/compact/fold-summary-journal.js";
 import { FOLD_RECORD_COLUMNS, mergeFoldRecords } from "../src/store/folds.js";
 import { toFoldRecord } from "../src/store/fold-record.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 
 // 一段含**工具清单节**的正文：buildFoldedFacts 会把它投影成结构化 `toolCalls`。
 const INVENTORY_TEXT = "TITLE LINE\n工具调用清单（机械摘要，不代表执行成功）：\n- exec ls -la\n- echo hello\n";

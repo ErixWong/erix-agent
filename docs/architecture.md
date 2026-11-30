@@ -518,7 +518,6 @@ The built-in strategies are:
 
 ```js
 createSlidingWindowStrategy(options = {})
-createFoldStatisticalStrategy(options = {})
 createFoldLlmStrategy({
   summarizer,
   maxSummaryTokens = 1400, // DEFAULT_SUMMARY_MAX_TOKENS in src/compact/fold-llm.js
@@ -526,11 +525,7 @@ createFoldLlmStrategy({
 })
 ```
 
-All three group and remove complete rounds. `fold-statistical` records a
-deterministic tool footprint, folded stubs, and bounded artifact navigation
-records. `fold-llm` calls the injected `summarizer` with the folded payload and
-enforces the summary size deterministically with `enforceSize`. Both folding
-strategies retain `foldedPayload` for archival recovery.
+The built-in strategies group and remove complete rounds. `sliding-window` is the budget-fallback strategy (an engine-internal object, not a selectable name). `fold-llm` — the product's only folding path — calls the injected `summarizer` with the folded payload and enforces the summary size deterministically with `enforceSize`, and retains `foldedPayload` for archival recovery. **The mechanical folding strategy is retired (261130-02):** `createFoldStatisticalStrategy` is no longer exported from the package entry and survives only as a test fixture (`test/helpers/fold-statistical-strategy.js`); the product only runs LLM folding. (The mechanical text helpers it used — `summarizeFoldedPayload`, `formatFoldSummary`, `toolCallInventory`, `buildFoldNavigationRecord` — remain in `src` as shared parts used by `sliding-window` and `fold-llm`.)
 
 When a configured strategy still leaves the request over budget, the loop first
 falls back to a zero-keep sliding window and then uses deterministic safe

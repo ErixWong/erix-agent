@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { runDirect } from "./helpers/run-direct.js";
 import { renderConversation } from "../src/reflection/judge.js";
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createDeterministicRunState } from "../src/run-state.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";

@@ -32,9 +32,9 @@ import { groupIntoRounds } from "../../src/messages/rounds.js";
 import { collectTtlFoldStubs, selectFoldedRounds } from "../../src/compact/helpers.js";
 import {
   buildFoldNavigationRecord,
-  createFoldStatisticalStrategy,
   summarizeFoldedPayload,
 } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 
 // 8 组「user → tool_use → tool_result」⇒ 15 轮（`groupIntoRounds` 按消息边界切轮）。
 // 第 2 组（index 1）带着**退役前的旧续接块文本**（当年那一轮被 `roundHoldsContinuityBlock` 跳选），

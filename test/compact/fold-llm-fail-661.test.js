@@ -18,7 +18,8 @@ import test from "node:test";
 
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
 import { KitError } from "../../src/providers/errors.js";
-import { createFoldStatisticalStrategy, FOLD_SUMMARY_MARKER } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
+import { FOLD_SUMMARY_MARKER } from "../../src/compact/fold-statistical.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { runDirect } from "../helpers/run-direct.js";
 

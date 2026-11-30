@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {
   resolveCompactionStrategy,
 } from "../../src/compact/strategy-resolution.js";
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
 
 // issue #261127-12：折叠策略的**名字形态已删除**。`context.strategy` 只接受策略对象；

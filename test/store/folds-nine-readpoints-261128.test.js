@@ -13,7 +13,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { buildFoldedFacts } from "../../src/compact/fold-summary-journal.js";
-import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { mergeFoldRecords } from "../../src/store/folds.js";
 import { toFoldRecord } from "../../src/store/fold-record.js";

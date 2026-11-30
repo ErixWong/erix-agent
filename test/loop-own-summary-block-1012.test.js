@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { CANNOT_FIT_NOTE } from "../src/compact/history-render.js";
 import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
