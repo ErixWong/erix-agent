@@ -222,7 +222,10 @@ test("fix-261201-01-4b 端到端截断：声明 recallContextWindowTokens 且装
   await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 3, toRound: 3 },
-    context: { recallProvider, recallContextWindowTokens: 1500 },
+    // 窗口必须**装得下固定开销 + 最小通知、但装不下正文**（fix-261201-03 之后：连最小通知都
+    // 装不下的窗口会走 overBudget 直接不发请求，那时本格测的就不是「截断通知」了）。
+    // 实测固定开销 = system(249) + 输出保留(1024) + 问题/抬头/纪律(251) ≈ 1524 ⇒ 1600 起才有通知。
+    context: { recallProvider, recallContextWindowTokens: 1600 },
   });
 
   const requestText = JSON.stringify(capturedRequest);

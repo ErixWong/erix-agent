@@ -160,6 +160,11 @@ export function createRecallAskTool(options = {}) {
     }
 
     // 端口存在却仍报不可用（防御分支）：同样回 unavailable，不降级。
+    // 声明窗口装不下最小请求 ⇒ 引擎**没发**请求（`recall-runner` 的 overBudget）。按 invalid 报，
+    // 并把「窗口太小」这个可执行信息带出去——不许降级成空答案。
+    if (result?.refused === true) {
+      return envelope("invalid", typeof result.reason === "string" ? result.reason : "回忆窗口装不下最小请求");
+    }
     if (result?.available === false) {
       return envelope("unavailable", typeof result.reason === "string" ? result.reason : UNAVAILABLE_REASON);
     }

@@ -127,10 +127,19 @@ function lineIdentityHeader(line) {
  * @param {Array<{ round_no: number, row_key: string, msg_seq: number }>} dropped
  * @returns {string}
  */
+export const NOTICE_MAX_LISTED_ROWS = 8;
+
 function truncationNoticeOf(dropped) {
   if (dropped.length === 0) return "";
+  // 列表**有上限**（copilot 复审 PR #1024 阻塞②后半）：被丢行很多时，逐项列出会让**通知本身**
+  // 顶爆窗口 ⇒「丢更多行 ⇒ 通知更长 ⇒ 更装不下」没有尽头。上限 +「另有 N 行」让通知代价对
+  // dropped 单调且**有界**，定点迭代才真的收敛。
+  const listed = dropped.slice(0, NOTICE_MAX_LISTED_ROWS);
+  const rest = dropped.length - listed.length;
+  const restNote = rest > 0 ? `，另有 ${rest} 行未装入（行身份略，可按轮号用 recall_read 检索）` : "";
   return "\n[以下内容未装入可见范围："
-    + dropped.map((l) => `round ${l.round_no} (row_key ${l.row_key}, msg_seq ${l.msg_seq})`).join("、")
+    + listed.map((l) => `round ${l.round_no} (row_key ${l.row_key}, msg_seq ${l.msg_seq})`).join("、")
+    + restNote
     + "。指针只能指上面已装入的行（未装入的行不生成可回验证据）；若答案在其中，只许说「未装入/可见范围内未见」，"
     + "可用 recall_read({pattern, fromRound, toRound}) 在全文检索。]\n";
 }
@@ -193,7 +202,20 @@ export function buildRecallRequest(question, folds, opts) {
     /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */ kept,
     /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */ dropped,
   ) => {
-    const notice = truncationNoticeOf(dropped);
+    // `noticeCompact`：降档到最小形态——不带逐行列表，但**保留轮号区间**（列表有上限之后仍可能装不下）。
+    const droppedRounds = dropped.map((l) => l.round_no).filter((n) => Number.isInteger(n));
+    // 与完整形态同口径（`round N`），单轮不写成 `3–3`：两种形态的措辞要能被同一条断言识别。
+    const compactRange = droppedRounds.length === 0
+      ? "?"
+      : (Math.min(...droppedRounds) === Math.max(...droppedRounds)
+        ? `round ${Math.min(...droppedRounds)}`
+        : `round ${Math.min(...droppedRounds)}–${Math.max(...droppedRounds)}`);
+    const notice = noticeCompact && dropped.length > 0
+      // 降档**必须保住「可按轮号检索」这条可执行性**：只报条数等于把「哪几轮没装入」这个唯一
+      // 可用于构造 `fromRound/toRound` 的信息也删了（copilot 复审阻塞②要求的正是「不只报数量」）。
+      // 所以最小形态给**轮号区间**（几十字节），行身份才略。
+      ? `\n[以下内容未装入可见范围：${compactRange}（共 ${dropped.length} 行，行身份略，逐行列表本身装不下）。指针只能指上面已装入的行；若答案在其中，可用 recall_read({pattern, fromRound, toRound}) 在全文检索。]\n`
+      : truncationNoticeOf(dropped);
     const text = [
       "问题：",
       question ?? "",
@@ -214,6 +236,8 @@ export function buildRecallRequest(question, folds, opts) {
   let kept = lines;
   /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */
   let dropped = [];
+
+  let noticeCompact = false;
 
   if (contextWindowTokens !== undefined && contextWindowTokens !== null) {
     // 固定开销 = system + （问题 + 抬头 + 纪律） + 输出保留。
@@ -265,11 +289,27 @@ export function buildRecallRequest(question, folds, opts) {
       if (stable) break;
     }
 
-    // 安全网：逐件向上取整会留下余量、窗口极小时也会整体超 ⇒ 拿最终全文再核一次，超预算就丢最后一段。
-    while (kept.length > 0
-      && estimateTokens(RECALL_SYSTEM_PROMPT) + estimateTokens(assemble(kept, dropped).text)
-        + RECALL_MAX_TOKENS > contextWindowTokens) {
+    // 安全网（copilot 复审 PR #1024 阻塞②）：**不再以 `kept.length > 0` 为条件**——把行全丢光
+    // 之后**通知自己**仍可能顶爆窗口。逐级降档：① 还有行 ⇒ 再丢一行；② 行丢光了 ⇒ 通知降到
+    // 最小形态（不带逐行列表）；③ 连最小通知都装不下 ⇒ **不发**（返回 overBudget，由调用方明说
+    // 「声明的窗口连指令都放不下」），绝不发出超预算请求。
+    const totalTokens = () => estimateTokens(RECALL_SYSTEM_PROMPT)
+      + estimateTokens(assemble(kept, dropped).text)
+      + RECALL_MAX_TOKENS;
+    while (totalTokens() > contextWindowTokens && kept.length > 0) {
       dropped = [...dropped, /** @type {any} */ (kept.pop())];
+    }
+    if (totalTokens() > contextWindowTokens && dropped.length > 0) {
+      noticeCompact = true;
+      if (totalTokens() > contextWindowTokens) {
+        return {
+          text: "",
+          notice: "",
+          lines: [],
+          dropped,
+          overBudget: { contextWindowTokens, requiredTokens: totalTokens() },
+        };
+      }
     }
   }
 
@@ -438,7 +478,18 @@ export async function recallOnce(deps, { question, folds }) {
     return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
   }
 
-  const { text, lines, dropped } = buildRecallRequest(question, folds, { contextWindowTokens });
+  const built = buildRecallRequest(question, folds, { contextWindowTokens });
+  const { text, lines, dropped } = built;
+  // 声明窗口连「指令 + 最小通知 + 输出保留」都放不下 ⇒ **不发请求**（copilot 复审 PR #1024
+  // 阻塞②的收尾：不许发出超预算请求，也不许把空正文发给 provider 让它去猜）。
+  if (built.overBudget !== undefined) {
+    return {
+      available: true,
+      refused: true,
+      reason: `声明的回忆窗口 ${built.overBudget.contextWindowTokens} token 装不下最小请求`
+        + `（指令 + 未装入通知 + 输出保留需要 ${built.overBudget.requiredTokens} token）⇒ 未发出请求`,
+    };
+  }
   const request = {
     system: RECALL_SYSTEM_PROMPT,
     messages: [{ role: "user", content: [{ type: "text", text }] }],

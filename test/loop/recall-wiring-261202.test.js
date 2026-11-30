@@ -112,7 +112,9 @@ test("fix-261201-02-1 端到端：宿主经 config.folding.context.recallContext
     tools: definitions,
     executeTool,
     capabilities: { ports: { recallProvider: recall.provider } },
-    config: { folding: { context: { recallContextWindowTokens: 1000 } }, run: { maxRounds: 4 } },
+    // 窗口必须**装得下固定开销 + 最小通知、但装不下正文**：1600 是实测下界（固定开销 ≈1524）；
+    // 更小的窗口（如 1000）走「连最小请求都装不下 ⇒ 不发请求」那条路，见判据 1b。
+    config: { folding: { context: { recallContextWindowTokens: 1600 } }, run: { maxRounds: 4 } },
   });
 
   assert.ok(recall.state.calls >= 1, "recall provider 必须被调用");
@@ -404,4 +406,24 @@ test("fix-261201-03-7 装配口路线：policy.config.folding.context.recallCont
   );
   const identity = /\[行身份 round_no=1 row_key=[^ ]+ msg_seq=/u.exec(sent);
   assert.ok(identity, `视野里每段必须前置行身份（指针靠它），实得前 300 字：${sent.slice(0, 300)}`);
+});
+
+// ─── 判据 1b：窗口连最小请求都装不下 ⇒ **不发请求**（超预算请求一律不发）──
+test("fix-261201-03-判据1b 声明窗口连最小请求都装不下 ⇒ 不向 provider 发请求", async () => {
+  const rows = makeLedgerRows(10000);
+  const { definitions, executeTool: recallAskExecute } = createRecallAskTool({ readLedgerRows: () => rows });
+  const recall = makeRecallProvider();
+  const main = makeModelProvider({ question: "q", fromRound: 1, toRound: 1 });
+  const executeTool = async (/** @type {any} */ opts) => (
+    opts.name === "recall_ask" ? recallAskExecute(opts) : "ok"
+  );
+  await runToolLoop({
+    provider: main.provider,
+    tools: definitions,
+    executeTool,
+    capabilities: { ports: { recallProvider: recall.provider } },
+    // 1000 < 固定开销（system + 输出保留 + 问题/抬头/纪律 ≈1524）⇒ 连最小通知都放不下。
+    config: { folding: { context: { recallContextWindowTokens: 1000 } }, run: { maxRounds: 4 } },
+  });
+  assert.equal(recall.state.calls, 0, "装不下最小请求时**不许**向 provider 发请求（超预算请求一律不发）");
 });

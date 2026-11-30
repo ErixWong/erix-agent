@@ -13,6 +13,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createRecallAskTool } from "../../src/tools/recall-ask.js";
+import { buildRecallRequest } from "../../src/loop/recall-runner.js";
 import { createBuiltinRecallTools } from "../../src/tools/recall.js";
 import { RECALL_MAX_EVIDENCE_BYTES, RECALL_MAX_TOKENS, RECALL_SYSTEM_PROMPT, sha256Hex, estimateTokens, prefixWithinBytes } from "../../src/loop/recall-runner.js";
 import { MSG_SEQ_CARRIER_BASE } from "../../src/store/message-rows.js";
@@ -795,5 +796,34 @@ test("fix-261201-03-判据5 截断通知含 row_key 且通知本身计入预算"
   assert.ok(
     tightTotal <= tightWindow,
     `含通知的总估算 ${tightTotal} 必须 ≤ 窗口 ${tightWindow}（通知不计入预算时这条会红）`,
+  );
+});
+
+// ─── fix-261201-03 判据 6：通知列表**有上限**，超出的写「另有 N 行」─────────────
+//
+// 为什么值得钉：被丢行很多时，逐项列出会让**通知本身**顶爆窗口，于是「丢更多行 ⇒ 通知更长 ⇒
+// 更装不下」没有尽头。有上限之后，通知代价对 dropped 单调且有界 ⇒ 定点迭代真收敛。
+//
+// 可判别面不是「最终总估算 ≤ 窗口」（那条即使不设上限也成立——超了就降档到 compact），而是
+// **降档前还能保住多少可执行信息**：有上限时，前 8 行仍逐行给出行身份（模型能精确点回原文），
+// 其余写「另有 N 行」；不设上限则整条列表装不下 ⇒ 直接降档到 compact（只给轮号区间，行身份全丢）。
+test("fix-261201-03-判据6 通知列表有上限：前 8 行仍给行身份，其余写「另有 N 行」", () => {
+  const folds = Array.from({ length: 30 }, (_, i) => ({
+    round_no: i + 1,
+    row_key: `k${i}`,
+    msg_seq: 0,
+    text: "巨".repeat(400),
+  }));
+  // 窗口 2000：正文一行都装不下，但**带上限的通知**装得下（不设上限则整条列表装不下 ⇒ 降档）。
+  const built = buildRecallRequest("q", folds, { contextWindowTokens: 2000 });
+  assert.equal(built.lines.length, 0, "前提：这个窗口下一行正文都装不下");
+  assert.equal(built.dropped.length, 30);
+  assert.ok(
+    built.notice.includes("row_key k0"),
+    `上限内必须逐行给出行身份（模型靠它精确点回原文），实得通知：${built.notice.slice(0, 200)}`,
+  );
+  assert.ok(
+    built.notice.includes("另有 22 行未装入"),
+    `超出上限的必须写「另有 N 行」（30 − 8 = 22），实得：${built.notice.slice(0, 200)}`,
   );
 });
