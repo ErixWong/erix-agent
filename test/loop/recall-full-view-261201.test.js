@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 
 import {
   buildRecallRequest,
+  evidenceRefForPointer,
   recallOnce,
   sha256Hex,
   RECALL_MAX_EVIDENCE_BYTES,
@@ -41,23 +42,40 @@ test("fix-261201-01-1 全文视野：事实放在第 3000 字节之后 ⇒ build
   assert.ok(text.includes(MARKER), `text 必须包含第 2048 字节之后的事实（marker 在 byte ${prefixBytes} 起）`);
 });
 
-// ─── 判据 2：证据单元不变 ──────────────────────────────────────────────────────
-test("fix-261201-01-2 证据单元不变：bytes ≤ 2048、charRange 仍按 slice 算、sha256 是切片的 sha", () => {
+// ─── 判据 2（fix-261201-03 重写）：ref **不再**按行预生成 ────────────────
+//
+// 这一格原来断言「视野是全文，但 evidence 仍是每行前 2 KiB 的切片」。copilot 复审
+// PR #1024 指出那正是阻塞：模型能指到 2 KiB 之后，而 ref 只覆盖前缀 ⇒ 指针所指的内容
+// **根本没被核验**。所以旧断言钉的是一个**错的契约**，随实现一起换掉：
+//   · `buildRecallRequest` 不再返回 `evidence`（没有「按行预生成的 ref」这种东西）；
+//   · 它返回 `lines`（本次装入的行，带正文长度——指针的 charRange 上界）与 `dropped`；
+//   · ref 改由 `evidenceRefForPointer` 按**指针区间**生成（判据见 recall-ask-896c 的 03 系列）。
+test("fix-261201-03-判据2 行驱动 ref 已删：请求只给行身份与正文长度，ref 由指针生成", () => {
   const prefix = "前".repeat(1001); // 3003 bytes
   const MARKER = "TAIL_FACT_KV9_IS_OWNER7";
   const body = prefix + MARKER;
 
-  const { evidence } = buildRecallRequest("q", [
+  const built = buildRecallRequest("q", [
     { round_no: 5, row_key: "r5", msg_seq: 0, text: body },
   ]);
 
-  const ev = evidence[0];
-  assert.ok(ev.bytes <= RECALL_MAX_EVIDENCE_BYTES, `evidence bytes=${ev.bytes} 必须 ≤ ${RECALL_MAX_EVIDENCE_BYTES}`);
-  assert.ok(ev.charRange[1] < body.length, `charRange[1]=${ev.charRange[1]} 必须 < 全文长度 ${body.length}`);
-  const slice = body.slice(ev.charRange[0], ev.charRange[1]);
-  assert.equal(ev.sha256, sha256Hex(slice), "sha256 必须等于切片的 sha");
-  assert.notEqual(ev.sha256, sha256Hex(body), "sha256 不许等于全文的 sha");
-  assert.equal(ev.bytes, Buffer.byteLength(slice, "utf8"));
+  // 1) 旧的按行预生成 ref 必须**不存在**（存在即回退到「指针不可核验」那个阻塞）。
+  assert.equal(built.evidence, undefined, "不许再有按行预生成的 evidence（指针可指到它覆盖不到的地方）");
+  // 2) 装入的行带齐三件身份 + 正文长度（指针要能给出上界内的 charRange）。
+  assert.equal(built.lines.length, 1);
+  assert.deepEqual(
+    { round_no: built.lines[0].round_no, row_key: built.lines[0].row_key, msg_seq: built.lines[0].msg_seq },
+    { round_no: 5, row_key: "r5", msg_seq: 0 },
+  );
+  assert.equal(built.lines[0].body, body, "装入的行必须是**全文**（视野=全文）");
+  // 3) 指针能指到第 3000 字节之后：以该区间生成的 ref 的 sha 必须等于**那一段**的 sha。
+  const ref = evidenceRefForPointer(
+    { round: 5, row_key: "r5", msg_seq: 0, charRange: [body.length - MARKER.length, body.length] },
+    built.lines,
+  );
+  assert.notEqual(ref.ref, null, `指针必须能生成 ref，实得作废原因：${ref.reason}`);
+  assert.equal(ref.ref.sha256, sha256Hex(MARKER), "ref 的 sha 必须是指针所指那段的 sha");
+  assert.ok(ref.ref.bytes <= RECALL_MAX_EVIDENCE_BYTES);
 });
 
 // ─── 判据 3a：请求正文含纪律的具体措辞 ─────────────────────────────────────────

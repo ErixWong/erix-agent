@@ -18,7 +18,23 @@ import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { foldMessageRows } from "../../src/store/message-rows.js";
-import { buildRecallRequest } from "../../src/loop/recall-runner.js";
+import { buildRecallRequest, evidenceRefForPointer, prefixWithinBytes, RECALL_MAX_EVIDENCE_BYTES } from "../../src/loop/recall-runner.js";
+
+/**
+ * fix-261201-03（copilot 复审 PR #1024 阻塞①）：ref 改由**指针驱动**生成，且切片必须 ≤ 2048 字节。
+ * 所以夹具不能再说“指全文”就算数：先把指针区间收到上限内（按字节取前缀），再拿引擎产出的 ref。
+ * 返回 ref 与它实际盖住的那段原文（调用方逐字比对要用同一段）。
+ * @param {{ round_no: number, row_key: string, msg_seq: number, text: string }} unit
+ */
+function refForUnit(unit) {
+  const { slice } = prefixWithinBytes(unit.text, RECALL_MAX_EVIDENCE_BYTES);
+  const { ref, reason } = evidenceRefForPointer(
+    { round: unit.round_no, row_key: unit.row_key, msg_seq: unit.msg_seq, charRange: [0, slice.length] },
+    [{ round_no: unit.round_no, row_key: unit.row_key, msg_seq: unit.msg_seq, body: unit.text }],
+  );
+  assert.ok(ref, `夹具指针必须合法（实际作废原因：${reason}）`);
+  return { ref, slice };
+}
 import { createBuiltinRecallTools, collectRoundMessagesInRange } from "../../src/tools/recall.js";
 
 const WRITE_FILE_TOOL = {
@@ -140,12 +156,11 @@ test("#261127-15-1b 真 store 账本（load 已折成载体行）取出的地址
 
   const readLedgerRows = async () => store.load(runId);
   const { executeTool } = createBuiltinRecallTools({ readLedgerRows });
-  const ref = buildRecallRequest("q", [{
-    round_no: target.round_no, row_key: target.row_key, msg_seq: target.msg_seq, text: target.text,
-  }]).evidence[0];
+  // fix-261201-03：指针区间按 2048 字节上限收齐（超过就不指），回验逐字比对的是那一段。
+  const { ref, slice } = refForUnit(target);
   const before = JSON.parse(await executeTool({ name: "recall_read", input: { evidenceRef: ref } }));
   assert.equal(before.status, "found", `真机地址必须回账本 found（实得 ${before.status}：${before.reason ?? ""}）`);
-  assert.equal(before.text, target.text, "必须逐字等于账本原文");
+  assert.equal(before.text, slice, "必须逐字等于账本原文（指针所指的这段）");
 
   // 同轮**再落一条消息行**（真写侧形状：kind:"message" + 新的轮内 seq）：既有地址不许被顶位。
   const roundNo = target.round_no;
@@ -215,10 +230,8 @@ test("#261127-15-7 同轮两条 control-slot 行（各带 messages[0]）⇒ 地�
   // 端到端：拿第一条的地址回验必须取回它自己的正文，不是另一条。
   const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => rows });
   const first = units[0];
-  const { evidence } = buildRecallRequest("q", [{
-    round_no: first.round_no, row_key: first.row_key, msg_seq: first.msg_seq, text: first.text,
-  }]);
-  const out = JSON.parse(await executeTool({ name: "recall_read", input: { evidenceRef: evidence[0] } }));
+  const { ref: firstRef, slice: firstSlice } = refForUnit(first);
+  const out = JSON.parse(await executeTool({ name: "recall_read", input: { evidenceRef: firstRef } }));
   assert.equal(out.status, "found");
-  assert.equal(out.text, first.text, "必须取回它自己那一行的正文（不是同轮另一条 control slot 的）");
+  assert.equal(out.text, firstSlice, "必须取回它自己那一行的正文（不是同轮另一条 control slot 的）");
 });

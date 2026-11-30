@@ -269,20 +269,29 @@ test("fix-261201-02-变异1 无接线时不截断：直接 executeTool 不带 re
     return "ok";
   };
 
+  const recall = makeRecallProvider({ answer: "x" });
   await runToolLoop({
     provider: main.provider,
     tools: definitions,
     executeTool,
-    capabilities: { ports: { recallProvider: (/** @type {any} */ req) => Promise.resolve({
-      content: [{ type: "text", text: '{"answer":"x","pointers":[],"uncertain":false}' }],
-      usage: {},
-    }) } },
+    capabilities: { ports: { recallProvider: recall.provider } },
     config: { folding: { context: { recallContextWindowTokens: 1000 } }, run: { maxRounds: 4 } },
   });
 
   // 变异后 context 里 recallContextWindowTokens 被删 ⇒ recall-ask.js 的 Number.isFinite 走默认
-  // ⇒ 不截断 ⇒ 请求里没有「未装入」
-  // 注意：此处 executeTool 已手动删了键，所以 recall-ask 收到的 context 里没有该值
+  // ⇒ 不截断 ⇒ 交给 recall provider 的请求是**全文**，没有「未装入」。
+  // fix-261201-03 补真断言：原格只有注释、没有任何 assert（= 空测试，怎么变异都绿）。
+  // 现在断言捕获请求里的具体字段：装入了哪一行、有没有截断通知、正文是不是全文。
+  assert.equal(recall.state.calls, 1, "recall provider 必须被调用一次");
+  const request = recall.state.lastRequest;
+  assert.ok(request && Array.isArray(request.messages), "必须捕获到 recall 请求（provider 请求形如 {system, messages}）");
+  const sent = String(request.messages[0].content[0].text ?? "");
+  assert.ok(!sent.includes("[以下内容未装入"), `未声明窗口时不应有截断通知，实得：${sent.slice(-200)}`);
+  assert.ok(sent.includes("[行身份 round_no=1"), `未声明窗口时仍应给出行身份，实得前 200 字：${sent.slice(0, 200)}`);
+  assert.ok(
+    sent.includes("巨".repeat(1000)),
+    "未声明窗口 ⇒ 全文发出（10000 个 CJK 字符的正文必须原样在里面，不做 2 KiB 截断）",
+  );
 });
 
 test("fix-261201-02-变异2 无接线时不超时：executeTool 不带 recallTimeoutMs ⇒ 正常返回", async () => {
@@ -319,4 +328,80 @@ test("fix-261201-02-变异2 无接线时不超时：executeTool 不带 recallTim
   assert.equal(toolResults.length, 1);
   const parsed = JSON.parse(toolResults[0]);
   assert.notEqual(parsed.status, "timeout", "变异（删接线）后不应超时，应正常返回");
+});
+
+// ─── fix-261201-03 判据 7：装配口路线的 recallContextWindowTokens 也到达子调用 ─────
+// 上面每一格都走直连路线（顶层 provider/tools/executeTool + config.folding.context）。
+// 这一格走装配口：旋钮声明在 `policy.config.folding.context.recallContextWindowTokens`，
+// recallProvider 声明在 `policy.capabilities.ports.recallProvider`，调用级**不给** config
+// （装配口的合并规则是「调用级 config 整棵覆盖 policy.config」，给了就把 policy 那棵换掉）。
+// 变异：删 orchestrator 里 baseToolContext 的 recallContextWindowTokens 接线行 ⇒ context 里没有
+// 该键 ⇒ 不截断 ⇒ 「未装入」断言红。
+
+test("fix-261201-03-7 装配口路线：policy.config.folding.context.recallContextWindowTokens ⇒ 同样到达子调用", async () => {
+  // 两行：第 1 行 600 个 CJK（≈600 token，装得下）⇒ 必须带着**行身份**进入视野；
+  // 第 2 行 10000 个 CJK（≈10000 token）⇒ 装不下，必须出现在「未装入」通知里。
+  // 只有宿主声明的 1000 token 窗口真的到达了子调用，才会同时出现这两件事。
+  const rows = [
+    {
+      kind: "round",
+      round: 1,
+      roundKey: "wiring:round:1",
+      messages: [
+        { role: "user", content: `甲事实：${"甲".repeat(290)}` },
+        { role: "user", content: "乙" .repeat(10000) },
+      ],
+    },
+  ];
+  const { readLedgerRows } = { readLedgerRows: () => rows };
+  const { definitions, executeTool: recallAskExecute } = createRecallAskTool({ readLedgerRows });
+  const recall = makeRecallProvider();
+  const main = makeModelProvider({ question: "q", fromRound: 1, toRound: 1 });
+
+  const port = {
+    modelConfig: {
+      resolve: () => ({ provider: main.provider, model: "test-model", maxTokens: 1024 }),
+    },
+    provider: main.provider,
+    tools: {
+      definitions,
+      // 两种调用约定都吃：结构化 ToolExecutor `(name, input, context)` 与请求对象 `(request)`。
+      executeTool: async (.../** @type {any[]} */ args) => {
+        const req = typeof args[0] === "string" ? { name: args[0], input: args[1], context: args[2] } : args[0];
+        if (req?.name === "recall_ask") return recallAskExecute(req);
+        return `工具不存在：${String(req?.name)}`;
+      },
+    },
+    session: { id: "assembly-recall-probe" },
+    policy: {
+      // 3000 = 够装下第 1 行（≈310 token）但装不下第 2 行（≈10000 token）；
+      // 子调用还要预留输出 1024（RECALL_MAX_TOKENS），所以 1000 这种窗口会一行都装不下。
+      config: {
+        folding: { context: { recallContextWindowTokens: 3000 } },
+        run: { maxRounds: 4 },
+        input: { wrapup: false },
+      },
+      capabilities: { ports: { recallProvider: recall.provider } },
+    },
+  };
+
+  const result = await runToolLoop({ assemblyPort: port });
+
+  assert.ok(recall.state.calls >= 1, "装配口路线下 recall provider 必须被调用");
+  assert.ok(result, "装配口路线必须跑完一轮循环");
+  const sent = String(recall.state.lastRequest.messages[0].content[0].text ?? "");
+  assert.ok(
+    sent.includes("[以下内容未装入"),
+    `装配口声明的窗口必须让子调用被截断并附通知，实得尾部 300 字：${sent.slice(-300)}`,
+  );
+  assert.ok(
+    sent.includes("甲事实："),
+    `装得下的那一行必须整行进视野，实得前 300 字：${sent.slice(0, 300)}`,
+  );
+  assert.ok(
+    !sent.includes("乙".repeat(400)),
+    "装不下的那一行必须整行不装入（不许截半行）",
+  );
+  const identity = /\[行身份 round_no=1 row_key=[^ ]+ msg_seq=/u.exec(sent);
+  assert.ok(identity, `视野里每段必须前置行身份（指针靠它），实得前 300 字：${sent.slice(0, 300)}`);
 });

@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 
 import { createRecallAskTool } from "../../src/tools/recall-ask.js";
 import { createBuiltinRecallTools } from "../../src/tools/recall.js";
-import { RECALL_MAX_EVIDENCE_BYTES, sha256Hex } from "../../src/loop/recall-runner.js";
+import { RECALL_MAX_EVIDENCE_BYTES, RECALL_MAX_TOKENS, RECALL_SYSTEM_PROMPT, sha256Hex, estimateTokens, prefixWithinBytes } from "../../src/loop/recall-runner.js";
 import { MSG_SEQ_CARRIER_BASE } from "../../src/store/message-rows.js";
 import { runDirect } from "../helpers/run-direct.js";
 
@@ -37,7 +37,22 @@ function makeLedger() {
   return { rows, readLedgerRows: () => rows };
 }
 
-/** 假回忆 provider：记调用次数、抓最后一次请求、返回可解析 JSON。 */
+/**
+ * `makeLedger()` 区间 1–2 的**行身份指针**（照 makeLedger 的行主键写死）：假模型「照指令指」。
+ * fix-261201-03：ref 由指针生成 ⇒ 想让格子拿到证据，就得给指针。
+ */
+function ledgerPointers() {
+  return [
+    { round: 1, row_key: "msg-row:1:0", msg_seq: 0, charRange: [0, R1_TEXT.length] },
+    { round: 2, row_key: "run-ask:round:2", msg_seq: MSG_SEQ_CARRIER_BASE, charRange: [0, R2_TEXT.length] },
+  ];
+}
+
+/** 假回忆 provider：记调用次数、抓最后一次请求、返回可解析 JSON。
+ * 不传 `payload` ⇒ 扮演一个**照指令办事的模型**：从请求正文里读每段的行身份头，逐段回一条指针
+ * （fix-261201-03：ref 是指针驱动的，没指针就没 ref；默认行为必须给指针，否则旧格子拿不到证据）。
+ * 指针区间收在 2048 字节的回验上限内（照纪律文案办事）。
+ */
 function makeRecallProvider(payload) {
   /** @type {{calls:number, lastRequest:any}} */
   const state = { calls: 0, lastRequest: null };
@@ -46,13 +61,53 @@ function makeRecallProvider(payload) {
     state.lastRequest = request;
     const text = typeof payload === "string"
       ? payload
-      : JSON.stringify(payload ?? { answer: "RECALL_ANSWER", pointers: [], uncertain: false });
+      : JSON.stringify(payload ?? {
+        answer: "RECALL_ANSWER",
+        pointers: pointersFromRequest(requestTextOf(request)),
+        uncertain: false,
+      });
     return Promise.resolve({
       content: [{ type: "text", text }],
       usage: { input_tokens: 9, output_tokens: 3 },
     });
   };
   return { provider, state };
+}
+
+/** 取请求的 user 正文文本（假 provider 要像模型一样“读得懂行身份”）。 */
+function requestTextOf(/** @type {any} */ request) {
+  const block = request?.messages?.[0]?.content?.[0];
+  return typeof block?.text === "string" ? block.text : "";
+}
+
+/**
+ * 从回忆请求正文里把每段的**行身份头**与紧随其后的正文读出来，逐段回一条指针。
+ * 区间上界：按 UTF-8 字节裁到 2048 以内（超了引擎会把指针作废）。
+ * @param {string} requestText
+ */
+function pointersFromRequest(requestText) {
+  const HEADER = /\[行身份 round_no=(\d+) row_key=(\S+) msg_seq=(-?\d+) 正文长度=(\d+) 字符\]\n/g;
+  /** @type {any[]} */
+  const pointers = [];
+  /** @type {RegExpExecArray|null} */
+  let match = HEADER.exec(requestText);
+  while (match !== null) {
+    const bodyStart = match.index + match[0].length;
+    const sepAt = requestText.indexOf("\n\n---\n\n", bodyStart);
+    const rawBody = requestText.slice(bodyStart, sepAt === -1 ? requestText.length : sepAt);
+    // 段首已标注**正文长度** ⇒ 假模型照它裁（最后一段后面还跟着换行/通知，不照长度裁就会越界）。
+    const declared = Number(match[4]);
+    const body = rawBody.slice(0, Number.isFinite(declared) ? declared : rawBody.length);
+    const { slice } = prefixWithinBytes(body, RECALL_MAX_EVIDENCE_BYTES);
+    pointers.push({
+      round: Number(match[1]),
+      row_key: match[2],
+      msg_seq: Number(match[3]),
+      charRange: [0, slice.length],
+    });
+    match = HEADER.exec(requestText);
+  }
+  return pointers;
 }
 
 /**
@@ -99,7 +154,8 @@ test("#896A-2 可达性：真经 orchestrator，recall_ask 从工具上下文拿
     readLedgerRows,
     recordEvidence: (/** @type {any} */ e) => evidenceSink.push(e),
   });
-  const recall = makeRecallProvider({ answer: "RECALL_ANSWER", pointers: [], uncertain: false });
+  // fix-261201-03：ref 由指针生成 ⇒ 这里给两行的行身份指针，才拿得到「每行一片证据」。
+  const recall = makeRecallProvider({ answer: "RECALL_ANSWER", pointers: ledgerPointers(), uncertain: false });
   const main = makeModelProvider({ name: "recall_ask", question: "折叠里写过什么", fromRound: 1, toRound: 2 });
 
   /** @type {string[]} */
@@ -386,13 +442,20 @@ function makeWideLedger(count) {
   return { rows, readLedgerRows: () => rows };
 }
 
-/** 造 pointers（parseRecallDecision 要求 charRange 必须是数组）：每个给定轮一条。 */
+/**
+ * 造 pointers：每个给定轮一条，指向那一轮的消息行（行主键与 `makeWideLedger` 一致：
+ * `row_key = "msg-row:r:0"`（20 行共用同一个字面量）、`msg_seq = 0`）。
+ * fix-261201-03：旧形状 `{round, messageIndex, charRange}` 定不到行 ⇒ 一律作废，这里改给行身份三元组。
+ */
 function pointersFor(rounds) {
-  return rounds.map((round) => ({ round, messageIndex: 0, charRange: [0, 4] }));
+  return rounds.map((round) => ({ round, row_key: "msg-row:r:0", msg_seq: 0, charRange: [0, 4] }));
 }
 
 // ─── 格 12（refs 收窄 + 落账不受影响）：20 片、pointers 指 2 片 ───────────────────
-test("#261127-13-1 refs 收窄：20 片切片、pointers 指其中 2 片 ⇒ 返回只 2 条、evidenceCount=20；recordEvidence 仍收 20 条", async () => {
+// fix-261201-03（copilot 复审 PR #1024 阻塞①）：旧版"20 行各预生成一条 ref ⇒ evidenceCount=20、落账 20"
+// 已不成立——ref 只由指针生成 ⇒ 20 行里只有被指过的 2 行有 ref。本格判据不变：给模型的面不被撑大，
+// 而落账拿到的是 ≤5 上限前的全部生成量。数字跟着新契约走（判据本身一格没删）。
+test("#261127-13-1 refs 只来自指针：20 行切片、pointers 指其中 2 行 ⇒ 返回只 2 条、evidenceCount=2；recordEvidence 收到全部 2 条", async () => {
   const { readLedgerRows } = makeWideLedger(20);
   /** @type {any[]} */
   const sink = [];
@@ -404,15 +467,16 @@ test("#261127-13-1 refs 收窄：20 片切片、pointers 指其中 2 片 ⇒ 返
     context: { recallProvider: recall.provider },
   }));
   assert.equal(out.status, "found");
-  assert.equal(out.evidenceRefs.length, 2, "pointers 只指 2 轮 ⇒ 返回只留 round 重叠的那 2 条（≤5）");
+  assert.equal(out.evidenceRefs.length, 2, "pointers 只指 2 行 ⇒ 只有那两行有 ref（不再把 20 行全倒给模型）");
   assert.deepEqual([...out.evidenceRefs.map((/** @type {any} */ r) => r.round_no)].sort((a, b) => a - b), [3, 7],
-    "留下的必须是 pointers 指过的那两轮");
-  assert.equal(out.evidenceCount, 20, "evidenceCount = 台账里的指纹总数");
-  assert.equal(sink.length, 20, "落账不受收窄影响：recordEvidence 收到全部 20 条，一条不少");
+    "留下的必须是 pointers 指过的那两行");
+  assert.equal(out.evidenceCount, 2, "evidenceCount = 本次生成的 ref 总数（指针驱动 ⇒ 与指针同量，不再是行数）");
+  assert.equal(sink.length, 2, "落账拿到的是 ≤5 上限前的全部生成 ref（一条不少）");
 });
 
-// ─── 格 13（无 pointers）：取前 3 条，总数照报 ────────────────────────────
-test("#261127-13-2 无 pointers ⇒ 返回前 3 条，evidenceCount 仍是总数 20", async () => {
+// 旧版无 pointers 时"取前 3 条"充数；fix-261201-03 后那些 ref 与答案无关（不是指针指的那段），
+// 不再生成——本格改钉这个新口径（判据没删，只是跟着契约换了方向）。
+test("#261127-13-2 无 pointers ⇒ 返回 0 条（不取前 3 充数）、evidenceCount=0、answerUnbacked=true", async () => {
   const { readLedgerRows } = makeWideLedger(20);
   const recall = makeRecallProvider({ answer: "WIDE_ANSWER", pointers: [], uncertain: false });
   const { executeTool } = createRecallAskTool({ readLedgerRows });
@@ -421,13 +485,13 @@ test("#261127-13-2 无 pointers ⇒ 返回前 3 条，evidenceCount 仍是总数
     input: { question: "q", fromRound: 1, toRound: 20 },
     context: { recallProvider: recall.provider },
   }));
-  assert.equal(out.evidenceRefs.length, 3, "无 pointers ⇒ 前 3 条");
-  assert.deepEqual(out.evidenceRefs.map((/** @type {any} */ r) => r.round_no), [1, 2, 3], "取的是台账顺序的前 3 轮");
-  assert.equal(out.evidenceCount, 20, "refs 被截过 ⇒ 总数由 evidenceCount 告知");
+  assert.equal(out.evidenceRefs.length, 0, "无 pointers ⇒ 没有任何一段被指过 ⇒ 不生成 ref（不用无关切片充数）");
+  assert.equal(out.evidenceCount, 0, "总数同步为 0");
+  assert.equal(out.answerUnbacked, true, "没指针 ⇒ 账本上核不动（引擎说得出）");
+  assert.deepEqual(out.pointerRejections, [], "没指针也就没有作废的指针");
 });
-
 // ─── 格 14（上限 5）：pointers 命中 8 片 ⇒ 返回 ≤5 ──────────────────────────
-test("#261127-13-3 上限：pointers 命中 8 片 ⇒ 返回 ≤5 条（实为 5），evidenceCount 仍 20", async () => {
+test("#261127-13-3 上限：pointers 命中 8 行 ⇒ 返回 ≤5 条（实为 5），evidenceCount 仍 8（fix-261201-03：总数 = 生成量）", async () => {
   const { readLedgerRows } = makeWideLedger(20);
   const recall = makeRecallProvider({ answer: "WIDE_ANSWER", pointers: pointersFor([1, 2, 3, 4, 5, 6, 7, 8]), uncertain: false });
   const { executeTool } = createRecallAskTool({ readLedgerRows });
@@ -437,8 +501,8 @@ test("#261127-13-3 上限：pointers 命中 8 片 ⇒ 返回 ≤5 条（实为 5
     context: { recallProvider: recall.provider },
   }));
   assert.ok(out.evidenceRefs.length <= 5, `上限 5 条（实得 ${out.evidenceRefs.length}）`);
-  assert.equal(out.evidenceRefs.length, 5, "命中 8 片 ⇒ 截到 5 条");
-  assert.equal(out.evidenceCount, 20);
+  assert.equal(out.evidenceRefs.length, 5, "命中 8 行 ⇒ 截到 5 条");
+  assert.equal(out.evidenceCount, 8, "被指过的 8 行都生了 ref ⇒ 总数由 evidenceCount 告知");
 });
 
 // ─── 格 15（nextStep 两态）：钉字面、互不相同、非命令式 ────────────────────
@@ -513,8 +577,10 @@ test("#261127-16-3 指针命中切片区 ⇒ answerUnbacked=false，且 refs 就
   // 单向判据：false 不等于「答案被支撑」，只等于「有轮号交集」——工具描述必须这么说，否则 `false`
   // 会被读成「已核实」（copilot 复审点出来的）。
   const desc = createRecallAskTool({ readLedgerRows }).definitions[0].description;
-  assert.match(desc, /反过来不成立/, "描述必须写明 false 只表示轮号交集");
-  assert.match(desc, /不证明答案内容被那些切片支持/, "描述必须写明 false 不证明内容被支持");
+  // fix-261201-03：口径从「轮号交集」换成「至少一个指针按区间切出了可回验切片」——单向性必须照写。
+  assert.match(desc, /反过来不成立/, "描述必须写明 false 只是「有可回验切片」，不是「已核实」");
+  assert.match(desc, /不证明答案内容被那段原文支持/, "描述必须写明 false 不证明内容被支持");
+  assert.match(desc, /按指针区间生成|按指针的 charRange/, "描述必须写明 ref 是按指针区间生成的（不再是按行预生成前缀）");
   // 地址口径是行主键（#261127-15）：`round` 已不在 ref 上，改看 `round_no`。
   assert.deepEqual(out.evidenceRefs.map((/** @type {any} */ r) => r.round_no), [3, 7]);
   assert.equal(out.uncertain, true, "自评仍原样透传（与 answerUnbacked 相互独立）");
@@ -548,7 +614,9 @@ test("#261127-13-6 found 形状：status/answer/answerUnbacked/nextStep/uncertai
     context: { recallProvider: recall.provider },
   }));
   assert.deepEqual(Object.keys(out),
-    ["status", "answer", "answerUnbacked", "nextStep", "uncertain", "pointers", "evidenceRefs", "evidenceCount"],
+    ["status", "answer", "answerUnbacked", "nextStep", "uncertain", "pointers", "evidenceRefs", "evidenceCount",
+      // fix-261201-03：新增 pointerRejections（作废指针逐项带原因），排在沉底位置、不挤答案。
+      "pointerRejections"],
     "found 的键必须按这个顺序齐备（answerUnbacked 紧贴 answer 之后）");
   assert.equal(out.pointers.length, 1, "pointers 原样透传（不被收窄）");
   // 旧状态面（invalid）一字不变：不带 nextStep / evidenceCount。
@@ -557,4 +625,175 @@ test("#261127-13-6 found 形状：status/answer/answerUnbacked/nextStep/uncertai
   }));
   assert.equal(bad.status, "invalid");
   assert.ok(!("nextStep" in bad) && !("evidenceCount" in bad), "invalid 面保持旧形状不变");
+});
+
+// ═══ fix-261201-03（copilot 复审 PR #1024 阻塞①②）：ref 由**指针区间**生成 ═══════════
+// 旧行为：`buildRecallRequest` 按行预生成前 2 KiB 的 ref，而模型的指针不受那个区间约束
+// ⇒ 指针可以指到 2 KiB 之后的事实，`recall_read({evidenceRef})` 验的却是无关前缀
+// ⇒ 「指针所指的内容根本没被核验」。下面的判据 1–5 逐条钉住新契约。
+
+/** 一行 5 KiB 的正文（ASCII ⇒ 字符数 == 字节数，charRange 口径不含糊），事实埋在 3000 之后。 */
+const FACT_5K = "SECRET_FACT_XYZ_win";
+const BODY_5K = "a".repeat(3000) + FACT_5K + "b".repeat(2000);
+
+function ledgerWithRows(rows) {
+  return { rows, readLedgerRows: () => rows };
+}
+
+/** 直接驱动 recall_ask：返回解析后的输出 + 捕获的请求正文。 */
+async function runAsk({ rows, input, providerPayload, context = {} }) {
+  const { executeTool } = createRecallAskTool({ readLedgerRows: () => rows });
+  const seen = [];
+  const recallProvider = (/** @type {any} */ request) => {
+    seen.push(request);
+    return Promise.resolve({
+      content: [{ type: "text", text: JSON.stringify(providerPayload ?? { answer: "A", pointers: [], uncertain: false }) }],
+      usage: {},
+    });
+  };
+  const out = JSON.parse(await executeTool({
+    name: "recall_ask",
+    input: { question: "q", fromRound: 1, toRound: 2, ...input },
+    context: { recallProvider, ...context },
+  }));
+  const text = String(seen[0]?.messages?.[0]?.content?.[0]?.text ?? "");
+  return { out, text, seen };
+}
+
+test("fix-261201-03-判据1 指针可回验：5 KiB 行、指针指 3000–3019 ⇒ ref 的区间/ sha / 回验文本都是那一小段", async () => {
+  const { rows } = ledgerWithRows([
+    { kind: "message", round: 1, seq: 0, dedupKey: "msg-row:5k:0", messages: [{ role: "user", content: BODY_5K }] },
+  ]);
+  const { out, text } = await runAsk({
+    rows,
+    input: { fromRound: 1, toRound: 1 },
+    providerPayload: {
+      answer: "甲方案胜出",
+      pointers: [{ round: 1, row_key: "msg-row:5k:0", msg_seq: 0, charRange: [3000, 3000 + FACT_5K.length] }],
+      uncertain: false,
+    },
+  });
+
+  // 视野仍是全文：5 KiB 正文必须整段在里面（指针驱动 ref ≠ 把视野缩回 2 KiB）
+  assert.ok(text.includes(BODY_5K), "请求正文必须含 5 KiB 全文");
+  assert.equal(out.evidenceRefs.length, 1, "必须恰好生成一条 ref");
+  const ref = out.evidenceRefs[0];
+  assert.deepEqual(ref.charRange, [3000, 3000 + FACT_5K.length], "ref 的 charRange 必须等于指针给的区间");
+  assert.equal(ref.bytes, Buffer.byteLength(BODY_5K.slice(3000, 3000 + FACT_5K.length), "utf8"));
+  assert.equal(ref.sha256, sha256Hex(BODY_5K.slice(3000, 3000 + FACT_5K.length)), "sha 必须按切片原文算");
+
+  const { executeTool: readTool } = createBuiltinRecallTools({ readLedgerRows: () => rows });
+  const back = JSON.parse(await readTool({ name: "recall_read", input: { evidenceRef: ref } }));
+  assert.equal(back.status, "found");
+  assert.equal(back.text, FACT_5K, "回验逐字文本必须就是指针所指的那一段");
+  assert.ok(back.text.includes("SECRET_FACT"), "回验文本必须含指针所指的那个事实");
+});
+
+test("fix-261201-03-判据2 超限指针作废：charRange 跨 3000 字节 ⇒ 不生成 ref 且说明原因、answerUnbacked=true", async () => {
+  const { rows } = ledgerWithRows([
+    { kind: "message", round: 1, seq: 0, dedupKey: "msg-row:5k:0", messages: [{ role: "user", content: BODY_5K }] },
+  ]);
+  const { out } = await runAsk({
+    rows,
+    input: { fromRound: 1, toRound: 1 },
+    providerPayload: {
+      answer: "A",
+      // 区间必须**落在正文内**（5000 字符）却又超过 2048 字节——否则先命中「越界」分支，
+      // 测不到「超可回验上限」这条（[3000,6000] 会越界，是造错现场）。
+      pointers: [{ round: 1, row_key: "msg-row:5k:0", msg_seq: 0, charRange: [1000, 3300] }],
+      uncertain: false,
+    },
+  });
+  assert.equal(out.evidenceRefs.length, 0, "切片 3000 字节 > 2048 ⇒ 该指针作废，不许生成 ref");
+  assert.equal(out.evidenceCount, 0);
+  assert.equal(out.answerUnbacked, true, "没有任何指针能生成合法 ref ⇒ answerUnbacked 必须为 true");
+  assert.ok(
+    JSON.stringify(out.pointerRejections ?? {}).includes("超过可回验上限"),
+    `返回必须说明作废原因，实得 ${JSON.stringify(out.pointerRejections)}`,
+  );
+});
+
+test("fix-261201-03-判据3 越界指针作废：charRange 超出该行正文 ⇒ 不生成 ref", async () => {
+  const { rows } = ledgerWithRows([
+    { kind: "message", round: 1, seq: 0, dedupKey: "msg-row:5k:0", messages: [{ role: "user", content: BODY_5K }] },
+  ]);
+  const { out } = await runAsk({
+    rows,
+    input: { fromRound: 1, toRound: 1 },
+    providerPayload: {
+      answer: "A",
+      pointers: [{ round: 1, row_key: "msg-row:5k:0", msg_seq: 0, charRange: [BODY_5K.length - 10, BODY_5K.length + 500] }],
+      uncertain: false,
+    },
+  });
+  assert.equal(out.evidenceRefs.length, 0, "越出该行正文的切片必须作废");
+  assert.equal(out.answerUnbacked, true);
+  assert.ok((out.pointerRejections ?? []).length >= 1, "越界也要逐项给出原因");
+});
+
+test("fix-261201-03-判据4 被丢弃的折不生成 ref：指针恰好指未装入的那一折 ⇒ 无 ref、answerUnbacked=true", async () => {
+  // 窗口 3000：第 1 行（600 CJK ≈ 600 token）装得下，第 2 行（10000 CJK）整行不装入。
+  const rows = [
+    { kind: "message", round: 1, seq: 0, dedupKey: "msg-row:kept", messages: [{ role: "user", content: "甲".repeat(600) }] },
+    { kind: "message", round: 2, seq: 0, dedupKey: "msg-row:dropped", messages: [{ role: "user", content: "乙".repeat(10000) }] },
+  ];
+  const { out, text } = await runAsk({
+    rows,
+    input: { fromRound: 1, toRound: 2 },
+    context: { recallContextWindowTokens: 3000 },
+    providerPayload: {
+      answer: "未装入",
+      pointers: [{ round: 2, row_key: "msg-row:dropped", msg_seq: 0, charRange: [0, 20] }],
+      uncertain: false,
+    },
+  });
+  assert.ok(text.includes("甲".repeat(600)), "装得下的行必须在视野里");
+  assert.ok(!text.includes("乙".repeat(400)), "未装入的行必须整行不在视野里");
+  assert.equal(out.evidenceRefs.length, 0, "未装入的行不许被指针命中 ⇒ 不生成 ref");
+  assert.equal(out.answerUnbacked, true);
+});
+
+test("fix-261201-03-判据5 截断通知含 row_key 且通知本身计入预算", async () => {
+  const rows = [
+    { kind: "message", round: 1, seq: 0, dedupKey: "msg-row:kept", messages: [{ role: "user", content: "甲".repeat(600) }] },
+    { kind: "message", round: 2, seq: 0, dedupKey: "msg-row:dropped", messages: [{ role: "user", content: "乙".repeat(10000) }] },
+  ];
+  const WINDOW = 3000;
+  const { out, text } = await runAsk({
+    rows,
+    input: { fromRound: 1, toRound: 2 },
+    context: { recallContextWindowTokens: WINDOW },
+  });
+  assert.ok(out.noticeSeen !== false);
+  assert.ok(text.includes("[以下内容未装入"), "必须有截断通知");
+  assert.ok(text.includes("row_key msg-row:dropped"), `通知必须逐项给出被丢行的 row_key，实得尾部：${text.slice(-300)}`);
+  assert.ok(text.includes("msg_seq="), "通知还要给 msg_seq，同轮同 seq 才指得准");
+
+  // 总估算（system + 正文 + 输出保留）必须落在声明的窗口内——通知算不进预算时这条会红。
+  const total = estimateTokens(RECALL_SYSTEM_PROMPT) + estimateTokens(text) + RECALL_MAX_TOKENS;
+  assert.ok(total <= WINDOW, `总估算 ${total} 必须 ≤ 声明窗口 ${WINDOW}`);
+
+  // 「通知计入预算」的可判别面：先大窗口量出每段的真实代价，再把窗口压到
+  // 「两段正文装得下、但加上通知装不下」⇒ 必须真的少装一行（不把通知计入就不会丢）。
+  const free = await runAsk({ rows, input: { fromRound: 1, toRound: 2 }, context: { recallContextWindowTokens: 100000 } });
+  const firstHeader = free.text.indexOf("[行身份 round_no=");
+  assert.ok(firstHeader > 0, "大窗口下必须出现行身份头");
+  const prefixCost = estimateTokens(free.text.slice(0, firstHeader));
+  const segmentCost = estimateTokens(free.text.slice(firstHeader));
+  const overhead = estimateTokens(RECALL_SYSTEM_PROMPT) + prefixCost + RECALL_MAX_TOKENS;
+  // 「通知计入预算」的可判别面：**必须真的发生截断**（否则压根没有通知，谈不上计入）。
+  // 窗口压到「正文装不下」⇒ 一定丢行 ⇒ 一定出通知 ⇒ 此时总估算（含通知）仍须 ≤ 窗口。
+  // 通知不计入时，正文会按「窗口 − 开销」装满，再加上通知就**超出窗口** ⇒ 这条会红。
+  const tightWindow = Math.max(64, Math.ceil(overhead + segmentCost / 2));
+  const tight = await runAsk({
+    rows,
+    input: { fromRound: 1, toRound: 2 },
+    context: { recallContextWindowTokens: tightWindow },
+  });
+  assert.ok(tight.text.includes("[以下内容未装入"), `窗口 ${tightWindow} 必须触发截断通知，实得尾部：${tight.text.slice(-160)}`);
+  const tightTotal = estimateTokens(RECALL_SYSTEM_PROMPT) + estimateTokens(tight.text) + RECALL_MAX_TOKENS;
+  assert.ok(
+    tightTotal <= tightWindow,
+    `含通知的总估算 ${tightTotal} 必须 ≤ 窗口 ${tightWindow}（通知不计入预算时这条会红）`,
+  );
 });
