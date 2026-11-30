@@ -2098,6 +2098,10 @@ export async function runToolLoop(options) {
     // issue #896 §3-C（PR #969 复审①）：回忆端口透传进工具上下文——`recall_ask` 从这里取 `recallProvider`
     // （端口不给就不注入该键 ⇒ `recall_ask` 报 unavailable、不降级）。仿 `noteTools` / 宿主端口的注入先例。
     ...(recallProviderPort === undefined ? {} : { recallProvider: recallProviderPort }),
+    // fix-261201-02：recall_ask 子调用的超时与上下文窗口（宿主经 `config.folding.context` 声明，
+    // 经 `context` 变量流入此处）。不给就不注入该键 ⇒ `recall-ask.js` 的 `Number.isFinite` 兆底走默认。
+    ...(context?.recallTimeoutMs === undefined ? {} : { recallTimeoutMs: context.recallTimeoutMs }),
+    ...(context?.recallContextWindowTokens === undefined ? {} : { recallContextWindowTokens: context.recallContextWindowTokens }),
   };
   const toolSignal = signal ?? new AbortController().signal;
   // reflection 未显式配置时，长任务（>=16 轮）默认开启基础 judge——无头宿主零配置获得保护
