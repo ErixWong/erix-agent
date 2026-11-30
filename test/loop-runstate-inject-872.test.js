@@ -162,7 +162,9 @@ const BASE_BEHAVIOR = {
   "persist-fold": {
     rounds: 5,
     reason: "end_turn",
-    messages: ["user:text+text+text", "assistant:text"],
+    // issue #1027 迁移：旧形状里首条 user 消息被 prependSummary 插进 2 块文本（摘要 + 恢复提示 + 原文）⇒
+    // `text+text+text`；新形状里折叠后消息流只有表（表走 system、不占 user 块）⇒ `text`。
+    messages: ["user:text", "assistant:text"],
   },
 };
 

@@ -63,7 +63,10 @@ export async function runMemoryBenchmark() {
     budgetTokens: BENCHMARK_BUDGET_TOKENS,
     keepRounds: BENCHMARK_KEEP_ROUNDS,
   });
-  const summary = result.messages
+  // issue #1027 迁移：旧载体里「机械替代物」是 prependSummary 后拼到 messages 里，所以这里扫
+  // `messages` 取带 marker 的那一块。新载体里不再 prepend，机械替代物只住在策略交回的
+  // `result.foldSummary.text`（进账本）。重指：从这里取；保留旧 fallback，以便未迁移路径仍然可读到。
+  const summary = result.foldSummary?.text ?? result.messages
     .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
     .find((block) => (
       block?.type === "text" && block.text.includes("【上下文折叠·v1·erix-9f6e2c】")

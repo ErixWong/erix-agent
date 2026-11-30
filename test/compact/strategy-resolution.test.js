@@ -54,7 +54,9 @@ test("the built-in fold-llm default consumes foldLlmOptions (engine summarizer)"
 
   assert.equal(result.compacted, true);
   assert.equal(seen.length, 1);
-  assert.match(JSON.stringify(result.messages), /injected/u);
+  // issue #1027 迁移：旧载体是 prependSummary 后的 `result.messages`；新形状里 fold-llm 交出的
+  // 机械替代物只住在 `result.foldSummary.text`（进账本），不再进消息流。重指到 foldSummary.text。
+  assert.match(result.foldSummary?.text ?? "", /injected/u);
   assert.deepEqual(seen[0].roundRange, { from: 1, to: 1 });
   assert.ok(Array.isArray(seen[0].messages));
   assert.match(seen[0].promptGuide, /## 关键词/u);
@@ -77,7 +79,9 @@ test("the built-in default forwards context-level factory options", async () => 
   }
   const result = await strategy.compact(rounds, { keepRounds: 0 });
   assert.ok(result.compacted);
-  assert.match(JSON.stringify(result.messages), /归档在 judge\.log/u);
+  // issue #1027 迁移：recoveryHint 现在只进机械替代物正文（`foldSummary.text`，进账本），
+  // 不再 prependSummary 进消息流。重指到 foldSummary.text。
+  assert.match(result.foldSummary?.text ?? "", /归档在 judge\.log/u);
 });
 
 test("object strategies pass through by identity (arrays included)", () => {

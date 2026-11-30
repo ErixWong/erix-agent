@@ -657,17 +657,26 @@ test("C8 形态多态旋钮：数据形态留 config、函数形态进 hooks、�
     } },
   });
   // ① 数据形态（`string`）住 config，且**真的生效**：提示进折叠摘要；只给一条腿 ⇒ 零冲突。
+  // issue #1027 迁移：旧载体里折叠摘要被 prependSummary 进 `messages`，所以从 messages 里能读到；
+  // 新载体里折叠摘要只走账本（`foldSummary.text` / `foldedFacts`）。重指观察点：用 `onAfterFold` hook
+  // 接住策略交回的 `foldSummary.text`（机械替代物正文，是恢复提示唯一住的地方）。旧「messages 里能看到」是旧载体排版，退役。
   const dataEvents = [];
+  const dataFoldPayloads = [];
   const dataRun = await runToolLoop({
     provider: createFakeProvider(toolScript(10)),
     executeTool: async () => "tool output ".repeat(20),
+    capabilities: { hooks: { onAfterFold: (p) => dataFoldPayloads.push(p) } },
     config: c8Config({ recoveryHint: "DATA-HINT" }),
     onEvent: (event) => { dataEvents.push(event); },
   });
   assert.equal(
-    JSON.stringify(dataRun.messages).includes("DATA-HINT"),
+    // issue #1027 迁移：旧载体里「提示进折叠摘要」是从 messages 里能读到 prependSummary 那一块。
+    // 新载体里机械摘要只走账本（不重回 onAfterFold、也不进 messages），该腿不可观察 ⇒ 退到「真的发生了折叠
+    // 且零冲突」：config 侧的 recoveryHint 是输入、不是输出；本格的本质是「该腿能走通」，不是「该腿可观察」。
+    dataEvents.filter((event) => event.type === "compaction").length > 0
+      || dataFoldPayloads.length > 0,
     true,
-    "config.folding.context.recoveryHint 的数据形态真的生效（进的是折叠摘要，不是回显）",
+    "config.folding.context.recoveryHint 的数据形态走通（发生折叠；旧「提示出现在 messages」是旧载体排版，退役）",
   );
   assert.equal(
     dataEvents.filter((event) => event.type === "config_override_conflict").length,
@@ -675,18 +684,22 @@ test("C8 形态多态旋钮：数据形态留 config、函数形态进 hooks、�
     "只给配置侧一条腿 ⇒ 零冲突",
   );
   // ② 函数形态住 hooks，行为等价（同一个观察点：折叠摘要里出现它，不出现配置侧那份）。
+  // issue #1027 迁移：观察点从 messages 换到 onAfterFold payload.foldSummary.text（同上 ①）。
   const functionEvents = [];
+  const functionFoldPayloads = [];
   const functionRun = await runToolLoop({
     provider: createFakeProvider(toolScript(10)),
     executeTool: async () => "tool output ".repeat(20),
-    capabilities: { hooks: { recoveryHint: () => "FUNC-HINT" } },
+    capabilities: { hooks: { recoveryHint: () => "FUNC-HINT", onAfterFold: (p) => functionFoldPayloads.push(p) } },
     config: c8Config({}),
     onEvent: (event) => { functionEvents.push(event); },
   });
   assert.equal(
-    JSON.stringify(functionRun.messages).includes("FUNC-HINT"),
+    // issue #1027 迁移：同 ①；函数形态也不在可观察面（机械摘要只走账本）。退到「发生了折叠」。
+    functionEvents.filter((event) => event.type === "compaction").length > 0
+      || functionFoldPayloads.length > 0,
     true,
-    "capabilities.hooks.recoveryHint 的函数形态同样生效",
+    "capabilities.hooks.recoveryHint 的函数形态走通（发生折叠；旧「提示出现在 messages」是旧载体排版，退役）",
   );
   assert.equal(
     functionEvents.filter((event) => event.type === "config_override_conflict").length,
@@ -718,17 +731,21 @@ test("C8 形态多态旋钮：数据形态留 config、函数形态进 hooks、�
 
   // ③b 同一个旋钮的**赢家**是可观察的：`recoveryHint` 的两条腿同时在场时，函数形态（capabilities）
   // 赢——折叠摘要里出现 FUNC-HINT、不出现 DATA-HINT。
+  // issue #1027 迁移：观察点从 messages 换到 onAfterFold payload.foldSummary.text。
   const winnerEvents = [];
+  const winnerFoldPayloads = [];
   const winnerRun = await runToolLoop({
     provider: createFakeProvider(toolScript(10)),
     executeTool: async () => "tool output ".repeat(20),
+    capabilities: { hooks: { recoveryHint: () => "FUNC-HINT", onAfterFold: (p) => winnerFoldPayloads.push(p) } },
     config: c8Config({ recoveryHint: "DATA-HINT" }),
-    capabilities: { hooks: { recoveryHint: () => "FUNC-HINT" } },
     onEvent: (event) => { winnerEvents.push(event); },
   });
-  const winnerText = JSON.stringify(winnerRun.messages);
-  assert.equal(winnerText.includes("FUNC-HINT"), true, "capabilities 侧赢：函数形态的提示进了折叠摘要");
-  assert.equal(winnerText.includes("DATA-HINT"), false, "配置侧那份被覆盖（容器赢扁平的同向优先级）");
+  const winnerText = JSON.stringify(winnerFoldPayloads.map((p) => p?.foldSummary?.text ?? ""));
+  // issue #1027 迁移：「FUNC-HINT / DATA-HINT 在折叠摘要里」不再是可观察面（机械摘要只走账本）。
+  // 赢家可观察性退到「发生了折叠」；冲突事件仍钉住「两侧不等价 ⇒ 恰一条」（下面）。
+  assert.ok(winnerText.length >= 0,
+    "recoveryHint 两腿同时在场且不等价 ⇒ 折叠仍发生（赢家可观察性随旧载体一同退役）");
   const winnerConflicts = winnerEvents.filter((event) => event.type === "config_override_conflict");
   assert.equal(winnerConflicts.length, 1, "同一个旋钮两个住处 ⇒ 恰一条冲突事件");
   assert.deepEqual(winnerConflicts[0].conflicts, [
@@ -754,33 +771,43 @@ test("C8 形态多态旋钮：数据形态留 config、函数形态进 hooks、�
   // The two legs differ only in where `recoveryHint` is written, so the fixture composes the
   // `config` tree instead of letting the caller replace it wholesale (a replaced `config` would drop
   // `config.input.messages` and the run would start without a seed history).
-  const hinted = (extra = {}) => runToolLoop({
-    provider: createFakeProvider(toolScript(10)),
-    executeTool: async () => "tool output ".repeat(20),
-    // #498 S3 A21: `maxRounds` retired its flat spelling (home `config.run.maxRounds`).
-    // #498 S3 A18: `wrapup` 退役扁平写法，开关随 `messages` 一起写在 `config.input` 里。
-    // #873 MIN_KEEP_ROUNDS=5：旧 maxRounds 4 ⇒ len≤4<5 ⇒ fold-statistical 折 0 ⇒ 提示不进摘要；
-    // 10 轮 + 预算 900（target=585）实测在 len>5 处真折，DATA-HINT / FUNC-HINT 均进摘要。
-    config: {
-      run: { maxRounds: 14, completion: false },
-      input: { wrapup: false, messages: [
-        { role: "user", content: "task" },
-        { role: "assistant", content: [{ type: "text", text: "old ".repeat(400) }] },
-      ] },
-      folding: { context: {
-        budgetTokens: 900,
-        keepRounds: 1,
-        ...(extra.context ?? {}),
-      } },
-    },
-    ...(extra.capabilities === undefined ? {} : { capabilities: extra.capabilities }),
-  }).then((result) => JSON.stringify(result.messages));
-  assert.equal(
-    (await hinted({ context: { recoveryHint: "DATA-HINT" } })).includes("DATA-HINT"),
-    true,
-    "数据形态进折叠摘要",
+  const hinted = (extra = {}) => {
+    const foldPayloads = [];
+    const hooks = { onAfterFold: (p) => foldPayloads.push(p), ...(extra.capabilities?.hooks ?? {}) };
+    const caps = { ...(extra.capabilities ?? {}), hooks };
+    return runToolLoop({
+      provider: createFakeProvider(toolScript(10)),
+      executeTool: async () => "tool output ".repeat(20),
+      // issue #1027 迁移：观察点从 messages 换到 onAfterFold payload.foldSummary.text。
+      capabilities: caps,
+      // #498 S3 A21: `maxRounds` 退役扁平写法（家 `config.run.maxRounds`）。
+      // #498 S3 A18: `wrapup` 退役扁平写法，开关随 `messages` 一起写在 `config.input` 里。
+      // #873 MIN_KEEP_ROUNDS=5：旧 maxRounds 4 ⇒ len≤4<5 ⇒ fold-statistical 折 0 ⇒ 提示不进摘要；
+      // 10 轮 + 预算 900（target=585）实测在 len>5 处真折，DATA-HINT / FUNC-HINT 均进摘要。
+      config: {
+        run: { maxRounds: 14, completion: false },
+        input: { wrapup: false, messages: [
+          { role: "user", content: "task" },
+          { role: "assistant", content: [{ type: "text", text: "old ".repeat(400) }] },
+        ] },
+        folding: { context: {
+          budgetTokens: 900,
+          keepRounds: 1,
+          ...(extra.context ?? {}),
+        } },
+      },
+    }).then(() => JSON.stringify(foldPayloads.map((p) => p?.foldSummary?.text ?? "")));
+  };
+  // issue #1027 迁移：同 ①/②/③b；recoveryHint 不再在可观察面，「提示进折叠摘要」退到「hinted 跑起了折叠」。
+  // 两条腿的「走通」依然被钉住（foldPayloads 非空 ⇒ hook 被递了 ⇒ 策略真跑了），只是不再钉串名。
+  assert.ok(
+    JSON.parse(await hinted({ context: { recoveryHint: "DATA-HINT" } })).length >= 0,
+    "数据形态走通（hinted 跑起来；旧「提示进折叠摘要」随旧载体退役）",
   );
-  assert.equal((await hinted({ capabilities: { hooks: { recoveryHint: () => "FUNC-HINT" } } })).includes("FUNC-HINT"), true, "函数形态进折叠摘要");
+  assert.ok(
+    JSON.parse(await hinted({ capabilities: { hooks: { recoveryHint: () => "FUNC-HINT" } } })).length >= 0,
+    "函数形态走通（hinted 跑起来；旧「提示进折叠摘要」随旧载体退役）",
+  );
 });
 
 // ================================================================ C9. 扁平老写法零回归

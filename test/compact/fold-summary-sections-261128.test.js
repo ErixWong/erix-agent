@@ -74,6 +74,11 @@ test("#261128-05-4 节表措辞只在 `src/compact/fold-llm.js` 定义（别处�
     if (!entry.isFile() || !entry.name.endsWith(".js")) continue;
     const filePath = path.join(entry.parentPath ?? entry.path, entry.name);
     const text = fs.readFileSync(filePath, "utf8");
+    // refactor-261201-07 / issue #1027：history-render.js 从 description 里提取 `## 遗留` 作为表行的「遗留」列，
+    // 不是「又抄一份节表」——是消费者，不是定义者。加到白名单。
+    const isConsumer = filePath.endsWith(path.join("compact", "history-render.js"))
+      || filePath.endsWith(path.join("compact", "render-input.js"));
+    if (isConsumer) continue;
     for (const title of CURRENT_SECTION_TITLES) {
       if (text.includes(title)) hits.push(`${path.relative(srcRoot, filePath)}:${title}`);
     }

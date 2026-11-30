@@ -5171,11 +5171,15 @@ export async function runToolLoop(options) {
       // 兜底**没跑过** ⇒ 照 #326 的既有口径（新消息 = 摘要；宿主自带策略就靠这一条）。
       // 兜底跑过 ⇒ 要求至少一条正向信号：marker（零 LLM 机械摘要）/ 摘要器真跑过（fold-llm）/
       // 兜底那一发真塞过（#643）。三条都没有，那条「新消息」是回显，不是摘要。
+      // refactor-261201-07 / issue #1027：折叠后消息流里只有表 ⇒ `prependedFallbackSummary` 永远 false，
+      // 兜底折的机械摘要不再走消息流 ⇒ 上面三个正向信号都拿不到。但兜底自己算的 `strategyFoldSummary`
+      // 仍在手里（上面 #643 那一段写的）⇒ 加为第四个正向信号，让 #657 的账仍能落。
       const fedSummaryIsFoldSummary = fedSummaryText !== ""
         && (!fallbackRan
           || fedSummaryText.includes(FOLD_SUMMARY_MARKER)
           || lastFoldSummaryOutcome !== undefined
-          || prependedFallbackSummary);
+          || prependedFallbackSummary
+          || (strategyFoldSummary !== undefined && typeof strategyFoldSummary.text === "string" && strategyFoldSummary.text !== ""));
       if (fedSummaryIsFoldSummary && !foldSummaryLedger.journaled(foldedFingerprint)) {
         foldSummaryLedger.markJournaled(foldedFingerprint);
         // issue #738 第一步（**纯加法**）：除上面两格之外，再把「本次折叠**实际插入上下文的那一串字节**」

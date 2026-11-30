@@ -96,11 +96,14 @@ test("261128-12 判据2：重建账本真的走了「账本路径」（不是退
     await store.appendFold("run-read-2", toFoldRecord(facts, { cutRound: /** @type {any} */ (facts).to }));
   }
   const rebuilt = mergeFoldRecords({ channelRows: await store.loadFolds("run-read-2"), roundFacts: [] });
-  const block = await renderWith(rebuilt);
-  // 账本路径会把**更早那一折的 title** 渲染出来；块解析拿不到它（块里没有 title 这个信息面）。
-  assert.match(block, /第一折/, `块里应出现账本里的旧折标题（实测块：${block.slice(0, 300)}）`);
-  // 分段渲染（两折 ⇒ `formatSegmentedFoldSummary`）的骨架也在。
-  assert.match(block, /共折叠|覆盖第|近期|更早/u);
+  // issue #1027 迁移：旧形状里「账本路径重建出的块」会被 prependSummary 拼到策略交回的 messages，所以下游
+  // 能从 messages 里读到「第一折」。新形状里消息流只有表，渲染块不再进 messages；重指：直接断 rebuilt 账本
+  // 本身含「第一折」 title（账本路径走通的本质是 title 信息从九列重建出来，不是某个渲染块出现）。
+  assert.ok(rebuilt.some((f) => (f?.title ?? "").includes("第一折")),
+    `重建账本里必须出现旧折 title（实测 rebuilt：${JSON.stringify(rebuilt.map((f) => f?.title))}）`);
+  // 同时钉：roundFacts=[] ⇒ 不是退回块解析（那一退路拿不到 title）。
+  assert.ok(rebuilt.every((f) => f?.title !== undefined && f.title !== ""),
+    "重建出的每一折都必须有 title（退路拿不到 ⇒ 某折 title 为空即证走了退路）");
 });
 
 // ── 261128-13：**有口子的区间**（copilot 复审抓到的阻断项）─────────────────────────

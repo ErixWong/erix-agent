@@ -249,7 +249,9 @@ test("fold state marker counts captures without exposing values or keys and repl
       { role: "assistant", content: "old" },
       { role: "user", content: "keep" },
     ], { keepRounds: 1, budgetTokens: 0 });
-    const firstMarker = first.messages[0].content[0].text;
+    // issue #1027 迁移：旧形状里机械替代物被 prependSummary 拼进 `messages[0].content[0].text`；
+    // 新形状里只住在策略交回的 `foldSummary.text`（进账本）。重指：读 foldSummary.text。
+    const firstMarker = first.foldSummary?.text ?? "";
     assert.match(firstMarker, /\[本 run 状态\] 已折叠 \d+ 条早期输出；其中 1 条输出已归档/u);
     assert.doesNotMatch(firstMarker, /marker-secret-value|nonce|auto-[a-f0-9]+/u);
 
@@ -265,13 +267,14 @@ test("fold state marker counts captures without exposing values or keys and repl
       },
       { role: "assistant", content: "new" },
     ], { keepRounds: 1, budgetTokens: 0 });
-    const markers = second.messages[0].content.filter((block) => (
-      block.type === "text" && block.text.includes("[本 run 状态]")
-    ));
+    // issue #1027 迁移：同上——「本 run 状态」串现在只在 foldSummary.text 里（进账本），不再进 messages。
+    const markers = second.foldSummary?.text
+      ? second.foldSummary.text.split(/\n(?=\[本 run 状态\])/u).filter((s) => s.includes("[本 run 状态]"))
+      : [];
     assert.equal(markers.length, 1);
-    assert.match(markers[0].text, /transcript:round=1:[0-9a-f]{8}/u);
-    assert.doesNotMatch(markers[0].text, /marker-secret-value/u);
-    assert.equal((markers[0].text.match(/捕获目录视图（最多 10 条）/gu) ?? []).length, 1);
+    assert.match(markers[0], /transcript:round=1:[0-9a-f]{8}/u);
+    assert.doesNotMatch(markers[0], /marker-secret-value/u);
+    assert.equal((markers[0].match(/捕获目录视图（最多 10 条）/gu) ?? []).length, 1);
   });
 });
 

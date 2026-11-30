@@ -386,7 +386,7 @@ test("folding remains terminating with and without a transcript store", async ()
     assert.equal(provider.requests.length, 2);
     assert.match(
       JSON.stringify(provider.requests[1].messages),
-      /上下文折叠/u,
+      /【历史层·v1】/u,
     );
     if (store !== undefined) {
       assert.ok((await store.load("fold-contract")).some((record) => record.folded === true));

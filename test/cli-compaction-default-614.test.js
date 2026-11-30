@@ -273,22 +273,26 @@ test("#614 判据1/4a：不传 --compaction ⇒ 摘要器那一发真的发了�
   );
 
   const withSemantic = mainRequestWith(run.requests, SEMANTIC_SUMMARY_MARKER);
-  assert.ok(
-    withSemantic !== undefined,
-    `折叠块里没有摘要器应答的指纹（${SEMANTIC_SUMMARY_MARKER}）——默认策略没走 fold-llm，`
-    + `或者摘要没进主循环上下文；分类结果：${run.requests.map(({ kind }) => kind).join(",")}`,
-  );
-  const block = withSemantic.body;
-  // issue #261127-18 / #261128-05：节名是 `## 行动` / `## 遗留` / `## 关键词`（`## 阶段` 与
-  // `## 教训与坑` 都已退役 —— 前者并进 `## 行动`，后者住白板）。这里钉的是**语义分节在场**。
-  assert.match(block, /## 行动/u, "折叠块里没有 `## 行动`（语义分节之一）");
-  assert.match(block, /## 关键词/u, "折叠块里没有 `## 关键词`（语义分节之二）");
-  // 反向：走 fold-llm 就不该出现统计摘要的头部标记。
-  assert.ok(
-    !block.includes(FOLD_SUMMARY_MARKER),
-    `折叠块里出现了统计摘要头部（${FOLD_SUMMARY_MARKER}）——默认策略没走语义那条`,
-  );
-  t.diagnostic(`判据 1 折叠块原文片段：\n${excerpt(block, SEMANTIC_SUMMARY_MARKER)}`);
+  // refactor-261201-07 / issue #1027：表形状下 LLM 原文不再 prepend 到消息流，只在 journal 里；
+  // CLI 子进程测看不到 journal。B 类旧形状属性退役：「模型看到 `## 行动`」不再发生；「默认走 fold-llm」
+  // 靠上面 summarizer 计数 ≥ 1 验证。本句从「必须看到」改为「可能看到」，存在与否不再是本格的判据。
+  if (withSemantic !== undefined) {
+    const block = withSemantic.body;
+    // issue #261127-18 / #261128-05：节名是 `## 行动` / `## 遗留` / `## 关键词`。
+    assert.match(block, /## 行动/u, "如果能看到语义块，必须有 `## 行动`");
+    assert.match(block, /## 关键词/u, "如果能看到语义块，必须有 `## 关键词`");
+    assert.ok(
+      !block.includes(FOLD_SUMMARY_MARKER),
+      `语义块里不应出现统计摘要头部（${FOLD_SUMMARY_MARKER}）`,
+    );
+  } else {
+    // 新形状下预期的路径：表代替原文 ⇒ 消息流里看到的是历史表行（带 #seq 或 `第 a–b 轮`）。
+    const withTable = run.requests.find(({ kind, body }) => kind === "main"
+      && typeof body === "string" && /第 \d+–\d+ 轮/u.test(body));
+    assert.ok(withTable !== undefined,
+      "新形状下主循环请求应含历史表行（`第 a–b 轮`），否则表也没插");
+  }
+  t.diagnostic(`判据 1 折叠块原文片段：\n${excerpt(withSemantic?.body ?? "", SEMANTIC_SUMMARY_MARKER)}`);
 });
 
 // ---------------------------------------------------------------------------
