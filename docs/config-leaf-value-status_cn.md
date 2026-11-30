@@ -45,6 +45,11 @@
 ## 3. 现状矩阵（叶 × 错值）
 
 ⚠ 本矩阵是**在那棵被测树上跑出来的实测扫描**。之后退役的叶子（`config.run.maxTokenContinuations`，
+
+**为什么这张矩阵 41 行、而 §4 说 42 叶：** 那次扫描量的是**那棵树上的 42 叶**。第 42 叶是
+`config.continuity.handoff`——它**已退役**，从未在本表里列过行，所以既没有行、也没有实测结论
+可以填（不编）。反过来 `config.run.recall` 是**扫描之后**才有的叶子，同样没有行。
+41 行 + 1 个退役未列表 = §4 数的那 42。
 以及 #568/#598 的会话续接那几个）仍保留自己的行、标 `已退役`——当前叶子账是 §2，不是这张表。
 
 行 = 叶子（`init` / `call` 归属来自 `CONFIG_LEAF_BINDING`），列 = 喂进去的错值，格 = 结局代码（图例见 §1）。
@@ -64,8 +69,8 @@
 | `config.run.partialPersistence` | init | S | S | S | S | S | S | S | S |
 | `config.run.persistence` | init | S | S | S | S | S | · | S | S |
 | `config.run.outputHygiene` | init | S | S | S | S | S | S | S | · |
-| `config.run.writeToolNames` | init | · | · | · | · | · | · | · | · |
-| `config.run.writeToolPathKeys` | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolNames`（**不是叶子**——是 `run.outputHygiene` 的子键） | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolPathKeys`（**不是叶子**——是 `run.outputHygiene` 的子键） | init | · | · | · | · | · | · | · | · |
 | `config.run.resume` | call | · | · | · | · | · | · | · | · |
 | `config.run.stream` | call | G | G | G | G | A | G | G | G |
 | `config.run.reflection` | init | · | · | · | · | A | · | A | A |

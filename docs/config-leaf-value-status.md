@@ -48,6 +48,11 @@ This slice narrows only the three #718 folding values (`config.folding.toolResul
 (`config.run.maxTokenContinuations`, and the session-continuity ones from #568/#598) still have their
 rows here, marked `retired` — the current leaf account is §2, not this table.
 
+**Why this matrix has 41 rows while §4 says 42 leaves:** the sweep measured 42 leaves on that tree.
+The 42nd was `config.continuity.handoff`; it is **retired** and was never tabulated here, so it has no row
+(and no measured verdicts to invent). Conversely `config.run.recall` is a leaf that **postdates** the sweep,
+so it has no row either. 41 tabulated + 1 retired-and-untabulated = the 42 that §4 counts.
+
 Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the wrong value fed in, cells = the verdict code (legend in §1).
 
 | leaf | binding | `"8"` | `"bogus"` | `-1` | `0.5` | `true` | `null` | `[]` | `{}` |
@@ -65,8 +70,8 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `config.run.partialPersistence` | init | S | S | S | S | S | S | S | S |
 | `config.run.persistence` | init | S | S | S | S | S | · | S | S |
 | `config.run.outputHygiene` | init | S | S | S | S | S | S | S | · |
-| `config.run.writeToolNames` | init | · | · | · | · | · | · | · | · |
-| `config.run.writeToolPathKeys` | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolNames`（**not a leaf** — sub-key of `run.outputHygiene`） | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolPathKeys`（**not a leaf** — sub-key of `run.outputHygiene`） | init | · | · | · | · | · | · | · | · |
 | `config.run.resume` | call | · | · | · | · | · | · | · | · |
 | `config.run.stream` | call | G | G | G | G | A | G | G | G |
 | `config.run.reflection` | init | · | · | · | · | A | · | A | A |
