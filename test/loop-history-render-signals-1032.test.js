@@ -8,7 +8,10 @@
 //
 // ③ `strategy_summary_suppressed`：宿主自定义策略可以在返回的 `messages` 里自己插一份**普通正文形状**
 //   的摘要（引擎只认 `HISTORY_BLOCK_PREFIX` 那种旧块），随后唯一插入点又插行表 ⇒ 摘要与表同时到请求。
-//   修法只用**对象身份差**（折叠前的消息对象集合 ⇒ 不在集合里的就是这次加的），摘它的 text 块并记事件。
+//   判据只认**内容**：折叠前抄下每个 text 字符串的出现次数（多重集），折叠后还能扣掉
+//   一份的就是原有正文（保留），扣不掉的才是本次新增（剥掉）。**不按对象身份走快路**
+//   （策略可以就地往已有消息里 push 摘要），**也不按块引用过滤**（同一块对象可能被
+//   push 两次）。判据实现在 `src/loop/summary-suppression.js`。
 //   不许回到「按文本形状猜哪块是摘要」（那是 #1012 判据 3 的病根）。
 //
 // 零真实 LLM（fake provider）、内存 store、不写盘。
@@ -247,7 +250,7 @@ test("#1032-2.3 折缺 foldedRoundRange ⇒ 报 fold_row_skipped 事件，且它
     `组行折数必须是 3（缺范围折不计入），实测：\n${sandwichTable.text}`);
 });
 
-// ─── 格 2（复审③）：宿主策略本次新增的摘要 ⇒ 按对象身份抑制 + 记事件 ─────────────
+// ─── 格 2（复审③）：宿主策略本次新增的摘要 ⇒ 按内容抑制（文本多重集）+ 记事件 ─────────────
 test("#1032-3 宿主策略返回 messages:[summaryMessage, ...rest] ⇒ 请求里只有表那一块，且有抑制事件", async () => {
   const inner = createFoldStatisticalStrategy({ keepRounds: 1 });
   const SUMMARY_TEXT = "宿主摘要 SENTINEL-1032-HOST-SUMMARY：早期若干轮已折叠（宿主自己写的普通正文）。";

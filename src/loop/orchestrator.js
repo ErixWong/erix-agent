@@ -4615,10 +4615,12 @@ export async function runToolLoop(options) {
       //   ② 账单随异常走（#109 口径，与 `makePersistenceFailure` 同一先例）：异常路径不返回
       //      result ⇒ `errorLedger` 里那些「没能落盘的条目」只能挂在异常上，否则一起消失。
       // issue #1027：多重集合差已退役（折叠后消息流只有表，策略不再 prependSummary）。
-      // issue #1032 终审③：折叠前抓取消息**引用快照**——必须在 strategy.compact 调用**之前**抓。
-      // 宿主策略可能**就地改**引擎传进去的 `messages`（如 `messages.unshift(summary)`），调用之后
-      // 再采集会把策略自己塞进去的摘要也算成「折叠前就有的」⇒ 摘要不被抑制（漏）；策略**克隆**保留件
-      // 时克隆件不在快照里 ⇒ 全被当新增、text 全剥 ⇒ 整份消息流清空。`.slice()` 防就地 push/pop 污染快照。
+      // issue #1032 终审③④：折叠前抓**引用快照 + 文本多重集**——两者都必须在
+      // `strategy.compact()` **之前**做完。`messages.slice()` 只是数组浅拷贝，元素还是
+      // 同一批对象：策略就地往某条消息的 `content` 里追加摘要时，调用之后再读
+      // `message.content` 读到的是改过的内容 ⇒ 摘要被算成「折叠前就有」⇒ 绕过抑制。
+      // 快照的用途有两处：① 回滚不变量（输入非空 ⇒ 输出不许空）；② 下面 `#326`
+      // 识别「本次喂出去的摘要」（那里问的是「哪些消息对象是新的」，用身份是对的）。
       const preCompaction = messages.slice();
       for (const message of preCompaction) preCompactionMessages.add(message);
       // 文本多重集（终审③判据 2）：快照里每条消息每个 text 块字符串 → 出现次数。**克隆件不是新内容**：
@@ -4664,15 +4666,6 @@ export async function runToolLoop(options) {
         throw new TypeError("Compaction strategy must return a messages array");
       }
       let compactedMessages = result.messages;
-      // ── issue #1032 复审③：策略**本次新增**的消息对象里的 text 块就地剥掉（行表是唯一的历史文本）───
-      // 为什么需要这一步：上面那些层只摘「以 `HISTORY_BLOCK_PREFIX` 开头」的旧块，而宿主自定义策略可以
-      // 在返回的 `messages` 里自己插一份**普通正文形状**的摘要 ⇒ 摘要与行表会同时到请求。
-      // 判据只用**对象身份差**：`preCompactionMessages`（上一行刚填）装的是折叠前那批消息的**对象身份**，
-      // 不在集合里的就是策略这次加的。不许回到「按文本形状猜哪块是摘要」——那是 #1012 判据 3 的病根
-      //（宿主一句以引擎前缀开头的普通正文会被误认）。内置策略不新增消息对象（#1027 已取消
-      // prependSummary），所以这一刀对内置策略是空操作，只拦真往消息流里塞摘要的那一个。
-      // 时机硬要求：必须在策略刚返回、后面的层（安全层 / user-turn 守卫 / 唯一插入点）还没造新对象之前做，
-      // 否则「不在集合里」就不再等于「策略这次加的」。克隆件加回集合 ⇒ 后面的「新消息」判定（插块/pin）不误认。
       // ── issue #1032 复审③：策略自己塞进消息流的摘要正文要剥掉（判据与实现见
       // `src/loop/summary-suppression.js`：只认内容、按位置记、清空则整次回滚）。
       const suppression = stripNewlyAddedText({
