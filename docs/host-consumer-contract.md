@@ -6203,6 +6203,34 @@ visible marker, and the shortfall is stated in the block itself rather than left
   not a user query — and when only the block is left, the existing `abandoned_fold` path supplies the turn
   (issue #589).
 
+## Recall sub-call knobs — `recallTimeoutMs` / `recallContextWindowTokens` (fix-261201-02)
+
+Both knobs live under `config.folding.context` and configure the **recall sub-call** (`recall_ask`’s provider call),
+not the main model or the fold summarizer.
+
+| Key | Unit | Default (when omitted) | Validation | Consumer |
+|---|---|---|---|---|
+| `config.folding.context.recallTimeoutMs` | milliseconds | no timeout (provider decides) | positive safe integer; omission only restores default | `recall-ask.js` → `recall-runner.js` `Promise.race` timer |
+| `config.folding.context.recallContextWindowTokens` | tokens | no window declared (full text sent, no truncation) | positive safe integer; omission only restores default | `recall-ask.js` → `buildRecallRequest` truncation gate |
+
+Validation follows the `#493` / `#469` discipline (identical to the fold summarizer caps):
+**only omission restores the default**. A present value that is not a safe positive integer —
+`null`, `"4096"`, `0`, `-1`, `NaN` — is rejected at assembly with a problem message that names the
+key (`validateContextRecallKnobs` in `src/assembly-validators.js`). Both keys are listed in
+`CONTEXT_OPTION_NAMES` so they pass the unknown-sub-key gate.
+
+They are **not** in `FOLD_SUMMARIZER_CAP_NAMES`: that table covers the summarizer family; the recall
+knobs are a separate family consumed by `recall_ask`, and `contextOptionNameSelfCheck()` (which
+cross-checks that table against the whitelist) is deliberately unaffected.
+
+Wiring: `baseToolContext` in `src/loop/orchestrator.js` conditionally injects each key into the tool
+context (same conditional-spread pattern as `recallProvider`). The host supplies the value through
+`config.folding.context`; if not supplied, `recall-ask.js` falls through its `Number.isFinite` guard
+to its own internal default (no timeout / full text).
+
+These knobs configure the **sub-call** (the `recallProvider` port), which can have a completely
+different window than the main model’s `budgetTokens` / `contextWindowTokens` — do not confuse them.
+
 ## Host steer at the turn boundary — `capabilities.hooks.nextUserTurn` (issue #753 C1)
 
 - **The slot.** `capabilities.hooks.nextUserTurn` is a **synchronous** function called as

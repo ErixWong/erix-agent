@@ -40,11 +40,14 @@ function archivedBody(fold) {
 /**
  * 把正文切成**不超过 `maxBytes` 字节**的前缀，切在 Unicode 码点边界（绝不切在半截多字节序列上，
  * 否则 UTF-8 重算字节会错）。返回切片与其字节数。
+ *
+ * fix-261201-03：证据单元改由**指针区间**决定（见 `evidenceRefForPointer`），不再按行取前缀 ⇒ 本函数
+ * 只保留给「按字节上限裁一段前缀」这一口径本身（超限判定仍用 `RECALL_MAX_EVIDENCE_BYTES`）。
  * @param {string} text
  * @param {number} maxBytes
  * @returns {{ slice: string, bytes: number }}
  */
-function prefixWithinBytes(text, maxBytes) {
+export function prefixWithinBytes(text, maxBytes) {
   if (Buffer.byteLength(text, "utf8") <= maxBytes) return { slice: text, bytes: Buffer.byteLength(text, "utf8") };
   let slice = "";
   let bytes = 0;
@@ -67,60 +70,367 @@ export function sha256Hex(slice) {
 }
 
 /**
- * 组装单发回忆请求。`folds` 里每一折只贡献它的**归档正文**（截到 ≤2 KiB 的切片），拼成 user 文本；
- * 未被传进来的折（诱饵）不会出现在请求里。同时按「引擎实际读进请求的那段切片」算指纹。
- * 指纹的地址口径（issue #261127-15：**行主键**）：`round_no` + `row_key` + `msg_seq` ——稳定消息地址
+ * 粗略 token 估算（不依赖真实 tokenizer，保守偏少估算 ⇒ 只在"确定装不下"时才截断，
+ * provider 真装不下会报错，按 #996 口径传出去）。规则：
+ *   · CJK 及全角（cp ≥ 0x2E80）：1 token/char
+ *   · ASCII：0.25 token/char
+ *   · 其他（拉丁扩展、希腊、西里尔等）：0.4 token/char
+ * fix-261201-03：导出给测试用——判据「请求总估算 ≤ 声明窗口」必须与引擎同口径估算，不许在测试里另抄一份。
+ * @param {string} text
+ * @returns {number}
+ */
+export function estimateTokens(text) {
+  let tokens = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp >= 0x2E80) tokens += 1;
+    else if (cp <= 0x7F) tokens += 0.25;
+    else tokens += 0.4;
+  }
+  return Math.ceil(tokens);
+}
+
+/**
+ * 固定的纪律文案（视野提示词）。
+ * fix-261201-03（copilot 复审 PR #1024 阻塞①）：视野是全文，而可回验的证据单元只有 2 KiB ⇒ 「只许指」
+ * 必须说清**指到哪才算数**：指针给行身份 + 该行正文内的字符区间，且这段 ≤ 2048 字节才可回验。
+ */
+const DISCIPLINE_TEXT =
+  "纪律：只许在已装入的可见正文内作答；可见范围外一律说「未装入/可见范围内未见」并说明还需要哪一轮/哪个关键词，禁止断言「不存在」「未出现」。"
+  + "每条答案必须给指针 {round, row_key, msg_seq, charRange:[start,end]}：round/row_key/msg_seq 照抄段首标注的行身份（只有已装入的行可指），"
+  + "charRange 是**该行正文内**的字符下标（含 start、不含 end，end 不得超过段首标注的正文长度），且这段的 UTF-8 字节数不得超过 2048 字节"
+  + "——越界或超过 2048 字节的指针会被作废，不生成可回验的证据。";
+
+/** 固定的 system 提示词（fix-261201-03：把指针形状与 2 KiB 可回验上限一并写进纪律，与用户侧同一口径）。 */
+export const RECALL_SYSTEM_PROMPT =
+  "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON：{answer, pointers:[{round, row_key, msg_seq, charRange:[start,end]}], uncertain}。"
+  + DISCIPLINE_TEXT;
+
+/** 段间分隔符（计入预算，旧版手抄的「约 2 tokens」改成按同一口径实算）。 */
+const SEGMENT_SEPARATOR = "\n\n---\n\n";
+
+/**
+ * 段首的**行身份头**（fix-261201-03）：ref 不再按行预生成 ⇒ 模型必须能报出精确指针，而指针的三个
+ * 行身份分量与「该行有多长」（charRange 的上界）都得在请求里明给。不写这些，“指针驱动”就无法执行。
+ * @param {{ round_no: number, row_key: string, msg_seq: number, body: string }} line
+ * @returns {string}
+ */
+function lineIdentityHeader(line) {
+  return `[行身份 round_no=${line.round_no} row_key=${line.row_key} msg_seq=${line.msg_seq}`
+    + ` 正文长度=${line.body.length} 字符]`;
+}
+
+/**
+ * 未装入通知。copilot 复审 PR #1024 阻塞②：逐项必须给 **`round_no` + `row_key` + `msg_seq`**——
+ * 只给轮号与 `msg_seq` 时，同轮同 `msg_seq` 有歧义就无法指出是哪一行被丢（`row_key` 才是行身份）。
+ * 这段文本由调用方计入窗口预算（见 `buildRecallRequest` 的定点迭代）。
+ * @param {Array<{ round_no: number, row_key: string, msg_seq: number }>} dropped
+ * @returns {string}
+ */
+export const NOTICE_MAX_LISTED_ROWS = 8;
+
+function truncationNoticeOf(dropped) {
+  if (dropped.length === 0) return "";
+  // 列表**有上限**（copilot 复审 PR #1024 阻塞②后半）：被丢行很多时，逐项列出会让**通知本身**
+  // 顶爆窗口 ⇒「丢更多行 ⇒ 通知更长 ⇒ 更装不下」没有尽头。上限 +「另有 N 行」让通知代价对
+  // dropped 单调且**有界**，定点迭代才真的收敛。
+  const listed = dropped.slice(0, NOTICE_MAX_LISTED_ROWS);
+  const rest = dropped.length - listed.length;
+  const restNote = rest > 0 ? `，另有 ${rest} 行未装入（行身份略，可按轮号用 recall_read 检索）` : "";
+  return "\n[以下内容未装入可见范围："
+    + listed.map((l) => `round ${l.round_no} (row_key ${l.row_key}, msg_seq ${l.msg_seq})`).join("、")
+    + restNote
+    + "。指针只能指上面已装入的行（未装入的行不生成可回验证据）；若答案在其中，只许说「未装入/可见范围内未见」，"
+    + "可用 recall_read({pattern, fromRound, toRound}) 在全文检索。]\n";
+}
+
+/**
+ * 组装单发回忆请求。`folds` 里每一折只贡献它的**归档正文**（完整全文），拼成 user 文本；
+ * 未被传进来的折（诱饵）不会出现在请求里。
+ *
+ * fix-261201-03（copilot 复审 PR #1024 阻塞①）：**本函数不再预生成 evidence ref**。
+ * 旧版按行取前 2 KiB 算指纹并把全文交给模型 ⇒ 指针可以指到那 2 KiB 之外，而 `recall_read({evidenceRef})`
+ * 验的是无关前缀；且被预算丢弃的折也已拿到 ref（筛选只看轮号）。现在：请求正文里每段前置**行身份**
+ * （`round_no` + `row_key` + `msg_seq` + 正文长度），模型回指针 `{round, row_key, msg_seq, charRange}`，
+ * 引擎再按指针区间在原文上切片生成 ref（`evidenceRefForPointer`）——未装入的行不在返回的 `lines` 里，
+ * 因而**不生成 ref、也不能被指针命中**。
+ *
+ * fix-261201-01：视野 = 全文（不截断）；RECALL_MAX_EVIDENCE_BYTES 只约束**证据单元**上界。
+ * 宿主声明了 `contextWindowTokens` ⇒ 按它算预算（**含未装入通知本身与行身份头**），装不下则整行不装入
+ * 并明说哪一行未装入；未声明 ⇒ 不截断，provider 装不下会报错（按 #996 口径把失败传出去）。
+ * 典型触发场景：宿主从 1M 窗口模型换到 256k 窗口模型，而归档正文是按 1M 攒的。
+ *
+ * 行身份口径（issue #261127-15：**行主键**）：`round_no` + `row_key` + `msg_seq` ——稳定消息地址
  * （定义在 `src/store/message-rows.js` 的 `messageRowPosition`，由调用方从 `store.load()` 的消息上读出
  * 后透传）：消息行取行上的 `seq`、轮载体行取该消息在该行自己 `messages` 里的下标，两者都是行上的
  * 不可变位置 ⇒ 消息行被 `store.load()` 折进轮载体后地址仍同一个值（折行时已 stamp 上消息）。
- * （旧的内容寻址两个键已删：`textSha256`（那条消息整段正文的 sha256）与 `occurrence`（同轮内同正文
- * 第几次出现）——它们存在的唯一理由是「折进载体后位置会变」，那个前提不再成立。）
  * @param {string} question
  * @param {any[]} folds
- * @returns {{ text: string, evidence: Array<{ round_no: number, row_key: string, msg_seq: number, charRange: [number, number], sha256: string, bytes: number }> }}
+ * @param {{ contextWindowTokens?: number }} [opts]
+ * @returns {{ text: string, notice: string, lines: Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>, dropped: Array<{ round_no: number, row_key: string, msg_seq: number, body: string }> }}
  */
-export function buildRecallRequest(question, folds) {
-  /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, charRange: [number, number], sha256: string, bytes: number }>} */
-  const evidence = [];
-  const parts = [];
+export function buildRecallRequest(question, folds, opts) {
+  /**
+   * 本次候选的每一**行**（行身份 + 全文正文）。fix-261201-03：这里**不再预生成 evidence ref**
+   * ——旧版按行取前 2 KiB 算指纹，而模型的指针**不受那个区间约束** ⇒ 指针可以指到 2 KiB 之后的事实，
+   * 而 `recall_read({evidenceRef})` 验到的是无关前缀 ⇒ 「指过的内容根本没被核验」。现在 ref 只由指针生成。
+   * @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>}
+   */
+  const lines = [];
+
   for (const fold of folds ?? []) {
-    const body = archivedBody(fold);
-    const { slice, bytes } = prefixWithinBytes(body, RECALL_MAX_EVIDENCE_BYTES);
     // 行主键（issue #261127-15）：地址由调用方（有全轮消息的 recall_ask）按 `messageRowPosition`
     // 的口径算好透传；取不到稳定位置的折不会到这里（生成侧已跳过不可寻址的消息）。
-    const round_no = Number.isInteger(fold?.round_no) ? fold.round_no : 0;
     // `row_key` 是行身份（同一轮里可能有多条带正文的行 ⇒ 只靠 `msg_seq` 会撞号，见
     // `src/store/message-rows.js` 的 `positionOfRowMessage`）。
-    const row_key = typeof fold?.row_key === "string" ? fold.row_key : "";
-    const msg_seq = Number.isInteger(fold?.msg_seq) ? fold.msg_seq : -1;
-    // charRange 单位是 UTF-16 下标（`slice` 是 `body` 的前缀）；recall_read 在同一 (round_no, row_key, msg_seq)
-    // 定位出的整段正文上按同样的下标切片，两侧口径一致才能比对 sha256。
-    const charRange = /** @type {[number, number]} */ ([0, slice.length]);
-    parts.push(slice);
-    evidence.push({
-      round_no,
-      row_key,
-      msg_seq,
-      charRange,
-      sha256: sha256Hex(slice),
-      bytes,
+    lines.push({
+      round_no: Number.isInteger(fold?.round_no) ? fold.round_no : 0,
+      row_key: typeof fold?.row_key === "string" ? fold.row_key : "",
+      msg_seq: Number.isInteger(fold?.msg_seq) ? fold.msg_seq : -1,
+      body: archivedBody(fold),
     });
   }
-  const text = [
-    "问题：",
-    question ?? "",
-    "",
-    "以下是可回忆的归档正文（每段是一条折的原文切片，只许指不许说）：",
-    parts.join("\n\n---\n\n"),
-  ].join("\n");
-  return { text, evidence };
+
+  const HEADER_LINE =
+    "以下是可回忆的归档正文（每段是一条消息行的完整原文，段首一行是它的行身份，只许指不许说）。";
+
+  /**
+   * 把「已装入的行 + 未装入的行」拼成最终请求正文。抽成一个函数是因为预算迭代要反复重拼：
+   * **通知本身也占正文位置**，丢得越多 ⇒ 通知越长 ⇒ 能装的正文越少。
+   */
+  const assemble = (
+    /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */ kept,
+    /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */ dropped,
+  ) => {
+    // `noticeCompact`：降档到最小形态——不带逐行列表，但**保留轮号区间**（列表有上限之后仍可能装不下）。
+    const droppedRounds = dropped.map((l) => l.round_no).filter((n) => Number.isInteger(n));
+    // 与完整形态同口径（`round N`），单轮不写成 `3–3`：两种形态的措辞要能被同一条断言识别。
+    const compactRange = droppedRounds.length === 0
+      ? "?"
+      : (Math.min(...droppedRounds) === Math.max(...droppedRounds)
+        ? `round ${Math.min(...droppedRounds)}`
+        : `round ${Math.min(...droppedRounds)}–${Math.max(...droppedRounds)}`);
+    const notice = noticeCompact && dropped.length > 0
+      // 降档**必须保住「可按轮号检索」这条可执行性**：只报条数等于把「哪几轮没装入」这个唯一
+      // 可用于构造 `fromRound/toRound` 的信息也删了（copilot 复审阻塞②要求的正是「不只报数量」）。
+      // 所以最小形态给**轮号区间**（几十字节），行身份才略。
+      ? `\n[以下内容未装入可见范围：${compactRange}（共 ${dropped.length} 行，行身份略，逐行列表本身装不下）。指针只能指上面已装入的行；若答案在其中，可用 recall_read({pattern, fromRound, toRound}) 在全文检索。]\n`
+      : truncationNoticeOf(dropped);
+    const text = [
+      "问题：",
+      question ?? "",
+      "",
+      HEADER_LINE,
+      DISCIPLINE_TEXT + "\n",
+      kept.map((l) => lineIdentityHeader(l) + "\n" + l.body).join(SEGMENT_SEPARATOR),
+      notice,
+    ].join("\n");
+    return { text, notice };
+  };
+
+  // fix-261201-01：视野 = 全文（不截断）。fix-261201-03：每段前置行身份头，让模型**能**给出精确指针。
+  // 宿主声明了 `contextWindowTokens` ⇒ 按它算预算，装不下则整行不装入并明说；未声明 ⇒ 不截断。
+  const contextWindowTokens = opts?.contextWindowTokens;
+
+  /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */
+  let kept = lines;
+  /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */
+  let dropped = [];
+
+  let noticeCompact = false;
+
+  if (contextWindowTokens !== undefined && contextWindowTokens !== null) {
+    // 固定开销 = system + （问题 + 抬头 + 纪律） + 输出保留。
+    const overheadTokens = estimateTokens(RECALL_SYSTEM_PROMPT)
+      + estimateTokens(["问题：", question ?? "", "", HEADER_LINE, DISCIPLINE_TEXT + "\n"].join("\n"))
+      + RECALL_MAX_TOKENS;
+    const bodyBudget = contextWindowTokens - overheadTokens;
+    const separatorCost = estimateTokens(SEGMENT_SEPARATOR);
+    // 每段 = 行身份头 + "\n" + 全文正文（行身份头也占预算，不记它等于少算 ⇒ 顶超）。
+    const segmentCost = (
+      /** @type {{ round_no: number, row_key: string, msg_seq: number, body: string }} */ l,
+    ) => estimateTokens(lineIdentityHeader(l)) + 1 + estimateTokens(l.body);
+    // **通知文本本身计入预算**（copilot 复审 PR #1024 阻塞②）：先算通知、再算能装多少正文。
+    const noticeCost = (
+      /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */ d,
+    ) => (d.length === 0 ? 0 : 1 + estimateTokens(truncationNoticeOf(d)));
+
+    const fillWithin = (
+      /** @type {number} */ budget,
+    ) => {
+      /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */
+      const keptLines = [];
+      /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} */
+      const droppedLines = [];
+      let accumulated = 0;
+      for (const line of lines) {
+        const sep = keptLines.length > 0 ? separatorCost : 0;
+        const cost = segmentCost(line);
+        if (accumulated + sep + cost > budget) {
+          droppedLines.push(line);
+        } else {
+          accumulated += sep + cost;
+          keptLines.push(line);
+        }
+      }
+      return { keptLines, droppedLines };
+    };
+
+    // 定点迭代：被丢集合 ⇒ 通知长度 ⇒ 可用预算 ⇒ 新的被丢集合。被丢集合单调只增、上界是全部行
+    // ⇒ 最多 `lines.length + 1` 轮收敛（不需要迭代次数“猜”得对，不收敛也会停）。
+    kept = [];
+    dropped = [];
+    for (let iteration = 0; iteration <= lines.length; iteration += 1) {
+      const filled = fillWithin(bodyBudget - noticeCost(dropped));
+      const stable = filled.droppedLines.length === dropped.length
+        && filled.droppedLines.every((d, i) => d === dropped[i]);
+      kept = filled.keptLines;
+      dropped = filled.droppedLines;
+      if (stable) break;
+    }
+
+    // 安全网（copilot 复审 PR #1024 阻塞②）：**不再以 `kept.length > 0` 为条件**——把行全丢光
+    // 之后**通知自己**仍可能顶爆窗口。逐级降档：① 还有行 ⇒ 再丢一行；② 行丢光了 ⇒ 通知降到
+    // 最小形态（不带逐行列表）；③ 连最小通知都装不下 ⇒ **不发**（返回 overBudget，由调用方明说
+    // 「声明的窗口连指令都放不下」），绝不发出超预算请求。
+    const totalTokens = () => estimateTokens(RECALL_SYSTEM_PROMPT)
+      + estimateTokens(assemble(kept, dropped).text)
+      + RECALL_MAX_TOKENS;
+    while (totalTokens() > contextWindowTokens && kept.length > 0) {
+      dropped = [...dropped, /** @type {any} */ (kept.pop())];
+    }
+    // 降档：先把通知缩成最小形态（只有**有行被丢**时才谈得上「通知」）。
+    if (totalTokens() > contextWindowTokens && dropped.length > 0) {
+      noticeCompact = true;
+    }
+    // 收尾判定**不许以 `dropped.length > 0` 为条件**（copilot 复审 PR #1024 阻塞②第三轮）：
+    // 没有任何账本行（`folds = []`）时 `dropped` 恒空，但**固定开销本身**就可能超窗口
+    // （system + 输出保留 + 问题/抬头/纪律 ≈1524）。这时同样不许发请求。
+    if (totalTokens() > contextWindowTokens) {
+      return {
+        text: "",
+        notice: "",
+        lines: [],
+        dropped,
+        overBudget: { contextWindowTokens, requiredTokens: totalTokens() },
+      };
+    }
+  }
+
+  const { text, notice } = assemble(kept, dropped);
+
+  // 返回里 `lines` 是**本次实际装入视野的行**（只有它们能被指针命中，见 `evidenceRefForPointer`）；
+  // `dropped` 是未装入的行（它们不生成 ref、也不能被指针命中）。
+  return { text, notice, lines: kept, dropped };
+}
+
+/**
+ * 按**指针的 charRange** 在账本原文（该行正文）上切一段，生成一个 evidence ref。
+ *
+ * 为什么是指针驱动（copilot 复审 PR #1024 阻塞①）：视野改成全文后，模型看得到的比旧版多得多，
+ * 如果 ref 仍按行预生成前 2 KiB，指针就能指到 ref 覆盖不到的地方 ⇒ 「指针 + 可回验」契约断了。
+ * 现在反过来：以指针的区间为准在原文上切 ⇒ `sha256` / `bytes` / `charRange` 全是**指针所指那段**的，
+ * `recall_read({evidenceRef})` 验的就是指针指的那段（逐字可回验）。
+ *
+ * 作废（不生成 ref）的三种情形，原因原样带到返回里：
+ *   1. 行身份 `(round, row_key, msg_seq)` 没命中**本次装入视野的行**（被截断未装入、或行身份不存在）；
+ *   2. `charRange` 越出该行正文（旧版只筛轮号 ⇒ 指到同一轮另一行也算命中，那个洞就在这里堵）；
+ *   3. 切片的 UTF-8 字节数 > `RECALL_MAX_EVIDENCE_BYTES`（账本上回验不了 ⇒ 宁可作废）。
+ *
+ * `charRange` 单位与旧版一致：JS 字符串（UTF-16 下标）的 `[start, end)`；recall_read 在同一行主键
+ * 定位出的整段正文上按同样下标切片，两侧口径一致才能比对 sha256。
+ *
+ * @param {{ round?: number, row_key?: string, msg_seq?: number, charRange?: [number, number] }} pointer
+ * @param {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} loadedLines `buildRecallRequest` 返回的 `lines`（只含已装入视野的行）
+ * @returns {{ ref: { round_no: number, row_key: string, msg_seq: number, charRange: [number, number], sha256: string, bytes: number } | null, reason: string | null }}
+ */
+export function evidenceRefForPointer(pointer, loadedLines) {
+  const round = pointer?.round;
+  const row_key = pointer?.row_key;
+  const msg_seq = pointer?.msg_seq;
+  // 筛选判据 = **行身份 + 区间重叠**（旧版是「轮号重叠」）：三元组全等才算命中一行，而可回验区间
+  // 就是下一段的 charRange 本身。未装入的折不在 `loadedLines` 里 ⇒ 自然不可被命中。
+  const line = (loadedLines ?? []).find((l) => l.round_no === round
+    && l.row_key === row_key
+    && l.msg_seq === msg_seq);
+  if (line === undefined) {
+    return {
+      ref: null,
+      reason: `指针的行身份 (round=${round}, row_key=${row_key}, msg_seq=${msg_seq}) 没命中本次装入视野的任何一行`
+        + "（被截断未装入，或行身份不存在）",
+    };
+  }
+  const range = pointer?.charRange;
+  if (!Array.isArray(range) || range.length !== 2 || !Number.isInteger(range[0]) || !Number.isInteger(range[1])) {
+    return { ref: null, reason: "指针的 charRange 必须是两个整数的数组 [start, end]" };
+  }
+  const start = range[0];
+  const end = range[1];
+  if (start < 0 || end <= start || end > line.body.length) {
+    return {
+      ref: null,
+      reason: `指针范围越界：charRange [${start}, ${end}] 必须落在该行正文 [0, ${line.body.length}] 内且 end > start`,
+    };
+  }
+  const slice = line.body.slice(start, end);
+  const bytes = Buffer.byteLength(slice, "utf8");
+  if (bytes > RECALL_MAX_EVIDENCE_BYTES) {
+    return {
+      ref: null,
+      reason: `指针范围超过可回验上限：切片 ${bytes} 字节 > ${RECALL_MAX_EVIDENCE_BYTES} 字节上限 ⇒ 该指针作废，不生成 ref`,
+    };
+  }
+  return {
+    ref: {
+      round_no: line.round_no,
+      row_key: line.row_key,
+      msg_seq: line.msg_seq,
+      charRange: /** @type {[number, number]} */ ([start, end]),
+      sha256: sha256Hex(slice),
+      bytes,
+    },
+    reason: null,
+  };
+}
+
+/**
+ * 把模型给的**全部**指针过一遍 `evidenceRefForPointer`：合法的成 ref，作废的带着原因交出去。
+ * 同一定位（行主键 + 区间）重复指只算一条 ref。
+ *
+ * @param {Array<any>|undefined} pointers `parseRecallDecision` 产出的指针
+ * @param {Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>} loadedLines 本次装入视野的行
+ * @returns {{ refs: Array<{ round_no: number, row_key: string, msg_seq: number, charRange: [number, number], sha256: string, bytes: number }>, rejected: Array<{ pointer: any, reason: string }> }}
+ */
+export function buildEvidenceForPointers(pointers, loadedLines) {
+  /** @type {Array<{ round_no: number, row_key: string, msg_seq: number, charRange: [number, number], sha256: string, bytes: number }>} */
+  const refs = [];
+  /** @type {Array<{ pointer: any, reason: string }>} */
+  const rejected = [];
+  const seen = new Set();
+  for (const pointer of pointers ?? []) {
+    const { ref, reason } = evidenceRefForPointer(pointer, loadedLines);
+    if (ref === null || ref === undefined) {
+      rejected.push({ pointer, reason: reason ?? "指针作废" });
+      continue;
+    }
+    const key = `${ref.round_no}|${ref.row_key}|${ref.msg_seq}|${ref.charRange[0]}|${ref.charRange[1]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push(ref);
+  }
+  return { refs, rejected };
 }
 
 /**
  * 解析回忆响应：`{answer, pointers[], uncertain}`。解析不出合法 JSON 时保守回落
  * （`answer` 用原始文本、`pointers=[]`、`uncertain=true`——宁可说不确定，不许假装笃定）。
+ *
+ * 指针形状（fix-261201-03，copilot 复审 PR #1024 阻塞①）：`{round, row_key, msg_seq, charRange}`——
+ * 行身份三分量与 ref 侧同名同口径（ref 侧叫 `round_no`，pointer 侧的 `round` 是模型输出、名字不变）。
+ * 旧的 `{round, messageIndex, charRange}` 不再接受：只有轮号与轮内下标的指针**定不到行**（同轮可以有多条
+ * 带正文的行），而定不到行就生成不了可回验的 ref ⇒ 这类指针在 `evidenceRefForPointer` 里作废。
  * @param {string} rawText
- * @returns {{ answer: string, pointers: Array<{ round: number, messageIndex: number, charRange: [number, number] }>, uncertain: boolean }}
+ * @returns {{ answer: string, pointers: Array<{ round: number, row_key: string, msg_seq: number, charRange: [number, number] }>, uncertain: boolean }}
  */
 export function parseRecallDecision(rawText) {
   /** @type {any} */
@@ -139,7 +449,10 @@ export function parseRecallDecision(rawText) {
       .filter((/** @type {any} */ p) => p && typeof p === "object" && Array.isArray(p.charRange))
       .map((/** @type {any} */ p) => ({
         round: Number.isInteger(p.round) ? p.round : 0,
-        messageIndex: Number.isInteger(p.messageIndex) ? p.messageIndex : 0,
+        // 行身份分量：缺 `row_key` / `msg_seq` 的旧形状指针这里不拒（留在返回里给模型看），
+        // 但在 `evidenceRefForPointer` 里命不中行 ⇒ 作废并给出原因。
+        row_key: typeof p.row_key === "string" ? p.row_key : "",
+        msg_seq: Number.isInteger(p.msg_seq) ? p.msg_seq : -1,
         charRange: /** @type {[number, number]} */ ([p.charRange[0], p.charRange[1]]),
       }))
     : [];
@@ -155,12 +468,13 @@ export function parseRecallDecision(rawText) {
  *   addUsage: (response: any, round: number | undefined, opts: { trackLatest: boolean, account: string }) => void,
  *   awaitWithAbort: (promise: Promise<any>) => Promise<any>,
  *   timeoutMs?: number,
+ *   contextWindowTokens?: number,
  * }} deps
  * @param {{ question: string, folds: any[] }} input
  * @returns {Promise<any>}
  */
 export async function recallOnce(deps, { question, folds }) {
-  const { recallProviderPort, signal, addUsage, awaitWithAbort, timeoutMs } = deps;
+  const { recallProviderPort, signal, addUsage, awaitWithAbort, timeoutMs, contextWindowTokens } = deps;
 
   // 端口优先，且**没有主 provider 兜底**：不提供 ⇒ 不可用（不抛、不降级）。
   const evaluator = recallProviderPort;
@@ -168,9 +482,20 @@ export async function recallOnce(deps, { question, folds }) {
     return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
   }
 
-  const { text, evidence } = buildRecallRequest(question, folds);
+  const built = buildRecallRequest(question, folds, { contextWindowTokens });
+  const { text, lines, dropped } = built;
+  // 声明窗口连「指令 + 最小通知 + 输出保留」都放不下 ⇒ **不发请求**（copilot 复审 PR #1024
+  // 阻塞②的收尾：不许发出超预算请求，也不许把空正文发给 provider 让它去猜）。
+  if (built.overBudget !== undefined) {
+    return {
+      available: true,
+      refused: true,
+      reason: `声明的回忆窗口 ${built.overBudget.contextWindowTokens} token 装不下最小请求`
+        + `（指令 + 未装入通知 + 输出保留需要 ${built.overBudget.requiredTokens} token）⇒ 未发出请求`,
+    };
+  }
   const request = {
-    system: "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON。",
+    system: RECALL_SYSTEM_PROMPT,
     messages: [{ role: "user", content: [{ type: "text", text }] }],
     maxTokens: RECALL_MAX_TOKENS,
     temperature: 0,
@@ -235,6 +560,10 @@ export async function recallOnce(deps, { question, folds }) {
 
   const rawText = textFromBlocks(blocksFor(response?.content));
   const parsed = parseRecallDecision(rawText);
+  // fix-261201-03（copilot 复审 PR #1024 阻塞①）：ref 由**指针**生成——在账本原文（该行正文）上按
+  // 指针的 charRange 切片 ⇒ sha256/bytes/charRange 全是指针所指那段，`recall_read({evidenceRef})` 验的
+  // 就是模型指的那段。作废的指针（行身份没命中 / 越界 / 超过 2048 字节）不生成 ref，原因原样带出去。
+  const { refs: evidence, rejected: pointerRejections } = buildEvidenceForPointers(parsed.pointers, lines);
   return {
     available: true,
     answer: parsed.answer,
@@ -243,5 +572,9 @@ export async function recallOnce(deps, { question, folds }) {
     usage,
     raw: rawText,
     evidence,
+    pointerRejections,
+    // 本次实际装入视野的行（只给行身份，不回正文）与未装入的行：供调用方说明「指针指不到的原因」。
+    loadedLines: lines.map(({ body, ...id }) => id),
+    droppedLines: dropped.map(({ body, ...id }) => id),
   };
 }

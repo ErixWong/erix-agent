@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import {
   recallOnce,
   buildRecallRequest,
+  evidenceRefForPointer,
   sha256Hex,
   RECALL_MAX_TOKENS,
   RECALL_MAX_EVIDENCE_BYTES,
@@ -143,15 +144,27 @@ test("#896C-6 用量只进 engine 桶、不进模型轮账（trackLatest:false +
   assert.deepEqual(r.usage, { input_tokens: 11, output_tokens: 7 });
 });
 
-// ─── 格 7：recallEvidence 形状 + 每条 ≤2KiB + sha256 与原文一致 ────────────────
+// ─── 格 7：ref 形状 + 每条 ≤2KiB + sha256 与**指针所指那段**原文一致 ────────────────
+// fix-261201-03（copilot 复审 PR #1024 阻塞①）：ref 改由**指针驱动**生成——旧版按行预生成前 2 KiB
+// 指纹，而指针能指到那之外 ⇒ 回验的是无关前缀。现在 sha256/bytes/charRange 全是指针区间那段。
 test("#896C-7 recallEvidence 形状（行主键 round_no+msg_seq）、≤2KiB、切片 sha256 与原文一致", async () => {
-  const longText = "字".repeat(3000); // 3000×3 字节 > 2KiB，触发夹断
-  const { provider } = makeFakeProvider({ answer: "A", pointers: [], uncertain: false });
+  const shortText = "短正文 ABC";
+  const longText = "字".repeat(3000); // 3000×3 字节 > 2KiB
+  // 指针：第一条指全文（本来就在上限内）；第二条**只指长正文中间的一段**（旧版会拿到无关前缀）。
+  const POINTED = [1000, 1067];
+  const { provider } = makeFakeProvider({
+    answer: "A",
+    uncertain: false,
+    pointers: [
+      { round: 4, row_key: "ev:round:4", msg_seq: 1, charRange: [0, shortText.length] },
+      { round: 5, row_key: "ev:round:5", msg_seq: 0, charRange: POINTED },
+    ],
+  });
   const r = await recallOnce(baseDeps({ recallProviderPort: provider }), {
     question: "q",
     folds: [
-      { round_no: 4, msg_seq: 1, text: "短正文 ABC" },
-      { round_no: 5, msg_seq: 0, text: longText },
+      { round_no: 4, row_key: "ev:round:4", msg_seq: 1, text: shortText },
+      { round_no: 5, row_key: "ev:round:5", msg_seq: 0, text: longText },
     ],
   });
   assert.ok(Array.isArray(r.evidence) && r.evidence.length === 2);
@@ -163,7 +176,7 @@ test("#896C-7 recallEvidence 形状（行主键 round_no+msg_seq）、≤2KiB、
     assert.ok(ev.bytes <= RECALL_MAX_EVIDENCE_BYTES, `bytes=${ev.bytes} 必须 ≤2048`);
     assert.equal(ev.bytes, Buffer.byteLength(
       // 切片 sha256 必须落在实际取到的切片上
-      (ev.round_no === 4 ? "短正文 ABC" : longText).slice(ev.charRange[0], ev.charRange[1]),
+      (ev.round_no === 4 ? shortText : longText).slice(ev.charRange[0], ev.charRange[1]),
       "utf8",
     ));
   }
@@ -173,21 +186,25 @@ test("#896C-7 recallEvidence 形状（行主键 round_no+msg_seq）、≤2KiB、
   assert.equal(r.evidence[1].round_no, 5);
   assert.equal(r.evidence[1].msg_seq, 0);
   // 切片 sha256 逐字与原文切片一致。
-  assert.equal(r.evidence[0].sha256, sha256Hex("短正文 ABC"));
-  assert.equal(r.evidence[1].charRange[1] < longText.length, true, "长正文必须被夹断到 <全长");
+  assert.equal(r.evidence[0].sha256, sha256Hex(shortText));
+  // fix-261201-03：ref 的区间**就是指针的区间**（不是该行的前缀）。
+  assert.deepEqual(r.evidence[1].charRange, POINTED, "charRange 必须逐字等于指针给的区间");
   assert.equal(
     r.evidence[1].sha256,
-    createHash("sha256").update(longText.slice(0, r.evidence[1].charRange[1]), "utf8").digest("hex"),
+    createHash("sha256").update(longText.slice(POINTED[0], POINTED[1]), "utf8").digest("hex"),
+    "sha256 必须是指针那段原文的 sha",
   );
+  assert.notEqual(r.evidence[1].sha256, sha256Hex(longText.slice(0, POINTED[1])), "不是前缀的 sha");
 });
 
 // ─── 格 9：返回必须有 uncertain 字段 ───────────────────────────────────────────
 test("#896C-9 返回必含 uncertain 字段；provider 省略时保守回落 true", async () => {
-  const withUnc = makeFakeProvider({ answer: "A", pointers: [{ round: 1, messageIndex: 0, charRange: [0, 3] }], uncertain: true });
+  const withUnc = makeFakeProvider({ answer: "A", pointers: [{ round: 1, row_key: "r1", msg_seq: 0, charRange: [0, 3] }], uncertain: true });
   const r1 = await recallOnce(baseDeps({ recallProviderPort: withUnc.provider }), { question: "q", folds: [] });
   assert.equal("uncertain" in r1, true);
   assert.equal(r1.uncertain, true);
-  assert.deepEqual(r1.pointers, [{ round: 1, messageIndex: 0, charRange: [0, 3] }]);
+  // fix-261201-03：指针形状改成行身份三元组（旧的 `messageIndex` 定不到行 ⇒ 不再透传那个键名）。
+  assert.deepEqual(r1.pointers, [{ round: 1, row_key: "r1", msg_seq: 0, charRange: [0, 3] }]);
 
   // provider 不给 uncertain / 给非法 JSON ⇒ uncertain 仍在（保守 true）。
   const noUnc = makeFakeProvider({ answer: "A", pointers: [] });
@@ -218,14 +235,29 @@ function makeLedger() {
 }
 
 /**
- * 用 recall-runner 对同一份文本算一个合法 evidenceRef（行主键：第 3 轮 + 载体行下标 0，全文）。
+ * fix-261201-03：ref 改由**指针**生成 ⇒ 夹具也走引擎那同一条代码路径（不在测试里手算 sha）：
+ * 把这一行当作「已装入视野的行」，交一个指向 `charRange` 的指针，拿 `evidenceRefForPointer` 的产出。
+ * @param {{ round_no: number, row_key: string, msg_seq: number, body: string }} line
+ * @param {[number, number]} charRange
+ */
+function refViaPointer(line, charRange) {
+  const { ref, reason } = evidenceRefForPointer(
+    { round: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq, charRange },
+    [line],
+  );
+  assert.ok(ref, `夹具指针必须合法（实际作废原因：${reason}）`);
+  return ref;
+}
+
+/**
+ * 对同一份文本算一个合法 evidenceRef（行主键：第 3 轮 + 载体行下标 0，全文）。
  * 下面的账本都是**轮载体行**（无 `kind:"message"`）⇒ msg_seq 走载体命名空间 `BASE + 下标`。
  */
 function refForText(text) {
-  const { evidence } = buildRecallRequest("q", [{
-    round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, text,
-  }]);
-  return evidence[0];
+  return refViaPointer(
+    { round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, body: text },
+    [0, text.length],
+  );
 }
 
 test("#896C-8a evidenceRef 一致 ⇒ found + 逐字原文", async () => {
@@ -351,17 +383,27 @@ test("#896C-11d 2 KiB 上限在验证侧也拦（切片字节 > 2048 ⇒ invalid
   /** @type {any[]} */
   const rows = [{ round: 3, roundKey: "ledger:round:3", messages: [{ role: "user", content: long }] }];
   const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => rows });
-  const fullRef = buildRecallRequest("q", [{
-    round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, text: long,
-  }]).evidence[0];
-  // 用全长 charRange（未夹断）+ 与实际字节一致的 bytes（行主键地址照带）：此时字节数超 2048 ⇒ 必须 invalid。
+  // fix-261201-03：生成侧不再夹断（夹断不存在了：指针超上限直接作废），所以这里手造一个**全长** ref：
+  // sha 按全文算、bytes 与实际字节一致（行主键地址照带）⇒ 字节数超 2048 ⇒ 验证侧必须拦。
+  const fullSha = sha256Hex(long);
+  // 对照：同一段文本交一个**全长指针**给引擎 ⇒ 指针被作废（不生成 ref），因为超可回验上限。
+  assert.equal(evidenceRefForPointer(
+    { round: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, charRange: [0, long.length] },
+    [{ round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, body: long }],
+  ).ref, null, "生成侧：超过 2048 字节的指针不生成 ref");
   const out = JSON.parse(await executeTool({
     name: "recall_read",
-    input: { evidenceRef: { round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, charRange: [0, long.length], sha256: fullRef.sha256, bytes: Buffer.byteLength(long, "utf8") } },
+    input: { evidenceRef: { round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, charRange: [0, long.length], sha256: fullSha, bytes: Buffer.byteLength(long, "utf8") } },
   }));
   assert.equal(out.status, "invalid", "验证侧必须拦 >2KiB 的切片");
   assert.ok(/2048|字节超过|上限/.test(out.reason ?? ""));
-  assert.ok(fullRef.bytes <= RECALL_MAX_EVIDENCE_BYTES, "生成侧自己会夹到 ≤2048（对照：全长 ref 才会触发验证侧拦截）");
+  // 对照：指针只指上限内的一段 ⇒ 生成侧确实会给出 ≤2048 字节的 ref。
+  const withinCap = evidenceRefForPointer(
+    { round: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, charRange: [0, 300] },
+    [{ round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, body: long }],
+  );
+  assert.ok(withinCap.ref !== null && withinCap.ref.bytes <= RECALL_MAX_EVIDENCE_BYTES,
+    "生成侧自己只接受 ≤2048 字节的指针（对照：全长手造 ref 才会触发验证侧拦截）");
 });
 
 // ─── 格 12（PR #969 合并后终验的真缺陷）：身份口径的四格 ───────────────────────
@@ -425,9 +467,7 @@ test("#896D-5 同轮重复正文靠 msg_seq 区分（不再靠 occurrence）；�
   /** @type {any[]} */
   const rows = [{ round: 3, roundKey: "ledger:round:3", messages: [{ role: "user", content: DUP }, { role: "user", content: DUP }] }];
   const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => rows });
-  const base = buildRecallRequest("q", [{
-    round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, text: DUP,
-  }]).evidence[0];
+  const base = refForText(DUP);
   for (const seq of [0, 1]) {
     const out = JSON.parse(await executeTool({
       name: "recall_read",
@@ -464,9 +504,7 @@ test("#896D-6 文本真的改了 ⇒ 仍 stale（仍能定位，但记录的切�
   // 行身份（`row_key`）是地址的第三个分量：`appendRound` 按它去重 ⇒ 不可变。夹具必须给（照真实写侧）。
   const rows = [{ round: 3, roundKey: "ledger:round:3", messages: [{ role: "user", content: LEDGER_TEXT }] }];
   const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => rows });
-  const ref = buildRecallRequest("q", [{
-    round_no: 3, row_key: "ledger:round:3", msg_seq: MSG_SEQ_CARRIER_BASE, text: LEDGER_TEXT,
-  }]).evidence[0];
+  const ref = refForText(LEDGER_TEXT);
   // 行尾追加一条（append 本身不许改判）+ 把第一条正文改一个字。
   rows[0].messages.push({ role: "user", content: "同一行尾部追加的一条 APPEND_MARK" });
   const NEW = LEDGER_TEXT.replace("验证", "检定");

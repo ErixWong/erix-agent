@@ -9,8 +9,11 @@
 // 与 `recall_read` 的分工：`recall_read` 是**确定性回账本**（逐字/grep/按 ref 回验）；`recall_ask`
 // 是**让一个回忆模型在指定轮区间的原文里找证据**（单发、只指不说）。两者的原文口径必须一致：本工具
 // 用 `collectRoundMessagesInRange`（与 `recall_read` 的 evidenceRead/逐字模式同一套账本行口径）取原文，
-// 再用 `recallOnce` 内的 `buildRecallRequest` 在同一段切片上算指纹——于是 `recall_ask` 返回的
-// `evidenceRefs[]` 拿去 `recall_read({evidenceRef})` 必然逐字对得上（复审②：指纹落**账本原文**，不是摘要）。
+// 再用 `recallOnce` 把**全文**交给模型（每段段首前置行身份），拿到指针后**按指针的 charRange 在同一段
+// 原文上**切片算指纹（fix-261201-03，copilot 复审 PR #1024 阻塞①：旧版按行预生成前 2 KiB 指纹而指针
+// 能指到那之外 ⇒ 指过的内容根本没被核验）——于是 `recall_ask` 返回的
+// `evidenceRefs[]` 拿去 `recall_read({evidenceRef})` 必然逐字对得上，**且对的就是指针指的那段**
+// （复审②：指纹落**账本原文**，不是摘要）。
 //
 // 纪律（照抄 recall-runner，六条）：单发、`maxTokens` 硬顶、`temperature:0`、超时码 `recall_timeout`、
 // 用量走 engine 桶（经注入的 `addUsage`，缺省 no-op）、**端口没有主 provider 兜底**——
@@ -44,7 +47,7 @@ const PASS_THROUGH_AWAIT = (/** @type {Promise<any>} */ p) => p;
 const RECALL_ASK_DEFINITION = {
   name: "recall_ask",
   description:
-    "对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），按切片拼进请求、每片算 sha256 落证据。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**收窄子集**（只留与 pointers 轮重叠的，无 pointers 取前 3 条、至多 5 条；evidenceCount 是台账里的指纹总数，落账一条不少），可交给 recall_read({evidenceRef}) 回账本逐字回验。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示这条答案没指认任何本次切片区里的轮——指针为空，或指针指的轮不在切片区（幻觉轮号）——即它在账本上核不动。**反过来不成立**：false 只表示「指针与切片有轮号交集」，不证明答案内容被那些切片支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。",
+    "对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。",
   inputSchema: {
     type: "object",
     properties: {
@@ -145,6 +148,7 @@ export function createRecallAskTool(options = {}) {
           awaitWithAbort: typeof context?.awaitWithAbort === "function" ? context.awaitWithAbort : PASS_THROUGH_AWAIT,
           signal: context?.signal,
           timeoutMs: Number.isFinite(context?.recallTimeoutMs) ? context.recallTimeoutMs : undefined,
+          contextWindowTokens: Number.isFinite(context?.recallContextWindowTokens) ? context.recallContextWindowTokens : undefined,
         },
         { question, folds },
       );
@@ -156,6 +160,11 @@ export function createRecallAskTool(options = {}) {
     }
 
     // 端口存在却仍报不可用（防御分支）：同样回 unavailable，不降级。
+    // 声明窗口装不下最小请求 ⇒ 引擎**没发**请求（`recall-runner` 的 overBudget）。按 invalid 报，
+    // 并把「窗口太小」这个可执行信息带出去——不许降级成空答案。
+    if (result?.refused === true) {
+      return envelope("invalid", typeof result.reason === "string" ? result.reason : "回忆窗口装不下最小请求");
+    }
     if (result?.available === false) {
       return envelope("unavailable", typeof result.reason === "string" ? result.reason : UNAVAILABLE_REASON);
     }
@@ -169,24 +178,24 @@ export function createRecallAskTool(options = {}) {
       }
     }
 
-    // 6) 返回给模型的 `evidenceRefs` **收窄**（#261127-13 真机评测：56 条指纹把答案淹了）：
-    //    只留与 `pointers` 按轮重叠的那些（refs 的用途是「回验答案指过的那几片」，不是把
-    //    整个账本倒出来）；无 pointers 时取前 3 条；上限 5 条，总数经 `evidenceCount` 告知。
-    //    （#261127-15：ref 侧的轮键已改名 `round_no`，pointer 侧的 `round` 是模型输出、不变。）
+    // 6) `evidenceRefs`：fix-261201-03（copilot 复审 PR #1024 阻塞①）后，ref **本就是指针驱动生成的**：
+    //    每条 ref 的区间就是某个指针的区间（在账本原文上切的），所以这里不再做「与 pointers 按轮重叠」
+    //    的筛选——旧筛选只比轮号 ⇒ 同一轮里指错行也算命中，且被预算丢弃的折也在台账里可被返。现在
+    //    筛选已在 `evidenceRefForPointer` 里按「行身份 + 区间」完成，这里只保留**至多 5 条**的上限
+    //    （#261127-13 真机评测：56 条指纹把答案淹了）；总数经 `evidenceCount` 告知。
+    //    无 pointers ⇒ 根本没有 ref（旧版「无 pointers 取前 3 条」充数已删：那些 ref 与答案无关）。
     const pointers = Array.isArray(result?.pointers) ? result.pointers : [];
-    const pointerRounds = new Set(pointers.map((/** @type {any} */ p) => p.round));
-    const pointed = pointers.length > 0
-      ? allRefs.filter((/** @type {any} */ ref) => pointerRounds.has(ref.round_no))
-      : [];
-    const evidenceRefs = (pointers.length > 0 ? pointed : allRefs.slice(0, 3)).slice(0, 5);
+    const pointerRejections = Array.isArray(result?.pointerRejections) ? result.pointerRejections : [];
+    const evidenceRefs = allRefs.slice(0, 5);
     // 7b) 「这条答案在账本上有没有落脚点」是**引擎算的**，不是模型自评（#261127-16 真机评测：场景 4 里
-    //     模型答对了却一条指针都没给 ⇒ 影子当事实）。判据是**指针与切片的交集**：模型指了轮、那些轮
-    //     又真在台账里 ⇒ 有落脚点；指针为空、或指针指的轮根本不在本次切片区里（幻觉轮号）⇒ 无落脚点。
-    //     引擎不评价答案**对不对**（它读不懂），只陈述「能不能回账本核」。
-    //     ⚠ 单向判据：`false` 只等于「指针与切片有**轮号**交集」，不等于「答案有支撑」——匹配口径仍是
-    //     round（同一轮里指错 messageIndex / charRange 也算命中）。这条限制写进了工具描述，别在别处
-    //     把 `false` 读成「已核实」。
-    const answerUnbacked = pointed.length === 0;
+    //     模型答对了却一条指针都没给 ⇒ 影子当事实）。判据跟 fix-261201-03 一起改了口径：
+    //     **只有至少一个指针能生成合法 ref 时才是 `false`**——即指针行身份命中了本次装入视野的行，
+    //     且它的 charRange 落在该行正文内、不超 2048 字节（能在账本上逐字回验）。
+    //     旧判据是「指针与切片有**轮号**交集」，等于「指错位置也算命中」——那条限制现在不存在了：
+    //     `false` 的含义是「至少一个指针已被引擎按区间在原文上切出了可回验的切片」，仍**不等于**
+    //     「答案内容被那段原文支持」（引擎读不懂答案）。作废的指针（行身份没命中 / 越界 / 超 2048
+    //     字节）带着原因在 `pointerRejections` 里给出，别在别处把 `false` 读成「已核实」。
+    const answerUnbacked = allRefs.length === 0;
 
     // 7) `nextStep` 是「到此为止」信号：两句都是**事实陈述**（陈述「直接用/还能做什么」），
     //    不是命令——不许写成「你必须…」。
@@ -214,6 +223,9 @@ export function createRecallAskTool(options = {}) {
       pointers,
       evidenceRefs,
       evidenceCount: allRefs.length,
+      // 被作废的指针（行身份没命中本次装入的行 / charRange 越界 / 超过可回验上限），逐项带原因：
+      // 否则模型只知道「没证据」，不知道为什么——而「指针范围超过可回验上限」正是它下一步能改的东西。
+      pointerRejections,
     });
   }
 

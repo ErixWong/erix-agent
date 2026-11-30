@@ -235,6 +235,35 @@ export function validateContextFoldAtRatio(context) {
 }
 
 /**
+ * fix-261201-02：`context.recallTimeoutMs` / `context.recallContextWindowTokens` 的正整数校值。
+ *
+ * 口径与 `validateFoldSummarizerCaps` 逐字一致：
+ * **只有省略才退回默认**；`null` / `"4096"` / `0` / `-1` / `NaN` 都是「给了但给错」
+ * ⇒ 装配期抛并点名键名。
+ *
+ * @param {unknown} context
+ * @returns {string[]} 问题列表（空 = 通过）
+ */
+const RECALL_KNOB_NAMES = [
+  "recallTimeoutMs",
+  "recallContextWindowTokens",
+];
+
+export function validateContextRecallKnobs(context) {
+  if (context === undefined || context === null || typeof context !== "object") return [];
+  const problems = [];
+  for (const key of RECALL_KNOB_NAMES) {
+    const raw = /** @type {Record<string, unknown>} */ (context)[key];
+    if (raw === undefined) continue;
+    const value = typeof raw === "number" ? raw : Number.NaN;
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      problems.push(`${key} must be a positive integer`);
+    }
+  }
+  return problems;
+}
+
+/**
  * `context` 上被引擎**真的读过**的子键全集（装配期未知键检查用）。
  *
  * 口径：宁可多放（多列一个不存在的键只少报一次错），不可少列——少列一个就是把
@@ -303,6 +332,13 @@ export const CONTEXT_OPTION_NAMES = [
   // （`context_unknown_option`），正是 #493 的形状。消费点：`renderContinuityBlock`
   // （`src/loop/continuity-block.js`；非法值退回默认、不抛，见 #554 的口径）。
   "continuityMaxTokens",
+  // fix-261201-02：recall_ask 子调用的两个旋钮（超时 / 上下文窗口）。引擎在 `recall-ask.js:147-148`
+  // 从 tool context 读，但此前**没有写入点**——宿主无处声明。现接上配置面：
+  // `config.folding.context.recallTimeoutMs` / `.recallContextWindowTokens`。
+  // 校值在 `validateContextRecallKnobs`（正整数，与摘要旋钮族同一口径），不并入
+  // `FOLD_SUMMARIZER_CAP_NAMES`（那是摘要器专属，白名单交叉自检不管这两个）。
+  "recallTimeoutMs",
+  "recallContextWindowTokens",
 ];
 
 const CONTEXT_OPTION_NAME_SET = new Set(CONTEXT_OPTION_NAMES);
@@ -617,6 +653,8 @@ export function collectSemanticOptionProblems(options) {
       // issue #569：折叠触发比例（`0 < r <= 1`，默认 1.0）。与上面两条同一相、同一条抛错路径
       // ⇒ 装配口与直连路线给出同一句话（#496 的判据）。
       problems.push(...validateContextFoldAtRatio(context));
+      // fix-261201-02：recall_ask 子调用超时 / 上下文窗口的正整数校值。
+      problems.push(...validateContextRecallKnobs(context));
       problems.push(...validateContextCallbackShapes(context));
     }
   }

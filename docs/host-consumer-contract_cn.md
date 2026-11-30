@@ -4859,6 +4859,29 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 - `ensureUserTurnView` (`src/loop/request-user-view.js`) 不会把块复制成一条用户查询——快照不是查询——
   只剩块时由既有的 `abandoned_fold` 路径带回这一轮（issue #589）。
 
+## 回忆子调用旋钮——`recallTimeoutMs` / `recallContextWindowTokens`（fix-261201-02）
+
+两个旋钮都住在 `config.folding.context` 下，配置的是**回忆子调用**（`recall_ask` 的 provider 调用），
+不是主模型、也不是折叠摘要器。
+
+| 键 | 单位 | 缺省（省略时） | 校值 | 消费点 |
+|---|---|---|---|---|
+| `config.folding.context.recallTimeoutMs` | 毫秒 | 无超时（由 provider 决定） | 正安全整数；只有省略才回退默认 | `recall-ask.js` → `recall-runner.js` `Promise.race` 定时器 |
+| `config.folding.context.recallContextWindowTokens` | tokens | 未声明窗口（全文发、不截断） | 正安全整数；只有省略才回退默认 | `recall-ask.js` → `buildRecallRequest` 截断门 |
+
+校值走 `#493` / `#469` 口径（与折叠摘要旋钮族同一份逻辑）：
+**只有省略才退回默认**。给了、但不是安全正整数——`null`、`"4096"`、`0`、`-1`、`NaN`——
+都在装配期被 `validateContextRecallKnobs`（`src/assembly-validators.js`）拒掉并点名键名。
+两个键都收在 `CONTEXT_OPTION_NAMES` 里，过未知子键闸口。
+
+它们**不在** `FOLD_SUMMARIZER_CAP_NAMES` 里：那张表是摘要器专属，回忆旋钮是被 `recall_ask` 消费的独立族，
+`contextOptionNameSelfCheck()`（交叉核对那张表与白名单）不受影响。
+
+接线：`src/loop/orchestrator.js` 的 `baseToolContext` 按条件展开注入这两个键（同 `recallProvider` 那一行的写法）。
+宿主经 `config.folding.context` 给值；不给则 `recall-ask.js` 的 `Number.isFinite` 兆底走内部默认（无超时 / 全文）。
+
+这两个旋钮配置的是**子调用**（`recallProvider` 端口），它的窗口可以与主模型的 `budgetTokens` / `contextWindowTokens` 完全不同——不要混用。
+
 ## 轮边界的主机转向——`capabilities.hooks.nextUserTurn`（issue #753 C1）
 
 - **槽位。** `capabilities.hooks.nextUserTurn` 是一个**同步**函数，调用形式为
