@@ -299,17 +299,21 @@ export function buildRecallRequest(question, folds, opts) {
     while (totalTokens() > contextWindowTokens && kept.length > 0) {
       dropped = [...dropped, /** @type {any} */ (kept.pop())];
     }
+    // 降档：先把通知缩成最小形态（只有**有行被丢**时才谈得上「通知」）。
     if (totalTokens() > contextWindowTokens && dropped.length > 0) {
       noticeCompact = true;
-      if (totalTokens() > contextWindowTokens) {
-        return {
-          text: "",
-          notice: "",
-          lines: [],
-          dropped,
-          overBudget: { contextWindowTokens, requiredTokens: totalTokens() },
-        };
-      }
+    }
+    // 收尾判定**不许以 `dropped.length > 0` 为条件**（copilot 复审 PR #1024 阻塞②第三轮）：
+    // 没有任何账本行（`folds = []`）时 `dropped` 恒空，但**固定开销本身**就可能超窗口
+    // （system + 输出保留 + 问题/抬头/纪律 ≈1524）。这时同样不许发请求。
+    if (totalTokens() > contextWindowTokens) {
+      return {
+        text: "",
+        notice: "",
+        lines: [],
+        dropped,
+        overBudget: { contextWindowTokens, requiredTokens: totalTokens() },
+      };
     }
   }
 

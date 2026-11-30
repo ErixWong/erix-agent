@@ -427,3 +427,27 @@ test("fix-261201-03-判据1b 声明窗口连最小请求都装不下 ⇒ 不向 
   });
   assert.equal(recall.state.calls, 0, "装不下最小请求时**不许**向 provider 发请求（超预算请求一律不发）");
 });
+
+// ─── 判据 1c：**没有账本行**（folds=[]）也受同一条预算约束 ──────────────────
+//
+// copilot 复审第三轮：`dropped` 为空时，旧判定 `totalTokens() > window && dropped.length > 0`
+// 会被跳过 ⇒ 窗口 1000（小于固定开销 ≈1524）仍会发出超预算请求。判据必须与「有没有行」无关。
+test("fix-261201-03-判据1c 没有账本行 + 窗口小于固定开销 ⇒ 仍不发请求（overBudget 与 dropped 无关）", async () => {
+  const { definitions, executeTool: recallAskExecute } = createRecallAskTool({
+    // 合法轮区间内**没有**任何账本行
+    readLedgerRows: () => [],
+  });
+  const recall = makeRecallProvider();
+  const main = makeModelProvider({ question: "q", fromRound: 1, toRound: 1 });
+  const executeTool = async (/** @type {any} */ opts) => (
+    opts.name === "recall_ask" ? recallAskExecute(opts) : "ok"
+  );
+  await runToolLoop({
+    provider: main.provider,
+    tools: definitions,
+    executeTool,
+    capabilities: { ports: { recallProvider: recall.provider } },
+    config: { folding: { context: { recallContextWindowTokens: 1000 } }, run: { maxRounds: 4 } },
+  });
+  assert.equal(recall.state.calls, 0, "固定开销本身就超窗口时，即使没有账本行也不许发请求");
+});
