@@ -322,7 +322,19 @@ test("compacts context before the second round and records its payload and stats
 
   assert.equal(shouldCompactCalls.length, 2);
   assert.equal(shouldCompactCalls[0].budgetTokens, 99);
-  assert.deepEqual(provider.requests[1].messages[0], replacement[0]);
+  // issue #1032 复审③（C 类：前提被裁决改掉，判据本体不删）：旧断言是「策略返回的那份摘要正文原样到
+  // 请求」。现在引擎按**对象身份差**剥掉策略本次**新增**对象里的 text 块（行表是唯一的历史文本），
+  // 而这里 `replacement` 正是策略新建的对象 ⇒ 那份摘要不再到请求。钉住两件事：摘要正文不在，
+  // 被折掉的原文也不在（折叠真的生效了，不是退回到「没折」）。
+  const secondRequest = JSON.stringify(provider.requests[1].messages);
+  assert.ok(
+    !secondRequest.includes("compacted context"),
+    `策略本次新增对象里的摘要正文必须被抑制（否则摘要与行表同时到请求）：\n${secondRequest}`,
+  );
+  assert.ok(
+    !secondRequest.includes("original context"),
+    `折叠掉的原文不得复活：\n${secondRequest}`,
+  );
   // issue #326（wo-C）：折叠摘要事实行（`…:engine:round:<n>:fold:<fp>`，`messages: []`）与轮记录同轮并存，
   // 于是「按数组下标取轮记录」不再稳定 ⇒ 这里改成按 dedupKey 取。事实行本身由
   // test/loop-persist-compaction-facts.test.js 专门钉住。
@@ -336,8 +348,11 @@ test("compacts context before the second round and records its payload and stats
   assert.deepEqual(result.compactionStats, [{
     compacted: true,
     foldedRounds: 1,
+    // issue #1032 复审③ 的连带（C 类）：策略新增对象里那份摘要正文被按对象身份剥掉 ⇒ 它不再计入
+    // `tokensAfter`（10 ⇒ 6），而摘掉后正文里没了 user 轮 ⇒ user-turn 守卫钉回最后一条用户消息。
+    // 其余（tokensBefore / 五层全 0 / payload 入账）一字未动。
     tokensBefore: 23,
-    tokensAfter: 10,
+    tokensAfter: 6,
     layers: {
       ttl: { triggered: 0, tokensSaved: 0 },
       slidingWindow: { triggered: 0, tokensSaved: 0 },
@@ -345,6 +360,8 @@ test("compacts context before the second round and records its payload and stats
       foldLlm: { triggered: 0, tokensSaved: 0 },
       enforceSize: { triggered: 0, tokensSaved: 0 },
     },
+    userTurnGuard: "preserved_latest_user_turn",
+    userTurnGuardChannel: "persisted",
   }]);
 });
 

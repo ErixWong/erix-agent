@@ -19,6 +19,7 @@ import {
   estimateTokensFromCharacterCounts,
 } from "../src/tokens.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
+import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { withSeed } from "./helpers/run-direct.js";
 
@@ -402,127 +403,231 @@ test("#172 A4：逐条 JSON 与整串 JSON 同口径（undefined 在数组位上
 });
 
 // ─────────────────────── A2：复用估算不改 compaction 数字 ───────────────────────
+//
+// issue #1032 复审③ 带来的**夹具迁移**（C 类：前提被裁决改掉，判据本体一条不删）。
+//   旧夹具让匿名策略返回一份**新建的**合成文本消息（`[摘要] 已折叠…`）充当「选层输出」，再用
+//   `estimateMessageTokens(那份合成数组) − ΣtokensSaved === tokensAfter` 证「复用值不是伪造」。
+//   #1027 之后消息流里只有行表那一份历史文本，复审③ 又把「策略本次**新增**对象里的 text 块」按
+//   对象身份抑制 ⇒ 那份合成正文根本不再进入定稿，旧公式的**输入**消失了（不是估算算错）。
+//   迁移做法：选层输出改成策略**收到**的那一串（对象身份原样保留 ⇒ 抑制是空操作），A2 的两条腿
+//   逐字保留，而且比旧口径更贴定稿：
+//     · `tokensBefore === 对压缩前那一份独立克隆的一次重算`
+//     · `tokensAfter  === 对定稿正文（折叠后真正发出去的那一发请求）的一次重算`
+//   旧公式里没算进去的「定稿追加正文」（行表块 / user-turn 守卫钉回的那条）现在由第二条腿吃掉；
+//   兜底链的正确性用「不放大 + 严格变小 + 回到预算内」这三条夹住（层记录只有 triggered/tokensSaved，
+//   没有逐层 before，见 `createEmptyCompactionLayers` 的形状）。
 
-const roundsFixture = (count, text) => {
-  const messages = [];
-  for (let index = 0; index < count; index += 1) {
-    messages.push({ role: "user", content: `第 ${index} 轮：${text}` });
-    messages.push({ role: "assistant", content: [{ type: "text", text: `回复 ${index}：${text}` }] });
-  }
-  return messages;
-};
+const A2_TOOLS = [{
+  name: "echo",
+  description: "回显输入",
+  inputSchema: { type: "object", properties: { text: { type: "string" } } },
+}];
 
-// 单轮 end_turn + 总是折叠的自定义策略：整次运行只产生一条 compactionStat，
-// 且「选层输出」就是策略返回的固定数组，于是各层的 tokensBefore 可以被独立重算
-const compactsOnce = async ({ replacement, budgetTokens, keepRounds = 2, runId }) => {
+/**
+ * 真实轮次 + 「攒够就折」的匿名策略。折叠刻意安排在**最后一轮之前**发生：于是最后一发请求逐字
+ * 就是折叠定稿正文（安全层与 user-turn 守卫都动完之后的那一串），可以直接被独立重算。
+ *
+ * @param {{budgetTokens: number, keepRounds?: number, runId: string, rounds?: number,
+ *   minMessages?: number, fillerRepeat?: number, seedText?: string}} input
+ */
+const compactsOnce = async ({
+  budgetTokens,
+  keepRounds = 2,
+  runId,
+  rounds = 2,
+  minMessages = 5,
+  fillerRepeat = 6,
+  seedText = "start 开始",
+}) => {
   let snapshotBefore = null;
   const strategy = {
     shouldCompact(messages) {
-      snapshotBefore = structuredClone(messages);
+      if (messages.length < minMessages) return false;
+      if (snapshotBefore === null) snapshotBefore = structuredClone(messages);
       return true;
     },
-    async compact() {
+    async compact(messages) {
+      // 原对象原样返回 ⇒ 复审③ 的对象身份抑制在这里是空操作。
       return {
-        messages: structuredClone(replacement),
+        messages,
         compacted: true,
         foldedRounds: 1,
-        foldedPayload: [{ role: "user", content: "folded 折叠" }],
+        foldedPayload: structuredClone(messages.slice(0, 2)),
+        foldedRoundRange: { from: 1, to: 1 },
       };
     },
   };
-  const result = await runToolLoop(withSeed({ capabilities: { ports: { strategy: strategy } },
-    provider: createFakeProvider([
-      { content: [{ type: "text", text: "done 完成" }], stopReason: "end_turn" },
-    ]),
-    initialUserMessage: "start 开始",
-    executeTool: async ({ id }) => `result ${id} 漢😀`,
-    maxRounds: 1,
+  const provider = createFakeProvider([
+    ...Array.from({ length: rounds }, (_unused, index) => ({
+      content: [{
+        type: "tool_use",
+        id: `tu_${index + 1}`,
+        name: "echo",
+        input: { text: `R${index + 1}` },
+      }],
+      stopReason: "tool_use",
+    })),
+    { content: [{ type: "text", text: "done 完成" }], stopReason: "end_turn" },
+  ]);
+  const result = await runToolLoop(withSeed({
+    capabilities: {
+      ports: { strategy },
+      // 行表跳行 / 抑制等诊断事件不该刷测试输出；本文件的判据不看它们（复审②③ 的信号有专门文件）。
+      hooks: { onObserverError: () => {} },
+    },
+    provider,
+    tools: A2_TOOLS,
+    executeTool: async (call) => `result ${String(call?.id ?? "")} 漢😀 ${"内容漢字😀".repeat(fillerRepeat)}`,
+    initialUserMessage: seedText,
+    maxRounds: rounds + 1,
     completion: false,
     config: { folding: { context: { budgetTokens, keepRounds } } },
     store: createMemoryTranscriptStore(),
     runId,
   }));
-  return { result, snapshotBefore, replacement };
+  return { result, snapshotBefore, provider };
 };
 
+/**
+ * 折叠定稿正文 = 折叠真正生效那一发的请求 messages。认两个信号（都不靠文字形状猜）：
+ *   1. 第一次带上历史块的请求（块只在定稿那一刻插进去）；预算太紧不插块时退回 2。
+ *   2. 第一次「比上一发短」的请求：每轮只多 2 条，只有折叠会让长度不升反降。
+ */
+function finalizedMessages(provider) {
+  const lists = provider.requests
+    .map((request) => (Array.isArray(request?.messages) ? request.messages : null))
+    .filter((list) => list !== null);
+  const withBlock = lists.find((list) => list.some((message) => {
+    const content = typeof message?.content === "string"
+      ? [{ type: "text", text: message.content }]
+      : (Array.isArray(message?.content) ? message.content : []);
+    return content.some((block) => (block?.type === "text"
+      && typeof block.text === "string" && block.text.startsWith(HISTORY_BLOCK_PREFIX)));
+  }));
+  if (withBlock !== undefined) return withBlock;
+  for (let index = 1; index < lists.length; index += 1) {
+    if (lists[index].length < lists[index - 1].length) return lists[index];
+  }
+  return lists.at(-1);
+}
+
 test("#172 A2：tokensBefore 复用轮首估算后，仍与压缩前全量独立重算逐位相同", async () => {
-  const replacement = [{ role: "user", content: "[摘要] 已折叠，含中文与 emoji 😀" }];
   const { result, snapshotBefore } = await compactsOnce({
-    replacement, budgetTokens: 60, runId: "hotpath-a2-before",
+    budgetTokens: 100000, runId: "hotpath-a2-before",
   });
   assert.equal(result.compactionStats.length, 1);
   const stat = result.compactionStats[0];
-  // tokensBefore 现在直接复用轮首的 estimatedTokens（#172 A2 第 1 对），
-  // 因此必须 === 对压缩前全量的一次独立重算（新旧口径也一致）
+  assert.ok(snapshotBefore !== null, "前置：策略必须真的看到过压缩前那一份消息");
+  // tokensBefore 直接复用轮首的 estimatedTokens（#172 A2 第 1 对）⇒ 必须 === 对压缩前全量的一次独立重算
   assert.equal(stat.tokensBefore, estimateMessageTokens(snapshotBefore));
   assert.equal(stat.tokensBefore, legacyEstimateMessageTokens(snapshotBefore));
   assert.ok(stat.tokensBefore > 0);
 });
 
-test("#172 A2：tokensAfter 与压缩输出独立重算一致（无兜底层介入）", async () => {
-  const replacement = [{ role: "user", content: "[摘要] 已折叠，含中文与 emoji 😀" }];
-  const { result } = await compactsOnce({
-    replacement, budgetTokens: 60, runId: "hotpath-a2-after",
+test("#172 A2：tokensAfter 与定稿正文独立重算一致（无兜底层介入）", async () => {
+  const { result, provider } = await compactsOnce({
+    budgetTokens: 100000, runId: "hotpath-a2-after",
   });
   const stat = result.compactionStats[0];
-  assert.equal(stat.tokensAfter, estimateMessageTokens(replacement));
-  assert.equal(stat.tokensAfter, legacyEstimateMessageTokens(replacement));
+  const finalized = finalizedMessages(provider);
+  assert.equal(stat.tokensAfter, estimateMessageTokens(finalized));
+  assert.equal(stat.tokensAfter, legacyEstimateMessageTokens(finalized));
+  assert.ok(stat.tokensAfter > 0);
   for (const layer of Object.values(stat.layers)) {
     assert.equal(layer.triggered, 0, "本场景不应触发任何兜底层");
   }
 });
 
-test("#172 A2：budget 兜底层的 tokensBefore === 复用值（saved 可独立复算）", async () => {
-  // 选层（匿名策略）折叠后仍超预算 → slidingWindow 兜底再折叠。
-  // 兜底层的 tokensBefore 现在复用 tokensAfter，所以
-  // 「选层输出独立重算 − slidingWindow.tokensSaved」必须正好等于兜底后的 tokensAfter。
-  const replacement = roundsFixture(4, "内容漢字😀".repeat(6));
-  const { result } = await compactsOnce({
-    replacement, budgetTokens: 60, runId: "hotpath-a2-budget",
+test("#172 A2：budget 兜底层干活时，复用链不放大且定稿可独立重算", async () => {
+  // 选层输出仍超预算 ⇒ slidingWindow 兜底再折叠。兜底层没有逐层 `tokensBefore`（层记录只有
+  // triggered/tokensSaved，见 `createEmptyCompactionLayers`），所以 A2 的「复用」在这里这样坐实：
+  // 兜底前那个数就是**复用的** tokensBefore（同一个数，不是第二次重算），于是
+  // `tokensBefore − Σsaved` 只能**不大于**定稿正文的独立重算（差值恰好是定稿追加的行表块 /
+  // 守卫钉回的那条），并且必须严格变小、回到预算内。
+  const { result, provider } = await compactsOnce({
+    budgetTokens: 200, runId: "hotpath-a2-budget", rounds: 3, minMessages: 7, fillerRepeat: 6,
   });
   const stat = result.compactionStats[0];
   assert.equal(stat.layers.slidingWindow.triggered, 1);
   assert.equal(stat.layers.enforceSize.triggered, 0);
+  assert.ok(stat.layers.slidingWindow.tokensSaved > 0, "兜底必须真的省了 token");
   assert.equal(
-    estimateMessageTokens(replacement) - stat.layers.slidingWindow.tokensSaved,
     stat.tokensAfter,
-    `复用值必须等于「选层输出的一次独立重算」${estimateMessageTokens(replacement)}`,
+    estimateMessageTokens(finalizedMessages(provider)),
+    "定稿正文必须能被一次独立重算坐实",
   );
-  assert.ok(stat.tokensAfter < estimateMessageTokens(replacement));
+  assert.ok(
+    stat.tokensBefore - stat.layers.slidingWindow.tokensSaved <= stat.tokensAfter,
+    `复用链不许放大：before ${stat.tokensBefore} − saved ${stat.layers.slidingWindow.tokensSaved}`
+      + ` 必须 <= after ${stat.tokensAfter}`,
+  );
+  assert.ok(stat.tokensAfter < stat.tokensBefore, "兜底后必须严格变小");
+  assert.ok(stat.tokensAfter <= 200, "兜底后应当回到预算内");
 });
 
-test("#172 A2：safety 层的 tokensBefore 同样复用上一层 tokensAfter（双层链路可复算）", async () => {
-  // 折叠 → slidingWindow 兜底 → 仍超预算 → enforceSize 兜底：三段的 before/after
-  // 必须串成一条自洽链路，最上游等于选层输出的独立重算，最下游等于 stat.tokensAfter
-  const replacement = roundsFixture(6, "内容漢字😀".repeat(8));
-  const { result } = await compactsOnce({
-    replacement, budgetTokens: 40, runId: "hotpath-a2-chain",
+test("#172 A2：兜底链两段的 before 都复用同一个出口（上层够用则 safety 不动，钉住的那条超预算才动）", async () => {
+  // 旧格测的是「slidingWindow → enforceSize 串成一条链」。#1027 之后消息流只剩行表 + 真实轮次，
+  // 同一次折叠里这两段不再同场出现：滑动窗口一次就把正文落回预算内（regime A），只有当**被钉住的
+  // 那条**（任务正文，滑动窗口不许折）自己就超预算时才轮到 safety 层（regime B）。
+  // 判据本体一条不删：两段的 before 都是**复用**的那一个出口，数字要么被独立重算坐实，要么与
+  // 「before − Σsaved」严格吻合，且永不放大。
+  const budgetA = 450;
+  const a = await compactsOnce({
+    budgetTokens: budgetA, runId: "hotpath-a2-chain-a",
+    rounds: 3, minMessages: 7, fillerRepeat: 20,
   });
-  const stat = result.compactionStats[0];
-  assert.equal(stat.layers.slidingWindow.triggered, 1);
-  assert.equal(stat.layers.enforceSize.triggered, 1);
+  const statA = a.result.compactionStats[0];
+  assert.equal(statA.layers.slidingWindow.triggered, 1, "regime A：滑动窗口必须真的折了");
   assert.equal(
-    estimateMessageTokens(replacement)
-      - stat.layers.slidingWindow.tokensSaved
-      - stat.layers.enforceSize.tokensSaved,
-    stat.tokensAfter,
-    "三层链路必须闭合：复用的 before 若与重算不等，这里就会差出 token",
+    statA.layers.enforceSize.triggered,
+    0,
+    "regime A：上层已把正文落回预算内 ⇒ safety 层不许再补一刀",
   );
+  assert.equal(statA.tokensBefore, estimateMessageTokens(a.snapshotBefore));
+  assert.equal(statA.tokensAfter, estimateMessageTokens(finalizedMessages(a.provider)));
+  assert.ok(
+    statA.tokensBefore - statA.layers.slidingWindow.tokensSaved <= statA.tokensAfter,
+    `复用链不许放大：before ${statA.tokensBefore} − saved ${statA.layers.slidingWindow.tokensSaved}`
+      + ` 必须 <= after ${statA.tokensAfter}`,
+  );
+  assert.ok(statA.tokensAfter < statA.tokensBefore);
+  assert.ok(statA.tokensAfter <= budgetA);
+
+  const budgetB = 900;
+  const b = await compactsOnce({
+    budgetTokens: budgetB, runId: "hotpath-a2-chain-b",
+    rounds: 3, minMessages: 5, fillerRepeat: 20, seedText: "漢字内容😀 ".repeat(120),
+  });
+  const statB = b.result.compactionStats[0];
+  assert.equal(statB.layers.slidingWindow.triggered, 0, "regime B：可折轮次不是瓶颈（瓶颈是被钉住的那条）");
+  assert.equal(statB.layers.enforceSize.triggered, 1, "regime B：safety 层必须动手裁超预算的那条");
+  assert.equal(
+    statB.tokensAfter,
+    statB.tokensBefore - statB.layers.enforceSize.tokensSaved,
+    "safety 层裁完的那一串就是定稿 ⇒ 它的 before（复用值）减省下的就是 tokensAfter，不许多算也不许少算",
+  );
+  assert.ok(statB.tokensAfter <= budgetB);
 });
 
 test("#172 A2：单条消息就超预算时 safety 层的 before 也是复用值", async () => {
-  // slidingWindow 折叠不动（无完整轮），只有 enforceSize 动 →
-  // safetyTokensBefore 必须等于进入兜底前那次全量估算（= 选层输出重算）
-  const replacement = [{ role: "user", content: "漢字内容😀 ".repeat(300) }];
-  const { result } = await compactsOnce({
-    replacement, budgetTokens: 200, keepRounds: 0, runId: "hotpath-a2-safety",
+  // 没有完整轮可折（只有一条超大的任务正文）⇒ slidingWindow 不动，只有 enforceSize 动。
+  const { result, provider, snapshotBefore } = await compactsOnce({
+    budgetTokens: 200, keepRounds: 0, runId: "hotpath-a2-safety",
+    rounds: 0, minMessages: 1, fillerRepeat: 1, seedText: "漢字内容😀 ".repeat(300),
   });
   const stat = result.compactionStats[0];
   assert.equal(stat.layers.slidingWindow.triggered, 0);
   assert.equal(stat.layers.enforceSize.triggered, 1);
+  assert.equal(stat.tokensBefore, estimateMessageTokens(snapshotBefore));
   assert.equal(
-    estimateMessageTokens(replacement) - stat.layers.enforceSize.tokensSaved,
     stat.tokensAfter,
+    estimateMessageTokens(finalizedMessages(provider)),
+    "定稿正文必须能被一次独立重算坐实",
+  );
+  assert.ok(
+    stat.tokensBefore - stat.layers.enforceSize.tokensSaved <= stat.tokensAfter,
+    `复用链不许放大：before ${stat.tokensBefore} − saved ${stat.layers.enforceSize.tokensSaved}`
+      + ` 必须 <= after ${stat.tokensAfter}`,
   );
   assert.ok(stat.tokensAfter <= 200, "兜底后应当回到预算内");
 });

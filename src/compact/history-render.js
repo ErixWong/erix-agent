@@ -118,17 +118,44 @@ function rowLine(fold) {
 
 /**
  * 组行：`第 a–b 轮 · 共 n 折`；组内区间不连续 ⇒ 追加 `（不连续）`。
+ *
+ * issue #1032 复审②：范围与缺口都不许按「首尾折 + 区间长度求和」判——
+ *   · 范围取组内 `fromRound` 的**最小值** / `toRound` 的**最大值**（`seq` 相同或轮次乱序时，
+ *     首尾折会写出 `第 5–2 轮` 这种倒挂范围）；
+ *   · 缺口按区间**并集**判（求和被重叠抵消：`1–2, 2–3, 5–6` 长度和 = 6 = span ⇒ 漏报连续）。
+ *
  * @param {HistoryFold[]} group
  * @returns {string}
  */
 function groupLine(group) {
-  const first = group[0];
-  const last = group[group.length - 1];
-  let covered = 0;
-  for (const fold of group) covered += fold.toRound - fold.fromRound + 1;
-  const span = last.toRound - first.fromRound + 1;
-  const gap = covered !== span ? GROUP_GAP_SUFFIX : "";
-  return `第 ${first.fromRound}–${last.toRound} 轮 · 共 ${group.length} 折${gap}`;
+  let fromRound = group[0].fromRound;
+  let toRound = group[0].toRound;
+  /** @type {Array<[number, number]>} */
+  const intervals = [];
+  for (const fold of group) {
+    if (fold.fromRound < fromRound) fromRound = fold.fromRound;
+    if (fold.toRound > toRound) toRound = fold.toRound;
+    intervals.push([fold.fromRound, fold.toRound]);
+  }
+  // 并集长度：按起点排序后合并**相接或重叠**的区间（相接 `[1,2]`+`[3,4]` 连续，不是缺口）。
+  intervals.sort((a, b) => a[0] - b[0]);
+  let union = 0;
+  let curFrom = intervals[0][0];
+  let curTo = intervals[0][1];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const next = intervals[i];
+    if (next[0] <= curTo + 1) {
+      if (next[1] > curTo) curTo = next[1];
+    } else {
+      union += curTo - curFrom + 1;
+      curFrom = next[0];
+      curTo = next[1];
+    }
+  }
+  union += curTo - curFrom + 1;
+  const span = toRound - fromRound + 1;
+  const gap = union !== span ? GROUP_GAP_SUFFIX : "";
+  return `第 ${fromRound}–${toRound} 轮 · 共 ${group.length} 折${gap}`;
 }
 
 /**
@@ -206,9 +233,6 @@ export function renderHistoryLayers(input) {
   for (;;) {
     rowLines = rowsNewestFirst.slice(0, kept).map((item) => item.line).reverse();
     rowTokens = rowsNewestFirst.slice(0, kept).reduce((sum, item) => sum + item.cost, 0);
-    let freed = 0;
-    for (let k = kept; k < rowsNewestFirst.length; k += 1) freed += rowsNewestFirst[k].cost;
-
     // 剩余折 = folds[0..(folds.length - kept - 1)]
     const restCount = folds.length - kept;
     const rest = folds.slice(0, restCount);
@@ -219,8 +243,12 @@ export function renderHistoryLayers(input) {
     });
     const groupTotal = groupItems.reduce((sum, item) => sum + item.cost, 0);
 
-    // 组行预算 = 总预算 - 行表已用 + freed（被借出的折释放的空间给组行用）
-    const groupAvail = budgetTokens - rowTokens + freed;
+    // 组行预算 = 总预算 - 行表已用。issue #1032 复审①：这里**不许**再加被移出行的代价（旧写法
+    // `+ freed`）——`rowTokens` 已经只算留下的行，`budgetTokens - rowTokens` 就是全部可用空间，再加一次
+    // `freed` 等于把同一笔空间算两遍；实测 60 折每格都超预算（rows 250 + grouped 64 > 300，以及
+    // 414 > 400、813 > 800），后果是整块被降级成 `CANNOT_FIT_NOTE`（细节全丢）。
+    // 不变量：`rows.tokens + grouped.tokens <= budgetTokens`（判据：history-render 测试的随机折集格）。
+    const groupAvail = budgetTokens - rowTokens;
     if (groupTotal <= groupAvail) {
       groupedLines = groupItems.map((item) => item.line);
       groupedTokens = groupTotal;

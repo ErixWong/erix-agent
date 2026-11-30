@@ -209,3 +209,128 @@ test("判据14 layers 报告正确性", () => {
   assert.ok(layers.grouped.entries >= 0);
   assert.equal(layers.rows.entries + layers.grouped.entries * 10 >= folds.length, true);
 });
+
+// ── 判据 15（issue #1032 复审①）：组行预算不许重复计入被移出行的代价 ──
+// 旧写法 `groupAvail = budgetTokens - rowTokens + freed` 把「被移出的行腾出的空间」算了两遍
+//（`rowTokens` 已经只算留下的行），于是行表 + 组行会双双超预算；上层（orchestrator）发现整块超 ⇒
+// 降级成 `CANNOT_FIT_NOTE`，所有行的细节全丢。不变量：`rows.tokens + grouped.tokens <= budgetTokens`。
+test("判据15 预算不变量：任意折集与预算 ⇒ rows.tokens + grouped.tokens <= budgetTokens（200 组随机）", () => {
+  // mulberry32 确定性伪随机（与判据13 同一颗种子函数，不引入真随机⇒可复现）
+  let s = 0x9e3779b9;
+  const rand = () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const caps = [80, 120, 300, 400, 800, 1500];
+  for (let trial = 0; trial < 200; trial += 1) {
+    const n = 1 + Math.floor(rand() * 60);
+    const folds = [];
+    let round = 1;
+    for (let i = 1; i <= n; i += 1) {
+      const span = 1 + Math.floor(rand() * 5);
+      const title = "x".repeat(Math.floor(rand() * 41));
+      folds.push({
+        seq: i,
+        fromRound: round,
+        toRound: round + span - 1,
+        ...(title === "" ? {} : { title }),
+      });
+      round += span;
+    }
+    const cap = caps[trial % caps.length];
+    const result = renderHistoryLayers({ folds, budgetTokens: cap, contextWindowTokens: 200000 });
+    const used = result.layers.rows.tokens + result.layers.grouped.tokens;
+    assert.ok(
+      used <= result.budgetTokens,
+      `trial ${trial}（n=${n} cap=${cap}）：rows ${result.layers.rows.tokens}`
+        + ` + grouped ${result.layers.grouped.tokens} = ${used} > budget ${result.budgetTokens}`,
+    );
+    // 超预算的代价不得以「丢细节」的形式发生：只要不是真装不下，就不能交 `CANNOT_FIT_NOTE`。
+    if (!result.cannotFit) {
+      assert.ok(!result.text.includes(CANNOT_FIT_NOTE), `trial ${trial}:\n${result.text}`);
+    }
+  }
+});
+
+test("判据15b copilot 复现三格（60 折 × 40 字标题）：300/400/800 都不再超预算", () => {
+  const folds = Array.from({ length: 60 }, (_unused, i) => ({
+    seq: i + 1,
+    fromRound: i + 1,
+    toRound: i + 1,
+    title: "x".repeat(40),
+  }));
+  // 旧实现实测：314/300、414/400、813/800 全部超 ⇒ 整块被降级成 CANNOT_FIT_NOTE。
+  for (const cap of [300, 400, 800]) {
+    const result = renderHistoryLayers({ folds, budgetTokens: cap, contextWindowTokens: 100000 });
+    const used = result.layers.rows.tokens + result.layers.grouped.tokens;
+    assert.ok(
+      used <= cap,
+      `budget ${cap}：rows ${result.layers.rows.tokens} + grouped ${result.layers.grouped.tokens}`
+        + ` = ${used} 必须 <= ${cap}`,
+    );
+    assert.equal(result.cannotFit, false, `budget ${cap} 装得下行表，不得报 cannotFit`);
+    assert.ok(!result.text.includes(CANNOT_FIT_NOTE), `budget ${cap} 不得降级成说明行`);
+    assert.ok(result.layers.rows.entries >= 1, `budget ${cap}：至少留一行细节`);
+  }
+});
+
+// ── 判据 16（issue #1032 复审②-1）：缺口按**区间并集**判 ──
+// 旧实现用「区间长度之和 vs span」：重叠会抵消真实缺口 ⇒ `1–2, 2–3, 5–6` 被当成无缺口（6 = 6）。
+test("判据16 缺口按区间并集判：重叠区间 1–2, 2–3, 5–6 ⇒ 组行必带（不连续）", () => {
+  const T = "x".repeat(40);   // 单行代价 21 ⇒ budget 18 一行都装不下，三折全进组（组行 17）
+  const grouped = renderHistoryLayers({
+    folds: [
+      { seq: 1, fromRound: 1, toRound: 2, title: T },
+      { seq: 2, fromRound: 2, toRound: 3, title: T },
+      { seq: 3, fromRound: 5, toRound: 6, title: T },
+    ],
+    budgetTokens: 18,
+    contextWindowTokens: 100000,
+  });
+  assert.equal(grouped.layers.grouped.entries, 1, "前置：必须真的生成了组行");
+  assert.equal(grouped.text, `第 1–6 轮 · 共 3 折${GROUP_GAP_SUFFIX}`);
+
+  // 反向两个反例：相接与包含都是**真连续**，不许误报缺口。
+  const adjacent = renderHistoryLayers({
+    folds: [
+      { seq: 1, fromRound: 1, toRound: 2, title: T },
+      { seq: 2, fromRound: 3, toRound: 4, title: T },
+    ],
+    budgetTokens: 18,
+    contextWindowTokens: 100000,
+  });
+  assert.equal(adjacent.text, "第 1–4 轮 · 共 2 折");
+  const nested = renderHistoryLayers({
+    folds: [
+      { seq: 1, fromRound: 1, toRound: 10, title: T },
+      { seq: 2, fromRound: 3, toRound: 4, title: T },
+    ],
+    budgetTokens: 18,
+    contextWindowTokens: 100000,
+  });
+  assert.equal(nested.text, "第 1–10 轮 · 共 2 折");
+});
+
+// ── 判据 17（issue #1032 复审②-2）：组行范围取组内 min/max ──
+// 旧实现取「首折的 fromRound」与「尾折的 toRound」⇒ `seq` 相同但轮次乱序时写出倒挂范围 `第 5–2 轮`。
+test("判据17 组行范围 = 组内 fromRound 最小值 / toRound 最大值（不是首尾折）", () => {
+  const T = "x".repeat(40);
+  const shuffled = renderHistoryLayers({
+    folds: [
+      { seq: 1, fromRound: 5, toRound: 6, title: T },
+      { seq: 1, fromRound: 1, toRound: 2, title: T },
+    ],
+    budgetTokens: 18,
+    contextWindowTokens: 100000,
+  });
+  assert.equal(shuffled.text, `第 1–6 轮 · 共 2 折${GROUP_GAP_SUFFIX}`);
+  assert.ok(!shuffled.text.includes("第 5–2 轮"), `不许出现倒挂范围：${shuffled.text}`);
+
+  // `seq` 升序但轮次有洞且乱序（引擎真实行为：同一 seq 重复 + 轮次回退）同样取 min/max。
+  const ascendingSeq = renderHistoryLayers({
+    folds: [
+      { seq: 1, fromRound: 9, toRound: 10, title: T },
+      { seq: 2, fromRound: 1, toRound: 2, title: T },
+    ],
+    budgetTokens: 18,
+    contextWindowTokens: 100000,
+  });
+  assert.equal(ascendingSeq.text, `第 1–10 轮 · 共 2 折${GROUP_GAP_SUFFIX}`);
+});
