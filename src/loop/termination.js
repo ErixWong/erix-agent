@@ -657,13 +657,20 @@ export function createTerminationManager(ctx) {
       || process.env.ERIX_NO_FORCED_FINAL?.trim() === "1"
     ) return;
 
+    // issue #1029：终稿被判成「文本化的工具调用」而补发收尾时，正文里**可能**本来就有一段真结论
+    // （裸子串误伤：正文直接写了 `<invoke>` 之类）。这一句让收尾那一发保留它，而不是把答案换掉。
+    // 复用同一个检测器，不写第二套判据：就是 hasFinalDraft 里那一刀的同一个函数。
+    const textualizedDraft = textualizedToolCallField(ctx.finalText).finalTextShape !== undefined;
     const instruction = {
       role: "user",
       // issue #323：强制收尾指令是引擎自写的控制文本，打 marker 防 judge 自读回（主模型仍可见）。
       meta: { source: "judge-control" },
       content: [{
         type: "text",
-        text: `【强制收尾】循环因 ${reason} 结束。禁止调用任何工具；请立即给出最终结论，或明确声明不可恢复。`,
+        text: `【强制收尾】循环因 ${reason} 结束。禁止调用任何工具；请立即给出最终结论，或明确声明不可恢复。`
+          + (textualizedDraft
+            ? "上一轮正文里出现了工具调用标记（那是没发出去的调用，不是结论）；如果标记之外已经有结论，请原样保留它再补齐。"
+            : ""),
       }],
     };
     // ── issue #394：注入**之前**先结清尾部悬空 `tool_use` ────────────────────────────────────
