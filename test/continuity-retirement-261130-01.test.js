@@ -160,6 +160,9 @@ const OLD_CONTINUITY_TEXT = [
 ].join("\n");
 
 /** 六个「user → tool_use → tool_result」轮；index 2 那轮额外带着旧块文本。 */
+/** 旧块落在**正中间**那一轮（12 轮的 index 6）：不是最老、也不是被 `keepRounds` 保护住的尾部。 */
+const MIDDLE = 6;
+
 function makeRounds() {
   const rounds = [];
   // 12 轮而不是 6：`MIN_KEEP_ROUNDS = 5` 是硬下限（`keepRounds: 0` 实际按 5 算）
@@ -168,9 +171,9 @@ function makeRounds() {
     /** @type {object[]} */
     const messages = [{
       role: "user",
-      content: i === 2 ? `${OLD_CONTINUITY_TEXT}\nR${i} ${"u".repeat(300)}` : `R${i} ${"u".repeat(300)}`,
+      content: i === MIDDLE ? `${OLD_CONTINUITY_TEXT}\nR${i} ${"u".repeat(300)}` : `R${i} ${"u".repeat(300)}`,
     }];
-    if (i === 2) {
+    if (i === MIDDLE) {
       // 旧块作为**独立的一条 user 消息**在场（当年引擎就是这么注的），且这一轮照样带 tool_result。
       messages.push({ role: "user", content: OLD_CONTINUITY_TEXT });
     }
@@ -194,7 +197,7 @@ function makeRounds() {
 test("#261130-01-4 折叠不再跳选：中间一轮带着旧续接块文本也照普通轮参与，选中集合恒为连续前缀", () => {
   const rounds = makeRounds();
   assert.ok(
-    JSON.stringify(rounds[2].messages).includes("[contract]"),
+    JSON.stringify(rounds[MIDDLE].messages).includes("[contract]"),
     "前置：夹具必须真把旧块文本放在中间那一轮里，否则下面的前缀断言在测空集",
   );
 
@@ -213,7 +216,7 @@ test("#261130-01-4 折叠不再跳选：中间一轮带着旧续接块文本也�
       Array.from({ length: indexes.length }, (_, index) => index),
       `目标 ${target} 的选中集合必须是连续前缀（实测 ${JSON.stringify(indexes)}）——#589 的内容级豁免已随续接退役`,
     );
-    if (indexes.includes(2)) sawMiddleRoundFolded = true;
+    if (indexes.includes(MIDDLE)) sawMiddleRoundFolded = true;
   }
   assert.ok(
     sawMiddleRoundFolded,

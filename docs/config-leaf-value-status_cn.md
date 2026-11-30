@@ -30,19 +30,22 @@
 | 分组 | 叶数 | 叶子 |
 | --- | --- | --- |
 | `input` | 4 | `input.system` `input.initialUserMessage` `input.messages` `input.wrapup` |
-| `run` | 17 | `run.maxRounds` `run.maxTokenContinuations` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.writeToolNames` `run.writeToolPathKeys` `run.resume` `run.stream` `run.reflection` `run.runId` `run.cwd` `run.parentRunId` |
+| `run` | 15 | `run.maxRounds` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.resume` `run.stream` `run.reflection` `run.recall` `run.runId` `run.cwd` `run.parentRunId` |
 | `tuning` | 4 | `tuning.maxTokens` `tuning.temperature` `tuning.topP` `tuning.cacheCapable` |
 | `timing` | 3 | `timing.timeoutMs` `timing.deadlineMs` `timing.retry` |
 | `folding` | 3 | `folding.context` `folding.toolResultTtl` `folding.toolResultFoldMinTokens` |
 | `guard` | 3 | `guard.finalGuardMaxRetries` `guard.finalGuardTimeoutMs` `guard.finalGuardExtend` |
 | `metadata` | 7 | `metadata.expert` `metadata.user` `metadata.task` `metadata.requestId` `metadata.toolContext` `metadata.model` `metadata.modelMetadata` |
-| **合计** | **42** | **29 init / 13 call** |
+| **合计** | **39** | **26 init / 13 call** |
 
 ⚠ 两件事别混进来：① `init` / `call` 这一列是 **#571 片1** 的产物（`CONFIG_LEAF_BINDING`），本单只把它当一列读出来，一个绑定都没新增或改动；② **「键名不存在」那道闸口**（#571 片1 已落地）**不是本单的产物**——表里 `G` 那几格也包括 `CONFIG_LEAF_VALUE_RULES` 的拒绝；名称闸口管的是「这个键存不存在」，本表测的是「这个值合不合法」，值规则叶子由上面的叶账从规则表派生。
 
 本单只收窄 #718 的三个 folding 数值项（`config.folding.toolResultTtl`、`config.folding.toolResultFoldMinTokens`、`config.folding.context.keepRounds`）；其余叶子的接受面不变。
 
 ## 3. 现状矩阵（叶 × 错值）
+
+⚠ 本矩阵是**在那棵被测树上跑出来的实测扫描**。之后退役的叶子（`config.run.maxTokenContinuations`，
+以及 #568/#598 的会话续接那几个）仍保留自己的行、标 `已退役`——当前叶子账是 §2，不是这张表。
 
 行 = 叶子（`init` / `call` 归属来自 `CONFIG_LEAF_BINDING`），列 = 喂进去的错值，格 = 结局代码（图例见 §1）。
 
@@ -53,7 +56,7 @@
 | `config.input.messages` | call | C | C | C | C | C | C | A | C |
 | `config.input.wrapup` | init | A | A | A | A | A | A | A | A |
 | `config.run.maxRounds` | init | S | S | S | S | S | S | S | S |
-| `config.run.maxTokenContinuations` | init | · | · | · | · | · | · | · | · |
+| `config.run.maxTokenContinuations`（**已退役**，作为实测历史保留） | init | · | · | · | · | · | · | · | · |
 | `config.run.stallDetection` | init | · | · | · | · | · | · | · | · |
 | `config.run.completion` | init | A | A | A | A | A | A | A | A |
 | `config.run.replayPolicy` | init | S | S | S | S | S | S | S | S |
@@ -103,6 +106,10 @@
 | `·` | 116 | accepted+inert：没抛，且指纹与基线逐字相同（本场景里配了等于没配） |
 | `H` | 0 | hung：超过单格上限未结束 |
 | **合计** | **336** | 42 × 8 |
+
+⚠ **上面的 42 是那次扫描跑的时候的叶子数。** 会话续接退役（#568/#589/#598/#640）之后是 **39**，
+而这次扫描**没有重跑**——这里的逐类数字是**那棵旧树上的实测事实**，不是 `39 × 8` 算出来的。
+不许用算术把它们改掉。
 
 ## 5. 逐格明细（非 inert 的每一格：拒在哪层 / 判词原文 / 生效在哪）
 

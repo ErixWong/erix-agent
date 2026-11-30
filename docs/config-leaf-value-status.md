@@ -30,19 +30,23 @@
 | group | leaves | names |
 | --- | --- | --- |
 | `input` | 4 | `input.system` `input.initialUserMessage` `input.messages` `input.wrapup` |
-| `run` | 17 | `run.maxRounds` `run.maxTokenContinuations` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.writeToolNames` `run.writeToolPathKeys` `run.resume` `run.stream` `run.reflection` `run.runId` `run.cwd` `run.parentRunId` |
+| `run` | 15 | `run.maxRounds` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.resume` `run.stream` `run.reflection` `run.recall` `run.runId` `run.cwd` `run.parentRunId` |
 | `tuning` | 4 | `tuning.maxTokens` `tuning.temperature` `tuning.topP` `tuning.cacheCapable` |
 | `timing` | 3 | `timing.timeoutMs` `timing.deadlineMs` `timing.retry` |
 | `folding` | 3 | `folding.context` `folding.toolResultTtl` `folding.toolResultFoldMinTokens` |
 | `guard` | 3 | `guard.finalGuardMaxRetries` `guard.finalGuardTimeoutMs` `guard.finalGuardExtend` |
 | `metadata` | 7 | `metadata.expert` `metadata.user` `metadata.task` `metadata.requestId` `metadata.toolContext` `metadata.model` `metadata.modelMetadata` |
-| **total** | **42** | **29 init / 13 call** |
+| **total** | **39** | **26 init / 13 call** |
 
 ⚠ Two things must not be mixed in here: ① the `init` / `call` column is **#571 slice 1**'s product (`CONFIG_LEAF_BINDING`); this slice only reads it as a column and adds or changes no binding; ② the **"this key does not exist" gate** (shipped in #571 slice 1) **is not this slice's product** — `G` also includes refusals from `CONFIG_LEAF_VALUE_RULES`; the name gate answers "does this key exist", this table answers "is this value legal", and the account above derives the registered value-rule leaves from that table.
 
 This slice narrows only the three #718 folding values (`config.folding.toolResultTtl`, `config.folding.toolResultFoldMinTokens`, `config.folding.context.keepRounds`); all other leaves remain unchanged.
 
 ## 3. Status matrix (leaf × wrong value)
+
+⚠ This matrix is the **measured sweep on the tree it was run against**. Leaves retired afterwards
+(`config.run.maxTokenContinuations`, and the session-continuity ones from #568/#598) still have their
+rows here, marked `retired` — the current leaf account is §2, not this table.
 
 Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the wrong value fed in, cells = the verdict code (legend in §1).
 
@@ -53,7 +57,7 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `config.input.messages` | call | C | C | C | C | C | C | A | C |
 | `config.input.wrapup` | init | A | A | A | A | A | A | A | A |
 | `config.run.maxRounds` | init | S | S | S | S | S | S | S | S |
-| `config.run.maxTokenContinuations` | init | · | · | · | · | · | · | · | · |
+| `config.run.maxTokenContinuations`（**retired**, kept as measured history） | init | · | · | · | · | · | · | · | · |
 | `config.run.stallDetection` | init | · | · | · | · | · | · | · | · |
 | `config.run.completion` | init | A | A | A | A | A | A | A | A |
 | `config.run.replayPolicy` | init | S | S | S | S | S | S | S | S |
@@ -103,6 +107,10 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `·` | 116 | accepted+inert: nothing threw, and the fingerprint is byte-identical to the baseline (configured but inert in this scenario) |
 | `H` | 0 | hung: did not finish within the per-cell limit |
 | **total** | **336** | 42 × 8 |
+
+⚠ **The 42 above is the leaf count *at the time this sweep was run*.** The session-continuity retirement
+(#568/#589/#598/#640) took it to **39**, and the sweep has **not** been re-run — the per-class numbers here
+are measured facts about that older tree, not a derived `39 × 8`. Do not recompute them by arithmetic.
 
 ## 5. Per-cell detail (every non-inert cell: layer / verbatim verdict / where it took effect)
 
