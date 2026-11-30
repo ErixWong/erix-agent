@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createBuiltinRecallTools } from "../../src/index.js";
+import { assembleLogicalMessages } from "../../src/store/message-rows.js";
 import { collectRoundMessagesInRange, MAX_TOTAL_TOKENS } from "../../src/tools/recall.js";
 import { estimateTokens } from "../../src/tokens.js";
 
@@ -265,6 +266,15 @@ test("#896-part-4 连续前缀＋不跳着装：超大组之后的那条小消�
   const joined = JSON.stringify(r.messages);
   assert.ok(joined.includes("TOOLUSE_MARK"), "第一条必须整条在");
   assert.ok(!joined.includes("AFTER_GROUP_MARK"), "装不下组 ⇒ 它后面的小消息也不许出现（返回是连续前缀）");
+  // copilot 复审 PR #1028 终验 nit：用 `deepEqual` 明确断言「返回是组装结果的**完整前缀**」，
+  // 而不是靠「含某 marker + 不含另一 marker」这种间接判据（后者对「顺序被换过」不敏感）。
+  // 期望值不手抄：用折叠侧同一个组装函数（`assembleLogicalMessages`）从同一份行算出完整列表，
+  // 再断言「返回 == 该列表的前 N 条」。
+  assert.deepEqual(
+    r.messages,
+    assembleLogicalMessages(rows).slice(0, r.messages.length),
+    `返回必须是组装结果的前 ${r.messages.length} 条，逐字相等`,
+  );
   // 账本 5 行 / 3 条逻辑消息（tool_use、3 片的 tool_result、尾条）⇒ 省略 2 条逻辑消息（不是 4 行）。
   assert.equal(r.messagesOmitted, 2, `省略的逻辑消息条数必须 =2，实得 ${r.messagesOmitted}`);
 });
@@ -282,4 +292,32 @@ test("#896-inbudget-whole 单条 ≈1355 tok 的真实尺寸消息 ⇒ 完整取
   assert.equal(r.messageCount, 1);
   assert.ok(!("truncated" in r), "没超顶 ⇒ truncated 键不得出现");
   assert.ok(!("messagesOmitted" in r) && !("totalBytes" in r), "没超顶也不得出现报账字段");
+});
+
+// ─── #896-part-5（copilot 复审 PR #1028 终验）：空 messages 行不许把工具弄崩 ──────────
+//
+// 现场：一条 `messages: []` 的消息行**登记了 `partOf` 键**，后续同 `partOf` 的分片命中它时
+// 对着 `undefined` 合并 ⇒ 工具内抛 `Cannot read properties of undefined`。
+// 工具里抛异常等于整轮 run 死，而「账本里有一行是空的」不该有这个代价。
+// 折叠侧早就有这条（`isFoldableMessageRow` 要求 `messages.length > 0`），逐字模式漏了。
+test("#896-part-5 空 messages 行参与 partOf 组装不许抛异常（折叠侧已排除，逐字模式同步）", async () => {
+  const rows = [
+    { kind: "message", round: 1, seq: 0, dedupKey: "d0", partOf: "d0", messages: [] },
+    {
+      kind: "message",
+      round: 1,
+      seq: 1,
+      dedupKey: "d1",
+      partOf: "d0",
+      messages: [{ role: "user", content: [{ type: "text", text: "EMPTY_ROW_PEER_FRAGMENT" }] }],
+    },
+  ];
+  const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => rows });
+  const out = await executeTool({ name: "recall_read", input: { round: 1 } });
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.status, "found", `不许抛异常，实得 status=${parsed.status}`);
+  assert.ok(
+    JSON.stringify(parsed.messages).includes("EMPTY_ROW_PEER_FRAGMENT"),
+    "非空的那条分片必须照常返回",
+  );
 });

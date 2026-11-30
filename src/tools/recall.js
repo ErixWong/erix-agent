@@ -316,7 +316,11 @@ export function createBuiltinRecallTools(options = {}) {
       // `row.round` 会抛 `Cannot read properties of null`——工具里抛异常等于整轮 run 死掉，
       // 而「账本里有一行是 null」这种事不该有这种代价（#896 C1 的 null 安全洞，fuzz 实测到）。
       // #896 缺陷②：cancelled 行不算数——与 grep / collectRoundMessagesInRange 同一判据（isCancelledRow）。
-      .filter(({ row }) => !isCancelledRow(row) && isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
+      // copilot 复审 PR #1028 终验：**空 `messages` 行也要排除**——它会登记 `partOf` 键，后续分片
+      // 命中时对着 `undefined` 合并 ⇒ 工具内抛异常（工具抛异常 = 整轮 run 死）。折叠侧早有这条
+      // （`isFoldableMessageRow` 的 `messages.length > 0`），这里漏了。
+      .filter(({ row }) => !isCancelledRow(row) && isMessageRow(row) && row?.round === round
+        && Array.isArray(row?.messages) && row.messages.length > 0)
       .sort((/** @type {any} */ a, /** @type {any} */ b) => (a.row.seq - b.row.seq) || (a.index - b.index))
       .map(({ row }) => row);
 
