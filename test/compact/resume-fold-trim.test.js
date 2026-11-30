@@ -16,6 +16,7 @@ import {
   planFoldedHistoryTrim,
 } from "../../src/compact/resume-fold-trim.js";
 import { foldLedgerMessages } from "../../src/store/message-rows.js";
+import { HISTORY_BLOCK_PREFIX } from "../../src/compact/history-block.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 import { withSeed } from "./../helpers/run-direct.js";
 
@@ -278,8 +279,14 @@ test("#462 判据 1/2/4：续跑不从 round 1 重折，被折正文一次都不
   // 「没裁过头」这一侧不在这里钉：续跑那一轮圈顶**可以**合法地把水位线之后的轮再折一次
   // （`keepRounds` 小、预算小就会），真正的「不许裁到水位线以下」由上面两条区间判据钉住
   // （新增折叠的 `from` 与新增摘要的 `from` 都必须 > 水位线）。
-  assert.ok(countTextIn(contextMessages, "SUMMARY_HOST_") >= 1,
-    "模型见过的那份摘要必须在续跑上下文里（不是只躺在档案里）");
+  // issue #1027 迁移：旧形状里「模型见过的那份摘要」是 prependSummary 进消息流的那一块（含 SUMMARY_HOST_x 串）；
+  // 新形状里消息流只有表（`HISTORY_BLOCK_PREFIX`），“当年那份摘要”住在账本（`foldedFacts.description` /
+  // 渲染出的表行里）。重指：续跑上下文里必须出现 `HISTORY_BLOCK_PREFIX` 表块（信息载体从「摘要文本」
+  // 换成了「表」，可定位性不变）。旧「SUMMARY_HOST_x 出现于 messages」是旧载体排版，退役。
+  assert.ok(
+    countTextIn(contextMessages, HISTORY_BLOCK_PREFIX) >= 1,
+    "模型见过的那份历史必须在续跑上下文里（以表块的形式，不是只躺在档案里）",
+  );
 
   // ---- #566-4（同一套夹具，扩一格）：增量记录不改 resume 的裁剪结果 ----------------
   // 硬约束②：「resume 行为逐字不变」。本单只往轮记录的 `foldedFacts` 里加了一个 `increment` 键

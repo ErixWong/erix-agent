@@ -1,3 +1,20 @@
+
+
+## 折叠后的历史块形状（issue #1027，refactor-261201-07）
+
+**面向宿主的行为变化**。折叠之后引擎往模型上下文里注入的是**历史行表**（块以
+`【历史层·v1】` 字面开头作为身份）。一折一行：`#seq  HH:MM  第 a–b 轮  title`（+
+可选 `遗留：…`）；折数多了，最老的若干折并成一行 `第 1–30 轮 · 共 10 折`。块里**不再**
+包含：工具清单、TTL 句柄提示、恢复提示、`description` 正文、三档预算梯度（60/30/10）、
+塌缩行、`no_description_fit` 降级阶梯。恢复提示只属于**当前上下文**，不进这块。
+
+**没有窗口元数据**的宿主此前收到的是策略的机械整块（引擎不接管）。从此变化起，他们与
+有元数据的宿主一样收到行表——窗口缺席走 ABSOLUTE_MAX_TOKENS 兑底，但**形状**仍是行表。
+多重集合差四件套（`stripHistorySummaryBlocks` / `removeStrategySummaryBlocks` /
+`addedTextBlockCounts` / `multisetOfTextBlocks`）退役；策略侧文本不再从消息流里被刮掉。
+`HISTORY_BLOCK_PREFIX` 本身**保留**（resume 注入靠它认身份）。机械摘要文本与 LLM 原文
+仍在账本里：`record.foldedSummary.text` 现在是行表，`record.foldedSummary.summary` 是摘要器原文。
+
 # 宿主消费者契约
 
 > 英文版：[host-consumer-contract.md](host-consumer-contract.md)

@@ -52,8 +52,8 @@ describe("renderInputFromFoldRecords", () => {
     assert.equal(out.skipped[2].reason, "bad_range");
   });
 
-  // 判据 4：description 缺失 / 空串 / 纯空白 ⇒ no_description
-  it("skips rows with missing, empty, or whitespace-only description", () => {
+  // 判据 4（issue #1027 更新）：description 现在是可选的，缺失不跳过
+  it("accepts rows without description (now optional)", () => {
     const rows = [
       { foldId: "a", seq: 1, fromRound: 1, toRound: 2 },
       { foldId: "b", seq: 2, fromRound: 1, toRound: 2, description: "" },
@@ -61,11 +61,12 @@ describe("renderInputFromFoldRecords", () => {
     ];
     const out = renderInputFromFoldRecords(rows);
 
-    assert.deepEqual(out.folds, []);
-    assert.equal(out.skipped.length, 3);
-    assert.equal(out.skipped[0].reason, "no_description");
-    assert.equal(out.skipped[1].reason, "no_description");
-    assert.equal(out.skipped[2].reason, "no_description");
+    // 三行都有效（description 可选），但空串/纯空白不带 description 键
+    assert.equal(out.folds.length, 3);
+    assert.ok(!("description" in out.folds[0]));
+    assert.ok(!("description" in out.folds[1]));
+    assert.ok(!("description" in out.folds[2]));
+    assert.equal(out.skipped.length, 0);
   });
 
   // 判据 5：title 纯空白 ⇒ 折在 folds 里但没有 title 键
@@ -93,7 +94,7 @@ describe("renderInputFromFoldRecords", () => {
     assert.equal(after, before);
   });
 
-  // 判据 7：不夹带额外键
+  // 判据 7：不夹带额外键（issue #1027：createdAt 现在允许）
   it("output fold objects have exactly the allowed keys", () => {
     const rows = [
       {
@@ -113,12 +114,12 @@ describe("renderInputFromFoldRecords", () => {
 
     assert.deepEqual(
       Object.keys(out.folds[0]).sort(),
-      ["description", "fromRound", "seq", "title", "toRound"].sort(),
+      ["createdAt", "description", "fromRound", "seq", "title", "toRound"].sort(),
     );
   });
 
-  // 判据 7 补充：无 title 时恰好四键
-  it("output fold objects without title have exactly four keys", () => {
+  // 判据 7 补充：无 title 时有 createdAt
+  it("output fold objects without title have exactly five keys (with createdAt)", () => {
     const rows = [
       {
         foldId: "a",
@@ -134,7 +135,7 @@ describe("renderInputFromFoldRecords", () => {
 
     assert.deepEqual(
       Object.keys(out.folds[0]).sort(),
-      ["description", "fromRound", "seq", "toRound"].sort(),
+      ["createdAt", "description", "fromRound", "seq", "toRound"].sort(),
     );
   });
 
@@ -160,7 +161,9 @@ test("判据10 真实写入端形状：toFoldRecord 产出的行（只有 cutRou
   assert.ok(!("toRound" in row), "写入端不产出 toRound（这一格的前提）");
   const out = renderInputFromFoldRecords([row]);
   assert.equal(out.skipped.length, 0);
-  assert.deepEqual(out.folds, [
-    { seq: 1, fromRound: 1, toRound: 5, description: "第 1–5 轮做了什么" },
-  ]);
+  assert.equal(out.folds.length, 1);
+  assert.equal(out.folds[0].seq, 1);
+  assert.equal(out.folds[0].fromRound, 1);
+  assert.equal(out.folds[0].toRound, 5);
+  assert.equal(out.folds[0].description, "第 1–5 轮做了什么");
 });

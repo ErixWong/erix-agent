@@ -499,11 +499,7 @@ export function createFoldLlmStrategy({
             ? { inputTruncated: true, droppedMessages: droppedInputMessages }
             : {}),
         };
-        compactedHead = prependSummary(
-          head,
-          compactedSummary,
-          settings.summaryRole,
-        );
+        // issue #1027：折叠后消息流里只有表，不再 prependSummary 往消息流塞摘要。
       }
 
       const compactedMessages = [

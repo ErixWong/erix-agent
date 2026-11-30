@@ -41,7 +41,11 @@ test("compaction hooks, system summaries, and image cleanup are configurable（#
 
   assert.equal(before.length, 1);
   assert.equal(after.length, 1);
-  assert.equal(result.messages[0].role, "system");
+  // issue #1027 迁移：`summaryRole: "system"` 是旧载体（prependSummary 那一块）的旋钮；新形状里
+  // 消息流只有表，不再插摘要块，该旋钮不再在 messages 上映像。重指：机械替代物本身仍交到账本
+  // （`result.foldSummary.text` 非空）；summaryRole 本身不再决定 messages[0].role。旧「messages[0].role === "system"」是旧载体排版，退役。
+  assert.ok(typeof result.foldSummary?.text === "string" && result.foldSummary.text !== "",
+    "机械替代物仍须交到账本（foldSummary.text 非空）");
   // #898 的行为改变：以前被保护的那条现在会被折走（没有任何豁免）……
   assert.equal(
     result.messages.some((message) => message.content === "protected request"),

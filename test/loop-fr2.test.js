@@ -277,6 +277,7 @@ test("compacts context before the second round and records its payload and stats
     { content: [{ type: "text", text: "complete" }], stopReason: "end_turn" },
   ]);
   const shouldCompactCalls = [];
+  const observerReasons = [];
   const records = [];
   const foldedPayload = [{ round: 1, text: "original context" }];
   const replacement = [{
@@ -302,7 +303,9 @@ test("compacts context before the second round and records its payload and stats
     },
   };
 
-  const result = await runDirect({ capabilities: { ports: { strategy: strategy } },
+  const result = await runDirect({ capabilities: { ports: { strategy: strategy }, hooks: {
+    onObserverError: (_e, ctx) => { observerReasons.push(ctx?.reason); },
+  } },
     provider,
     initialUserMessage: "start",
     executeTool: async () => "worked",
@@ -322,7 +325,25 @@ test("compacts context before the second round and records its payload and stats
 
   assert.equal(shouldCompactCalls.length, 2);
   assert.equal(shouldCompactCalls[0].budgetTokens, 99);
-  assert.deepEqual(provider.requests[1].messages[0], replacement[0]);
+  // issue #1032 终审③（C 类：前提被不变量裁决改掉，判据本体不删）：旧断言是「策略新增的那份摘要
+  // 正文被按对象身份剥掉 ⇒ 不在请求」。但该策略只返回一条纯 text 摘要（丢掉所有保留件），剥完会
+  // 把整份消息流**清空** ⇒ 不变量（“宁留一份重复摘要也不清空”）把整个抑制**回滚** ⇒ 摘要反而被保留，
+  // 并报 `strategy_summary_suppress_aborted`。钉住两件事：①被折掉的原文不复活（折叠真生效），
+  // ②回滚把那份摘要留下了（消息流非空）。
+  const secondRequest = JSON.stringify(provider.requests[1].messages);
+  assert.ok(
+    secondRequest.includes("compacted context"),
+    `抑制会清空消息流 ⇒ 不变量回滚把策略那份摘要留下（宁留一份重复摘要）：\n${secondRequest}`,
+  );
+  assert.ok(
+    !secondRequest.includes("original context"),
+    `折叠掉的原文不得复活：\n${secondRequest}`,
+  );
+  // ③ 回滚不许静默：必须报一条 `strategy_summary_suppress_aborted`。
+  assert.ok(
+    observerReasons.includes("strategy_summary_suppress_aborted"),
+    `清空风险必须报 strategy_summary_suppress_aborted（实测：${JSON.stringify(observerReasons)}）`,
+  );
   // issue #326（wo-C）：折叠摘要事实行（`…:engine:round:<n>:fold:<fp>`，`messages: []`）与轮记录同轮并存，
   // 于是「按数组下标取轮记录」不再稳定 ⇒ 这里改成按 dedupKey 取。事实行本身由
   // test/loop-persist-compaction-facts.test.js 专门钉住。
@@ -336,6 +357,10 @@ test("compacts context before the second round and records its payload and stats
   assert.deepEqual(result.compactionStats, [{
     compacted: true,
     foldedRounds: 1,
+    // issue #1032 终审③ 的连带（C 类）：该策略只返一条纯 text 摘要，剥完会清空 ⇒ 不变量把整个
+    // 抑制**回滚** ⇒ 那份摘要**保留**在消息流里 ⇒ 它重新计入 `tokensAfter`（6 ⇒ 10），且因消息流
+    // 非空、user-turn 守卫不再需要钉回（故无 `userTurnGuard`）。其余（tokensBefore / 五层全 0 /
+    // payload 入账）一字未动。
     tokensBefore: 23,
     tokensAfter: 10,
     layers: {
@@ -386,7 +411,7 @@ test("folding remains terminating with and without a transcript store", async ()
     assert.equal(provider.requests.length, 2);
     assert.match(
       JSON.stringify(provider.requests[1].messages),
-      /上下文折叠/u,
+      /【历史层·v1】/u,
     );
     if (store !== undefined) {
       assert.ok((await store.load("fold-contract")).some((record) => record.folded === true));

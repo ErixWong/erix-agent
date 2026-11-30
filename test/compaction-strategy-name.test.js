@@ -146,8 +146,12 @@ test("an unconfigured run folds via the built-in fold-llm with the run provider 
   assert.match(prompt, /\[assistant\]/u);
 
   // 3) the summary text lands in the next model request (the folded context in use)
+  // issue #1027 迁移：旧载体里摘要文本被 prependSummary 进 messages（能读到 `compressed history`）；
+  // 新载体里只有表（HISTORY_BLOCK_PREFIX）进 messages，摘要只进账本。重指：表在请求里出现，且
+  // 表行里有本折的区间行（「第 1–N 轮」）。旧「`compressed history` 出现于 messages」是旧载体排版，退役。
   const nextRequest = JSON.stringify(provider.mainRequests.at(-1));
-  assert.match(nextRequest, /compressed history/u);
+  assert.match(nextRequest, /【历史层·v1】/u);
+  assert.match(nextRequest, /第 1–\d+ 轮/u);
   assert.doesNotMatch(nextRequest, /摘要失败/u);
 
   // 4) usage merged into the run ledger and visible through onUsage
@@ -224,7 +228,9 @@ test("object-form strategies keep working verbatim, including their own summariz
 
   assert.equal(injectedCalls.length, 1);
   assert.equal(provider.summaryRequests.length, 0);
-  assert.match(JSON.stringify(provider.mainRequests.at(-1)), /host injected summary/u);
+  // issue #1027 迁移：同 #8——宿主摘要器的产物不再进 messages，只进账本。重指到表块存在 + 本折区间行。
+  assert.match(JSON.stringify(provider.mainRequests.at(-1)), /【历史层·v1】/u);
+  assert.match(JSON.stringify(provider.mainRequests.at(-1)), /第 1–\d+ 轮/u);
   assert.equal(result.termination.reason, "end_turn");
   // 注入形式的 usage 由宿主自己负责：引擎不记账
   assert.equal(result.usage.input_tokens, provider.mainRequests.length * 100);

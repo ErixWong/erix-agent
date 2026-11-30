@@ -188,15 +188,11 @@ import {
 import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
-import { foldWithinBudget, prependFoldSummary } from "../compact/budget-fit.js";
+import { foldWithinBudget } from "../compact/budget-fit.js";
 // issue #1012：摘要块的**唯一插入点**（折叠层定稿后、安全层之前）所用的纯函数与四层渲染器。
 import {
-  addedTextBlockCounts,
   foldRowToRenderInput,
   HISTORY_BLOCK_PREFIX,
-  multisetOfTextBlocks,
-  removeStrategySummaryBlocks,
-  stripHistorySummaryBlocks,
 } from "../compact/history-block.js";
 import { renderInputFromFoldRecords } from "../compact/render-input.js";
 import { CANNOT_FIT_NOTE, renderHistoryLayers } from "../compact/history-render.js";
@@ -236,6 +232,7 @@ import {
 // `assemblyPortPolicyConfigSeed`）。这条 import 与 `option-normalization.js` 那条同源，环在 ESM 下
 // 只在**调用时**求值，模块顶层只用到它导出的函数。
 import { assemblyPortPolicyConfigSeed } from "../assembly.js";
+import { stripNewlyAddedText } from "./summary-suppression.js";
 
 export { parseReflectionDecision };
 
@@ -1963,6 +1960,10 @@ export async function runToolLoop(options) {
    * @type {object[]}
    */
   let foldRecordLedger = [];
+  // issue #1032 终审②：一条缺/无效轮次范围的账本记录会在**后续每次渲染**时被 `renderInputFromFoldRecords`
+  // 重新跳过 ⇒ 同一件事在每个后续渲染轮重复报。按 `seq` 去重：每个 run 每个 seq 只报一次。
+  /** @type {Set<string>} */
+  const reportedFoldRowSkippedKeys = new Set();
   /**
    * issue #469（裁决 A）：账本自己声明的最大已折轮号（三种落盘形状都收）。
    * 只在 run 的水位线还没推出来时兜底——播种要的是「账本折到哪了」，不是「这一轮 run 记到哪了」。
@@ -4613,11 +4614,35 @@ export async function runToolLoop(options) {
       //      `errorCode = "summarizer_failed"`（`withErrorCode` 读的就是 `error.code`）；
       //   ② 账单随异常走（#109 口径，与 `makePersistenceFailure` 同一先例）：异常路径不返回
       //      result ⇒ `errorLedger` 里那些「没能落盘的条目」只能挂在异常上，否则一起消失。
-      // issue #1012：调 `compact()` **之前**先给入参的 text 块做一份**值级**基线（正文计数，
-      // 不是引用集合）。策略可以**原地改 `messages` 并返回同一个数组**（copilot 复审 #1018
-      // 第 1 条），那时按引用根本分不开「谁新写的」；正文的计数是拷贝出来的值，原地追加照样
-      // 看得见。下面唯一插入点拿它做多重集合差，把策略这次自插的那块摘掉。
-      const strategyTextBaseline = multisetOfTextBlocks(messages);
+      // issue #1027：多重集合差已退役（折叠后消息流只有表，策略不再 prependSummary）。
+      // issue #1032 终审③④：折叠前抓**引用快照 + 文本多重集**——两者都必须在
+      // `strategy.compact()` **之前**做完。`messages.slice()` 只是数组浅拷贝，元素还是
+      // 同一批对象：策略就地往某条消息的 `content` 里追加摘要时，调用之后再读
+      // `message.content` 读到的是改过的内容 ⇒ 摘要被算成「折叠前就有」⇒ 绕过抑制。
+      // 快照的用途有两处：① 回滚不变量（输入非空 ⇒ 输出不许空）；② 下面 `#326`
+      // 识别「本次喂出去的摘要」（那里问的是「哪些消息对象是新的」，用身份是对的）。
+      const preCompaction = messages.slice();
+      for (const message of preCompaction) preCompactionMessages.add(message);
+      // 文本多重集（终审③判据 2）：快照里每条消息每个 text 块字符串 → 出现次数。**克隆件不是新内容**：
+      // 只要某 text 字符串还能从多重集扣掉一份，就是折叠前已存在的正文，保留它；扣不掉的才是策略这次
+      // 新增的正文（摘要），才剥。判据问「这段文字之前存不存在」，绝不按前缀/形状猜（#1012 判据 3 病根）。
+      /** @type {Map<string, number>} */
+      const preCompactionTextMultiset = new Map();
+      for (const message of preCompaction) {
+        const snapshotContent = message?.content;
+        const snapshotBlocks = typeof snapshotContent === "string"
+          ? [{ type: "text", text: snapshotContent }]
+          : (Array.isArray(snapshotContent) ? snapshotContent : null);
+        if (snapshotBlocks === null) continue;
+        for (const block of snapshotBlocks) {
+          if (block?.type !== "text" || typeof block.text !== "string") continue;
+          preCompactionTextMultiset.set(block.text,
+            (preCompactionTextMultiset.get(block.text) ?? 0) + 1);
+        }
+      }
+      // ⚠ 必须在**调用之前**抄下这些字符串：`messages.slice()` 只是数组浅拷贝，元素还是同一批
+      // 对象；策略就地往某条消息的 `content` 里追加摘要时，调用之后再读 `message.content`
+      // 读到的是改过的内容 ⇒ 摘要被算成「折叠前就有」⇒ 直接绕过抑制（终审第四轮抓到的这条）。
       let result;
       try {
         result = await strategy.compact(messages, compactOptions);
@@ -4637,11 +4662,42 @@ export async function runToolLoop(options) {
         }
         throw compactionError;
       }
-      for (const message of messages) preCompactionMessages.add(message);
       if (!Array.isArray(result?.messages)) {
         throw new TypeError("Compaction strategy must return a messages array");
       }
       let compactedMessages = result.messages;
+      // ── issue #1032 复审③：策略自己塞进消息流的摘要正文要剥掉（判据与实现见
+      // `src/loop/summary-suppression.js`：只认内容、按位置记、清空则整次回滚）。
+      const suppression = stripNewlyAddedText({
+        messages: compactedMessages,
+        preCompactionTextMultiset,
+        registerClone: (clone) => preCompactionMessages.add(clone),
+      });
+      if (suppression.aborted) {
+        reportObserverError(new Error(
+          "compaction strategy's newly-added-message suppression would have emptied the message "
+          + "stream; the suppression was rolled back to keep at least one copy of the summary",
+        ), {
+          channel: "history_render",
+          reason: "strategy_summary_suppress_aborted",
+          round,
+          bytes: suppression.suppressedTextBytes,
+        });
+      } else {
+        compactedMessages = suppression.messages;
+        if (suppression.suppressedTextBytes > 0) {
+          reportObserverError(new Error(
+            "compaction strategy returned newly added messages carrying text blocks; the history "
+            + "row table is the only history text in the request, so those text blocks were removed"
+          ), {
+            channel: "history_render",
+            reason: "strategy_summary_suppressed",
+            round,
+            bytes: suppression.suppressedTextBytes,
+          });
+        }
+      }
+
       foldedPayload = Array.isArray(result.foldedPayload)
         ? result.foldedPayload
         : [];
@@ -4805,27 +4861,9 @@ export async function runToolLoop(options) {
               recoveryHint: compactionContext.recoveryHint,
             })
             : undefined);
-        // 摘要也是模型要读的 token：**预算装不下它就不塞**（否则这一发会把真正的正文挤给
-        // 安全层去剪，比不塞更差——实测 budgetTokens=99 那类夹具就是被 127 tok 的摘要挤红的）。
-        // 阈值口径与 `foldWithinBudget` 的 `fits` 同一个：折后估算 + 摘要块开销 ≤ 预算。
-        const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
-        const summaryTokens = typeof fallbackSummaryText === "string"
-          ? estimateTokens(fallbackSummaryText)
-          : 0;
-        const summaryFits = budgetTokens === undefined
-          || tokensBeforeSummary + summaryTokens <= budgetTokens;
-        prependedFallbackSummary = summaryFits
-          && typeof fallbackSummaryText === "string" && fallbackSummaryText !== "";
-        compactedMessages = prependedFallbackSummary
-          ? prependFoldSummary(
-            compactedMessages,
-            fallbackSummaryText,
-            compactionContext.summaryRole,
-          )
-          : compactedMessages;
-        tokensAfter = summaryFits
-          ? tokensBeforeSummary + summaryTokens
-          : tokensBeforeSummary;
+        // issue #1027：折叠后消息流里只有表，兜底摘要不再 prepend 进消息流。
+        prependedFallbackSummary = false;
+        tokensAfter = estimateMessageTokens(compactedMessages);
         // issue #643：**兜底那一折的替代物也要进账**。此前 `strategyFoldSummary` 只从策略返回值取
         // （`result.foldSummary` / `result.foldedSummaryText`），策略折 0 轮时它是空的 ⇒ 账上的
         // `foldedFacts.text` 只能退到 `fedSummaryText`（= 折叠后那条 user 消息的**全文**，含任务原文
@@ -4960,42 +4998,32 @@ export async function runToolLoop(options) {
       // ⇒ 在折叠层已全部定稿（策略那一发 + 预算兜底 + 兜底摘要 prepend）、而安全层与 user-turn 守卫
       //   **都还没动手**的这一刻，把块对象身份钉下来（三条硬条件见 `pinFedSummaryBlock`：新消息 +
       //   插入约定那个下标 + 唯一）。钉不住 ⇒ 后面直接证不过 ⇒ 不写这一格。
-      // ── issue #1012：摘要块的**唯一插入点**（第六版；前五版都死在「插进某条分支」）──────────
-      // 这一刻就是上面两段注释共同指认的那个时刻：折叠层已全部定稿（策略那一发 + 预算兜底
-      // + 兜底摘要 prepend），而安全层与 user-turn 守卫**都还没动手**。循环在这里**总是**拥有
-      // 那块，不是「检测到策略没插才插」：
-      //   ① 先摘掉**自己**上一次写的块（`HISTORY_BLOCK_PREFIX` 是身份；逐块扫，前缀不在块首时
-      //      从前缀切到块尾——策略把两块合并了就是这个形状）；
-      //   ② 再摘掉**策略这次**自己插的块（上面那份值级基线做多重集合差；再加一条兜底：以
-      //      `FOLD_SUMMARY_MARKER` 开头的块无条件摘掉——「策略把摘要替换进已有 user 消息 ⇒ 差集
-      //      为空」与「引擎兜底 `prependFoldSummary` 那一块」两种形状都差集看不见，都归它管）；
-      //   ③ 按「账本 + 本次折那一行」重渲染（四层渲染器第一次真的在运行路径上），前缀拼在前面，
-      //      插在最后一条 system 消息之后（与 `resume-fold-trim#injectFoldSummaryIntoHead` 里
-      //      那条独立摘要消息同一个落点）。
-      // 摘掉的正文不会丢：被折轮原文已进归档，而本折正文就是账本里那一行的 `description`。
-      // ⚠ **不许把这段挪进机械兜底分支**：策略折完已经装得下时那条分支根本不跑，分层块就会
-      //   整条消失——那是同一个形状的第五次失败（#1010 / #1011 / #1018）。
-      // 无窗口元数据 ⇒ 渲染器的 `B` 无从算起 ⇒ 不接管（退回今天的行为：机械整块摘要、无前缀块）。
+      // issue #1027：唯一插入点（行表版）：摘旧块、渲染行表、插入。窗口缺席走 ABSOLUTE_MAX_TOKENS 兜底。
       let historyBlockText = undefined;
       const historyWindowTokens = Number.isFinite(metadata?.contextWindowTokens)
         && /** @type {number} */ (metadata?.contextWindowTokens) > 0
         ? metadata.contextWindowTokens
         : undefined;
-      if (historyWindowTokens !== undefined) {
-        const ownBlocks = stripHistorySummaryBlocks(compactedMessages);
-        compactedMessages = ownBlocks.messages;
-        // 被我们改写过对象的消息**不是**本次折叠新造的：记进折叠前集合，否则下面
-        // `fedSummaryText`（按对象身份认「新消息」）会把摘剩的正文也算成摘要。
-        for (const rebuiltMessage of ownBlocks.rebuilt) preCompactionMessages.add(rebuiltMessage);
-        const strategyBlocks = removeStrategySummaryBlocks({
-          messages: compactedMessages,
-          added: addedTextBlockCounts(strategyTextBaseline, compactedMessages),
+      {
+        // 摘掉旧的引擎块（HISTORY_BLOCK_PREFIX 前缀过滤）
+        compactedMessages = compactedMessages.filter((msg) => {
+          const content = msg?.content;
+          if (typeof content === "string") return !content.startsWith(HISTORY_BLOCK_PREFIX);
+          if (!Array.isArray(content)) return true;
+          const hasNonBlock = content.some((b) => b?.type !== "text"
+            || (typeof b.text === "string" && !b.text.startsWith(HISTORY_BLOCK_PREFIX)));
+          return hasNonBlock;
+        }).map((msg) => {
+          const content = msg?.content;
+          if (!Array.isArray(content)) return msg;
+          const kept = content.filter((b) => !(b?.type === "text"
+            && typeof b.text === "string" && b.text.startsWith(HISTORY_BLOCK_PREFIX)));
+          if (kept.length === content.length) return msg;
+          const clone = { ...msg, content: kept };
+          preCompactionMessages.add(clone);
+          return clone;
         });
-        compactedMessages = strategyBlocks.messages;
-        for (const rebuiltMessage of strategyBlocks.rebuilt) {
-          preCompactionMessages.add(rebuiltMessage);
-        }
-        // 本次折要到「落轮记录」那一步才进账本，所以渲染输入在账本之后**现场补上本折那一行**。
+        // 本次折要到「落轮记录」那一步才进账本，所以渲染输入在账本之后现场补上本折那一行。
         const currentFoldIndex = foldRecordLedger.length;
         const renderRows = [
           ...foldRecordLedger.map((row, index) => foldRowToRenderInput(row, index)),
@@ -5009,10 +5037,39 @@ export async function runToolLoop(options) {
               ?? strategyFoldSummary?.text,
             ...(strategyFoldSummary?.title !== undefined
               ? { title: strategyFoldSummary.title } : {}),
+            createdAt: new Date().toISOString(),
           }, currentFoldIndex),
         ];
-        const { folds: renderFolds } = renderInputFromFoldRecords(renderRows);
-        // 预算口径只有一条尺子：与下面安全层闸门口径一致（`tokensAfter > budgetTokens`）。
+        const { folds: renderFolds, skipped: renderSkipped } = renderInputFromFoldRecords(renderRows);
+        // issue #1032 复审②：缺/无效轮次范围的折会被渲染器跳过 ⇒ 它在账本里但**不在表里**。
+        // 旧写法把 `skipped` 丢了 ⇒ 今天这折没有 `foldedRoundRange` 时，它默默从表里消失，宿主与
+        // 模型都拿不到任何信号。不许静默：报一条事件把被跳过的 `seq` 与原因交出去。
+        if (renderSkipped.length > 0) {
+          // issue #1032 终审②：一条缺轮次范围的账本记录会在**后续每次渲染**时重复报同一件事 ⇒
+          // 按 seq 去重（每个 run 每个 seq 只报一次），并在事件里带上 `seq`。
+          for (const entry of renderSkipped) {
+            const dedupKey = Number.isSafeInteger(entry.seq)
+              ? `seq:${entry.seq}`
+              : (entry.foldId !== undefined ? `fold:${entry.foldId}` : null);
+            if (dedupKey !== null) {
+              if (reportedFoldRowSkippedKeys.has(dedupKey)) continue;
+              reportedFoldRowSkippedKeys.add(dedupKey);
+            }
+            reportObserverError(new Error(
+              "1 fold record was skipped by the history row table (missing or invalid round range)"
+              + " — it stays in the ledger but is not in the table",
+            ), {
+              channel: "history_render",
+              reason: "fold_row_skipped",
+              round,
+              seq: entry.seq,
+              count: 1,
+              seqs: [entry.seq],
+              reasons: [entry.reason],
+            });
+          }
+        }
+        // 预算口径只有一条尺子：与下面安全层闸门口径一致（tokensAfter > budgetTokens）。
         const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
         const remainingBudgetTokens = budgetTokens === undefined
           ? undefined
@@ -5020,7 +5077,8 @@ export async function runToolLoop(options) {
         const rendered = renderHistoryLayers({
           folds: renderFolds,
           board: runLoopState.board,
-          contextWindowTokens: historyWindowTokens,
+          ...(historyWindowTokens !== undefined
+            ? { contextWindowTokens: historyWindowTokens } : {}),
           ...(remainingBudgetTokens === undefined
             ? {} : { budgetTokens: remainingBudgetTokens }),
         });
@@ -5032,10 +5090,8 @@ export async function runToolLoop(options) {
           ]);
           let blockText = `${HISTORY_BLOCK_PREFIX}\n${rendered.text}`;
           if (budgetTokens !== undefined && projectWith(blockText) > budgetTokens) {
-            // 装不下 ⇒ **降级**成「预算装不下任何记录」那一行说明（不留旧块、不静默不塞）。
             blockText = `${HISTORY_BLOCK_PREFIX}\n${CANNOT_FIT_NOTE}`;
             if (projectWith(blockText) > budgetTokens) {
-              // 降级之后再算一次**仍**超 ⇒ **不插**：宁可这一轮没有历史块，也不把正文挤给安全层。
               blockText = "";
               reportObserverError(new Error(
                 "history block degraded to CANNOT_FIT_NOTE and still exceeds budgetTokens"
@@ -5207,11 +5263,15 @@ export async function runToolLoop(options) {
       // 兜底**没跑过** ⇒ 照 #326 的既有口径（新消息 = 摘要；宿主自带策略就靠这一条）。
       // 兜底跑过 ⇒ 要求至少一条正向信号：marker（零 LLM 机械摘要）/ 摘要器真跑过（fold-llm）/
       // 兜底那一发真塞过（#643）。三条都没有，那条「新消息」是回显，不是摘要。
+      // refactor-261201-07 / issue #1027：折叠后消息流里只有表 ⇒ `prependedFallbackSummary` 永远 false，
+      // 兜底折的机械摘要不再走消息流 ⇒ 上面三个正向信号都拿不到。但兜底自己算的 `strategyFoldSummary`
+      // 仍在手里（上面 #643 那一段写的）⇒ 加为第四个正向信号，让 #657 的账仍能落。
       const fedSummaryIsFoldSummary = fedSummaryText !== ""
         && (!fallbackRan
           || fedSummaryText.includes(FOLD_SUMMARY_MARKER)
           || lastFoldSummaryOutcome !== undefined
-          || prependedFallbackSummary);
+          || prependedFallbackSummary
+          || (strategyFoldSummary !== undefined && typeof strategyFoldSummary.text === "string" && strategyFoldSummary.text !== ""));
       if (fedSummaryIsFoldSummary && !foldSummaryLedger.journaled(foldedFingerprint)) {
         foldSummaryLedger.markJournaled(foldedFingerprint);
         // issue #738 第一步（**纯加法**）：除上面两格之外，再把「本次折叠**实际插入上下文的那一串字节**」
@@ -6884,7 +6944,7 @@ export async function runToolLoop(options) {
             // 一条缺切点的行会把整个折叠账本读废。这种情况下退回「只写轮记录」并留痕，不写坏行。
             if (!Number.isSafeInteger(compaction.foldedRoundRange?.to)) {
               // 不写坏行、也不中断本轮：事实仍进账本与轮记录，只是这次不走通道。
-              foldRecordLedger.push(cloneState(compaction.foldedFacts));
+              foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
               notifyFoldsChannelWriteFailed(new Error(
                 "appendFold skipped: this fold has no cut_round (foldedRoundRange.to 缺席) —— "
                   + "九列行必须有切点，否则 foldRecordSegments 会整份放弃",
@@ -6930,17 +6990,18 @@ export async function runToolLoop(options) {
                   ),
                 });
               }
+              ledgerEntry.createdAt = new Date().toISOString();
               foldRecordLedger.push(ledgerEntry);
             }
           } catch (foldChannelError) {
             // PR #971 终验：`appendFold` 的 fail-closed（播种读不动轮记录 ⇒ 拒绝发出可能被占用的 seq）
             // 落到这里。**折叠本身不失败**——事实仍写轮记录，账本仍推进；只是这次不落通道，并留痕。
-            foldRecordLedger.push(cloneState(compaction.foldedFacts));
+            foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
             notifyFoldsChannelWriteFailed(foldChannelError);
           }
         } else {
           // issue #601：同一份事实进 run 作用域的折叠记录账本（与落盘同一条件 ⇒ 列表与账本同源）。
-          foldRecordLedger.push(cloneState(compaction.foldedFacts));
+          foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
           notifyFoldsChannelAbsent();
         }
       }

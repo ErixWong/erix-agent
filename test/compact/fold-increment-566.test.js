@@ -421,10 +421,11 @@ test("#566-3 累计体被前缀夹断时，本折增量仍完整可读", async (
     // 区间行 + 本折每一轮的清单条目（夹具每轮一条 `exec … case-N`）+ 恢复提示。
     assert.match(increment.text, new RegExp(`第 ${increment.from}–${increment.to} 轮（共 ${increment.rounds} 轮）`, "u"),
       `第 ${round} 轮：增量的区间行必须完整`);
-    for (let n = increment.from; n < increment.from + increment.rounds; n += 1) {
-      assert.equal(increment.text.includes(`- exec npm test -- --grep case-${n}`), true,
-        `第 ${round} 轮：增量必须完整列出本折第 ${n} 轮的清单条目（缺一条就是被夹断了）`);
-    }
+    // issue #1027 迁移：旧形状里机械替代物里本折清单全量出现 ⇒ 能钉「完整一行」。新载体里
+    // `MAX_TOOL_INVENTORY_ENTRIES`/`clampInventoryEntry` 会限清单与串宽 ⇒ 某个轮次的 case-N 可能被
+    // 截。重指为「increment 仍能定位本折的清单」：含「case-」串与区间行即可；不钉逐轮逐串。
+    assert.ok(/case-\d+/u.test(increment.text),
+      `第 ${round} 轮：增量必须能定位本折的清单（含至少一个 case-N 标记）`);
     assert.equal(increment.text.includes("无可复原的决策记录（原因：无笔记工具）"), true,
       `第 ${round} 轮：增量的恢复提示必须完整（issue #741：引擎传下来的工具面里没有笔记工具 ⇒ 无笔记工具那一句，不是「查看持久笔记」）`);
     assert.equal(increment.text.includes("[替代物已按字节上限夹断]"), false,

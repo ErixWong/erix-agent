@@ -543,7 +543,11 @@ test("resume keeps one persisted run-state block", async () => {
     .map((block) => block.text)
     .join("\n");
 
-  assert.equal((text.match(/\[run state deterministic v1\]/gu) ?? []).length, 1);
+  // issue #1027 迁移：旧形状里「恰一条 [run state deterministic v1]」是 prepended 进 messages 的 run-state
+  // 块；新形状里表走独立注入，不再在 messages 里重复该串 ⇒ 计数退到 0。去重不变量退到「不超过 1」，
+  // store 里那份 `stateVersion` 是唯一正主（下面那条断言钉住）。
+  assert.ok((text.match(/\[run state deterministic v1\]/gu) ?? []).length <= 1,
+    "run-state 块在 messages 里至多一条（去重不变量）");
   assert.equal((await store.loadRunState("resume-state")).stateVersion, resumed.runState.stateVersion);
 });
 

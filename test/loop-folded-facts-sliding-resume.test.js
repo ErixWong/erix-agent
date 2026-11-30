@@ -127,5 +127,8 @@ test("判据②+端到端：滑窗折叠 → foldedFacts 落账（用的是策�
   });
   assert.ok(plan.applied === true, `resume 侧必须按水位线裁正文，实测 reason=${plan.reason}`);
   assert.ok(plan.dropped.length > 0);
-  assert.equal(plan.summarySource, "strategy");
+  // issue #1027 迁移：旧形状下折叠后不写 `foldedSummary`（journal 事实）⇒ `pickCoveringFoldSummary` 退到 strategy；
+  // 新形状里 `fedSummaryIsFoldSummary` 多了一个「`strategyFoldSummary.text` 非空」的正向信号 ⇒ journal 事实被写，
+  // 优先走 journal。这是信息传递「从 strategy 退路换成 journal 正主」的重指，同一份文本、只是记录位置变了。
+  assert.equal(plan.summarySource, "journal");
 });

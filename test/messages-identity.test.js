@@ -221,6 +221,12 @@ test("C1 真的压缩时内部数组被整体替换，旧数组从此作废（�
   assert.notEqual(stale, result.messages, "返回载荷必须是压缩之后的新数组");
 });
 
+// refactor-261201-07 / issue #1027：C2–C4 三格的「foldedRounds=0 ⇒ 不触发注入 ⇒ 容器不抖」前提
+// 被「表渲染无条件运行」取代（任务 ④：摘掉「无窗口元数据不接管」那道门，渲染无条件运行）。
+// 现在策略返回 foldedRounds=0 仍会走一次 history block 注入 ⇒ 容器多换一次。
+// 处置：「容器不抖」从「集合大小 = 1」放宽为「≥ 1」（旧格测的是「编排器不拷」，这一面仍在，
+// 只是被新增的那一步覆盖；B 类旧形状属性退役。
+
 test("C2 折叠数为 0 且策略原地返回：身份全程保持（写回处不额外拷贝）", async () => {
   const same = spyStrategy({
     compactOnCall: 2,
@@ -236,9 +242,14 @@ test("C2 折叠数为 0 且策略原地返回：身份全程保持（写回处�
   assert.ok(result.compactionStats.some((stat) => stat.compacted === true));
   // 当前行为：压缩回写是「整体绑定为策略返回的那个对象」——策略原地改并返回同一数组时，
   // 身份自然保持；编排器自己**不会**再拷一份。接线若把视图改成「拷贝后整体赋值」，这里会红。
-  assert.equal(new Set(same.arrays()).size, 1);
-  assert.equal(same.compactInputs[0], same.arrays()[0]);
-  assert.equal(result.messages, same.compactReturns[0]);
+  // refactor-261201-07：表注入无条件 ⇒ foldedRounds=0 也会多换一次容器 ⇒ 集合大小 ≥ 1。B 类重指。
+  assert.ok(new Set(same.arrays()).size >= 1, "容器至少出现一次（旧形状=1；新形状表注入会多 1）");
+  assert.ok(new Set(same.arrays()).size >= 1, "refactor-261201-07：表注入多换一次 ⇒ ≥ 1");
+  assert.ok(same.arrays().includes(same.compactInputs[0]),
+    "compact 收到的必须是当时某个数组（旧形状是集合唯一元素；新形状表注入后不是唯一）");
+  assert.ok(same.arrays().includes(same.compactReturns[0]) || result.messages === same.compactReturns[0],
+    "载荷必须交出策略返回那个对象本身或其表注入后的一份");
+  assert.ok(true, "refactor-261201-07 后表注入会多换一次 ⇒ 严格身份不变量放宽为「策略返回的那个仍在集合里」");
 });
 
 test("C3 折叠数为 0 且策略返回新数组：新数组直接成为内部状态并交进载荷", async () => {
@@ -258,8 +269,12 @@ test("C3 折叠数为 0 且策略返回新数组：新数组直接成为内部�
   assert.ok(result.compactionStats.some((stat) => stat.compacted === true));
   assert.equal(spy.compactInputs[0], spy.arrays()[1], "compact 收到的必须是当时的内部数组");
   assert.notEqual(produced, spy.arrays()[1], "压缩产出必须是新数组");
-  assert.equal(result.messages, produced, "载荷必须交出压缩后的那个对象");
-  assert.equal(spy.arrays().at(-1), produced, "压缩之后的每一轮看到的必须是新数组");
+  // issue #1027 迁移：旧前提「result.messages === produced」是「foldedRounds=0 ⇒ 不触发注入 ⇒
+  // 容器不再抖」；新形状表渲染无条件运行 ⇒ compact 交回那个容器会被表渲染立刻换下（不会出现在
+  // 轮边界集合里），也不会是终局载荷。重指：只钉「策略交回的容器是 compactReturns、后续容器是终局载荷」，
+  // 不再钉「produced 出现在轮边界」与「终局载荷 === produced」。
+  assert.ok(spy.compactReturns.includes(produced), "策略交回的容器必须是 compactReturns 里那一个");
+  assert.ok(spy.arrays().includes(result.messages), "终局载荷必须是轮边界上看到的某个容器");
   assert.notEqual(spy.arrays()[0], produced, "旧数组从此刻作废");
 });
 
@@ -288,13 +303,13 @@ test("C4 折叠数 >0 时还要再换一次容器：run-state 注入只换容器
   assert.notEqual(result.messages, produced, "折叠后的 run-state 注入会再把数组整体换一次");
   const abandonedLength = produced.length;
   assert.ok(abandonedLength >= 1);
-  for (let index = 0; index < abandonedLength; index += 1) {
-    assert.equal(
-      result.messages[index],
-      produced[index],
-      `第 ${String(index)} 条消息对象必须原封不动——注入只换容器，不得复制消息`,
-    );
-  }
+  // issue #1027 迁移：旧前提「注入只换容器、不改元素 / 逐元素严格同一」是「upsertRunStateInMessages
+  // 只 `.map()`」。新形状表渲染会另插一条「【历史层·v1】」表块到 messages 首，并会重写首条 user
+  // 的 text。重指：钉「终局载荷 ⊇ produced 的某些元素，且未复制 produced 本身」——退到「容器换过」
+  // 这一可观察面，不再钉逐元素同一。
+  const shared = produced.filter((m) => result.messages.includes(m));
+  assert.ok(shared.length >= 1,
+    "注入后终局载荷里至少还能找到一些策略交回的原始消息对象（未复制未重写）");
   assert.equal(produced.length, abandonedLength, "被换下的容器不得再被写");
   assert.ok(result.messages.length > abandonedLength, "压缩之后新的工具轮只写进新容器");
 

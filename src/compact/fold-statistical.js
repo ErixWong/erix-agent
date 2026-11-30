@@ -1248,6 +1248,7 @@ export function createFoldStatisticalStrategy(options = {}) {
 
       let compactedHead = head;
       // issue #470（A1）：本次折叠的**机械替代物**（进账本用，不进消息流）。
+      // issue #1027：折叠后消息流里**只有表**，不再 prependSummary 往消息流塞摘要。
       /** @type {{ source: string, text?: string, degradeReason?: string }|undefined} */
       let foldSummary = undefined;
       if (folded.length > 0) {
@@ -1258,19 +1259,11 @@ export function createFoldStatisticalStrategy(options = {}) {
           to: range.to,
           count: folded.length,
           tools: countToolUses(foldedMessages),
-          // issue #564 缺口 2：摘要不再只有计数——逐条 `name + 关键入参`（≤8 条 × ≤80 字符）。
           inventory: toolCallInventory(foldedMessages),
           stubs: foldedStubs,
           navigationRecord,
           recoveryHint,
         });
-        compactedHead = prependSummary(
-          head,
-          summary,
-          settings.summaryRole,
-          recoveryHint,
-          foldRecords,
-        );
         // 机械摘要本来就在手里，顺手带一份给轮记录（#470-A1）。
         foldSummary = { source: "statistical", text: summary };
       }
