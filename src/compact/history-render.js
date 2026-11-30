@@ -103,6 +103,11 @@ function rowLine(fold) {
   let line = `#${fold.seq}`;
   if (time) line += `  ${time}`;
   line += `  第 ${fold.fromRound}–${fold.toRound} 轮`;
+  // ⚠ `title` 列**只有语义折才写**（`toFoldRecord` 的判据是 `origin === "semantic"`）⇒ 机械折
+  // 那行没有「干了啥」。**不许**在这里从 `description` 现算：机械折 / 宿主折的 `description`
+  // 就是**增量正文**（`increment.text`），拿它首行当标题等于把宿主写的正文漏进模型上下文
+  // ——`#566-5` 的哨兵断言正是拦这个（实测：现算会让 `HOST_INCREMENT_SENTINEL` 出现在请求里）。
+  // 正确落点在**写入点**（`toFoldRecord` 决定 `title` 列写不写），不是渲染时猜。
   if (fold.title) line += `  ${fold.title}`;
   const legacy = extractLegacy(fold.description);
   if (legacy !== null) {
