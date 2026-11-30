@@ -11,7 +11,7 @@
 // 于是两刀：M2 拆掉 ①（最后一轮保留工具面，收尾交给 `forceFinalIfNeeded` 那一发 `tools: []`，
 // 且它不计入轮预算）；M1 给 ② 补一条判据（正文命中 `textualizedToolCallField` ⇒ 不算终稿）。
 //
-// 四格各钉一件事（缺一格就退回一个假绿）：
+// 六格各钉一件事（缺一格就退回一个假绿）：
 //   T1 钉 ①：最后一轮的请求**照旧带工具面**（非空数组），只有强制收尾那一发是 `tools: []`
 //      —— 这一格**只能由 M2 变绿**：把 `omitTools: isFinalBudgetRound` 加回去它就红
 //         （那一发的 `request.tools` 会被整个不写 ⇒ `undefined`）。
@@ -20,6 +20,11 @@
 //   T3 成本红线：正常 run（末轮就是自然语言结论）**一发都不多花**。
 //   T4 口径边界：标记只出现在 ``` 围栏里 ⇒ 沿用 #862 的 `stripCode` 口径**不算命中**，
 //      仍是终稿、不发收尾（否则 T3 的成本面会被任何引用过标记的交付吃掉）。
+//   T5 续写那一发：最后一个预算轮被 `max_tokens` 截断后续写，**续写请求本身**也带着工具面
+//      —— 这一格钉的是「只在 `allowPendingToolUse` 续写那一处把工具面撤回去」这个缺口
+//         （那一处如果加回 `omitTools`，T1–T4 全绿，只有本格红）。
+//   T6 误伤路径：正文**裸写**工具调用标记（子串命中的已知误伤面）⇒ 确实会多花一收尾一发（
+//      已知且接受的代价），但那一发的指令里带「保留已有结论」那句 ⇒ 它重述答案而不是覆盖答案。
 //
 // 夹具纪律：judge / reflection / finalGuard 全部不挂 ⇒ 除被断言的那几发外没有别的模型调用
 // （与 test/loop-forced-final-by-state-475.test.js 同一口径）。`tools` 是**永久顶层面**
@@ -49,6 +54,11 @@ const toolRound = (id, command = "ls") => ({
   stopReason: "tool_use",
 });
 const textRound = (value) => ({ content: [{ type: "text", text: value }], stopReason: "end_turn" });
+/** 截断轮（`stopReason: "max_tokens"` + 半截正文 + 半截工具调用）：真上游最常见的截断形状。 */
+const truncatedRound = (value) => ({
+  content: [{ type: "text", text: value }, { type: "tool_use", id: "c-half", name: "exec", input: {} }],
+  stopReason: "max_tokens",
+});
 
 const FORCED_FINAL_TEXT = "【收尾终稿】改了 A/B，验证通过，仅剩提交动作。";
 
@@ -121,8 +131,6 @@ test("#1029 T3 成本红线：末轮就是自然语言结论 ⇒ 一发都不多
   assert.equal(result.finalText, "这是模型自己写的终稿", "终稿是模型自己那一份，不是收尾重写的");
   assert.equal(result.termination.forcedFinal, undefined, "有终稿 ⇒ 不该有强制收尾标记");
   assert.equal(forcedFinalEvents(events).length, 0);
-  assert.ok(Array.isArray(toolNamesOf(provider.requests[1])) && toolNamesOf(provider.requests[1]).length > 0,
-    "末轮保留工具面这件事本身不加任何一发请求");
 });
 
 test("#1029 T4 代码块里引用标记不算命中：沿用 stripCode 口径，不发收尾", async () => {
@@ -145,4 +153,69 @@ test("#1029 T4 代码块里引用标记不算命中：沿用 stripCode 口径，
   assert.equal(result.finalTextShape, undefined, "同一份 stripCode 口径：代码块/行内代码里的引用不算形状命中");
   assert.equal(result.termination.forcedFinal, undefined);
   assert.equal(forcedFinalEvents(events).length, 0);
+});
+
+// T5（评审必修 2）：`callProvider` 在「主请求」与「`allowPendingToolUse` 续写」两处分别构请求。
+// 如果只在续写那一处把 `omitTools` 加回去，T1–T4 全绿（它们都看不到续写那一发的 `tools`）
+// ⇒ 那是缺口。本格把续写请求从「请求序列」里**认出**再来一遍工具面断言：它是紧跟着的那一发，
+// 尾部是那条**还没结清**的 assistant（半截正文 + `tool_use`）；而新开的轮尾部是 `tool_result`、
+// 收尾那一发尾部是【强制收尾】的 user 文本。
+test("#1029 T5 最后一个预算轮的续写那一发同样带工具面（只看主请求的测试抓不到这个缺口）", async () => {
+  const HALF = "我先看一眼目录结构，然后";
+  const { result, events, provider } = await run("t5", [
+    toolRound("c1"),                 // 轮 1 主请求
+    truncatedRound(HALF),            // 轮 2 = 最后一个预算轮的主请求：`max_tokens` 半截
+    toolRound("c2", "pwd"),          // 轮 2 的**续写那一发**：模型仍然想调工具
+    textRound(FORCED_FINAL_TEXT),    // 强制收尾那一发
+  ]);
+
+  assert.equal(provider.requests.length, 4, "2 个预算轮 + 1 发续写 + 1 发强制收尾");
+  const roundTwoMain = provider.requests[1];
+  const continuation = provider.requests[2];
+
+  // 先钉住「requests[2] 确实是续写那一发」，否则下面那两条工具面断言可能在断另一个东西。
+  assert.equal(continuation.messages.length, roundTwoMain.messages.length + 1,
+    "续写只在同一条 assistant 上追加，不是新开一轮（新轮会先看到上一轮的 tool_result）");
+  const tail = continuation.messages.at(-1);
+  assert.equal(tail.role, "assistant", "续写请求的尾部是待续写的 assistant（不是 tool_result / 收尾指令）");
+  assert.ok(tail.content.some((block) => block?.type === "text" && block.text === HALF),
+    "续写请求把主请求那半截正文带了回去（确认它是同一个轮的续写）");
+  assert.ok(tail.content.some((block) => block?.type === "tool_use"),
+    "尾部仍是悬空的 `tool_use`：续写档（`allowPendingToolUse`）容忍的形状");
+
+  assert.ok(Array.isArray(toolNamesOf(roundTwoMain)) && toolNamesOf(roundTwoMain).length > 0,
+    "最后一个预算轮的主请求带工具面");
+  assert.ok(Array.isArray(toolNamesOf(continuation)) && toolNamesOf(continuation).length > 0,
+    "**续写那一发也带工具面**：同一个轮的续写不是特例，撤面就会把调用逼成文本（#1029 根因）");
+  assert.deepEqual(toolNamesOf(provider.requests.at(-1)), [], "只有强制收尾那一发是 `tools: []`");
+
+  assert.equal(result.termination.reason, "max_rounds_cap");
+  assert.equal(result.termination.forcedFinal, true);
+  assert.equal(result.rounds, 2, "续写与收尾都不增加轮数");
+  assert.equal(result.finalText, FORCED_FINAL_TEXT);
+  assert.equal(forcedFinalEvents(events).length, 1);
+});
+
+// T6（评审必修 1）：`textualizedToolCallField` 是**裸子串**判定，正文裸写 `<invoke>` 会误伤。
+// 修法不是第二套判据，而是让误伤那一发**不丢内容**：收尾指令多一句「原样保留它再补齐」。
+test("#1029 T6 正文裸写标记的误伤：多花一收尾一发（已知代价），但指令要求保留已有结论", async () => {
+  const drafted = "XML 使用 <invoke> 元素，结论是 A";
+  const restated = "重述：结论是 A（已保留原文）";
+  const { result, events, provider } = await run("t6", [
+    toolRound("c1"),
+    textRound(drafted),   // 末轮：`end_turn` + 正文裸写了标记（不在围栏里）⇒ 子串命中
+    textRound(restated),
+  ]);
+
+  assert.equal(provider.requests.length, 3,
+    "误伤 ⇒ 确实补发一发收尾：这是子串口径**已知且接受**的代价（代价由「不丢内容」兑）");
+  const instruction = provider.requests.at(-1).messages.at(-1);
+  assert.equal(instruction.role, "user");
+  assert.equal(instruction.meta?.source, "judge-control");
+  const instructionText = instruction.content.map((block) => block?.text ?? "").join("");
+  assert.match(instructionText, /原样保留它再补齐/u,
+    "命中标记时收尾指令必须要求保留正文里已有的结论（重述答案，而不是覆盖答案）");
+  assert.equal(result.finalText, restated, "交付的是收尾那一发的文本");
+  assert.equal(result.rounds, 2, "误伤多花的是请求，不是轮预算");
+  assert.equal(forcedFinalEvents(events).length, 1);
 });
