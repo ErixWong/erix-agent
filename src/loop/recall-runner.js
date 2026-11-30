@@ -96,7 +96,7 @@ export function buildRecallRequest(question, folds) {
     // charRange 单位是 UTF-16 下标（`slice` 是 `body` 的前缀）；recall_read 在同一 (round_no, row_key, msg_seq)
     // 定位出的整段正文上按同样的下标切片，两侧口径一致才能比对 sha256。
     const charRange = /** @type {[number, number]} */ ([0, slice.length]);
-    parts.push(slice);
+    parts.push(body);
     evidence.push({
       round_no,
       row_key,
@@ -110,9 +110,13 @@ export function buildRecallRequest(question, folds) {
     "问题：",
     question ?? "",
     "",
-    "以下是可回忆的归档正文（每段是一条折的原文切片，只许指不许说）：",
+    "以下是可回忆的归档正文（每段是一条折的完整原文，只许指不许说）。",
+    "纪律：只许在以上可见正文内作答；可见范围内找不到就回答「可见范围内未见」并说明还需要哪一轮/哪个关键词，禁止断言「不存在」「未出现」。\n",
     parts.join("\n\n---\n\n"),
+    "",
   ].join("\n");
+  // fix-261201-01：视野 = 全文（不截断）；RECALL_MAX_EVIDENCE_BYTES 只约束 evidence[] 的证据单元上界。
+  // 宿主给的 provider 若因上下文过长而报错，按 #996 的口径把失败传出去，不许静默截断。
   return { text, evidence };
 }
 
@@ -170,7 +174,7 @@ export async function recallOnce(deps, { question, folds }) {
 
   const { text, evidence } = buildRecallRequest(question, folds);
   const request = {
-    system: "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON。",
+    system: "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON。纪律：只许在可见正文内作答；可见范围内找不到就回答「可见范围内未见」并说明还需要哪一轮/哪个关键词，禁止断言「不存在」「未出现」。",
     messages: [{ role: "user", content: [{ type: "text", text }] }],
     maxTokens: RECALL_MAX_TOKENS,
     temperature: 0,
