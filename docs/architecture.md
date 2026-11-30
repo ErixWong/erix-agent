@@ -456,8 +456,10 @@ text in the entry transcript.
 
 Judge interception uses a 6,000-token conversation budget, round-judge requests
 cap output at 1,024 tokens and set `reasoning_effort: "none"`. Raw judge output
-is retained in `judge.log`. The final budget round always sends a no-tools
-request.
+is retained in `judge.log`. The final budget round keeps the tool surface (issue
+#1029); the wrap-up is a dedicated forced-final request — `tools: []` plus an
+instruction that forbids any tool call — and it does not consume a round
+(`rounds` unchanged).
 
 #### Prompt cache (issue #192, revised by #926)
 

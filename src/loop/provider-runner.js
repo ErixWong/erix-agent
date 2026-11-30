@@ -39,9 +39,6 @@ export async function callProvider(ctx, {
   allowPendingToolUse = false,
   round,
   requestStateBlock,
-  // 预算兜底（2026-09-20 基准：撞 64 轮截断 + wrapup 全量重发历史多花 4 分钟）：
-  // 最后一轮省略 tools，强制模型输出文本终稿。OpenAI/Anthropic 两协议均允许无 tools 请求。
-  omitTools = false,
 } = {}) {
   let retryIndex = 0;
   let recovered = false;
@@ -235,7 +232,7 @@ export async function callProvider(ctx, {
         messages: requestMessages.slice(),
         signal: ctx.signal,
       };
-      if (omitTools !== true) request.tools = ctx.tools;
+      request.tools = ctx.tools;
       if (ctx.maxTokens !== undefined) request.maxTokens = ctx.maxTokens;
       if (ctx.temperature !== undefined) request.temperature = ctx.temperature;
       if (ctx.topP !== undefined) request.topP = ctx.topP;

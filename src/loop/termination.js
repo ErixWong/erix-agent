@@ -614,6 +614,10 @@ export function createTerminationManager(ctx) {
     ctx.finalText.trim() !== ""
     && ctx.roundStopReason === "end_turn"
     && !hasToolUse(ctx.lastAssistantContent)
+    // issue #1029：正文是「被文本化的工具调用」时**不算终稿** —— 否则强制收尾那一发永远不发，
+    // 一段标记文本直接被当成结论收下（真机：末轮 DSML 的 run 全部落在预算边界上）。
+    // 判据复用 #862 的同一份实现（含 stripCode：代码块/行内代码里引用标记不算命中）。
+    && textualizedToolCallField(ctx.finalText).finalTextShape === undefined
   );
 
   const forceFinalIfNeeded = async (reason) => {
@@ -635,7 +639,8 @@ export function createTerminationManager(ctx) {
     // 所以它天然会漏：把停机 reason 全集穷举一遍，未覆盖的是且仅是 `end_turn` / `no_tool`（`aborted`
     // 结构上不经过本收口点），而这两格上「末轮只出 reasoning ⇒ 终局零正文」与 #467 完全同构。
     // 现在判据自己说话：
-    //   · 被预算/截断掐断的（`FORCED_FINAL_TRUNCATED_REASONS`）→ 沿用 `hasFinalDraft()`，**逐字不变**；
+    //   · 被预算/截断掐断的（`FORCED_FINAL_TRUNCATED_REASONS`）→ 沿用 `hasFinalDraft()`（它的判据
+    //     本身在 #1029 之后多了一条「文本化工具调用不算终稿」，见上面那个函数）；
     //   · 其余 reason（`end_turn` / `no_tool` / `judge_done` / 未来新增的）→ 只看「终稿正文是否为空」。
     // ⇒ 对未来新增的 reason 免疫（不再需要「新增一个 reason 就记得回来贴一条」），且 `judge_done` 的
     //   口径**实际没变**：评审卡是 end_turn 轮的后置调用，那条路上 `hasFinalDraft()` 的后两个条件与
@@ -652,13 +657,20 @@ export function createTerminationManager(ctx) {
       || process.env.ERIX_NO_FORCED_FINAL?.trim() === "1"
     ) return;
 
+    // issue #1029：终稿被判成「文本化的工具调用」而补发收尾时，正文里**可能**本来就有一段真结论
+    // （裸子串误伤：正文直接写了 `<invoke>` 之类）。这一句让收尾那一发保留它，而不是把答案换掉。
+    // 复用同一个检测器，不写第二套判据：就是 hasFinalDraft 里那一刀的同一个函数。
+    const textualizedDraft = textualizedToolCallField(ctx.finalText).finalTextShape !== undefined;
     const instruction = {
       role: "user",
       // issue #323：强制收尾指令是引擎自写的控制文本，打 marker 防 judge 自读回（主模型仍可见）。
       meta: { source: "judge-control" },
       content: [{
         type: "text",
-        text: `【强制收尾】循环因 ${reason} 结束。禁止调用任何工具；请立即给出最终结论，或明确声明不可恢复。`,
+        text: `【强制收尾】循环因 ${reason} 结束。禁止调用任何工具；请立即给出最终结论，或明确声明不可恢复。`
+          + (textualizedDraft
+            ? "上一轮正文里出现了工具调用标记（那是没发出去的调用，不是结论）；如果标记之外已经有结论，请原样保留它再补齐。"
+            : ""),
       }],
     };
     // ── issue #394：注入**之前**先结清尾部悬空 `tool_use` ────────────────────────────────────

@@ -333,7 +333,7 @@ test("runChat does not add a value-note index to the system prompt", async () =>
       configPath,
       provider,
       config: { model: "fake-model", maxOutputTokens: 1000 },
-      // maxRounds: 2 —— maxRounds:1 时本轮即最后一轮，按预算兜底规则不带 tools（C3）
+      // maxRounds: 2 —— maxRounds:1 时本轮即最后一轮，最后一轮保留工具面（#1029）；预算耗尽后由强制收尾那一发收尾
       maxRounds: 2,
       idleTimeout: 0,
       toolOutput: () => {},
@@ -790,7 +790,7 @@ test("chat loop wires a file transcript store without an engine-owned retrieval 
       configPath,
       provider,
       config: { model: "fake-model", maxOutputTokens: 1000 },
-      // maxRounds: 2 —— maxRounds:1 时本轮即最后一轮，按预算兜底规则不带 tools（C3）
+      // maxRounds: 2 —— maxRounds:1 时本轮即最后一轮，最后一轮保留工具面（#1029）；预算耗尽后由强制收尾那一发收尾
       maxRounds: 2,
     });
 
