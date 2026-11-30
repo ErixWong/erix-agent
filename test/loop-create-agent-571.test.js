@@ -84,13 +84,13 @@ function init(extra = {}) {
   };
 }
 
-// ================================================================ A. 绑定表 × 40 叶对账
+// ================================================================ A. 绑定表 × 39 叶对账
 //
 // 这一格是「只有一张表」的锁：判据两侧都从真值派生（叶子集合来自 `CONFIG_NAMESPACE_SCHEMA`，
 // 键集合来自 `CONFIG_LEAF_BINDING`），所以**没有第二份手写清单**可以跟它各改各的。
 // 加一个叶子却忘了标绑定 ⇒ 这里少一条（集合不等）；删一个叶子却留着绑定 ⇒ 这里多一条。
 
-test("A1 绑定表覆盖的叶子集合 == schema 的 40 叶集合（不多、不少、拼写逐字一致）", () => {
+test("A1 绑定表覆盖的叶子集合 == schema 的 39 叶集合（不多、不少、拼写逐字一致）", () => {
   const bound = Object.keys(CONFIG_LEAF_BINDING).sort();
   const schema = [...SCHEMA_LEAF_PATHS].sort();
   assert.deepEqual(bound, schema,
@@ -99,9 +99,10 @@ test("A1 绑定表覆盖的叶子集合 == schema 的 40 叶集合（不多、�
   // 随 Anthropic 缓存断点机制整体退役 ⇒ 43 → 42。#896 §3-C：`run.recall`（回忆端口的 legacy home
   // 壳，同 `run.reflection`）入表 ⇒ 42 → 43。**issue #229：`run.writeToolNames` /
   // `run.writeToolPathKeys` / `run.maxTokenContinuations` 三条叶子退役（它们是引擎内部默认值被误
-  // 暴露成宿主旋钮）⇒ 43 → 40。** 这一格本来就是「数字变了要连这条一起改」的锁：删的是叶子，
-  // 绑定表同删三条，所以集合相等照旧成立，只有这条计数跟着走。
-  assert.equal(bound.length, 40, `配置面是 40 叶（现测 ${bound.length}）——数字变了就要连这条一起改，别让它空转`);
+  // 暴露成宿主旋钮）⇒ 43 → 40。** session continuity（#568/#589/#598/#640）整包退役 ⇒
+  // `continuity.handoff` 这一叶从 schema 与绑定表同删 ⇒ 40 → 39。** 这一格本来就是「数字变了要连这条一起改」的锁：删的是叶子，
+  // 绑定表同删一条，所以集合相等照旧成立，只有这条计数跟着走。
+  assert.equal(bound.length, 39, `配置面是 39 叶（现测 ${bound.length}）——数字变了就要连这条一起改，别让它空转`);
   assert.equal(new Set(bound).size, bound.length, "绑定表的键不许重复（重复 = 一张表被写成了两张）");
 });
 

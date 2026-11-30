@@ -117,9 +117,6 @@ export const EVENT_TIERS = Object.freeze({
   // 白板第一刀（§3.7）：新白板被拒收（超 1500 token / 空板覆盖非空板）⇒ 一条可检测的降级事实，
   // 不静默（白板保持旧值），`detail` 写拒收原因。与 `compaction_strategy_fallback` 同属折叠族。
   board_rejected: EVENT_TIER_FACT,
-  continuity_injection_skipped: EVENT_TIER_FACT,
-  continuity_written: EVENT_TIER_FACT,
-  continuity_write_failed: EVENT_TIER_FACT,
   config_override_conflict: EVENT_TIER_FACT,
   context_unknown_option: EVENT_TIER_FACT,
   model_metadata_missing: EVENT_TIER_FACT,
@@ -354,7 +351,7 @@ export function canonicalEventTypeName(type) {
  *      message / the `tool_use` input is readable through `store.load(runId)`). A run under a
  *      persistence mode that writes no round records, or a host that cannot show the copy, passes
  *      `false` (or omits it) and nothing is deleted; `persistenceFailed: true` (this run's
- *      persistence reported a failure — `persistence_error` / `continuity_write_failed` / a
+ *      persistence reported a failure — `persistence_error` / a
  *      throwing `appendRound`) refuses regardless of the other three.
  *   4. the retention window actually elapsed: both numbers are finite, and a **negative**
  *      `retentionMs` is rejected outright — `ageMs > -1` would make every row instantly

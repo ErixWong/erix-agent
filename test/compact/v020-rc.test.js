@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 
 import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistical.js";
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
-import { CONTINUITY_BLOCK_START, renderContinuityBlock } from "../../src/loop/continuity-block.js";
 
 function conversationWithImage() {
   return [
@@ -86,22 +85,15 @@ test("fold summarizer receives globally offset round ranges", async () => {
   assert.deepEqual(result.foldedRoundRange, { from: 21, to: 22 });
 });
 
-test("uses explicit global round numbers when a mid-conversation round creates gaps", async () => {
-  // issue #898：以前这一格的「洞」是 `protectedMessage` 造出来的；机制退役后改用**续接块**
-  // 那一轮（今天引擎里唯一还能让中间轮不可折的机制，#589），**判据意图不变**：
-  // 被折的不是连续前缀时，`foldedRoundRange` 必须取显式轮号而不是数组下标。
-  const gapText = renderContinuityBlock({
-    sections: {
-      contract: ["夹具：这一轮不可折"],
-      unfinished: ["夹具未完成项"],
-      evidence: ["verified: #898 换夹具"],
-    },
-    version: 1,
-  }).text;
+test("uses explicit global round numbers for the folded range", async () => {
+  // issue #898：以前这一格的「洞」是 `protectedMessage` 造出来的；该机制退役后改用**续接块**
+  // 那一轮（#589）。会话续接整包退役后，引擎里再没有「中间轮不可折」的来源 ⇒ 选中集合
+  // 只剩连续前缀。**判据意图不变**：`foldedRoundRange` 必须取显式轮号而不是数组下标
+  // （四轮的轮号是 10/20/30/40，前缀折三轮 ⇒ 区间是 10..30，不是 0..2）。
   const result = await createFoldStatisticalStrategy().compact([
     { role: "user", content: "head" },
     { role: "assistant", content: "fold one" },
-    { role: "user", content: gapText },
+    { role: "user", content: "fold two" },
     { role: "assistant", content: "fold three" },
     { role: "assistant", content: "recent" },
   ], {
@@ -109,12 +101,12 @@ test("uses explicit global round numbers when a mid-conversation round creates g
     roundNumbers: [10, 20, 30, 40],
   });
 
-  assert.deepEqual(result.foldedRoundRange, { from: 10, to: 40 });
-  // 夹在中间那一轮（带续接块）仍在场 ⇒ 区间确实是「跳过中间一轮」取的首尾，不是连续段。
-  //（拿块 marker 而不是整块文本比：折过的消息会被重新块化，JSON 里的换行是转义的。）
+  assert.deepEqual(result.foldedRoundRange, { from: 10, to: 30 });
+  // 尾部那一轮仍在场 ⇒ 折的确实是前缀而不是全部（旧版这里靠「跳选中间轮」证明同一件事，
+  // 那个跳选随 #589 退役 ⇒ 换成显式轮号本身：区间两端都是轮号，不是下标）。
   assert.equal(
-    result.messages.some((message) => JSON.stringify(message.content).includes(CONTINUITY_BLOCK_START)),
+    result.messages.some((message) => JSON.stringify(message.content).includes("recent")),
     true,
-    "夹在中间那一轮必须仍在场（否则本题据退化成连续前缀）",
+    "最近那一轮必须仍在场（keepRounds: 1 的下限）",
   );
 });

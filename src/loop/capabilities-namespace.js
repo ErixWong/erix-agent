@@ -89,8 +89,9 @@ import { tagValidationRoute } from "../assembly-validators.js";
 import { normalizeDeliverables } from "./deliverables.js";
 
 /**
- * The canonical list of the **18 host callbacks** (issue #498 S4a; 12 since S4b, 16 since S4c,
- * 17 since issue #568 added `continuityProvider`, 18 since issue #753 C1 added `nextUserTurn`).
+ * The canonical list of the **17 host callbacks** (issue #498 S4a; 12 since S4b, 16 since S4c,
+ * 17 since issue #753 C1 added `nextUserTurn`). It read **18** for one release: the provider that
+ * #568 added was the 17th until that whole feature retired (18 → 17 again).
  *
  * 顺序 = 报错文案里的枚举顺序，也 = 文档里那张表的行序。八条观察者通道来自 0.27.0 的
  * `config.observers`（本版整组删除），三条出口（`onEvent` / `onObserverError` /
@@ -130,15 +131,8 @@ export const CAPABILITY_HOOK_NAMES = Object.freeze([
   "onBeforeFold",
   "onAfterFold",
   "stubFor",
-  // issue #568: the session continuity block's content provider. A **nested-slot** leaf like the
-  // four above (no top-level flat alias — the 0.28 direction is "callbacks live in
-  // `capabilities.hooks.*`, configuration in `config.*`", so no scattered top-level key is added).
-  // Its destination is the `context` shell (`CAPABILITY_SLOT_DESTINATIONS`), next to the budget knob
-  // `config.folding.context.continuityMaxTokens` it belongs to. Consumer: `refreshContinuity` in
-  // `src/loop/orchestrator.js`.
-  "continuityProvider",
   // issue #753 C1: the host's **only** way to hand text into a run that is already running. It is a
-  // **nested-slot** leaf like `continuityProvider` (no top-level flat alias — the 0.28 direction is
+  // **nested-slot** leaf (no top-level flat alias — the 0.28 direction is
   // "callbacks live in `capabilities.hooks.*`"), and unlike the nine `on*` observers **its return
   // value enters the copy the model sees** (same family as `finalGuard` / `stubFor`). Signature:
   // `nextUserTurn({runId, round, rounds, usage}) => string | null | undefined`, **synchronous**.
@@ -303,18 +297,7 @@ export const CAPABILITY_SLOT_DESTINATIONS = Object.freeze({
     path: Object.freeze(["context", "strategy"]),
     conflictPath: "ports.strategy",
   }),
-  // issue #568: the session continuity block's provider. It has **no legacy home** (the block did not
-  // exist before this slice), so what is invented here is a container member slot, not a move — the
-  // top-level allowlist does not grow. Its shell is `context`, next to the budget knob it belongs to
-  // (`config.folding.context.continuityMaxTokens`), but it is marked `legacyShell: false`: see the
-  // flag's doc on `CAPABILITY_SLOT_DESTINATIONS` (the mixed-shell hint must not claim a spelling that
-  // never existed, and that sentence is verbatim-pinned by the contract).
-  "hooks.continuityProvider": Object.freeze({
-    path: Object.freeze(["context", "continuityProvider"]),
-    conflictPath: "hooks.continuityProvider",
-    legacyShell: false,
-  }),
-  // issue #753 C1: the host-steer turn hook. It has **no legacy home** either (there was no host
+  // issue #753 C1: the host-steer turn hook. It has **no legacy home** (there was no host
   // injection point before this slice — that absence is the issue), so this is again a container
   // member slot, not a move, and the top-level allowlist does not grow. Its shell is `reflection`
   // — the loop-continuation shell (`config.run.reflection`), which is what the round-boundary

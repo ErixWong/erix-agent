@@ -25,25 +25,33 @@
 
 ## 2. Leaf account (measured, no number copied)
 
-**Measured: 42 leaves = 29 init / 13 call**, in 8 groups; **6 of 42** leaves carry a value rule today: `config.run.stream`, `config.continuity.handoff`, `config.folding.toolResultTtl`, `config.folding.toolResultFoldMinTokens`, `config.folding.context`, `config.metadata.modelMetadata`.
+**Measured: 39 leaves = 26 init / 13 call**, in 7 groups; **5 of 39** leaves carry a value rule today: `config.run.stream`, `config.folding.toolResultTtl`, `config.folding.toolResultFoldMinTokens`, `config.folding.context`, `config.metadata.modelMetadata`. (The counts moved because session continuity retired, issues #568/#589/#598/#640: `config.continuity.handoff` is an unknown key now, and its whole group is gone.)
 
 | group | leaves | names |
 | --- | --- | --- |
 | `input` | 4 | `input.system` `input.initialUserMessage` `input.messages` `input.wrapup` |
-| `run` | 17 | `run.maxRounds` `run.maxTokenContinuations` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.writeToolNames` `run.writeToolPathKeys` `run.resume` `run.stream` `run.reflection` `run.runId` `run.cwd` `run.parentRunId` |
+| `run` | 15 | `run.maxRounds` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.resume` `run.stream` `run.reflection` `run.recall` `run.runId` `run.cwd` `run.parentRunId` |
 | `tuning` | 4 | `tuning.maxTokens` `tuning.temperature` `tuning.topP` `tuning.cacheCapable` |
 | `timing` | 3 | `timing.timeoutMs` `timing.deadlineMs` `timing.retry` |
 | `folding` | 3 | `folding.context` `folding.toolResultTtl` `folding.toolResultFoldMinTokens` |
 | `guard` | 3 | `guard.finalGuardMaxRetries` `guard.finalGuardTimeoutMs` `guard.finalGuardExtend` |
 | `metadata` | 7 | `metadata.expert` `metadata.user` `metadata.task` `metadata.requestId` `metadata.toolContext` `metadata.model` `metadata.modelMetadata` |
-| `continuity` | 1 | `continuity.handoff` |
-| **total** | **42** | **29 init / 13 call** |
+| **total** | **39** | **26 init / 13 call** |
 
 ⚠ Two things must not be mixed in here: ① the `init` / `call` column is **#571 slice 1**'s product (`CONFIG_LEAF_BINDING`); this slice only reads it as a column and adds or changes no binding; ② the **"this key does not exist" gate** (shipped in #571 slice 1) **is not this slice's product** — `G` also includes refusals from `CONFIG_LEAF_VALUE_RULES`; the name gate answers "does this key exist", this table answers "is this value legal", and the account above derives the registered value-rule leaves from that table.
 
 This slice narrows only the three #718 folding values (`config.folding.toolResultTtl`, `config.folding.toolResultFoldMinTokens`, `config.folding.context.keepRounds`); all other leaves remain unchanged.
 
 ## 3. Status matrix (leaf × wrong value)
+
+⚠ This matrix is the **measured sweep on the tree it was run against**. Leaves retired afterwards
+(`config.run.maxTokenContinuations`, and the session-continuity ones from #568/#598) still have their
+rows here, marked `retired` — the current leaf account is §2, not this table.
+
+**Why this matrix has 41 rows while §4 says 42 leaves:** the sweep measured 42 leaves on that tree.
+The 42nd was `config.continuity.handoff`; it is **retired** and was never tabulated here, so it has no row
+(and no measured verdicts to invent). Conversely `config.run.recall` is a leaf that **postdates** the sweep,
+so it has no row either. 41 tabulated + 1 retired-and-untabulated = the 42 that §4 counts.
 
 Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the wrong value fed in, cells = the verdict code (legend in §1).
 
@@ -54,7 +62,7 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `config.input.messages` | call | C | C | C | C | C | C | A | C |
 | `config.input.wrapup` | init | A | A | A | A | A | A | A | A |
 | `config.run.maxRounds` | init | S | S | S | S | S | S | S | S |
-| `config.run.maxTokenContinuations` | init | · | · | · | · | · | · | · | · |
+| `config.run.maxTokenContinuations`（**retired**, kept as measured history） | init | · | · | · | · | · | · | · | · |
 | `config.run.stallDetection` | init | · | · | · | · | · | · | · | · |
 | `config.run.completion` | init | A | A | A | A | A | A | A | A |
 | `config.run.replayPolicy` | init | S | S | S | S | S | S | S | S |
@@ -62,8 +70,8 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `config.run.partialPersistence` | init | S | S | S | S | S | S | S | S |
 | `config.run.persistence` | init | S | S | S | S | S | · | S | S |
 | `config.run.outputHygiene` | init | S | S | S | S | S | S | S | · |
-| `config.run.writeToolNames` | init | · | · | · | · | · | · | · | · |
-| `config.run.writeToolPathKeys` | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolNames`（**not a leaf** — sub-key of `run.outputHygiene`） | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolPathKeys`（**not a leaf** — sub-key of `run.outputHygiene`） | init | · | · | · | · | · | · | · | · |
 | `config.run.resume` | call | · | · | · | · | · | · | · | · |
 | `config.run.stream` | call | G | G | G | G | A | G | G | G |
 | `config.run.reflection` | init | · | · | · | · | A | · | A | A |
@@ -90,7 +98,6 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `config.metadata.toolContext` | call | · | · | · | · | · | · | · | · |
 | `config.metadata.model` | call | A | A | · | · | · | · | · | · |
 | `config.metadata.modelMetadata` | call | A | A | · | · | · | · | · | · |
-| `config.continuity.handoff` | init | G | G | G | G | G | G | G | G |
 
 ## 4. Verdict counts (per cell)
 
@@ -105,6 +112,10 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `·` | 116 | accepted+inert: nothing threw, and the fingerprint is byte-identical to the baseline (configured but inert in this scenario) |
 | `H` | 0 | hung: did not finish within the per-cell limit |
 | **total** | **336** | 42 × 8 |
+
+⚠ **The 42 above is the leaf count *at the time this sweep was run*.** The session-continuity retirement
+(#568/#589/#598/#640) took it to **39**, and the sweep has **not** been re-run — the per-class numbers here
+are measured facts about that older tree, not a derived `39 × 8`. Do not recompute them by arithmetic.
 
 ## 5. Per-cell detail (every non-inert cell: layer / verbatim verdict / where it took effect)
 
@@ -324,14 +335,6 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 | `config.metadata.model` | `"bogus"` | A | events[9].model | events[9].model: "fake-model" → "bogus" |
 | `config.metadata.modelMetadata` | `"8"` | A | events[9].model | events[9].model: "fake-model" → "8" |
 | `config.metadata.modelMetadata` | `"bogus"` | A | events[9].model | events[9].model: "fake-model" → "bogus" |
-| `config.continuity.handoff` | `"8"` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: string) |
-| `config.continuity.handoff` | `"bogus"` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: string) |
-| `config.continuity.handoff` | `-1` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: number) |
-| `config.continuity.handoff` | `0.5` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: number) |
-| `config.continuity.handoff` | `true` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: boolean) |
-| `config.continuity.handoff` | `null` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: null) |
-| `config.continuity.handoff` | `[]` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: array) |
-| `config.continuity.handoff` | `{}` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: object) |
 
 ## 6. Ruling suggestions (this slice narrows nothing)
 
@@ -343,7 +346,7 @@ Rows = leaves (`init` / `call` comes from `CONFIG_LEAF_BINDING`), columns = the 
 
 ## 7. Residual risks / what this table does not cover
 
-- **Scenario coverage**: one two-round run. The deep branches of folding, resume (`config.run.resume`), persistence (`config.run.persistence`), judge (`config.run.reflection`), the final guard (`config.guard.*`) and the continuity block (`config.continuity.handoff`) are never triggered, so `·` on those leaves only means "this scenario did not reach it";
+- **Scenario coverage**: one two-round run. The deep branches of folding, resume (`config.run.resume`), persistence (`config.run.persistence`), judge (`config.run.reflection`), the final guard (`config.guard.*`) are never triggered, so `·` on those leaves only means "this scenario did not reach it";
 - **Route coverage**: direct route only. The assembly port's `policy.config` shares the same expansion gate (`expandConfigNamespace`), but its `via` tag and construction-time ordering are outside this table;
 - **Matrix coverage**: 8 wrong values are not "all wrong values". Every leaf may have wrong shapes this matrix never feeds (e.g. `NaN`, or a correctly-shaped but semantically wrong object);
 - **Time (`config.timing.*`)**: the fraction cell is `0.5`, not `3.7` — `3.7` / `1000.5` sit near the governor's "remaining budget < 2× one round's cost ⇒ wrap-up nudge" threshold, so on a loaded machine the same cell flips between `A` and `·` (measured: 2 of 8 runs disagreed); `0.5` drives the remaining budget negative, so the verdict no longer depends on machine load (measured: 20 sequential runs plus 8 concurrent ones, all identical). Read those two rows as "the jitter near the threshold was removed", not as "the time leaves are fully covered";

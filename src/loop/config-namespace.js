@@ -152,11 +152,13 @@ import {
  * per-run payload is not one of them. `config.metadata.session` is refused with a sentence that
  * names the payload's home (`CONFIG_RELOCATED_LEAVES`), not with the generic unknown-leaf text.
  *
- * **#598 adds one leaf and one group**: `config.continuity.handoff` (`"off"` | `"prompt"` |
- * `"prompt-and-fallback"`, default `"off"`) — the switch of the continuity block's **default
- * writer**. Leaf count **41 → 42**, groups **7 → 8**. It has **no flat top-level twin** (the S3 shape:
- * a `config` leaf may exist without a top-level option — every leaf is in that shape today), so
- * `CONFIG_SURFACE_OPTION_NAMES` (derived from the leaf set) goes 41 → 42 while
+ * **#598 once added one leaf and one group**（会话续接写者的开关：三枚字面量枚举，默认 `"off"`）.
+ * That whole feature retired in refactor-261130-01: leaf count **43 → 42**, groups
+ * **8 → 7**. The retired shape is worth keeping in the story because it is what the gates now refuse: a
+ * host that still writes that group's only leaf hits the **unknown-leaf** gate (a hard error, not a
+ * silent ignore), exactly like any other leaf that never made it into `CONFIG_NAMESPACE_SCHEMA`. It had
+ * **no flat top-level twin** (the S3 shape: a `config` leaf may exist without a top-level option), so
+ * removing it moves `CONFIG_SURFACE_OPTION_NAMES` (derived from the leaf set) 43 → 42 while
  * `configPlaneOptionNames(RUN_TOOL_LOOP_OPTION_NAMES)` (the leaves that *still* have a top-level key)
  * stays **0** — the leaf set and the plane set are two different questions (see constraint 2 above).
  *
@@ -207,7 +209,8 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
     "cwd",
     // issue #617（P0）：子 run 的发起者关联——opaque 字符串标量，注册方式逐字同构 `runId`
     // （#498 S3 A20 之后 nested-only：无扁平孪生、扁平写法当场被名称闸拒）。引擎不生成、
-    // 不校验、不解析；宿主没给就整字段省略。Leaf count 42 → 43。
+    // 不校验、不解析；宿主没给就整字段省略。Leaf count 当时 42 → 43（会话续接组退役后又回到 42，
+    // 见文件头）。
     "parentRunId",
   ]),
   // 请求侧的取值：每一发模型调用都带上的采样参数与端点能力。
@@ -269,20 +272,9 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
     "model",
     "modelMetadata",
   ]),
-  // 续接块（issue #598）：**默认写者**的开关。一个叶子，默认 `"off"`。
-  // ⚠ 叶名是 `handoff`（**名词**，交接块），不是 `write`：`write` 是动词，把它当叶子名会让
-  // `scripts/retired-spelling-scan.mjs` 把文档里每一句 "write" 都算成「退役扁平拼写」的命中，
-  // 于是要么加一条 `AMBIGUOUS_KEYS` 放行、要么抬一批历史文档的命中数钉子——两者都在磨钝那把尺子。
-  //   · `off` ⇒ 请求里逐字不含 `<handoff>` 指令、store 不读不写、块一个字节都不变（零行为变更）；
-  //   · `prompt` ⇒ 请求尾部注入指令，模型在**同一次响应**里顺手写；收尾时解析并落盘；
-  //   · `prompt-and-fallback` ⇒ 上一档 + 收尾若没拿到，**补一次**有界调用（失败/仍缺失 ⇒ `unknown`）。
-  // 它属**配置面**（引擎按枚举字面量校值并解释它，不是行为载体），值规则见
-  // `CONFIG_LEAF_VALUE_RULES["continuity.handoff"]`；本叶子**没有**顶层扁平别名（S3 之后的形状）。
-  // 谁消费：`src/loop/orchestrator.js`（指令注入 + 收尾解析 + 召回）与 `src/loop/continuity-block.js`
-  // 末尾那一段（解析 / store / 派生的 project-key；因 modulemap 约束与渲染面同处一个文件）。
-  continuity: Object.freeze([
-    "handoff",
-  ]),
+  // ⚠ 这里曾有第八组「会话续接」（issue #598：续接块默认写者的开关，一个叶子、默认 `"off"`）——
+  // **该功能整包退役**（refactor-261130-01）。宿主现在再写那个组里唯一的叶子，走的是「未知叶子」
+  // 硬报错（不是静默忽略）；它从来没有顶层扁平孪生，所以退役只动本表与值规则/绑定表各一条。
   // ⚠ 这里曾有第八组 `observers`（8 个 `on*` 回调）——**#498 S4a 整组删除**。
   // 回调不是数据：它们让 `config` 子树过不了 JSON round-trip，而「`config` 子树必须 round-trip
   // 等值」是 0.28 的硬判据。规范之家是 `capabilities.hooks`（`src/loop/capabilities-namespace.js`），
@@ -598,14 +590,6 @@ const CONFIG_LEAF_VALUE_RULES = Object.freeze({
   "run.stream": (value, path) => (typeof value === "boolean"
     ? undefined
     : `${path} must be a boolean (received: ${describeConfigValueType(value)})`),
-  // issue #598: `config.continuity.handoff` is a **three-literal enum**. The switch decides whether the
-  // request carries the `<handoff>` instruction at all, so a typo silently landing on the default
-  // (`"off"`) would be the "configured but did nothing" shape this repo refuses. Unknown literals are
-  // therefore refused at intake and the verdict names the three accepted values.
-  "continuity.handoff": (value, path) => (value === "off" || value === "prompt" || value === "prompt-and-fallback"
-    ? undefined
-    : `${path} must be one of "off" / "prompt" / "prompt-and-fallback"`
-      + ` (received: ${describeConfigValueType(value)})`),
   // issue #718: `config.folding.toolResultTtl` is a non-negative integer (`0` disables TTL folding).
   // Without intake validation, strings / null / negative / fractional values reach the TTL reader as
   // an unsupported policy and can make the configured lifetime ineffective. Refuse them before a
@@ -741,10 +725,6 @@ export const CONFIG_LEAF_BINDING = Object.freeze({
   "metadata.toolContext": "call",
   "metadata.model": "call",
   "metadata.modelMetadata": "call",
-  // continuity（issue #598）—— 续接块的默认写者是**这个 agent 怎么收尾**，不是「这一次说什么」：
-  // 同一个 agent 连着两次调用给出两个不同值是误用（半开半关会让「上一份交接」的来源变得不可解释），
-  // 所以它是 `init` 叶（`createAgent({ config })`），不是 `agent.run({ … })` 的 `call` 叶。
-  "continuity.handoff": "init",
 });
 
 /** 绑定只有这两档（`init` / `call`）；报错文案与自检共用这一份，不另写一份字符串。 */

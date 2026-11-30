@@ -44,7 +44,7 @@
  * `max_rounds_cap|stall|failed` 与**未列出的一切 → failed**；`termination` 原样存进名册不解释。
  *
  * 子 runId 由库生成：复用仓库既有 ID 约定（`node:crypto` 的 `randomUUID`，与
- * `src/store/notes.js` / `src/loop/continuity-block.js` 同一套），不新造 ID 生成器。
+ * `src/store/notes.js` 同一套），不新造 ID 生成器。
  *
  * `cancel` 只对**本进程持有**（本工具实例登记了 AbortController）的 runId 生效；否则返回
  * `{ ok: false, reason: "not_owned" }`——不许谎称取消成功。

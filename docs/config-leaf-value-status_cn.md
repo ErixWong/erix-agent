@@ -25,25 +25,32 @@
 
 ## 2. 叶子账（实测，不抄任何数字）
 
-**实测 42 叶 = 29 init / 13 call**，分 8 组；今天**已有值规则**的叶子 6 / 42：`config.run.stream`、`config.continuity.handoff`、`config.folding.toolResultTtl`、`config.folding.toolResultFoldMinTokens`、`config.folding.context`、`config.metadata.modelMetadata`。
+**实测 39 叶 = 26 init / 13 call**，分 7 组；今天**已有值规则**的叶子 5 / 39：`config.run.stream`、`config.folding.toolResultTtl`、`config.folding.toolResultFoldMinTokens`、`config.folding.context`、`config.metadata.modelMetadata`。（计数变了是因为会话续接整包退役，issue #568/#589/#598/#640：`config.continuity.handoff` 现在是未知键，它整组也没了。）
 
 | 分组 | 叶数 | 叶子 |
 | --- | --- | --- |
 | `input` | 4 | `input.system` `input.initialUserMessage` `input.messages` `input.wrapup` |
-| `run` | 17 | `run.maxRounds` `run.maxTokenContinuations` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.writeToolNames` `run.writeToolPathKeys` `run.resume` `run.stream` `run.reflection` `run.runId` `run.cwd` `run.parentRunId` |
+| `run` | 15 | `run.maxRounds` `run.stallDetection` `run.completion` `run.replayPolicy` `run.invalidArguments` `run.partialPersistence` `run.persistence` `run.outputHygiene` `run.resume` `run.stream` `run.reflection` `run.recall` `run.runId` `run.cwd` `run.parentRunId` |
 | `tuning` | 4 | `tuning.maxTokens` `tuning.temperature` `tuning.topP` `tuning.cacheCapable` |
 | `timing` | 3 | `timing.timeoutMs` `timing.deadlineMs` `timing.retry` |
 | `folding` | 3 | `folding.context` `folding.toolResultTtl` `folding.toolResultFoldMinTokens` |
 | `guard` | 3 | `guard.finalGuardMaxRetries` `guard.finalGuardTimeoutMs` `guard.finalGuardExtend` |
 | `metadata` | 7 | `metadata.expert` `metadata.user` `metadata.task` `metadata.requestId` `metadata.toolContext` `metadata.model` `metadata.modelMetadata` |
-| `continuity` | 1 | `continuity.handoff` |
-| **合计** | **42** | **29 init / 13 call** |
+| **合计** | **39** | **26 init / 13 call** |
 
 ⚠ 两件事别混进来：① `init` / `call` 这一列是 **#571 片1** 的产物（`CONFIG_LEAF_BINDING`），本单只把它当一列读出来，一个绑定都没新增或改动；② **「键名不存在」那道闸口**（#571 片1 已落地）**不是本单的产物**——表里 `G` 那几格也包括 `CONFIG_LEAF_VALUE_RULES` 的拒绝；名称闸口管的是「这个键存不存在」，本表测的是「这个值合不合法」，值规则叶子由上面的叶账从规则表派生。
 
 本单只收窄 #718 的三个 folding 数值项（`config.folding.toolResultTtl`、`config.folding.toolResultFoldMinTokens`、`config.folding.context.keepRounds`）；其余叶子的接受面不变。
 
 ## 3. 现状矩阵（叶 × 错值）
+
+⚠ 本矩阵是**在那棵被测树上跑出来的实测扫描**。之后退役的叶子（`config.run.maxTokenContinuations`，
+以及 #568/#598 的会话续接那几个）仍保留自己的行、标 `已退役`——当前叶子账是 §2，不是这张表。
+
+**为什么这张矩阵 41 行、而 §4 说 42 叶：** 那次扫描量的是**那棵树上的 42 叶**。第 42 叶是
+`config.continuity.handoff`——它**已退役**，从未在本表里列过行，所以既没有行、也没有实测结论
+可以填（不编）。反过来 `config.run.recall` 是**扫描之后**才有的叶子，同样没有行。
+41 行 + 1 个退役未列表 = §4 数的那 42。
 
 行 = 叶子（`init` / `call` 归属来自 `CONFIG_LEAF_BINDING`），列 = 喂进去的错值，格 = 结局代码（图例见 §1）。
 
@@ -54,7 +61,7 @@
 | `config.input.messages` | call | C | C | C | C | C | C | A | C |
 | `config.input.wrapup` | init | A | A | A | A | A | A | A | A |
 | `config.run.maxRounds` | init | S | S | S | S | S | S | S | S |
-| `config.run.maxTokenContinuations` | init | · | · | · | · | · | · | · | · |
+| `config.run.maxTokenContinuations`（**已退役**，作为实测历史保留） | init | · | · | · | · | · | · | · | · |
 | `config.run.stallDetection` | init | · | · | · | · | · | · | · | · |
 | `config.run.completion` | init | A | A | A | A | A | A | A | A |
 | `config.run.replayPolicy` | init | S | S | S | S | S | S | S | S |
@@ -62,8 +69,8 @@
 | `config.run.partialPersistence` | init | S | S | S | S | S | S | S | S |
 | `config.run.persistence` | init | S | S | S | S | S | · | S | S |
 | `config.run.outputHygiene` | init | S | S | S | S | S | S | S | · |
-| `config.run.writeToolNames` | init | · | · | · | · | · | · | · | · |
-| `config.run.writeToolPathKeys` | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolNames`（**不是叶子**——是 `run.outputHygiene` 的子键） | init | · | · | · | · | · | · | · | · |
+| `config.run.writeToolPathKeys`（**不是叶子**——是 `run.outputHygiene` 的子键） | init | · | · | · | · | · | · | · | · |
 | `config.run.resume` | call | · | · | · | · | · | · | · | · |
 | `config.run.stream` | call | G | G | G | G | A | G | G | G |
 | `config.run.reflection` | init | · | · | · | · | A | · | A | A |
@@ -90,7 +97,6 @@
 | `config.metadata.toolContext` | call | · | · | · | · | · | · | · | · |
 | `config.metadata.model` | call | A | A | · | · | · | · | · | · |
 | `config.metadata.modelMetadata` | call | A | A | · | · | · | · | · | · |
-| `config.continuity.handoff` | init | G | G | G | G | G | G | G | G |
 
 ## 4. 结局计数（逐格实测）
 
@@ -105,6 +111,10 @@
 | `·` | 116 | accepted+inert：没抛，且指纹与基线逐字相同（本场景里配了等于没配） |
 | `H` | 0 | hung：超过单格上限未结束 |
 | **合计** | **336** | 42 × 8 |
+
+⚠ **上面的 42 是那次扫描跑的时候的叶子数。** 会话续接退役（#568/#589/#598/#640）之后是 **39**，
+而这次扫描**没有重跑**——这里的逐类数字是**那棵旧树上的实测事实**，不是 `39 × 8` 算出来的。
+不许用算术把它们改掉。
 
 ## 5. 逐格明细（非 inert 的每一格：拒在哪层 / 判词原文 / 生效在哪）
 
@@ -324,14 +334,6 @@
 | `config.metadata.model` | `"bogus"` | A | events[9].model | events[9].model: "fake-model" → "bogus" |
 | `config.metadata.modelMetadata` | `"8"` | A | events[9].model | events[9].model: "fake-model" → "8" |
 | `config.metadata.modelMetadata` | `"bogus"` | A | events[9].model | events[9].model: "fake-model" → "bogus" |
-| `config.continuity.handoff` | `"8"` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: string) |
-| `config.continuity.handoff` | `"bogus"` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: string) |
-| `config.continuity.handoff` | `-1` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: number) |
-| `config.continuity.handoff` | `0.5` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: number) |
-| `config.continuity.handoff` | `true` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: boolean) |
-| `config.continuity.handoff` | `null` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: null) |
-| `config.continuity.handoff` | `[]` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: array) |
-| `config.continuity.handoff` | `{}` | G | config-namespace.js assertConfigNamespace | TypeError: config.continuity.handoff must be one of "off" / "prompt" / "prompt-and-fallback" (received: object) |
 
 ## 6. 裁定建议（本单不收窄任何接受面）
 
@@ -343,7 +345,7 @@
 
 ## 7. 残留风险 / 这张表不覆盖的东西
 
-- **场景面**：一次两轮 run。折叠、续跑（`config.run.resume`）、持久化（`config.run.persistence`）、judge（`config.run.reflection`）、强制收尾（`config.guard.*`）与续接块（`config.continuity.handoff`）的深分支没有被触发，`·` 在这些叶子上只说明「本场景没走到」；
+- **场景面**：一次两轮 run。折叠、续跑（`config.run.resume`）、持久化（`config.run.persistence`）、judge（`config.run.reflection`）与强制收尾（`config.guard.*`）的深分支没有被触发，`·` 在这些叶子上只说明「本场景没走到」；
 - **路线面**：只测直连路线。装配口 `policy.config` 与它共用同一道展开闸口（`expandConfigNamespace`），但那条路线上的 `via` 标签与构造期抛错次序不在本表内；
 - **矩阵面**：8 个错值不是「全部错值」。每个叶子都可能有这张矩阵没喂到的错型（比如 `NaN`、形状对但语义错的对象）；
 - **时间面（`config.timing.*`）**：小数那一格是 `0.5` 不是 `3.7` —— `3.7` / `1000.5` 落在治理层的「剩余预算 < 2×单轮耗时 ⇒ 收尾提示」阈值附近，同一格在一台忙机器上会在 `A` 与 `·` 之间抖动（实测 8 次里 2 次不同）；`0.5` 把剩余预算直接压成负值，判定不再依赖机器负载（实测 20 次 + 8 路并发同值）。读表时把这两行当「阈值附近的抖动被消掉了」，不是「时间叶子已经测全了」；

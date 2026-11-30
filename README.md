@@ -189,7 +189,6 @@ src/
     capabilities-namespace.js      `capabilities` schema (hooks + checks + ports): the canonical home of the
                                    18 host callbacks, the two polymorphic knobs' function form, the
                                    deliverables checks and the three port slots (issue #498 S4c)
-    continuity-block.js            Session continuity block: budgeted, request-tail, marker-in-place upsert (issue #568)
     provider-runner.js             Provider call, retry, and snapshot rollback
     run-snapshot-executor.js       Pre/post tool checkpoints and aggregate gate
     judge-runner.js                Round-judge call unit: request assembly, timeout/abort wiring, usage export (issue #177 slice 4)

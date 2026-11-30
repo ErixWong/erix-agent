@@ -185,7 +185,7 @@ test("S1c 容器与两面对称：两个容器都不在配置面/能力面里，
   // 未知子键闸口：两个容器各抛一条（同一道相位、同一套文案口径）。
   assert.match(
     collectConfigNamespaceProblems({ rund: { maxRounds: 1 } })[0],
-    /unknown config namespace: "rund" \(accepted: input, run, tuning, timing, folding, guard, metadata, continuity\)/u,
+    /unknown config namespace: "rund" \(accepted: input, run, tuning, timing, folding, guard, metadata\)/u,
   );
   assert.match(
     collectCapabilitiesNamespaceProblems({ hoks: {} })[0],
@@ -247,18 +247,16 @@ test("S2 18 个回调逐个点名：名单、别名表、schema 三者互相对�
     "onBeforeFold",
     "onAfterFold",
     "stubFor",
-    // #568：会话续接块的唯一内容源。与上面四个同属**嵌套槽**叶子（无顶层扁平别名）：
-    // 0.28 的方向是「回调收 capabilities.hooks.*、配置收 config.*」，不再加散装顶层键。
-    "continuityProvider",
-    // #753 C1：宿主的轮边界注入口。与 `continuityProvider` 同属**嵌套槽**叶子（无顶层扁平别名），
-    // 但不同族：它的**返回值会进模型看得见的那一份**（与 `finalGuard` / `stubFor` 同族）。
+    // #753 C1：宿主的轮边界注入口。它是**嵌套槽**叶子（无顶层扁平别名），
+    // 但不同于观察者那九家：它的**返回值会进模型看得见的那一份**（与 `finalGuard` / `stubFor` 同族）。
+    // （#568 的续接内容源曾排在这里、把名单抬到 18；那一整套会话续接功能退役后回到 17。）
     "nextUserTurn",
-  ], "18 个回调的名单是本刀的判据面，逐字钉住");
-  assert.equal(CAPABILITY_HOOK_NAMES.length, 18);
+  ], "17 个回调的名单是本刀的判据面，逐字钉住（#568 退役后从 18 变 17）");
+  assert.equal(CAPABILITY_HOOK_NAMES.length, 17);
   assert.deepEqual(
     [...CAPABILITIES_NAMESPACE_GROUPS],
     ["hooks", "checks", "ports"],
-    "三组：hooks（18 回调 + 1 形态多态旋钮，#898 退役了 `protectedMessage`）+ checks（1）+ ports（4，#498 S4c + #896 §3-C）",
+    "三组：hooks（17 回调 + 1 形态多态旋钮，#898 退役了 `protectedMessage`，#568 退役了续接 provider）+ checks（1）+ ports（4，#498 S4c + #896 §3-C）",
   );
   assert.deepEqual(Object.keys(CAPABILITIES_NAMESPACE_SCHEMA), ["hooks", "checks", "ports"]);
   assert.deepEqual([...CAPABILITY_CHECK_NAMES], ["deliverables"], "checks 组只有交付物判据");
@@ -267,10 +265,10 @@ test("S2 18 个回调逐个点名：名单、别名表、schema 三者互相对�
   // issue #898 退役了 `protectedMessage` ⇒ 这张表从 2 降到 1，只剩 `recoveryHint`）。
   assert.deepEqual([...CAPABILITY_POLYMORPHIC_HOOK_NAMES], ["recoveryHint"]);
   assert.deepEqual([...CAPABILITY_PORT_SLOT_NAMES], ["sleepImpl", "judgeProvider", "recallProvider", "strategy"]);
-  assert.equal(CAPABILITIES_NAMESPACE_SCHEMA.hooks.length, 19, "hooks 接受 18 + 1 = 19 个叶子（#898 删了 `protectedMessage`）");
+  assert.equal(CAPABILITIES_NAMESPACE_SCHEMA.hooks.length, 18, "hooks 接受 17 + 1 = 18 个叶子（#898 删了 `protectedMessage`；#568 的续接 provider 退役后从 19 变 18）");
   assert.equal(CAPABILITIES_ALIAS_PATHS.size, 13, "12 个扁平回调 + 1 个 checks 叶子，一条别名路径不多不少");
   assert.equal(CAPABILITIES_SURFACE_OPTION_NAMES.length, 13, "能力面 schema 的**扁平**叶子全集 = 13");
-  assert.equal(CAPABILITIES_SLOT_LEAF_NAMES.length, 11, "#498 S4c：9 个嵌套槽叶子（4 ports + 5 hooks，#898 把 hooks 那一侧从 6 降到 5）+ #568 的 continuityProvider + #753 C1 的 nextUserTurn（#896 §3-C  ports 从 3 加到 4）");
+  assert.equal(CAPABILITIES_SLOT_LEAF_NAMES.length, 10, "#498 S4c：9 个嵌套槽叶子（4 ports + 5 hooks，#898 把 hooks 那一侧从 6 降到 5）+ #753 C1 的 nextUserTurn（#896 §3-C ports 从 3 加到 4；#568 的续接 provider 退役后从 11 降到 10）");
   assert.equal(
     CAPABILITIES_SURFACE_OPTION_NAMES.length + CAPABILITIES_SLOT_LEAF_NAMES.length,
     CAPABILITIES_NAMESPACE_GROUPS.reduce((sum, group) => sum + CAPABILITIES_NAMESPACE_SCHEMA[group].length, 0),
@@ -692,9 +690,6 @@ const REPRESENTATIVE_CONFIG_VALUES = {
   toolContext: { a: 1 },
   model: { contextWindowTokens: 100000, maxOutputTokens: 1024 },
   modelMetadata: { contextWindowTokens: 100000, maxOutputTokens: 1024 },
-  // #598: the continuity writer's switch — leaf name `handoff` (a noun; `write` would pollute the
-  // retired-spelling scan), three literals, default `"off"`.
-  handoff: "off",
   // #531: `session` 不是配置叶子（第三站成员），所以这张**逐叶子**覆盖表里没有它。
 };
 

@@ -1,8 +1,9 @@
 // issue #641（可观测面诚实性，第二半）：**运行期真的发出去的事件名** ↔ `LoopEvent` 的 `type` 联合。
 //
 // #595 建的闸只守了「契约的**加法事件表** ⊆ 类型联合」这一格；它今天实测干净，但那是**另一份清单**。
-// 类型面真正的病在**发射处**：`src/loop/**` 与装配口里真发的 27 个事件名中，有 6 个（`continuity_written`、
-// `continuity_write_failed`、`final_guard_extend`、`tool_output_aggregate`、`forced_final`、
+// 类型面真正的病在**发射处**：`src/loop/**` 与装配口里当时真发的 27 个事件名中，有 6 个根本不在联合里
+// （其中 `continuity_written` / `continuity_write_failed` 已随会话续接整包退役 ⇒ 这串故事里从此只剩
+// `final_guard_extend`、`tool_output_aggregate`、`forced_final`、
 // `context_unknown_option`）根本不在联合里 —— 宿主照发布的 `.d.ts` / JSDoc 写 `switch (event.type)`，
 // 这些分支永远不可达，而没有任何门禁会为此变红。
 //

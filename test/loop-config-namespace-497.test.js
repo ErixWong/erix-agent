@@ -446,12 +446,10 @@ test("B1 43 个配置键逐个穷举：config.<group>.<leaf> 展开后与扁平�
     // issue #538：`config.run.stream` 有**值规则**（必须是布尔），所以那一个叶子的穷举样本
     // 用它自己的合法值（`true`），其余叶子照旧用字符串样本。漏了这一步，本格会红在值规则上，
     // 而不是红在它真正要证明的「展开等价」上。
-    // issue #598：`config.continuity.handoff` 同一条纪律（三字面量枚举），样本用它的默认值 `"off"`。
     // issue #718：折叠 TTL / 最小 token 数与 context.keepRounds 均用合法边界 `0`。
     const value = path === "run.stream"
       ? true
-      : path === "continuity.handoff" ? "off"
-        : path === "folding.context" ? { keepRounds: 0 }
+      : path === "folding.context" ? { keepRounds: 0 }
           : path === "folding.toolResultTtl" || path === "folding.toolResultFoldMinTokens" ? 0
             : `sweep:${key}`;
     const flat = { [key]: value };
@@ -647,11 +645,7 @@ const RETIRED_FLAT_VALUES = {
   // （`recall.provider`）去 `capabilities.ports.recallProvider`，壳本身在扁平侧给一个纯数据
   // 代表值；展开相逐字写回 `effectiveOptions.recall`（与 `reflection` 同一机制）。
   recall: false,
-  // issue #598（`continuity` 组）：`handoff` 是**新增的配置叶子**，从来没有顶层扁平别名（S3 之后的
-  // 形状）。展开相仍逐字写回 `effectiveOptions.handoff`（`orchestrator.js` 的
-  // `normalizeContinuityWriteMode(effectiveOptions.handoff)` 读的就是它）。值取默认的 `"off"`。
-  handoff: "off",
-  // issue #617（P0）：`parentRunId` 同 `handoff` 的形状——**新增**叶子、从来没有过扁平拼写
+  // issue #617（P0）：`parentRunId` 是**新增**叶子、从来没有过扁平拼写
   // （不是退役，是出生即 nested-only），所以它也进这张「退役键」取值表：派生集合
   // `RETIRED_FLAT_KEYS` = 「配置面叶子映射到的键里已不在白名单的那些」，与键是「退役」还是
   // 「从来没有」无关。展开相仍逐字写回 `effectiveOptions.parentRunId`（orchestrator 的解构读它）。
@@ -1211,8 +1205,8 @@ test("H1 JSDoc 的 config 组名集合恰等于 schema 组名（类型面锁进�
   assert.deepEqual(schemaGroups, [...CONFIG_NAMESPACE_GROUPS], "期望值必须来自 CONFIG_NAMESPACE_SCHEMA 的键集");
   assert.equal(
     schemaGroups.length,
-    8,
-    "八组（schema 侧的自证；#498 S4a 删 observers、S4b 把 prompt 改名 input、#598 新增 continuity）",
+    7,
+    "七组（schema 侧的自证；#498 S4a 删 observers、S4b 把 prompt 改名 input、#598 加的 continuity 已整包退役 ⇒ 8 降到 7）",
   );
 
   const duplicated = jsDocGroups.filter((group, index) => jsDocGroups.indexOf(group) !== index);

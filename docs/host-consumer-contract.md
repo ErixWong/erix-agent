@@ -762,7 +762,7 @@ Five rules govern it:
   `config` (at the top level or under a group) throws at startup and names the key; the message also
   names the new home when there is one (`capabilities.hooks.<name>` / `capabilities.checks.<leaf>`),
   and the error carries the same `via` tag as every other gate error (`"direct"` / `"assembly"`).
-  The eleven leaves that only exist as capability **slots** (nine from issue #498 S4c, plus `hooks.continuityProvider` from issue #568 and `hooks.nextUserTurn` from issue #753 C1) are not on that list
+  The nine leaves that only exist as capability **slots** (eight from issue #498 S4c plus `hooks.nextUserTurn` from issue #753 C1; `hooks.continuityProvider` left with the whole session continuity feature, issues #568/#589/#598/#640) are not on that list
   because they are not top-level options at all: writing `sleepImpl` / `onBeforeFold` / … at the top
   of `config`, or one group too high (`config.timing.sleepImpl`, `config.folding.onBeforeFold`),
   answers `unknown config.<group> option: … (… belongs to capabilities.<group>.<leaf>)`, and writing
@@ -1575,7 +1575,7 @@ destination): `capabilities.hooks` for host callbacks, `capabilities.checks` for
 and `capabilities.ports` for the infrastructure / strategy implementations the engine dereferences.
 The **eighteen** host callbacks — `onEvent`, `onObserverError`, `onPersistenceError`, `onRound`,
 `onJudge`, `onToolResult`, `onDelta`, `onReasoningDelta`, `onToolCall`, `onUsage`, `onFoldSummary`,
-`finalGuard`, `onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`, `continuityProvider`,
+`finalGuard`, `onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`,
 `nextUserTurn` — are enumerated in
 `CAPABILITY_HOOK_NAMES` (`src/loop/capabilities-namespace.js`), and the group table
 `CAPABILITIES_NAMESPACE_SCHEMA` (`src/loop/capabilities-namespace.js`) is its single hand-written
@@ -1586,7 +1586,7 @@ one registered exception described below (eleven leaves that never were top-leve
 
 | namespace | members |
 | --- | --- |
-| `capabilities.hooks` | 19 members — **18 callbacks** (listed below) **plus the polymorphic knob** `recoveryHint` (function form here, data form stays in `config.folding.context`); issue #898 retired `protectedMessage`, which was the second member of that pair:  `onEvent`, `onObserverError`, `onPersistenceError`, `onRound`, `onJudge`, `onToolResult`, `onDelta`, `onReasoningDelta`, `onToolCall`, `onUsage`, `onFoldSummary`, `finalGuard`, `onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`, `continuityProvider`, `nextUserTurn` — plus the **function form** of the polymorphic knob, `recoveryHint` |
+| `capabilities.hooks` | 18 members — **17 callbacks** (listed below) **plus the polymorphic knob** `recoveryHint` (function form here, data form stays in `config.folding.context`); issue #898 retired `protectedMessage`, which was the second member of that pair, and the session continuity retirement (issues #568/#589/#598/#640) removed `continuityProvider`:  `onEvent`, `onObserverError`, `onPersistenceError`, `onRound`, `onJudge`, `onToolResult`, `onDelta`, `onReasoningDelta`, `onToolCall`, `onUsage`, `onFoldSummary`, `finalGuard`, `onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`, `nextUserTurn` — plus the **function form** of the polymorphic knob, `recoveryHint` |
 | `capabilities.checks` | `deliverables` (each entry `{ name, check }`; `check` is a function, `name` is a label) |
 | `capabilities.ports` | `sleepImpl`, `judgeProvider`, `strategy` — see “`capabilities.ports`” below |
 
@@ -1644,10 +1644,10 @@ Six rules, deliberately symmetric with `config` (two containers, one set of rule
   all, emit no `config_override_conflict`, and shadow nothing: same behaviour for all three groups,
   because an empty object is read as "absent", not as "present but empty". (`checks: { deliverables:
   [] }` is the same story one level down: an empty array is "not declared".)
-- **Ten leaves have no flat alias** (issue #498 S4c registered the first eight: `ports.sleepImpl`,
+- **Nine leaves have no flat alias** (issue #498 S4c registered the first eight: `ports.sleepImpl`,
   `ports.judgeProvider`, `ports.strategy`, `hooks.onReflection`, `hooks.onBeforeFold`, `hooks.onAfterFold`,
-  `hooks.stubFor`, `hooks.recoveryHint`; issue #568 later added `hooks.continuityProvider`
-  and issue #753 C1 added `hooks.nextUserTurn`; issue #898 retired `hooks.protectedMessage`, which was
+  `hooks.stubFor`, `hooks.recoveryHint`; issue #753 C1 added `hooks.nextUserTurn`
+  (`hooks.continuityProvider` existed between #568 and the session continuity retirement and is an unknown key again); issue #898 retired `hooks.protectedMessage`, which was
   a member here and is now an unknown key again) — all of them **never were top-level options**, so 0.28.0
   invents a container member slot for them instead of a new flat key. Their destinations are
   registered in `CAPABILITY_SLOT_DESTINATIONS` (`src/loop/capabilities-namespace.js`) and expansion
@@ -3885,7 +3885,6 @@ limit, and `compacted` keeps its existing meaning (it may be `false`).
 | `compaction` stat | `onEvent` (`type: "compaction"`) and the `<runId>.state.json` `deterministic.compactionStats` window | Existing keys are unchanged. **Additive (issue #464 A):** `strategyName` is present only when the engine could state it truthfully — it names the strategy that **actually performed** this fold, including the library fallback (`"sliding-window"`), not the host's config value. Hosts that ignore it see the previous shape verbatim. **Which name, exactly (issue #657):** the fold entry has two possible performers — the strategy the host configured, and the engine's own budget fallback (`sliding-window`), which folds only the oldest rounds still needed to fit the budget. If the configured strategy folded at least one round, `strategyName` is **its** name (even when the fallback then folded more); if the configured strategy folded **zero** rounds and the fallback did the work, `strategyName` is the **fallback's** name (`"sliding-window"`) — it never reports a strategy that folded nothing. A fold window where nobody folded carries no `strategyName` key at all. For the layer names the engine knows, it agrees with `layers`: the budget-phase layer this name points at has `triggered > 0`. A host-supplied strategy object has no layer of its own — `getCompactionLayerForStrategy` maps only the built-in strategy names — so its fold leaves no trace in `layers`; for such a name the self-evidence is `foldedRounds > 0` together with `compacted === true` on the same stat. **Additive (issue #469 ④), value range narrowed (issue #661):** `foldSummary` carries the **result state** of a fold that actually produced a summary — `inputTruncated`, `droppedMessages`, `finishReason`, `inputTokens`, `outputTokens`, `priorSummaryTruncated`, `priorSummaryBytes`, `droppedRounds`, `attempts`, `reused`. `attempts` / `inputTruncated` / `droppedMessages` / `droppedRounds` are produced by the over-window retry path. `degradeKind` / `degradeReason` **keep their names in the shape but no longer carry degrade semantics**: since #661 a failing summarizer is a terminal error, so no fold that reaches this stat was degraded, and no in-tree writer produces those two keys (a resumed ledger row written before 0.30 may still carry them). `budgetExhausted` could only ever appear on the failure branch, so it now rides on the exception as `details.budgetExhausted` instead. Same discipline as `strategyName`: **no fact, no key** — a fold that produced nothing diagnostic leaves the shape byte-for-byte unchanged. The summary text itself never lands here (it lives on `record.foldedFacts`). **Additive (issue #741):** `foldArchive` reports what the fold-record **archive clamp** threw away — `{ droppedMessages, droppedBytes }`, plus `capBytes` / `dedupedMessages` when those carry information. Both counts existed in `buildFoldedRecordArchive` from the start but only ever reached `record.foldedPayloadMeta`, so "the archive dropped the original text" was silent on the event channel and in `<runId>.state.json`. Same discipline again: nothing dropped ⇒ no `foldArchive` key at all. **Additive (issue #930):** `trigger` names **what made this fold happen**; the only value written today is `"context_window_exceeded"` (upstream answered the previous request with a 400/422 carrying a context-overflow marker, so the engine forced one fold and retried once). Absent = an ordinary budget-driven fold. It is an **audit** field, not a tunable: silent self-healing is not allowed, so a host must be able to tell "this fold was forced by upstream" from "this fold was the budget". Same discipline: no forced fold ⇒ no `trigger` key. |
 | `compaction_strategy_fallback` event | `onEvent`, at most once per run | **Additive (issue #464 A).** `{ type: "compaction_strategy_fallback", round, detail }`, emitted when **the engine's own** `sliding-window` is what folded **because the strategy channel did not request compaction this round** — `shouldCompact` returned false while `overBudget` held, so the engine handed the fold to its mechanical `sliding-window` layer (a context-overflow recovery forces the strategy channel to request compaction, so that path never emits this event). The old "no strategy configured" trigger was removed by #261127-12 (a strategy is never absent now). **The other mechanical case — the strategy folded but the budget was still over, so the budget fallback folded again — does NOT emit this event**; it is reported by `foldedFacts.degradeReason = "budget_fallback_mechanical"` (and `compaction.strategyName`, which names the **configured** strategy when it folded any rounds — it does not switch to the mechanical name in this case). Since issue #643 that fallback folds only the oldest rounds it needs to reach the budget (it no longer clears every foldable round down to `keepRounds: 0`) and prepends the mechanical summary it already computed, so the model still sees what was folded (issue #464 B). Shape follows `model_metadata_missing` (issue #182): the first sentence of `detail` is fixed text hosts can assert on, then `budgetTokens` / `estimatedTokens` are appended when a budget resolves. |
 | `compaction_deferred` event | `onEvent`, one per deferred compaction | **Additive (issue #588).** `{ type: "compaction_deferred", runId?, round, reason: "pending_tool_use", detail: string }` — emitted when the compaction inside a `max_tokens` continuation is skipped because the request tail is an assistant `tool_use` whose `tool_result` has not arrived (`pendingTailToolUses` (`src/loop/pending-tool-result.js`)). Nothing is settled and no pairing rule is loosened; the next round's compaction sees the completed round. No termination semantic changes. |
-| `continuity_injection_skipped` event | `onEvent`, one per round where the continuity block could not be placed | **Additive (issue #568).** `{ type: "continuity_injection_skipped", runId?, round, reason, detail: string }` — the block was not injected into that request (e.g. `reason: "pending_tool_use"`, where inserting it would break `tool_use`/`tool_result` pairing). A skip is reported instead of substituting machine text. |
 | `user_turn_guard_unrecoverable` event | `onEvent`, one per request view that reaches the guard's last resort (i.e. per provider attempt) | **Additive (issue #296).** `{ type: "user_turn_guard_unrecoverable", runId?, parentRunId?, round, channel: "chat" \| "chatStream", reason: "empty_view" \| "no_user_turn" \| "invalid_view", detail: string }` — the request-view user-turn invariant ran out of fallbacks: `ensureUserTurnView` (`src/loop/request-user-view.js`) found no usable user turn in the request view **and** no donatable user turn in the unfolded source, so the request is sent **unchanged** — the engine neither fabricates a user turn nor throws. An upstream that requires a user query answers `400`; this event is emitted **before** that request goes out, so it is the join key between the failure and its cause (until #296 the case was filtered out and left no trace anywhere). `reason` names the sub-case: `empty_view` (nothing left in the view), `no_user_turn` (non-empty, no real user turn — a pure `tool_result` carrier does not count), `invalid_view` (a user turn exists but the `tool_use`/`tool_result` pairing is illegal). The first sentence of `detail` is fixed text hosts can assert on. The two other guard actions (`preserved_latest_user_turn` / `abandoned_fold`) keep landing in `compactionStats.userTurnGuard` and never emit this event; this one is deliberately **not** written into `compactionStats`, because it can fire in a round that compacted nothing and would make "did this round compact" unreadable. |
 | `host_steer_injected` event | `onEvent`, one per successful turn-boundary injection | **Additive (issue #753 C1).** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }` — `capabilities.hooks.nextUserTurn` answered with a non-empty string and the engine appended it as a real `role: "user"` turn **at the turn boundary**: after `throwIfAborted(signal)`, before the round slice (`const roundStart = messages.length`) opens. That placement is the whole contract: the injected turn sits inside the **next** round's record, so it needs no `:control:` line and a resume reads it as an ordinary user turn (`store.load()` shows its prose; the row is `kind: "message"` with a `seq`, never a `:control:` line). `round` is the boundary the hook was asked about (the text is consumed by the round that starts next, whose `round_start` carries `round + 1`); `chars` is the length of the injected text. Tier `fact` — see the event tier table. Declines are silent by design (`null` / `undefined` ⇒ no event, no row, byte-identical ledger); a throw or a non-string answer is counted in `diagnostics.steer.rejected` and reported through `reportObserverError(..., { channel: "nextUserTurn" })`, the same accounting as a `finalGuard` verification failure — **never** a different terminal state. |
 | `finalTextShape` result key + `final_text_textualized_tool_call` event | `result.finalTextShape` on every **non-throwing `finish()` path** — i.e. every terminal that finalizes via `finish()`: `end_turn` *and* `max_rounds_cap` / `final_guard_unverified` / `no_tool` / `stall` all carry the key and emit the event the same way (the test `test/loop-final-text-shape-862.test.js` pins `max_rounds_cap`); `failed` / `aborted` go through `fail()` / abort and carry **neither** the key nor the event; `onEvent` at most once per terminal (a resume re-run is a new terminal and emits one again) | **Additive (issue #862, fix A).** Some upstreams/gateways encode the tool call *into* `content`, so the engine's last round legitimately looks like "no `tool_use` + `end_turn` + non-empty text" and the run is judged `completed` while what it delivered is a textualized call, not a conclusion. `result.finalTextShape` = `{ textualizedToolCall: true, marker: string }` when the **final text** matches the shared marker set; **absence means no match** — the key is never written as `false`, the same "no fact, no key" rule as `finalTextFallback`. `marker` is the matched pattern verbatim (first hit in list order = priority). The companion event carries `{ type: "final_text_textualized_tool_call", runId?, round, marker }`. **Neither one changes any terminal semantics**: `termination.reason` stays `end_turn`, and `rounds` / `usage` / `verification` are untouched. (Refusing to *finalize* such a text was fix B, and fix B landed as issue #865 — what it refuses is the **`judge_done` stop**, not finalization: a plain `end_turn` run still accepts this text as its final text, so `termination.reason` stays `end_turn` and this key keeps its meaning.) The marker set is exported as `DEFAULT_TOOLCALL_MARKERS` (`src/loop/final-text-shape.js`, re-exported from the package root) so the host can drop **its own copy of the feature set and matching rule** — two sources of truth were the forbidden outcome of that ticket. What the host must **keep** is its `parseToolCallMarkers` (the shape gate at env-parse time) and the `TEXTUALIZED_MARKER_MAX_CHARS` upper-bound truncation: the kit version has no equivalent for either (no env surface, no 120-char cap, and `detectTextualizedToolCall` returns `string|null` rather than the host's `{ hit, marker, chars }`). `stripCode` runs before matching, so a marker quoted inside a fenced code block or `inline code` is not a hit. |
@@ -3905,10 +3904,9 @@ that table and the cleanup predicate it feeds are “Event tiers and the cleanup
 (issue #743)”. Events that are union members but documented outside this table: `tool_use` /
 `tool_result` / `tool_replay_decision_required` / `tool_output_aggregate` in “onEvent tool event
 field list”; `forced_final` in the stopping/verification section; `final_guard_extend` in the
-guard-extension sections; `context_unknown_option` in the assembly-port unknown-key section; and
-the handoff writer's `continuity_written` (`{ type, runId?, parentRunId?, round, mode, source,
-path }`) and `continuity_write_failed` (`{ type, runId?, parentRunId?, phase, detail }`) — both
-observational: a failed handoff write never fails the run. The two gates stay side by side on
+guard-extension sections; `context_unknown_option` in the assembly-port unknown-key section (the session continuity
+writer's `continuity_written` / `continuity_write_failed` left with issues #568/#589/#598/#640).
+The two gates stay side by side on
 purpose: “the additive table is a subset of the union” and “the emitters are a subset of the
 union” are different truths, and a green on one has never implied a green on the other — and the
 tier gate added for the same reason (issue #743) is a third truth, not a restatement of either:
@@ -6163,11 +6161,12 @@ a strategy-level `anchors` (`createFoldStatisticalStrategy({ anchors })` or `com
 **silently ignored** — no event, no throw; and `runToolLoop({ anchors })` at the top level is a **hard
 TypeError** from `assertRunToolLoopOptionNames` like any other unknown top-level option.
 
-## Fold trigger ratio and the session continuity block (issue #569 / issue #568)
+## Fold trigger ratio (issue #569)
 
-Both knobs live under `config.folding.context` and both are **data** (config plane); the continuity block's
-content source is a **capability** (`capabilities.hooks`), and that split is the whole point — see
+This knob lives under `config.folding.context` and is **data** (config plane) — see
 `CONFIG_LEAF_BINDING` (`src/loop/config-namespace.js`) for which leaves belong to initialization.
+(The session continuity block that used to share this section is retired, issues #568/#589/#598/#640:
+`config.folding.context.continuityMaxTokens` and `capabilities.hooks.continuityProvider` are unknown keys now.)
 
 **`config.folding.context.foldAtRatio` (issue #569)** — when folding starts. Type `number`, legal range
 `(0, 1]`, default `1.0`. The fold test's local-estimate side reads
@@ -6180,52 +6179,6 @@ finite number in `(0, 1]` — `null`, `0`, `-1`, `1.5`, `NaN`, `Infinity`, `"0.5
 a `TypeError` that names the key, from `validateContextFoldAtRatio` (`src/assembly-validators.js`). The leaf is
 also listed in `CONTEXT_OPTION_NAMES` (`src/assembly-validators.js`), because a whitelisted-but-unvalidated (or
 validated-but-unwhitelisted) sub-key is exactly the `#493` failure shape.
-
-**`config.folding.context.continuityMaxTokens` + `capabilities.hooks.continuityProvider` (issue #568)** — how
-large the session continuity block may be, and what it says. The block is one marker-delimited message
-(`CONTINUITY_BLOCK_START` (`src/loop/continuity-block.js`)) carrying four labelled sections
-(`[contract]`, `[unfinished]`, `[evidence]`, `[notes]`) whose headers are **never** downsampled: when the budget
-is tight, entries are dropped and each remaining entry is cut at `CONTINUITY_MAX_ENTRY_CHARS` = 400 with a
-visible marker, and the shortfall is stated in the block itself rather than left implicit.
-
-- The content source is the host: `capabilities.hooks.continuityProvider` is called as
-  `({runId, state, previous}) → {text, version}` and may be async; `previous` is what the host supplied last
-  round so a host can diff instead of re-rendering. **No provider ⇒ the engine injects nothing** — behaviour is
-  byte-identical to before #568, so this is opt-in, not a new mandatory block on every request.
-- Placement is the **request tail**, refreshed in place: `upsertContinuityInMessages`
-  (`src/loop/continuity-block.js`) replaces the existing block by marker rather than appending, and
-  `positionContinuityBlock` (`src/loop/continuity-block.js`) moves it to the end of `messages`. Rounds
-  therefore never grow the history by one message. It is deliberately *not* folded into `mainSystem`:
-  the prompt's opening block is the head of the cacheable prefix and history follows it, so a per-round
-  `mainSystem` edit would invalidate a 100k–200k token prefix on every request (the explicit breakpoint marking
-  that used to express this was retired with the Anthropic adapter, issue #926; upstream prefix caching is automatic).
-- It is **counted**: the block is a real entry in `messages`, so `estimateMessageTokens` (`src/tokens.js`)
-  includes it in the same estimate the fold trigger reads — a host cannot inflate the request with a continuity
-  block the compactor cannot see.
-- Its budget is separate from `config.folding.context.budgetTokens` (which answers "when to fold"): the default is
-  `CONTINUITY_DEFAULT_MAX_TOKENS` = 1200 (`src/loop/continuity-block.js`), measured with `estimateTokens`
-  (not characters), and it is an explicitly experimental starting value — changing it is a product decision.
-  **Unlike `foldAtRatio`, an illegal value does not throw**: `renderContinuityBlock`
-  (`src/loop/continuity-block.js`) normalizes it back to the default, following the `#554` discipline for this
-  free-form shell. Two adjacent leaves under `config.folding.context` therefore intentionally disagree on validation
-  strictness; do not "harmonize" one to the other without a version boundary.
-- Nothing fails silently: a missing, empty, or throwing provider writes an explicit unknown into the sections
-  (never a mechanical success text), and a block that could not be placed — e.g. the request tail is an
-  assistant `tool_use` still missing its `tool_result` — is reported as `continuity_injection_skipped` through
-  the existing `onEvent` observer channel.
-
-- The round that holds the block is **never a fold candidate**: `roundHoldsContinuityBlock`
-  (`src/compact/helpers.js`) is the one content-based non-foldable round test left inside
-  `selectFoldedRounds` (`src/compact/helpers.js`) — issue #898 retired the protected-message
-  mechanism together with its predicate in that same module.
-  So the block's text never
-  reaches `foldedPayload`, a fold summary, or `summarizeFoldedPayload`
-  (`src/compact/fold-statistical.js`) — including `keepRounds: 0`, where "keep nothing" used to sweep a
-  current-state snapshot away as history (issue #589). Moving the block out of `messages` was **not** the fix:
-  that would undo the counting rule above.
-- `ensureUserTurnView` (`src/loop/request-user-view.js`) does not copy the block into a user turn — a snapshot is
-  not a user query — and when only the block is left, the existing `abandoned_fold` path supplies the turn
-  (issue #589).
 
 ## Recall sub-call knobs — `recallTimeoutMs` / `recallContextWindowTokens` (fix-261201-02)
 
@@ -6792,9 +6745,6 @@ at the emission site, and two of them were wrong in the first draft of this sect
 | `resume_journal_skipped` | `fact` | no | A durability decision: the journal was skipped. The event is the record. |
 | `history_block_budget` | `fact` | no | issue #1012 ②: emitted on **every** compaction pass where the API input projection is finite (not only when the block actually changed — a pass that strips and re-inserts the same text still emits), after the engine recomputes the two budget estimates against the **final** `compactedMessages` (`tokensAfter` and the co-sourced `apiInputAfter`). These are the exact numbers the safety layer acts on between the compaction point and the safety pass; the in-memory `compaction_budget` stat is computed separately by `buildCompactionStats` under its own projection, so this event is the only durable copy of "the safety layer used the final-message estimate, not the pre-insert stale one". |
 | `resume_input_dropped` | `fact` | no | A resume call passed `initialUserMessage` / `initialMessages`, which a resume does **not** read (the ledger is the only source of the conversation). The event names the dropped fields (`fields[]`, names only — it never stores the text); nothing else records that the turn was dropped, so this is the only trace. Feed the new turn with `appendUserTurn` instead. |
-| `continuity_written` | `fact` | no | The handoff write landed — the only record of which handoff is recallable. |
-| `continuity_write_failed` | `fact` | no | The handoff write failed while the run still succeeded. Nothing else survives it. |
-| `continuity_injection_skipped` | `fact` | no | Why the handoff was not injected this time. |
 | `model_metadata_missing` | `fact` | no | One-shot diagnostic; the event itself is the only durable record. |
 | `persistence_capability_degraded` | `fact` | no | Same. |
 | `store_folds_channel_absent` | `fact` | no | Same (ADR-022: store lacks the folds channel; one-shot degrade diagnostic). |
@@ -6896,7 +6846,7 @@ covers the half the engine can know; the other half is the host's evidence:
   through `store.load(runId)`). A run whose store writes no round records, or a host that cannot show
   the copy, passes `false` (or omits it) and nothing is deleted. Only the literal `true` counts.
 - `persistenceFailed` — `true` for a run whose persistence reported a failure (`persistence_error`, a
-  throwing `appendRound`, `continuity_write_failed`) refuses deletion regardless of the other three:
+  throwing `appendRound`) refuses deletion regardless of the other three:
   the copy the predicate would be leaning on is exactly the one that failed.
 
 `running` — written at start and at every resume — is deliberately **not** terminal, so an in-flight
