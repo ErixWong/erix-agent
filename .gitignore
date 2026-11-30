@@ -22,3 +22,7 @@ src/**/*.d.ts
 
 # 发布时误提交的临时产物（v0.18.0，2026-10-09）
 suggestions.zip
+
+# pi 扩展的运行态目录：coach 每 10 分钟重写 <cwd>/.pi/coach.json，subagents / gg 也各写各的。
+# 它不是仓库内容，而且脏工作树会让 release:day --stage finalize 拒绝打 tag（见 16afacbe 那次误提交）。
+.pi/
