@@ -4619,6 +4619,27 @@ export async function runToolLoop(options) {
       // 再采集会把策略自己塞进去的摘要也算成「折叠前就有的」⇒ 摘要不被抑制（漏）；策略**克隆**保留件
       // 时克隆件不在快照里 ⇒ 全被当新增、text 全剥 ⇒ 整份消息流清空。`.slice()` 防就地 push/pop 污染快照。
       const preCompaction = messages.slice();
+      for (const message of preCompaction) preCompactionMessages.add(message);
+      // 文本多重集（终审③判据 2）：快照里每条消息每个 text 块字符串 → 出现次数。**克隆件不是新内容**：
+      // 只要某 text 字符串还能从多重集扣掉一份，就是折叠前已存在的正文，保留它；扣不掉的才是策略这次
+      // 新增的正文（摘要），才剥。判据问「这段文字之前存不存在」，绝不按前缀/形状猜（#1012 判据 3 病根）。
+      /** @type {Map<string, number>} */
+      const preCompactionTextMultiset = new Map();
+      for (const message of preCompaction) {
+        const snapshotContent = message?.content;
+        const snapshotBlocks = typeof snapshotContent === "string"
+          ? [{ type: "text", text: snapshotContent }]
+          : (Array.isArray(snapshotContent) ? snapshotContent : null);
+        if (snapshotBlocks === null) continue;
+        for (const block of snapshotBlocks) {
+          if (block?.type !== "text" || typeof block.text !== "string") continue;
+          preCompactionTextMultiset.set(block.text,
+            (preCompactionTextMultiset.get(block.text) ?? 0) + 1);
+        }
+      }
+      // ⚠ 必须在**调用之前**抄下这些字符串：`messages.slice()` 只是数组浅拷贝，元素还是同一批
+      // 对象；策略就地往某条消息的 `content` 里追加摘要时，调用之后再读 `message.content`
+      // 读到的是改过的内容 ⇒ 摘要被算成「折叠前就有」⇒ 直接绕过抑制（终审第四轮抓到的这条）。
       let result;
       try {
         result = await strategy.compact(messages, compactOptions);
@@ -4637,24 +4658,6 @@ export async function runToolLoop(options) {
           throw copyErrorCarrier(compactionError, { unpersisted });
         }
         throw compactionError;
-      }
-      for (const message of preCompaction) preCompactionMessages.add(message);
-      // 文本多重集（终审③判据 2）：快照里每条消息每个 text 块字符串 → 出现次数。**克隆件不是新内容**：
-      // 只要某 text 字符串还能从多重集扣掉一份，就是折叠前已存在的正文，保留它；扣不掉的才是策略这次
-      // 新增的正文（摘要），才剥。判据问「这段文字之前存不存在」，绝不按前缀/形状猜（#1012 判据 3 病根）。
-      /** @type {Map<string, number>} */
-      const preCompactionTextMultiset = new Map();
-      for (const message of preCompaction) {
-        const snapshotContent = message?.content;
-        const snapshotBlocks = typeof snapshotContent === "string"
-          ? [{ type: "text", text: snapshotContent }]
-          : (Array.isArray(snapshotContent) ? snapshotContent : null);
-        if (snapshotBlocks === null) continue;
-        for (const block of snapshotBlocks) {
-          if (block?.type !== "text" || typeof block.text !== "string") continue;
-          preCompactionTextMultiset.set(block.text,
-            (preCompactionTextMultiset.get(block.text) ?? 0) + 1);
-        }
       }
       if (!Array.isArray(result?.messages)) {
         throw new TypeError("Compaction strategy must return a messages array");
@@ -4677,10 +4680,14 @@ export async function runToolLoop(options) {
         const blocks = typeof content === "string"
           ? [{ type: "text", text: content }]
           : (Array.isArray(content) ? content : null);
-        if (blocks === null || preCompactionMessages.has(message)) {
+        if (blocks === null) {
           identityStripped.push(message);
           continue;
         }
+        // ⚠ **不许**给「身份在快照里」的消息开快路（终审第四轮）：策略可以**不动数组**、
+        // 就地往某条已有消息的 `content` 里 push 一块摘要，那条消息的身份没变，快路会让
+        // 它整条跳过检查 ⇒ 摘要照样进请求（`#1032-4D` 就是这条缺陷的回归判据）。
+        // 判据只认内容：每个 text 块都要问一次「这段文字折叠前存在吗」。
         const textBlocks = blocks.filter((block) => (block?.type === "text"
           && typeof block.text === "string"));
         if (textBlocks.length === 0) {

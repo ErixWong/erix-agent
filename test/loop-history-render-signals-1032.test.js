@@ -404,6 +404,56 @@ test("#1032-4B 克隆保留件：摘要被剥、克隆件 text 逐字还在（�
   }
 });
 
+// ─── 格 4D（终审第四轮）：**就地改已有消息的 content** 追加摘要 ⇒ 仍须抑制 ──────
+//
+// 为什么单列一格：`messages.slice()` 只是**数组**浅拷贝，元素还是同一批对象。若文本
+// 多重集在 `strategy.compact()` **之后**才读 `message.content`，读到的是改过的内容
+// ⇒ 摘要被算成「折叠前就有」⇒ 直接绕过抑制（这一格是那条缺陷的回归判据）。
+test("#1032-4D 就地往已有消息的 content 追加摘要 ⇒ 仍被抑制（多重集必须是调用前的快照）", async () => {
+  const inner = createFoldStatisticalStrategy({ keepRounds: 1 });
+  const SUMMARY_TEXT = "就地追加宿主摘要 SENTINEL-1032-4D-APPEND：不该进请求。";
+  const hostStrategy = {
+    name: "host-appends-summary-into-existing-message",
+    shouldCompact: (/** @type {any} */ m, /** @type {any} */ b) => inner.shouldCompact(m, b),
+    compact: async (/** @type {any} */ messages, /** @type {any} */ options) => {
+      const result = await inner.compact(messages, options);
+      if (!result?.compacted) return result;
+      const out = Array.isArray(result.messages) ? result.messages.slice() : [];
+      // bug 现场逐字：**不动数组**，就地往第一条消息的 content 里追加一块摘要。
+      const first = out[0];
+      if (first !== undefined && Array.isArray(first.content)) {
+        first.content.push({ type: "text", text: SUMMARY_TEXT });
+      }
+      return { ...result, messages: out };
+    },
+  };
+  const { provider, rows, observerErrors } = await runFold({
+    budgetTokens: 2400,
+    rounds: 16,
+    strategy: hostStrategy,
+  });
+  assert.ok(ledgerFoldCount(rows) >= 1, `前置：必须真的折过，实测 ${ledgerFoldCount(rows)}`);
+
+  // ① 就地追加的摘要不许进任何一发请求。
+  const mainRequests = provider.requests.filter((r) => (
+    Array.isArray(r?.messages) && r.messages.length > 1
+  ));
+  assert.ok(mainRequests.length >= 2, "前置：必须有多发主对话请求");
+  for (const request of mainRequests) {
+    assert.ok(
+      !textBlocksOfRequest(request).some((t) => t.includes("SENTINEL-1032-4D-APPEND")),
+      `就地追加的摘要不许进请求：${JSON.stringify(textBlocksOfRequest(request))}`,
+    );
+  }
+  // ② 抑制不许静默：必须有事件，且字节数恰好等于那条摘要。
+  const events = historyEvents(observerErrors, "strategy_summary_suppressed");
+  assert.ok(events.length >= 1, `必须有 strategy_summary_suppressed 事件：${JSON.stringify(observerErrors)}`);
+  assert.ok(
+    events.some((entry) => entry.context?.bytes === Buffer.byteLength(SUMMARY_TEXT, "utf8")),
+    `事件必须报出被移除的字节数：${JSON.stringify(events.map((e) => e.context))}`,
+  );
+});
+
 // ─── 格 4C（终审①判据 C：不变量）：抑制会清空 ⇒ 整个抑制回滚 + 报 strategy_summary_suppress_aborted ───
 test("#1032-4C 抑制会清空消息流 ⇒ 回滚并报 strategy_summary_suppress_aborted，消息流非空", async () => {
   const inner = createFoldStatisticalStrategy({ keepRounds: 1 });
