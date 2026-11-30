@@ -243,11 +243,11 @@ test("C1 账目：白名单被四个面恰好切一遍，10 个新叶子一律�
 
   // 能力面 schema 的三组与成员数（本刀的判据面）。
   assert.deepEqual([...CAPABILITIES_NAMESPACE_GROUPS], ["hooks", "checks", "ports"]);
-  assert.equal(CAPABILITY_HOOK_NAMES.length, 18, "hooks 的回调 12 → 16 → 17（#568 的 continuityProvider）→ 18（#753 C1 的 nextUserTurn）");
+  assert.equal(CAPABILITY_HOOK_NAMES.length, 17, "hooks 的回调 12 → 16 → 17（#753 C1 的 nextUserTurn）；#568 的续接 provider 退役后从 18 回到 17");
   assert.deepEqual([...CAPABILITY_POLYMORPHIC_HOOK_NAMES], ["recoveryHint"]);
   assert.deepEqual([...CAPABILITY_PORT_SLOT_NAMES], ["sleepImpl", "judgeProvider", "recallProvider", "strategy"]);
-  assert.equal(CAPABILITIES_NAMESPACE_SCHEMA.hooks.length, 19, "hooks 接受 18 + 1 = 19 个叶子（#898 退役了 `protectedMessage`）");
-  assert.equal(CAPABILITIES_SLOT_LEAF_NAMES.length, 11, "11 个嵌套槽叶子（#498 S4c 的 8 个 + #568 的 continuityProvider + #753 C1 的 nextUserTurn + #896 §3-C 的 recallProvider；#898 从 9 降到 8）");
+  assert.equal(CAPABILITIES_NAMESPACE_SCHEMA.hooks.length, 18, "hooks 接受 17 + 1 = 18 个叶子（#898 退役了 `protectedMessage`；#568 的续接 provider 退役后从 19 变 18）");
+  assert.equal(CAPABILITIES_SLOT_LEAF_NAMES.length, 10, "10 个嵌套槽叶子（#498 S4c 的 8 个 + #753 C1 的 nextUserTurn + #896 §3-C 的 recallProvider；#898 从 9 降到 8，#568 的续接 provider 退役后再从 11 降到 10）");
   assert.equal(CAPABILITIES_SURFACE_OPTION_NAMES.length, 13, "扁平叶子仍是 13（别名表 13 条）");
   assert.equal(CAPABILITIES_ALIAS_PATHS.size, 13);
 
@@ -262,12 +262,12 @@ test("C1 账目：白名单被四个面恰好切一遍，10 个新叶子一律�
       `${CAPABILITIES_NAMESPACE_GROUPS.find((group) => CAPABILITIES_NAMESPACE_SCHEMA[group].includes(leaf))}.${leaf}`
     ]?.conflictPath, "string", `${leaf} 必须登记去向（含冲突事件的 path）`);
   }
-  // 去向表就是那 11 条，不多不少（多一条就是死条目，`capabilitiesSchemaSelfCheck` 也核这一条；
-  // issue #898 退役 `protectedMessage` ⇒ 它的去向条目必须跟着消失，残留即死条目；#896 §3-C 加 `ports.recallProvider` ⇒ 10 → 11）。
+  // 去向表就是那 10 条，不多不少（多一条就是死条目，`capabilitiesSchemaSelfCheck` 也核这一条；
+  // issue #898 退役 `protectedMessage` ⇒ 它的去向条目必须跟着消失，残留即死条目；#896 §3-C 加 `ports.recallProvider` ⇒ 10 → 11；
+  // #568 的续接 provider 随会话续接整包退役 ⇒ 11 → 10）。
   assert.deepEqual(
     Object.keys(CAPABILITY_SLOT_DESTINATIONS).sort(),
     [
-      "hooks.continuityProvider",
       "hooks.nextUserTurn",
       "hooks.onAfterFold",
       "hooks.onBeforeFold",

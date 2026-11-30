@@ -1,10 +1,11 @@
 // issue #595（可观测面诚实性）：契约的**加法事件表** ↔ `LoopEvent` 的 `type` 联合，这两份清单
 // 以前**没有任何东西看守**。
 //
-// 病根不是「少写一个名字」那一下手滑：`continuity_injection_skipped` 在 `src/loop/orchestrator.js`
-// 的 `recordContinuitySkip` 里真的发，契约的加法事件表里也真有它那一行，而 `LoopEvent.type` 收了
-// 同族的 `compaction_deferred`（#588）却没收它 —— 于是宿主照发布的类型写 `switch`，那个分支
-// **永远不可达**，而且没有任何门禁会为此变红。单点补名字治不了这一类，所以本文件钉的是**对账**：
+// 病根不是「少写一个名字」那一下手滑：当年 `continuity_injection_skipped` 在 orchestrator 的发射处
+// 真的发，契约的加法事件表里也真有它那一行，而 `LoopEvent.type` 收了同族的 `compaction_deferred`
+// （#588）却没收它 —— 于是宿主照发布的类型写 `switch`，那个分支**永远不可达**，而且没有任何门禁
+// 会为此变红。那个事件已随会话续接整包退役（本文件的锚点换成了仍发布的
+// `user_turn_guard_unrecoverable`），但病根形状没变，所以钉的仍是**对账**：
 //
 //   C1 清单**从契约现推**（不手抄）：逐行解析契约里「`` `名字` event `` / `` `名字` stat ``」形态的
 //      行，取它的**名字列**，再与同一行的载荷字面量 `type: "…"` 交叉核对（自相矛盾就红）。
@@ -132,11 +133,12 @@ test("C1 契约加法事件表 → `LoopEvent.type`：表里每个事件名都�
   const rows = eventRowsOrFail(readFileSync(CONTRACT_URL, "utf8"), "契约");
   const union = new Set(loopEventTypeUnion(readFileSync(ORCHESTRATOR_URL, "utf8")));
 
-  // 前提：这单的主体事件必须真的在清单里。不在 ⇒ 契约表丢了那一行（或解析口径漏了它），
-  // 下面的「⊆」会变成一句空话。
+  // 前提：本文件锁定的宿主事件必须真的在清单里。不在 ⇒ 契约表丢了那一行（或解析口径漏了它），
+  // 下面的「⊆」会变成一句空话。（#595 当时的锚点是 `continuity_injection_skipped`，它随会话
+  // 续接整包退役 ⇒ 锚点换为同族的 `user_turn_guard_unrecoverable`。）
   assert.ok(
-    rows.some((row) => row.name === "continuity_injection_skipped"),
-    `契约加法事件表里必须还有 \`continuity_injection_skipped\` 那一行（实测清单 ${JSON.stringify(rows.map((row) => row.name))}）`,
+    rows.some((row) => row.name === "user_turn_guard_unrecoverable"),
+    `契约加法事件表里必须还有 \`user_turn_guard_unrecoverable\` 那一行（实测清单 ${JSON.stringify(rows.map((row) => row.name))}）`,
   );
 
   // 名字列 vs 载荷字面量：同一行自相矛盾 ⇒ 红（两份清单已经对不上了，别再往后判）。

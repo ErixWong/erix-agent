@@ -1,15 +1,12 @@
-// issue #589 —— 「被折轮次的选择」必须认得**引擎注入的续接块**（`src/loop/continuity-block.js`）。
+// issue #589 —— 「被折轮次的选择」曾经要认得**引擎注入的续接块**。
 //
-// 为什么 compact 这里会 import loop 的一个叶子模块：判据要的是「**所有**折叠策略都不折块」
-// （sliding-window / fold-statistical / fold-llm 三个调用点各写一遍 = 下一个策略一定会漏），
-// 而块的身份（marker 前缀）只有 `continuity-block.js` 一个权威。这个 import **不成环**：
-// `continuity-block.js` 只依赖 `../tokens.js` 与 `./pending-tool-result.js`，两者都不碰 `compact/`。
-// 方向也不是「compact 依赖 loop 的编排面」——它是一个**叶子谓词**。
-import { isContinuityMessage } from "../loop/continuity-block.js";
+// 本文件曾经 import loop 侧的一个叶子谓词去判「这一轮是不是装着续接块」；那套会话续接功能
+// 整包退役后该谓词与它的调用点一起没了，现在选择器只认「工作集地板 / keepRounds 下限」两种
+// 保护。方向纪律不变：compact 对 loop 只允许**叶子谓词**依赖，不许拖编排面进来。
 import { estimateMessageTokens } from "../tokens.js";
 // issue #741：笔记可用性的判定住在 TTL 模块（那里是工具面/账本证据的原点），本模块只负责
 // 据此选措辞。方向是单向的：`tool-result-ttl.js` 只依赖 `node:crypto` + `../tokens.js`，不反向 import
-// compact，所以这条边不成环（与本文件已有的 `../loop/continuity-block.js` 同一类叶依赖）。
+// compact，所以这条边不成环（本文件对 loop 的唯一依赖就是它）。
 import { NOTE_RECALL_REASONS, resolveNoteRecall, unverifiedRecallClause } from "../loop/tool-result-ttl.js";
 
 function isRecord(value) {
@@ -225,30 +222,6 @@ export function suggestedBudgetTokens(tokens) {
 }
 
 /**
- * 这一轮里有没有**引擎注入的续接块**（issue #589）。
- *
- * 块是 `messages` 里的一条真 user 消息（#568 的实现前提：这样它才天然计入本地估算），
- * 于是它和普通消息一样会落进「被折轮次」的候选范围。`keepRounds >= 1` 时它在尾部、折不到；
- * **旧口径（无正有限目标）下 `keepRounds: 0` 会让 `target = rounds.length - keepRounds` 把包括尾部
- * 在内的全部轮次选中** ⇒ 块正文进 `foldedPayload` 归档与 `summarizeFoldedPayload` 摘要。新口径
- * （issue #873）不受这条影响：有效保留下限是 `max(keepRounds, MIN_KEEP_ROUNDS)`，尾部那几轮永不折。
- * 两层后果：
- *   ① **取证面污染** —— 归档/摘要里出现「上一版续接块」的正文，读者分不清那是历史事实还是
- *      当前状态的旧快照（#564/#565/#566 那一轮修的就是这个病）；
- *   ② 体积放大 —— 块按预算可到 1200 token。
- *
- * 修法是「这一轮不可折」（不是把块挪出 `messages`：
- * 那会打掉 #568 判据 3 的「块计入本地估算」）。
- *
- * @param {{messages: any[]}} round
- * @returns {boolean}
- */
-function roundHoldsContinuityBlock(round) {
-  const messages = Array.isArray(round?.messages) ? round.messages : [];
-  return messages.some(isContinuityMessage);
-}
-
-/**
  * 折叠目标占预算的比例（issue #873）。折后**本地估算（含摘要块开销）≤ 预算 × 本比例**。
  *
  * 为什么是 `0.65` 而不是 `0.6` / `0.7`：
@@ -291,7 +264,7 @@ export const MIN_KEEP_ROUNDS = 5;
  *      摘要文本这一层还没生成 ⇒ 由调用方**声明**摘要开销上界 `target.summaryOverheadTokens`
  *      （`number | ((foldedCount, foldedIndexes)=>number)`），语义「这次折叠最多带进多少 token 的摘要」；缺席 ⇒
  *      按 `0` 处理（= 调用方声明没有摘要开销）。回调的第二参 `foldedIndexes` 是**此刻实际选中**的轮索引
- *      （升序）：选择器折的不是连续前缀（连续性块 / 工作集地板会被跳过），只给轮数会被回调
+ *      （升序）：选择器折的不一定是连续前缀（工作集地板会被跳过），只给轮数会被回调
  *      当成「前 N 轮」重建摘要 ⇒ 估算对象与实际被折轮次不符（issue #873，PR #893 copilot ②）。
  *      为何改接口而不是在本函数里猜（issue #873
  *      验收阻断②）：三策略摘要来源各不相同（`fold-llm` 是模型写的、生成前拿不到长度；
@@ -325,7 +298,9 @@ export function selectFoldedRounds(
   // 纯「永不折」的口径会退化成「小预算 run 一次都折不了 ⇒ 安全层整轮丢掉、连摘要都没有」，
   // 信息只会更少（#608 第一版的实测教训）。
   const floorIndex = workingSetFloorIndex(rounds, workingSetRecentRounds);
-  const foldable = (round) => !roundHoldsContinuityBlock(round);
+  // 所有轮都可折：这里原本还有一条「装着续接块的那一轮不可折」（#589）；那套会话续接功能
+  // 整包退役后谓词恒真（调用点不动，选择器不再因此跳选）。
+  const foldable = () => true;
 
   const rawTargetTokens = target?.targetTokens;
   const targetTokens = Number.isFinite(rawTargetTokens) && rawTargetTokens > 0
@@ -352,7 +327,6 @@ export function selectFoldedRounds(
     // 若地板把**所有**可折轮次都挡住了（`folded` 为空，而调用方确实要求折：`target > 0`）⇒ 照旧折
     // **最老的那一轮**。调用方（引擎）是在「这一发请求已经超预算」时才要求折的，一次都不折等于把
     // 超预算的请求原样发出去，而安全层随后会整轮丢掉——比「折掉工作集」更差（连摘要都没有）。
-    // 连续性块仍然不在此列：它不是「地板挡住了」，是**不可折**。
     if (folded.length === 0 && countTarget > 0) {
       const index = rounds.findIndex((round) => foldable(round));
       if (index >= 0) {
@@ -401,7 +375,7 @@ export function selectFoldedRounds(
   // 缺席 / 非正数 ⇒ `0`。开销只在真有轮被折时才计入（未折 ⇒ 无摘要）。
   // 第二参是**此刻实际选中**的轮索引（issue #873 PR #893 copilot ②）：选中集合在循环里只增不改
   // （`foldedSet.add(index)` 不会改动已选索引），所以按升序重筛一遍 `foldedSet` 就是当前集合；
-  // 只传轮数会让回调把它当「前 N 轮」，而中间被保护 / 连续性块那些轮其实被保留了。
+  // 只传轮数会让回调把它当「前 N 轮」，而中间被工作集地板保护的那些轮其实被保留了。
   const selectedRoundIndexes = () => {
     /** @type {number[]} */ const indexes = [];
     for (let index = 0; index < rounds.length; index += 1) {
@@ -420,7 +394,7 @@ export function selectFoldedRounds(
   for (let index = 0; index < rounds.length; index += 1) {
     // 目标已满足 ⇒ 立刻停（不许折得比需要更多）。判据与 `budget-fit.js` 的 `fits()` 同口径。
     if (afterBase + summaryOverhead(foldedSet.size) <= targetTokens) break;
-    if (!foldableToken(rounds[index], index)) continue; // 工作集地板 / keepRounds 下限 / 不可折 ⇒ 保留
+    if (!foldableToken(rounds[index], index)) continue; // 工作集地板 / keepRounds 下限 ⇒ 保留
     foldedSet.add(index);
     afterBase -= roundTokens[index];
   }

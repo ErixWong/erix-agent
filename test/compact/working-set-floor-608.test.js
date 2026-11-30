@@ -34,7 +34,6 @@ import {
   workingSetTokens,
 } from "../../src/compact/helpers.js";
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
-import { renderContinuityBlock } from "../../src/loop/continuity-block.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { estimateMessageTokens, estimateTokens } from "../../src/tokens.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
@@ -164,17 +163,8 @@ test("#608-1b 进度保证：没有更老的轮次可折时照旧折最老那一
   const result = selectFoldedRounds(rounds, 0, WORKING_SET_RECENT_ROUNDS);
   assert.deepEqual(result.foldedIndexes, [0], "地板挡住全部可折轮次 ⇒ 进度保证折最老的一轮");
   assert.equal(result.retained.length, 1, "不是「一次都不折」：另一轮留下");
-  // 与 #589 的分工：连续性块所在轮不是「被地板挡住」，是**不可折** ⇒ 进度保证也不碰它。
-  const blockText = renderContinuityBlock({
-    sections: { contract: ["goal: #608"], unfinished: ["u1: 未完成"], evidence: ["verified: none"] },
-    version: 1,
-  }).text;
-  const blockOnly = [{ messages: [{ role: "user", content: [{ type: "text", text: blockText }] }] }];
-  assert.deepEqual(
-    selectFoldedRounds(blockOnly, 0, WORKING_SET_RECENT_ROUNDS).foldedIndexes,
-    [],
-    "整轮只有引擎注入的续接块 ⇒ 进度保证也不许折（那是 #589 的红线）",
-  );
+  // （旧版这里还有一格「带续接块的那一轮不可折，进度保证也不碰它」——#589 随会话续接整包退役，
+  // 那个「不可折」的例外已不存在：今天进度保证只看 keepRounds 硬下限。）
 });
 
 test("#608-1c 工作集度量与建议预算：同一把估算尺子，1.5 倍向上取整到 1k", () => {
@@ -275,19 +265,25 @@ test("#612-1a 默认（不传任何相关选项）⇒ 引擎下发给策略的�
 });
 
 test("#612-1b 默认关 ⇒ selectFoldedRounds 与 #608 之前的 3 参调用逐字一致（folded / retained / foldedIndexes 全对拍）", () => {
-  const blockText = renderContinuityBlock({
-    sections: { contract: ["goal: #612"], unfinished: ["u1: 未完成"], evidence: ["verified: none"] },
-    version: 1,
-  }).text;
+  // issue #568/#589/#598/#640 退役后：引擎不再注入续接块。这里故意放一段**旧续接块形状的普通
+  // user 文本轮**（marker 只是普通字面量，没有任何代码认它）：它仍然不带 `tool_result`，
+  // 因此天然不在可折集里——「跳选」这个特权随 #589 一起消失。
+  const legacyBlockLikeText = [
+    "<engine_context>",
+    "## 当前合同", "goal: #612",
+    "## 未完成下一步", "u1: 未完成",
+    "## 已验证事实", "verified: none",
+    "</engine_context>",
+  ].join("\n");
   const shapes = [
     // 四轮工具结果（#608-1a 的夹具）
     [{ messages: toolRound(1) }, { messages: toolRound(2) },
       { messages: toolRound(3) }, { messages: toolRound(4) }],
     // 两轮工具结果（#608-1b 的夹具）
     [{ messages: toolRound(1) }, { messages: toolRound(2) }],
-    // 混入无 tool_result 的纯正文轮 + 引擎续接块轮
+    // 混入无 tool_result 的纯正文轮 + 一段旧续接块形状的普通 user 文本轮（#589 随 continuity 退役）
     [{ messages: toolRound(1) }, { messages: [{ role: "assistant", content: [{ type: "text", text: "想" }] }] },
-      { messages: [{ role: "user", content: [{ type: "text", text: blockText }] }] },
+      { messages: [{ role: "user", content: [{ type: "text", text: legacyBlockLikeText }] }] },
       { messages: toolRound(2) }],
   ];
   for (const rounds of shapes) {

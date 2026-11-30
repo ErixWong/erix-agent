@@ -48,23 +48,6 @@ import {
   buildToolExecutedRecoveryRow,
   buildUnledgeredToolResultRecoveryRow,
 } from "../store/recovery-rows.js";
-// issue #568：会话续接块（受预算约束 / 请求尾部 / 计入本地估算 / 骨架三段不降采样）。
-// issue #598：同一个模块的末尾一段是**默认写者**（指令 / 解析 / store / 派生的 project-key）。
-// 渲染与预算只属上面那四个导出，本单一个字节的渲染逻辑都没动。
-import {
-  HANDOFF_FALLBACK_INSTRUCTION,
-  HANDOFF_FALLBACK_TAIL_CHARS,
-  HANDOFF_INSTRUCTION,
-  HANDOFF_UNKNOWN,
-  createFileContinuityStore,
-  handoffSectionsText,
-  normalizeContinuityWriteMode,
-  normalizeContinuityProvided,
-  parseHandoff,
-  positionContinuityBlock,
-  renderContinuityBlock,
-  upsertContinuityInMessages,
-} from "./continuity-block.js";
 import {
   decideRoundAction,
   decideWithEvaluation,
@@ -504,7 +487,7 @@ function mergeFoldedRoundRanges(first, second) {
  * "the additive table is a subset of the union" does not imply "the emitters are a subset".
  *
  * @typedef {object} LoopEvent
- * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"compaction_strategy_fallback"|"board_rejected"|"continuity_injection_skipped"|"continuity_written"|"continuity_write_failed"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
+ * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"compaction_strategy_fallback"|"board_rejected"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
  * @property {number} [round]
  * @property {string[]} [fields] issue #261127-17（additive）：`resume_input_dropped` 专用——这次续跑
  *   被丢掉的调用方输入字段名（`initialUserMessage` / `initialMessages`）。续跑只认账本，这些字段本来
@@ -559,16 +542,13 @@ function mergeFoldedRoundRanges(first, second) {
  * @property {string} [stopReason] Canonical provider stop reason.
  * @property {{lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number}} [runStateInject] issue #872（additive）：`round_end` 专用——本轮**真的**发生了 run-state 注入时出现；**缺席 = 没注入**（绝不写 `false`，与 `finalTextFallback` / `finalTextShape` 同口径），其余事件不写该键。子键：`lowBudget` = 本轮是否处于低预算门（`remainingRounds <= 2`）；`request` = 是否走通道 B（请求视图尾部追加）；`persist` = 是否走通道 A（持久挂到摘要块）；`remainingRounds` = 当时的剩余轮数；`injections` = 本轮注入次数（同一轮内二次注入被 `mergeRoundRunStateInject` 合并后为 2，见 src/loop/round-run-state-inject.js）。
  * @property {"accept"|"skip"|"revise"|"degraded"|"error"} [action]
- * @property {string} [reason] `continuity_injection_skipped`（issue #595）、`compaction_deferred`
- *   与 `user_turn_guard_unrecoverable`（issue #296，取值 `"empty_view"` / `"no_user_turn"` /
- *   `"invalid_view"`，逐字取自 `unrecoverableReason`，`src/loop/request-user-view.js`）共用这个字段；
- *   `continuity_injection_skipped` 的取值只有两个（逐字取自发射处 `recordContinuitySkip`）：
- *   `"pending_tool_use"`（请求尾部挂着未结清的 `tool_use`，此刻插入会破坏
- *   `tool_use`/`tool_result` 配对）与 `"empty"`（`upsertContinuityInMessages` 的防御分支：
- *   渲染正文为空串或 messages 不是数组，今天的渲染器不产出空正文，所以结构上可达、实际不触发）。
- *   载荷与 `compaction_deferred` 同形：`{ type, runId?, parentRunId?, round, reason, detail }`
- *   （`parentRunId` 是 issue #617 的加法字段）。**不注入 ≠ 错误**：事件只记账，
- *   run 的终局、轮数与消息流都不因它改变。
+ * @property {string} [reason] `compaction_deferred` 与 `user_turn_guard_unrecoverable`（issue #296，
+ *   取值 `"empty_view"` / `"no_user_turn"` / `"invalid_view"`，逐字取自 `unrecoverableReason`，
+ *   `src/loop/request-user-view.js`）共用这个字段。载荷形状：
+ *   `{ type, runId?, parentRunId?, round, reason, detail }`（`parentRunId` 是 issue #617 的加法字段）。
+ *   **记一笔 ≠ 失败**：这类事件只记账，run 的终局、轮数与消息流都不因它改变。
+ *   （issue #595 点名的「续接注入跳过」事件曾与这两家共用本字段、另有两枚闭集取值；那一整套
+ *   会话续接功能退役后该事件不在事件清单里，那两枚取值也不存在了。）
  *   issue #730（additive）：`resume_journal_skipped` 也用这个字段说清**哪一种放弃**，闭集五个取值
  *   （逐字取自发射处；中英两份契约「中段补桩的放弃路径」那张表与它双向对账，守卫是
  *   `test/loop-resume-abandon-signals-730.test.js`）：`crash_round_assistant_not_in_ledger`（#424）、
@@ -652,7 +632,6 @@ function mergeFoldedRoundRanges(first, second) {
  *     metadata?: {expert?: any, user?: any, task?: any, requestId?: string, toolContext?: object,
  *       model?: {contextWindowTokens?: number, maxOutputTokens?: number},
  *       modelMetadata?: {contextWindowTokens?: number, maxOutputTokens?: number}},
- *     continuity?: {handoff?: "off"|"prompt"|"prompt-and-fallback"}, // issue #598: 续接块默认写者的开关（默认 "off" = 零行为变更；没有顶层扁平别名）
  *   },
  *   capabilities?: { // issue #498 (S4a / S4b / S4c): the capability container. Three groups: `hooks` (17 host callbacks + 2 polymorphic knobs), `checks` (deliverables checks), `ports` (infrastructure / strategy implementations).
  *     hooks?: {onEvent?: (event: LoopEvent) => void, onObserverError?: (error: Error, context: {channel: string, runId?: string, type?: string, round?: number, toolName?: string, method?: string}) => void,
@@ -666,7 +645,6 @@ function mergeFoldedRoundRanges(first, second) {
  *       onReflection?: (info: {round: number, decision: object, extendedTo: number}) => void,
  *       onBeforeFold?: (payload: object) => void|Promise<void>, onAfterFold?: (payload: object) => void|Promise<void>,
  *       stubFor?: (message: object) => string|Promise<string|undefined>, // per-message fold stub text
- *       continuityProvider?: (payload: {runId?: string, state: object, previous?: object}) => {text: string, version?: number}|Promise<{text: string, version?: number}>, // issue #568: session continuity block content source (sectioned by [contract] / [unfinished] / [evidence]; nested-slot leaf, no flat alias)
  *       recoveryHint?: (context: object) => string|Promise<string>}, // function form of the polymorphic knob
  *     checks?: {deliverables?: {name: string, check: (facts: object) => any}[]},
  *     ports?: {sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<void>,
@@ -943,31 +921,12 @@ export async function runToolLoop(options) {
   // same direction `config.*` wins over the flat key).
   const capabilityPorts = capabilitySlots?.ports ?? {};
   const capabilityHooks = capabilitySlots?.hooks ?? {};
-  // issue #568: the session continuity block's content source. It is a **nested-slot** capability
-  // leaf (`capabilities.hooks.continuityProvider`, registered in `CAPABILITY_SLOT_DESTINATIONS`
-  // with the `context` shell), so it arrives on the `slots` side channel — no top-level flat alias
-  // was invented for it (0.28 的方向：回调收 `capabilities.hooks.*`).
-  const continuityProvider = capabilityHooks.continuityProvider;
-  // issue #753 C1: the host-steer turn hook. Same shape of arrival as the one above (a **nested-slot**
-  // capability leaf, `capabilities.hooks.nextUserTurn`, no top-level flat alias), but a different
-  // family: this one's **return value becomes a message the model reads**. Consumer:
-  // `injectHostSteerTurn` below, called once per round at the round boundary.
+  // issue #753 C1: the host-steer turn hook. A **nested-slot** capability leaf
+  // (`capabilities.hooks.nextUserTurn`, registered in `CAPABILITY_SLOT_DESTINATIONS` with the
+  // `reflection` shell, no top-level flat alias): unlike the observer hooks **its return value
+  // becomes a message the model reads**. Consumer: `injectHostSteerTurn` below, called once per
+  // round at the round boundary.
   const nextUserTurnHook = capabilityHooks.nextUserTurn;
-  // issue #598 —— 续接块**默认写者**的开关（`config.continuity.handoff`，默认 `"off"`）。
-  // 它是 init 叶、没有顶层扁平别名（S3 之后的形状），展开相把它写回 `effectiveOptions.handoff`。
-  // ⚠ 叶名是名词 `handoff`（交接块），不是动词 `write`：后者会让退役拼写扫描器把文档里每一句
-  // "write" 都算成命中（见 `src/loop/config-namespace.js` 里 schema 那条注释）。
-  // `off` 是**红线**：指令不注入、store 不读不写、请求逐字回到今天（判据 1 的对拍）。
-  // 非法值在 intake 就被 `CONFIG_LEAF_VALUE_RULES["continuity.handoff"]` 拒掉；读侧只回答
-  // 「算不算开着」，于是没写 / 写了个别的字符串一律落到默认的 `off`（不把非法值当半个开关）。
-  // 变量名保留 `continuityWriteMode`：它描述的是**写者**的三档模式，不是叶名。
-  const continuityWriteMode = normalizeContinuityWriteMode(effectiveOptions.handoff);
-  // issue #568: the block's **own** token budget (`config.folding.context.continuityMaxTokens`,
-  // default `CONTINUITY_DEFAULT_MAX_TOKENS` = 1200, an **experimental** value). It is deliberately
-  // separate from `context.budgetTokens`: the fold budget answers "when to fold", this one answers
-  // "how big may the continuity block be". `renderContinuityBlock` normalizes an illegal value back
-  // to the default instead of throwing (the #554 discipline for this free-form shell).
-  const continuityMaxTokens = context?.continuityMaxTokens;
   // The five capability hooks whose legacy home is a `context` sub-key (not `onReflection`, which
   // lives in the `reflection` shell). Resolved once so the two consumers below cannot drift:
   // `resolveCompactionStrategy` (name-form strategies read `recoveryHint` / `stubFor`) and
@@ -3051,12 +3010,6 @@ export async function runToolLoop(options) {
     mainSystem,
     tools: providerTools,
     signal,
-    // issue #598：请求尾部的**交接指令**（`off` ⇒ `undefined`，请求逐字回到今天）。
-    // 它只活在**请求视图**里（`src/loop/provider-runner.js` 追加到尾部），**不进 `messages`**：
-    // 进历史会让它每轮长一条，还会污染 transcript / 折叠账。
-    get requestTailInstruction() {
-      return continuityWriteMode === "off" ? undefined : HANDOFF_INSTRUCTION;
-    },
     maxTokens,
     temperature,
     topP,
@@ -3132,8 +3085,8 @@ export async function runToolLoop(options) {
     // 为什么是**事件**而不是终局字段：终局形状是公开面，加键要么是 breaking（宿主照旧写死
     // 字段的会错），要么得造一个「成功 run 也带一个永远为空的字段」；而事件是纯加法——不认识的
     // 类型宿主本来就忽略。事件在**请求发出之前**就到，宿主能把随后的 400 归到它身上。
-    // 形状对齐 `continuity_injection_skipped`（#568）：`{ type, runId?, parentRunId?, round,
-    // channel, reason, detail }`，`detail` 首句是固定原文，宿主可直接断言。
+    // 形状对齐同一族的「记账不改变终局」事件（如 `compaction_deferred`）：`{ type, runId?,
+    // parentRunId?, round, channel, reason, detail }`，`detail` 首句是固定原文，宿主可直接断言。
     recordUserTurnUnrecoverable: ({ round, channel, reason }) => {
       emitEvent({
         type: "user_turn_guard_unrecoverable",
@@ -3215,9 +3168,8 @@ export async function runToolLoop(options) {
   // （`usage`）；语义逐字相同：活引用、可写（`usage` 仍只读：ESM 严格模式下对它整体赋值抛
   // `TypeError`，而它的**内容**必须可改——provider-runner 用 `ctx.usage.input_tokens = …` 原地
   // 累加与回滚）。
-  // 三枚**不是**状态格子的访问器留在字面量里，不在清单里：`messages`（正文 §4 第 5 步整组迁）、
-  // `toolResultFold`（§3 的计算型 getter，实现必须留在本文件）与 `requestTailInstruction`
-  // （`continuityWriteMode` 的派生值，没有存储）。
+  // 两枚**不是**状态格子的访问器留在字面量里，不在清单里：`messages`（正文 §4 第 5 步整组迁）与
+  // `toolResultFold`（§3 的计算型 getter，实现必须留在本文件）。
   //
   // ⚠ 挂回 ctx 一律走 `getOwnPropertyDescriptors`（搬**描述符**：get/set 闭包原样搬过去 ⇒ 仍是活引用）；
   // `Object.assign` / `{ ...view }` 会**调用** getter 把值快照下来。本 ctx 上两种姿势**无可观察差别**
@@ -3786,279 +3738,6 @@ export async function runToolLoop(options) {
     return runLoopState.currentRunState;
   };
 
-  // issue #568 —— 会话续接块的 run 作用域状态与两个入口（`refreshContinuity` = 内容刷新；
-  // `placeContinuity` = 只定位、不刷新）。
-  //
-  // 刷新时机（判据 1 与「无折叠 ⇒ provider 0 次调用」的洞）：
-  //   · **run 启动一次**（主循环之前，与 `refreshRunState()` 同相）——新 run 的**首条请求**即见最新状态，
-  //     不依赖「发生过折叠」这个前提；
-  //   · **每次折叠后一次**（`compactBeforeRound` 的折叠分支末尾）。
-  // 其余轮次只把已有块挪回尾部（`placeContinuity`），不调用宿主 provider——续接块是「内容面」，
-  // 不是每轮重算的计数器。
-  const continuityState = {
-    /** provider 上一次返回的原始对象（下一轮作为 `previous` 递回去） */
-    provided: /** @type {any} */ (undefined),
-    /** 最近一次渲染出来的块正文（`undefined` = 还没渲染过 / provider 没配） */
-    rendered: /** @type {string|undefined} */ (undefined),
-  };
-
-  // ── issue #598 —— 续接块的**默认写者**（引擎侧）─────────────────────────────────────────────
-  //
-  // 三条分工（与 #568 的渲染面严格分开，本单不改渲染 / 预算 / 骨架）：
-  //   1. **写**：请求尾部注入一小段指令（`HANDOFF_INSTRUCTION`），模型在**同一次响应**里顺手写
-  //      `<handoff>`——零额外请求。`off` 时指令逐字不出现（红线）。
-  //   2. **解析 + 存**：收尾时只从 marker 里取三段（`parseHandoff`），原文照抄落盘；缺段 / 缺整块
-  //      ⇒ 该段 `unknown`（**绝不**代写、绝不用机械文本冒充语义）。
-  //   3. **召回**：默认 provider = 读 store → 格式化成 `[contract]/[unfinished]/[evidence]` 段文本
-  //      → 交给 #568 的 `renderContinuityBlock`。宿主显式给了 `capabilities.hooks.continuityProvider`
-  //      ⇒ **override 生效**（默认写者让位；写不写仍由开关决定，默认仍写）。
-  //
-  // `ERIX_CONTINUITY_DIR` 与 `src/tools/notes.js` 的 `ERIX_NOTES_DIR` 同一条纪律：库层默认目录
-  // 必须可注入，否则测试会写真实 `~/.erix`（仓库测试隔离规则）。
-  /** 默认写者读回来的那一份记录（`undefined` = 开关关着 / 没有记录 / 读失败）。 */
-  let storedHandoff = /** @type {any} */ (undefined);
-  /** 引擎自带的默认 provider（只在「开关开着 + 宿主没给 override + 真读到了记录」时才存在）。 */
-  let engineContinuityProvider = /** @type {(() => {text: string, version?: number})|undefined} */ (undefined);
-  /** 本 run 的续接 store（`off` 时为 `undefined`：连路径都不算）。 */
-  let continuityStore = /** @type {ReturnType<typeof createFileContinuityStore>|undefined} */ (undefined);
-  /** 兜底那一次补调用是否已经跑过（`prompt-and-fallback` 下**恰好一次**，判据 5）。 */
-  let handoffFallbackUsed = false;
-
-  /** 本次 run 的 store（懒建：`off` 时一个对象都不创建）。 */
-  const continuityStoreForRun = () => {
-    if (continuityStore === undefined) continuityStore = createFileContinuityStore({ cwd });
-    return continuityStore;
-  };
-
-  /**
-   * run 启动时读一次 store，并把默认 provider 装好。
-   *
-   * 读失败 / 没有记录 ⇒ 什么都不装（首条请求里就没有块）——「没拿到」与「拿到了 `unknown`」
-   * 是两件事：前者是本 run 无召回，后者是上一份交接确实什么都没写（那种记录会渲染成 `unknown`）。
-   */
-  const loadStoredHandoff = async () => {
-    if (continuityWriteMode === "off") return undefined;
-    try {
-      storedHandoff = await continuityStoreForRun().read();
-    } catch (error) {
-      storedHandoff = undefined;
-      emitEvent({
-        type: "continuity_write_failed",
-        ...(runId === undefined ? {} : { runId }),
-        ...(parentRunId === undefined ? {} : { parentRunId }),
-        phase: "read",
-        detail: String(/** @type {any} */ (error)?.message ?? error).slice(0, 120),
-      });
-    }
-    if (storedHandoff !== undefined) {
-      const record = storedHandoff;
-      engineContinuityProvider = () => ({ text: handoffSectionsText(record.sections), version: record.version });
-    }
-    return storedHandoff;
-  };
-
-  /**
-   * 实际生效的 provider：宿主 override 赢，否则引擎默认（没记录时就是 `undefined` ⇒ 不注入）。
-   *
-   * @returns {((payload: any) => any)|undefined}
-   */
-  const effectiveContinuityProvider = () => (
-    typeof continuityProvider === "function" ? continuityProvider : engineContinuityProvider
-  );
-
-  /**
-   * 收尾时解析模型输出（只认 marker）——候选文本按「先终稿、后原始末轮正文」的顺序试。
-   *
-   * 为什么两个候选：`wrapup` 开着时终稿是 JSON 里的 `output`（模型可能把块写在 `output` 里），
-   * 而原始末轮正文包含 JSON 之前的全部字节（模型也可能把块写在 JSON 外面）。两处都看，取第一个
-   * **真带 marker** 的；都没有 ⇒ `found: false`（三段 `unknown`）。
-   *
-   * @returns {{found: boolean, sections: {contract: string, unfinished: string, evidence: string}}}
-   */
-  const parseHandoffFromRun = () => {
-    const candidates = [runLoopState.finalText, textFromBlocks(blocksFor(lastAssistantContent))];
-    let parsed = parseHandoff("");
-    for (const candidate of candidates) {
-      const attempt = parseHandoff(candidate);
-      if (attempt.found) return attempt;
-      parsed = attempt;
-    }
-    return parsed;
-  };
-
-  /**
-   * 兜底（`prompt-and-fallback`）：补**一次**有界调用，要求只输出 `<handoff>`。
-   *
-   * 输入有界：终稿尾部 `HANDOFF_FALLBACK_TAIL_CHARS` 个字符 + 上一份交接（同样夹断）。失败 / 超时 /
-   * 仍缺失 ⇒ `undefined`（调用方写 `unknown`）——**run 不失败、不重试**（判据 5 与判据 3）。
-   *
-   * @returns {Promise<{found: boolean, sections: {contract: string, unfinished: string, evidence: string}}|undefined>}
-   */
-  const requestHandoffFallback = async () => {
-    if (handoffFallbackUsed) return undefined;
-    handoffFallbackUsed = true;
-    const tail = String(runLoopState.finalText ?? "").slice(-HANDOFF_FALLBACK_TAIL_CHARS);
-    const previous = storedHandoff === undefined
-      ? ""
-      : handoffSectionsText(storedHandoff.sections).slice(0, HANDOFF_FALLBACK_TAIL_CHARS);
-    const prompt = [
-      HANDOFF_FALLBACK_INSTRUCTION,
-      "",
-      "## 上一份交接（只作参考，不要照抄）",
-      previous === "" ? HANDOFF_UNKNOWN : previous,
-      "",
-      "## 本次收尾正文（尾部）",
-      tail === "" ? HANDOFF_UNKNOWN : tail,
-    ].join("\n");
-    try {
-      const response = await awaitWithAbort(provider.chat({
-        messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
-        tools: [],
-        signal,
-      }));
-      addUsage(response, undefined, { account: "engine" });
-      return parseHandoff(textFromBlocks(blocksFor(response?.content)));
-    } catch (error) {
-      // 中止 / 网络 / provider 抛错：兜底本身不成立 ⇒ 落 `unknown`，run 照常收尾。
-      emitEvent({
-        type: "continuity_write_failed",
-        ...(runId === undefined ? {} : { runId }),
-        ...(parentRunId === undefined ? {} : { parentRunId }),
-        phase: "fallback",
-        detail: String(/** @type {any} */ (error)?.message ?? error).slice(0, 120),
-      });
-      return undefined;
-    }
-  };
-
-  /**
-   * 收尾写者：解析 →（可选）兜底 → 落盘。**只在 `finish()` 那一条终路上跑**（失败 / 中止不跑）。
-   *
-   * 三条纪律：
-   *   · `off` ⇒ 立刻返回（零行为变更，判据 1）；
-   *   · **引擎只搬运不背书**：段内容原样进 store，`verification` 一个字节都不碰（判据 4）；
-   *   · 落盘失败 / 兜底失败 ⇒ 记一条 `continuity_write_failed` 事件，**run 不失败**（判据 3）。
-   *
-   * @returns {Promise<{status: string, source: string, sections?: object}|undefined>}
-   */
-  const persistHandoff = async () => {
-    if (continuityWriteMode === "off") return undefined;
-    let parsed = parseHandoffFromRun();
-    let source = parsed.found ? "model" : HANDOFF_UNKNOWN;
-    if (!parsed.found && continuityWriteMode === "prompt-and-fallback") {
-      const fallback = await requestHandoffFallback();
-      if (fallback !== undefined) {
-        parsed = fallback;
-        source = fallback.found ? "fallback" : HANDOFF_UNKNOWN;
-      }
-    }
-    try {
-      const record = await continuityStoreForRun().write({ source, sections: parsed.sections });
-      // 事件只报**事实**（写了没有、来源是谁），不搬正文：段内容可能很长，而它已经在 store 里了。
-      emitEvent({
-        type: "continuity_written",
-        ...(runId === undefined ? {} : { runId }),
-        ...(parentRunId === undefined ? {} : { parentRunId }),
-        round: runLoopState.rounds,
-        mode: continuityWriteMode,
-        source,
-        path: continuityStoreForRun().path,
-      });
-      return { status: "written", source, sections: record?.sections };
-    } catch (error) {
-      emitEvent({
-        type: "continuity_write_failed",
-        ...(runId === undefined ? {} : { runId }),
-        ...(parentRunId === undefined ? {} : { parentRunId }),
-        phase: "write",
-        detail: String(/** @type {any} */ (error)?.message ?? error).slice(0, 120),
-      });
-      return { status: "write_failed", source, sections: parsed.sections };
-    }
-  };
-
-  /**
-   * 「本轮为什么没注入」的唯一记账口（硬约束：不许静默跳过）。
-   *
-   * 出口是既有的观察者通道 `onEvent`（新事件类型 `continuity_injection_skipped`，纯加法）：
-   * 宿主能断言到 `{round, reason}`，而不是自己从消息流里猜。
-   */
-  const recordContinuitySkip = ({ round, reason }) => {
-    emitEvent({
-      type: "continuity_injection_skipped",
-      ...(runId === undefined ? {} : { runId }),
-      ...(parentRunId === undefined ? {} : { parentRunId }),
-      round,
-      reason,
-      detail: reason === "pending_tool_use"
-        ? "the request tail is an assistant tool_use without its tool_result; the continuity block"
-          + " was not injected this round (inserting it there would break the tool_use/tool_result"
-          + " pairing and invalidate the whole history)"
-        : `continuity block was not injected: ${reason}`,
-    });
-  };
-
-  /**
-   * 刷新续接块（调用 provider + 渲染 + 就地替换/挪到尾部）。
-   *
-   * **provider 没配 ⇒ 一个字节都不发生**（`undefined` 是「关掉」，不是「缺失」）：不调用、不注入、
-   * 不改消息流——这就是判据 4「关掉 provider ⇒ 行为逐字回到今天」的那条腿。
-   * provider 配了但返回空 / 抛错 ⇒ 渲染 `unknown`（缺失即 unknown，不拿机械文本冒充语义）。
-   *
-   * issue #598：`provider` 在这里取的是**实际生效**的那一个——宿主 override 赢，否则是默认写者的
-   * 召回实现（读 store → 格式化）。两者都没有（开关 `off` / 没有记录）⇒ 仍然是「一个字节都不发生」。
-   *
-   * @param {{round?: number}} [options]
-   */
-  const refreshContinuity = async ({ round } = {}) => {
-    const providerForContinuity = effectiveContinuityProvider();
-    if (typeof providerForContinuity !== "function") return undefined;
-    let provided;
-    let failure;
-    try {
-      provided = await providerForContinuity({
-        runId,
-        state: runLoopState.currentRunState,
-        previous: continuityState.provided,
-      });
-    } catch (error) {
-      failure = error;
-    }
-    if (failure === undefined) continuityState.provided = provided;
-    const normalized = normalizeContinuityProvided(provided, {
-      status: failure === undefined ? undefined : "error",
-    });
-    const rendered = renderContinuityBlock({
-      sections: normalized.sections,
-      version: normalized.version,
-      status: normalized.status,
-      maxTokens: continuityMaxTokens,
-    });
-    continuityState.rendered = rendered.text;
-    const applied = upsertContinuityInMessages(messages, rendered.text);
-    messages = applied.messages;
-    if (!applied.injected) recordContinuitySkip({ round, reason: applied.reason });
-    return { ...applied, rendered, status: normalized.status };
-  };
-
-  /**
-   * 只定位：把已有的块挪回请求尾部（内容不重算、provider 不再调用）。
-   *
-   * 为什么每轮都要挪：块必须停在尾部。留在原地（run 启动时它是第 2 条）等于「改一次就让其后
-   * 整段历史的前缀复用作废」；停在尾部时只失效「上一次请求之后新长出来的那几条」。
-   *
-   * @param {{round?: number}} [options]
-   */
-  const placeContinuity = ({ round } = {}) => {
-    if (continuityState.rendered === undefined) return undefined;
-    const placed = positionContinuityBlock(messages);
-    messages = placed.messages;
-    if (!placed.moved && placed.reason === "pending_tool_use") {
-      recordContinuitySkip({ round, reason: placed.reason });
-    }
-    return placed;
-  };
-
   // issue #394：强制收尾那一路的**入账口**（`forceFinalIfNeeded` 结清尾部悬空 `tool_use` 时用）。
   // 为什么是回调而不是在 `src/loop/termination.js` 里写一份：那个模块不持有 store、不碰 persist
   // （journal 写入一直是 orchestrator 的职责面），结清动作的**入账口径**必须与这里同一份。
@@ -4074,9 +3753,6 @@ export async function runToolLoop(options) {
   const terminationContext = {
     finalGuard,
     finalGuardTimeout,
-    // issue #598：终路写者（解析 `<handoff>` →（可选）兜底一次 → 落盘）。
-    // `finish()` 在 `makeResult` 之前调它；`off` 时它立刻返回，所以默认路径一个字节都不变。
-    finalizeHandoff: persistHandoff,
     // issue #386 切片 2：已规范化的判据清单（`undefined` = 未声明 ⇒ 引擎侧一条分支都不走）。
     deliverables: resolvedDeliverables,
     toolSignal,
@@ -5505,17 +5181,6 @@ export async function runToolLoop(options) {
         ...(foldedArchive?.meta === undefined ? {} : { foldArchive: foldedArchive.meta }),
       }, round);
     }
-    // issue #568：**每次折叠后刷新**续接块（这是「无折叠 ⇒ provider 0 次调用」那个洞的另一半）。
-    // 位置在折叠写回 `messages` 之后、`foldedStateChanged` 之前：provider 看到的 `state` 是折叠后的
-    // 那一份，渲染出来的块也直接落在折叠后的消息流尾部。
-    // `estimatedTokens`（本函数开头那次 `estimateMessageTokens(messages)`）**已经看得见这块**：
-    // 块是 `messages` 里的一条真消息，不是 `mainSystem` 的附加文本——所以本地估算不会漏账
-    // （判据 3 就是给「把块塞进 `mainSystem`」那种写法设的闸门）。
-    if (strategyRequestsCompaction || overBudget) {
-      await refreshContinuity({ round });
-    }
-    // 其余轮次只把已有块挪回尾部（内容不重算、provider 不再调用），保证它停在**请求尾部**。
-    placeContinuity({ round });
     const foldedStateChanged = foldedRounds > 0
       || foldedRoundRange !== undefined
       || navigationRecord !== undefined;
@@ -5868,13 +5533,6 @@ export async function runToolLoop(options) {
 
   try {
     await refreshRunState();
-    // issue #598：**召回**——run 启动读一次 store（读失败 / 没有记录 ⇒ 不装默认 provider，首条请求无块）。
-    // 放在 `refreshContinuity` 之前：默认 provider 必须在本 run 第一次刷新时就已经存在。
-    await loadStoredHandoff();
-    // issue #568：**run 启动一次**刷新续接块——新 run 的**首条请求**即见最新状态，不依赖「发生过折叠」
-    // 这个前提（今天的 semantic 槽位就是死在那个前提上：无折叠 ⇒ provider 0 次调用）。
-    // 放在 `refreshRunState()` 之后：provider 的 `state` 入参拿到的就是本次 run 的第一份确定性状态。
-    await refreshContinuity({ round: 0 });
     // resume 后注入旗标按本次 run 重置；后续 TTL 折叠/低预算会重新注入请求视图，
     // 无需把 run-state 写入持久 transcript。
     runLoopState.ttlInjectArmed = false;

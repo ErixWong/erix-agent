@@ -609,7 +609,7 @@ unknown runToolLoop option: "context" (its canonical home is config.folding.cont
   `finalGuard` 与 `deliverables`。把它们写进 `config`（顶层或组内）⇒ 启动即抛并点名该键；有
   新家的还会点出新家（`capabilities.hooks.<name>` / `capabilities.checks.<leaf>`），错误带着与
   其他闸口相同的 `via` 标签（`"direct"` / `"assembly"`）。
-  只以**能力面槽位**存在的 11 个叶子（issue #498 S4c 起了头九个，issue #568 加了 `hooks.continuityProvider`、issue #753 C1 加了 `hooks.nextUserTurn`）不在这份名单里，因为它们根本不是顶层选项：
+  只以**能力面槽位**存在的 9 个叶子（issue #498 S4c 起了头八个，issue #753 C1 加了 `hooks.nextUserTurn`；`hooks.continuityProvider` 随会话续接整包退役，issue #568/#589/#598/#640）不在这份名单里，因为它们根本不是顶层选项：
   把 `sleepImpl` / `onBeforeFold` / … 写在 `config` 顶层、或写高一层（`config.timing.sleepImpl`、
   `config.folding.onBeforeFold`）回的是 `unknown config.<group> option: … (… belongs to
   capabilities.<group>.<leaf>)`；写在它真正的嵌套老住处（`config.timing.retry.sleepImpl`）撞的是
@@ -1282,7 +1282,7 @@ capabilities.hooks.onReflection`），而写在 `capabilities.hooks.onReflection
 `capabilities.ports` 装引擎会解引用/调用的基础设施与策略实现。
 **18 个**宿主回调——`onEvent`、`onObserverError`、`onPersistenceError`、`onRound`、`onJudge`、
 `onToolResult`、`onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage`、`onFoldSummary`、
-`finalGuard`、`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、`continuityProvider`、
+`finalGuard`、`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、
 `nextUserTurn`——逐个写在
 `CAPABILITY_HOOK_NAMES`（`src/loop/capabilities-namespace.js`）里，分组表
 `CAPABILITIES_NAMESPACE_SCHEMA`（`src/loop/capabilities-namespace.js`）是它唯一手写的来源：别名表
@@ -1292,7 +1292,7 @@ capabilities.hooks.onReflection`），而写在 `capabilities.hooks.onReflection
 
 | 命名空间 | 成员 |
 | --- | --- |
-| `capabilities.hooks` | 19 个成员 —— **18 个回调**（下方逐个列出）**加一个形态多态旋钮** `recoveryHint`（函数形态在这里、数据形态留在 `config.folding.context`）；issue #898 退役了这对旋钮里的另一个 `protectedMessage`：`onEvent`、`onObserverError`、`onPersistenceError`、`onRound`、`onJudge`、`onToolResult`、`onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage`、`onFoldSummary`、`finalGuard`、`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、`continuityProvider`、`nextUserTurn`——外加这个形态多态旋钮的**函数形态**：`recoveryHint` |
+| `capabilities.hooks` | 18 个成员 —— **17 个回调**（下方逐个列出）**加一个形态多态旋钮** `recoveryHint`（函数形态在这里、数据形态留在 `config.folding.context`）；issue #898 退役了这对旋钮里的另一个 `protectedMessage`，会话续接退役（issue #568/#589/#598/#640）又去掉了 `continuityProvider`：`onEvent`、`onObserverError`、`onPersistenceError`、`onRound`、`onJudge`、`onToolResult`、`onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage`、`onFoldSummary`、`finalGuard`、`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、`nextUserTurn`——外加这个形态多态旋钮的**函数形态**：`recoveryHint` |
 | `capabilities.checks` | `deliverables`（每项 `{ name, check }`；`check` 是函数、`name` 是标签） |
 | `capabilities.ports` | `sleepImpl`、`judgeProvider`、`strategy`——见下面「`capabilities.ports`」那一节 |
 
@@ -1337,9 +1337,9 @@ capabilities.hooks.onReflection`），而写在 `capabilities.hooks.onReflection
   `capabilities: { ports: {} }` 照常通过校验、展开后一个键都不产生、不发 `config_override_conflict`、
   也不遮蔽任何扁平键：三组同一条口径，因为空对象被读成「没有」，不是「有但是空」。
   （`checks: { deliverables: [] }` 是同一件事往下一层：空数组 = 未声明。）
-- **10 个叶子没有扁平别名**（issue #498 S4c 登记了头八个：`ports.sleepImpl`、`ports.judgeProvider`、
+- **9 个叶子没有扁平别名**（issue #498 S4c 登记了头八个：`ports.sleepImpl`、`ports.judgeProvider`、
   `ports.strategy`、`hooks.onReflection`、`hooks.onBeforeFold`、`hooks.onAfterFold`、`hooks.stubFor`、
-  `hooks.recoveryHint`；issue #568 又加了 `hooks.continuityProvider`、issue #753 C1 加了 `hooks.nextUserTurn`；
+  `hooks.recoveryHint`；issue #753 C1 加了 `hooks.nextUserTurn`（`hooks.continuityProvider` 只在 #568 到会话续接退役之间存在过，现在又是未知键）；
   issue #898 退役了 `hooks.protectedMessage`——它曾是这里的成员，现在又变回未知键）——它们**从来不是顶层选项**，所以 0.28.0 给它们发明的是
   **容器成员位**，不是新的扁平键。去向登记在 `CAPABILITY_SLOT_DESTINATIONS`
   （`src/loop/capabilities-namespace.js`）里，展开走侧信道而不是写新的扁平键——这就是为什么顶层
@@ -3068,7 +3068,6 @@ judge 决策经 `onJudge` 交给宿主消费（CLI 把它们追加进 `judge.log
 | `compaction` 统计 | `onEvent`（`type: "compaction"`）与 `<runId>.state.json` 里的 `deterministic.compactionStats` 窗口 | 既有键-round-for-round 不动。**additive（issue #464 A）：** `strategyName` 只在引擎能如实说出时才出现——它写的是**真正执行了本次折叠**的那个策略（含库层兜底的 `"sliding-window"`），不是宿主配置项原文。忽略它的宿主看到的形状与从前逐字一致。**到底写哪一个名字（issue #657）：** 折叠入口有两个可能的执行者——宿主配置的那个策略，以及引擎自己的预算兜底（`sliding-window`，只折「折到够用」所需的最老几轮）。配置策略**折了 ≥1 轮** ⇒ 写**它**的名字（兜底随后又折了也一样）；配置策略**折 0 轮**、活是兜底干的 ⇒ 写**兜底实例**的名字（`"sliding-window"`）——它从不报一个一轮都没折过的策略。一次折叠窗口里谁都没折 ⇒ 整个 `strategyName` 键不出现。对引擎已知的层名，它与 `layers` 对得上：这个名字指向的 budget 相层必然 `triggered > 0`。宿主自带的策略对象没有对应层——`getCompactionLayerForStrategy` 只映射内置的策略名——所以它的折叠在 `layers` 上不留任何痕迹；这类名字的自证是同一格上的 `foldedRounds > 0` 加 `compacted === true`。 **additive（issue #469 ④）、取值域缩小（issue #661）：** `foldSummary` 记的是**真产出了摘要的那一折**的结果状态——`inputTruncated`、`droppedMessages`、`finishReason`、`inputTokens`、`outputTokens`、`priorSummaryTruncated`、`priorSummaryBytes`、`droppedRounds`、`attempts`、`reused`。其中 `attempts` / `inputTruncated` / `droppedMessages` / `droppedRounds` 由超窗重试那条路产生。`degradeKind` / `degradeReason` **名字留在形状里，但不再有降级语义**：自 #661 起摘要器失败是终局错误，能走到这条 stat 的折叠都没降级，树内也没有任何写点会产出这两个键（resume 出来的 0.30 之前的账本行仍可能带着它们）。`budgetExhausted` 本来只可能出现在失败那一支，所以它改成随异常走：`details.budgetExhausted`。与 `strategyName` 同口径：**无事实 ⇒ 无键**——这次折叠什么都没产出诊断信号时，形状逐字不变。摘要正文本身不进这里（它在 `record.foldedFacts` 上）。 **additive（issue #741）：** `foldArchive` 报的是**归档夹断**丢了什么 —— `{ droppedMessages, droppedBytes }`，信息量足够时再加 `capBytes` / `dedupedMessages`。这两个计数从 `buildFoldedRecordArchive` 第一天起就在算，但从来只到 `record.foldedPayloadMeta` 为止，于是「归档把原文丢了」在事件通道与 `<runId>.state.json` 上都是静默的。依旧是同一条纪律：什么都没丢 ⇒ 根本不带 `foldArchive` 键。 **additive（issue #930）：** `trigger` 说明**这次折叠是被什么触发的**；目前唯一写入的值是 `"context_window_exceeded"`（上游把上一个请求回成带超窗字样的 400/422，于是引擎强制折一发并重试一次）。缺席 = 普通的预算折叠。它是**审计**字段，不是可调项：静默自愈是不允许的，宿主必须能区分「这次折叠是被上游打回来才压的」与「这次是预算到了」。同一条纪律：没发生强制折叠 ⇒ 根本不带 `trigger` 键。 |
 | `compaction_strategy_fallback` 事件 | `onEvent`，一个 run 最多一条 | **additive（issue #464 A）。** `{ type: "compaction_strategy_fallback", round, detail }`，在**引擎自己**的 `sliding-window` 因为**策略通道这一轮没有请求折叠**而真正折了轮时发出：`shouldCompact` 判否、而 `overBudget` 成立，于是引擎把这一折交给了自己那层机械 `sliding-window`（上下文超窗自恢复会强制策略通道请求折叠，所以那条路径永远不发本事件）。旧的「没配策略」触发条件已由 #261127-12 删除（策略永不为空）。**另一个机械情形——策略折了、预算仍超、预算兜底又折——不发这个事件**：它由 `foldedFacts.degradeReason = "budget_fallback_mechanical"` 报告（`compaction.strategyName` 在这种情况下仍报**配的那个策略**——它只要折过轮就不换成机械名）。旧的「没配策略」触发点已由 #261127-12 删除，只剩这条预算兜底一支。issue #643 起这一发**只折够用的最老轮次**（不再把所有可折轮次一路清到 `keepRounds: 0`），并把**已经算好的**机械摘要 prepend 进 head，所以模型仍然看得见折了什么（issue #464 B）。形状对齐 `model_metadata_missing`（issue #182）：`detail` 首句是宿主可直接断言的固定原文，能解析出预算时再附上 `budgetTokens` / `estimatedTokens`。 |
 | `compaction_deferred` 事件 | `onEvent`，每推迟一发压缩一条 | **additive（issue #588）。** `{ type: "compaction_deferred", runId?, round, reason: "pending_tool_use", detail: string }`——续写（`max_tokens` continuation）循环里那一发压缩被跳过时发出，原因是请求尾部是一条 `tool_result` 还没回来的 assistant `tool_use`（`pendingTailToolUses` (`src/loop/pending-tool-result.js`)）。既不结清、也不放宽配对规则；下一轮开圈的压缩面对的就是跑完的轮。终止语义一个字没动。 |
-| `continuity_injection_skipped` 事件 | `onEvent`，续接块每有一轮没能落位发一条 | **additive（issue #568）。** `{ type: "continuity_injection_skipped", runId?, round, reason, detail: string }`——这一轮的请求里没有注入续接块（例如 `reason: "pending_tool_use"`：在那个位置插入会破坏 `tool_use`/`tool_result` 配对）。跳过是上报出来的，而不是拿机械文本顶上去。 |
 | `user_turn_guard_unrecoverable` 事件 | `onEvent`，每个退到守卫最后一格的请求视图一条（也就是每次 provider attempt 一条） | **additive（issue #296）。** `{ type: "user_turn_guard_unrecoverable", runId?, parentRunId?, round, channel: "chat" \| "chatStream", reason: "empty_view" \| "no_user_turn" \| "invalid_view", detail: string }`——请求视图的 user 轮不变量退完了所有退让格：`ensureUserTurnView` (`src/loop/request-user-view.js`) 在请求视图里找不到可用的 user 轮，**并且**未折叠的源视图里也没有可回补的 user 轮，于是这个请求**原样发出**——引擎既不伪造一条 user 轮，也不抛错。要求 user query 的上游会回 `400`；本事件在**那个请求发出之前**就到，因此它是「失败」与「原因」之间的 join 键（#296 之前这一格被滤掉，对外完全无痕）。`reason` 是子原因：`empty_view`（视图空了）、`no_user_turn`（非空但没有真 user 轮——纯 `tool_result` 载体不算）、`invalid_view`（有 user 轮但 `tool_use`/`tool_result` 配对非法）。`detail` 首句是宿主可直接断言的固定原文。另外两个守卫动作（`preserved_latest_user_turn` / `abandoned_fold`）照旧落进 `compactionStats.userTurnGuard`、永不发本事件；本事件**刻意不写进** `compactionStats`——它可能在一轮**完全没有压缩**时触发，写进去会让「这一轮到底有没有折叠」不可判读。 |
 | `host_steer_injected` 事件 | `onEvent`，轮边界注入成功一次一条 | **additive（issue #753 C1）。** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }`——`capabilities.hooks.nextUserTurn` 回了非空字符串，引擎把它当成**轮边界**上的一条真 `role: "user"` 轮追加：在 `throwIfAborted(signal)` 之后、轮切片（`const roundStart = messages.length`）开窗之前。这个位置就是契约本身：注入那条落进**下一轮**的轮记录，因此不需要另开一行 `:control:`，resume 后也当作普通 user 轮读得到（`store.load()` 读得到正文；账本行是带 `seq` 的 `kind: "message"`，不是 `:control:` 行）。`round` 是被问的那个轮边界（正文由紧接着开启的那一轮消费，那一轮的 `round_start` 带的是 `round + 1`）；`chars` 是注入文本的长度。档位 `fact`——见事件分级表。静默回绝是设计：`null` / `undefined` ⇒ 无事件、无行、账本逐字不变；抛错或返回非字符串记进 `diagnostics.steer.rejected`，并走 `reportObserverError(..., { channel: "nextUserTurn" })`，口径同 `finalGuard` 校验失败——**绝不**改终局。 |
 | `finalTextShape` 结果键 + `final_text_textualized_tool_call` 事件 | 每一条**非抛错的 `finish()` 路径**上的 `result.finalTextShape`——凡经 `finish()` 收尾的终局都带：`end_turn` *以及* `max_rounds_cap` / `final_guard_unverified` / `no_tool` / `stall` 同样带键、同样发事件（`test/loop-final-text-shape-862.test.js` 钉住了 `max_rounds_cap`）；`failed` / `aborted` 走 `fail()` / 中止，既无该键也无该事件；`onEvent` 每次终局至多一条（resume 重跑是新的终局，会再发一条） | **additive（issue #862，修法 A）。** 有些上游/网关把 tool call 编进了 `content`，引擎最后一轮看到的就是「无 `tool_use` + `end_turn` + 正文非空」，于是被判 `completed`，而它交付的其实是一次**被文本化的调用**。**终稿正文**命中共享特征集时 `result.finalTextShape` = `{ textualizedToolCall: true, marker: string }`；**缺席就是未命中** —— 这个键绝不写成 `false`，与 `finalTextFallback` 同一条「没事实就没键」的口径。`marker` 是命中的那条特征**原文**（按清单顺序取第一条 = 优先级）。配套事件带 `{ type: "final_text_textualized_tool_call", runId?, round, marker }`。**两者都不改任何终态语义**：`termination.reason` 仍是 `end_turn`，`rounds` / `usage` / `verification` 一个字节都不动。（「把这种正文挡在终局门外」是修法 B，而修法 B 已以 issue #865 落地——它拒的是 **`judge_done` 那道停门**，不是终局：普通 `end_turn` 的 run 仍会把这段正文当终稿收下，所以 `termination.reason` 仍是 `end_turn`、本键的含义也不变。）特征集以 `DEFAULT_TOOLCALL_MARKERS` 出口 （`src/loop/final-text-shape.js`，包根再导出一份），正是为了让宿主删掉**自己那份特征集与匹配口径** —— 两个真相源是那张票写死的禁止项。宿主**必须留下的**：`parseToolCallMarkers`（env 解析期那道形状闸）与 `TEXTUALIZED_MARKER_MAX_CHARS` 上界截断 —— kit 版两者都无对应（没有 env 面、没有 120 字符上界，且 `detectTextualizedToolCall` 返回 `string|null` 而不是宿主那个 `{ hit, marker, chars }`）。匹配前先跑 `stripCode`，所以 **围栏代码块或行内码里**引用的标记**不算命中**。 |
@@ -3083,9 +3082,7 @@ judge 决策经 `onJudge` 交给宿主消费（CLI 把它们追加进 `judge.log
 两个方向都判（issue #743）—— 那张表与它喂的那条清理判据写在「事件分级与清理判据（issue #743）」。
 属于联合、但文档写在本表之外的事件：`tool_use` / `tool_result` / `tool_replay_decision_required` / `tool_output_aggregate` 在
 「onEvent 工具事件字段表」；`forced_final` 在「停止与验证」一节；`final_guard_extend` 在终稿核验扩轮各节；
-`context_unknown_option` 在装配端口的未知键一节；以及续接写者的 `continuity_written`
-（`{ type, runId?, parentRunId?, round, mode, source, path }`）与 `continuity_write_failed`
-（`{ type, runId?, parentRunId?, phase, detail }`）——两条都只做观察：续接落盘失败**不会**让 run 失败。
+`context_unknown_option` 在装配端口的未知键一节；（会话续接写者的 `continuity_written` / `continuity_write_failed` 已随 issue #568/#589/#598/#640 退役）。
 两道面向「⊆ 联合」的闸刻意并排：「加法表 ⊆ 联合」与「发射处 ⊆ 联合」是两个不同的真命题，一边绿从不意味着另一边也绿；
 而为了同一个理由加上去的档位闸（issue #743）是**第三个**真命题，不是前两者的复述：
 「每一个发射名都有一个保留档位」既不是前者也不是后者。
@@ -4827,9 +4824,9 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 不报事件也不抛错；而顶层 `runToolLoop({ anchors })` 与其它未知顶层选项一样，由
 `assertRunToolLoopOptionNames` 抛 **TypeError**。
 
-## 折叠触发比例与会话续接块（issue #569 / issue #568）
+## 折叠触发比例（issue #569）
 
-两个旋钮都住在 `config.folding.context` 下，而且都是**数据**（config 面）；续接块的**内容来源**是**能力**
+这个旋钮住在 `config.folding.context` 下，是**数据**（config 面）。原来同节并存**会话续接块**
 （`capabilities.hooks`）——这个分工正是本节的重点：哪些叶子属于初始化，看
 `CONFIG_LEAF_BINDING` (`src/loop/config-namespace.js`)。
 
@@ -4842,39 +4839,6 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 `validateContextFoldAtRatio` (`src/assembly-validators.js`) 拒掉并抛点名键的 `TypeError`。该叶同时收在
 `CONTEXT_OPTION_NAMES` (`src/assembly-validators.js`) 里：进白名单却不校验（或校验了却没进白名单）正是 #493
 的故障形状。
-
-**`config.folding.context.continuityMaxTokens` + `capabilities.hooks.continuityProvider`（issue #568）**——
-会话续接块最多能有多大、以及它说什么。块是**一条**带 marker 的消息（`CONTINUITY_BLOCK_START`
-(`src/loop/continuity-block.js`)），内含四个带标题的段（`[contract]`、`[unfinished]`、`[evidence]`、`[notes]`），
-段标题**永不**降采样：预算紧时丢条目，留下的条目在 `CONTINUITY_MAX_ENTRY_CHARS` = 400 处夹断并留可见标记，
-且「不完整」这件事写在块自己里面，不靠隐含。
-
-- 内容来源是宿主：`capabilities.hooks.continuityProvider` 以 `({runId, state, previous}) → {text, version}`
-  调用，可以是 async；`previous` 是宿主上一轮给过的内容，便于宿主做差量而不是整块重渲染。
-  **不给 provider ⇒ 引擎什么都不注入**——行为与 #568 之前逐字相同，所以它是 opt-in，不是每次请求强加的新块。
-- 落点是**请求尾部**、就地刷新：`upsertContinuityInMessages` (`src/loop/continuity-block.js`) 按 marker 替换
-  既有块而不是追加，`positionContinuityBlock` (`src/loop/continuity-block.js`) 把它挪到 `messages` 末尾。
-  于是轮次**不会**让历史每条多一条消息。刻意**不**并进 `mainSystem`：提示词开头的块就是可缓存前缀的头、其后紧跟
-  历史，每轮改 `mainSystem` 会让 100k–200k token 的前缀每次请求都失效（把这件事显式打标的那套断点机制已随
-  Anthropic 适配器退役，issue #926；上游的前缀缓存是自动的）。
-- 它**被计入估算**：块是 `messages` 里真实的一条，所以 `estimateMessageTokens` (`src/tokens.js`) 会把它算进
-  折叠判据读的那份估算——宿主没法用一个压缩器看不见的续接块偷偷把请求撑大。
-- 它的预算与 `config.folding.context.budgetTokens`（回答「何时折叠」）**是两件事**：默认 `CONTINUITY_DEFAULT_MAX_TOKENS`
-  = 1200 (`src/loop/continuity-block.js`)，用 `estimateTokens` 量（不是字符数），且明写是试验性起步值——调它是
-  产品决策。**与 `foldAtRatio` 不同，非法值不抛**：`renderContinuityBlock`
-  (`src/loop/continuity-block.js`) 把它归回默认，走这条自由文本壳的 `#554` 口径。因此**同在这条 `config.folding.context`
-  壳下的相邻两个叶子，校验严格度是故意不一致的**；没有版本边界就别去把其中一个"统一"成另一个。
-- 没有静默失败：provider 缺失/给空/抛错都在段里写明确的 unknown（绝不拿机械文本冒充成功）；块没能落位——
-  例如请求尾部是一条还缺 `tool_result` 的 assistant `tool_use`——则通过既有 `onEvent` 观察者通道上报
-  `continuity_injection_skipped`。
-
-- **带块的轮永远不是折叠候选**：`roundHoldsContinuityBlock` (`src/compact/helpers.js`) 是
-  `selectFoldedRounds` (`src/compact/helpers.js`) 里**唯一剩下的**内容型不可折判据——issue #898 连着
-  整条机制一起退役了同族的那条受保护消息判据（就在同一个模块里）。于是块正文不会进 `foldedPayload`、折叠摘要或 `summarizeFoldedPayload`
-  (`src/compact/fold-statistical.js`)——`keepRounds: 0` 也一样：在「一条都不留」下，一份当前状态快照曾被当成历史扫走
-  （issue #589）。「把块挪出 `messages`」并**不是**修法：那会把上面那条计入规则废掉。
-- `ensureUserTurnView` (`src/loop/request-user-view.js`) 不会把块复制成一条用户查询——快照不是查询——
-  只剩块时由既有的 `abandoned_fold` 路径带回这一轮（issue #589）。
 
 ## 回忆子调用旋钮——`recallTimeoutMs` / `recallContextWindowTokens`（fix-261201-02）
 
@@ -5320,9 +5284,6 @@ T1 承诺的双写期到一个 minor 为止，本刀就是结束它的那一刀�
 | `resume_journal_skipped` | `fact` | 不可删 | 一个持久化决定：日志被跳过了。事件本身就是记录。 |
 | `history_block_budget` | `fact` | 不可删 | issue #1012 ②：**每一次**压缩（只要 API 输入投影是有限值就发，不限于历史块内容真的变了——剥掉再插回同一段文本也照发），引擎对**最终** `compactedMessages` 统一重算两个预算估算（`tokensAfter` 与同源的 `apiInputAfter`）。这是压缩点与安全层之间、安全层**实际拿来判定**的那对数——内存态的 `compaction_budget` stat 由 `buildCompactionStats` 按它自己的口径另算，与本事件不同源；这条事件是「安全层当时用的是最终消息的估算、不是插块前的旧值」的唯一 durable 副本。 |
 | `resume_input_dropped` | `fact` | 不可删 | 续跑**真的从账本重建了对话**，而调用方递了 `initialUserMessage` / `initialMessages`（它们不被读）。事件用 `fields[]` 点名被丢掉的字段（**只记字段名，不存文本**）；没有别处记录这一轮被丢，这是唯一一条痕迹。要喂新一轮请用 `appendUserTurn`。 |
-| `continuity_written` | `fact` | 不可删 | 接力写盘落了 —— 哪一条接力可回读，只这里有记录。 |
-| `continuity_write_failed` | `fact` | 不可删 | 接力写盘失败了而 run 仍然成功 —— 除了它没有别的东西能说明这件事。 |
-| `continuity_injection_skipped` | `fact` | 不可删 | 这一次为什么没把接力注进去。 |
 | `model_metadata_missing` | `fact` | 不可删 | 一次性诊断事件；事件本身就是唯一 durable 记录。 |
 | `persistence_capability_degraded` | `fact` | 不可删 | 同上。 |
 | `store_folds_channel_absent` | `fact` | 不可删 | 同上（ADR-022：store 没有折叠通道时的一次性降级诊断）。 |
@@ -5414,7 +5375,7 @@ assistant 正文存在**之前** —— 在这两个终态上，碎片可能就�
   入参的那条轮记录能经 `store.load(runId)` 读回来）才传 `true`。一个根本不往库里写轮记录的 run，
   或者拿不出这份副本的宿主，传 `false`（或不传）就什房不删。只认字面 `true`。
 - `persistenceFailed` —— 本 run 的持久化报过失败（`persistence_error`、抛异常的 `appendRound`、
-  `continuity_write_failed`）就传 `true`，它一出现就拒删，不管其余三条多成立：判据本来要靠着的那份
+）就传 `true`，它一出现就拒删，不管其余三条多成立：判据本来要靠着的那份
   副本，恰好就是没落成的那一份。
 
 `running` —— 启动与每一次续跑写的就是它 —— **故意不是**终态，所以在飞的、以及崩在半路没走完的 run
