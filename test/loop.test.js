@@ -566,7 +566,7 @@ test("tool result TTL fold: placeholder replaces aged large results in later req
     .join("\n");
   assert.match(nextRoundText, /\[run state deterministic v1\]/u);
   assert.match(nextRoundText, /notes: use note_list before note_read/u);
-  // 终稿保护：r6 是 omitTools 终稿轮 → 折叠关闭，原文恢复在场（协议不报错）
+  // 终稿保护：r6 是最后一个预算轮（剩余轮数 <= 2）⇒ 折叠关闭，原文恢复在场（协议不报错）
   const finalViews = resultContentAt(5);
   assert.equal(finalViews[0], big);
 
