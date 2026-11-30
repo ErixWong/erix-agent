@@ -515,7 +515,7 @@ onReflection
 
 Judge 拦截使用 6,000 token 的会话预算；round judge 最多输出 1,024 token，
 并设置 `reasoning_effort: "none"`，原始 judge 输出写入 `judge.log`。
-最终预算轮次强制发送不带工具的请求。
+最后一个预算轮保留工具面（issue #1029）；收尾由专门的一发强制收尾请求负责——它是 `tools: []` 加上「禁止调用任何工具」的指令，且不计入轮预算（`rounds` 不变）。
 
 `onJudge` 接收轮次和拦截决策，包括 `judge_done`、`nudge`、`continue`、`executed`、`blocked` 和 `degraded` 操作。每条记录额外带 `runId`，以及被评决策发生时 run **实际使用**的 `model`（judge 走另一个 evaluator 模型时再带 `judgeModel`）；从 run 选项 / provider 配置里探不到的值一律**缺省**，不写占位值。到终局时，循环在 `onEvent` 上追加一条 additive 的 `run_outcome` 事件（`{type, runId, model, rounds, judgeRecordCount, termination, verification}`），而不是回头改写已流出的决策记录；`chat` 会把这条汇总追写到同一份 `judge.log`——因此 per-model 的 judge 指标（blocked 率 / 误拦率 / extend ROI）只是一次 `runId` join，不再是人工考古。字段形状与 additive-only 的稳定性承诺写在 `docs/host-consumer-contract_cn.md`。循环不会把 judge 当作宿主级完成证书；宿主仍需决定是否消费结果。
 

@@ -704,7 +704,10 @@ The defaults used by the loop are:
 
 Judge interception uses a 6,000-token conversation budget; round-judge output
 is capped at 1,024 tokens with `reasoning_effort: "none"`, and raw judge output
-is written to `judge.log`. The final budget round forces a no-tools request.
+is written to `judge.log`. The final budget round keeps the tool surface (issue
+#1029); the wrap-up is a dedicated forced-final request — `tools: []` plus an
+instruction that forbids any tool call — and it does not consume a round
+(`rounds` unchanged).
 
 `onJudge` receives round and interception decisions, including `judge_done`,
 `nudge`, `continue`, `executed`, `blocked`, and `degraded` actions. Every record
