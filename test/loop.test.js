@@ -432,8 +432,10 @@ test("ERIX_STALL_MODE env overrides stall detection mode", async () => {
   }
 });
 
-test("final budget round omits tools and finishes with text (no max_rounds_cap truncation)", async () => {
-  // 2026-09-20 预算兜底：最后一轮不带 tools，强制模型输出文本终稿
+test("final budget round keeps tools and finishes with text (no max_rounds_cap truncation)", async () => {
+  // issue #1029 翻转本格的旧断言：最后一轮**不再撤工具面**（原「预算兜底」会把模型的调用意图
+  // 压成文本化标记并直接被当终稿收下）；收尾交给 `forceFinalIfNeeded` 那一发。本格的其余
+  // 断言一字未动：正常模型仍以文本终稿收尾、不走截断路径，也**不多花**一发收尾请求。
   const provider = createFakeProvider([
     { content: [{ type: "tool_use", id: "call-1", name: "step", input: { n: 1 } }], stopReason: "tool_use" },
     { content: [{ type: "text", text: "最终结论：任务完成" }], stopReason: "end_turn" },
@@ -450,9 +452,9 @@ test("final budget round omits tools and finishes with text (no max_rounds_cap t
   });
 
   assert.equal(provider.requests.length, 2);
-  // 第 1 轮（非最后）带 tools；第 2 轮（最后一轮）不带 tools
+  // 第 1 轮与第 2 轮（最后一轮）**都**带 tools：引擎不再对最后一个预算轮特判撤面
   assert.equal(Array.isArray(provider.requests[0].tools), true);
-  assert.equal("tools" in provider.requests[1], false);
+  assert.equal("tools" in provider.requests[1], true, "issue #1029：最后一轮保留工具面");
   // 以文本终稿收尾，不是 max_rounds_cap 截断路径
   assert.equal(result.finalText, "最终结论：任务完成");
   assert.equal(result.truncated, false);

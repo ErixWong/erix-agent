@@ -3184,7 +3184,7 @@ export async function runToolLoop(options) {
     waitForRetry,
     estimateMessageTokens,
     // TTL 折叠配置（issue #35）。终稿保护口径与 run-snapshot-executor 的 budgetHintFor 对齐：
-    // 最后一轮（omitTools 终稿轮）/ 剩余轮数 <= 2 / 已发低预算提示时不折叠——
+    // 剩余轮数 <= 2 / 已发低预算提示时不折叠——
     // 收尾阶段模型常要回头引用早期证据，此时折叠净收益为负。返回 null = 本轮关闭。
     get toolResultFold() {
       const ttlLayer = getCompactionLayer("ttl");
@@ -6104,17 +6104,17 @@ export async function runToolLoop(options) {
     // 于是 `flatMap(record.messages)` 的序列与改造前（正文靠轮记录 `messages.slice(roundStart)`
     // 带走）逐字一致。写在前会让折叠后的顺序变成 [提示, assistant, tool_result]。
     const engineTextAfterRound = [];
-    // 预算兜底（2026-09-20 基准实测：剩余轮数耗尽时模型无视文字提示继续调工具，
-    // 撞 max_rounds 被 truncate，靠 wrapup 全量重发历史 + 额外 4 分钟兜底）：
-    // 本轮是最后一个预算轮时不带 tools，强制输出文本终稿。此时消息历史里所有
-    // tool_use 均已配平 tool_result（结果总在下一轮请求前追加），无 tools 请求安全。
-    const isFinalBudgetRound = budgetRounds >= governorState.effectiveMaxRounds;
+    // issue #1029：**最后一轮不再撤工具面**。原做法（最后一个预算轮 `omitTools: true`）的
+    // 代价是：模型仍想调工具、但请求里没有 tools 字段 ⇒ 它把调用写成文本（DSML 那族标记）
+    // 落进 content，而 `hasFinalDraft()` 又把这段文本当终稿 ⇒ 标记直接成了交付报告。
+    // 收尾本来就有专门的载体：强制收尾那一发是 `tools: []` + 「禁止调用任何工具」指令
+    // （src/loop/termination.js 的 `forceFinalIfNeeded`），且不计入轮预算。
+    // ⇒ 最后一轮保留工具面：调用走 `tool_calls` 被真正执行，收尾交给强制收尾那一发。
     // issue #930：一次有界自恢复。上游把上下文超窗回成 400（`context_window_exceeded`）时，
     // 强制一发有界压缩（**复用既有折叠入口的预算**，不发明目标）后重试一次。**只给一次**：第二次还超窗
     // （`contextWindowExceededRecoveries` 已达配额）就直接抛出，交给外层 catch 以 `failed` 收尾。
     const providerRequestArgs = {
       round,
-      omitTools: isFinalBudgetRound,
       requestStateBlock,
     };
     let providerResult;
@@ -6222,7 +6222,6 @@ export async function runToolLoop(options) {
       providerResult = await callProvider({
         allowPendingToolUse: true,
         round,
-        omitTools: isFinalBudgetRound,
         requestStateBlock,
       });
       response = providerResult.response;
