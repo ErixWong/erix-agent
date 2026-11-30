@@ -19,6 +19,7 @@ import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.j
 import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 import { GROUP_GAP_SUFFIX, renderHistoryLayers } from "../src/compact/history-render.js";
 import { renderInputFromFoldRecords } from "../src/compact/render-input.js";
+import { stripNewlyAddedText } from "../src/loop/summary-suppression.js";
 import { FOLDED_FACTS_RECORD_FIELD } from "../src/compact/fold-summary-journal.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { runDirect } from "./helpers/run-direct.js";
@@ -451,6 +452,32 @@ test("#1032-4D 就地往已有消息的 content 追加摘要 ⇒ 仍被抑制（
   assert.ok(
     events.some((entry) => entry.context?.bytes === Buffer.byteLength(SUMMARY_TEXT, "utf8")),
     `事件必须报出被移除的字节数：${JSON.stringify(events.map((e) => e.context))}`,
+  );
+});
+
+// ─── 格 4E（终审第五轮）：**同一个块对象**被再 push 一次 ⇒ 原文不许跟着丢 ──────────
+//
+// 为什么单列一格：过滤若按**块对象引用**（`!new.includes(block)`），而策略把同一个块
+// 对象追加了第二份，多重集判第一份为原文、第二份为新增，`includes` 却把**两份都**
+// 过滤掉 ⇒ 连原文一起丢。判据按**出现位置**记，位置不共享。
+//
+// 走的是单元级入口 `stripNewlyAddedText`：这条判据的对象是「块位置 vs 块引用」，
+// 走整条 run 只能间接观察（消息还可能被后面的层丢掉），构造不出稳定的现场。
+test("#1032-4E 同一块对象被追加第二份 ⇒ 原文保留一份、重复那份剥掉", () => {
+  const original = { type: "text", text: "SENTINEL-1032-4E-ORIGINAL" };
+  // 折叠前这段正文存在过一次 ⇒ 多重集计数 1。
+  const multiset = new Map([[original.text, 1]]);
+  const messages = [{ role: "user", content: [original, original] }]; // ← 同一个引用两份
+  const result = stripNewlyAddedText({ messages, preCompactionTextMultiset: multiset });
+  assert.equal(result.aborted, false, "不许回滚：还有原文可留");
+  assert.equal(result.messages.length, 1, "消息不该整条丢");
+  const kept = /** @type {any[]} */ (result.messages[0].content);
+  assert.equal(kept.length, 1, `原文必须恰好留一份（按引用过滤会连原文一起删）：实测 ${JSON.stringify(kept)}`);
+  assert.equal(kept[0], original, "留下的必须是那块原文本身（同一引用）");
+  assert.equal(
+    result.suppressedTextBytes,
+    Buffer.byteLength(original.text, "utf8"),
+    "剥掉的字节 = 重复那一份（不许把原文也算成剥掉的）",
   );
 });
 

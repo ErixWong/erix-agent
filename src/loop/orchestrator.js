@@ -232,6 +232,7 @@ import {
 // `assemblyPortPolicyConfigSeed`）。这条 import 与 `option-normalization.js` 那条同源，环在 ESM 下
 // 只在**调用时**求值，模块顶层只用到它导出的函数。
 import { assemblyPortPolicyConfigSeed } from "../assembly.js";
+import { stripNewlyAddedText } from "./summary-suppression.js";
 
 export { parseReflectionDecision };
 
@@ -4672,60 +4673,14 @@ export async function runToolLoop(options) {
       // prependSummary），所以这一刀对内置策略是空操作，只拦真往消息流里塞摘要的那一个。
       // 时机硬要求：必须在策略刚返回、后面的层（安全层 / user-turn 守卫 / 唯一插入点）还没造新对象之前做，
       // 否则「不在集合里」就不再等于「策略这次加的」。克隆件加回集合 ⇒ 后面的「新消息」判定（插块/pin）不误认。
-      let suppressedTextBytes = 0;
-      /** @type {object[]} */
-      const identityStripped = [];
-      for (const message of compactedMessages) {
-        const content = message?.content;
-        const blocks = typeof content === "string"
-          ? [{ type: "text", text: content }]
-          : (Array.isArray(content) ? content : null);
-        if (blocks === null) {
-          identityStripped.push(message);
-          continue;
-        }
-        // ⚠ **不许**给「身份在快照里」的消息开快路（终审第四轮）：策略可以**不动数组**、
-        // 就地往某条已有消息的 `content` 里 push 一块摘要，那条消息的身份没变，快路会让
-        // 它整条跳过检查 ⇒ 摘要照样进请求（`#1032-4D` 就是这条缺陷的回归判据）。
-        // 判据只认内容：每个 text 块都要问一次「这段文字折叠前存在吗」。
-        const textBlocks = blocks.filter((block) => (block?.type === "text"
-          && typeof block.text === "string"));
-        if (textBlocks.length === 0) {
-          identityStripped.push(message);
-          continue;
-        }
-        // 逐块判定（终审③判据 2：文本多重集）：身份不在集合里**不代表内容新**——克隆件不是新内容。
-        // 该 text 字符串若还能从快照多重集扣掉一份 ⇒ 折叠前已存在的正文（克隆而来），保留并扣减一份；
-        // 扣不掉的才是策略这次新增的正文（摘要），才剥。这条判据问的是「这段文字之前存不存在」。
-        const newlyAddedTextBlocks = [];
-        for (const block of textBlocks) {
-          const remaining = preCompactionTextMultiset.get(block.text) ?? 0;
-          if (remaining > 0) {
-            preCompactionTextMultiset.set(block.text, remaining - 1);
-          } else {
-            newlyAddedTextBlocks.push(block);
-          }
-        }
-        if (newlyAddedTextBlocks.length === 0) {
-          // 全部 text 都是折叠前已有的内容（纯克隆件）⇒ 原样保留，绝不当新增剥掉。
-          identityStripped.push(message);
-          continue;
-        }
-        for (const block of newlyAddedTextBlocks) {
-          suppressedTextBytes += Buffer.byteLength(block.text, "utf8");
-        }
-        const keptBlocks = blocks.filter((block) => !newlyAddedTextBlocks.includes(block));
-        // 整条消息就是新增 text（典型：策略自己 prepend 的那条摘要）⇒ 整条丢掉；否则只摘新 text 块、
-        // 同一条消息里留下的块（既有 text / 工具块）要保住（tool_use / tool_result 的配对不能碎）。
-        if (keptBlocks.length > 0) {
-          const clone = { ...message, content: keptBlocks };
-          preCompactionMessages.add(clone);
-          identityStripped.push(clone);
-        }
-      }
-      // 不变量（终审③判据 3）：输入非空 ⇒ 抑制后不许为空。若本次抑制会把消息流清空，整个抑制**回滚**
-      // （保留策略原样返回的消息流），宁可留一份重复摘要也不清空——清空会让折叠后的消息流一条不剩。
-      if (compactedMessages.length > 0 && identityStripped.length === 0) {
+      // ── issue #1032 复审③：策略自己塞进消息流的摘要正文要剥掉（判据与实现见
+      // `src/loop/summary-suppression.js`：只认内容、按位置记、清空则整次回滚）。
+      const suppression = stripNewlyAddedText({
+        messages: compactedMessages,
+        preCompactionTextMultiset,
+        registerClone: (clone) => preCompactionMessages.add(clone),
+      });
+      if (suppression.aborted) {
         reportObserverError(new Error(
           "compaction strategy's newly-added-message suppression would have emptied the message "
           + "stream; the suppression was rolled back to keep at least one copy of the summary",
@@ -4733,22 +4688,23 @@ export async function runToolLoop(options) {
           channel: "history_render",
           reason: "strategy_summary_suppress_aborted",
           round,
-          bytes: suppressedTextBytes,
+          bytes: suppression.suppressedTextBytes,
         });
       } else {
-        compactedMessages = identityStripped;
-        if (suppressedTextBytes > 0) {
+        compactedMessages = suppression.messages;
+        if (suppression.suppressedTextBytes > 0) {
           reportObserverError(new Error(
             "compaction strategy returned newly added messages carrying text blocks; the history "
-            + "row table is the only history text in the request, so those text blocks were removed",
+            + "row table is the only history text in the request, so those text blocks were removed"
           ), {
             channel: "history_render",
             reason: "strategy_summary_suppressed",
             round,
-            bytes: suppressedTextBytes,
+            bytes: suppression.suppressedTextBytes,
           });
         }
       }
+
       foldedPayload = Array.isArray(result.foldedPayload)
         ? result.foldedPayload
         : [];
