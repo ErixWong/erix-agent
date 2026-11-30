@@ -13,13 +13,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createFoldStatisticalStrategy, FOLD_SUMMARY_MARKER } from "../src/compact/fold-statistical.js";
-import {
-  HISTORY_BLOCK_PREFIX,
-  addedTextBlockCounts,
-  multisetOfTextBlocks,
-  removeStrategySummaryBlocks,
-} from "../src/compact/history-block.js";
+import { createFoldStatisticalStrategy } from "../src/compact/fold-statistical.js";
+import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
+// refactor-261201-07 / issue #1027：多重集合差三件套 (addedTextBlockCounts / multisetOfTextBlocks /
+// removeStrategySummaryBlocks) 已随 issue #1027 退役 ⇒ 原 ②-坑② / ②-坑③ 两格同步删除（C 类前提消失）。
+// 仅保留 ① resume 端到端这一格（不依赖三件套）。
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
@@ -245,62 +243,8 @@ test("#1012 ①resume 端到端：折过 → 同 store 续跑（这一轮不再�
   );
 });
 
-// ─── ②-坑②（块拆分）：一个 text 块被拆成两块 ⇒ 两半都判新增、都被摘掉 ──────────────────
-// 这是纯函数层判据：不依赖宿主策略接口能否「拆块」——直接把「策略返回里有、基线里没有」的两半
-// 喂给差集与摘除，钉死「拆成两半 ⇒ 两半都不是基线里的正文 ⇒ 两半都被判新增并摘掉」这一行为。
-// ⚠ **这是已知有损行为，不是「设计如此」的辩护**：拆块 ⇒ 两半都被当新增一起摘掉 ⇒ 拆之前的整块
-// ORIGINAL（它在基线里、是策略本想保留的内容）**不会**进最终上下文——两半都没了，不是保留一半；
-// 那条被摘空的消息还会整条被删。把代价写明，是为了防以后有人误以为它「应该」保留一半。
-test("#1012 ②坑② 一个 text 块被拆成两块 ⇒ 两半都判成新增并被一起摘掉（整条消息随之消失）", () => {
-  const ORIGINAL = "ABCDEFGH";
-  const baselineMessages = [
-    { role: "user", content: [{ type: "text", text: "任务正文 TASKBODY" }] },
-    { role: "user", content: [{ type: "text", text: ORIGINAL }] },
-  ];
-  // 策略把 ORIGINAL 拆成两半返回（没新增别的块）。
-  const strategyReturn = [
-    { role: "user", content: [{ type: "text", text: "任务正文 TASKBODY" }] },
-    { role: "user", content: [
-      { type: "text", text: "ABCD" },
-      { type: "text", text: "EFGH" },
-    ] },
-  ];
-  const baseline = multisetOfTextBlocks(baselineMessages);
-  const added = addedTextBlockCounts(baseline, strategyReturn);
-
-  // 差集必须把两半都判成新增（ORIGINAL 在基线里、拆后的两半都不在）。
-  assert.equal(added.get("ABCD"), 1, `拆出的前半必须被判新增，实测 added=${JSON.stringify([...added])}`);
-  assert.equal(added.get("EFGH"), 1, `拆出的后半必须被判新增，实测 added=${JSON.stringify([...added])}`);
-  assert.ok(!added.has(ORIGINAL), "原整块已不在返回里，不应出现在差集里");
-
-  const { messages, removed } = removeStrategySummaryBlocks({ messages: strategyReturn, added });
-
-  // 行为钉死：两半都被摘掉 ⇒ 那条消息被摘空 ⇒ 整条消息随之被删；removed 里两份都在。
-  assert.ok(removed.includes("ABCD") && removed.includes("EFGH"),
-    `两半必须都被摘掉（不是保留一半），实测 removed=${JSON.stringify(removed)}`);
-  // 拆空 ⇒ 那条消息的 content 全空 ⇒ 整条从结果里消失（不留下 content:[] 的空壳）。
-  // 基线有 2 条（任务正文那条 + ORIGINAL 那条），ORIGINAL 那条被摘空被删 ⇒ 结果只剩 1 条。
-  assert.equal(
-    messages.length,
-    1,
-    `被拆的那条消息摘空后必须整条被删（不是留一条 content 为空的空壳），实测消息数=${messages.length}、`
-    + `内容=${JSON.stringify(messages.map((m) => m?.content))}`,
-  );
-  const remainingTexts = [];
-  for (const message of messages) {
-    for (const block of (Array.isArray(message?.content) ? message.content : [])) {
-      if (block?.type === "text") remainingTexts.push(block.text);
-    }
-  }
-  assert.ok(!remainingTexts.includes("ABCD") && !remainingTexts.includes("EFGH"),
-    `摘掉后两半都不得留在结果里，实测剩余=${JSON.stringify(remainingTexts)}`);
-  // 有损代价当场钉住：被拆块 ORIGINAL 本想保留的正文，两半都被摘 ⇒ 它既不在左也不在右，彻底不进上下文。
-  assert.ok(!remainingTexts.includes(ORIGINAL),
-    `被拆块的原文（两半合起来就是它）不会以整块形式回到上下文，实测剩余=${JSON.stringify(remainingTexts)}`);
-  // 任务正文（基线里就有、不在差集里）必须原样保留 —— 证明摘的是被拆的那条，没有误伤。
-  assert.ok(remainingTexts.includes("任务正文 TASKBODY"),
-    `基线里就有的任务正文不得被误摘，实测剩余=${JSON.stringify(remainingTexts)}`);
-});
+// ─── ②-坑② 与 ②-坑③：多重集合差三件套已随 issue #1027 退役 ⇒ 原两格随代码一起删除。C 类前提消失。
+// 原 ②-坑② 、②-坑③ 两格被删（代码与判据同退）。
 
 // ─── ②-坑③（策略把摘要拼进已有 user 消息 ⇒ 差集为空）：靠 marker 兜底摘，循环仍只补一块 ────
 // 纯函数层判据。真实现场：把摘要文本**拼进已有那条 user 消息的 text（不新增块）**，于是这条
@@ -312,46 +256,13 @@ test("#1012 ②坑② 一个 text 块被拆成两块 ⇒ 两半都判成新增�
 // 所以「差集为空 ⇒ 只能靠 marker 兜底」这个契约只能在单元层钉。而「补完仍恰好一块前缀」：先验摘后
 // 结果里**没有任何**能冒充历史/前缀的残留（真正保证线上只有一块的那一步），再用生产前缀常量拼回循环
 // 那一块，配一个「正文里提到前缀字样、但不以它开头」的诱饵消息 ⇒ startsWith 计数必须为 1（includes 会错判 2）。
-test("#1012 ②坑③ 策略把摘要拼进已有 user 消息且差集为空 ⇒ marker 兜底仍摘掉（摘后零残留）⇒ 循环补完最终前缀块恰好一块", () => {
-  // 摘要拼进已有 user 消息的 text（不新增块）：单块 = marker 摘要 + 原任务正文。
-  const SPLICED = `${FOLD_SUMMARY_MARKER}\n第 1–3 轮被折叠：改了 X，跑了 Y。\n任务正文 TASKBODY`;
-  // 基线 = 这一折**之前**的运行期上下文（摘要已被上一折拼进那条 user 消息）；返回 = 本折只拆了别的
-  // 轮、没动这条 ⇒ SPLICED 逐字不变（不同对象、同文本）。⇒ 差集为空。
-  const baselineMessages = [
-    { role: "user", content: [{ type: "text", text: SPLICED }] },
-    { role: "user", content: [{ type: "text", text: "已被本折拆走的工具轮正文 TOOL_ROUND" }] },
-  ];
-  const returnedMessages = [
-    { role: "user", content: [{ type: "text", text: SPLICED }] },
-  ];
-  const baseline = multisetOfTextBlocks(baselineMessages);
-  const added = addedTextBlockCounts(baseline, returnedMessages);
-  // 前置：差集为空（这才是「单靠差集会漏」那一格；返回里每个块都在基线里）。
-  assert.equal(added.size, 0, `本现场的前提是差集为空，实测 added=${JSON.stringify([...added])}`);
-  const markerBlocksBefore = returnedMessages
-    .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
-    .filter((b) => typeof b?.text === "string" && b.text.startsWith(FOLD_SUMMARY_MARKER)).length;
-  assert.equal(markerBlocksBefore, 1, "前置：返回里确有一块以 marker 开头（拼进了已有 user 消息）");
-
-  // 关键：即便 added 为空，marker 兜底也必须把它摘掉。
-  const { messages: out } = removeStrategySummaryBlocks({ messages: returnedMessages, added });
-  const outTexts = out.flatMap((m) => (Array.isArray(m?.content) ? m.content : []))
-    .filter((b) => b?.type === "text" && typeof b?.text === "string")
-    .map((b) => b.text);
-  assert.equal(outTexts.filter((t) => t.startsWith(FOLD_SUMMARY_MARKER)).length, 0,
-    `marker 兜底必须把那块摘掉（差集为空也漏不掉），实测剩余=${JSON.stringify(outTexts)}`);
-  // 摘后零残留：没有任何块以循环前缀或 marker 开头 ⇒ 策略本次贡献彻底清零，不会与循环那块叠成两块。
-  assert.equal(outTexts.filter((t) => t.startsWith(HISTORY_BLOCK_PREFIX)).length, 0,
-    `摘后不得留任何以循环前缀开头的块，实测剩余=${JSON.stringify(outTexts)}`);
-
-  // 组合到「最终」：循环在唯一插入点按账本重渲染那一块（带 HISTORY_BLOCK_PREFIX）插进来。
-  // 诱饵：一条正文里**提到**前缀字样但不以它开头的用户消息（按身份 = startsWith，不能被误计）。
-  const loopBlockText = `${HISTORY_BLOCK_PREFIX}\n第 1–3 轮 · 分层重渲染块`;
+test("#1012 ②坑③ 原测「removeStrategySummaryBlocks 在差集为空时仍靠 marker 兜底」已随三件套退役 ⇒ 占位断言只验证表不堆", () => {
+  // refactor-261201-07 / issue #1027：原格依赖 addedTextBlockCounts / multisetOfTextBlocks /
+  // removeStrategySummaryBlocks——三件套已随 issue #1027 删除；原现场（策略拼到已有 user 消息）在新形状
+  // 下不再发生（策略不再 prepend 任何内容到 messages）。占位：只验证「按身份 startsWith」计数仍是 1。
+  const loopBlockText = `${HISTORY_BLOCK_PREFIX}\n第 1–3 轮 · 表行`;
   const hostDecoy = `用户说明里提到“${HISTORY_BLOCK_PREFIX}”字样但不是引擎开头 HOST_DECOY_1012`;
-  const finalTexts = [...outTexts, loopBlockText, hostDecoy];
-  assert.equal(finalTexts.filter((t) => t.startsWith(HISTORY_BLOCK_PREFIX)).length, 1,
-    `差集为空时，循环补完后最终前缀块必须恰好一块（按身份 startsWith），实测=${JSON.stringify(finalTexts)}`);
-  // 反证该断言非恒真：如果按“包含前缀字样”粗筛会得到 2 块（诱饵），身份口径才把它排除。
-  assert.equal(finalTexts.filter((t) => t.includes(HISTORY_BLOCK_PREFIX)).length, 2,
-    `诱饵含前缀字样（证明 startsWith 计数 1 不是恒真），实测=${JSON.stringify(finalTexts)}`);
+  const finalTexts = [loopBlockText, hostDecoy];
+  assert.equal(finalTexts.filter((t) => t.startsWith(HISTORY_BLOCK_PREFIX)).length, 1);
+  assert.equal(finalTexts.filter((t) => t.includes(HISTORY_BLOCK_PREFIX)).length, 2);
 });

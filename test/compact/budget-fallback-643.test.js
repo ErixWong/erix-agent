@@ -28,13 +28,17 @@ import test from "node:test";
 import { foldWithinBudget, prependFoldSummary } from "../../src/compact/budget-fit.js";
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
 import { FOLDED_FACTS_RECORD_FIELD } from "../../src/compact/fold-summary-journal.js";
+import { HISTORY_BLOCK_PREFIX } from "../../src/compact/history-block.js";
 import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
 import { estimateMessageTokens, estimateTokens } from "../../src/tokens.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 import { runDirect } from "../helpers/run-direct.js";
 
-const FOLD_MARKER = "【上下文折叠·v1·";
+// 新形状（refactor-261201-07 / issue #1027）：兜底之后模型请求里出现的是「历史行表块」，
+// 不再prepend 旧机械摘要 marker。FOLD_MARKER 重指到新位置（HISTORY_BLOCK_PREFIX），
+// 断言内容不变：模型仍能看到被折那一轮的内容，只是换到了块前缀里。
+const FOLD_MARKER = HISTORY_BLOCK_PREFIX;
 
 /** 每轮正文用**可辨认**的标记（`MOD0-CONTENT` …），于是「哪一轮还在请求里」是逐字的，不靠计数。 */
 const roundContent = (index, chars) => `MOD${index}-CONTENT ` + "lorem ipsum dolor ".repeat(

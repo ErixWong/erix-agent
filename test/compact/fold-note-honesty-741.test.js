@@ -83,10 +83,12 @@ const textOf = (message) => (message?.content ?? [])
   .map((block) => String(block?.text ?? (block?.type === "tool_result" ? block.content ?? "" : "")))
   .join("\n");
 
-/** 折叠替代物正文（强制折全部轮次）。 */
+/** 折叠替代物正文（强制折全部轮次）。
+ * refactor-261201-07 / issue #1027：折叠不再 prepend 到 messages[0]，替代物现在住在
+ * `result.foldSummary.text`（供轮记录、表渲染与 journal）。A 类重指：信息仍在，只是换了位置。 */
 async function foldSubstitute(messages, options = {}) {
   const result = await createFoldStatisticalStrategy().compact(messages, { keepRounds: 0, ...options });
-  return textOf(result.messages[0]);
+  return result.foldSummary?.text ?? textOf(result.messages[0]);
 }
 
 // —— 判据①：强制折叠 + 笔记为空 ⇒ 说「无可复原的决策记录」并带原因 ——

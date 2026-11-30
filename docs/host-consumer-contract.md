@@ -16,6 +16,30 @@ steps are in
 [host-upgrade-guide-0.16.0.md](host-upgrade-guide-0.16.0.md).
 
 Assembly-derived options: the port's `session.id` and `session.initialMessages` reach the option tree as the config leaves `config.run.runId` and `config.input.messages` — never as the retired flat names `runId` / `initialMessages`, which the name gate now rejects on the **merged** representation as well, so the engine cannot emit a spelling a host would be refused for writing (#544). Values and the read side are unchanged; derived leaves only fill holes, so a leaf the host set in `policy.config` still wins, and a call-level `config` still overrides that tree wholesale.
+## History block shape after compaction (issue #1027, refactor-261201-07)
+
+Behavior change for hosts. After a fold, the engine injects a **history row table**
+into the model context (the block is identified by the literal prefix
+`【历史层·v1】`). One fold = one line (`#seq  HH:MM  第 a–b 轮  title` + optional
+`遗留：…`); when there are many folds, the oldest are grouped into one line
+(`第 1–30 轮 · 共 10 折`). The block **no longer** contains: tool inventory, TTL
+handle hints, recovery hints, `description` body, the three-tier budget ladder
+(60/30/10), collapse lines, or the `no_description_fit` degrade ladder. Recovery
+hints live in the **current context** only, never inside this block.
+
+Hosts **without** window metadata previously received the strategy's raw
+mechanical block (the engine did not take over). From this change onward they
+receive the same row table as hosts with metadata — when the window is absent,
+the absolute-max fallback applies, but the **shape** is the row table. The
+multi-set diff helpers (`stripHistorySummaryBlocks`,
+`removeStrategySummaryBlocks`, `addedTextBlockCounts`, `multisetOfTextBlocks`)
+are retired; strategy-side text is no longer scraped out of the message stream.
+`HISTORY_BLOCK_PREFIX` itself is **kept** (resume injection identifies the block
+by this prefix). The mechanical summary text and the LLM's verbatim summary
+remain in the journal: `record.foldedSummary.text` now holds the row table, and
+`record.foldedSummary.summary` holds the summarizer's original output.
+
+
 ## `runToolLoop` options
 
 `runToolLoop` accepts only the following top-level option keys. An unknown key

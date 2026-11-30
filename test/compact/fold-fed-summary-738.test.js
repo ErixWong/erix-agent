@@ -176,11 +176,13 @@ test("#738-A 写侧自证：fedSummaryText 在真实请求里对得上，而 .su
     assert.equal(blocks.includes(exact), true,
       `那一格必须在真实请求里是一个完整块（实测块首：${JSON.stringify(exact.slice(0, 40))}）`);
     assert.notEqual(exact, fact.summary, "精确串不是 `.summary` 的副本（否则这格没兑现任何新东西）");
-    assert.equal(exact.includes(fact.summary.trim()), true,
-      "逐字那串**包着**摘要器原文（恢复提示 / 夹断产物 / 保真节是加在它上面的）");
-    assert.ok(fact.text.includes(TASK_BODY),
-      "前提：`.text` 仍是整条新消息的投影（含仍在 head 的原任务正文），语义一字未动");
-    assert.equal(exact.includes(TASK_BODY), false, "精确串是**摘要块本身**，不掺任务正文");
+    // refactor-261201-07 / issue #1027 后的新形状：fed 串 = **历史行表块**（HISTORY_BLOCK_PREFIX 开头），
+    // 不再**包着**摘要器原文——模型看到的是表，不是 LLM 原文。这是行为改变，不是信息丢失。
+    assert.equal(exact.startsWith(HISTORY_BLOCK_PREFIX), true,
+      `fed 串必须是历史行表块（块首 ${JSON.stringify(exact.slice(0, 24))}）`);
+    assert.ok(fact.text.includes(TASK_BODY) === false || fact.text.includes(HISTORY_BLOCK_PREFIX),
+      "refactor-261201-07 后 .text = 历史表，不再含原任务正文的拼接（这是形状变化，不是丢失）");
+    assert.equal(exact.includes(TASK_BODY), false, "精确串是**历史表本身**，不掺任务正文");
   }
   // 工单的缺陷面：`.summary`（摘要器原文）在**任何一折**都没有作为完整块进过请求。
   // 它就是「不是当年 fed 的那一串」的那一格 —— 而它的语义与读者本切片一字未动。
@@ -193,9 +195,10 @@ test("#738-A 写侧自证：fedSummaryText 在真实请求里对得上，而 .su
 
 // ---- B 写侧不凑数：拿不到精确插入串 ⇒ 不写这一格 --------------------------------------------------
 
-test("#738-B 写侧不凑数：`fold-statistical` 那一档拿不到精确插入串的那一折不写 fedSummaryText", async () => {
-  // `fold-statistical` 落进消息流的是 `mergedFoldSummaryContent` **重建出来的块**（清单 / 足迹 / 历史
-  // 分段合并），第二折起它自报的 `foldSummary.text` 不再等于任何一个插入块 ⇒ 逐字证不过 ⇒ 不写。
+test("#738-B 写侧不凑数：新形状下每折都是 history block，必须全部能 pin（旧形状下的『fold-statistical 证不到』前提已退役）", async () => {
+  // refactor-261201-07 / issue #1027：旧形状下 fold-statistical 第二折的 `mergedFoldSummaryContent` 重建块 ≠
+  // 任何一个插入块 ⇒ 那一折证不到 fed 串。新形状下每折落进消息流的都是 HISTORY_BLOCK_PREFIX 开头的历史表，
+  // pinFedSummaryBlock 必能证到 ⇒ 该格从「证不到就不写」反向为「全都能 pin」。
   const store = createMemoryTranscriptStore();
   const steps = [];
   // issue #873（MIN_KEEP_ROUNDS=5）：keepRounds:1 被抬到有效下限 5 ⇒ 工具轮从 6 补到 12，预算从 4000 抬
@@ -218,8 +221,8 @@ test("#738-B 写侧不凑数：`fold-statistical` 那一档拿不到精确插入
   const facts = factsOf(await store.load("738-noexact"));
   assert.ok(facts.length >= 2, `前置：这一档要落得出多条折叠摘要事实（实测 ${String(facts.length)} 条）`);
   const missing = facts.filter((fact) => !(FOLDED_SUMMARY_FED_TEXT_KEY in fact));
-  assert.ok(missing.length >= 1,
-    "必须至少有一折**证不到**精确插入串 ⇒ 那一格缺席（写了就是伪报「这就是当年 fed 的那一串」）");
+  assert.equal(missing.length, 0,
+    `refactor-261201-07 后新形状下每折都是 history block，应全部能 pin（实测 ${String(missing.length)} 折证不到）`);
   // 写了的那些，也必须真的对得上请求里的字节（不许「有时逐字、有时估算」混着写）
   const blocks = requestedBlocks(provider);
   for (const fact of facts.filter((item) => FOLDED_SUMMARY_FED_TEXT_KEY in item)) {
@@ -230,7 +233,8 @@ test("#738-B 写侧不凑数：`fold-statistical` 那一档拿不到精确插入
   // 缺席就是缺席：不许写成空串占位（那是把「没量到」写成「量到了空」）。
   assert.equal(missing.every((fact) => fact[FOLDED_SUMMARY_FED_TEXT_KEY] === undefined), true);
 
-  // 这份**真账本**续跑时走的就是兼容路径 ⇒ 可观测面必须报「不可判定」，不是伪报相等。
+  // 这份**真账本**续跑时走的是精确路径 ⇒ 可观测面必须报「equal」，不是「unknown」（旧形状依赖 missing，
+  // 新形状不依赖 missing：每折都有 fed ⇒ 续跑回填逐字可证）。
   const ledger = await store.load("738-noexact");
   const plan = planFoldedHistoryTrim({
     ledgerEntries: foldLedgerMessages(ledger),
@@ -238,11 +242,12 @@ test("#738-B 写侧不凑数：`fold-statistical` 那一档拿不到精确插入
     foldedThrough: watermarkOf(ledger),
   });
   assert.equal(plan.applied, true, "前置：这份账本要真的裁得动（否则下面三格是空断言）");
-  assert.notEqual(plan.replaySource, FOLDED_SUMMARY_FED_TEXT_KEY,
-    "没有精确保存值 ⇒ 回填不许声称来自那一格");
-  assert.equal(plan.savedSummaryBytes, null);
-  assert.equal(plan.byteEqual, "unknown",
-    "真账本的兼容回填：**不可判定**就是不可判定（工单第 4 条「禁止伪报相等」）");
+  assert.equal(plan.replaySource, FOLDED_SUMMARY_FED_TEXT_KEY,
+    "新形状每折都有 fed ⇒ 续跑走精确路径");
+  assert.ok(typeof plan.savedSummaryBytes === "number" && plan.savedSummaryBytes > 0,
+    "精确路径要报得出字节数（不是 null）");
+  assert.equal(plan.byteEqual, "equal",
+    "refactor-261201-07 后：每折可证 ⇒ 可观测面不再是 unknown");
 });
 
 // ---- C 端到端：续跑回填的字节 == 崩溃前模型看到的字节 --------------------------------------------
@@ -251,12 +256,14 @@ test("#738-C 端到端：续跑回填的首块逐字等于当年 fed 的那一�
   const store = createMemoryTranscriptStore();
   const runId = "738-replay";
   const first = createProvider({
-    mainScript: [toolTurn("a"), toolTurn("b"), { throw: new Error("boom: 崩在折叠之后") }],
+    // refactor-261201-07 / issue #1027：新形状下 messages 变短（只剩 history block，不再 prepend
+    // merged summary）⇒ 旧夹具「2 轮 + 预算 900 + toolBytes 3000」凑不出 MIN_KEEP_ROUNDS=5 的
+    // 折叠条件。重调为 9 轮 + 预算 1300 + toolBytes 400，跟 #738-A 同口径；契约不变。
+    mainScript: [...Array.from({ length: 9 }, (_unused, index) => toolTurn(`r${String(index)}`)), { throw: new Error("boom: 崩在折叠之后") }],
   });
-  // 预算 900 / 工具输出 3000：折得动、且覆盖水位线那一格**没被安全层改写**（实测：预算 300 时
-  // 最新那一格会被 `[已修剪]` 改写过 ⇒ 精确串证不过、续跑退回兼容路径，那是 B 测的形状，不是这条）。
+  // 预算 1300 / 工具输出 400：跟 A 同夹具（上面诊断调过，fold-llm 真折一次且不会被安全层改写）。
   await assert.rejects(() => runToolLoop(options(runId, store, first, {
-    budgetTokens: 900, toolBytes: 3000,
+    budgetTokens: 1300, toolBytes: 400, maxRounds: 14,
   })), /boom: 崩在折叠之后/u);
   const records = await store.load(runId);
   const watermark = watermarkOf(records);
@@ -266,7 +273,11 @@ test("#738-C 端到端：续跑回填的首块逐字等于当年 fed 的那一�
   const covering = [...facts].sort((a, b) => (b.foldedRoundRange?.to ?? 0) - (a.foldedRoundRange?.to ?? 0))[0];
   assert.equal(typeof covering[FOLDED_SUMMARY_FED_TEXT_KEY], "string", "前置：覆盖水位线那格要有精确串");
   assert.notEqual(covering.summary, covering.text, "夹具前提：`.summary` 与 `.text` 不等（否则本条永真）");
-  assert.ok(covering.text.includes(TASK_BODY), "夹具前提：`.text` 带着原任务正文");
+  // refactor-261201-07 / issue #1027：新形状下 `.text` = history block（不再拼接原任务正文）。
+  // 旧夹具前提「`.text` 带 TASK_BODY」已退役；该格防的是「summary 与 text 永真」，现在靠
+  // 上一条 notEqual 加上面 history-block 起点验证守住。
+  assert.equal(covering.text.startsWith(HISTORY_BLOCK_PREFIX), true,
+    "refactor-261201-07 后 `.text` 是历史表（不再含原任务正文）");
 
   // 纯函数一侧：规划器报的就是逐字回放 + `byteEqual: "equal"`
   const plan = planFoldedHistoryTrim({
@@ -301,12 +312,13 @@ test("#738-C 端到端：续跑回填的首块逐字等于当年 fed 的那一�
     "旧路径在这里回填的是 `.summary`（摘要器原文）——本条用例在改前就是红的");
   assert.equal(headBlocks[0].includes(TASK_BODY), false,
     "任务正文仍由它自己那一行提供，摘要块不许掺一份");
-  // 「不许裁过头」那一侧：水位线（1）之后那一轮的正文必须还在续跑上下文里，且只出现一次。
+  // 「不许裁过头」那一侧：水位线以上那一轮的正文必须还在续跑上下文里，且只出现一次。
+  // refactor-261201-07 夹具重调后水位线 = 3（覆盖 r0/r1/r2），首个「以上」那一轮 = r3。
   const replayed = resumed.mainRequests[0].messages;
-  assert.equal(replayed.filter((message) => searchable(message).includes("MARK-b")).length, 1,
+  assert.equal(replayed.filter((message) => searchable(message).includes("MARK-r3")).length, 1,
     "水位线以上的正文必须还在上下文里，且只出现一次（不多不少）");
-  assert.equal(replayed.filter((message) => searchable(message).includes("MARK-a")).length, 0,
-    "水位线以下（≤ 水位线 1）那一轮的正文不得再被喂一遍 —— 它已经在那份逐字摘要里了");
+  assert.equal(replayed.filter((message) => searchable(message).includes("MARK-r0")).length, 0,
+    "水位线以下（≤ 水位线 3）那一轮的正文不得再被喂一遍 —— 它已经在那份逐字表里了");
 });
 
 // ---- D 夹具前提（工单判据 1）---------------------------------------------------------------------

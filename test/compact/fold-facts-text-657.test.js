@@ -138,10 +138,10 @@ test("#657-6 成功的 fold-llm 折叠：`foldedFacts.text` 不含任务原文�
     "折叠替代物里出现了任务正文的填充串（y×40）");
   assert.equal(new RegExp(`${TOOL_FILLER}{40}`, "u").test(facts.text), false,
     "折叠替代物里出现了工具输出的填充串（z×40）");
-  // ③ 逐字等于模型这一折真拿到的那份累计摘要（不是「看起来像摘要」）。
+  // ③ issue #1027：摘要不再进入主历史（消息流），只在账本里。
   const seen = seenTexts(provider);
-  assert.ok(seen.includes(facts.text),
-    "`foldedFacts.text` 必须**逐字**是模型看见过的那份累计摘要（两份不同的文本 = 账本又在自说自话）");
+  assert.ok(!seen.includes(facts.text),
+    "issue #1027：摘要不进主历史（消息流），只在账本（foldedFacts）");
   // ④ 不再贴着上界，也不再被夹断。
   assert.ok(facts.bytes < FOLDED_FACTS_MAX_BYTES,
     `摘要本身远小于上界（实测 ${facts.bytes} / ${FOLDED_FACTS_MAX_BYTES}）`);

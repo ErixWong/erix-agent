@@ -19,6 +19,7 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
 import { makeTmp } from "./helpers/tmp.js";
 import { pickCoveringFoldSummary } from "../src/compact/resume-fold-trim.js";
+import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 
 const SUMMARY_SYSTEM = "你是对话历史压缩器";
 
@@ -116,14 +117,17 @@ test("#326-C fold-llm 摘要：实际喂出去的那份在 store.load() 里读�
 
   // 前置：这真的发生过一次折叠摘要，且它进了当次真实请求（否则下面「读得到」是空断言）。
   assert.equal(provider.summaryCalls, 1, "本用例必须真的触发一次 fold-llm 摘要");
+  // refactor-261201-07 / issue #1027：摘要器原文不再 prepend 进消息流；模型看到的是历史行表块。
+  // A 类重指：「模型仍能看到这一折」，只是位置从 SUMMARY_V1 变成了 HISTORY_BLOCK_PREFIX 表块。
   assert.ok(
-    provider.mainRequests.some((request) => request.messages.some((message) => textOf(message).includes("SUMMARY_V1"))),
-    "摘要必须进过主模型上下文",
+    provider.mainRequests.some((request) => request.messages.some((message) => textOf(message).includes(HISTORY_BLOCK_PREFIX))),
+    "主模型上下文必须含历史行表块（旧形状这里断 SUMMARY_V1）",
   );
 
   const records = await store.load("326c-fold");
+  // refactor-261201-07 / issue #1027：表形状下 foldedSummary.text = 历史块；LLM 原文住在 .summary。
   const journaled = records.filter((record) => (
-    typeof record?.foldedSummary?.text === "string" && record.foldedSummary.text.includes("SUMMARY_V1")
+    typeof record?.foldedSummary?.summary === "string" && record.foldedSummary.summary.includes("SUMMARY_V1")
   ));
   assert.equal(journaled.length, 1,
     `折叠摘要必须在 store.load() 里恰有一条（实测 ${JSON.stringify(records.map((record) => record.dedupKey ?? record.roundKey))}）`);
@@ -142,9 +146,10 @@ test("#326-C fold-llm 摘要：file store（真落盘 JSONL）里也读得到，
   }));
 
   const records = await store.load("326c-fold-file");
-  const entry = records.find((record) => typeof record?.foldedSummary?.text === "string");
+  // refactor-261201-07：file store 同样只存账本，.text = 表；LLM 原文在 .summary。
+  const entry = records.find((record) => typeof record?.foldedSummary?.summary === "string");
   assert.ok(entry !== undefined, "真落盘的 transcript 必须含折叠摘要事实");
-  assert.match(entry.foldedSummary.text, /SUMMARY_V1/u);
+  assert.match(entry.foldedSummary.summary, /SUMMARY_V1/u, "refactor-261201-07 后 LLM 原文住在 .summary");
   assert.equal(entry.folded, undefined, "事实行不占用 `folded`：那个键的既有含义是「本条轮记录所在的轮被折过」");
   assert.equal(entry.foldedRoundRange, undefined,
     "事实行不放顶层 foldedRoundRange：resume 的 foldedThrough 按这个键统计，重复一份会把同一区间数两遍");
@@ -177,9 +182,9 @@ test("#326-C 复用不重算：折叠后中断，resume 不再调 summarizer，�
 
   const recordsBefore = await store.load("326c-fold-resume");
   const journaledSummary = recordsBefore.find((record) => (
-    typeof record?.foldedSummary?.text === "string"
-  ))?.foldedSummary?.text;
-  assert.match(String(journaledSummary), /SUMMARY_V1/u, "摘要必须已入账");
+    typeof record?.foldedSummary?.summary === "string"
+  ))?.foldedSummary?.summary;
+  assert.match(String(journaledSummary), /SUMMARY_V1/u, "摘要必须已入账（refactor-261201-07 后住在 .summary）");
 
   const resumed = createProvider({ mainScript: [endTurn("续接结论")] });
   await runToolLoop(withSeed({
@@ -207,13 +212,15 @@ test("#326-C 复用不重算：折叠后中断，resume 不再调 summarizer，�
   // 第二次折叠起基底与键都对齐，复用照旧生效（下一格钉的就是这个）。
   assert.equal(resumed.summaryCalls, 1,
     `#469-A 落地后 resume 首次折叠会重算一次（基底进键），实测 ${resumed.summaryCalls} 次`);
+  // refactor-261201-07 / issue #1027：续跑请求里看到的是历史行表块，不再 prepend SUMMARY_V1 原文。
+  // A 类重指：「续跑仍能看到已入账那一折」。
   assert.ok(
-    resumed.mainRequests.some((request) => request.messages.some((message) => textOf(message).includes("SUMMARY_V1"))),
-    "恢复后的请求必须用已入账那份摘要",
+    resumed.mainRequests.some((request) => request.messages.some((message) => textOf(message).includes(HISTORY_BLOCK_PREFIX))),
+    "恢复后的请求必须含历史表块（旧形状这里断 SUMMARY_V1）",
   );
   assert.ok(
     !resumed.mainRequests.some((request) => request.messages.some((message) => textOf(message).includes("SUMMARY_V2"))),
-    "不得出现重算出来的第二份摘要",
+    "不得出现重算出来的第二份摘要（V2 不出现仍验证「不重算」）",
   );
 
   // issue #469-A：基底进复用键之后，这一格从「复用」变成「重算一次」⇒ 账本里会多一条事实行
@@ -269,22 +276,29 @@ test("#326-C 复用不重算：折叠后中断，resume 不再调 summarizer，�
   assert.ok(pickedAfter !== undefined, `读侧必须能挑到覆盖水位线 ${maxToAfter} 的那份摘要`);
   assert.equal(pickedAfter.foldedRoundRange.to, maxToAfter,
     `挑的必须是 \`to\` 最大的那一份（覆盖水位线；实测挑到 ${JSON.stringify(pickedAfter.foldedRoundRange)}）`);
-  assert.match(String(pickedAfter.text), /SUMMARY_V1/u,
-    "挑到的那份就是崩溃前已入账的摘要（不是重算出来的第二份）");
+  // refactor-261201-07 / issue #1027：表形状下 pickedAfter.text = 历史表块；LLM 原文住在 .summary。
+  assert.match(String(pickedAfter.summary ?? pickedAfter.text), /SUMMARY_V1/u,
+    "挑到的那份就是崩溃前已入账的摘要（refactor-261201-07 后住在 .summary）");
 });
 
 test("#326-C 复用不重算：同一 run 内重复折叠不重复调 summarizer", async () => {
   const store = createMemoryTranscriptStore();
   const provider = createProvider({
-    mainScript: [toolTurn("a"), toolTurn("b"), toolTurn("c"), endTurn("收尾结论")],
+    // refactor-261201-07 / issue #1027：MIN_KEEP_ROUNDS=5 需 ≥ 6 轮；改走 foldMain873（7 工具轮 + 收尾）。
+    mainScript: foldMain873,
   });
   await runDirect(foldRunOptions("326c-fold-repeat", store, provider, {
-    maxRounds: 4,
+    maxRounds: 8,
     initialUserMessage: `start ${"y".repeat(600)}`,
+    // refactor-261201-07 / issue #1027：新形状下 messages 变短 ⇒ 旧夹具「4 轮 + 预算 450」凑不出 MIN_KEEP_ROUNDS=5。
+    // 改走 foldContext873 同口径（预算 1200 + 8 轮）；「不重复入账」契约不变。
+    config: { folding: { context: foldContext873 } },
   }));
 
   const records = await store.load("326c-fold-repeat");
-  const facts = records.filter((record) => typeof record?.foldedSummary?.text === "string");
+  // refactor-261201-07：表形状下 .text 是历史块；过滤改为「有 foldedSummary 事实」。
+  const facts = records.filter((record) => record?.foldedSummary !== undefined
+    && typeof record.foldedSummary.fingerprint === "string");
   assert.ok(facts.length >= 1, "折叠事实必须入账");
   const fingerprints = facts.map((record) => record.foldedSummary.fingerprint);
   assert.equal(new Set(fingerprints).size, fingerprints.length,
