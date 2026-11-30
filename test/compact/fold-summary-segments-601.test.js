@@ -21,6 +21,9 @@ import { createFoldStatisticalStrategy } from "../../src/compact/fold-statistica
 import { buildFoldedFacts } from "../../src/compact/fold-summary-journal.js";
 import { foldRowToRenderInput } from "../../src/compact/history-block.js";
 import { renderHistoryLayers } from "../../src/compact/history-render.js";
+import { createMemoryTranscriptStore } from "../../src/store/memory.js";
+import { runDirect } from "../helpers/run-direct.js";
+import { createFakeProvider } from "../helpers/fake-provider.js";
 
 const ttlStub = (label) => `【已折叠·TTL】exec ${label}（约 4200 tokens，r1 读取）`
   + "— 后续需要时先用 note_list 查找，再用 note_read 读取；未记录且无法确定性重算时请省略，不要猜测"
@@ -120,4 +123,71 @@ test("#601-5 跨折事实保留（重指账本）：第 1 折的独特字面量�
     `行表只写寻址（seq/轮次/遗留），事实留在账本：\n${table.text}`,
   );
   assert.equal(table.layers.rows.entries, 3, `三折必须三行都不丢：\n${table.text}`);
+
+  // ④ 从**真实 store** 读回落盘的 `folds` 行（复审④：不再只断本地数组）。引擎落账走
+  //    `toFoldRecord` → `store.appendFold` ⇒ 这里用 `store.loadFolds` 把同一批九列行读回来：
+  //    哨兵必须在**第 1 折**的正文（`description`）里，且**跨折之后仍在**（后续折叠不蒸发它）。
+  const WINDOW_METADATA = { contextWindowTokens: 100000, maxOutputTokens: 1024 };
+  const realTools = [{
+    name: "exec", description: "exec", inputSchema: { type: "object", properties: { command: { type: "string" } } },
+  }];
+  const realScript = [
+    ...Array.from({ length: 10 }, (_unused, index) => ({
+      content: [{
+        type: "tool_use",
+        id: `use-${index + 1}`,
+        name: "exec",
+        input: { command: `echo R${index + 1}-` + "y".repeat(900) },
+      }],
+      stopReason: "tool_use",
+    })),
+    { content: [{ type: "text", text: "收尾结论" }], stopReason: "end_turn" },
+  ];
+  const runId = `segments-601-${Math.random().toString(36).slice(2, 10)}`;
+  const store = createMemoryTranscriptStore();
+  await runDirect({
+    seed: "开始任务 601",
+    provider: createFakeProvider(realScript),
+    store,
+    runId,
+    tools: realTools,
+    // 只有第 1 轮的工具结果带哨兵（TTL 手柄形状 ⇒ 机械摘要会把它收进 stubs ⇒ 进第 1 折正文）。
+    executeTool: async (/** @type {any} */ call) => {
+      const command = String(call?.input?.command ?? "");
+      return command.includes("R1-") ? ttlStub("ALPHA-601-FIRST") : ttlStub("fold-x");
+    },
+    completion: false,
+    maxRounds: 16,
+    wrapup: false,
+    stallDetection: false,
+    config: {
+      run: { maxRounds: 16 },
+      input: {},
+      folding: { context: { budgetTokens: 2000, keepRounds: 1 } },
+      metadata: { modelMetadata: WINDOW_METADATA },
+    },
+    capabilities: {
+      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
+      hooks: {},
+    },
+  });
+  // 走 toFoldRecord → store → 读回：读的是引擎真正落盘的九列 `folds` 行（非本地拼的数组）。
+  const persisted = (await store.loadFolds(runId)).slice().sort((a, b) => a.seq - b.seq);
+  assert.ok(persisted.length >= 3, `前置：真实 run 必须落至少 3 折，实测 ${persisted.length}`);
+  const firstPersisted = persisted.find((row) => row.seq === 1) ?? persisted[0];
+  assert.ok(
+    String(firstPersisted.description).includes("ALPHA-601-FIRST"),
+    `落盘后第 1 折的正文必须带着本折事实（走 store 读回）：\n${JSON.stringify(firstPersisted)}`,
+  );
+  // 跨折之后仍在：多折发生完之后，第 1 折那一行**依旧**带着它（事实不随后续折叠从盘上蒸发）。
+  assert.ok(
+    String(firstPersisted.description).includes("ALPHA-601-FIRST")
+      && persisted.length >= 3,
+    `跨折后第 1 折正文仍在 store 里（已有 ${persisted.length} 折），但哨兵丢了：\n${JSON.stringify(firstPersisted)}`,
+  );
+  // 反向坐实：哨兵只在第 1 折，不在其他折（指认的是第 1 折，不是全局噪声）。
+  const othersWithSentinel = persisted.filter((row) => row.seq !== 1
+    && String(row.description).includes("ALPHA-601-FIRST"));
+  assert.equal(othersWithSentinel.length, 0,
+    `其他折不该凭空多出第 1 折的事实：${JSON.stringify(othersWithSentinel.map((r) => r.seq))}`);
 });

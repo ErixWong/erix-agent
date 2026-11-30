@@ -1959,6 +1959,10 @@ export async function runToolLoop(options) {
    * @type {object[]}
    */
   let foldRecordLedger = [];
+  // issue #1032 终审②：一条缺/无效轮次范围的账本记录会在**后续每次渲染**时被 `renderInputFromFoldRecords`
+  // 重新跳过 ⇒ 同一件事在每个后续渲染轮重复报。按 `seq` 去重：每个 run 每个 seq 只报一次。
+  /** @type {Set<string>} */
+  const reportedFoldRowSkippedKeys = new Set();
   /**
    * issue #469（裁决 A）：账本自己声明的最大已折轮号（三种落盘形状都收）。
    * 只在 run 的水位线还没推出来时兜底——播种要的是「账本折到哪了」，不是「这一轮 run 记到哪了」。
@@ -4610,6 +4614,11 @@ export async function runToolLoop(options) {
       //   ② 账单随异常走（#109 口径，与 `makePersistenceFailure` 同一先例）：异常路径不返回
       //      result ⇒ `errorLedger` 里那些「没能落盘的条目」只能挂在异常上，否则一起消失。
       // issue #1027：多重集合差已退役（折叠后消息流只有表，策略不再 prependSummary）。
+      // issue #1032 终审③：折叠前抓取消息**引用快照**——必须在 strategy.compact 调用**之前**抓。
+      // 宿主策略可能**就地改**引擎传进去的 `messages`（如 `messages.unshift(summary)`），调用之后
+      // 再采集会把策略自己塞进去的摘要也算成「折叠前就有的」⇒ 摘要不被抑制（漏）；策略**克隆**保留件
+      // 时克隆件不在快照里 ⇒ 全被当新增、text 全剥 ⇒ 整份消息流清空。`.slice()` 防就地 push/pop 污染快照。
+      const preCompaction = messages.slice();
       let result;
       try {
         result = await strategy.compact(messages, compactOptions);
@@ -4629,7 +4638,24 @@ export async function runToolLoop(options) {
         }
         throw compactionError;
       }
-      for (const message of messages) preCompactionMessages.add(message);
+      for (const message of preCompaction) preCompactionMessages.add(message);
+      // 文本多重集（终审③判据 2）：快照里每条消息每个 text 块字符串 → 出现次数。**克隆件不是新内容**：
+      // 只要某 text 字符串还能从多重集扣掉一份，就是折叠前已存在的正文，保留它；扣不掉的才是策略这次
+      // 新增的正文（摘要），才剥。判据问「这段文字之前存不存在」，绝不按前缀/形状猜（#1012 判据 3 病根）。
+      /** @type {Map<string, number>} */
+      const preCompactionTextMultiset = new Map();
+      for (const message of preCompaction) {
+        const snapshotContent = message?.content;
+        const snapshotBlocks = typeof snapshotContent === "string"
+          ? [{ type: "text", text: snapshotContent }]
+          : (Array.isArray(snapshotContent) ? snapshotContent : null);
+        if (snapshotBlocks === null) continue;
+        for (const block of snapshotBlocks) {
+          if (block?.type !== "text" || typeof block.text !== "string") continue;
+          preCompactionTextMultiset.set(block.text,
+            (preCompactionTextMultiset.get(block.text) ?? 0) + 1);
+        }
+      }
       if (!Array.isArray(result?.messages)) {
         throw new TypeError("Compaction strategy must return a messages array");
       }
@@ -4661,29 +4687,60 @@ export async function runToolLoop(options) {
           identityStripped.push(message);
           continue;
         }
+        // 逐块判定（终审③判据 2：文本多重集）：身份不在集合里**不代表内容新**——克隆件不是新内容。
+        // 该 text 字符串若还能从快照多重集扣掉一份 ⇒ 折叠前已存在的正文（克隆而来），保留并扣减一份；
+        // 扣不掉的才是策略这次新增的正文（摘要），才剥。这条判据问的是「这段文字之前存不存在」。
+        const newlyAddedTextBlocks = [];
         for (const block of textBlocks) {
+          const remaining = preCompactionTextMultiset.get(block.text) ?? 0;
+          if (remaining > 0) {
+            preCompactionTextMultiset.set(block.text, remaining - 1);
+          } else {
+            newlyAddedTextBlocks.push(block);
+          }
+        }
+        if (newlyAddedTextBlocks.length === 0) {
+          // 全部 text 都是折叠前已有的内容（纯克隆件）⇒ 原样保留，绝不当新增剥掉。
+          identityStripped.push(message);
+          continue;
+        }
+        for (const block of newlyAddedTextBlocks) {
           suppressedTextBytes += Buffer.byteLength(block.text, "utf8");
         }
-        const keptBlocks = blocks.filter((block) => !textBlocks.includes(block));
-        // 整条消息就是 text（典型：策略自己 prepend 的那条摘要）⇒ 整条丢掉；否则只摘 text 块、
-        // 同一条消息里留下的工具块要保住（tool_use / tool_result 的配对不能碎）。
+        const keptBlocks = blocks.filter((block) => !newlyAddedTextBlocks.includes(block));
+        // 整条消息就是新增 text（典型：策略自己 prepend 的那条摘要）⇒ 整条丢掉；否则只摘新 text 块、
+        // 同一条消息里留下的块（既有 text / 工具块）要保住（tool_use / tool_result 的配对不能碎）。
         if (keptBlocks.length > 0) {
           const clone = { ...message, content: keptBlocks };
           preCompactionMessages.add(clone);
           identityStripped.push(clone);
         }
       }
-      compactedMessages = identityStripped;
-      if (suppressedTextBytes > 0) {
+      // 不变量（终审③判据 3）：输入非空 ⇒ 抑制后不许为空。若本次抑制会把消息流清空，整个抑制**回滚**
+      // （保留策略原样返回的消息流），宁可留一份重复摘要也不清空——清空会让折叠后的消息流一条不剩。
+      if (compactedMessages.length > 0 && identityStripped.length === 0) {
         reportObserverError(new Error(
-          "compaction strategy returned newly added messages carrying text blocks; the history "
-          + "row table is the only history text in the request, so those text blocks were removed",
+          "compaction strategy's newly-added-message suppression would have emptied the message "
+          + "stream; the suppression was rolled back to keep at least one copy of the summary",
         ), {
           channel: "history_render",
-          reason: "strategy_summary_suppressed",
+          reason: "strategy_summary_suppress_aborted",
           round,
           bytes: suppressedTextBytes,
         });
+      } else {
+        compactedMessages = identityStripped;
+        if (suppressedTextBytes > 0) {
+          reportObserverError(new Error(
+            "compaction strategy returned newly added messages carrying text blocks; the history "
+            + "row table is the only history text in the request, so those text blocks were removed",
+          ), {
+            channel: "history_render",
+            reason: "strategy_summary_suppressed",
+            round,
+            bytes: suppressedTextBytes,
+          });
+        }
       }
       foldedPayload = Array.isArray(result.foldedPayload)
         ? result.foldedPayload
@@ -5032,17 +5089,29 @@ export async function runToolLoop(options) {
         // 旧写法把 `skipped` 丢了 ⇒ 今天这折没有 `foldedRoundRange` 时，它默默从表里消失，宿主与
         // 模型都拿不到任何信号。不许静默：报一条事件把被跳过的 `seq` 与原因交出去。
         if (renderSkipped.length > 0) {
-          reportObserverError(new Error(
-            `${renderSkipped.length} fold record(s) were skipped by the history row table `
-            + "(missing or invalid round range) — they stay in the ledger but are not in the table",
-          ), {
-            channel: "history_render",
-            reason: "fold_row_skipped",
-            round,
-            count: renderSkipped.length,
-            seqs: renderSkipped.map((entry) => entry.seq),
-            reasons: renderSkipped.map((entry) => entry.reason),
-          });
+          // issue #1032 终审②：一条缺轮次范围的账本记录会在**后续每次渲染**时重复报同一件事 ⇒
+          // 按 seq 去重（每个 run 每个 seq 只报一次），并在事件里带上 `seq`。
+          for (const entry of renderSkipped) {
+            const dedupKey = Number.isSafeInteger(entry.seq)
+              ? `seq:${entry.seq}`
+              : (entry.foldId !== undefined ? `fold:${entry.foldId}` : null);
+            if (dedupKey !== null) {
+              if (reportedFoldRowSkippedKeys.has(dedupKey)) continue;
+              reportedFoldRowSkippedKeys.add(dedupKey);
+            }
+            reportObserverError(new Error(
+              "1 fold record was skipped by the history row table (missing or invalid round range)"
+              + " — it stays in the ledger but is not in the table",
+            ), {
+              channel: "history_render",
+              reason: "fold_row_skipped",
+              round,
+              seq: entry.seq,
+              count: 1,
+              seqs: [entry.seq],
+              reasons: [entry.reason],
+            });
+          }
         }
         // 预算口径只有一条尺子：与下面安全层闸门口径一致（tokensAfter > budgetTokens）。
         const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
