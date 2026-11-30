@@ -188,15 +188,11 @@ import {
 import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
-import { foldWithinBudget, prependFoldSummary } from "../compact/budget-fit.js";
+import { foldWithinBudget } from "../compact/budget-fit.js";
 // issue #1012：摘要块的**唯一插入点**（折叠层定稿后、安全层之前）所用的纯函数与四层渲染器。
 import {
-  addedTextBlockCounts,
   foldRowToRenderInput,
   HISTORY_BLOCK_PREFIX,
-  multisetOfTextBlocks,
-  removeStrategySummaryBlocks,
-  stripHistorySummaryBlocks,
 } from "../compact/history-block.js";
 import { renderInputFromFoldRecords } from "../compact/render-input.js";
 import { CANNOT_FIT_NOTE, renderHistoryLayers } from "../compact/history-render.js";
@@ -4613,11 +4609,7 @@ export async function runToolLoop(options) {
       //      `errorCode = "summarizer_failed"`（`withErrorCode` 读的就是 `error.code`）；
       //   ② 账单随异常走（#109 口径，与 `makePersistenceFailure` 同一先例）：异常路径不返回
       //      result ⇒ `errorLedger` 里那些「没能落盘的条目」只能挂在异常上，否则一起消失。
-      // issue #1012：调 `compact()` **之前**先给入参的 text 块做一份**值级**基线（正文计数，
-      // 不是引用集合）。策略可以**原地改 `messages` 并返回同一个数组**（copilot 复审 #1018
-      // 第 1 条），那时按引用根本分不开「谁新写的」；正文的计数是拷贝出来的值，原地追加照样
-      // 看得见。下面唯一插入点拿它做多重集合差，把策略这次自插的那块摘掉。
-      const strategyTextBaseline = multisetOfTextBlocks(messages);
+      // issue #1027：多重集合差已退役（折叠后消息流只有表，策略不再 prependSummary）。
       let result;
       try {
         result = await strategy.compact(messages, compactOptions);
@@ -4805,27 +4797,9 @@ export async function runToolLoop(options) {
               recoveryHint: compactionContext.recoveryHint,
             })
             : undefined);
-        // 摘要也是模型要读的 token：**预算装不下它就不塞**（否则这一发会把真正的正文挤给
-        // 安全层去剪，比不塞更差——实测 budgetTokens=99 那类夹具就是被 127 tok 的摘要挤红的）。
-        // 阈值口径与 `foldWithinBudget` 的 `fits` 同一个：折后估算 + 摘要块开销 ≤ 预算。
-        const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
-        const summaryTokens = typeof fallbackSummaryText === "string"
-          ? estimateTokens(fallbackSummaryText)
-          : 0;
-        const summaryFits = budgetTokens === undefined
-          || tokensBeforeSummary + summaryTokens <= budgetTokens;
-        prependedFallbackSummary = summaryFits
-          && typeof fallbackSummaryText === "string" && fallbackSummaryText !== "";
-        compactedMessages = prependedFallbackSummary
-          ? prependFoldSummary(
-            compactedMessages,
-            fallbackSummaryText,
-            compactionContext.summaryRole,
-          )
-          : compactedMessages;
-        tokensAfter = summaryFits
-          ? tokensBeforeSummary + summaryTokens
-          : tokensBeforeSummary;
+        // issue #1027：折叠后消息流里只有表，兜底摘要不再 prepend 进消息流。
+        prependedFallbackSummary = false;
+        tokensAfter = estimateMessageTokens(compactedMessages);
         // issue #643：**兜底那一折的替代物也要进账**。此前 `strategyFoldSummary` 只从策略返回值取
         // （`result.foldSummary` / `result.foldedSummaryText`），策略折 0 轮时它是空的 ⇒ 账上的
         // `foldedFacts.text` 只能退到 `fedSummaryText`（= 折叠后那条 user 消息的**全文**，含任务原文
@@ -4960,42 +4934,32 @@ export async function runToolLoop(options) {
       // ⇒ 在折叠层已全部定稿（策略那一发 + 预算兜底 + 兜底摘要 prepend）、而安全层与 user-turn 守卫
       //   **都还没动手**的这一刻，把块对象身份钉下来（三条硬条件见 `pinFedSummaryBlock`：新消息 +
       //   插入约定那个下标 + 唯一）。钉不住 ⇒ 后面直接证不过 ⇒ 不写这一格。
-      // ── issue #1012：摘要块的**唯一插入点**（第六版；前五版都死在「插进某条分支」）──────────
-      // 这一刻就是上面两段注释共同指认的那个时刻：折叠层已全部定稿（策略那一发 + 预算兜底
-      // + 兜底摘要 prepend），而安全层与 user-turn 守卫**都还没动手**。循环在这里**总是**拥有
-      // 那块，不是「检测到策略没插才插」：
-      //   ① 先摘掉**自己**上一次写的块（`HISTORY_BLOCK_PREFIX` 是身份；逐块扫，前缀不在块首时
-      //      从前缀切到块尾——策略把两块合并了就是这个形状）；
-      //   ② 再摘掉**策略这次**自己插的块（上面那份值级基线做多重集合差；再加一条兜底：以
-      //      `FOLD_SUMMARY_MARKER` 开头的块无条件摘掉——「策略把摘要替换进已有 user 消息 ⇒ 差集
-      //      为空」与「引擎兜底 `prependFoldSummary` 那一块」两种形状都差集看不见，都归它管）；
-      //   ③ 按「账本 + 本次折那一行」重渲染（四层渲染器第一次真的在运行路径上），前缀拼在前面，
-      //      插在最后一条 system 消息之后（与 `resume-fold-trim#injectFoldSummaryIntoHead` 里
-      //      那条独立摘要消息同一个落点）。
-      // 摘掉的正文不会丢：被折轮原文已进归档，而本折正文就是账本里那一行的 `description`。
-      // ⚠ **不许把这段挪进机械兜底分支**：策略折完已经装得下时那条分支根本不跑，分层块就会
-      //   整条消失——那是同一个形状的第五次失败（#1010 / #1011 / #1018）。
-      // 无窗口元数据 ⇒ 渲染器的 `B` 无从算起 ⇒ 不接管（退回今天的行为：机械整块摘要、无前缀块）。
+      // issue #1027：唯一插入点（行表版）：摘旧块、渲染行表、插入。窗口缺席走 ABSOLUTE_MAX_TOKENS 兜底。
       let historyBlockText = undefined;
       const historyWindowTokens = Number.isFinite(metadata?.contextWindowTokens)
         && /** @type {number} */ (metadata?.contextWindowTokens) > 0
         ? metadata.contextWindowTokens
         : undefined;
-      if (historyWindowTokens !== undefined) {
-        const ownBlocks = stripHistorySummaryBlocks(compactedMessages);
-        compactedMessages = ownBlocks.messages;
-        // 被我们改写过对象的消息**不是**本次折叠新造的：记进折叠前集合，否则下面
-        // `fedSummaryText`（按对象身份认「新消息」）会把摘剩的正文也算成摘要。
-        for (const rebuiltMessage of ownBlocks.rebuilt) preCompactionMessages.add(rebuiltMessage);
-        const strategyBlocks = removeStrategySummaryBlocks({
-          messages: compactedMessages,
-          added: addedTextBlockCounts(strategyTextBaseline, compactedMessages),
+      {
+        // 摘掉旧的引擎块（HISTORY_BLOCK_PREFIX 前缀过滤）
+        compactedMessages = compactedMessages.filter((msg) => {
+          const content = msg?.content;
+          if (typeof content === "string") return !content.startsWith(HISTORY_BLOCK_PREFIX);
+          if (!Array.isArray(content)) return true;
+          const hasNonBlock = content.some((b) => b?.type !== "text"
+            || (typeof b.text === "string" && !b.text.startsWith(HISTORY_BLOCK_PREFIX)));
+          return hasNonBlock;
+        }).map((msg) => {
+          const content = msg?.content;
+          if (!Array.isArray(content)) return msg;
+          const kept = content.filter((b) => !(b?.type === "text"
+            && typeof b.text === "string" && b.text.startsWith(HISTORY_BLOCK_PREFIX)));
+          if (kept.length === content.length) return msg;
+          const clone = { ...msg, content: kept };
+          preCompactionMessages.add(clone);
+          return clone;
         });
-        compactedMessages = strategyBlocks.messages;
-        for (const rebuiltMessage of strategyBlocks.rebuilt) {
-          preCompactionMessages.add(rebuiltMessage);
-        }
-        // 本次折要到「落轮记录」那一步才进账本，所以渲染输入在账本之后**现场补上本折那一行**。
+        // 本次折要到「落轮记录」那一步才进账本，所以渲染输入在账本之后现场补上本折那一行。
         const currentFoldIndex = foldRecordLedger.length;
         const renderRows = [
           ...foldRecordLedger.map((row, index) => foldRowToRenderInput(row, index)),
@@ -5009,10 +4973,11 @@ export async function runToolLoop(options) {
               ?? strategyFoldSummary?.text,
             ...(strategyFoldSummary?.title !== undefined
               ? { title: strategyFoldSummary.title } : {}),
+            createdAt: new Date().toISOString(),
           }, currentFoldIndex),
         ];
         const { folds: renderFolds } = renderInputFromFoldRecords(renderRows);
-        // 预算口径只有一条尺子：与下面安全层闸门口径一致（`tokensAfter > budgetTokens`）。
+        // 预算口径只有一条尺子：与下面安全层闸门口径一致（tokensAfter > budgetTokens）。
         const tokensBeforeSummary = estimateMessageTokens(compactedMessages);
         const remainingBudgetTokens = budgetTokens === undefined
           ? undefined
@@ -5020,7 +4985,8 @@ export async function runToolLoop(options) {
         const rendered = renderHistoryLayers({
           folds: renderFolds,
           board: runLoopState.board,
-          contextWindowTokens: historyWindowTokens,
+          ...(historyWindowTokens !== undefined
+            ? { contextWindowTokens: historyWindowTokens } : {}),
           ...(remainingBudgetTokens === undefined
             ? {} : { budgetTokens: remainingBudgetTokens }),
         });
@@ -5032,10 +4998,8 @@ export async function runToolLoop(options) {
           ]);
           let blockText = `${HISTORY_BLOCK_PREFIX}\n${rendered.text}`;
           if (budgetTokens !== undefined && projectWith(blockText) > budgetTokens) {
-            // 装不下 ⇒ **降级**成「预算装不下任何记录」那一行说明（不留旧块、不静默不塞）。
             blockText = `${HISTORY_BLOCK_PREFIX}\n${CANNOT_FIT_NOTE}`;
             if (projectWith(blockText) > budgetTokens) {
-              // 降级之后再算一次**仍**超 ⇒ **不插**：宁可这一轮没有历史块，也不把正文挤给安全层。
               blockText = "";
               reportObserverError(new Error(
                 "history block degraded to CANNOT_FIT_NOTE and still exceeds budgetTokens"
@@ -6885,7 +6849,7 @@ export async function runToolLoop(options) {
             // 一条缺切点的行会把整个折叠账本读废。这种情况下退回「只写轮记录」并留痕，不写坏行。
             if (!Number.isSafeInteger(compaction.foldedRoundRange?.to)) {
               // 不写坏行、也不中断本轮：事实仍进账本与轮记录，只是这次不走通道。
-              foldRecordLedger.push(cloneState(compaction.foldedFacts));
+              foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
               notifyFoldsChannelWriteFailed(new Error(
                 "appendFold skipped: this fold has no cut_round (foldedRoundRange.to 缺席) —— "
                   + "九列行必须有切点，否则 foldRecordSegments 会整份放弃",
@@ -6931,17 +6895,18 @@ export async function runToolLoop(options) {
                   ),
                 });
               }
+              ledgerEntry.createdAt = new Date().toISOString();
               foldRecordLedger.push(ledgerEntry);
             }
           } catch (foldChannelError) {
             // PR #971 终验：`appendFold` 的 fail-closed（播种读不动轮记录 ⇒ 拒绝发出可能被占用的 seq）
             // 落到这里。**折叠本身不失败**——事实仍写轮记录，账本仍推进；只是这次不落通道，并留痕。
-            foldRecordLedger.push(cloneState(compaction.foldedFacts));
+            foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
             notifyFoldsChannelWriteFailed(foldChannelError);
           }
         } else {
           // issue #601：同一份事实进 run 作用域的折叠记录账本（与落盘同一条件 ⇒ 列表与账本同源）。
-          foldRecordLedger.push(cloneState(compaction.foldedFacts));
+          foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
           notifyFoldsChannelAbsent();
         }
       }
