@@ -38,6 +38,21 @@ function isPositiveInt(v) {
 }
 
 /**
+ * 账本行是否被宿主撤销（issue #896 缺陷②：cancelled 三路统一）。
+ * 撤销轮（`cancelled === true`，宿主 steer/abort 后作废的轮）对「账本里有什么」一律**不算数**：
+ * 模型不该看到一份「成功形状的旧内容」。三处共用此判据，绝不复制三份：
+ *   ① 逐字模式 recallRead（消息行 / 轮载体行两条拼接路）；
+ *   ② grep 模式 collectHits（命中收集）；
+ *   ③ collectRoundMessagesInRange（`recall_ask` 与 evidence 回验共用）。
+ * `row?.` 不是洁癖：访问器是宿主注入的，可能给出 null / 非对象行。
+ * @param {any} row
+ * @returns {boolean}
+ */
+function isCancelledRow(row) {
+  return row?.cancelled === true;
+}
+
+/**
  * evidenceRef 形状校验（§3-C + issue #261127-15：**行主键**）：合法返回 null，否则返回报错原因（上层据此报 invalid）。
  * 只校结构（round_no/row_key/msg_seq/charRange/sha256 都在且形对），不对内容做真假判断。
  * 身份口径是**行主键**：`round_no` + `row_key` + `msg_seq` 合起来才是本轮内**唯一**的消息地址（口径在
@@ -206,7 +221,7 @@ export function createBuiltinRecallTools(options = {}) {
   const TOOL_DEFINITION = {
     name: "recall_read",
     description:
-      "从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true 与 segmentsOmitted，不静默截",
+      "从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（**逐字模式有顶**：一轮装不下时按**整条消息**粒度截断、绝不切半条，返回带 truncated:true / messagesOmitted / totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式报 messagesOmitted 与 totalBytes），不静默截",
     inputSchema: {
       type: "object",
       properties: {
@@ -300,13 +315,14 @@ export function createBuiltinRecallTools(options = {}) {
       // `row?.` 不是洁癖：访问器是**宿主注入**的（`readLedgerRows`），返回 `null` / 非对象行时
       // `row.round` 会抛 `Cannot read properties of null`——工具里抛异常等于整轮 run 死掉，
       // 而「账本里有一行是 null」这种事不该有这种代价（#896 C1 的 null 安全洞，fuzz 实测到）。
-      .filter(({ row }) => isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
+      // #896 缺陷②：cancelled 行不算数——与 grep / collectRoundMessagesInRange 同一判据（isCancelledRow）。
+      .filter(({ row }) => !isCancelledRow(row) && isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
       .sort((/** @type {any} */ a, /** @type {any} */ b) => (a.row.seq - b.row.seq) || (a.index - b.index))
       .flatMap(({ row }) => row.messages);
 
     // 口径②：轮载体行（非消息行、自带 messages 的旧/正常格式）里 round===N 的，直接取其 messages。
     const fromCarrierRows = rows
-      .filter((/** @type {any} */ row) => !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
+      .filter((/** @type {any} */ row) => !isCancelledRow(row) && !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
       .flatMap((/** @type {any} */ row) => row.messages);
 
     const messages = [...fromMessageRows, ...fromCarrierRows];
@@ -319,13 +335,54 @@ export function createBuiltinRecallTools(options = {}) {
       });
     }
 
-    return JSON.stringify({
-      status: "found",
-      round,
-      messageCount: messages.length,
-      byteLength: byteLength(messages),
-      messages,
-    });
+    // issue #896 缺陷①：逐字模式加顶（「折叠正文不进主上下文」这条不变量此前在逐字模式上是破的）。
+    // **预算口径（依据）**：grep 模式实际是「摘录 ≤ MAX_TOTAL_TOKENS + 概览 ≤ MAX_OVERVIEW_TOKENS」；
+    //   逐字模式没有「概览」概念 ⇒ 只用 **MAX_TOTAL_TOKENS 一档**（=1500），不照抄 1500+500。
+    //   量的是**序列化后的回包**（`estimateTokens(JSON.stringify(payload))`），与 grep 的整包硬顶同口径
+    //   （copilot #964 第三轮：量原文会被 JSON 转义击穿，故一律量回包）。
+    // **装载粒度**：整条消息装不下就**整条不装**（从末尾整条丢），绝不切半条——半条会让
+    //   `tool_use` / `tool_result` 配对断掉，且返回的每条消息必须与账本原文 deepEqual。
+    // **报账口径（写死）**：**没超顶时返回里不出现 `truncated` 键**（不在每发请求里念一遍废话）；
+    //   超顶才带 `truncated:true` + `messagesOmitted`（省略条数）+ `totalBytes`（**全部**消息的真实字节数，
+    //   非返回子集）+ 一句可执行的收窄指引。
+    const totalBytes = byteLength(messages);
+    /** @param {any[]} kept @param {boolean} trunc @returns {any} */
+    const build = (kept, trunc) => {
+      const base = {
+        status: "found",
+        round,
+        messageCount: kept.length,
+        byteLength: byteLength(kept),
+        messages: kept,
+      };
+      if (!trunc) return base;
+      return {
+        ...base,
+        truncated: true,
+        messagesOmitted: messages.length - kept.length,
+        totalBytes,
+        // 可执行的收窄指引：怎么把这一轮压回预算内。
+        hint: `第 ${round} 轮正文超出 ${MAX_TOTAL_TOKENS} token 顶，已按整条消息粒度截断（省略 ${messages.length - kept.length} 条，共 ${totalBytes} 字节）；改用 pattern 检索该轮、或用 fromRound/toRound 收窄轮区间再取`,
+      };
+    };
+
+    // 先试整轮原样返回——没超顶就不出现 truncated（口径见上）。
+    let payload = build(messages, false);
+    // 预算只量**正文（messages 序列化后的回包）**，不量报账字段：
+    //   copilot #964 的提醒是「grep 实际是摘录 ≤1500 + 概览 ≤500，不是整个 JSON 1500」——
+    //   即**内容一档 + 报告一档**分开算。逐字模式没有「概览」，但 `truncated` / `messagesOmitted` /
+    //   `totalBytes` / `hint` 是与 grep 概览同类的**报告开销**（都是小而固定的串），允许叠在顶之上。
+    //   ⇒ 一条接近顶的单条真实消息仍能被**整条**取回（#898-3 的召回兜底不因此破），
+    //     而整包也因此与 grep 同量级封顶（≈ MAX_TOTAL_TOKENS + 报告串），不会失控。
+    // 装载：超顶就从末尾**整条**丢到正文回到预算内（一条装不下就整条不装；丢到空仍超也只留报账字段）。
+    if (estimateTokens(JSON.stringify(messages)) > MAX_TOTAL_TOKENS) {
+      let end = messages.length;
+      do {
+        end -= 1;
+        payload = build(messages.slice(0, end), true);
+      } while (end > 0 && estimateTokens(JSON.stringify(messages.slice(0, end))) > MAX_TOTAL_TOKENS);
+    }
+    return JSON.stringify(payload);
   }
 
   /**
@@ -481,6 +538,8 @@ export function createBuiltinRecallTools(options = {}) {
     let ledgerHasAnyMessage = false;
     let ledgerHasRoundRows = false;
     for (const /** @type {any} */ row of rows) {
+      // #896 缺陷②：cancelled 行不算数——与逐字 / collectHits 同一判据，使「账本里有什么」的三态分类也一致。
+      if (isCancelledRow(row)) continue;
       if (isPositiveInt(row?.round)) ledgerHasRoundRows = true;
       if (Array.isArray(row?.messages) && row.messages.length > 0) ledgerHasAnyMessage = true;
     }
@@ -641,6 +700,8 @@ export function createBuiltinRecallTools(options = {}) {
     rows.forEach((/** @type {any} */ row, /** @type {number} */ index) => {
       const round = row?.round;
       if (!isPositiveInt(round) || round < fromRound || round > toRound) return;
+      // #896 缺陷②：cancelled 行不算数——与逐字 / collectRoundMessagesInRange 同一判据（isCancelledRow）。
+      if (isCancelledRow(row)) return;
       if (!Array.isArray(row?.messages)) return;
       const isMsg = isMessageRow(row);
       const entry = byRound.get(round) ?? { items: [] };
@@ -718,10 +779,10 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
       .map((/** @type {any} */ row, /** @type {number} */ index) => ({ row, index }));
     const fromMessageRows = numbered
       // issue #1013：recall 绕开装配自己遍历账本，宿主过滤覆盖不到这一面；evidence 回验共用本函数 ⇒ 一处生效两处对。
-      .filter(({ row }) => row?.cancelled !== true && isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
+      .filter(({ row }) => !isCancelledRow(row) && isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
       .sort((/** @type {any} */ a, /** @type {any} */ b) => (a.row.seq - b.row.seq) || (a.index - b.index));
     const fromCarrierRows = numbered
-      .filter(({ row }) => row?.cancelled !== true && !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages));
+      .filter(({ row }) => !isCancelledRow(row) && !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages));
     // 轮内顺序照旧（消息行在前、轮载体行在后）；地址不再自己算，逐条问 `messageRowPosition`。
     for (const { row } of [...fromMessageRows, ...fromCarrierRows]) {
       row.messages.forEach((/** @type {any} */ message, /** @type {number} */ index) => {
