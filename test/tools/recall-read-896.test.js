@@ -123,8 +123,18 @@ test("#896-2 多轮真折叠（≥5 轮）：逐轮各取一次，每轮都与�
   for (let n = fold.foldedRoundRange.from; n <= fold.foldedRoundRange.to; n += 1) {
     const r = JSON.parse(await executeTool({ name: "recall_read", input: { round: n } }));
     assert.equal(r.status, "found", `round ${n} 应 found，实测 ${r.status}`);
-    assert.deepEqual(r.messages, ledgerMessagesFor(n), `round ${n} 逐字相等`);
-    assert.ok(JSON.stringify(r.messages).includes(`MARKER_R${n}_`), `round ${n} 正文须含自身判别内容`);
+    const all = ledgerMessagesFor(n);
+    // 前提变更（issue #896 缺陷①：逐字模式加顶）：第 11 轮那条 20000 字符的消息单独就超 MAX_TOTAL_TOKENS，
+    // 按「一条装不下就整条不装」的粒度 ⇒ 该轮被截断（不再逐字全等）。其余轮仍在预算内，逐字全等照旧。
+    // （本格未删：仅把「每一轮都逐字全等」的前提改为「预算内的轮逐字全等、超顶的轮报截断且为原文连续前缀」。）
+    if (r.truncated === true) {
+      assert.ok(r.messagesOmitted >= 1, `round ${n} 截断必须报 messagesOmitted>=1`);
+      assert.equal(r.totalBytes, Buffer.byteLength(JSON.stringify(all), "utf8"), `round ${n} totalBytes 必须等于全部消息的真实字节数`);
+      assert.deepEqual(r.messages, all.slice(0, r.messages.length), `round ${n} 返回须为账本原文的连续前缀（不切半条）`);
+    } else {
+      assert.deepEqual(r.messages, all, `round ${n} 逐字相等`);
+      assert.ok(JSON.stringify(r.messages).includes(`MARKER_R${n}_`), `round ${n} 正文须含自身判别内容`);
+    }
   }
 });
 

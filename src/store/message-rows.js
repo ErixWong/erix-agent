@@ -145,6 +145,53 @@ function mergePartIntoMessage(target, part) {
 }
 
 /**
+ * 把**已排好序**的账本行拼成「一条逻辑消息一项」的序列（issue fix-261201-06：折叠侧与读侧共用的
+ * **同一份定义**）。
+ *
+ * 为何要抽出来：`partOf` 行是**同一条逻辑消息的分片**，不是独立消息。折叠侧（`foldMessageRows`）
+ * 早就按 `partOf` 合片，但读侧 `recall_read` 的逐字模式曾经自己 `flatMap(row.messages)` 拼物理项
+ * ⇒ 截断会切在一条逻辑消息的**中间**（`tool_use` 在、它的 `tool_result` 只剩第一片，模型看到一条
+ * 看起来成功的残缺工具结果）。读侧要按逻辑消息做原子截断，就必须用**同一个**装配口径，不能再抄一份。
+ *
+ * 口径（与 `foldMessageRows` 内层循环逐字一致，也即 `foldLedgerMessages` 的口径）：
+ *  - 入参 `records` **必须由调用方排好序**（同一 `partOf` 组内按 `seq`、组间按首片 `seq`；
+ *    `seq` 相同按落盘先后）——本函数不排序，只按给定顺序装配；
+ *  - `parts` 只登记**整行首片**的 key（`rowKey` = `dedupKey` ?? `roundKey`）：分片行的 key **不入表**，
+ *    所以 `partOf` 只认首片（issue #430 那条陷阱，链式 `partOf` 一律落空、每片自起一条消息）；
+ *  - `partOf` 命中已登记的首片 **且该行只有一条消息** ⇒ 把它的 content 接到目标消息后面
+ *    （`mergePartIntoMessage`，分片行自己不占一项）；分片**不经 `decorateMessage`**（与折叠侧一致：
+ *    stamp 只打在该行自己 push 的消息上）；
+ *  - 其余行（无 `partOf` / 寻址落空 / 一行多条消息）⇒ 每条消息各成一项，并把该行 key 登记为目标。
+ *
+ * @param {Iterable<any>} records 已排序的账本行（读 `messages` / `partOf` / `dedupKey` ?? `roundKey`）
+ * @param {(row: any, message: any, index: number) => any} [decorateMessage] 逐条改写钩子
+ *   （折叠侧用它 stamp `ts` 与稳定位置）；缺省原样交出
+ * @returns {any[]} 逻辑消息序列（一条逻辑消息一项）
+ */
+export function assembleLogicalMessages(records, decorateMessage) {
+  /** @type {any[]} */
+  const messages = [];
+  /** @type {Map<string, number>} partOf 目标行 key → messages 里的下标 */
+  const parts = new Map();
+  for (const row of Array.isArray(records) ? records : []) {
+    const rowMessages = Array.isArray(row?.messages) ? row.messages : [];
+    const key = rowKey(row);
+    const partOf = typeof row.partOf === "string" ? row.partOf : "";
+    const partTargetIndex = partOf === "" ? -1 : parts.get(partOf) ?? -1;
+    if (partTargetIndex >= 0 && rowMessages.length === 1) {
+      // 分片：接到它指认的那条消息后面（分片行自身不出现在正文里，也不被 decorate）
+      messages[partTargetIndex] = mergePartIntoMessage(messages[partTargetIndex], rowMessages[0]);
+      continue;
+    }
+    if (key !== "") parts.set(key, messages.length);
+    for (let index = 0; index < rowMessages.length; index += 1) {
+      messages.push(decorateMessage ? decorateMessage(row, rowMessages[index], index) : rowMessages[index]);
+    }
+  }
+  return messages;
+}
+
+/**
  * 给折出来的一条消息补上**它那一行**的 `ts`（issue #439 A）。
  *
  * 病根：写侧每条消息落盘时都带行级 `ts`（`orchestrator.js#appendMessageRowToTranscript` 的
@@ -359,25 +406,17 @@ export function foldMessageRows(records) {
     const ordered = [...group.rows].sort((left, right) => (
       (rows[left].seq ?? 0) - (rows[right].seq ?? 0) || left - right
     ));
-    const messages = [];
-    /** @type {Map<string, number>} partOf 目标行 key → messages 里的下标 */
-    const parts = new Map();
-    for (const index of ordered) {
-      const row = rows[index];
-      consumed.add(index);
-      const key = rowKey(row);
-      const partOf = typeof row.partOf === "string" ? row.partOf : "";
-      const partTargetIndex = partOf === "" ? -1 : parts.get(partOf) ?? -1;
-      if (partTargetIndex >= 0 && row.messages.length === 1) {
-        // 分片：接到它指认的那条消息后面（分片行自身不出现在正文里）
-        messages[partTargetIndex] = mergePartIntoMessage(messages[partTargetIndex], row.messages[0]);
-        continue;
-      }
-      if (key !== "") parts.set(key, messages.length);
-      // #261127-15：位置 stamp 与 `ts` 同一处、同一纪律——消息行折进载体也不改位置（行上的 `seq` /
-      // 载体行自己的下标都是不可变的，见 `stampRowPosition`）。
-      messages.push(...row.messages.map((message, index) => stampRowPosition(stampRowTs(message, row), row, index)));
-    }
+    for (const index of ordered) consumed.add(index);
+    // 装配口径（`partOf` 合片、分片 key 不入表）在 `assembleLogicalMessages` 里，与读侧
+    // `recall_read` 逐字模式**同一份定义**（issue fix-261201-06）。
+    // #261127-15：位置 stamp 与 `ts` 同一处、同一纪律——消息行折进载体也不改位置（行上的 `seq` /
+    // 载体行自己的下标都是不可变的，见 `stampRowPosition`）。
+    const messages = assembleLogicalMessages(
+      ordered.map((/** @type {number} */ index) => rows[index]),
+      (/** @type {any} */ row, /** @type {any} */ message, /** @type {number} */ index) => (
+        stampRowPosition(stampRowTs(message, row), row, index)
+      ),
+    );
     // 守卫（issue #401 R3）：该轮载体**已经带着这一轮的正文**——宿主把折好的载体与原始消息行
     // 都交给了我们。此时再把消息行拼一次就是同一轮正文重复一遍（实测 r1 变
     // assistant+user+assistant+user）。判据是「折出来的结果与载体现有正文逐字段深比较相等」，

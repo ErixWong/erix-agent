@@ -1,5 +1,5 @@
 // @ts-check
-import { isMessageRow, messageRowPosition } from "../store/message-rows.js";
+import { isMessageRow, messageRowPosition, assembleLogicalMessages } from "../store/message-rows.js";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { estimateTokens } from "../tokens.js";
@@ -35,6 +35,21 @@ function byteLength(value) {
 /** @param {any} v @returns {boolean} */
 function isPositiveInt(v) {
   return Number.isSafeInteger(v) && v >= 1;
+}
+
+/**
+ * 账本行是否被宿主撤销（issue #896 缺陷②：cancelled 三路统一）。
+ * 撤销轮（`cancelled === true`，宿主 steer/abort 后作废的轮）对「账本里有什么」一律**不算数**：
+ * 模型不该看到一份「成功形状的旧内容」。三处共用此判据，绝不复制三份：
+ *   ① 逐字模式 recallRead（消息行 / 轮载体行两条拼接路）；
+ *   ② grep 模式 collectHits（命中收集）；
+ *   ③ collectRoundMessagesInRange（`recall_ask` 与 evidence 回验共用）。
+ * `row?.` 不是洁癖：访问器是宿主注入的，可能给出 null / 非对象行。
+ * @param {any} row
+ * @returns {boolean}
+ */
+function isCancelledRow(row) {
+  return row?.cancelled === true;
 }
 
 /**
@@ -206,7 +221,7 @@ export function createBuiltinRecallTools(options = {}) {
   const TOOL_DEFINITION = {
     name: "recall_read",
     description:
-      "从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true 与 segmentsOmitted，不静默截",
+      "从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截",
     inputSchema: {
       type: "object",
       properties: {
@@ -292,24 +307,36 @@ export function createBuiltinRecallTools(options = {}) {
     }
     if (!Array.isArray(rows)) rows = [];
 
-    // 口径①：消息行（kind==="message"）里 round===N 的那些，按 seq 升序拼接其 messages
+    // 口径①：消息行（kind==="message"）里 round===N 的那些，按 seq 升序（含 `partOf` 分片行）
     //   （seq 相同保持落盘先后：V8 的 Array#sort 稳定，先按原序入桶再按 seq 排序即可）。
     //   正常轮的正文已被 store.load() 折进轮载体、消息行被吸走，所以这里只剩崩溃轮（无载体）。
-    const fromMessageRows = rows
+    const orderedMessageRows = rows
       .map((/** @type {any} */ row, /** @type {number} */ index) => ({ row, index }))
       // `row?.` 不是洁癖：访问器是**宿主注入**的（`readLedgerRows`），返回 `null` / 非对象行时
       // `row.round` 会抛 `Cannot read properties of null`——工具里抛异常等于整轮 run 死掉，
       // 而「账本里有一行是 null」这种事不该有这种代价（#896 C1 的 null 安全洞，fuzz 实测到）。
-      .filter(({ row }) => isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
+      // #896 缺陷②：cancelled 行不算数——与 grep / collectRoundMessagesInRange 同一判据（isCancelledRow）。
+      // copilot 复审 PR #1028 终验：**空 `messages` 行也要排除**——它会登记 `partOf` 键，后续分片
+      // 命中时对着 `undefined` 合并 ⇒ 工具内抛异常（工具抛异常 = 整轮 run 死）。折叠侧早有这条
+      // （`isFoldableMessageRow` 的 `messages.length > 0`），这里漏了。
+      .filter(({ row }) => !isCancelledRow(row) && isMessageRow(row) && row?.round === round
+        && Array.isArray(row?.messages) && row.messages.length > 0)
       .sort((/** @type {any} */ a, /** @type {any} */ b) => (a.row.seq - b.row.seq) || (a.index - b.index))
-      .flatMap(({ row }) => row.messages);
+      .map(({ row }) => row);
 
     // 口径②：轮载体行（非消息行、自带 messages 的旧/正常格式）里 round===N 的，直接取其 messages。
-    const fromCarrierRows = rows
-      .filter((/** @type {any} */ row) => !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
-      .flatMap((/** @type {any} */ row) => row.messages);
+    const carrierRows = rows
+      .filter((/** @type {any} */ row) => !isCancelledRow(row) && !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages));
 
-    const messages = [...fromMessageRows, ...fromCarrierRows];
+    // **先装配成逻辑消息，再截断**（copilot 复审 PR #1028 阻塞①）：`partOf` 行是**同一条逻辑消息的
+    // 分片**（一轮的多个 `tool_result` 每个一成型就落一行），不是独立消息。旧版直接
+    // `[...①.flatMap(messages), ...②.flatMap(messages)]` 拼**物理数组项**再按项从尾部截断 ⇒ 分片会被
+    // 截在一条逻辑消息的**中间**：实测一条 3 片的 `tool_result` 只返回 seq 0 那一小片（另两片被丢）
+    // ⇒ `tool_use` 还在、它的 `tool_result` 只剩第一片 ⇒ 模型看到一条**看起来成功的残缺工具结果**
+    // （比“少一条消息”更糟）。装配口径不另造一份：直接走折叠侧的 `assembleLogicalMessages`
+    // （`src/store/message-rows.js`，`foldMessageRows` 内层循环就是它）⇒ 同一 `partOf` 组内按 `seq`、
+    // 组间按首片 `seq`，与账本折叠结果逐字一致；无 `partOf` 的行自成一条。
+    const messages = assembleLogicalMessages([...orderedMessageRows, ...carrierRows]);
 
     if (messages.length === 0) {
       return JSON.stringify({
@@ -319,13 +346,58 @@ export function createBuiltinRecallTools(options = {}) {
       });
     }
 
-    return JSON.stringify({
-      status: "found",
-      round,
-      messageCount: messages.length,
-      byteLength: byteLength(messages),
-      messages,
-    });
+    // issue #896 缺陷①：逐字模式加顶（「折叠正文不进主上下文」这条不变量此前在逐字模式上是破的）。
+    // **预算口径（依据）**：grep 模式实际是「摘录 ≤ MAX_TOTAL_TOKENS + 概览 ≤ MAX_OVERVIEW_TOKENS」；
+    //   逐字模式没有「概览」概念 ⇒ 只用 **MAX_TOTAL_TOKENS 一档**（=1500），不照抄 1500+500。
+    //   量的是**序列化后的回包**（`estimateTokens(JSON.stringify(payload))`），与 grep 的整包硬顶同口径
+    //   （copilot #964 第三轮：量原文会被 JSON 转义击穿，故一律量回包）。
+    // **装载粒度（copilot 复审 PR #1028 阻塞①改写）**：单位是**一条逻辑消息**（已按 `partOf` 装配完，
+    //   见上）——一条要么**整条进**、要么**整条不进**，不许半条、也不许只给半组分片：半条会让
+    //   `tool_use` / `tool_result` 配对断掉，且返回的每条逻辑消息必须与账本折出来的那条 deepEqual。
+    //   丢弃从尾部往前推 ⇒ 返回恒为「从第一条起的连续若干整条」，绝不跳着装后面的。
+    // **报账口径（写死）**：**没超顶时返回里不出现 `truncated` 键**（不在每发请求里念一遍废话）；
+    //   超顶才带 `truncated:true` + `messagesOmitted` + `totalBytes`（**全部**逻辑消息的真实字节数，
+    //   非返回子集）+ 一句可执行的收窄指引。
+    //   `messagesOmitted` 与 `messageCount` **同口径**：两者数的都是**逻辑消息条数**（一条带 N 片的
+    //   聚合 `tool_result` 算 **1** 条），不是物理行数——二选一，不混（阻塞①第 3 条）。
+    const totalBytes = byteLength(messages);
+    /** @param {any[]} kept @param {boolean} trunc @returns {any} */
+    const build = (kept, trunc) => {
+      const base = {
+        status: "found",
+        round,
+        messageCount: kept.length,
+        byteLength: byteLength(kept),
+        messages: kept,
+      };
+      if (!trunc) return base;
+      return {
+        ...base,
+        truncated: true,
+        messagesOmitted: messages.length - kept.length,
+        totalBytes,
+        // 可执行的收窄指引：怎么把这一轮压回预算内。
+        hint: `第 ${round} 轮正文超出 ${MAX_TOTAL_TOKENS} token 顶，已按整条逻辑消息粒度截断（省略 ${messages.length - kept.length} 条逻辑消息（同一 partOf 的分片算一条），共 ${totalBytes} 字节）；改用 pattern 检索该轮、或用 fromRound/toRound 收窄轮区间再取`,
+      };
+    };
+
+    // 先试整轮原样返回——没超顶就不出现 truncated（口径见上）。
+    let payload = build(messages, false);
+    // 预算只量**正文（messages 序列化后的回包）**，不量报账字段：
+    //   copilot #964 的提醒是「grep 实际是摘录 ≤1500 + 概览 ≤500，不是整个 JSON 1500」——
+    //   即**内容一档 + 报告一档**分开算。逐字模式没有「概览」，但 `truncated` / `messagesOmitted` /
+    //   `totalBytes` / `hint` 是与 grep 概览同类的**报告开销**（都是小而固定的串），允许叠在顶之上。
+    //   ⇒ 一条接近顶的单条真实消息仍能被**整条**取回（#898-3 的召回兜底不因此破），
+    //     而整包也因此与 grep 同量级封顶（≈ MAX_TOTAL_TOKENS + 报告串），不会失控。
+    // 装载：超顶就从末尾**整条逻辑消息**丢到正文回到预算内（一条装不下就整条不装；丢到空仍超也只留报账字段）。
+    if (estimateTokens(JSON.stringify(messages)) > MAX_TOTAL_TOKENS) {
+      let end = messages.length;
+      do {
+        end -= 1;
+        payload = build(messages.slice(0, end), true);
+      } while (end > 0 && estimateTokens(JSON.stringify(messages.slice(0, end))) > MAX_TOTAL_TOKENS);
+    }
+    return JSON.stringify(payload);
   }
 
   /**
@@ -481,6 +553,8 @@ export function createBuiltinRecallTools(options = {}) {
     let ledgerHasAnyMessage = false;
     let ledgerHasRoundRows = false;
     for (const /** @type {any} */ row of rows) {
+      // #896 缺陷②：cancelled 行不算数——与逐字 / collectHits 同一判据，使「账本里有什么」的三态分类也一致。
+      if (isCancelledRow(row)) continue;
       if (isPositiveInt(row?.round)) ledgerHasRoundRows = true;
       if (Array.isArray(row?.messages) && row.messages.length > 0) ledgerHasAnyMessage = true;
     }
@@ -641,6 +715,8 @@ export function createBuiltinRecallTools(options = {}) {
     rows.forEach((/** @type {any} */ row, /** @type {number} */ index) => {
       const round = row?.round;
       if (!isPositiveInt(round) || round < fromRound || round > toRound) return;
+      // #896 缺陷②：cancelled 行不算数——与逐字 / collectRoundMessagesInRange 同一判据（isCancelledRow）。
+      if (isCancelledRow(row)) return;
       if (!Array.isArray(row?.messages)) return;
       const isMsg = isMessageRow(row);
       const entry = byRound.get(round) ?? { items: [] };
@@ -718,10 +794,10 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
       .map((/** @type {any} */ row, /** @type {number} */ index) => ({ row, index }));
     const fromMessageRows = numbered
       // issue #1013：recall 绕开装配自己遍历账本，宿主过滤覆盖不到这一面；evidence 回验共用本函数 ⇒ 一处生效两处对。
-      .filter(({ row }) => row?.cancelled !== true && isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
+      .filter(({ row }) => !isCancelledRow(row) && isMessageRow(row) && row?.round === round && Array.isArray(row?.messages))
       .sort((/** @type {any} */ a, /** @type {any} */ b) => (a.row.seq - b.row.seq) || (a.index - b.index));
     const fromCarrierRows = numbered
-      .filter(({ row }) => row?.cancelled !== true && !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages));
+      .filter(({ row }) => !isCancelledRow(row) && !isMessageRow(row) && row?.round === round && Array.isArray(row?.messages));
     // 轮内顺序照旧（消息行在前、轮载体行在后）；地址不再自己算，逐条问 `messageRowPosition`。
     for (const { row } of [...fromMessageRows, ...fromCarrierRows]) {
       row.messages.forEach((/** @type {any} */ message, /** @type {number} */ index) => {
