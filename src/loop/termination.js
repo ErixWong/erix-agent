@@ -614,6 +614,10 @@ export function createTerminationManager(ctx) {
     ctx.finalText.trim() !== ""
     && ctx.roundStopReason === "end_turn"
     && !hasToolUse(ctx.lastAssistantContent)
+    // issue #1029：正文是「被文本化的工具调用」时**不算终稿** —— 否则强制收尾那一发永远不发，
+    // 一段标记文本直接被当成结论收下（真机：末轮 DSML 的 run 全部落在预算边界上）。
+    // 判据复用 #862 的同一份实现（含 stripCode：代码块/行内代码里引用标记不算命中）。
+    && textualizedToolCallField(ctx.finalText).finalTextShape === undefined
   );
 
   const forceFinalIfNeeded = async (reason) => {
