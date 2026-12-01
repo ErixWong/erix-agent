@@ -153,42 +153,6 @@ test("#898-② 配 createFoldLlmStrategy({ summarizer }) ⇒ 折叠发生且摘�
 });
 
 // ── ③ 预算兜底可检测（marker present vs normal absent）───────────────────────────────
-test("#898-③ 预算兜底的机械折叠只在真发生时落账，且与正常折叠的落账形状可区分", async () => {
-  // 预算兜底现场：可折轮数 ≤ keepRounds ⇒ LLM 折不动、兜底最后手段把轮次折掉（机械）。
-  // issue 261201-06：策略缺 keepRounds 会改按 keepRatio(0.5) 自折（每轮 ~6264 tok > 保留线 6000），
-  // 前置「可折轮数 ≤ keepRounds ⇒ LLM 折不动」不再成立 ⇒ 显式 keepRounds=轮数(2) 把策略钉回折 0 轮。
-  const fallback = await runFold({
-    budgetTokens: 12_000, rounds: 2, chars: 19_000, keepRounds: 2,
-    strategy: createFoldLlmStrategy({ summarizer: async () => "unused LLM SUMMARY" }),
-    runId: "898b-budget-fallback",
-  });
-  const degradedFacts = fallback.facts
-    .filter((fact) => fact.degradeReason === "budget_fallback_mechanical");
-  assert.ok(
-    degradedFacts.length >= 1,
-    "预算兜底真折时落账必须带 degradeReason=budget_fallback_mechanical（可检测）",
-  );
-
-  // 正常 LLM 折叠现场：兜底没动手 ⇒ 同一份标记必须**缺席**。
-  const normal = await runFold({
-    budgetTokens: 2_500, rounds: 12, chars: 700, keepRounds: 2,
-    strategy: createFoldLlmStrategy({ summarizer: async () => `LLMFOLD-MARKER ${"summary word ".repeat(60)}` }),
-    runId: "898b-normal-fold",
-  });
-  assert.ok(normal.facts.length >= 1, "正常折叠也必须落账");
-  assert.ok(
-    normal.facts.every((fact) => fact.degradeReason !== "budget_fallback_mechanical"),
-    "正常 LLM 折叠不得出现机械兜底的降级标记",
-  );
-
-  // 落账形状可区分：把两份 foldedFacts 摆到一起，`deepStrictEqual` 必须**不等**。
-  assert.notDeepStrictEqual(
-    degradedFacts[0],
-    normal.facts[0],
-    "「预算兜底机械折」与「正常折叠」的 foldedFacts 必须在形状上分得开",
-  );
-});
-
 // ── ④ CLI / config 不再认 compaction 入口 ────────────────────────────────────────────
 test("#898-④a bin/cli.js chat --compaction 报未知参数并非 0 退出", async () => {
   const cliPath = new URL("../../bin/cli.js", import.meta.url).pathname;

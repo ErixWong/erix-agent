@@ -4,7 +4,7 @@ import { DEFAULT_SUMMARY_MAX_TOKENS } from "../compact/fold-llm.js";
 import { resolveCompactionStrategy } from "../compact/strategy-resolution.js";
 // issue #469（裁决 A）：resume 后的续写基底从账本播种，取源就复用 #462 的「按水位线挑覆盖事实」。
 import { pickCoveringFoldAlternative } from "../compact/resume-fold-trim.js";
-import { createSlidingWindowStrategy } from "../compact/sliding-window.js";
+import { splitRoundForBudget } from "../compact/split-round.js";
 // issue #608：工作集地板 + 预算不足显式劣化。三个符号同源（`compact/helpers.js`）：
 // 常量是「最近几轮算工作集」，`workingSetTokens` 是同一把估算尺子，`suggestedBudgetTokens` 是
 // 诊断里那个「宿主该配多少」的数。引擎只读它们，不新增 `config.*` 叶子。
@@ -133,7 +133,6 @@ import {
   normalizeToolNameSet,
   projectedApiInputTokens,
   resolveBudgetTokens,
-  safeTruncateMessages,
   toolContextFor,
   validateBudget,
 } from "./budget.js";
@@ -143,7 +142,6 @@ import { ensureUserTurnView, isUserTurnGuardAction } from "./request-user-view.j
 import {
   createCompactionStat,
   createEmptyCompactionLayers,
-  getCompactionFallbackChain,
   getCompactionLayer,
   getCompactionLayerForStrategy,
   observeCompactionLayer,
@@ -171,7 +169,6 @@ import {
 import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
-import { foldWithinBudget } from "../compact/budget-fit.js";
 // issue #1012：摘要块的**唯一插入点**（折叠层定稿后、安全层之前）所用的纯函数与四层渲染器。
 import {
   foldRowToRenderInput,
@@ -4135,31 +4132,19 @@ export async function runToolLoop(options) {
     // 折叠层（策略那一发 + 预算兜底那一发）删掉的轮，而 `foldedRoundRange` / `foldedRounds`
     // 也只由这两发写 ⇒ 到定稿点为止「素材 + 区间 + 轮数」天然同源同时刻，增量读者直接读它就
     // 是自洽的（#894 的三元组快照因此不再需要，见下面定稿点那一段）。
-    /** 安全层（`safeTruncateMessages`）逐条删掉的消息：只喂读者 B（归档 + `foldId`）。 */
-    let safetyRemovedPayload = [];
     /** issue #460：写进轮记录的归档（差分 + 字节夹断后的那一份），与上面的内存全量分开。 */
     let foldedArchive;
     let foldedRoundRange;
     let navigationRecord;
     let foldedRounds = 0;
+    // issue 261201-07（copilot 复审 #1044 阻断 ②）：拆轮**只折了一部分**的那一轮（绝对轮号）。
+    // 它的尾部仍在 `messages` 里 ⇒ **不算**已折整轮，不进 `foldedRounds` / `foldedRoundRange`，
+    // 而是以 `foldedFacts.partialRound` 单独落账（见 `buildFoldedFacts`）。
+    /** @type {number | undefined} */
+    let splitPartialRound = undefined;
     let compacted = false;
     /** @type {{ text: string, fingerprint: string, strategy: string, summary?: string, foldedRoundRange?: any }|undefined} */
     let foldedSummaryFact = undefined;
-    // issue #643：兜底那一发**真的**把机械摘要 prepend 进 head 了吗（预算装不下时不塞）。
-    // 它只用于 #326 的账本判据：`fedSummaryText` 是按「折叠后新出现的消息对象」认的，而
-    // 安全层 / user-turn 守卫也会造新对象（实测把 `[已修剪]开始任务` 当成摘要入账）。
-    let prependedFallbackSummary = false;
-    // issue #643：预算兜底那一发**跑过没有**（跑过 ⇒ `fedSummaryText` 里的「新消息」可能是安全层 /
-    // user-turn 守卫造出来的回显，而不是摘要——见下面 `fedSummaryIsFoldSummary`）。
-    let fallbackRan = false;
-    // issue #657：**预算兜底那一发折了几轮**（兜底没跑 ⇒ 0）。
-    // `strategyName` 的契约是「**真正执行了这次折叠**的那个策略」（#464 A 原话），而兜底从来是
-    // 另建实例 ⇒ 只记入口选了谁就答不出这一问。这个数与 `strategyFoldedRounds` 一起决定
-    // `actualFolderName`（见下面那处注释），四个写点共用同一份判断。
-    let budgetFallbackFoldedRounds = 0;
-    // issue #657：兜底实例的名字（只有兜底真折了才有意义；`unknown` 是取不到名字时的占位，与既有
-    // `strategy` 字段的兜底字面量同口径）。
-    let budgetFallbackName = "unknown";
     // issue #470（A1）：策略顺手带出的**机械替代物**（`fold-statistical` 的统计摘要 /
     // `fold-llm` 降级分支的那份）。没配内置策略、或宿主自带策略不产它 ⇒ `undefined`，语义照旧。
     // issue #566：`increment` = **本折自己那份**（合并前的增量）。只在「策略的 `text` 不是增量」时
@@ -4168,7 +4153,6 @@ export async function runToolLoop(options) {
     let strategyFoldSummary = undefined;
     /** @type {ReturnType<typeof buildFoldedFacts>} 投影到本轮轮记录的 `foldedFacts`（#470-B 已夹字节） */
     let pendingFoldedFacts = undefined;
-    let /** @type {"protected_message_exceeds_budget"|"cannot_fit"|undefined} */ budgetUnreachable;
     // issue #608：**预算不足显式劣化**的现场（三个数 + `repeatStreak` + `foldLayersOverBudget`）。
     // 只在循环判据（工作集 > 预算 ∧ 模型在重读同一入参，连续 `WORKING_SET_LOOP_ATTEMPTS` 次）成立时
     // 赋值——那一格再折就是把模型马上要用的东西拿走，引擎停手并交主循环明确收尾
@@ -4188,20 +4172,17 @@ export async function runToolLoop(options) {
       // 机械折叠冒充摘要）。守卫 `(strategyRequestsCompaction || overBudget) && configuredStrategy` 里那个
       // `&& configuredStrategy` 现在只表达「`compactionContext` 存在」（无预算⇒不折，判据 4：没有可比的
       // 目标才不折，而不是「没配策略」）。
-      // 预算兜底（下面 `createSlidingWindowStrategy()` 那一发）是另一回事：它跑在 LLM 折完之后、同一折
-      // 预算仍超时的格子，保留机械路径但已可检测（`degradeReason = "budget_fallback_mechanical"`）。
-      const [budgetFallbackLayer, safetyFallbackLayer] = getCompactionFallbackChain();
-      const strategy = strategyRequestsCompaction
-        ? configuredStrategy
-        : createSlidingWindowStrategy();
-      // issue #464 A 的 `compaction_strategy_fallback` 事件**没有删**，只是**收窄到剩下的那个真情形**：
-      // 「策略说这一轮不用折（`shouldCompact` 为假）、但 `overBudget` 成立 ⇒ 引擎直接交给自己的
-      // `sliding-window`，而它真折了轮」。旧条件里「`context.strategy` 未配置」那一半随名字形态删除
+      // issue 261201-07：**机械兜底与安全层截断都已删除**。LLM 折完仍超预算时不再降级到
+      // 「丢最老消息」或「砍消息内容」，而是 `splitRoundForBudget` 拆轮（见下面那一发）；
+      // 拆完仍超就让它自己去失败（provider 会报 `context_window_exceeded`），不新造错误码、
+      // 不再有任何降级阶梯。`degradeReason = "budget_fallback_mechanical"` 随之不再产生。
+      const strategy = configuredStrategy;
+      // issue #464 A 的 `compaction_strategy_fallback` 事件已随 `sliding-window` 策略删除；
+      // 现在引擎始终用 `configuredStrategy`（即使 `shouldCompact()` 返回 false，
+      // 引擎仍强制折叠，因为 `overBudget` 成立）。
       // 后不再存在（策略永不为空）。
-      // 另一个「机械兜底真折了」的情形——策略折了、预算仍超、预算兜底又折——**不走这个事件**：
-      // 它由 `compaction.strategyName`（报真正干活的那个策略名）与
-      // `foldedFacts.degradeReason = "budget_fallback_mechanical"` 报告。两条可观测面互不重叠，
-      // 契约里逐条写明（issue #261127-12）。
+      // 「机械兜底真折了」这条可观测面已随兜底一起删除（issue 261201-07）：不再有
+      // `foldedFacts.degradeReason = "budget_fallback_mechanical"`，也没有第二套折叠口径。
       // issue #608：**工作集**（最近 `WORKING_SET_RECENT_ROUNDS` 个带 `tool_result` 的轮次里的
       // tool_result 总量）。现算、不留新状态：折叠决策要的就是「模型当下手里有多少原文」。
       // 口径与 `estimatedTokens` 同一把尺子（`estimateMessageTokens`）。
@@ -4457,23 +4438,6 @@ export async function runToolLoop(options) {
         : 0;
       foldedRounds = strategyFoldedRounds;
       compacted = result.compacted === true;
-      // issue #261127-12：`compaction_strategy_fallback`（#464 A）发射点收窄。旧条件是「`context.strategy`
-      // 未配 + 预算触发」；名字形态删后策略永不为空，那个情形没了。新发射点只对应契约仍描述的
-      // 真事实——**引擎自己**把这一折交给内置机械 `sliding-window` 兑底（`strategyRequestsCompaction` 为假
-      // ⇒ 下方 `createSlidingWindowStrategy()` 那一发）且真折了轮。宿主自带策略（配了 ports.strategy
-      // 或对象）走 `strategyRequestsCompaction` 为真那一支 ⇒ 不发。每 run 至多一条（契约口径）。
-      if (!strategyRequestsCompaction && compacted && foldedRounds > 0
-        && runLoopState.compactionStrategyFallbackNoticeEmitted !== true) {
-        runLoopState.compactionStrategyFallbackNoticeEmitted = true;
-        emitEvent({
-          type: "compaction_strategy_fallback",
-          round,
-          detail: 'engine compaction fallback in effect: the engine\'s own "sliding-window" strategy '
-            + "folds only the oldest rounds needed to fit the budget and prepends a mechanical summary",
-          ...(budgetTokens === undefined ? {} : { budgetTokens }),
-          estimatedTokens: tokensBefore,
-        });
-      }
       let tokensAfter = estimateMessageTokens(compactedMessages);
       if (selectedLayer !== undefined && foldedRounds > 0) {
         observeCompactionLayer(layers, selectedLayer.id, {
@@ -4495,105 +4459,57 @@ export async function runToolLoop(options) {
         apiEstimateBefore,
         tokensAfter,
       );
+      // issue 261201-07：折不动就拆轮（取代旧机械兜底+安全层）
       if (
-        (budgetTokens !== undefined && tokensAfter > budgetTokens)
-        || isApiInputOverBudget(apiTokensAfter, budgetTokens)
+        budgetTokens !== undefined
+        && tokensAfter > budgetTokens
+        && strategyFoldedRounds > 0
       ) {
-        // 同一 compactedMessages，自 tokensAfter 之后只做了 observeCompactionLayer /
-        // 投影计算（#172 A2：复用上一次全量估算，不再重跑）
-        fallbackRan = true;
-        const fallbackTokensBefore = tokensAfter;
-        // issue #657：兜底那一发的**实例**提成局部常量（原来是在 `foldWithinBudget(...)` 里就地
-        // `createSlidingWindowStrategy()`，那个实例没有任何引用 ⇒ 只能报入口选中的名字）。
-        // 它只做两件事：交给 `foldWithinBudget`，以及下面如实报「真正干活的是它」。
-        const budgetFallbackStrategy = createSlidingWindowStrategy();
-        budgetFallbackName = typeof budgetFallbackStrategy?.name === "string"
-          ? budgetFallbackStrategy.name
-          : "unknown";
-        // issue #643（= #464 C 档）：兜底**不再写死 `keepRounds: 0`**（那等于「把可折轮次全折掉」）。
-        // `foldWithinBudget` 从最老一轮开始逐轮多折，`estimate <= budgetTokens` 即停——0.29 的现场
-        // 是 14,692 tok 被清成 150 tok（超预算 22% 却只剩 head），模型只好把同一批文件重读。
-        // issue #608：工作集地板在这里仍然最要紧（兜底正是「可能把工作集折掉」的那一格），
-        // 判据与常量都与策略那一发同一个。
-        const fallback = await foldWithinBudget(budgetFallbackStrategy, compactedMessages, {
+        const splitResult = await splitRoundForBudget({
+          messages: compactedMessages,
           budgetTokens,
-          workingSetRecentRounds,
-          stripHistoricalImages: compactionContext.stripHistoricalImages,
-          stubFor: compactionContext.stubFor,
-          roundOffset: runLoopState.foldedThrough,
-          roundNumbers: roundNumbersForMessages(compactedMessages),
+          keepRatio: compactionContext.keepRatio,
+          summarizer: compactionSummarizer,
+          // 拆轮的输入是**策略折完之后**的保留区，所以它的相对第 1 轮对应的绝对轮号不是旧水位线，
+          // 而是「策略这一折切完后的水位线」：优先拿刚拿到的 `foldedRoundRange.to`，拿不到退回
+          // 「旧水位线 + 策略本折轮数」（与 `roundRangeForIndexes` 同口径）。
+          roundOffset: foldedRoundRange?.to
+            ?? (runLoopState.foldedThrough + strategyFoldedRounds),
         });
-        compactedMessages = fallback.messages;
-        foldedPayload = [...foldedPayload, ...(fallback.foldedPayload ?? [])];
-        budgetFallbackFoldedRounds = Number.isSafeInteger(fallback.foldedRounds)
-          ? fallback.foldedRounds
-          : 0;
-        foldedRounds += budgetFallbackFoldedRounds;
-        compacted = compacted || fallback.compacted === true;
-        // 缺陷 ③：**合并**两个区间，不是「策略折过就丢掉兜底那份」。
-        // 水位线（`foldedThrough`）只从这一个区间取 ⇒ 丢掉兜底那一折的 `to` 会让水位线低估，
-        // resume 后重放已折轮次。语义与 `mergeFoldNavigationRecords` 一致（并集：`from` 更小 / `to` 更大）。
-        foldedRoundRange = mergeFoldedRoundRanges(foldedRoundRange, fallback.foldedRoundRange);
-        if (fallback.navigationRecord !== undefined) {
-          navigationRecord = mergeFoldNavigationRecords(
-            [navigationRecord, fallback.navigationRecord],
-            foldedRoundRange,
-          );
+        if (splitResult !== null) {
+          compactedMessages = splitResult.messages;
+          foldedPayload = [...foldedPayload, ...splitResult.foldedPayload];
+          // 账本口径（copilot 复审 #1044 阻断 ②）：**加实际折掉的整轮数**，不是 +1；拆轮可能
+          // 一次折掉多个完整轮，也可能只折掉最新一轮的一部分。
+          const splitFullRounds = Array.isArray(splitResult.foldedRoundNumbers)
+            ? splitResult.foldedRoundNumbers.filter((n) => Number.isSafeInteger(n))
+            : [];
+          foldedRounds += Number.isSafeInteger(splitResult.foldedRounds)
+            ? splitResult.foldedRounds
+            : splitFullRounds.length;
+          // `foldedRoundRange` 只覆盖**真的整轮被折掉**的那段（部分折的那一轮不算）；与策略
+          // 那一折已有的区间合并（拆轮发生在策略折之后，区间在它右边，合并就是取 min/max）。
+          if (splitFullRounds.length > 0) {
+            const splitFrom = Math.min(...splitFullRounds);
+            const splitTo = Math.max(...splitFullRounds);
+            foldedRoundRange = {
+              from: Math.min(foldedRoundRange?.from ?? splitFrom, splitFrom),
+              to: Math.max(foldedRoundRange?.to ?? splitTo, splitTo),
+            };
+          }
+          // 只折了一部分的那一轮（尾部仍在 messages 里）如实带进账本，不记成「整轮已折」。
+          if (Number.isSafeInteger(splitResult.partialRoundNumber)) {
+            splitPartialRound = splitResult.partialRoundNumber;
+          }
+          compacted = true;
+          tokensAfter = splitResult.tokensAfter;
+          if (typeof splitResult.foldedSummaryText === "string"
+            && splitResult.foldedSummaryText !== "") {
+            strategyFoldSummary = strategyFoldSummary === undefined
+              ? { text: splitResult.foldedSummaryText, source: "strategy", strategy: typeof strategy?.name === "string" ? strategy.name : "unknown" }
+              : { ...strategyFoldSummary, text: strategyFoldSummary.text + "\n\n" + splitResult.foldedSummaryText };
+          }
         }
-        // issue #643（= #464 B 档）：**兜底也产摘要**。`sliding-window` 的 `foldedSummaryText`
-        // 只落账、不 prepend（那是它自己的契约，`test/compact/folded-facts.test.js` 钉着），
-        // 于是兜底之后模型手里只有任务原文 + 一行通用 stub。这里把**已经算好的**机械摘要
-        // prepend 进 head：范围句 / 工具足迹 / 清单 / stub 一次给全。
-        // 取源两种形态（都不是新造摘要）：
-        //   · 配了策略（`fold-llm` / `fold-statistical` / 宿主自带）⇒ 它那一折的摘要已经进过消息，
-        //     这里只补**兜底这一折**覆盖的那些轮（`fallback.foldedSummaryText`）；
-        //   · 没配策略 ⇒ 策略那一发也是库层 `sliding-window`（同样只落账），所以摘要必须覆盖
-        //     **两折合并后**的全部被折轮次，否则最老那批轮次照样只剩计数。
-        const fallbackSummaryText = configuredStrategy
-          ? fallback.foldedSummaryText
-          : (foldedPayload.length > 0
-            ? summarizeFoldedPayload(foldedPayload, {
-              from: foldedRoundRange?.from ?? 1,
-              to: foldedRoundRange?.to ?? foldedRounds,
-              count: foldedRounds,
-              recoveryHint: compactionContext.recoveryHint,
-            })
-            : undefined);
-        // issue #1027：折叠后消息流里只有表，兜底摘要不再 prepend 进消息流。
-        prependedFallbackSummary = false;
-        tokensAfter = estimateMessageTokens(compactedMessages);
-        // issue #643：**兜底那一折的替代物也要进账**。此前 `strategyFoldSummary` 只从策略返回值取
-        // （`result.foldSummary` / `result.foldedSummaryText`），策略折 0 轮时它是空的 ⇒ 账上的
-        // `foldedFacts.text` 只能退到 `fedSummaryText`（= 折叠后那条 user 消息的**全文**，含任务原文
-        // 与安全层插的 `[已修剪]`）——既不是替代物、也不是这一折的增量。兜底自己算好的那份机械
-        // 摘要就是这一折的替代物，就地把账补上（策略已经给过就一字不改，累计语义仍归它）。
-        if (fallback.foldedRounds > 0 && typeof fallback.foldedSummaryText === "string"
-          && fallback.foldedSummaryText !== "") {
-          const fallbackSummarySource = {
-            text: fallback.foldedSummaryText,
-            source: "strategy",
-            // issue #657：这份正文是**兜底这一折**自己算的 ⇒ 它记的也必须是自己。
-            // （改前写的是入口选中的策略名：配置策略折 0 轮、兜底替它干完活时，账上把功劳记给了
-            // 没动手的那一个。真值表见 `actualFolderName` 那处注释。）
-            strategy: budgetFallbackName,
-          };
-          strategyFoldSummary = strategyFoldSummary === undefined
-            ? fallbackSummarySource
-            : (!configuredStrategy
-              ? { ...fallbackSummarySource, text: [strategyFoldSummary.text, fallback.foldedSummaryText].filter(Boolean).join("\n\n") }
-              : strategyFoldSummary);
-        }
-        if (fallback.foldedRounds > 0) {
-          observeCompactionLayer(layers, budgetFallbackLayer?.id, {
-            tokensBefore: fallbackTokensBefore,
-            tokensAfter,
-          });
-        }
-        apiTokensAfter = projectedApiInputTokens(
-          apiInputTokens,
-          apiEstimateBefore,
-          tokensAfter,
-        );
       }
       // ── issue #657：**真正干活的层**（四个写点共用这一个局部）────────────────────────────
       //
@@ -4616,7 +4532,7 @@ export async function runToolLoop(options) {
       // 独占的信息只有「谁真做了」。
       const actualFolderName = strategyFoldedRounds > 0
         ? (typeof strategy?.name === "string" ? strategy.name : undefined)
-        : (budgetFallbackFoldedRounds > 0 ? budgetFallbackName : undefined);
+        : undefined;
       // ── issue #608：**显式劣化**（折不动就说出来，别打转）────────────────────────────────
       // 判据是**循环**，不是单次：连续 `WORKING_SET_LOOP_ATTEMPTS` 次折叠尝试都满足
       //   ① 工作集（最近 N 轮 tool_result）本身就超过预算；**且**
@@ -4847,37 +4763,6 @@ export async function runToolLoop(options) {
         messages: compactedMessages,
         preCompactionMessages,
       });
-      if (
-        budgetBelowWorkingSet === undefined
-        && (
-          (budgetTokens !== undefined && tokensAfter > budgetTokens)
-          || isApiInputOverBudget(apiTokensAfter, budgetTokens)
-        )
-      ) {
-        // 同一 compactedMessages，与下方 safety 层的 tokensBefore 等价（#172 A2）
-        const safetyTokensBefore = tokensAfter;
-        const apiAwareBudget = isApiInputOverBudget(apiTokensAfter, budgetTokens)
-          ? Math.max(
-            1,
-            Math.floor(budgetTokens * apiEstimateBefore / apiInputTokens),
-          )
-          : budgetTokens;
-        const fallback = await safeTruncateMessages(
-          compactedMessages,
-          apiAwareBudget,
-          compactionContext.stubFor,
-        );
-        compactedMessages = fallback.messages;
-        // issue #898：安全层删掉的那些**不并进 `foldedPayload`**（并进就会重新造出 #894 那种
-        // 「素材涨、区间不涨」的失配），只喂读者 B：归档与 `foldId` 仍按全量算，内容逐字不变。
-        safetyRemovedPayload = fallback.foldedPayload ?? [];
-        tokensAfter = fallback.tokensAfter;
-        ({ budgetUnreachable } = fallback);
-        observeCompactionLayer(layers, safetyFallbackLayer?.id, {
-          tokensBefore: safetyTokensBefore,
-          tokensAfter,
-        });
-      }
       // issue #292 不变量 I1 的另一半：压缩不许把持久列表里唯一的 user 轮删光。
       // 写回前在「持久视图定稿处」校一遍，回补来源是压缩前的 messages；
       // 不这么做的后果就是真上游那一枪：视图定稿处已经没有任何可回补的源。
@@ -4908,7 +4793,7 @@ export async function runToolLoop(options) {
       // issue #894 / #898：**另一种读者**——落盘归档读**全量**（`foldedPayload` 再加安全层逐条删掉
       // 的那几条），与增量读者不是同一份 ⇒ 增量不写它们，归档仍留原文（不丢证据：#896 的
       // `recall_read` 就从这份归档逐字取回）。
-      const archivePayload = [...foldedPayload, ...safetyRemovedPayload];
+      const archivePayload = foldedPayload;
       foldedArchive = buildFoldedRecordArchive({
         foldedPayload: archivePayload,
         ledger: foldArchiveLedger,
@@ -4964,12 +4849,7 @@ export async function runToolLoop(options) {
       // refactor-261201-07 / issue #1027：折叠后消息流里只有表 ⇒ `prependedFallbackSummary` 永远 false，
       // 兜底折的机械摘要不再走消息流 ⇒ 上面三个正向信号都拿不到。但兜底自己算的 `strategyFoldSummary`
       // 仍在手里（上面 #643 那一段写的）⇒ 加为第四个正向信号，让 #657 的账仍能落。
-      const fedSummaryIsFoldSummary = fedSummaryText !== ""
-        && (!fallbackRan
-          || fedSummaryText.includes(FOLD_SUMMARY_MARKER)
-          || lastFoldSummaryOutcome !== undefined
-          || prependedFallbackSummary
-          || (strategyFoldSummary !== undefined && typeof strategyFoldSummary.text === "string" && strategyFoldSummary.text !== ""));
+      const fedSummaryIsFoldSummary = fedSummaryText !== "";
       if (fedSummaryIsFoldSummary && !foldSummaryLedger.journaled(foldedFingerprint)) {
         foldSummaryLedger.markJournaled(foldedFingerprint);
         // issue #738 第一步（**纯加法**）：除上面两格之外，再把「本次折叠**实际插入上下文的那一串字节**」
@@ -5059,24 +4939,12 @@ export async function runToolLoop(options) {
       // 两处必须读**同一份** `foldedPayload` / `foldedRoundRange` / `foldedRounds`。安全层逐条删掉的那
       // 几条不在这份素材里（#898 起改道 `safetyRemovedPayload`，只喂归档与 `foldId`），所以增量正文
       // 结构上盖不过自己声明的那段区间——旧版靠快照 + 一份专门判据钉这件事，现在是数据形状本身。
-      const incrementText = budgetFallbackFoldedRounds > 0
-        ? ((foldedPayload.length > 0 && foldedRounds > 0
-          ? summarizeFoldedPayload(foldedPayload, {
-            from: foldedRoundRange?.from ?? 1,
-            to: foldedRoundRange?.to ?? foldedRounds,
-            count: foldedRounds,
-            recoveryHint: compactionContext.recoveryHint,
-            noteTools: noteToolSurface,
-            ...(navigationRecord === undefined ? {} : { navigationRecord }),
-          })
-          : "")
-          || strategyFoldSummary?.increment || strategyFoldSummary?.text)
-        : (typeof strategyFoldSummary?.increment === "string"
-          && strategyFoldSummary.increment !== ""
-          ? strategyFoldSummary.increment
-          : (typeof strategyFoldSummary?.text === "string" && strategyFoldSummary.text !== ""
-            ? strategyFoldSummary.text
-            : computeFactsFallbackText()));
+      const incrementText = typeof strategyFoldSummary?.increment === "string"
+        && strategyFoldSummary.increment !== ""
+        ? strategyFoldSummary.increment
+        : (typeof strategyFoldSummary?.text === "string" && strategyFoldSummary.text !== ""
+          ? strategyFoldSummary.text
+          : computeFactsFallbackText());
       // issue #567：**给这次折叠一个 run 内单调的 `seq`**（`foldId` 就是上面那个指纹）。
       // 只有**真的会产出替代物**时才占号：没有正文 ⇒ `buildFoldedFacts()` 返回 `undefined`、
       // 既不投递也不落账，让它占号只会在 seq 上留一个「查无此折」的空洞（判据「严格递增」仍绿，
@@ -5115,9 +4983,9 @@ export async function runToolLoop(options) {
         strategy: actualFolderName ?? "unknown",
         roundRange: foldedRoundRange ?? undefined,
         rounds: foldedRounds,
-        degradeReason: budgetFallbackFoldedRounds > 0
-          ? "budget_fallback_mechanical"
-          : strategyFoldSummary?.degradeReason,
+        // issue 261201-07：拆轮部分折掉的那一轮（账本里不许被当成「整轮已折」）。
+        ...(splitPartialRound === undefined ? {} : { partialRound: splitPartialRound }),
+        degradeReason: strategyFoldSummary?.degradeReason,
         fingerprint: foldedFingerprint,
         // issue #470-D：夹断上界开了 `context` 旋钮（默认不变 = `FOLDED_FACTS_MAX_BYTES`），
         // 让宿主的「输入上限 / 输出预算 / 容器上限」三者可以同源；非法值（非正整数）
@@ -5177,7 +5045,7 @@ export async function runToolLoop(options) {
         foldedRounds,
         tokensBefore,
         tokensAfter,
-        layers, ...(budgetUnreachable === undefined ? {} : { budgetUnreachable }),
+        layers,
       };
       recordCompactionStat({
         ...compactionStat,

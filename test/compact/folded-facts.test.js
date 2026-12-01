@@ -14,7 +14,6 @@ import test from "node:test";
 
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
-import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
 import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../../src/compact/fold-statistical.js";
 import {
@@ -117,7 +116,7 @@ test("#470-1 fold-statistical（零 LLM）：替代物落进轮记录，含范�
   const provider = createProvider({ mainScript: [toolTurn("a"), toolTurn("b"), toolTurn("c"), toolTurn("d"), toolTurn("e"), toolTurn("f"), toolTurn("g"), endTurn("收尾结论")] });
   await runToolLoop(withSeed(runOptions("470-statistical", store, provider, {
     budgetTokens: 1050,
-    keepRounds: 0,
+    keepRounds: 1,
     strategy: createFoldStatisticalStrategy(),
   }, { maxRounds: 10 })));
 
@@ -154,7 +153,7 @@ test("#470-3 下界锁（issue #661 反转）：summarizer 必然失败 ⇒ run 
   const provider = createProvider({ mainScript: [toolTurn("a"), toolTurn("b"), toolTurn("c"), toolTurn("d"), toolTurn("e"), toolTurn("f"), toolTurn("g"), endTurn("收尾结论")], failSummary: true });
   const failure = await runToolLoop(withSeed(runOptions("470-degrade", store, provider, {
     budgetTokens: 1050,
-    keepRounds: 0,
+    keepRounds: 1,
   }, { maxRounds: 10 }))).then(
     () => assert.fail("摘要器失败必须让 run 以 failed 终局"),
     (error) => error,
@@ -172,12 +171,12 @@ test("#470-3 下界锁（issue #661 反转）：summarizer 必然失败 ⇒ run 
 
 test("#470-4 尺寸上界：投影 ≤ 声明上限，且只挂在折叠轮（不随折叠次数累积）", async () => {
   const store = createMemoryTranscriptStore();
-  const provider = createProvider({ mainScript: [toolTurn("a"), endTurn("收尾结论")] });
+  const provider = createProvider({ mainScript: [toolTurn("a"), toolTurn("b"), toolTurn("c"), toolTurn("d"), toolTurn("e"), toolTurn("f"), toolTurn("g"), endTurn("收尾结论")] });
   await runToolLoop(withSeed(runOptions("470-bound", store, provider, {
-    budgetTokens: 300,
-    keepRounds: 0,
+    budgetTokens: 1050,
+    keepRounds: 1,
     strategy: createFoldStatisticalStrategy(),
-  })));
+  }, { maxRounds: 10 })));
   const records = await store.load("470-bound");
   const factsRows = records.filter((record) => record[FOLDED_FACTS_RECORD_FIELD] !== undefined);
   assert.ok(factsRows.length >= 1);
@@ -226,29 +225,6 @@ test("#470-B buildFoldedFacts：空文本不写键（不是占位字面量），
   assert.equal(odd.rounds, undefined);
   assert.equal(odd.from, undefined);
   assert.equal(odd.to, undefined);
-});
-
-test("#470-C sliding-window：也产这份摘要，但它**不进** compactedMessages（模型输入逐字不变）", async () => {
-  const strategy = createSlidingWindowStrategy();
-  const messages = [];
-  for (let index = 0; index < 4; index += 1) {
-    messages.push({ role: "user", content: [{ type: "text", text: `u${index} ${"u".repeat(300)}` }] });
-    messages.push({
-      role: "assistant",
-      content: [{ type: "tool_use", id: `t${index}`, name: "shell", input: { cmd: `c${index}` } }],
-    });
-    messages.push({
-      role: "user",
-      content: [{ type: "tool_result", tool_use_id: `t${index}`, content: `r${index} ${"r".repeat(300)}` }],
-    });
-  }
-  const result = await strategy.compact(messages, { keepRounds: 0 });
-  assert.ok(result.foldedRounds > 0, "前置：这一格必须真的折了");
-  assert.match(String(result.foldedSummaryText), /工具足迹/u, "C 档：兜底路径也要产出摘要文本");
-  assert.ok(
-    !result.messages.some((message) => textOf(message).includes(FOLD_SUMMARY_MARKER)),
-    "机械摘要**只用于落账**：不得 prepend 进 compactedMessages（那会改变模型输入）",
-  );
 });
 
 // ---- #462 放宽一格：落账的替代物必须**给裁用** --------------------------------

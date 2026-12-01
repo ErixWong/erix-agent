@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { computeBudget } from "../src/compact/budget.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { canonicalToolsToOpenAI } from "../src/messages/canonical.js";
 import { estimateToolDefinitionTokens, estimateTokens } from "../src/tokens.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
@@ -88,7 +88,7 @@ function makeQuietProvider() {
 
 // 用一层记录代理包住真实策略：把折叠判据收到的 budgetTokens 记下来，再原样委托（不改行为）。
 function recordingStrategy(captured) {
-  const inner = createSlidingWindowStrategy({ keepRounds: 1 });
+  const inner = createFoldStatisticalStrategy({ keepRounds: 1 });
   return {
     id: inner.id,
     async shouldCompact(messages, budgetTokens) {

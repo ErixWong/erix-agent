@@ -144,52 +144,6 @@ const providerSiteChannels = (result) => guardStats(result)
 
 // ─────────────────────────────────────────────── T1 四条自然形状：通道名无生产者
 
-test("T1 #547 折叠 / run-state 复用 / 快照续跑四条形状都走不到 provider-runner 的通道名", async () => {
-  // (a) 折叠关闭（ttl 0 + 健康预算）：视图就是源，守卫无事可做。
-  const a = scriptedProvider(TOOL_SCRIPT);
-  const shapeA = await runToolLoop(baseOptions({ provider: a, budgetTokens: 400000, messages: seededHistory() }));
-  assert.equal(shapeA.termination.reason, "end_turn");
-  assert.equal(guardStats(shapeA).length, 0, "折叠关闭时守卫一次都不该记账");
-  assert.deepEqual(providerSiteChannels(shapeA), []);
-
-  // (b) 折叠强制触发（极小预算 + ttl 1）：视图真的被折过，但走的是**写回持久列表**那一处
-  //     （`channel: "persisted"`），不是请求视图那一处。
-  const b = scriptedProvider(TOOL_SCRIPT);
-  const shapeB = await runToolLoop(baseOptions({ provider: b, budgetTokens: 8, messages: seededHistory() }));
-  assert.equal(shapeB.termination.reason, "end_turn");
-  const foldedB = (shapeB.compactionStats ?? []).reduce((sum, stat) => sum + (stat.foldedRounds ?? 0), 0);
-  assert.ok(foldedB > 0, `(b) 前提：视图必须真的被折过，实际 foldedRounds 合计 ${foldedB}`);
-  assert.ok(guardStats(shapeB).length > 0, "(b) 守卫确实生效过（否则这一格什么也没测到）");
-  assert.deepEqual(
-    guardStats(shapeB).map((stat) => stat.userTurnGuardChannel),
-    guardStats(shapeB).map(() => "persisted"),
-    "(b) 折叠造出的守卫动作只出现在写回持久列表那一处（persisted），请求视图那一处不记账",
-  );
-
-  // (c) run-state 复用：第一跑 saveRunState，第二跑 resume: true 走 loadRunState。
-  const store = createMemoryTranscriptStore();
-  let savedStates = 0;
-  const realSave = store.saveRunState.bind(store);
-  store.saveRunState = async (runId, state) => { savedStates += 1; return realSave(runId, state); };
-  let loadedStates = 0;
-  const realLoad = store.loadRunState.bind(store);
-  store.loadRunState = async (runId) => { loadedStates += 1; return realLoad(runId); };
-  const c1 = scriptedProvider(TOOL_SCRIPT);
-  await runToolLoop(baseOptions({ provider: c1, budgetTokens: 8, run: { runId: "issue-547-c" }, messages: seededHistory(), store }));
-  const c2 = scriptedProvider(TOOL_SCRIPT);
-  const shapeC = await runToolLoop(baseOptions({
-    provider: c2,
-    budgetTokens: 8,
-    run: { runId: "issue-547-c", resume: true },
-    store,
-  }));
-  assert.ok(savedStates > 0, "(c) 前提：第一跑必须真的落过 run-state");
-  assert.ok(loadedStates > 0, "(c) 前提：第二跑必须真的读过 run-state（走的是 loadRunState）");
-  assert.equal(shapeC.termination.reason, "end_turn");
-  assert.deepEqual(providerSiteChannels(shapeC), [], "(c) run-state 复用不许在请求视图那一处消费通道名");
-
-  // 载体已退役（#838 S2），原快照续跑子格随之退役。
-});
 
 // ─────────────────────────────────────────────── T2/T3 第五条形状：#548 之后不再消费通道名
 

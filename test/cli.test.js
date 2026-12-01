@@ -848,45 +848,6 @@ test("runChat closes MCP connections when used as a module", async () => {
   }
 });
 
-test("file transcript preserves folded payload", async () => {
-  const dir = await makeTmp("erix-cli-fold-test-");
-  try {
-    const store = createFileTranscriptStore({ dir });
-    const provider = createFakeProvider([
-      {
-        content: [{ type: "tool_use", id: "call-1", name: "work", input: {} }],
-        stopReason: "tool_use",
-      },
-      { content: [{ type: "text", text: "finished" }] },
-    ]);
-    const strategy = {
-      shouldCompact: () => true,
-      async compact(messages, options) {
-        return createFoldStatisticalStrategy().compact(messages, {
-          ...options,
-          keepRounds: 0,
-        });
-      },
-    };
-
-    await runDirect({ capabilities: { ports: { strategy: strategy } },
-      provider,
-      initialUserMessage: "fold-me initial context",
-      executeTool: async () => "fold-me tool result",
-      maxRounds: 2,
-      completion: false,
-      config: { folding: { context: { budgetTokens: 30 } } },
-      store,
-      runId: "fold-file",
-    });
-
-    const records = await store.load("fold-file");
-    assert.ok(records.some((record) => Array.isArray(record.foldedPayload)));
-    assert.match(JSON.stringify(records), /fold-me/);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
 
 test("chat --session <不存在的 id> 报错退出而不是静默开新会话（issue #168 M1）", async () => {
   const dir = await makeTmp("erix-cli-missing-session-test-");

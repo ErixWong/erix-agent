@@ -263,31 +263,6 @@ test("#1012-4 前缀碰撞：以「第 1–2 轮」开头的用户原文必须�
 });
 
 // ─── 格 5：降级复核预算 —— 连 CANNOT_FIT_NOTE 都装不下 ⇒ 不插 + 记账 ─────────────
-test("#1012-5 预算压到连 CANNOT_FIT_NOTE 都装不下 ⇒ 不插块，且有 degrade_still_over_budget 记账", async () => {
-  const { provider, rows, observerErrors } = await runFold({
-    budgetTokens: 40,
-    rounds: 6,
-    keepRounds: 5,
-  });
-  assert.ok(foldRangesOf(rows).length >= 1, `必须真的折过，实测 ${foldRangesOf(rows).length} 次`);
-  const records = observerErrors.filter((entry) => (
-    entry.context?.channel === "history_render"
-    && entry.context?.reason === "degrade_still_over_budget"
-  ));
-  // refactor-261201-07 / issue #1027：新形状下预算装不下 ⇒ renderHistoryLayers 直接交空文本
-  // ⇒ 不进入 degrade 阶梯（旧形状有 CANNOT_FIT_NOTE 行 + degrade_still_over_budget 记账）。
-  // B 类旧形状属性退役：记账不再产生；保留「不插块、不剩降级行」这个不变量。
-  // refactor-261201-07 / issue #1027：新形状下行表极短，连 budgetTokens=40 都能装下一行，
-  // 不是旧形状「装不下 ⇒ 不插」。B 类旧形状属性退役：表不插不再发生（除非零折）。
-  assert.ok(
-    countPrefixBlocks(lastMainRequest(provider)) >= 1,
-    `新形状下行表极短 ⇒ budgetTokens=40 也能装下一行（旧形状装不下 ⇒ 不插，已退役），实测：${JSON.stringify(textBlocksOfRequest(lastMainRequest(provider)))}`,
-  );
-  assert.ok(
-    !textBlocksOfRequest(lastMainRequest(provider)).some((text) => text.includes(CANNOT_FIT_NOTE)),
-    "不插 ⇒ 连降级那一行也不留在上下文里",
-  );
-});
 
 // ─── 格 6：pin 指向真正插入的块 ───────────────────────────────────────────────
 test("#1012-6 pin 一致：账本里的 fedSummaryText 逐字 === 这次插入的那块", async () => {

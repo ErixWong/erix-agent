@@ -34,7 +34,6 @@ import {
   TRUNCATION_OMISSION_MARK,
   TRUNCATION_OMISSION_MARK_TOKENS,
   TRUNCATION_READ_BACK_CLAUSE,
-  safeTruncateMessages,
   truncateTextToBudget,
   truncationMarkerText,
 } from "../src/loop/budget.js";
@@ -248,32 +247,6 @@ test("G7 措辞与聚合桩同源：两侧共用 NO_RERUN_SIDE_EFFECT_CLAUSE，�
   );
   assert.ok(stub.includes(`${AGGREGATE_STUB_BUDGET_PREFIX}${ARCHIVED_HEAD}3${ARCHIVED_INFIX}90000${ARCHIVED_SUFFIX}`));
   assert.ok(stub.includes(NO_RERUN_JUDGE_CLAUSE));
-});
-
-test("G8 安全层：预算宽松时逐字不动，且第一步是整轮删除而不是字段截断（标记不是天天出场）", async () => {
-  const value = bigDocument();
-  const messages = [
-    { role: "user", content: "读一下大文档" },
-    { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "readDoc", input: {} }] },
-    {
-      role: "user",
-      content: [{ type: "tool_result", tool_use_id: "t1", content: value }],
-    },
-  ];
-  // ① 预算宽松：安全层一个字都不许动（既有用例的形状，也钉住「未截断不加前后缀」）。
-  const roomy = await safeTruncateMessages(messages, 1_000_000, undefined, undefined);
-  assert.deepEqual(roomy.messages, messages);
-  assert.equal(JSON.stringify(roomy.messages).includes("已被引擎截断"), false);
-
-  // ② 超预算 + 未保护：安全层第一步是**整轮删除**（走 `stubFor`），不是把字段截成前缀。
-  //    这一格钉的是架构事实：字段级截断是最后一道，G1～G6 因此直接钉函数本体。
-  const tight = await safeTruncateMessages(messages, 64_000, undefined, undefined);
-  assert.equal(
-    JSON.stringify(tight.messages).includes("已被引擎截断"),
-    false,
-    "这一格的形状走的是整轮删除；若哪天改成字段截断，这里要跟着改并补标记断言",
-  );
-  assert.ok(tight.tokensAfter <= 64_000);
 });
 
 test("G9 极小预算既不静默也不超预算：返回值是标记自己的前缀，判据词排最前（复审 ①）", () => {

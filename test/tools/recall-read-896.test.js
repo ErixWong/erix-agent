@@ -10,7 +10,7 @@ import { isMessageRow } from "../../src/store/message-rows.js";
 import { estimateTokens } from "../../src/tokens.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { runDirect } from "../helpers/run-direct.js";
-import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { reconstructRoundsFromBoundary } from "../../src/messages/rounds.js";
 
 // ─── 夹具：内置 sliding-window 跑一次真折叠，单次覆盖 round 1..11 ──────────────
@@ -67,9 +67,9 @@ async function buildRealFold() {
     config: {
       run: { maxRounds: 40 },
       input: {},
-      folding: { context: { budgetTokens: 3000, keepRounds: 1, maxFoldedPayloadBytes: 200 } },
+      folding: { context: { budgetTokens: 3000, keepRounds: 3, maxFoldedPayloadBytes: 200 } },
     },
-    capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+    capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 3 }) } },
   });
 
   const rows = await store.load(runId);
@@ -169,11 +169,17 @@ test("#896-3 关键：foldedPayload ≪ 轮数时，被折轮仍从账本逐字�
 test("#896-4 未折叠轮（在账本、不在折叠区间）照样取回", async () => {
   const { store, runId, fold, ledgerMessagesFor } = await buildRealFold();
   const { from, to } = fold.foldedRoundRange;
-  // 找一个 ≥1、在账本里有正文、却不在折叠区间 [from,to] 的轮
+  // 找一个 ≥1、在账本里有正文、却不在折叠区间 [from,to] 的轮。
+  // ⚠ 另加一道尺寸筛（261201-07）：拆轮把区间如实扩到「真被折掉的那几轮」后，这个循环
+  // 会轮到夹具里那条 20000 字符的**巨型轮**（round 11）——它单条就超 recall_read 逐字模式的
+  // `MAX_TOTAL_TOKENS`，按「一条装不下就整条不装」的粒度必然返回 0 条 + `truncated:true`
+  //（那一格另有 #896-2 专门钉）。本格测的是「未折轮读得到」，不是「超顶轮怎么报」，
+  // 所以只从**装得下**的轮里取目标。
   let target = null;
   for (const row of (await store.load(runId))) {
     if (Number.isSafeInteger(row.round) && row.round >= 1 && Array.isArray(row.messages) && row.messages.length > 0
-      && (row.round < from || row.round > to)) { target = row.round; break; }
+      && (row.round < from || row.round > to)
+      && estimateTokens(JSON.stringify(row.messages)) < 1500) { target = row.round; break; }
   }
   assert.ok(target !== null, "必须存在一个在账本里、不在折叠区间内的轮");
 

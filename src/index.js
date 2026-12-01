@@ -29,7 +29,6 @@ export {
   MESSAGE_OVERHEAD,
 } from "./tokens.js";
 export { computeBudget } from "./compact/budget.js";
-export { createSlidingWindowStrategy } from "./compact/sliding-window.js";
 export {
   buildFoldNavigationRecord,
   mergeFoldNavigationRecords,

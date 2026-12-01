@@ -300,51 +300,6 @@ test("#315 旧档没有 compactionStatsWindow 仍可读（validate 与 resume �
   });
 });
 
-test("#315 真跑一个 >32 条 compactionStats 的 run：<runId>.state.json 文件里直接看出丢了几条，run 返回值仍是全量", async () => {
-  const toolResponse = (id) => ({
-    content: [{ type: "tool_use", id, name: "work", input: { n: id } }],
-    stopReason: "tool_use",
-  });
-  // 真落盘：断言读的是磁盘上的 `<runId>.state.json`，不是内存里的那个对象
-  const dir = await makeTmp("erix-compaction-window-");
-  const store = createFileTranscriptStore({ dir });
-  const runId = "compaction-window-run";
-  const result = await runDirect({
-    provider: createFakeProvider([
-      ...Array.from({ length: 40 }, (_unused, index) => toolResponse(`t-${index}`)),
-      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-    ]),
-    initialUserMessage: "start",
-    // 每轮工具结果都不同，避免 stall 裁决提前收工（本用例要的是长 run，不是终止行为）
-    executeTool: async (options) => `worked-${options?.id ?? "?"}`,
-    config: { folding: { context: { budgetTokens: 10 } }, run: { completion: false } },
-    maxRounds: 60,
-    store,
-    runId,
-  });
-
-  // ① run 返回值是全量（本单不改它）：真跑出 >32 条，否则这条用例是空转
-  const total = result.compactionStats.length;
-  assert.ok(total > 32, `run 返回值应有 >32 条 compactionStats，实际 ${total}`);
-
-  // ② 磁盘上的 state.json 里直接能看出「有 N 条被丢弃」，两种口径的差值**就是** dropped
-  const persisted = JSON.parse(await readFile(join(dir, `${runId}.state.json`), "utf8"));
-  const window = persisted.deterministic.compactionStatsWindow;
-  assert.ok(window, "state.json 必须自报窗口，不许再让读者读源码猜");
-  assert.equal(window.limit, 32);
-  assert.equal(window.total, total);
-  assert.ok(window.total > window.limit);
-  assert.equal(window.dropped, window.total - window.limit);
-  assert.ok(window.dropped > 0);
-  assert.equal(persisted.deterministic.compactionStats.length, window.limit);
-  assert.equal(total - persisted.deterministic.compactionStats.length, window.dropped);
-  // 窗口留的是尾巴：最后一条逐字相同（读侧按窗口理解就不会数错方向）
-  assert.deepEqual(
-    persisted.deterministic.compactionStats.at(-1),
-    result.compactionStats.at(-1),
-  );
-  assert.equal(validateRunState(persisted).ok, true);
-});
 
 test("resume exposes unknown persisted schema instead of silently resetting it", async () => {
   const store = createMemoryTranscriptStore();

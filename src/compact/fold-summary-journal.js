@@ -65,7 +65,7 @@ export const FOLDED_SUMMARY_FED_TEXT_KEY = "fedSummaryText";
  *     `content: [{ type: "text", text: summary }, ...originalContent]`）；
  *   · `fold-statistical.js:1133` / `:1142` / `:1167`，块由 `mergedFoldSummaryContent`（`:1116-1119`）
  *     产出，形状是 `[{ type: "text", text: mergedSummary }, ...保留下来的原块]`；
- *   · `budget-fit.js:137,142,149,160` 的 `prependFoldSummary`（引擎兜底那一发）同样放首位。
+ *   · `（已退役的机械兜底模块）:137,142,149,160` 的 `prependFoldSummary`（引擎兜底那一发）同样放首位。
  * ⇒ 保留下来的 head 正文块与摘要块**在同一条新消息里**，只是排在它后面。所以「候选在某一条新消息的
  * 某一个块里逐字出现」根本不排除命中了那个正文块 —— 那正是评审用探针坐实的误认。
  */
@@ -649,6 +649,7 @@ function foldedFactsToolCalls(text) {
  *   title?: unknown,
  *   roundRange?: { from?: unknown, to?: unknown }|null,
  *   rounds?: unknown,
+ *   partialRound?: unknown,
  *   degradeReason?: unknown,
  *   fingerprint?: unknown,
  *   incrementText?: unknown,
@@ -663,13 +664,13 @@ function foldedFactsToolCalls(text) {
  *   foldId?: string, seq?: number,
  *   increment?: {
  *     text: string, title: string, origin: "mechanical"|"semantic"|"host",
- *     from?: number, to?: number, rounds?: number, bytes: number,
+ *     from?: number, to?: number, rounds?: number, partialRound?: number, bytes: number,
  *     truncated?: boolean, bytesBefore?: number,
  *   },
  *   summary?: string, toolCalls?: { name: string, argsSummary: string }[],
  *   titleFallback?: boolean, summaryDropped?: boolean,
  *   source: string, strategy: string, bytes: number,
- *   from?: number, to?: number, rounds?: number,
+ *   from?: number, to?: number, rounds?: number, partialRound?: number,
  *   truncated?: boolean, bytesBefore?: number,
  *   degradeReason?: string, fingerprint?: string
  * }|undefined} 没有可投影的文本 ⇒ `undefined`（调用方据此**不写该键**，而不是写占位字面量）
@@ -717,6 +718,12 @@ export function buildFoldedFacts(input = {}) {
   const rounds = Number.isSafeInteger(input.rounds) && /** @type {number} */ (input.rounds) > 0
     ? /** @type {number} */ (input.rounds)
     : undefined;
+  // issue 261201-07（copilot 复审 #1044 阻断 ②）：**部分折掉的那一轮**（拆轮只切了它的前半，
+  // 尾部仍在上下文里）。它**不能**记成「整轮已折」⇒ 不并进 `rounds`、也不扩 `from`/`to`，
+  // 而是单独一个 `partialRound` 键：轮号与「这一轮的尾部还活着」这两个事实分开表达。
+  const partialRound = Number.isSafeInteger(input.partialRound) && /** @type {number} */ (input.partialRound) > 0
+    ? /** @type {number} */ (input.partialRound)
+    : undefined;
   const fingerprint = typeof input.fingerprint === "string" ? input.fingerprint : "";
   // issue #567：**折叠的契约身份**（两个纯加法键，见 `createFoldIdentityAllocator()` 的注释）。
   // `foldId` 由调用方给（引擎侧就是 `foldSummaryFingerprint` 的值，一个身份不是两个）；
@@ -749,6 +756,7 @@ export function buildFoldedFacts(input = {}) {
       ...(from !== undefined ? { from } : {}),
       ...(to !== undefined ? { to } : {}),
       ...(rounds !== undefined ? { rounds } : {}),
+      ...(partialRound !== undefined ? { partialRound } : {}),
       bytes: bytesOf(incrementClamped.text),
       ...(incrementClamped.truncated
         ? { truncated: true, bytesBefore: incrementClamped.bytesBefore }
@@ -776,6 +784,7 @@ export function buildFoldedFacts(input = {}) {
     ...(from !== undefined ? { from } : {}),
     ...(to !== undefined ? { to } : {}),
     ...(rounds !== undefined ? { rounds } : {}),
+    ...(partialRound !== undefined ? { partialRound } : {}),
     // `bytes` 是**投影正文**的字节数：`summary` 缺席时逐字节等于旧口径（既有用例原样绿）；
     // 在场时是 `text + summary` 的总量（两者共用同一个预算，谁都不在预算外）。
     bytes: bytesOf(text) + bytesOf(summary),

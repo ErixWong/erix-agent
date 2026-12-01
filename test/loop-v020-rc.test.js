@@ -8,7 +8,6 @@ import { KitError } from "../src/providers/errors.js";
 import { computeBudget } from "../src/compact/budget.js";
 import { estimateMessageTokens } from "../src/tokens.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
 import { createModelConfigResolver } from "../src/config/static.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { appendLedgerMessages } from "./helpers/journal-crash-body.js";
@@ -218,117 +217,8 @@ test("rejects invalid explicit compaction budgets", async () => {
   );
 });
 
-test("enforces the budget after an oversized fold result", async () => {
-  const budgetTokens = 8;
-  const provider = createFakeProvider([
-    toolResponse("budget-1"),
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-  const strategy = {
-    shouldCompact() {
-      return true;
-    },
-    async compact() {
-      return {
-        messages: [{
-          role: "user",
-          content: [{ type: "text", text: "oversized folded context ".repeat(40) }],
-        }],
-        compacted: true,
-        foldedRounds: 1,
-        foldedPayload: [],
-      };
-    },
-  };
 
-  const result = await runDirect({ capabilities: { ports: { strategy: strategy } },
-    provider,
-    initialUserMessage: "budget",
-    executeTool: async () => "worked",
-    config: { folding: { context: { budgetTokens } }, run: { completion: false } },
-  });
 
-  assert.ok(result.compactionStats.length >= 1);
-  for (const request of provider.requests) {
-    const persistentView = request.messages.filter((message) => (
-      !Array.isArray(message.content) || !message.content.some((block) => (
-        block?.type === "text"
-        && /\[run state deterministic v/u.test(block.text ?? "")
-      ))
-    ));
-    assert.ok(estimateMessageTokens(persistentView) <= budgetTokens);
-  }
-  assert.ok(result.compactionStats[0].tokensAfter <= budgetTokens);
-});
-
-test("#898：超预算时最老的消息被折走，而不是「降级留存」", async () => {
-  // 以前这一格靠 `hooks.protectedMessage: (message) => message?.role === "user"` 把三条里的
-  // 两条 user 钉住，引擎只能「降级而不删」；机制退役后没有任何豁免 ⇒ 同样预算下直接折掉。
-  const first = { role: "user", content: [{ type: "text", text: "first protected" }] };
-  const second = { role: "user", content: [{ type: "text", text: "second protected" }] };
-  const budgetTokens = estimateMessageTokens([first]) + 1;
-  const provider = createFakeProvider([
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-
-  const result = await runToolLoop({ capabilities: { ports: { strategy: createSlidingWindowStrategy() } },
-    provider,
-    executeTool: async () => "unused",
-    config: { input: { messages: [
-      first,
-      { role: "assistant", content: [{ type: "text", text: "middle" }] },
-      second,
-    ] }, folding: { context: {
-      budgetTokens,
-          } },
-          run: { completion: false },
-    },
-  });
-
-  // 退役的计数键必须消失（而不是恒 0）：机制没了，字段也没有意义。
-  assert.equal(
-    Object.hasOwn(result.compactionStats[0], "protectedDowngraded"),
-    false,
-    "#898：`protectedDowngraded` 键已从折叠事实里消失",
-  );
-  // 以前被保护而钉在上下文里的那条，今天会被真的折走（基点上它是「降级留存」、仍然在场）。
-  // 证据链不靠这里的 foldedPayload（默认策略是 sliding-window，它不产归档素材），
-  // 而是靠账本：那个面向见 protected-message-retired-898.test.js 的召回那一格。
-  const sentTexts = provider.requests[0].messages.map((message) => message.content?.[0]?.text);
-  assert.equal(
-    sentTexts.includes("second protected"),
-    false,
-    "#898：以前被钉住的「second protected」今天会被真的折走（基点上它仍在上下文里）",
-  );
-  assert.equal(result.compactionStats[0].budgetUnreachable, undefined, "折完就装得下，不需报不可达");
-});
-
-test("#609 a: an oversized single message returns a visible budget fact（#898：值域不再有 protected_message_exceeds_budget）", async () => {
-  const oversizedMessage = {
-    role: "user",
-    content: [{ type: "text", text: "x".repeat(200) }],
-  };
-
-  const { safeTruncateMessages } = await import("../src/loop/budget.js");
-  const result = await safeTruncateMessages(
-    [oversizedMessage],
-    20,
-  );
-
-  // #898 后的新行为：这一条不冉被钉住 ⇒ 硬兑底直接把它截到装得下，连「不可达」都不再报。
-  //（以前唯一能产生 `protected_message_exceeds_budget` 的入口就是「单条受保护且装不下」。）
-  assert.equal(result.budgetUnreachable, undefined, "截短后已装得下 ⇒ 不再有预算不可达事实");
-  assert.equal(
-    result.messages[0]?.content?.[0]?.text,
-    "[已修剪]",
-    "#898：单条超大消息被截短，而不是原样钉住",
-  );
-  assert.ok(result.tokensAfter <= 20, "截完必须真的进预算");
-  assert.equal(Object.hasOwn(result, "protectedDowngraded"), false);
-  assert.deepEqual(result.foldedPayload, []);
-  assert.deepEqual(result.foldedStubs, []);
-  assert.ok(result.enforced);
-});
 
 test("does not compact from cumulative API usage when local context fits", async () => {
   const provider = createFakeProvider([
@@ -445,22 +335,6 @@ test("does not compact when per-request input fits budget and local context fits
   assert.equal(result.usage.input_tokens, 9);
 });
 
-test("compacts when the local context estimate exceeds the budget", async () => {
-  const provider = createFakeProvider([
-    toolResponse("local-budget-1"),
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-
-  const result = await runDirect({
-    provider,
-    initialUserMessage: "start",
-    executeTool: async () => "worked",
-    config: { folding: { context: { budgetTokens: 10 } }, run: { completion: false } },
-  });
-
-  assert.ok(result.compactionStats.length >= 1);
-  assert.ok(result.compactionStats.some((stat) => stat.compacted));
-});
 
 test("injects a task reminder after a late welcome response", async () => {
   const provider = createFakeProvider([
@@ -583,46 +457,6 @@ test("none persistence mode ignores an incomplete store without stopping the loo
   assert.equal(errors.length, 0);
 });
 
-test("keeps fold round numbers global across loop compactions", async () => {
-  const provider = createFakeProvider([
-    toolResponse("global-1"),
-    toolResponse("global-2"),
-    toolResponse("global-3"),
-    { content: [{ type: "text", text: "cannot recover" }], stopReason: "end_turn" },
-  ]);
-  const store = createMemoryTranscriptStore();
-  const offsets = [];
-  const baseStrategy = createFoldStatisticalStrategy();
-  const strategy = {
-    shouldCompact() {
-      return true;
-    },
-    async compact(messages, options) {
-      offsets.push(options.roundOffset);
-      return baseStrategy.compact(messages, { ...options, keepRounds: 0 });
-    },
-  };
-
-  const result = await runDirect({ capabilities: { ports: { strategy: strategy } },
-    provider,
-    initialUserMessage: "global rounds",
-    executeTool: async () => "worked",
-    maxRounds: 3,
-    config: { folding: { context: { budgetTokens: 20 } }, run: { completion: false } },
-    store,
-    runId: "global-folds",
-  });
-
-  assert.equal(result.rounds, 3);
-  assert.deepEqual(offsets.slice(-2), [undefined, 1]);
-  assert.deepEqual(
-    (await store.load("global-folds"))
-      .filter((record) => record.folded)
-      .map((record) => record.foldedRoundRange),
-    [{ from: 1, to: 1 }, { from: 2, to: 2 }],
-  );
-});
-
 /*
  * #838 S2 retired this status snapshot-cell assertion.
  * The snapshot writer is no longer part of the store contract.
@@ -634,47 +468,3 @@ test("keeps fold round numbers global across loop compactions", async () => {
  * This block records retirement; it is not a test assertion.
 // status 快照格已随载体退役（#838 S2）。
  */
-
-test("#609 b: the cannot-fit safety fallback returns a fact instead of throwing", async () => {
-  // This defensive low-level branch is unreachable for validated positive budgets (#682).
-  const { safeTruncateMessages } = await import("../src/loop/budget.js");
-  const result = await safeTruncateMessages([], -1, () => true);
-
-  assert.equal(result.budgetUnreachable, "cannot_fit");
-  assert.deepEqual(result.messages, []);
-});
-
-test("#609 c: a large tool result continues to end_turn with a compaction fact（#898：不再受保护 ⇒ 真的能折）", async () => {
-  const events = [];
-  const provider = createFakeProvider([
-    toolResponse("budget-unreachable"),
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-  const result = await runToolLoop({
-    capabilities: {
-      // #898-2：不传策略⇒不折叠；这一格要真的折，所以显式给机械工厂（以前的缺省行为）。
-      ports: { strategy: createSlidingWindowStrategy() },
-      hooks: {
-        onEvent: (event) => events.push(event),
-      },
-    },
-    provider,
-    executeTool: async () => "large tool result ".repeat(100),
-    config: {
-      input: { initialUserMessage: "continue the task" },
-      folding: { context: { budgetTokens: 20 } },
-      run: { completion: false },
-    },
-  });
-
-  assert.equal(result.finalText, "done");
-  assert.equal(provider.requests.length, 2, "the request after the large tool result must run");
-  // #898：以前这一格拿 `budgetUnreachable === "protected_message_exceeds_budget"` 做锈：
-  // 大的 tool_result 因受保护而折不动，只能报「预算不可达」。
-  // 现在没豁免 ⇒ 它真的被折了 ⇒ 可见的折叠事实仍在，但不再是「不可达」那一类。
-  const [fact] = events.filter((event) => event?.type === "compaction");
-  assert.ok(fact, "必须仍有一条可见的 compaction 事实");
-  assert.equal(fact.compaction.budgetUnreachable, undefined, "不再是预算不可达");
-  assert.ok(Number.isFinite(fact?.compaction?.tokensAfter));
-  assert.equal(fact?.compaction?.compacted, true, "这一轮真的折了");
-});

@@ -3072,17 +3072,28 @@ judge 决策经 `onJudge` 交给宿主消费（CLI 把它们追加进 `judge.log
 
 **CLI 这个宿主往里写什么（issue #673 / #609）。** `erix chat` 与其它宿主同格，所以这是
 **展示/留痕**的选择，不是新造事件类型：它把每一次**真折叠**的 `compaction` 事件
-（`compacted === true`，带真正执行折叠的 `strategyName`）、带 `budgetUnreachable` 的压缩事实与
-一次性 `compaction_strategy_fallback` 事件，和 `run_outcome` 一起追加进同一份 `judge.log`；
+（`compacted === true`，带真正执行折叠的 `strategyName`）、带 `budgetUnreachable` 的压缩事实，和 `run_outcome` 一起追加进同一份 `judge.log`；
 并在 **stderr** 上每个这种事件打一行即时提示。预算不可达提示会点明原因与 `tokensAfter`，
 并说明请求按软预算超限继续。**不写 stdout**——`--stream` 的终稿字节流一字不动。既没有折叠也没有
 `budgetUnreachable` 的 run 不多打一行、也不写 `type: "compaction"` 记录（user-turn 守卫与 TTL 层
 这类相邻统计仍故意不抄）。`budgetUnreachable` 是压缩统计上的可选加法字段；忽略它的宿主行为不变。
 
-**安全截断无法满足预算（issue #609）。** 安全层无法达到软目标 `budgetTokens` 时，`compaction` 统计可带
-`budgetUnreachable: "protected_message_exceeds_budget" | "cannot_fit"`。run 会用尽力而为的消息继续，
-`tokensAfter` 报告其估算大小；该事实不表示已经超出硬限制 `contextWindowTokens`。硬窗口仍由 provider
-负责执行，`compacted` 的既有含义不变（该值可以是 `false`）。
+**拆轮取代机械兜底与截断安全层（issue 261201-07）。** LLM 折叠把上下文压不到 `budgetTokens` 以下时，
+引擎不再回退到「丢掉最老轮次」的机械策略，也不再在最后关头截断消息内容（那一层删掉的内容**不进**
+`foldedPayload`，账本与摘要都看不见损失）。现在改为**拆最新一轮**（`splitRoundForBudget`）：该轮
+**最后一个事务之前**的内容全部折掉（`tool_use` / `tool_result` 的配对永不被拆开）；若那个事务单独仍
+装不下，就按码点边界切片、只保留它的**尾部**。连这也装不下就什么都不再做——让请求自己失败，
+provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二套折叠口径；机械策略与
+`compaction_strategy_fallback` 事件都已退役。
+
+**预算不可达的上报（issue #609，由 issue 261201-07 重写口径）。** `budgetUnreachable` 仍是
+`compaction` 统计形状上的一部分（`"protected_message_exceeds_budget" | "cannot_fit"`）：
+`createCompactionStat()` 仍接受它、归一化层仍把它穿过 `state.json` 的往回读，宿主消费者仍可读它，
+旧引擎写下的 `state.json` 里也可能带着它。变的是**生产者**：那个「软目标 `budgetTokens` 达不到就
+截断消息」的安全层已被删掉（issue 261201-07），所以**当前引擎不再产生这个字段**。今天预算仍然
+装不下时，引擎先试**拆轮**；连拆也拆不动时就**什么都不裁**——装配好的请求原样发出去、自己失败
+（provider 报 `context_window_exceeded`），`tokensAfter` 报它的估算大小。这个字段从未声称已超出硬限制
+`contextWindowTokens`；硬窗口仍由 provider 执行，`compacted` 的既有含义不变（该值可以是 `false`）。
 
 | 字段 | 出现在 | 契约 |
 |---|---|---|
@@ -3090,7 +3101,6 @@ judge 决策经 `onJudge` 交给宿主消费（CLI 把它们追加进 `judge.log
 | `model` | 每条 `onJudge` 记录与 `run_outcome` 事件 | 被评决策发生时 run **实际使用**的模型标识，从 run 选项 / provider 配置解析。探测顺序与 `modelMetadataFor()` 一致（`modelConfig` → `modelMetadata` → `model` → `provider` → `context`），键顺序 `model` → `model_name`（与 provider 构造侧同口径），首个命中且**不合并**。绝不硬编码。任一候选都探不到非空名字时该字段**缺省**：写 `"unknown"` 会让「没配模型」与「真有个叫 unknown 的模型」在账面上无法区分。 |
 | `judgeModel` | `onJudge` 记录，仅当 judge 走了与 run 不同的 evaluator 模型 | 让 per-model 校准能区分「被评的模型」与「评它的模型」。judge 与 run 同模型时缺省。 |
 | `compaction` 统计 | `onEvent`（`type: "compaction"`）与 `<runId>.state.json` 里的 `deterministic.compactionStats` 窗口 | 既有键-round-for-round 不动。**additive（issue #464 A）：** `strategyName` 只在引擎能如实说出时才出现——它写的是**真正执行了本次折叠**的那个策略（含库层兜底的 `"sliding-window"`），不是宿主配置项原文。忽略它的宿主看到的形状与从前逐字一致。**到底写哪一个名字（issue #657）：** 折叠入口有两个可能的执行者——宿主配置的那个策略，以及引擎自己的预算兜底（`sliding-window`，只折「折到够用」所需的最老几轮）。配置策略**折了 ≥1 轮** ⇒ 写**它**的名字（兜底随后又折了也一样）；配置策略**折 0 轮**、活是兜底干的 ⇒ 写**兜底实例**的名字（`"sliding-window"`）——它从不报一个一轮都没折过的策略。一次折叠窗口里谁都没折 ⇒ 整个 `strategyName` 键不出现。对引擎已知的层名，它与 `layers` 对得上：这个名字指向的 budget 相层必然 `triggered > 0`。宿主自带的策略对象没有对应层——`getCompactionLayerForStrategy` 只映射内置的策略名——所以它的折叠在 `layers` 上不留任何痕迹；这类名字的自证是同一格上的 `foldedRounds > 0` 加 `compacted === true`。 **additive（issue #469 ④）、取值域缩小（issue #661）：** `foldSummary` 记的是**真产出了摘要的那一折**的结果状态——`inputTruncated`、`droppedMessages`、`finishReason`、`inputTokens`、`outputTokens`、`priorSummaryTruncated`、`priorSummaryBytes`、`droppedRounds`、`attempts`、`reused`。其中 `attempts` / `inputTruncated` / `droppedMessages` / `droppedRounds` 由超窗重试那条路产生。`degradeKind` / `degradeReason` **名字留在形状里，但不再有降级语义**：自 #661 起摘要器失败是终局错误，能走到这条 stat 的折叠都没降级，树内也没有任何写点会产出这两个键（resume 出来的 0.30 之前的账本行仍可能带着它们）。`budgetExhausted` 本来只可能出现在失败那一支，所以它改成随异常走：`details.budgetExhausted`。与 `strategyName` 同口径：**无事实 ⇒ 无键**——这次折叠什么都没产出诊断信号时，形状逐字不变。摘要正文本身不进这里（它在 `record.foldedFacts` 上）。 **additive（issue #741）：** `foldArchive` 报的是**归档夹断**丢了什么 —— `{ droppedMessages, droppedBytes }`，信息量足够时再加 `capBytes` / `dedupedMessages`。这两个计数从 `buildFoldedRecordArchive` 第一天起就在算，但从来只到 `record.foldedPayloadMeta` 为止，于是「归档把原文丢了」在事件通道与 `<runId>.state.json` 上都是静默的。依旧是同一条纪律：什么都没丢 ⇒ 根本不带 `foldArchive` 键。 **additive（issue #930）：** `trigger` 说明**这次折叠是被什么触发的**；目前唯一写入的值是 `"context_window_exceeded"`（上游把上一个请求回成带超窗字样的 400/422，于是引擎强制折一发并重试一次）。缺席 = 普通的预算折叠。它是**审计**字段，不是可调项：静默自愈是不允许的，宿主必须能区分「这次折叠是被上游打回来才压的」与「这次是预算到了」。同一条纪律：没发生强制折叠 ⇒ 根本不带 `trigger` 键。 |
-| `compaction_strategy_fallback` 事件 | `onEvent`，一个 run 最多一条 | **additive（issue #464 A）。** `{ type: "compaction_strategy_fallback", round, detail }`，在**引擎自己**的 `sliding-window` 因为**策略通道这一轮没有请求折叠**而真正折了轮时发出：`shouldCompact` 判否、而 `overBudget` 成立，于是引擎把这一折交给了自己那层机械 `sliding-window`（上下文超窗自恢复会强制策略通道请求折叠，所以那条路径永远不发本事件）。旧的「没配策略」触发条件已由 #261127-12 删除（策略永不为空）。**另一个机械情形——策略折了、预算仍超、预算兜底又折——不发这个事件**：它由 `foldedFacts.degradeReason = "budget_fallback_mechanical"` 报告（`compaction.strategyName` 在这种情况下仍报**配的那个策略**——它只要折过轮就不换成机械名）。旧的「没配策略」触发点已由 #261127-12 删除，只剩这条预算兜底一支。issue #643 起这一发**只折够用的最老轮次**（不再把所有可折轮次一路清到 `keepRounds: 0`），并把**已经算好的**机械摘要 prepend 进 head，所以模型仍然看得见折了什么（issue #464 B）。形状对齐 `model_metadata_missing`（issue #182）：`detail` 首句是宿主可直接断言的固定原文，能解析出预算时再附上 `budgetTokens` / `estimatedTokens`。 |
 | `compaction_deferred` 事件 | `onEvent`，每推迟一发压缩一条 | **additive（issue #588）。** `{ type: "compaction_deferred", runId?, round, reason: "pending_tool_use", detail: string }`——续写（`max_tokens` continuation）循环里那一发压缩被跳过时发出，原因是请求尾部是一条 `tool_result` 还没回来的 assistant `tool_use`（`pendingTailToolUses` (`src/loop/pending-tool-result.js`)）。既不结清、也不放宽配对规则；下一轮开圈的压缩面对的就是跑完的轮。终止语义一个字没动。 |
 | `user_turn_guard_unrecoverable` 事件 | `onEvent`，每个退到守卫最后一格的请求视图一条（也就是每次 provider attempt 一条） | **additive（issue #296）。** `{ type: "user_turn_guard_unrecoverable", runId?, parentRunId?, round, channel: "chat" \| "chatStream", reason: "empty_view" \| "no_user_turn" \| "invalid_view", detail: string }`——请求视图的 user 轮不变量退完了所有退让格：`ensureUserTurnView` (`src/loop/request-user-view.js`) 在请求视图里找不到可用的 user 轮，**并且**未折叠的源视图里也没有可回补的 user 轮，于是这个请求**原样发出**——引擎既不伪造一条 user 轮，也不抛错。要求 user query 的上游会回 `400`；本事件在**那个请求发出之前**就到，因此它是「失败」与「原因」之间的 join 键（#296 之前这一格被滤掉，对外完全无痕）。`reason` 是子原因：`empty_view`（视图空了）、`no_user_turn`（非空但没有真 user 轮——纯 `tool_result` 载体不算）、`invalid_view`（有 user 轮但 `tool_use`/`tool_result` 配对非法）。`detail` 首句是宿主可直接断言的固定原文。另外两个守卫动作（`preserved_latest_user_turn` / `abandoned_fold`）照旧落进 `compactionStats.userTurnGuard`、永不发本事件；本事件**刻意不写进** `compactionStats`——它可能在一轮**完全没有压缩**时触发，写进去会让「这一轮到底有没有折叠」不可判读。 |
 | `host_steer_injected` 事件 | `onEvent`，轮边界注入成功一次一条 | **additive（issue #753 C1）。** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }`——`capabilities.hooks.nextUserTurn` 回了非空字符串，引擎把它当成**轮边界**上的一条真 `role: "user"` 轮追加：在 `throwIfAborted(signal)` 之后、轮切片（`const roundStart = messages.length`）开窗之前。这个位置就是契约本身：注入那条落进**下一轮**的轮记录，因此不需要另开一行 `:control:`，resume 后也当作普通 user 轮读得到（`store.load()` 读得到正文；账本行是带 `seq` 的 `kind: "message"`，不是 `:control:` 行）。`round` 是被问的那个轮边界（正文由紧接着开启的那一轮消费，那一轮的 `round_start` 带的是 `round + 1`）；`chars` 是注入文本的长度。档位 `fact`——见事件分级表。静默回绝是设计：`null` / `undefined` ⇒ 无事件、无行、账本逐字不变；抛错或返回非字符串记进 `diagnostics.steer.rejected`，并走 `reportObserverError(..., { channel: "nextUserTurn" })`，口径同 `finalGuard` 校验失败——**绝不**改终局。 |
@@ -5298,7 +5308,7 @@ T1 承诺的双写期到一个 minor 为止，本刀就是结束它的那一刀�
 | `attempt` | `fact` | 不可删 | 每一个重试 attempt 一条。删了就没人知道「这是第几次试出来的」，重试次数也一并丢了。 |
 | `compaction` | `fact` | 不可删 | 「这一轮真的压了一下」就是那个事实。 |
 | `compaction_deferred` | `fact` | 不可删 | 压缩被拖延了 —— 没有任何 durable 处记下这次拖延。 |
-| `compaction_strategy_fallback` | `fact` | 不可删 | 压缩降级到了哪个策略 —— 同上：唯一副本。 |
+| `compaction_strategy_fallback` | `fact` | 不可删 | **名字保留、发射点已删（issue 261201-07）。** 它是已发布的契约名，所以仍留在分级表里；但曾经发它的机械预算兜底已删除，run 不再发它。折完仍装不下改由拆轮（`splitRoundForBudget`）处理；拆轮也装不下就让它自己失败（`context_window_exceeded`）。 |
 | `board_rejected` | `fact` | 不可删 | 新白板被拒收（超 1500 token / 空板覆盖非空板）、白板保持旧值 —— 「这一折的白板被丢了、不是静默截断」的唯一记录。 |
 | `final_guard` | `fact` | 不可删 | 本 run 的核验结论（见核验那节；`guard_error` / `unverified_error` 的 run 恰恰是宿主会重审的那批）。 |
 | `final_guard_extend` | `fact` | 不可删 | 扩轮请求与它的结果。 |
@@ -5549,7 +5559,7 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
 | `textPreview` | 展示 | 有界的 assistant 文本预览。可安全渲染；投影仅在 `response` 缺失（旧记录）时用它兜底。 |
 | `summary` | 展示 | 每轮的 `{ action, note }` 摘要（或 `"missing"`）。可安全渲染，通常作单行轮次注解。它**不是**折叠摘要。 |
 | `folded` / `foldedRoundRange` | 展示 | 标记早期上下文被折叠的轮次及被折叠的 round 区间。可安全渲染为“此段已折叠”横幅。 |
-| `foldedFacts` | 展示 / 取证（有界） | 被折掉的**早期历史**的机械替代物：`src/compact/fold-summary-journal.js` 的 `buildFoldedFacts()` 返回值 `{ text, source, strategy, from, to, rounds, bytes, truncated?, degradeReason?, foldId, seq }`，按 `FOLDED_FACTS_MAX_BYTES` 夹断。`foldId` / `seq` 是折叠身份（issue #567：本次折叠输入的稳定身份 + run 作用域序号）——在它之前写的行上没有这两个键。纯加法：`summary` 仍是**本轮自身**摘要，不被它覆盖；`source` 交代文本出自策略还是摘要器。**`bytes` 是正文尺寸、不是省下的量（issue #657）：** 它计的是替代物正文自身的字节数，从来不是这一折释放了多少上下文；#657 起 `fold-llm` 成功路径不再把任务正文算进去，所以把这一格读成「本折释放了多少上下文」的宿主，读到的是一个跨版本变了含义的量。resume 侧 `planFoldedHistoryTrim` 会拿它当替代物，按水位线把正文从重建的上下文里摘掉，并在 `summarySource` 里如实标 `strategy`（模型未必见过这份文本）——issue #470。 |
+| `foldedFacts` | 展示 / 取证（有界） | 被折掉的**早期历史**的机械替代物：`src/compact/fold-summary-journal.js` 的 `buildFoldedFacts()` 返回值 `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq }`，按 `FOLDED_FACTS_MAX_BYTES` 夹断。`foldId` / `seq` 是折叠身份（issue #567：本次折叠输入的稳定身份 + run 作用域序号）——在它之前写的行上没有这两个键。**`partialRound`（issue #261201-07、拆轮）——只折了一部分的那一轮：** 拆轮把它的前半折进了摘要，尾部仍然活在 `messages` 里；它单列一个键分开表达——既**不**计入 `rounds`，也**不**扩 `from`/`to`，也**不**推进 `foldedThrough` 水位线；没有被部分折的轮时不写此键。纯加法：`summary` 仍是**本轮自身**摘要，不被它覆盖；`source` 交代文本出自策略还是摘要器。**`bytes` 是正文尺寸、不是省下的量（issue #657）：** 它计的是替代物正文自身的字节数，从来不是这一折释放了多少上下文；#657 起 `fold-llm` 成功路径不再把任务正文算进去，所以把这一格读成「本折释放了多少上下文」的宿主，读到的是一个跨版本变了含义的量。resume 侧 `planFoldedHistoryTrim` 会拿它当替代物，按水位线把正文从重建的上下文里摘掉，并在 `summarySource` 里如实标 `strategy`（模型未必见过这份文本）——issue #470。 |
 | `foldedPayload` | 展示（有界） | 被折叠移除的原始消息，**仅含本轮新折走的那部分**：引擎会对着本会话已归档的内容去重，并把归档夹到一个字节预算（默认 262144 字节，`context.maxFoldedPayloadBytes` > 环境变量 `ERIX_FOLD_ARCHIVE_MAX_BYTES` > 默认值，`0` = 只留指针）——issue #460。它仍然是归档而不是展示文本：**不要**倒进聊天视图。投影只报 `meta.foldedPayloadMessages`（计数）。 |
 > **resume 会按折叠水位线裁正文（#462）。** 恢复时引擎从轮行推导水位线（`foldedRoundRange.to`），把水位线及以下的那些轮从重建的上下文里摘掉，再把一份**覆盖到水位线**的折叠替代物接回头部。可当替代物的有两个键：模型本来就在看的 `record.foldedSummary`（事实行，区间嵌套在 `foldedRoundRange.{from,to}`），以及 #470 之后同样可用的 `record.foldedFacts`（轮记录键，区间是**平铺**的 `{from,to}`，见上表）——后者让**不调 LLM 摘要器**的宿主策略（`sliding-window` 预算兜底；机械的 `fold-statistical` 已在 issue #261130-02 从公开面退役）续跑时不再从第 1 轮重折；用它回填时 `summarySource` 如实标 `strategy`（模型未必见过这份文本）。于是宿主在续跑后看到的重放正文会变少——账本本身不改写，被摘掉的正文各自那一行都还在。**两个键都挑不出覆盖水位线的事实**时（升版前的老账本，或折走来自预算兜底那条既无摘要也无替代物的路径），续跑上下文与今天逐字一致，所有正文保持可见。规划与回填在 `src/compact/resume-fold-trim.js` 的 `planFoldedHistoryTrim` / `injectFoldSummaryIntoHead`，两个键的形状差异（嵌套 vs 平铺）由 `pickCoveringFoldAlternative` 显式适配。**注意 #470 之后「预算兜底折走」不再等于「逐字一致」**：那条路现在也带 `foldedFacts` 替代物，水位线以下的正文同样会被裁掉。
 

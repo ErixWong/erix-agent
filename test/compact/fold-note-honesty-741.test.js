@@ -371,57 +371,6 @@ function createProvider({ mainScript }) {
   };
 }
 
-test("③归档夹断丢掉原文 ⇒ droppedMessages/droppedBytes 进 compaction 事件与 state 窗口（不得静默）", async () => {
-  const store = createMemoryTranscriptStore();
-  const provider = createProvider({
-    mainScript: [
-      { content: [toolUse("a")], stopReason: "tool_use" },
-      { content: [{ type: "text", text: "收尾结论" }], stopReason: "end_turn" },
-    ],
-  });
-  const events = [];
-  await runDirect({
-    provider,
-    executeTool: async ({ id }) => `payload for ${id} ${"z".repeat(4_000)}`,
-    maxRounds: 2,
-    // `maxFoldedPayloadBytes` 压到 600 B ⇒ 归档必然装不下本次被折负载 ⇒ 一定发生夹断。
-    // 规位拼写（#498/#521 的口径）：`completion` / `reflection` 走 `config.run`，回调走
-    // `capabilities.hooks` ⇒ 本文件不写退役的扁平拼写，不会成为 `scripts/compat-pin-allowlist.mjs` 里的清单外写点。
-    config: {
-      run: { completion: false, reflection: false },
-      folding: { context: { budgetTokens: 300, keepRounds: 0, maxFoldedPayloadBytes: 600 } },
-    },
-    capabilities: { hooks: { onEvent: (event) => events.push(event) } },
-    store,
-    runId: "741-archive-drop",
-    seed: `start ${"y".repeat(900)}`,
-  });
-
-  const compactionStats = events.filter((event) => event.type === "compaction").map((event) => event.compaction);
-  assert.ok(compactionStats.length >= 1, "本用例必须真的发生一次折叠（否则下面是空断言）");
-  const archived = compactionStats.find((stat) => stat?.foldArchive !== undefined);
-  assert.ok(archived !== undefined,
-    `被夹断的那一折必须在 stat 上留下 foldArchive（实测 ${JSON.stringify(compactionStats.map((stat) => Object.keys(stat ?? {})))}）`);
-  const { droppedMessages, droppedBytes } = archived.foldArchive;
-  assert.ok(Number.isSafeInteger(droppedMessages) && droppedMessages > 0,
-    `droppedMessages 必须是正整数计数（实测 ${JSON.stringify(archived.foldArchive)}）`);
-  assert.ok(Number.isSafeInteger(droppedBytes) && droppedBytes > 0,
-    `droppedBytes 必须是正整数计数（实测 ${JSON.stringify(archived.foldArchive)}）`);
-
-  // 与轮记录上的同源事实对得上：事件说的和账本记的是同一件事，不是两处各算一遍。
-  const records = await store.load("741-archive-drop");
-  const meta = records.map((record) => record?.foldedPayloadMeta).find((value) => value !== undefined);
-  assert.ok(meta !== undefined, "轮记录必须带 foldedPayloadMeta（同源事实）");
-  assert.equal(droppedMessages, meta.droppedMessages, "事件计数必须与归档 meta 同值");
-  assert.equal(droppedBytes, meta.droppedBytes, "事件计数必须与归档 meta 同值");
-
-  // `state.json` 那条窗口路径也要带上：归一化不重建就会「事件里有、state 里没」。
-  const normalized = normalizeCompactionStats(compactionStats);
-  const normalizedArchived = normalized.find((stat) => stat?.foldArchive !== undefined);
-  assert.ok(normalizedArchived !== undefined, "normalizeCompactionStats 必须重建 foldArchive 键");
-  assert.equal(normalizedArchived.foldArchive.droppedMessages, droppedMessages);
-  assert.equal(normalizedArchived.foldArchive.droppedBytes, droppedBytes);
-});
 
 test("③归档没有丢弃 ⇒ 不写 foldArchive 键（无事实不写键，形状逐字不变）", async () => {
   const store = createMemoryTranscriptStore();

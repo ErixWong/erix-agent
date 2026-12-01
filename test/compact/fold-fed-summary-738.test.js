@@ -439,7 +439,7 @@ const REVIEW_CANDIDATE = "SUMMARY";
 
 test("#738-G 反例（评审必修）：摘要块被改写、同一条新消息里仍有同文正文块 ⇒ 不得写 fedSummaryText", () => {
   // ① 钉住的时刻（折叠层定稿、安全层之前）：摘要块在 content[0]，正文块在它后面 —— 三条插入路径
-  //    都是这个形状（`fold-llm.js:145`、`fold-statistical.js:1116-1119 + :1167`、`budget-fit.js:160`）。
+  //    都是这个形状（`fold-llm.js:145`、`fold-statistical.js:1116-1119 + :1167`、`（已退役的机械兜底模块）:160`）。
   const summaryBlock = { type: "text", text: REVIEW_CANDIDATE };
   const carriedBodyBlock = { type: "text", text: "与摘要同文的保留正文" };
   const carrierAtInsertion = { role: "user", content: [summaryBlock, carriedBodyBlock] };
