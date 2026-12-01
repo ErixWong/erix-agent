@@ -173,3 +173,30 @@ test("判据 11：策略层的 keepRounds 归一——未配置是 undefined，�
   assert.equal(normalizedKeepRounds(Number.NaN), undefined, "NaN 不能变成 6");
   assert.equal(normalizedKeepRounds("6"), undefined, "非数字不能变成 6");
 });
+
+// ─── 判据 12（复审 #1041 给出的异质夹具）：上限真的会咬，且「未配置」与「显式 6」分得开 ──
+//
+// 均匀轮次时上界永远不咬（`0.35B/r < 0.65B/r`），但轮长不均匀时它会成为真正起作用的那条线。
+// 夹具（copilot 复审 #1041 给出）：8 轮 [4,4,4,4,4,4,4,70]、B=100、目标 65、头部与摘要开销 0
+//   · 总量 98 < 目标 65 达不到 ⇒ 目标线先停；
+//   · 未配置 ⇒ 比例窗口 0.35×100 = 35 ⇒ 只保留 1 轮（末轮 70 单独就超 35）；
+//   · 显式 6 ⇒ 保留 6 轮。
+test("判据 12：轮长不均匀时保留上限会咬——未配置留 1 轮、显式 6 留 6 轮", () => {
+  // 每轮一条消息；估算口径：空正文 ≈4 tok，200 个 ASCII ≈70 tok（与夹具数值对齐）
+  const makeRound = (chars) => ({
+    messages: [{ role: "user", content: [{ type: "text", text: "x".repeat(chars) }] }],
+  });
+  const rounds = [4, 4, 4, 4, 4, 4, 4, 200].map(makeRound);
+  const budgetTokens = 100;
+  const targetTokens = 65;
+  const opts = { budgetTokens, targetTokens, headMessages: [], summaryOverheadTokens: 0 };
+
+  const unset = selectFoldedRounds(rounds, undefined, 0, opts);
+  const explicit6 = selectFoldedRounds(rounds, 6, 0, opts);
+
+  assert.equal(unset.retained.length, 1,
+    `未配置 ⇒ 比例窗口 35 只装得下 1 轮，实测 ${unset.retained.length} 轮`);
+  assert.equal(explicit6.retained.length, 6,
+    `显式 6 ⇒ 保留 6 轮，实测 ${explicit6.retained.length} 轮`);
+  assert.equal(unset.folded.length + unset.retained.length, 8, "轮不许丢");
+});

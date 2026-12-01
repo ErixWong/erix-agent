@@ -278,8 +278,11 @@ export function computeKeepWindow(input) {
   let accumulated = 0;
   let keepCount = 0;
   for (let i = roundTokens.length - 1; i >= 0; i -= 1) {
-    if (accumulated + roundTokens[i] > keepBudget && keepCount >= 1) break;
-    accumulated += roundTokens[i];
+    // `roundTokens` 里的缺值 / `NaN` 一律当 0：宁可多保留一轮，也不让一个坏数把预算
+    // 算成负数、把后面每一轮都判成「装不下」而多折（copilot 复审 #1041 次要项）。
+    const roundTokens_i = Number.isFinite(roundTokens[i]) && roundTokens[i] > 0 ? roundTokens[i] : 0;
+    if (accumulated + roundTokens_i > keepBudget && keepCount >= 1) break;
+    accumulated += roundTokens_i;
     keepCount += 1;
   }
 
