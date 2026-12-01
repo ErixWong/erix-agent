@@ -4132,6 +4132,11 @@ export async function runToolLoop(options) {
     let foldedRoundRange;
     let navigationRecord;
     let foldedRounds = 0;
+    // issue 261201-07（copilot 复审 #1044 阻断 ②）：拆轮**只折了一部分**的那一轮（绝对轮号）。
+    // 它的尾部仍在 `messages` 里 ⇒ **不算**已折整轮，不进 `foldedRounds` / `foldedRoundRange`，
+    // 而是以 `foldedFacts.partialRound` 单独落账（见 `buildFoldedFacts`）。
+    /** @type {number | undefined} */
+    let splitPartialRound = undefined;
     let compacted = false;
     /** @type {{ text: string, fingerprint: string, strategy: string, summary?: string, foldedRoundRange?: any }|undefined} */
     let foldedSummaryFact = undefined;
@@ -4460,12 +4465,37 @@ export async function runToolLoop(options) {
           budgetTokens,
           keepRatio: compactionContext.keepRatio,
           summarizer: compactionSummarizer,
-          roundOffset: runLoopState.foldedThrough,
+          // 拆轮的输入是**策略折完之后**的保留区，所以它的相对第 1 轮对应的绝对轮号不是旧水位线，
+          // 而是「策略这一折切完后的水位线」：优先拿刚拿到的 `foldedRoundRange.to`，拿不到退回
+          // 「旧水位线 + 策略本折轮数」（与 `roundRangeForIndexes` 同口径）。
+          roundOffset: foldedRoundRange?.to
+            ?? (runLoopState.foldedThrough + strategyFoldedRounds),
         });
         if (splitResult !== null) {
           compactedMessages = splitResult.messages;
           foldedPayload = [...foldedPayload, ...splitResult.foldedPayload];
-          foldedRounds += 1;
+          // 账本口径（copilot 复审 #1044 阻断 ②）：**加实际折掉的整轮数**，不是 +1；拆轮可能
+          // 一次折掉多个完整轮，也可能只折掉最新一轮的一部分。
+          const splitFullRounds = Array.isArray(splitResult.foldedRoundNumbers)
+            ? splitResult.foldedRoundNumbers.filter((n) => Number.isSafeInteger(n))
+            : [];
+          foldedRounds += Number.isSafeInteger(splitResult.foldedRounds)
+            ? splitResult.foldedRounds
+            : splitFullRounds.length;
+          // `foldedRoundRange` 只覆盖**真的整轮被折掉**的那段（部分折的那一轮不算）；与策略
+          // 那一折已有的区间合并（拆轮发生在策略折之后，区间在它右边，合并就是取 min/max）。
+          if (splitFullRounds.length > 0) {
+            const splitFrom = Math.min(...splitFullRounds);
+            const splitTo = Math.max(...splitFullRounds);
+            foldedRoundRange = {
+              from: Math.min(foldedRoundRange?.from ?? splitFrom, splitFrom),
+              to: Math.max(foldedRoundRange?.to ?? splitTo, splitTo),
+            };
+          }
+          // 只折了一部分的那一轮（尾部仍在 messages 里）如实带进账本，不记成「整轮已折」。
+          if (Number.isSafeInteger(splitResult.partialRoundNumber)) {
+            splitPartialRound = splitResult.partialRoundNumber;
+          }
           compacted = true;
           tokensAfter = splitResult.tokensAfter;
           if (typeof splitResult.foldedSummaryText === "string"
@@ -4948,6 +4978,8 @@ export async function runToolLoop(options) {
         strategy: actualFolderName ?? "unknown",
         roundRange: foldedRoundRange ?? undefined,
         rounds: foldedRounds,
+        // issue 261201-07：拆轮部分折掉的那一轮（账本里不许被当成「整轮已折」）。
+        ...(splitPartialRound === undefined ? {} : { partialRound: splitPartialRound }),
         degradeReason: strategyFoldSummary?.degradeReason,
         fingerprint: foldedFingerprint,
         // issue #470-D：夹断上界开了 `context` 旋钮（默认不变 = `FOLDED_FACTS_MAX_BYTES`），
