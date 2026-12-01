@@ -32,6 +32,31 @@ function splittableTextOf(message) {
 }
 
 /**
+ * 去重并升序排列轮号（丢掉拿不到轮号的消息——它们不该被记成「整轮已折」）。
+ *
+ * @param {(number | undefined)[]} numbers
+ * @returns {number[]}
+ */
+function uniqueRoundNumbers(numbers) {
+  return [...new Set(numbers.filter((n) => Number.isSafeInteger(n)))].sort((a, b) => a - b);
+}
+
+/**
+ * 给拆轮结果补上**账本要的那三格**（整轮数 / 整轮轮号 / 部分折的那一轮）。
+ *
+ * @param {object} result
+ * @param {{ fullRoundNumbers: number[], partialRoundNumber: number | undefined }} accounting
+ */
+function account(result, { fullRoundNumbers, partialRoundNumber }) {
+  return {
+    ...result,
+    foldedRounds: fullRoundNumbers.length,
+    foldedRoundNumbers: fullRoundNumbers,
+    ...(partialRoundNumber === undefined ? {} : { partialRoundNumber }),
+  };
+}
+
+/**
  * 按码点把一条可切消息分成「前半（进摘要）」和「尾部（保留）」两段。
  * 保留的尾部 token 数 ≤ targetTokens。
  *
@@ -91,7 +116,15 @@ function splitMessageTail(message, targetTokens) {
  *   foldedPayload: object[],
  *   foldedSummaryText: string | undefined,
  *   tokensAfter: number,
- * } | null>} null = 无法拆（无轮次 / 单事务不可切）
+ *   foldedRounds: number,
+ *   foldedRoundNumbers: number[],
+ *   partialRoundNumber: number | undefined,
+ * } | null>} null = 无法拆（无轮次 / 单事务不可切 / **摘要失败 ⇒ 整体回滚**）
+ *
+ * 账本口径（copilot 复审 #1044 阻断 ②）：拆轮**如实回报**它折掉了什么——
+ *   · `foldedRounds` / `foldedRoundNumbers`：**整轮**被折掉的轮号（绝对轮号 = `roundOffset` + 相对序号）；
+ *   · `partialRoundNumber`：只折了**一部分**（保留尾部）的那一轮——它**不算**已折整轮，
+ *     尾部仍在 `messages` 里，水位线也不许越过它。
  */
 export async function splitRoundForBudget(input) {
   const {
@@ -99,6 +132,7 @@ export async function splitRoundForBudget(input) {
     budgetTokens,
     keepRatio = DEFAULT_KEEP_RATIO,
     summarizer,
+    roundOffset = 0,
   } = input;
 
   const { head, rounds } = groupIntoRounds(messages);
@@ -110,6 +144,15 @@ export async function splitRoundForBudget(input) {
   const headTokens = estimateMessageTokens(head);
   const transactionBudget = Math.max(1, budgetTokens - headTokens);
 
+  // 消息 → **绝对轮号** 映射（按对象身份）：回报账本时要知道每条被折的消息属于哪一轮。
+  // 口径与 `helpers.js#roundRangeForIndexes` 逐字相同：绝对轮号 = roundOffset + 相对下标 + 1。
+  /** @type {Map<object, number>} */
+  const roundNumberByMessage = new Map();
+  rounds.forEach((round, index) => {
+    const absolute = roundOffset + index + 1;
+    for (const message of round.messages) roundNumberByMessage.set(message, absolute);
+  });
+
   // 按事务边界切保留区
   const transactions = groupIntoTransactions(keptMessages);
   if (transactions.length === 0) return null;
@@ -117,15 +160,20 @@ export async function splitRoundForBudget(input) {
   let finalKept;
   /** @type {object[]} */
   let foldedMessages = [];
+  /** @type {number[]} 整轮已折的绝对轮号 */
+  let fullRoundNumbers = [];
+  /** @type {number | undefined} 只折了一部分的轮（尾部仍在保留区） */
+  let partialRoundNumber;
 
   if (transactions.length === 1) {
-    // 只有一个事务 → 尝试码点切
+    // 只有一个事务 → 尝试码点切（该轮**只折了前半**，尾部还在 ⇒ 记为 partial）
     const tx = transactions[0];
     if (tx.length === 1) {
       const split = splitMessageTail(tx[0], transactionBudget);
       if (split === null) return null;
       finalKept = [split.kept];
       foldedMessages = [split.folded];
+      partialRoundNumber = roundNumberByMessage.get(tx[0]);
     } else {
       return null; // 多消息单事务不可切
     }
@@ -133,6 +181,7 @@ export async function splitRoundForBudget(input) {
     // 多事务 → 保留最后一个，前面的进摘要
     finalKept = transactions[transactions.length - 1];
     foldedMessages = transactions.slice(0, -1).flat();
+    fullRoundNumbers = uniqueRoundNumbers(foldedMessages.map((m) => roundNumberByMessage.get(m)));
   }
 
   // 构造拆后的完整消息序列
@@ -145,6 +194,10 @@ export async function splitRoundForBudget(input) {
     try {
       const chunks = chunkFoldPayload(foldedMessages, {
         maxChunkTokens: Math.max(1024, Math.floor(budgetTokens * 0.4)),
+        // 被拆下来的事务常常单条就超块上界（单轮超大的典型形状）：`"split"` 让块在**事务内部**
+        // 按码点边界继续切（#1035 S1b），摘要仍然打得成。这不是降级：只有真的切不动（多消息事务）
+        // 才报错，而报错了就按下面那样**整体回滚**。
+        oversizedPolicy: "split",
       });
       if (chunks.chunks.length > 0) {
         const result = await rollingSummarize({
@@ -161,7 +214,10 @@ export async function splitRoundForBudget(input) {
         foldedSummaryText = result.draft;
       }
     } catch {
-      // 摘要失败不阻断拆轮
+      // 摘要失败 ⇒ **整体回滚**（copilot 复审 #1044 阻断 ①）：被折的内容已经从 `messages` 里
+      // 移除，却没有替代物，返回它就是把「静默丢失」换个位置再犯一次。返回 null = 这次拆轮
+      // 没做成，调用方保持原消息不动 ⇒ 继续走「拆不动就让请求自己失败」那条路。
+      return null;
     }
   }
 
@@ -172,12 +228,13 @@ export async function splitRoundForBudget(input) {
       const split = splitMessageTail(keptTx[0], transactionBudget);
       if (split !== null) {
         foldedMessages = [...foldedMessages, split.folded];
+        partialRoundNumber = roundNumberByMessage.get(keptTx[0]);
         const retryMessages = [...head, split.kept];
         tokensAfter = estimateMessageTokens(retryMessages);
-        return { messages: retryMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter };
+        return account({ messages: retryMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter }, { fullRoundNumbers, partialRoundNumber });
       }
     }
   }
 
-  return { messages: resultMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter };
+  return account({ messages: resultMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter }, { fullRoundNumbers, partialRoundNumber });
 }
