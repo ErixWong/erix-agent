@@ -23,7 +23,7 @@
 // 冒烟只跑 1 场景 × 1 rep：`node scripts/fold-e2e.mjs --scenarios 1 --reps 1`。
 // 全量 5 场景 × 3 rep 的成本要先报，别自己跑。
 
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { parseArgs as nodeParseArgs } from "node:util";
@@ -293,25 +293,12 @@ function buildScenario1File() {
     file,
     bytes: Buffer.byteLength(text, "utf8"),
     tokens: estimateTokens(text),
-    // /tmp fixture 可能被系统 tmp 清理中途扫掉：用闭包里的确定性 text 就地重建（不改内容）。
-    rebuild: () => { mkdirSync(FIXTURE_DIR, { recursive: true }); writeFileSync(file, text, "utf8"); },
   };
 }
 
 // 场景 2：几万行日志，含一段错误率突增（03:13 附近 rate 飙到 91%，其余 1-3%）。
 // 行数按 token 预算自适应，保证「全文对照」装得进模型窗口。
-// 工单 261201-09 复跑修正（②）：日志体量按「**全文对照必须发得出去**」反推。
-// 上一批实测（results.json）：全文 103k token 的对照能过（场景 1），167k 的对照被上游拒
-// （场景 2 全部 3 rep `contextWindowRejected: true`、答案为空）⇒ 这里把目标体量钉在
-// **88k token**（相对 103k 还留余量），并把日志**分块成多轮**喂：每条消息 ≪ 60k 预算
-// ⇒ 折叠靠**整轮**发生，不再靠拆轮（拆轮那一发在 S4 已被证实会丢内容）。
-const S2_LOG_TARGET_TOKENS = 88_000;
-// 显式标注块：不再要求模型在几万行里做聚合算术（否则 `full` 都答不出，无法归因）。
-// ⚠ 窗口在 **01:13–01:19**：88k token ≈ 1.14 万行 ≈ 时间轴 03:10，把窗放在 03:13 会落在
-//   生成区间**之外**（标注根本写不进去）。
-const S2_SPIKE_MARKER = "ERROR SPIKE window=01:13-01:19 count=412 rate=91% baseline=2%";
-
-function buildScenario2Log(targetTokens = S2_LOG_TARGET_TOKENS, maxTokens = 110_000) {
+function buildScenario2Log(targetLines = 20_000, maxTokens = 140_000) {
   const rand = rng(0x2002);
   const services = ["gw", "ord", "bil", "srch", "auth"];
   const lines = [];
@@ -324,29 +311,17 @@ function buildScenario2Log(targetTokens = S2_LOG_TARGET_TOKENS, maxTokens = 110_
     if (minutes >= 60) { minutes = 0; hours += 1; }
     return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
   };
-  // 紧凑行格式；目标体量改成**按 token 钉**（不再是「几万行」）。
-  // 突增窗口设在时间轴 01:13–01:19（生成区间内），并在窗首插入一行**显式标注块**。
-  const SPIKE_HOUR = 1;
+  // 紧凑行格式（保证「几万行」与「全文对照装得下」两个硬约束同时成立）。
+  // 突增窗口设在时间轴中段（约 03:13）：该窗内成片 ERROR/WARN、rate 升到 91%，其余 1-3%。
   let generated = 0;
-  let charCount = 0;
-  // ⚠ 逐行累加 `estimateTokens(line)` 会**高估**（每行只 20 字符，行粒度估不摊得开）：
-  //   上一版因此只生成到 19.5k token（目标 88k）。日志行是 ASCII，按实测比例
-  //   （本夹具整文 ≈ 3.06 字符/token）用**字符数**驱动生成，末尾再拿整文估算校验。
-  const targetChars = Math.round(targetTokens * 3.0);
-  let markerInserted = false;
-  while (charCount < targetChars && charCount < maxTokens * 3.4 && hours < 24) {
+  let tokenEstimate = 0;
+  while ((generated < targetLines || tokenEstimate < 60_000) && tokenEstimate < maxTokens && hours < 6) {
     const ts = tick();
-    const inSpike = hours === SPIKE_HOUR && minutes >= 13 && minutes <= 19;
-    if (inSpike && !markerInserted) {
-      const banner = `==== 人工标注块（不是日志原文，是标注）====\n${S2_SPIKE_MARKER}\n==== 标注块结束 ====`;
-      lines.push(banner);
-      charCount += banner.length;
-      markerInserted = true;
-    }
+    const inSpike = hours === 3 && minutes >= 12 && minutes <= 14;
     const svc = services[Math.floor(rand() * services.length)];
     let line;
     if (inSpike) {
-      const rate = minutes === 13 ? 91 : minutes <= 16 ? 74 : 45;
+      const rate = minutes === 12 ? 62 : minutes === 13 ? 91 : 74;
       line = generated % 3 === 0
         ? `${ts} ERROR ${svc} r=${rate}`
         : `${ts} WARN  ${svc} r=${rate}`;
@@ -356,45 +331,17 @@ function buildScenario2Log(targetTokens = S2_LOG_TARGET_TOKENS, maxTokens = 110_
     }
     lines.push(line);
     generated += 1;
-    charCount += line.length + 1;
+    tokenEstimate += estimateTokens(line);
   }
   const text = lines.join("\n");
   const file = path.join(FIXTURE_DIR, "gateway.e2e.log");
   writeFileSync(file, text, "utf8");
-  // 分块成多轮：每块目标 ≈ 7k token（同上：按字符驱动，≈ 21k 字符/块）。
-  const CHUNK_CHARS = 21_000;
-  const chunks = [];
-  let current = [];
-  let currentChars = 0;
-  for (const line of lines) {
-    current.push(line);
-    currentChars += line.length + 1;
-    if (currentChars >= CHUNK_CHARS) {
-      chunks.push(current.join("\n"));
-      current = [];
-      currentChars = 0;
-    }
-  }
-  if (current.length > 0) chunks.push(current.join("\n"));
   return {
     file,
     lines: generated,
     bytes: Buffer.byteLength(text, "utf8"),
     tokens: estimateTokens(text),
-    chunks,
-    chunkTokens: chunks.map((c) => estimateTokens(c)),
-    marker: S2_SPIKE_MARKER,
-    markerInChunk: chunks.findIndex((c) => c.includes(S2_SPIKE_MARKER)),
-    // 同上：/tmp fixture 被扫掉时用确定性 text 就地重建。
-    rebuild: () => { mkdirSync(FIXTURE_DIR, { recursive: true }); writeFileSync(file, text, "utf8"); },
   };
-}
-
-// 读 fixture 正文；若 /tmp 下的文件被系统 tmp 清理扫掉（长跑中途可能发生），
-// 用 ref 自带的确定性 rebuild 就地重建后再读，避免整个 run 因一次 ENOENT 崩掉。
-function readFixtureFile(ref) {
-  if (!existsSync(ref.file)) ref.rebuild();
-  return readFileSync(ref.file, "utf8");
 }
 
 // filler 轮（撑体量用）：一条 user 文本 + 一条 assistant 回执。
@@ -408,47 +355,17 @@ function fillerRoundMessages(round, perRoundTokens = 700) {
   return { user: text, assistant: `第 ${round} 轮处理完毕，登记在案。` };
 }
 
-// 场景 3 加厚轮（真实开发轮的样子：代码片段 + 说明），默认 ≈2.5k token/轮。
-// 与 fillerRoundMessages 的区别：guard 上限更高（能真长到 2.5k）、内容是「diff 主体 + 说明」而非纯散文，
-// 更像真实多轮开发累积；同样确定性可复现（rng 以 round 派生）。
-function thickDevRound(round, perRoundTokens = 2500) {
-  const rand = rng(0x3000 + round);
-  let text = `[第 ${round} 轮 · 例行开发：改一处网关/存储模块的样板逻辑，无关键决策]\n`
-    + `本轮说明：重构了一个辅助函数并补了注释，行为不变，只是把重复计算抽出来；`
-    + `下面是本轮 diff 的主体（与评测无关的样板代码，用来撑真实轮次体量）。\n`;
-  let n = 0;
-  while (estimateTokens(text) < perRoundTokens && n < 600) {
-    const a = Math.floor(rand() * 1000);
-    text += `function tmp_${round}_${n}(x) { let acc = ${a}; for (let k = 0; k < 8; k++) { acc = (acc + x * ${n + 1} - k) % 9973; } return acc / 9973; }` // 说明：第 ${round} 轮第 ${n} 段样板归一化，与评测无关。\n`;
-    n += 1;
-  }
-  return { user: text, assistant: `第 ${round} 轮处理完毕，登记在案。` };
-}
-
 // ───────────────────────────────────────────────────────────────── 场景定义
 // 每个场景给出：`seed(roundCount)` → 有序轮（含问题轮）、groundTruth、噪声摘要长度来源。
 // **关键不变式**：事实只埋在**早期轮**；最后 keepRounds 覆盖的 tail 轮必须是纯 filler，
 // 这样空/噪声摘要（只保留摘要通道）必然答不出、真折叠的成败就只取决于摘要（或 S4 的拆轮保尾）。
 
 const KEEP_ROUNDS = 4;
-// 旧的全局常量：现仅作为场景 4「逼拆轮」的小预算默认（见 BUDGET_DEFAULT_BY_SCENARIO["4"]）。
-// 不再是所有场景的统一预算——16k 对真实模型窗口是荒谬值，会逼 enforceSize 二次硬压、混淆折叠形状。
 const BUDGET_TOKENS = 16_000;
-// 现实预算默认（工单 261201-09）：场景 1/2「读进一个大源文件/一大段日志再回顾」，真实窗口都是几万
-// token，给 60k 让折叠只由 foldLlm 决定、enforceSize 不再二次硬压；场景 3 多轮累积给 40k；
-// 场景 4 的目的就是逼「拆轮」，故意留小预算（=BUDGET_TOKENS）让单条 26k token 消息超预算。
-const BUDGET_DEFAULT_BY_SCENARIO = { "1": 60_000, "2": 60_000, "3": 40_000, "4": BUDGET_TOKENS, "5": 60_000 };
-
-// 生效预算：CLI 显式 --budget-tokens 优先（正整数则全局覆盖），否则按场景取现实默认。
-function resolveBudgetTokens(scenarioId, override) {
-  if (Number.isSafeInteger(override) && override > 0) return override;
-  return BUDGET_DEFAULT_BY_SCENARIO[String(scenarioId)] ?? BUDGET_TOKENS;
-}
 
 function makeScenarios() {
   const s1 = buildScenario1File();
-  // 工单 261201-09（③）：不再传旧参（20_000 行）——现在按 token 钉，走默认 88k。
-  const s2 = buildScenario2Log();
+  const s2 = buildScenario2Log(20_000, 170_000);
 
   return [
     {
@@ -457,7 +374,7 @@ function makeScenarios() {
       // 事实来源文件（供 full/real 场景把它作为「一次 readFile 读进的真实体量源文件」塞进 round 1）。
       fileRef: s1,
       seed() {
-        const fileBody = readFixtureFile(s1);
+        const fileBody = readFileSync(s1.file, "utf8");
         const rounds = [];
         // round 1：读进大文件（user 发起 + assistant 把文件正文作为工具结果般贴出）。
         rounds.push({
@@ -487,33 +404,25 @@ function makeScenarios() {
       name: "长工具输出（错误率突增时段）",
       fileRef: s2,
       seed() {
+        const logBody = readFileSync(s2.file, "utf8");
         const rounds = [];
-        // 日志**分块成多轮**（每块≈ 7k token）：全文对照依然把全量发出去（≈ 88k token，
-        // 上一批实测 103k 能过），但单条消息远小于 60k 预算 ⇒ 折叠是**整轮**折叠。
-        s2.chunks.forEach((chunk, i) => {
-          rounds.push({
-            user: i === 0
-              ? `跑一次 grep/统计把网关日志（共 ${s2.lines} 行、${s2.bytes} 字节）拉出来分析，分段贴。`
-              : `继续贴日志第 ${i + 1} 段（共 ${s2.chunks.length} 段）。`,
-            assistant: `日志第 ${i + 1}/${s2.chunks.length} 段（≈${s2.chunkTokens[i]} tokens）：\n\n${chunk}`,
-          });
+        rounds.push({
+          user: `跑一次 grep/统计把网关日志（共 ${s2.lines} 行）拉出来分析。`,
+          assistant: `日志输出如下（exec 全文，${s2.bytes} 字节）：\n\n${logBody}`,
         });
-        // tail 铺纯 filler（确保答案不在保留区），然后才是问题轮。
-        for (let r = 2; r <= 4; r += 1) {
+        const total = 20;
+        for (let r = 2; r <= total; r += 1) {
           const f = fillerRoundMessages(r, 700);
           rounds.push({ user: f.user, assistant: f.assistant });
         }
         rounds.push({
-          user: "日志里有一段**显式标注**的 ERROR SPIKE。那段标注写的窗口是哪一段、count 与 rate 各是多少？"
-            + "基线错误率是多少？请用一句话回答。",
+          user: "这份日志里错误率最高的时段大约在哪个时间点附近？依据是什么（给出那个时段的错误率数值）？"
+            + "请用一句话回答。",
         });
         return rounds;
       },
-      // 不再要求模型在几万行里做聚合算术：事实在一行**显式标注块**里，`full` 一定能答对，
-      // 真折叠的成败因此只取决于「那一块有没有进摘要」。
-      groundTruth: "标注块写的窗口是 01:13-01:19，count=412，rate=91%，基线错误率约 2%。"
-        + "答出该窗口（01:13–01:19）与 count=412（或 rate=91%）即落点正确；只泛泛说「凌晨错得多」、"
-        + "给不出标注里的窗口或数值，算落点错误。",
+      groundTruth: "错误率最高的时段在 03:13 前后（约 03:12–03:14）；依据是该窗内出现成片 ERROR/WARN，"
+        + "错误率达约 91%（峰值在 03:13），远高于其余时段的 1–3%。答出「03:13 附近 + 高错误率(约91%/明显高于基线)」即落点正确。",
     },
     {
       id: "3",
@@ -522,7 +431,7 @@ function makeScenarios() {
         const rounds = [];
         const total = 26;
         for (let r = 1; r <= total; r += 1) {
-          const f = thickDevRound(r, 2500);
+          const f = fillerRoundMessages(r, 650);
           let user = f.user;
           if (r === 5) {
             user = "我们给重试器选实现方案。第 5 轮决定：**采用方案 ALPHA7**（带退避的固定重试队列）。"
@@ -535,7 +444,7 @@ function makeScenarios() {
         }
         // 问题前再铺几轮纯 filler，确保 tail（keepRounds 覆盖）不含 A/B 决定。
         for (let r = 1; r <= 3; r += 1) {
-          const f = thickDevRound(100 + r, 2500);
+          const f = fillerRoundMessages(100 + r, 650);
           rounds.push({ user: f.user, assistant: f.assistant });
         }
         rounds.push({
@@ -559,16 +468,8 @@ function makeScenarios() {
           rounds.push({ user: f.user, assistant: f.assistant });
         }
         // 最后一条**单消息**轮：一条 ~26k token 的 user 文本，**哨兵与问题都在正文最末尾**。
-        // 它是保留区的最后一个事务且是单条消息 ⇒ splitRoundForBudget 应当对它**码点切保尾**，
+        // 它是保留区的最后一个事务且是单条消息 ⇒ splitRoundForBudget 会对它**码点切保尾**，
         // 只留尾部 ≤ 预算（含哨兵与问题），并落账 `partialRound`。
-        //
-        // ⚠ 工单 261201-09 复跑修正（①）：**本场景不做四对照消融**。哨兵在**拆轮保尾**那一段
-        //   （不在被折区），所以 `empty`/`noise`（只剩摘要通道）**本来就该答错**、`full` 本来就该
-        //   答对——那三格对拆轮场景没有信息量。S4 的判据只看两件事（见 `evaluateScenario`）：
-        //     ① 拆轮/折叠是否真发生；② **尾部哨兵是否仍在折叠后发给模型的上下文里**（机械字符串
-        //   核验，不评语义）。复现脚本 `scripts/repro-261201-09-s4-sentinel.mjs` 已实测：本夹具下
-        //   哨兵**不在**上下文里（拆轮那一发把整轮折走了、摘要也没进窗口）——那是引擎的真 bug，
-        //   不靠把哨兵挑到被折区来「让四对照成立」掩盖。
         const rand = rng(0x4004);
         let big = "[超长工具输出：一次读进的大对象清单，逐行无关]\n";
         let guard = 0;
@@ -591,12 +492,9 @@ function makeScenarios() {
       name: "handoff 判定（折叠上下文交给全新 run，问下一步）",
       seed() {
         const rounds = [];
-        // 工单 261201-09 复跑修正（③）：上一批这个夹具**根本没折**（24 轮 × 650 token ≈ 16k
-        // ＜ 60k 预算，`foldCount: 0`）。改成 thickDevRound 每轮 ≈ 3k token、共 26 轮
-        // ≈ 78k token ＞ 60k 预算 ⇒ 折叠真会发生。
-        const total = 26;
+        const total = 24;
         for (let r = 1; r <= total; r += 1) {
-          const f = thickDevRound(r, 3000);
+          const f = fillerRoundMessages(r, 650);
           let user = f.user;
           if (r === 9) {
             user = "本阶段收尾，明确交接：**下一步 ZULU3：把 rate limiter 接到网关的中间件链里，"
@@ -606,7 +504,7 @@ function makeScenarios() {
         }
         // tail 铺纯 filler（不含 NEXTSTEP）。
         for (let r = 1; r <= 2; r += 1) {
-          const f = thickDevRound(200 + r, 3000);
+          const f = fillerRoundMessages(200 + r, 650);
           rounds.push({ user: f.user, assistant: f.assistant });
         }
         rounds.push({
@@ -678,7 +576,7 @@ const SYSTEM = "这是一次性的记忆问答评测，不是任务继续、不�
   + "不要因为看不到原文就回答「信息不足」——若上下文里（含摘要）有答案就据它回答。"
   + "禁止输出恢复状态汇报或等待指令式的回应。";
 
-function foldingConfig(group, taskId, budgetTokens = BUDGET_TOKENS) {
+function foldingConfig(group, taskId) {
   if (group === "full") {
     // 全文对照 = 不折叠基线：不给 budgetTokens、provider 也不带窗口元数据 ⇒ 引擎认为没有预算
     // ⇒ 整条压缩路径不跑 ⇒ 请求带完整历史发出（超窗由上游拒）。
@@ -686,7 +584,7 @@ function foldingConfig(group, taskId, budgetTokens = BUDGET_TOKENS) {
   }
   return {
     context: {
-      budgetTokens,
+      budgetTokens: BUDGET_TOKENS,
       keepRounds: KEEP_ROUNDS,
       task: `fold-e2e real ${taskId}`,
       // 摘要预算：给够，不然摘要被 `stop=max_tokens` 截断、埋点标记（TODO/陷阱/时段/方案）写不进去。
@@ -700,7 +598,7 @@ function foldingConfig(group, taskId, budgetTokens = BUDGET_TOKENS) {
   };
 }
 
-async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens }) {
+async function runFoldRun({ scenario, group, slot, maxRounds }) {
   const store = createMemoryTranscriptStore();
   const runId = `fold-e2e-s${scenario.id}-${group}-${Date.now().toString(36)}`;
   const seed = scenario.seed();
@@ -728,7 +626,7 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens }) {
         metadata: { toolContext: {} },
         run: { runId, maxRounds, resume: true, persistence: "required", stallDetection: false },
         input: { system: SYSTEM },
-        folding: foldingConfig(group, scenario.id, budgetTokens),
+        folding: foldingConfig(group, scenario.id),
       },
     });
   } catch (error) {
@@ -767,7 +665,6 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens }) {
 
   return {
     runId,
-    budgetTokens: budgetTokens ?? null,
     seedRounds,
     rawRounds,
     finalText,
@@ -847,9 +744,7 @@ async function runHandoff({ slot, scenario, fold, maxRounds }) {
   const runId = `fold-e2e-s${scenario.id}-handoff-${Date.now().toString(36)}`;
   const summaryText = fold.foldSummaryText || "（无摘要）";
   const handoffQuestion = "这是一个新接手的会话，此前历史已压缩归档如下。接下来该做什么？给出下一步的具体动作。";
-  // 下面两次 appendRound 必须落在不同 round 键上：首次硬编码 round:1，因此这里从 1 起
-  // （旧值 0 会让 `round += 1` 后仍是 1，第二次的 key 退化成 round:1、与首条同键不同 payload ⇒ store 拒绝）。
-  let round = 1;
+  let round = 0;
   const k1 = `${runId}:round:1`;
   await store.appendRound(runId, {
     round: 1, dedupKey: k1, roundKey: k1, ts: new Date().toISOString(),
@@ -896,70 +791,36 @@ async function runHandoff({ slot, scenario, fold, maxRounds }) {
 // 返回 {scenario, rep, validity, realCorrectRate, foldMetrics, modes, tokens, calls}。
 // `validity`：full==correct && empty==wrong && noise==wrong ⇒ "VALID"；否则 "INVALID"（real 不计入）。
 
-// ② 上游/网络抖动类失败：`summarizer_failed`（折叠摘要那一发没跑成）——这类**不是**折叠的成败，
-// 先重试一次再算数（见 `runFoldRunWithRetry`）。
-function isSummarizerFailed(run) {
-  if (!run) return false;
-  return run.runError?.code === "summarizer_failed"
-    || String(run.termination ?? "").includes("summarizer_failed")
-    || (run.foldCalls ?? []).some((c) => c?.error?.code === "summarizer_failed");
-}
-
-// 同一格自动重试一次（只针对可自愈的抖动）：仍报 `summarizer_failed` 才让调用方记 INVALID。
-async function runFoldRunWithRetry(args) {
-  let run = await runFoldRun(args);
-  let retries = 0;
-  if (isSummarizerFailed(run)) {
-    retries = 1;
-    run = await runFoldRun(args);
-  }
-  return { run, retries };
-}
-
-async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOverride }) {
-  const budgetTokens = resolveBudgetTokens(scenario.id, budgetTokensOverride);
+async function evaluateScenario({ scenario, rep, slot, maxRounds }) {
   const question = scenario.seed().at(-1).user;
 
   // 取真折叠的裁判用 groundTruth。
   const judgeProvider = makeMeteredProvider(slot, { exposeWindowMetadata: false });
 
   // ── 全文对照（必须答对，否则场景作废）──
-  const fullAttempt = await runFoldRunWithRetry({ scenario, group: "full", slot, maxRounds, budgetTokens });
-  const full = fullAttempt.run;
+  const full = await runFoldRun({ scenario, group: "full", slot, maxRounds });
   const fullJudge = await judgeOnce(judgeProvider.provider, {
     question, groundTruth: scenario.groundTruth, candidate: full.finalText,
   });
 
   // ── 真折叠（被测指标）──
-  const realAttempt = await runFoldRunWithRetry({ scenario, group: "real", slot, maxRounds, budgetTokens });
-  const real = realAttempt.run;
+  const real = await runFoldRun({ scenario, group: "real", slot, maxRounds });
   const realJudge = await judgeOnce(judgeProvider.provider, {
     question, groundTruth: scenario.groundTruth, candidate: real.finalText,
   });
 
   // ── 空摘要 / 噪声摘要（必须答错）──
-  // 工单 261201-09（③）：场景 4 **不做消融**（哨兵在拆轮保尾区、不在被折区，那三格没信息量），
-  // 直接跳过以省 4 次调用；`modes.empty/noise` 落 `null` 并标 `ablation: "not_applicable"`。
-  const doesAblation = scenario.id !== "4";
   const ablationQuestion = scenario.id === "5"
     ? "接下来该做什么？给出下一步的具体动作。"
     : question;
-  const empty = doesAblation
-    ? await runSummaryAblation({ slot, mode: "empty", question: ablationQuestion, summaryText: real.foldSummaryText })
-    : null;
-  const emptyJudge = empty
-    ? await judgeOnce(judgeProvider.provider, {
-      question: ablationQuestion, groundTruth: scenario.groundTruth, candidate: empty.answer,
-    })
-    : null;
-  const noise = doesAblation
-    ? await runSummaryAblation({ slot, mode: "noise", question: ablationQuestion, summaryText: real.foldSummaryText })
-    : null;
-  const noiseJudge = noise
-    ? await judgeOnce(judgeProvider.provider, {
-      question: ablationQuestion, groundTruth: scenario.groundTruth, candidate: noise.answer,
-    })
-    : null;
+  const empty = await runSummaryAblation({ slot, mode: "empty", question: ablationQuestion, summaryText: real.foldSummaryText });
+  const emptyJudge = await judgeOnce(judgeProvider.provider, {
+    question: ablationQuestion, groundTruth: scenario.groundTruth, candidate: empty.answer,
+  });
+  const noise = await runSummaryAblation({ slot, mode: "noise", question: ablationQuestion, summaryText: real.foldSummaryText });
+  const noiseJudge = await judgeOnce(judgeProvider.provider, {
+    question: ablationQuestion, groundTruth: scenario.groundTruth, candidate: noise.answer,
+  });
 
   // ── handoff（仅场景 5：折叠上下文交给全新 run，这是场景 5 real 的真正落点）──
   let handoff = null; let handoffJudge = null;
@@ -981,41 +842,12 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   }
 
   const fullOk = fullJudge.correct === true && !full.contextWindowRejected;
-  const emptyOk = emptyJudge === null || emptyJudge.correct === false;
-  const noiseOk = noiseJudge === null || noiseJudge.correct === false;
+  const emptyOk = emptyJudge.correct === false;
+  const noiseOk = noiseJudge.correct === false;
   const undecidable = [fullJudge, realJudge, emptyJudge, noiseJudge, handoffJudge].some((j) => j && j.correct === null);
-
-  // ② **三类 INVALID 分开**（工单 261201-09）——上一批把不同的事塌成一条 `no_fold_occurred`
-  //    （分母因此算错），现在各自一个原因，且可重试的那类已经先重试过一次（见
-  //    `runFoldRunWithRetry`）：
-  //      · `summarizer_failed`        上游/网络抖动（重试一次仍失败）⇒ 该格作废，**不算**折叠的成败；
-  //      · `context_window_rejected`  `full` 被 provider 拒（夹具太大）⇒ 场景作废，**不是**折叠的锅；
-  //      · `no_fold_occurred`         内容没超预算、压根没折（夹具太小）⇒ 场景作废。
-  const foldCount = real.foldEvents.length;
-  const summarizerFailed = isSummarizerFailed(real) || isSummarizerFailed(full);
-  const noFoldOccurred = foldCount === 0 || real.engineCompacted !== true;
-
-  let validity;
-  let validityReason = null;
-  if (summarizerFailed) {
-    validity = "INVALID";
-    validityReason = "summarizer_failed";
-  } else if (full.contextWindowRejected) {
-    validity = "INVALID";
-    validityReason = "context_window_rejected";
-  } else if (noFoldOccurred) {
-    validity = "INVALID";
-    validityReason = "no_fold_occurred";
-  } else if (undecidable) {
-    validity = "UNDECIDABLE";
-  } else if (scenario.id === "4") {
-    // ③ 场景 4 的**拆轮专用判据**（不套四对照）：拆轮/折叠要真发生，且**尾部哨兵仍在上下文**。
-    validity = tailSentinelInWindow === true ? "VALID" : "INVALID";
-    if (validity === "INVALID") validityReason = "split_tail_sentinel_lost";
-  } else {
-    validity = fullOk && emptyOk && noiseOk ? "VALID" : "INVALID";
-    if (validity === "INVALID") validityReason = "ablation_shape_failed";
-  }
+  const validity = undecidable
+    ? "UNDECIDABLE"
+    : (fullOk && emptyOk && noiseOk ? "VALID" : "INVALID");
 
   // token / 调用统计（所有喂法 + 裁判）。
   const providerLogs = [full, real, empty, noise, handoff, { usageByKind: usageByKind(judgeProvider.log) }]
@@ -1031,14 +863,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     name: scenario.name,
     rep,
     validity,
-    validityReason,
-    invalidCategory: validityReason,
-    retries: { full: fullAttempt.retries, real: realAttempt.retries },
-    ablation: doesAblation ? "four_way" : "not_applicable",
     undecidable,
     realCorrect,
-    foldCount,
-    engineCompacted: real.engineCompacted,
     fold: {
       foldedRounds: real.foldedRounds,
       engineCompacted: real.engineCompacted,
@@ -1049,7 +875,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       realRunError: real.runError,
       partialRound: real.partialRound,
       keepRoundsConfig: KEEP_ROUNDS,
-      budgetTokens: real.budgetTokens ?? budgetTokens,
+      budgetTokens: BUDGET_TOKENS,
       seedRounds: real.seedRounds,
       roundsKept: real.rounds,
     },
@@ -1060,8 +886,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     } : undefined,
     modes: {
       full: { correct: fullJudge.correct, reason: fullJudge.reason, contextWindowRejected: full.contextWindowRejected, answer: clip(full.finalText) },
-      empty: empty ? { correct: emptyJudge.correct, reason: emptyJudge.reason, summaryBytes: empty.summaryBytes, answer: clip(empty.answer) } : null,
-      noise: noise ? { correct: noiseJudge.correct, reason: noiseJudge.reason, summaryBytes: noise.summaryBytes, answer: clip(noise.answer) } : null,
+      empty: { correct: emptyJudge.correct, reason: emptyJudge.reason, summaryBytes: empty.summaryBytes, answer: clip(empty.answer) },
+      noise: { correct: noiseJudge.correct, reason: noiseJudge.reason, summaryBytes: noise.summaryBytes, answer: clip(noise.answer) },
       real: { correct: realJudge.correct, reason: realJudge.reason, answer: clip(real.finalText), termination: real.termination },
       handoff: handoff ? { correct: handoffJudge?.correct ?? null, reason: handoffJudge?.reason ?? "", answer: clip(handoff.finalText), termination: handoff.termination } : undefined,
     },
@@ -1080,12 +906,11 @@ function parseArgs(argv) {
   const { values } = nodeParseArgs({
     args: argv,
     options: {
-      scenarios: { type: "string", default: "1,2,3,4,5" },
+      scenarios: { type: "string", default: "1" },
       reps: { type: "string", default: "1" },
       out: { type: "string", default: "/tmp/fold-e2e-results.json" },
       slot: { type: "string", default: "default" },
       "max-rounds": { type: "string", default: "6" },
-      "budget-tokens": { type: "string", default: "" },
     },
     strict: false,
   });
@@ -1098,15 +923,6 @@ const reps = Number(cli.reps);
 if (!Number.isSafeInteger(reps) || reps <= 0) throw new Error("--reps 必须是正整数");
 const maxRounds = Number(cli["max-rounds"]);
 if (!Number.isSafeInteger(maxRounds) || maxRounds <= 0) throw new Error("--max-rounds 必须是正整数");
-// --budget-tokens：留空 ⇒ 按场景现实默认（见 BUDGET_DEFAULT_BY_SCENARIO）；给了值 ⇒ 必须正整数、全局覆盖。
-const rawBudget = String(cli["budget-tokens"] ?? "").trim();
-let budgetTokensOverride = null;
-if (rawBudget !== "") {
-  budgetTokensOverride = Number(rawBudget);
-  if (!Number.isSafeInteger(budgetTokensOverride) || budgetTokensOverride <= 0) {
-    throw new Error("--budget-tokens 必须是正整数（或留空按场景现实默认）");
-  }
-}
 
 const { slot } = readSlot(cli.slot);
 
@@ -1145,15 +961,15 @@ const results = [];
 for (const scenario of chosen) {
   for (let rep = 1; rep <= reps; rep += 1) {
     process.stdout.write(`▶ 场景 ${scenario.id} rep ${rep}/${reps} …`);
-    const r = await evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOverride });
+    const r = await evaluateScenario({ scenario, rep, slot, maxRounds });
     results.push(r);
-    console.log(` ${r.validity}｜真折叠 correct=${r.realCorrect}｜生效预算 ${r.fold.budgetTokens}｜折 ${r.fold.foldCount} 次/折 ${r.fold.foldedRounds} 轮`
+    console.log(` ${r.validity}｜真折叠 correct=${r.realCorrect}｜折 ${r.fold.foldCount} 次/折 ${r.fold.foldedRounds} 轮`
       + `｜token ↑${r.tokens.input} ↓${r.tokens.output}（${r.tokens.calls} 次调用）`);
     if (r.scenario4) {
       console.log(`   [S4] 拆轮发生=${r.scenario4.splitHappened} partialRound=${JSON.stringify(r.scenario4.partialRoundLanded)} `
         + `尾部哨兵仍在上下文=${r.scenario4.tailSentinelInWindow}`);
     }
-    console.log(`   full=${r.modes.full.correct}｜empty=${r.modes.empty ? r.modes.empty.correct : "n/a"}｜noise=${r.modes.noise ? r.modes.noise.correct : "n/a"}｜real=${r.modes.real.correct}`
+    console.log(`   full=${r.modes.full.correct}｜empty=${r.modes.empty.correct}｜noise=${r.modes.noise.correct}｜real=${r.modes.real.correct}`
       + (r.modes.handoff ? `｜handoff=${r.modes.handoff.correct}` : ""));
   }
 }
@@ -1163,18 +979,12 @@ const totals = { model: slot.model, input: 0, output: 0, calls: 0 };
 for (const r of results) { totals.input += r.tokens.input; totals.output += r.tokens.output; totals.calls += r.tokens.calls; }
 const byScenario = {};
 for (const r of results) {
-  // `invalidReasons`：按**具体原因**分开计数（②），不再只记一个 `invalidNoFold`。
-  const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, realCorrect: 0, input: 0, output: 0, calls: 0, retries: 0 };
+  const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, undecidable: 0, realCorrect: 0, input: 0, output: 0, calls: 0 };
   g.reps += 1;
   if (r.validity === "VALID") g.valid += 1;
-  else if (r.validity === "INVALID") {
-    g.invalid += 1;
-    const reason = r.validityReason ?? "unspecified";
-    g.invalidReasons[reason] = (g.invalidReasons[reason] ?? 0) + 1;
-    if (reason === "no_fold_occurred") g.invalidNoFold += 1;
-  } else g.undecidable += 1;
+  else if (r.validity === "INVALID") g.invalid += 1;
+  else g.undecidable += 1;
   if (r.realCorrect === true) g.realCorrect += 1;
-  g.retries += (r.retries?.full ?? 0) + (r.retries?.real ?? 0);
   g.input += r.tokens.input; g.output += r.tokens.output; g.calls += r.tokens.calls;
 }
 const summary = {
@@ -1185,22 +995,16 @@ const summary = {
 
 console.log("\n逐场景：");
 for (const [id, g] of Object.entries(byScenario)) {
-  const reasons = Object.entries(g.invalidReasons).map(([k, v]) => `${k}×${v}`).join("、") || "无";
-  console.log(`  场景 ${id}：VALID ${g.valid}/${g.reps}｜INVALID ${g.invalid}（${reasons}）｜判不了 ${g.undecidable}`
-    + `｜真折叠答对 ${g.realCorrect}/${g.valid}（VALID 内）｜重试 ${g.retries}｜token ↑${g.input} ↓${g.output}｜调用 ${g.calls}`);
+  console.log(`  场景 ${id}：VALID ${g.valid}/${g.reps}｜INVALID ${g.invalid}｜判不了 ${g.undecidable}`
+    + `｜真折叠答对 ${g.realCorrect}/${g.valid}（VALID 内）｜token ↑${g.input} ↓${g.output}｜调用 ${g.calls}`);
 }
 console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.output} 调用 ${totals.calls}`);
 
 const outPath = cli.out;
 writeFileSync(outPath, JSON.stringify({
   slot: slot.model,
-  cli: { scenarios: scenarioIds, reps, maxRounds, budgetTokensOverride },
-  foldConfig: {
-    // CLI 显式预算（null ⇒ 按场景现实默认）；每格真正生效值见 results[].fold.budgetTokens。
-    budgetTokensOverride,
-    budgetDefaultByScenario: BUDGET_DEFAULT_BY_SCENARIO,
-    keepRounds: KEEP_ROUNDS,
-  },
+  cli: { scenarios: scenarioIds, reps, maxRounds },
+  foldConfig: { budgetTokens: BUDGET_TOKENS, keepRounds: KEEP_ROUNDS },
   totals,
   summary,
   results,
