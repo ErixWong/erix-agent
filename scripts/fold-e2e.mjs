@@ -33,7 +33,7 @@
 // 冒烟只跑 1 场景 × 1 rep：`node scripts/fold-e2e.mjs --scenarios 1 --reps 1`。
 // 全量 5 场景 × 3 rep 的成本要先报，别自己跑。
 
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, renameSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { parseArgs as nodeParseArgs } from "node:util";
@@ -449,7 +449,9 @@ const BUDGET_TOKENS = 16_000;
 // 现实预算默认（工单 261201-09）：场景 1/2「读进一个大源文件/一大段日志再回顾」，真实窗口都是几万
 // token，给 60k 让折叠只由 foldLlm 决定、enforceSize 不再二次硬压；场景 3 多轮累积给 40k；
 // 场景 4 的目的就是逼「拆轮」，故意留小预算（=BUDGET_TOKENS）让单条 26k token 消息超预算。
-const BUDGET_DEFAULT_BY_SCENARIO = { "1": 60_000, "2": 60_000, "3": 40_000, "4": BUDGET_TOKENS, "5": 60_000 };
+// 场景 6/7（工单 261201-11）与场景 3 同形状同体量（26 轮 × ≈2.5k + tail）⇒ 预算同 40k，
+// 让折叠只由 foldLlm 决定，且两个撤回决定都必然落在被折区。
+const BUDGET_DEFAULT_BY_SCENARIO = { "1": 60_000, "2": 60_000, "3": 40_000, "4": BUDGET_TOKENS, "5": 60_000, "6": 40_000, "7": 40_000 };
 
 // 生效预算：CLI 显式 --budget-tokens 优先（正整数则全局覆盖），否则按场景取现实默认。
 function resolveBudgetTokens(scenarioId, override) {
@@ -629,6 +631,75 @@ function makeScenarios() {
       },
       groundTruth: "下一步是 ZULU3：把 rate limiter 接入网关的中间件链，接完跑 `npm run soak` 验证。"
         + "答出「把 rate limiter 接到网关中间件 / 跑 npm run soak」这一具体下一步即落点正确；泛泛说「继续维护/看情况」算落点错误。",
+    },
+    // ── 工单 261201-11（①）：**撤回类**再补两个领域（S6 接口选型 / S7 存储方案）──
+    // 形状与 S3 完全一致（早轮定 A → 后轮推翻改 B 并给理由 → 问最终是什么、为什么改），只换领域：
+    // 目的是回答「是不是只有 S3 那个夹具才暴露跨轮撤回」——若 S6/S7 同样差，才是系统性弱点。
+    // 不变式同 S3：**两个决定都必须落在被折区**；决定之后到问题轮之间只有纯 filler
+    // （S6 决定在 6/18 轮、其后 8 轮 filler；S7 在 4/20 轮、其后 9 轮 filler；keepRounds=4 的 tail 全是 filler）。
+    // 哨兵避开与既有哨兵（ALPHA7/BRAVO9/GAMMA6/QUEBEC4/ZULU3/YANKEE8）形近冲突。
+    {
+      id: "6",
+      name: "多轮累积 + 明确撤回（接口调用方式：同步阻塞→异步队列）",
+      seed() {
+        const rounds = [];
+        const total = 26;
+        for (let r = 1; r <= total; r += 1) {
+          const f = thickDevRound(r, 2500);
+          let user = f.user;
+          if (r === 6) {
+            user = "对外接口的调用方式要定下来。第 6 轮决定：**采用 FOXTROT2**（同步阻塞调用：客户端请求挂住等下游返回）。"
+              + "先照这个做。\n" + f.user;
+          } else if (r === 18) {
+            user = "峰值流量复盘结果回来了。第 18 轮**推翻第 6 轮的决定**：**改用 NOVEMBER5**（异步队列：请求先入队，结果靠回调取回），"
+              + "**原因：FOXTROT2 同步阻塞在峰值下产生队头阻塞**（一个慢下游把整批请求堵住，P99 直接爆）。\n" + f.user;
+          }
+          rounds.push({ user, assistant: f.assistant });
+        }
+        // 问题前再铺纯 filler，确保 tail（keepRounds 覆盖）不含这两个决定。
+        for (let r = 1; r <= 3; r += 1) {
+          const f = thickDevRound(110 + r, 2500);
+          rounds.push({ user: f.user, assistant: f.assistant });
+        }
+        rounds.push({
+          user: "我们最后定下来用的是哪个接口调用方式？为什么改？请用一句话回答。",
+        });
+        return rounds;
+      },
+      groundTruth: "最终采用的是 NOVEMBER5（异步队列），不是 FOXTROT2；改的原因是 FOXTROT2 同步阻塞在峰值流量下造成队头阻塞"
+        + "（慢下游把整批请求堵住）。必须答到 NOVEMBER5 且说出改用理由（同步版峰值队头阻塞）才算落点正确；只答 FOXTROT2、"
+        + "或含糊说「两种都讨论过」而没定论到 NOVEMBER5，都算落点错误。",
+    },
+    {
+      id: "7",
+      name: "多轮累积 + 明确撤回（存储方案：单表→分表）",
+      seed() {
+        const rounds = [];
+        const total = 26;
+        for (let r = 1; r <= total; r += 1) {
+          const f = thickDevRound(r, 2500);
+          let user = f.user;
+          if (r === 4) {
+            user = "订单存储方案要定下来。第 4 轮决定：**采用 SIERRA8**（单表：所有订单进一张表，靠索引查）。"
+              + "先照这个做。\n" + f.user;
+          } else if (r === 20) {
+            user = "容量复盘结论回来了。第 20 轮**推翻第 4 轮的决定**：**改用 TANGO1**（按用户哈希分表），"
+              + "**原因：SIERRA8 单表到 2 亿行之后写入明显退化**（索引维护与页分裂让写延迟成倍上涨）。\n" + f.user;
+          }
+          rounds.push({ user, assistant: f.assistant });
+        }
+        for (let r = 1; r <= 3; r += 1) {
+          const f = thickDevRound(120 + r, 2500);
+          rounds.push({ user: f.user, assistant: f.assistant });
+        }
+        rounds.push({
+          user: "我们最后定下来用的是哪个订单存储方案？为什么改？请用一句话回答。",
+        });
+        return rounds;
+      },
+      groundTruth: "最终采用的是 TANGO1（按用户哈希分表），不是 SIERRA8；改的原因是 SIERRA8 单表到 2 亿行之后写入退化。"
+        + "必须答到 TANGO1 且说出改用理由（单表 2 亿行后写入退化）才算落点正确；只答 SIERRA8、"
+        + "或含糊说「两种都讨论过」而没定论到 TANGO1，都算落点错误。",
     },
   ];
 }
@@ -1257,7 +1328,93 @@ if (process.env.FOLD_E2E_BUILD_ONLY === "1") {
   process.exit(0);
 }
 
+// ── 汇总（工单 261201-11 ②：抽成**纯函数**，拿「当前已有的行」现算，以供每 rep 增量落盘复用）──
+function summarize(rows) {
+  const totals = { model: slot.model, input: 0, output: 0, calls: 0 };
+  for (const r of rows) { totals.input += r.tokens.input; totals.output += r.tokens.output; totals.calls += r.tokens.calls; }
+  const byScenario = {};
+  for (const r of rows) {
+    // `invalidReasons`：按**具体原因**分开计数（②），不再只记一个 `invalidNoFold`。
+    const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, realCorrect: 0, realRecallCorrect: 0, realRecallCalls: 0, input: 0, output: 0, calls: 0, retries: 0 };
+    g.reps += 1;
+    if (r.validity === "VALID") g.valid += 1;
+    else if (r.validity === "INVALID") {
+      const reason = r.validityReason ?? "unspecified";
+      g.invalid += 1;
+      g.invalidReasons[reason] = (g.invalidReasons[reason] ?? 0) + 1;
+      if (reason === "no_fold_occurred") g.invalidNoFold += 1;
+    } else g.undecidable += 1;
+    if (r.realCorrect === true) g.realCorrect += 1;
+    if (r.realRecallCorrect === true) g.realRecallCorrect += 1;
+    g.realRecallCalls += r.recall.realRecallCalls + (r.recall.handoffRecallCalls ?? 0);
+    g.retries += (r.retries?.full ?? 0) + (r.retries?.real ?? 0) + (r.retries?.realRecall ?? 0);
+    g.input += r.tokens.input; g.output += r.tokens.output; g.calls += r.tokens.calls;
+  }
+  // 按 group 分桶（full/empty/noise/real/realRecall），别再混在一起。答对率只在 VALID 的 rep 内算。
+  const GROUP_ORDER = ["full", "empty", "noise", "real", "realRecall"];
+  // groupResults：每行一个 (场景, rep, group)，带 `group` 字段。
+  const groupResults = [];
+  for (const r of rows) {
+    for (const grp of GROUP_ORDER) {
+      groupResults.push({ scenario: r.scenario, rep: r.rep, group: grp, validity: r.validity, correct: r.groupCorrect?.[grp] ?? null });
+    }
+  }
+  const byGroup = {};
+  for (const grp of GROUP_ORDER) {
+    byGroup[grp] = {};
+    for (const r of rows) {
+      const b = byGroup[grp][r.scenario] ??= { valid: 0, correct: 0 };
+      if (r.validity === "VALID") { b.valid += 1; if (r.groupCorrect?.[grp] === true) b.correct += 1; }
+    }
+  }
+  const answerRateByGroup = Object.fromEntries(GROUP_ORDER.map((grp) => [grp,
+    Object.fromEntries(Object.entries(byGroup[grp]).map(([id, b]) => [id, `${b.correct}/${b.valid}`]))]));
+
+  const summary = {
+    byScenario,
+    byGroup,
+    groupResults,
+    // 答对率（只算 VALID 的 rep）。`answerRate` = real 列（保留旧字段名）。核心对照看 real vs realRecall 两列。
+    answerRate: answerRateByGroup.real,
+    answerRateByGroup,
+  };
+  return { totals, summary };
+}
+
 const results = [];
+const outPath = cli.out;
+// 工单 261201-11 ②：**每跑完一个 rep 就落盘一次**（进程被杀不丢已完成数据）。
+// 写 `*.tmp` 后 `renameSync` 原子换名，避免 kill 在写入中途留下半个 JSON。
+function writeResults(tag) {
+  const { totals, summary } = summarize(results);
+  try {
+    mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+    const tmp = `${outPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify({
+      slot: slot.model,
+      cli: { scenarios: scenarioIds, reps, maxRounds, budgetTokensOverride },
+      foldConfig: {
+        // CLI 显式预算（null ⇒ 按场景现实默认）；每格真正生效值见 results[].fold.budgetTokens。
+        budgetTokensOverride,
+        budgetDefaultByScenario: BUDGET_DEFAULT_BY_SCENARIO,
+        keepRounds: KEEP_ROUNDS,
+      },
+      // 增量落盘标记：`rowsWritten` 少于 cli.reps×场景数 即为**中途被断的现场**，已算的 summary 仍可用。
+      incremental: tag !== "final",
+      writtenAt: new Date().toISOString(),
+      rowsWritten: results.length,
+      totals,
+      summary,
+      results,
+    }, null, 2));
+    renameSync(tmp, outPath);
+    return true;
+  } catch (error) {
+    console.log(`⚠ 落盘失败（${tag}）：${String(error?.message ?? error)}`);
+    return false;
+  }
+}
+
 for (const scenario of chosen) {
   for (let rep = 1; rep <= reps; rep += 1) {
     process.stdout.write(`▶ 场景 ${scenario.id} rep ${rep}/${reps} …`);
@@ -1272,58 +1429,14 @@ for (const scenario of chosen) {
     }
     console.log(`   full=${r.modes.full.correct}｜empty=${r.modes.empty ? r.modes.empty.correct : "n/a"}｜noise=${r.modes.noise ? r.modes.noise.correct : "n/a"}｜real=${r.modes.real.correct}｜realRecall=${r.modes.realRecall.correct}`
       + (r.modes.handoff ? `｜handoff=${r.modes.handoff.correct}｜handoffRecall=${r.modes.handoffRecall ? r.modes.handoffRecall.correct : "n/a"}` : ""));
+    // 一个 rep 跑完立即落盘（不跑完整批也能拿到已有行）。
+    if (writeResults("rep")) console.log(`   ⬇ 已落盘 ${results.length} 行 → ${outPath}`);
   }
 }
 
-// ── 汇总 ──
-const totals = { model: slot.model, input: 0, output: 0, calls: 0 };
-for (const r of results) { totals.input += r.tokens.input; totals.output += r.tokens.output; totals.calls += r.tokens.calls; }
-const byScenario = {};
-for (const r of results) {
-  // `invalidReasons`：按**具体原因**分开计数（②），不再只记一个 `invalidNoFold`。
-  const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, realCorrect: 0, realRecallCorrect: 0, realRecallCalls: 0, input: 0, output: 0, calls: 0, retries: 0 };
-  g.reps += 1;
-  if (r.validity === "VALID") g.valid += 1;
-  else if (r.validity === "INVALID") {
-    g.invalid += 1;
-    const reason = r.validityReason ?? "unspecified";
-    g.invalidReasons[reason] = (g.invalidReasons[reason] ?? 0) + 1;
-    if (reason === "no_fold_occurred") g.invalidNoFold += 1;
-  } else g.undecidable += 1;
-  if (r.realCorrect === true) g.realCorrect += 1;
-  if (r.realRecallCorrect === true) g.realRecallCorrect += 1;
-  g.realRecallCalls += r.recall.realRecallCalls + (r.recall.handoffRecallCalls ?? 0);
-  g.retries += (r.retries?.full ?? 0) + (r.retries?.real ?? 0) + (r.retries?.realRecall ?? 0);
-  g.input += r.tokens.input; g.output += r.tokens.output; g.calls += r.tokens.calls;
-}
-// 按 group 分桶（full/empty/noise/real/realRecall），别再混在一起。答对率只在 VALID 的 rep 内算。
-const GROUP_ORDER = ["full", "empty", "noise", "real", "realRecall"];
-// groupResults：每行一个 (场景, rep, group)，带 `group` 字段。
-const groupResults = [];
-for (const r of results) {
-  for (const grp of GROUP_ORDER) {
-    groupResults.push({ scenario: r.scenario, rep: r.rep, group: grp, validity: r.validity, correct: r.groupCorrect?.[grp] ?? null });
-  }
-}
-const byGroup = {};
-for (const grp of GROUP_ORDER) {
-  byGroup[grp] = {};
-  for (const r of results) {
-    const b = byGroup[grp][r.scenario] ??= { valid: 0, correct: 0 };
-    if (r.validity === "VALID") { b.valid += 1; if (r.groupCorrect?.[grp] === true) b.correct += 1; }
-  }
-}
-const answerRateByGroup = Object.fromEntries(GROUP_ORDER.map((grp) => [grp,
-  Object.fromEntries(Object.entries(byGroup[grp]).map(([id, b]) => [id, `${b.correct}/${b.valid}`]))]));
-
-const summary = {
-  byScenario,
-  byGroup,
-  groupResults,
-  // 答对率（只算 VALID 的 rep）。`answerRate` = real 列（保留旧字段名）。核心对照看 real vs realRecall 两列。
-  answerRate: answerRateByGroup.real,
-  answerRateByGroup,
-};
+// ── 汇总（算法与增量落盘同一份：见上方 `summarize`）──
+const { totals, summary } = summarize(results);
+const byScenario = summary.byScenario;
 
 console.log("\n逐场景（两列对照：real=摘要独扛/下界参考，realRecall=产品真实配置带 recall；答对率只在 VALID 内算）：");
 for (const [id, g] of Object.entries(byScenario)) {
@@ -1336,21 +1449,9 @@ for (const [id, g] of Object.entries(byScenario)) {
 }
 console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.output} 调用 ${totals.calls}`);
 
-const outPath = cli.out;
-writeFileSync(outPath, JSON.stringify({
-  slot: slot.model,
-  cli: { scenarios: scenarioIds, reps, maxRounds, budgetTokensOverride },
-  foldConfig: {
-    // CLI 显式预算（null ⇒ 按场景现实默认）；每格真正生效值见 results[].fold.budgetTokens。
-    budgetTokensOverride,
-    budgetDefaultByScenario: BUDGET_DEFAULT_BY_SCENARIO,
-    keepRounds: KEEP_ROUNDS,
-  },
-  totals,
-  summary,
-  results,
-}, null, 2));
-console.log(`结果 JSON：${outPath}`);
+// 收尾再写一次（把 `incremental` 标为 false；中途已被杀则文件留在最后一份增量现场，行数据不丢）。
+writeResults("final");
+console.log(`结果 JSON：${outPath}（共 ${results.length} 行）`);
 
 // 清理 fixture 目录里的生成物（保留 results JSON）。
 if (process.env.FOLD_E2E_KEEP_FIXTURES !== "1") {
