@@ -20,7 +20,6 @@ import {
   resolveRecoveryHint,
   runFoldHook,
   selectFoldedRounds,
-  FOLD_TARGET_RATIO,
 } from "./helpers.js";
 // issue #1035 切片 S1a：待折内容超上界时走**分块顺序滚动改写**（一条不丢），
 // 不再走 `trimFoldedPayloadToLimits` 的丢消息路径。
@@ -329,11 +328,10 @@ export function createFoldLlmStrategy({
       const keep = normalizedKeepRounds(
         optionValue(callOptions, options, "keepRounds", undefined),
       );
-      // issue #873：折多少由**预算比例**定（`FOLD_TARGET_RATIO`）；无预算⇒ targetTokens undefined ⇒ 旧行为。
+      // issue 261201-06：折多少由**保留比例** `keepRatio`（宿主可调，缺席 ⇒ DEFAULT_KEEP_RATIO）定，
+      // 经 selectFoldedRounds 透传给 computeKeepWindow；无预算 ⇒ 旧行为（无 target.budgetTokens）。
       const budgetTokens = optionValue(callOptions, options, "budgetTokens", undefined);
-      const targetTokens = Number.isFinite(budgetTokens) && budgetTokens > 0
-        ? budgetTokens * FOLD_TARGET_RATIO
-        : undefined;
+      const keepRatio = optionValue(callOptions, options, "keepRatio", undefined);
       const { folded, retained, foldedIndexes } = selectFoldedRounds(
         rounds,
         keep,
@@ -341,9 +339,10 @@ export function createFoldLlmStrategy({
         // #614 之后本策略是 CLI 默认 ⇒ 漏传就等于宿主显式开的地板在默认路径上被静默忽略。
         settings.workingSetRecentRounds,
         {
-          targetTokens,
           // issue #1035 v3 S2a：完整预算传入 computeKeepWindow，按比例算保留窗口。
           budgetTokens,
+          // issue 261201-06：折叠后原始轮最多占可用预算的比例（宿主可调）；缺席 ⇒ DEFAULT_KEEP_RATIO。
+          keepRatio,
           headMessages: head,
           // 摘要开销 = 本策略配置的摘要上限（`maxSummaryTokens` 解析后的 `summaryBudget`）。
           // 依据：`fold-llm` 的摘要是**模型写的**，生成前拿不到长度，但定稿处会把「模型摘要 +

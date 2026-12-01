@@ -222,31 +222,23 @@ export function suggestedBudgetTokens(tokens) {
 }
 
 /**
- * 折叠目标占预算的比例（issue #873）。折后**本地估算（含摘要块开销）≤ 预算 × 本比例**。
+ * 保留窗口的**默认比例**（issue 261201-06：把旧的 0.65B 目标线常量与
+ * `DEFAULT_KEEP_RATIO` 两个互相抵消的预算常量并成一个旋钮）。
  *
- * 为什么是 `0.65` 而不是 `0.6` / `0.7`：
- *   · **落点粒度是「一整轮」**，一轮通常占预算 2–5%。取 0.65 让实际落点落在 **60–65%**：
- *     目标定在 0.65 时，最后一次「刚好跨过目标」的那一轮把估算从 0.65 以上拉到 0.65 以下，
- *     落在 0.60–0.65 这一段；若目标定 0.6，落点会更低、信息更少；定 0.7 则常常「折一轮就过头、
- *     不折又超目标」，反复抖动。
- *   · 0.65 还保证**一次折叠至少买回 ~5 轮**：按平均轮大小 ~2.4k / 预算 65k 估算，折到 0.65 释放
- *     ~22.7k ≈ 9 轮的余量；即便按最坏单轮口径也留得下 5 轮不触发下一次折叠，避免「折一次跑两轮又
- *     折」的锯齿。
+ * 语义 `k` = **折叠后「原始轮（保留轮）原文 token」最多占可用预算 `B` 的比例**。
+ * 可用预算 `B` = 调用方传入的 `budgetTokens`（引擎侧 = 上下文窗口 −
+ * `max(2000, 10% 窗口)` 安全余量）。折叠的停止口径由它单一推出：
+ *   · 主条件：保留轮原文累计 ≤ `k × B` 就停（原始轮压到 `k` 就不再折）；
+ *   · 兜底条件：折后总量（保留轮 + 摘要开销）仍 `> B` 时不许停（总量不得超预算）。
  *
- * 它**只决定「折多少」**，不决定「什么时候折」（触发口径仍是 `foldAtRatio`，默认 1.0）。
+ * 旧的两个量为何合并：旧的 0.65B 目标线（折到总量 ≤ 0.65B 就停）与
+ * `DEFAULT_KEEP_RATIO = 0.35`（至少保留 0.35B 原文）互补但会互相抵消——轮长均匀时
+ * 0.65 目标线永远先满足、0.35 那条永不咬。并成 `k` 之后只剩一条口径，宿主可经
+ * `config.folding.context.keepRatio` 调整（非法值启动即报 `invalid_keep_ratio`，不静默夹紧）。
+ *
+ * 它**只决定「折多少 / 留多少」**，不决定「什么时候折」（触发口径仍是 `foldAtRatio`，默认 1.0）。
  */
-export const FOLD_TARGET_RATIO = 0.65;
-
-/**
- * 保留窗口的**默认比例**（issue #1035 v3 切片 S2a）：从最新一轮往回累加原文 token，
- * 直到超过 `budgetTokens × DEFAULT_KEEP_RATIO` 为止；至少保留 1 轮。
- *
- * 取代旧 `MIN_KEEP_ROUNDS = 5` 硬下限——用户裁决：「不要设硬下限，这个值应该通过计算得来」。
- * 场景：1M 上下文模型切到 256k 时，按比例自动缩小保留窗口；不需要调常量。
- *
- * 0.35 与 `FOLD_TARGET_RATIO = 0.65` 互补：折到 65% ⇒ 保留 35% 原文 ≈ 保留窗口。
- */
-export const DEFAULT_KEEP_RATIO = 0.35;
+export const DEFAULT_KEEP_RATIO = 0.5;
 
 /**
  * 按比例算保留窗口：从最新一轮往回累加原文 token，直到再加一轮会超过
@@ -295,15 +287,17 @@ export function computeKeepWindow(input) {
 /**
  * 选「折哪些轮」。两种口径：
  *
- *   ① **旧口径（没有正的有限 `target.targetTokens`：缺席 / 0 / 负数 / `NaN` / `Infinity`）**：折到只剩 `keepRounds` 轮
+ *   ① **旧口径（没有正的有限 `target.budgetTokens`：缺席 / 0 / 负数 / `NaN` / `Infinity`）**：折到只剩 `keepRounds` 轮
  *      （`target = rounds.length - keepRounds`）。库消费者直接调 `compact`（不传 `budgetTokens`）
  *      逐字走这一支——这是 issue #873 的**反向证 A**：没有预算就没有「折到某比例」可言。
  *
- *   ② **新口径（`target.targetTokens` 为正数，issue #873）**：从**最老**一轮开始逐轮加入 folded，
- *      **一旦**「折后估算（head + 保留轮）+ 摘要块开销 ≤ targetTokens」**立刻停**（不许折得比需要
- *      更多）。此时 `keepRounds` 降级为**保留下限**：最近 `keepRounds` 轮永不折（`index >=
- *      rounds.length - keepRounds` ⇒ 不可折），但它**不再是「折到只剩这么多」的目标**。
- *      判据口径与 `budget-fit.js` 的 `fits()` 一致（`估算 + estimateTokens(摘要) <= 阈值`）。
+  *   ② **新口径（`target.budgetTokens` 为正数，issue #873 / 261201-06）**：从**最老**一轮开始逐轮加入 folded，
+  *      **两条停止条件**（取代旧「折到 旧的 0.65B 目标线」）：
+  *        · 主条件：保留轮原文累计 `afterBase ≤ keepBudgetTokens`（= `k × B`）⇒ 原始轮压到 `k` 就停；
+  *        · 兜底条件：折后总量（保留轮 + 摘要开销）`afterBase + summaryOverhead > budgetTokens` 时**不许停**
+  *          （总量不得超预算；口径与 `budget-fit.js` 的 `fits()` 一致）。
+  *      宿主显式 `keepRounds` 时 `keepBudgetTokens` 不设（`undefined`）⇒ 主条件不触发、直接折到 `keepFloor`
+  *      （保留 `keepRounds` 轮，「宿主点轮数就按轮数」，显式 `keepRounds` 优先于 `keepRatio`）。
  *      摘要文本这一层还没生成 ⇒ 由调用方**声明**摘要开销上界 `target.summaryOverheadTokens`
  *      （`number | ((foldedCount, foldedIndexes)=>number)`），语义「这次折叠最多带进多少 token 的摘要」；缺席 ⇒
  *      按 `0` 处理（= 调用方声明没有摘要开销）。回调的第二参 `foldedIndexes` 是**此刻实际选中**的轮索引
@@ -321,11 +315,11 @@ export function computeKeepWindow(input) {
  * @param {object[]} rounds
  * @param {number} keepRounds 保留下限（新口径，被 `computeKeepWindow` 结果覆盖；旧口径下为保留目标）
  * @param {number} [workingSetRecentRounds] 工作集地板（#608）
- * @param {{ targetTokens?: number, budgetTokens?: number, headMessages?: any[],
- *   summaryOverheadTokens?: number | ((foldedCount: number, foldedIndexes: number[]) => number) }} [target]
- *   按 token 目标折的入参；`targetTokens` 不是正的有限数 ⇒ 退回旧口径；`budgetTokens` 是完整预算（用于
- *   `computeKeepWindow` 按比例算保留窗口）；`summaryOverheadTokens` = 摘要开销上界（缺席 ⇒ `0`；
- *   回调形态拿到的第二参是**实际选中**的轮索引，不是前缀）
+  * @param {{ budgetTokens?: number, keepBudgetTokens?: number, keepRatio?: number, headMessages?: any[],
+  *   summaryOverheadTokens?: number | ((foldedCount: number, foldedIndexes: number[]) => number) }} [target]
+  *   按比例折的入参；`budgetTokens`（完整预算 B）不是正的有限数 ⇒ 退回旧口径；`keepBudgetTokens` = 主停止线 `k × B`
+  *   （缺席 ⇒ 由 `computeKeepWindow` 按 `budgetTokens × keepRatio` 推出，同公式）；`keepRatio` 透传给 `computeKeepWindow`
+  *   （缺席 ⇒ `DEFAULT_KEEP_RATIO`）；`summaryOverheadTokens` = 摘要开销上界（缺席 ⇒ `0`；
  * @returns {{ folded: any[], retained: any[], foldedIndexes: number[] }}
  */
 export function selectFoldedRounds(
@@ -346,12 +340,14 @@ export function selectFoldedRounds(
   // 整包退役后谓词恒真（调用点不动，选择器不再因此跳选）。
   const foldable = () => true;
 
-  const rawTargetTokens = target?.targetTokens;
-  const targetTokens = Number.isFinite(rawTargetTokens) && rawTargetTokens > 0
-    ? rawTargetTokens
+  // gate 由旧的 `target.targetTokens` 换成 `target.budgetTokens`（issue 261201-06）：有正的有限预算 ⇒
+  // 按比例折（新口径）；无预算（库消费者直调 `compact`，反向证 A）⇒ 下面旧分支逐字保留。
+  const rawBudgetTokens = target?.budgetTokens;
+  const budgetTokens = Number.isFinite(rawBudgetTokens) && rawBudgetTokens > 0
+    ? rawBudgetTokens
     : undefined;
 
-  if (targetTokens === undefined) {
+  if (budgetTokens === undefined) {
     // ── ① 旧口径（逐字保留，反向证 A）：折到只剩 keepRounds 轮 ────────────────────────────
     // `keepRounds` 现在可能是 `undefined`（= 调用方没配；261201-05 之前它被归一成 6）。
     // 这条**无预算**分支保持旧行为 ⇒ 未配置按 6 算，与改造前逐字等价。
@@ -393,15 +389,26 @@ export function selectFoldedRounds(
   // `estimateMessageTokens` 逐消息可加 ⇒ 折后估算 = 起手总量（head + 全部轮次）逐轮减去被折轮次。
   /** @type {number[]} */ const roundTokens = rounds.map((round) => estimateMessageTokens(round.messages));
 
-  // 保留窗口由 `computeKeepWindow` 算（issue #1035 v3 S2a）：仅当 `target.budgetTokens` 存在时走新路径。
-  // - `budgetTokens` 存在 + `keepRounds > 0` ⇒ "explicit"（尊重宿主，不再有 MIN_KEEP_ROUNDS 地板）
-  // - `budgetTokens` 存在 + `keepRounds = 0` ⇒ ratio 路径（按比例）
-  // - `budgetTokens` 缺席 ⇒ 退回 positional `keepRounds`（向后兼容旧调用方）
-  const effectiveKeep = Number.isFinite(target.budgetTokens) && target.budgetTokens > 0
-    ? computeKeepWindow({ rounds, budgetTokens: target.budgetTokens, keepRounds, roundTokens }).keepCount
-    : Math.max(keepRounds, 1); // 无预算时至少 1 轮（取代旧 MIN_KEEP_ROUNDS=5）
+  // 保留窗口由 `computeKeepWindow` 算（issue 261201-06）：`keepRatio` 一路透传进来 ⇒ 宿主可调比例真的生效。
+  // - 宿主显式 `keepRounds` ⇒ "explicit"：按轮数保留，停止线不设 token 阈值（显式 `keepRounds` 优先于 `keepRatio`）。
+  // - 否则 ⇒ "ratio"：按比例 `k`（`target.keepRatio`，缺席 ⇒ `DEFAULT_KEEP_RATIO`）算保留窗口；停止线 = `k × B`。
+  const keepWindow = computeKeepWindow({
+    rounds,
+    budgetTokens,
+    keepRatio: target?.keepRatio,
+    keepRounds,
+    roundTokens,
+  });
+  const effectiveKeep = keepWindow.keepCount;
   // `keepFloor = max(0, len - effectiveKeep)` 是「可折轮数」的上界：`rounds.length <= effectiveKeep` ⇒ 一轮不折。
   const keepFloor = Math.max(0, rounds.length - effectiveKeep);
+  // 主停止线：比例模式 = `k × B`（取代旧 旧的 0.65B 目标线）；显式模式返回 `undefined` ⇒ 主条件不触发、
+  // 直接折到 `keepFloor`（保留 `keepRounds` 轮）。调用方可显式给 `target.keepBudgetTokens` 覆盖（同公式）。
+  const keepBudgetTokens = keepWindow.reason === "ratio"
+    ? (Number.isFinite(target?.keepBudgetTokens) && target.keepBudgetTokens > 0
+        ? target.keepBudgetTokens
+        : keepWindow.keepBudgetTokens)
+    : undefined;
   /** @type {any[]} */ const headMessages = Array.isArray(target?.headMessages) ? target.headMessages : [];
   // 摘要开销上界由调用方声明（issue #873 验收阻断②）：
   // `number | ((foldedCount: number, foldedIndexes: number[]) => number)`——第二个参数是**实际选中**的
@@ -440,17 +447,22 @@ export function selectFoldedRounds(
   };
 
   for (let index = 0; index < rounds.length; index += 1) {
-    // 目标已满足 ⇒ 立刻停（不许折得比需要更多）。判据与 `budget-fit.js` 的 `fits()` 同口径。
-    if (afterBase + summaryOverhead(foldedSet.size) <= targetTokens) break;
+    // 主条件：保留轮原文压到 `keepBudgetTokens = k × B` 就停。
+    // 兜底条件：折后总量（保留轮 + 摘要开销）仍 `> budgetTokens` 时**不许停**（总量不得超预算）。
+    // 显式模式（`keepBudgetTokens === undefined`）主条件不触发 ⇒ 折到 `keepFloor` 为止（按轮数）。
+    if (keepBudgetTokens !== undefined
+      && afterBase <= keepBudgetTokens
+      && afterBase + summaryOverhead(foldedSet.size) <= budgetTokens) break;
     if (!foldableToken(rounds[index], index)) continue; // 工作集地板 / keepRounds 下限 ⇒ 保留
     foldedSet.add(index);
     afterBase -= roundTokens[index];
   }
 
-  // 进度保证（#608）：什么都没折、却仍高于目标（工作集地板挡住了全部可折轮）⇒ 折最老那一轮，
-  // **覆盖工作集地板**，但 `keepRounds` 内的轮是硬下限、永不折。折光可折轮次仍高于目标 ⇒ 不触发
-  // 这里（`foldedSet` 非空），保持「折到地板为止」。
-  if (foldedSet.size === 0 && afterBase > targetTokens) {
+  // 进度保证（#608）：什么都没折、却仍需继续折（工作集地板挡住了全部可折轮）⇒ 折最老那一轮，
+  // **覆盖工作集地板**，但 `keepRounds` 内的轮是硬下限、永不折。比例模式看是否仍高于 `keepBudgetTokens`，
+  // 显式模式看折后总量是否仍超预算（`budgetTokens`）。
+  const progressThreshold = keepBudgetTokens !== undefined ? keepBudgetTokens : budgetTokens;
+  if (foldedSet.size === 0 && afterBase > progressThreshold) {
     const index = rounds.findIndex((round, i) => hardFoldable(round, i));
     if (index >= 0) foldedSet.add(index);
   }
