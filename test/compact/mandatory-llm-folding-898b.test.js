@@ -155,8 +155,10 @@ test("#898-② 配 createFoldLlmStrategy({ summarizer }) ⇒ 折叠发生且摘�
 // ── ③ 预算兜底可检测（marker present vs normal absent）───────────────────────────────
 test("#898-③ 预算兜底的机械折叠只在真发生时落账，且与正常折叠的落账形状可区分", async () => {
   // 预算兜底现场：可折轮数 ≤ keepRounds ⇒ LLM 折不动、兜底最后手段把轮次折掉（机械）。
+  // issue 261201-06：策略缺 keepRounds 会改按 keepRatio(0.5) 自折（每轮 ~6264 tok > 保留线 6000），
+  // 前置「可折轮数 ≤ keepRounds ⇒ LLM 折不动」不再成立 ⇒ 显式 keepRounds=轮数(2) 把策略钉回折 0 轮。
   const fallback = await runFold({
-    budgetTokens: 12_000, rounds: 2, chars: 19_000,
+    budgetTokens: 12_000, rounds: 2, chars: 19_000, keepRounds: 2,
     strategy: createFoldLlmStrategy({ summarizer: async () => "unused LLM SUMMARY" }),
     runId: "898b-budget-fallback",
   });
