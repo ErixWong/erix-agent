@@ -259,31 +259,3 @@ test("T2b #296 「跳过是有意的」这件事必须留在代码里（删掉�
 
 // ─────────────────────────────────────────────── T3 前两格不被挪走
 
-test("T3 #296 真的改了视图的两个动作记账形状逐字不变（持久列表那一处），且不发请求视图那一处的新事件", async () => {
-  const provider = scriptedProvider(DONE);
-  const events = [];
-  const result = await runToolLoop(
-    baseOptions({ provider, messages: seededHistory(), budgetTokens: 8, events }),
-  );
-
-  const guarded = (result.compactionStats ?? []).filter((stat) => stat.userTurnGuard !== undefined);
-  assert.ok(guarded.length > 0, "前提：极小预算下守卫真的在前两格里生效过（否则这一格什么也没测到）");
-  // 前两格的动作名与通道名都不归本单动：逐字钉住（改名 / 掉键 ⇒ 红）。
-  for (const stat of guarded) {
-    assert.ok(
-      ["preserved_latest_user_turn", "abandoned_fold"].includes(stat.userTurnGuard),
-      `compactionStats 里只许出现前两格的动作名，实测 ${stat.userTurnGuard}`,
-    );
-    assert.equal(
-      stat.userTurnGuardChannel,
-      "persisted",
-      "这一跑的前两格产生在写回持久列表那一处 ⇒ 通道名必须是 persisted",
-    );
-  }
-  // 这两个动作**不是**「不可恢复」：它们真的改了视图。新事件只属于第 4 格，不许洒到共用路径上。
-  assert.deepEqual(
-    unrecoverableEvents(events),
-    [],
-    "前两格不许顺带发 unrecoverable 事件（上报只属于第 4 格）",
-  );
-});

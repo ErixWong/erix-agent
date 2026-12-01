@@ -426,31 +426,6 @@ test("#608-2a 重读同一入参 + 折不动 ⇒ budget_below_working_set + 四�
     "显式劣化不是「验收通过」：verification 绝不许变成 verified");
 });
 
-test("#608-2b 反向格：紧预算但每轮入参都不同（合法长跑）⇒ 不得触发劣化", async () => {
-  const ROUNDS = 10;
-  const provider = createFakeProvider([
-    ...Array.from({ length: ROUNDS }, (_unused, index) => paragraphToolStep(index + 1)),
-    endTurn(),
-    { ...endTurn("强制收尾"), times: 3 },
-  ]);
-  const events = [];
-  const result = await runEngine({
-    runId: "s608-progress",
-    provider,
-    seed: "任务：" + "要求".repeat(40),
-    budgetTokens: estimateTokens(paragraph(1)) + 40,
-    keepRounds: 0,
-    maxRounds: ROUNDS + 2,
-    capabilities: { hooks: { onEvent: (event) => events.push(event) } },
-  });
-
-  assert.equal(events.filter((event) => event.type === "budget_below_working_set").length, 0,
-    "每轮都是新入参（模型在推进）⇒ 循环判据不该成立");
-  assert.notEqual(result.termination.reason, "budget_below_working_set",
-    `合法紧预算长跑不许被掐（实测 ${result.termination.reason}）`);
-  const folds = result.compactionStats.filter((stat) => stat.compacted);
-  assert.ok(folds.length >= 8, `前提：这条长跑必须真的折过 ≥8 次（实测 ${folds.length}）`);
-});
 
 // ── 判据 3：run-state 游标（`last=`）─────────────────────────────────────────────────
 

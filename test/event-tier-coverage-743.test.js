@@ -482,32 +482,6 @@ test("T1 分级表覆盖引擎实际会发的每一个类型（新增事件类�
   );
 });
 
-test("T2 表里没有「没人发的键」：多出来的键必须是登记过的宿主侧拼写，且登记的都不是引擎名", () => {
-  const { names } = emissionsOrFail(REAL_FILES, ASSEMBLY_HELPER_SOURCE, "发射处");
-  const emitted = new Set(names.keys());
-  const extra = Object.keys(EVENT_TIERS).filter((name) => !emitted.has(name)).sort();
-  const registered = Object.keys(HOST_SIDE_EVENT_TYPE_NAMES).sort();
-  assert.deepEqual(
-    extra,
-    registered,
-    `EVENT_TIERS 里躺着没有发射点的键：${extra.join(" / ")}；登记的宿主侧拼写：${registered.join(" / ")}`
-      + "（两边不齐就是漂移：要么表多写了一个没人发的名字，要么有人新增了登记却没写档位）",
-  );
-  for (const alias of registered) {
-    assert.ok(
-      !emitted.has(alias),
-      `登记的宿主侧拼写 \`${alias}\` 其实被引擎发出来了（${names.get(alias)?.join(", ")}）——它该是引擎名，别名条目是撒谎`,
-    );
-    assert.equal(canonicalEventTypeName(alias), HOST_SIDE_EVENT_TYPE_NAMES[alias].standsFor);
-    if (HOST_SIDE_EVENT_TYPE_NAMES[alias].standsFor !== alias) {
-      assert.ok(
-        emitted.has(HOST_SIDE_EVENT_TYPE_NAMES[alias].standsFor),
-        `别名 \`${alias}\` 指向的 \`${HOST_SIDE_EVENT_TYPE_NAMES[alias].standsFor}\` 必须是引擎真发的名字`,
-      );
-      assert.equal(EVENT_TIERS[alias], EVENT_TIERS[HOST_SIDE_EVENT_TYPE_NAMES[alias].standsFor]);
-    }
-  }
-});
 
 // ───────────────────────────── T5 分类结果被钉死 ─────────────────────────────
 

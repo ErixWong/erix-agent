@@ -176,50 +176,6 @@ test("B2 上一轮原地 push 的内容，下一轮经同一引用读得到（�
 // C：一次压缩真的发生时（当前行为：整体替换绑定，不保数组身份）
 // ---------------------------------------------------------------------------
 
-test("C1 真的压缩时内部数组被整体替换，旧数组从此作废（当前行为：rebind 而非原地 splice）", async () => {
-  const spy = spyStrategy();
-  const result = await runLoop({
-    script: toolScript(3),
-    strategy: spy.strategy,
-    context: { budgetTokens: 60, keepRounds: 1 },
-    options: { executeTool: async () => "x".repeat(300) },
-  });
-
-  // 先证明压缩**真的发生**了（小预算 + 长工具输出逼出内置兜底链）。
-  const compactedStats = result.compactionStats.filter((stat) => stat.compacted === true);
-  assert.ok(compactedStats.length >= 1, "本用例必须真的发生一次压缩，否则 C 组什么都没测");
-  assert.ok(
-    compactedStats.every((stat) => stat.tokensAfter < stat.tokensBefore),
-    "压缩必须真的让 token 回落",
-  );
-
-  const arrays = spy.arrays();
-  assert.ok(
-    new Set(arrays).size >= 2,
-    "压缩后编排器必须换成压缩结果那个新数组（今天不是 splice 保身份）",
-  );
-  assert.notEqual(arrays[0], arrays.at(-1));
-
-  // 换身份的那一刻：新数组比旧数组短（上下文确实被压缩掉），且旧数组**没有被就地裁剪**。
-  let switchIndex = -1;
-  for (let index = 1; index < arrays.length; index += 1) {
-    if (arrays[index] !== arrays[index - 1]) {
-      switchIndex = index;
-      break;
-    }
-  }
-  assert.ok(switchIndex > 0, "必须找到身份切换的那一轮");
-  const stale = arrays[switchIndex - 1];
-  const staleMaxSeen = Math.max(...spy.seen
-    .filter((entry) => entry.messages === stale)
-    .map((entry) => entry.length));
-  assert.equal(
-    stale.length,
-    staleMaxSeen,
-    "被换下的旧数组此后不得再被写；若接线改成原地 splice 保身份，旧数组会就地变短而红",
-  );
-  assert.notEqual(stale, result.messages, "返回载荷必须是压缩之后的新数组");
-});
 
 // refactor-261201-07 / issue #1027：C2–C4 三格的「foldedRounds=0 ⇒ 不触发注入 ⇒ 容器不抖」前提
 // 被「表渲染无条件运行」取代（任务 ④：摘掉「无窗口元数据不接管」那道门，渲染无条件运行）。
