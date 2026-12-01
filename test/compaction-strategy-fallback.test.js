@@ -110,9 +110,12 @@ test("unconfigured context.strategy still folds via the built-in fold-llm, and t
 });
 
 test("configured strategy suppresses the diagnostic; strategyName names whoever really folded (issue #464 A, #657)", async () => {
+  // 前置修复（261201-06）：新口径下策略缺 keepRounds 改按 keepRatio(0.5) 自折（每轮 ~5000 tok
+  // > 保留线 0.5×1584=792）⇒ 配策略不再折 0 轮、真值表第 2 行无人格了。给策略对象
+  // 显式大 keepRounds（不受引擎 4240 处 clamp 约束）钉回「配置策略折 0 轮」，本格仍跑第 2 行。
   const { compactions, notices } = await run({
     runId: "464-configured",
-    strategy: createFoldStatisticalStrategy(),
+    strategy: createFoldStatisticalStrategy({ keepRounds: 99 }),
   });
 
   assert.ok(compactions.length >= 1, "配置策略也必须真的折叠");
