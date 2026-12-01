@@ -859,9 +859,24 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   const emptyOk = emptyJudge.correct === false;
   const noiseOk = noiseJudge.correct === false;
   const undecidable = [fullJudge, realJudge, emptyJudge, noiseJudge, handoffJudge].some((j) => j && j.correct === null);
-  const validity = undecidable
-    ? "UNDECIDABLE"
-    : (fullOk && emptyOk && noiseOk ? "VALID" : "INVALID");
+
+  // ① 结构性守卫：场景 1/2/3/5 的格子必须真发生过折叠，否则「答对」是全文上下文蒙对的，
+  //    这一格是假数据（不是数据点）——假数据比没有数据更糟，直接判 INVALID 并剔除。
+  //    场景 4 例外：它的目的就是逼拆轮，判据不同，不要求 engineCompacted。
+  const foldCount = real.foldEvents.length;
+  const noFoldOccurred = scenario.id !== "4" && (foldCount === 0 || real.engineCompacted !== true);
+
+  let validity;
+  let validityReason = null;
+  if (noFoldOccurred) {
+    validity = "INVALID";
+    validityReason = "no_fold_occurred";
+  } else if (undecidable) {
+    validity = "UNDECIDABLE";
+  } else {
+    validity = fullOk && emptyOk && noiseOk ? "VALID" : "INVALID";
+    if (validity === "INVALID") validityReason = "ablation_shape_failed";
+  }
 
   // token / 调用统计（所有喂法 + 裁判）。
   const providerLogs = [full, real, empty, noise, handoff, { usageByKind: usageByKind(judgeProvider.log) }]
@@ -877,8 +892,11 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     name: scenario.name,
     rep,
     validity,
+    validityReason,
     undecidable,
     realCorrect,
+    foldCount,
+    engineCompacted: real.engineCompacted,
     fold: {
       foldedRounds: real.foldedRounds,
       engineCompacted: real.engineCompacted,
@@ -1003,10 +1021,10 @@ const totals = { model: slot.model, input: 0, output: 0, calls: 0 };
 for (const r of results) { totals.input += r.tokens.input; totals.output += r.tokens.output; totals.calls += r.tokens.calls; }
 const byScenario = {};
 for (const r of results) {
-  const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, undecidable: 0, realCorrect: 0, input: 0, output: 0, calls: 0 };
+  const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, undecidable: 0, realCorrect: 0, input: 0, output: 0, calls: 0 };
   g.reps += 1;
   if (r.validity === "VALID") g.valid += 1;
-  else if (r.validity === "INVALID") g.invalid += 1;
+  else if (r.validity === "INVALID") { g.invalid += 1; if (r.validityReason === "no_fold_occurred") g.invalidNoFold += 1; }
   else g.undecidable += 1;
   if (r.realCorrect === true) g.realCorrect += 1;
   g.input += r.tokens.input; g.output += r.tokens.output; g.calls += r.tokens.calls;
@@ -1019,7 +1037,7 @@ const summary = {
 
 console.log("\n逐场景：");
 for (const [id, g] of Object.entries(byScenario)) {
-  console.log(`  场景 ${id}：VALID ${g.valid}/${g.reps}｜INVALID ${g.invalid}｜判不了 ${g.undecidable}`
+  console.log(`  场景 ${id}：VALID ${g.valid}/${g.reps}｜INVALID ${g.invalid}（未折叠 ${g.invalidNoFold}）｜判不了 ${g.undecidable}`
     + `｜真折叠答对 ${g.realCorrect}/${g.valid}（VALID 内）｜token ↑${g.input} ↓${g.output}｜调用 ${g.calls}`);
 }
 console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.output} 调用 ${totals.calls}`);
