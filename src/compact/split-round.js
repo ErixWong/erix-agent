@@ -184,11 +184,32 @@ export async function splitRoundForBudget(input) {
     fullRoundNumbers = uniqueRoundNumbers(foldedMessages.map((m) => roundNumberByMessage.get(m)));
   }
 
-  // 构造拆后的完整消息序列
-  const resultMessages = [...head, ...finalKept];
+  // 拆后的保留序列：先按事务边界保留最后一个事务；下面（在摘要**之前**）再决定是否对它做
+  // 码点切——切下来的头部必须**先进待摘要集合**，那唯一一次摘要才盖得到它（见阻断③）。
+  let resultMessages = [...head, ...finalKept];
   let tokensAfter = estimateMessageTokens(resultMessages);
 
-  // 折被拆掉的部分（chunkFoldPayload + rollingSummarize）
+  // 仍超 && 保留的是单消息事务 → 对保留事务做码点切。这一步必须在摘要**之前**：`split.folded`
+  // （被切下来的头部）并入 `foldedMessages` 之后，下面**唯一一次**摘要才会把它一起折进
+  // `foldedSummaryText`。若放在摘要之后，头部既不在 `messages` 也不在摘要里 ⇒ 又一次
+  // 「内容被移除、没有替代物」（copilot 复审 #1044 阻断③）。
+  if (tokensAfter > budgetTokens && transactions.length > 1) {
+    const keptTx = transactions[transactions.length - 1];
+    if (keptTx.length === 1) {
+      const split = splitMessageTail(keptTx[0], transactionBudget);
+      if (split !== null) {
+        // 头部进**待摘要集合**（不是只塞进 `foldedPayload` 就完事）；本轮**只折了一半** ⇒ 记 partial。
+        foldedMessages = [...foldedMessages, split.folded];
+        partialRoundNumber = roundNumberByMessage.get(keptTx[0]);
+        resultMessages = [...head, split.kept];
+        tokensAfter = estimateMessageTokens(resultMessages);
+      }
+    }
+  }
+
+  // 折被拆掉的部分（chunkFoldPayload + rollingSummarize）——**一次**摘要覆盖**完整**的
+  // `foldedMessages`（含上面可能刚并入的 `split.folded`）。不变式：`foldedSummaryText` 恒等于对
+  // `foldedPayload` 的摘要 ⇒ 凡是离开 `messages` 的正文都在摘要里有替代物，不会二次丢内容。
   let foldedSummaryText = undefined;
   if (foldedMessages.length > 0) {
     try {
@@ -214,25 +235,10 @@ export async function splitRoundForBudget(input) {
         foldedSummaryText = result.draft;
       }
     } catch {
-      // 摘要失败 ⇒ **整体回滚**（copilot 复审 #1044 阻断 ①）：被折的内容已经从 `messages` 里
-      // 移除，却没有替代物，返回它就是把「静默丢失」换个位置再犯一次。返回 null = 这次拆轮
-      // 没做成，调用方保持原消息不动 ⇒ 继续走「拆不动就让请求自己失败」那条路。
+      // 摘要失败 ⇒ **整体回滚**（copilot 复审 #1044 阻断①，同样覆盖阻断③的第二次切片）：被折的
+      // 内容已经从 `messages` 里移除，却没有替代物，返回它就是把「静默丢失」换个位置再犯一次。
+      // 返回 null = 这次拆轮没做成，调用方保持原消息不动 ⇒ 继续走「拆不动就让请求自己失败」那条路。
       return null;
-    }
-  }
-
-  // 仍超 && 保留的是整个事务 → 尝试对保留事务做码点切
-  if (tokensAfter > budgetTokens && transactions.length > 1) {
-    const keptTx = transactions[transactions.length - 1];
-    if (keptTx.length === 1) {
-      const split = splitMessageTail(keptTx[0], transactionBudget);
-      if (split !== null) {
-        foldedMessages = [...foldedMessages, split.folded];
-        partialRoundNumber = roundNumberByMessage.get(keptTx[0]);
-        const retryMessages = [...head, split.kept];
-        tokensAfter = estimateMessageTokens(retryMessages);
-        return account({ messages: retryMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter }, { fullRoundNumbers, partialRoundNumber });
-      }
     }
   }
 
