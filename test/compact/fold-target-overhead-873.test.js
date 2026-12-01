@@ -28,7 +28,6 @@ import {
   toolCallInventory,
 } from "../../src/compact/fold-statistical.js";
 import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
-import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
 
 // 6 个「user → tool_use → tool_result」轮；总量约 2.9k，预算 4200 ⇒ 目标 ≈ 2730。
 // 该夹具下 folded 随摘要开销严格单调（0⇒1 / 500⇒3 / 900⇒5 / 1400⇒7），便于把「传了哪个
@@ -216,26 +215,3 @@ test("阻断②：fold-statistical 的摘要估算 ≥ 只有占位串时的估�
 });
 
 // ── 阻断 ② 判据 3：sliding-window 传 0 ────────────────────────────────────────────
-test("阻断②：sliding-window 的 summaryOverheadTokens = 0（不往输入里 prepend 摘要）", async () => {
-  const messages = roundFixture();
-  const view = groupIntoRounds(messages);
-  const strategy = createSlidingWindowStrategy();
-  const result = await strategy.compact(messages, {
-    budgetTokens: BUDGET,
-    keepRounds: 0,
-    workingSetRecentRounds: 0,
-  });
-  // 开销 0 ⇒ 折叠轮数与「零开销」直接跑选择器一致，且严格少于会预留摘要开销的策略。
-  assert.equal(result.foldedRounds, foldedWithOverhead(view, 0));
-  // issue 261201-06：折数不再随开销变化（overhead 900 与 0 折叠轮数相同），「<带开销」观测失效；
-  // sliding 传 0 的真判据落在「compactedMessages 里没有折叠摘要」（见下面 anySummaryMarker）。
-  assert.ok(result.foldedRounds > 0, "确实折掉了轮次");
-  // 摘要只落账、不进模型输入：compactedMessages 里没有折叠摘要标记。
-  const anySummaryMarker = result.messages.some((message) => {
-    const text = typeof message?.content === "string"
-      ? message.content
-      : (message?.content ?? []).map((block) => block?.text ?? "").join("");
-    return text.includes("已折叠");
-  });
-  assert.equal(anySummaryMarker, false);
-});

@@ -22,7 +22,7 @@ import {
   FOLDED_FACTS_RECORD_FIELD,
   foldSummaryFingerprint,
 } from "../src/compact/fold-summary-journal.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { runDirect } from "./helpers/run-direct.js";
@@ -67,7 +67,7 @@ async function runFolding({ onFoldSummary, store = createMemoryTranscriptStore()
     // 观察面走**规位**（`capabilities.hooks.*`），不用已退役的顶层扁平拼写（#499 / #498 S4c）：
     // 新写的格子不往兼容钉子的计数面添写点（清单外的扁平写点会令 `scripts/compat-pin-allowlist.mjs` 白名单判据变红）。
     capabilities: {
-      ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) },
+      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
       hooks: {
         onFoldSummary: (payload) => {
           payloads.push(payload);
@@ -189,7 +189,7 @@ test("③投递时序：钩子里那一刻账本还没有这条 foldId 的轮记
   const runId = "s-567-order";
   const ordered = await runDirect({
     capabilities: {
-      ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) },
+      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
       hooks: {
         onFoldSummary: async (payload) => {
           const records = await store.load(runId);
@@ -305,7 +305,7 @@ test("⑥resume：账本里的 seq 灌回分配器 ⇒ 新折叠接在最大号�
   const firstPayloads = [];
   const first = await runDirect({
     capabilities: {
-      ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) },
+      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
       hooks: { onFoldSummary: (payload) => { firstPayloads.push(payload); } },
     },
     provider: makeProvider({ toolTurns: 4 }),
@@ -329,7 +329,7 @@ test("⑥resume：账本里的 seq 灌回分配器 ⇒ 新折叠接在最大号�
     store,
     tools: TOOLS,
     executeTool: async ({ input }) => `ECHO:${String(input?.text ?? "").slice(0, 40)}`,
-    capabilities: { ports: { strategy: createSlidingWindowStrategy() }, hooks: { onFoldSummary: (payload) => { resumedPayloads.push(payload); } } },
+    capabilities: { ports: { strategy: createFoldStatisticalStrategy() }, hooks: { onFoldSummary: (payload) => { resumedPayloads.push(payload); } } },
     config: {
       run: { resume: true, runId, maxRounds: 4, completion: false, reflection: false },
       folding: { context: { budgetTokens: 300, keepRounds: 1 } },

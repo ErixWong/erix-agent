@@ -29,7 +29,7 @@ import {
   CONTEXT_OPTION_NAMES,
   collectUnknownContextOptions,
 } from "../../src/assembly-validators.js";
-import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createBuiltinRecallTools } from "../../src/tools/recall.js";
 import { runDirect } from "../helpers/run-direct.js";
@@ -95,7 +95,7 @@ async function buildFold(extra = {}) {
       folding: { context: { budgetTokens: 3000, keepRounds: 1, ...extra } },
     },
     capabilities: {
-      ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) },
+      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
       hooks: {
         // 第 3 轮注入一条大体积的**真实用户消息**：机制在时这一轮「不可折」，机制退役后它跟
         // 其它轮一样进折叠区间。
@@ -147,7 +147,7 @@ test("#898-1 选项已不存在：protectedMessage 不在 context 白名单里 �
     emit: (/** @type {string} */ type, /** @type {any} */ event) => events.push({ type, event }),
     policy: {
       context: { budgetTokens: 3000, keepRounds: 1, protectedMessage: "user" },
-      capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+      capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) } },
     },
   });
   const result = await runDirect({

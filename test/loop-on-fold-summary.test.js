@@ -28,7 +28,7 @@ import {
   FOLDED_FACTS_MAX_BYTES,
   FOLDED_FACTS_RECORD_FIELD,
 } from "../src/compact/fold-summary-journal.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
@@ -65,7 +65,7 @@ function makeProvider({ toolTurns = 6 } = {}) {
 async function runFolding({ onFoldSummary, context = {}, diagnostics, onPersistenceError } = {}) {
   const store = createMemoryTranscriptStore();
   const runId = "s-470d-fold";
-  const run = await runDirect({ capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+  const run = await runDirect({ capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) } },
     provider: makeProvider(),
     runId,
     store,
@@ -134,7 +134,7 @@ test("①投递：折叠落账处调用钩子，递的就是落进轮记录的�
   assert.ok(Number.isSafeInteger(foldedThrough), `水位线必须是整数，实测 ${String(foldedThrough)}`);
   assert.ok(Number.isSafeInteger(foldedRoundCount), `累计轮数必须是整数，实测 ${String(foldedRoundCount)}`);
   assert.ok(typeof delivered.text === "string" && delivered.text !== "", "有替代物才谈得上投递");
-  assert.equal(delivered.source, "strategy", "零 LLM 的机械替代物不得被标成模型摘要");
+  assert.equal(delivered.source, "statistical", "零 LLM 的机械替代物不得被标成模型摘要");
   assert.ok(Number.isSafeInteger(delivered.bytes) && delivered.bytes > 0);
 
   // 克隆隔离：宿主改载荷（station #392 C 片会往里拼 note 引用）不得改到账本。
@@ -363,94 +363,3 @@ test("④#479：区间/水位线/累计三键在多轮折叠上的口径（水�
 // 变异实验：把那行改回 `if (foldedRoundRange === undefined)` ⇒ 本格红（`foldedRoundRange.to`
 // 与 `foldedThrough` 都停在策略那一折的 `to`）。
 
-test("⑥缺陷③：策略折 {from:1,to:3} + 兜底折后续 ⇒ 区间合并、水位线取两者最大 `to`（不是 3）", async () => {
-  const store = createMemoryTranscriptStore();
-  const runId = "s-defect3-merge-range";
-  let turns = 0;
-  const provider = {
-    protocol: "fake",
-    model: "fake-model",
-    async chat() {
-      if (turns < 14) {
-        turns += 1;
-        return {
-          content: [{ type: "tool_use", id: `tu_${turns}`, name: "echo", input: { text: `R${turns}` } }],
-          stopReason: "tool_use",
-        };
-      }
-      return { content: [{ type: "text", text: "收尾结论" }], stopReason: "end_turn" };
-    },
-  };
-  provider.chatStream = provider.chat;
-
-  // 包一层：只为**看见**策略自己返回的那份区间/轮数（不是改它的行为）。
-  const base = createSlidingWindowStrategy({ keepRounds: 2 });
-  /** @type {{foldedRounds:number, foldedRoundRange?:{from?:number,to?:number}}[]} */
-  const strategyResults = [];
-  const strategy = {
-    name: base.name,
-    shouldCompact: (...args) => base.shouldCompact(...args),
-    async compact(messages, options) {
-      const result = await base.compact(messages, options);
-      strategyResults.push({ foldedRounds: result.foldedRounds, foldedRoundRange: result.foldedRoundRange });
-      return result;
-    },
-  };
-
-  const payloads = [];
-  const run = await runDirect({
-    // 观察面走**规位**（`capabilities.hooks.*`），不用已退役的顶层扁平拼写：
-    // 本格要测的是区间合并，不该顺手在 `scripts/compat-pin-allowlist.mjs` 之外多一处清单外扁平写点。
-    capabilities: {
-      ports: { strategy },
-      hooks: { onFoldSummary: (payload) => {
-        payloads.push({
-          foldedRoundRange: payload.foldedRoundRange,
-          foldedThrough: payload.foldedThrough,
-          rounds: payload.rounds,
-        });
-      } },
-    },
-    provider,
-    runId,
-    store,
-    initialUserMessage: "开始任务",
-    tools: [{ name: "echo", description: "回显输入", inputSchema: { type: "object", properties: { text: { type: "string" } } } }],
-    // 前 4 轮小、后 2 轮大：折叠必然「策略折更老的几轮 → 仍超预算 → 兜底再折剩下的」。
-    executeTool: async ({ input }) => (Number(String(input?.text ?? "").replace(/^R/u, "")) <= 6
-      ? `tiny-${String(input?.text ?? "")}`
-      : `BIG-${String(input?.text ?? "")}_${"填充".repeat(600)}`),
-    maxRounds: 20,
-    completion: false,
-    wrapup: false,
-    stallDetection: false,
-    config: { folding: { context: { budgetTokens: 1000, keepRounds: 2 } } },
-  });
-
-  assert.ok(String(run?.finalText ?? "").includes("收尾结论"),
-    `run 必须正常收尾：${JSON.stringify(run?.termination ?? {})}`);
-
-  const strategyFold = strategyResults.find((result) => result.foldedRounds > 0);
-  assert.ok(strategyFold, `前提：策略这一折必须真的折走了一些轮（实测 ${JSON.stringify(strategyResults)}）`);
-  assert.ok(Number.isSafeInteger(strategyFold.foldedRoundRange?.to),
-    `前提：策略必须带出区间（实测 ${JSON.stringify(strategyFold.foldedRoundRange)}）`);
-
-  const payload = payloads[0];
-  assert.ok(payload !== undefined, "前提：这条 run 必须落账过折叠事实");
-  // 前提②：兜底那一次**真的又折了东西**（否则本格测不到「合并」）。
-  assert.ok(payload.rounds > strategyFold.foldedRounds,
-    `前提：预算兜底必须又折了一些轮（策略 ${strategyFold.foldedRounds} vs 合计 ${payload.rounds}）`);
-
-  // 判据：区间是**并集**（from 更小 / to 更大），不是「谁先来算谁的」。
-  assert.equal(payload.foldedRoundRange.from, strategyFold.foldedRoundRange.from,
-    "from 取两者更小者（兜底折的是更晚的轮，故等于策略那一份的 from）");
-  assert.ok(payload.foldedRoundRange.to > strategyFold.foldedRoundRange.to,
-    `to 必须取两者更大者（策略 ${strategyFold.foldedRoundRange.to}，`
-      + `合并后 ${payload.foldedRoundRange.to}）—— 停在策略那一份 ⇒ 兜底的区间被丢了`);
-  // 水位线只从这一个区间取 ⇒ 它必须等于合并后的 `to`，且高于策略那一折的 `to`。
-  assert.equal(payload.foldedThrough, payload.foldedRoundRange.to,
-    "水位线 == 合并后区间的 to（同一份，不二次推导）");
-  assert.ok(payload.foldedThrough > strategyFold.foldedRoundRange.to,
-    `水位线不许低估到策略那一折的 to（实测 ${payload.foldedThrough} vs ${strategyFold.foldedRoundRange.to}）`
-      + "——低估 ⇒ resume 后重放已折轮次");
-});

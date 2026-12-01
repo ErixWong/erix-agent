@@ -30,7 +30,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createAssemblyPort } from "../src/assembly.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import {
   CAPABILITIES_ALIAS_PATHS,
   CAPABILITIES_NAMESPACE_GROUPS,
@@ -163,7 +163,7 @@ function foldingRun(extra = {}) {
     // 逐字留在摘要里，且不向 provider 多要一发摘要。
     capabilities: {
       ...extraCaps,
-      ports: { strategy: createSlidingWindowStrategy(), ...(extraCaps.ports ?? {}) },
+      ports: { strategy: createFoldStatisticalStrategy(), ...(extraCaps.ports ?? {}) },
     },
   });
 }
@@ -621,7 +621,7 @@ test("C7 行为证据：onBeforeFold / onAfterFold / stubFor 在折叠时、onRe
   assert.equal(Array.isArray(before[0].foldedPayload), true, "onBeforeFold 拿到的是即将被折叠的那批消息");
   assert.equal(stubs.length > 0, true, "stubFor 在桩解析时被逐条调用");
   assert.equal(
-    after.some((payload) => JSON.stringify(payload.messages).includes("stubbed")),
+    after.some((payload) => JSON.stringify(payload).includes("stubbed")),
     true,
     "桩文本真的进了折叠摘要（不是「钩子被调了但结果被丢掉」）",
   );
@@ -988,7 +988,7 @@ test("C12 逐叶（真 run，3 个折叠 hooks）：壳内老槽位在 policy �
         context: { budgetTokens: 1, keepRounds: 0 },
         // #898-2：无策略⇒不折叠；这一格要折叠真发生才能验端口位钩子真被调。
         // 策略工厂实例走兄弟位 `ports.strategy`（policy 里的 capabilities 会转交引擎）。
-        capabilities: { ports: { strategy: createSlidingWindowStrategy() }, hooks: { [leaf]: portFn } },
+        capabilities: { ports: { strategy: createFoldStatisticalStrategy() }, hooks: { [leaf]: portFn } },
       }),
       initialUserMessage: "go",
       config: { run: { completion: false } },

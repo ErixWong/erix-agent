@@ -23,7 +23,7 @@ import test from "node:test";
 
 import { createAssemblyPort } from "../src/assembly.js";
 import { FOLDED_FACTS_MAX_BYTES, FOLDED_FACTS_RECORD_FIELD } from "../src/compact/fold-summary-journal.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 
@@ -117,7 +117,7 @@ test("①直连：config.folding.context.maxFoldedFactsBytes = 0 不抛，且折
       input: { initialUserMessage: "开始任务" },
       folding: { context: { budgetTokens: 300, keepRounds: 1, maxFoldedFactsBytes: 0 } },
     },
-    capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+    capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) } },
   });
   assert.equal(run.termination.reason, "end_turn", "坏值不许把 run 拖死或改写终局");
   assertFactsSurvived(foldedFactsOf(await store.load(runId)), "直连路线");
@@ -136,7 +136,7 @@ test("②装配口：policy.context.maxFoldedFactsBytes = 0 不抛，且折叠�
     session: { id: "s-554-port", initialMessages: [{ role: "user", content: "开始任务" }] },
     policy: {
       context: { maxFoldedFactsBytes: 0, budgetTokens: 300, keepRounds: 1 },
-      capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+      capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) } },
     },
   });
   const run = await runToolLoop({
@@ -158,7 +158,7 @@ test("②对照：同一条 policy 路线换成合法小上界 ⇒ 真的夹断�
     session: { id: "s-554-port-clamp", initialMessages: [{ role: "user", content: "开始任务" }] },
     policy: {
       context: { maxFoldedFactsBytes: 120, budgetTokens: 300, keepRounds: 1 },
-      capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+      capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) } },
     },
   });
   await runToolLoop({ assemblyPort: port, config: { run: { completion: false, maxRounds: 20 } } });

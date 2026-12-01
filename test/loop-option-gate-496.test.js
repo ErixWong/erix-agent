@@ -52,7 +52,7 @@ import {
   FOLD_SUMMARIZER_CAP_NAMES,
   isSummarizerKnobKey,
 } from "../src/assembly-validators.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import {
   CONFIG_NAMESPACE_GROUPS,
   CONFIG_NAMESPACE_SCHEMA,
@@ -566,7 +566,7 @@ test("D① 承载宿主回调的字段：省略 = 不订阅，给对就**真的�
     capabilities: {
       ports: {
         sleepImpl: async (ms) => { calls.sleepImpl += 1; sleeps.push(ms); },
-        strategy: createSlidingWindowStrategy({ keepRounds: 1 }),
+        strategy: createFoldStatisticalStrategy({ keepRounds: 1 }),
       },
       hooks: {
         onBeforeFold: () => { calls.onBeforeFold += 1; },

@@ -10,7 +10,7 @@ import { isMessageRow } from "../../src/store/message-rows.js";
 import { estimateTokens } from "../../src/tokens.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { runDirect } from "../helpers/run-direct.js";
-import { createSlidingWindowStrategy } from "../../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 import { reconstructRoundsFromBoundary } from "../../src/messages/rounds.js";
 
 // ─── 夹具：内置 sliding-window 跑一次真折叠，单次覆盖 round 1..11 ──────────────
@@ -67,9 +67,9 @@ async function buildRealFold() {
     config: {
       run: { maxRounds: 40 },
       input: {},
-      folding: { context: { budgetTokens: 3000, keepRounds: 1, maxFoldedPayloadBytes: 200 } },
+      folding: { context: { budgetTokens: 3000, keepRounds: 3, maxFoldedPayloadBytes: 200 } },
     },
-    capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+    capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 3 }) } },
   });
 
   const rows = await store.load(runId);

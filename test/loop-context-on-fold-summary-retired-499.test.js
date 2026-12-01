@@ -27,7 +27,7 @@ import {
   CONTEXT_OPTION_NAMES,
   collectUnknownContextOptions,
 } from "../src/assembly-validators.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { RUN_TOOL_LOOP_OPTION_NAMES } from "../src/loop/option-normalization.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { runDirect, withSeed } from "./helpers/run-direct.js";
@@ -74,11 +74,11 @@ const foldContext = (extra = {}) => ({
   ...extra,
 });
 
-const foldStrategy = () => createSlidingWindowStrategy({ keepRounds: 1 });
+const foldStrategy = () => createFoldStatisticalStrategy({ keepRounds: 1 });
 
 const foldOptions = (extra = {}) => ({
   config: { folding: { context: { budgetTokens: 300, keepRounds: 1, ...extra } } },
-  capabilities: { ports: { strategy: createSlidingWindowStrategy({ keepRounds: 1 }) } },
+  capabilities: { ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) } },
 });
 
 /** 直连路线的一条折叠 run；`contextExtra` 只多带被测的那一个 `context` 子键。 */
