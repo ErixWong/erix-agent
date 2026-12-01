@@ -65,7 +65,7 @@ export const FOLDED_SUMMARY_FED_TEXT_KEY = "fedSummaryText";
  *     `content: [{ type: "text", text: summary }, ...originalContent]`）；
  *   · `fold-statistical.js:1133` / `:1142` / `:1167`，块由 `mergedFoldSummaryContent`（`:1116-1119`）
  *     产出，形状是 `[{ type: "text", text: mergedSummary }, ...保留下来的原块]`；
- *   · `budget-fit.js:137,142,149,160` 的 `prependFoldSummary`（引擎兜底那一发）同样放首位。
+ *   · `（已退役的机械兜底模块）:137,142,149,160` 的 `prependFoldSummary`（引擎兜底那一发）同样放首位。
  * ⇒ 保留下来的 head 正文块与摘要块**在同一条新消息里**，只是排在它后面。所以「候选在某一条新消息的
  * 某一个块里逐字出现」根本不排除命中了那个正文块 —— 那正是评审用探针坐实的误认。
  */

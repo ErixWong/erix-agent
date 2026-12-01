@@ -319,7 +319,7 @@ export function computeKeepWindow(input) {
   *      **两条停止条件**（取代旧「折到 旧的 0.65B 目标线」）：
   *        · 主条件：保留轮原文累计 `afterBase ≤ keepBudgetTokens`（= `k × B`）⇒ 原始轮压到 `k` 就停；
   *        · 兜底条件：折后总量（保留轮 + 摘要开销）`afterBase + summaryOverhead > budgetTokens` 时**不许停**
-  *          （总量不得超预算；口径与 `budget-fit.js` 的 `fits()` 一致）。
+  *          （总量不得超预算；口径与 （已退役的机械兜底模块） 的 `fits()` 一致）。
   *      宿主显式 `keepRounds` 时 `keepBudgetTokens` 不设（`undefined`）⇒ 主条件不触发、直接折到 `keepFloor`
   *      （保留 `keepRounds` 轮，「宿主点轮数就按轮数」，显式 `keepRounds` 优先于 `keepRatio`）。
  *      摘要文本这一层还没生成 ⇒ 由调用方**声明**摘要开销上界 `target.summaryOverheadTokens`

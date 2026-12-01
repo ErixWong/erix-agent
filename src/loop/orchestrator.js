@@ -4162,17 +4162,17 @@ export async function runToolLoop(options) {
       // 机械折叠冒充摘要）。守卫 `(strategyRequestsCompaction || overBudget) && configuredStrategy` 里那个
       // `&& configuredStrategy` 现在只表达「`compactionContext` 存在」（无预算⇒不折，判据 4：没有可比的
       // 目标才不折，而不是「没配策略」）。
-      // 预算兜底（下面 `createSlidingWindowStrategy()` 那一发）是另一回事：它跑在 LLM 折完之后、同一折
-      // 预算仍超时的格子，保留机械路径但已可检测（`degradeReason = "budget_fallback_mechanical"`）。
+      // issue 261201-07：**机械兜底与安全层截断都已删除**。LLM 折完仍超预算时不再降级到
+      // 「丢最老消息」或「砍消息内容」，而是 `splitRoundForBudget` 拆轮（见下面那一发）；
+      // 拆完仍超就让它自己去失败（provider 会报 `context_window_exceeded`），不新造错误码、
+      // 不再有任何降级阶梯。`degradeReason = "budget_fallback_mechanical"` 随之不再产生。
       const strategy = configuredStrategy;
       // issue #464 A 的 `compaction_strategy_fallback` 事件已随 `sliding-window` 策略删除；
       // 现在引擎始终用 `configuredStrategy`（即使 `shouldCompact()` 返回 false，
       // 引擎仍强制折叠，因为 `overBudget` 成立）。
       // 后不再存在（策略永不为空）。
-      // 另一个「机械兜底真折了」的情形——策略折了、预算仍超、预算兜底又折——**不走这个事件**：
-      // 它由 `compaction.strategyName`（报真正干活的那个策略名）与
-      // `foldedFacts.degradeReason = "budget_fallback_mechanical"` 报告。两条可观测面互不重叠，
-      // 契约里逐条写明（issue #261127-12）。
+      // 「机械兜底真折了」这条可观测面已随兜底一起删除（issue 261201-07）：不再有
+      // `foldedFacts.degradeReason = "budget_fallback_mechanical"`，也没有第二套折叠口径。
       // issue #608：**工作集**（最近 `WORKING_SET_RECENT_ROUNDS` 个带 `tool_result` 的轮次里的
       // tool_result 总量）。现算、不留新状态：折叠决策要的就是「模型当下手里有多少原文」。
       // 口径与 `estimatedTokens` 同一把尺子（`estimateMessageTokens`）。
