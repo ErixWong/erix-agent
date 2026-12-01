@@ -47,7 +47,7 @@ const truncatedToolUse = (id = "t1") => ({
 const textTurn = (value) => ({ content: [{ type: "text", text: value }], stopReason: "end_turn" });
 
 /** 极小预算 + `keepRounds: 0`：续写循环里那一发压缩**必然**进（`estimatedTokens > budgetTokens`）。 */
-const tinyBudget = { folding: { context: { budgetTokens: 5, keepRounds: 0 } } };
+const tinyBudget = { folding: { context: { budgetTokens: 5, keepRounds: 5 } } };
 
 /** 消息形状的逐条速写（只取 role 与块类型/id，用于「逐字对拍」）。 */
 const shapeOf = (messages) => messages.map((message) => `${message.role}[${Array.isArray(message.content)

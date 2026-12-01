@@ -80,9 +80,17 @@ function appendFoldFidelity(summary, foldedPayload) {
   return summary.trim() === "" ? fidelity : `${summary}\n\n${fidelity}`;
 }
 
-function normalizedKeepRounds(value) {
-  if (value === undefined) return 6;
-  if (!Number.isFinite(value)) return 6;
+/**
+ * `keepRounds` 归一：**未配置 ⇒ `undefined`**（不是 6）。
+ *
+ * 261201-05：保留窗口改成按比例算之后，「没配」与「宿主显式配了 6」是两件事——
+ * 前者应当由 `computeKeepWindow` 按 `budgetTokens × DEFAULT_KEEP_RATIO` 算出来，
+ * 后者才是宿主的显式选择。旧版把未配置归一成 6，会让默认配置被当成 explicit，
+ * 比例化等于没生效（copilot 复审 #1041 的阻断项）。
+ */
+export function normalizedKeepRounds(value) {
+  if (value === undefined) return undefined;
+  if (!Number.isFinite(value)) return undefined;
   return Math.max(0, Math.floor(value));
 }
 
@@ -334,6 +342,8 @@ export function createFoldLlmStrategy({
         settings.workingSetRecentRounds,
         {
           targetTokens,
+          // issue #1035 v3 S2a：完整预算传入 computeKeepWindow，按比例算保留窗口。
+          budgetTokens,
           headMessages: head,
           // 摘要开销 = 本策略配置的摘要上限（`maxSummaryTokens` 解析后的 `summaryBudget`）。
           // 依据：`fold-llm` 的摘要是**模型写的**，生成前拿不到长度，但定稿处会把「模型摘要 +

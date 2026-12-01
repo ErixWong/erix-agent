@@ -453,7 +453,7 @@ test("#657 真值表前两行：配置策略真的折了 ⇒ 仍写配置名（�
   const rowTwo = await runFoldLlmChain({
     runId: "657-row-two",
     budgetTokens: 1200,
-    keepRounds: 1,
+    keepRounds: 5,
     foldAtRatio: 1,
     toolTurns: 16,
     toolBytes: 300,

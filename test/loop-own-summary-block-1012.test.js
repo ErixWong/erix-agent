@@ -171,7 +171,7 @@ function fallbackFolded(result) {
 
 // ─── 格 1：策略折完已经装得下（不触发机械兜底）⇒ 前缀块仍然恰好一块 ──────────────
 test("#1012-1 策略折完已装得下（机械兜底没跑）⇒ 前缀块恰好一块且覆盖到本次折的 to", async () => {
-  const { provider, rows, result } = await runFold({ budgetTokens: 3000, rounds: 16, keepRounds: 1 });
+  const { provider, rows, result } = await runFold({ budgetTokens: 3000, rounds: 16, keepRounds: 5 });
   const ranges = foldRangesOf(rows);
   assert.ok(ranges.length >= 1, `必须至少折一次，实测行：${JSON.stringify(rows.map((r) => r.foldedRoundRange))}`);
   assert.equal(
@@ -195,7 +195,7 @@ test("#1012-1 策略折完已装得下（机械兜底没跑）⇒ 前缀块恰�
 test("#1012-2 连折 ⇒ 前缀块仍恰好一块，覆盖到最后一折的 to（旧块被前缀替换、不堆）", async () => {
   // refactor-261201-07 / issue #1027：新形状下 messages 变短 ⇒ 同一预算会多触发一折。
   // 契约不变（「不堆」与「覆盖到 to」）；只把硬计数的「9/11」改成「≥ 9、最后一折 to」。A 类。
-  const { provider, rows } = await runFold({ budgetTokens: 1750, rounds: 16, keepRounds: 1 });
+  const { provider, rows } = await runFold({ budgetTokens: 1750, rounds: 16, keepRounds: 5 });
   const ranges = foldRangesOf(rows);
   assert.ok(
     ranges.length >= 1,
@@ -214,7 +214,7 @@ test("#1012-2 连折 ⇒ 前缀块仍恰好一块，覆盖到最后一折的 to�
 
 // ─── 格 3：策略自插（fold-statistical）⇒ 那块被摘掉，只剩循环那一块 ──────────────
 test("#1012-3 策略自插的摘要块被摘掉 ⇒ 前缀块数 1、marker 块数 0", async () => {
-  const { provider, rows } = await runFold({ budgetTokens: 2600, rounds: 12, keepRounds: 1 });
+  const { provider, rows } = await runFold({ budgetTokens: 2600, rounds: 12, keepRounds: 5 });
   const ranges = foldRangesOf(rows);
   assert.ok(ranges.length >= 2, `必须真的折过至少两次，实测 ${ranges.length} 次`);
   const last = lastMainRequest(provider);
@@ -229,7 +229,7 @@ test("#1012-4 前缀碰撞：以「第 1–2 轮」开头的用户原文必须�
   const { provider, rows } = await runFold({
     budgetTokens: 2400,
     rounds: 16,
-    keepRounds: 1,
+    keepRounds: 5,
     nextUserTurn: (/** @type {any} */ payload) => {
       if (payload?.round === 9) return USER_ORIGINAL;
       if (payload?.round === 10) return HOST_FAKE;
@@ -267,7 +267,7 @@ test("#1012-5 预算压到连 CANNOT_FIT_NOTE 都装不下 ⇒ 不插块，且�
   const { provider, rows, observerErrors } = await runFold({
     budgetTokens: 40,
     rounds: 6,
-    keepRounds: 1,
+    keepRounds: 5,
   });
   assert.ok(foldRangesOf(rows).length >= 1, `必须真的折过，实测 ${foldRangesOf(rows).length} 次`);
   const records = observerErrors.filter((entry) => (
@@ -291,7 +291,7 @@ test("#1012-5 预算压到连 CANNOT_FIT_NOTE 都装不下 ⇒ 不插块，且�
 
 // ─── 格 6：pin 指向真正插入的块 ───────────────────────────────────────────────
 test("#1012-6 pin 一致：账本里的 fedSummaryText 逐字 === 这次插入的那块", async () => {
-  const { provider, rows } = await runFold({ budgetTokens: 2600, rounds: 12, keepRounds: 1 });
+  const { provider, rows } = await runFold({ budgetTokens: 2600, rounds: 12, keepRounds: 5 });
   const block = singlePrefixBlock(lastMainRequest(provider));
   assert.ok(typeof block === "string", `必须恰好一块前缀块，实测 ${countPrefixBlocks(lastMainRequest(provider))}`);
   const facts = rows
@@ -312,7 +312,7 @@ test("#1012-7 无窗口元数据 ⇒ refactor-261201-07 后仍无条件渲染：
   const { provider, rows } = await runFold({
     budgetTokens: 2600,
     rounds: 12,
-    keepRounds: 1,
+    keepRounds: 5,
     metadata: null,
   });
   assert.ok(foldRangesOf(rows).length >= 1, `无元数据也必须照旧折叠，实测 ${foldRangesOf(rows).length} 次`);
@@ -464,11 +464,11 @@ test("#1012-9 插入块改变总估算 ⇒ 定稿后 apiTokensAfter 与最终 co
     config: {
       run: { maxRounds: rounds + 6 },
       input: {},
-      folding: { context: { budgetTokens: 2600, keepRounds: 1 } },
+      folding: { context: { budgetTokens: 2600, keepRounds: 5 } },
       metadata: { modelMetadata: { contextWindowTokens: 100000, maxOutputTokens: 1024 } },
     },
     capabilities: {
-      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
+      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 5 }) },
       hooks: { onEvent: (/** @type {any} */ event) => { events.push(event); } },
     },
   });

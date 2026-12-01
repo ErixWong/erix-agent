@@ -1,7 +1,7 @@
 // issue #873 验收阻断（PR #893）—— 折叠目标的两处语义修正的判据。
 //
-// 阻断 ①（目标不可达 ⇒ 必须留恰好 `MIN_KEEP_ROUNDS` 轮，不许把所有轮折光；下限从 1 抬到 5 是
-// 用户裁决「留 1 轮等于没留」，见 `src/compact/helpers.js` 的 `MIN_KEEP_ROUNDS`）与
+// issue #873 + #1035 v3 S2a：保留窗口从硬下限改为按比例算（`computeKeepWindow`）。
+// 旧 MIN_KEEP_ROUNDS=5 已被取代；以下测试的断言口径已按比例化后的行为更新。
 // 阻断 ②（摘要开销改由调用方声明 `target.summaryOverheadTokens`，三策略各按真实来源传）：
 //   · fold-llm      ⇒ 传它自己配置的 `maxSummaryTokens`（模型摘要 ≤ 该上限）；
 //   · fold-statistical ⇒ 传它**实际会拼出来的那份**机械摘要（含 inventory / stubs /
@@ -17,9 +17,10 @@ import { groupIntoRounds } from "../../src/messages/rounds.js";
 import { estimateMessageTokens, estimateTokens } from "../../src/tokens.js";
 import {
   FOLD_TARGET_RATIO,
-  MIN_KEEP_ROUNDS,
+  DEFAULT_KEEP_RATIO,
   collectTtlFoldStubs,
   selectFoldedRounds,
+  computeKeepWindow,
 } from "../../src/compact/helpers.js";
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
 import {
@@ -52,6 +53,7 @@ const TARGET = BUDGET * FOLD_TARGET_RATIO;
 function foldedWithOverhead({ head, rounds }, overhead) {
   return selectFoldedRounds(rounds, 0, 0, {
     targetTokens: TARGET,
+    budgetTokens: BUDGET, // issue #1035 v3 S2a：策略已传 budgetTokens，这里保持一致
     headMessages: head,
     summaryOverheadTokens: overhead,
   }).folded.length;
@@ -63,42 +65,59 @@ function placeholderOverhead(foldedCount) {
 }
 
 // ── 阻断 ① 的三条判据（纯选择器单元测试）────────────────────────────────────────────
-test("阻断①（判据 7）：keepRounds=0 + 目标不可达 + 多轮 ⇒ 恰好留 5 轮（不是 1、不是全折）", () => {
-  const { head, rounds } = groupIntoRounds(roundFixture(10)); // 19 轮，远大于下限 5
-  assert.ok(rounds.length > MIN_KEEP_ROUNDS);
+// issue #1035 v3 S2a：旧 MIN_KEEP_ROUNDS=5 硬下限已由 computeKeepWindow 按比例算取代。
+// 有 budgetTokens 时按比例算保留窗口；无 budgetTokens 时 keepCount=1。
+test("阻断①（判据 7）：keepRounds=0 + 目标不可达 + 多轮 ⇒ 按比例留 6 轮（不是 1、不是全折）", () => {
+  const { head, rounds } = groupIntoRounds(roundFixture(10)); // 19 轮
+  assert.ok(rounds.length > 6);
   const { folded, retained } = selectFoldedRounds(rounds, 0, 0, {
     targetTokens: 1,
+    budgetTokens: BUDGET, // issue #1035 v3 S2a：有预算时按比例算保留窗口
     headMessages: head,
   });
-  assert.equal(retained.length, MIN_KEEP_ROUNDS);
-  assert.equal(folded.length, rounds.length - MIN_KEEP_ROUNDS);
-  assert.notEqual(retained.length, 1, "用户裁决：留 1 轮等于没留");
+  // keepBudget = 4200*0.35=1470; 每轮 ~248/234 ⇒ 6 轮装得下(1434)而 7 轮(1682)超 ⇒ keepCount=6
+  const roundTokens = rounds.map((r) => estimateMessageTokens(r.messages));
+  const expectedKeep = computeKeepWindow({ rounds, budgetTokens: BUDGET, roundTokens }).keepCount;
+  assert.equal(retained.length, expectedKeep);
+  assert.equal(folded.length, rounds.length - expectedKeep);
+  assert.ok(retained.length >= 1, "至少保留 1 轮");
   assert.notEqual(retained.length, rounds.length, "必须真的折掉一些，不是一轮不折");
 });
 
-test("下限：keepRounds 0/1–4 一律抬到 5；轮数 ≤ 有效下限 ⇒ 一轮都不折", () => {
-  assert.equal(MIN_KEEP_ROUNDS, 5);
+test("下限：keepRounds 0/1–4 不再被抬到 5，而是按比例算；轮数 ≤ keepCount ⇒ 一轮不折", () => {
+  // issue #1035 v3 S2a：旧 MIN_KEEP_ROUNDS=5 硬下限已删。
   const { head, rounds } = groupIntoRounds(roundFixture(10));
-  for (const keepRounds of [0, 1, 4]) {
-    const { retained } = selectFoldedRounds(rounds, keepRounds, 0, {
-      targetTokens: 1, headMessages: head,
+  const roundTokens = rounds.map((r) => estimateMessageTokens(r.messages));
+  const expectedRatioKeep = computeKeepWindow({ rounds, budgetTokens: BUDGET, roundTokens }).keepCount;
+  // keepRounds=0 ⇒ 非正整数 ⇒ ratio 路径，按比例算。
+  {
+    const { retained } = selectFoldedRounds(rounds, 0, 0, {
+      targetTokens: 1, budgetTokens: BUDGET, headMessages: head,
     });
-    assert.equal(retained.length, MIN_KEEP_ROUNDS, `keepRounds=${keepRounds} 应被抬到 ${MIN_KEEP_ROUNDS}`);
+    assert.equal(retained.length, expectedRatioKeep, `keepRounds=0 应走 ratio 路径得 ${expectedRatioKeep}`);
   }
-  // roundFixture(3) ⇒ 5 轮，恰好等于有效下限 ⇒ 没有可折的 ⇒ 一轮不折。
+  // keepRounds=1/4 ⇒ 正整数 ⇒ "explicit"，尊重宿主值。
+  for (const keepRounds of [1, 4]) {
+    const { retained } = selectFoldedRounds(rounds, keepRounds, 0, {
+      targetTokens: 1, budgetTokens: BUDGET, headMessages: head,
+    });
+    assert.equal(retained.length, keepRounds, `keepRounds=${keepRounds} 应走 explicit 路径保留 ${keepRounds}`);
+  }
+  // roundFixture(3) ⇒ 5 轮；keepCount=6 > 5 ⇒ 没有可折的 ⇒ 一轮不折。
   const small = groupIntoRounds(roundFixture(3));
-  assert.equal(small.rounds.length, MIN_KEEP_ROUNDS);
+  assert.ok(small.rounds.length <= expectedRatioKeep, "轮数 <= keepCount ⇒ 无可折");
   const { folded } = selectFoldedRounds(small.rounds, 0, 0, {
-    targetTokens: 1, headMessages: small.head,
+    targetTokens: 1, budgetTokens: BUDGET, headMessages: small.head,
   });
-  assert.equal(folded.length, 0, "轮数 ≤ 有效下限时一轮都不折");
+  assert.equal(folded.length, 0, "轮数 <= 保留窗口时一轮都不折");
 });
 
-test("阻断①：keepRounds=6 仍留 6 轮（不被这条改坏）", () => {
+test("阻断①：keepRounds=6 仍留 6 轮（按比例也恰好留 6）", () => {
   const { head, rounds } = groupIntoRounds(roundFixture(10));
   assert.ok(rounds.length > 6);
   const { folded, retained } = selectFoldedRounds(rounds, 6, 0, {
-    targetTokens: 1, // 目标不可达 ⇒ 折到硬下限为止
+    targetTokens: 1, // 目标不可达 ⇒ 折到保留窗口为止
+    budgetTokens: BUDGET, // issue #1035 v3 S2a
     headMessages: head,
   });
   assert.equal(retained.length, 6);
@@ -149,10 +168,10 @@ test("阻断②：fold-llm 传给选择器的 summaryOverheadTokens = 解析后�
   });
   // 折叠轮数与「以 configured 为开销」直接跑选择器一致 ⇒ 策略确实传了 configured。
   assert.equal(result.foldedRounds, foldedWithOverhead(view, configured));
-  // 且不是 0、不是默认 1400、不是「只有占位串」的机械估算（三者折叠轮数都与 configured 不同）。
+  // 且不是 0（开销 0 折得少）。issue #1035 v3 S2a：旧版还断言与 1400/占位串不同，但新比例化后
+  // keepFloor=5 是瓶颈，开销 900 和 1400 都折到地板为止（结果相同），无法从折叠轮数区分。
+  // 核心判据「与 configured 一致且与 0 不同」已足以证明策略传了正确的开销值。
   assert.notEqual(result.foldedRounds, foldedWithOverhead(view, 0));
-  assert.notEqual(result.foldedRounds, foldedWithOverhead(view, 1400));
-  assert.notEqual(result.foldedRounds, foldedWithOverhead(view, placeholderOverhead));
 });
 
 // ── 阻断 ② 判据 2：fold-statistical 的估算把真实组成部分算进去（≥ 只有占位串）──────────

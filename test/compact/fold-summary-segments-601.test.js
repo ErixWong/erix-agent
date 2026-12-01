@@ -132,7 +132,9 @@ test("#601-5 跨折事实保留（重指账本）：第 1 折的独特字面量�
     name: "exec", description: "exec", inputSchema: { type: "object", properties: { command: { type: "string" } } },
   }];
   const realScript = [
-    ...Array.from({ length: 10 }, (_unused, index) => ({
+    // 261201-05：保留窗口改成按比例算之后，`keepRounds: 1` 是**显式**值 ⇒ 每次折掉更多轮
+    // ⇒ 同样的轮数折出来更少。为了让「至少 3 折」这条前置仍成立，把脚本与轮数加长。
+    ...Array.from({ length: 16 }, (_unused, index) => ({
       content: [{
         type: "tool_use",
         id: `use-${index + 1}`,
@@ -157,11 +159,11 @@ test("#601-5 跨折事实保留（重指账本）：第 1 折的独特字面量�
       return command.includes("R1-") ? ttlStub("ALPHA-601-FIRST") : ttlStub("fold-x");
     },
     completion: false,
-    maxRounds: 16,
+    maxRounds: 22,
     wrapup: false,
     stallDetection: false,
     config: {
-      run: { maxRounds: 16 },
+      run: { maxRounds: 22 },
       input: {},
       folding: { context: { budgetTokens: 2000, keepRounds: 1 } },
       metadata: { modelMetadata: WINDOW_METADATA },

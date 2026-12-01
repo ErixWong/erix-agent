@@ -13,9 +13,17 @@ import {
 } from "./helpers.js";
 import { buildFoldNavigationRecord, summarizeFoldedPayload } from "./fold-statistical.js";
 
+/**
+ * `keepRounds` 归一：**未配置 ⇒ `undefined`**（不是 6）。
+ *
+ * 261201-05：保留窗口改成按比例算之后，「没配」与「宿主显式配了 6」是两件事——
+ * 前者应当由 `computeKeepWindow` 按 `budgetTokens × DEFAULT_KEEP_RATIO` 算出来，
+ * 后者才是宿主的显式选择。旧版把未配置归一成 6，会让默认配置被当成 explicit，
+ * 比例化等于没生效（copilot 复审 #1041 的阻断项）。
+ */
 function normalizedKeepRounds(value) {
-  if (value === undefined) return 6;
-  if (!Number.isFinite(value)) return 6;
+  if (value === undefined) return undefined;
+  if (!Number.isFinite(value)) return undefined;
   return Math.max(0, Math.floor(value));
 }
 
@@ -56,6 +64,10 @@ export function createSlidingWindowStrategy(options = {}) {
         settings.workingSetRecentRounds,
         {
           targetTokens,
+          // issue #1035 v3 S2a：完整预算传入 selectFoldedRounds 的 computeKeepWindow。
+          // 本策略传了 keepRounds，但 selectFoldedRounds 新口径下用 computeKeepWindow 结果覆盖（
+          // 走 ratio 路径）；本策略将在 S2b 删除，届时这条路径不再存在。
+          budgetTokens,
           headMessages: head,
           // 摘要开销 = `0`：`sliding-window` 不往模型输入里 prepend 摘要（`foldedSummaryText`
           // 只落账，不进 `compactedMessages`）⇒ 折叠不额外带进摘要 token（issue #873 验收阻断②）。
