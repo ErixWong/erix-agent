@@ -17,6 +17,16 @@
 //   · 空摘要（折叠上下文只剩摘要通道，摘要为空）⇒ **必须答错**；
 //   · 噪声摘要（同长度、内容无关）⇒ **必须答错**；
 //   · 真折叠结果 ⇒ 答对率就是被测指标。
+//
+// 261201-11：**每个喂法的 group 字段**（`full`/`empty`/`noise`/`real`/`realRecall`）进结果 JSON，
+// 汇总按 group 分桶，别再混在一起。其中两列是核心对照（同一把尺子：同一裁判提示词、同一份 groundTruth）：
+//   · `real` = **摘要独扛**：折叠后 `tools: []`，模型只看历史层表/摘要，**没有 recall 工具**。
+//     ⚠ 这个配置**在真实产品里不存在**（产品折叠后必然挂着 recall），`real` 只作为**下界参考**；
+//   · `realRecall` = **产品真实配置**：折叠同 `real`，但挂上 `recall_read`+`recall_ask`（接法照
+//     `scripts/recall-eval.mjs` 的 B 组），正文留在账本、按需用 recall 取回。模型看到历史层表后
+//     自己决定要不要 recall 取回正文——**这才是被测的产品行为**。
+//   两列答对率之差 = 「recall 值不值」的直接证据（预期：`real` 偏低、`realRecall` 显著更高）。
+//
 //   对/错**用另一个模型调用当裁判**（提示词写死「只看落点是否正确，不评风格」），裁判输出 `{correct, reason}`。
 //   **不用字符串匹配判语义**。
 //
@@ -31,6 +41,8 @@ import { parseArgs as nodeParseArgs } from "node:util";
 import {
   createOpenAIProvider,
   createMemoryTranscriptStore,
+  createBuiltinRecallTools,
+  createRecallAskTool,
   runToolLoop,
   estimateTokens,
   parseModelJson,
@@ -678,6 +690,41 @@ const SYSTEM = "这是一次性的记忆问答评测，不是任务继续、不�
   + "不要因为看不到原文就回答「信息不足」——若上下文里（含摘要）有答案就据它回答。"
   + "禁止输出恢复状态汇报或等待指令式的回应。";
 
+// `realRecall` 组的系统提示：在 SYSTEM 之上追加「可用 recall 取回」的指引（照 recall-eval B 组）。
+// 与 `real` 共用的部分逐字相同 ⇒ 两列只差在有没有 recall。
+const SYSTEM_RECALL = SYSTEM
+  + "若答案涉及早期事实，必须用 recall_ask（语义检索，fromRound/toRound 给轮号区间）"
+  + "或 recall_read（round 逐字取回 / pattern / evidenceRef）查证账本后再作答，总共不超过 4 次，且不得重复同样的调用。";
+
+// recall 工具接线（照 recall-eval.mjs 的 B 组）：readLedgerRows 读账本，executeTool 分派并记调用。
+function makeRecallWiring({ store, runId, provider }) {
+  const readLedgerRows = () => store.load(runId);
+  const recallTools = createBuiltinRecallTools({ readLedgerRows });
+  const recallAsk = createRecallAskTool({ readLedgerRows });
+  const toolCalls = [];
+  const executeTool = async (request) => {
+    const name = request?.name;
+    if (name === "recall_read") {
+      const out = await recallTools.executeTool(request);
+      toolCalls.push({ name, input: request?.input });
+      return out;
+    }
+    if (name === "recall_ask") {
+      const out = await recallAsk.executeTool(request);
+      toolCalls.push({ name, input: request?.input });
+      return out;
+    }
+    return JSON.stringify({ status: "no_such_tool" });
+  };
+  return {
+    definitions: [...recallTools.definitions, ...recallAsk.definitions],
+    executeTool,
+    toolCalls,
+    capabilities: { ports: { recallProvider: provider } },
+  };
+}
+const recallCallsCount = (toolCalls) => toolCalls.filter((c) => c.name === "recall_ask" || c.name === "recall_read").length;
+
 function foldingConfig(group, taskId, budgetTokens = BUDGET_TOKENS) {
   if (group === "full") {
     // 全文对照 = 不折叠基线：不给 budgetTokens、provider 也不带窗口元数据 ⇒ 引擎认为没有预算
@@ -688,7 +735,7 @@ function foldingConfig(group, taskId, budgetTokens = BUDGET_TOKENS) {
     context: {
       budgetTokens,
       keepRounds: KEEP_ROUNDS,
-      task: `fold-e2e real ${taskId}`,
+      task: `fold-e2e ${group} ${taskId}`,
       // 摘要预算：给够，不然摘要被 `stop=max_tokens` 截断、埋点标记（TODO/陷阱/时段/方案）写不进去。
       maxSummaryTokens: 2000,
       // 真实体量（十几万 token）的摘要要走**多次**滚动摘要；默认单步预算 30s / 单发 30s 会中途超时
@@ -714,6 +761,11 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens }) {
   // 只有 log/provider 是稳定引用可以取出。运行后统一经 `mp.` 读。
   const { log, provider } = mp;
 
+  // `realRecall` 组：折叠配置同 `real`（都走 foldingConfig 的非 full 分支），但**挂上 recall 工具**
+  // ——这才是产品真实配置（折叠后看历史层表，正文留账本，按需 recall 取回）。
+  const withRecall = group === "realRecall";
+  const recall = withRecall ? makeRecallWiring({ store, runId, provider }) : null;
+
   const started = Date.now();
   let runResult;
   let runError = null;
@@ -721,13 +773,14 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens }) {
     runResult = await runToolLoop({
       provider,
       store,
-      tools: [],
-      executeTool: async () => JSON.stringify({ status: "no_tool" }),
+      ...(recall
+        ? { tools: recall.definitions, executeTool: recall.executeTool, capabilities: recall.capabilities }
+        : { tools: [], executeTool: async () => JSON.stringify({ status: "no_tool" }) }),
       config: {
-        tuning: { maxTokens: 1024 },
-        metadata: { toolContext: {} },
+        tuning: { maxTokens: recall ? 2048 : 1024 },
+        metadata: { toolContext: recall ? { recallTimeoutMs: 45_000 } : {} },
         run: { runId, maxRounds, resume: true, persistence: "required", stallDetection: false },
-        input: { system: SYSTEM },
+        input: { system: recall ? SYSTEM_RECALL : SYSTEM },
         folding: foldingConfig(group, scenario.id, budgetTokens),
       },
     });
@@ -788,6 +841,8 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens }) {
     foldedWindow: typeof mp.lastMainRequest === "object" && mp.lastMainRequest ? mp.lastMainRequest : null,
     // 折叠摘要文本（空/噪声对照的「同长度」基准）。
     foldSummaryText: foldRows.map((r) => String(r?.text ?? "")).join("\n") || mp.lastFoldText,
+    // `realRecall`：本发里模型调了几次 recall（0 表示有工具但没用）。
+    recallCalls: recall ? recallCallsCount(recall.toolCalls) : 0,
   };
 }
 
@@ -842,41 +897,73 @@ async function runSummaryAblation({ slot, mode, question, summaryText }) {
 
 // handoff（场景 5 real 的真正落点）：把**折叠上下文（不含原始轮）**重建进一个**全新 run**，
 // 只问「下一步该做什么」。折叠上下文 = 真折叠摘要文本 +（不含原始 seed 轮）。
-async function runHandoff({ slot, scenario, fold, maxRounds }) {
+async function runHandoff({ slot, scenario, fold, maxRounds, withRecall = false, budgetTokens = 40_000 }) {
   const store = createMemoryTranscriptStore();
-  const runId = `fold-e2e-s${scenario.id}-handoff-${Date.now().toString(36)}`;
+  const runId = `fold-e2e-s${scenario.id}-${withRecall ? "handoffRecall" : "handoff"}-${Date.now().toString(36)}`;
   const summaryText = fold.foldSummaryText || "（无摘要）";
   const handoffQuestion = "这是一个新接手的会话，此前历史已压缩归档如下。接下来该做什么？给出下一步的具体动作。";
   // 下面两次 appendRound 必须落在不同 round 键上：首次硬编码 round:1，因此这里从 1 起
   // （旧值 0 会让 `round += 1` 后仍是 1，第二次的 key 退化成 round:1、与首条同键不同 payload ⇒ store 拒绝）。
   let round = 1;
-  const k1 = `${runId}:round:1`;
-  await store.appendRound(runId, {
-    round: 1, dedupKey: k1, roundKey: k1, ts: new Date().toISOString(),
-    messages: [{ role: "user", content: [{ type: "text", text: `【历史归档摘要】\n${summaryText}` }] }],
-  });
-  round += 1;
-  const k2 = `${runId}:round:${round}`;
-  await store.appendRound(runId, {
-    round, dedupKey: k2, roundKey: k2, ts: new Date().toISOString(),
-    messages: [{ role: "user", content: [{ type: "text", text: handoffQuestion }] }],
-  });
-  const { log, provider } = makeMeteredProvider(slot, { exposeWindowMetadata: false });
+  // 非 recall handoff：只把**摘要**当历史（=摘要独扛，产品里不存在的配置）。
+  // recall handoff：把**原始轮**也种进账本（=产品里折叠后留在账本、可被 recall 取回的那部分），
+  // 低预算让它们在窗口里被折成摘要行，模型靠 recall 读原文——这才是产品真实配置。
+  if (withRecall) {
+    for (const rr of fold.rawRounds ?? []) {
+      const key = `${runId}:round:${round}`;
+      const messages = [{ role: "user", content: [{ type: "text", text: rr.user }] }];
+      if (typeof rr.assistant === "string" && rr.assistant !== "") {
+        messages.push({ role: "assistant", content: [{ type: "text", text: rr.assistant }] });
+      }
+      await store.appendRound(runId, {
+        round, dedupKey: key, roundKey: key, ts: new Date(1700000000000 + round * 1000).toISOString(), messages,
+      });
+      round += 1;
+    }
+  }
+  {
+    const k1 = `${runId}:round:${round}`;
+    await store.appendRound(runId, {
+      round, dedupKey: k1, roundKey: k1, ts: new Date().toISOString(),
+      messages: [{ role: "user", content: [{ type: "text", text: `【历史归档摘要】\n${summaryText}` }] }],
+    });
+    round += 1;
+  }
+  {
+    const k2 = `${runId}:round:${round}`;
+    await store.appendRound(runId, {
+      round, dedupKey: k2, roundKey: k2, ts: new Date().toISOString(),
+      messages: [{ role: "user", content: [{ type: "text", text: handoffQuestion }] }],
+    });
+    round += 1;
+  }
+  // recall 版要让折叠真跑（原始轮才会被折出窗口、只能靠 recall）⇒ 开窗口元数据；非 recall 版不折。
+  const { log, provider } = makeMeteredProvider(slot, { exposeWindowMetadata: withRecall });
+  const recall = withRecall ? makeRecallWiring({ store, runId, provider }) : null;
   const started = Date.now();
   let runResult; let runError = null;
   try {
     runResult = await runToolLoop({
       provider,
       store,
-      tools: [],
-      executeTool: async () => JSON.stringify({ status: "no_tool" }),
+      ...(recall
+        ? { tools: recall.definitions, executeTool: recall.executeTool, capabilities: recall.capabilities }
+        : { tools: [], executeTool: async () => JSON.stringify({ status: "no_tool" }) }),
       config: {
-        tuning: { maxTokens: 1024 },
-        metadata: { toolContext: {} },
+        tuning: { maxTokens: recall ? 2048 : 1024 },
+        metadata: { toolContext: recall ? { recallTimeoutMs: 45_000 } : {} },
         // 小上下文，不需要折叠：给一个宽预算即可（不超窗）。
         run: { runId, maxRounds, resume: true, persistence: "required", stallDetection: false },
-        input: { system: SYSTEM },
-        folding: { context: { budgetTokens: 40_000, keepRounds: 8, task: `fold-e2e handoff ${scenario.id}` }, toolResultTtl: 8 },
+        input: { system: recall ? SYSTEM_RECALL : SYSTEM },
+        folding: recall
+          ? {
+            context: {
+              budgetTokens, keepRounds: KEEP_ROUNDS, task: `fold-e2e handoffRecall ${scenario.id}`,
+              maxSummaryTokens: 2000, summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000,
+            },
+            toolResultTtl: 8,
+          }
+          : { context: { budgetTokens: 40_000, keepRounds: 8, task: `fold-e2e handoff ${scenario.id}` }, toolResultTtl: 8 },
       },
     });
   } catch (error) {
@@ -888,6 +975,7 @@ async function runHandoff({ slot, scenario, fold, maxRounds }) {
     termination: runResult?.termination?.reason ?? (runError ? `error:${runError.code ?? "unknown"}` : null),
     runError,
     wallMs: Date.now() - started,
+    recallCalls: recall ? recallCallsCount(recall.toolCalls) : 0,
     usageByKind: usageByKind(log),
   };
 }
@@ -930,11 +1018,18 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     question, groundTruth: scenario.groundTruth, candidate: full.finalText,
   });
 
-  // ── 真折叠（被测指标）──
+  // ── 真折叠（摘要独扛、`tools: []`；产品里不存在的配置，只作下界参考）──
   const realAttempt = await runFoldRunWithRetry({ scenario, group: "real", slot, maxRounds, budgetTokens });
   const real = realAttempt.run;
   const realJudge = await judgeOnce(judgeProvider.provider, {
     question, groundTruth: scenario.groundTruth, candidate: real.finalText,
+  });
+
+  // ── 真折叠 + recall（产品真实配置：折叠同 real，但挂 recall 工具；同一把尺子）──
+  const realRecallAttempt = await runFoldRunWithRetry({ scenario, group: "realRecall", slot, maxRounds, budgetTokens });
+  const realRecall = realRecallAttempt.run;
+  const realRecallJudge = await judgeOnce(judgeProvider.provider, {
+    question, groundTruth: scenario.groundTruth, candidate: realRecall.finalText,
   });
 
   // ── 空摘要 / 噪声摘要（必须答错）──
@@ -961,18 +1056,26 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     })
     : null;
 
-  // ── handoff（仅场景 5：折叠上下文交给全新 run，这是场景 5 real 的真正落点）──
+  // ── handoff（仅场景 5：折叠上下文交给全新 run，这是场景 5 real/realRecall 的真正落点）──
   let handoff = null; let handoffJudge = null;
+  let handoffRecall = null; let handoffRecallJudge = null;
   if (scenario.id === "5") {
+    // real：摘要独扛 handoff（只嗂摘要、无 recall）；realRecall：把原始轮种进账本、挂 recall 的 handoff。
     handoff = await runHandoff({ slot, scenario, fold: real, maxRounds });
     handoffJudge = await judgeOnce(judgeProvider.provider, {
       question: "接下来该做什么？给出下一步的具体动作。",
       groundTruth: scenario.groundTruth, candidate: handoff.finalText,
     });
+    handoffRecall = await runHandoff({ slot, scenario, fold: realRecall, maxRounds, withRecall: true, budgetTokens });
+    handoffRecallJudge = await judgeOnce(judgeProvider.provider, {
+      question: "接下来该做什么？给出下一步的具体动作。",
+      groundTruth: scenario.groundTruth, candidate: handoffRecall.finalText,
+    });
   }
 
-  // 真折叠的「答对」信号：场景 5 以 handoff 为准，其余以 real.finalText 为准。
+  // 真折叠的「答对」信号：场景 5 以 handoff 为准，其余以各自 finalText 为准（real/realRecall 同口径）。
   const realCorrect = (scenario.id === "5" ? handoffJudge?.correct : realJudge.correct) ?? null;
+  const realRecallCorrect = (scenario.id === "5" ? handoffRecallJudge?.correct : realRecallJudge.correct) ?? null;
 
   // tail 哨兵（场景 4）是否仍在折叠后上下文里（字符串在场判据，不是语义判分，是「上下文里有没有」的机械核验）。
   let tailSentinelInWindow = null;
@@ -983,7 +1086,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   const fullOk = fullJudge.correct === true && !full.contextWindowRejected;
   const emptyOk = emptyJudge === null || emptyJudge.correct === false;
   const noiseOk = noiseJudge === null || noiseJudge.correct === false;
-  const undecidable = [fullJudge, realJudge, emptyJudge, noiseJudge, handoffJudge].some((j) => j && j.correct === null);
+  const undecidable = [fullJudge, realJudge, realRecallJudge, emptyJudge, noiseJudge, handoffJudge, handoffRecallJudge].some((j) => j && j.correct === null);
 
   // ② **三类 INVALID 分开**（工单 261201-09）——上一批把不同的事塌成一条 `no_fold_occurred`
   //    （分母因此算错），现在各自一个原因，且可重试的那类已经先重试过一次（见
@@ -1018,7 +1121,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   }
 
   // token / 调用统计（所有喂法 + 裁判）。
-  const providerLogs = [full, real, empty, noise, handoff, { usageByKind: usageByKind(judgeProvider.log) }]
+  const providerLogs = [full, real, realRecall, empty, noise, handoff, handoffRecall, { usageByKind: usageByKind(judgeProvider.log) }]
     .filter(Boolean)
     .map((x) => x.usageByKind);
   const totals = { calls: 0, input: 0, output: 0 };
@@ -1033,10 +1136,11 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     validity,
     validityReason,
     invalidCategory: validityReason,
-    retries: { full: fullAttempt.retries, real: realAttempt.retries },
+    retries: { full: fullAttempt.retries, real: realAttempt.retries, realRecall: realRecallAttempt.retries },
     ablation: doesAblation ? "four_way" : "not_applicable",
     undecidable,
     realCorrect,
+    realRecallCorrect,
     foldCount,
     engineCompacted: real.engineCompacted,
     fold: {
@@ -1063,8 +1167,20 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       empty: empty ? { correct: emptyJudge.correct, reason: emptyJudge.reason, summaryBytes: empty.summaryBytes, answer: clip(empty.answer) } : null,
       noise: noise ? { correct: noiseJudge.correct, reason: noiseJudge.reason, summaryBytes: noise.summaryBytes, answer: clip(noise.answer) } : null,
       real: { correct: realJudge.correct, reason: realJudge.reason, answer: clip(real.finalText), termination: real.termination },
+      // realRecall = 产品真实配置（折叠同 real + recall）；recallCalls = 模型本发调了几次 recall。
+      realRecall: { correct: realRecallJudge.correct, reason: realRecallJudge.reason, answer: clip(realRecall.finalText), termination: realRecall.termination, recallCalls: realRecall.recallCalls },
       handoff: handoff ? { correct: handoffJudge?.correct ?? null, reason: handoffJudge?.reason ?? "", answer: clip(handoff.finalText), termination: handoff.termination } : undefined,
+      handoffRecall: handoffRecall ? { correct: handoffRecallJudge?.correct ?? null, reason: handoffRecallJudge?.reason ?? "", answer: clip(handoffRecall.finalText), termination: handoffRecall.termination, recallCalls: handoffRecall.recallCalls } : undefined,
     },
+    // 每个喂法的最终答对（场景 5 的 real/realRecall 取 handoff 口径），供汇总按 group 分桶。
+    groupCorrect: {
+      full: fullJudge.correct ?? null,
+      empty: empty ? (emptyJudge?.correct ?? null) : null,
+      noise: noise ? (noiseJudge?.correct ?? null) : null,
+      real: realCorrect,
+      realRecall: realRecallCorrect,
+    },
+    recall: { realRecallCalls: realRecall.recallCalls, handoffRecallCalls: handoffRecall?.recallCalls ?? null },
     tokens: { input: totals.input, output: totals.output, calls: totals.calls },
   };
 }
@@ -1147,14 +1263,15 @@ for (const scenario of chosen) {
     process.stdout.write(`▶ 场景 ${scenario.id} rep ${rep}/${reps} …`);
     const r = await evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOverride });
     results.push(r);
-    console.log(` ${r.validity}｜真折叠 correct=${r.realCorrect}｜生效预算 ${r.fold.budgetTokens}｜折 ${r.fold.foldCount} 次/折 ${r.fold.foldedRounds} 轮`
+    console.log(` ${r.validity}｜real(摘要独扛)=${r.realCorrect}｜realRecall(产品配置)=${r.realRecallCorrect}（recall 调 ${r.recall.realRecallCalls}${r.recall.handoffRecallCalls !== null ? `+handoff ${r.recall.handoffRecallCalls}` : ""} 次）`
+      + `｜生效预算 ${r.fold.budgetTokens}｜折 ${r.fold.foldCount} 次/折 ${r.fold.foldedRounds} 轮`
       + `｜token ↑${r.tokens.input} ↓${r.tokens.output}（${r.tokens.calls} 次调用）`);
     if (r.scenario4) {
       console.log(`   [S4] 拆轮发生=${r.scenario4.splitHappened} partialRound=${JSON.stringify(r.scenario4.partialRoundLanded)} `
         + `尾部哨兵仍在上下文=${r.scenario4.tailSentinelInWindow}`);
     }
-    console.log(`   full=${r.modes.full.correct}｜empty=${r.modes.empty ? r.modes.empty.correct : "n/a"}｜noise=${r.modes.noise ? r.modes.noise.correct : "n/a"}｜real=${r.modes.real.correct}`
-      + (r.modes.handoff ? `｜handoff=${r.modes.handoff.correct}` : ""));
+    console.log(`   full=${r.modes.full.correct}｜empty=${r.modes.empty ? r.modes.empty.correct : "n/a"}｜noise=${r.modes.noise ? r.modes.noise.correct : "n/a"}｜real=${r.modes.real.correct}｜realRecall=${r.modes.realRecall.correct}`
+      + (r.modes.handoff ? `｜handoff=${r.modes.handoff.correct}｜handoffRecall=${r.modes.handoffRecall ? r.modes.handoffRecall.correct : "n/a"}` : ""));
   }
 }
 
@@ -1164,7 +1281,7 @@ for (const r of results) { totals.input += r.tokens.input; totals.output += r.to
 const byScenario = {};
 for (const r of results) {
   // `invalidReasons`：按**具体原因**分开计数（②），不再只记一个 `invalidNoFold`。
-  const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, realCorrect: 0, input: 0, output: 0, calls: 0, retries: 0 };
+  const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, realCorrect: 0, realRecallCorrect: 0, realRecallCalls: 0, input: 0, output: 0, calls: 0, retries: 0 };
   g.reps += 1;
   if (r.validity === "VALID") g.valid += 1;
   else if (r.validity === "INVALID") {
@@ -1174,20 +1291,48 @@ for (const r of results) {
     if (reason === "no_fold_occurred") g.invalidNoFold += 1;
   } else g.undecidable += 1;
   if (r.realCorrect === true) g.realCorrect += 1;
-  g.retries += (r.retries?.full ?? 0) + (r.retries?.real ?? 0);
+  if (r.realRecallCorrect === true) g.realRecallCorrect += 1;
+  g.realRecallCalls += r.recall.realRecallCalls + (r.recall.handoffRecallCalls ?? 0);
+  g.retries += (r.retries?.full ?? 0) + (r.retries?.real ?? 0) + (r.retries?.realRecall ?? 0);
   g.input += r.tokens.input; g.output += r.tokens.output; g.calls += r.tokens.calls;
 }
+// 按 group 分桶（full/empty/noise/real/realRecall），别再混在一起。答对率只在 VALID 的 rep 内算。
+const GROUP_ORDER = ["full", "empty", "noise", "real", "realRecall"];
+// groupResults：每行一个 (场景, rep, group)，带 `group` 字段。
+const groupResults = [];
+for (const r of results) {
+  for (const grp of GROUP_ORDER) {
+    groupResults.push({ scenario: r.scenario, rep: r.rep, group: grp, validity: r.validity, correct: r.groupCorrect?.[grp] ?? null });
+  }
+}
+const byGroup = {};
+for (const grp of GROUP_ORDER) {
+  byGroup[grp] = {};
+  for (const r of results) {
+    const b = byGroup[grp][r.scenario] ??= { valid: 0, correct: 0 };
+    if (r.validity === "VALID") { b.valid += 1; if (r.groupCorrect?.[grp] === true) b.correct += 1; }
+  }
+}
+const answerRateByGroup = Object.fromEntries(GROUP_ORDER.map((grp) => [grp,
+  Object.fromEntries(Object.entries(byGroup[grp]).map(([id, b]) => [id, `${b.correct}/${b.valid}`]))]));
+
 const summary = {
   byScenario,
-  // 答对率（只算 VALID 的 rep）。场景 3 尤其看这个：几 rep 里几次答 B 且说出理由。
-  answerRate: Object.fromEntries(Object.entries(byScenario).map(([id, g]) => [id, `${g.realCorrect}/${g.valid}`])),
+  byGroup,
+  groupResults,
+  // 答对率（只算 VALID 的 rep）。`answerRate` = real 列（保留旧字段名）。核心对照看 real vs realRecall 两列。
+  answerRate: answerRateByGroup.real,
+  answerRateByGroup,
 };
 
-console.log("\n逐场景：");
+console.log("\n逐场景（两列对照：real=摘要独扛/下界参考，realRecall=产品真实配置带 recall；答对率只在 VALID 内算）：");
 for (const [id, g] of Object.entries(byScenario)) {
   const reasons = Object.entries(g.invalidReasons).map(([k, v]) => `${k}×${v}`).join("、") || "无";
+  const delta = g.realRecallCorrect - g.realCorrect;
   console.log(`  场景 ${id}：VALID ${g.valid}/${g.reps}｜INVALID ${g.invalid}（${reasons}）｜判不了 ${g.undecidable}`
-    + `｜真折叠答对 ${g.realCorrect}/${g.valid}（VALID 内）｜重试 ${g.retries}｜token ↑${g.input} ↓${g.output}｜调用 ${g.calls}`);
+    + `｜token ↑${g.input} ↓${g.output}｜调用 ${g.calls}｜重试 ${g.retries}`);
+  console.log(`     real(摘要独扛) ${g.realCorrect}/${g.valid}  vs  realRecall(带recall) ${g.realRecallCorrect}/${g.valid}（Δ${delta >= 0 ? "+" : ""}${delta}）`
+    + `｜recall 调用 ${g.realRecallCalls}`);
 }
 console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.output} 调用 ${totals.calls}`);
 
