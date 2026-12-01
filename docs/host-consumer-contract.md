@@ -3906,12 +3906,18 @@ and if that last transaction alone still does not fit, it is sliced at code-poin
 and the provider reports `context_window_exceeded`. There is no degradation ladder and no second folding
 formula; the mechanical strategies and the `compaction_strategy_fallback` event are retired.
 
-**Budget-unreachable safe truncation (issue #609).** A `compaction` stat may carry
-`budgetUnreachable: "protected_message_exceeds_budget" | "cannot_fit"` when the safety layer cannot
-meet the soft `budgetTokens` target. The run continues with the best-effort messages and
-`tokensAfter` reports their estimated size; this fact does not claim that the hard model
-`contextWindowTokens` limit was exceeded. The provider remains responsible for enforcing that hard
-limit, and `compacted` keeps its existing meaning (it may be `false`).
+**Budget-unreachable reporting (issue #609, restated by issue 261201-07).** `budgetUnreachable` is
+still part of the `compaction` stat shape
+(`"protected_message_exceeds_budget" | "cannot_fit"`): `createCompactionStat()` keeps accepting it,
+the stats normalizer keeps carrying it across `state.json` round-trips, a host consumer may still read
+it, and a `state.json` written by an older engine can still contain it. What changed is the
+**producer**: the safety layer that used to truncate messages when the soft `budgetTokens` target was
+unreachable has been deleted (issue 261201-07), so the current engine **no longer emits this field**.
+When the budget stays unreachable now, round splitting is attempted first; if that also fails nothing
+is truncated — the assembled request goes out as-is and fails on its own (the provider reports
+`context_window_exceeded`), and `tokensAfter` reports its estimated size. The field never claimed that
+the hard model `contextWindowTokens` limit was exceeded; that limit is still enforced by the provider,
+and `compacted` keeps its existing meaning (it may be `false`).
 
 | Field | Present on | Contract |
 |---|---|---|

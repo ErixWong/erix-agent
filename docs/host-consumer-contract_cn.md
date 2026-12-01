@@ -3086,10 +3086,14 @@ judge 决策经 `onJudge` 交给宿主消费（CLI 把它们追加进 `judge.log
 provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二套折叠口径；机械策略与
 `compaction_strategy_fallback` 事件都已退役。
 
-**安全截断无法满足预算（issue #609）。** 安全层无法达到软目标 `budgetTokens` 时，`compaction` 统计可带
-`budgetUnreachable: "protected_message_exceeds_budget" | "cannot_fit"`。run 会用尽力而为的消息继续，
-`tokensAfter` 报告其估算大小；该事实不表示已经超出硬限制 `contextWindowTokens`。硬窗口仍由 provider
-负责执行，`compacted` 的既有含义不变（该值可以是 `false`）。
+**预算不可达的上报（issue #609，由 issue 261201-07 重写口径）。** `budgetUnreachable` 仍是
+`compaction` 统计形状上的一部分（`"protected_message_exceeds_budget" | "cannot_fit"`）：
+`createCompactionStat()` 仍接受它、归一化层仍把它穿过 `state.json` 的往回读，宿主消费者仍可读它，
+旧引擎写下的 `state.json` 里也可能带着它。变的是**生产者**：那个「软目标 `budgetTokens` 达不到就
+截断消息」的安全层已被删掉（issue 261201-07），所以**当前引擎不再产生这个字段**。今天预算仍然
+装不下时，引擎先试**拆轮**；连拆也拆不动时就**什么都不裁**——装配好的请求原样发出去、自己失败
+（provider 报 `context_window_exceeded`），`tokensAfter` 报它的估算大小。这个字段从未声称已超出硬限制
+`contextWindowTokens`；硬窗口仍由 provider 执行，`compacted` 的既有含义不变（该值可以是 `false`）。
 
 | 字段 | 出现在 | 契约 |
 |---|---|---|
