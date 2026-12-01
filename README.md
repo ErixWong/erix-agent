@@ -742,14 +742,19 @@ decide whether to consume the result.
   visible through `onUsage`). When `budgetTokens` is absent, the loop derives it from
   `contextWindowTokens` and `maxOutputTokens` found in `modelConfig`,
   `modelMetadata`, `model`, `provider`, or `context`. When a strategy is active,
-  compaction folds the **oldest** rounds first until its local estimate (including
-  the fold-summary overhead) falls to 65% of `budgetTokens` or below (issue #873);
-  `keepRounds` (default 6) is a **retention floor** whose **minimum effective value is
-  5** (`MIN_KEEP_ROUNDS`, issue #873 — keeping one round is the same as keeping none) — the most recent
-  `max(keepRounds, 5)` rounds are never folded, so `keepRounds: 0` folds as if 5 rather than folding
-  everything — and it is not the fold target. When there are no more rounds than the effective floor,
-  nothing is folded and the enforce-size safety layer takes over. When `budgetTokens` is absent, it
-  folds to keep `keepRounds` rounds (unchanged legacy behavior). A task brief takes
+  compaction folds the **oldest** rounds first until the **retained original rounds** fall to
+  `keepRatio` (default **0.5**, host-tunable via `context.keepRatio`) × `budgetTokens` or below
+  (issue 261201-06; the former 65% stop-line `FOLD_TARGET_RATIO` and the `MIN_KEEP_ROUNDS` floor of 5
+  are both retired — one formula, `keepBudget = keepRatio × budgetTokens`, shared by the LLM strategy
+  and the mechanical ones alike). A floor condition refuses to stop while the total (retained rounds
+  plus the fold-summary overhead) would still exceed `budgetTokens`, so a fold never silently drops
+  below the budget. An invalid `keepRatio` (≤ 0, > 1, `NaN`, non-finite, non-number) is rejected at
+  startup with `invalid_keep_ratio` — never clamped. `keepRounds` is a **retention floor** (the most
+  recent `keepRounds` rounds are never folded) that **wins over `keepRatio`**, and it is not the fold
+  target; it is now **opt-in** — the engine no longer injects a default `6`, so an unconfigured host
+  gets the ratio path. When there are no more rounds than the floor, nothing is folded and the
+  enforce-size safety layer takes over. When `budgetTokens` is absent, it folds to keep `keepRounds`
+  rounds (unchanged legacy behavior). A task brief takes
   precedence
   in this order: explicit `task`, `context.task`, then the last user message
   in the entry transcript.

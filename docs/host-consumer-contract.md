@@ -3193,29 +3193,37 @@ What a host can observe, and what it must not conclude:
   not the model acted on the notice. The engine cannot make the model verify anything — so a host whose
   tools have side effects should still make those calls idempotent on its own side (a key, a lock, a
   dedupe table). See the upgrade guide's “what did not change” section.
-- **It is normally not folded away.** The notice is the newest round, so both the default `keepRounds` (6)
-  and an aggressive `keepRounds: 0` keep it unfolded: under budget-relative folding `keepRounds` is a
-  **retention floor whose minimum effective value is 5** (`MIN_KEEP_ROUNDS`, issue #873 — keeping one round
-  is the same as keeping none), so `keepRounds: 0` (or 1–4) folds as if it were 5, and the newest round stays
-  in the retained window rather than being folded into the summary.
+- **It is normally not folded away.** The notice is the newest round, and budget-relative folding always
+  retains at least one round (the newest round is never split — see `computeKeepWindow`, issue 261201-06),
+  so it stays in the retained window rather than being folded into the summary.
+  **Folding depth is set by a single budget-relative knob — `keepRatio` (issue 261201-06).** `k`
+  (`config.folding.context.keepRatio`, **default 0.5**, host-tunable) is the fraction of the **available
+  budget `B`** that the **retained original rounds** may occupy after a fold; `B` is the context window
+  **minus a safety margin of `max(2000, 10% of the window)`**. `selectFoldedRounds` (`src/compact/helpers.js`)
+  folds the **oldest** rounds first and stops on two conditions: the main one is that the retained original
+  rounds are at or below `k × B`; a floor condition then refuses to stop while the **total** (retained rounds
+  plus the fold-summary overhead) would still exceed `budgetTokens` — so a fold never silently drops below the
+  budget, and an oversized newest round is left to the round-internal slicing / enforce-size safety layer
+  rather than being dropped. An **invalid `keepRatio`** (≤ 0, > 1, `NaN`, non-finite, or a non-number) is
+  rejected **at startup** with a `KitError` whose `code` is `invalid_keep_ratio` and `retryable: false` — it is
+  never clamped and never silently falls back to the default (whoever supplies the parameter owns it). The
+  former `FOLD_TARGET_RATIO` (0.65) stop-line constant and the `MIN_KEEP_ROUNDS` (5) hard floor are both
+  retired: there is now one formula (`keepBudget = k × B`), shared by the LLM strategy and the two mechanical
+  strategies alike.
+  **`keepRounds` is now opt-in (issue 261201-06).** When the host does **not** set `folding.context.keepRounds`,
+  the engine **does not inject a default** (the old hardcoded `?? 6` forced every strategy down the
+  `"explicit"` path and the ratio path was unreachable); the strategy then uses `keepRatio`. When the host
+  **does** set it, `keepRounds` is a **retention floor** — the most recent `keepRounds` rounds are never folded —
+  and it **wins over `keepRatio`** (a host that counts rounds gets rounds). The engine still tightens an
+  explicitly-configured `keepRounds` to at most 2 when context exceeds twice the budget.
   **The declared overhead is a *synchronous* upper bound, and it is deliberately conservative (issue #895).**
-  The selector has to know the summary cost **before** the summary exists, so it can only use what is
-  computable synchronously: TTL-collected stubs and a literal `recoveryHint`. The production path then runs the
-  async resolvers — `resolveFoldStubs` (which calls the host's `stubFor`) and `resolveFoldRecoveryHint` (which
-  resolves the function form) — so when a host supplies **either**, the real summary is **larger** than the
-  declared bound. The selector therefore stops folding slightly earlier than the exact 0.65 target, and the fold
-  lands **above** it. That direction is safe (nothing is dropped; the next round folds again) and it is the
-  accepted boundary, not an oversight: the alternative — a two-pass fold that re-measures after the fact — buys
-  accuracy at the price of a second selection loop for a case that only shows up with those two hooks.
-  **Folding depth is budget-relative, not round-count relative (issue #873):** `selectFoldedRounds`
-  (`src/compact/helpers.js`) folds the **oldest** rounds first and stops as soon as the local estimate
-  (including the fold-summary overhead) is at or below `FOLD_TARGET_RATIO` (0.65) of `budgetTokens`; the
-  working-set floor and the progress guarantee may override that. `keepRounds` is a **retention floor** (the
-  most recent `max(keepRounds, MIN_KEEP_ROUNDS)` rounds are never folded), **not** a "fold until only N rounds
-  remain" target. When there are no more rounds than the effective floor, nothing is folded and the
-  enforce-size safety layer takes over. Only when there is no positive finite target (`targetTokens`
-  absent, zero, negative or non-finite) does folding fall back to the retention count (the unchanged
-  legacy behavior), where `keepRounds: 0` still folds to zero.
+  The selector must know the summary cost **before** the summary exists, so it only uses what is computable
+  synchronously: TTL-collected stubs and a literal `recoveryHint`. When a host supplies the async
+  `stubFor` / function-form `recoveryHint`, the real summary is larger than the declared bound, so the
+  selector stops slightly **above** `k × B`. That direction is safe (nothing is dropped; the next round folds
+  again) and is the accepted boundary, not an oversight.
+  **Legacy fallback (unchanged):** when there is no positive finite budget (`budgetTokens` absent, zero,
+  negative or non-finite), folding falls back to the retention count, where `keepRounds: 0` still folds to zero.
 
 ### Same-key payload conflicts (issue #326)
 
