@@ -51,25 +51,35 @@ test("① recall 工具的名字与引擎实侧一致（模型看到的就是这
   }
 });
 
-test("① 共用折叠：直接重放 real 的窗口（摘要那一条是复制的），并核验纯度", () => {
-  assert.match(SCRIPT, /windowReplay/, "realRecall 必须走窗口复制重放（不是各自重折）");
-  assert.match(SCRIPT, /shared_with_real\(window_copy\)/, "foldSource 必须标明窗口复制");
-  assert.match(SCRIPT, /replayNewFoldCalls/, "必须记录重放组新调了几次摘要器");
-  assert.match(SCRIPT, /historyBlockIdentical/, "必须核验两组历史层逐字相同");
-  assert.match(SCRIPT, /windowIdenticalIgnoringResumeNote/, "必须核验剔除恢复告示后整窗口逐字相同");
-  // 快照基准必须是**第一次** main 请求（带工具的组调了 recall 后还有第二轮，多的
-  // tool_use/tool_result 不是窗口差异）；两组指纹必须逐字哈希相等。
-  assert.match(SCRIPT, /get firstMainRequest\(\)/, "计量层必须留第一次 main 请求");
-  assert.match(SCRIPT, /foldedWindow:[^\n]*firstMainRequest/, "快照（`foldedWindow`）必须取第一次 main 请求");
-  assert.match(SCRIPT, /function windowSnapshotFingerprint\(/, "必须有窗口指纹函数");
-  assert.match(SCRIPT, /snapshotShaReal/, "必须落账两组快照的 sha");
-  assert.match(SCRIPT, /snapshotIdentical/, "必须断言两组快照 sha 相等");
-  assert.match(SCRIPT, /snapshot_diverged/, "快照不等 ⇒ INVALID（不硬跑）");
-  assert.match(SCRIPT, /RESUME_NOTE_PREFIX\s*=\s*"【恢复运行】"/, "引擎恢复告示的前缀要写在一处（重放前剔掉）");
-  assert.match(SCRIPT, /replay_refolded/, "重放又折了一次 ⇒ INVALID");
-  assert.match(SCRIPT, /history_block_diverged/, "历史层与 real 不一致 ⇒ INVALID");
-  assert.match(SCRIPT, /window_diverged/, "窗口逐字不相同 ⇒ INVALID");
-  assert.match(SCRIPT, /config_not_single_variable/, "两组配置除 tools 外有差异 ⇒ INVALID");
+test("① 冻结 payload + 本地小循环：real/realRecall 第一个请求体除 tools 外 JSON 逐字相等", () => {
+  // 根因：以前 realRecall 走 runToolLoop（窗口重放）⇒ 会重建消息/重算配置/翻元数据开关。
+  // 现在提问阶段绕开 runToolLoop：两组都在 real 种子的冻结 body 上直接调 provider，只换 tools。
+  // realRecall 不再经 runFoldRunWithRetry（那条路径会走 runToolLoop）；runFoldRun 里的 windowReplay
+  // 分支已无人传入（死代码），不影响——只看 realRecall 的实际来路。
+  assert.doesNotMatch(SCRIPT, /realRecall\s*=\s*await runFoldRunWithRetry/, "realRecall 不再经 runFoldRun/runToolLoop");
+  assert.match(SCRIPT, /function runFrozenQuestion/, "提问走本地小循环 runFrozenQuestion");
+  assert.match(SCRIPT, /realRecall = await runFrozenQuestion/, "realRecall 由 runFrozenQuestion 产生");
+  assert.match(SCRIPT, /realAsk = await runFrozenQuestion/, "real 也由 runFrozenQuestion 产生（同一口径）");
+  assert.match(SCRIPT, /delete bodyBase\.tools/, "从冻结 body 剔 tools 后按组重挂 ⇒ 除 tools 外同一展开");
+  assert.match(SCRIPT, /exposeWindowMetadata:\s*true/, "两组 provider 同一个元数据开关（true）");
+  // ★ 主断言：除 tools 外第一个请求体 JSON.stringify 逐字相等；不等 ⇒ BLOCKED（非 sha 近似）。
+  assert.match(SCRIPT, /requestBodyIdenticalIgnoringTools/, "主断言字段存在");
+  assert.match(SCRIPT, /JSON\.stringify\(stripToolsFromBody/, "用 JSON.stringify 直接比（非 sha 近似）");
+  assert.match(SCRIPT, /!requestBodyIdenticalIgnoringTools \? "config_not_single_variable"/, "不等 ⇒ config_not_single_variable");
+  assert.match(SCRIPT, /frozenMessageCount/, "打印冻结消息条数");
+  assert.match(SCRIPT, /frozenHasResumeNote/, "打印含不含恢复告示（应含）");
+  assert.match(SCRIPT, /get firstMainBody\(\)/, "计量层记录完整首请求 body");
+  assert.match(SCRIPT, /firstMainBody:\s*mp\.firstMainBody/, "runFoldRun 把 firstMainBody 带回做冻结源");
+  // 辅助核验（快照/历史层/窗口）与发散原因仍在（非唯一判据，但保留）。
+  assert.match(SCRIPT, /get firstMainRequest\(\)/, "快照基准取第一次 main 请求");
+  assert.match(SCRIPT, /function windowSnapshotFingerprint\(/, "快照指纹函数存在");
+  assert.match(SCRIPT, /snapshotShaReal/, "记录两组快照 sha");
+  assert.match(SCRIPT, /snapshotIdentical/, "比对两组快照是否同一份");
+  assert.match(SCRIPT, /RESUME_NOTE_PREFIX\s*=\s*"【恢复运行】"/, "恢复告示前缀常量");
+  assert.match(SCRIPT, /replay_refolded/, "本地循环又折了 ⇒ INVALID");
+  assert.match(SCRIPT, /history_block_diverged/, "历史层发散 ⇒ INVALID");
+  assert.match(SCRIPT, /window_diverged/, "窗口发散 ⇒ INVALID");
+  assert.match(SCRIPT, /config_not_single_variable/, "除 tools 外有差异 ⇒ INVALID");
 });
 
 test("② 有效性检查对称：所有组过同一套，命中任一条整个 rep INVALID", () => {
@@ -110,7 +120,12 @@ test("④ S4 的 VALID 必须同时要求「真拆了轮」+ 尾部哨兵仍在�
   assert.match(SCRIPT, /split_tail_sentinel_lost/, "拆了轮但尾部哨兵丢了 ⇒ INVALID");
   assert.match(SCRIPT, /splitEvidence\.splitHappened\s*&&\s*tailSentinelInWindow/, "两条必须同时成立才 VALID");
   assert.match(ALL_SCENARIOS, /partialRound/, "拆轮证据取的是 fold 行的 partialRound");
-  assert.match(ALL_SCENARIOS, /tokensSaved/, "或拆轮层 tokensSaved > 0（`{triggered, tokensSaved}` 口径）");
+  assert.match(SCRIPT, /splitEvidence\.splitHappened\s*=\s*splitEvidence\.partialRoundLanded\.length\s*>\s*0/, "拆轮判据只认 partialRoundLanded 直接证据");
+  assert.doesNotMatch(SCRIPT, /splitEvidence\.splitHappened\s*=[^\n]*tokensSaved/, "tokensSaved 不得进拆轮判据（普通折叠也省token，不能证明拆轮）");
+  assert.match(ALL_SCENARIOS, /tokensSaved/, "tokensSaved 仍作为旁证记录（但仅记录、非判据）");
+  assert.match(SCRIPT, /splitEvidence\.splitEvidenceUnavailable\s*=/, "拆轮直接证据可用性被显式追踪");
+  assert.match(SCRIPT, /splitEvidence\.splitEvidenceUnavailable\)\s*\{[\s\S]{0,120}?validity\s*=\s*"UNDECIDABLE"/, "拆轮证据不可得 ⇒ UNDECIDABLE（不拿代理指标判 VALID）");
+  assert.match(SCRIPT, /validityReason\s*=\s*"split_round_evidence_unavailable"/, "证据不可得的原因名");
 });
 
 test("⑤ 裁判：判两次、不一致记 UNDECIDABLE、关键数值错一个字符就是错", () => {

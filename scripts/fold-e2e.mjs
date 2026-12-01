@@ -152,10 +152,18 @@ function foldedByStats(stats) {
     .some((id) => (st?.layers?.[id]?.triggered ?? 0) > 0));
 }
 
+// JSON 深拷贝（冻结 payload 用：请求体全为 JSON-safe，round-trip 即逐字保留结构且确定性）。
+function deepCloneJson(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
 function makeMeteredProvider(slot, { exposeWindowMetadata = true } = {}) {
   const log = [];
   let lastMainRequest = null; // 折叠后模型真正看到的上下文（system + messages）
   let firstMainRequest = null; // ① 快照基准：回答那个问题的那一次（工具往返前的原文）
+  // ① 冻结 payload：第一次 main 请求的**完整 body**（system/messages/maxTokens/元数据/tools 全含），
+  // 在调用 base.chat **之前**深拷贝存下（之后 provider 可能就地改这个引用）。`real` 拿它做冻结源。
+  let firstMainBody = null;
   let lastFoldText = ""; // 摘要器**最后一次**调用的输出正文 = 引擎真生成的那份摘要（噪声对照的「同长度」基准）
   const base = createOpenAIProvider({
     endpoint: slot.endpoint,
@@ -172,6 +180,7 @@ function makeMeteredProvider(slot, { exposeWindowMetadata = true } = {}) {
     log,
     get lastMainRequest() { return lastMainRequest; },
     get firstMainRequest() { return firstMainRequest; },
+    get firstMainBody() { return firstMainBody; },
     get lastFoldText() { return lastFoldText; },
     provider: {
       ...base,
@@ -191,6 +200,7 @@ function makeMeteredProvider(slot, { exposeWindowMetadata = true } = {}) {
           // （实测：real 6 条 vs recall 8 条 ⇒ `window_diverged` 假阳性）。
           if (firstMainRequest === null) {
             firstMainRequest = { system: request?.system, messages: request?.messages };
+            firstMainBody = deepCloneJson(request ?? null);
           }
           lastMainRequest = { system: request?.system, messages: request?.messages };
         }
@@ -1199,6 +1209,8 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens, wind
     // 折叠后模型真正看到的上下文（handoff 与 tail 哨兵检查用）。① 取**第一次** main 请求
     // = 「折叠完、提问前」那一刻的快照（工具往返不进来）。
     foldedWindow: typeof mp.firstMainRequest === "object" && mp.firstMainRequest ? mp.firstMainRequest : null,
+    // ① 冻结 payload 源：real 第一次 main 请求的**完整 body**（除 tools 外两组逐字共用的那份）。
+    firstMainBody: mp.firstMainBody ?? null,
     // ① 快照指纹（排除引擎自己插的恢复告示后逐字哈希）；两组相等才叫“同一份上下文”。
     snapshotFingerprint: windowSnapshotFingerprint(
       typeof mp.firstMainRequest === "object" ? mp.firstMainRequest : null,
@@ -1275,12 +1287,16 @@ async function runWindowAblation({ slot, mode, window, maxTokens = GEN_MAX_TOKEN
   const base = { mode, maxTokens, blockFound: hit.index >= 0, windowMessages: Array.isArray(window?.messages) ? window.messages.length : 0 };
   if (hit.index < 0) {
     // 窗口里没有历史层 ⇒ 这次根本没有「摘要那一段」可换，该组不能计入分母。
-    return { ...base, summaryBytes: 0, answer: "", error: { message: "窗口里没有 HISTORY_BLOCK_PREFIX 那一条，无法做摘要替换" }, wallMs: 0, usageByKind: usageByKind(log) };
+    return { ...base, foldSource: "window_ablation(real.foldedWindow)", ablationDiffOnlyHistory: false,
+      summaryBytes: 0, answer: "", error: { message: "窗口里没有 HISTORY_BLOCK_PREFIX 那一条，无法做摘要替换" }, wallMs: 0, usageByKind: usageByKind(log) };
   }
   const originalBytes = Buffer.byteLength(hit.text, "utf8");
   const body = mode === "empty" ? "（归档为空）" : noiseOfLength(Buffer.byteLength(hit.text, "utf8") - Buffer.byteLength(`${HISTORY_BLOCK_PREFIX}\n`, "utf8"));
   const blockText = mode === "empty" ? `${HISTORY_BLOCK_PREFIX}\n（归档为空）` : `${HISTORY_BLOCK_PREFIX}\n${body}`;
   const { messages } = replaceHistoryBlock(window, blockText);
+  // ② 消融只换历史层那一条（复审认可的做法）：逐字核验除历史层索引外每一条与原文相等、总条数不变。
+  const ablationDiffOnlyHistory = messages.length === (window?.messages?.length ?? -1)
+    && messages.every((m, i) => i === hit.index || JSON.stringify(m) === JSON.stringify(window.messages[i]));
   const started = Date.now();
   let answer = "";
   let error = null;
@@ -1292,6 +1308,8 @@ async function runWindowAblation({ slot, mode, window, maxTokens = GEN_MAX_TOKEN
   }
   return {
     ...base,
+    foldSource: "window_ablation(real.foldedWindow)",
+    ablationDiffOnlyHistory,
     // 只记“被换那一段”的长度（历史层整条的字节数），与真摘要同尺。
     summaryBytes: originalBytes,
     systemFingerprint: systemFingerprint(window.system),
@@ -1497,59 +1515,169 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   // ① 这一跑是**整个 rep 里唯一一次真折叠**：它的账本后面递给 `realRecall` 与两个消融组。
   const realAttempt = await runFoldRunWithRetry({ scenario, group: "real", slot, maxRounds, budgetTokens });
   const real = realAttempt.run;
-  const realJudge = await judgeAnswer(judgeProvider.provider, {
-    question, groundTruth: scenario.groundTruth, candidate: real.finalText,
-  });
 
-  // ── ① 真折叠 + recall：**不重新折叠**，在 `real` 真发出去的那份窗口上只多挂 2 个工具 ──
-  // 为什么不是「重放折叠账本」：实测（261210 冒烟 S2）那样仍会重跑滚动摘要（12 次 fold 调用、
-  // 历史层 596B vs 807B）⇒ 摘要文本仍是第二个变量。现在把窗口逐条当材料，摘要那一条是
-  // **复制**过去的（构造上逐字相同）。recall 读的账本另建一个 store，装 `real` 的原始轮记录
-  // ⇒ `recall_read(round=N)` 的轮号与历史层里写的 `第 a–b 轮` 对得上（产品形状：recall 读账本）。
+  // ── ① 冻结 payload + 本地小循环（工单 261201-11 复审：提问不再经 `runToolLoop`）──
+  // 根因：只要经过 `runToolLoop`，它就会重建消息、重算配置、翻元数据开关 ⇒ 不是单变量。
+  // 唯一干净的做法是绕开它：`real` 那一跑只用来**触发压缩**（本 rep 唯一一次真折叠），
+  // 提问阶段两组都在 `real` 第一次 main 请求【provider 实际收到的那份 body】上直接调 provider，
+  // 唯一差异是 `tools`。`real` 无工具 ⇒ 一次即自然终止；`realRecall` 返回 tool_use 才进本地小循环。
+  // recall 读的账本：`real` 的原始轮记录（产品形状：折叠后原文留账本，recall 读回）。
   const ledgerStore = createMemoryTranscriptStore();
   for (const rec of real.roundRecordsForReplay ?? []) await ledgerStore.appendRound(real.runId, rec);
-  const realRecallAttempt = await runFoldRunWithRetry({
-    scenario, group: "realRecall", slot, maxRounds, budgetTokens,
-    windowReplay: {
-      runId: real.runId,
-      window: real.foldedWindow,
-      ledgerStore,
-      rawRounds: real.rawRounds,
-    },
+  // 冻结源：real 第一次 main 请求的**完整 body** 深拷贝（system/messages/maxTokens/元数据/恢复告示全含，
+  // 一条不剔）。两组各自从它派生、只换 `tools`。
+  const frozenBody = real.firstMainBody ? deepCloneJson(real.firstMainBody) : null;
+  const frozenMessages = frozenBody?.messages ?? [];
+
+  // 本地小循环：在冻结窗口上直接调 provider；返回 tool_use 就地执行 recall 并追加 tool_result，
+  // 最多 4 轮；`tools` 为空（`real`）时模型无工具可调 ⇒ 一次即终止。可自愈的调用错误重试一次。
+  async function runFrozenQuestion({ group }) {
+    const withTools = group === "realRecall";
+    const mp = makeMeteredProvider(slot, {
+      // 两组同一个元数据开关（复审点 2：以前 `realRecall` 走重放被翻成 false ⇒ 多出一个变量）。
+      // 取 `real` 种子的取值 = true。
+      exposeWindowMetadata: true,
+    });
+    const provider = mp.provider;
+    const recall = withTools
+      ? makeRecallWiring({ store: ledgerStore, runId: real.runId, provider })
+      : null;
+    const tools = recall ? recall.definitions : [];
+    // 从冻结 body 派生：先剔掉 `tools`（real 种子发的是 `tools: []`），再按组挂上工具 ⇒
+    // `tools` 之外的一切逐字相同（同一个对象展开，键序一致）。
+    const bodyBase = { ...(frozenBody ?? {}) };
+    delete bodyBase.tools;
+    const cfg = groupRequestConfig(group);
+    const MAX_TOOL_ROUNDS = 4;
+    let answerText = "";
+    let error = null;
+    let termination = null;
+    // 整个小循环的可自愈重试（不含「窗口被拒」）。
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      answerText = ""; error = null; termination = null;
+      if (recall) recall.toolCalls.length = 0;
+      const msgs = deepCloneJson(frozenMessages);
+      let broke = false;
+      for (let round = 0; round <= MAX_TOOL_ROUNDS && !broke; round += 1) {
+        let response;
+        try {
+          response = await provider.chat({ ...bodyBase, messages: msgs, tools });
+        } catch (err) {
+          error = { message: String(err?.message ?? err), code: err?.code ?? null };
+          termination = `error:${error.code ?? "unknown"}`;
+          broke = true;
+          break;
+        }
+        const blocks = Array.isArray(response?.content) ? response.content : [];
+        const texts = blocks.filter((b) => b?.type === "text").map((b) => b.text);
+        if (texts.length > 0) answerText = texts.join("\n");
+        const uses = blocks.filter((b) => b?.type === "tool_use");
+        if (uses.length === 0) { termination = response?.stopReason ?? "end_turn"; broke = true; break; }
+        if (round === MAX_TOOL_ROUNDS) { termination = "max_tool_rounds"; broke = true; break; }
+        msgs.push({ role: "assistant", content: deepCloneJson(blocks) });
+        const results = [];
+        for (const u of uses) {
+          const out = await recall.executeTool({
+            id: u.id, name: u.name, input: u.input,
+            context: { recallProvider: provider },
+          });
+          results.push({ type: "tool_result", tool_use_id: u.id, content: String(out ?? "") });
+        }
+        msgs.push({ role: "user", content: results });
+      }
+      // 只在「调用出错且不像窗口被拒」时重试一次；否则收工。
+      const transient = error !== null && !errorLooksLikeWindowRejection(error.message);
+      if (!transient || attempt === 1) break;
+    }
+    return {
+      group,
+      finalText: answerText,
+      // 计量回看：这一组第一个 main 请求【实际发给 provider 的 body】（除 tools 外逐字比对基准）。
+      firstMainBody: mp.firstMainBody ?? null,
+      // 冻结窗口 = 小循环实际发出的 messages（第一轮 = 冻结原文，工具轮只在其后追加）。
+      foldedWindow: { system: frozenBody?.system, messages: deepCloneJson(frozenMessages) },
+      // 本地小循环不跑摘要器 ⇒ 这必须是 0；历史层就是冻结里那一条（与 `real` 逐字同）。
+      replayNewFoldCalls: mp.log.filter((e) => e.kind === "fold").length,
+      historyBlockText: historyBlockOfWindow({ messages: frozenMessages }),
+      blockFound: historyBlockOfWindow({ messages: frozenMessages }) !== "",
+      snapshotFingerprint: windowSnapshotFingerprint({ messages: frozenMessages }),
+      contextWindowRejected: error !== null && errorLooksLikeWindowRejection(error.message),
+      runError: null,
+      foldEvents: [],
+      foldCalls: [],
+      foldTokensSaved: 0,
+      engineCompacted: false,
+      recallCalls: recall ? recallCallsCount(recall.toolCalls) : 0,
+      requestConfig: {
+        maxTokens: cfg.maxTokens,
+        systemBytes: Buffer.byteLength(cfg.system, "utf8"),
+        systemFingerprint: systemFingerprint(cfg.system),
+        toolContext: cfg.toolContext,
+        tools: cfg.toolsLabel,
+        toolsCount: recall ? RECALL_TOOL_NAMES.length : 0,
+        // 冻结窗口不重折 ⇒ folding.task 与 `real` 逐字同（一个标签，不是两套）。
+        foldingTask: foldTaskName("real", scenario.id),
+        foldSource: "frozen_payload(shared_with_real)",
+      },
+      usageByKind: usageByKind(mp.log),
+      wallMs: 0,
+      error,
+      termination,
+      retries: error === null ? 0 : 1,
+    };
+  }
+
+  const realAsk = await runFrozenQuestion({ group: "real" });
+  const realRecall = await runFrozenQuestion({ group: "realRecall" });
+  // 裁判判的是**本地小循环**的答案（不是种子的 runToolLoop 答案），两组同一口径。
+  const realJudge = await judgeAnswer(judgeProvider.provider, {
+    question, groundTruth: scenario.groundTruth, candidate: realAsk.finalText,
   });
-  const realRecall = realRecallAttempt.run;
   const realRecallJudge = await judgeAnswer(judgeProvider.provider, {
     question, groundTruth: scenario.groundTruth, candidate: realRecall.finalText,
   });
-  // ① 共用折叠的纯度核验：重放不该再调摘要器，且窗口里的历史层必须与 `real` 逐字相同；
-  // 两者任一不过 ⇒ 该 rep `INVALID`（不让「又折了一次、摘要写得不一样」藏在答对率后面）。
+
+  // ① 单变量的**硬断言**（不再是「排除恢复告示的 sha」这种近似）：两组实际发出的
+  //    第一个请求体，除 `tools` 外的所有字段 `JSON.stringify` 逐字相等。
+  const stripToolsFromBody = (b) => { const c = { ...(b ?? {}) }; delete c.tools; return c; };
+  const firstRealBody = realAsk.firstMainBody;
+  const firstRecallBody = realRecall.firstMainBody;
+  const requestBodyIdenticalIgnoringTools = firstRealBody != null && firstRecallBody != null
+    && JSON.stringify(stripToolsFromBody(firstRealBody)) === JSON.stringify(stripToolsFromBody(firstRecallBody));
+  // 辅助核验（都取两组**第一个请求**的 messages：工具往返只在其后追加，不进比较）。
+  const firstRealWin = { messages: firstRealBody?.messages ?? [] };
+  const firstRecallWin = { messages: firstRecallBody?.messages ?? [] };
   const sharedFold = {
-    foldSource: "shared_with_real(window_copy)",
-    // ① 两组快照的 sha 前缀（排除恢复告示）：相等才是“同一份上下文”。冒烟必须打印这一对。
-    snapshotShaReal: real.snapshotFingerprint ?? null,
-    snapshotShaRecall: realRecall.snapshotFingerprint ?? null,
-    snapshotIdentical: (real.snapshotFingerprint ?? null) !== null
-      && real.snapshotFingerprint === realRecall.snapshotFingerprint,
-    windowMessagesReal: (real.foldedWindow?.messages ?? []).length,
-    windowMessagesRecall: (realRecall.foldedWindow?.messages ?? []).length,
-    // 重放时从窗口里剔掉的引擎恢复告示条数（两条告示文案里的轮数不同，比之前剔掉）。
-    resumeNotesStripped: realRecall.replayStripResumeNotes ?? null,
-    replayNewFoldCalls: realRecall.replayNewFoldCalls ?? null,
-    historyBlockBytesReal: Buffer.byteLength(real.historyBlockText ?? "", "utf8"),
-    historyBlockBytesRecall: Buffer.byteLength(realRecall.historyBlockText ?? "", "utf8"),
-    historyBlockIdentical: (real.historyBlockText ?? "") !== ""
-      && (real.historyBlockText ?? "") === (realRecall.historyBlockText ?? ""),
-    // 硬核验：剔除引擎自己插的恢复告示后，两组窗口**逐字相同**（同上下文对照的根据）。
-    windowIdenticalIgnoringResumeNote: sameWindowIgnoringResumeNote(
-      real.foldedWindow, realRecall.foldedWindow,
-    ),
-    // 两组除 `tools` 外逐项相同（取自己记录的 `requestConfig` 逐项比，不是比注释）。
-    onlyDiffIsTools: real.requestConfig != null && realRecall.requestConfig != null
-      && real.requestConfig.maxTokens === realRecall.requestConfig.maxTokens
-      && real.requestConfig.systemFingerprint === realRecall.requestConfig.systemFingerprint
-      && JSON.stringify(real.requestConfig.toolContext) === JSON.stringify(realRecall.requestConfig.toolContext)
-      && real.requestConfig.foldingTask === realRecall.requestConfig.foldingTask
-      && real.requestConfig.toolsCount === 0 && realRecall.requestConfig.toolsCount === 2,
+    foldSource: "frozen_payload(shared_with_real)",
+    // 冻结概览（冒烟必打印）：消息条数 / 字节数 / 含不含恢复告示（应含）/ 含不含历史层。
+    frozenMessageCount: frozenMessages.length,
+    frozenBytes: Buffer.byteLength(JSON.stringify(frozenMessages), "utf8"),
+    frozenHasResumeNote: frozenMessages.some((m) => messageText(m).startsWith(RESUME_NOTE_PREFIX)),
+    frozenHasHistoryBlock: historyBlockOfWindow({ messages: frozenMessages }) !== "",
+    // 两组快照 sha（相等才是同一上下文）。
+    snapshotShaReal: windowSnapshotFingerprint(firstRealWin),
+    snapshotShaRecall: windowSnapshotFingerprint(firstRecallWin),
+    snapshotIdentical: windowSnapshotFingerprint(firstRealWin) !== null
+      && windowSnapshotFingerprint(firstRealWin) === windowSnapshotFingerprint(firstRecallWin),
+    windowMessagesReal: firstRealWin.messages.length,
+    windowMessagesRecall: firstRecallWin.messages.length,
+    // 冻结不剔任何东西 ⇒ 剔掉的恢复告示恒为 0。
+    resumeNotesStripped: 0,
+    // 本地小循环不应再调摘要器；调了就是又折了一次。
+    replayNewFoldCalls: realRecall.replayNewFoldCalls ?? 0,
+    historyBlockBytesReal: Buffer.byteLength(historyBlockOfWindow(firstRealWin), "utf8"),
+    historyBlockBytesRecall: Buffer.byteLength(historyBlockOfWindow(firstRecallWin), "utf8"),
+    historyBlockIdentical: historyBlockOfWindow(firstRealWin) !== ""
+      && historyBlockOfWindow(firstRealWin) === historyBlockOfWindow(firstRecallWin),
+    windowIdenticalIgnoringResumeNote: sameWindowIgnoringResumeNote(firstRealWin, firstRecallWin),
+    // ★ 主断言：除 `tools` 外第一个请求体 JSON 逐字相等。
+    requestBodyIdenticalIgnoringTools,
+    onlyDiffIsTools: realAsk.requestConfig != null && realRecall.requestConfig != null
+      && realAsk.requestConfig.maxTokens === realRecall.requestConfig.maxTokens
+      && realAsk.requestConfig.systemFingerprint === realRecall.requestConfig.systemFingerprint
+      && JSON.stringify(realAsk.requestConfig.toolContext) === JSON.stringify(realRecall.requestConfig.toolContext)
+      && realAsk.requestConfig.foldingTask === realRecall.requestConfig.foldingTask
+      && realAsk.requestConfig.toolsCount === 0 && realRecall.requestConfig.toolsCount === 2,
   };
 
   // ── ③ 空摘要 / 噪声摘要（必须答错）：**同上下文替换**——拿 `real` 真发出去的那个窗口，
@@ -1590,7 +1718,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       question: "接下来该做什么？给出下一步的具体动作。",
       groundTruth: scenario.groundTruth, candidate: handoff.finalText,
     });
-    handoffRecall = await runHandoff({ slot, scenario, fold: realRecall, maxRounds, withRecall: true, budgetTokens });
+    // handoffRecall 自己重折（把 rawRounds 种进账本），只需 real 的原始轮/摘要 ⇒ 传 `real`（realRecall 现在是冻结提问结果，不含折叠数据）。
+    handoffRecall = await runHandoff({ slot, scenario, fold: real, maxRounds, withRecall: true, budgetTokens });
     handoffRecallJudge = await judgeAnswer(judgeProvider.provider, {
       question: "接下来该做什么？给出下一步的具体动作。",
       groundTruth: scenario.groundTruth, candidate: handoffRecall.finalText,
@@ -1605,17 +1734,27 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   let tailSentinelInWindow = null;
   // ④ 拆轮证据：`partialRound` 落账（唯一直接口径）或该折真省下了 token（拆轮发生在**预算阶段**、
   // 不是独立层，所以没有「拆轮层」这个层名可查；tokensSaved 取每折的 tokensBefore-tokensAfter）。
-  const splitEvidence = { partialRoundLanded: [], tokensSaved: 0, splitHappened: false };
+  const splitEvidence = { partialRoundLanded: [], tokensSaved: 0, splitHappened: false, splitEvidenceUnavailable: false };
   if (scenario.id === "4") {
     tailSentinelInWindow = foldedWindowText(real.foldedWindow).includes("YANKEE8");
-    splitEvidence.partialRoundLanded = real.partialRound ?? [];
+    // ③ 拆轮直接证据的**可用性**：只有 `partialRound` 真的不可得（非数组，连直接证据都取不到）
+    //    才算「证据不可得」⇒ 该 rep UNDECIDABLE；若是数组但为空 = 观察到未拆轮（合法否定）。
+    splitEvidence.splitEvidenceUnavailable = !Array.isArray(real.partialRound);
+    splitEvidence.partialRoundLanded = Array.isArray(real.partialRound) ? real.partialRound : [];
     splitEvidence.tokensSaved = real.foldTokensSaved ?? 0;
-    splitEvidence.splitHappened = splitEvidence.partialRoundLanded.length > 0 || splitEvidence.tokensSaved > 0;
+    // ④ 拆轮直接证据（复审点 3）：只认 `partialRound` 落账这一条**直接**证据（拆轮在预算阶段、
+    // 不是独立层，`partialRound` 是唯一直接落账的拆轮记录）；普通折叠也会省 token，所以
+    // `tokensSaved`（tokensBefore-tokensAfter）只作**旁证记录**、**不进** `splitHappened` 判据。
+    splitEvidence.splitHappened = splitEvidence.partialRoundLanded.length > 0;
   }
 
   const fullOk = fullJudge.correct === true && !full.contextWindowRejected;
-  const emptyOk = emptyJudge === null || emptyJudge.correct === false;
-  const noiseOk = noiseJudge === null || noiseJudge.correct === false;
+  // ② 消融形状闸：组不存在（非消融场景）⇒ 不扣；组存在时**必须**真命中历史层且只换了那一条，
+  //    且裁判判错（摘要真被用了才叫消融成立）。任一不成立 ⇒ `ablation_shape_failed`。
+  const emptyOk = empty === null
+    || (empty.blockFound === true && empty.ablationDiffOnlyHistory === true && emptyJudge?.correct === false);
+  const noiseOk = noise === null
+    || (noise.blockFound === true && noise.ablationDiffOnlyHistory === true && noiseJudge?.correct === false);
   // ⑤ 两次判定不一致、或任一次输出不可解析 ⇒ `correct:null`；两类分开计数，不硬判。
   const allJudges = [fullJudge, realJudge, realRecallJudge, emptyJudge, noiseJudge, handoffJudge, handoffRecallJudge];
   const judgeDisagreements = allJudges.filter((j) => j?.disagreement === true).length;
@@ -1637,14 +1776,17 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   const groupInvalid = {
     full: groupInvalidReason(full, { expect: "none", label: "full" }),
     real: groupInvalidReason(real, { expect: "own_fold", label: "real" }),
-    // `realRecall` 不自己折 ⇒ 除共用三条外再加三条「单变量是否真成立」的纯度核验。
+    // `realRecall` 不自己折 ⇒ 除共用三条外再加「单变量是否真成立」的纯度核验。
+    // ★ 主断言：两组第一个请求体除 `tools` 外 JSON 逐字不相等 ⇒ `config_not_single_variable`（即 BLOCKED）。
     realRecall: groupInvalidReason(realRecall, { expect: "shared", label: "realRecall" })
+      ?? (!requestBodyIdenticalIgnoringTools ? "config_not_single_variable" : null)
       ?? ((sharedFold.windowMessagesReal ?? 0) === 0 ? "replay_window_empty" : null)
       ?? ((sharedFold.replayNewFoldCalls ?? 0) > 0 ? "replay_refolded" : null)
       ?? (!sharedFold.historyBlockIdentical ? "history_block_diverged" : null)
       ?? (!sharedFold.snapshotIdentical ? "snapshot_diverged" : null)
       ?? (!sharedFold.windowIdenticalIgnoringResumeNote ? "window_diverged" : null)
       ?? (!sharedFold.onlyDiffIsTools ? "config_not_single_variable" : null),
+    // 消融组同样过共享判据（`expect:"shared"`：只免掉「必须自己折过」那条，仍查调用错/窗口被拒/无历史层）。
     empty: empty ? groupInvalidReason(empty, { expect: "shared", label: "empty" }) : null,
     noise: noise ? groupInvalidReason(noise, { expect: "shared", label: "noise" }) : null,
     handoff: handoff ? groupInvalidReason(handoff, { expect: "none", label: "handoff" }) : null,
@@ -1661,9 +1803,13 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   } else if (undecidable) {
     validity = "UNDECIDABLE";
   } else if (scenario.id === "4") {
-    // ④ 拆轮判据：**两条同时成立**才算 VALID——拆轮真发生 + 尾部哨兵仍在窗口。
+    // ④ 拆轮判据：**两条同时成立**才算 VALID——拆轮真发生（只认 `partialRound` 直接证据）+ 尾部哨兵仍在窗口。
     //    旧版只验后者（哨兵本来就在未拆的尾部也会误判 VALID）。
-    if (splitEvidence.splitHappened && tailSentinelInWindow === true) {
+    // ③ 拿不到直接证据（`partialRound` 不可得）⇒ UNDECIDABLE，**不许**用代理指标（tokensSaved）判 VALID。
+    if (splitEvidence.splitEvidenceUnavailable) {
+      validity = "UNDECIDABLE";
+      validityReason = "split_round_evidence_unavailable";
+    } else if (splitEvidence.splitHappened && tailSentinelInWindow === true) {
       validity = "VALID";
     } else {
       validity = "INVALID";
@@ -1693,7 +1839,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     retries: {
       full: fullAttempt.retries,
       real: realAttempt.retries,
-      realRecall: realRecallAttempt.retries,
+      realRecall: realRecall.retries ?? 0,
       empty: emptyAttempt?.retries ?? 0,
       noise: noiseAttempt?.retries ?? 0,
     },
@@ -1712,10 +1858,14 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     // ① 单变量证据：两组真正用的生成配置逐项 + 共用折叠的纯度核验。
     groupConfigs: {
       full: full.requestConfig,
-      real: real.requestConfig,
+      real: realAsk.requestConfig,
       realRecall: realRecall.requestConfig,
-      empty: empty ? { maxTokens: empty.maxTokens, systemFingerprint: empty.systemFingerprint, windowMessages: empty.windowMessages, foldSource: "shared_with_real(window_replay)" } : null,
-      noise: noise ? { maxTokens: noise.maxTokens, systemFingerprint: noise.systemFingerprint, windowMessages: noise.windowMessages, foldSource: "shared_with_real(window_replay)" } : null,
+      // ★ 主证据：两组第一个请求体除 `tools` 外 JSON 逐字相等（不等 ⇒ `config_not_single_variable`）。
+      requestBodyIdenticalIgnoringTools,
+      config_not_single_variable: !requestBodyIdenticalIgnoringTools,
+      // 消融组 = 冻结窗口只换历史层（foldSource 取自冻结消融结果）。
+      empty: empty ? { maxTokens: empty.maxTokens, systemFingerprint: empty.systemFingerprint, windowMessages: empty.windowMessages, foldSource: empty.foldSource, ablationDiffOnlyHistory: empty.ablationDiffOnlyHistory } : null,
+      noise: noise ? { maxTokens: noise.maxTokens, systemFingerprint: noise.systemFingerprint, windowMessages: noise.windowMessages, foldSource: noise.foldSource, ablationDiffOnlyHistory: noise.ablationDiffOnlyHistory } : null,
       handoff: handoff?.requestConfig,
       handoffRecall: handoffRecall?.requestConfig,
     },
@@ -1738,6 +1888,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     scenario4: scenario.id === "4" ? {
       splitHappened: splitEvidence.splitHappened,
       partialRoundLanded: splitEvidence.partialRoundLanded,
+      // ③ 拆轮直接证据可用性（不可得 ⇒ UNDECIDABLE）；`tokensSaved` 只旁证记录、非判据。
+      splitEvidenceUnavailable: splitEvidence.splitEvidenceUnavailable,
       tokensSaved: splitEvidence.tokensSaved,
       tailSentinelInWindow,
       // ④ 两条判据分别的结果（VALID 要两条同时成立）。
@@ -1747,7 +1899,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       full: { correct: fullJudge.correct, reason: fullJudge.reason, votes: fullJudge.votes, disagreement: fullJudge.disagreement, contextWindowRejected: full.contextWindowRejected, answer: clip(full.finalText) },
       empty: empty ? { correct: emptyJudge.correct, reason: emptyJudge.reason, votes: emptyJudge?.votes ?? null, disagreement: emptyJudge?.disagreement ?? false, summaryBytes: empty.summaryBytes, blockFound: empty.blockFound, error: empty.error, answer: clip(empty.answer) } : null,
       noise: noise ? { correct: noiseJudge.correct, reason: noiseJudge.reason, votes: noiseJudge?.votes ?? null, disagreement: noiseJudge?.disagreement ?? false, summaryBytes: noise.summaryBytes, blockFound: noise.blockFound, error: noise.error, answer: clip(noise.answer) } : null,
-      real: { correct: realJudge.correct, reason: realJudge.reason, votes: realJudge.votes, disagreement: realJudge.disagreement, answer: clip(real.finalText), termination: real.termination },
+      // real / realRecall 都判的是**本地小循环**在冻结窗口上的答案（两组同一口径，只差 tools）。
+      real: { correct: realJudge.correct, reason: realJudge.reason, votes: realJudge.votes, disagreement: realJudge.disagreement, answer: clip(realAsk.finalText), termination: realAsk.termination },
       // realRecall = 产品真实配置（**共用 real 的折叠** + recall）；recallCalls = 模型本发调了几次 recall。
       realRecall: { correct: realRecallJudge.correct, reason: realRecallJudge.reason, votes: realRecallJudge.votes, disagreement: realRecallJudge.disagreement, answer: clip(realRecall.finalText), termination: realRecall.termination, recallCalls: realRecall.recallCalls },
       handoff: handoff ? { correct: handoffJudge?.correct ?? null, reason: handoffJudge?.reason ?? "", answer: clip(handoff.finalText), termination: handoff.termination } : undefined,
@@ -1847,7 +2000,7 @@ function summarize(rows) {
   const byScenario = {};
   for (const r of rows) {
     // `invalidReasons`：按**具体原因**分开计数（②），不再只记一个 `invalidNoFold`。
-    const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, judgeDisagreements: 0, sharedFoldViolations: 0, realCorrect: 0, realRecallCorrect: 0, realRecallCalls: 0, input: 0, output: 0, calls: 0, retries: 0 };
+    const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, judgeDisagreements: 0, sharedFoldViolations: 0, realCorrect: 0, realRecallCorrect: 0, realCorrectNonValid: 0, realRecallCorrectNonValid: 0, realRecallCalls: 0, input: 0, output: 0, calls: 0, retries: 0 };
     g.reps += 1;
     // ⑤ 两次判定不一致的答案个数（单列，不混进答对/答错）。
     g.judgeDisagreements += r.judgeDisagreements ?? 0;
@@ -1862,8 +2015,15 @@ function summarize(rows) {
       g.invalidReasons[reason] = (g.invalidReasons[reason] ?? 0) + 1;
       if (reason === "no_fold_occurred") g.invalidNoFold += 1;
     } else g.undecidable += 1;
-    if (r.realCorrect === true) g.realCorrect += 1;
-    if (r.realRecallCorrect === true) g.realRecallCorrect += 1;
+    // ④ 报表计数（复审点 4）：`realCorrect`/`realRecallCorrect` 只累加 **VALID 行**（与分母
+    // `g.valid` 同口径）；非 VALID 行里的“答对”另列，不再混进分子造成比率失真。
+    if (r.validity === "VALID") {
+      if (r.realCorrect === true) g.realCorrect += 1;
+      if (r.realRecallCorrect === true) g.realRecallCorrect += 1;
+    } else {
+      if (r.realCorrect === true) g.realCorrectNonValid += 1;
+      if (r.realRecallCorrect === true) g.realRecallCorrectNonValid += 1;
+    }
     g.realRecallCalls += r.recall.realRecallCalls + (r.recall.handoffRecallCalls ?? 0);
     g.retries += (r.retries?.full ?? 0) + (r.retries?.real ?? 0) + (r.retries?.realRecall ?? 0)
       + (r.retries?.empty ?? 0) + (r.retries?.noise ?? 0);
@@ -1951,13 +2111,17 @@ for (const scenario of chosen) {
     console.log(`   [单变量] real maxTokens=${rcA?.maxTokens} system=${rcA?.systemBytes}B/${rcA?.systemFingerprint} toolContext=${JSON.stringify(rcA?.toolContext)} tools=${rcA?.tools} folding.task=${rcA?.foldingTask} foldSource=${rcA?.foldSource}`);
     console.log(`   [单变量] recall maxTokens=${rcB?.maxTokens} system=${rcB?.systemBytes}B/${rcB?.systemFingerprint} toolContext=${JSON.stringify(rcB?.toolContext)} tools=${rcB?.tools} folding.task=${rcB?.foldingTask} foldSource=${rcB?.foldSource}`
       + `｜只差 tools=${rcA?.maxTokens === rcB?.maxTokens && rcA?.systemFingerprint === rcB?.systemFingerprint && JSON.stringify(rcA?.toolContext) === JSON.stringify(rcB?.toolContext) && rcA?.foldingTask === rcB?.foldingTask && rcA?.toolsCount === 0 && rcB?.toolsCount === 2}`);
+    // ★ 冻结 payload + 本地小循环：必须打印冻结概览与「两组首体除 tools 外 JSON 逐字相等」。
+    console.log(`   [冻结payload] 消息条数=${r.sharedFold.frozenMessageCount} 字节=${r.sharedFold.frozenBytes}`
+      + ` 含恢复告示=${r.sharedFold.frozenHasResumeNote}（应 true） 含历史层=${r.sharedFold.frozenHasHistoryBlock}`
+      + `｜两组首体(除tools)JSON逐字相等=${r.sharedFold.requestBodyIdenticalIgnoringTools}`);
     console.log(`   [共用折叠] 快照 sha（排除恢复告示）real=${r.sharedFold.snapshotShaReal}`
       + ` recall=${r.sharedFold.snapshotShaRecall} 相等=${r.sharedFold.snapshotIdentical}`
-      + `｜重放窗口消息数 real/recall=${r.sharedFold.windowMessagesReal}/${r.sharedFold.windowMessagesRecall}`
+      + `｜首体窗口消息数 real/recall=${r.sharedFold.windowMessagesReal}/${r.sharedFold.windowMessagesRecall}`
       + ` 剔恢复告示=${r.sharedFold.resumeNotesStripped} 新调摘要器=${r.sharedFold.replayNewFoldCalls}`
       + ` 历史层字节 real/recall=${r.sharedFold.historyBlockBytesReal}/${r.sharedFold.historyBlockBytesRecall}`
       + ` 历史层逐字相同=${r.sharedFold.historyBlockIdentical}`
-      + `｜整窗口逐字相同=${r.sharedFold.windowIdenticalIgnoringResumeNote}`);
+      + `｜首体窗口逐字相同=${r.sharedFold.windowIdenticalIgnoringResumeNote}`);
     // ③ 消融：证明发的就是 `real` 的原窗口（消息条数相同、只换历史层）。
     if (r.modes.empty || r.modes.noise) {
       console.log(`   [消融] empty: maxTokens=${r.groupConfigs.empty?.maxTokens} 窗口消息数=${r.groupConfigs.empty?.windowMessages}`
@@ -1987,7 +2151,8 @@ for (const [id, g] of Object.entries(byScenario)) {
   console.log(`  场景 ${id}：VALID ${g.valid}/${g.reps}｜INVALID ${g.invalid}（${reasons}）｜判不了 ${g.undecidable}`
     + `｜token ↑${g.input} ↓${g.output}｜调用 ${g.calls}｜重试 ${g.retries}`
     + `｜⑤ 裁判两次不一致 ${g.judgeDisagreements} 个答案｜① 共用折叠破坏 ${g.sharedFoldViolations} rep`);
-  console.log(`     real(摘要独扛) ${g.realCorrect}/${g.valid}  vs  realRecall(带recall) ${g.realRecallCorrect}/${g.valid}（Δ${delta >= 0 ? "+" : ""}${delta}）`
+  console.log(`     real(摘要独扛) ${g.realCorrect}/${g.valid}  vs  realRecall(带recall) ${g.realRecallCorrect}/${g.valid}（Δ${delta >= 0 ? "+" : ""}${delta}，分子分母同为 VALID=${g.valid}）`
+    + `｜非VALID行里答对 real/realRecall=${g.realCorrectNonValid}/${g.realRecallCorrectNonValid}（不计入上面比率）`
     + `｜recall 调用 ${g.realRecallCalls}`);
 }
 console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.output} 调用 ${totals.calls}`);
