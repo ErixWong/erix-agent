@@ -361,7 +361,19 @@ function fillerRoundMessages(round, perRoundTokens = 700) {
 // 这样空/噪声摘要（只保留摘要通道）必然答不出、真折叠的成败就只取决于摘要（或 S4 的拆轮保尾）。
 
 const KEEP_ROUNDS = 4;
+// 旧的全局常量：现仅作为场景 4「逼拆轮」的小预算默认（见 BUDGET_DEFAULT_BY_SCENARIO["4"]）。
+// 不再是所有场景的统一预算——16k 对真实模型窗口是荒谬值，会逼 enforceSize 二次硬压、混淆折叠形状。
 const BUDGET_TOKENS = 16_000;
+// 现实预算默认（工单 261201-09）：场景 1/2「读进一个大源文件/一大段日志再回顾」，真实窗口都是几万
+// token，给 60k 让折叠只由 foldLlm 决定、enforceSize 不再二次硬压；场景 3 多轮累积给 40k；
+// 场景 4 的目的就是逼「拆轮」，故意留小预算（=BUDGET_TOKENS）让单条 26k token 消息超预算。
+const BUDGET_DEFAULT_BY_SCENARIO = { "1": 60_000, "2": 60_000, "3": 40_000, "4": BUDGET_TOKENS, "5": 60_000 };
+
+// 生效预算：CLI 显式 --budget-tokens 优先（正整数则全局覆盖），否则按场景取现实默认。
+function resolveBudgetTokens(scenarioId, override) {
+  if (Number.isSafeInteger(override) && override > 0) return override;
+  return BUDGET_DEFAULT_BY_SCENARIO[String(scenarioId)] ?? BUDGET_TOKENS;
+}
 
 function makeScenarios() {
   const s1 = buildScenario1File();
@@ -576,7 +588,7 @@ const SYSTEM = "这是一次性的记忆问答评测，不是任务继续、不�
   + "不要因为看不到原文就回答「信息不足」——若上下文里（含摘要）有答案就据它回答。"
   + "禁止输出恢复状态汇报或等待指令式的回应。";
 
-function foldingConfig(group, taskId) {
+function foldingConfig(group, taskId, budgetTokens = BUDGET_TOKENS) {
   if (group === "full") {
     // 全文对照 = 不折叠基线：不给 budgetTokens、provider 也不带窗口元数据 ⇒ 引擎认为没有预算
     // ⇒ 整条压缩路径不跑 ⇒ 请求带完整历史发出（超窗由上游拒）。
@@ -584,7 +596,7 @@ function foldingConfig(group, taskId) {
   }
   return {
     context: {
-      budgetTokens: BUDGET_TOKENS,
+      budgetTokens,
       keepRounds: KEEP_ROUNDS,
       task: `fold-e2e real ${taskId}`,
       // 摘要预算：给够，不然摘要被 `stop=max_tokens` 截断、埋点标记（TODO/陷阱/时段/方案）写不进去。
@@ -598,7 +610,7 @@ function foldingConfig(group, taskId) {
   };
 }
 
-async function runFoldRun({ scenario, group, slot, maxRounds }) {
+async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens }) {
   const store = createMemoryTranscriptStore();
   const runId = `fold-e2e-s${scenario.id}-${group}-${Date.now().toString(36)}`;
   const seed = scenario.seed();
@@ -626,7 +638,7 @@ async function runFoldRun({ scenario, group, slot, maxRounds }) {
         metadata: { toolContext: {} },
         run: { runId, maxRounds, resume: true, persistence: "required", stallDetection: false },
         input: { system: SYSTEM },
-        folding: foldingConfig(group, scenario.id),
+        folding: foldingConfig(group, scenario.id, budgetTokens),
       },
     });
   } catch (error) {
@@ -665,6 +677,7 @@ async function runFoldRun({ scenario, group, slot, maxRounds }) {
 
   return {
     runId,
+    budgetTokens: budgetTokens ?? null,
     seedRounds,
     rawRounds,
     finalText,
@@ -791,20 +804,21 @@ async function runHandoff({ slot, scenario, fold, maxRounds }) {
 // 返回 {scenario, rep, validity, realCorrectRate, foldMetrics, modes, tokens, calls}。
 // `validity`：full==correct && empty==wrong && noise==wrong ⇒ "VALID"；否则 "INVALID"（real 不计入）。
 
-async function evaluateScenario({ scenario, rep, slot, maxRounds }) {
+async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOverride }) {
+  const budgetTokens = resolveBudgetTokens(scenario.id, budgetTokensOverride);
   const question = scenario.seed().at(-1).user;
 
   // 取真折叠的裁判用 groundTruth。
   const judgeProvider = makeMeteredProvider(slot, { exposeWindowMetadata: false });
 
   // ── 全文对照（必须答对，否则场景作废）──
-  const full = await runFoldRun({ scenario, group: "full", slot, maxRounds });
+  const full = await runFoldRun({ scenario, group: "full", slot, maxRounds, budgetTokens });
   const fullJudge = await judgeOnce(judgeProvider.provider, {
     question, groundTruth: scenario.groundTruth, candidate: full.finalText,
   });
 
   // ── 真折叠（被测指标）──
-  const real = await runFoldRun({ scenario, group: "real", slot, maxRounds });
+  const real = await runFoldRun({ scenario, group: "real", slot, maxRounds, budgetTokens });
   const realJudge = await judgeOnce(judgeProvider.provider, {
     question, groundTruth: scenario.groundTruth, candidate: real.finalText,
   });
@@ -875,7 +889,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds }) {
       realRunError: real.runError,
       partialRound: real.partialRound,
       keepRoundsConfig: KEEP_ROUNDS,
-      budgetTokens: BUDGET_TOKENS,
+      budgetTokens: real.budgetTokens ?? budgetTokens,
       seedRounds: real.seedRounds,
       roundsKept: real.rounds,
     },
@@ -911,6 +925,7 @@ function parseArgs(argv) {
       out: { type: "string", default: "/tmp/fold-e2e-results.json" },
       slot: { type: "string", default: "default" },
       "max-rounds": { type: "string", default: "6" },
+      "budget-tokens": { type: "string", default: "" },
     },
     strict: false,
   });
@@ -923,6 +938,15 @@ const reps = Number(cli.reps);
 if (!Number.isSafeInteger(reps) || reps <= 0) throw new Error("--reps 必须是正整数");
 const maxRounds = Number(cli["max-rounds"]);
 if (!Number.isSafeInteger(maxRounds) || maxRounds <= 0) throw new Error("--max-rounds 必须是正整数");
+// --budget-tokens：留空 ⇒ 按场景现实默认（见 BUDGET_DEFAULT_BY_SCENARIO）；给了值 ⇒ 必须正整数、全局覆盖。
+const rawBudget = String(cli["budget-tokens"] ?? "").trim();
+let budgetTokensOverride = null;
+if (rawBudget !== "") {
+  budgetTokensOverride = Number(rawBudget);
+  if (!Number.isSafeInteger(budgetTokensOverride) || budgetTokensOverride <= 0) {
+    throw new Error("--budget-tokens 必须是正整数（或留空按场景现实默认）");
+  }
+}
 
 const { slot } = readSlot(cli.slot);
 
@@ -961,9 +985,9 @@ const results = [];
 for (const scenario of chosen) {
   for (let rep = 1; rep <= reps; rep += 1) {
     process.stdout.write(`▶ 场景 ${scenario.id} rep ${rep}/${reps} …`);
-    const r = await evaluateScenario({ scenario, rep, slot, maxRounds });
+    const r = await evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOverride });
     results.push(r);
-    console.log(` ${r.validity}｜真折叠 correct=${r.realCorrect}｜折 ${r.fold.foldCount} 次/折 ${r.fold.foldedRounds} 轮`
+    console.log(` ${r.validity}｜真折叠 correct=${r.realCorrect}｜生效预算 ${r.fold.budgetTokens}｜折 ${r.fold.foldCount} 次/折 ${r.fold.foldedRounds} 轮`
       + `｜token ↑${r.tokens.input} ↓${r.tokens.output}（${r.tokens.calls} 次调用）`);
     if (r.scenario4) {
       console.log(`   [S4] 拆轮发生=${r.scenario4.splitHappened} partialRound=${JSON.stringify(r.scenario4.partialRoundLanded)} `
@@ -1003,8 +1027,13 @@ console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.out
 const outPath = cli.out;
 writeFileSync(outPath, JSON.stringify({
   slot: slot.model,
-  cli: { scenarios: scenarioIds, reps, maxRounds },
-  foldConfig: { budgetTokens: BUDGET_TOKENS, keepRounds: KEEP_ROUNDS },
+  cli: { scenarios: scenarioIds, reps, maxRounds, budgetTokensOverride },
+  foldConfig: {
+    // CLI 显式预算（null ⇒ 按场景现实默认）；每格真正生效值见 results[].fold.budgetTokens。
+    budgetTokensOverride,
+    budgetDefaultByScenario: BUDGET_DEFAULT_BY_SCENARIO,
+    keepRounds: KEEP_ROUNDS,
+  },
   totals,
   summary,
   results,
