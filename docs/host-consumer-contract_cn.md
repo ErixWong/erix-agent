@@ -2024,8 +2024,8 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 会把解析后的声明持久化到每个 `pendingToolUses` 条目上，因此恢复时使用发起该工具调用
 时记录下来的意图。
 
-`replayPolicy` 默认为 `"always-replay"`，无论声明如何都保持既有的续跑行为。选择
-`"per-tool-declaration"` 则只重放被记录为 `safe` 的条目。unsafe 条目（包括没有
+`replayPolicy` 默认为 `"per-tool-declaration"`，只重放被记录为 `safe` 的条目（issue #833）。选择
+`"always-replay"` 则无论声明如何都重放所有条目，保持 #833 之前的续跑行为。unsafe 条目（包括没有
 `replay` 字段的旧快照）不会被执行；模型会收到一条 `tool_result`，带
 `executionStatus: "interrupted"`、`is_error: true`，外加解释说明以及 run snapshot 中
 可用的已捕获输出。引擎发出可选的 `tool_replay_decision_required` 事件，带 run/tool 的
@@ -2149,8 +2149,8 @@ server、逐工具决定；一个代理工具顶替无数个 executor（CLI 那�
    }
    ```
 
-3. **显式选择，并知道它在哪里生效。**`replayPolicy` 仍默认 `"always-replay"`。传
-   `"per-tool-declaration"` 作为 `runToolLoop` 选项，或作为 AssemblyPort `policy` 里的同名
+3. **显式选择，并知道它在哪里生效。**`replayPolicy` 默认 `"per-tool-declaration"`。传
+   `"always-replay"` 作为 `runToolLoop` 选项，或作为 AssemblyPort `policy` 里的同名
    键（`src/assembly.js` 已列入白名单，`test/contract/assembly-port.test.js:47-53` 断言）。该
    策略**只**在续跑路径上被读取（`guardedMessages`，`src/loop/orchestrator.js`）：`resume: false`，或
    账本里没有挂起的工具调用时，该选项是空的。

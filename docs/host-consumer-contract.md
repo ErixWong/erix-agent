@@ -2521,9 +2521,9 @@ startup. The declaration is engine metadata and is not sent to the model. Run
 snapshots persist the resolved declaration on each `pendingToolUses` entry so
 recovery uses the intent recorded when that tool call was made.
 
-`replayPolicy` defaults to `"always-replay"`, preserving the existing resume
-behavior regardless of declarations. Opt into `"per-tool-declaration"` to
-replay only entries recorded as `safe`. An unsafe entry (including an older
+`replayPolicy` defaults to `"per-tool-declaration"` (issue #833): replay only entries
+recorded as `safe`. Opt into `"always-replay"` to preserve the pre-#833 resume
+behavior regardless of declarations. An unsafe entry (including an older
 snapshot with no `replay` field) is not executed; the model receives a
 `tool_result` with `executionStatus: "interrupted"`, `is_error: true`, and an
 explanation plus any captured output available in the run snapshot. The engine
@@ -2683,8 +2683,8 @@ that shape) cannot carry a single blanket verdict, and `unsafe` is the honest an
    }
    ```
 
-3. **Opt in explicitly, and know where the option applies.** `replayPolicy` still defaults
-   to `"always-replay"`. Pass `"per-tool-declaration"` as a `runToolLoop` option, or as the
+3. **Opt in explicitly, and know where the option applies.** `replayPolicy` defaults
+   to `"per-tool-declaration"`. Pass `"always-replay"` as a `runToolLoop` option, or as the
    AssemblyPort `policy` key of the same name (whitelisted in `src/assembly.js`, asserted
    by `test/contract/assembly-port.test.js:47-53`). The policy is consulted **only** on the
    resume path (`guardedMessages` at `src/loop/orchestrator.js`): with `resume: false`, or when the
