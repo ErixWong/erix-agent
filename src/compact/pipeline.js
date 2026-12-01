@@ -6,8 +6,13 @@ const layer = (definition) => Object.freeze({
 /**
  * The canonical compaction pipeline declaration.
  *
- * The registry order is the product mental model. Runtime branches can apply
- * slidingWindow as either the selected strategy or the post-strategy fallback.
+ * The registry order is the product mental model. Since issue 261201-07 there is **no**
+ * post-strategy fallback any more: when the fold cannot reach the budget, the engine splits the
+ * newest round (`splitRoundForBudget`, part of the budget phase rather than a layer of its own —
+ * the ids below are the stable `compactionStats.layers` keys and must not churn) and otherwise
+ * lets the request fail. `slidingWindow` stays in the list only as that stable stats key; nothing
+ * runs there, and the `sliding-window` strategy name no longer maps to a layer. `enforceSize` only
+ * sizes fold-llm summaries — the final message safety truncation was deleted with the safety layer.
  */
 export const COMPACTION_PIPELINE = Object.freeze([
   layer({
@@ -31,10 +36,12 @@ export const COMPACTION_PIPELINE = Object.freeze([
     order: 2,
     phase: "budget",
     granularity: "whole-round",
-    trigger: "budget overflow without a selected strategy, or overflow after the selected strategy",
-    output: "retained head/recent rounds plus foldedPayload and optional navigationRecord",
-    strategyNames: ["sliding-window"],
-    fallback: true,
+    // issue 261201-07：机械滑动窗口策略与「折完仍超 ⇒ 再折一轮」的预算兜底都已删除。
+    // 这个 id 只剩一个存在理由：它是 `compactionStats.layers` / `state.json` 里的**稳定键**，
+    // 删了它等于改统计形状 ⇒ 保留并如实标 retired（运行时这里一次都不触发）。
+    trigger: "retired since issue 261201-07: nothing runs here (the id is kept only as a stable compactionStats.layers key)",
+    output: "nothing — no strategy maps to this layer, and there is no post-strategy budget fallback",
+    strategyNames: [],
   }),
   layer({
     id: "foldStatistical",
@@ -59,10 +66,11 @@ export const COMPACTION_PIPELINE = Object.freeze([
     order: 5,
     phase: "safety",
     granularity: "fields-and-messages",
-    trigger: "fold-llm summary sizing or final context still exceeds the budget",
-    output: "deterministic field pruning and final message safety truncation",
+    // issue 261201-07：「最后关头逐条裁消息」的安全截断（`safeTruncateMessages`）已删，
+    // 裁完不进 `foldedPayload` 就是静默丢失。这里只剩 fold-llm 摘要的**字段尺寸**约束。
+    trigger: "fold-llm summary sizing (the final message safety truncation was retired in issue 261201-07)",
+    output: "deterministic field pruning for fold-llm summaries; no message-level truncation",
     strategyNames: [],
-    fallback: true,
   }),
 ]);
 
