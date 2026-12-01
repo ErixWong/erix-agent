@@ -4231,15 +4231,20 @@ export async function runToolLoop(options) {
       const tokensBefore = estimatedTokens;
       const layers = createEmptyCompactionLayers();
       const selectedLayer = getCompactionLayerForStrategy(strategy);
-      const configuredKeepRounds = compactionContext.keepRounds ?? 6;
-      // 上下文膨胀到预算 2 倍以上时收紧 keepRounds（防折叠后立刻再超预算的恶性循环）
-      const keepRounds = estimatedTokens / budgetTokens > 2
-        ? Math.min(configuredKeepRounds, 2)
-        : configuredKeepRounds;
+      // issue 261201-06：宿主**没配** `folding.context.keepRounds` ⇒ **不注入这个键**（`undefined`），
+      // 让策略走比例路径（`computeKeepWindow` 的 `reason === "ratio"`）——旧代码写死 `?? 6` 会让策略
+      // 永远看到 "explicit"、比例路径从引擎入口走不到。宿主**配了**才原样传，且**只在宿主显式配置时**
+      // 才做「上下文超预算 2 倍 ⇒ 收紧到 2 轮」（防折叠后立刻再超预算的恶性循环）。
+      const configuredKeepRounds = compactionContext.keepRounds;
+      let keepRounds = configuredKeepRounds;
+      if (keepRounds !== undefined && estimatedTokens / budgetTokens > 2) {
+        keepRounds = Math.min(keepRounds, 2);
+      }
       const compactOptions = {
-        keepRounds,
         budgetTokens,
       };
+      // 只在宿主显式配置时带上 `keepRounds`（未配置 ⇒ 缺键 ⇒ 策略走比例）。
+      if (keepRounds !== undefined) compactOptions.keepRounds = keepRounds;
       Object.defineProperty(compactOptions, "roundNumbers", {
         value: roundNumbersForMessages(messages),
         enumerable: false,
