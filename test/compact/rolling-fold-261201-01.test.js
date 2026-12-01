@@ -569,3 +569,62 @@ test("判据 9：滚动折叠算出的 maxTokens 真的进 provider 请求（不
       + "——缺了它，「每轮输出预算」只是提示词里的数字",
   );
 });
+
+// ─── 判据 10（copilot 复审 #1038 第二轮）：迟到的结果 / 永远不来的结果 ──────────────
+//
+// `groupIntoTransactions` 曾经「遇到第一条不匹配的消息就闭合事务」，于是：
+//   · 结果夹在别的消息后面（迟到）⇒ 结果自成一事务 ⇒ 块边界可能把调用与结果拆开；
+//   · 结果永远不来（未结清的调用）⇒ 事务被当成"已闭合"，后面的结果同样被拆开。
+// 现在：**只有 pending 清空才闭合**；未结清的调用吞到序列末尾（过大则 oversized 明确失败）。
+test("判据 10a：结果迟到（中间夹着别的消息）⇒ 仍归同一个事务（用 onOversized:collect 直接看分组）", () => {
+  // 直接观测事务分组的唯一办法：让事务**超限**，它就会出现在 `oversized` 里，
+  // 而 `transactionSize` 告诉我们它吞了几条消息。旧实现「第一条不匹配就闭合」时，
+  // 发起消息会自成一个**正常块**、根本不会进 oversized ⇒ 这一格必红。
+  const opener = {
+    role: "assistant",
+    content: [{ type: "tool_use", id: "late-1", name: "read", input: { path: "/a.js" } }],
+  };
+  const unrelated = { role: "user", content: [{ type: "text", text: "中间插一句无关的话" }] };
+  const mid = Array.from({ length: 3 }, (_, i) => ({
+    role: "user",
+    content: [{ type: "text", text: `夹在中间 ${i} `.padEnd(300, "x") }],
+  }));
+  const lateResult = {
+    role: "user",
+    content: [{ type: "tool_result", tool_use_id: "late-1", content: "结果正文" }],
+  };
+  const { oversized, chunks } = chunkFoldPayload(
+    [opener, unrelated, ...mid, lateResult],
+    { maxChunkTokens: 200, onOversized: "collect" },
+  );
+  assert.equal(chunks.length, 0, `整段就是一个事务，不该产出正常块（实测 ${chunks.length}）`);
+  assert.equal(oversized.length, 1, `必须恰好一个超限事务（实测 ${oversized.length}）`);
+  assert.equal(
+    oversized[0].transactionSize,
+    2 + mid.length + 1,
+    `事务必须把「发起 → 无关消息 → 夹在中间的消息 → 迟到的结果」全吞进来（实测 ${oversized[0].transactionSize} 条）`,
+  );
+});
+
+test("判据 10b：未结清的调用 ⇒ 不当作已闭合（吞到末尾，过大则 oversized 明确失败）", async () => {
+  const opener = {
+    role: "assistant",
+    content: [{ type: "tool_use", id: "never-1", name: "read", input: { path: "/b.js" } }],
+  };
+  const tail = Array.from({ length: 8 }, (_, i) => ({
+    role: "user",
+    content: [{ type: "text", text: `尾随 ${i} `.padEnd(400, "x") }],
+  }));
+  // 上界很小 ⇒ 这个吞到末尾的事务必然超限 ⇒ 明确失败（不是静默切块）
+  assert.throws(
+    () => chunkFoldPayload([opener, ...tail], { maxChunkTokens: 150 }),
+    (error) => {
+      assert.equal(/** @type {any} */ (error)?.code, "fold_chunk_oversized");
+      assert.ok(
+        Number(/** @type {any} */ (error)?.details?.transactionSize ?? 0) > 1,
+        `错误详情必须报出事务条数（实测 ${JSON.stringify(/** @type {any} */ (error)?.details)}）`,
+      );
+      return true;
+    },
+  );
+});

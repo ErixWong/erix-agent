@@ -126,15 +126,16 @@ function groupIntoTransactions(logical) {
       i += 1;
       continue;
     }
+    // 事务**只在 pending 清空时**才闭合（copilot 复审 #1038 第二轮）：
+    //   · 结果可能不在紧接着的下一条（中间夹着别的消息）⇒ 一律吸收，不 break；
+    //   · `tool_use` 永远没有结果（未结清的调用）⇒ 事务**吞到序列末尾**，而不是被当成
+    //     「已闭合」后让后来的结果自成一事务（那正好会把调用和结果切到两个块里）。
+    // 代价：未结清的调用会让事务变大；超过块上界就走 oversized 明确失败，不静默。
     const transaction = [opener];
     i += 1;
     while (i < logical.length && pending.size > 0) {
       const next = logical[i];
-      let matched = false;
-      for (const id of toolResultIdsOf(next)) {
-        if (pending.delete(id)) matched = true;
-      }
-      if (!matched) break; // 下一条不带本事务待配的结果 ⇒ 事务到此为止
+      for (const id of toolResultIdsOf(next)) pending.delete(id);
       transaction.push(next);
       i += 1;
     }
@@ -268,6 +269,9 @@ export function chunkFoldPayload(messages, limits = {}) {
         seq: first.seq,
         tokens: first.tokens,
         bytes: first.bytes,
+        // copilot 复审 #1038 第二轮：EN/CN 契约都承诺了这个字段，代码必须给（否则宿主按契约读
+        // `details.transactionSize` 会拿到 undefined）。
+        transactionSize: first.transactionSize ?? 1,
         oversized: oversized.length,
         maxChunkBytes: byteBound,
         maxChunkTokens: tokenBound,
