@@ -251,8 +251,32 @@ export const DEFAULT_KEEP_RATIO = 0.5;
  * @returns {{ keepCount: number, keepBudgetTokens?: number, reason: "ratio" | "explicit" | "no-budget" }}
  *   reason: "ratio"（按比例算出来）/ "explicit"（宿主显式给了 keepRounds）/ "no-budget"（无预算 ⇒ 退回 1 轮）
  */
+/**
+ * `keepRatio` 的**唯一**校验（copilot 复审 #1042 两轮）。
+ *
+ * 谁给参数谁负责 ⇒ 非法值抛，不夹紧、不回落。`undefined` = 没配置，是唯一允许用默认值的输入。
+ *
+ * ⚠ 它必须在**每一条**会用到 `keepRatio` 的入口上被调用，而不只是比例计算那一步：
+ *   · `computeKeepWindow` 的三条早退（无预算 / 显式 keepRounds / 比例）之前；
+ *   · `selectFoldedRounds` 的**旧口径分支之前**（那条分支根本不进 `computeKeepWindow`）。
+ * 否则「配置里有非法 keepRatio，但这次折叠刚好走了别的分支」就会静默通过。
+ */
+export function validateKeepRatio(keepRatio) {
+  if (keepRatio === undefined) return DEFAULT_KEEP_RATIO;
+  if (typeof keepRatio !== "number" || !Number.isFinite(keepRatio) || keepRatio <= 0 || keepRatio > 1) {
+    throw new KitError(
+      "invalid_keep_ratio",
+      `keepRatio must be a finite number in (0, 1] (got ${JSON.stringify(keepRatio)})`,
+      { retryable: false, details: { keepRatio } },
+    );
+  }
+  return keepRatio;
+}
+
 export function computeKeepWindow(input) {
   const { rounds, budgetTokens, keepRatio, keepRounds, roundTokens } = input;
+  // 校验必须在这三条早退**之前**（复审 #1042 第二轮）。
+  const ratio = validateKeepRatio(keepRatio);
 
   // 无预算 ⇒ 无法按比例，退回至少 1 轮（宿主没有给出预算信息时保守最少保留）。
   if (!Number.isFinite(budgetTokens) || budgetTokens <= 0) {
@@ -265,22 +289,6 @@ export function computeKeepWindow(input) {
   }
 
   // 按比例从最新一轮往回累加。
-  //
-  // `keepRatio` 的**唯一**校验点在这里（copilot 复审 #1042）：配置入口（assembly / 直接
-  // `runToolLoop`）校验过不等于策略工厂也校验过——`createFoldLlmStrategy({ keepRatio: "0.5" })`
-  // 以前会静默回落默认值、`1.5` 会被接受。谁给参数谁负责 ⇒ 非法值一律抛，不夹紧、不回落。
-  // `undefined` = 没配置 ⇒ 用默认值（这是唯一允许回落的输入）。
-  let ratio = DEFAULT_KEEP_RATIO;
-  if (keepRatio !== undefined) {
-    if (typeof keepRatio !== "number" || !Number.isFinite(keepRatio) || keepRatio <= 0 || keepRatio > 1) {
-      throw new KitError(
-        "invalid_keep_ratio",
-        `keepRatio must be a finite number in (0, 1] (got ${JSON.stringify(keepRatio)})`,
-        { retryable: false, details: { keepRatio } },
-      );
-    }
-    ratio = keepRatio;
-  }
   const keepBudget = budgetTokens * ratio;
 
   let accumulated = 0;
@@ -344,6 +352,9 @@ export function selectFoldedRounds(
   workingSetRecentRounds = 0,
   target = {},
 ) {
+  // 旧口径分支（无有效预算）**不进** `computeKeepWindow`，所以校验要在这里再拦一次，
+  // 否则「配置里有非法 keepRatio，但这次折叠刚好没预算」会静默通过（复审 #1042 第二轮）。
+  validateKeepRatio(target?.keepRatio);
   // issue #608：**工作集地板**。最近 `workingSetRecentRounds` 个带 `tool_result` 的轮次是模型
   // 当下正在用的东西（「工作集」），**优先**不折它们——与 #588（悬空 `tool_use` ⇒ 推迟压缩）同族。
   // `0` = 关闭（默认），由引擎在 `compactOptions` 里显式开成 `WORKING_SET_RECENT_ROUNDS`。

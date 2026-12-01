@@ -171,3 +171,41 @@ test("判据 8：策略工厂入口的非法 keepRatio 一律抛 invalid_keep_ra
   const result = await ok.compact(messages, { budgetTokens: 40_000, keepRatio: 0.5 });
   assert.ok(result.foldSummary, "合法 keepRatio 必须照常折叠");
 });
+
+// ─── 判据 9（copilot 复审 #1042 第二轮）：非法 keepRatio 在**每一条**入口都拦得住 ──────
+//
+// 上一版的校验只覆盖「走比例计算」那条路。两条旁路会绕过它：
+//   · 没有有效 budgetTokens ⇒ `selectFoldedRounds` 走旧口径分支，根本不进 `computeKeepWindow`；
+//   · 有预算但宿主显式给了正数 `keepRounds` ⇒ `computeKeepWindow` 在校验之前就 early-return。
+// 谁给参数谁负责 ⇒ 这两条也必须抛。
+test("判据 9：无预算旁路 / 显式 keepRounds 旁路，非法 keepRatio 一样要抛", async () => {
+  const { selectFoldedRounds, computeKeepWindow } = await import("../../src/compact/helpers.js");
+  const rounds = [{ messages: [{ role: "user", content: [{ type: "text", text: "a" }] }] }];
+  const bad = ["0.5", 1.5, Number.NaN, 0, -1, Number.POSITIVE_INFINITY];
+
+  for (const keepRatio of bad) {
+    // 旁路 A：没有预算 ⇒ 旧口径分支
+    assert.throws(
+      () => selectFoldedRounds(rounds, undefined, 0, { keepRatio }),
+      (error) => error?.code === "invalid_keep_ratio",
+      `无预算旁路必须抛（keepRatio=${JSON.stringify(keepRatio)}）`,
+    );
+    // 旁路 B：有预算 + 显式 keepRounds ⇒ computeKeepWindow 的 explicit 早退
+    assert.throws(
+      () => computeKeepWindow({ rounds, budgetTokens: 100_000, keepRounds: 3, keepRatio, roundTokens: [10] }),
+      (error) => error?.code === "invalid_keep_ratio",
+      `显式 keepRounds 旁路必须抛（keepRatio=${JSON.stringify(keepRatio)}）`,
+    );
+    // 旁路 C：同上，但经由选择器
+    assert.throws(
+      () => selectFoldedRounds(rounds, 3, 0, { budgetTokens: 100_000, keepRatio }),
+      (error) => error?.code === "invalid_keep_ratio",
+      `选择器 + 显式 keepRounds 旁路必须抛（keepRatio=${JSON.stringify(keepRatio)}）`,
+    );
+  }
+
+  // 未配置（undefined）不算非法：三条路径都必须照常工作
+  assert.doesNotThrow(() => selectFoldedRounds(rounds, undefined, 0, {}));
+  assert.doesNotThrow(() => selectFoldedRounds(rounds, 3, 0, { budgetTokens: 100_000 }));
+  assert.doesNotThrow(() => computeKeepWindow({ rounds, budgetTokens: 100_000, keepRounds: 3, roundTokens: [10] }));
+});
