@@ -165,3 +165,46 @@ test("createProviderSummarizer lands reasoning_effort:none in the real provider 
   // 反向钉：本票没有顺手动采样语义
   assert.equal(Object.hasOwn(body, "temperature"), false);
 });
+
+// copilot 复审 #1038 ②：算出来的 `maxTokens`（滚动输出预算）必须**真的进 provider 请求**，
+// 不能再只在提示词里空转。两格同形：①请求对象上有 `maxTokens`；②真 provider 的 body 有 `max_tokens`。
+test("createProviderSummarizer forwards per-call maxTokens into the request (issue #1038 ②)", async () => {
+  const requests = [];
+  const summarizer = createProviderSummarizer({
+    chat: async (request) => { requests.push(request); return { content: "摘要" }; },
+  });
+
+  await summarizer({ messages: [{ role: "user", content: "body" }], maxTokens: 321 });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].maxTokens, 321, "per-call maxTokens 必须原样进请求对象");
+
+  // 不传 ⇒ 不带这个键（与旧「空转」形状一致，不污染 provider 默认）
+  await summarizer({ messages: [{ role: "user", content: "body" }] });
+  assert.equal(Object.hasOwn(requests[1], "maxTokens"), false, "不传 maxTokens ⇒ 请求里不该有这个键");
+
+  // 反向锁：per-call maxTokens 与「输入裁剪」那个键不同源——实例级 maxSummarizerInputTokens 驱动
+  // trimOldestEntries，不改变 request.maxTokens 的值。
+  const withBoth = createProviderSummarizer({
+    chat: async (request) => { requests.push(request); return { content: "摘要" }; },
+    maxSummarizerInputTokens: 40,
+  });
+  await withBoth({ messages: [{ role: "user", content: "body" }], maxTokens: 500 });
+  assert.equal(requests[2].maxTokens, 500, "两个 maxTokens 并存：输出预算仍是 500");
+});
+
+test("createProviderSummarizer lands per-call maxTokens as payload.max_tokens in the real provider body (issue #1038 ②)", async () => {
+  const fetchImpl = createMockFetch([{
+    json: { choices: [{ message: { content: "摘要正文" }, finish_reason: "stop" }] },
+  }]);
+  const provider = createOpenAIProvider({
+    endpoint: "https://api.example.test/v1",
+    apiKey: "test-key",
+    model: "qwen3.8-flash-next",
+    fetchImpl,
+  });
+  const summarizer = createProviderSummarizer({ chat: (request) => provider.chat(request) });
+  await summarizer({ messages: [{ role: "user", content: "folded body" }], maxTokens: 777 });
+
+  const body = fetchImpl.calls[0].body;
+  assert.equal(body.max_tokens, 777, "20:1 输出预算必须落到真 HTTP 请求体的 max_tokens");
+});

@@ -2321,9 +2321,10 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   **折叠不会因不写策略而关闭**。关掉折叠的方式是**不提供预算**——没有 `budgetTokens` 引擎就不触发
   折叠（CLI 侧即不给窗口 / 不给显式预算）。`--compaction` / `slots.default.compaction` 已由 #926
   退役，CLI 只是省略策略，拿到的就是这个内置默认。
-- 没有任何一层默认 `fold-statistical`：它是一个显式的「零 LLM」对象选择，只能经
-  `capabilities.ports.strategy` 以对象形态可达；自 issue #661 起 `fold-llm` 摘要器失败是
-  **终局错误**，不再是降级到它（失败形状见下一条）。
+- 没有任何一层默认走「零 LLM」策略：`createFoldStatisticalStrategy` 已**从公开面退役**
+  （issue #261130-02）——包里不再导出它。宿主若想要确定性的零 LLM 折叠，必须自己**注入策略
+  对象**（`capabilities.ports.strategy`）。而自 issue #661 起，`fold-llm` 摘要器失败是**终局
+  错误**，绝不降级成机械折叠（失败形状见下一条）。
 - 它的 usage 走与其他辅助调用同一的 `addUsage` 路径并入 run 总账（`persist`，`src/loop/orchestrator.js`，
   `trackLatest: false`），并通过 `onUsage` 上报，因此 `result.usage` / `error.usage` 是完整的。这次调用
   **不推 `rounds`**、不参与 stall 检测、也不更新后续压缩判断用的 `latestApiInputTokens` / `latestApiEstimatedTokens`。
@@ -2340,13 +2341,25 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   `context_window_exceeded`。失败那一折**什么都不应用**：没有 `record.foldedFacts`、没有
   `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推折叠水位线、也不给下一次折叠留
   「上一份摘要」。`[fold-llm 摘要失败…]` 那条标记已删——那个形状不再存在。
+- **一个事务超过分块上界是终局 `fold_chunk_oversized`（issue #261201-02）。** 分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条含 `tool_use` 的消息 + 紧随其后、携带其配对 `tool_result`（按 `tool_use_id` 配对）的那些消息，于是 `tool_use` 永远不会与它的结果被切开；其余消息各自成一个单消息事务。当**单个事务（含单条超大消息）本身就超过分块上界**时，本切片**不**切它的内部：直接抛 `KitError("fold_chunk_oversized", …, { retryable: false })`，`error.details` 带 `round` / `seq` / `tokens`（外加 `bytes`、实际生效的 `maxChunkBytes` / `maxChunkTokens`，以及 `transactionSize`——那个越界事务含多少条消息）。run 以 `termination.reason === "failed"`、`termination.errorCode === "fold_chunk_oversized"` 收尾（引擎**不**把它裹成 `summarizer_failed`：摘要器一次都没调过，裹上会谎报「摘要器挂了」）。这是**故意**的失败，不是降级：悄悄丢掉那个超界事务会让摘要看起来完整但内容残缺——正是分块滚动折叠要治的那个「静默丢消息」。与超窗那条路一样，失败那一折什么都不应用（没有 `foldedFacts`、没有 `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推水位线）。
+  分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条携带 `tool_use` 的消息 + 紧随其后、
+  携带其配对 `tool_result` 的那些消息（按 `tool_use_id` 配对），因此 `tool_use` 永远不会和它的
+  结果分开；其余消息各自成单消息事务。当**一个事务——包括单条超大消息——自身**超过块上界时，
+  这一刀**不切它内部**，而是抛 `KitError("fold_chunk_oversized", …, { retryable: false })`，
+  `error.details` 带 `round` / `seq` / `tokens`（另有 `bytes`（生效的 `maxChunkBytes` /
+  `maxChunkTokens`）与 `transactionSize`（该事务的消息条数））。run 以
+  `termination.reason === "failed"`、`termination.errorCode === "fold_chunk_oversized"` 收尾
+  （引擎**不**把它包成 `summarizer_failed`：那会误报「摘要器坏了」，而这一次摘要器根本没被调用）。
+  这是**故意**的失败，不是降级：悄悄丢掉那个超限事务会让摘要看起来完整、实际内容缺失——
+  正是分块滚动折叠要消灭的那种静默丢失。与超窗那条路径一样，这次失败的折叠**什么都不落地**
+  （落地口径见上一条，不再重复列举）。
 - 宿主的三种处置。契约只列选项，**不**声称任何宿主已经选了哪一种（当前没有活跃宿主可问）：
   1. **拿异常自行决定** —— `termination.errorCode === "summarizer_failed"` 加 `details.kind` 就是全部分类：
      重跑任务、换模型、或者把它显式暴露给人；
   2. **续跑** —— 在同一个 run 上打开 `config.run` 里的续跑开关，从 transcript 接着跑；失败那一折
      什么都没写，所以既不重放也不漏放。这一次的摘要器必须是好的，否则同一折会再失败一次；
-  3. **改选 `fold-statistical`** —— 一次 LLM 都不调、确定性、不会这样失败。它自 #661 起是一个
-     **显式**选择（`context.strategy` / `--compaction`），不再是自动兜底。
+  3. **自己注入一个零 LLM 的策略对象** —— 确定性、不会这样失败。引擎自带的机械策略已从公开面
+     退役（issue #261130-02），所以这件事现在由宿主提供，不再是内置兜底。
 - 自己注入策略对象仍是覆盖通道（比如把 summarizer 接成便宜模型）。该形态下引擎**不**为摘要记账——由宿主自己算。
 
 ### 装配自检断言点
@@ -4802,7 +4815,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 
 ## 折叠摘要结构
 
-两种轮次折叠策略（`fold-statistical` 与 `fold-llm`）都会在头部任务消息（或
+轮次折叠策略（`fold-llm`；机械的 `fold-statistical` 已在 issue #261130-02 从公开面退役）会在头部任务消息（或
 `summaryRole: "system"` 时的 system 消息）前部冠以单个折叠摘要文本块。其固定分节，按顺序为：
 
 1. 标记行 `【上下文折叠·v1·erix-9f6e2c】早期第 N–M 轮（共 K 轮）已折叠。`，
@@ -5527,7 +5540,7 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
 | `folded` / `foldedRoundRange` | 展示 | 标记早期上下文被折叠的轮次及被折叠的 round 区间。可安全渲染为“此段已折叠”横幅。 |
 | `foldedFacts` | 展示 / 取证（有界） | 被折掉的**早期历史**的机械替代物：`src/compact/fold-summary-journal.js` 的 `buildFoldedFacts()` 返回值 `{ text, source, strategy, from, to, rounds, bytes, truncated?, degradeReason?, foldId, seq }`，按 `FOLDED_FACTS_MAX_BYTES` 夹断。`foldId` / `seq` 是折叠身份（issue #567：本次折叠输入的稳定身份 + run 作用域序号）——在它之前写的行上没有这两个键。纯加法：`summary` 仍是**本轮自身**摘要，不被它覆盖；`source` 交代文本出自策略还是摘要器。**`bytes` 是正文尺寸、不是省下的量（issue #657）：** 它计的是替代物正文自身的字节数，从来不是这一折释放了多少上下文；#657 起 `fold-llm` 成功路径不再把任务正文算进去，所以把这一格读成「本折释放了多少上下文」的宿主，读到的是一个跨版本变了含义的量。resume 侧 `planFoldedHistoryTrim` 会拿它当替代物，按水位线把正文从重建的上下文里摘掉，并在 `summarySource` 里如实标 `strategy`（模型未必见过这份文本）——issue #470。 |
 | `foldedPayload` | 展示（有界） | 被折叠移除的原始消息，**仅含本轮新折走的那部分**：引擎会对着本会话已归档的内容去重，并把归档夹到一个字节预算（默认 262144 字节，`context.maxFoldedPayloadBytes` > 环境变量 `ERIX_FOLD_ARCHIVE_MAX_BYTES` > 默认值，`0` = 只留指针）——issue #460。它仍然是归档而不是展示文本：**不要**倒进聊天视图。投影只报 `meta.foldedPayloadMessages`（计数）。 |
-> **resume 会按折叠水位线裁正文（#462）。** 恢复时引擎从轮行推导水位线（`foldedRoundRange.to`），把水位线及以下的那些轮从重建的上下文里摘掉，再把一份**覆盖到水位线**的折叠替代物接回头部。可当替代物的有两个键：模型本来就在看的 `record.foldedSummary`（事实行，区间嵌套在 `foldedRoundRange.{from,to}`），以及 #470 之后同样可用的 `record.foldedFacts`（轮记录键，区间是**平铺**的 `{from,to}`，见上表）——后者让**不调 LLM 摘要器**的宿主（`sliding-window` / `fold-statistical`）续跑时不再从第 1 轮重折；用它回填时 `summarySource` 如实标 `strategy`（模型未必见过这份文本）。于是宿主在续跑后看到的重放正文会变少——账本本身不改写，被摘掉的正文各自那一行都还在。**两个键都挑不出覆盖水位线的事实**时（升版前的老账本，或折走来自预算兜底那条既无摘要也无替代物的路径），续跑上下文与今天逐字一致，所有正文保持可见。规划与回填在 `src/compact/resume-fold-trim.js` 的 `planFoldedHistoryTrim` / `injectFoldSummaryIntoHead`，两个键的形状差异（嵌套 vs 平铺）由 `pickCoveringFoldAlternative` 显式适配。**注意 #470 之后「预算兜底折走」不再等于「逐字一致」**：那条路现在也带 `foldedFacts` 替代物，水位线以下的正文同样会被裁掉。
+> **resume 会按折叠水位线裁正文（#462）。** 恢复时引擎从轮行推导水位线（`foldedRoundRange.to`），把水位线及以下的那些轮从重建的上下文里摘掉，再把一份**覆盖到水位线**的折叠替代物接回头部。可当替代物的有两个键：模型本来就在看的 `record.foldedSummary`（事实行，区间嵌套在 `foldedRoundRange.{from,to}`），以及 #470 之后同样可用的 `record.foldedFacts`（轮记录键，区间是**平铺**的 `{from,to}`，见上表）——后者让**不调 LLM 摘要器**的宿主策略（`sliding-window` 预算兜底；机械的 `fold-statistical` 已在 issue #261130-02 从公开面退役）续跑时不再从第 1 轮重折；用它回填时 `summarySource` 如实标 `strategy`（模型未必见过这份文本）。于是宿主在续跑后看到的重放正文会变少——账本本身不改写，被摘掉的正文各自那一行都还在。**两个键都挑不出覆盖水位线的事实**时（升版前的老账本，或折走来自预算兜底那条既无摘要也无替代物的路径），续跑上下文与今天逐字一致，所有正文保持可见。规划与回填在 `src/compact/resume-fold-trim.js` 的 `planFoldedHistoryTrim` / `injectFoldSummaryIntoHead`，两个键的形状差异（嵌套 vs 平铺）由 `pickCoveringFoldAlternative` 显式适配。**注意 #470 之后「预算兜底折走」不再等于「逐字一致」**：那条路现在也带 `foldedFacts` 替代物，水位线以下的正文同样会被裁掉。
 
 > **投递出口 `onFoldSummary`（#470）。** 折叠替代物是**宿主侧的数据**，所以宿主不该自己去轮询账本、也不该反过来猜 `record.foldedFacts` 的语义。`onFoldSummary?.(payload)` 在**替代物定稿处**被调用，**一次折叠一次**，递的是**落进轮记录的那一份**的克隆再加 `round`（`{ ...foldedFacts, round }`：`text`、`source`、`strategy`、`from`、`to`、`rounds`、`bytes`，以及有值时才带的 `truncated` / `degradeReason`。**additive（issue #479）：** 载荷还带宿主写「折走第 a–b 轮」所需的三个数，全部由引擎算好、宿主不必二次推导——`foldedRoundRange {from, to}`（本次折叠的区间，与轮记录同形）、`foldedThrough`（**折叠之后**的 run 作用域水位线）、`foldedRoundCount`（run 内累计折过的轮数）。两者都是 run 作用域，且 **resume 的 run 从持久化值（`deterministic.fold` / 轮记录）续起、不归零**——所以「run 内累计」不等于「本进程启动以来」。三者都不替换既有键；忽略它们的老宿主看到的形状逐字不变）。四条边界属于契约：**无 `text` ⇒ 不调用**（既不投递，也不造空横幅）；钩子抛错/reject **不走** `reportObserverError`，而是走 `reportHostPersistenceFailure`，即一条 `port: "notes"`、`operation: "onFoldSummary"`、`phase: "fold_summary_delivery"`、`fatal: false` 的 `persistence_error`（账本 + `diagnostics.error` + `onPersistenceError`）；这类失败**绝不改写 run 的终局**，也拖不死循环；不传这个钩子时行为逐字不变。两个形状都校，但**机制是两套**（issue #554——本节从前引用的那两句，引擎根本不打印）：`onFoldSummary` 是**能力**（#499、#545），所以 `capabilities.hooks.onFoldSummary` 给非函数值会抛 `capabilities.hooks.onFoldSummary must be a function (or omitted)`；把它扁平写进 `policy` 则按「policy 只装数据」拒（`unknown assembly policy option: "onFoldSummary" (policy carries data only: …)`）。字节上界旋钮 `config.folding.context.maxFoldedFactsBytes` **从不抛**：不是安全正整数的取值在 `buildFoldedFacts` 内部退回默认（默认值不变 = `FOLDED_FACTS_MAX_BYTES` 2048，于是宿主的「输入上限 / 输出预算 / 容器上限」可以同一个来源）。
 

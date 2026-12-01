@@ -179,11 +179,14 @@ test("#469-③ 只喂被折走的轮次：未折走的活上下文不进摘要�
 
 test("#469-③ 48 KB 窗口字节帽：按整轮从旧到新截，不切单轮中部", async () => {
   const seen = [];
+  // issue #1035 S1a：默认已是**分块滚动改写**（不丢消息），这条判据钉的是保留下来供对拍的
+  // 旧丢消息路径（切片 S2 删）。判据本身一字未删。
   const strategy = createFoldLlmStrategy({
     summarizer: async (input) => {
       seen.push(input);
       return SUMMARY;
     },
+    chunkedFold: false,
   });
   const result = await strategy.compact(conversation(), {
     keepRounds: 1,
@@ -206,6 +209,26 @@ test("#469-③ 48 KB 窗口字节帽：按整轮从旧到新截，不切单轮�
   assert.ok(serialized.includes("R3-USER"), "最新的被折轮必须留");
   assert.ok(result.foldSummary.droppedRounds > 0);
   assert.equal(result.foldSummary.source, "llm");
+
+  // S1a 对照组：同一输入走默认（分块滚动改写）⇒ 上面那个「R1-USER 被整轮丢掉」不再发生。
+  // 这一行就是本切片要治的病：旧路径留下的「最旧轮次在摘要里根本没有」。
+  const chunkedSeen = [];
+  const chunkedResult = await createFoldLlmStrategy({
+    summarizer: async (input) => {
+      chunkedSeen.push(input);
+      return SUMMARY;
+    },
+  }).compact(conversation(), { keepRounds: 1, maxSummarizerInputBytes: 1_200 });
+  assert.ok(chunkedSeen.length >= 2, `超上界必须分块（实测 ${chunkedSeen.length} 发）`);
+  assert.equal(chunkedResult.foldSummary.chunkCalls, chunkedSeen.length);
+  assert.equal(chunkedResult.foldSummary.droppedMessages, 0);
+  assert.equal(chunkedResult.foldSummary.inputTruncated, undefined);
+  assert.ok(chunkedSeen.every((input) => input.messages[0]?.__omissionNote !== true));
+  const fedAll = JSON.stringify(chunkedSeen.map((input) => input.messages));
+  // 旧路径那一发只喂到了 `R3-USER`（`R2` 整轮 3 条被悄悄丢，账上只有一句省略注）；
+  // 分块路径必须把 `R2` 也喂进去 —— 这就是本切片要治的病。
+  assert.ok(fedAll.includes("R2-USER"), "分块路径必须把被旧路径悄悄丢掉的 R2 轮也喂进去");
+  assert.ok(fedAll.includes("R3-USER"));
 });
 
 test("#469-③④ 新的诊断键只在真有事时进账（无事发生 ⇒ 无键）", () => {

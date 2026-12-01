@@ -2897,10 +2897,11 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
    engine never triggers a fold (on the CLI that means giving no context window and no explicit
    budget). `--compaction` / `slots.default.compaction` were retired by #926, so the CLI simply
    omits the strategy and gets this same built-in default.
- - No path defaults to `fold-statistical`: it is an explicit zero-LLM object choice, reachable
-   only as an object through `capabilities.ports.strategy`, and since issue #661 a failing
-   `fold-llm` summarizer is a **terminal error** rather than a degrade to it (the next bullet
-   states the failure shape).
+ - No path defaults to a zero-LLM strategy: `createFoldStatisticalStrategy` was **retired from the
+   public surface** (issue #261130-02) — the package no longer exports it. A host that wants a
+   deterministic zero-LLM fold must inject **its own strategy object** through
+   `capabilities.ports.strategy`. Since issue #661 a failing `fold-llm` summarizer is a **terminal
+   error**, never a degrade to a mechanical fold (the next bullet states the failure shape).
 - Its usage is merged into the run aggregate through the same `addUsage` path as other
   auxiliary calls (`persist` at `src/loop/orchestrator.js`, `trackLatest: false`) and is also
   reported through `onUsage`, so `result.usage` / `error.usage` are complete. The call
@@ -2925,6 +2926,22 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   no `compactionStats` entry, no `type: "compaction"` event, no advance of the fold watermark,
   and no "previous summary" carried into the next fold. The `[fold-llm 摘要失败…]` marker is
   gone — that shape no longer exists.
+ - **A transaction larger than the chunk cap is a terminal `fold_chunk_oversized` (issue #261201-02).**
+   Chunked rolling fold splits the folded payload at **transaction boundaries**: a transaction is one
+   message carrying `tool_use` plus the immediately-following messages carrying its paired
+   `tool_result`s (paired by `tool_use_id`), so a `tool_use` is never separated from its result; every
+   other message is a single-message transaction. When **one such transaction — including a single
+   oversized message — alone exceeds the chunk cap**, this slice does **not** cut inside it: it raises
+   `KitError("fold_chunk_oversized", …, { retryable: false })` whose `error.details` carries `round` /
+   `seq` / `tokens` (plus `bytes`, the effective `maxChunkBytes` / `maxChunkTokens`, and
+   `transactionSize` — the number of messages in the offending transaction). The run then ends
+   `termination.reason === "failed"` with `termination.errorCode === "fold_chunk_oversized"` (the
+   engine does **not** wrap it into `summarizer_failed`: that would falsely report "the summarizer
+   broke" when the summarizer was never called). This is a **deliberate** failure, not a degrade:
+   silently dropping the oversized transaction would make the summary look complete while its content
+   is missing — exactly the silent-loss failure that chunked rolling fold exists to remove. As with
+   the over-window path, nothing from the failed fold is applied (no `foldedFacts`, no `compactionStats`
+   entry, no `type: "compaction"` event, no watermark advance).
 - Three dispositions for a host. The contract states the options; it does **not** claim that
   any host has adopted one (there is no active host to poll):
   1. **Take the exception and decide** — `termination.errorCode === "summarizer_failed"` plus
@@ -2932,9 +2949,9 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   2. **Resume** — the resume switch under `config.run`, on the same run, continues from the
      transcript; the failed fold wrote nothing, so nothing is replayed or skipped. The
      summarizer must be healthy on that attempt, otherwise the same fold fails again.
-  3. **Choose `fold-statistical`** — zero LLM calls, deterministic, cannot fail this way. Since
-     #661 it is an **explicit** choice (`context.strategy` / `--compaction`), never an automatic
-     fallback.
+  3. **Inject your own zero-LLM strategy object** — deterministic, cannot fail this way. The
+     engine's own mechanical strategy was retired from the public surface (issue #261130-02), so
+     this is now something the host supplies, never a built-in fallback.
 - Injecting your own strategy object stays the override channel (e.g. a summarizer on a
   cheaper model). In that form the engine books **no** usage for the summary call — the
   host accounts for it.
@@ -6133,7 +6150,8 @@ the field is additive and existing consumers are unaffected.
 
 ## Fold summary structure
 
-Both round-folding strategies (`fold-statistical` and `fold-llm`) prepend a
+The round-folding strategy (`fold-llm`; the mechanical `fold-statistical` was retired from the
+public surface in issue #261130-02) prepends a
 single fold-summary text block to the head task message (or system message
 with `summaryRole: "system"`). Its fixed sections, in order:
 
