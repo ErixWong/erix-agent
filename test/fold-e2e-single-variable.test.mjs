@@ -1,0 +1,133 @@
+// 工单 261210 复审 ①③④⑤：`scripts/fold-e2e.mjs` 里 `real` vs `realRecall` 必须是**单变量**对照。
+//
+// 复审判定上一版不可归因，四处都要堵死：
+//   · 两组只差 `tools`（`maxTokens`/`system`/`toolContext` 一律不分组）；
+//   · 有效性检查对所有组对称（消融组调用出错不许以「答错」蒙过门槛）；
+//   · 消融是同上下文替换（拿 `real` 真发出去的窗口，只换历史层那一条）；
+//   · S4 的 VALID 必须同时要求「真拆了轮」；裁判判两次、不一致记 UNDECIDABLE，且不再有
+//     「单字符增删可算正确」这类宽恕。
+// 脚本不发真实调用（真机成本另算），这里只把「不许再退回去」的写法钉住。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+import { createBuiltinRecallTools, createRecallAskTool } from "../src/index.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT = readFileSync(path.join(here, "..", "scripts", "fold-e2e.mjs"), "utf8");
+// 场景定义内联在脚本里（夹具是 `scripts/fold-e2e.mjs` 自己生成的 log），所以全部断言只看这一个文件。
+const ALL_SCENARIOS = SCRIPT;
+
+test("① 两组只差 tools：maxTokens/system/toolContext 一律不分组", () => {
+  assert.match(SCRIPT, /const\s+GEN_MAX_TOKENS\s*=\s*2048/, "输出上限必须是单值常量 2048（选它的理由写在脚本头①）");
+  assert.doesNotMatch(SCRIPT, /maxTokens:\s*recall\s*\?/, "不许再有 recall ? 2048 : 1024 这种按组取值的写法");
+  assert.doesNotMatch(SCRIPT, /maxTokens:\s*[^\n]*\?\s*\d+\s*:\s*\d+/, "生成上限不许在任何地方按组三元取值");
+  assert.doesNotMatch(SCRIPT, /SYSTEM_RECALL/, "第二版系统提示必须已删除（提示词差异 = 第二个自变量）");
+  assert.match(SCRIPT, /system:\s*SYSTEM\b/, "两组都取同一个 SYSTEM（逐字相同）");
+  assert.match(SCRIPT, /toolContext:\s*\{\s*\.\.\.SHARED_TOOL_CONTEXT\s*\}/, "toolContext 两组同值");
+  assert.match(SCRIPT, /recallTimeoutMs:\s*45_000/, "同值就是 recall 侧原来那个超时（只作用于工具执行）");
+  assert.doesNotMatch(SCRIPT, /toolContext:\s*recall\s*\?/, "toolContext 不许按组三元");
+  // 唯一真相源：每组配置都从同一个函数取，且只有 tools 分组。
+  assert.match(SCRIPT, /function\s+groupRequestConfig\s*\(/, "必须有单变量配置的唯一真相源");
+  assert.match(SCRIPT, /maxTokens:\s*GEN_MAX_TOKENS,/, "配置函数里的 maxTokens 取单值常量");
+  assert.match(SCRIPT, /systemHashSource:\s*SYSTEM,/, "system 的指纹源就是 SYSTEM 本身（供逐项对照）");
+  assert.match(SCRIPT, /const\s+RECALL_TOOL_NAMES\s*=\s*\[\s*"recall_read",\s*"recall_ask"\s*\]/,
+    "recall 工具名在脚本里只写一处");
+});
+
+test("① recall 工具的名字与引擎实侧一致（模型看到的就是这两个）", () => {
+  const names = [
+    ...createBuiltinRecallTools({ readLedgerRows: () => [] }).definitions.map((d) => d?.name),
+    ...createRecallAskTool({ readLedgerRows: () => [] }).definitions.map((d) => d?.name),
+  ];
+  assert.ok(names.includes("recall_read"), `引擎必须提供 recall_read，实际：${JSON.stringify(names)}`);
+  assert.ok(names.includes("recall_ask"), `引擎必须提供 recall_ask，实际：${JSON.stringify(names)}`);
+  const SCRIPT_NAMES = [...SCRIPT.matchAll(/"(recall_(?:read|ask))"/g)].map((m) => m[1]);
+  assert.ok(new Set(SCRIPT_NAMES).size >= 1, "脚本里必须出现 recall 工具名字面量");
+  for (const n of new Set(SCRIPT_NAMES)) {
+    assert.ok(names.includes(n), `脚本写死的名字 "${n}" 在引擎侧不存在`);
+  }
+});
+
+test("① 共用折叠：直接重放 real 的窗口（摘要那一条是复制的），并核验纯度", () => {
+  assert.match(SCRIPT, /windowReplay/, "realRecall 必须走窗口复制重放（不是各自重折）");
+  assert.match(SCRIPT, /shared_with_real\(window_copy\)/, "foldSource 必须标明窗口复制");
+  assert.match(SCRIPT, /replayNewFoldCalls/, "必须记录重放组新调了几次摘要器");
+  assert.match(SCRIPT, /historyBlockIdentical/, "必须核验两组历史层逐字相同");
+  assert.match(SCRIPT, /windowIdenticalIgnoringResumeNote/, "必须核验剔除恢复告示后整窗口逐字相同");
+  // 快照基准必须是**第一次** main 请求（带工具的组调了 recall 后还有第二轮，多的
+  // tool_use/tool_result 不是窗口差异）；两组指纹必须逐字哈希相等。
+  assert.match(SCRIPT, /get firstMainRequest\(\)/, "计量层必须留第一次 main 请求");
+  assert.match(SCRIPT, /foldedWindow:[^\n]*firstMainRequest/, "快照（`foldedWindow`）必须取第一次 main 请求");
+  assert.match(SCRIPT, /function windowSnapshotFingerprint\(/, "必须有窗口指纹函数");
+  assert.match(SCRIPT, /snapshotShaReal/, "必须落账两组快照的 sha");
+  assert.match(SCRIPT, /snapshotIdentical/, "必须断言两组快照 sha 相等");
+  assert.match(SCRIPT, /snapshot_diverged/, "快照不等 ⇒ INVALID（不硬跑）");
+  assert.match(SCRIPT, /RESUME_NOTE_PREFIX\s*=\s*"【恢复运行】"/, "引擎恢复告示的前缀要写在一处（重放前剔掉）");
+  assert.match(SCRIPT, /replay_refolded/, "重放又折了一次 ⇒ INVALID");
+  assert.match(SCRIPT, /history_block_diverged/, "历史层与 real 不一致 ⇒ INVALID");
+  assert.match(SCRIPT, /window_diverged/, "窗口逐字不相同 ⇒ INVALID");
+  assert.match(SCRIPT, /config_not_single_variable/, "两组配置除 tools 外有差异 ⇒ INVALID");
+});
+
+test("② 有效性检查对称：所有组过同一套，命中任一条整个 rep INVALID", () => {
+  assert.match(SCRIPT, /function\s+groupInvalidReason\s*\(/, "必须有一个对所有组通用的判据函数");
+  for (const reason of ["summarizer_failed", "no_fold_occurred", "context_window_rejected"]) {
+    assert.ok((SCRIPT.match(new RegExp(reason, "g")) ?? []).length >= 2,
+      `${reason} 必须在判据函数与组表两处都出现（分母对称）`);
+  }
+  // 每组都过（full/real/realRecall/empty/noise/handoff/handoffRecall）。
+  for (const group of ["full", "real", "realRecall", "empty", "noise", "handoff", "handoffRecall"]) {
+    assert.match(SCRIPT, new RegExp(`\\b${group}:\\s*groupInvalidReason|\\b${group}:\\s*empty\\s*\\?\\s*groupInvalidReason|${group}\\s*\\?\\s*groupInvalidReason`),
+      `${group} 必须过 groupInvalidReason（分母对称）`);
+  }
+  // 消融组：调用出错必须是 INVALID（不能以「空回答被判错」蒙过门槛）。
+  assert.match(SCRIPT, /ablation_call_failed/, "消融组调用出错必须有专门的 INVALID 原因");
+  assert.match(SCRIPT, /expect[^\n]*shared/, "重放/消融组走同一判据（只免掉「必须自己折过」那条）");
+  assert.match(SCRIPT, /const\s+invalidGroups\s*=/, "命中原因要收拢成组表");
+  assert.ok((SCRIPT.match(/validity\s*=\s*"INVALID"/g) ?? []).length >= 2,
+    "命中原因与形状不符都必须作废该 rep");
+});
+
+test("③ 消融是同上下文替换：拿 real 真发出去的窗口，只换历史层那一条", () => {
+  assert.match(SCRIPT, /function\s+replaceHistoryBlock\s*\(/, "必须有一处「只换历史层那一条」的替换逻辑");
+  assert.match(SCRIPT, /HISTORY_BLOCK_PREFIX/, "替换认的是引擎历史层的前缀（不自己写死字面量）");
+  assert.match(SCRIPT, /function\s+historyBlockOfWindow\s*\(/, "必须从真发出去的窗口里取出历史层");
+  assert.match(SCRIPT, /lastMainRequest/, "消融的基底是 lastMainRequest（真发出去的那次请求）");
+  assert.doesNotMatch(SCRIPT, /messages:\s*\[\s*userText\(summary\s*\+\s*"\n\n问题："/,
+    "不许再另起「摘要+问题」的短请求（那省掉了折叠窗口的尾部）");
+  assert.match(SCRIPT, /noiseOfLength\(Buffer\.byteLength\(/, "噪声必须是同字节长替换");
+  assert.match(SCRIPT, /summaryBytes/, "必须落账摘要字节数（可审计）");
+  // 消融与两组同 maxTokens：不允许消融自己写数字。
+  assert.doesNotMatch(SCRIPT, /maxTokens:\s*1024/, "不许残留 1024 的输出上限");
+});
+
+test("④ S4 的 VALID 必须同时要求「真拆了轮」+ 尾部哨兵仍在窗口", () => {
+  assert.match(SCRIPT, /splitHappened/, "必须有「拆轮真的发生」这一条判据");
+  assert.match(SCRIPT, /split_round_not_observed/, "只满足哨兵在窗口、但没观察到拆轮 ⇒ INVALID");
+  assert.match(SCRIPT, /split_tail_sentinel_lost/, "拆了轮但尾部哨兵丢了 ⇒ INVALID");
+  assert.match(SCRIPT, /splitEvidence\.splitHappened\s*&&\s*tailSentinelInWindow/, "两条必须同时成立才 VALID");
+  assert.match(ALL_SCENARIOS, /partialRound/, "拆轮证据取的是 fold 行的 partialRound");
+  assert.match(ALL_SCENARIOS, /tokensSaved/, "或拆轮层 tokensSaved > 0（`{triggered, tokensSaved}` 口径）");
+});
+
+test("⑤ 裁判：判两次、不一致记 UNDECIDABLE、关键数值错一个字符就是错", () => {
+  assert.match(SCRIPT, /const JUDGE_SYSTEM = /, "裁判提示词必须是常量（两次调用共用同一个）");
+  assert.match(SCRIPT, /temperature: 0/, "两次判定温度固定为 0（可重复）");
+  const calls = SCRIPT.match(/await judgeOnce\(/g) ?? [];
+  assert.ok(calls.length >= 2, `每个答案必须判两次（实际 judgeOnce 调用 ${calls.length} 处）`);
+  assert.match(SCRIPT, /disagreement: true/, "两次不一致要标 disagreement");
+  assert.match(SCRIPT, /judgeDisagreements/, "不一致必须单独计数上报");
+  assert.match(SCRIPT, /undecidable/, "不一致 ⇒ 该 rep UNDECIDABLE，不硬判");
+  assert.match(SCRIPT, /validity\s*=\s*"UNDECIDABLE"/, "UNDECIDABLE 是独立的第三态");
+  // 宽恕条款的删除要看**提示词本体**（脚本头里提到旧写法是允许的）。
+  const startJudge = SCRIPT.indexOf("const JUDGE_SYSTEM = ");
+  const endJudge = SCRIPT.indexOf("async function judgeOnce");
+  assert.ok(startJudge > 0 && endJudge > startJudge, "找不到裁判提示词本体");
+  const JUDGE_PROMPT = SCRIPT.slice(startJudge, endJudge);
+  assert.doesNotMatch(JUDGE_PROMPT, /可算正确/, "裁判提示词里不许再有「…可算正确」这类宽恕");
+  assert.match(JUDGE_PROMPT, /只容忍纯排版差异/, "只允许纯排版差异（空格/大小写/Markdown）");
+  assert.match(JUDGE_PROMPT, /任何一个字符的增、删、替换都算错/, "关键数值/标记错一个字符就是错");
+});
