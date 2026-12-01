@@ -2589,6 +2589,11 @@ export async function runToolLoop(options) {
       runLoopState.resumeUnledgeredToolResults = Array.isArray(value) ? value : [];
     },
     resumeExecutedToolIds,
+    // issue #1043：崩溃轮里「`tool_use` 已落盘、结果行没落盘」的调用该不该**执行一次**，取决于宿主
+    // 选的重放档与工具自己的 `replay` 声明，而这两样只有这里拿得到。
+    // 都不传 ⇒ 恢复层逐字退回 #833 的默认语义（不替宿主补跑）。
+    replayPolicy,
+    tools,
     // issue #790：出网桩措辞的证据格（上面那段为什么与 `resumeExecutedToolIds` 分开）。
     executedEvidenceToolIds,
     resumeLedgerToolResults,

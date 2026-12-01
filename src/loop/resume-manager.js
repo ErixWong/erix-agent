@@ -460,6 +460,75 @@ function roundHasBodyCarrier(rows, round) {
 }
 
 /**
+ * issue #1043：把**已落盘、但读出的账本视图里完全看不见**的消息行读回 `records`。
+ *
+ * 病根：`store.load()` 的折叠视图（`foldMessageRows` 的 `consumed`）会把消息行吸进轮载体行，宿主
+ * 自己折叠时也可能把崩溃轮那一轮折丢（`load()` 只剩别的轮）。于是「消息行已落盘、整轮未完成」
+ * 这个窗口里，引擎读到的上下文**没有**崩溃轮正文 ⇒ 它把这一轮当成「还没跑」⇒ 重新向模型要一遍
+ * ⇒ 新正文写向账本里已经占掉的 `(round, seq)` ⇒ `dedup_payload_conflict`（#326 拒绝覆盖，整 run
+ * 顶死在 `persistence_failed`）。这正是 SIGKILL / OOM / 超时落进去的窗口。
+ *
+ * 判据刻意只认「**整轮**在读出的视图里一条正文都没有」：
+ *   · 部分可见 = 折叠已经把该轮正文折进载体（内容在，只是看不见 `seq`）⇒ 那一半由 **seq 播种**
+ *     （`nextMessageSeqByRound(原始行)`）负责，这里一行都不插，避免把已可见的正文接第二遍；
+ *   · 整轮不可见 ⇒ 读回该轮的原始消息行（`kind:"message"` + 带 `seq` + 未撤回），按 `seq` 升序，
+ *     插在轮号序位置上，宿主追问行照旧留在最后（与 `countResumeAnchor` 的尾扫描同口径），
+ *     然后重跑一遍 `foldMessageRows`：空载体 + 读回的行 ⇒ 正文恰好拼一次；无载体 ⇒ 原样留着。
+ *
+ * 幂等：第二次 resume 时该轮在读出的视图里已可见 ⇒ 一条都不插。
+ * `rawRows` 与 `records` 同源（宿主没提供 `loadRawRows` 时两者同一份）⇒ 判据自然不触发，逐字退回
+ * 修前口径。
+ *
+ * @param {Array<object>} records `foldMessageRows(store.load())` 的输出
+ * @param {Array<object>} rawRows `store.loadRawRows()` 的未折叠原始行（缺席时传 `load()` 的输出）
+ * @returns {{ records: object[], hydratedRounds: number[] }}
+ */
+export function hydratePersistedMessageRows(records, rawRows) {
+  const base = Array.isArray(records) ? records : [];
+  const rows = Array.isArray(rawRows) ? rawRows : [];
+  /** @type {Map<number, object[]>} 轮号 → 该轮已落盘的消息行 */
+  const rowsByRound = new Map();
+  for (const row of rows) {
+    if (row?.kind !== MESSAGE_ROW_KIND) continue;
+    if (!Number.isSafeInteger(row?.round) || !Number.isSafeInteger(row?.seq)) continue;
+    if (row?.cancelled === true) continue;
+    const bucket = rowsByRound.get(row.round) ?? [];
+    bucket.push(row);
+    rowsByRound.set(row.round, bucket);
+  }
+  if (rowsByRound.size === 0) return { records: base, hydratedRounds: [] };
+  // ⚠ 可见性判据是「该轮**任意**记录带正文」，不是「该轮的消息行都已还原」（复审 #1045）。
+  // 因此本函数只支持两种形状：**整轮可见**（跳过 hydration，内容已在视图里）或**整轮不可见**
+  // （全部消息行按 seq 补回）。若宿主只保留了同轮的控制消息/部分正文、却隐藏了其余原始
+  // 消息行，整轮会被跳过 ⇒ 那些行不会补回。这条限制是有意的：混合形状无法判断「缺的是被
+  // 宿主藏起来的，还是本来就没写」；真要支持，得先有「这一轮一共该有几条」的证据。
+  /** @type {Set<number>} 读出的视图里**看得见正文**的轮 */
+  const visibleRounds = new Set();
+  for (const record of base) {
+    if (!Number.isSafeInteger(record?.round)) continue;
+    if ((record.messages ?? []).length > 0) visibleRounds.add(record.round);
+  }
+  const missing = [...rowsByRound.entries()]
+    .filter(([round]) => !visibleRounds.has(round))
+    .map(([round, bucket]) => [round, [...bucket].sort((left, right) => left.seq - right.seq)]);
+  if (missing.length === 0) return { records: base, hydratedRounds: [] };
+  // 插入位置的两条约束：① 轮号升序；② 尾部宿主追问行（`:input:` / 无键预写行）永远排在引擎
+  // 正文之后——否则补回来的正文会插到宿主那句追问**前面**，`validateMessages` 当场 `invalid_messages`。
+  let engineEnd = base.length;
+  while (engineEnd > 1 && !isEngineLedgerRow(base[engineEnd - 1])) engineEnd -= 1;
+  const head = base.slice(0, engineEnd);
+  const tail = base.slice(engineEnd);
+  /** @type {number[]} */
+  const hydratedRounds = [];
+  for (const [round, bucket] of missing.sort((left, right) => left[0] - right[0])) {
+    const index = head.findIndex((record) => (record?.round ?? 0) > round);
+    head.splice(index < 0 ? head.length : index, 0, ...bucket);
+    hydratedRounds.push(round);
+  }
+  return { records: foldMessageRows([...head, ...tail]), hydratedRounds };
+}
+
+/**
  * 桩拿不到锚点时，把「**哪一种**拿不到」写成宿主可读的 `detail`（issue #730）。
  *
  * 修前这三件完全不同的事共用一个 `reason`：① 宿主没提供 `loadRawRows`（补上探针下一次就闭合）；
@@ -579,11 +648,27 @@ export async function restoreResume(ctx) {
       // 只有账本里**还看得见消息行**时才需要折（宿主没折 / 折了又留着原始行）；已折过的账本直接原样用，
       // 不多走一遍折叠（内置 store 这条路因此与今天逐字一致，连一次额外的数组遍历都不添）。
       const loadedRecords = await ctx.store.load(ctx.runId);
-      const records = loadedRecords.some((record) => (
+      let records = loadedRecords.some((record) => (
         record?.kind === MESSAGE_ROW_KIND && Number.isSafeInteger(record.seq)
       ))
         ? foldMessageRows(loadedRecords)
         : loadedRecords;
+      // issue #1043：去重键的空间是**原始行**，不是折叠视图。两件事都必须从原始行拿：
+      //   ① 崩溃轮已落盘的正文（视图里整轮看不见 ⇒ 引擎会重新向模型要 ⇒ 同 `(round, seq)`
+      //      携不同 payload ⇒ `dedup_payload_conflict`）；
+      //   ② 该轮下一个可用 `seq`（「崩溃时某一行写失败」会让「正文条数」不等于「最大 `seq` + 1」，
+      //      按条数算的地板会算小 ⇒ 新行撞上已存在的行）。
+      // `loadRawRows` 是 #714 加的可选读口；缺席时退回 `load()` 的输出（与今天逐字一致）。
+      const rawLedgerRows = typeof ctx.store.loadRawRows === "function"
+        ? await ctx.store.loadRawRows(ctx.runId)
+        : loadedRecords;
+      const hydrated = hydratePersistedMessageRows(records, rawLedgerRows);
+      records = hydrated.records;
+      // seq 计数器从账本接着走（对**所有**轮播种，崩溃现场那一支下面还会取两者较大值）：
+      // 这里只抬地板，不压低已有的值。
+      for (const [round, nextSeq] of nextMessageSeqByRound(rawLedgerRows)) {
+        ctx.messageSeqByRound.set(round, Math.max(ctx.messageSeqByRound.get(round) ?? 0, nextSeq));
+      }
       if (records.length === 0) throw new Error("resume: 无可恢复记录");
       // issue #326（wo-C）：**恢复不得重算折叠摘要**——把已入账的那份灌回引擎的复用账本，
       // 于是本次进程里同一折叠输入直接命中，不再调摘要器，也不会重复落账。
@@ -894,6 +979,21 @@ export async function restoreResume(ctx) {
           .filter((entry) => entry.round === crashRound)
           .flatMap((entry) => blocksFor(entry.message?.content));
         const replayableToolUses = new Set();
+        // issue #1043：崩溃现场落在**一条工具调用上**（账本最尾就是那条 `tool_use`，它的结果行没落盘）时，
+        // 这半轮唯一能向前推进的动作就是把那条调用**执行一次**（`ctx.resumePendingTools` → orchestrator 的
+        // 补跑，`executedToolIds` 保证主循环不会跑第二遍）。条件：
+        //   · 宿主显式 `replayPolicy: "always-replay"`，或该工具声明 `replay: "safe"`；
+        //   · 且该 id 不在 `resumeExecutedToolIds`（有 `tool-executed` 正向证据 ⇒ 上面那一格已给它接上「结果未知」桩，一次都不重跑）。
+        // **仅限尾巴**：现场后面还有后续行 ⇒ 这条调用的命运已被后面的行钉死（要么真跑了、要么被 #421/#714
+        // 的桩结清），引擎不能拿它当「还没跑」——#425/#421/#714/#729/#736/#833 钉的就是这个口径。
+        const alwaysReplayOnResume = ctx.replayPolicy === "always-replay";
+        const declaredSafeOnResume = new Set((Array.isArray(ctx.tools) ? ctx.tools : [])
+          .filter((tool) => tool?.replay === "safe" && typeof tool?.name === "string")
+          .map((tool) => tool.name));
+        // 崩溃现场：账本最尾那条消息自己带的 `tool_use`——它后面一行都没有。
+        const tailToolUseIds = new Set(blocksFor(ledgerMessages.at(-1)?.content)
+          .filter((block) => block?.type === "tool_use" && block.id !== undefined)
+          .map((block) => block.id));
         for (const group of findUnpairedToolUseGroups(ledgerMessages)) {
           if (ledgerEntries[group.assistantIndex]?.round !== crashRound) continue;
           let earlierCallCompleted = false;
@@ -901,7 +1001,8 @@ export async function restoreResume(ctx) {
             const missing = group.missing.includes(toolUse);
             if (ctx.resumeExecutedToolIds.has(toolUse?.id)) {
               earlierCallCompleted = true;
-            } else if (missing && earlierCallCompleted) {
+            } else if (missing && (earlierCallCompleted || (tailToolUseIds.has(toolUse?.id)
+              && (alwaysReplayOnResume || declaredSafeOnResume.has(toolUse?.name))))) {
               replayableToolUses.add(toolUse);
             }
           }
@@ -909,6 +1010,7 @@ export async function restoreResume(ctx) {
         // Without positive progress evidence, an unpaired call is unknown rather than safe to replay.
         // Once an earlier call in the same assistant batch is known complete, later missing calls
         // were not reached by the sequential executor and can be replayed.
+        // （issue #1043 加的另一个入口：崩溃现场就在那条调用上 ⇒ 策略/声明允许重放时执行一次。）
         ctx.resumePendingTools = pendingTools.filter((toolUse) => replayableToolUses.has(toolUse));
       }
       let ledgerExecCalls = 0;
