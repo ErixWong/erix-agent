@@ -4,6 +4,7 @@ import { DEFAULT_SUMMARY_MAX_TOKENS } from "../compact/fold-llm.js";
 import { resolveCompactionStrategy } from "../compact/strategy-resolution.js";
 // issue #469（裁决 A）：resume 后的续写基底从账本播种，取源就复用 #462 的「按水位线挑覆盖事实」。
 import { pickCoveringFoldAlternative } from "../compact/resume-fold-trim.js";
+import { splitRoundForBudget } from "../compact/split-round.js";
 // issue #608：工作集地板 + 预算不足显式劣化。三个符号同源（`compact/helpers.js`）：
 // 常量是「最近几轮算工作集」，`workingSetTokens` 是同一把估算尺子，`suggestedBudgetTokens` 是
 // 诊断里那个「宿主该配多少」的数。引擎只读它们，不新增 `config.*` 叶子。
@@ -4448,6 +4449,33 @@ export async function runToolLoop(options) {
         apiEstimateBefore,
         tokensAfter,
       );
+      // issue 261201-07：折不动就拆轮（取代旧机械兜底+安全层）
+      if (
+        budgetTokens !== undefined
+        && tokensAfter > budgetTokens
+        && strategyFoldedRounds > 0
+      ) {
+        const splitResult = await splitRoundForBudget({
+          messages: compactedMessages,
+          budgetTokens,
+          keepRatio: compactionContext.keepRatio,
+          summarizer: compactionSummarizer,
+          roundOffset: runLoopState.foldedThrough,
+        });
+        if (splitResult !== null) {
+          compactedMessages = splitResult.messages;
+          foldedPayload = [...foldedPayload, ...splitResult.foldedPayload];
+          foldedRounds += 1;
+          compacted = true;
+          tokensAfter = splitResult.tokensAfter;
+          if (typeof splitResult.foldedSummaryText === "string"
+            && splitResult.foldedSummaryText !== "") {
+            strategyFoldSummary = strategyFoldSummary === undefined
+              ? { text: splitResult.foldedSummaryText, source: "strategy", strategy: typeof strategy?.name === "string" ? strategy.name : "unknown" }
+              : { ...strategyFoldSummary, text: strategyFoldSummary.text + "\n\n" + splitResult.foldedSummaryText };
+          }
+        }
+      }
       // ── issue #657：**真正干活的层**（四个写点共用这一个局部）────────────────────────────
       //
       // `strategyName` 的契约（#464 A，`docs/host-consumer-contract.md`）是「**真正执行了这次折叠**

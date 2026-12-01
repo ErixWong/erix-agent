@@ -129,7 +129,7 @@ function toolResultIdsOf(message) {
  * @param {any[]} logical 已装配的逻辑消息序列
  * @returns {any[][]} 事务列表，保持原顺序
  */
-function groupIntoTransactions(logical) {
+export function groupIntoTransactions(logical) {
   /** @type {any[][]} */
   const transactions = [];
   for (let i = 0; i < logical.length;) {
