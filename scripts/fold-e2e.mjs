@@ -355,6 +355,23 @@ function fillerRoundMessages(round, perRoundTokens = 700) {
   return { user: text, assistant: `第 ${round} 轮处理完毕，登记在案。` };
 }
 
+// 场景 3 加厚轮（真实开发轮的样子：代码片段 + 说明），默认 ≈2.5k token/轮。
+// 与 fillerRoundMessages 的区别：guard 上限更高（能真长到 2.5k）、内容是「diff 主体 + 说明」而非纯散文，
+// 更像真实多轮开发累积；同样确定性可复现（rng 以 round 派生）。
+function thickDevRound(round, perRoundTokens = 2500) {
+  const rand = rng(0x3000 + round);
+  let text = `[第 ${round} 轮 · 例行开发：改一处网关/存储模块的样板逻辑，无关键决策]\n`
+    + `本轮说明：重构了一个辅助函数并补了注释，行为不变，只是把重复计算抽出来；`
+    + `下面是本轮 diff 的主体（与评测无关的样板代码，用来撑真实轮次体量）。\n`;
+  let n = 0;
+  while (estimateTokens(text) < perRoundTokens && n < 600) {
+    const a = Math.floor(rand() * 1000);
+    text += `function tmp_${round}_${n}(x) { let acc = ${a}; for (let k = 0; k < 8; k++) { acc = (acc + x * ${n + 1} - k) % 9973; } return acc / 9973; }` // 说明：第 ${round} 轮第 ${n} 段样板归一化，与评测无关。\n`;
+    n += 1;
+  }
+  return { user: text, assistant: `第 ${round} 轮处理完毕，登记在案。` };
+}
+
 // ───────────────────────────────────────────────────────────────── 场景定义
 // 每个场景给出：`seed(roundCount)` → 有序轮（含问题轮）、groundTruth、噪声摘要长度来源。
 // **关键不变式**：事实只埋在**早期轮**；最后 keepRounds 覆盖的 tail 轮必须是纯 filler，
@@ -443,7 +460,7 @@ function makeScenarios() {
         const rounds = [];
         const total = 26;
         for (let r = 1; r <= total; r += 1) {
-          const f = fillerRoundMessages(r, 650);
+          const f = thickDevRound(r, 2500);
           let user = f.user;
           if (r === 5) {
             user = "我们给重试器选实现方案。第 5 轮决定：**采用方案 ALPHA7**（带退避的固定重试队列）。"
@@ -456,7 +473,7 @@ function makeScenarios() {
         }
         // 问题前再铺几轮纯 filler，确保 tail（keepRounds 覆盖）不含 A/B 决定。
         for (let r = 1; r <= 3; r += 1) {
-          const f = fillerRoundMessages(100 + r, 650);
+          const f = thickDevRound(100 + r, 2500);
           rounds.push({ user: f.user, assistant: f.assistant });
         }
         rounds.push({
