@@ -497,6 +497,11 @@ export function hydratePersistedMessageRows(records, rawRows) {
     rowsByRound.set(row.round, bucket);
   }
   if (rowsByRound.size === 0) return { records: base, hydratedRounds: [] };
+  // ⚠ 可见性判据是「该轮**任意**记录带正文」，不是「该轮的消息行都已还原」（复审 #1045）。
+  // 因此本函数只支持两种形状：**整轮可见**（跳过 hydration，内容已在视图里）或**整轮不可见**
+  // （全部消息行按 seq 补回）。若宿主只保留了同轮的控制消息/部分正文、却隐藏了其余原始
+  // 消息行，整轮会被跳过 ⇒ 那些行不会补回。这条限制是有意的：混合形状无法判断「缺的是被
+  // 宿主藏起来的，还是本来就没写」；真要支持，得先有「这一轮一共该有几条」的证据。
   /** @type {Set<number>} 读出的视图里**看得见正文**的轮 */
   const visibleRounds = new Set();
   for (const record of base) {

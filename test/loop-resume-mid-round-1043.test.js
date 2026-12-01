@@ -331,3 +331,31 @@ test("判据 5 · #326 不变：同 key 异 payload 仍被拒，同 key 同 payl
   assert.equal(rows.length, 1, "同 key 同 payload 幂等跳过，不写第二条");
   assert.equal(rowText(rows[0]), "账本那份", "被拒的那次写入不改档案");
 });
+
+// ─── 判据 6（复审 #1045 nit）：`partOf` 分片也要按 seq 补回来 ────────────────────────
+//
+// 一条逻辑消息可能被拆成多行写盘（`partOf` 指向首片）。hydration 必须按 `seq` 把它们
+// 全部补回，不能只补首片，也不能因为「分片行也是消息行」而重复补。
+test("判据 6 · partOf 分片：hydration 按 seq 补回全部分片，且不重复", async () => {
+  const { hydratePersistedMessageRows } = await import("../src/loop/resume-manager.js");
+  const runId = "run-partof";
+  const rows = [
+    // 同一逻辑消息的三片：seq 0 / 1 / 2，后两片 partOf 指向首片
+    { kind: "message", round: 2, seq: 0, dedupKey: `${runId}:msg:2:0`, messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "u1", content: "A" }] }] },
+    { kind: "message", round: 2, seq: 1, dedupKey: `${runId}:msg:2:1`, partOf: `${runId}:msg:2:0`, messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "u2", content: "B" }] }] },
+    { kind: "message", round: 2, seq: 2, dedupKey: `${runId}:msg:2:2`, partOf: `${runId}:msg:2:0`, messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "u3", content: "C" }] }] },
+  ];
+  // 视图里这一轮完全看不见 ⇒ 三片都要补回
+  const hydrated = hydratePersistedMessageRows([], rows);
+  const text = JSON.stringify(hydrated.records);
+  for (const sentinel of ["A", "B", "C"]) {
+    assert.ok(text.includes(`\"content\":\"${sentinel}\"`),
+      `分片 ${sentinel} 必须被补回（实测 ${text.slice(0, 200)}）`);
+  }
+  // 补回的条数 = 分片数（不重复、不漏）
+  const restored = hydrated.records.flatMap((record) => record.messages ?? []);
+  assert.equal(restored.length, 3, `三片必须各补一次，实测 ${restored.length}`);
+  // 再跑一次必须幂等（这一轮已经看得见正文 ⇒ 不再补）
+  const again = hydratePersistedMessageRows(hydrated.records, rows);
+  assert.deepEqual(again.hydratedRounds, [], "已可见的轮不许重复 hydration");
+});
