@@ -362,6 +362,17 @@ export function createFoldLlmStrategy({
         settings.roundOffset,
         settings.roundNumbers,
       );
+      // issue #1046：`folded.length` 是**轮对象**数，不是轮数——`groupIntoRounds` 会把同一逻辑轮的
+      // user 与 assistant 拆成两个 round-object，而 resume 重建时 `settings.roundNumbers` 又把它们
+      // 标成**同一个轮号**（S4 实测：23 个轮对象 ↔ 12 个真轮）。按对象累加会把「块/对象数」报成
+      // 「轮数」（宿主可见的 `compactionStats.foldedRounds` 因此虚高）。真值 = 被折轮号集合的**基数**，
+      // 与 `roundRangeForIndexes` 共用**同一套**轮号推导（无 `roundNumbers` 时退化为 `roundOffset+index+1`，
+      // 对连续前缀 ⇒ 逐字等于旧的 `folded.length`，直接调 `compact` 的单测不受影响）。
+      const foldedRoundNumbers = new Set(foldedIndexes.map((index) => (
+        Number.isSafeInteger(settings.roundNumbers?.[index])
+          ? settings.roundNumbers[index]
+          : settings.roundOffset + index + 1
+      )));
       const recoveryHint = await resolveFoldRecoveryHint(settings.recoveryHint, {
         foldedPayload,
         folded,
@@ -460,7 +471,9 @@ export function createFoldLlmStrategy({
         const mechanicalSummaryText = summarizeFoldedPayload(foldedPayload, {
           from: range.from,
           to: range.to,
-          count: folded.length,
+          // issue #1046：机械替代物正文的「共 N 轮」必须与 `foldedFacts.rounds`（=同一集合基数）同源，
+          // 否则元数据说 4 轮、正文说 5 轮（区间 5–8 本就 4 轮，旧 `folded.length` 是被放大的块数）。
+          count: foldedRoundNumbers.size,
           recoveryHint,
           stubs: foldedStubs,
           ...(navigationRecord === undefined ? {} : { navigationRecord }),
@@ -550,7 +563,7 @@ export function createFoldLlmStrategy({
       const result = {
         messages: compactedMessages,
         compacted: folded.length > 0,
-        foldedRounds: folded.length,
+        foldedRounds: foldedRoundNumbers.size,
         tokensBefore,
         tokensAfter,
         foldedPayload,
