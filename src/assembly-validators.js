@@ -326,6 +326,11 @@ export const CONTEXT_OPTION_NAMES = [
   // ⇒ 宿主给对了值仍然被判「未知 context 子键」抛 TypeError，等于把「静默无效」翻成「装配口报错」，
   // 分裂没变。现在两条名单都收，并有 `contextOptionNameSelfCheck()` 交叉核对兜住下一个漏项。
   "maxSummaryTokens",
+  // issue #1035 切片 S1a：分块滚动改写的两个旋钮。读取点在 `orchestrator.js` 的
+  // `foldLlmOptions`（默认 `chunkedFold: true`），白名单不收它 ⇒ 宿主传 `chunkedFold: false`
+  // （退回旧的丢消息路径对拍）会被装配口判「未知 context 子键」——就是 #493 那形状。
+  "chunkedFold",
+  "chunkCompressionRatio",
   // fix-261201-02：recall_ask 子调用的两个旋钮（超时 / 上下文窗口）。引擎在 `recall-ask.js:147-148`
   // 从 tool context 读，但此前**没有写入点**——宿主无处声明。现接上配置面：
   // `config.folding.context.recallTimeoutMs` / `.recallContextWindowTokens`。

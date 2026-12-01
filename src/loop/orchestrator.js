@@ -2023,6 +2023,14 @@ export async function runToolLoop(options) {
         ...(context?.maxSummaryTokens === undefined
           ? {}
           : { maxSummaryTokens: context.maxSummaryTokens }),
+        // issue #1035 S1a：分块滚动改写的开关与压缩比。同一个教训（#331「没人读的旋钮」）：
+        // 新旋钮必须在这里也有写入点，否则宿主无处声明「退回旧的丢消息路径对拍」。
+        ...(context?.chunkedFold === undefined
+          ? {}
+          : { chunkedFold: context.chunkedFold }),
+        ...(context?.chunkCompressionRatio === undefined
+          ? {}
+          : { chunkCompressionRatio: context.chunkCompressionRatio }),
       },
     });
   const compactionContext = context === undefined && budgetTokens === undefined

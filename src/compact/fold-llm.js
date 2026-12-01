@@ -22,6 +22,15 @@ import {
   selectFoldedRounds,
   FOLD_TARGET_RATIO,
 } from "./helpers.js";
+// issue #1035 切片 S1a：待折内容超上界时走**分块顺序滚动改写**（一条不丢），
+// 不再走 `trimFoldedPayloadToLimits` 的丢消息路径。
+import {
+  chunkFoldPayload,
+  rollingSummarize,
+  DEFAULT_CHUNK_COMPRESSION_RATIO,
+  ROLLING_REQUEST_RESERVE_TOKENS,
+  ROLLING_RESERVE_BYTES_PER_TOKEN,
+} from "./rolling-fold.js";
 
 export function createSummarizerPromptGuide(recoveryHint) {
   const hint = resolveRecoveryHint(recoveryHint);
@@ -412,6 +421,16 @@ export function createFoldLlmStrategy({
           inputBoundTokens: normalizedInputBound(
             optionValue(callOptions, options, "maxSummarizerInputTokens", undefined),
           ),
+          // issue #1035 S1a：分块滚动改写的开关与压缩比（默认**开**；`chunkedFold: false`
+          // 逐字退回今天的丢消息路径，供对拍）。`maxSummaryTokens` 是每轮输出预算的上界。
+          maxSummaryTokens: summaryBudget,
+          chunkedFold: optionValue(callOptions, options, "chunkedFold", true) !== false,
+          chunkCompressionRatio: optionValue(
+            callOptions,
+            options,
+            "chunkCompressionRatio",
+            DEFAULT_CHUNK_COMPRESSION_RATIO,
+          ),
         });
         // issue #897：先把模型给的两行元信息（title/description）从摘要正文里摘出来，
         // 下面的 withRecoveryHint / enforceSummarySize / appendFoldFidelity 吃的是**剥掉那两行后**的正文。
@@ -495,6 +514,17 @@ export function createFoldLlmStrategy({
             ? { droppedRounds: summarizerOutcome.droppedRounds }
             : {}),
           ...(summarizerOutcome.attempts > 1 ? { attempts: summarizerOutcome.attempts } : {}),
+          // issue #1035 S1a：走过分块路径 ⇒ 落 `chunkCalls`（= 实际摘要调用次数，`1` = 只有一块），
+          // 并把 `droppedMessages: 0` **写实**（分块路径的定义就是一条不丢；缺键会让「没丢」与
+          // 「没记账」分不开）。没走分块（`chunkedFold: false` 或 payload 未超上界）⇒ 不写这两个键，
+          // 旧路径的账本逐字不变（判据 7 的对拍口径）。
+          ...(summarizerOutcome.chunkCalls === undefined
+            ? {}
+            : {
+              chunkCalls: summarizerOutcome.chunkCalls,
+              chunkedFold: true,
+              droppedMessages: 0,
+            }),
           ...(droppedInputMessages > 0
             ? { inputTruncated: true, droppedMessages: droppedInputMessages }
             : {}),
@@ -951,8 +981,29 @@ async function callSummarizerWithBound({
   inputBoundBytes,
   priorSummary,
   budgetMs,
+  maxSummaryTokens,
+  chunkedFold = true,
+  chunkCompressionRatio = DEFAULT_CHUNK_COMPRESSION_RATIO,
 }) {
   const promptGuide = createSummarizerPromptGuide(recoveryHint);
+  // issue #1035 S1a：超上界 ⇒ **分块滚动改写**（一条不丢）。下面那段 `trimFoldedPayloadToLimits`
+  // 是今天的路径（丢消息），只在「未超上界」或 `chunkedFold: false`（对拍开关）时走。
+  if (chunkedFold === true
+    && exceedsInputBound(payload, { maxBytes: inputBoundBytes, maxTokens: inputBoundTokens })) {
+    return await callSummarizerChunked({
+      summarizer,
+      payload,
+      roundRange,
+      recoveryHint,
+      promptGuide,
+      priorSummary,
+      budgetMs,
+      inputBoundBytes,
+      inputBoundTokens,
+      maxSummaryTokens,
+      chunkCompressionRatio,
+    });
+  }
   const deadlineAt = Number.isFinite(budgetMs) && budgetMs > 0 ? Date.now() + budgetMs : undefined;
   const remaining = () => (deadlineAt === undefined ? undefined : deadlineAt - Date.now());
   const invoke = (messages) => {
@@ -1028,6 +1079,145 @@ function trimBeforeRetry(messages, maxTokens) {
     messages: trimmed.messages,
     dropped: trimmed.dropped,
     collapsed: hasNote ? 1 : 0,
+  };
+}
+
+/**
+ * issue #1035 S1a：payload 是否**超出**摘要器输入上界（与 `trimFoldedPayloadToLimits` 同口径：
+ * 字节层按 `payloadBytes`、token 层按 `estimateMessageTokens`）。两道上界都没配 ⇒ `false`
+ * （没有上界就没有「超」可言）。
+ */
+function exceedsInputBound(payload, limits = {}) {
+  const list = Array.isArray(payload) ? payload : [];
+  if (Number.isFinite(limits.maxBytes) && limits.maxBytes > 0
+    && payloadBytes(list) > limits.maxBytes) {
+    return true;
+  }
+  return Number.isFinite(limits.maxTokens) && limits.maxTokens > 0
+    && estimateMessageTokens(list) > limits.maxTokens;
+}
+
+/**
+ * 块上界 = 摘要器输入上界 − 预留（改写前言 + 上一轮 draft 最多占一个输出预算）。
+ * 预留最多吃掉上界的 1/4，否则小上界会被扣成碎片。
+ */
+function rollingChunkLimits({ maxBytes, maxTokens, outputBudget }) {
+  const extra = Number.isFinite(outputBudget) && outputBudget > 0 ? Math.floor(outputBudget) : 0;
+  const reserve = ROLLING_REQUEST_RESERVE_TOKENS + extra;
+  const limits = {};
+  if (Number.isFinite(maxBytes) && maxBytes > 0) {
+    const bound = Math.floor(maxBytes);
+    limits.maxChunkBytes = bound
+      - Math.min(reserve * ROLLING_RESERVE_BYTES_PER_TOKEN, Math.floor(bound / 4));
+  }
+  if (Number.isFinite(maxTokens) && maxTokens > 0) {
+    const bound = Math.floor(maxTokens);
+    limits.maxChunkTokens = bound - Math.min(reserve, Math.floor(bound / 4));
+  }
+  return limits;
+}
+
+/** 折内滚动草稿进请求的形状（带标记，与 `__omissionNote` 同族：它不是待折正文）。 */
+function rollingDraftMessage(draft) {
+  return {
+    role: "user",
+    __rollingDraft: true,
+    content: [{
+      type: "text",
+      text: `【上一版摘要草稿（不成熟，允许改写 / 推翻 / 压缩，禁止照抄后追加）】\n${draft}`,
+    }],
+  };
+}
+
+/**
+ * 滚动改写的提示词增量（S0 结论：要**改写**而不是追加）。
+ * 只往本块请求上接一段，`createSummarizerPromptGuide` 本体逐字不动（判据 7 的对拍口径）。
+ */
+function rollingRewriteGuide({ promptGuide, index, total, outputTokens }) {
+  const task = index === 0
+    ? "这是第 1 块：按形状合同写出摘要初稿。"
+    : "把「上一版摘要草稿」与本块新内容**合并改写成一份完整摘要**（是改写、不是追加："
+      + "允许推翻旧结论、丢弃与决策无关的噪声；禁止把草稿原样抄一遍再接一段）。";
+  return `${promptGuide}\n\n【分块滚动改写 · 第 ${index + 1}/${total} 块】全部待折内容被切成 ${total} 块，`
+    + `${task}输出总长上限 ${outputTokens} token。`;
+}
+
+/**
+ * issue #1035 S1a：超上界的 payload 走这里 —— 切块 + 顺序滚动改写，**一条消息都不丢**。
+ *
+ * 与今天那条路的三点区别：
+ *   · 不丢消息 ⇒ `droppedMessages: 0`、不加省略注，代价是 `chunkCalls` 发摘要调用；
+ *   · 整折**共用一条** `budgetMs` 死线（`rollingSummarize` 每发只拿剩余时间），超时是
+ *     `summarizer_timeout`，经 `summarizerFailure` 归因成 `summarizer_failed` / `kind: "timeout"`
+ *     （#661 的终局口径不变）；
+ *   · `fold_chunk_oversized`（单条消息就超上界，切内部是 S1b 的事）**原样抛**：摘要器一次都
+ *     没调过，裹成 `summarizer_failed` 会谎报「摘要器挂了」。
+ *
+ * `priorSummary` 只喂第一块（由 `rollingSummarize` 按 `isFirst` 决定），折内 `rollingDraft`
+ * 是另一个变量，两者不共用。
+ */
+async function callSummarizerChunked({
+  summarizer,
+  payload,
+  roundRange,
+  recoveryHint,
+  promptGuide,
+  priorSummary,
+  budgetMs,
+  inputBoundBytes,
+  inputBoundTokens,
+  maxSummaryTokens,
+  chunkCompressionRatio,
+}) {
+  const outputBudget = Number.isFinite(maxSummaryTokens) && maxSummaryTokens > 0
+    ? Math.floor(maxSummaryTokens)
+    : undefined;
+  const { chunks } = chunkFoldPayload(payload, rollingChunkLimits({
+    maxBytes: inputBoundBytes,
+    maxTokens: inputBoundTokens,
+    outputBudget,
+  }));
+  let calls = 0;
+  let rolling;
+  try {
+    rolling = await rollingSummarize({
+      chunks,
+      ...(outputBudget === undefined ? {} : { outputBudget }),
+      ...(budgetMs === undefined ? {} : { deadlineMs: budgetMs }),
+      ...(chunkCompressionRatio === undefined ? {} : { compressionRatio: chunkCompressionRatio }),
+      ...(priorSummary === undefined ? {} : { priorSummary }),
+      invoke: async ({ index, chunk, draft, priorSummary: seed, maxTokens, timeoutMs }) => {
+        calls += 1;
+        return summarizer({
+          messages: [
+            ...(draft === "" ? [] : [rollingDraftMessage(draft)]),
+            ...chunk.messages,
+          ],
+          roundRange,
+          recoveryHint,
+          promptGuide: rollingRewriteGuide({
+            promptGuide, index, total: chunks.length, outputTokens: maxTokens,
+          }),
+          // 续写种子只随第一块走：之后各块带的是**折内草稿**（在 `messages` 里）。
+          ...(seed === undefined ? {} : { priorSummary: seed }),
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          // 本轮输出预算。`provider-summarizer` 目前**不吃**这个键（接进 `request.max_tokens`
+          // 是 S1b 的事），今天靠上面那段改写提示词约束长度、定稿处再被 `enforceSummarySize` 夹断。
+          maxTokens,
+        });
+      },
+    });
+  } catch (error) {
+    if (error?.code === "fold_chunk_oversized") throw error;
+    throw summarizerFailure(error, { attempts: calls });
+  }
+  return {
+    summary: assertUsableSummary(rolling.draft),
+    droppedMessages: 0,
+    droppedRounds: 0,
+    attempts: 1,
+    chunkCalls: rolling.chunkCalls,
+    chunked: true,
   };
 }
 
