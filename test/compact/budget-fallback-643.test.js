@@ -153,7 +153,9 @@ function engineProvider() {
 
 /**
  * 票面现场：配置 `fold-llm`（0.29 起 CLI 默认）+ 预算 12,000 + **可折轮数 ≤ keepRounds**。
- * `keepRounds` 用默认 6（不传）——本单明禁改这个默认值。
+ * issue 261201-06：引擎不再默认注入 `keepRounds`，且策略缺 `keepRounds` 时改按 `keepRatio`（默认 0.5）折——
+ * 每轮约 6,264 tok 已超保留线 0.5×12,000=6,000 ⇒ 策略会自己折 1 轮、把摘要器调起来，前置「策略折 0 轮」就没了。
+ * 票面原机制本就是「可折轮数 ≤ keepRounds ⇒ 策略折 0 轮」，故这里显式把 `keepRounds` 设成轮数（见各格）恢复该前置。
  */
 async function runTicketShape({ runId, strategy } = {}) {
   const store = createMemoryTranscriptStore();
@@ -176,7 +178,9 @@ async function runTicketShape({ runId, strategy } = {}) {
 
 test("#643-② 真引擎：兜底折到够用就停——tokensAfter 落在预算内且远不止 150 tok（票面现场）", async () => {
   let summarizerCalls = 0;
+  // 前置修复：显式 keepRounds=轮数 ⇒ 策略折 0 轮（保留窗口按轮数、不走比例），把活让给预算兜底。
   const strategy = createFoldLlmStrategy({
+    keepRounds: TOOL_ROUNDS,
     summarizer: async () => {
       summarizerCalls += 1;
       return "LLM 摘要";
@@ -209,7 +213,9 @@ test("#643-② 真引擎：兜底折到够用就停——tokensAfter 落在预�
 
 test("#643-③ 兜底也产摘要：模型请求里有 marker、轮记录 foldedFacts.title 非空，且零摘要器调用", async () => {
   let summarizerCalls = 0;
+  // 前置修复：同 ②，显式 keepRounds=轮数 ⇒ 策略折 0 轮，B 档零 LLM 成本的机械兜底才成立。
   const strategy = createFoldLlmStrategy({
+    keepRounds: TOOL_ROUNDS,
     summarizer: async () => {
       summarizerCalls += 1;
       return "LLM 摘要";
