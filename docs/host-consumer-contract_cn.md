@@ -2340,6 +2340,7 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   `context_window_exceeded`。失败那一折**什么都不应用**：没有 `record.foldedFacts`、没有
   `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推折叠水位线、也不给下一次折叠留
   「上一份摘要」。`[fold-llm 摘要失败…]` 那条标记已删——那个形状不再存在。
+- **一个事务超过分块上界是终局 `fold_chunk_oversized`（issue #261201-02）。** 分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条含 `tool_use` 的消息 + 紧随其后、携带其配对 `tool_result`（按 `tool_use_id` 配对）的那些消息，于是 `tool_use` 永远不会与它的结果被切开；其余消息各自成一个单消息事务。当**单个事务（含单条超大消息）本身就超过分块上界**时，本切片**不**切它的内部：直接抛 `KitError("fold_chunk_oversized", …, { retryable: false })`，`error.details` 带 `round` / `seq` / `tokens`（外加 `bytes`、实际生效的 `maxChunkBytes` / `maxChunkTokens`，以及 `transactionSize`——那个越界事务含多少条消息）。run 以 `termination.reason === "failed"`、`termination.errorCode === "fold_chunk_oversized"` 收尾（引擎**不**把它裹成 `summarizer_failed`：摘要器一次都没调过，裹上会谎报「摘要器挂了」）。这是**故意**的失败，不是降级：悄悄丢掉那个超界事务会让摘要看起来完整但内容残缺——正是分块滚动折叠要治的那个「静默丢消息」。与超窗那条路一样，失败那一折什么都不应用（没有 `foldedFacts`、没有 `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推水位线）。
 - 宿主的三种处置。契约只列选项，**不**声称任何宿主已经选了哪一种（当前没有活跃宿主可问）：
   1. **拿异常自行决定** —— `termination.errorCode === "summarizer_failed"` 加 `details.kind` 就是全部分类：
      重跑任务、换模型、或者把它显式暴露给人；

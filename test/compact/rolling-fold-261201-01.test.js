@@ -462,3 +462,80 @@ test("判据 7：chunkedFold:false ⇒ 与改造前逐字相同（含省略注�
     : [])];
   assert.deepEqual(lost, [], `分块路径不许丢消息，丢了：${lost.join(", ")}`);
 });
+
+// ──────────── 判据 8（copilot 复审 #1038 ①）：块边界按事务切 ────────────
+//
+// 病：`assembleLogicalMessages` 只把 `partOf` 分片合回一条，**不保证** `tool_use` 与配对的
+// `tool_result` 同块 ⇒ 某块块尾可能是一条只有 `tool_use` 的 assistant，配对结果落到下一块 ⇒
+// 摘要器看到一次没有结果的调用。修法：先按事务分组再装箱。
+
+/** 抽出消息 content 里所有 `tool_use` 的 id。 */
+function toolUseIds(message) {
+  return (Array.isArray(message?.content) ? message.content : [])
+    .filter((block) => block?.type === "tool_use").map((block) => block.id);
+}
+
+/** 抽出消息 content 里所有 `tool_result` 的 `tool_use_id`。 */
+function toolResultIds(message) {
+  return (Array.isArray(message?.content) ? message.content : [])
+    .filter((block) => block?.type === "tool_result").map((block) => block.tool_use_id);
+}
+
+/** 逐消息累加 token（与 `chunkFoldPayload` 内部同口径）。 */
+function tok(messages) {
+  return messages.reduce((sum, m) => sum + estimateMessageTokens([m]), 0);
+}
+
+test("判据 8a：tool_use 落在「按消息切就会成边界」的位置 ⇒ 它的 tool_result 必须同块", () => {
+  // pre 很大、tu 能塞进当前块、但 tu+tr 会超 ⇒ 按消息切会把 tr 挤到下一块（tool_use 成了块尾）。
+  const pre = msg("user", `PRE ${filler(6000)}`);
+  const tu = msg("assistant", `TU ${filler(1200)}`);
+  tu.content.push({ type: "tool_use", id: "call-42", name: "exec", input: { cmd: "ls" } });
+  const tr = msg("user", `TR ${filler(2400)}`);
+  tr.content.push({ type: "tool_result", tool_use_id: "call-42", content: [{ type: "text", text: "done" }] });
+
+  // 上界恰好取 pre+tu 的 token：pre+tu 刚好进当前块，再加 tr 就超 ⇒ 按消息切会把 tr 分到下一块。
+  const cap = tok([pre, tu]);
+  assert.ok(tok([pre, tu, tr]) > cap, "夹具必须让 tr 成为「按消息切」的边界");
+  assert.ok(tok([tu, tr]) <= cap, "事务本身（tu+tr）必须能单独进一块，否则测的是 oversized 不是边界");
+
+  const { chunks, oversized } = chunkFoldPayload([pre, tu, tr], { maxChunkTokens: cap });
+
+  assert.deepEqual(oversized, [], "没有单条/单事务超上界");
+  assert.ok(chunks.length >= 2, `必须切块，否则「边界」无从谈起（实测 ${chunks.length}）`);
+  const chunkOfTu = chunks.findIndex((c) => c.messages.some((m) => toolUseIds(m).includes("call-42")));
+  const chunkOfTr = chunks.findIndex((c) => c.messages.some((m) => toolResultIds(m).includes("call-42")));
+  assert.notEqual(chunkOfTu, -1, "tool_use 必须在某个块里");
+  assert.equal(chunkOfTr, chunkOfTu,
+    "tool_use 与配对的 tool_result 必须同块（否则摘要器看到一次没结果的调用）");
+});
+
+test("判据 8b：事务本身（tool_use + tool_result）超块上界 ⇒ 进 oversized 并抛 fold_chunk_oversized", () => {
+  const tu = msg("assistant", `TU ${filler(2400)}`, { round: 9, seq: 2 });
+  tu.content.push({ type: "tool_use", id: "call-7", name: "readFile", input: { path: "x" } });
+  const tr = msg("user", `TR ${filler(2400)}`);
+  tr.content.push({ type: "tool_result", tool_use_id: "call-7", content: [{ type: "text", text: "y" }] });
+
+  const tuTok = estimateMessageTokens([tu]);
+  const trTok = estimateMessageTokens([tr]);
+  const cap = Math.max(tuTok, trTok); // 每条单独都 ≤ 上界，合起来（事务）才超 ⇒ 测的是「事务超界」不是「单条超界」
+  assert.ok(tuTok <= cap && trTok <= cap, "两条各自都不超上界");
+  assert.ok(tuTok + trTok > cap, "事务整体必须超上界");
+
+  // 默认：明确失败，且错误带发起消息的 round/seq/tokens
+  let error;
+  try {
+    chunkFoldPayload([tu, tr], { maxChunkTokens: cap });
+    assert.fail("事务超界必须明确失败（不许退回「按消息切、谁都不超」）");
+  } catch (thrown) { error = thrown; }
+  assert.equal(error.code, "fold_chunk_oversized");
+  assert.equal(error.details.round, 9);
+  assert.equal(error.details.seq, 2);
+  assert.ok(error.details.tokens > cap, `tokens 必须交代事务总量（${error.details.tokens}）`);
+
+  // collect 模式：整个事务算一项 oversized（反向锁：按消息切的话 oversized 会是空的）
+  const collected = chunkFoldPayload([tu, tr], { maxChunkTokens: cap, onOversized: "collect" });
+  assert.equal(collected.chunks.length, 0, "超界事务不该进任何块");
+  assert.equal(collected.oversized.length, 1, "整个事务算一项 oversized");
+  assert.equal(collected.oversized[0].transactionSize, 2, "必须是「一个 2 条消息的事务」而非两条单消息");
+});

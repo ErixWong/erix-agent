@@ -4,8 +4,10 @@
 // `trimFoldedPayloadToLimits` **悄悄丢消息**——被丢掉的那些消息在摘要里根本没有，
 // 而摘要看起来是完整的（读者无法分辨「没发生」与「没喂进去」）。
 //
-// 本模块的做法：按**逻辑消息边界**切块（绝不在消息内部切，半截 `tool_result` 是
-// 「看起来成功的错事实」，比报错更糟），然后顺序滚动改写
+// 本模块的做法：先按**事务**分组（一条含 `tool_use` 的消息 + 紧随其后、按 `tool_use_id` 配对的
+// 那些 `tool_result` 消息，copilot 复审 #1038 ①），再按**事务边界**装箱（绝不在消息内部切，半截
+// `tool_result` 是「看起来成功的错事实」，比报错更糟；也绝不把 `tool_use` 与它的 `tool_result` 分到
+// 两块，否则摘要器看到一次没有结果的调用），然后顺序滚动改写
 // `draft_i = rewrite(draft_{i-1} + chunk_i)`，最终 draft 即本折摘要。
 // 一条消息都不丢，代价是多发摘要调用（记账字段 `chunkCalls`）。
 //
@@ -72,6 +74,75 @@ function positionOf(message) {
   return { round, seq };
 }
 
+/** 一条消息 content 里所有 `tool_use` 块的 id（非字符串 id 忽略）。 */
+function toolUseIdsOf(message) {
+  const content = message?.content;
+  const ids = [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block && block.type === "tool_use" && typeof block.id === "string" && block.id !== "") {
+        ids.push(block.id);
+      }
+    }
+  }
+  return ids;
+}
+
+/** 一条消息 content 里所有 `tool_result` 块的 `tool_use_id`。 */
+function toolResultIdsOf(message) {
+  const content = message?.content;
+  const ids = [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block && block.type === "tool_result"
+        && typeof block.tool_use_id === "string" && block.tool_use_id !== "") {
+        ids.push(block.tool_use_id);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * 按**事务**分组（copilot 复审 #1038 ①）：把 `tool_use` 和它配对的 `tool_result` 钉在同一组，
+ * 装箱时才不会被块边界切开。
+ *
+ * 事务 = 一条含 `tool_use` 的消息 + 紧随其后、携带其**尚未配对** `tool_use_id` 那些 `tool_result`
+ * 的消息（按 id 配对，配齐即止）；其余消息各自成一个单消息事务。只认**紧邻**的结果消息：下一条
+ * 不带本事务待配的结果 ⇒ 事务到此为止（保守合并，绝不误并无关消息）。`partOf` 分片已在上一步
+ * 拼回一条逻辑消息，故分组发生在装配之后，分片不会自成一事务。
+ *
+ * @param {any[]} logical 已装配的逻辑消息序列
+ * @returns {any[][]} 事务列表，保持原顺序
+ */
+function groupIntoTransactions(logical) {
+  /** @type {any[][]} */
+  const transactions = [];
+  for (let i = 0; i < logical.length;) {
+    const opener = logical[i];
+    const pending = new Set(toolUseIdsOf(opener));
+    if (pending.size === 0) {
+      transactions.push([opener]);
+      i += 1;
+      continue;
+    }
+    const transaction = [opener];
+    i += 1;
+    while (i < logical.length && pending.size > 0) {
+      const next = logical[i];
+      let matched = false;
+      for (const id of toolResultIdsOf(next)) {
+        if (pending.delete(id)) matched = true;
+      }
+      if (!matched) break; // 下一条不带本事务待配的结果 ⇒ 事务到此为止
+      transaction.push(next);
+      i += 1;
+    }
+    transactions.push(transaction);
+  }
+  return transactions;
+}
+
 /**
  * 把折 payload 变成 `assembleLogicalMessages` 认的**账本行**形状。
  *
@@ -102,14 +173,19 @@ function payloadRows(list) {
 }
 
 /**
- * 按**逻辑消息边界**把待折消息切块。
+ * 按**事务边界**把待折消息切块（copilot 复审 #1038 ①）。
+ *
+ * 先 `assembleLogicalMessages` 把 `partOf` 分片拼回逻辑消息，再 `groupIntoTransactions` 按事务分组
+ * （含 `tool_use` 的消息 + 紧随其后、按 `tool_use_id` 配对的结果消息；其余各自单消息事务），最后
+ * **整事务装箱**：装入当前块会超上界 ⇒ 先结束当前块、整个事务起新块 ⇒ `tool_use` 与配对的
+ * `tool_result` 永远同块。块内消息顺序与 payload 一致，`index` 从 0 递增。
  *
  * 上界口径：`maxChunkTokens ?? maxChunkBytes 换算`；**两者都给时取更紧的**（逐块判定要求
- * 同时满足两个上界）。块内消息顺序与 payload 一致，`index` 从 0 递增。
+ * 同时满足两个上界）。
  *
- * 单条就超上界的消息**不切**（S1b 才切内部），收进 `oversized`；默认（`onOversized: "throw"`）
- * 直接抛 `KitError("fold_chunk_oversized")`，错误上带那条消息的 `round` / `seq` / `tokens` /
- * `bytes` 与实际生效的上界 —— 明确失败，绝不悄悄丢。
+ * 单个事务（含单条消息）就超上界的**不切**（S1b 才切内部），收进 `oversized`；默认（`onOversized:
+ * "throw"`）直接抛 `KitError("fold_chunk_oversized")`，错误上带发起消息的 `round` / `seq` /
+ * `tokens` / `bytes` 与实际生效的上界 —— 明确失败，绝不悄悄丢。
  *
  * @param {any[]} messages 待折 payload（逻辑消息，或带 `partOf` 的账本行）
  * @param {{ maxChunkBytes?: number, maxChunkTokens?: number,
@@ -130,29 +206,39 @@ export function chunkFoldPayload(messages, limits = {}) {
     && (tokenBound === undefined || tokens <= tokenBound);
 
   const logical = assembleLogicalMessages(payloadRows(list));
+  const transactions = groupIntoTransactions(logical);
   /** @type {any[]} */
   const oversized = [];
   /** @type {Array<{index:number, messages:any[], bytes:number, tokens:number}>} */
   const chunks = [];
   let current = null;
-  for (const message of logical) {
-    const bytes = bytesOfMessage(message);
-    const tokens = estimateMessageTokens([message]);
+  for (const transaction of transactions) {
+    // 事务的字节 / token = 成员消息逐项累加（与旧的逐条口径一致）。
+    let bytes = 0;
+    let tokens = 0;
+    for (const message of transaction) {
+      bytes += bytesOfMessage(message);
+      tokens += estimateMessageTokens([message]);
+    }
     if (!fits(bytes, tokens)) {
-      const { round, seq } = positionOf(message);
+      // 事务整体超块上界 ⇒ oversized（本切片不切，明确失败）。
+      // 单消息事务沿用旧字段口径（transactionSize=1）；多消息事务报发起那条 `tool_use` 的位置。
+      const opener = transaction[0];
+      const { round, seq } = positionOf(opener);
       oversized.push({
-        message,
-        index: logical.indexOf(message),
+        message: opener,
+        index: logical.indexOf(opener),
         bytes,
         tokens,
         round,
         seq,
+        transactionSize: transaction.length,
         maxChunkBytes: byteBound,
         maxChunkTokens: tokenBound,
       });
       continue;
     }
-    // 只在**逻辑消息边界**开新块：加入这条会超上界 ⇒ 先结束当前块，这条起新块。
+    // 只在**事务边界**开新块：装入这个事务会超上界 ⇒ 先结束当前块，整个事务起新块。
     if (current !== null && !fits(current.bytes + bytes, current.tokens + tokens)) {
       current = null;
     }
@@ -160,7 +246,7 @@ export function chunkFoldPayload(messages, limits = {}) {
       current = { index: chunks.length, messages: [], bytes: 0, tokens: 0 };
       chunks.push(current);
     }
-    current.messages.push(message);
+    for (const message of transaction) current.messages.push(message);
     current.bytes += bytes;
     current.tokens += tokens;
   }
@@ -170,9 +256,10 @@ export function chunkFoldPayload(messages, limits = {}) {
     const where = `round=${first.round ?? "unknown"} seq=${first.seq ?? "unknown"}`;
     const error = new KitError(
       "fold_chunk_oversized",
-      `滚动折叠：单条消息超过块上界（${where}，tokens=${first.tokens} >`
+      `滚动折叠：单条消息或事务超过块上界（${where}，tokens=${first.tokens}`
+        + `${(first.transactionSize ?? 1) > 1 ? `、事务含 ${first.transactionSize} 条消息` : ""} >`
         + ` maxChunkTokens=${tokenBound ?? "n/a"}/maxChunkBytes=${byteBound ?? "n/a"}），`
-        + `共 ${oversized.length} 条；本切片不切消息内部，明确失败`,
+        + `共 ${oversized.length} 项；本切片不切消息内部，明确失败`,
       { retryable: false },
     );
     Object.assign(error, {

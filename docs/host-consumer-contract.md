@@ -2925,6 +2925,22 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   no `compactionStats` entry, no `type: "compaction"` event, no advance of the fold watermark,
   and no "previous summary" carried into the next fold. The `[fold-llm 摘要失败…]` marker is
   gone — that shape no longer exists.
+ - **A transaction larger than the chunk cap is a terminal `fold_chunk_oversized` (issue #261201-02).**
+   Chunked rolling fold splits the folded payload at **transaction boundaries**: a transaction is one
+   message carrying `tool_use` plus the immediately-following messages carrying its paired
+   `tool_result`s (paired by `tool_use_id`), so a `tool_use` is never separated from its result; every
+   other message is a single-message transaction. When **one such transaction — including a single
+   oversized message — alone exceeds the chunk cap**, this slice does **not** cut inside it: it raises
+   `KitError("fold_chunk_oversized", …, { retryable: false })` whose `error.details` carries `round` /
+   `seq` / `tokens` (plus `bytes`, the effective `maxChunkBytes` / `maxChunkTokens`, and
+   `transactionSize` — the number of messages in the offending transaction). The run then ends
+   `termination.reason === "failed"` with `termination.errorCode === "fold_chunk_oversized"` (the
+   engine does **not** wrap it into `summarizer_failed`: that would falsely report "the summarizer
+   broke" when the summarizer was never called). This is a **deliberate** failure, not a degrade:
+   silently dropping the oversized transaction would make the summary look complete while its content
+   is missing — exactly the silent-loss failure that chunked rolling fold exists to remove. As with
+   the over-window path, nothing from the failed fold is applied (no `foldedFacts`, no `compactionStats`
+   entry, no `type: "compaction"` event, no watermark advance).
 - Three dispositions for a host. The contract states the options; it does **not** claim that
   any host has adopted one (there is no active host to poll):
   1. **Take the exception and decide** — `termination.errorCode === "summarizer_failed"` plus

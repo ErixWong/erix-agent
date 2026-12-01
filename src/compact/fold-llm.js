@@ -1150,7 +1150,7 @@ function rollingRewriteGuide({ promptGuide, index, total, outputTokens }) {
  *   · 整折**共用一条** `budgetMs` 死线（`rollingSummarize` 每发只拿剩余时间），超时是
  *     `summarizer_timeout`，经 `summarizerFailure` 归因成 `summarizer_failed` / `kind: "timeout"`
  *     （#661 的终局口径不变）；
- *   · `fold_chunk_oversized`（单条消息就超上界，切内部是 S1b 的事）**原样抛**：摘要器一次都
+ *   · `fold_chunk_oversized`（单条消息或**整个事务**就超上界，切内部是 S1b 的事）**原样抛**：摘要器一次都
  *     没调过，裹成 `summarizer_failed` 会谎报「摘要器挂了」。
  *
  * `priorSummary` 只喂第一块（由 `rollingSummarize` 按 `isFirst` 决定），折内 `rollingDraft`
@@ -1201,8 +1201,9 @@ async function callSummarizerChunked({
           // 续写种子只随第一块走：之后各块带的是**折内草稿**（在 `messages` 里）。
           ...(seed === undefined ? {} : { priorSummary: seed }),
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
-          // 本轮输出预算。`provider-summarizer` 目前**不吃**这个键（接进 `request.max_tokens`
-          // 是 S1b 的事），今天靠上面那段改写提示词约束长度、定稿处再被 `enforceSummarySize` 夹断。
+          // 本轮输出预算。copilot 复审 #1038 ②：`provider-summarizer` **已接进**这个键（写进
+          // `request.maxTokens` → `openai.js` 的 `payload.max_tokens`），20:1 输出预算自此是硬约束；
+          // 与改写提示词、定稿处的 `enforceSummarySize` 三道并存（提示词引导、硬上界兜住、定稿夹断）。
           maxTokens,
         });
       },

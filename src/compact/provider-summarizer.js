@@ -214,7 +214,7 @@ const DEFAULT_FOLD_SUMMARIZER_TIMEOUT_MS = 30_000;
  *   thinkingMode?: "off"|"inherit",
  * }} config
 @returns {(input: { messages?: object[], roundRange?: object, promptGuide?: string,
- *   priorSummary?: string, timeoutMs?: number }) => Promise<string>}
+ *   priorSummary?: string, timeoutMs?: number, maxTokens?: number }) => Promise<string>}
  */
 export function createProviderSummarizer({
   chat,
@@ -244,6 +244,9 @@ export function createProviderSummarizer({
     promptGuide: perCallGuide,
     priorSummary,
     timeoutMs: perCallTimeoutMs,
+    // copilot 复审 #1038 ②：本轮**输出**预算（`fold-llm` 滚动改写逐块算出的 `maxTokens`）。
+    // 之前这个键被默默丢弃（只活在提示词里），现在接进 provider 请求（见下方 `request.maxTokens`）。
+    maxTokens: perCallMaxTokens,
   } = {}) => {
     const serialized = serializeFoldedMessagesWithMeta(messages, roundRange, {
       ...(maxSummarizerInputTokens === undefined ? {} : { maxTokens: maxSummarizerInputTokens }),
@@ -258,13 +261,23 @@ export function createProviderSummarizer({
       .join("\n\n");
     // 显式标注类型：条件展开会让字面量推成**联合类型**，`request.signal = …` 就报
     // TS2339（`Property 'signal' does not exist`）。这不是风格问题，是把它收敛回单一对象。
+    // copilot 复审 #1038 ②：`maxTokens` 有**两个并存用途**，必须分清：
+    //   · **输入裁剪**：`serializeFoldedMessagesWithMeta(…, { maxTokens: maxSummarizerInputTokens })`，
+    //     由**实例级** `maxSummarizerInputTokens` 驱动 `trimOldestEntries`，守住摘要器输入窗口（#469-②）；
+    //   · **输出预算**：下面的 `request.maxTokens`，由**逐调用**的 `maxTokens`（滚动输出预算）驱动，
+    //     进 provider 请求体（`openai.js` 写 `payload.max_tokens`），让 20:1 输出预算成为硬约束。
+    // 两个键不同源、各管各的（一个裁输入、一个限输出），互不覆盖。
+    const outputMaxTokens = Number.isFinite(perCallMaxTokens) && perCallMaxTokens > 0
+      ? Math.floor(perCallMaxTokens)
+      : undefined;
     /** @type {{ system: string, messages: { role: string, content: string }[],
      * signal?: AbortSignal, reasoning_effort?: string, enable_thinking?: boolean,
-     * chat_template_kwargs?: { thinking: boolean } }} */
+     * chat_template_kwargs?: { thinking: boolean }, maxTokens?: number }} */
     const request = {
       system,
       messages: [{ role: "user", content: userContent }],
       ...(thinkingMode === "inherit" ? {} : FOLD_THINKING_OFF_FIELDS),
+      ...(outputMaxTokens === undefined ? {} : { maxTokens: outputMaxTokens }),
     };
     // issue #469-②（宿主裁决）：整条摘要步骤**共用一条死线**。调用方把「这一发还能用
     // 多久」按剩余预算传下来（超窗自愈重试与首发共享同一个 30 s，不是各给 30 s）；
