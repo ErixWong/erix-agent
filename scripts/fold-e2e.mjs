@@ -23,7 +23,7 @@
 // 冒烟只跑 1 场景 × 1 rep：`node scripts/fold-e2e.mjs --scenarios 1 --reps 1`。
 // 全量 5 场景 × 3 rep 的成本要先报，别自己跑。
 
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { parseArgs as nodeParseArgs } from "node:util";
@@ -293,6 +293,8 @@ function buildScenario1File() {
     file,
     bytes: Buffer.byteLength(text, "utf8"),
     tokens: estimateTokens(text),
+    // /tmp fixture 可能被系统 tmp 清理中途扫掉：用闭包里的确定性 text 就地重建（不改内容）。
+    rebuild: () => { mkdirSync(FIXTURE_DIR, { recursive: true }); writeFileSync(file, text, "utf8"); },
   };
 }
 
@@ -341,7 +343,16 @@ function buildScenario2Log(targetLines = 20_000, maxTokens = 140_000) {
     lines: generated,
     bytes: Buffer.byteLength(text, "utf8"),
     tokens: estimateTokens(text),
+    // 同上：/tmp fixture 被扫掉时用确定性 text 就地重建。
+    rebuild: () => { mkdirSync(FIXTURE_DIR, { recursive: true }); writeFileSync(file, text, "utf8"); },
   };
+}
+
+// 读 fixture 正文；若 /tmp 下的文件被系统 tmp 清理扫掉（长跑中途可能发生），
+// 用 ref 自带的确定性 rebuild 就地重建后再读，避免整个 run 因一次 ENOENT 崩掉。
+function readFixtureFile(ref) {
+  if (!existsSync(ref.file)) ref.rebuild();
+  return readFileSync(ref.file, "utf8");
 }
 
 // filler 轮（撑体量用）：一条 user 文本 + 一条 assistant 回执。
@@ -403,7 +414,7 @@ function makeScenarios() {
       // 事实来源文件（供 full/real 场景把它作为「一次 readFile 读进的真实体量源文件」塞进 round 1）。
       fileRef: s1,
       seed() {
-        const fileBody = readFileSync(s1.file, "utf8");
+        const fileBody = readFixtureFile(s1);
         const rounds = [];
         // round 1：读进大文件（user 发起 + assistant 把文件正文作为工具结果般贴出）。
         rounds.push({
@@ -433,7 +444,7 @@ function makeScenarios() {
       name: "长工具输出（错误率突增时段）",
       fileRef: s2,
       seed() {
-        const logBody = readFileSync(s2.file, "utf8");
+        const logBody = readFixtureFile(s2);
         const rounds = [];
         rounds.push({
           user: `跑一次 grep/统计把网关日志（共 ${s2.lines} 行）拉出来分析。`,
@@ -955,7 +966,7 @@ function parseArgs(argv) {
   const { values } = nodeParseArgs({
     args: argv,
     options: {
-      scenarios: { type: "string", default: "1" },
+      scenarios: { type: "string", default: "1,2,3,4,5" },
       reps: { type: "string", default: "1" },
       out: { type: "string", default: "/tmp/fold-e2e-results.json" },
       slot: { type: "string", default: "default" },
