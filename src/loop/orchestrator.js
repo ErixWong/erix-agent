@@ -132,7 +132,6 @@ import {
   normalizeToolNameSet,
   projectedApiInputTokens,
   resolveBudgetTokens,
-  safeTruncateMessages,
   toolContextFor,
   validateBudget,
 } from "./budget.js";
@@ -142,7 +141,6 @@ import { ensureUserTurnView, isUserTurnGuardAction } from "./request-user-view.j
 import {
   createCompactionStat,
   createEmptyCompactionLayers,
-  getCompactionFallbackChain,
   getCompactionLayer,
   getCompactionLayerForStrategy,
   observeCompactionLayer,
@@ -4128,8 +4126,6 @@ export async function runToolLoop(options) {
     // 折叠层（策略那一发 + 预算兜底那一发）删掉的轮，而 `foldedRoundRange` / `foldedRounds`
     // 也只由这两发写 ⇒ 到定稿点为止「素材 + 区间 + 轮数」天然同源同时刻，增量读者直接读它就
     // 是自洽的（#894 的三元组快照因此不再需要，见下面定稿点那一段）。
-    /** 安全层（`safeTruncateMessages`）逐条删掉的消息：只喂读者 B（归档 + `foldId`）。 */
-    let safetyRemovedPayload = [];
     /** issue #460：写进轮记录的归档（差分 + 字节夹断后的那一份），与上面的内存全量分开。 */
     let foldedArchive;
     let foldedRoundRange;
@@ -4146,7 +4142,6 @@ export async function runToolLoop(options) {
     let strategyFoldSummary = undefined;
     /** @type {ReturnType<typeof buildFoldedFacts>} 投影到本轮轮记录的 `foldedFacts`（#470-B 已夹字节） */
     let pendingFoldedFacts = undefined;
-    let /** @type {"protected_message_exceeds_budget"|"cannot_fit"|undefined} */ budgetUnreachable;
     // issue #608：**预算不足显式劣化**的现场（三个数 + `repeatStreak` + `foldLayersOverBudget`）。
     // 只在循环判据（工作集 > 预算 ∧ 模型在重读同一入参，连续 `WORKING_SET_LOOP_ATTEMPTS` 次）成立时
     // 赋值——那一格再折就是把模型马上要用的东西拿走，引擎停手并交主循环明确收尾
@@ -4168,7 +4163,6 @@ export async function runToolLoop(options) {
       // 目标才不折，而不是「没配策略」）。
       // 预算兜底（下面 `createSlidingWindowStrategy()` 那一发）是另一回事：它跑在 LLM 折完之后、同一折
       // 预算仍超时的格子，保留机械路径但已可检测（`degradeReason = "budget_fallback_mechanical"`）。
-      const [, safetyFallbackLayer] = getCompactionFallbackChain();
       const strategy = configuredStrategy;
       // issue #464 A 的 `compaction_strategy_fallback` 事件已随 `sliding-window` 策略删除；
       // 现在引擎始终用 `configuredStrategy`（即使 `shouldCompact()` 返回 false，
@@ -4706,37 +4700,6 @@ export async function runToolLoop(options) {
         messages: compactedMessages,
         preCompactionMessages,
       });
-      if (
-        budgetBelowWorkingSet === undefined
-        && (
-          (budgetTokens !== undefined && tokensAfter > budgetTokens)
-          || isApiInputOverBudget(apiTokensAfter, budgetTokens)
-        )
-      ) {
-        // 同一 compactedMessages，与下方 safety 层的 tokensBefore 等价（#172 A2）
-        const safetyTokensBefore = tokensAfter;
-        const apiAwareBudget = isApiInputOverBudget(apiTokensAfter, budgetTokens)
-          ? Math.max(
-            1,
-            Math.floor(budgetTokens * apiEstimateBefore / apiInputTokens),
-          )
-          : budgetTokens;
-        const fallback = await safeTruncateMessages(
-          compactedMessages,
-          apiAwareBudget,
-          compactionContext.stubFor,
-        );
-        compactedMessages = fallback.messages;
-        // issue #898：安全层删掉的那些**不并进 `foldedPayload`**（并进就会重新造出 #894 那种
-        // 「素材涨、区间不涨」的失配），只喂读者 B：归档与 `foldId` 仍按全量算，内容逐字不变。
-        safetyRemovedPayload = fallback.foldedPayload ?? [];
-        tokensAfter = fallback.tokensAfter;
-        ({ budgetUnreachable } = fallback);
-        observeCompactionLayer(layers, safetyFallbackLayer?.id, {
-          tokensBefore: safetyTokensBefore,
-          tokensAfter,
-        });
-      }
       // issue #292 不变量 I1 的另一半：压缩不许把持久列表里唯一的 user 轮删光。
       // 写回前在「持久视图定稿处」校一遍，回补来源是压缩前的 messages；
       // 不这么做的后果就是真上游那一枪：视图定稿处已经没有任何可回补的源。
@@ -4767,7 +4730,7 @@ export async function runToolLoop(options) {
       // issue #894 / #898：**另一种读者**——落盘归档读**全量**（`foldedPayload` 再加安全层逐条删掉
       // 的那几条），与增量读者不是同一份 ⇒ 增量不写它们，归档仍留原文（不丢证据：#896 的
       // `recall_read` 就从这份归档逐字取回）。
-      const archivePayload = [...foldedPayload, ...safetyRemovedPayload];
+      const archivePayload = foldedPayload;
       foldedArchive = buildFoldedRecordArchive({
         foldedPayload: archivePayload,
         ledger: foldArchiveLedger,
@@ -5017,7 +4980,7 @@ export async function runToolLoop(options) {
         foldedRounds,
         tokensBefore,
         tokensAfter,
-        layers, ...(budgetUnreachable === undefined ? {} : { budgetUnreachable }),
+        layers,
       };
       recordCompactionStat({
         ...compactionStat,
