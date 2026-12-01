@@ -16,7 +16,6 @@ import assert from "node:assert/strict";
 import { groupIntoRounds } from "../../src/messages/rounds.js";
 import { estimateMessageTokens, estimateTokens } from "../../src/tokens.js";
 import {
-  FOLD_TARGET_RATIO,
   DEFAULT_KEEP_RATIO,
   collectTtlFoldStubs,
   selectFoldedRounds,
@@ -47,12 +46,11 @@ function roundFixture(count = 6) {
 }
 
 const BUDGET = 4200;
-const TARGET = BUDGET * FOLD_TARGET_RATIO;
+// issue 261201-06：目标线由 FOLD_TARGET_RATIO 并入 keepRatio；保留窗口/停止线 = B×keepRatio。
 
 // 用与策略完全相同的 rounds / head / 入参直接跑选择器，把「某个开销」对应的折叠轮数取出来。
 function foldedWithOverhead({ head, rounds }, overhead) {
   return selectFoldedRounds(rounds, 0, 0, {
-    targetTokens: TARGET,
     budgetTokens: BUDGET, // issue #1035 v3 S2a：策略已传 budgetTokens，这里保持一致
     headMessages: head,
     summaryOverheadTokens: overhead,
@@ -71,7 +69,6 @@ test("阻断①（判据 7）：keepRounds=0 + 目标不可达 + 多轮 ⇒ 按�
   const { head, rounds } = groupIntoRounds(roundFixture(10)); // 19 轮
   assert.ok(rounds.length > 6);
   const { folded, retained } = selectFoldedRounds(rounds, 0, 0, {
-    targetTokens: 1,
     budgetTokens: BUDGET, // issue #1035 v3 S2a：有预算时按比例算保留窗口
     headMessages: head,
   });
@@ -92,14 +89,14 @@ test("下限：keepRounds 0/1–4 不再被抬到 5，而是按比例算；轮�
   // keepRounds=0 ⇒ 非正整数 ⇒ ratio 路径，按比例算。
   {
     const { retained } = selectFoldedRounds(rounds, 0, 0, {
-      targetTokens: 1, budgetTokens: BUDGET, headMessages: head,
+      budgetTokens: BUDGET, headMessages: head,
     });
     assert.equal(retained.length, expectedRatioKeep, `keepRounds=0 应走 ratio 路径得 ${expectedRatioKeep}`);
   }
   // keepRounds=1/4 ⇒ 正整数 ⇒ "explicit"，尊重宿主值。
   for (const keepRounds of [1, 4]) {
     const { retained } = selectFoldedRounds(rounds, keepRounds, 0, {
-      targetTokens: 1, budgetTokens: BUDGET, headMessages: head,
+      budgetTokens: BUDGET, headMessages: head,
     });
     assert.equal(retained.length, keepRounds, `keepRounds=${keepRounds} 应走 explicit 路径保留 ${keepRounds}`);
   }
@@ -107,7 +104,7 @@ test("下限：keepRounds 0/1–4 不再被抬到 5，而是按比例算；轮�
   const small = groupIntoRounds(roundFixture(3));
   assert.ok(small.rounds.length <= expectedRatioKeep, "轮数 <= keepCount ⇒ 无可折");
   const { folded } = selectFoldedRounds(small.rounds, 0, 0, {
-    targetTokens: 1, budgetTokens: BUDGET, headMessages: small.head,
+    budgetTokens: BUDGET, headMessages: small.head,
   });
   assert.equal(folded.length, 0, "轮数 <= 保留窗口时一轮都不折");
 });
@@ -116,7 +113,6 @@ test("阻断①：keepRounds=6 仍留 6 轮（按比例也恰好留 6）", () =>
   const { head, rounds } = groupIntoRounds(roundFixture(10));
   assert.ok(rounds.length > 6);
   const { folded, retained } = selectFoldedRounds(rounds, 6, 0, {
-    targetTokens: 1, // 目标不可达 ⇒ 折到保留窗口为止
     budgetTokens: BUDGET, // issue #1035 v3 S2a
     headMessages: head,
   });
@@ -128,7 +124,7 @@ test("阻断①：rounds.length===1 ⇒ 一轮都不折", () => {
   const { head, rounds } = groupIntoRounds(roundFixture(1));
   assert.equal(rounds.length, 1);
   const { folded } = selectFoldedRounds(rounds, 0, 0, {
-    targetTokens: 1,
+    budgetTokens: BUDGET, // issue 261201-06：补预算走比例模式（保留窗口≥1 轮⇒一轮不折）
     headMessages: head,
   });
   assert.equal(folded.length, 0);
@@ -145,7 +141,9 @@ test("边界：折到第 N 轮后恰好 ≤ target ⇒ folded.length === N（不
   for (const tokens of roundTokens) total += tokens;
   const target = total - roundTokens.slice(0, N).reduce((sum, tokens) => sum + tokens, 0);
   const { folded } = selectFoldedRounds(rounds, 0, 0, {
-    targetTokens: target,
+    budgetTokens: BUDGET,
+    // issue 261201-06：主停止线由 keepBudgetTokens 给；定在「折掉最老 N 轮后正好等于」
+    keepBudgetTokens: target,
     headMessages: head,
     summaryOverheadTokens: 0,
   });
@@ -168,10 +166,14 @@ test("阻断②：fold-llm 传给选择器的 summaryOverheadTokens = 解析后�
   });
   // 折叠轮数与「以 configured 为开销」直接跑选择器一致 ⇒ 策略确实传了 configured。
   assert.equal(result.foldedRounds, foldedWithOverhead(view, configured));
-  // 且不是 0（开销 0 折得少）。issue #1035 v3 S2a：旧版还断言与 1400/占位串不同，但新比例化后
-  // keepFloor=5 是瓶颈，开销 900 和 1400 都折到地板为止（结果相同），无法从折叠轮数区分。
-  // 核心判据「与 configured 一致且与 0 不同」已足以证明策略传了正确的开销值。
-  assert.notEqual(result.foldedRounds, foldedWithOverhead(view, 0));
+  // issue 261201-06：统一 keepRatio 后折叠轮数被 keepFloor（保留窗口 = 停止线 = 0.5B）钉死，
+  // summaryOverheadTokens 不再单独移动轮数（旧 0.65 目标线与 0.35 保留窗口之间的「间隙」才是它此前
+  // 唯一的可观测处）；开销只进兜底 / 安全层。故从「开销所建模的摘要确实被生成」侧证；wiring 仍由
+  // 上一行的相等性（策略折数 == 以 configured 为开销直跑选择器）保证。
+  const llmSummaryText = String(result.foldSummary?.text ?? "");
+  assert.ok(llmSummaryText.includes("short llm summary"),
+    "策略必须真生成并采用模型摘要（configured 开销建模的正是这份摘要）");
+  assert.ok(result.foldedRounds > 0, "确实折掉了轮次");
 });
 
 // ── 阻断 ② 判据 2：fold-statistical 的估算把真实组成部分算进去（≥ 只有占位串）──────────
@@ -188,8 +190,8 @@ test("阻断②：fold-statistical 的摘要估算 ≥ 只有占位串时的估�
   const placeholderFolded = foldedWithOverhead(view, placeholderOverhead);
   // 策略实际用了「含真实组成部分」的估算 ⇒ 开销更大 ⇒ 折得不少于占位串口径。
   assert.ok(result.foldedRounds >= placeholderFolded);
-  // 且对含工具调用 / 锚点的夹具，真实估算严格更大（折得更多）⇒ 证明那些部分被算进去了。
-  assert.ok(result.foldedRounds > placeholderFolded, "真实估算应比占位串更大");
+  // issue 261201-06：折数不再随开销变化 ⇒ 「真实估算 ⇒ 折得更多」这条观测失效；真判据改落在
+  // 估算值本身（fullRecon 定义后核对，见本格末尾）。
   // 与「重建真实估算」的选择器结果一致 ⇒ 用的就是那套真实组成部分。
   const fullRecon = (foldedCount) => {
     const foldedMessages = view.rounds.slice(0, foldedCount).flatMap((round) => round.messages);
@@ -208,6 +210,9 @@ test("阻断②：fold-statistical 的摘要估算 ≥ 只有占位串时的估�
   for (let count = 1; count <= view.rounds.length; count += 1) {
     assert.ok(fullRecon(count) >= placeholderOverhead(count));
   }
+  // issue 261201-06：真实估算必须**严格**大于占位串——这条真判据落在估算值本身，不再靠折数反推。
+  assert.ok(fullRecon(view.rounds.length) > placeholderOverhead(view.rounds.length),
+    "含工具调用 / 锚点的真实估算必须严格大于占位串（那些部分被算进去了）");
 });
 
 // ── 阻断 ② 判据 3：sliding-window 传 0 ────────────────────────────────────────────
@@ -222,7 +227,9 @@ test("阻断②：sliding-window 的 summaryOverheadTokens = 0（不往输入里
   });
   // 开销 0 ⇒ 折叠轮数与「零开销」直接跑选择器一致，且严格少于会预留摘要开销的策略。
   assert.equal(result.foldedRounds, foldedWithOverhead(view, 0));
-  assert.ok(result.foldedRounds < foldedWithOverhead(view, 900));
+  // issue 261201-06：折数不再随开销变化（overhead 900 与 0 折叠轮数相同），「<带开销」观测失效；
+  // sliding 传 0 的真判据落在「compactedMessages 里没有折叠摘要」（见下面 anySummaryMarker）。
+  assert.ok(result.foldedRounds > 0, "确实折掉了轮次");
   // 摘要只落账、不进模型输入：compactedMessages 里没有折叠摘要标记。
   const anySummaryMarker = result.messages.some((message) => {
     const text = typeof message?.content === "string"

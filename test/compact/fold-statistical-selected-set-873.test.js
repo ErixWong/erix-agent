@@ -42,10 +42,9 @@ import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strat
 // 于是「把这轮算进摘要」与「把后面的轮算进去」的估算差出一截，足以改变折叠轮数。
 const GROUPS = 8;
 const MIDDLE_GROUP = 1;
-// × `FOLD_TARGET_RATIO`(0.65) ⇒ 目标 1799：探针实测这一折选中 **[0,1,2,3,4]**（连续前缀、长度 5），
+// × 保留比例 `keepRatio`(默认 0.5) ⇒ 保留窗口/停止线 = B×0.5：探针实测这一折选中 [0,1,2,3,4]（连续前缀、长度 5），
 // 判据 ① 那条「连续前缀」断言才不是空转（旧锚点时代同夹具是 [0,2,3,4]，中间一个洞）。
 const BUDGET = 2769;
-const TARGET = Math.floor(BUDGET * 0.65);
 
 /**
  * 退役前引擎注进那一轮的那块文本（今天它只是普通用户文本，没有任何豁免）。
@@ -107,7 +106,7 @@ function estimateOf(rounds, indexes) {
 function selectedBranch(view) {
   // 修复后：回调拿到第二参 ⇒ 按**实际选中**的轮索引重建。
   return selectFoldedRounds(view.rounds, 0, 0, {
-    targetTokens: TARGET,
+    budgetTokens: BUDGET, // issue 261201-06：与策略一致走比例模式
     headMessages: view.head,
     summaryOverheadTokens: (foldedCount, foldedIndexes) => {
       assert.ok(Array.isArray(foldedIndexes), "回调必须收到第二参（已选中的轮索引）");
@@ -125,7 +124,7 @@ function selectedBranch(view) {
 function prefixBranch(view) {
   // 旧实现：只有轮数 ⇒ 按前缀重建。
   return selectFoldedRounds(view.rounds, 0, 0, {
-    targetTokens: TARGET,
+    budgetTokens: BUDGET, // issue 261201-06：与策略一致走比例模式
     headMessages: view.head,
     summaryOverheadTokens: (foldedCount) =>
       estimateOf(view.rounds, Array.from({ length: foldedCount }, (_, index) => index)),
@@ -140,7 +139,7 @@ test("夹具：选中集合是连续前缀（中间一轮带着旧续接块文�
   const view = groupIntoRounds(fixture());
   assert.equal(view.rounds.length, 15, "前置：夹具的轮数形状变了就要重算目标");
   const direct = selectFoldedRounds(view.rounds, 0, 0, {
-    targetTokens: TARGET,
+    budgetTokens: BUDGET, // issue 261201-06：与策略一致走比例模式
     headMessages: view.head,
     summaryOverheadTokens: 0,
   });

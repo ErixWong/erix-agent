@@ -98,6 +98,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { tagValidationRoute } from "../assembly-validators.js";
+import { KitError } from "../providers/errors.js";
 import {
   CAPABILITIES_NAMESPACE_OPTION_NAME,
   CAPABILITIES_NAMESPACE_SCHEMA,
@@ -608,6 +609,23 @@ const CONFIG_LEAF_VALUE_RULES = Object.freeze({
   "folding.context": (value, path) => {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
     const raw = /** @type {Record<string, unknown>} */ (value).keepRounds;
+    // issue 261201-06：`config.folding.context.keepRatio` —— 「折叠后原始轮最多占可用预算 B 的比例 k」。
+    // 宿主可调；非法值（≤0 / >1 / NaN / 非有限 / 非数字）**启动即抛 `invalid_keep_ratio`（不静默夹紧、
+    // 不回落默认）**——这是「谁给参数谁负责」，策略层的 `keepRatio ?? DEFAULT` 只在**缺席**时才用默认。
+    const rawRatio = /** @type {Record<string, unknown>} */ (value).keepRatio;
+    if (rawRatio !== undefined) {
+      const ok = typeof rawRatio === "number"
+        && Number.isFinite(rawRatio)
+        && rawRatio > 0
+        && rawRatio <= 1;
+      if (!ok) {
+        throw new KitError(
+          "invalid_keep_ratio",
+          `config.folding.context.keepRatio must be a finite number in (0, 1] (received: ${JSON.stringify(rawRatio)})`,
+          { retryable: false },
+        );
+      }
+    }
     return raw === undefined
       ? undefined
       : nonNegativeIntegerConfigValueProblem(raw, `${path}.keepRounds`);

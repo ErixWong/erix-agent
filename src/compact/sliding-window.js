@@ -9,7 +9,6 @@ import {
   appendFoldStubsToHead,
   selectFoldedRounds,
   resolveFoldStubs,
-  FOLD_TARGET_RATIO,
 } from "./helpers.js";
 import { buildFoldNavigationRecord, summarizeFoldedPayload } from "./fold-statistical.js";
 
@@ -51,19 +50,17 @@ export function createSlidingWindowStrategy(options = {}) {
       const keepRounds = normalizedKeepRounds(
         optionValue(callOptions, options, "keepRounds", undefined),
       );
-      // issue #873：折多少由**预算比例**定（`FOLD_TARGET_RATIO`），不再由 `keepRounds` 定。
-      // 无预算（未定义 / 非正数）⇒ `targetTokens` 为 undefined ⇒ 选择器逐字退回旧行为（折到 keepRounds）。
+      // issue 261201-06：折多少由**保留比例** `keepRatio`（宿主可调，缺席 ⇒ DEFAULT_KEEP_RATIO）定，
+      // 经 selectFoldedRounds 透传给 computeKeepWindow；无预算 ⇒ 选择器逐字退回旧行为（折到 keepRounds）。
       const budgetTokens = optionValue(callOptions, options, "budgetTokens", undefined);
-      const targetTokens = Number.isFinite(budgetTokens) && budgetTokens > 0
-        ? budgetTokens * FOLD_TARGET_RATIO
-        : undefined;
+      const keepRatio = optionValue(callOptions, options, "keepRatio", undefined);
       const { folded, retained, foldedIndexes } = selectFoldedRounds(
         rounds,
         keepRounds,
         // issue #608：工作集地板（`0` = 关闭，引擎显式开成 `WORKING_SET_RECENT_ROUNDS`）。
         settings.workingSetRecentRounds,
         {
-          targetTokens,
+          keepRatio,
           // issue #1035 v3 S2a：完整预算传入 selectFoldedRounds 的 computeKeepWindow。
           // 本策略传了 keepRounds，但 selectFoldedRounds 新口径下用 computeKeepWindow 结果覆盖（
           // 走 ratio 路径）；本策略将在 S2b 删除，届时这条路径不再存在。

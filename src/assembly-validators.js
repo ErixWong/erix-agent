@@ -8,6 +8,8 @@
  * from the public entry point (src/index.js).
  */
 
+import { KitError } from "./providers/errors.js";
+
 export const MODEL_CONFIG_RESOLVER_HINT =
   "modelConfig must expose resolve(slot); wrap plain config with createModelConfigResolver(...)";
 
@@ -235,6 +237,30 @@ export function validateContextFoldAtRatio(context) {
 }
 
 /**
+ * issue 261201-06：`context.keepRatio` —— 「折叠后**原始轮**最多占可用预算 B 的比例 k」（默认 0.5）。
+ *
+ * 与 `foldAtRatio` 同形（`0 < k <= 1`）但**抛法不同**：非法值（≤ 0 / > 1 / NaN / 非有限 / 非数字）
+ * 直接抛 `KitError(invalid_keep_ratio)`，**不静默夹紧、不回落默认**（谁给参数谁负责）。
+ * 只有**缺席**才退回 `DEFAULT_KEEP_RATIO`（策略层的 `keepRatio ?? DEFAULT`）。
+ *
+ * @param {unknown} context
+ * @returns {void}
+ */
+export function validateContextKeepRatio(context) {
+  if (context === undefined || context === null || typeof context !== "object") return;
+  const raw = /** @type {Record<string, unknown>} */ (context).keepRatio;
+  if (raw === undefined) return;
+  const value = typeof raw === "number" ? raw : Number.NaN;
+  if (!Number.isFinite(value) || value <= 0 || value > 1) {
+    throw new KitError(
+      "invalid_keep_ratio",
+      `config.folding.context.keepRatio must be a finite number in (0, 1] (received: ${JSON.stringify(raw)})`,
+      { retryable: false },
+    );
+  }
+}
+
+/**
  * fix-261201-02：`context.recallTimeoutMs` / `context.recallContextWindowTokens` 的正整数校值。
  *
  * 口径与 `validateFoldSummarizerCaps` 逐字一致：
@@ -286,10 +312,14 @@ export function validateContextRecallKnobs(context) {
  *
  * @type {string[]}
  */
+
 export const CONTEXT_OPTION_NAMES = [
   "budgetTokens",
   "strategy",
   "keepRounds",
+  // issue 261201-06：折叠后原始轮占可用预算的比例 `k`（0 < k ≤ 1，默认 0.5）。白名单不收 ⇒
+  // 宿主给对了值会被装配口判「未知 context 子键」（#493 形状）；校值在 `validateContextKeepRatio`。
+  "keepRatio",
   "stripHistoricalImages",
   "stubFor",
   "recoveryHint",
@@ -652,6 +682,9 @@ export function collectSemanticOptionProblems(options) {
       // issue #569：折叠触发比例（`0 < r <= 1`，默认 1.0）。与上面两条同一相、同一条抛错路径
       // ⇒ 装配口与直连路线给出同一句话（#496 的判据）。
       problems.push(...validateContextFoldAtRatio(context));
+      // issue 261201-06：`context.keepRatio` 非法值直接抛 `KitError(invalid_keep_ratio)`（与
+      // config 闸口同一句话、同一个 code），不进 problems（那是 TypeError 路径）。
+      validateContextKeepRatio(context);
       // fix-261201-02：recall_ask 子调用超时 / 上下文窗口的正整数校值。
       problems.push(...validateContextRecallKnobs(context));
       problems.push(...validateContextCallbackShapes(context));

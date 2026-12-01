@@ -15,8 +15,6 @@ import {
   runFoldHook,
   resolveFoldRecoveryHint,
   resolveRecoveryHint,
-  selectFoldedRounds,
-  FOLD_TARGET_RATIO,
   isRealUser,
 } from "./helpers.js";
 

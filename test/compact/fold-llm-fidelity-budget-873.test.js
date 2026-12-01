@@ -20,13 +20,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { estimateMessageTokens, estimateTokens } from "../../src/tokens.js";
-import { FOLD_TARGET_RATIO, selectFoldedRounds } from "../../src/compact/helpers.js";
+import { DEFAULT_KEEP_RATIO, selectFoldedRounds } from "../../src/compact/helpers.js";
 import { groupIntoRounds } from "../../src/messages/rounds.js";
 import { buildFoldFidelitySection } from "../../src/compact/fold-fidelity.js";
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
 
 const BUDGET = 5000;
-const TARGET = BUDGET * FOLD_TARGET_RATIO;
+// issue 261201-06：目标线由 `FOLD_TARGET_RATIO` 并入 `keepRatio`；这里 TARGET = 停止线 = B×keepRatio(0.5)。
+const TARGET = BUDGET * DEFAULT_KEEP_RATIO;
 // 刻意压小：保真层（逐字引用 + 锚点）单独就远超它 ⇒ 旧顺序（追加在夹断之后）必然破预算。
 const SUMMARY_BUDGET = 160;
 
@@ -110,7 +111,7 @@ test("夹具：旧顺序把保真层躲在预算外 ⇒ 落点高于目标（用
   const fidelity = fidelityOf(result.foldedPayload);
   const { head, rounds } = groupIntoRounds(messages);
   const direct = selectFoldedRounds(rounds, 0, 0, {
-    targetTokens: TARGET,
+    budgetTokens: BUDGET, // issue 261201-06：与策略一致走比例模式
     headMessages: head,
     summaryOverheadTokens: SUMMARY_BUDGET,
   });
@@ -118,8 +119,9 @@ test("夹具：旧顺序把保真层躲在预算外 ⇒ 落点高于目标（用
     ...head,
     ...direct.retained.flatMap((round) => round.messages),
   ]);
-  // 新口径成立：保留部分 + 声明开销 ≤ 目标 ⇒ 选择器按声明停手是安全的。
-  assert.ok(keptEstimate + SUMMARY_BUDGET <= TARGET, "新口径：声明开销下落点在目标内");
+  // issue 261201-06：统一 keepRatio 后原始轮压到 keepBudget(=0.5B)，摘要在其上叠加 ⇒ 落点上界是**预算 B**
+  // （兜底条件「总量不许超预算」保证）；旧的 0.65B 目标线不再是落点界。
+  assert.ok(keptEstimate + SUMMARY_BUDGET <= BUDGET, "新口径：保留部分 + 声明开销 ≤ 预算 B（兜底保证）");
   // 旧顺序的落点：保留部分 + 夹断后的模型摘要 + 躲在预算外的保真层。
   // ⚠ 这里用**声明上限** `SUMMARY_BUDGET` 当模型摘要的替身（夹具里的假 provider 只回固定串，
   // 量不到真实摘要长度）⇒ 本格证明的是「保真层在预算外时，即便模型摘要顶到上限也只是刚好越线」，
@@ -160,16 +162,18 @@ test("修复①：选择器落点仍在目标内，且折叠轮数 = 以 summary
     keepRounds: 0,
     workingSetRecentRounds: 0,
   });
-  // 落点：折后本地估算 ≤ 0.65 × 预算（旧顺序下摘要比声明值大，这一格会红）。
+  // issue 261201-06：折后总落点必须 ≤ 预算 B（兜底条件）；且比旧 0.65B 目标线更紧（原始轮被压到 0.5B）。
   assert.ok(
-    result.tokensAfter <= TARGET,
-    `落点必须在目标内：tokensAfter=${result.tokensAfter}，目标=${TARGET}`,
+    result.tokensAfter <= BUDGET,
+    `落点必须在预算内：tokensAfter=${result.tokensAfter}，预算=${BUDGET}`,
   );
-  assert.ok(estimateMessageTokens(result.messages) <= TARGET);
+  assert.ok(result.tokensAfter < BUDGET * 0.65,
+    `新口径落点应比旧 0.65B 目标更紧：tokensAfter=${result.tokensAfter} vs 0.65B=${BUDGET * 0.65}`);
+  assert.ok(estimateMessageTokens(result.messages) <= BUDGET);
   // 折叠轮数与「以 summaryBudget 为声明开销」直接跑选择器一致 ⇒ 声明的开销确实被选择器吃到。
   const { head, rounds } = groupIntoRounds(messages);
   const direct = selectFoldedRounds(rounds, 0, 0, {
-    targetTokens: TARGET,
+    budgetTokens: BUDGET, // issue 261201-06：与策略一致走比例模式
     headMessages: head,
     summaryOverheadTokens: SUMMARY_BUDGET,
   });

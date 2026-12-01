@@ -95,6 +95,10 @@ async function runContinuation() {
   const provider = createFakeProvider([
     { content: [{ type: "tool_use", id: "c-1", name: "scan", input: { path: "f1.js" } }], stopReason: "tool_use" },
     { content: [{ type: "tool_use", id: "c-2", name: "scan", input: { path: "f2.js" } }], stopReason: "tool_use" },
+    // 前置修复（261201-06）：新口径下 round_start 折叠更狠（保留线 0.5×400=200），只有两预备轮时
+    // round_start 已折到保留地板（仅剩 1 轮可折）⇒ 续写分支第二次 `compactBeforeRound` 无可再折 ⇒ 注入次数降为 1。
+    // 加一发 `tool_use` 攒足可折窗口，让续写那一折还能再折一轮 ⇒ 同轮双折前置重新成立。
+    { content: [{ type: "tool_use", id: "c-3", name: "scan", input: { path: "f3.js" } }], stopReason: "tool_use" },
     { content: [{ type: "text", text: contBigText }], stopReason: "max_tokens" },
     { content: [{ type: "text", text: "final" }], stopReason: "end_turn" },
   ]);
@@ -160,7 +164,9 @@ const BASE_BEHAVIOR = {
     ],
   },
   "persist-fold": {
-    rounds: 5,
+    // 261201-06：预算 400 下新口径按 keepRatio(0.5) 更狠地折（保留线 0.5×400=200），折叠把
+    // 上下文压得更紧 ⇒ run 比旧口径提前一轮收口：rounds 5→4（reason / msgShape 不变，注入结构仍成立）。
+    rounds: 4,
     reason: "end_turn",
     // issue #1027 迁移：旧形状里首条 user 消息被 prependSummary 插进 2 块文本（摘要 + 恢复提示 + 原文）⇒
     // `text+text+text`；新形状里折叠后消息流只有表（表走 system、不占 user 块）⇒ `text`。
@@ -244,7 +250,9 @@ test("判据 4：注入通道 A（persist，真折叠轮）与通道 B（request
   //    （改动前这是观测盲区）；这里钉的是**新键对 A 的可见性**。
   const persistRun = await runScenario("persist-fold");
   const persistEnds = persistRun.roundEnds.filter((event) => "runStateInject" in event);
-  assert.deepEqual(persistEnds.map((event) => event.round), [2, 3, 4, 5],
+  // 261201-06：新口径下 persist-fold 场景 rounds=4（见 BASE_BEHAVIOR）：第 1 轮无可折轮⇒不带键，
+  // 第 2 轮起每轮真折叠⇒逐轮带键 ⇒ [2, 3, 4]（旧口径 rounds=5 时是 [2,3,4,5]）。
+  assert.deepEqual(persistEnds.map((event) => event.round), [2, 3, 4],
     "真折叠轮（第 2 轮起每轮折叠）必须逐轮带键");
   for (const event of persistEnds) {
     assert.equal(event.runStateInject.persist, true, `round ${event.round}：通道 A 必须可见`);

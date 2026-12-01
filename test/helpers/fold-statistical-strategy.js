@@ -25,7 +25,6 @@ import {
   runFoldHook,
   resolveFoldRecoveryHint,
   selectFoldedRounds,
-  FOLD_TARGET_RATIO,
 } from "../../src/compact/helpers.js";
 import {
   buildFoldNavigationRecord,
@@ -36,9 +35,11 @@ import {
 
 // --- 私有件：随策略一起搬进来的原样副本（在 src 里 `normalizedKeepRounds` 只被本策略用 ⇒ 已随策略删；
 //     `countToolUses`/`blocksFor` 在 src 里仍被产品函数使用 ⇒ src 保留，这里带一份自足副本）---
+// 261201-06：**未配置 ⇒ `undefined`**（不是 6）。这是同一个 bug 的第四处：把「没配置」
+// 伪造成「配置了 6」，策略层就判成 explicit，比例路径永远走不到。
 function normalizedKeepRounds(value) {
-  if (value === undefined) return 6;
-  if (!Number.isFinite(value)) return 6;
+  if (value === undefined) return undefined;
+  if (!Number.isFinite(value)) return undefined;
   return Math.max(0, Math.floor(value));
 }
 
@@ -86,18 +87,18 @@ export function createFoldStatisticalStrategy(options = {}) {
       const keep = normalizedKeepRounds(
         optionValue(callOptions, options, "keepRounds", undefined),
       );
-      // issue #873：折多少由**预算比例**定（`FOLD_TARGET_RATIO`）；无预算⇒ targetTokens undefined ⇒ 旧行为。
+      // issue 261201-06：折多少由**保留比例** `keepRatio`（宿主可调，缺席 ⇒ DEFAULT_KEEP_RATIO）定；
+      // 无预算 ⇒ 选择器逐字退回旧行为（折到 keepRounds）。口径与 fold-llm 生产策略完全一致。
       const budgetTokens = optionValue(callOptions, options, "budgetTokens", undefined);
-      const targetTokens = Number.isFinite(budgetTokens) && budgetTokens > 0
-        ? budgetTokens * FOLD_TARGET_RATIO
-        : undefined;
+      const keepRatio = optionValue(callOptions, options, "keepRatio", undefined);
       const { folded, retained, foldedIndexes } = selectFoldedRounds(
         rounds,
         keep,
         // issue #608：工作集地板（`0` = 关闭，引擎显式开成 `WORKING_SET_RECENT_ROUNDS`）。
         settings.workingSetRecentRounds,
         {
-          targetTokens,
+          budgetTokens,
+          keepRatio,
           headMessages: head,
           // 摘要开销估算 = 本策略**实际会拼出来的那份**机械摘要，走同一个生产函数
           // `summarizeFoldedPayload`（内含 inventory / stubs / navigation record / recovery hint），
