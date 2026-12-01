@@ -4,6 +4,7 @@
 // 整包退役后该谓词与它的调用点一起没了，现在选择器只认「工作集地板 / keepRounds 下限」两种
 // 保护。方向纪律不变：compact 对 loop 只允许**叶子谓词**依赖，不许拖编排面进来。
 import { estimateMessageTokens } from "../tokens.js";
+import { KitError } from "../providers/errors.js";
 // issue #741：笔记可用性的判定住在 TTL 模块（那里是工具面/账本证据的原点），本模块只负责
 // 据此选措辞。方向是单向的：`tool-result-ttl.js` 只依赖 `node:crypto` + `../tokens.js`，不反向 import
 // compact，所以这条边不成环（本文件对 loop 的唯一依赖就是它）。
@@ -264,7 +265,22 @@ export function computeKeepWindow(input) {
   }
 
   // 按比例从最新一轮往回累加。
-  const ratio = Number.isFinite(keepRatio) && keepRatio > 0 ? keepRatio : DEFAULT_KEEP_RATIO;
+  //
+  // `keepRatio` 的**唯一**校验点在这里（copilot 复审 #1042）：配置入口（assembly / 直接
+  // `runToolLoop`）校验过不等于策略工厂也校验过——`createFoldLlmStrategy({ keepRatio: "0.5" })`
+  // 以前会静默回落默认值、`1.5` 会被接受。谁给参数谁负责 ⇒ 非法值一律抛，不夹紧、不回落。
+  // `undefined` = 没配置 ⇒ 用默认值（这是唯一允许回落的输入）。
+  let ratio = DEFAULT_KEEP_RATIO;
+  if (keepRatio !== undefined) {
+    if (typeof keepRatio !== "number" || !Number.isFinite(keepRatio) || keepRatio <= 0 || keepRatio > 1) {
+      throw new KitError(
+        "invalid_keep_ratio",
+        `keepRatio must be a finite number in (0, 1] (got ${JSON.stringify(keepRatio)})`,
+        { retryable: false, details: { keepRatio } },
+      );
+    }
+    ratio = keepRatio;
+  }
   const keepBudget = budgetTokens * ratio;
 
   let accumulated = 0;

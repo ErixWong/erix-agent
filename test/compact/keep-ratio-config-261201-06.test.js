@@ -143,3 +143,31 @@ test("判据 7：sliding-window 与 fold-statistical 与 fold-llm 同公式（�
   assert.equal(llmKeep, Math.floor(keepBudget / perRound),
     `keepCount 必须等于 floor(k × B / 每轮 tok)：实测 ${llmKeep}`);
 });
+
+// ─── 判据 8（copilot 复审 #1042 阻断项）：**策略工厂入口**也必须拒非法 keepRatio ─────────
+//
+// 配置入口（assembly / 直接 runToolLoop）校验过 ≠ 策略工厂校验过：
+// `createFoldLlmStrategy({ keepRatio: "0.5" })` 以前会静默回落默认值、`1.5` 会被接受。
+// 唯一咽喉点在 `computeKeepWindow`，所以工厂路径也必须抛。
+test("判据 8：策略工厂入口的非法 keepRatio 一律抛 invalid_keep_ratio（不回落、不夹紧）", async () => {
+  const { createFoldLlmStrategy } = await import("../../src/compact/fold-llm.js");
+  const messages = Array.from({ length: 6 }, (_, i) => ({
+    role: "user",
+    content: [{ type: "text", text: `r${i} ` + "x".repeat(30_000) }],
+  }));
+  for (const bad of ["0.5", 1.5, Number.NaN, 0, -1, Number.POSITIVE_INFINITY]) {
+    const strategy = createFoldLlmStrategy({ summarizer: async () => "摘要" });
+    await assert.rejects(
+      () => strategy.compact(messages, { budgetTokens: 100_000, keepRatio: bad }),
+      (error) => {
+        assert.equal(error?.code, "invalid_keep_ratio",
+          `keepRatio=${JSON.stringify(bad)} 必须抛 invalid_keep_ratio（实测 ${error?.code}）`);
+        return true;
+      },
+    );
+  }
+  // 合法值必须照常接受（不许因为加严而误杀）。预算压到 40k < 总量 ≈59k ⇒ 必须真折。
+  const ok = createFoldLlmStrategy({ summarizer: async () => "摘要" });
+  const result = await ok.compact(messages, { budgetTokens: 40_000, keepRatio: 0.5 });
+  assert.ok(result.foldSummary, "合法 keepRatio 必须照常折叠");
+});
