@@ -26,12 +26,14 @@ const { values: cli } = parseArgs({
     chunks: { type: "string", default: "20" },
     budget: { type: "string", default: "500" },
     model: { type: "string", default: "" },
+    "chunk-tokens": { type: "string", default: "0" },
     verbose: { type: "boolean", default: false },
   },
 });
 
 const REPS = Number(cli.reps);
 const CHUNKS = Number(cli.chunks);
+const CHUNK_TOKENS = Number(cli["chunk-tokens"]);
 const BUDGET = Number(cli.budget);
 
 const configPath = path.join(os.homedir(), ".erix", "config.json");
@@ -59,12 +61,15 @@ const WRONG_FILE = "resume-manager.js";
  * @param {{chunks: number, contradiction: boolean}} input
  * @returns {string[]}
  */
-function makeChunks({ chunks, contradiction }) {
+function makeChunks({ chunks, contradiction, chunkTokens = 0 }) {
   /** @type {string[]} */
   const out = [];
   const contradictionAt = Math.max(3, Math.floor(chunks * 0.6));
   // 每块约 20 条过程细节（≈800 tok）；块数变化时保持**总文本量**相近
-  const perChunk = Math.max(6, Math.round((20 * 20) / chunks));
+  // chunkTokens > 0 ⇒ 按目标 token 数反推条目数（每条 ≈35 tok）；否则用「总文本量相近」的老公式
+  const perChunk = chunkTokens > 0
+    ? Math.max(2, Math.round(chunkTokens / 35))
+    : Math.max(6, Math.round((20 * 20) / chunks));
   for (let i = 1; i <= chunks; i += 1) {
     const parts = [`## 片段 ${i}`];
     if (i === 1) parts.push(DECISION_A);
@@ -179,11 +184,14 @@ function similarity(a, b) {
 // ─────────────────────────────── 一轮滚动 ───────────────────────────────
 
 /**
- * @param {{mode: string, shape: boolean, chunks: number, contradiction: boolean, handoff: boolean}} input
+ * @param {{mode: string, shape: boolean, chunks: number, contradiction: boolean, handoff: boolean, chunkTokens?: number}} input
  */
 async function runRolling(input) {
-  const system = systemPrompt({ mode: input.mode, shape: input.shape, budget: BUDGET });
-  const chunks = makeChunks({ chunks: input.chunks, contradiction: input.contradiction });
+  const budgetForRun = input.budget ?? BUDGET;
+  const system = systemPrompt({ mode: input.mode, shape: input.shape, budget: budgetForRun });
+  const chunks = makeChunks({
+    chunks: input.chunks, contradiction: input.contradiction, chunkTokens: input.chunkTokens ?? 0,
+  });
   /** @type {string[]} */
   const drafts = [];
   let draft = "";
@@ -220,6 +228,28 @@ async function runRolling(input) {
     handoffAnswer: "",
     final,
   };
+  if (input.contradiction) {
+    // e2 新判据：让判官把「这份分析里说下一步要改哪个文件」全部列出来。
+    // 两版并存 ⇒ targets 里两个文件都在 ⇒ 追加式在这里会露馅。
+    const judge = await callOnce(
+      "你只做抽取，不做判断。输出 JSON：{\"targets\":[\"…\"]}，把文里所有「下一步要改的文件」都列出来（包括互相矛盾的）。没有就输出空数组。",
+      `${final}\n\n---\n输出 JSON。`,
+      { maxTokens: 900 },
+    );
+    const match = judge.match(/\{[\s\S]*\}/u);
+    if (match !== null) {
+      try {
+        const parsed = JSON.parse(match[0]);
+        if (Array.isArray(parsed?.targets)) {
+          row.judgeTargets = parsed.targets.map((t) => String(t));
+        }
+      } catch { /* 判官输出不是合法 JSON ⇒ 留空，由日志暴露 */ }
+    }
+    row.contradictionResolved = row.judgeTargets.length === 1
+      && row.judgeTargets[0].includes(TRUTH_FILE);
+    row.contradictionCoexists = row.judgeTargets.some((t) => t.includes(TRUTH_FILE))
+      && row.judgeTargets.some((t) => t.includes(WRONG_FILE));
+  }
   if (input.handoff) {
     const answer = (await callOnce("", `${final}\n\n---\n${HANDOFF_QUESTION}`, { maxTokens: 2000 })).trim();
     row.handoffAnswer = answer;
@@ -271,7 +301,12 @@ const tag = (/** @type {any} */ row) => `${row.mode}${row.shape ? "+shape" : ""}
 
 const log = (/** @type {string} */ exp, /** @type {any} */ row) => {
   console.log(`[${exp}] ${tag(row).padEnd(26)} 决策存活=${row.decisionSurvived ? "✓" : "✗"}`
-    + ` 纠错=${row.contradiction ? (row.corrected ? "✓" : "✗") : "-"}`
+    + (row.contradiction
+      ? ` 纠错=${row.corrected ? "✓" : "✗"}`
+        + ` 已解=${row.contradictionResolved ? "✓" : "✗"}`
+        + ` 并存=${row.contradictionCoexists ? "⚠" : "-"}`
+        + ` targets=${JSON.stringify(row.judgeTargets)}`
+      : " 纠错=-")
     + ` 噪声丢=${row.noiseDropped ? "✓" : "✗"}`
     + ` 最终=${row.finalTokens}tok 峰值=${row.maxDraftTokens}tok`
     + ` 相似度 min=${row.minSim.toFixed(2)} med=${row.medianSim.toFixed(2)}`
@@ -331,6 +366,47 @@ for (const exp of want) {
           mode: "rewrite", shape: true, chunks, contradiction: true, handoff: true,
         }));
         if (row !== undefined) { results[exp].push(row); log(exp, row); }
+      }
+    }
+    if (exp === "e6") {
+      // R 曲线：块固定 ~10k tok，输出预算按 O = clamp(10000/R, 200, 1400)
+      for (const R of [5, 10, 20, 50]) {
+        const O = Math.max(200, Math.min(1400, Math.floor(10000 / R)));
+        const row = await safe(`R=${R} rep${rep}`, () => runRolling({
+          mode: "rewrite", shape: true, chunks: 10, contradiction: true, handoff: true,
+          chunkTokens: 10_000, budget: O,
+        }));
+        if (row !== undefined) {
+          row.R = R;
+          row.O = O;
+          results[exp].push(row);
+          console.log(`[e6] R=${String(R).padEnd(3)} O=${String(O).padEnd(5)} 决策=${row.decisionSurvived ? "✓" : "✗"}`
+            + ` 已解=${row.contradictionResolved ? "✓" : "✗"} 并存=${row.contradictionCoexists ? "⚠" : "-"}`
+            + ` 噪声丢=${row.noiseDropped ? "✓" : "✗"} 最终=${row.finalTokens}tok 交接=${row.handoffCorrect ? "✓" : "✗"}`);
+        }
+      }
+    }
+    if (exp === "e7") {
+      // keepRatio 曲线：草稿 + N tok 原文尾巴，看交接正确率随「保留多少原文」怎么变
+      const base = await safe(`e7 base rep${rep}`, () => runRolling({
+        mode: "rewrite", shape: true, chunks: CHUNKS, contradiction: true, handoff: false,
+      }));
+      if (base !== undefined) {
+        const chunks = makeChunks({ chunks: CHUNKS, contradiction: true });
+        const rawTail = chunks.slice(-4).join("\n\n"); // 尾巴约 3.5k tok
+        for (const N of [0, 2_000, 8_000, 32_000, 71_000]) {
+          // 保留 N tok 的「近期原文」：按字符粗切（只用于造量，不要求精确）
+          const keepChars = Math.round(N * 1.6);
+          const kept = rawTail.length >= keepChars ? rawTail.slice(-keepChars) : rawTail;
+          const answer = (await callOnce(
+            "",
+            `${base.final}\n\n【近期原文（保留 ${N} tok）】\n${kept}\n\n---\n${HANDOFF_QUESTION}`,
+            { maxTokens: 2000 },
+          )).trim();
+          const ok = answer.includes(TRUTH_FILE);
+          results[exp].push({ mode: `keep=${N}`, handoffCorrect: ok, finalTokens: 0, decisionSurvived: false, noiseDropped: false, contradiction: false });
+          console.log(`[e7] keepRatio=${(N / 203161).toFixed(3)} (${N} tok) 交接=${ok ? "✓" : "✗"} 回答=${answer.slice(0, 60)}`);
+        }
       }
     }
     if (exp === "e5") {
