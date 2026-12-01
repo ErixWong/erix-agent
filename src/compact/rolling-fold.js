@@ -11,11 +11,17 @@
 // `draft_i = rewrite(draft_{i-1} + chunk_i)`，最终 draft 即本折摘要。
 // 一条消息都不丢，代价是多发摘要调用（记账字段 `chunkCalls`）。
 //
-// 刻意**不做**的（切片 S1b / S2 的事）：
-//   · 不切单条超大消息的内部 ⇒ `oversized` 非空**明确抛** `fold_chunk_oversized`，
-//     绝不退回「悄悄丢」；
-//   · 不动 `sliding-window` 兜底 / `safeTruncateMessages` 安全层 / `MIN_KEEP_ROUNDS` /
-//     `degradeReason`，也不删任何既有判据。
+// 超上界的事务怎么处置（`oversizedPolicy`）：
+//   · `"throw"`（默认）—— 明确抛 `fold_chunk_oversized`，绝不退回「悄悄丢」；
+//   · `"collect"` —— 只收进 `oversized` 列表，交给调用方决定（测试观测用）；
+//   · `"split"`（切片 S1b 已落地）—— 单条**纯文本**消息按码点再切（`Array.from`，
+//     UTF-16 代理对永不切开），每片带 `splitFrom` / `partRange`；**切不动**（多消息事务、
+//     单条 `tool_result` 正文本身超限、空正文）仍抛 `fold_chunk_oversized`。
+//     混合 `text`/`tool_use`/`tool_result` 的消息**不切**（切了要保证每片都留住工具块，
+//     那是更大的设计）；`partRange` 指的是**拼接后文本**的码点区间，切片会丢 block 结构——
+//     切片只喂摘要器，永不作为协议消息回放。
+// 仍**不做**的（S2 的事）：不动 `sliding-window` 兜底 / `safeTruncateMessages` 安全层 /
+// `degradeReason`，也不删任何既有判据。
 import {
   estimateMessageTokens,
   estimateTokens,
@@ -227,7 +233,8 @@ function splitTextMessageIntoPieces(message, { fits, transactionIndex, messageIn
   const text = splittableTextOf(message);
   if (text === undefined) return null;
   const codePoints = Array.from(text);
-  // copilot 复审 #1039：空正文（或只剩空白的正文）会得到 `codePoints = []`，循环一次都不进
+  // copilot 复审 #1039：**空串**（或若干空 `text` 块拼出来的空文本）会得到
+  // `codePoints = []`，循环一次都不进
   // ⇒ 返回空片列表；调用方把「非 null」当成切成功 ⇒ **这条消息被静默吞掉**（既不进 chunk
   // 也不进 oversized）。零片必须等于「切不动」。
   if (codePoints.length === 0) return null;

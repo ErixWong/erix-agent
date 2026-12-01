@@ -163,7 +163,10 @@ test("判据 3：单条 tool_result 正文 40k、上界 8k ⇒ split 下仍抛 f
 
 // ───────────────────── 判据 4：throw 逐字不变（回归闸） ─────────────────────
 
-test("判据 4：oversizedPolicy:\"throw\" 与 S1a 默认（无该选项）抛出的 message / details 逐字相同", () => {
+// ⚠ 本格能证的只有「显式 "throw" 与当前默认路径一致」，**不能**证明与历史 S1a 逐字相同
+// （那需要把 S1a 的代码留在树里对拍）。历史一致性靠 S1a 自己的 12 格回归闸 + 本 PR 未改
+// `"throw"` 分支来保证，别把这一格读成「跨版本字节对拍」。
+test("判据 4：显式 oversizedPolicy:\"throw\" 与当前默认（不传该选项）抛出的 message / details 逐字相同", () => {
   const huge = msg("user", `HUGE ${filler(120_000)}`, { round: 9, seq: 4 });
   assert.ok(estimateMessageTokens([huge]) > 8_000);
 
