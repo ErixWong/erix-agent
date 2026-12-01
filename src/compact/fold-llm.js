@@ -1172,11 +1172,17 @@ async function callSummarizerChunked({
   const outputBudget = Number.isFinite(maxSummaryTokens) && maxSummaryTokens > 0
     ? Math.floor(maxSummaryTokens)
     : undefined;
-  const { chunks } = chunkFoldPayload(payload, rollingChunkLimits({
-    maxBytes: inputBoundBytes,
-    maxTokens: inputBoundTokens,
-    outputBudget,
-  }));
+  // issue #1035 S1b：分块路径下事务超上界 ⇒ 在消息**内部**再切（码点安全），而不是直接抛
+  // `fold_chunk_oversized`。只有真的切不动（多消息事务 / 单条 `tool_result` 正文超上界）才失败；
+  // 切片也算进 `chunk` 数，`chunkCalls` 按块数天然含切片，无重复计。
+  const { chunks } = chunkFoldPayload(payload, {
+    ...rollingChunkLimits({
+      maxBytes: inputBoundBytes,
+      maxTokens: inputBoundTokens,
+      outputBudget,
+    }),
+    oversizedPolicy: "split",
+  });
   let calls = 0;
   let rolling;
   try {
