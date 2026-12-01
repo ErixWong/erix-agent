@@ -257,6 +257,16 @@ test("#1046 判据4：foldedRounds 等于 foldedRoundRange 覆盖的轮数（策
 // （判据 1/3 已证）。
 test("#1046 判据5：模型窗口有替代物（history 表覆盖被折轮次 1–13），verbatim 不在窗但可逐字取回", async () => {
   const { store, runId, windowText, ledgerRows } = await runS4("s4-1046-c5");
+  // ① 窗口里有替代物，而且必须**证明它就在 history 表里**（复审 #1047 nit：
+  // 光 grep 到「第 1–13 轮」不等于它出自 history 表）。
+  const historyBlocks = (windowText.match(/【历史层[^】]*】[\s\S]*?(?=\n\n|$)/g) ?? []);
+  assert.ok(historyBlocks.length > 0, "窗口里必须有【历史层】块");
+  assert.ok(
+    historyBlocks.some((block) => /第\s*1\s*[–-]\s*13\s*轮/.test(block)),
+    `覆盖被折轮次的条目必须在【历史层】块内，实测 history 块：${JSON.stringify(historyBlocks).slice(0, 300)}`,
+  );
+  // ①b verbatim 哨兵**不在**窗口（这是「不注入」口径的正向断言，不能只靠「账本能取回」反推）。
+  assert.ok(!windowText.includes(SENTINEL), "被折哨兵原文不许出现在窗口里（不注入口径）");
   // ① 窗口里有替代物：history 表条目覆盖被折轮次（第 1–13 轮），并给出取回指引。
   assert.match(windowText, /第\s*1\s*[–-]\s*13\s*轮/, "窗口 history 表必须覆盖被折轮次 1–13（替代物指针）");
   // ② verbatim 不要求仍在窗口（不注入是允许的），但账本必须能逐字取回——
