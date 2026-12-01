@@ -9,9 +9,21 @@ import { dirname, join } from "node:path";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
+/**
+ * 源码只按**代码行**匹配，先剥掉注释（复审 #1049 nit）：
+ * 否则 `// replayPolicy = "always-replay"` 这种注释里的旧值会让漂移漏报——
+ * 匹配到注释等于什么都没验。
+ */
+function codeOnly(text) {
+  return text
+    .split("\n")
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join("\n");
+}
+
 const EN = read("docs/host-consumer-contract.md");
 const CN = read("docs/host-consumer-contract_cn.md");
-const ORCH = read("src/loop/orchestrator.js");
+const ORCH = codeOnly(read("src/loop/orchestrator.js"));
 
 test("partialPersistence defaults false", () => {
   assert.match(EN, /`config\.run\.partialPersistence` defaults to `false`/); // 文档句（EN）
@@ -35,7 +47,7 @@ test("replayPolicy defaults per-tool-declaration", () => {
 test("topOnly defaults true", () => {
   assert.match(EN, /`topOnly` defaults to `true`/); // 文档句（EN）
   assert.match(CN, /`topOnly` 缺省 `true`/); // 文档句（CN）
-  assert.match(read("src/text/parse-model-json.js"), /topOnly = true/); // 真值：parseModelJson 解构默认（parse-model-json.js:121）
+  assert.match(codeOnly(read("src/text/parse-model-json.js")), /topOnly = true/); // 真值：parseModelJson 解构默认（parse-model-json.js:121）
 });
 
 test("toolResultTtl defaults 2 / toolResultFoldMinTokens defaults 4000", () => {
@@ -43,7 +55,7 @@ test("toolResultTtl defaults 2 / toolResultFoldMinTokens defaults 4000", () => {
   assert.match(CN, /`toolResultTtl`\s*默认为 `2`/); // 文档句（CN）
   assert.match(EN, /`toolResultFoldMinTokens` defaults to `4000`/); // 文档句（EN）
   assert.match(CN, /`toolResultFoldMinTokens` 默认为估算的\s*`4000`/); // 文档句（CN）
-  const ttl = read("src/loop/tool-result-ttl.js");
+  const ttl = codeOnly(read("src/loop/tool-result-ttl.js"));
   assert.match(ttl, /export const TOOL_RESULT_TTL_DEFAULT = 2;/); // 真值：tool-result-ttl.js:16
   assert.match(ttl, /export const TOOL_RESULT_FOLD_MIN_TOKENS_DEFAULT = 4000;/); // 真值：tool-result-ttl.js:17
 });
@@ -51,7 +63,7 @@ test("toolResultTtl defaults 2 / toolResultFoldMinTokens defaults 4000", () => {
 test("keepRatio defaults 0.5", () => {
   assert.match(EN, /`config\.folding\.context\.keepRatio`, \*\*default 0\.5\*\*/); // 文档句（EN）
   assert.match(CN, /`config\.folding\.context\.keepRatio`，\s*\*\*默认 0\.5\*\*/); // 文档句（CN）
-  assert.match(read("src/compact/helpers.js"), /export const DEFAULT_KEEP_RATIO = 0\.5;/); // 真值：DEFAULT_KEEP_RATIO（helpers.js:242）
+  assert.match(codeOnly(read("src/compact/helpers.js")), /export const DEFAULT_KEEP_RATIO = 0\.5;/); // 真值：DEFAULT_KEEP_RATIO（helpers.js:242）
 });
 
 test("final guard timeout defaults 30s", () => {
