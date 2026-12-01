@@ -1,13 +1,15 @@
 // @ts-check
 // S0 实验台（issue #1035 设计 v2 §8）：**定长滚动改写**能不能把「形状」留住。
 //
-// 五组实验，全部走真实 LLM（`~/.erix/config.json` 的 `slots.default`，qwen3.8 自托管 relay）。
+// 七组实验，全部走真实 LLM（`~/.erix/config.json` 的 `slots.default`，qwen3.8 自托管 relay）。
 //
 //   e1  改写 vs 追加：同样 20 块，看「决策结论存活」「噪声被丢」「震荡」「预算守约」
 //   e2  矛盾注入：第 12 块推翻第 1 块的结论 ⇒ 改写能纠错吗？追加式是不是两版并存？
 //   e3  交接问题：只把最终 draft + 一个问题交给**新调用**，看落点对不对（含三条对照）
 //   e4  块大小敏感性：同样总文本，10 / 20 / 40 块
-//   e5  形状契约消融：同样改写循环，system prompt 去掉四节形状要求 ⇒ 交接质量掉不掉
+//   e5  形状契约消融：同样改写循环，system prompt 去掉四节形状要求 ⇒ 交接
+//   e6  R 曲线：块固定 ~10k tok，输出预算 O = clamp(10000/R,200,1400)，R=5/10/20/50
+//   e7  keepRatio 扫描：草稿 + 0/2k/8k/32k/71k tok 近期原文，看交接正确率质量掉不掉
 //
 // 用法：
 //   node scripts/experiments/s0-rolling-rewrite.mjs --exp e1,e2,e3 --reps 3
