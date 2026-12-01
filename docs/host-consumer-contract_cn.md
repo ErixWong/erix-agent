@@ -2321,9 +2321,10 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   **折叠不会因不写策略而关闭**。关掉折叠的方式是**不提供预算**——没有 `budgetTokens` 引擎就不触发
   折叠（CLI 侧即不给窗口 / 不给显式预算）。`--compaction` / `slots.default.compaction` 已由 #926
   退役，CLI 只是省略策略，拿到的就是这个内置默认。
-- 没有任何一层默认 `fold-statistical`：它是一个显式的「零 LLM」对象选择，只能经
-  `capabilities.ports.strategy` 以对象形态可达；自 issue #661 起 `fold-llm` 摘要器失败是
-  **终局错误**，不再是降级到它（失败形状见下一条）。
+- 没有任何一层默认走「零 LLM」策略：`createFoldStatisticalStrategy` 已**从公开面退役**
+  （issue #261130-02）——包里不再导出它。宿主若想要确定性的零 LLM 折叠，必须自己**注入策略
+  对象**（`capabilities.ports.strategy`）。而自 issue #661 起，`fold-llm` 摘要器失败是**终局
+  错误**，绝不降级成机械折叠（失败形状见下一条）。
 - 它的 usage 走与其他辅助调用同一的 `addUsage` 路径并入 run 总账（`persist`，`src/loop/orchestrator.js`，
   `trackLatest: false`），并通过 `onUsage` 上报，因此 `result.usage` / `error.usage` 是完整的。这次调用
   **不推 `rounds`**、不参与 stall 检测、也不更新后续压缩判断用的 `latestApiInputTokens` / `latestApiEstimatedTokens`。
@@ -2341,13 +2342,24 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推折叠水位线、也不给下一次折叠留
   「上一份摘要」。`[fold-llm 摘要失败…]` 那条标记已删——那个形状不再存在。
 - **一个事务超过分块上界是终局 `fold_chunk_oversized`（issue #261201-02）。** 分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条含 `tool_use` 的消息 + 紧随其后、携带其配对 `tool_result`（按 `tool_use_id` 配对）的那些消息，于是 `tool_use` 永远不会与它的结果被切开；其余消息各自成一个单消息事务。当**单个事务（含单条超大消息）本身就超过分块上界**时，本切片**不**切它的内部：直接抛 `KitError("fold_chunk_oversized", …, { retryable: false })`，`error.details` 带 `round` / `seq` / `tokens`（外加 `bytes`、实际生效的 `maxChunkBytes` / `maxChunkTokens`，以及 `transactionSize`——那个越界事务含多少条消息）。run 以 `termination.reason === "failed"`、`termination.errorCode === "fold_chunk_oversized"` 收尾（引擎**不**把它裹成 `summarizer_failed`：摘要器一次都没调过，裹上会谎报「摘要器挂了」）。这是**故意**的失败，不是降级：悄悄丢掉那个超界事务会让摘要看起来完整但内容残缺——正是分块滚动折叠要治的那个「静默丢消息」。与超窗那条路一样，失败那一折什么都不应用（没有 `foldedFacts`、没有 `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推水位线）。
+  分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条携带 `tool_use` 的消息 + 紧随其后、
+  携带其配对 `tool_result` 的那些消息（按 `tool_use_id` 配对），因此 `tool_use` 永远不会和它的
+  结果分开；其余消息各自成单消息事务。当**一个事务——包括单条超大消息——自身**超过块上界时，
+  这一刀**不切它内部**，而是抛 `KitError("fold_chunk_oversized", …, { retryable: false })`，
+  `error.details` 带 `round` / `seq` / `tokens`（另有 `bytes`（生效的 `maxChunkBytes` /
+  `maxChunkTokens`）与 `transactionSize`（该事务的消息条数））。run 以
+  `termination.reason === "failed"`、`termination.errorCode === "fold_chunk_oversized"` 收尾
+  （引擎**不**把它包成 `summarizer_failed`：那会误报「摘要器坏了」，而这一次摘要器根本没被调用）。
+  这是**故意**的失败，不是降级：悄悄丢掉那个超限事务会让摘要看起来完整、实际内容缺失——
+  正是分块滚动折叠要消灭的那种静默丢失。与超窗那条路径一样，这次失败的折叠**什么都不落地**
+  （没有 `foldedFacts`、没有压缩条目、没有 `type: "compaction"` 事件、水位线不前进）。
 - 宿主的三种处置。契约只列选项，**不**声称任何宿主已经选了哪一种（当前没有活跃宿主可问）：
   1. **拿异常自行决定** —— `termination.errorCode === "summarizer_failed"` 加 `details.kind` 就是全部分类：
      重跑任务、换模型、或者把它显式暴露给人；
   2. **续跑** —— 在同一个 run 上打开 `config.run` 里的续跑开关，从 transcript 接着跑；失败那一折
      什么都没写，所以既不重放也不漏放。这一次的摘要器必须是好的，否则同一折会再失败一次；
-  3. **改选 `fold-statistical`** —— 一次 LLM 都不调、确定性、不会这样失败。它自 #661 起是一个
-     **显式**选择（`context.strategy` / `--compaction`），不再是自动兜底。
+  3. **自己注入一个零 LLM 的策略对象** —— 确定性、不会这样失败。引擎自带的机械策略已从公开面
+     退役（issue #261130-02），所以这件事现在由宿主提供，不再是内置兜底。
 - 自己注入策略对象仍是覆盖通道（比如把 summarizer 接成便宜模型）。该形态下引擎**不**为摘要记账——由宿主自己算。
 
 ### 装配自检断言点
@@ -4803,7 +4815,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 
 ## 折叠摘要结构
 
-两种轮次折叠策略（`fold-statistical` 与 `fold-llm`）都会在头部任务消息（或
+轮次折叠策略（`fold-llm`；机械的 `fold-statistical` 已在 issue #261130-02 从公开面退役）会在头部任务消息（或
 `summaryRole: "system"` 时的 system 消息）前部冠以单个折叠摘要文本块。其固定分节，按顺序为：
 
 1. 标记行 `【上下文折叠·v1·erix-9f6e2c】早期第 N–M 轮（共 K 轮）已折叠。`，

@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
+import { createProviderSummarizer } from "../../src/compact/provider-summarizer.js";
 import {
   chunkFoldPayload,
   rollingSummarize,
@@ -538,4 +539,33 @@ test("判据 8b：事务本身（tool_use + tool_result）超块上界 ⇒ 进 o
   assert.equal(collected.chunks.length, 0, "超界事务不该进任何块");
   assert.equal(collected.oversized.length, 1, "整个事务算一项 oversized");
   assert.equal(collected.oversized[0].transactionSize, 2, "必须是「一个 2 条消息的事务」而非两条单消息");
+});
+
+// ─── 判据 9（copilot 复审 #1038 ②）：`maxTokens` 必须真的进 provider 请求 ──────────
+//
+// 为什么单列一格：判据 6/6b 走的是 `rollingSummarize` 的 `invoke` 假实现，验的是
+// **滚动层把预算算对并传下去**；而 copilot 指出的缺陷在更下一层——`provider-summarizer`
+// 曾经把这个键默默丢掉（只活在提示词里）⇒ 20:1 不是硬约束。这一格直接对 `chat(request)`
+// 断言，改回「不传」必红。
+test("判据 9：滚动折叠算出的 maxTokens 真的进 provider 请求（不是只活在提示词里）", async () => {
+  /** @type {any[]} */
+  const requests = [];
+  const summarizer = createProviderSummarizer({
+    chat: async (request) => {
+      requests.push(request);
+      return { content: [{ type: "text", text: "## 行动\n折了\n## 遗留\n无" }] };
+    },
+  });
+  await summarizer({
+    messages: [{ role: "user", content: [{ type: "text", text: "待折正文" }] }],
+    roundRange: { from: 1, to: 3 },
+    maxTokens: 321,
+  });
+  assert.equal(requests.length, 1, "必须真的发了一发");
+  assert.equal(
+    requests[0].maxTokens,
+    321,
+    `provider 请求必须带 maxTokens=321（实测 ${JSON.stringify(requests[0].maxTokens)}）`
+      + "——缺了它，「每轮输出预算」只是提示词里的数字",
+  );
 });

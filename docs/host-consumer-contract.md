@@ -2897,10 +2897,11 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
    engine never triggers a fold (on the CLI that means giving no context window and no explicit
    budget). `--compaction` / `slots.default.compaction` were retired by #926, so the CLI simply
    omits the strategy and gets this same built-in default.
- - No path defaults to `fold-statistical`: it is an explicit zero-LLM object choice, reachable
-   only as an object through `capabilities.ports.strategy`, and since issue #661 a failing
-   `fold-llm` summarizer is a **terminal error** rather than a degrade to it (the next bullet
-   states the failure shape).
+ - No path defaults to a zero-LLM strategy: `createFoldStatisticalStrategy` was **retired from the
+   public surface** (issue #261130-02) — the package no longer exports it. A host that wants a
+   deterministic zero-LLM fold must inject **its own strategy object** through
+   `capabilities.ports.strategy`. Since issue #661 a failing `fold-llm` summarizer is a **terminal
+   error**, never a degrade to a mechanical fold (the next bullet states the failure shape).
 - Its usage is merged into the run aggregate through the same `addUsage` path as other
   auxiliary calls (`persist` at `src/loop/orchestrator.js`, `trackLatest: false`) and is also
   reported through `onUsage`, so `result.usage` / `error.usage` are complete. The call
@@ -2948,9 +2949,9 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   2. **Resume** — the resume switch under `config.run`, on the same run, continues from the
      transcript; the failed fold wrote nothing, so nothing is replayed or skipped. The
      summarizer must be healthy on that attempt, otherwise the same fold fails again.
-  3. **Choose `fold-statistical`** — zero LLM calls, deterministic, cannot fail this way. Since
-     #661 it is an **explicit** choice (`context.strategy` / `--compaction`), never an automatic
-     fallback.
+  3. **Inject your own zero-LLM strategy object** — deterministic, cannot fail this way. The
+     engine's own mechanical strategy was retired from the public surface (issue #261130-02), so
+     this is now something the host supplies, never a built-in fallback.
 - Injecting your own strategy object stays the override channel (e.g. a summarizer on a
   cheaper model). In that form the engine books **no** usage for the summary call — the
   host accounts for it.
@@ -6149,7 +6150,8 @@ the field is additive and existing consumers are unaffected.
 
 ## Fold summary structure
 
-Both round-folding strategies (`fold-statistical` and `fold-llm`) prepend a
+The round-folding strategy (`fold-llm`; the mechanical `fold-statistical` was retired from the
+public surface in issue #261130-02) prepends a
 single fold-summary text block to the head task message (or system message
 with `summaryRole: "system"`). Its fixed sections, in order:
 
