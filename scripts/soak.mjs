@@ -21,7 +21,9 @@ import {
   TOOL_RESULT_CONTRACT,
   validateMessages,
 } from "../src/index.js";
-import { createSlidingWindowStrategy } from "../src/compact/sliding-window.js";
+// 机械折叠策略已在 261201-07 从产品面退役（`src/compact/sliding-window.js` 已删）；其确定性
+// 统计夹具随退役搬进测试面，soak 作为仓内观察脚本直引它逼强制压缩。
+import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 // issue #928：`projectTranscriptForDisplay` 不再是 `src/index.js` 公共导出（实现已搬进 `bin/`）；
 // soak 是仓内脚本而非宿主，直引实现。
 import { projectTranscriptForDisplay } from "../bin/display/projection.js";
@@ -1469,7 +1471,7 @@ async function main() {
     // #898-2：折叠必须由策略驱动；soak 用**机械策略**逼强制压缩。`fold-statistical` 这个
     // 内置名已不再是可选数据名，而对象形态不能住 `config.folding.context`（那里要过 JSON
     // round-trip），故把策略工厂实例送到兄弟位 `capabilities.ports.strategy`。
-    capabilities: { ports: { strategy: createSlidingWindowStrategy() } },
+    capabilities: { ports: { strategy: createFoldStatisticalStrategy() } },
     config: {
       // #498 S3（`run` 片 A13）：顶层 `stallDetection` 已退役，家是 `config.run.stallDetection`
       // （展开相写回 `effectiveOptions.stallDetection`，引擎读侧不变）。soak 是**观察脚本**，
