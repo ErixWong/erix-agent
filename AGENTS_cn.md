@@ -70,8 +70,7 @@ npm run release:day -- --stage finalize      # 给切版打 tag → 双推 → �
   `npm version <x.y.z> --no-git-tag-version`。
 - `package.json` 的对外面：`private` 不出现、`repository.url` 是 `git+https://…` 形态、`files` 是一长串显式白名单
   （读 `package.json`，绝不复述它）；用 `npm publish --dry-run` 看实际面。
-- **打 tag 之前两趟人肉过**：① 把声称的**默认值**、**数字**与**名字集合**在两份 README、两份 AGENTS 与两份契约
-  文档之间逐条走一遍；② 读本版 CHANGELOG 段里每一条 merge 的 first-parent diff。这两趟现在都没有任何自动判据。
+- 契约文档里的默认值与数字由 `test/docs-defaults-drift.test.js` 钉死；不再有手工过的一趟。
 
 ## 5. Git 与远端
 

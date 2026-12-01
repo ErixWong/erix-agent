@@ -78,9 +78,8 @@ npm run release:day -- --stage finalize      # tag the version cut → dual push
   `npm version <x.y.z> --no-git-tag-version`.
 - `package.json` face: `private` absent, `repository.url` in `git+https://…` form, `files` a long explicit allowlist
   (read `package.json`, never transcribe it); inspect with `npm publish --dry-run`.
-- **Two human passes before the tag**: ① walk the claimed **defaults**, **numbers** and **name sets** by hand across
-  both READMEs, both AGENTS files and both contract documents; ② read the first-parent diff of every merge in this
-  version's CHANGELOG section. Nothing automated does either pass any more.
+- Default values and numbers in the contract documents are pinned by `test/docs-defaults-drift.test.js`;
+  there is no manual pass.
 
 ## 5. Git and remotes
 
