@@ -2352,7 +2352,7 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   （引擎**不**把它包成 `summarizer_failed`：那会误报「摘要器坏了」，而这一次摘要器根本没被调用）。
   这是**故意**的失败，不是降级：悄悄丢掉那个超限事务会让摘要看起来完整、实际内容缺失——
   正是分块滚动折叠要消灭的那种静默丢失。与超窗那条路径一样，这次失败的折叠**什么都不落地**
-  （没有 `foldedFacts`、没有压缩条目、没有 `type: "compaction"` 事件、水位线不前进）。
+  （落地口径见上一条，不再重复列举）。
 - 宿主的三种处置。契约只列选项，**不**声称任何宿主已经选了哪一种（当前没有活跃宿主可问）：
   1. **拿异常自行决定** —— `termination.errorCode === "summarizer_failed"` 加 `details.kind` 就是全部分类：
      重跑任务、换模型、或者把它显式暴露给人；

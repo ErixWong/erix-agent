@@ -620,9 +620,11 @@ test("判据 10b：未结清的调用 ⇒ 不当作已闭合（吞到末尾，�
     () => chunkFoldPayload([opener, ...tail], { maxChunkTokens: 150 }),
     (error) => {
       assert.equal(/** @type {any} */ (error)?.code, "fold_chunk_oversized");
-      assert.ok(
-        Number(/** @type {any} */ (error)?.details?.transactionSize ?? 0) > 1,
-        `错误详情必须报出事务条数（实测 ${JSON.stringify(/** @type {any} */ (error)?.details)}）`,
+      assert.equal(
+        /** @type {any} */ (error)?.details?.transactionSize,
+        1 + tail.length,
+        `未结清的调用必须吞到序列末尾（应为 1+${tail.length}，实测 `
+          + `${JSON.stringify(/** @type {any} */ (error)?.details?.transactionSize)}）`,
       );
       return true;
     },
