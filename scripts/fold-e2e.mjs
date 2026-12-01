@@ -785,7 +785,9 @@ async function runHandoff({ slot, scenario, fold, maxRounds }) {
   const runId = `fold-e2e-s${scenario.id}-handoff-${Date.now().toString(36)}`;
   const summaryText = fold.foldSummaryText || "（无摘要）";
   const handoffQuestion = "这是一个新接手的会话，此前历史已压缩归档如下。接下来该做什么？给出下一步的具体动作。";
-  let round = 0;
+  // 下面两次 appendRound 必须落在不同 round 键上：首次硬编码 round:1，因此这里从 1 起
+  // （旧值 0 会让 `round += 1` 后仍是 1，第二次的 key 退化成 round:1、与首条同键不同 payload ⇒ store 拒绝）。
+  let round = 1;
   const k1 = `${runId}:round:1`;
   await store.appendRound(runId, {
     round: 1, dedupKey: k1, roundKey: k1, ts: new Date().toISOString(),
