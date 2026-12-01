@@ -211,15 +211,22 @@ test("判据 3a：单条 40k tok 的消息、块上界 8k ⇒ 抛 fold_chunk_ove
   assert.match(error.message, /tokens=/u);
 });
 
-test("判据 3b：策略层同样明确失败，且摘要器一次都没调（不是 summarizer_failed）", async () => {
-  const huge = msg("user", `HUGE ${filler(120_000)}`, { round: 11, seq: 0 });
+test("判据 3b：策略层遇到切不动的超大事务⇒明确失败，且摘要器一次都没调（不是 summarizer_failed）", async () => {
+  // S1b 适配：策略层现在用 `oversizedPolicy: "split"`，单条**纯文本**超大消息会被**切**开（不再
+  // 失败）——那一格改由新文件 rolling-fold-split-261201-03 的「策略层切分」判据覆盖。本格保留
+  // S1a 原意（无解⇒策略层明确失败且不调摘要器），所以把夹具换成**切不动的原子事务**：
+  // `tool_use` + 一条正文本身 40k 的 `tool_result`（多消息事务拆不开，split 下也不切 ⇒ 唯一真正无解的情形）。
+  const huge = [
+    { role: "assistant", content: [{ type: "tool_use", id: "call-huge", name: "x", input: {} }], round: 11, seq: 0 },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "call-huge", content: `HUGE ${filler(120_000)}` }] },
+  ];
   const { summarizer, requests } = makeSummarizer();
   const strategy = createFoldLlmStrategy({ summarizer });
   // 前面垫一小轮，否则首条 user 会当 head 留在上下文里（不被折 ⇒ 根本不进摘要器）
   const messages = [
     msg("user", "热身"),
     msg("assistant", `R0 ${filler(600)}`),
-    huge,
+    ...huge,
     msg("assistant", `R1 ${filler(600)}`),
   ];
 

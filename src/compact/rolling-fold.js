@@ -16,7 +16,13 @@
 //     绝不退回「悄悄丢」；
 //   · 不动 `sliding-window` 兜底 / `safeTruncateMessages` 安全层 / `MIN_KEEP_ROUNDS` /
 //     `degradeReason`，也不删任何既有判据。
-import { estimateMessageTokens, estimateTokens } from "../tokens.js";
+import {
+  estimateMessageTokens,
+  estimateTokens,
+  countEstimateCharacters,
+  estimateTokensFromCharacterCounts,
+  MESSAGE_OVERHEAD,
+} from "../tokens.js";
 import { KitError } from "../providers/errors.js";
 import { assembleLogicalMessages } from "../store/message-rows.js";
 
@@ -176,6 +182,108 @@ function payloadRows(list) {
 }
 
 /**
+ * 判断一条逻辑消息是否**可按码点切**，并取出它的「原文」（issue #1035 S1b）。
+ *
+ * 可切的充要条件：`content` 是字符串，或 `content` 是**全是 `text` block** 的数组。
+ * 其余（含 `tool_use` / `tool_result` / `image` / `raw` 等非文本块）一律**原子**——
+ * 半截 `tool_result` 是「看起来成功的错事实」（本模块开头的设计红线），绝不切；
+ * 因此一条 `tool_result` 的正文本身超上界时**没有更小的可切单元**，只能明确失败（判据 3）。
+ *
+ * @param {any} message
+ * @returns {string | undefined} 可切 ⇒ 原文；不可切 ⇒ `undefined`
+ */
+function splittableTextOf(message) {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content) && content.length > 0) {
+    let text = "";
+    for (const block of content) {
+      if (!block || block.type !== "text" || typeof block.text !== "string") return undefined;
+      text += block.text;
+    }
+    return text;
+  }
+  return undefined;
+}
+
+/**
+ * 把一条**可按码点切**的消息切成若干片，每片 bytes / tokens 都不超上界（`fits` 口径）。
+ *
+ * 码点安全：用 `Array.from(text)` 拆到**完整码点**（UTF-16 代理对永不切开），逐码点累加
+ * `countEstimateCharacters`（可加，故与整段一次估算逐字相等）与 `Buffer.byteLength` 估算
+ * bytes / tokens；单片再加一个码点就超上界即收尾、另起一片。**连一个码点都放不下**
+ * ⇒ 返回 `null`（无解），绝不产出空片、绝不死循环（判据 3 的死循环反向锁）。
+ *
+ * 片用**字符串 content**，于是 `bytes`/`tokens` 与 `bytesOfMessage`/`estimateMessageTokens`
+ * 对同一片精确相等（字符串路径无 JSON 包装，可逐码点增量精确累加）。
+ *
+ * @param {any} message
+ * @param {{ fits: (bytes:number, tokens:number)=>boolean, transactionIndex:number, messageIndex:number }} ctx
+ * @returns {Array<{messages:any[], bytes:number, tokens:number,
+ *   splitFrom:{transactionIndex:number,messageIndex:number}, partRange:{from:number,to:number}}> | null}
+ *   成功 ⇒ 片列表（`partRange` 首尾相接、拼接 = 原文）；放不下任何码点 ⇒ `null`
+ */
+function splitTextMessageIntoPieces(message, { fits, transactionIndex, messageIndex }) {
+  const text = splittableTextOf(message);
+  if (text === undefined) return null;
+  const codePoints = Array.from(text);
+  /** @type {Array<{messages:any[], bytes:number, tokens:number, splitFrom:{transactionIndex:number,messageIndex:number}, partRange:{from:number,to:number}}> } */
+  const pieces = [];
+  let cursor = 0;
+  while (cursor < codePoints.length) {
+    let cjk = 0;
+    let other = 0;
+    let byteLength = 0;
+    let end = cursor;
+    while (end < codePoints.length) {
+      const unit = codePoints[end];
+      const [deltaCjk, deltaOther] = countEstimateCharacters(unit);
+      const nextCjk = cjk + deltaCjk;
+      const nextOther = other + deltaOther;
+      const nextBytes = 16 + byteLength + Buffer.byteLength(unit, "utf8");
+      const nextTokens = MESSAGE_OVERHEAD + estimateTokensFromCharacterCounts([nextCjk, nextOther]);
+      if (!fits(nextBytes, nextTokens)) break;
+      cjk = nextCjk;
+      other = nextOther;
+      byteLength += Buffer.byteLength(unit, "utf8");
+      end += 1;
+    }
+    if (end === cursor) return null; // 连一个码点都放不下 ⇒ 无解（不是空片，也不死循环）
+    const from = cursor;
+    cursor = end;
+    pieces.push({
+      messages: [{ ...message, content: codePoints.slice(from, end).join("") }],
+      bytes: 16 + byteLength,
+      tokens: MESSAGE_OVERHEAD + estimateTokensFromCharacterCounts([cjk, other]),
+      splitFrom: { transactionIndex, messageIndex },
+      partRange: { from, to: end },
+    });
+  }
+  return pieces;
+}
+
+/**
+ * 试着把一个**超上界的事务**按 S1b 规则在内部再切（仅 `oversizedPolicy: "split"` 下调用）。
+ *
+ * - 多消息事务 ⇒ **不切**（`tool_use` 与配对的 `tool_result` 必须同块，按消息边界再切会把
+ *   它们分开，违反本模块硬约束）⇒ 交回「切不动」。
+ * - 单消息、且可按码点切（纯文本）⇒ 交给 `splitTextMessageIntoPieces`。
+ * - 单消息、但含 `tool_use` / `tool_result` 等原子块 ⇒ 没有更小的可切单元 ⇒ 「切不动」。
+ *
+ * @param {any[]} transaction
+ * @param {{ fits: (bytes:number, tokens:number)=>boolean, transactionIndex:number }} ctx
+ * @returns {any[] | null} 成功 ⇒ 片列表；切不动 ⇒ `null`（调用方据此进 `oversized`）
+ */
+function trySplitTransaction(transaction, { fits, transactionIndex }) {
+  if (transaction.length !== 1) return null;
+  return splitTextMessageIntoPieces(transaction[0], {
+    fits,
+    transactionIndex,
+    messageIndex: 0,
+  });
+}
+
+/**
  * 按**事务边界**把待折消息切块（copilot 复审 #1038 ①）。
  *
  * 先 `assembleLogicalMessages` 把 `partOf` 分片拼回逻辑消息，再 `groupIntoTransactions` 按事务分组
@@ -186,16 +294,25 @@ function payloadRows(list) {
  * 上界口径：`maxChunkTokens ?? maxChunkBytes 换算`；**两者都给时取更紧的**（逐块判定要求
  * 同时满足两个上界）。
  *
- * 单个事务（含单条消息）就超上界的**不切**（S1b 才切内部），收进 `oversized`；默认（`onOversized:
- * "throw"`）直接抛 `KitError("fold_chunk_oversized")`，错误上带发起消息的 `round` / `seq` /
- * `tokens` / `bytes` 与实际生效的上界 —— 明确失败，绝不悄悄丢。
+ * 单个事务（含单条消息）就超上界的处理由 `oversizedPolicy` 决定（issue #1035 S1b）：
+ *   · `"throw"`（默认，与 S1a 逐字一致）⇒ 收进 `oversized`，结尾直接抛 `KitError("fold_chunk_oversized")`，
+ *     错误上带发起消息的 `round` / `seq` / `tokens` / `bytes` 与实际生效的上界；
+ *   · `"collect"`（S1a 旧名 `onOversized`）⇒ 只收进 `oversized` 返回，不抛；
+ *   · `"split"`（新增）⇒ 在**事务内部**再切：单条纯文本消息按**码点边界**切（代理对永不切开），
+ *     每片带 `splitFrom` / `partRange` 供追溯；**只有真的切不动**（多消息事务、或单条 `tool_result`
+ *     正文本身超上界）才退回 `oversized` 并抛错——明确失败，绝不悄悄丢，也绝不无限细分。
+ *
  *
  * @param {any[]} messages 待折 payload（逻辑消息，或带 `partOf` 的账本行）
  * @param {{ maxChunkBytes?: number, maxChunkTokens?: number,
- *   onOversized?: "throw" | "collect" }} [limits]
- * @returns {{ chunks: Array<{index:number, messages:any[], bytes:number, tokens:number}>,
+ *   onOversized?: "throw" | "collect",
+ *   oversizedPolicy?: "throw" | "split" | "collect" }} [limits]
+ *   `oversizedPolicy` 缺省时退回旧名 `onOversized`，再缺省退回 `"throw"`。
+ * @returns {{ chunks: Array<{index:number, messages:any[], bytes:number, tokens:number,
+ *   splitFrom?: {transactionIndex:number, messageIndex:number},
+ *   partRange?: {from:number, to:number}}>,
  *   oversized: any[], bounds: { maxChunkBytes?: number, maxChunkTokens?: number } }}
- *   `oversized` = 单条就超过块上界的消息（`onOversized: "collect"` 时才会非空）
+ *   `oversized` = 单条/单事务就超过块上界、且（`split` 下）切不动的消息（`collect` 时才会非空）
  */
 export function chunkFoldPayload(messages, limits = {}) {
   const list = Array.isArray(messages) ? messages : [];
@@ -208,6 +325,11 @@ export function chunkFoldPayload(messages, limits = {}) {
   const fits = (bytes, tokens) => (byteBound === undefined || bytes <= byteBound)
     && (tokenBound === undefined || tokens <= tokenBound);
 
+  // issue #1035 S1b：超上界事务的处理策略。`"throw"`（默认）/`"collect"` 与 S1a 逐字一致
+  // （不走任何切片代码）；`"split"` 新增——超限事务在内部再切，切不动才失败。
+  // 旧名 `onOversized` 仍生效，`oversizedPolicy` 优先。
+  const policy = limits.oversizedPolicy ?? limits.onOversized ?? "throw";
+
   const logical = assembleLogicalMessages(payloadRows(list));
   const transactions = groupIntoTransactions(logical);
   /** @type {any[]} */
@@ -215,7 +337,8 @@ export function chunkFoldPayload(messages, limits = {}) {
   /** @type {Array<{index:number, messages:any[], bytes:number, tokens:number}>} */
   const chunks = [];
   let current = null;
-  for (const transaction of transactions) {
+  for (let transactionIndex = 0; transactionIndex < transactions.length; transactionIndex += 1) {
+    const transaction = transactions[transactionIndex];
     // 事务的字节 / token = 成员消息逐项累加（与旧的逐条口径一致）。
     let bytes = 0;
     let tokens = 0;
@@ -224,7 +347,18 @@ export function chunkFoldPayload(messages, limits = {}) {
       tokens += estimateMessageTokens([message]);
     }
     if (!fits(bytes, tokens)) {
-      // 事务整体超块上界 ⇒ oversized（本切片不切，明确失败）。
+      // S1b：`split` 策略下先试着在事务**内部**再切（消息边界 / 码点边界）。切得动 ⇒ 直接成块。
+      // 每片索引 = 当时 `chunks.length`（递增）；切完把 `current` 置空，后续事务另起新块。
+      if (policy === "split") {
+        const pieces = trySplitTransaction(transaction, { fits, transactionIndex });
+        if (pieces !== null) {
+          for (const piece of pieces) chunks.push({ index: chunks.length, ...piece });
+          current = null;
+          continue;
+        }
+        // 落空 ⇒ 交回「切不动」，走下面的 oversized（判据 3 钉「不许无限细分」）。
+      }
+      // 事务整体超块上界且切不动 ⇒ oversized（明确失败）。
       // 单消息事务沿用旧字段口径（transactionSize=1）；多消息事务报发起那条 `tool_use` 的位置。
       const opener = transaction[0];
       const { round, seq } = positionOf(opener);
@@ -254,7 +388,7 @@ export function chunkFoldPayload(messages, limits = {}) {
     current.tokens += tokens;
   }
 
-  if (oversized.length > 0 && limits.onOversized !== "collect") {
+  if (oversized.length > 0 && policy !== "collect") {
     const first = oversized[0];
     const where = `round=${first.round ?? "unknown"} seq=${first.seq ?? "unknown"}`;
     const error = new KitError(
