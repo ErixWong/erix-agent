@@ -350,7 +350,10 @@ export function selectFoldedRounds(
 
   if (targetTokens === undefined) {
     // ── ① 旧口径（逐字保留，反向证 A）：折到只剩 keepRounds 轮 ────────────────────────────
-    const countTarget = Math.max(0, rounds.length - keepRounds);
+    // `keepRounds` 现在可能是 `undefined`（= 调用方没配；261201-05 之前它被归一成 6）。
+    // 这条**无预算**分支保持旧行为 ⇒ 未配置按 6 算，与改造前逐字等价。
+    const legacyKeepRounds = Number.isFinite(keepRounds) ? /** @type {number} */ (keepRounds) : 6;
+    const countTarget = Math.max(0, rounds.length - legacyKeepRounds);
     /** @type {any[]} */ const folded = [];
     /** @type {any[]} */ const retained = [];
     /** @type {number[]} */ const foldedIndexes = [];
