@@ -35,9 +35,11 @@ import {
 
 // --- 私有件：随策略一起搬进来的原样副本（在 src 里 `normalizedKeepRounds` 只被本策略用 ⇒ 已随策略删；
 //     `countToolUses`/`blocksFor` 在 src 里仍被产品函数使用 ⇒ src 保留，这里带一份自足副本）---
+// 261201-06：**未配置 ⇒ `undefined`**（不是 6）。这是同一个 bug 的第四处：把「没配置」
+// 伪造成「配置了 6」，策略层就判成 explicit，比例路径永远走不到。
 function normalizedKeepRounds(value) {
-  if (value === undefined) return 6;
-  if (!Number.isFinite(value)) return 6;
+  if (value === undefined) return undefined;
+  if (!Number.isFinite(value)) return undefined;
   return Math.max(0, Math.floor(value));
 }
 

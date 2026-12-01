@@ -4245,6 +4245,10 @@ export async function runToolLoop(options) {
       };
       // 只在宿主显式配置时带上 `keepRounds`（未配置 ⇒ 缺键 ⇒ 策略走比例）。
       if (keepRounds !== undefined) compactOptions.keepRounds = keepRounds;
+      // issue 261201-06：宿主可调的保留比例 `keepRatio`（`config.folding.context.keepRatio`，已在校验
+      // 阶段保证合法）——配了才透传，让策略层 `computeKeepWindow` 用宿主的比例；未配 ⇒ 缺键 ⇒
+      // `computeKeepWindow` 退回 `DEFAULT_KEEP_RATIO`。显式 `keepRounds` 在策略层仍优先于 `keepRatio`。
+      if (compactionContext.keepRatio !== undefined) compactOptions.keepRatio = compactionContext.keepRatio;
       Object.defineProperty(compactOptions, "roundNumbers", {
         value: roundNumbersForMessages(messages),
         enumerable: false,
