@@ -252,3 +252,81 @@ test("判据F：账本 rounds/from/to 与 foldedPayload 同源，部分折轮单
   assert.equal(partialFacts.from, undefined, "只折了一半 ⇒ 不许凭空造一个 from_round");
   assert.equal(partialFacts.to, undefined, "只折了一半 ⇒ 不许凭空造一个 cut_round");
 });
+
+// ── 判据 G（copilot 复审 #1044 阻断 ③）：多事务 + 保留事务仍超预算 ⇒ 第二次切片；
+//    第二次切片切下来的那段头部**必须进摘要**，不能只塞进 foldedPayload。──
+test("判据G：第二次切片折下的头部进摘要（不是只进 foldedPayload），且不残留在 messages", async () => {
+  const { splitRoundForBudget } = await import("../../src/compact/split-round.js");
+
+  // 文本抽取：字符串或全 text block 数组都取回原文。
+  const textOf = (m) =>
+    typeof m.content === "string"
+      ? m.content
+      : Array.isArray(m.content)
+        ? m.content.map((b) => (b && b.type === "text" && typeof b.text === "string" ? b.text : "")).join("")
+        : "";
+
+  // 摘要器**回显**入参正文：只有这样才能断言「某段正文真的进了摘要」。
+  // 现有判据用的固定串摘要器（`async () => "摘要"`）吞掉入参，测不出这条。
+  const echo = async ({ messages }) => messages.map(textOf).join(" ");
+
+  // head = 第一条 user（小）；其后 ≥2 个早事务被折；最后一条是**单条巨大消息**：
+  // 折掉早事务后保留区只剩它一个事务、它自己仍超预算 ⇒ 走第二次 splitMessageTail。
+  const head = "任务开始";
+  const early1 = "EARLYTX1早事务甲正文";
+  const early2 = "EARLYTX2早事务乙正文";
+  const huge = `SECONDSLICE头部哨兵${"填充正文甲段".repeat(1200)}SECONDSLICE尾部哨兵`;
+  const messages = [
+    { role: "user", content: head },
+    { role: "user", content: early1 },
+    { role: "assistant", content: [{ type: "text", text: early2 }] },
+    { role: "user", content: huge },
+  ];
+
+  const result = await splitRoundForBudget({
+    messages,
+    budgetTokens: 500,
+    roundOffset: 100,
+    summarizer: echo,
+  });
+
+  assert.ok(result !== null, "前提：这一格必须走到第二次切片并成功返回（不是回滚 null）");
+  assert.ok(
+    typeof result.foldedSummaryText === "string" && result.foldedSummaryText !== "",
+    "前提：必须产出了摘要文本",
+  );
+
+  // 第二次切片切下来的那段头部哨兵：**必须在摘要里**（这才是阻断③要买的东西）。
+  assert.ok(
+    result.foldedSummaryText.includes("SECONDSLICE头部哨兵"),
+    "第二次切片折下的那段头部必须出现在 foldedSummaryText 里（否则就是阻断③：删了内容没替代物）",
+  );
+  // ……并且**不许**还留在 messages 里（它已经离开上下文）。
+  assert.ok(
+    !JSON.stringify(result.messages).includes("SECONDSLICE头部哨兵"),
+    "被第二次切片折掉的头部不许还残留在 messages 里",
+  );
+
+  // 素材侧：头部仍在 foldedPayload（原文没丢），保留的尾部仍在 messages。
+  assert.ok(
+    JSON.stringify(result.foldedPayload).includes("SECONDSLICE头部哨兵"),
+    "被切下来的头部仍在 foldedPayload 里（素材保留）",
+  );
+  const keptLast = textOf(result.messages[result.messages.length - 1]);
+  assert.ok(keptLast.includes("SECONDSLICE尾部哨兵"), "保留的尾部哨兵必须还在 messages 里");
+  // 摘要不许把**保留的**尾部也吞进去（只有离开 messages 的内容才该在摘要里）。
+  assert.ok(
+    !result.foldedSummaryText.includes("SECONDSLICE尾部哨兵"),
+    "保留在 messages 里的尾部不许被算进摘要",
+  );
+
+  // 早事务的正文同样进摘要（一次摘要覆盖完整 foldedPayload）。
+  assert.ok(
+    result.foldedSummaryText.includes("EARLYTX1早事务甲正文") &&
+      result.foldedSummaryText.includes("EARLYTX2早事务乙正文"),
+    "被折掉的早事务正文也必须在这同一次摘要里",
+  );
+
+  // 账本：这一轮只折了一半 ⇒ partialRoundNumber 如实记下（= roundOffset + 该轮相对序号 2）。
+  assert.ok(result.partialRoundNumber !== undefined, "第二次切片只折了最后一轮的一半 ⇒ 必须记 partialRoundNumber");
+});
