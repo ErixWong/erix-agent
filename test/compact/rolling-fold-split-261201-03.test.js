@@ -267,3 +267,22 @@ test("判据 ④：chunkedFold:true 时单条超大文本被切开（不再抛�
   assert.ok(seen.includes("START "), "首段必须进过某一发");
   assert.ok(seen.includes(" END"), "尾段必须进过某一发");
 });
+
+// ─── 判据 7（copilot 复审 #1039）：空正文不许被「切成零片」静默吞掉 ────────────────
+//
+// `Array.from("")` ⇒ `[]` ⇒ 切片循环一次都不进 ⇒ 返回空片列表；调用方把「非 null」
+// 当成切成功 ⇒ 这条消息既不进 chunk、也不进 oversized ⇒ **静默丢失**。
+// 零片必须等于「切不动」⇒ 明确失败。
+test("判据 7：空正文消息在 split 下不许被静默吞掉（零片 = 切不动 ⇒ 明确失败）", () => {
+  assert.throws(
+    () => chunkFoldPayload(
+      [{ role: "user", content: "" }],
+      { maxChunkTokens: 1, oversizedPolicy: "split" },
+    ),
+    (error) => {
+      assert.equal(/** @type {any} */ (error)?.code, "fold_chunk_oversized",
+        `空正文被当成「切成功但零片」= 静默丢失；实测 ${JSON.stringify(/** @type {any} */ (error)?.code)}`);
+      return true;
+    },
+  );
+});

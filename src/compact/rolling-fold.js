@@ -227,6 +227,10 @@ function splitTextMessageIntoPieces(message, { fits, transactionIndex, messageIn
   const text = splittableTextOf(message);
   if (text === undefined) return null;
   const codePoints = Array.from(text);
+  // copilot 复审 #1039：空正文（或只剩空白的正文）会得到 `codePoints = []`，循环一次都不进
+  // ⇒ 返回空片列表；调用方把「非 null」当成切成功 ⇒ **这条消息被静默吞掉**（既不进 chunk
+  // 也不进 oversized）。零片必须等于「切不动」。
+  if (codePoints.length === 0) return null;
   /** @type {Array<{messages:any[], bytes:number, tokens:number, splitFrom:{transactionIndex:number,messageIndex:number}, partRange:{from:number,to:number}}> } */
   const pieces = [];
   let cursor = 0;
