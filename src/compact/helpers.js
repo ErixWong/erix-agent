@@ -242,16 +242,6 @@ export function suggestedBudgetTokens(tokens) {
 export const DEFAULT_KEEP_RATIO = 0.5;
 
 /**
- * 按比例算保留窗口：从最新一轮往回累加原文 token，直到再加一轮会超过
- * `budgetTokens × keepRatio` 为止；**至少保留 1 轮**（当前轮必须在场）。
- * 最新一轮单独就超过 keepBudget ⇒ 只保留它（轮不可分，交给轮内切片折叠）。
- *
- * @param {{rounds: any[], budgetTokens?: number, keepRatio?: number,
- *          keepRounds?: number, roundTokens: number[]}} input
- * @returns {{ keepCount: number, keepBudgetTokens?: number, reason: "ratio" | "explicit" | "no-budget" }}
- *   reason: "ratio"（按比例算出来）/ "explicit"（宿主显式给了 keepRounds）/ "no-budget"（无预算 ⇒ 退回 1 轮）
- */
-/**
  * `keepRatio` 的**唯一**校验（copilot 复审 #1042 两轮）。
  *
  * 谁给参数谁负责 ⇒ 非法值抛，不夹紧、不回落。`undefined` = 没配置，是唯一允许用默认值的输入。
@@ -261,7 +251,7 @@ export const DEFAULT_KEEP_RATIO = 0.5;
  *   · `selectFoldedRounds` 的**旧口径分支之前**（那条分支根本不进 `computeKeepWindow`）。
  * 否则「配置里有非法 keepRatio，但这次折叠刚好走了别的分支」就会静默通过。
  */
-export function validateKeepRatio(keepRatio) {
+function validateKeepRatio(keepRatio) {
   if (keepRatio === undefined) return DEFAULT_KEEP_RATIO;
   if (typeof keepRatio !== "number" || !Number.isFinite(keepRatio) || keepRatio <= 0 || keepRatio > 1) {
     throw new KitError(
@@ -273,6 +263,16 @@ export function validateKeepRatio(keepRatio) {
   return keepRatio;
 }
 
+/**
+ * 按比例算保留窗口：从最新一轮往回累加原文 token，直到再加一轮会超过
+ * `budgetTokens × keepRatio` 为止；**至少保留 1 轮**（当前轮必须在场）。
+ * 最新一轮单独就超过 keepBudget ⇒ 只保留它（轮不可分，交给轮内切片折叠）。
+ *
+ * @param {{rounds: any[], budgetTokens?: number, keepRatio?: number,
+ *          keepRounds?: number, roundTokens: number[]}} input
+ * @returns {{ keepCount: number, keepBudgetTokens?: number, reason: "ratio" | "explicit" | "no-budget" }}
+ *   reason: "ratio"（按比例算出来）/ "explicit"（宿主显式给了 keepRounds）/ "no-budget"（无预算 ⇒ 退回 1 轮）
+ */
 export function computeKeepWindow(input) {
   const { rounds, budgetTokens, keepRatio, keepRounds, roundTokens } = input;
   // 校验必须在这三条早退**之前**（复审 #1042 第二轮）。
