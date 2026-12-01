@@ -56,6 +56,10 @@ export function createSlidingWindowStrategy(options = {}) {
         settings.workingSetRecentRounds,
         {
           targetTokens,
+          // issue #1035 v3 S2a：完整预算传入 selectFoldedRounds 的 computeKeepWindow。
+          // 本策略传了 keepRounds，但 selectFoldedRounds 新口径下用 computeKeepWindow 结果覆盖（
+          // 走 ratio 路径）；本策略将在 S2b 删除，届时这条路径不再存在。
+          budgetTokens,
           headMessages: head,
           // 摘要开销 = `0`：`sliding-window` 不往模型输入里 prepend 摘要（`foldedSummaryText`
           // 只落账，不进 `compactedMessages`）⇒ 折叠不额外带进摘要 token（issue #873 验收阻断②）。

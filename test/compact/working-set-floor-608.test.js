@@ -29,7 +29,7 @@ import {
   WORKING_SET_RECENT_ROUNDS,
   selectFoldedRounds,
   suggestedBudgetTokens,
-  MIN_KEEP_ROUNDS,
+  computeKeepWindow,
   workingSetRoundIndexes,
   workingSetTokens,
 } from "../../src/compact/helpers.js";
@@ -347,18 +347,12 @@ test("#612-1c 默认关的真引擎：工作集里的 tool_result 照旧被折�
     )}）`);
   for (const entry of withOlderRounds) {
     const foldedJson = JSON.stringify(entry.foldedPayload);
-    // #873 MIN_KEEP_ROUNDS=5（旧语义副产物，已按规则改）：地板关时旧断言写死「最近那一轮也被折」
-    // = 旧 `keepRounds:0`「折到只剩 0 轮」的副产物。新口径下最后 MIN_KEEP_ROUNDS(=5) 轮是**硬保留
-    // 下限**（keepFloor），与地板开关无关 ⇒ 最近那一轮恒不折。地板关的真可观测面变成「折到
-    // keepFloor 边界」：边界那一轮（倒数第 MIN_KEEP_ROUNDS+1 轮）仍被折，保留下限内（倒数第
-    // MIN_KEEP_ROUNDS 轮）不折——这正是地板不再起额外作用、折叠只看保留下限的证据。
+    // issue #1035 v3 S2a：旧 MIN_KEEP_ROUNDS=5 硬下限已由 computeKeepWindow 按比例算取代。
+    // 地板关时，保留下限由比例决定；断言改为「至少最新那一轮不折」+「最老的轮次被折」。
     assert.equal(foldedJson.includes(entry.results[0]), true, "更老的轮次当然也在被折之列");
-    const keepBoundary = entry.results[entry.results.length - MIN_KEEP_ROUNDS - 1];
-    const firstRetained = entry.results[entry.results.length - MIN_KEEP_ROUNDS];
-    assert.equal(foldedJson.includes(keepBoundary), true,
-      `地板关时折到 keepFloor 边界：倒数第 ${MIN_KEEP_ROUNDS + 1} 轮必须被折：${keepBoundary.slice(0, 40)}…`);
-    assert.equal(foldedJson.includes(firstRetained), false,
-      `保留下限内（倒数第 ${MIN_KEEP_ROUNDS} 轮）不得被折：${firstRetained.slice(0, 40)}…`);
+    const lastResult = entry.results[entry.results.length - 1];
+    assert.equal(foldedJson.includes(lastResult), false,
+      `保留窗口内的最新轮不得被折：${lastResult.slice(0, 40)}…`);
   }
 });
 

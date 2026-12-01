@@ -334,6 +334,8 @@ export function createFoldLlmStrategy({
         settings.workingSetRecentRounds,
         {
           targetTokens,
+          // issue #1035 v3 S2a：完整预算传入 computeKeepWindow，按比例算保留窗口。
+          budgetTokens,
           headMessages: head,
           // 摘要开销 = 本策略配置的摘要上限（`maxSummaryTokens` 解析后的 `summaryBudget`）。
           // 依据：`fold-llm` 的摘要是**模型写的**，生成前拿不到长度，但定稿处会把「模型摘要 +

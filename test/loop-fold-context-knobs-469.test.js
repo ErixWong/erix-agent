@@ -79,7 +79,7 @@ function runFolding(provider, context, extra = {}) {
     completion: false,
     wrapup: false,
     config: {
-      folding: { context: { budgetTokens: 1500, keepRounds: 0, ...context } },
+      folding: { context: { budgetTokens: 1500, keepRounds: 5, ...context } },
       ...(tuning === undefined ? {} : { tuning }),
     },
     store: createMemoryTranscriptStore(),

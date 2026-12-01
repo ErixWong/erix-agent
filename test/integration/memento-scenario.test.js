@@ -77,7 +77,7 @@ test("S1 folds an early value into the provider request", async () => {
   // 引擎原样透传），不再走名字解析。
   const context = {
     budgetTokens: 360,
-    keepRounds: 0,
+    keepRounds: 5,
     // #898-2：对象形态的策略，`recoveryHint`/`stubFor` 由宿主烘进策略工厂（引擎的 compactOptions
     // 只透传 `stubFor` 等，名字形态才吃 context 级 `recoveryHint`；对象形态这两个字段住在策略
     // 对象上——见 orchestrator.js `resolveCompactionStrategy` 注释）。
@@ -152,7 +152,7 @@ test("S2 folds a stub verbatim (no agent-side credential filter, #55) while reta
   // #898-2：直接拼折叠上下文，策略用统计工厂实例（见 S1 注释）。
   const context = {
     budgetTokens: 360,
-    keepRounds: 0,
+    keepRounds: 5,
     // #898-2：对象形态的策略，`recoveryHint`/`stubFor` 由宿主烘进策略工厂（引擎的 compactOptions
     // 只透传 `stubFor` 等，名字形态才吃 context 级 `recoveryHint`；对象形态这两个字段住在策略
     // 对象上——见 orchestrator.js `resolveCompactionStrategy` 注释）。
@@ -324,7 +324,7 @@ test("S4 replaces fold state while preserving unique stubs across two folds", as
   // 截小，预算需抬到这个量级才能集齐 >MIN_KEEP_ROUNDS 的轮数），使统计策略自己折。
   const context = {
     budgetTokens: 5000,
-    keepRounds: 0,
+    keepRounds: 5,
     // #898-2：对象形态的策略，`recoveryHint`/`stubFor` 由宿主烘进策略工厂（引擎的 compactOptions
     // 只透传 `stubFor` 等，名字形态才吃 context 级 `recoveryHint`；对象形态这两个字段住在策略
     // 对象上——见 orchestrator.js `resolveCompactionStrategy` 注释）。

@@ -191,8 +191,10 @@ test("#566-1 连续两折之后，第 1 折的增量与第 1 折当时逐字相�
   // =650 在「保 5 轮」下不可达 ⇒ 每轮只折 1 轮、累计体小、不达 2048 夹断阈值。预算抬到 2400（>5×轮
   // cost/0.65）使 0.65 目标可达 ⇒ 一次折多轮、累计体（1200B 摘要）不被预算余量夹断 ⇒ 与机械增量字节数脱钩；
   // 相应把各夹具 toolTurns 抬到 >8 以在更高预算下仍产 ≥2 折。不可变/append-only 断言逐字未动。
+  // issue #1035 v3 S2a：MIN_KEEP_ROUNDS=5 已由 computeKeepWindow 按比例算取代，keepCount 变小（=3）
+  // ⇒ 首折更激进（剩余 token 更少，需更多轮次才触发第 2 折），故 toolTurns 从 13 抬到 18。
   const oneFold = await runFoldLlmChain({ runId: "566-immutable-a", toolTurns: 9 });
-  const twoFolds = await runFoldLlmChain({ runId: "566-immutable-b", toolTurns: 13 });
+  const twoFolds = await runFoldLlmChain({ runId: "566-immutable-b", toolTurns: 18 });
   assert.equal(oneFold.folds.length, 1, `前置：短链必须恰好折一次（实测 ${oneFold.folds.length}）`);
   assert.ok(twoFolds.folds.length >= 2, `前置：长链必须折两次以上（实测 ${twoFolds.folds.length}）`);
   assert.ok(oneFold.provider.summaryCalls() >= 1, "前置：走的是真摘要器那条路（否则没有累计体）");
@@ -298,8 +300,8 @@ function makePriorEchoProvider({ toolTurns = 13 } = {}) {
 
 /** 对抗性夹具下跑两折，返回账本里的折叠记录（按轮号升序）。 */
 async function runPriorEchoChain(runId) {
-  const provider = makePriorEchoProvider({ toolTurns: 13 });
-  const result = await runFoldLlmChain({ runId, toolTurns: 13, provider });
+  const provider = makePriorEchoProvider({ toolTurns: 18 });
+  const result = await runFoldLlmChain({ runId, toolTurns: 18, provider });
   return { ...result, provider };
 }
 
@@ -349,7 +351,7 @@ test("#566-1c 对抗性夹具下，第 2 折的 increment.from/to 是本折自�
 
 test("#566-2 不需要 diff 两份累计快照，就能拿到第 k 折的 from/to/rounds/text", async () => {
   const store = createMemoryTranscriptStore();
-  const { folds } = await runFoldLlmChain({ runId: "566-read", store, toolTurns: 14 });
+  const { folds } = await runFoldLlmChain({ runId: "566-read", store, toolTurns: 18 });
   assert.ok(folds.length >= 2, `前置：至少两折（实测 ${folds.length}）`);
 
   const ranges = new Set();
@@ -399,7 +401,7 @@ test("#566-3 累计体被前缀夹断时，本折增量仍完整可读", async (
   // issue #657：夹断的**来源**变了——改前累计体里混着原任务正文，几乎必然超上限；改后它是纯累计
   // 摘要，只有**摘要自己**长过上限才会夹断。所以本格把摘要器调大并抬高 `maxSummaryTokens`：
   // 要测的东西（「累计侧被夹断 ⇒ 增量侧仍完整可读」）与判据一字未动。
-  const { folds } = await runFoldLlmChain({ runId: "566-truncate", toolTurns: 13, summaryBytes: 4200, maxSummaryTokens: 1800 });
+  const { folds } = await runFoldLlmChain({ runId: "566-truncate", toolTurns: 18, summaryBytes: 4200, maxSummaryTokens: 1800 });
   assert.ok(folds.length >= 2, `前置：至少两折（实测 ${folds.length}）`);
   const truncated = folds.filter(({ facts }) => facts.truncated === true);
   assert.ok(truncated.length >= 1,
@@ -436,7 +438,7 @@ test("#566-3 累计体被前缀夹断时，本折增量仍完整可读", async (
   // issue #657 之前这里读的是**同一个 run** 的第 1 折（那时累计体含任务正文，第 1 折 2034 字节、
   // 第 2 折起夹断）；那个「第 1 折还没超」只是任务正文长度的副产物，不是判据要的性质。改成
   // 「同一夹具、只调摘要大小」之后，量的仍然是「夹断只发生在累计侧，且两者是两个写者」。
-  const small = await runFoldLlmChain({ runId: "566-truncate-small", toolTurns: 13 });
+  const small = await runFoldLlmChain({ runId: "566-truncate-small", toolTurns: 18 });
   const first = small.folds[0];
   assert.equal(first.facts.truncated, undefined, "对照：摘要器 400 字节时累计体不超上限（不夹断）");
   assert.equal(first.facts.text.includes("LLM_SUMMARY_1"), true,
@@ -553,7 +555,7 @@ test("#566-5 增量不进请求组装：有增量 vs 无增量，请求消息流
 // ---- 判据 6：账本体积有上界 ------------------------------------------------------
 
 test("#566-6 每折增量 ≤ FOLDED_FACTS_MAX_BYTES ⇒ 100 折 ≈ 200 KB/会话", async () => {
-  const { folds } = await runFoldLlmChain({ runId: "566-budget", toolTurns: 13 });
+  const { folds } = await runFoldLlmChain({ runId: "566-budget", toolTurns: 18 });
   assert.ok(folds.length >= 2, `前置：至少两折（实测 ${folds.length}）`);
   let total = 0;
   for (const { round, facts } of folds) {

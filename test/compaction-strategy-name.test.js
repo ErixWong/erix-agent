@@ -84,7 +84,7 @@ async function runWithProvider(provider, context, usageSink, { toolOutputChars =
     // carrier (`capabilities.ports.strategy`); a bad scalar (`7`) or the retired strategy **name**
     // (`"fold-llm"`) is data and stays in `config.folding.context` — both fail at the same startup
     // place inside `resolveCompactionStrategy`.
-    config: { folding: { context: { budgetTokens: 1100, keepRounds: 0, ...dataOnly } } },
+    config: { folding: { context: { budgetTokens: 1100, keepRounds: 5, ...dataOnly } } },
     store: createMemoryTranscriptStore(),
     runId: "compaction-strategy-name",
     capabilities: {
