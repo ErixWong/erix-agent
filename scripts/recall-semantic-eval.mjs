@@ -705,6 +705,7 @@ async function main() {
 
     /** @type {Record<string, any>} */
     const loopByGroup = {};
+    try {
     // 每组独立 metered provider（各自 firstMainBody 用于快照核验 + 各自 token 计量）。
     for (const g of GROUPS) {
       const mp = makeMeteredProvider(slot, { maxTokens, timeoutMs, model: MODEL });
@@ -784,6 +785,18 @@ async function main() {
       );
     }
     writeResultsAtomic(values.out, results); // 每题先落盘
+    } catch (qerr) {
+      // 该题任一阶段抛异常（含 recall_ask 内部超窗等）⇒ 未定组记 INVALID（不计入分母，不算答错），继续下一题。
+      const msg = String(/** @type {any} */(qerr)?.message ?? qerr).slice(0, 300);
+      for (const g of GROUPS) {
+        if (cellRow[g].verdict === "PENDING") {
+          cellRow[g].verdict = "INVALID";
+          cellRow[g].note = `题级异常：${msg}`;
+        }
+      }
+      writeResultsAtomic(values.out, results);
+      process.stdout.write(`  [question-fatal] ${qid}: ${msg}\n`);
+    }
   }
 
   results.finishedAt = new Date().toISOString();
