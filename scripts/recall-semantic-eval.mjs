@@ -52,7 +52,7 @@ const MODEL = "qwen3.8-flash-next"; // 一律用它（endpoint/key 从 slot 读�
 const GEN_MAX_TOKENS = 8192;        // 所有组、所有请求统一上限（含裁判、含强制作答）
 const MAX_TOOL_ROUNDS = 4;          // 小循环工具轮上限（照工单口径）
 const KEEP_ROUNDS = 4;              // 折叠保留的最近轮数（照 fold-e2e）
-const DEFAULT_BUDGET_TOKENS = 16_000; // 折叠预算（<129k ⇒ 必触发真折叠）
+const DEFAULT_BUDGET_TOKENS = 60_000; // 折叠预算（<129k ⇒ 触发真折叠；无窗口元数据时引擎按内置小窗派生）
 const RECALL_TIMEOUT_MS = 45_000;
 
 // 四组共用的系统提示（一字不改；recall 的存在感只靠工具 description，不由系统提示替模型拿主意）。
@@ -164,8 +164,9 @@ function makeMeteredProvider(slot, opts) {
     apiKey: slot.apiKey,
     model: opts.model ?? slot.model,
     ...(slot.reasoning_effort === undefined ? {} : { reasoning_effort: slot.reasoning_effort }),
-    ...(slot.contextWindowTokens !== undefined ? { contextWindowTokens: slot.contextWindowTokens } : {}),
-    ...(slot.maxOutputTokens !== undefined ? { maxOutputTokens: slot.maxOutputTokens } : {}),
+    // 故意不传 contextWindowTokens / maxOutputTokens：实测 slot 的 contextWindowTokens=262144
+    // 会让引擎认为 129k 归档装得下、折叠路径异常（折很久却不发 main）。去掉窗口元数据后
+    // 引擎按内置小窗口派生预算 ⇒ fold-llm 正常滚动摘要并发出 main（与 fold-e2e 折叠组同口径）。
     requestTimeoutMs: opts.timeoutMs,
   });
   return {
