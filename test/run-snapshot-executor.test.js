@@ -75,13 +75,14 @@ test("createRunSnapshotExecutor executes a tool and indexes its result by tool i
   assert.strictEqual(harness.ctx.toolResultsById.get(TOOL_BLOCK.id), result);
 });
 
-test("只读放行集合含 searchText（issue #195：继任入口不得比 rg 别名更容易被拦）", async () => {
+test("只读放行集合：内容搜索工具已删除（261202-07），集合只剩 readFile/tree/note_*", async () => {
   const { READONLY_INTERCEPT_TOOLS } = await import("../src/loop/run-snapshot-executor.js");
-  assert.ok(READONLY_INTERCEPT_TOOLS.has("rg"), "别名 rg 本来就在只读集合里");
-  assert.ok(
-    READONLY_INTERCEPT_TOOLS.has("searchText"),
-    "searchText 是 rg 的规范继任入口：同一件只读工作换个名字，run 的拦截行为不该变",
-  );
+  for (const name of ["readFile", "tree", "note_read", "note_list"]) {
+    assert.ok(READONLY_INTERCEPT_TOOLS.has(name), `${name} 应在只读放行集合里`);
+  }
+  // 内容搜索工具已删除：不得再残留在只读集合里（集合与注册面同源）
+  assert.equal(READONLY_INTERCEPT_TOOLS.has("searchText"), false, "searchText 已删除，不得残留在集合里");
+  assert.equal(READONLY_INTERCEPT_TOOLS.has("rg"), false, "rg 已删除，不得残留在集合里");
   assert.equal(READONLY_INTERCEPT_TOOLS.has("writeFile"), false, "写工具不得进只读集合");
   assert.equal(READONLY_INTERCEPT_TOOLS.has("exec"), false, "exec 有副作用，不属只读");
 });

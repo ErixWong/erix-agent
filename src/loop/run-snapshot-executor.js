@@ -30,10 +30,7 @@ import { noteRecallHint } from "./note-prompt-hint.js";
 export const READONLY_INTERCEPT_TOOLS = new Set([
   "readFile",
   "tree",
-  "rg",
-  // issue #195：`searchText` 是搜索的规范入口，`rg` 已经是它的别名。少了这一项就会出现
-  // 「别名走只读放行、继任入口被拦」的迁移陷阱——同一件事换个名字，run 的行为就变了。
-  "searchText",
+  // 内容搜索工具已删除，搜索走 exec。
   "note_read",
   "note_list",
 ]);
