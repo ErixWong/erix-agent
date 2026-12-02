@@ -68,14 +68,6 @@ export const GREP_MAX_RESULTS_HARD_CAP = 200;
 export const FILE_READ_MAX_BYTES_DEFAULT = 262_144; // 256 KiB（原由 docs-drift-check 对账，该闸已删）
 const FILE_READ_MAX_BYTES_MIN = 1_024;
 const FILE_READ_MAX_BYTES_CEILING = 4 * 1024 * 1024;
-// 搜索命中行的行宽上限：`grep` 与 `rg` **共用这一个数**（#184 追加轮 A 收口第三条：此前只有 `grep`
-// 截行、`rg` 原样输出，同一个库里两个搜索工具口径相反——与刚修掉的「两个工具默认值相反」同形状）。
-// 名字里的 GREP 是历史遗留（这个数最早只有 `grep` 在用），口径唯一，**不要再引入第二个常量**。
-// 上限语义：整行 ≤ 上限原样返回；> 上限截到上限 + 尾部一个 `…`。
-// 为什么保留截断：真实 `rg`/`grep` 命令**都不截行**（已实测 807 字符的命中行逐字节原样输出），
-// 所以这是我们**本实现自己的输出预算**，不是对宿主或对真实命令的模仿——一个超长行（minified
-// 文件常见：一行几百 KB）就能独自把一次工具调用撑爆。该偏离写进了两个工具的描述与契约文档。
-const GREP_LINE_LIMIT = 500; // 值不动：200 会把正常代码行截成半行，模型看到半行容易误判（#184 追加轮 A）
 const ABORT_CHECKPOINT_EVERY = 32;
 const READ_BLOCK_BYTES = 64 * 1024;
 // 结果尾部 marker 的字节预留：保证「单次返回不超过 max_bytes」对整段文本成立。
@@ -83,7 +75,7 @@ const READ_MARKER_RESERVE = 512;
 // 「下一步」子句的统一前缀（issue #196 R1）：所有截断 marker 都以它收尾，措辞只在这里定义一次
 // （与「marker 文案只在 toolMarker 里」是同一条纪律）。原 docs-drift-check 的锚点取
 // **这一行的真值**：改前缀 = 模型可见的承诺变了 → 检查变红 → 必须同步中英契约文档两处。
-// ⚠ 子句里允许出现的工具名只有 `readFile` / `searchText`（理由见 toolMarker 的文档注释）。
+// ⚠ 子句里允许出现的工具名只有 `readFile`（理由见 toolMarker 的文档注释）。
 const NEXT_STEP_CLAUSE = "下一步：";
 const VENDOR_DIRECTORIES = new Set(["node_modules", "dist", "build", "target", "vendor"]);
 
@@ -116,10 +108,6 @@ export function resolveFileReadMaxBytes(raw = process.env.ERIX_FILE_READ_MAX_BYT
 function normalizeNonNegativeInteger(value, fallback) {
   if (!Number.isFinite(value)) return fallback;
   return Math.max(0, Math.floor(value));
-}
-
-function escapeRegExpLiteral(text) {
-  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -211,67 +199,6 @@ function normalizeToolInput(input) {
   return { ...input, path: expandHomePath(input.path) };
 }
 
-/** 搜索上限：`max_results`（grep 旧名）与 `maxResults`（rg 旧名）都收，钳到 [1, 200]。 */
-function searchResultLimit(input, fallback) {
-  const requested = input?.max_results ?? input?.maxResults ?? fallback;
-  return Math.min(
-    Math.max(1, normalizeNonNegativeInteger(requested, fallback)),
-    GREP_MAX_RESULTS_HARD_CAP,
-  );
-}
-
-/** 模式编译：字面量模式走 escapeRegExpLiteral；无效正则返回工具错误结果文本而非抛（grep 既有口径）。 */
-function compileSearchPattern(pattern, { literal }) {
-  try {
-    return {
-      expression: literal
-        ? new RegExp(escapeRegExpLiteral(pattern))
-        : new RegExp(String(pattern)),
-    };
-  } catch {
-    return { error: `错误：无效正则：${truncateDisplayText(pattern, 80)}` };
-  }
-}
-
-/**
- * `name_pattern` → 仅**文件名**匹配的正则（只支持简单 `*` 通配，**不跨目录分隔符**）。
- *
- * issue #195 R2：这个参数原先叫 `glob`，却只有「简单 `*` + 只匹配 basename」这一子集能力
- * （`**\/*.test.js` 一类完整 glob 模式一律不命中）。顶着 glob 的名字带着一整套 ripgrep
- * `--glob` 的先验，模型按先验写 `**\/*.ts` 就会静默 0 命中——#184 修的那批「静默撒谎」，
- * 只是撒谎主体从输出换成了**参数名**。故 `searchText` 里它叫 `name_pattern`，且描述里写死
- * 「只匹配文件名、不跨 `/`」；`grep` 别名为保持入参形状不变继续吃 `glob`（见 FILE_TOOL_DEFINITIONS）。
- */
-function compileNamePattern(namePattern) {
-  if (typeof namePattern !== "string" || namePattern.trim() === "") return undefined;
-  return new RegExp(`^${namePattern.split("*").map(escapeRegExpLiteral).join(".*")}$`);
-}
-
-/**
- * `searchText` 的 `mode` 取值集合（issue #195 R1）：**无默认值**，缺失与非法一律返回错误结果。
- *
- * 为什么不给默认：本工具的存在理由就是「入口名字不带先验，所以不给任何默认」——#184 之前
- * `rg` 字面量 / `grep` 正则两个默认相反就是同一族缺陷，「默认 literal」只是把歧义留给调用方。
- * 原 docs-drift-check 的「searchText mode 必填」规则曾以这一行为锚点（该闸已删）。
- */
-const SEARCH_MODES = new Set(["literal", "regex"]);
-
-/** `mode` 缺失/非法的错误结果文本（**不回落默认**：回落就是本轮要修的谎）。 */
-function searchModeError(mode) {
-  const shown = mode === undefined ? "未提供" : truncateDisplayText(JSON.stringify(mode) ?? String(mode), 40);
-  return `错误：searchText 必须显式给出 mode，取值 ${[...SEARCH_MODES].join(" 或 ")}（无默认值）；实际：${shown}`;
-}
-
-/**
- * `rg`/`grep` 别名的 `mode` 映射（issue #195 R3）：入参形状不变，继续吃 `is_regex`。
- * 不传 `is_regex` = 正则（真实 `rg` / `grep -E` 的默认，也是 #184 追加轮 A 定下的口径），
- * `is_regex === false` 才是字面量（`rg --fixed-strings` / `grep -F`）。
- * 原 docs-drift-check 的「rg 默认搜索模式为正则」规则曾以这一行为锚点（该闸已删）。
- */
-function aliasSearchMode(input) {
-  return input?.is_regex === false ? "literal" : "regex";
-}
-
 function normalizeFlag(value) {
   return value === true;
 }
@@ -334,12 +261,12 @@ function recordDirectorySkip(account, category, name) {
  * 「下一步」措辞统一为 `；下一步：<工具名> 传 <参数>=<本次真值>`（issue #196 R1）：只报状态不给
  * 出口的 marker 等于让模型自己猜取回方式，而 `metadata` 不上 wire，模型读得到的只有这段文本。
  *
- * ⚠ **文案里只允许出现本模块自己的工具名（`readFile` / `searchText`），不得写 `exec`/`sed`/`awk`。**
+ * ⚠ **文案里只允许出现本模块自己的工具名（`readFile`），不得写 `exec`/`sed`/`awk`。**
  * issue #196 原文举例提到过「用 exec/sed 取回完整行」，本收紧相对原文一步：`exec` 属 CLI 装配层
  * （`bin/tools.js`）而不是本库（ADR-005 把「会执行的工具」挡在库外），库不能假设宿主装了它，
  * 否则就是给模型开一张兜不了现的支票（照做只会拿到「未知工具」），而 marker 是模型唯一的通道。
  *
- * @param {"skipped"|"noMatch"|"searchTruncated"|"treeEntryCap"|"treeDepthCap"
+ * @param {"skipped"|"treeEntryCap"|"treeDepthCap"
  *   |"readBytesCap"|"readMoreLines"|"readNotScanned"|"readLineTruncated"
  *   |"readParamAdjusted"|"readEof"|"editDiffTruncated"|"readTokenCap"} kind
  * @param {Record<string, unknown>} [values] 语义值（计数、上限、offset）
@@ -385,35 +312,6 @@ export function toolMarker(kind, values = {}) {
         ? `；要一起搜传 ${switches.join(", ")}`
         : "";
       return `[已跳过 ${parts.join("、")}${switchHint}]`;
-    }
-    case "noMatch":
-      // 无命中统一口径：空串会让模型分不清「没搜到」与「搜了但被静音」
-      return "（无命中）";
-    case "searchTruncated": {
-      // 规范入口与两个薄别名**共用同一个数**（#196 追加轮 R5 主 agent 裁决）：`nextOffset` =
-      // 调用方传入的 offset + 本次实际返回的命中条数，与 `metadata.searchNextOffset` 同源，
-      // 不在这里另算一套。别名**不接受** offset 入参（#188：入参形状属 Stable），但「不吃入参」
-      // 不是「把真值藏起来」的理由——模型照抄这个数到 `searchText` 上就能续读，不给就得自己数命中行。
-      // 两侧文案差异只剩「改用 …」前缀与「（本别名不接受 offset）」这句限定，数字同源。
-      // （#196 前这里是不带任何出口的纯状态文本；#188 的「别名不得被继任入口带跑」约束的是命中行、
-      //  分组形状与 `max_results` 数字，三者仍逐字不变。）
-      return values.alias === true
-        ? `[命中过多，已按 max_results=${values.limit} 截断；${NEXT_STEP_CLAUSE}改用 searchText 传 offset=${values.nextOffset} 继续（本别名不接受 offset）]`
-        : `[命中过多，已按 max_results=${values.limit} 截断；${NEXT_STEP_CLAUSE}searchText 传 offset=${values.nextOffset} 继续]`;
-    }
-    case "deprecated": {
-      // 别名弃用告警（issue #188 三层分级：工具名与入参形状属 Stable → 本轮只加告警不删）。
-      // ⚠ 文案里不得出现 `…`：既有的「未触顶的行不得带省略号」断言比对的是整段结果文本。
-      //
-      // issue #221：迁移提示必须按**本次调用参数**生成。此前两个别名都写死 `mode="regex"`，于是
-      // `rg {is_regex:false}`（字面量语义）的模型照抄提示就换成了正则语义——`literal` 不解释元字符、
-      // `regex` 解释，`a.b` / `\d+` / `(x)` 三种 pattern 的命中集不同，这不是迁移而是**静默换语义**；
-      // 而 `searchText.mode` 必填且无默认值，这条提示就是模型唯一的迁移依据。
-      // `nameFilter` 只在本次调用**真的**用了名称过滤时才点名 `name_pattern`（没传 `glob` 的调用
-      // 劝一个空参数等于让模型多猜一步）。
-      const mode = values.mode === "literal" ? "literal" : "regex";
-      const filter = values.nameFilter === true ? "、name_pattern（原 glob，只匹配文件名）" : "";
-      return `[已弃用 ${values.name}：它是 searchText 的薄别名，请改用 searchText 并传 mode="${mode}"${filter}；${values.name} 将在后续 major 版本移除]`;
     }
     case "treeEntryCap":
       return `[另有 ${values.remaining} 条未列出，条目上限 ${MAX_TREE_ENTRIES} 已达；缩小 path 或传 include_vendor=true 查看更多]`;
@@ -502,12 +400,6 @@ function skipAccountMarker(account, { includeVendor = false, includeHidden = fal
   });
 }
 
-/** 无命中结果文本（有排除账时同批给出；空串 = 静默，就是本轮要修的谎）。 */
-function noMatchResult(note) {
-  const text = toolMarker("noMatch");
-  return note === undefined ? text : `${text}\n${note}`;
-}
-
 /**
  * 从残段文本里取出完整行（与 splitLines 同口径：CRLF/CR 都是行尾，末尾空段不算一行）。
  * 块末尾孤立的 `\r` 可能是 CRLF 的前半，非末块时留在残段里等下一块再判定。
@@ -587,7 +479,7 @@ function describeInputShape(value) {
 //      `readFile {max_bytes: "abc"}` 回默认值（#358 起挂 `[参数校正：…]` 报一句）；
 //   ② 文本 + 形状提示：`edit {edits: "x"}` 的 `错误：…（收到 字符串 "x"）`、
 //      `readFile {path: <目录>}` 的 `错误：路径是目录：…`；
-//   ③ 文本无提示：`searchText {pattern: 1}` 的 `错误：…必须是非空字符串`（不说是谁给的什么）；
+//   ③ 文本无提示：字符串参数传了非字符串时返回 `错误：…必须是非空字符串`（不说是谁给的什么）；
 //   ④ 裸 `TypeError`：`grep {pattern: 1}` / `writeFile {content: 1}`（落进引擎 catch，模型读不到类型）。
 // 模型只能靠措辞猜「该重试还是该换写法」，而 ④ 连「收到的是什么」都不在结果文本里。
 //
@@ -1359,105 +1251,6 @@ export const FILE_TOOL_DEFINITIONS = [
     },
   },
   {
-    name: "searchText",
-    description: "Search text files for a pattern with an EXPLICIT match mode: `mode` is required and has no default, "
-      + "set mode=\"literal\" for fixed-string matching or mode=\"regex\" for JavaScript regular expressions. "
-      + "This tool is a pure-Node walk, not a borrowed CLI binary and it carries no capability from any tool name: "
-      + "no -i/-A/-B/-C/--type, .gitignore is NOT read, and name_pattern matches the FILE NAME only — it never crosses `/`, "
-      + "so `**/*.ts` style glob patterns do not work. "
-      + "node_modules/dist/build/target/vendor and dot-directories are skipped by default and reported at the end of the result. "
-      + "Hits are returned as `path:line:matched line`, one per line; a matched line is returned whole up to 500 characters "
-      + "and a longer line is cut to 500 plus a trailing `\u2026` \u2014 that width cap is this implementation's own output budget. "
-      + "Truncated results carry `offset=\u2026 \u7ee7\u7eed` for continuation; skipped entries and truncation are also reported in the "
-      + "structured result metadata (the model reads the marker text, not the fields).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        pattern: { type: "string" },
-        mode: {
-          type: "string",
-          enum: ["literal", "regex"],
-          description: "Required, no default: \"literal\" = match the pattern as a fixed string, \"regex\" = JavaScript regular expression. A missing or unknown mode is an error; nothing is guessed.",
-        },
-        path: { type: "string" },
-        name_pattern: {
-          type: "string",
-          description: "Filter by FILE NAME only (simple `*` wildcard). It never matches a directory part and never crosses `/`: use `*.test.js`, not `**/*.test.js`.",
-        },
-        max_results: { type: "integer", description: "Default 50, hard cap 200." },
-        maxResults: { type: "integer", description: "Alias of max_results." },
-        offset: { type: "integer", description: "Skip this many hits before returning (default 0); a truncated result reports the offset to continue from." },
-        include_vendor: { type: "boolean", description: "Default false: skip node_modules/dist/build/target/vendor." },
-        include_hidden: { type: "boolean", description: "Default false: skip dot-directories such as .git." },
-      },
-      required: ["pattern", "mode"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "rg",
-    description: "Deprecated alias of searchText (issue #195): use searchText instead, passing mode explicitly. "
-      + "This alias keeps the borrowed command name and its priors; searchText states its match mode explicitly "
-      + "and names its file-name-only filter `name_pattern`. "
-      + "Recursively search text files with a regular expression (the ripgrep command's own default). "
-      + "Set is_regex=false for literal matching, equivalent to `rg --fixed-strings`. "
-      + "Pure-Node subset, not the ripgrep binary: no -i/-A/-B/--type, .gitignore is NOT read; "
-      + "node_modules/dist/build/target/vendor and dot-directories are skipped by default and reported at the end of the result. "
-      + "A matched line is returned whole up to 500 characters; a longer line is cut to 500 plus a trailing `…` — that width cap is "
-      + "this implementation's own output budget (a single minified line can be hundreds of KB); the real `rg` command "
-      + "never truncates lines, and the cap is shared verbatim with grep.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        pattern: { type: "string" },
-        path: { type: "string" },
-        maxResults: { type: "integer" },
-        max_results: { type: "integer", description: "Alias of maxResults (default 50, hard cap 200)." },
-        is_regex: {
-          type: "boolean",
-          description: "Default true: the pattern is a regular expression (matches ripgrep and matches this library's grep). Set false for fixed-string literal matching (rg --fixed-strings).",
-        },
-        include_vendor: { type: "boolean", description: "Default false: skip node_modules/dist/build/target/vendor." },
-        include_hidden: { type: "boolean", description: "Default false: skip dot-directories such as .git." },
-      },
-      required: ["pattern"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "grep",
-    description: "Deprecated alias of searchText (issue #195): use searchText instead, passing mode explicitly. "
-      + "This alias keeps the `glob` name for the file-name-only filter, which never crosses `/`. "
-      + "Search file contents with a regex or literal pattern, grouped by file. "
-      + "is_regex=true (the default) matches as a regular expression, equivalent to `grep -E`; is_regex=false matches the pattern literally, equivalent to `grep -F`. "
-      + "Pure-Node subset, not the grep binary: JavaScript regex rather than BRE/ERE, no -i/-A/-B/--include, .gitignore is NOT read; "
-      + "node_modules/dist/build/target/vendor and dot-directories are skipped by default and reported at the end of the result. "
-      + "A matched line is returned whole up to 500 characters; a longer line is cut to 500 plus a trailing `…` — that width cap is "
-      + "this implementation's own output budget (a single minified line can be hundreds of KB); the real `grep` command "
-      + "never truncates lines, and the cap is shared verbatim with rg.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        pattern: { type: "string" },
-        path: { type: "string" },
-        glob: {
-          type: "string",
-          description: "Matches the FILE NAME only (simple `*` wildcard): it never matches a directory part and never crosses `/`, so use `*.test.js` rather than `**/*.test.js`.",
-        },
-        is_regex: {
-          type: "boolean",
-          description: "Default true: regex matching (grep -E). Set false for fixed-string literal matching (grep -F).",
-        },
-        max_results: { type: "integer" },
-        maxResults: { type: "integer", description: "Alias of max_results (default 50, hard cap 200)." },
-        include_vendor: { type: "boolean", description: "Default false: skip node_modules/dist/build/target/vendor." },
-        include_hidden: { type: "boolean", description: "Default false: skip dot-directories such as .git." },
-      },
-      required: ["pattern"],
-      additionalProperties: false,
-    },
-  },
-  {
     name: "tree",
     description: "List a directory tree. Skips node_modules/dist/build/target/vendor and dot-directories "
       + "unless include_vendor/include_hidden=true; truncation always carries a marker with the remainder count.",
@@ -1585,7 +1378,7 @@ function assertPredicate(predicate, label) {
 
 /**
  * 执行器层的原始结果 = 上面的契约再加一个 `number`：`writeFile` 交出的是写入字节数，
- * `searchText`/`rg`/`grep` 在 `emit_metadata` 下交出 `{ content, metadata }`。`number` 只在
+ * 执行器在 `emit_metadata` 下也可能交出 `{ content, metadata }`。`number` 只在
  * `executors` 这一层如实存在 —— `executeTool` 的结构化签名取 `runToolLoop` 的契约口径
  * （字节数走这条路时由引擎渲染成文本），要拿字节数请读 `executors` 的返回值。
  *
@@ -1670,31 +1463,6 @@ export function createFileTools({
     }
   };
 
-  /**
-   * 搜索根的**存在性**判定（issue #219）：`undefined` = 可以搜，字符串 = 错误结果文本。
-   *
-   * `collectFiles` 的 `visit` 对 `statSync` 失败一律 `return`（悬空 symlink、权限受限的**子**路径
-   * 都该跳过——那是遍历现场，不是调用方给的目标）。但**调用方亲自给的 `path`** 不存在时静默落进
-   * 「（无命中）」就是假阴性：`metadata.searchFiles=0` 只进 transcript、不上 wire，模型读到的只有
-   * 「（无命中）」，会直接接受「代码里没有这个」的结论；抛错反而逼它改路径重试。
-   *
-   * 所以根不存在走与 jail 越界 / 无效正则**同一条通道**：返回错误结果文本（不抛）。
-   * 与「路径存在但没有命中」严格分开：后者仍是「（无命中）」，这里只判存在性。
-   */
-  const searchRootError = (target) => {
-    const label = truncateDisplayText(displayName(target), 200);
-    try {
-      statSync(target);
-      return undefined;
-    } catch (error) {
-      const code = error?.code ?? error?.name ?? "读取失败";
-      // ENOTDIR（把文件当目录用）对调用方来说与「不存在」是同一件事：路径写错了。
-      return code === "ENOENT" || code === "ENOTDIR"
-        ? `错误：路径不存在：${label}（相对路径按工具根目录解析；先用 tree 确认要搜的目录是否存在）`
-        : `错误：读不到 ${label}（${code}）：先用 tree 确认这个路径可读`;
-    }
-  };
-
   /** 无 signal 时零让出（非中止路径行为与开销不变）；有 signal 时每 32 个条目让出 + 查中止。 */
   const createCheckpoint = (signal) => {
     if (!signal) return async () => {};
@@ -1705,65 +1473,6 @@ export function createFileTools({
       await new Promise((resolve) => setImmediate(resolve));
       throwIfAborted(signal);
     };
-  };
-
-  /**
-   * rg/grep 共用的文件遍历：vendor/隐藏目录跳过 + 逐条 allowRead + 让出 checkpoint。
-   * `onFile` 自行判定命中并回报排除账；`isDone()` 为真即早停。
-   */
-  const collectFiles = async (startPath, {
-    signal,
-    includeVendor,
-    includeHidden,
-    account,
-    isDone,
-    onFile,
-  }) => {
-    const checkpoint = createCheckpoint(signal);
-    if (signal) throwIfAborted(signal);
-    const visitedDirectories = new Set();
-
-    const visit = async (currentPath) => {
-      if (isDone()) return;
-      let stat;
-      try {
-        stat = statSync(currentPath);
-      } catch {
-        return; // 悬空 symlink / 权限受限：跳过
-      }
-      if (stat.isFile()) {
-        await onFile(currentPath, stat);
-        return;
-      }
-      if (!stat.isDirectory() || visitedDirectories.has(currentPath)) return;
-      visitedDirectories.add(currentPath);
-
-      let entries;
-      try {
-        entries = readdirSync(currentPath, { withFileTypes: true })
-          .sort((left, right) => left.name.localeCompare(right.name));
-      } catch {
-        return; // 目录不可读时跳过
-      }
-      for (const entry of entries) {
-        if (isDone()) return;
-        if (entry.isSymbolicLink()) continue; // 跳过 symlink，避免跟随到特殊文件/死链
-        const entryPath = path.join(currentPath, entry.name);
-        const skipped = directorySkipReason(entry, { includeVendor, includeHidden });
-        if (skipped !== undefined) {
-          recordDirectorySkip(account, skipped, entry.name);
-          continue;
-        }
-        if (!canRead(entryPath)) {
-          account.deniedPaths += 1;
-          continue;
-        }
-        await checkpoint();
-        await visit(entryPath);
-      }
-    };
-
-    await visit(startPath);
   };
 
   const readFile = async (input) => {
@@ -1868,285 +1577,6 @@ export function createFileTools({
     const body = parts.join("\n");
     const estimate = readTokenEstimateLine(body);
     return body === "" ? estimate : `${body}\n${estimate}`;
-  };
-  /**
-   * 搜索的**唯一**实现体（issue #195 R1）：`searchText` 与它的两个薄别名 `rg`/`grep` 共跑这一份代码。
-   *
-   * 「别名等价」不是靠两处代码写得很像，而是靠**同一段代码**：命中行的取值、行宽截断、跳过账、
-   * 无命中口径、截断 marker 全部在这里产出一次，两种 `format` 只是同一个 `hits` 数组的两种排版。
-   *
-   * @param {object} options
-   * @param {RegExp} options.expression      已编译的模式（字面量还是正则由**调用方**定，这里不猜）
-   * @param {string} [options.namePattern]   仅匹配文件名的 `*` 通配（不跨 `/`）
-   * @param {"flat"|"grouped"} options.format flat = `文件:行号:正文`（rg 口径）/ grouped = 按文件分组（grep 口径）
-   * @param {number} [options.offset]        跳过前 N 条命中（只有 `searchText` 会传；别名固定 0 → 行为逐字不变）
-   * @param {boolean} [options.emitMetadata] 真则返回 `{content, metadata}`（引擎支持该形状，
-   *   见 src/loop/run-snapshot-executor.js:83-121），假则返回历史形状的纯字符串
-   * @param {boolean} [options.alias]  调用方是薄别名（`rg`/`grep`）：它们**不接受** `offset`，
-   *   但截断 marker 仍要给本次的真值，只有措辞不同（#196 追加轮 R5）
-   */
-  const runSearch = async ({
-    expression,
-    searchPath = ".",
-    namePattern,
-    resultLimit,
-    offset = 0,
-    includeVendor,
-    includeHidden,
-    format,
-    emitMetadata,
-    alias = false,
-  }, context) => {
-    const resolvedSearchPath = resolveToolPath(root, searchPath);
-    if (!canRead(resolvedSearchPath)) return readDenied(resolvedSearchPath);
-    // 根不存在 ≠ 无命中（issue #219）：这条判定必须在遍历之前，且必须在边界判定之后
-    // （越界路径不告诉调用方它到底存不存在）。
-    const rootError = searchRootError(resolvedSearchPath);
-    if (rootError !== undefined) return rootError;
-    const nameExpression = compileNamePattern(namePattern);
-    const account = createSkipAccount();
-    const hits = [];
-    const grouped = new Map();
-    let matched = 0;
-
-    const searchFile = (filePath, stat) => {
-      if (stat.size > MAX_FILE_BYTES) {
-        account.largeFiles += 1;
-        return;
-      }
-      if (nameExpression !== undefined && !nameExpression.test(path.basename(filePath))) return;
-      let bytes;
-      try {
-        bytes = readFileSync(filePath);
-      } catch {
-        return;
-      }
-      if (bytes.includes(0)) {
-        account.binaryFiles += 1;
-        return;
-      }
-      const lines = splitLines(bytes.toString("utf8"));
-      for (let index = 0; index < lines.length; index += 1) {
-        expression.lastIndex = 0;
-        if (!expression.test(lines[index])) continue;
-        matched += 1;
-        // offset 只跳过**已命中的行**（不是字节、不是行号）；别名恒 0，故行为与历史逐字一致。
-        if (matched <= offset) continue;
-        // 行宽上限全库只有一个常量：同一个库里几个搜索工具对同一个超长行必须给出同样长的命中行。
-        const hit = { file: filePath, line: index + 1, text: truncateDisplayText(lines[index], GREP_LINE_LIMIT) };
-        hits.push(hit);
-        const bucket = grouped.get(filePath);
-        if (bucket === undefined) grouped.set(filePath, [hit]);
-        else bucket.push(hit);
-        // 触顶立即停遍历（#184 之后 `rg`/`grep` 的既有口径，逐字保持）。
-        if (hits.length >= resultLimit) return;
-      }
-    };
-
-    await collectFiles(resolvedSearchPath, {
-      signal: context?.signal,
-      includeVendor,
-      includeHidden,
-      account,
-      isDone: () => hits.length >= resultLimit,
-      onFile: (filePath, stat) => { searchFile(filePath, stat); },
-    });
-
-    const note = skipAccountMarker(account, { includeVendor, includeHidden });
-    // 截断判据与历史逐字同口径：命中数 == 上限即报截断（#184 之后 rg 用 `results.length >= limit`、
-    // grep 用 `truncated || total >= limit`，两者等价，本轮不改语义）。
-    //
-    // issue #208（收缩后的内核）：截断相关的**真值只算一次**。marker 文本（模型侧唯一通道）与
-    // `metadata`（进 transcript、不上 wire）从前各写了一遍 `offset + hits.length`——两处表达式
-    // 各自演化就会静默漂开（文案说 offset=3、账目说 4，模型与宿主各拿一个数）。现在两边都只读这
-    // 一份 `truncation`，`test/contract/file-tools.js` 另有一条断言逐字段对账。
-    // ⚠ 本切片**不**引入结构化结果模型，也**不**给 `readFile` 补 metadata：`readFile` 仍返回
-    // 字符串（改返回类型是 breaking，见 `return parts.join("\n")`）。
-    const truncation = {
-      truncated: hits.length >= resultLimit,
-      hits: hits.length,
-      limit: resultLimit,
-      nextOffset: offset + hits.length,
-    };
-    const metadata = {
-      // 结构化账目：**进 transcript、不上 wire**（模型侧唯一的通道仍是 marker 文本）。
-      searchHits: truncation.hits,
-      searchMatchedLines: matched,
-      searchFiles: grouped.size,
-      searchLimit: truncation.limit,
-      searchOffset: offset,
-      searchTruncated: truncation.truncated,
-      ...(truncation.truncated ? { searchNextOffset: truncation.nextOffset } : {}),
-      searchSkipped: {
-        vendorDirectories: account.vendorDirectories,
-        hiddenDirectories: account.hiddenDirectories,
-        largeFiles: account.largeFiles,
-        binaryFiles: account.binaryFiles,
-        deniedPaths: account.deniedPaths,
-      },
-    };
-    const wrap = (content) => (emitMetadata ? { content, metadata } : content);
-    const truncationMarker = toolMarker("searchTruncated", {
-      limit: truncation.limit,
-      // issue #195（主 agent 验收补漏）：CLI 提示词向模型承诺「截断时给出续读 offset」，那这条承诺
-      // 必须落在**模型可见**的 marker 上——`metadata` 进 transcript 但不上 wire，首查被截时模型
-      // 看不见 offset 只能猜个数。
-      // 追加轮 R5：这个数**三个入口都给**。区别只在措辞：规范入口说「传 offset=N 继续」（它吃这个
-      // 参数），别名说「改用 searchText 传 offset=N 继续（本别名不接受 offset）」（#188 的别名口径是
-      // 不改**入参形状**与命中行正文，不是把真值藏掉）。
-      // issue #208：与 `metadata.searchNextOffset` 同源（都读上面那份 `truncation.nextOffset`）。
-      nextOffset: truncation.nextOffset,
-      alias,
-    });
-
-    if (hits.length === 0) {
-      // 无命中统一口径（`rg` 曾返回空串，模型无法区分「没搜到」与「搜了但被静音」）
-      return wrap(noMatchResult(note));
-    }
-    if (format === "grouped") {
-      const sections = [];
-      for (const [filePath, fileHits] of grouped) {
-        sections.push([displayName(filePath), ...fileHits.map((hit) => `${hit.line}: ${hit.text}`)].join("\n"));
-      }
-      if (truncation.truncated) sections.push(truncationMarker);
-      if (note !== undefined) sections.push(note);
-      return wrap(sections.join("\n\n"));
-    }
-    const lines = hits.map((hit) => `${displayName(hit.file)}:${hit.line}:${hit.text}`);
-    if (truncation.truncated) lines.push(truncationMarker);
-    if (note !== undefined) lines.push(note);
-    return wrap(lines.join("\n"));
-  };
-
-  /**
-   * 别名结果尾部挂一行弃用提示（issue #188：Stable 面本轮只加告警、不删）。
-   *
-   * `values` 是**本次调用**的迁移事实（`mode` 由入参映射而来，`nameFilter` 表示这次真的用了名称
-   * 过滤），文案在 `toolMarker("deprecated")` 里生成——调用方不许自己拼字面量（issue #221）。
-   *
-   * @param {string|{content:string}} result
-   * @param {"rg"|"grep"} name
-   * @param {{mode:"literal"|"regex", nameFilter?:boolean}} values
-   */
-  const withDeprecation = (result, name, values) => appendResultLine(result, toolMarker("deprecated", { name, ...values }));
-
-  /** 结果尾部挂一行（字符串与 `{content, metadata}` 两种形态共用；issue #375 新出口也走它）。 */
-  const appendResultLine = (result, line) => (
-    typeof result === "string"
-      ? `${result}\n${line}`
-      : { ...result, content: `${result.content}\n${line}` }
-  );
-
-  /**
-   * 单一搜索入口（issue #195）：名字**不借**任何 CLI 命令的先验，所以 `mode` 必填且无默认。
-   * 返回 `{ content, metadata }`——跳过账/截断/next_offset 同时有结构化字段（进 transcript、
-   * **不上 wire**，模型侧读的仍是 marker 文本）。
-   */
-  const searchText = async (input, context) => {
-    const { pattern, mode, path: searchPath = ".", name_pattern: namePattern } = input ?? {};
-    // `glob` 不接受、也不默默忽略：静默吞掉一个「看着能用」的参数，就是本轮要修的那个谎本身。
-    if (input !== null && typeof input === "object" && Object.hasOwn(input, "glob")) {
-      return "错误：searchText 不认识参数 glob：本实现的名称过滤只匹配文件名、不跨 `/`，请改传 name_pattern（且只支持简单 * 通配，不是完整 glob）";
-    }
-    if (!SEARCH_MODES.has(mode)) return searchModeError(mode);
-    if (typeof pattern !== "string" || pattern === "") {
-      return paramFailure(unifiedParamErrors, {
-        tool: "searchText",
-        field: "pattern",
-        expected: "非空字符串",
-        value: pattern,
-        detail: "空正则会匹配每一行，所以空串不当模式",
-        next: "searchText 传 pattern=\"…\" 与 mode=\"literal\" 或 \"regex\"",
-      }, "错误：searchText 的 pattern 必须是非空字符串");
-    }
-    const compiled = compileSearchPattern(pattern, { literal: mode === "literal" });
-    if (compiled.error !== undefined) return compiled.error;
-    return runSearch({
-      expression: compiled.expression,
-      searchPath,
-      namePattern,
-      resultLimit: searchResultLimit(input, 50),
-      offset: normalizeNonNegativeInteger(input?.offset, 0),
-      includeVendor: normalizeFlag(input?.include_vendor),
-      includeHidden: normalizeFlag(input?.include_hidden),
-      format: "flat",
-      emitMetadata: true,
-    }, context);
-  };
-
-  /** `rg` 薄别名（issue #195 R3）：mode 由 `is_regex` 映射，输出形状逐字不变，尾部挂弃用行。 */
-  const rg = async (input, context) => {
-    const { pattern, path: searchPath = "." } = input ?? {};
-    // 别名默认与真实命令一致：ripgrep 默认就是**正则**（字面量要 `--fixed-strings`），
-    // 本库的 grep 默认同样是正则——两个搜索工具默认相反才是反常（issue #184 追加轮 A）。
-    // 同一个映射既决定**编译口径**也决定**迁移提示里的 mode**（issue #221：提示照抄就能等价迁移）。
-    const mode = aliasSearchMode(input);
-    // issue #375 通道①（静默强转）：旧通道把 `pattern: 1` 当 `"1"` 搜、一个字都不报。
-    // 本票不改语义（仍然强转），只在 `unified` 模式下把这条事实交给统一出口。
-    const patternFacts = typeof pattern === "string" && pattern !== ""
-      ? null
-      : paramErrorFacts({
-        tool: "rg",
-        field: "pattern",
-        expected: "非空字符串",
-        value: pattern,
-        detail: `已按 ${JSON.stringify(truncateDisplayText(String(pattern), 40))} 处理`,
-        next: "rg 传 pattern=\"…\"",
-      });
-    const compiled = compileSearchPattern(pattern, { literal: mode === "literal" });
-    if (compiled.error !== undefined) return compiled.error;
-    const result = await runSearch({
-      expression: compiled.expression,
-      searchPath,
-      resultLimit: searchResultLimit(input, 50),
-      includeVendor: normalizeFlag(input?.include_vendor),
-      includeHidden: normalizeFlag(input?.include_hidden),
-      format: "flat",
-      alias: true,
-    }, context);
-    const reported = unifiedParamErrors && patternFacts !== null
-      ? appendResultLine(result, renderParamError(patternFacts))
-      : result;
-    return withDeprecation(reported, "rg", { mode });
-  };
-
-  /** `grep` 薄别名（issue #195 R3）：继续吃 `glob`（语义 = name_pattern），分组形状逐字不变。 */
-  const grep = async (input, context) => {
-    const {
-      pattern,
-      path: searchPath = ".",
-      glob,
-      is_regex = true,
-    } = input ?? {};
-    if (typeof pattern !== "string" || pattern === "") {
-      // issue #375 通道④（裸 TypeError）：抛的**仍然抛**（失败计数不变），只有 `unified` 换文案。
-      throw new TypeError(paramFailure(unifiedParamErrors, {
-        tool: "grep",
-        field: "pattern",
-        expected: "非空字符串",
-        value: pattern,
-        next: "grep 传 pattern=\"…\"（空串不当模式）",
-      }, "grep pattern must be a non-empty string"));
-    }
-    const compiled = compileSearchPattern(pattern, { literal: is_regex === false });
-    if (compiled.error !== undefined) return compiled.error;
-    const result = await runSearch({
-      expression: compiled.expression,
-      searchPath,
-      namePattern: glob,
-      resultLimit: searchResultLimit(input, 50),
-      includeVendor: normalizeFlag(input?.include_vendor),
-      includeHidden: normalizeFlag(input?.include_hidden),
-      format: "grouped",
-      alias: true,
-    }, context);
-    // issue #221：`grep` 的实际语义仍是**默认正则**（`is_regex = true`，与 `grep -E` 一致）、
-    // `is_regex=false` 才是字面量（`grep -F`），所以提示里的 mode 跟着这个真值走；`name_pattern`
-    // 只在本次真的传了 `glob` 时才点名（没传就没有要迁移的名称过滤）。
-    return withDeprecation(result, "grep", {
-      mode: is_regex === false ? "literal" : "regex",
-      nameFilter: typeof glob === "string" && glob !== "",
-    });
   };
 
   const tree = async (input, context) => {
@@ -2263,7 +1693,7 @@ export function createFileTools({
    *   * BOM 与行尾保留：匹配前剥 BOM、把 CRLF 归一为 LF；写回时按**原文件的行尾风格**还原。
    *     归一只在写回时统一还原（不做“逐行保留”），所以混合行尾文件会被归一到主导行尾——
    *     这一点写进了契约与工具描述，不当隐藏行为；
-   *   * 错误一律是**返回错误结果**（`错误：…` 文本）而不是 throw，跟 `writeFile`/`searchText` 一致；
+   *   * 错误一律是**返回错误结果**（`错误：…` 文本）而不是 throw，跟 `writeFile` 一致；
    *   * 返回短 unified diff + 首个变更行，让模型不必回读就能自证（diff 有行预算，截断带 marker）。
    *
    * @param {{path: string, edits: Array<{oldText: string, newText: string}> | object | string}} input
@@ -2303,7 +1733,7 @@ export function createFileTools({
     } catch (error) {
       const code = error?.code ?? error?.name ?? "读取失败";
       return `错误：edit 读不到 ${truncateDisplayText(label, 200)}（${code}）：`
-        + "edit 只改已存在的文件，新建请用 writeFile；路径不确定时用 tree 或 searchText 先定位";
+        + "edit 只改已存在的文件，新建请用 writeFile；路径不确定时用 tree 先定位";
     }
     if (size > EDIT_MAX_FILE_BYTES) {
       return `错误：${truncateDisplayText(label, 200)} 是 ${size} 字节，超过 edit 的整文件载入上限 ${EDIT_MAX_FILE_BYTES} 字节：`
@@ -2456,7 +1886,7 @@ export function createFileTools({
     return Buffer.byteLength(content, "utf8");
   };
 
-  const executors = { readFile, searchText, rg, grep, tree, edit, writeFile };
+  const executors = { readFile, tree, edit, writeFile };
 
   const runExecutor = async (name, input, context) => {
     const executor = executors[name];
