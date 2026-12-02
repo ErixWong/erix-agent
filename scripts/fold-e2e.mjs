@@ -1548,14 +1548,29 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     const bodyBase = { ...(frozenBody ?? {}) };
     delete bodyBase.tools;
     const cfg = groupRequestConfig(group);
-    const MAX_TOOL_ROUNDS = 4;
+    // 上限默认 4（=旧行为）；`FOLD_E2E_MAX_TOOL_ROUNDS` 只用于**自测强制作答路径**（设 0 可让每 rep
+    // 都必须走「拿掉工具补一发」），正式跑不带这个变量。
+    const MAX_TOOL_ROUNDS = Number.isSafeInteger(Number(process.env.FOLD_E2E_MAX_TOOL_ROUNDS))
+      && Number(process.env.FOLD_E2E_MAX_TOOL_ROUNDS) >= 0
+      ? Number(process.env.FOLD_E2E_MAX_TOOL_ROUNDS)
+      : 4;
     let answerText = "";
     let error = null;
     let termination = null;
+    // 工单 261201-11：是否走了「撞上限后强制作答」那一发（区分「模型没答」与「工具没给它作答机会」）。
+    let forcedAnswer = false;
+    let forcedAnswerStopReason = null;
+    // 证据（④）：强制作答那一发到底返了什么块（全是 tool_use / 空内容 / 真没文字），才能把「工具缺陷」
+    // 与「模型真没答」分开。
+    let forcedAnswerBlockTypes = null;
+    // 工单 261201-11 ④：每次 recall 调用的**逐次证据**（第几轮、pattern/query、返回字数与开头摘要）。
+    // 声明在 attempt 循环**外**（return 要用），每次重试清空，保证只留最终那一次尝试的序列。
+    const callTrace = [];
     // 整个小循环的可自愈重试（不含「窗口被拒」）。
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      answerText = ""; error = null; termination = null;
+      answerText = ""; error = null; termination = null; forcedAnswer = false; forcedAnswerStopReason = null;
       if (recall) recall.toolCalls.length = 0;
+      callTrace.length = 0;
       const msgs = deepCloneJson(frozenMessages);
       let broke = false;
       for (let round = 0; round <= MAX_TOOL_ROUNDS && !broke; round += 1) {
@@ -1573,7 +1588,30 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
         if (texts.length > 0) answerText = texts.join("\n");
         const uses = blocks.filter((b) => b?.type === "tool_use");
         if (uses.length === 0) { termination = response?.stopReason ?? "end_turn"; broke = true; break; }
-        if (round === MAX_TOOL_ROUNDS) { termination = "max_tool_rounds"; broke = true; break; }
+        if (round === MAX_TOOL_ROUNDS) {
+          // ① 撞上限**不能直接跳出**（旧行为：`answerText` 留空 ⇒ 裁判判「答案为空 ⇒ 错」，测的是
+          //    这个小循环的缺陷而不是 recall 的能力）。对齐产品 `runToolLoop` 的「强制收尾」：
+          //    **再发一次请求、`tools: []`**（拿掉工具面，逼它用已有信息作答），请求体**除 `tools`
+          //    外与前面逐字一致**（同一份累积 messages、同一 system、同一 maxTokens）；仍无 text
+          //    才记 `max_tool_rounds_no_answer`（② 那类格记 UNDECIDABLE，不当答错）。
+          termination = "max_tool_rounds";
+          forcedAnswer = true;
+          broke = true;
+          try {
+            const forced = await provider.chat({ ...bodyBase, messages: msgs, tools: [] });
+            const fblocks = Array.isArray(forced?.content) ? forced.content : [];
+            const ftexts = fblocks.filter((b) => b?.type === "text").map((b) => b.text);
+            forcedAnswerStopReason = forced?.stopReason ?? null;
+            forcedAnswerBlockTypes = fblocks.map((b) => b?.type ?? "?");
+            if (ftexts.length > 0) answerText = ftexts.join("\n");
+            if (answerText.trim() !== "") termination = "max_tool_rounds_answered";
+            else termination = "max_tool_rounds_no_answer";
+          } catch (err) {
+            error = { message: String(err?.message ?? err), code: err?.code ?? null };
+            termination = `error:${error.code ?? "unknown"}`;
+          }
+          break;
+        }
         msgs.push({ role: "assistant", content: deepCloneJson(blocks) });
         const results = [];
         for (const u of uses) {
@@ -1582,6 +1620,14 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
             context: { recallProvider: provider },
           });
           results.push({ type: "tool_result", tool_use_id: u.id, content: String(out ?? "") });
+          callTrace.push({
+            round,
+            name: u.name,
+            pattern: u?.input?.pattern ?? u?.input?.query ?? null,
+            input: u.input ?? null,
+            resultChars: String(out ?? "").length,
+            resultHead: clip(String(out ?? ""), 200),
+          });
         }
         msgs.push({ role: "user", content: results });
       }
@@ -1592,6 +1638,10 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     return {
       group,
       finalText: answerText,
+      // ① 这组是否走了「撞上限后拿掉工具、强制作答」那一发（`real` 一次就终止 ⇒ 永远 false）。
+      forcedAnswer,
+      forcedAnswerStopReason,
+      forcedAnswerBlockTypes,
       // 计量回看：这一组第一个 main 请求【实际发给 provider 的 body】（除 tools 外逐字比对基准）。
       firstMainBody: mp.firstMainBody ?? null,
       // 冻结窗口 = 小循环实际发出的 messages（第一轮 = 冻结原文，工具轮只在其后追加）。
@@ -1608,6 +1658,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       foldTokensSaved: 0,
       engineCompacted: false,
       recallCalls: recall ? recallCallsCount(recall.toolCalls) : 0,
+      recallCallTrace: deepCloneJson(callTrace),
       requestConfig: {
         maxTokens: cfg.maxTokens,
         systemBytes: Buffer.byteLength(cfg.system, "utf8"),
@@ -1623,6 +1674,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       wallMs: 0,
       error,
       termination,
+      // ② 撞上限 + 强制作答后**仍无 text** ⇒ 这一格测不出知不知道（没答），单列 `noAnswerAfterCap`。
+      noAnswerAfterCap: termination === "max_tool_rounds_no_answer",
       retries: error === null ? 0 : 1,
     };
   }
@@ -1726,9 +1779,19 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     });
   }
 
+  // ② **这类失败单列，不混进答错**（工单 261201-11）：撞上限后已拿掉工具强制作答（①），
+  //    那一发**仍无 text** ⇒ `max_tool_rounds_no_answer`。这种格**测不出模型知不知道**（只能
+  //    说明它没答）⇒ 记 `UNDECIDABLE`（`correct: null`）而非 `false`，并进 `noAnswerAfterCap` 计数。
+  //    `handoffRecall` 走产品 `runToolLoop`（自己已有强制收尾），那个串只会出自本地小循环，带上只是防御。
+  const noAnswerAfterCap = [realAsk, realRecall, handoffRecall]
+    .some((g) => g?.noAnswerAfterCap === true || g?.termination === "max_tool_rounds_no_answer");
+
   // 真折叠的「答对」信号：场景 5 以 handoff 为准，其余以各自 finalText 为准（real/realRecall 同口径）。
   const realCorrect = (scenario.id === "5" ? handoffJudge?.correct : realJudge.correct) ?? null;
-  const realRecallCorrect = (scenario.id === "5" ? handoffRecallJudge?.correct : realRecallJudge.correct) ?? null;
+  // ② 强制作答后仍无答案 ⇒ 该格 `UNDECIDABLE`（`null`），**不许**当答错（`false`）计入 accuracy。
+  const realRecallCorrect = noAnswerAfterCap
+    ? null
+    : ((scenario.id === "5" ? handoffRecallJudge?.correct : realRecallJudge.correct) ?? null);
 
   // tail 哨兵（场景 4）是否仍在折叠后上下文里（字符串在场判据，不是语义判分，是「上下文里有没有」的机械核验）。
   let tailSentinelInWindow = null;
@@ -1759,7 +1822,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   const allJudges = [fullJudge, realJudge, realRecallJudge, emptyJudge, noiseJudge, handoffJudge, handoffRecallJudge];
   const judgeDisagreements = allJudges.filter((j) => j?.disagreement === true).length;
   const judgeUnparseable = allJudges.filter((j) => j && j.correct === null && j.disagreement !== true).length;
-  const undecidable = allJudges.some((j) => j && j.correct === null);
+  // ② `noAnswerAfterCap` 也算 UNDECIDABLE（不是裁判不可解析、不是两次不一致，而是「没答」）。
+  const undecidable = allJudges.some((j) => j && j.correct === null) || noAnswerAfterCap;
 
   // ② **三类 INVALID 分开**（工单 261201-09）——上一批把不同的事塌成一条 `no_fold_occurred`
   //    （分母因此算错），现在各自一个原因，且可重试的那类已经先重试过一次（见
@@ -1802,6 +1866,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     validityReason = String(invalidGroups[0][1]);
   } else if (undecidable) {
     validity = "UNDECIDABLE";
+    // ② 给这类 UNDECIDABLE 一个**可区分的理由**（与裁判不可解析/两次不一致分开）。
+    if (noAnswerAfterCap) validityReason = "no_answer_after_cap";
   } else if (scenario.id === "4") {
     // ④ 拆轮判据：**两条同时成立**才算 VALID——拆轮真发生（只认 `partialRound` 直接证据）+ 尾部哨兵仍在窗口。
     //    旧版只验后者（哨兵本来就在未拆的尾部也会误判 VALID）。
@@ -1845,6 +1911,14 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     },
     ablation: doesAblation ? "same_context_swap" : "not_applicable",
     undecidable,
+    // ② 单列：本 rep 是否有组「撞上限 + 强制作答后仍无答案」（真 ⇒ validity=UNDECIDABLE）。
+    noAnswerAfterCap,
+    // ① 每组是否走了「强制作答」那一发（`real` 永远 false：无工具 ⇒ 一次就终止）。
+    forcedAnswer: {
+      real: realAsk.forcedAnswer === true,
+      realRecall: realRecall.forcedAnswer === true,
+      handoffRecall: handoffRecall?.forcedAnswer === true,
+    },
     // ⑤ 裁判计数：`judgeDisagreements` = 两次判定不一致（计 UNDECIDABLE），`judgeUnparseable` = 输出不可解析。
     judgeDisagreements,
     judgeUnparseable,
@@ -1900,9 +1974,9 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       empty: empty ? { correct: emptyJudge.correct, reason: emptyJudge.reason, votes: emptyJudge?.votes ?? null, disagreement: emptyJudge?.disagreement ?? false, summaryBytes: empty.summaryBytes, blockFound: empty.blockFound, error: empty.error, answer: clip(empty.answer) } : null,
       noise: noise ? { correct: noiseJudge.correct, reason: noiseJudge.reason, votes: noiseJudge?.votes ?? null, disagreement: noiseJudge?.disagreement ?? false, summaryBytes: noise.summaryBytes, blockFound: noise.blockFound, error: noise.error, answer: clip(noise.answer) } : null,
       // real / realRecall 都判的是**本地小循环**在冻结窗口上的答案（两组同一口径，只差 tools）。
-      real: { correct: realJudge.correct, reason: realJudge.reason, votes: realJudge.votes, disagreement: realJudge.disagreement, answer: clip(realAsk.finalText), termination: realAsk.termination },
+      real: { correct: realJudge.correct, reason: realJudge.reason, votes: realJudge.votes, disagreement: realJudge.disagreement, answer: clip(realAsk.finalText), termination: realAsk.termination, forcedAnswer: realAsk.forcedAnswer === true, noAnswerAfterCap: realAsk.noAnswerAfterCap === true },
       // realRecall = 产品真实配置（**共用 real 的折叠** + recall）；recallCalls = 模型本发调了几次 recall。
-      realRecall: { correct: realRecallJudge.correct, reason: realRecallJudge.reason, votes: realRecallJudge.votes, disagreement: realRecallJudge.disagreement, answer: clip(realRecall.finalText), termination: realRecall.termination, recallCalls: realRecall.recallCalls },
+      realRecall: { correct: realRecallJudge.correct, reason: realRecallJudge.reason, votes: realRecallJudge.votes, disagreement: realRecallJudge.disagreement, answer: clip(realRecall.finalText), termination: realRecall.termination, recallCalls: realRecall.recallCalls, recallCallTrace: realRecall.recallCallTrace ?? [], forcedAnswer: realRecall.forcedAnswer === true, forcedAnswerStopReason: realRecall.forcedAnswerStopReason ?? null, forcedAnswerBlockTypes: realRecall.forcedAnswerBlockTypes ?? null, noAnswerAfterCap: realRecall.noAnswerAfterCap === true },
       handoff: handoff ? { correct: handoffJudge?.correct ?? null, reason: handoffJudge?.reason ?? "", answer: clip(handoff.finalText), termination: handoff.termination } : undefined,
       handoffRecall: handoffRecall ? { correct: handoffRecallJudge?.correct ?? null, reason: handoffRecallJudge?.reason ?? "", answer: clip(handoffRecall.finalText), termination: handoffRecall.termination, recallCalls: handoffRecall.recallCalls } : undefined,
     },
@@ -2000,7 +2074,7 @@ function summarize(rows) {
   const byScenario = {};
   for (const r of rows) {
     // `invalidReasons`：按**具体原因**分开计数（②），不再只记一个 `invalidNoFold`。
-    const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, judgeDisagreements: 0, sharedFoldViolations: 0, realCorrect: 0, realRecallCorrect: 0, realCorrectNonValid: 0, realRecallCorrectNonValid: 0, realRecallCalls: 0, input: 0, output: 0, calls: 0, retries: 0 };
+    const g = byScenario[r.scenario] ??= { reps: 0, valid: 0, invalid: 0, invalidNoFold: 0, invalidReasons: {}, undecidable: 0, noAnswerAfterCap: 0, forcedAnswer: 0, recallCallDistribution: { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, "5+": 0 }, judgeDisagreements: 0, sharedFoldViolations: 0, realCorrect: 0, realRecallCorrect: 0, realCorrectNonValid: 0, realRecallCorrectNonValid: 0, realRecallCalls: 0, input: 0, output: 0, calls: 0, retries: 0 };
     g.reps += 1;
     // ⑤ 两次判定不一致的答案个数（单列，不混进答对/答错）。
     g.judgeDisagreements += r.judgeDisagreements ?? 0;
@@ -2015,6 +2089,17 @@ function summarize(rows) {
       g.invalidReasons[reason] = (g.invalidReasons[reason] ?? 0) + 1;
       if (reason === "no_fold_occurred") g.invalidNoFold += 1;
     } else g.undecidable += 1;
+    // ①② 强制作答 / 撞上限后仍未作答（单列），以及 recall 调用次数分布（0/1/2/3/4/5+）。
+    if (r.noAnswerAfterCap === true) g.noAnswerAfterCap += 1;
+    if (r.forcedAnswer?.realRecall === true || r.forcedAnswer?.real === true || r.forcedAnswer?.handoffRecall === true) g.forcedAnswer += 1;
+    {
+      const calls = [r.modes?.realRecall?.recallCalls, r.modes?.handoffRecall?.recallCalls];
+      for (const c of calls) {
+        if (typeof c !== "number" || !Number.isFinite(c)) continue;
+        const bucket = c >= 5 ? "5+" : String(Math.max(0, Math.trunc(c)));
+        if (bucket in g.recallCallDistribution) g.recallCallDistribution[bucket] += 1;
+      }
+    }
     // ④ 报表计数（复审点 4）：`realCorrect`/`realRecallCorrect` 只累加 **VALID 行**（与分母
     // `g.valid` 同口径）；非 VALID 行里的“答对”另列，不再混进分子造成比率失真。
     if (r.validity === "VALID") {
@@ -2042,12 +2127,41 @@ function summarize(rows) {
   for (const grp of GROUP_ORDER) {
     byGroup[grp] = {};
     for (const r of rows) {
-      const b = byGroup[grp][r.scenario] ??= { valid: 0, correct: 0 };
+      // ② UNDECIDABLE / ① 强制作答 / recall 调用次数分布——按组单列，**不进** `correct`（不算答错）。
+      const b = byGroup[grp][r.scenario] ??= {
+        valid: 0, correct: 0, undecidable: 0, noAnswerAfterCap: 0, forcedAnswer: 0,
+        recallCallDistribution: { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, "5+": 0 },
+      };
       if (r.validity === "VALID") { b.valid += 1; if (r.groupCorrect?.[grp] === true) b.correct += 1; }
+      else if (r.validity === "UNDECIDABLE") b.undecidable += 1;
+      const me = r.modes?.[grp] ?? null;
+      if (me?.forcedAnswer === true) b.forcedAnswer += 1;
+      if (me?.noAnswerAfterCap === true) b.noAnswerAfterCap += 1;
+      if (typeof me?.recallCalls === "number" && Number.isFinite(me.recallCalls)) {
+        const bucket = me.recallCalls >= 5 ? "5+" : String(Math.max(0, Math.trunc(me.recallCalls)));
+        if (bucket in b.recallCallDistribution) b.recallCallDistribution[bucket] += 1;
+      }
     }
   }
   const answerRateByGroup = Object.fromEntries(GROUP_ORDER.map((grp) => [grp,
     Object.fromEntries(Object.entries(byGroup[grp]).map(([id, b]) => [id, `${b.correct}/${b.valid}`]))]));
+
+  // ③ 每组 recall 调用次数分布（0/1/2/3/4/5+）+ ① `forcedAnswer` / ② `noAnswerAfterCap` 按组单列。
+  const RECALL_BUCKETS = ["0", "1", "2", "3", "4", "5+"];
+  const mergeDist = (grp) => {
+    const merged = Object.fromEntries(RECALL_BUCKETS.map((k) => [k, 0]));
+    let noAnswerAfterCap = 0; let forcedAnswer = 0; let undecidable = 0; let samples = 0;
+    for (const b of Object.values(byGroup[grp] ?? {})) {
+      for (const k of RECALL_BUCKETS) merged[k] += b.recallCallDistribution[k] ?? 0;
+      samples += RECALL_BUCKETS.reduce((x, k) => x + (b.recallCallDistribution[k] ?? 0), 0);
+      noAnswerAfterCap += b.noAnswerAfterCap; forcedAnswer += b.forcedAnswer; undecidable += b.undecidable;
+    }
+    return {
+      buckets: RECALL_BUCKETS.map((k) => `${k}:${merged[k]}`).join(" "),
+      distribution: merged, samples, noAnswerAfterCap, forcedAnswer, undecidable,
+    };
+  };
+  const recallCallDistributionByGroup = Object.fromEntries(GROUP_ORDER.map((grp) => [grp, mergeDist(grp)]));
 
   const summary = {
     byScenario,
@@ -2056,6 +2170,8 @@ function summarize(rows) {
     // 答对率（只算 VALID 的 rep）。`answerRate` = real 列（保留旧字段名）。核心对照看 real vs realRecall 两列。
     answerRate: answerRateByGroup.real,
     answerRateByGroup,
+    // ①②③ 单变量对照旁的「工具健不健康」计数：强制作答 / 撞上限后未答 / recall 次数分布。
+    recallCallDistributionByGroup,
   };
   return { totals, summary };
 }
@@ -2099,7 +2215,9 @@ for (const scenario of chosen) {
     process.stdout.write(`▶ 场景 ${scenario.id} rep ${rep}/${reps} …`);
     const r = await evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOverride });
     results.push(r);
-    console.log(` ${r.validity}｜real(摘要独扛)=${r.realCorrect}｜realRecall(产品配置)=${r.realRecallCorrect}（recall 调 ${r.recall.realRecallCalls}${r.recall.handoffRecallCalls !== null ? `+handoff ${r.recall.handoffRecallCalls}` : ""} 次）`
+    console.log(` ${r.validity}${r.validityReason ? `/${r.validityReason}` : ""}｜real(摘要独扛)=${r.realCorrect}｜realRecall(产品配置)=${r.realRecallCorrect}（recall 调 ${r.recall.realRecallCalls}${r.recall.handoffRecallCalls !== null ? `+handoff ${r.recall.handoffRecallCalls}` : ""} 次）`
+      // ①② 「撞上限」与「强制作答后仍未作答」必须和「答错」分家（以前的假失败就碎在这两格）。
+      + `｜forcedAnswer=${r.forcedAnswer?.realRecall ? "是" : "否"} noAnswerAfterCap=${r.noAnswerAfterCap ? "是" : "否"} term=${r.modes?.realRecall?.termination ?? "-"}`
       + `｜生效预算 ${r.fold.budgetTokens}｜折 ${r.fold.foldCount} 次/折 ${r.fold.foldedRounds} 轮`
       + `｜token ↑${r.tokens.input} ↓${r.tokens.output}（${r.tokens.calls} 次调用）`);
     if (r.scenario4) {
@@ -2154,8 +2272,15 @@ for (const [id, g] of Object.entries(byScenario)) {
   console.log(`     real(摘要独扛) ${g.realCorrect}/${g.valid}  vs  realRecall(带recall) ${g.realRecallCorrect}/${g.valid}（Δ${delta >= 0 ? "+" : ""}${delta}，分子分母同为 VALID=${g.valid}）`
     + `｜非VALID行里答对 real/realRecall=${g.realCorrectNonValid}/${g.realRecallCorrectNonValid}（不计入上面比率）`
     + `｜recall 调用 ${g.realRecallCalls}`);
+  // ①②③ 这个场景的强制作答 / 撞上限后仍未作答 / recall 调用次数分布。
+  console.log(`     ① 强制作答 ${g.forcedAnswer} rep｜② 撞上限后仍未作答 ${g.noAnswerAfterCap} rep（记 UNDECIDABLE、**不算答错**）｜③ recall 次数分布 ${Object.entries(g.recallCallDistribution).map(([k, v]) => `${k}:${v}`).join(" ")}`);
 }
 console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.output} 调用 ${totals.calls}`);
+// ③ 每组的 recall 调用次数分布（0/1/2/3/4/5+）+ ①② 单列计数。
+for (const [grp, d] of Object.entries(summary.recallCallDistributionByGroup ?? {})) {
+  if (d.samples === 0 && d.forcedAnswer === 0 && d.noAnswerAfterCap === 0) continue;
+  console.log(`recall 调用次数分布[${grp}] ${d.buckets}｜样本 ${d.samples}｜① forcedAnswer=${d.forcedAnswer}｜② noAnswerAfterCap=${d.noAnswerAfterCap}｜UNDECIDABLE=${d.undecidable}`);
+}
 
 // 收尾再写一次（把 `incremental` 标为 false；中途已被杀则文件留在最后一份增量现场，行数据不丢）。
 writeResults("final");
