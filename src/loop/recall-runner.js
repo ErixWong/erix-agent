@@ -916,8 +916,26 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
   let toolCallCount = 0;
   let accText = "";
   let accTruncated = false;
-  // 原生 tool calling 会话历史：初轮只给问题，工具结果以 tool_result 块逐轮追加（照 runToolLoop 形状）。
-  const messages = [{ role: "user", content: [{ type: "text", text: `问题：\n${question}` }] }];
+  // 261202-14：**每轮一个全新请求**，不再累积会话历史。
+  //
+  // 为什么改：旧实现把每轮 tool_result 追加进 `messages`，而每轮都把整个 `messages` 重发一次
+  // ⇒ 输入 token 按**平方**增长（读 129k 归档要 ~675k，600k 预算读完之前就耗尽）。
+  // 折叠的滚动（`rollingSummarize`）是「每块只发 {draft, chunk}」⇒ 线性；回忆却把省下的
+  // 成本又花了回去。现在同形：每轮只发
+  //   [问题] + [限长累加器 acc] + [引擎维护的「已试过」清单] + [上一轮工具结果]
+  // 工具调用仍是原生 tool calling（tools 每轮都带），只是 assistant 的 tool_use 不入历史。
+  /** @type {string[]} */
+  const toolLog = [];
+  /** 上一轮工具结果的文本（只有这一轮，不累积）。 */
+  let lastResultText = "";
+  const MAX_TOOL_LOG_LINES = 12;
+  const buildTurnPrompt = () => {
+    const parts = [`问题：\n${question}`];
+    if (accText !== "") parts.push(`【已记录】\n${accText}`);
+    if (toolLog.length > 0) parts.push(`【已试过】\n${toolLog.slice(-MAX_TOOL_LOG_LINES).join("\n")}`);
+    if (lastResultText !== "") parts.push(`【上一轮工具结果】\n${lastResultText}`);
+    return parts.join("\n\n");
+  };
   /** @type {Set<number>} */
   const readRounds = new Set();
 
@@ -950,7 +968,7 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
 
       const { blocks, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
         system: knobs?.scanOnly === true ? RECALL_SCAN_SYSTEM_PROMPT : RECALL_SUBAGENT_SYSTEM_PROMPT,
-        messages,
+        messages: [{ role: "user", content: [{ type: "text", text: buildTurnPrompt() }] }],
         tools: knobs?.scanOnly === true ? RECALL_SCAN_TOOLS : RECALL_SUBAGENT_TOOLS,
       });
       accUsage(callUsage);
@@ -993,7 +1011,6 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
       }
 
       // 有 tool_use ⇒ 把整条 assistant（含 tool_use 块）并入会话，逐个本地执行、结果以 tool_result 块追加，继续下一轮。
-      messages.push({ role: "assistant", content: blocks.map((/** @type {any} */ b) => ({ ...b })) });
       /** @type {any[]} */
       const resultBlocks = [];
       for (const use of uses) {
@@ -1034,7 +1051,20 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         // 未知工具名 ⇒ 以错误 tool_result 回明可用工具，不计数不占额度（会话继续，最终由 maxTurns 兜底）。
         resultBlocks.push(subToolResultBlock(id, `[未知工具 ${JSON.stringify(String(use.name ?? ""))}；只有 grep / slice 可用]`, true));
       }
-      messages.push({ role: "user", content: resultBlocks });
+      // 轮末：只保留**这一轮**的结果文本（限长）；历史压进 toolLog，跨轮靠 acc。
+      const rendered = resultBlocks
+        .map((/** @type {any} */ b) => (typeof b?.content === "string" ? b.content : ""))
+        .filter((/** @type {string} */ t) => t !== "")
+        .join("\n");
+      lastResultText = truncateToTokenBudget(rendered, RECALL_SUBAGENT_ACC_MAX_TOKENS * 2).text;
+      for (const b of resultBlocks) {
+        const t = typeof b?.content === "string" ? b.content : "";
+        const first = t.split("\n")[0] ?? "";
+        if (first !== "") toolLog.push(first.slice(0, 160));
+      }
+      if (toolLog.length > MAX_TOOL_LOG_LINES * 4) {
+        toolLog.splice(0, toolLog.length - MAX_TOOL_LOG_LINES * 4);
+      }
     }
   } catch (error) {
     if (error && /** @type {any} */ (error).code === "recall_timeout") {

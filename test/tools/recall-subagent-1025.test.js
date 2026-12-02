@@ -136,12 +136,12 @@ test("判据1 tool_use 块被引擎执行，且结果以 tool_result 块追加�
   // 请求确实带上了工具声明（原生 tool calling）。
   const toolNames = (state.requests[0].tools ?? []).map((/** @type {any} */ t) => t.name).sort();
   assert.deepEqual(toolNames, ["grep", "slice"], `请求应带 grep/slice 工具：${JSON.stringify(toolNames)}`);
-  // 第二轮请求里必须有一条 user 消息携带 tool_result 块，且它回填的是上一轮 grep 的 id 与命中行身份。
-  const lastUser = lastBlockRole(state.requests[1], "tool_result");
-  assert.ok(lastUser && lastUser.role === "user", "第二轮请求应含带 tool_result 的 user 消息");
-  const tr = lastUser.content.find((/** @type {any} */ b) => b?.type === "tool_result");
-  assert.equal(tr.tool_use_id, "call_1", "tool_result 必须回填对应 tool_use 的 id");
-  assert.ok(tr.content.includes("round_no=2"), `tool_result 内容应含命中行身份：${tr.content}`);
+  // 261202-14：每轮是**全新请求**（不累积会话历史）⇒ 第二轮只有一条 user 文本消息，
+  // 上一轮 grep 的命中以**文本**形式带在里面（不再以 tool_result 块追加）。
+  const second = state.requests[1];
+  assert.equal(second.messages.length, 1, "每轮必须只发一条全新 user 消息（不累积历史）");
+  const text = JSON.stringify(second.messages[0].content);
+  assert.ok(text.includes("round_no=2"), `上一轮命中必须带进下一轮提示：${text.slice(0, 200)}`);
 });
 
 // —— 判据 2：grep 优先——第一次 tool_use 是 grep 而非 slice（引擎执行模型点的工具，不自作主张 slice）——
