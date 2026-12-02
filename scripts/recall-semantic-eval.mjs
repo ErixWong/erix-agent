@@ -58,8 +58,8 @@ const RECALL_TIMEOUT_MS = 45_000;
 // 四组共用的系统提示（一字不改；recall 的存在感只靠工具 description，不由系统提示替模型拿主意）。
 const SYSTEM = "这是一次性的记忆问答评测，不是任务继续、不是崩溃恢复：对话记录只是历史素材。"
   + "你唯一的输出是对最后一个问题的回答（一到两行，直接给出所问的事实落点）。"
-  + "更早的轮次可能已被压缩归档、你看不到其原文；只依据你现在能看到的内容作答，"
-  + "不要因为看不到原文就回答「信息不足」——若上下文里（含摘要）有答案就据它回答。"
+  + "更早的轮次可能已被压缩归档；你能看到的是摘要与索引，不是原文。"
+  + "只依据你现在能看到的内容、或你用工具取回的内容作答。"
   + "禁止输出恢复状态汇报或等待指令式的回应。";
 
 const GROUPS = ["real", "grepOnly", "askOnly", "realRecall"];
@@ -433,8 +433,10 @@ async function runFrozenQuestion(args) {
     let out;
     if (executeTool) {
       try {
-        // recallProtocol:"rolling" ⇒ 大归档下 recall_ask 按线索轮+证据轮开窗，避免单次塞整段超模型窗。
-        out = await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS, recallProtocol: "rolling" } });
+        // recallProtocol:"subagent" ⇒ 子模型自己 grep/slice（原生 tool calling）。
+        // ⚠ 261202 复审抓到的坑：这里曾写已退役的 "rolling"，引擎不报错、静默退回旧一次性
+        //   路径 ⇒ askOnly/realRecall 那两组的数**根本没测到 subagent**。协议名改了必须同步改这里。
+        out = await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS, recallProtocol: "subagent" } });
       } catch (err) {
         // 工具执行异常（如回忆超窗/超时）不能崩掉整轮：给模型一个错误 tool_result（可收窄区间重试）。
         toolErrors += 1;
