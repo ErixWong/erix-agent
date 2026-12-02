@@ -38,7 +38,9 @@
 //
 // ① **`real` 与 `realRecall` 只差 `tools` 一项**，其余逐项相同（`groupRequestConfig()` 是唯一真相源，
 //    启动时逐项打印，见 `printGroupConfigMatrix()`）：
-//   · `maxTokens` 两组都是 `GEN_MAX_TOKENS = 2048`。**取 2048 而不是 1024 的理由**：`full`（全文对照，
+//   · `maxTokens` 两组都是 `GEN_MAX_TOKENS = 8192`（工单 261201-11 从 2048 抬上来：S1 那种 103k token
+//    窗口 + 思考型模型，2048 下强制作答那一发会 `stop=end_turn` 但**可见正文为空**，先排掉输出上限
+//    这个混淆项；抬上限是**两组同步抬**，不破坏单变量）。**取 2048 而不是 1024 的理由**：`full`（全文对照，
 //    必须答对否则场景作废）与两组都要有足够输出余量——1024 时裁判会看到被截成半句的回答，那是
 //    输出上限的失败而不是记忆的失败；答案本身只有一到两行（`SYSTEM` 明写），所以 2048 既不会让
 //    某一组「因为能说更多而答对」，也不会引入长度差。**关键：上一版是 1024/2048 之差，光这一条
@@ -226,6 +228,30 @@ function textOfResponse(response) {
   const blocks = Array.isArray(response?.content) ? response.content : [];
   return blocks.filter((b) => b?.type === "text" && typeof b.text === "string")
     .map((b) => b.text).join("");
+}
+
+// 工单 261201-11：把一发响应的**形状**原样抽出来（不是只抽 text），用来回答「空回答到底是
+// 真没 content、还是 content 里有块但类型不是 `text`（例如 `reasoning`）、还是字段读错了」。
+// 口径：`src/providers/openai.js` 把流式响应拼成 `{ content: [{type:"reasoning"|"text"|"tool_use"}], stopReason, usage }`，
+// 所以 `content` 是**对的字段**；但 `type:"reasoning"` 的块在小循环里**不算答案**。
+function describeResponse(response) {
+  const blocks = Array.isArray(response?.content) ? response.content : [];
+  const blockChars = blocks.map((b) => ({
+    type: String(b?.type ?? "?"),
+    chars: typeof b?.text === "string" ? b.text.length
+      : b?.input !== undefined ? JSON.stringify(b.input).length : 0,
+  }));
+  return {
+    responseKeys: response && typeof response === "object" ? Object.keys(response) : null,
+    contentIsArray: Array.isArray(response?.content),
+    blockCount: blocks.length,
+    blockTypes: blocks.map((b) => String(b?.type ?? "?")),
+    blockChars,
+    textChars: blocks.filter((b) => b?.type === "text").reduce((n, b) => n + String(b?.text ?? "").length, 0),
+    reasoningChars: blocks.filter((b) => b?.type === "reasoning").reduce((n, b) => n + String(b?.text ?? "").length, 0),
+    stopReason: response?.stopReason ?? response?.stop_reason ?? null,
+    usage: response?.usage ?? null,
+  };
 }
 
 // 汇总某 provider 的 log 到 {calls, input, output, ms}（分 kind）。
@@ -869,9 +895,10 @@ const SYSTEM = "这是一次性的记忆问答评测，不是任务继续、不�
 // `description` 里（when-to-use + 入参口径），不需要系统提示替模型拿主意。
 
 // ① **输出上限：所有组同一个值**（旧版 `real`/`full` 1024 vs `realRecall` 2048 ⇒ 不可归因）。
-// 取 2048 的理由见脚本头①：`full` 要稳定答对（输出被截=不是记忆的失败），且答案只一两行，
-// 上限再高也不会让某组「因为能说更多而答对」。
-const GEN_MAX_TOKENS = 2048;
+// 工单 261201-11 抬到 **8192**：S1 是 ~103k token 的窗口、要同时答两个事实＋理由，而该 slot 是
+// 思考型模型（`src/providers/openai.js` 把 `delta.reasoning*` 拼成 `type:"reasoning"` 块，**不占**可见
+// 正文），2048 下正文很容易被思考挤空。两组（包括 full / 消融 / handoff）**同步抬**，仍是单变量。
+const GEN_MAX_TOKENS = 8192;
 // ① `toolContext` **两组同值**（旧版只有 recall 组有）。`recallTimeoutMs` 只被 `recall_ask` 那次
 // **工具执行侧**的回忆调用读（见 `src/tools/recall-ask.js`），不进生成请求的语义 ⇒ 给无工具组
 // 一份不被读的值，代价为零，换来两次 main 请求 body 除 `tools` 外逐字段相同。
@@ -1563,6 +1590,11 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
     // 证据（④）：强制作答那一发到底返了什么块（全是 tool_use / 空内容 / 真没文字），才能把「工具缺陷」
     // 与「模型真没答」分开。
     let forcedAnswerBlockTypes = null;
+    // 工单 261201-11 追问 1：强制作答那一发的**原始响应形状**（keys / content 是否数组 /
+    // 每个块的类型与字数 / stopReason / usage），用来区分「真空 content」 vs 「有块但不是 text」。
+    let forcedAnswerRaw = null;
+    // 追问 2：逐轮证据（第几轮、stopReason、块类型、工具名、text/reasoning 字数）。
+    const roundTrace = [];
     // 工单 261201-11 ④：每次 recall 调用的**逐次证据**（第几轮、pattern/query、返回字数与开头摘要）。
     // 声明在 attempt 循环**外**（return 要用），每次重试清空，保证只留最终那一次尝试的序列。
     const callTrace = [];
@@ -1571,6 +1603,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       answerText = ""; error = null; termination = null; forcedAnswer = false; forcedAnswerStopReason = null;
       if (recall) recall.toolCalls.length = 0;
       callTrace.length = 0;
+      roundTrace.length = 0;
       const msgs = deepCloneJson(frozenMessages);
       let broke = false;
       for (let round = 0; round <= MAX_TOOL_ROUNDS && !broke; round += 1) {
@@ -1587,6 +1620,11 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
         const texts = blocks.filter((b) => b?.type === "text").map((b) => b.text);
         if (texts.length > 0) answerText = texts.join("\n");
         const uses = blocks.filter((b) => b?.type === "tool_use");
+        // 追问 2：每轮都留证据，到底跑了几轮、卡在哪一轮、那一轮到底回了什么。
+        roundTrace.push({
+          round, phase: "tool_round", ...describeResponse(response),
+          tools: uses.map((u) => String(u?.name ?? "?")),
+        });
         if (uses.length === 0) { termination = response?.stopReason ?? "end_turn"; broke = true; break; }
         if (round === MAX_TOOL_ROUNDS) {
           // ① 撞上限**不能直接跳出**（旧行为：`answerText` 留空 ⇒ 裁判判「答案为空 ⇒ 错」，测的是
@@ -1603,6 +1641,10 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
             const ftexts = fblocks.filter((b) => b?.type === "text").map((b) => b.text);
             forcedAnswerStopReason = forced?.stopReason ?? null;
             forcedAnswerBlockTypes = fblocks.map((b) => b?.type ?? "?");
+            forcedAnswerRaw = { phase: "forced_final", ...describeResponse(forced) };
+            roundTrace.push({ round: "forced", ...forcedAnswerRaw, tools: [] });
+            // 原始形状直接进日志（空回答的那一发到底是啥，不能只存 JSON 里等人事后翻）。
+            console.log(`   [loop-trace] 强制作答那一发（tools:[]）：${JSON.stringify(forcedAnswerRaw)}`);
             if (ftexts.length > 0) answerText = ftexts.join("\n");
             if (answerText.trim() !== "") termination = "max_tool_rounds_answered";
             else termination = "max_tool_rounds_no_answer";
@@ -1659,6 +1701,8 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       engineCompacted: false,
       recallCalls: recall ? recallCallsCount(recall.toolCalls) : 0,
       recallCallTrace: deepCloneJson(callTrace),
+      loopRoundTrace: deepCloneJson(roundTrace),
+      forcedAnswerRaw: deepCloneJson(forcedAnswerRaw),
       requestConfig: {
         maxTokens: cfg.maxTokens,
         systemBytes: Buffer.byteLength(cfg.system, "utf8"),
@@ -1976,7 +2020,7 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       // real / realRecall 都判的是**本地小循环**在冻结窗口上的答案（两组同一口径，只差 tools）。
       real: { correct: realJudge.correct, reason: realJudge.reason, votes: realJudge.votes, disagreement: realJudge.disagreement, answer: clip(realAsk.finalText), termination: realAsk.termination, forcedAnswer: realAsk.forcedAnswer === true, noAnswerAfterCap: realAsk.noAnswerAfterCap === true },
       // realRecall = 产品真实配置（**共用 real 的折叠** + recall）；recallCalls = 模型本发调了几次 recall。
-      realRecall: { correct: realRecallJudge.correct, reason: realRecallJudge.reason, votes: realRecallJudge.votes, disagreement: realRecallJudge.disagreement, answer: clip(realRecall.finalText), termination: realRecall.termination, recallCalls: realRecall.recallCalls, recallCallTrace: realRecall.recallCallTrace ?? [], forcedAnswer: realRecall.forcedAnswer === true, forcedAnswerStopReason: realRecall.forcedAnswerStopReason ?? null, forcedAnswerBlockTypes: realRecall.forcedAnswerBlockTypes ?? null, noAnswerAfterCap: realRecall.noAnswerAfterCap === true },
+      realRecall: { correct: realRecallJudge.correct, reason: realRecallJudge.reason, votes: realRecallJudge.votes, disagreement: realRecallJudge.disagreement, answer: clip(realRecall.finalText), termination: realRecall.termination, recallCalls: realRecall.recallCalls, recallCallTrace: realRecall.recallCallTrace ?? [], loopRoundTrace: realRecall.loopRoundTrace ?? [], forcedAnswerRaw: realRecall.forcedAnswerRaw ?? null, forcedAnswer: realRecall.forcedAnswer === true, forcedAnswerStopReason: realRecall.forcedAnswerStopReason ?? null, forcedAnswerBlockTypes: realRecall.forcedAnswerBlockTypes ?? null, noAnswerAfterCap: realRecall.noAnswerAfterCap === true },
       handoff: handoff ? { correct: handoffJudge?.correct ?? null, reason: handoffJudge?.reason ?? "", answer: clip(handoff.finalText), termination: handoff.termination } : undefined,
       handoffRecall: handoffRecall ? { correct: handoffRecallJudge?.correct ?? null, reason: handoffRecallJudge?.reason ?? "", answer: clip(handoffRecall.finalText), termination: handoffRecall.termination, recallCalls: handoffRecall.recallCalls } : undefined,
     },
