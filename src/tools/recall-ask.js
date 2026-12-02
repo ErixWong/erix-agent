@@ -24,7 +24,7 @@
 // `executeTool(request)` 收到的 `request.context.recallProvider` 读端口——run 作用域的东西**每次调用**经
 // context 显式取，不反向 import orchestrator。
 
-import { recallOnce, recallClueOnce, buildEvidenceForPointers, estimateTokens, RECALL_CLUE_SYSTEM_PROMPT, RECALL_MAX_TOKENS } from "../loop/recall-runner.js";
+import { recallOnce, buildEvidenceForPointers, runRecallSubagent } from "../loop/recall-runner.js";
 import { collectRoundMessagesInRange } from "./recall.js";
 
 /** 端口缺失时的统一不可用话术（含「不可用」「未提供」，与 recall-runner 同口径）。 */
@@ -36,17 +36,14 @@ function isPositiveInt(v) {
 }
 
 /**
- * issue #1025：滚动读取（线索轮 + 证据轮）七个宿主旋钮的缺省。
+ * issue #261202-08：subagent + grep 子循环的三个宿主旋钮缺省。
  * 只有省略才退这里；`null` / `"4096"` / `0` 都是给错，装配期由 `validateContextRecallKnobs` 拦并点名键名。
  */
-const DEFAULT_ROLLING_KNOBS = {
-  recallClueBudgetTokens: 32768,
-  maxClueChars: 120,
-  recallWindowTokens: 8192,
-  maxEvidenceRounds: 4,
-  maxWindowsPerRound: 4,
-  maxEvidenceRefs: 5,
-  // recallTimeoutMs 无缺省（省略 ⇒ 单发不带超时，由 provider 决定）。
+const DEFAULT_SUBAGENT_KNOBS = {
+  recallSubagentMaxToolCalls: 6,
+  recallSubagentBudgetTokens: 32000,
+  recallSliceTokens: 15000,
+  // recallTimeoutMs 无缺省（省略 ⇒ 每次子调用不带超时，由 provider 决定）。
 };
 
 /** 正安全整数旋钮取值：只有省略 / 非正整数才退默认（装配期已拦给错值，这里是运行时兵底）。 */
@@ -156,10 +153,10 @@ export function createRecallAskTool(options = {}) {
       text: s.text,
     }));
 
-    // 3b) issue #1025：滚动读取（线索轮 + 证据轮）。**缺省仍走 pointers 旧路径**（逐字不变）；
-    //     只有宿主在工具上下文里传 `recallProtocol: "rolling"` 才走滚动。模型改不了这个（不在 inputSchema）。
-    if (context?.recallProtocol === "rolling") {
-      return await runRollingRecall({ question, folds, context, provider, recordEvidence });
+    // 3b) issue #261202-08：subagent + grep 子循环（grep 主路 / slice 兑底）。**缺省仍走 pointers 旧路径**（逐字不变）；
+    //     只有宿主在工具上下文里传 `recallProtocol: "subagent"` 才走子循环。模型改不了这个（不在 inputSchema）。
+    if (context?.recallProtocol === "subagent") {
+      return await runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence });
     }
 
     // 4) 单发回忆调用：端口、用量、abort、超时全部**每次调用**经 deps 传入（缺省走安全默认）。
@@ -273,269 +270,67 @@ export function createRecallAskTool(options = {}) {
 }
 
 /**
- * issue #1025：`recall_ask` 的滚动读取编排（线索轮 + 证据轮）。由 `recallAsk` 在
- * `context.recallProtocol === "rolling"` 时调用。全部调用经 `recall-runner` 的单发单元
- * （线索 `recallClueOnce` / 证据 `recallOnce(protocol:"rolling")`），引擎只做结构断言与 sha256 重算。
- *
- * 终止 reason 互斥，按优先级取第一个命中（oversized_round / clue_budget_exceeded 在**发任何调用之前**判）：
- *   1. parse_failed  2. oversized_round  3. clue_budget_exceeded  4. rounds_exhausted  5. no_next_windows
- *
+ * issue #261202-08：`recall_ask` 的 subagent + grep 子循环信封。由 `recallAsk` 在
+ * `context.recallProtocol === "subagent"` 时调用；检索 / 预算 / 累加器 / refs 验签全在 `runRecallSubagent`
+ * （`recall-runner.js`），本函数只做三件事：① 从 context 取三个旋钮（只有省略才退默认）；
+ * ② 把结果对象组装成信封 JSON；③ found 时把验过的 ref 经 `recordEvidence` 落账。正文不回主上下文。
  * @param {{ question: string, folds: Array<{round_no:number,row_key:string,msg_seq:number,text:string}>, context: any, provider: any, recordEvidence?: (entry: any) => void }} args
  * @returns {Promise<string>}
  */
-async function runRollingRecall({ question, folds, context, provider, recordEvidence }) {
+async function runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence }) {
   const knobs = {
-    recallClueBudgetTokens: posKnob(context?.recallClueBudgetTokens, DEFAULT_ROLLING_KNOBS.recallClueBudgetTokens),
-    maxClueChars: posKnob(context?.maxClueChars, DEFAULT_ROLLING_KNOBS.maxClueChars),
-    recallWindowTokens: posKnob(context?.recallWindowTokens, DEFAULT_ROLLING_KNOBS.recallWindowTokens),
-    maxEvidenceRounds: posKnob(context?.maxEvidenceRounds, DEFAULT_ROLLING_KNOBS.maxEvidenceRounds),
-    maxWindowsPerRound: posKnob(context?.maxWindowsPerRound, DEFAULT_ROLLING_KNOBS.maxWindowsPerRound),
-    maxEvidenceRefs: posKnob(context?.maxEvidenceRefs, DEFAULT_ROLLING_KNOBS.maxEvidenceRefs),
-    recallTimeoutMs: Number.isSafeInteger(context?.recallTimeoutMs) && context.recallTimeoutMs > 0 ? context.recallTimeoutMs : undefined,
+    maxToolCalls: posKnob(context?.recallSubagentMaxToolCalls, DEFAULT_SUBAGENT_KNOBS.recallSubagentMaxToolCalls),
+    budgetTokens: posKnob(context?.recallSubagentBudgetTokens, DEFAULT_SUBAGENT_KNOBS.recallSubagentBudgetTokens),
+    sliceTokens: posKnob(context?.recallSliceTokens, DEFAULT_SUBAGENT_KNOBS.recallSliceTokens),
   };
-
-  const start = Date.now();
-  const maxCalls = 1 + knobs.maxEvidenceRounds;
-  const perCallBudget = knobs.recallTimeoutMs !== undefined ? maxCalls * knobs.recallTimeoutMs : null;
-  const runDeadline = Number.isFinite(context?.runDeadlineAt) ? context.runDeadlineAt : null;
-  const deadlineCands = [];
-  if (runDeadline !== null) deadlineCands.push(runDeadline);
-  if (perCallBudget !== null) deadlineCands.push(start + perCallBudget);
-  const deadline = deadlineCands.length > 0 ? Math.min(...deadlineCands) : null;
-  /** 绝对 deadline 减去已用时间：每次调用现算，第二次必 < 第一次。 */
-  const timeoutForCall = () => (deadline === null ? undefined : Math.max(0, deadline - Date.now()));
-
-  const addUsage = typeof context?.addUsage === "function" ? context.addUsage : NOOP_ADD_USAGE;
-  const awaitWithAbort = typeof context?.awaitWithAbort === "function" ? context.awaitWithAbort : PASS_THROUGH_AWAIT;
-  const rollingDeps = (/** @type {number | undefined} */ timeoutMs) => ({
+  const deps = {
     recallProviderPort: provider,
-    addUsage,
-    awaitWithAbort,
+    addUsage: typeof context?.addUsage === "function" ? context.addUsage : NOOP_ADD_USAGE,
+    awaitWithAbort: typeof context?.awaitWithAbort === "function" ? context.awaitWithAbort : PASS_THROUGH_AWAIT,
     signal: context?.signal,
-    timeoutMs,
-  });
-
-  // 用量：失败调用拿不到 usage ⇒ 记 null + usageIncomplete:true，不许记 0。
-  const usage = { sumIn: 0, sumOut: 0, incomplete: false };
-  const accUsage = (/** @type {any} */ u) => {
-    if (u === undefined || u === null) { usage.incomplete = true; return; }
-    if (Number.isFinite(u.input_tokens)) usage.sumIn += u.input_tokens; else usage.incomplete = true;
-    if (Number.isFinite(u.output_tokens)) usage.sumOut += u.output_tokens; else usage.incomplete = true;
+    timeoutMs: Number.isFinite(context?.recallTimeoutMs) ? context.recallTimeoutMs : undefined,
   };
-  const usageView = () => (usage.incomplete
-    ? { inputTokens: null, outputTokens: null, usageIncomplete: true }
-    : { inputTokens: usage.sumIn, outputTokens: usage.sumOut, usageIncomplete: false });
+  const res = await runRecallSubagent(deps, { question, folds, knobs });
+  if (res.available === false) {
+    return buildSubEnvelope({
+      status: "unavailable", reason: res.reason, answer: "", answerUnbacked: true, uncertain: true,
+      nextStep: res.reason, verifiedRefs: [], pointerRejections: [], refsDropped: 0,
+      grepCalls: 0, sliceCalls: 0, recallCalls: 0, inputTokens: null, outputTokens: null,
+      usageIncomplete: true, accTruncated: false, elapsedMs: 0,
+    });
+  }
+  if (res.status === "found" && recordEvidence !== undefined) {
+    for (const r of res.verifiedRefs) recordEvidence(r);
+  }
+  return buildSubEnvelope(res);
+}
 
-  const callTimeoutBudgets = [];
-  let clueCalls = 0;
-  let evidenceCalls = 0;
-  const elapsedMs = () => Date.now() - start;
-
-  /**
-   * 统一的滚动信封：`status` 封闭枚举 found | insufficient | timeout | invalid | unavailable；
-   * `insufficient` 必带 `reason`。用量字段全部如实带出（失败 ⇒ null + usageIncomplete）。
-   * @param {any} o
-   * @returns {string}
-   */
-  const buildEnvelope = (o) => JSON.stringify({
+/**
+ * subagent 信封序列化。字段顺序固定；`evidenceRefs` 是对外契约名（内部叫 `verifiedRefs`）。
+ * `status` 封闭枚举 found | insufficient | timeout | invalid | unavailable；insufficient 必带 reason。
+ * 用量全如实带出：失败调用拿不到 usage ⇒ inputTokens/outputTokens = null + usageIncomplete:true。
+ * @param {any} o
+ * @returns {string}
+ */
+function buildSubEnvelope(o) {
+  return JSON.stringify({
     status: o.status,
     ...(o.reason !== undefined ? { reason: o.reason } : {}),
     answer: o.answer,
     answerUnbacked: o.answerUnbacked,
     uncertain: o.uncertain,
     nextStep: o.nextStep,
-    evidenceRefs: o.evidenceRefs,
-    evidenceCount: o.evidenceCount,
+    evidenceRefs: o.verifiedRefs,
+    evidenceCount: (o.verifiedRefs ?? []).length,
     pointerRejections: o.pointerRejections ?? [],
-    recallCalls: clueCalls + evidenceCalls,
-    clueCalls,
-    evidenceCalls,
-    inputTokens: o.usage.inputTokens,
-    outputTokens: o.usage.outputTokens,
-    elapsedMs: elapsedMs(),
-    refsDropped: o.refsDropped,
-    usageIncomplete: o.usage.usageIncomplete,
-    callTimeoutBudgets,
+    recallCalls: o.recallCalls ?? ((o.grepCalls ?? 0) + (o.sliceCalls ?? 0)),
+    grepCalls: o.grepCalls ?? 0,
+    sliceCalls: o.sliceCalls ?? 0,
+    inputTokens: o.inputTokens,
+    outputTokens: o.outputTokens,
+    elapsedMs: o.elapsedMs,
+    refsDropped: o.refsDropped ?? 0,
+    usageIncomplete: o.usageIncomplete,
+    accTruncated: o.accTruncated ?? false,
   });
-
-  const insufficient = (reason, nextStep, rejects = []) => buildEnvelope({
-    status: "insufficient", reason, answer: "", answerUnbacked: true, uncertain: true,
-    nextStep, evidenceRefs: [], evidenceCount: 0, pointerRejections: rejects, refsDropped: 0, usage: usageView(),
-  });
-  const unavailableEnv = (reason) => buildEnvelope({
-    status: "unavailable", reason, answer: "", answerUnbacked: true, uncertain: true,
-    nextStep: reason, evidenceRefs: [], evidenceCount: 0, pointerRejections: [], refsDropped: 0, usage: usageView(),
-  });
-
-  // ---- 切窗（纯代码，零调用）：按轮累加到接近 recallWindowTokens 封窗，一轮绝不切两半 ----
-  /** @type {Map<number, Array<{round_no:number,row_key:string,msg_seq:number,text:string}>>} */
-  const roundMap = new Map();
-  for (const f of folds) {
-    if (!roundMap.has(f.round_no)) roundMap.set(f.round_no, []);
-    /** @type {any} */ (roundMap.get(f.round_no)).push(f);
-  }
-  const roundNos = [...roundMap.keys()].sort((a, b) => a - b);
-  const roundTextOf = (/** @type {number} */ r) => roundMap.get(r).map((f) => f.text).join("\n\n---\n\n");
-  // oversized_round 在切窗阶段就判（最先、且在任何调用之前）。
-  const roundTokens = new Map();
-  for (const r of roundNos) {
-    const t = estimateTokens(roundTextOf(r));
-    roundTokens.set(r, t);
-    if (t > knobs.recallWindowTokens) {
-      return insufficient("oversized_round",
-        `区间内第 ${r} 轮正文约 ${t} token 超过单窗上限 ${knobs.recallWindowTokens} token，本工具不分片；可把该轮拆成更小轮区间或用 recall_read({round}) 直接读。`);
-    }
-  }
-  /** @type {Array<{window_index:number, round_from:number, round_to:number, tokens:number, rounds:number[], folds:any[]}>} */
-  const windows = [];
-  let cur = { window_index: 0, rounds: [], folds: [], tokens: 0 };
-  for (const r of roundNos) {
-    const rt = roundTokens.get(r) ?? 0;
-    if (cur.rounds.length > 0 && cur.tokens + rt > knobs.recallWindowTokens) {
-      windows.push(cur);
-      cur = { window_index: windows.length, rounds: [], folds: [], tokens: 0 };
-    }
-    cur.rounds.push(r);
-    for (const f of roundMap.get(r)) cur.folds.push(f);
-    cur.tokens += rt;
-  }
-  if (cur.rounds.length > 0) windows.push(cur);
-  windows.forEach((w, i) => {
-    w.window_index = i;
-    w.round_from = w.rounds[0];
-    w.round_to = w.rounds[w.rounds.length - 1];
-  });
-
-  // ---- 线索轮：恰好 1 次调用；完整 prompt 估算超预算 ⇒ maxClueChars 逐档缩；仍超 ⇒ 0 调用 ----
-  const buildClueUserText = (/** @type {number} */ maxChars) => {
-    let body = "";
-    for (const w of windows) {
-      body += `[窗 ${w.window_index} round ${w.round_from}-${w.round_to} tokens=${w.tokens}]\n`;
-      for (const r of w.rounds) {
-        const first = roundMap.get(r)[0]?.text ?? "";
-        body += `round ${r}: ${first.split("\n")[0].slice(0, maxChars)}\n`;
-      }
-    }
-    return `问题：\n${question}\n\n以下是每个窗的窗头与每轮首行的开头片段（不是全文）：\n${body}`;
-  };
-  const LADDER = [120, 80, 60, 40, 20];
-  const candidates = [knobs.maxClueChars, ...LADDER.filter((v) => v < knobs.maxClueChars)];
-  let clueUserText = null;
-  for (const mc of candidates) {
-    const ut = buildClueUserText(mc);
-    const est = estimateTokens(RECALL_CLUE_SYSTEM_PROMPT) + estimateTokens(ut) + RECALL_MAX_TOKENS;
-    if (est <= knobs.recallClueBudgetTokens) { clueUserText = ut; break; }
-  }
-  if (clueUserText === null) {
-    return insufficient("clue_budget_exceeded",
-      `区间过大，线索轮一次装不下（缩到 ${LADDER[LADDER.length - 1]} 字符仍超 ${knobs.recallClueBudgetTokens} token 预算）；请缩小 fromRound/toRound。`);
-  }
-
-  const readWindows = new Set();
-  const pointerRejections = [];
-
-  try {
-    const clueTimeout = timeoutForCall();
-    callTimeoutBudgets.push(clueTimeout ?? null);
-    const clueRes = await recallClueOnce(rollingDeps(clueTimeout), { question, clueText: clueUserText });
-    clueCalls += 1;
-    if (clueRes.available === false) return unavailableEnv(typeof clueRes.reason === "string" ? clueRes.reason : UNAVAILABLE_REASON);
-    accUsage(clueRes.usage);
-    // 线索轮解析失败 ⇒ 没有任何结构可用 ⇒ parse_failed（此时证据轮尚未跑，它就是最后一轮）。
-    if (clueRes.decision === null) {
-      return insufficient("parse_failed",
-        "线索轮回忆调用未能产出可解析的结构，引擎未采用其中任何文本（线索文本从不作为证据）；可缩小轮区间重试，或用 recall_read({pattern}) 自行检索。");
-    }
-    /** @type {number[]} */
-    let pending = [...new Set(clueRes.decision.likelyWindows.filter((wi) => Number.isInteger(wi) && windows[wi] !== undefined))];
-    if (pending.length === 0) {
-      return insufficient("no_next_windows", "线索轮未给出下一步窗口（likelyWindows 为空），引擎已停止；可缩小 fromRound/toRound 或用 recall_read({pattern}) 检索。");
-    }
-
-    // ---- 证据轮：≤ maxEvidenceRounds；每轮 ≤ maxWindowsPerRound 窗的全文 ----
-    let found = false;
-    let foundAnswer = "";
-    /** @type {any[]} */
-    const verifiedRefs = []; // 累加期间不裁剪；最终返回才裁到 maxEvidenceRefs。
-    let lastParseFailed = false;
-    let roundsUsed = 0;
-
-    for (let roundNo = 0; roundNo < knobs.maxEvidenceRounds; roundNo += 1) {
-      if (pending.length === 0) break; // 上一轮已判无下一步（reason 由下方优先级定）
-      const chosen = pending.slice(0, knobs.maxWindowsPerRound);
-      /** @type {any[]} */
-      const roundFolds = [];
-      for (const wi of chosen) {
-        for (const f of windows[wi].folds) roundFolds.push(f);
-        readWindows.add(wi);
-      }
-      const t = timeoutForCall();
-      callTimeoutBudgets.push(t ?? null);
-      const res = await recallOnce(rollingDeps(t), { question, folds: roundFolds, protocol: "rolling" });
-      evidenceCalls += 1;
-      if (res.available === false) return unavailableEnv(typeof res.reason === "string" ? res.reason : UNAVAILABLE_REASON);
-      accUsage(res.usage);
-      roundsUsed += 1;
-      const decision = res.decision;
-      if (decision === null) { lastParseFailed = true; break; } // 严格解析失败：本轮无结构可用
-
-      // 引擎只做结构断言：refs 必须在**本轮读到的窗原文**上重算 sha256 命中（复用 buildEvidenceForPointers 口径）。
-      const { refs: kept, rejected } = buildEvidenceForPointers(decision.refs, res.linesWithBody);
-      for (const rj of rejected) pointerRejections.push(rj);
-      for (const k of kept) verifiedRefs.push(k);
-
-      let sufficient = decision.sufficient === true;
-      // sufficient:true 但 answer 空 ⇒ 视为 false
-      if (sufficient && (typeof decision.answer !== "string" || decision.answer.length === 0)) sufficient = false;
-      // sufficient:true 但 refs 空（含全部被 sha256 丢弃）⇒ 视为 false，answerUnbacked
-      if (sufficient && kept.length === 0) sufficient = false;
-      // refs 全被丢 ⇒ 强制 false（kept 为空即覆盖）
-
-      if (sufficient) { found = true; foundAnswer = decision.answer; break; }
-
-      lastParseFailed = false;
-      const nextW = [...new Set(decision.nextWindows.filter((wi) => Number.isInteger(wi) && windows[wi] !== undefined))];
-      if (nextW.length === 0) break; // 报 false 但没给 nextWindows ⇒ 停（reason 由优先级定）
-      pending = nextW;
-    }
-
-    if (found) {
-      if (recordEvidence !== undefined) for (const r of verifiedRefs) recordEvidence(r);
-      verifiedRefs.sort((a, b) => b.round_no - a.round_no || a.charRange[0] - b.charRange[0] || a.msg_seq - b.msg_seq);
-      const trimmed = verifiedRefs.slice(0, knobs.maxEvidenceRefs);
-      const refsDropped = verifiedRefs.length - trimmed.length;
-      const nextStep = "found 只表示引擎给出了答案，**不表示答案正确**；answerUnbacked=false 只表示至少一条 ref 可逐字回账本，**不表示 ref 支持该结论**；引擎不做语义校验。可核对入口：recall_read({evidenceRef}) 逐字回账本、recall_read({pattern}) 检索。"
-        + (refsDropped > 0 ? ` 更早的 ref 已按排序裁掉 ${refsDropped} 条，可用 recall_read({pattern}) 自行回查。` : "");
-      return buildEnvelope({
-        status: "found", answer: foundAnswer, answerUnbacked: false, uncertain: false, nextStep,
-        evidenceRefs: trimmed, evidenceCount: verifiedRefs.length, pointerRejections, refsDropped, usage: usageView(),
-      });
-    }
-
-    // 终止 reason 互斥，按优先级：parse_failed > rounds_exhausted > no_next_windows（oversized/clue_budget 已在前面 return）。
-    let reason;
-    let nextStep;
-    if (lastParseFailed) {
-      reason = "parse_failed";
-      nextStep = "最后一轮回忆调用未能产出可解析的结构，引擎未采用其中任何文本；可缩小轮区间重试，或用 recall_read({pattern}) 自行检索。";
-    } else if (roundsUsed >= knobs.maxEvidenceRounds) {
-      reason = "rounds_exhausted";
-      nextStep = `已用满 ${roundsUsed} 轮证据读取仍未判定充分；已读窗号：${[...readWindows].sort((a, b) => a - b).join("、") || "无"}；可缩小区间重试。`;
-    } else {
-      reason = "no_next_windows";
-      nextStep = `模型未给出下一步窗口，引擎已停止；已读窗号：${[...readWindows].sort((a, b) => a - b).join("、") || "无"}。`;
-    }
-    return insufficient(reason, nextStep, pointerRejections);
-  } catch (error) {
-    if (error && /** @type {any} */ (error).code === "recall_timeout") {
-      usage.incomplete = true; // 超时那次拿不到 usage ⇒ 不许记 0
-      return buildEnvelope({
-        status: "timeout", reason: "recall_timeout", answer: "", answerUnbacked: true, uncertain: true,
-        nextStep: "回忆端口超时（recall_timeout）：滚动 deadline 或单发超时到；已读窗号："
-          + `${[...readWindows].sort((a, b) => a - b).join("、") || "无"}。可缩小轮区间或提高 recallTimeoutMs 后重试。`,
-        evidenceRefs: [], evidenceCount: 0, pointerRejections, refsDropped: 0, usage: usageView(),
-      });
-    }
-    throw error;
-  }
 }

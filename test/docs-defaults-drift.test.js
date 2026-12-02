@@ -72,8 +72,8 @@ test("final guard timeout defaults 30s", () => {
   assert.match(ORCH, /finalGuardTimeoutMs = 30_000,/); // 真值：finalGuardTimeoutMs（orchestrator.js:871，单位：毫秒 = 30s）
 });
 
-// issue #1025：`recall_ask` 滚动读取的七个旋钮默认值——文档 EN/CN 原句 + 代码真值必须相等。
-test("recall rolling knobs defaults (issue #1025)", () => {
+// issue #261202-08：`recall_ask` subagent + grep 子循环的四个旋钮默认值——文档 EN/CN 原句 + 代码真值必须相等。
+test("recall subagent knobs defaults (issue #261202-08)", () => {
   const RA = codeOnly(read("src/tools/recall-ask.js"));
   const RR = codeOnly(read("src/loop/recall-runner.js"));
   const rowCell = (doc, keyToken, cell) => {
@@ -81,14 +81,11 @@ test("recall rolling knobs defaults (issue #1025)", () => {
     assert.ok(line, `doc table line for ${keyToken} missing`);
     assert.ok(line.includes(cell), `default cell ${cell} missing for ${keyToken}`);
   };
-  // 六个正整数旋钮
+  // 三个正整数旋钮
   const num = [
-    ["config.folding.context.recallClueBudgetTokens", 32768, "recallClueBudgetTokens: 32768,"],
-    ["config.folding.context.maxClueChars", 120, "maxClueChars: 120,"],
-    ["config.folding.context.recallWindowTokens", 8192, "recallWindowTokens: 8192,"],
-    ["config.folding.context.maxEvidenceRounds", 4, "maxEvidenceRounds: 4,"],
-    ["config.folding.context.maxWindowsPerRound", 4, "maxWindowsPerRound: 4,"],
-    ["config.folding.context.maxEvidenceRefs", 5, "maxEvidenceRefs: 5,"],
+    ["config.folding.context.recallSubagentMaxToolCalls", 6, "recallSubagentMaxToolCalls: 6,"],
+    ["config.folding.context.recallSubagentBudgetTokens", 32000, "recallSubagentBudgetTokens: 32000,"],
+    ["config.folding.context.recallSliceTokens", 15000, "recallSliceTokens: 15000,"],
   ];
   for (const [key, value, codePat] of num) {
     const cell = `| \`${value}\` |`;

@@ -107,29 +107,25 @@ export const RECALL_SYSTEM_PROMPT =
   + DISCIPLINE_TEXT;
 
 /**
- * issue #1025（滚动读取·证据轮）：证据轮的 system 提示词。与旧协议的区别只有一处——输出的**结构**
- * 换成 `{sufficient, answer, refs, nextWindows}`：模型必须自评「读完这些窗够不够」（`sufficient`），
- * 不够就点名还要读哪些窗（`nextWindows`，窗号即线索轮/上一轮给过的 `window_index`）。
- * 纪律与指针口径**逐字沿用** `DISCIPLINE_TEXT`：`refs` 就是旧协议的指针形状（`{round, row_key, msg_seq, charRange}`），
- * 引擎照旧用 `buildEvidenceForPointers` 在**本轮读到的窗原文**上重算 sha256 命中——不命中即作废。
+ * issue #1025 / 261202-08（subagent + grep）：子循环的 system 提示词。**grep 是主路，slice 是兜底**——
+ * 子模型先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）grep，命中才读命中附近原文；
+ * 实在没抓手（grep 全 `no_match`）才退到 slice 顺序读块。每轮只输出一个 JSON 对象：
+ *   工具调用：`{tool:"grep", pattern, acc}` 或 `{tool:"slice", fromRound, toRound, acc}`；
+ *   终态：`{done:true, sufficient, answer, refs:[{round, row_key, msg_seq, charRange:[start,end]}], acc}`。
+ * `acc` 是跨轮携带的「已找到 / 还缺什么」笔记（引擎会限长）。
+ * 纪律与指针口径**逐字沿用** `DISCIPLINE_TEXT`：`refs` 就是旧协议的指针形状，引擎在**原文**上重算
+ * sha256 命中——不命中即作废；**只能引用本轮真的读过（grep 命中或 slice 读到）的轮**。
  */
-export const RECALL_ROLLING_SYSTEM_PROMPT =
-  "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON："
-  + "{sufficient, answer, refs:[{round, row_key, msg_seq, charRange:[start,end]}], nextWindows:[整数窗号]}。"
-  + "sufficient=true 表示这些窗已足以回答且每条答案都有窗内证据；不足以回答时 sufficient=false 并在 nextWindows 里点名还要读哪些窗（给不出就留空数组）；"
-  + "answer 只在 sufficient=true 时给结论，否则留空串。"
+export const RECALL_SUBAGENT_SYSTEM_PROMPT =
+  "你是回忆子代理，只能在引擎给你的工具结果里找证据，不得凭记忆编造。你有两个工具，**grep 是主路，slice 是兜底**："
+  + "先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）`grep`；命中就只读命中附近原文判够不够；"
+  + "不够就换 pattern 再 `grep`；实在没抓手（grep 全部 `no_match`）才退到 `slice` 顺序读块。"
+  + "每轮**只输出一个 JSON 对象**，可以是工具调用："
+  + '{tool:"grep", pattern:"...", acc:"已找到/还缺什么"} 或 {tool:"slice", fromRound:整数, toRound:整数, acc:"..."}；'
+  + "也可以是终态：{done:true, sufficient:true|false, answer:\"...\", refs:[{round, row_key, msg_seq, charRange:[start,end]}], acc:\"...\"}。"
+  + "sufficient=true 才给 answer；refs 只能引用你**本轮真的读过**的行（grep 命中或 slice 读到），charRange 照抄工具给你的标签。"
+  + "判定够了且每条答案都有可回验证据就立即停，不要再读。"
   + DISCIPLINE_TEXT;
-
-/**
- * issue #1025（滚动读取·线索轮）：线索轮的 system 提示词。这一轮**不给全文**，只给每窗的窗头 +
- * 每轮首行的前若干字符（线索），让模型据此判断「答案大概落在哪几窗」——所以它只输出
- * `{clues, likelyWindows}`：**绝不给答案**，线索文本本身永远不能变成 ref（ref 只在证据轮由指针生成）。
- */
-export const RECALL_CLUE_SYSTEM_PROMPT =
-  "你是回忆检索的线索预判器：下面只是每个窗的窗头与每轮首行的开头片段（不是全文），不要据此下结论、不要给答案。"
-  + "只输出 JSON：{clues, likelyWindows:[整数窗号]}——likelyWindows 是你认为最可能藏着答案的窗号（照抄窗头里的 window_index，"
-  + "给不出就留空数组）；clues 是你据片段对答案落点的简短描述（不得当作证据）。"
-
 /** 段间分隔符（计入预算，旧版手抄的「约 2 tokens」改成按同一口径实算）。 */
 const SEGMENT_SEPARATOR = "\n\n---\n\n";
 
@@ -485,63 +481,6 @@ export function parseRecallDecision(rawText) {
 }
 
 /**
- * issue #1025（滚动读取·证据轮）：严格解析 `{sufficient, answer, refs, nextWindows}`。
- *
- * 与共享的 `parseRecallDecision` 的**关键区别**（issue #1025 修正 6）：这里**绝不**把原文当答案。
- * 只要 JSON 解析失败 / 缺字段 / 类型错 ⇒ 一律返回 `null`（由调用方按 `parse_failed` 处理）。
- * 但“JSON 合法但结构不合格”（例如 `sufficient:true` 却没 `refs`）**不算**解析失败——那是引擎
- * 的**结构断言**（视为 sufficient=false），所以本函数只校字段**存在且类型对**，不校语义。
- *
- * @param {string} rawText
- * @returns {{ sufficient: boolean, answer: string, refs: any[], nextWindows: number[] } | null}
- */
-export function parseRollingDecision(rawText) {
-  /** @type {any} */
-  let parsed = null;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if (typeof parsed.sufficient !== "boolean") return null;
-  if (typeof parsed.answer !== "string") return null;
-  if (!Array.isArray(parsed.refs)) return null;
-  if (!Array.isArray(parsed.nextWindows)) return null;
-  // nextWindows 只收整数窗号（非整数的元素丢掉，不影响合法性：窗号越界由调用方处理）。
-  const nextWindows = parsed.nextWindows.filter((/** @type {any} */ w) => Number.isInteger(w));
-  return {
-    sufficient: parsed.sufficient,
-    answer: parsed.answer,
-    refs: parsed.refs,
-    nextWindows,
-  };
-}
-
-/**
- * issue #1025（滚动读取·线索轮）：严格解析 `{clues, likelyWindows}`。同样**严格**：解析失败 /
- * 缺字段 / `likelyWindows` 不是数组 ⇒ `null`。`clues` 允许字符串或字符串数组（都不得当作证据）。
- *
- * @param {string} rawText
- * @returns {{ clues: string, likelyWindows: number[] } | null}
- */
-export function parseClueDecision(rawText) {
-  /** @type {any} */
-  let parsed = null;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  if (!Array.isArray(parsed.likelyWindows)) return null;
-  if (typeof parsed.clues !== "string" && !Array.isArray(parsed.clues)) return null;
-  const clues = Array.isArray(parsed.clues) ? parsed.clues.filter((/** @type {any} */ c) => typeof c === "string").join("\n") : parsed.clues;
-  const likelyWindows = parsed.likelyWindows.filter((/** @type {any} */ w) => Number.isInteger(w));
-  return { clues, likelyWindows };
-}
-
-/**
  * run 作用域依赖（全部在调用点读，同 judge）。
  * @param {{
  *   recallProviderPort: any,
@@ -563,11 +502,8 @@ export async function recallOnce(deps, { question, folds, protocol = "pointers" 
     return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
   }
 
-  // issue #1025（滚动读取）：证据轮协议走独立分支（严格解析、只指不说、把本轮窗原文交回调用方验 sha256）。
-  // pointers（缺省）路径**逐字不变**；rolling 是新增的第二条路径，二者共用下面的单发调用体。
-  if (protocol === "rolling") {
-    return recallOnceRolling(deps, { question, folds });
-  }
+  // issue #261202-08：单发指针协议是本函数的**唯一/缺省**路径（逐字不变）；
+  // 子循环（subagent + grep）不再走这里，改由 `runRecallSubagent` 承接（见 recall-ask.js 的 protocol 分发）。
 
   const built = buildRecallRequest(question, folds, { contextWindowTokens });
   const { text, lines, dropped } = built;
@@ -690,57 +626,324 @@ async function runRecallProviderCall(evaluator, deps, { system, text }) {
 }
 
 /**
- * issue #1025（证据轮）：单发证据调用。与 pointers 路径同一调用体，只换 system 提示为
- * `{sufficient, answer, refs, nextWindows}` 并走严格解析 `parseRollingDecision`。本函数**不做**
- * 任何结构断言 / sha256 重算——那些是调用方（recall-ask）的职责；本函数只把**本轮读到的窗原文**
- * （`linesWithBody`）连同解析结果交回去。`contextWindowTokens` 交回 undefined：窗已由 recall-ask
- * 按 `recallWindowTokens` 切好，这里不二次截断。
- *
- * @param {any} deps
- * @param {{ question: string, folds: any[] }} input
- * @returns {Promise<any>}
+ * issue #261202-08（subagent + grep）：跨轮累加器「已找到 / 还缺什么」的 token 硬上限。
+ * 引擎把 `acc` 截到这份预算内，超了就记 `accTruncated:true`。
  */
-async function recallOnceRolling(deps, { question, folds }) {
-  const evaluator = deps.recallProviderPort;
-  if (evaluator === undefined || evaluator === null) {
-    return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
-  }
-  const built = buildRecallRequest(question, folds, { contextWindowTokens: undefined });
-  const { raw, usage, effectiveTimeoutMs } = await runRecallProviderCall(evaluator, deps, {
-    system: RECALL_ROLLING_SYSTEM_PROMPT,
-    text: built.text,
-  });
-  const decision = parseRollingDecision(raw);
-  return {
-    available: true,
-    protocol: "rolling",
-    // decision === null ⇒ 本轮解析不出合法结构（由调用方按优先级判 parse_failed）。
-    decision,
-    raw,
-    usage,
-    effectiveTimeoutMs,
-    // 本轮读到的窗原文（含 body）：调用方据此对 decision.refs 跑 buildEvidenceForPointers 重算 sha256。
-    linesWithBody: built.lines,
+export const RECALL_SUBAGENT_ACC_MAX_TOKENS = 2000;
+
+/** 含这些字符 ⇒ pattern 走正则；正则非法回落子串（与 `recall_read` 的 grep 同一判据，不新造语义）。 */
+const SUB_REGEX_META = /[.*+?^${}()|[\]\\]/;
+
+/**
+ * 与 `recall.js` 的 `compileMatcher` **同一口径**的 matcher（子串默认，含正则元字符按正则、非法回落子串）。
+ * `recall.js` 那份是私有函数、且本任务不许改 `recall.js`，故在 recall-runner 侧按同一判据就地实现——
+ * 检索语义一致，不新造第三种匹配逻辑。
+ * @param {string} pattern
+ * @returns {{ matchedBy: "substring" | "regex", match: (text: string) => { matched: boolean, start: number, end: number } }}
+ */
+function compileSubMatcher(pattern) {
+  const substring = (/** @type {string} */ text) => {
+    const i = text.indexOf(pattern);
+    return i >= 0 ? { matched: true, start: i, end: i + pattern.length } : { matched: false, start: -1, end: -1 };
   };
+  if (!SUB_REGEX_META.test(pattern)) return { matchedBy: "substring", match: substring };
+  try {
+    const re = new RegExp(pattern);
+    return {
+      matchedBy: "regex",
+      match: (/** @type {string} */ text) => {
+        const m = re.exec(text);
+        return m ? { matched: true, start: m.index, end: m.index + m[0].length } : { matched: false, start: -1, end: -1 };
+      },
+    };
+  } catch {
+    return { matchedBy: "substring", match: substring };
+  }
 }
 
 /**
- * issue #1025（线索轮）：单发线索调用。**不给全文**（clueText 已由 recall-ask 按 maxClueChars 裁好），
- * 只输出 `{clues, likelyWindows}`；严格解析，解析失败 ⇒ decision=null。线索文本永远不能变成 ref。
+ * 按 token 预算截断（与 `estimateTokens` 同口径）：逐字累加，超过预算即止。
+ * @param {string} text
+ * @param {number} budgetTokens
+ * @returns {{ text: string, truncated: boolean }}
+ */
+function truncateToTokenBudget(text, budgetTokens) {
+  if (estimateTokens(text) <= budgetTokens) return { text, truncated: false };
+  let acc = 0;
+  let cut = 0;
+  for (const ch of text) {
+    acc += estimateTokens(ch);
+    if (acc > budgetTokens) break;
+    cut += ch.length;
+  }
+  return { text: text.slice(0, cut), truncated: true };
+}
+
+/**
+ * **鲁棒 JSON 抽取**（261202-08 细节 1）：reasoning 模型会先讲一段散文再给结构。
+ * ① 剥 ``` / ```json 围栏；② 直接 `JSON.parse` 剥后文本；③ 仍不行就扫第一个**平衡**的 `{...}`
+ * （尊重字符串与转义）再 `JSON.parse`。全失败 ⇒ `null`（调用方按 `parse_failed`，**绝不**把原文当答案）。
+ * @param {string} rawText
+ * @returns {any} 解析出的对象，或 `null`
+ */
+export function extractJsonObject(rawText) {
+  if (typeof rawText !== "string") return null;
+  const tryParse = (/** @type {string} */ s) => {
+    try {
+      const v = JSON.parse(s);
+      return v !== null && typeof v === "object" && !Array.isArray(v) ? v : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // ① 剥围栏（贪婪取首尾围栏之间）。
+  let body = rawText;
+  const fence = body.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) body = fence[1];
+  // ② 直接解析。
+  let direct = tryParse(body.trim());
+  if (direct !== undefined) return direct;
+  // ③ 扫第一个平衡的 {...}。
+  const start = body.indexOf("{");
+  if (start >= 0) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < body.length; i += 1) {
+      const ch = body[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          const balanced = tryParse(body.slice(start, i + 1));
+          if (balanced !== undefined) return balanced;
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 子模型的 grep：在给定行（每行 `{round_no,row_key,msg_seq,body}`）的 `body` 上做确定性检索，
+ * 命中回 `{round_no,row_key,msg_seq,charRange:[start,end],excerpt}`。charRange 就是命中在**原文 body**
+ * 上的区间，模型照抄进 refs 后引擎在同一 body 上重算 sha256 必中。
+ * @param {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} lines
+ * @param {string} pattern
+ * @returns {{ status: "found" | "no_match" | "empty" | "invalid", matchedBy: string, hits: any[] }}
+ */
+function grepFolds(lines, pattern) {
+  if (typeof pattern !== "string" || pattern.length === 0) {
+    return { status: "invalid", matchedBy: "none", hits: [] };
+  }
+  if (lines.length === 0) return { status: "empty", matchedBy: "none", hits: [] };
+  const { matchedBy, match } = compileSubMatcher(pattern);
+  /** @type {any[]} */
+  const hits = [];
+  for (const line of lines) {
+    const m = match(line.body);
+    if (!m.matched) continue;
+    const from = Math.max(0, m.start - 40);
+    const to = Math.min(line.body.length, m.end + 40);
+    hits.push({
+      round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq,
+      charRange: [m.start, m.end],
+      excerpt: line.body.slice(from, to),
+    });
+  }
+  return { status: hits.length > 0 ? "found" : "no_match", matchedBy, hits };
+}
+
+/**
+ * 子模型的 slice（兜底）：按轮区间 `[fromRound, toRound]` 从行里取正文，每片段带行身份标签
+ * （`round_no` / `row_key` / `msg_seq` / `charRange=[0,len]`）；整段截到 `sliceTokens`。
+ * @param {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} lines
+ * @param {number} fromRound
+ * @param {number} toRound
+ * @param {number} sliceTokens
+ * @returns {{ status: "found" | "empty", text: string, rounds: number[], truncated: boolean }}
+ */
+function sliceFolds(lines, fromRound, toRound, sliceTokens) {
+  const lo = Math.min(fromRound, toRound);
+  const hi = Math.max(fromRound, toRound);
+  const picked = lines.filter((l) => l.round_no >= lo && l.round_no <= hi);
+  if (picked.length === 0) return { status: "empty", text: "", rounds: [], truncated: false };
+  const rounds = [...new Set(picked.map((l) => l.round_no))];
+  const blocks = picked.map((l) =>
+    `[round_no=${l.round_no} row_key=${l.row_key} msg_seq=${l.msg_seq} charRange=[0,${l.body.length}]]\n${l.body}`);
+  const clipped = truncateToTokenBudget(blocks.join("\n\n---\n\n"), sliceTokens);
+  return { status: "found", text: clipped.text, rounds, truncated: clipped.truncated };
+}
+
+const SUB_NEXT_STEP = {
+  found: "found 只表示引擎给出了答案（**不**表示答案正确）；answerUnbacked=false 只表示≥一条 ref 可逐字回账本，**不**表示 ref 支持该结论；引擎不做语义校验。可核对入口：recall_read({evidenceRef}) 逐字回账本、recall_read({pattern}) 检索。",
+  budget_exhausted: "子循环已达工具调用 / 预算上限仍未判定充分；可缩小 fromRound/toRound，或提高 recallSubagentMaxToolCalls / recallSubagentBudgetTokens 后重试。",
+  parse_failed: "子模型某一轮未能产出可解析的 JSON 结构，引擎未采用其中任何文本（绝不把散文当答案）；可重试，或用 recall_read({pattern}) 自行检索。",
+  model_insufficient: "子模型判定证据不足（sufficient=false 或给不出可回验的证据）；可缩小 fromRound/toRound，或用 recall_read({pattern}) 自行检索。",
+};
+
+/**
+ * issue #261202-08（subagent + grep）：**子循环**。子模型只有两个工具——`grep`（主路）与 `slice`（兜底）；
+ * 引擎本地执行、把工具结果连同**行身份标签**喂回下一轮，模型**只能引用读过的轮**。够且 refs 在原文上
+ * 重算 sha256 命中即停。预算：`maxToolCalls`（工具调用数）与 `budgetTokens`（累计输入 token）用尽 ⇒
+ * `insufficient/budget_exhausted`（answer 空）；累加器超 `RECALL_SUBAGENT_ACC_MAX_TOKENS` ⇒ 截断 + `accTruncated`。
  *
- * @param {any} deps
- * @param {{ question: string, clueText: string }} input
+ * 返回一个结果对象（由 recall-ask 组装成信封 JSON）；**正文不回主上下文**（只回 answer + refs + 计数）。
+ * @param {{ recallProviderPort: any, signal?: any, addUsage: Function, awaitWithAbort: Function, timeoutMs?: number }} deps
+ * @param {{ question: string, folds: any[], knobs: { maxToolCalls: number, budgetTokens: number, sliceTokens: number } }} input
  * @returns {Promise<any>}
  */
-export async function recallClueOnce(deps, { question, clueText }) {
+export async function runRecallSubagent(deps, { question, folds, knobs }) {
   const evaluator = deps.recallProviderPort;
   if (evaluator === undefined || evaluator === null) {
     return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
   }
-  const { raw, usage, effectiveTimeoutMs } = await runRecallProviderCall(evaluator, deps, {
-    system: RECALL_CLUE_SYSTEM_PROMPT,
-    text: clueText,
+  // 归一化行：body 取归档正文（与缺省 pointers 路径同一口径），行身份三分量原样带。
+  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} */
+  const lines = (Array.isArray(folds) ? folds : [])
+    .map((/** @type {any} */ f) => ({
+      round_no: f.round_no, row_key: f.row_key, msg_seq: f.msg_seq, body: archivedBody(f),
+    }))
+    .filter((/** @type {any} */ l) => typeof l.body === "string" && l.body.length > 0);
+
+  const start = Date.now();
+  const usage = { sumIn: 0, sumOut: 0, incomplete: false };
+  const accUsage = (/** @type {any} */ u) => {
+    if (u === undefined || u === null) { usage.incomplete = true; return; }
+    if (Number.isFinite(u.input_tokens)) usage.sumIn += u.input_tokens; else usage.incomplete = true;
+    if (Number.isFinite(u.output_tokens)) usage.sumOut += u.output_tokens; else usage.incomplete = true;
+  };
+  const usageView = () => (usage.incomplete
+    ? { inputTokens: null, outputTokens: null, usageIncomplete: true }
+    : { inputTokens: usage.sumIn, outputTokens: usage.sumOut, usageIncomplete: false });
+
+  let grepCalls = 0;
+  let sliceCalls = 0;
+  let toolCallCount = 0;
+  let accText = "";
+  let accTruncated = false;
+  let transcript = "";
+  /** @type {Set<number>} */
+  const readRounds = new Set();
+
+  const elapsedMs = () => Date.now() - start;
+  const maxTurns = knobs.maxToolCalls + 4; // 硬闸：防无进展空转（含 done 与 slice 前置 grep 的软提示轮）。
+
+  const finalize = (/** @type {any} */ o) => ({
+    available: true,
+    protocol: "subagent",
+    grepCalls,
+    sliceCalls,
+    recallCalls: grepCalls + sliceCalls,
+    elapsedMs: elapsedMs(),
+    accTruncated,
+    ...usageView(),
+    ...o,
   });
-  const decision = parseClueDecision(raw);
-  return { available: true, protocol: "clue", decision, raw, usage, effectiveTimeoutMs };
+  const insufficient = (/** @type {string} */ reason) => finalize({
+    status: "insufficient", reason, answer: "", answerUnbacked: true, uncertain: true,
+    nextStep: SUB_NEXT_STEP[reason] ?? SUB_NEXT_STEP.model_insufficient,
+    verifiedRefs: [], pointerRejections: [], refsDropped: 0,
+  });
+
+  // grep 是主路的**引擎不变式**：没先 grep 过一次就请求 slice ⇒ 只回软提示、不计 sliceCall、不占额度。
+  try {
+    for (let turn = 0; ; turn += 1) {
+      if (turn > maxTurns) return insufficient("budget_exhausted");
+      if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
+
+      const userText = `问题：\n${question}\n\n[累加器（已找到 / 还缺什么）]\n${accText || "（空）"}\n\n[工具结果记录（只能引用这里出现过的行）]\n${transcript || "（还没有任何工具结果；先用题面能想到的抓手 grep）"}\n\n按系统提示输出一个 JSON 对象。`;
+      const { raw, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
+        system: RECALL_SUBAGENT_SYSTEM_PROMPT,
+        text: userText,
+      });
+      accUsage(callUsage);
+      const decision = extractJsonObject(raw);
+      if (decision === null) return insufficient("parse_failed");
+
+      // 累加器：模型带 acc 就更新，超上限截断并记 accTruncated。
+      if (typeof decision.acc === "string" && decision.acc.length > 0) {
+        const clipped = truncateToTokenBudget(decision.acc, RECALL_SUBAGENT_ACC_MAX_TOKENS);
+        accText = clipped.text;
+        if (clipped.truncated) accTruncated = true;
+      }
+
+      // 终态：够不够 + refs 验 sha256。
+      if (decision.done === true) {
+        /** @type {any[]} */
+        const reject = [];
+        const allowed = [];
+        for (const ref of Array.isArray(decision.refs) ? decision.refs : []) {
+          const rn = ref && typeof ref === "object" ? ref.round : undefined;
+          if (!Number.isInteger(rn) || !readRounds.has(rn)) {
+            reject.push({ pointer: ref, reason: "引用了本轮从未读过的轮（只能引用 grep 命中或 slice 读到的行）" });
+            continue;
+          }
+          allowed.push(ref);
+        }
+        const { refs: kept, rejected } = buildEvidenceForPointers(allowed, lines);
+        for (const rj of rejected) reject.push(rj);
+        let sufficient = decision.sufficient === true;
+        if (sufficient && (typeof decision.answer !== "string" || decision.answer.length === 0)) sufficient = false;
+        if (sufficient && kept.length === 0) sufficient = false;
+        if (sufficient) {
+          // 够且 refs 验过 ⇒ 立即停，不再读。
+          return finalize({
+            status: "found", answer: decision.answer, answerUnbacked: false, uncertain: false,
+            nextStep: SUB_NEXT_STEP.found, verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
+          });
+        }
+        return insufficient("model_insufficient");
+      }
+
+      // 工具调用：先查额度（要再执行一个工具时额度已满 ⇒ budget_exhausted）。
+      if (decision.tool === "grep") {
+        if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
+        const res = grepFolds(lines, decision.pattern);
+        for (const h of res.hits) readRounds.add(h.round_no);
+        transcript += `\n[grep pattern=${JSON.stringify(String(decision.pattern ?? ""))} → ${res.status}] `
+          + res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`).join("\n");
+        grepCalls += 1;
+        toolCallCount += 1;
+        continue;
+      }
+      if (decision.tool === "slice") {
+        if (grepCalls === 0) {
+          // 兜底工具的主路前置：还没 grep 过 ⇒ 软提示，不执行、不计数。
+          transcript += "\n[slice 被引擎挡回：grep 是主路，先用题面能想到的抓手 grep，实在没抓手（全 no_match）才 slice]";
+          continue;
+        }
+        if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
+        const from = Number.isInteger(decision.fromRound) ? decision.fromRound : -Infinity;
+        const to = Number.isInteger(decision.toRound) ? decision.toRound : Infinity;
+        const res = sliceFolds(lines, from, to, knobs.sliceTokens);
+        for (const r of res.rounds) readRounds.add(r);
+        transcript += `\n[slice rounds=${res.rounds.join(",")} → ${res.status}${res.truncated ? " (已截到 sliceTokens)" : ""}]\n${res.text}`;
+        sliceCalls += 1;
+        toolCallCount += 1;
+        continue;
+      }
+
+      // 既非终态也非可识别工具 ⇒ 无结构可用（保守按 parse_failed，不采用任何文本）。
+      return insufficient("parse_failed");
+    }
+  } catch (error) {
+    if (error && /** @type {any} */ (error).code === "recall_timeout") {
+      usage.incomplete = true;
+      return finalize({
+        status: "timeout", reason: "recall_timeout", answer: "", answerUnbacked: true, uncertain: true,
+        nextStep: "回忆端口超时（recall_timeout）：可缩小轮区间或提高 recallTimeoutMs 后重试。",
+        verifiedRefs: [], pointerRejections: [], refsDropped: 0,
+      });
+    }
+    throw error;
+  }
 }
