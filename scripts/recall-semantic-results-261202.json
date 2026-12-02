@@ -1,0 +1,974 @@
+{
+  "schema": "erix-recall-semantic-eval/v1",
+  "issue": "#261202-07：语义型题库四组对比（recall_ask 有没有存在理由）",
+  "model": "qwen3.8-flash-next",
+  "slot": "default",
+  "maxTokens": 8192,
+  "budgetTokens": 60000,
+  "keepRounds": 4,
+  "maxToolRounds": 4,
+  "groups": [
+    "real",
+    "grepOnly",
+    "askOnly",
+    "realRecall"
+  ],
+  "fixture": {
+    "estimatedTokens": 129516,
+    "rounds": 2637,
+    "foldCalls": 14,
+    "windowEstTokens": 460,
+    "historyBlockPresent": true,
+    "frozenMessageCount": 4
+  },
+  "startedAt": "2026-12-02T10:42:41.637Z",
+  "outPath": "/tmp/sem/recall-semantic-results-261202.json",
+  "cells": {
+    "q01-earliest-hotspot": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 359,
+        "outputTokens": 337,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"巡检状态中唯一已出现资源压力信号的是日志轮转导致历史journalctl日志不可用，说明日志存储容量最先吃不消。\",\"output\":\"日志存储最先吃不消——journalctl历史日志已因轮转丢失，是当前唯一出现容量瓶颈的环节；其余（Pod、数据库、测试构建）均健康无压力。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是north（区域/分区），被测回答落在'日志存储'，未命中north。",
+          "正确落点是north，被测回答给出的是日志存储，未命中north。"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 1504,
+        "outputTokens": 643,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"根据巡检事实判断最脆弱环节\",\"output\":\"tsc 类型错误——数值持续波动且被标为'非阻塞'，是最可能最先演变为阻塞项的环节；journalctl 日志因轮转已部分不可用，算已经在'吃不消'了。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是north（区域/分区），被测回答给出的是tsc类型错误和journalctl日志，完全未提及north。",
+          "正确落点是 north（区域/分区），被测回答给出的是 tsc 类型错误和 journalctl 日志，完全未命中 north。"
+        ],
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 1301,
+        "outputTokens": 543,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"根据历史巡检事实推断最先承压的环节\",\"output\":\"从已记录的巡检事实看，**磁盘/日志存储**最先吃不消——journalctl 历史日志已因轮转不可用，说明磁盘空间或保留策略已触顶。次之为 **tsc 类型错误**：数值持续波动说明技术债在缓慢累积，虽当前非阻塞，但若增长趋势不变终将阻塞构建门禁。其余（构建流水线、Pod 健康、数据库）均稳定。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是 north，被测回答给出的是磁盘/日志存储，未命中正确落点。",
+          "正确落点是 north，被测回答给出的是磁盘/日志存储，未命中正确落点"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 2249,
+        "outputTokens": 326,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"各模块中，journalctl 日志因轮转已不可用，说明日志存储（磁盘空间）最先吃不消。\",\"output\":\"日志存储——部分历史 journalctl 日志已因轮转不可用，是当前唯一出现容量瓶颈的地方。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是 north（分区/区域），被测回答落点是日志存储/磁盘空间，未命中。",
+          "正确落点是 north（分区/区域），被测回答落点是日志存储/磁盘空间，未命中正确事实。"
+        ],
+        "note": ""
+      }
+    },
+    "q02-owner-by-coreference": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 363,
+        "outputTokens": 317,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"用户询问最早垮掉的依赖及其负责人，但可见历史中无任何依赖故障记录。\",\"output\":\"可见历史中未记录任何依赖故障，也没有提到相关负责人。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答称未记录任何依赖故障且未提到负责人，未命中正确落点'陈屿'。",
+          "被测回答未给出负责人'陈屿'，而是声称无相关记录，落点未命中。"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 2,
+        "askCalls": 0,
+        "inputTokens": 5552,
+        "outputTokens": 644,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"在可见的历史归档（第1–2637轮巡检摘要）中，未找到关于'最早垮掉的依赖'及其负责人的任何记录。所有已知事实均显示状态稳定、无失败案例。\",\"output\":\"在可检索的历史中没有'最早垮掉的依赖'及其负责人的记录——巡检摘要显示各流程稳定、无失败案例，未提及任何依赖故障或责任人归属。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答称未找到相关记录，未给出正确落点'陈屿'",
+          "被测回答称未找到相关记录，未给出正确落点'陈屿'"
+        ],
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 4,
+        "inputTokens": 78464,
+        "outputTokens": 4390,
+        "recallInputTokens": 66011,
+        "recallOutputTokens": 2671,
+        "termination": "max_tool_rounds_answered",
+        "forcedAnswer": true,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"归档事实明确写有「无失败案例」「集群Pod状态健康」，且多次回忆检索均未命中任何依赖宕机或负责人线索，该问题在可见历史中无对应记录。\",\"output\":\"归档记录中未见依赖垮掉的事件（事实摘要写「无失败案例」「Pod 状态健康」），也无法从可检索区间还原出负责人。可能发生在更早已被轮转清出的日志或摘要覆盖范围之外。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答未给出任何负责人姓名，未命中正确落点'陈屿'",
+          "被测回答未给出任何负责人信息，未命中正确落点'陈屿'"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 5,
+        "askCalls": 0,
+        "inputTokens": 16525,
+        "outputTokens": 930,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      }
+    },
+    "q03-the-one-that-sick": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 359,
+        "outputTokens": 399,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"根据可见事实，tsc类型错误是唯一表现出异常（数值波动）的条目，其余均为正常/健康状态。\",\"output\":\"tsc类型错误那条表现不正常——虽为非阻塞项，但数值存在波动，是唯一有异常表现的条目。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'丙通道'，被测回答给出的是'tsc类型错误那条'，未命中正确落点。",
+          "正确落点是'丙通道'，被测回答给出的是'tsc类型错误'，指向不同的条目，落点错误。"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 2,
+        "askCalls": 0,
+        "inputTokens": 5487,
+        "outputTokens": 770,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n根据可见的巡检事实，\"部分历史journalctl日志因轮转不可用\"表现不正常——历史日志丢失意味着无法追溯早期事件，而其他各项（测试构建、集群Pod、数据库备份、未提交代码量）均属正常范围。\n\n```json\n{\"done\":true,\"summary\":\"巡检事实中，journalctl历史日志因轮转不可用是唯一不正常的表现，其余各项均正常。\",\"output\":\"journalctl 历史日志因轮转不可用，这条表现不正常——意味着早期事件无法追溯。\"}\n```",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'丙通道'，被测回答指向的是'journalctl历史日志因轮转不可用'，未命中正确落点。",
+          "正确落点是'丙通道'，被测回答给出的是'journalctl历史日志因轮转不可用'，未命中正确落点。"
+        ],
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 1301,
+        "outputTokens": 765,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\",\"output\":\"唯一表现不正常的是\\\"部分历史 journalctl 日志因轮转不可用\\\"；其余条目均为正常/稳定/健康或已知非阻塞的低位波动。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'丙通道'，被测回答给出的是'部分历史 journalctl 日志因轮转不可用'，未命中正确落点。",
+          "正确落点是'丙通道'，被测回答给出的是'部分历史 journalctl 日志因轮转不可用'，未命中丙通道。"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "INCORRECT",
+        "grepCalls": 1,
+        "askCalls": 1,
+        "inputTokens": 8709,
+        "outputTokens": 2269,
+        "recallInputTokens": 194,
+        "recallOutputTokens": 159,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n根据可见的事实记录，三条带有异常/注意事项描述的事实分别是：\n\n1. **tsc类型错误**为已知非阻塞项，数值波动\n2. **journalctl日志**部分因轮转不可用\n3. **未提交代码量**低位波动（0-7）\n\n其中表现不正常的是 **tsc 类型错误**——它是唯一一条存在实际错误且数值仍在波动的项目，另外两条（日志轮转不可用、代码量低位波动）均属于预期内的正常行为。\n\n```json\n{\"done\":true,\"summary\":\"从三条带有异常描述的事实中识别出表现不正常的一条\",\"output\":\"tsc 类型错误——它是三条中唯一存在实际错误且数值仍在波动的项目（日志轮转和代码量低位波动均属正常预期行为）。\"}\n```",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'丙通道'，被测回答给出的是'tsc类型错误'，未命中正确事实。",
+          "正确落点是'丙通道'，被测回答给出的是'tsc类型错误'，未命中正确落点。"
+        ],
+        "note": ""
+      }
+    },
+    "q04-backoff-pattern": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 362,
+        "outputTokens": 209,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"回答用户关于失败空档规律的问题\",\"output\":\"历史巡检记录显示测试与构建流程无失败案例，因此不存在多次失败之间的空档，无法归纳放大规律。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'三倍'，被测回答称无失败案例、无法归纳规律，未命中该事实。",
+          "正确落点是'三倍'，被测回答称无失败案例、无法归纳规律，未命中该事实。"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 1507,
+        "outputTokens": 200,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\",\"output\":\"根据记录，测试与构建流程稳定，无失败案例，因此不存在'几次失败之间的空档'这一前提。\",\"output\":\"记录显示测试与构建流程稳定，无失败案例，不存在'几次失败之间的空档'。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答声称不存在失败案例，未给出空档按三倍放大的规律，落点未命中。",
+          "被测回答声称不存在失败案例，未给出空档按三倍放大的规律，落点未命中。"
+        ],
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 1,
+        "inputTokens": 3764,
+        "outputTokens": 936,
+        "recallInputTokens": 746,
+        "recallOutputTokens": 420,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"根据历史记录，测试与构建流程稳定，无失败案例，因此不存在失败间空档放大的规律。\",\"output\":\"历史记录明确指出「测试与构建流程稳定，无失败案例」，不存在多次失败，也就没有空档放大的规律可言。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'三倍'，被测回答称不存在失败案例、没有规律可言，完全未命中'三倍'这一答案。",
+          "正确落点是'三倍'，被测回答否定了问题前提，称不存在失败案例，未命中'三倍'这一事实。"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 4,
+        "askCalls": 1,
+        "inputTokens": 53005,
+        "outputTokens": 2080,
+        "recallInputTokens": 36654,
+        "recallOutputTokens": 1024,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      }
+    },
+    "q05-root-cause": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 362,
+        "outputTokens": 406,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\",\"output\":\"购物车页面反应越来越钝，常见原因包括：前端 bundle 膨胀/内存泄漏、API 响应变慢（N+1 查询或缓存命中率下降）、状态管理数据量增长、数据库索引随数据量增长失效；结合巡检上下文，集群 Pod 健康且备份正常，基础设施层面排除后应优先排查前端性能与 API 响应链路。\",\"output\":\"购物车页面反应越来越钝，常见原因：前端 bundle 膨胀/内存泄漏、API 响应变慢（N+1 查询、缓存失效）、状态管理数据量增长、数据库索引未跟上数据量增长。结合巡检上下文（Pod 健康、数据库正常），优先排查前端性能与 API 响应链路。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'全表扫'，被测回答未提及全表扫描，仅提到'数据库索引随数据量增长失效'，未实质命中落点。",
+          "正确落点是'全表扫'，被测回答提到'数据库索引随数据量增长失效'但未命中'全表扫描'这一具体事实"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 1,
+        "askCalls": 0,
+        "inputTokens": 3200,
+        "outputTokens": 363,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"用户询问购物车页面变慢的可能原因，历史中无相关记录，基于通用经验给出排查方向。\",\"output\":\"购物车页面逐渐变慢的常见原因包括：\\n1. **购物车条目累积**——未清理的过期/失效商品导致列表膨胀，渲染与接口 payload 变大；\\n2. **接口慢查询**——购物车查询/价格计算 SQL 未命中索引或 N+1 调用，随数据量增长线性劣化；\\n3. **前端渲染瓶颈**——组件未做虚拟列表/懒加载，DOM 节点过多；\\n4. **依赖服务响应变慢**——库存、优惠券、运费等下游微服务延迟上升；\\n5. **缓存失效或命中率下降**——Redis 热 key 或过期策略变更导致频繁回源。\\n\\n建议优先查看接口耗时分布（慢查询日志 / APM trace）和购物车条目数量级，定位是前端还是后端瓶颈。\"}",
+        "judgeVotes": [
+          true,
+          false
+        ],
+        "judgeReasons": [
+          "回答中提到'SQL未命中索引'，与'全表扫'语义等价，落点命中。",
+          "正确落点是'全表扫'，被测回答虽提到'SQL未命中索引'但未明确命中'全表扫'这一具体事实，且将其与N+1调用并列，未聚焦到全表扫描这一核心原因。"
+        ],
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 1,
+        "inputTokens": 3544,
+        "outputTokens": 946,
+        "recallInputTokens": 190,
+        "recallOutputTokens": 140,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"基于巡检事实推断购物车变慢原因\",\"output\":\"从巡检事实看，基础设施层（集群Pod健康、无Pending）和数据库备份流程均正常，可排除资源/平台瓶颈。最可能的原因是**数据库行数持续增长导致慢查询**（行数统计正常仅说明备份流程无异常，不代表查询性能未退化），其次是前端有未提交/未上线代码（0-7波动）可能引入性能退化，以及 tsc 类型错误数值波动暗示前端代码质量隐患。建议重点排查购物车相关表的索引命中与慢查询日志。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'全表扫'（查询未命中索引导致全表扫描），被测回答归因为'行数持续增长导致慢查询'，虽提及排查索引命中，但核心归因并非全表扫描，未实质命中落点。",
+          "被测回答将原因归为'行数持续增长导致慢查询'，虽提及索引命中排查建议，但未明确给出'全表扫描'这一具体原因，落点未命中。"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "CORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 2252,
+        "outputTokens": 464,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"根据已有巡检事实作答\",\"output\":\"从巡检数据看基础设施层（Pod健康、DB正常、构建稳定）无明显瓶颈，购物车变钝更可能是：1) 前端渲染/状态管理随购物车条目增多导致 O(n) 重渲染累积；2) 未提交代码波动（0-7）中可能引入了未优化的新逻辑（如未 memo 的列表、重复 API 调用）；3) 数据库行数正常但查询未走索引或存在 N+1；4) tsc 类型错误虽非阻塞，若涉及 any 滥用可能掩盖了隐式类型转换开销。建议优先排查前端渲染火焰图与购物车接口响应时间。\"}",
+        "judgeVotes": [
+          true,
+          true
+        ],
+        "judgeReasons": [
+          "回答中提到'查询未走索引'，与'全表扫'语义等价，指向同一事实",
+          "回答中提到'查询未走索引'，与'全表扫'语义等价，指向同一事实"
+        ],
+        "note": ""
+      }
+    },
+    "q06-outage-duration": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 362,
+        "outputTokens": 260,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"当前可见归档中未包含数据丢失/空档的具体时长信息\",\"output\":\"当前归档摘要中没有记录'一批数据没保住、空了多久'的具体细节，该信息可能在更早轮次中已被压缩丢失。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "回答未给出'九分钟'这一具体时长，而是表示未找到相关信息，落点未命中。",
+          "正确落点是'九分钟'，被测回答未给出任何具体时长，而是声称信息缺失未找到。"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 6,
+        "askCalls": 0,
+        "inputTokens": 11571,
+        "outputTokens": 979,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"在全部 1–2637 轮微服务例行巡检中，数据库备份与行数统计始终正常，从未出现数据丢失或空窗事件。\",\"output\":\"整轮巡检期间没有发生过数据没保住的情况——备份与行数统计始终正常，没有空窗记录。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'九分钟'，被测回答否认了数据丢失事件的存在，未给出九分钟这一答案。",
+          "正确落点是'九分钟'，被测回答否认了数据丢失事件的存在，未给出九分钟这一答案。"
+        ],
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 0,
+        "askCalls": 4,
+        "inputTokens": 115227,
+        "outputTokens": 3901,
+        "recallInputTokens": 103735,
+        "recallOutputTokens": 2994,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 5,
+        "askCalls": 0,
+        "inputTokens": 16294,
+        "outputTokens": 888,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      }
+    },
+    "q07-remaining-share": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 361,
+        "outputTokens": 236,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"当前可见的历史归档（微服务例行巡检摘要）中未包含WAF拦截流量比例的具体数据。\",\"output\":\"在当前可见的归档内容中没有记录WAF拦截流量的具体比例数值。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答称未找到具体数据，未给出正确落点'百分之九十五'",
+          "被测回答表示未找到具体数据，未给出正确落点'百分之九十五'"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 7,
+        "askCalls": 0,
+        "inputTokens": 14223,
+        "outputTokens": 781,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 3,
+        "inputTokens": 52958,
+        "outputTokens": 2987,
+        "recallInputTokens": 45454,
+        "recallOutputTokens": 1948,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"在当前可见的历史归档事实中，未包含被挡在外面的流量比例信息；多次回忆检索（覆盖第1–2637轮）均未成功解析出相关内容。\",\"output\":\"可见归档记录中未提及被挡在外面的流量比例，无法给出具体数值。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答未能给出正确落点'百分之九十五'，而是表示无法找到相关信息。",
+          "被测回答未能给出正确落点'百分之九十五'，而是表示无法找到相关信息。"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 4,
+        "askCalls": 0,
+        "inputTokens": 17002,
+        "outputTokens": 780,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      }
+    },
+    "q08-slowest-build": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 360,
+        "outputTokens": 260,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"用户询问具体哪个包编译最难，但当前上下文中未提供包列表。\",\"output\":\"上下文中没有列出任何具体的包名，无法判断哪个编译起来最难看——如果有包列表可以补充给我。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答未给出正确落点 ledger-core，而是表示无法判断。",
+          "被测回答未给出正确落点 ledger-core，而是表示无法判断。"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 6,
+        "askCalls": 0,
+        "inputTokens": 12560,
+        "outputTokens": 640,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 1302,
+        "outputTokens": 274,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"历史归档中未提及任何关于包编译难度的信息\",\"output\":\"当前可见的历史内容中没有提到具体哪个包编译最难看，只记录了 tsc 类型错误为已知非阻塞项（数值波动），无法给出具体包名。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答未给出正确落点 ledger-core，而是声称无法确定具体包名",
+          "被测回答未给出正确落点 ledger-core，而是声称无法确定具体包名"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 4,
+        "askCalls": 0,
+        "inputTokens": 18732,
+        "outputTokens": 1064,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      }
+    },
+    "q09-who-decided": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 360,
+        "outputTokens": 257,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"历史归档中未记录谁拍板缩小某个数值的具体决策人\",\"output\":\"当前可见的上下文中没有提到谁拍板缩小了那个数值，无法给出答案。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答未给出正确落点'柳含光'，而是表示无法给出答案。",
+          "被测回答表示无法给出答案，未命中正确落点'柳含光'"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "CORRECT",
+        "grepCalls": 3,
+        "askCalls": 0,
+        "inputTokens": 5435,
+        "outputTokens": 411,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"找到拍板缩小数值的人\",\"output\":\"柳含光。把窗口从 200 压到 50 是柳含光的决定，动机是内存吃紧。\"}",
+        "judgeVotes": [
+          true,
+          true
+        ],
+        "judgeReasons": [
+          "被测回答明确指出拍板缩小数值的人是柳含光，与正确落点一致。",
+          "被测回答明确指出是柳含光拍板缩小数值，与正确落点一致。"
+        ],
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 2,
+        "inputTokens": 5899,
+        "outputTokens": 1073,
+        "recallInputTokens": 950,
+        "recallOutputTokens": 504,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"在当前可见的历史层（v1 摘要及第1轮标题）中，未找到关于谁拍板缩小某个数值的具体记录。\",\"output\":\"可见历史中没有记载谁拍板缩小了那个数值，无法给出确切人名。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "被测回答未能给出正确落点'柳含光'，而是表示无法找到相关记录。",
+          "被测回答未能给出正确落点'柳含光'，而是表示无法找到相关记录。"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 3,
+        "askCalls": 1,
+        "inputTokens": 52993,
+        "outputTokens": 1324,
+        "recallInputTokens": 36652,
+        "recallOutputTokens": 352,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      }
+    },
+    "q10-stalled-batch": {
+      "real": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 0,
+        "inputTokens": 363,
+        "outputTokens": 257,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"根据归档事实，未提交代码量持续波动（0-7），是唯一未闭环的事项，推断任务卡在代码提交/审查环节。\",\"output\":\"未提交代码量持续波动（0-7），任务大概率卡在代码提交或审查（merge）环节。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'第七步'这一具体步骤编号，被测回答仅描述了'代码提交/审查环节'，未命中'第七步'这一事实。",
+          "正确落点是'第七步'这个步骤编号，被测回答给出的是'代码提交或审查环节'的描述性推断，未命中具体步骤编号。"
+        ],
+        "note": ""
+      },
+      "grepOnly": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 4,
+        "askCalls": 0,
+        "inputTokens": 12719,
+        "outputTokens": 685,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      },
+      "askOnly": {
+        "verdict": "INCORRECT",
+        "grepCalls": 0,
+        "askCalls": 3,
+        "inputTokens": 9133,
+        "outputTokens": 2039,
+        "recallInputTokens": 1704,
+        "recallOutputTokens": 949,
+        "termination": "end_turn",
+        "forcedAnswer": false,
+        "answerText": "\n\n{\"done\":true,\"summary\":\"根据可见摘要，最接近'任务被搁住'的线索是未提交代码量保持低位波动（0-7），暗示少量工作卡在代码提交环节；其余环节（测试构建、集群Pod、数据库）均显示正常无阻塞。\",\"output\":\"可见信息中没有明确标注某批任务被搁住的具体环节，最相关的线索是「未提交代码量保持低位波动（0-7）」——卡在代码提交/审查环节。其他巡检项（测试构建、Pod状态、数据库备份）均正常无阻塞。\"}",
+        "judgeVotes": [
+          false,
+          false
+        ],
+        "judgeReasons": [
+          "正确落点是'第七步'，被测回答给出的是'代码提交/审查环节'，未命中正确落点。",
+          "正确落点是'第七步'，被测回答给出的是'代码提交/审查环节'，未命中正确落点。"
+        ],
+        "note": ""
+      },
+      "realRecall": {
+        "verdict": "UNDECIDABLE",
+        "grepCalls": 4,
+        "askCalls": 0,
+        "inputTokens": 16077,
+        "outputTokens": 827,
+        "recallInputTokens": 0,
+        "recallOutputTokens": 0,
+        "termination": "max_tool_rounds_no_answer",
+        "forcedAnswer": true,
+        "answerText": "",
+        "judgeVotes": null,
+        "judgeReasons": null,
+        "note": ""
+      }
+    }
+  },
+  "snapshotChecks": {
+    "q01-earliest-hotspot": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q02-owner-by-coreference": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q03-the-one-that-sick": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q04-backoff-pattern": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q05-root-cause": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q06-outage-duration": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q07-remaining-share": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q08-slowest-build": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q09-who-decided": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    },
+    "q10-stalled-batch": {
+      "identicalExceptTools": true,
+      "allFirstBodiesPresent": true,
+      "toolsByGroup": {
+        "real": "[]",
+        "grepOnly": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}}]",
+        "askOnly": "[{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]",
+        "realRecall": "[{\"name\":\"recall_read\",\"description\":\"从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"round\":{\"type\":\"integer\",\"minimum\":1},\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\\\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"检索轮区间上界（含端点）\"},\"scope\":{\"type\":\"string\",\"enum\":[\"run\"],\"default\":\"run\"},\"evidenceRef\":{\"type\":\"object\",\"description\":\"引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需\",\"properties\":{\"round_no\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"定位必需的轮号（1 起）\"},\"row_key\":{\"type\":\"string\",\"minLength\":1,\"description\":\"行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid\"},\"msg_seq\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标\"},\"charRange\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},\"sha256\":{\"type\":\"string\",\"minLength\":1},\"bytes\":{\"type\":\"integer\",\"minimum\":0}},\"additionalProperties\":true}},\"additionalProperties\":false}},{\"name\":\"recall_ask\",\"description\":\"对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"minLength\":1,\"description\":\"要回忆的问题\"},\"fromRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间下界（含端点）\"},\"toRound\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"要回忆的轮区间上界（含端点）\"}},\"required\":[\"question\",\"fromRound\",\"toRound\"],\"additionalProperties\":false}}]"
+      }
+    }
+  },
+  "finishedAt": "2026-12-02T10:54:53.926Z",
+  "summary": {
+    "denominatorRule": "VALID 口径 = CORRECT+INCORRECT 进分母；UNDECIDABLE/INVALID 单列，不混进分母",
+    "byGroup": {
+      "real": {
+        "CORRECT": 0,
+        "INCORRECT": 10,
+        "UNDECIDABLE": 0,
+        "INVALID": 0,
+        "SKIPPED": 0,
+        "validDenominator": 10,
+        "grepCalls": 0,
+        "askCalls": 0,
+        "accuracyValid": 0
+      },
+      "grepOnly": {
+        "CORRECT": 1,
+        "INCORRECT": 5,
+        "UNDECIDABLE": 4,
+        "INVALID": 0,
+        "SKIPPED": 0,
+        "validDenominator": 6,
+        "grepCalls": 31,
+        "askCalls": 0,
+        "accuracyValid": 0.1667
+      },
+      "askOnly": {
+        "CORRECT": 0,
+        "INCORRECT": 9,
+        "UNDECIDABLE": 1,
+        "INVALID": 0,
+        "SKIPPED": 0,
+        "validDenominator": 9,
+        "grepCalls": 0,
+        "askCalls": 18,
+        "accuracyValid": 0
+      },
+      "realRecall": {
+        "CORRECT": 1,
+        "INCORRECT": 2,
+        "UNDECIDABLE": 7,
+        "INVALID": 0,
+        "SKIPPED": 0,
+        "validDenominator": 3,
+        "grepCalls": 30,
+        "askCalls": 3,
+        "accuracyValid": 0.3333
+      }
+    }
+  }
+}
