@@ -141,8 +141,10 @@ function clip(s, n) {
 
 function classifyRequest(request) {
   const sys = typeof request?.system === "string" ? request.system : "";
-  if (sys.includes("对话历史压缩器") || sys.includes("摘要") && sys.includes("历史")) return "fold";
-  if (sys.includes("评分器") || sys.includes("严格的评测")) return "judge";
+  // 按精确前缀判（不用 include("摘要")&&include("历史") 这类关键字组合——
+  // 主 SYSTEM 里同时含「含摘要」与「历史素材」，会被误判成 fold ⇒ firstMainBody 永远为空）。
+  if (sys.startsWith("你是对话历史压缩器") || sys.startsWith("你是严格的一次性历史摘要器")) return "fold";
+  if (sys.startsWith("你是一个严格的评测")) return "judge";
   return "main";
 }
 
