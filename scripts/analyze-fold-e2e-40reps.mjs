@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 工单 261201-11：把 fold-e2e 的结果 JSON 汇成「能下三个结论」的一张表。
 //
-//   node scripts/analyze-fold-e2e-40reps.mjs --in /home/eric/projects/erix-runs/261201-e2e-40reps/results.json
+//   node scripts/analyze-fold-e2e-40reps.mjs --in scripts/fold-e2e-results-261202.json
+//   （不带 `--in` 时默认读仓内已入库的 `scripts/fold-e2e-results-261202.json`，从提交里即可独立复算）
 //
 // 三个判断（全部由数据回答）：
 //   ① 折叠的代价：realRecall 相对 full 逐场景丢几格 / 共几题；
@@ -12,6 +13,8 @@
 // 失败形态按**模型原话**分类（`modes.<group>.answer`，场景里要求「一句话回答」，320 字符 clip 足够）。
 
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const { values: cli } = parseArgs({
@@ -22,7 +25,9 @@ const { values: cli } = parseArgs({
   },
   strict: false,
 });
-const inFile = cli.in ?? "/home/eric/projects/erix-runs/261201-e2e-40reps/results.json";
+// 默认 `--in` 指向仓内已入库的 60 行结果（复审者从提交里 `node scripts/analyze-fold-e2e-40reps.mjs` 即可复算）。
+const DEFAULT_IN = join(dirname(fileURLToPath(import.meta.url)), "fold-e2e-results-261202.json");
+const inFile = cli.in ?? DEFAULT_IN;
 const judgedGroups = String(cli.groups).split(",").map((s) => s.trim()).filter(Boolean);
 
 const data = JSON.parse(readFileSync(inFile, "utf8"));

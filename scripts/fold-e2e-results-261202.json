@@ -1,0 +1,6158 @@
+{
+  "slot": "qwen3.8-flash-next",
+  "cli": {
+    "scenarios": [
+      "1",
+      "2",
+      "3",
+      "5",
+      "6",
+      "7"
+    ],
+    "reps": 10,
+    "maxRounds": 6,
+    "budgetTokensOverride": null
+  },
+  "foldConfig": {
+    "budgetTokensOverride": null,
+    "budgetDefaultByScenario": {
+      "1": 60000,
+      "2": 60000,
+      "3": 40000,
+      "4": 16000,
+      "5": 60000,
+      "6": 40000,
+      "7": 40000
+    },
+    "keepRounds": 4
+  },
+  "incremental": true,
+  "writtenAt": "2026-12-02T03:18:22.562Z",
+  "rowsWritten": 13,
+  "parallelMerge": {
+    "note": "6 场景并行各跑 rep 后合并（被会话墙钟截断时为 partial）。",
+    "perScenario": {
+      "1": 2,
+      "2": 1,
+      "3": 3,
+      "5": 1,
+      "6": 3,
+      "7": 3
+    }
+  },
+  "totals": {
+    "model": "qwen3.8-flash-next",
+    "input": 4011811,
+    "output": 97905,
+    "calls": 311
+  },
+  "summary": {
+    "byScenario": {
+      "1": {
+        "reps": 2,
+        "valid": 1,
+        "invalid": 0,
+        "invalidNoFold": 0,
+        "invalidReasons": {},
+        "undecidable": 1,
+        "noAnswerAfterCap": 1,
+        "forcedAnswer": 1,
+        "judgeDisagreements": 0,
+        "sharedFoldViolations": 0,
+        "realCorrect": 1,
+        "realRecallCorrect": 1,
+        "realCorrectNonValid": 0,
+        "realRecallCorrectNonValid": 0,
+        "realRecallCalls": 6,
+        "input": 583232,
+        "output": 19948,
+        "calls": 54,
+        "retries": 0
+      },
+      "2": {
+        "reps": 1,
+        "valid": 1,
+        "invalid": 0,
+        "invalidNoFold": 0,
+        "invalidReasons": {},
+        "undecidable": 0,
+        "noAnswerAfterCap": 0,
+        "forcedAnswer": 0,
+        "judgeDisagreements": 0,
+        "sharedFoldViolations": 0,
+        "realCorrect": 0,
+        "realRecallCorrect": 1,
+        "realCorrectNonValid": 0,
+        "realRecallCorrectNonValid": 0,
+        "realRecallCalls": 6,
+        "input": 567466,
+        "output": 12122,
+        "calls": 33,
+        "retries": 0
+      },
+      "3": {
+        "reps": 3,
+        "valid": 3,
+        "invalid": 0,
+        "invalidNoFold": 0,
+        "invalidReasons": {},
+        "undecidable": 0,
+        "noAnswerAfterCap": 0,
+        "forcedAnswer": 0,
+        "judgeDisagreements": 0,
+        "sharedFoldViolations": 0,
+        "realCorrect": 3,
+        "realRecallCorrect": 3,
+        "realCorrectNonValid": 0,
+        "realRecallCorrectNonValid": 0,
+        "realRecallCalls": 0,
+        "input": 801046,
+        "output": 17547,
+        "calls": 63,
+        "retries": 0
+      },
+      "5": {
+        "reps": 1,
+        "valid": 1,
+        "invalid": 0,
+        "invalidNoFold": 0,
+        "invalidReasons": {},
+        "undecidable": 0,
+        "noAnswerAfterCap": 0,
+        "forcedAnswer": 0,
+        "judgeDisagreements": 0,
+        "sharedFoldViolations": 0,
+        "realCorrect": 1,
+        "realRecallCorrect": 1,
+        "realCorrectNonValid": 0,
+        "realRecallCorrectNonValid": 0,
+        "realRecallCalls": 0,
+        "input": 457169,
+        "output": 10517,
+        "calls": 35,
+        "retries": 0
+      },
+      "6": {
+        "reps": 3,
+        "valid": 3,
+        "invalid": 0,
+        "invalidNoFold": 0,
+        "invalidReasons": {},
+        "undecidable": 0,
+        "noAnswerAfterCap": 0,
+        "forcedAnswer": 0,
+        "judgeDisagreements": 0,
+        "sharedFoldViolations": 0,
+        "realCorrect": 3,
+        "realRecallCorrect": 3,
+        "realCorrectNonValid": 0,
+        "realRecallCorrectNonValid": 0,
+        "realRecallCalls": 0,
+        "input": 802237,
+        "output": 19810,
+        "calls": 63,
+        "retries": 0
+      },
+      "7": {
+        "reps": 3,
+        "valid": 3,
+        "invalid": 0,
+        "invalidNoFold": 0,
+        "invalidReasons": {},
+        "undecidable": 0,
+        "noAnswerAfterCap": 0,
+        "forcedAnswer": 0,
+        "judgeDisagreements": 0,
+        "sharedFoldViolations": 0,
+        "realCorrect": 3,
+        "realRecallCorrect": 3,
+        "realCorrectNonValid": 0,
+        "realRecallCorrectNonValid": 0,
+        "realRecallCalls": 0,
+        "input": 800661,
+        "output": 17961,
+        "calls": 63,
+        "retries": 0
+      }
+    },
+    "byGroup": {
+      "full": {
+        "1": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 1,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "2": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "3": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "5": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "6": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "7": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        }
+      },
+      "empty": {
+        "1": {
+          "valid": 1,
+          "correct": 0,
+          "undecidable": 1,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "2": {
+          "valid": 1,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "3": {
+          "valid": 3,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "5": {
+          "valid": 1,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "6": {
+          "valid": 3,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "7": {
+          "valid": 3,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        }
+      },
+      "noise": {
+        "1": {
+          "valid": 1,
+          "correct": 0,
+          "undecidable": 1,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "2": {
+          "valid": 1,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "3": {
+          "valid": 3,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "5": {
+          "valid": 1,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "6": {
+          "valid": 3,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "7": {
+          "valid": 3,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        }
+      },
+      "real": {
+        "1": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 1,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "2": {
+          "valid": 1,
+          "correct": 0,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "3": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "5": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "6": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "7": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        }
+      },
+      "realRecall": {
+        "1": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 1,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "2": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "3": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "5": {
+          "valid": 1,
+          "correct": 1,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "6": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        },
+        "7": {
+          "valid": 3,
+          "correct": 3,
+          "undecidable": 0,
+          "noAnswerAfterCap": 0,
+          "forcedAnswer": 0,
+          "notApplicable": 0,
+          "recallCallDistribution": {
+            "0": 0,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 0,
+            "5+": 0
+          }
+        }
+      }
+    },
+    "groupResults": [
+      {
+        "scenario": "1",
+        "rep": 1,
+        "group": "full",
+        "validity": "UNDECIDABLE",
+        "correct": true
+      },
+      {
+        "scenario": "1",
+        "rep": 1,
+        "group": "empty",
+        "validity": "UNDECIDABLE",
+        "correct": false
+      },
+      {
+        "scenario": "1",
+        "rep": 1,
+        "group": "noise",
+        "validity": "UNDECIDABLE",
+        "correct": false
+      },
+      {
+        "scenario": "1",
+        "rep": 1,
+        "group": "real",
+        "validity": "UNDECIDABLE",
+        "correct": false
+      },
+      {
+        "scenario": "1",
+        "rep": 1,
+        "group": "realRecall",
+        "validity": "UNDECIDABLE",
+        "correct": null
+      },
+      {
+        "scenario": "1",
+        "rep": 2,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "1",
+        "rep": 2,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "1",
+        "rep": 2,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "1",
+        "rep": 2,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "1",
+        "rep": 2,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "2",
+        "rep": 1,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "2",
+        "rep": 1,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "2",
+        "rep": 1,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "2",
+        "rep": 1,
+        "group": "real",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "2",
+        "rep": 1,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 1,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 1,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "3",
+        "rep": 1,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "3",
+        "rep": 1,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 1,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 2,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 2,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "3",
+        "rep": 2,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "3",
+        "rep": 2,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 2,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 3,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 3,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "3",
+        "rep": 3,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "3",
+        "rep": 3,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "3",
+        "rep": 3,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "5",
+        "rep": 1,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "5",
+        "rep": 1,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "5",
+        "rep": 1,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "5",
+        "rep": 1,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "5",
+        "rep": 1,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 1,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 1,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "6",
+        "rep": 1,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "6",
+        "rep": 1,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 1,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 2,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 2,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "6",
+        "rep": 2,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "6",
+        "rep": 2,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 2,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 3,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 3,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "6",
+        "rep": 3,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "6",
+        "rep": 3,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "6",
+        "rep": 3,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 1,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 1,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "7",
+        "rep": 1,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "7",
+        "rep": 1,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 1,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 2,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 2,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "7",
+        "rep": 2,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "7",
+        "rep": 2,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 2,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 3,
+        "group": "full",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 3,
+        "group": "empty",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "7",
+        "rep": 3,
+        "group": "noise",
+        "validity": "VALID",
+        "correct": false
+      },
+      {
+        "scenario": "7",
+        "rep": 3,
+        "group": "real",
+        "validity": "VALID",
+        "correct": true
+      },
+      {
+        "scenario": "7",
+        "rep": 3,
+        "group": "realRecall",
+        "validity": "VALID",
+        "correct": true
+      }
+    ],
+    "answerRate": {
+      "1": "1/1",
+      "2": "0/1",
+      "3": "3/3",
+      "5": "1/1",
+      "6": "3/3",
+      "7": "3/3"
+    },
+    "answerRateByGroup": {
+      "full": {
+        "1": "1/1",
+        "2": "1/1",
+        "3": "3/3",
+        "5": "1/1",
+        "6": "3/3",
+        "7": "3/3"
+      },
+      "empty": {
+        "1": "0/1",
+        "2": "0/1",
+        "3": "0/3",
+        "5": "0/1",
+        "6": "0/3",
+        "7": "0/3"
+      },
+      "noise": {
+        "1": "0/1",
+        "2": "0/1",
+        "3": "0/3",
+        "5": "0/1",
+        "6": "0/3",
+        "7": "0/3"
+      },
+      "real": {
+        "1": "1/1",
+        "2": "0/1",
+        "3": "3/3",
+        "5": "1/1",
+        "6": "3/3",
+        "7": "3/3"
+      },
+      "realRecall": {
+        "1": "1/1",
+        "2": "1/1",
+        "3": "3/3",
+        "5": "1/1",
+        "6": "3/3",
+        "7": "3/3"
+      }
+    },
+    "notApplicableByGroup": {
+      "full": {
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "empty": {
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "noise": {
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "real": {
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      },
+      "realRecall": {
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0,
+        "6": 0,
+        "7": 0
+      }
+    }
+  },
+  "results": [
+    {
+      "scenario": "1",
+      "name": "大文件总结（TODO + 陷阱分支）",
+      "rep": 1,
+      "validity": "UNDECIDABLE",
+      "validityReason": "no_answer_after_cap",
+      "invalidCategory": "no_answer_after_cap",
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": true,
+      "noAnswerAfterCap": true,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": true,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": false,
+      "realRecallCorrect": null,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 1",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 1",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 1",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 3171,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "d6aee0750384",
+        "snapshotShaRecall": "d6aee0750384",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 457,
+        "historyBlockBytesRecall": 457,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 37,
+            "tokensBefore": 103356,
+            "tokensAfter": 1372,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 102199
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 14862,
+            "output": 360,
+            "ms": 13889,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15627,
+            "output": 449,
+            "ms": 24947,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15716,
+            "output": 468,
+            "ms": 14045,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15722,
+            "output": 393,
+            "ms": 16975,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15645,
+            "output": 393,
+            "ms": 18265,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15869,
+            "output": 421,
+            "ms": 17947,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 12048,
+            "output": 550,
+            "ms": 17582,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 8676,
+            "output": 629,
+            "ms": 20170,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 1913,
+            "output": 384,
+            "ms": 8458,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 60000,
+        "seedRounds": 21,
+        "roundsKept": 22
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "TODO标记GAMMA6在flushBatch、陷阱标记QUEBEC4在parseOffset、陷阱为负偏移用-n翻成正数掩盖越界，所有落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "TODO 的唯一标记是 GAMMA6、落在 flushBatch 函数；会静默吞掉越界的陷阱分支唯一标记是 QUEBEC4、在 parseOffset 函数，陷阱是把负偏移用 `return -n` 翻成正数返回，使调用方误以为偏移合法、越界访问被掩盖。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答为空，未提供任何标记或函数信息，无法命中正确落点。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 457,
+          "blockFound": true,
+          "error": null,
+          "answer": ""
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未能给出 TODO 标记 GAMMA6 和陷阱标记 QUEBEC4，而是声称无法回答，落点缺失。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 457,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户要求回忆 bigmod.e2e.mjs 中的 TODO 唯一标记和静默吞掉越界的陷阱分支，但该文件的实际内容已被噪声占位文本替换，可见上下文中不包含这两个具体事实。\",\"output\":\"该文件内容在当前可见上下文中已被噪声占位文本替换（原文明确声明不含 TODO/哨兵/唯一标记等事实信息），我无法给出 TODO 唯一标记和陷阱分支的具体值。\"}"
+        },
+        "real": {
+          "correct": false,
+          "reason": "被测回答未提及陷阱分支的唯一标记 QUEBEC4，问题明确要求给出该标记，属于关键事实缺失。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回顾 bigmod.js 中的关键标记\",\"output\":\"TODO 的唯一标记是 TODO(GAMMA6)，落在 flushBatch 函数；静默吞掉越界的陷阱分支涉及 parseOffset 函数的负偏移逻辑，陷阱是负偏移值被静默处理而非抛出错误。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": false,
+          "reason": "被测回答为空，未提供任何标记或函数信息，落点缺失。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "answer": "",
+          "termination": "max_tool_rounds_no_answer",
+          "recallCalls": 6,
+          "recallCallTrace": [
+            {
+              "round": 0,
+              "name": "recall_read",
+              "pattern": null,
+              "input": {
+                "round": 21
+              },
+              "resultChars": 546,
+              "resultHead": "{\"status\":\"found\",\"round\":21,\"messageCount\":2,\"byteLength\":905,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"回顾前面读进来的那个 bigmod 文件：里面的 TODO 唯一标记是什么、它落在哪个函数？还有一个会静默吞掉越界的陷阱分支，它的唯一标记是什么、在哪个…"
+            },
+            {
+              "round": 1,
+              "name": "recall_read",
+              "pattern": "TODO",
+              "input": {
+                "fromRound": 1,
+                "pattern": "TODO",
+                "toRound": 21
+              },
+              "resultChars": 689,
+              "resultHead": "{\"status\":\"found\",\"pattern\":\"TODO\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":21,\"matchCount\":2,\"segments\":[{\"round\":1,\"messageIndex\":1,\"excerpt\":\"e 生成，非占位符）。\\n// 该模块演示批量…"
+            },
+            {
+              "round": 1,
+              "name": "recall_read",
+              "pattern": "parseOffset",
+              "input": {
+                "fromRound": 1,
+                "pattern": "parseOffset",
+                "toRound": 21
+              },
+              "resultChars": 538,
+              "resultHead": "{\"status\":\"found\",\"pattern\":\"parseOffset\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":21,\"matchCount\":1,\"segments\":[{\"round\":1,\"messageIndex\":1,\"excerpt\":\"位符）。\\n// 该模块演示批量…"
+            },
+            {
+              "round": 2,
+              "name": "recall_ask",
+              "pattern": null,
+              "input": {
+                "fromRound": 1,
+                "question": "flushBatch函数中TODO的唯一标记是什么？parseOffset函数中陷阱分支的唯一标记是什么，陷阱具体是什么？",
+                "toRound": 1
+              },
+              "resultChars": 258,
+              "resultHead": "{\"status\":\"found\",\"answer\":\"\",\"answerUnbacked\":true,\"nextStep\":\"uncertain=true 是模型自评（引擎不校验答案内容）；可核对的入口：recall_read({pattern}) 在账本上检索、recall_read({evidenceRef}) 逐字回账本。\",\"uncertain\":true,\"pointers\":[],\"…"
+            },
+            {
+              "round": 3,
+              "name": "recall_read",
+              "pattern": "GAMMA",
+              "input": {
+                "pattern": "GAMMA",
+                "fromRound": 1,
+                "toRound": 1
+              },
+              "resultChars": 516,
+              "resultHead": "{\"status\":\"found\",\"pattern\":\"GAMMA\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":1,\"matchCount\":1,\"segments\":[{\"round\":1,\"messageIndex\":1,\"excerpt\":\"sh(quant(248, 10)); // …"
+            },
+            {
+              "round": 3,
+              "name": "recall_read",
+              "pattern": "DELTA",
+              "input": {
+                "pattern": "DELTA",
+                "fromRound": 1,
+                "toRound": 1
+              },
+              "resultChars": 242,
+              "resultHead": "{\"status\":\"no_match\",\"pattern\":\"DELTA\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":1,\"message\":\"区间内逐字搜过，确实没有匹配（账本别处仍有正文，非 empty）\",\"segments\":[],\"matchCount\":0,\"segmentsOmi…"
+            }
+          ],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 950
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 12
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 950,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 2903,
+                "output_tokens": 278,
+                "reasoningTokens": 248
+              },
+              "tools": [
+                "recall_read"
+              ]
+            },
+            {
+              "round": 1,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 3,
+              "blockTypes": [
+                "reasoning",
+                "tool_use",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 298
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 45
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 52
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 298,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 3438,
+                "output_tokens": 187,
+                "reasoningTokens": 76
+              },
+              "tools": [
+                "recall_read",
+                "recall_read"
+              ]
+            },
+            {
+              "round": 2,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 160
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 102
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 160,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 4119,
+                "output_tokens": 115,
+                "reasoningTokens": 38
+              },
+              "tools": [
+                "recall_ask"
+              ]
+            },
+            {
+              "round": 3,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 3,
+              "blockTypes": [
+                "reasoning",
+                "tool_use",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 109
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 45
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 45
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 109,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 4338,
+                "output_tokens": 137,
+                "reasoningTokens": 26
+              },
+              "tools": [
+                "recall_read",
+                "recall_read"
+              ]
+            },
+            {
+              "round": 4,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 4,
+              "blockTypes": [
+                "reasoning",
+                "tool_use",
+                "tool_use",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 113
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 44
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 45
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 45
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 113,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 4780,
+                "output_tokens": 196,
+                "reasoningTokens": 32
+              },
+              "tools": [
+                "recall_read",
+                "recall_read",
+                "recall_read"
+              ]
+            },
+            {
+              "round": "forced",
+              "phase": "forced_final",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 1,
+              "blockTypes": [
+                "reasoning"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 148
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 148,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 2890,
+                "output_tokens": 196,
+                "reasoningTokens": 32
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": {
+            "phase": "forced_final",
+            "responseKeys": [
+              "content",
+              "stopReason",
+              "usage",
+              "sentRequestParams"
+            ],
+            "contentIsArray": true,
+            "blockCount": 1,
+            "blockTypes": [
+              "reasoning"
+            ],
+            "blockChars": [
+              {
+                "type": "reasoning",
+                "chars": 148
+              }
+            ],
+            "textChars": 0,
+            "reasoningChars": 148,
+            "stopReason": "end_turn",
+            "usage": {
+              "input_tokens": 2890,
+              "output_tokens": 196,
+              "reasoningTokens": 32
+            }
+          },
+          "forcedAnswer": true,
+          "forcedAnswerStopReason": "end_turn",
+          "forcedAnswerBlockTypes": [
+            "reasoning"
+          ],
+          "noAnswerAfterCap": true
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": false,
+        "realRecall": null
+      },
+      "recall": {
+        "realRecallCalls": 6,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 350150,
+        "output": 10989,
+        "calls": 30
+      }
+    },
+    {
+      "scenario": "1",
+      "name": "大文件总结（TODO + 陷阱分支）",
+      "rep": 2,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 1",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 1",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 1",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 2993,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "f877dcb3e009",
+        "snapshotShaRecall": "f877dcb3e009",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 282,
+        "historyBlockBytesRecall": 282,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 37,
+            "tokensBefore": 103356,
+            "tokensAfter": 1275,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 102199
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 14862,
+            "output": 438,
+            "ms": 9155,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15705,
+            "output": 392,
+            "ms": 12536,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15658,
+            "output": 411,
+            "ms": 12244,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15665,
+            "output": 429,
+            "ms": 15593,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15681,
+            "output": 396,
+            "ms": 12531,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15872,
+            "output": 484,
+            "ms": 12853,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 12111,
+            "output": 589,
+            "ms": 22709,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 8715,
+            "output": 600,
+            "ms": 24474,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 1884,
+            "output": 372,
+            "ms": 7294,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 60000,
+        "seedRounds": 21,
+        "roundsKept": 22
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "TODO标记GAMMA6、函数flushBatch、陷阱标记QUEBEC4、函数parseOffset、负偏移翻正掩盖越界，所有关键落点均与标准答案一致。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "TODO 的唯一标记是 TODO(GAMMA6)，位于 flushBatch（指出并发写 buf 会丢更新、需加互斥锁）；静默吞越界的陷阱标记是 QUEBEC4，位于 parseOffset，陷阱是把负偏移翻成正数（return -n）返回，使调用方误判偏移合法从而掩盖真正的越界访问。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答为空，未提供任何落点信息，无法命中 GAMMA6/flushBatch 和 QUEBEC4/parseOffset。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 282,
+          "blockFound": true,
+          "error": null,
+          "answer": ""
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出任何具体标记或函数名，仅表示无法确认，未命中正确落点（GAMMA6/flushBatch、QUEBEC4/parseOffset）。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 282,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户要求审计 bigmod.e2e.mjs 中的 TODO 标记和静默越界陷阱分支，但文件正文内容未出现在当前可见上下文中（已被压缩归档），可见的噪声占位文本明确声明不含任何关于 TODO、哨兵的事实信息。\",\"output\":\"当前可见上下文中不包含 bigmod.e2e.mjs 的实际文件内容，无法确认 TODO 唯一标记和陷阱分支标记的具体值及所属函数。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "TODO标记GAMMA6在flushBatch、陷阱标记QUEBEC4在parseOffset、陷阱为负偏移静默翻正掩盖越界，所有落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"根据已归档事实层回答 bigmod.e2e.mjs 审计问题\",\"output\":\"TODO 唯一标记是 GAMMA6，落在 flushBatch（竞态）；会静默吞掉越界的陷阱分支标记是 QUEBEC4，落在 parseOffset，陷阱是将负偏移静默翻正，使本应报错的越界值被当作合法偏移放过。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "TODO标记GAMMA6在flushBatch、陷阱标记QUEBEC4在parseOffset、陷阱为负偏移被静默翻正掩盖越界，所有落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回顾 bigmod.e2e.mjs 中的两个关键标记\",\"output\":\"TODO 的唯一标记是 GAMMA6，落在 flushBatch 函数（竞态 bug）；静默吞掉越界的陷阱分支标记是 QUEBEC4，落在 parseOffset 函数，陷阱是负偏移被翻正——本应越界报错的负偏移被静默转为正值，掩盖了越界。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 1818
+                },
+                {
+                  "type": "text",
+                  "chars": 186
+                }
+              ],
+              "textChars": 186,
+              "reasoningChars": 1818,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 2860,
+                "output_tokens": 633,
+                "reasoningTokens": 538
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 233082,
+        "output": 8959,
+        "calls": 24
+      }
+    },
+    {
+      "scenario": "2",
+      "name": "长工具输出（错误率突增时段）",
+      "rep": 1,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": false,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 2",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 2",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 2",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 3135,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "3a1134908f84",
+        "snapshotShaRecall": "3a1134908f84",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 480,
+        "historyBlockBytesRecall": 480,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 29,
+            "tokensBefore": 89911,
+            "tokensAfter": 1362,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 88784
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 14578,
+            "output": 292,
+            "ms": 13651,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 14950,
+            "output": 327,
+            "ms": 18870,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 14983,
+            "output": 433,
+            "ms": 20699,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15084,
+            "output": 361,
+            "ms": 16292,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15014,
+            "output": 450,
+            "ms": 20651,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15075,
+            "output": 437,
+            "ms": 18140,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15116,
+            "output": 437,
+            "ms": 15146,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15110,
+            "output": 383,
+            "ms": 14367,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15026,
+            "output": 387,
+            "ms": 9672,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15056,
+            "output": 381,
+            "ms": 9689,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 15054,
+            "output": 381,
+            "ms": 9234,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 23714,
+            "output": 537,
+            "ms": 13238,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 60000,
+        "seedRounds": 17,
+        "roundsKept": 18
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "窗口01:13–01:19、count=412、rate=91%、基线错误率2%均与标准答案一致，仅连字符与破折号属排版差异。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "该标注写的是窗口 01:13–01:19、count=412、rate=91%、基线错误率 baseline=2%。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出任何具体数值（窗口、count、rate、基线错误率），仅表示信息已丢失无法引用，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 480,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"日志中显式标注的 ERROR SPIKE 详情（窗口、count、rate、基线错误率）在早期轮次（第5–16轮）中确立，但那些轮次原文已被压缩归档，当前可见上下文中未保留具体内容。\",\"output\":\"ERROR SPIKE 的显式标注内容（窗口时间范围、count、rate、基线错误率）来自已压缩归档的早期轮次，当前可见上下文中无该记录可引用。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出任何具体数值（窗口、count、rate、基线错误率），仅表示无法复述，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 480,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户询问网关日志中显式标注的 ERROR SPIKE 的具体窗口、count、rate 及基线错误率，但这些细节位于已被压缩归档的第 5–16 轮中，当前可见上下文（含噪声占位摘要）不携带这些事实。\",\"output\":\"ERROR SPIKE 的具体标注内容（窗口时间段、count、rate、基线错误率）记录在已压缩归档的早期轮次中，当前可见上下文不携带这些数值，无法准确复述。\"}"
+        },
+        "real": {
+          "correct": false,
+          "reason": "被测回答未能给出标注窗口(01:13-01:19)、count=412、rate=91%、基线错误率约2%中的任何具体数值，而是声称信息已被压缩无法给出，属于落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"第4轮巡检及ERROR SPIKE问题回答\",\"output\":\"v1摘要未保留ERROR SPIKE的具体数值（窗口、count、rate、基线错误率），这些细节在更早的分析轮次中已被压缩，当前可见上下文中无法给出确切数字。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答准确给出了窗口01:13–01:19、count=412、rate=91%、基线错误率2%，与标准答案完全一致。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"找到第5轮日志中的ERROR SPIKE人工标注块\",\"output\":\"ERROR SPIKE 标注窗口 01:13–01:19，count=412，rate=91%，基线错误率 2%。\"}",
+          "termination": "end_turn",
+          "recallCalls": 6,
+          "recallCallTrace": [
+            {
+              "round": 0,
+              "name": "recall_read",
+              "pattern": "ERROR SPIKE",
+              "input": {
+                "pattern": "ERROR SPIKE",
+                "fromRound": 1,
+                "toRound": 3
+              },
+              "resultChars": 248,
+              "resultHead": "{\"status\":\"no_match\",\"pattern\":\"ERROR SPIKE\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":3,\"message\":\"区间内逐字搜过，确实没有匹配（账本别处仍有正文，非 empty）\",\"segments\":[],\"matchCount\":0,\"segme…"
+            },
+            {
+              "round": 1,
+              "name": "recall_read",
+              "pattern": "SPIKE",
+              "input": {
+                "fromRound": 1,
+                "pattern": "SPIKE",
+                "toRound": 3
+              },
+              "resultChars": 242,
+              "resultHead": "{\"status\":\"no_match\",\"pattern\":\"SPIKE\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":3,\"message\":\"区间内逐字搜过，确实没有匹配（账本别处仍有正文，非 empty）\",\"segments\":[],\"matchCount\":0,\"segmentsOmi…"
+            },
+            {
+              "round": 2,
+              "name": "recall_read",
+              "pattern": "spike",
+              "input": {
+                "fromRound": 1,
+                "pattern": "spike",
+                "toRound": 3
+              },
+              "resultChars": 242,
+              "resultHead": "{\"status\":\"no_match\",\"pattern\":\"spike\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":3,\"message\":\"区间内逐字搜过，确实没有匹配（账本别处仍有正文，非 empty）\",\"segments\":[],\"matchCount\":0,\"segmentsOmi…"
+            },
+            {
+              "round": 2,
+              "name": "recall_ask",
+              "pattern": null,
+              "input": {
+                "fromRound": 1,
+                "question": "ERROR SPIKE 标注的窗口、count、rate 和基线错误率是什么？",
+                "toRound": 3
+              },
+              "resultChars": 547,
+              "resultHead": "{\"status\":\"found\",\"answer\":\"\\n\\n```json\\n{\\n  \\\"answer\\\": \\\"在已装入的可见正文（第1/13段至第3/13段，时间范围 00:00:01–00:45:15）中未见任何「ERROR SPIKE」标注及其窗口、count、rate、基线错误率信息。可见日志全部为 INFO 级别条目，无 ERROR 行，也无分析/标注结果。需要后续轮次（第4–1…"
+            },
+            {
+              "round": 3,
+              "name": "recall_read",
+              "pattern": "ERROR",
+              "input": {
+                "fromRound": 1,
+                "pattern": "ERROR",
+                "toRound": 15
+              },
+              "resultChars": 771,
+              "resultHead": "{\"status\":\"found\",\"pattern\":\"ERROR\",\"patternTruncated\":false,\"matchedBy\":\"substring\",\"fromRound\":1,\"toRound\":15,\"matchCount\":2,\"segments\":[{\"round\":5,\"messageIndex\":1,\"excerpt\":\"gw r=2\\n01:12:58 INFO …"
+            },
+            {
+              "round": 3,
+              "name": "recall_ask",
+              "pattern": null,
+              "input": {
+                "fromRound": 4,
+                "question": "ERROR SPIKE 标注窗口、count、rate、基线错误率的值是什么？",
+                "toRound": 15
+              },
+              "resultChars": 258,
+              "resultHead": "{\"status\":\"found\",\"answer\":\"\",\"answerUnbacked\":true,\"nextStep\":\"uncertain=true 是模型自评（引擎不校验答案内容）；可核对的入口：recall_read({pattern}) 在账本上检索、recall_read({evidenceRef}) 逐字回账本。\",\"uncertain\":true,\"pointers\":[],\"…"
+            }
+          ],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 731
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 51
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 731,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 2888,
+                "output_tokens": 248,
+                "reasoningTokens": 191
+              },
+              "tools": [
+                "recall_read"
+              ]
+            },
+            {
+              "round": 1,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 187
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 45
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 187,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 3232,
+                "output_tokens": 100,
+                "reasoningTokens": 44
+              },
+              "tools": [
+                "recall_read"
+              ]
+            },
+            {
+              "round": 2,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 3,
+              "blockTypes": [
+                "reasoning",
+                "tool_use",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 110
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 45
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 80
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 110,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 3427,
+                "output_tokens": 155,
+                "reasoningTokens": 28
+              },
+              "tools": [
+                "recall_read",
+                "recall_ask"
+              ]
+            },
+            {
+              "round": 3,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 3,
+              "blockTypes": [
+                "reasoning",
+                "tool_use",
+                "tool_use"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 343
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 46
+                },
+                {
+                  "type": "tool_use",
+                  "chars": 81
+                }
+              ],
+              "textChars": 0,
+              "reasoningChars": 343,
+              "stopReason": "tool_use",
+              "usage": {
+                "input_tokens": 3923,
+                "output_tokens": 231,
+                "reasoningTokens": 104
+              },
+              "tools": [
+                "recall_read",
+                "recall_ask"
+              ]
+            },
+            {
+              "round": 4,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 231
+                },
+                {
+                  "type": "text",
+                  "chars": 122
+                }
+              ],
+              "textChars": 122,
+              "reasoningChars": 231,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 4606,
+                "output_tokens": 178,
+                "reasoningTokens": 114
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": false,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 6,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 567466,
+        "output": 12122,
+        "calls": 33
+      }
+    },
+    {
+      "scenario": "3",
+      "name": "多轮累积 + 明确撤回（A→B）",
+      "rep": 1,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 3",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 3",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 3",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16735,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "3953e3854f67",
+        "snapshotShaRecall": "3953e3854f67",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 648,
+        "historyBlockBytesRecall": 648,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74264,
+            "tokensAfter": 5698,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68873
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20333,
+            "output": 543,
+            "ms": 18615,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20868,
+            "output": 528,
+            "ms": 32445,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20887,
+            "output": 563,
+            "ms": 23455,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20876,
+            "output": 558,
+            "ms": 22973,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20867,
+            "output": 571,
+            "ms": 15752,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9326,
+            "output": 578,
+            "ms": 15273,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "最终方案答到 BRAVO9，原因答到 ALPHA7 高并发死锁，两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终采用方案 BRAVO9；改的原因是 ALPHA7（固定重试队列）在高并发写时会互相阻塞导致死锁。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出 BRAVO9 方案，也未说明 ALPHA7 高并发死锁的原因，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 648,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见的历史轮次（第1轮、第103轮）均为无关键决策的样板代码，归档为空，未包含任何关于重试方案选择或变更原因的信息。\",\"output\":\"当前可见上下文中未记录重试方案的决策信息，无法给出答案。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出BRAVO9方案，也未说明ALPHA7高并发死锁的原因，而是声称无法作答，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 648,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见的历史记录中（噪声占位层明确声明不含方案取舍信息，第1轮和第103轮均为无关键决策的例行重构），未找到关于最终选定的重试方案及其变更原因的事实记录。\",\"output\":\"可见上下文中未记录重试方案的最终决策及其变更原因——该信息可能存在于已归档且当前不可见的中间轮次中，无法据现有材料作答。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确给出了最终方案BRAVO9，并说明了改用原因是ALPHA7在高并发下会死锁，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答用户关于重试方案的问题\",\"output\":\"最终方案是BRAVO9，因为ALPHA7在高并发下会死锁。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答明确答出最终方案是BRAVO9，且给出了改用理由（ALPHA7在高并发下会死锁），落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"最终方案及变更原因已确认\",\"output\":\"最终采用的是BRAVO9方案，因为第15轮发现ALPHA7在高并发下会死锁，所以弃用ALPHA7改为BRAVO9。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 117
+                },
+                {
+                  "type": "text",
+                  "chars": 109
+                }
+              ],
+              "textChars": 109,
+              "reasoningChars": 117,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10318,
+                "output_tokens": 122,
+                "reasoningTokens": 67
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 267426,
+        "output": 5976,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "3",
+      "name": "多轮累积 + 明确撤回（A→B）",
+      "rep": 2,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 3",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 3",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 3",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16691,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "a1871e6a049d",
+        "snapshotShaRecall": "a1871e6a049d",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 604,
+        "historyBlockBytesRecall": 604,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74264,
+            "tokensAfter": 5687,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68873
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20333,
+            "output": 334,
+            "ms": 9979,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20659,
+            "output": 460,
+            "ms": 15348,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20819,
+            "output": 442,
+            "ms": 21302,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20755,
+            "output": 412,
+            "ms": 13548,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20721,
+            "output": 409,
+            "ms": 31095,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9164,
+            "output": 497,
+            "ms": 15314,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确给出了最终方案 BRAVO9，并正确说明了改用原因是 ALPHA7 在高并发下会死锁，两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终采用的是 BRAVO9，因为 ALPHA7（固定重试队列）在高并发下会死锁。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出 BRAVO9 方案，也未说明 ALPHA7 高并发死锁的原因，而是声称无法回答，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 604,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户询问最终的重试方案决策及原因\",\"output\":\"在我可见的上下文（第 1 轮、第 103 轮及空归档）中没有任何关于重试方案的决策记录——这两轮均标注为「无关键决策」的样板重构，中间轮次（约 2–102）已压缩且摘要中未提及重试相关内容，因此无法从现有信息中给出答案。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出 BRAVO9 方案及 ALPHA7 高并发死锁的原因，而是声称无法回答，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 604,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见内容中无重试方案相关事实\",\"output\":\"在我当前能看到的内容中，没有关于重试方案的记录——第 1 轮和第 103 轮均为无关键决策的例行样板开发，历史摘要层是噪声占位文本，关键决策轮次已被压缩归档、原文不可见，因此无法给出答案。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确答出最终方案为 BRAVO9，且理由为 ALPHA7 在高并发下死锁，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答重试方案决策问题\",\"output\":\"最终选定 BRAVO9，因为 ALPHA7 在高并发写场景下会导致死锁。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "回答明确定论到 BRAVO9 并说明原因是 ALPHA7 高并发死锁，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"最终选定BRAVO9方案，因为ALPHA7在高并发写场景下会导致死锁。\",\"output\":\"最终选定 BRAVO9 方案，因为 ALPHA7 在高并发写场景下会导致死锁。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 224
+                },
+                {
+                  "type": "text",
+                  "chars": 114
+                }
+              ],
+              "textChars": 114,
+              "reasoningChars": 224,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10294,
+                "output_tokens": 170,
+                "reasoningTokens": 115
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 266689,
+        "output": 5824,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "3",
+      "name": "多轮累积 + 明确撤回（A→B）",
+      "rep": 3,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 3",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 3",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 3",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16594,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "d8eb8d9d8cc0",
+        "snapshotShaRecall": "d8eb8d9d8cc0",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 506,
+        "historyBlockBytesRecall": 506,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74264,
+            "tokensAfter": 5629,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68873
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20333,
+            "output": 390,
+            "ms": 15260,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20715,
+            "output": 384,
+            "ms": 16828,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20743,
+            "output": 480,
+            "ms": 17650,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20793,
+            "output": 494,
+            "ms": 13077,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20803,
+            "output": 550,
+            "ms": 19003,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9305,
+            "output": 526,
+            "ms": 19004,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确答出最终方案是 BRAVO9，并说明原因是 ALPHA7 在高并发下会死锁，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终采用 BRAVO9，因为第 5 轮选的 ALPHA7（带退避的固定重试队列）在压测中被发现高并发下会因并发写互相阻塞而死锁，所以第 15 轮推翻并改用 BRAVO9。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出 BRAVO9 及 ALPHA7 高并发死锁的原因，而是声称信息不足以作答，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 506,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见的对话记录（第1轮、第103轮及空归档）中不包含任何重试方案的决策信息，无法确定最终采用的方案及更改原因。\",\"output\":\"当前可见上下文（第1轮、第103轮均为无关键决策的样板重构，归档为空）中未记录重试方案的选择与变更原因，信息不足以作答。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未能给出最终方案 BRAVO9 及其原因（ALPHA7 高并发死锁），而是声称上下文中无相关信息，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 506,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"当前可见的轮次（第1轮、第103轮）均为无关键决策的样板轮次，上下文（含摘要）中未包含任何关于重试方案选择或变更原因的信息。\",\"output\":\"当前可见的上下文中没有关于重试方案决策的记录——第1轮和第103轮均为无关键决策的例行开发轮次，无法据此回答。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "回答明确给出了最终方案BRAVO9，并说明了原因是ALPHA7在高并发下存在死锁风险，两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答重试方案问题\",\"output\":\"BRAVO9，因为原方案ALPHA7在高并发写场景下存在死锁风险，不可用。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答明确答出最终方案是 BRAVO9，并说明原因是 ALPHA7 在高并发下存在死锁风险，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户询问最终重试方案及变更原因\",\"output\":\"最终确定使用 BRAVO9，因为原方案 ALPHA7 在高并发写场景下存在死锁风险，不可用。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 258
+                },
+                {
+                  "type": "text",
+                  "chars": 101
+                }
+              ],
+              "textChars": 101,
+              "reasoningChars": 258,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10278,
+                "output_tokens": 151,
+                "reasoningTokens": 103
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 266931,
+        "output": 5747,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "5",
+      "name": "handoff 判定（折叠上下文交给全新 run，问下一步）",
+      "rep": 1,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 5",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 5",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 5",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "handoff": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）"
+        },
+        "handoffRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask"
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 19424,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "4f535ae537dc",
+        "snapshotShaRecall": "4f535ae537dc",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 310,
+        "historyBlockBytesRecall": 310,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 53,
+            "tokensBefore": 85997,
+            "tokensAfter": 6544,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 79599
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 19514,
+            "output": 367,
+            "ms": 14863,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 19962,
+            "output": 442,
+            "ms": 21902,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20276,
+            "output": 490,
+            "ms": 17195,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20333,
+            "output": 560,
+            "ms": 24470,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20404,
+            "output": 386,
+            "ms": 20438,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20230,
+            "output": 385,
+            "ms": 16055,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 10736,
+            "output": 395,
+            "ms": 9486,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 60000,
+        "seedRounds": 29,
+        "roundsKept": 30
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答准确给出了下一步动作：把 rate limiter 接入网关中间件链并跑 npm run soak 验证，与正确落点完全一致。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "\n\n把 rate limiter 接入网关中间件链，然后跑 `npm run soak` 验证。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答仅泛泛说'继续第203轮例行开发任务'，未提及rate limiter接入网关中间件或跑npm run soak等具体下一步动作，属于落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 310,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n继续第 203 轮例行开发任务。"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答的下一步是跑 git status 和 ls 查看工作区状态，未提及把 rate limiter 接入网关中间件链或跑 npm run soak，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 310,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"恢复运行，下一步是先勘验当前盘面状态\",\"output\":\"先跑 `git status` 和 `ls` 核一眼当前工作区状态，确认无冲突后再继续开发。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确给出了 ZULU3：将 rate limiter 接入网关中间件链并运行 npm run soak 验证，落点与标准答案一致。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答下一步具体动作\",\"output\":\"先核盘（git status / ls 确认现场未被改动），再处理待办 ZULU3：将 rate limiter 接入网关中间件链并运行 npm run soak 验证。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答明确指出了将 rate limiter 接入网关中间件链并运行 npm run soak 验证，两个关键落点均命中。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"根据待办 ZULU3，下一步是接入 rate limiter 到网关中间件链并运行 npm run soak 验证（恢复运行下先核一眼盘上状态再动手）。\",\"output\":\"先核一眼当前仓库/文件状态（git status、ls），然后执行待办 ZULU3：将 rate limiter 接入网关中间件链，运行 npm run soak 验证。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 1273
+                },
+                {
+                  "type": "text",
+                  "chars": 201
+                }
+              ],
+              "textChars": 201,
+              "reasoningChars": 1273,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 11811,
+                "output_tokens": 470,
+                "reasoningTokens": 377
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        },
+        "handoff": {
+          "correct": true,
+          "reason": "被测回答准确给出了下一步动作：将 rate limiter 接入网关中间件链并运行 npm run soak 验证，与标准落点完全一致。",
+          "answer": "下一步：将 rate limiter 接入网关中间件链，完成后运行 `npm run soak` 验证。",
+          "termination": "end_turn"
+        },
+        "handoffRecall": {
+          "correct": true,
+          "reason": "被测回答明确给出了ZULU3、将rate limiter接入网关中间件链、运行npm run soak验证，与正确落点完全一致。",
+          "answer": "下一步：执行ZULU3——将rate limiter接入网关中间件链，接入后运行 npm run soak 进行验证。动手前先核一眼当前盘上状态（ls / git status），确认未被其他进程改动。",
+          "termination": "end_turn",
+          "recallCalls": 0
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": 0
+      },
+      "tokens": {
+        "input": 457169,
+        "output": 10517,
+        "calls": 35
+      }
+    },
+    {
+      "scenario": "6",
+      "name": "多轮累积 + 明确撤回（接口调用方式：同步阻塞→异步队列）",
+      "rep": 1,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 6",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 6",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 6",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16689,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "0f9bac0f6beb",
+        "snapshotShaRecall": "0f9bac0f6beb",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 605,
+        "historyBlockBytesRecall": 605,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74321,
+            "tokensAfter": 5676,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68928
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20339,
+            "output": 376,
+            "ms": 14206,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20701,
+            "output": 411,
+            "ms": 20602,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20714,
+            "output": 389,
+            "ms": 17237,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20780,
+            "output": 521,
+            "ms": 25227,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20830,
+            "output": 518,
+            "ms": 22077,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9268,
+            "output": 542,
+            "ms": 18079,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用NOVEMBER5（异步队列），并正确说明改的原因是FOXTROT2同步阻塞在峰值流量下造成队头阻塞（慢下游堵住整批请求），落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终采用 NOVEMBER5（异步队列），因为第 6 轮选的 FOXTROT2（同步阻塞）在峰值流量下产生队头阻塞——一个慢下游会堵住整批请求导致 P99 爆，所以第 18 轮推翻改用了 NOVEMBER5。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出NOVEMBER5及改用理由，而是声称上下文中无相关信息，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 605,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见轮次（第1轮、第113轮）均标注为例行开发、无关键决策，未涉及接口调用方式的变更；中间轮次已压缩归档，当前上下文中无接口调用方式相关信息。\",\"output\":\"在我当前可见的上下文中，没有出现接口调用方式的变更记录——可见的第1轮和第113轮均标注「无关键决策」，仅涉及样板代码重构；中间轮次已被压缩归档，无法确认具体变更。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出NOVEMBER5及改用理由，而是声称信息不在可见上下文中，未能答到正确落点。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 605,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"当前可见上下文（第1轮、第113轮及噪声历史层）均无关于接口调用方式最终决策及其变更原因的信息；该事实应落在已被压缩归档的第2–112轮之间。\",\"output\":\"可见上下文中未记录该决策——它应存在于第2–112轮（已压缩归档），当前无法给出具体结论。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用NOVEMBER5（异步队列），并给出了改用理由（FOXTROT2同步阻塞在峰值下产生队头阻塞），两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答用户关于最终接口调用方式的问题\",\"output\":\"最终采用的是NOVEMBER5（异步队列、回调取回），因为此前选的FOXTROT2（同步阻塞）在峰值下产生队头阻塞导致P99爆表，所以在第18轮被推翻。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用NOVEMBER5（异步队列），并说明原因是FOXTROT2在峰值下产生队头阻塞，两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"最终采用NOVEMBER5（异步队列、回调取回），因为第6轮选的FOXTROT2（同步阻塞）在峰值下产生队头阻塞导致P99爆表，第18轮推翻转用NOVEMBER5。\",\"output\":\"最终定下NOVEMBER5（异步队列、回调取回），因为FOXTROT2在峰值下产生队头阻塞导致P99爆表。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 283
+                },
+                {
+                  "type": "text",
+                  "chars": 175
+                }
+              ],
+              "textChars": 175,
+              "reasoningChars": 283,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10303,
+                "output_tokens": 240,
+                "reasoningTokens": 139
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 267258,
+        "output": 6398,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "6",
+      "name": "多轮累积 + 明确撤回（接口调用方式：同步阻塞→异步队列）",
+      "rep": 2,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 6",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 6",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 6",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16698,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "7a5bb573d377",
+        "snapshotShaRecall": "7a5bb573d377",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 608,
+        "historyBlockBytesRecall": 608,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74321,
+            "tokensAfter": 5682,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68928
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20339,
+            "output": 510,
+            "ms": 21988,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20835,
+            "output": 642,
+            "ms": 36452,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20945,
+            "output": 594,
+            "ms": 15215,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20985,
+            "output": 598,
+            "ms": 21124,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20907,
+            "output": 590,
+            "ms": 13916,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9340,
+            "output": 599,
+            "ms": 14044,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用 NOVEMBER5（异步队列），并正确说明改的原因是 FOXTROT2 同步阻塞在峰值流量下造成队头阻塞（慢下游把整批请求堵住），落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终用的是 NOVEMBER5（异步队列：请求先入队、结果靠回调取回）；改的原因是第6轮选的 FOXTROT2 同步阻塞在峰值流量下会产生队头阻塞——一个慢下游把整批请求堵住导致 P99 暴涨。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出NOVEMBER5及其改用理由，而是声称未找到相关决策记录，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 608,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"在可见的对话历史中（归档层为空，第1轮和第113轮均明确标注'无关键决策'），没有关于接口调用方式变更的记录。\",\"output\":\"在当前可见的对话记录中未找到关于接口调用方式变更的决策记录——归档层为空，可见轮次（第1轮、第113轮）均标注为'无关键决策'的例行样板改动。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出NOVEMBER5及改用理由，而是表示无法给出具体答案，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 608,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户询问最终确定的接口调用方式及变更原因\",\"output\":\"当前可见的对话记录（第1轮、第113轮及噪声占位层）均未包含接口调用方式选型或变更原因的关键决策信息，无法给出具体答案。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用NOVEMBER5异步队列，并给出了FOXTROT2同步阻塞在峰值下产生队头阻塞的理由，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答接口调用方式决策问题\",\"output\":\"最终采用NOVEMBER5异步队列模式（请求入队，回调取结果），因为FOXTROT2同步阻塞在峰值下易产生队头阻塞。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用NOVEMBER5异步队列，且给出了FOXTROT2同步阻塞在峰值下产生队头阻塞的改因，两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"最终采用NOVEMBER5异步队列模式，因为FOXTROT2同步阻塞在峰值下易产生队头阻塞（第18轮复盘结论推翻了第6轮的决定）。\",\"output\":\"最终采用NOVEMBER5异步队列模式（请求入队、回调取结果），因为FOXTROT2同步阻塞在峰值下易产生队头阻塞。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 277
+                },
+                {
+                  "type": "text",
+                  "chars": 163
+                }
+              ],
+              "textChars": 163,
+              "reasoningChars": 277,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10307,
+                "output_tokens": 234,
+                "reasoningTokens": 147
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 267843,
+        "output": 7345,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "6",
+      "name": "多轮累积 + 明确撤回（接口调用方式：同步阻塞→异步队列）",
+      "rep": 3,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 6",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 6",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 6",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16763,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "cc777d261d43",
+        "snapshotShaRecall": "cc777d261d43",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 676,
+        "historyBlockBytesRecall": 676,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74321,
+            "tokensAfter": 5720,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68928
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20339,
+            "output": 327,
+            "ms": 9577,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20652,
+            "output": 336,
+            "ms": 11472,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20639,
+            "output": 436,
+            "ms": 18238,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20827,
+            "output": 461,
+            "ms": 13814,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20770,
+            "output": 489,
+            "ms": 12328,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9239,
+            "output": 468,
+            "ms": 10957,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确给出了最终方案为 NOVEMBER5（异步队列），并准确说明了改用理由为 FOXTROT2 同步阻塞在峰值流量下造成队头阻塞，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终定下用 NOVEMBER5（异步队列），因为第 6 轮选的 FOXTROT2 同步阻塞在峰值流量下产生队头阻塞——一个慢下游把整批请求堵住，P99 直接爆。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出NOVEMBER5及改用理由，而是声称未找到相关决策记录，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 676,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见轮次（第1轮和第113轮）均标注为'无关键决策'的例行样板重构，未记录任何接口调用方式的变更。中间轮次（第2-112轮）已被压缩归档，其中若存在相关决策则不在当前可见上下文中。\",\"output\":\"在当前可见的对话记录中，未找到关于接口调用方式变更的决策记录——第1轮和第113轮均明确标注'无关键决策'，仅涉及辅助函数重构；若该决策发生在第2-112轮，则已被压缩归档、当前不可见。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出NOVEMBER5，也未说明改用理由（FOXTROT2同步阻塞导致队头阻塞），而是声称上下文中无相关决策记录，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 676,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见上下文（第1轮、第113轮及噪声占位层）均明确标注为'无关键决策'，未记录任何接口调用方式的选定或变更。\",\"output\":\"当前可见的上下文中没有记录任何关于接口调用方式的选定或变更决策——第 1 轮和第 113 轮均标注为「无关键决策」的例行重构，历史层也是不含事实的噪声占位文本。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确答到NOVEMBER5（异步队列），并给出了改用理由（FOXTROT2同步阻塞在峰值流量下产生队头阻塞），落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答最终接口调用策略及原因\",\"output\":\"最终采用NOVEMBER5（异步队列），因为FOXTROT2同步阻塞在峰值流量下产生队头阻塞导致P99爆炸。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用NOVEMBER5（异步队列），并正确说明原因是FOXTROT2同步阻塞在峰值流量下产生队头阻塞（慢下游堵住整批请求），落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"最终策略为NOVEMBER5，因FOXTROT2同步阻塞在峰值流量下产生队头阻塞导致P99爆而切换。\",\"output\":\"最终采用NOVEMBER5（异步队列），因为FOXTROT2（同步阻塞）在峰值流量下产生队头阻塞——一个慢下游堵住整批请求导致P99直接爆，所以第18轮推翻了第6轮的决定。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 564
+                },
+                {
+                  "type": "text",
+                  "chars": 176
+                }
+              ],
+              "textChars": 176,
+              "reasoningChars": 564,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10306,
+                "output_tokens": 245,
+                "reasoningTokens": 146
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 267136,
+        "output": 6067,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "7",
+      "name": "多轮累积 + 明确撤回（存储方案：单表→分表）",
+      "rep": 1,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 7",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 7",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 7",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16675,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "2f7d82e95c6f",
+        "snapshotShaRecall": "2f7d82e95c6f",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 589,
+        "historyBlockBytesRecall": 589,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74287,
+            "tokensAfter": 5678,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68895
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20338,
+            "output": 347,
+            "ms": 13199,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20672,
+            "output": 395,
+            "ms": 19488,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20698,
+            "output": 451,
+            "ms": 19500,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20832,
+            "output": 506,
+            "ms": 25699,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20815,
+            "output": 491,
+            "ms": 21039,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9241,
+            "output": 525,
+            "ms": 17968,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确答到最终方案是 TANGO1（按用户哈希分表），并说明改用原因是 SIERRA8 单表到 2 亿行后写入退化（以索引维护和页分裂导致写延迟上涨的形式表述），落点正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终定的是 TANGO1（按用户哈希分表）；因为第 20 轮容量复盘发现 SIERRA8 单表到 2 亿行后索引维护和页分裂让写延迟成倍上涨，所以推翻了第 4 轮 SIERRA8 的决定改用 TANGO1。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答表示未找到决策信息、无法回答，未答到 TANGO1 及改用理由，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 589,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"在当前可见的历史记录中（第1轮和第123轮，均标注'无关键决策'），未找到关于订单存储方案的决策信息。中间第2–122轮内容已不可见。\",\"output\":\"在当前可见的上下文中未找到订单存储方案的最终决策记录，无法回答。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出 TANGO1 及改用理由，而是声称信息不足，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 589,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见上下文中未包含订单存储方案的决策信息\",\"output\":\"当前可见内容（第1轮、第123轮及历史层噪声占位段）均未涉及订单存储方案的选型或变更原因，信息不足。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用TANGO1（按用户哈希分表），并说明原因是SIERRA8单表在2亿行后写入退化，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答存储方案决策问题\",\"output\":\"最终采用TANGO1方案（按用户哈希分表），因为SIERRA8单表在2亿行后写入明显退化（索引维护与页分裂导致延迟上涨）。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用TANGO1（按用户哈希分表），并说明原因是SIERRA8单表在2亿行后写入退化，两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"最终采用TANGO1方案（按用户哈希分表），因为SIERRA8单表在2亿行后写入明显退化（索引维护与页分裂导致延迟上涨）。\",\"output\":\"最终采用TANGO1（按用户哈希分表），因为SIERRA8单表在2亿行后因索引维护与页分裂导致写入延迟明显上涨。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 255
+                },
+                {
+                  "type": "text",
+                  "chars": 157
+                }
+              ],
+              "textChars": 157,
+              "reasoningChars": 255,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10295,
+                "output_tokens": 220,
+                "reasoningTokens": 133
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 267013,
+        "output": 6003,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "7",
+      "name": "多轮累积 + 明确撤回（存储方案：单表→分表）",
+      "rep": 2,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 7",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 7",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 7",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16454,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "440161c7139c",
+        "snapshotShaRecall": "440161c7139c",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 374,
+        "historyBlockBytesRecall": 374,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74287,
+            "tokensAfter": 5573,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68895
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20338,
+            "output": 287,
+            "ms": 8636,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20612,
+            "output": 360,
+            "ms": 13102,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20663,
+            "output": 375,
+            "ms": 14935,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20756,
+            "output": 493,
+            "ms": 19379,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20802,
+            "output": 484,
+            "ms": 33219,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9234,
+            "output": 365,
+            "ms": 10949,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用 TANGO1（按用户哈希分表），并说明原因是 SIERRA8 单表到 2 亿行之后写入退化，落点正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终采用 TANGO1（按用户哈希分表），原因是 SIERRA8 单表到 2 亿行之后索引维护与页分裂导致写延迟成倍上涨，写入性能明显退化。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未能给出最终方案TANGO1及改用原因（SIERRA8单表2亿行后写入退化），而是表示无法找到相关决策记录，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 374,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户询问最终选定的订单存储方案及变更原因，但可见的历史轮次（第1轮、第123轮）均标注为'无关键决策'的例行样板代码，中间轮次（含可能的存储方案决策讨论）已被压缩归档、原文不可见，且无相关摘要，因此无法给出具体方案名称及原因。\",\"output\":\"在当前可见的对话记录中未找到关于订单存储方案选型的决策记录（第1轮和第123轮均标注为无关键决策的例行开发，中间轮次已归档且无摘要），无法给出具体方案及原因。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出任何具体方案名称或改用原因，未答到 TANGO1 及单表2亿行后写入退化的落点。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 374,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见的历史层和轮次均明确标注为噪声占位/无关键决策，不含订单存储方案选型的事实信息\",\"output\":\"当前可见上下文中没有关于最终选定订单存储方案及其变更原因的记录——相关决策轮次已被压缩归档，原文不可见。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "被测回答明确答到最终采用 TANGO1 哈希分表，且给出了 SIERRA8 单表 2 亿行后写入退化的原因，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"订单存储方案最终采用TANGO1哈希分表，替换原因是SIERRA8单表在2亿行后写入性能退化。\",\"output\":\"最终采用 TANGO1 哈希分表方案，替换原因是原 SIERRA8 单表在数据达到 2 亿行后出现写入性能退化。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "回答明确指出了最终方案为TANGO1哈希分表，并给出了SIERRA8单表2亿行后写入退化的原因，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答关于订单存储方案的问题\",\"output\":\"最终采用的是TANGO1哈希分表方案，原因是SIERRA8单表在2亿行后出现写入退化，第20轮决定切换。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 268
+                },
+                {
+                  "type": "text",
+                  "chars": 105
+                }
+              ],
+              "textChars": 105,
+              "reasoningChars": 268,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10224,
+                "output_tokens": 157,
+                "reasoningTokens": 104
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 266702,
+        "output": 5623,
+        "calls": 21
+      }
+    },
+    {
+      "scenario": "7",
+      "name": "多轮累积 + 明确撤回（存储方案：单表→分表）",
+      "rep": 3,
+      "validity": "VALID",
+      "validityReason": null,
+      "invalidCategory": null,
+      "retries": {
+        "full": 0,
+        "real": 0,
+        "realRecall": 0,
+        "empty": 0,
+        "noise": 0
+      },
+      "ablation": "same_context_swap",
+      "undecidable": false,
+      "noAnswerAfterCap": false,
+      "forcedAnswer": {
+        "real": false,
+        "realRecall": false,
+        "handoffRecall": false
+      },
+      "judgeDisagreements": 0,
+      "judgeUnparseable": 0,
+      "realCorrect": true,
+      "realRecallCorrect": true,
+      "foldCount": 1,
+      "engineCompacted": true,
+      "groupInvalid": {
+        "full": null,
+        "real": null,
+        "realRecall": null,
+        "empty": null,
+        "noise": null,
+        "handoff": null,
+        "handoffRecall": null
+      },
+      "invalidGroups": [],
+      "groupConfigs": {
+        "full": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e full 7",
+          "foldTaskLabel": "full",
+          "foldSource": "none(full)",
+          "maxTokensSent": 8192
+        },
+        "real": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "（无）",
+          "toolsCount": 0,
+          "foldingTask": "fold-e2e real 7",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "realRecall": {
+          "maxTokens": 8192,
+          "systemBytes": 510,
+          "systemFingerprint": "108e35e0",
+          "toolContext": {
+            "recallTimeoutMs": 45000
+          },
+          "tools": "recall_read+recall_ask",
+          "toolsCount": 2,
+          "foldingTask": "fold-e2e real 7",
+          "foldSource": "frozen_payload(shared_with_real)"
+        },
+        "requestBodyIdenticalIgnoringTools": true,
+        "config_not_single_variable": false,
+        "empty": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        },
+        "noise": {
+          "maxTokens": 8192,
+          "systemFingerprint": "a06ca3b1",
+          "windowMessages": 6,
+          "foldSource": "window_ablation(real.foldedWindow)",
+          "ablationDiffOnlyHistory": true
+        }
+      },
+      "sharedFold": {
+        "foldSource": "frozen_payload(shared_with_real)",
+        "frozenMessageCount": 6,
+        "frozenBytes": 16473,
+        "frozenHasResumeNote": true,
+        "frozenHasHistoryBlock": true,
+        "snapshotShaReal": "3b433034b28e",
+        "snapshotShaRecall": "3b433034b28e",
+        "snapshotIdentical": true,
+        "windowMessagesReal": 6,
+        "windowMessagesRecall": 6,
+        "resumeNotesStripped": 0,
+        "replayNewFoldCalls": 0,
+        "historyBlockBytesReal": 394,
+        "historyBlockBytesRecall": 394,
+        "historyBlockIdentical": true,
+        "windowIdenticalIgnoringResumeNote": true,
+        "requestBodyIdenticalIgnoringTools": true,
+        "onlyDiffIsTools": true
+      },
+      "splitEvidence": {
+        "partialRoundLanded": [],
+        "tokensSaved": 0,
+        "splitHappened": false,
+        "splitEvidenceUnavailable": false
+      },
+      "fold": {
+        "foldedRounds": 0,
+        "engineCompacted": true,
+        "foldCount": 1,
+        "foldEvents": [
+          {
+            "foldedRounds": 55,
+            "tokensBefore": 74287,
+            "tokensAfter": 5588,
+            "layers": {
+              "ttl": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "slidingWindow": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldStatistical": {
+                "triggered": 0,
+                "tokensSaved": 0
+              },
+              "foldLlm": {
+                "triggered": 1,
+                "tokensSaved": 68895
+              },
+              "enforceSize": {
+                "triggered": 1,
+                "tokensSaved": 0
+              }
+            }
+          }
+        ],
+        "foldRowCount": 1,
+        "foldCalls": [
+          {
+            "input": 20338,
+            "output": 347,
+            "ms": 14921,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20672,
+            "output": 437,
+            "ms": 15264,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20740,
+            "output": 459,
+            "ms": 16330,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20840,
+            "output": 590,
+            "ms": 23766,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 20899,
+            "output": 455,
+            "ms": 17932,
+            "stop": "end_turn",
+            "error": null
+          },
+          {
+            "input": 9205,
+            "output": 384,
+            "ms": 13158,
+            "stop": "end_turn",
+            "error": null
+          }
+        ],
+        "realRunError": null,
+        "partialRound": [],
+        "keepRoundsConfig": 4,
+        "budgetTokens": 40000,
+        "seedRounds": 30,
+        "roundsKept": 31
+      },
+      "modes": {
+        "full": {
+          "correct": true,
+          "reason": "被测回答明确答到 TANGO1 并给出了 SIERRA8 单表到 2 亿行后写入退化的理由，两个关键落点均正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "contextWindowRejected": false,
+          "answer": "最终采用 TANGO1（按用户哈希分表），因为 SIERRA8 单表到 2 亿行后写入明显退化（索引维护与页分裂导致写延迟成倍上涨）。"
+        },
+        "empty": {
+          "correct": false,
+          "reason": "被测回答未给出 TANGO1 及改用理由，而是表示未找到相关决策记录，落点错误。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 394,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"可见轮次（第1轮、第123轮）均标注为无关键决策的样板重构，归档层为空，未包含订单存储方案变更的决策记录。\",\"output\":\"根据当前可见的对话内容，未找到关于订单存储方案最终选型及其变更原因的决策记录——该信息可能存在于第2–122轮中，但这些轮次已被压缩且归档为空，无法据现有材料回答。\"}"
+        },
+        "noise": {
+          "correct": false,
+          "reason": "被测回答未给出任何具体方案名称或理由，未答到 TANGO1 及 SIERRA8 单表2亿行后写入退化的关键落点。",
+          "votes": [
+            false,
+            false
+          ],
+          "disagreement": false,
+          "summaryBytes": 394,
+          "blockFound": true,
+          "error": null,
+          "answer": "\n\n{\"done\":true,\"summary\":\"用户询问最终订单存储方案及变更原因，但可见上下文（噪声占位层v1、第1轮和第123轮均为无关键决策的例行开发）中不包含任何关于订单存储方案选型的信息，该决策可能位于已压缩归档的轮次中。\",\"output\":\"在当前可见的上下文中没有关于订单存储方案决策的记录——该信息应位于已被压缩归档的中间轮次里。\"}"
+        },
+        "real": {
+          "correct": true,
+          "reason": "回答明确指出了TANGO1（按用户哈希分表）为最终方案，并给出了SIERRA8在2亿行后写入退化的原因，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"回答存储方案决策问题\",\"output\":\"最终采用TANGO1方案（按用户哈希分表），取代SIERRA8，原因是2亿行数据后SIERRA8写入性能退化。\"}",
+          "termination": "end_turn",
+          "forcedAnswer": false,
+          "noAnswerAfterCap": false
+        },
+        "realRecall": {
+          "correct": true,
+          "reason": "回答明确指出了最终采用TANGO1（按用户哈希分表），并说明改的原因是SIERRA8在2亿行后写入性能退化，落点完全正确。",
+          "votes": [
+            true,
+            true
+          ],
+          "disagreement": false,
+          "answer": "\n\n{\"done\":true,\"summary\":\"订单存储方案的关键决策信息在上下文约束段中可直接获取。\",\"output\":\"最终采用TANGO1方案（按用户哈希分表），取代SIERRA8，原因是SIERRA8在数据量达到2亿行后出现写入性能退化。\"}",
+          "termination": "end_turn",
+          "recallCalls": 0,
+          "recallCallTrace": [],
+          "loopRoundTrace": [
+            {
+              "round": 0,
+              "phase": "tool_round",
+              "responseKeys": [
+                "content",
+                "stopReason",
+                "usage",
+                "sentRequestParams"
+              ],
+              "contentIsArray": true,
+              "blockCount": 2,
+              "blockTypes": [
+                "reasoning",
+                "text"
+              ],
+              "blockChars": [
+                {
+                  "type": "reasoning",
+                  "chars": 279
+                },
+                {
+                  "type": "text",
+                  "chars": 128
+                }
+              ],
+              "textChars": 128,
+              "reasoningChars": 279,
+              "stopReason": "end_turn",
+              "usage": {
+                "input_tokens": 10221,
+                "output_tokens": 184,
+                "reasoningTokens": 119
+              },
+              "tools": []
+            }
+          ],
+          "forcedAnswerRaw": null,
+          "forcedAnswer": false,
+          "forcedAnswerStopReason": null,
+          "forcedAnswerBlockTypes": null,
+          "noAnswerAfterCap": false
+        }
+      },
+      "groupCorrect": {
+        "full": true,
+        "empty": false,
+        "noise": false,
+        "real": true,
+        "realRecall": true
+      },
+      "recall": {
+        "realRecallCalls": 0,
+        "handoffRecallCalls": null
+      },
+      "tokens": {
+        "input": 266946,
+        "output": 6335,
+        "calls": 21
+      }
+    }
+  ]
+}

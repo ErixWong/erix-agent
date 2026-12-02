@@ -38,13 +38,13 @@
 //
 // ① **`real` 与 `realRecall` 只差 `tools` 一项**，其余逐项相同（`groupRequestConfig()` 是唯一真相源，
 //    启动时逐项打印，见 `printGroupConfigMatrix()`）：
-//   · `maxTokens` 两组都是 `GEN_MAX_TOKENS = 8192`（工单 261201-11 从 2048 抬上来：S1 那种 103k token
-//    窗口 + 思考型模型，2048 下强制作答那一发会 `stop=end_turn` 但**可见正文为空**，先排掉输出上限
-//    这个混淆项；抬上限是**两组同步抬**，不破坏单变量）。**取 2048 而不是 1024 的理由**：`full`（全文对照，
-//    必须答对否则场景作废）与两组都要有足够输出余量——1024 时裁判会看到被截成半句的回答，那是
-//    输出上限的失败而不是记忆的失败；答案本身只有一到两行（`SYSTEM` 明写），所以 2048 既不会让
-//    某一组「因为能说更多而答对」，也不会引入长度差。**关键：上一版是 1024/2048 之差，光这一条
-//    就能解释 1/3→3/3，因此那组数字不许引用。**
+//   · `maxTokens` 两组都是 `GEN_MAX_TOKENS = 8192`：这是**统一的实验上限**，**不是「产品真实预算」**——
+//    provider 会用**请求级 `maxTokens` 覆盖 slot 默认**（走 `config.tuning.maxTokens`），所以 8192 只是
+//    本次评测自己钉的一个够用的天花板，与产品端各槽位实际用的输出预算无关（旧注释里把它当「真实预算」是错的）。
+//    **为什么是这个数**：S1 那种 103k token 窗口 + 思考型模型，低上限（旧的 2048）下强制作答那一发会
+//    `stop=end_turn` 但**可见正文为空** ⇒ 输出上限成了混淆项；抬到 8192、且**两组同步抬**（含 full/消融/
+//    handoff），既排掉该混淆项又不破坏单变量，而答案本身只有一到两行（`SYSTEM` 明写）也不会因「能说更多
+//    而答对」。**关键：上一版是 1024/2048 之差，光这一条就能解释 1/3→3/3，因此那组数字不许引用。**
 //   · `input.system` 两组**逐字相同**（都用 `SYSTEM`）。旧那个 recall 专用提示变体（追加「必须用 recall 查证」
 //    的指引）已删除——那是第二个自变量。recall 的存在感**只通过工具定义本身**传达：
 //    `recall_read` / `recall_ask` 的 `description` 里本来就写了 when-to-use 与入参口径
@@ -895,9 +895,12 @@ const SYSTEM = "这是一次性的记忆问答评测，不是任务继续、不�
 // `description` 里（when-to-use + 入参口径），不需要系统提示替模型拿主意。
 
 // ① **输出上限：所有组同一个值**（旧版 `real`/`full` 1024 vs `realRecall` 2048 ⇒ 不可归因）。
-// 工单 261201-11 抬到 **8192**：S1 是 ~103k token 的窗口、要同时答两个事实＋理由，而该 slot 是
+// ★ 措辞纠正（工单 261201-11 复审）：`GEN_MAX_TOKENS = 8192` 是**统一的实验上限**，**不是产品真实预算**。
+//    它是经 `config.tuning.maxTokens` 以**请求级 `maxTokens` 覆盖 slot 默认**后真正生效的值（实测：slot
+//    `maxOutputTokens` 是 32768，但请求带 8192 就按 8192）；与产品端各槽位自己用的输出预算无关。
+// 为什么要抬到 8192：S1 是 ~103k token 的窗口、要同时答两个事实＋理由，而该 slot 是
 // 思考型模型（`src/providers/openai.js` 把 `delta.reasoning*` 拼成 `type:"reasoning"` 块，**不占**可见
-// 正文），2048 下正文很容易被思考挤空。两组（包括 full / 消融 / handoff）**同步抬**，仍是单变量。
+// 正文），旧上限（2048）下正文很容易被思考挤空。两组（包括 full / 消融 / handoff）**同步抬**，仍是单变量。
 const GEN_MAX_TOKENS = 8192;
 // ① `toolContext` **两组同值**（旧版只有 recall 组有）。`recallTimeoutMs` 只被 `recall_ask` 那次
 // **工具执行侧**的回忆调用读（见 `src/tools/recall-ask.js`），不进生成请求的语义 ⇒ 给无工具组
@@ -1163,9 +1166,16 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens, wind
     .reduce((n, e) => n + Math.max(0, (e.tokensBefore ?? 0) - (e.tokensAfter ?? 0)), 0);
 
   // 折叠通道账本（一折一行）：折次、每折折掉的整轮数、以及**拆轮落账的 partialRound**。
+  // ★ 复审②：读账本失败**不能塌成 `[]`**——旧写法 `catch { foldRows = [] }` 让 `partialRound` 永远是数组，
+  //    于是 S4 的「证据读不出来」被误当成「观察到没拆轮」⇒ 记 INVALID 而非承诺的 UNDECIDABLE。
+  //    现在把「读失败/不可解析」单独记成 `splitEvidenceUnavailable`，「读到但空」与「没读到」从此两回事。
   let foldRows = [];
-  try { foldRows = await store.loadFolds(runId); } catch { foldRows = []; }
-  const partialRound = foldRows
+  let splitEvidenceUnavailable = false;
+  try {
+    const rows = await store.loadFolds(runId);
+    if (!Array.isArray(rows)) { splitEvidenceUnavailable = true; foldRows = []; } else foldRows = rows;
+  } catch { splitEvidenceUnavailable = true; foldRows = []; }
+  const partialRound = splitEvidenceUnavailable ? [] : foldRows
     .map((r) => (Number.isSafeInteger(r?.partialRound) ? r.partialRound : (Number.isSafeInteger(r?.increment?.partialRound) ? r.increment.partialRound : null)))
     .filter((n) => n !== null);
 
@@ -1231,6 +1241,8 @@ async function runFoldRun({ scenario, group, slot, maxRounds, budgetTokens, wind
     foldEvents,
     foldRowCount: foldRows.length,
     partialRound,
+    // ②（复审）：证据本身读不出来的标记（`loadFolds` 抛错/返回非数组），S4 据此分 UNDECIDABLE vs INVALID。
+    splitEvidenceUnavailable,
     foldCalls,
     runError,
     // 折叠后模型真正看到的上下文（handoff 与 tail 哨兵检查用）。① 取**第一次** main 请求
@@ -1510,8 +1522,14 @@ function groupInvalidReason(run, { expect = "own_fold", label }) {
   if (isSummarizerFailed(run)) return "summarizer_failed";
   if (run.contextWindowRejected) return "context_window_rejected";
   if (run.error && run.blockFound === false) return "ablation_no_history_block";
+  // ★ 请求异常（普通请求那一发、或「拿掉工具补一发」的强制作答那一发失败都会置 `error`）：无论来自
+  //    哪一支，都**不许**把异常格的答案交给裁判——该组记 `INVALID`，原因 `request_error:<code>`
+  //    （工单 261201-11 复审③：旧写法这里只回 `ablation_call_failed`，而 `real` 组的异常格根本没进本判据
+  //    ⇒ 空/残缺正文仍被裁判判「答错」，把测量工具的失败记成了被测失败）。
   if (run.error) {
-    return errorLooksLikeWindowRejection(run.error.message) ? "context_window_rejected" : "ablation_call_failed";
+    return errorLooksLikeWindowRejection(run.error.message)
+      ? "context_window_rejected"
+      : `request_error:${run.error.code ?? "unknown"}`;
   }
   if (run.runError) return "run_error";
   if (expect === "own_fold" && !((run.foldEvents?.length ?? 0) > 0 && run.engineCompacted === true)) {
@@ -1522,6 +1540,32 @@ function groupInvalidReason(run, { expect = "own_fold", label }) {
     return "no_history_block";
   }
   return null;
+}
+
+// ②（工单 261201-11 复审②）S4 的三态判据抽成**纯函数**，两分支都能真正走到：
+//    · 证据读不出来（`loadFolds` 抛错 / 返回不可解析）⇒ `UNDECIDABLE` / `split_evidence_unavailable`；
+//    · 证据读到了、但确实没拆轮 ⇒ `INVALID` / `no_split_observed`；
+//    · 拆轮真发生 + 尾部哨兵仍在 ⇒ `VALID`；拆了但哨兵没了 ⇒ `split_tail_sentinel_lost`。
+//    旧写法用 `!Array.isArray(real.partialRound)` 判「证据不可得」，而 `partialRound` 永远是数组
+//    （见 `runFoldRun` 里被吞掉的 `catch { foldRows = [] }`）⇒ UNDECIDABLE 那支恒不成立。
+function classifyScenario4({ evidenceUnavailable, splitHappened, tailSentinelInWindow }) {
+  if (evidenceUnavailable) return { validity: "UNDECIDABLE", validityReason: "split_evidence_unavailable" };
+  if (splitHappened && tailSentinelInWindow === true) return { validity: "VALID", validityReason: null };
+  return {
+    validity: "INVALID",
+    validityReason: splitHappened ? "split_tail_sentinel_lost" : "no_split_observed",
+  };
+}
+
+// ④（工单 261201-11 复审）：冻结源**只深冻结一次**，两组各自从**同一份冻结源**读（不再是各拷一份、
+// 内容相等但不是同一个对象）。冻结后任何一侧试图就地改历史层/系统提示都会抛（严格模式）⇒
+// 「两组只差 `tools`」由构造硬保证，而不是靠「别不小心改了」的自觉。
+function deepFreeze(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const v of Object.values(value)) deepFreeze(v);
+  }
+  return value;
 }
 
 async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOverride }) {
@@ -1551,9 +1595,10 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   // recall 读的账本：`real` 的原始轮记录（产品形状：折叠后原文留账本，recall 读回）。
   const ledgerStore = createMemoryTranscriptStore();
   for (const rec of real.roundRecordsForReplay ?? []) await ledgerStore.appendRound(real.runId, rec);
-  // 冻结源：real 第一次 main 请求的**完整 body** 深拷贝（system/messages/maxTokens/元数据/恢复告示全含，
-  // 一条不剔）。两组各自从它派生、只换 `tools`。
-  const frozenBody = real.firstMainBody ? deepCloneJson(real.firstMainBody) : null;
+  // 冻结源：real 第一次 main 请求的**完整 body**，**只深拷贝一次并深冻结**（system/messages/maxTokens/元数据/恢复告示全含，
+  // 一条不剔）。两组都从**同一份冻结源**派生、只换 `tools`（复审：不再是各拷一份、内容相等但不是同一对象）。
+  // 深冻结后任何一侧试图就地改历史层/系统提示都会抛（严格模式）⇒「两组只差 tools」由构造硬保证。
+  const frozenBody = real.firstMainBody ? deepFreeze(deepCloneJson(real.firstMainBody)) : null;
   const frozenMessages = frozenBody?.messages ?? [];
 
   // 本地小循环：在冻结窗口上直接调 provider；返回 tool_use 就地执行 recall 并追加 tool_result，
@@ -1604,7 +1649,9 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
       if (recall) recall.toolCalls.length = 0;
       callTrace.length = 0;
       roundTrace.length = 0;
-      const msgs = deepCloneJson(frozenMessages);
+      // 两组都从**同一份冻结源**读（复审④）： msgs 是**可变工作数组**（只往后追加工具往返），
+      // 里面的消息对象是冻结源里的**同一批**（不再逐组 `deepCloneJson`）⇒ 想就地改它们会直接抛。
+      const msgs = Array.isArray(frozenMessages) ? [...frozenMessages] : [];
       let broke = false;
       for (let round = 0; round <= MAX_TOOL_ROUNDS && !broke; round += 1) {
         let response;
@@ -1726,13 +1773,17 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
 
   const realAsk = await runFrozenQuestion({ group: "real" });
   const realRecall = await runFrozenQuestion({ group: "realRecall" });
+  // ★（复审③）请求异常那一格**不许交给裁判**（空/残缺正文会被判「答错」，把测量工具的失败记成被测失败）。
+  //    `skipped: true` 让该答案不进裁判计数（不一致/不可解析/undecidable 都不记在它头上）；
+  //    正常返回空正文（noAnswerAfterCap）**不算异常**，仍照旧交给裁判⇒保持那条已正确的 UNDECIDABLE 路。
+  const judgeUnlessRequestError = async (run) => (run?.error
+    ? { correct: null, reason: `request_error:${run.error.code ?? "unknown"}`, votes: [], disagreement: false, skipped: true }
+    : await judgeAnswer(judgeProvider.provider, {
+      question, groundTruth: scenario.groundTruth, candidate: run.finalText,
+    }));
   // 裁判判的是**本地小循环**的答案（不是种子的 runToolLoop 答案），两组同一口径。
-  const realJudge = await judgeAnswer(judgeProvider.provider, {
-    question, groundTruth: scenario.groundTruth, candidate: realAsk.finalText,
-  });
-  const realRecallJudge = await judgeAnswer(judgeProvider.provider, {
-    question, groundTruth: scenario.groundTruth, candidate: realRecall.finalText,
-  });
+  const realJudge = await judgeUnlessRequestError(realAsk);
+  const realRecallJudge = await judgeUnlessRequestError(realRecall);
 
   // ① 单变量的**硬断言**（不再是「排除恢复告示的 sha」这种近似）：两组实际发出的
   //    第一个请求体，除 `tools` 外的所有字段 `JSON.stringify` 逐字相等。
@@ -1844,9 +1895,10 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   const splitEvidence = { partialRoundLanded: [], tokensSaved: 0, splitHappened: false, splitEvidenceUnavailable: false };
   if (scenario.id === "4") {
     tailSentinelInWindow = foldedWindowText(real.foldedWindow).includes("YANKEE8");
-    // ③ 拆轮直接证据的**可用性**：只有 `partialRound` 真的不可得（非数组，连直接证据都取不到）
-    //    才算「证据不可得」⇒ 该 rep UNDECIDABLE；若是数组但为空 = 观察到未拆轮（合法否定）。
-    splitEvidence.splitEvidenceUnavailable = !Array.isArray(real.partialRound);
+    // ③（复审②）拆轮直接证据的**可用性**：只有账本**真读不出来**（`loadFolds` 抛错/返回非数组）
+    //    才算「证据不可得」⇒ 该 rep UNDECIDABLE；读到但是空数组 = 观察到未拆轮（合法否定 ⇒ INVALID）。
+    //    旧写法 `!Array.isArray(real.partialRound)` 永远为 false（partialRound 总是数组）⇒ UNDECIDABLE 不可达。
+    splitEvidence.splitEvidenceUnavailable = real.splitEvidenceUnavailable === true;
     splitEvidence.partialRoundLanded = Array.isArray(real.partialRound) ? real.partialRound : [];
     splitEvidence.tokensSaved = real.foldTokensSaved ?? 0;
     // ④ 拆轮直接证据（复审点 3）：只认 `partialRound` 落账这一条**直接**证据（拆轮在预算阶段、
@@ -1863,7 +1915,9 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   const noiseOk = noise === null
     || (noise.blockFound === true && noise.ablationDiffOnlyHistory === true && noiseJudge?.correct === false);
   // ⑤ 两次判定不一致、或任一次输出不可解析 ⇒ `correct:null`；两类分开计数，不硬判。
-  const allJudges = [fullJudge, realJudge, realRecallJudge, emptyJudge, noiseJudge, handoffJudge, handoffRecallJudge];
+  const allJudges = [fullJudge, realJudge, realRecallJudge, emptyJudge, noiseJudge, handoffJudge, handoffRecallJudge]
+    // 异常格（`skipped`）已被判 INVALID，不得再往裁判不一致/不可解析/undecidable 里记一笔。
+    .filter((j) => j && j.skipped !== true);
   const judgeDisagreements = allJudges.filter((j) => j?.disagreement === true).length;
   const judgeUnparseable = allJudges.filter((j) => j && j.correct === null && j.disagreement !== true).length;
   // ② `noAnswerAfterCap` 也算 UNDECIDABLE（不是裁判不可解析、不是两次不一致，而是「没答」）。
@@ -1883,7 +1937,11 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   //    基线而不是被测量），因此调用出错/窗口被拒/摘要失败照查，“必须折过”对它们不适用。
   const groupInvalid = {
     full: groupInvalidReason(full, { expect: "none", label: "full" }),
-    real: groupInvalidReason(real, { expect: "own_fold", label: "real" }),
+    // ★（复审③）`real` 组的「答对」信号来自冻结小循环 `realAsk`，它的请求异常必须进本判据：
+    //    `realAsk.error` 非空 ⇒ `request_error:<code>` ⇒ 整 rep INVALID，绝不让空/残缺答案被裁判算成答错。
+    //    （旧写法只查折叠 `real`，`realAsk` 的异常根本没进⇒该格被记成答错的 VALID。）
+    real: groupInvalidReason(realAsk, { expect: "none", label: "real" })
+      ?? groupInvalidReason(real, { expect: "own_fold", label: "real" }),
     // `realRecall` 不自己折 ⇒ 除共用三条外再加「单变量是否真成立」的纯度核验。
     // ★ 主断言：两组第一个请求体除 `tools` 外 JSON 逐字不相等 ⇒ `config_not_single_variable`（即 BLOCKED）。
     realRecall: groupInvalidReason(realRecall, { expect: "shared", label: "realRecall" })
@@ -1915,16 +1973,15 @@ async function evaluateScenario({ scenario, rep, slot, maxRounds, budgetTokensOv
   } else if (scenario.id === "4") {
     // ④ 拆轮判据：**两条同时成立**才算 VALID——拆轮真发生（只认 `partialRound` 直接证据）+ 尾部哨兵仍在窗口。
     //    旧版只验后者（哨兵本来就在未拆的尾部也会误判 VALID）。
-    // ③ 拿不到直接证据（`partialRound` 不可得）⇒ UNDECIDABLE，**不许**用代理指标（tokensSaved）判 VALID。
-    if (splitEvidence.splitEvidenceUnavailable) {
-      validity = "UNDECIDABLE";
-      validityReason = "split_round_evidence_unavailable";
-    } else if (splitEvidence.splitHappened && tailSentinelInWindow === true) {
-      validity = "VALID";
-    } else {
-      validity = "INVALID";
-      validityReason = splitEvidence.splitHappened ? "split_tail_sentinel_lost" : "split_round_not_observed";
-    }
+    // ②/③（复审）：拆轮三态抽成纯函数 `classifyScenario4`，两分支都能真正走到：证据读不出来⇒UNDECIDABLE
+    //    /`split_evidence_unavailable`（不再误记 INVALID）；读到了但没拆轮⇒INVALID/`no_split_observed`。
+    const s4 = classifyScenario4({
+      evidenceUnavailable: splitEvidence.splitEvidenceUnavailable,
+      splitHappened: splitEvidence.splitHappened,
+      tailSentinelInWindow,
+    });
+    validity = s4.validity;
+    validityReason = s4.validityReason;
   } else {
     validity = fullOk && emptyOk && noiseOk ? "VALID" : "INVALID";
     if (validity === "INVALID") validityReason = "ablation_shape_failed";
@@ -2173,11 +2230,16 @@ function summarize(rows) {
     for (const r of rows) {
       // ② UNDECIDABLE / ① 强制作答 / recall 调用次数分布——按组单列，**不进** `correct`（不算答错）。
       const b = byGroup[grp][r.scenario] ??= {
-        valid: 0, correct: 0, undecidable: 0, noAnswerAfterCap: 0, forcedAnswer: 0,
+        valid: 0, correct: 0, undecidable: 0, noAnswerAfterCap: 0, forcedAnswer: 0, notApplicable: 0,
         recallCallDistribution: { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, "5+": 0 },
       };
-      if (r.validity === "VALID") { b.valid += 1; if (r.groupCorrect?.[grp] === true) b.correct += 1; }
-      else if (r.validity === "UNDECIDABLE") b.undecidable += 1;
+      // ★（复审③）分母只算「这组真正跑过的格」。组结果为 `null`（N/A，例如 S4 的消融）⇒ 分子分母都不加，
+      //    单列 `notApplicable`——这样 `answerRateByGroup` 与分析脚本 `cell()`（本就跳过 null）同一个分母。
+      if (r.validity === "VALID") {
+        const c = r.groupCorrect?.[grp];
+        if (c === null || c === undefined) b.notApplicable += 1;
+        else { b.valid += 1; if (c === true) b.correct += 1; }
+      } else if (r.validity === "UNDECIDABLE") b.undecidable += 1;
       const me = r.modes?.[grp] ?? null;
       if (me?.forcedAnswer === true) b.forcedAnswer += 1;
       if (me?.noAnswerAfterCap === true) b.noAnswerAfterCap += 1;
@@ -2189,6 +2251,9 @@ function summarize(rows) {
   }
   const answerRateByGroup = Object.fromEntries(GROUP_ORDER.map((grp) => [grp,
     Object.fromEntries(Object.entries(byGroup[grp]).map(([id, b]) => [id, `${b.correct}/${b.valid}`]))]));
+  // ③（复审）每组每场景的 N/A（未跑该格，例如 S4 的消融）单列，与 `answerRateByGroup` 同形状。
+  const notApplicableByGroup = Object.fromEntries(GROUP_ORDER.map((grp) => [grp,
+    Object.fromEntries(Object.entries(byGroup[grp]).map(([id, b]) => [id, b.notApplicable ?? 0]))]));
 
   // ③ 每组 recall 调用次数分布（0/1/2/3/4/5+）+ ① `forcedAnswer` / ② `noAnswerAfterCap` 按组单列。
   const RECALL_BUCKETS = ["0", "1", "2", "3", "4", "5+"];
@@ -2214,6 +2279,8 @@ function summarize(rows) {
     // 答对率（只算 VALID 的 rep）。`answerRate` = real 列（保留旧字段名）。核心对照看 real vs realRecall 两列。
     answerRate: answerRateByGroup.real,
     answerRateByGroup,
+    // ③ N/A（未跑格）按组单列：分母 `answerRateByGroup` 已排除这些格，与 `cell()` 同口径。
+    notApplicableByGroup,
     // ①②③ 单变量对照旁的「工具健不健康」计数：强制作答 / 撞上限后未答 / recall 次数分布。
     recallCallDistributionByGroup,
   };
@@ -2319,6 +2386,17 @@ for (const [id, g] of Object.entries(byScenario)) {
   // ①②③ 这个场景的强制作答 / 撞上限后仍未作答 / recall 调用次数分布。
   console.log(`     ① 强制作答 ${g.forcedAnswer} rep｜② 撞上限后仍未作答 ${g.noAnswerAfterCap} rep（记 UNDECIDABLE、**不算答错**）｜③ recall 次数分布 ${Object.entries(g.recallCallDistribution).map(([k, v]) => `${k}:${v}`).join(" ")}`);
 }
+  // ★（复审③）每组分母只算真正跑过的格，N/A 单列；同一格分母与分析脚本 `cell()` 逐字一致。
+  const GORDER = ["full", "empty", "noise", "real", "realRecall"];
+  console.log("\n【每组 correct/valid（分母=真正跑过的 VALID 格）+ N/A 单列】");
+  for (const grp of GORDER) {
+    const cells = Object.entries(summary.byGroup[grp] ?? {}).map(([id, b]) => {
+      const na = b.notApplicable ?? 0;
+      return `S${id}:${b.correct}/${b.valid}${na ? `(N/A ${na})` : ""}`;
+    }).join("  ");
+    const tot = Object.values(summary.byGroup[grp] ?? {}).reduce((a, b) => ({ c: a.c + b.correct, v: a.v + b.valid, na: a.na + (b.notApplicable ?? 0) }), { c: 0, v: 0, na: 0 });
+    console.log(`  ${grp.padEnd(11)} ${cells}｜合计 ${tot.c}/${tot.v}${tot.na ? `（N/A ${tot.na}）` : ""}`);
+  }
 console.log(`\n总量：model=${totals.model} ↑${totals.input} ↓${totals.output} 调用 ${totals.calls}`);
 // ③ 每组的 recall 调用次数分布（0/1/2/3/4/5+）+ ①② 单列计数。
 for (const [grp, d] of Object.entries(summary.recallCallDistributionByGroup ?? {})) {
