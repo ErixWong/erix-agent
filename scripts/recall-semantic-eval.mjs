@@ -424,13 +424,23 @@ async function runFrozenQuestion(args) {
   /** @type {any[]} */
   const callTrace = [];
 
+  let toolErrors = 0;
   const callTool = async (/** @type {any} */ u) => {
     const name = String(u?.name ?? "?");
     if (name === "recall_read") grepCalls += 1;
     else if (name === "recall_ask") askCalls += 1;
-    const out = executeTool
-      ? await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS } })
-      : JSON.stringify({ status: "no_tool" });
+    /** @type {string} */
+    let out;
+    if (executeTool) {
+      try {
+        // recallProtocol:"rolling" ⇒ 大归档下 recall_ask 按线索轮+证据轮开窗，避免单次塞整段超模型窗。
+        out = await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS, recallProtocol: "rolling" } });
+      } catch (err) {
+        // 工具执行异常（如回忆超窗/超时）不能崩掉整轮：给模型一个错误 tool_result（可收窄区间重试）。
+        toolErrors += 1;
+        out = JSON.stringify({ status: "tool_exception", error: String(/** @type {any} */(err)?.message ?? err).slice(0, 300) });
+      }
+    } else out = JSON.stringify({ status: "no_tool" });
     let parsed = null;
     try { parsed = JSON.parse(String(out)); } catch { /* 保留原文 */ }
     if (parsed && typeof parsed === "object") {
@@ -698,15 +708,22 @@ async function main() {
     // 每组独立 metered provider（各自 firstMainBody 用于快照核验 + 各自 token 计量）。
     for (const g of GROUPS) {
       const mp = makeMeteredProvider(slot, { maxTokens, timeoutMs, model: MODEL });
-      const loop = await runFrozenQuestion({
-        group: g,
-        provider: mp.provider,
-        bodyBase,
-        frozenMessages: fold.frozenMessages,
-        question: q.question,
-        tools: toolsForGroup(g),
-        executeTool: anyExecuteTool,
-      });
+      /** @type {any} */
+      let loop;
+      try {
+        loop = await runFrozenQuestion({
+          group: g,
+          provider: mp.provider,
+          bodyBase,
+          frozenMessages: fold.frozenMessages,
+          question: q.question,
+          tools: toolsForGroup(g),
+          executeTool: anyExecuteTool,
+        });
+      } catch (err) {
+        // 单组小循环逃逸（任何未预期异常）⇒ 记该组 INVALID，继续下一组，绝不让全量崩。
+        loop = { group: g, answerText: "", error: { message: String(/** @type {any} */(err)?.message ?? err), code: null, retryable: null }, termination: "loop_exception", forcedAnswer: false, grepCalls: 0, askCalls: 0, recallInTokens: 0, recallOutTokens: 0, callTrace: [], roundTrace: [] };
+      }
       // 分组生成 token（main 类，含强制作答那一发）。
       const genInput = mp.log.filter((e) => e.kind === "main").reduce((n, e) => n + (e.input ?? 0), 0);
       const genOutput = mp.log.filter((e) => e.kind === "main").reduce((n, e) => n + (e.output ?? 0), 0);
