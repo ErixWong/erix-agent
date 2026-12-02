@@ -273,6 +273,15 @@ export function validateContextKeepRatio(context) {
 const RECALL_KNOB_NAMES = [
   "recallTimeoutMs",
   "recallContextWindowTokens",
+  // issue #1025（滚动读取）：七个宿主旋钮中除 `recallTimeoutMs` 外的六个正整数旋钮。
+  // `recallProtocol` 是**字符串**（"pointers" / "rolling"），不进这份正整数校值名单（会被误判），
+  // 只进 `CONTEXT_OPTION_NAMES` 白名单。
+  "recallClueBudgetTokens",
+  "maxClueChars",
+  "recallWindowTokens",
+  "maxEvidenceRounds",
+  "maxWindowsPerRound",
+  "maxEvidenceRefs",
 ];
 
 export function validateContextRecallKnobs(context) {
@@ -368,6 +377,15 @@ export const CONTEXT_OPTION_NAMES = [
   // `FOLD_SUMMARIZER_CAP_NAMES`（那是摘要器专属，白名单交叉自检不管这两个）。
   "recallTimeoutMs",
   "recallContextWindowTokens",
+  // issue #1025：滚动读取的六个正整数旋钮（校值走 `validateContextRecallKnobs`）+ 模式选择器
+  // `recallProtocol`（字符串，不做正整数校，只进白名单免被当未知键抛）。
+  "recallClueBudgetTokens",
+  "maxClueChars",
+  "recallWindowTokens",
+  "maxEvidenceRounds",
+  "maxWindowsPerRound",
+  "maxEvidenceRefs",
+  "recallProtocol",
 ];
 
 const CONTEXT_OPTION_NAME_SET = new Set(CONTEXT_OPTION_NAMES);

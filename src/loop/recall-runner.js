@@ -106,6 +106,30 @@ export const RECALL_SYSTEM_PROMPT =
   "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON：{answer, pointers:[{round, row_key, msg_seq, charRange:[start,end]}], uncertain}。"
   + DISCIPLINE_TEXT;
 
+/**
+ * issue #1025（滚动读取·证据轮）：证据轮的 system 提示词。与旧协议的区别只有一处——输出的**结构**
+ * 换成 `{sufficient, answer, refs, nextWindows}`：模型必须自评「读完这些窗够不够」（`sufficient`），
+ * 不够就点名还要读哪些窗（`nextWindows`，窗号即线索轮/上一轮给过的 `window_index`）。
+ * 纪律与指针口径**逐字沿用** `DISCIPLINE_TEXT`：`refs` 就是旧协议的指针形状（`{round, row_key, msg_seq, charRange}`），
+ * 引擎照旧用 `buildEvidenceForPointers` 在**本轮读到的窗原文**上重算 sha256 命中——不命中即作废。
+ */
+export const RECALL_ROLLING_SYSTEM_PROMPT =
+  "你是回忆检索器，只在给定归档正文里找证据。只输出 JSON："
+  + "{sufficient, answer, refs:[{round, row_key, msg_seq, charRange:[start,end]}], nextWindows:[整数窗号]}。"
+  + "sufficient=true 表示这些窗已足以回答且每条答案都有窗内证据；不足以回答时 sufficient=false 并在 nextWindows 里点名还要读哪些窗（给不出就留空数组）；"
+  + "answer 只在 sufficient=true 时给结论，否则留空串。"
+  + DISCIPLINE_TEXT;
+
+/**
+ * issue #1025（滚动读取·线索轮）：线索轮的 system 提示词。这一轮**不给全文**，只给每窗的窗头 +
+ * 每轮首行的前若干字符（线索），让模型据此判断「答案大概落在哪几窗」——所以它只输出
+ * `{clues, likelyWindows}`：**绝不给答案**，线索文本本身永远不能变成 ref（ref 只在证据轮由指针生成）。
+ */
+export const RECALL_CLUE_SYSTEM_PROMPT =
+  "你是回忆检索的线索预判器：下面只是每个窗的窗头与每轮首行的开头片段（不是全文），不要据此下结论、不要给答案。"
+  + "只输出 JSON：{clues, likelyWindows:[整数窗号]}——likelyWindows 是你认为最可能藏着答案的窗号（照抄窗头里的 window_index，"
+  + "给不出就留空数组）；clues 是你据片段对答案落点的简短描述（不得当作证据）。"
+
 /** 段间分隔符（计入预算，旧版手抄的「约 2 tokens」改成按同一口径实算）。 */
 const SEGMENT_SEPARATOR = "\n\n---\n\n";
 
@@ -461,6 +485,63 @@ export function parseRecallDecision(rawText) {
 }
 
 /**
+ * issue #1025（滚动读取·证据轮）：严格解析 `{sufficient, answer, refs, nextWindows}`。
+ *
+ * 与共享的 `parseRecallDecision` 的**关键区别**（issue #1025 修正 6）：这里**绝不**把原文当答案。
+ * 只要 JSON 解析失败 / 缺字段 / 类型错 ⇒ 一律返回 `null`（由调用方按 `parse_failed` 处理）。
+ * 但“JSON 合法但结构不合格”（例如 `sufficient:true` 却没 `refs`）**不算**解析失败——那是引擎
+ * 的**结构断言**（视为 sufficient=false），所以本函数只校字段**存在且类型对**，不校语义。
+ *
+ * @param {string} rawText
+ * @returns {{ sufficient: boolean, answer: string, refs: any[], nextWindows: number[] } | null}
+ */
+export function parseRollingDecision(rawText) {
+  /** @type {any} */
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if (typeof parsed.sufficient !== "boolean") return null;
+  if (typeof parsed.answer !== "string") return null;
+  if (!Array.isArray(parsed.refs)) return null;
+  if (!Array.isArray(parsed.nextWindows)) return null;
+  // nextWindows 只收整数窗号（非整数的元素丢掉，不影响合法性：窗号越界由调用方处理）。
+  const nextWindows = parsed.nextWindows.filter((/** @type {any} */ w) => Number.isInteger(w));
+  return {
+    sufficient: parsed.sufficient,
+    answer: parsed.answer,
+    refs: parsed.refs,
+    nextWindows,
+  };
+}
+
+/**
+ * issue #1025（滚动读取·线索轮）：严格解析 `{clues, likelyWindows}`。同样**严格**：解析失败 /
+ * 缺字段 / `likelyWindows` 不是数组 ⇒ `null`。`clues` 允许字符串或字符串数组（都不得当作证据）。
+ *
+ * @param {string} rawText
+ * @returns {{ clues: string, likelyWindows: number[] } | null}
+ */
+export function parseClueDecision(rawText) {
+  /** @type {any} */
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  if (!Array.isArray(parsed.likelyWindows)) return null;
+  if (typeof parsed.clues !== "string" && !Array.isArray(parsed.clues)) return null;
+  const clues = Array.isArray(parsed.clues) ? parsed.clues.filter((/** @type {any} */ c) => typeof c === "string").join("\n") : parsed.clues;
+  const likelyWindows = parsed.likelyWindows.filter((/** @type {any} */ w) => Number.isInteger(w));
+  return { clues, likelyWindows };
+}
+
+/**
  * run 作用域依赖（全部在调用点读，同 judge）。
  * @param {{
  *   recallProviderPort: any,
@@ -473,13 +554,19 @@ export function parseRecallDecision(rawText) {
  * @param {{ question: string, folds: any[] }} input
  * @returns {Promise<any>}
  */
-export async function recallOnce(deps, { question, folds }) {
-  const { recallProviderPort, signal, addUsage, awaitWithAbort, timeoutMs, contextWindowTokens } = deps;
+export async function recallOnce(deps, { question, folds, protocol = "pointers" }) {
+  const { recallProviderPort, contextWindowTokens } = deps;
 
   // 端口优先，且**没有主 provider 兜底**：不提供 ⇒ 不可用（不抛、不降级）。
   const evaluator = recallProviderPort;
   if (evaluator === undefined || evaluator === null) {
     return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
+  }
+
+  // issue #1025（滚动读取）：证据轮协议走独立分支（严格解析、只指不说、把本轮窗原文交回调用方验 sha256）。
+  // pointers（缺省）路径**逐字不变**；rolling 是新增的第二条路径，二者共用下面的单发调用体。
+  if (protocol === "rolling") {
+    return recallOnceRolling(deps, { question, folds });
   }
 
   const built = buildRecallRequest(question, folds, { contextWindowTokens });
@@ -494,8 +581,48 @@ export async function recallOnce(deps, { question, folds }) {
         + `（指令 + 未装入通知 + 输出保留需要 ${built.overBudget.requiredTokens} token）⇒ 未发出请求`,
     };
   }
-  const request = {
+  // issue #1025：单发调用体（request 组装 / 超时 / engine 桶用量 / raw 提取）抽成共享 helper，
+  // pointers 与 rolling 两条路径逐字共用（纪律：单发、maxTokens 硬顶、temperature:0、超时码 recall_timeout、engine 桶）。
+  const { raw: rawText, usage } = await runRecallProviderCall(evaluator, deps, {
     system: RECALL_SYSTEM_PROMPT,
+    text,
+  });
+  const parsed = parseRecallDecision(rawText);
+  // fix-261201-03（copilot 复审 PR #1024 阻塞①）：ref 由**指针**生成——在账本原文（该行正文）上按
+  // 指针的 charRange 切片 ⇒ sha256/bytes/charRange 全是指针所指那段，`recall_read({evidenceRef})` 验的
+  // 就是模型指的那段。作废的指针（行身份没命中 / 越界 / 超过 2048 字节）不生成 ref，原因原样带出去。
+  const { refs: evidence, rejected: pointerRejections } = buildEvidenceForPointers(parsed.pointers, lines);
+  return {
+    available: true,
+    answer: parsed.answer,
+    pointers: parsed.pointers,
+    uncertain: parsed.uncertain,
+    usage,
+    raw: rawText,
+    evidence,
+    pointerRejections,
+    // 本次实际装入视野的行（只给行身份，不回正文）与未装入的行：供调用方说明「指针指不到的原因」。
+    loadedLines: lines.map(({ body, ...id }) => id),
+    droppedLines: dropped.map(({ body, ...id }) => id),
+  };
+}
+
+/**
+ * issue #1025：两条协议路径（pointers / rolling）与线索轮**共用**的单发 provider 调用体。
+ * 逐字沿用原 `recallOnce` 的调用纪律：单发、`maxTokens` 硬顶、`temperature:0`、超时码
+ * `recall_timeout`、用量只进 engine 桶。额外把本次用的 `timeoutMs` 回带（`effectiveTimeoutMs`）
+ * 供调用方观测滚动 deadline 逐次递减。
+ *
+ * @param {any} evaluator recallProvider 端口（函数或带 `.chat` 的对象）
+ * @param {any} deps 含 `signal` / `addUsage` / `awaitWithAbort` / `timeoutMs`
+ * @param {{ system: string, text: string }} built 已组装好的 system 提示与 user 正文
+ * @returns {Promise<{ response: any, raw: string, usage: { input_tokens?: number, output_tokens?: number } | undefined, effectiveTimeoutMs: number | undefined }>}
+ */
+async function runRecallProviderCall(evaluator, deps, { system, text }) {
+  const { signal, addUsage, awaitWithAbort, timeoutMs } = deps;
+
+  const request = {
+    system,
     messages: [{ role: "user", content: [{ type: "text", text }] }],
     maxTokens: RECALL_MAX_TOKENS,
     temperature: 0,
@@ -558,23 +685,62 @@ export async function recallOnce(deps, { question, folds }) {
     }
     : undefined;
 
-  const rawText = textFromBlocks(blocksFor(response?.content));
-  const parsed = parseRecallDecision(rawText);
-  // fix-261201-03（copilot 复审 PR #1024 阻塞①）：ref 由**指针**生成——在账本原文（该行正文）上按
-  // 指针的 charRange 切片 ⇒ sha256/bytes/charRange 全是指针所指那段，`recall_read({evidenceRef})` 验的
-  // 就是模型指的那段。作废的指针（行身份没命中 / 越界 / 超过 2048 字节）不生成 ref，原因原样带出去。
-  const { refs: evidence, rejected: pointerRejections } = buildEvidenceForPointers(parsed.pointers, lines);
+  const raw = textFromBlocks(blocksFor(response?.content));
+  return { response, raw, usage, effectiveTimeoutMs: timeoutMs };
+}
+
+/**
+ * issue #1025（证据轮）：单发证据调用。与 pointers 路径同一调用体，只换 system 提示为
+ * `{sufficient, answer, refs, nextWindows}` 并走严格解析 `parseRollingDecision`。本函数**不做**
+ * 任何结构断言 / sha256 重算——那些是调用方（recall-ask）的职责；本函数只把**本轮读到的窗原文**
+ * （`linesWithBody`）连同解析结果交回去。`contextWindowTokens` 交回 undefined：窗已由 recall-ask
+ * 按 `recallWindowTokens` 切好，这里不二次截断。
+ *
+ * @param {any} deps
+ * @param {{ question: string, folds: any[] }} input
+ * @returns {Promise<any>}
+ */
+async function recallOnceRolling(deps, { question, folds }) {
+  const evaluator = deps.recallProviderPort;
+  if (evaluator === undefined || evaluator === null) {
+    return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
+  }
+  const built = buildRecallRequest(question, folds, { contextWindowTokens: undefined });
+  const { raw, usage, effectiveTimeoutMs } = await runRecallProviderCall(evaluator, deps, {
+    system: RECALL_ROLLING_SYSTEM_PROMPT,
+    text: built.text,
+  });
+  const decision = parseRollingDecision(raw);
   return {
     available: true,
-    answer: parsed.answer,
-    pointers: parsed.pointers,
-    uncertain: parsed.uncertain,
+    protocol: "rolling",
+    // decision === null ⇒ 本轮解析不出合法结构（由调用方按优先级判 parse_failed）。
+    decision,
+    raw,
     usage,
-    raw: rawText,
-    evidence,
-    pointerRejections,
-    // 本次实际装入视野的行（只给行身份，不回正文）与未装入的行：供调用方说明「指针指不到的原因」。
-    loadedLines: lines.map(({ body, ...id }) => id),
-    droppedLines: dropped.map(({ body, ...id }) => id),
+    effectiveTimeoutMs,
+    // 本轮读到的窗原文（含 body）：调用方据此对 decision.refs 跑 buildEvidenceForPointers 重算 sha256。
+    linesWithBody: built.lines,
   };
+}
+
+/**
+ * issue #1025（线索轮）：单发线索调用。**不给全文**（clueText 已由 recall-ask 按 maxClueChars 裁好），
+ * 只输出 `{clues, likelyWindows}`；严格解析，解析失败 ⇒ decision=null。线索文本永远不能变成 ref。
+ *
+ * @param {any} deps
+ * @param {{ question: string, clueText: string }} input
+ * @returns {Promise<any>}
+ */
+export async function recallClueOnce(deps, { question, clueText }) {
+  const evaluator = deps.recallProviderPort;
+  if (evaluator === undefined || evaluator === null) {
+    return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
+  }
+  const { raw, usage, effectiveTimeoutMs } = await runRecallProviderCall(evaluator, deps, {
+    system: RECALL_CLUE_SYSTEM_PROMPT,
+    text: clueText,
+  });
+  const decision = parseClueDecision(raw);
+  return { available: true, protocol: "clue", decision, raw, usage, effectiveTimeoutMs };
 }

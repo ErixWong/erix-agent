@@ -71,3 +71,33 @@ test("final guard timeout defaults 30s", () => {
   assert.match(CN, /guard 自身超时默认 30s/); // 文档句（CN，单位：秒）
   assert.match(ORCH, /finalGuardTimeoutMs = 30_000,/); // 真值：finalGuardTimeoutMs（orchestrator.js:871，单位：毫秒 = 30s）
 });
+
+// issue #1025：`recall_ask` 滚动读取的七个旋钮默认值——文档 EN/CN 原句 + 代码真值必须相等。
+test("recall rolling knobs defaults (issue #1025)", () => {
+  const RA = codeOnly(read("src/tools/recall-ask.js"));
+  const RR = codeOnly(read("src/loop/recall-runner.js"));
+  const rowCell = (doc, keyToken, cell) => {
+    const line = doc.split("\n").find((l) => l.includes(`\`${keyToken}\``) && l.includes("|"));
+    assert.ok(line, `doc table line for ${keyToken} missing`);
+    assert.ok(line.includes(cell), `default cell ${cell} missing for ${keyToken}`);
+  };
+  // 六个正整数旋钮
+  const num = [
+    ["config.folding.context.recallClueBudgetTokens", 32768, "recallClueBudgetTokens: 32768,"],
+    ["config.folding.context.maxClueChars", 120, "maxClueChars: 120,"],
+    ["config.folding.context.recallWindowTokens", 8192, "recallWindowTokens: 8192,"],
+    ["config.folding.context.maxEvidenceRounds", 4, "maxEvidenceRounds: 4,"],
+    ["config.folding.context.maxWindowsPerRound", 4, "maxWindowsPerRound: 4,"],
+    ["config.folding.context.maxEvidenceRefs", 5, "maxEvidenceRefs: 5,"],
+  ];
+  for (const [key, value, codePat] of num) {
+    const cell = `| \`${value}\` |`;
+    rowCell(EN, key, cell); // 文档句（EN）
+    rowCell(CN, key, cell); // 文档句（CN）
+    assert.match(RA, new RegExp(codePat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `代码真值缺失：${codePat}`);
+  }
+  // 第七个：recallProtocol 默认 "pointers"（字符串模式选择器）
+  rowCell(EN, "config.folding.context.recallProtocol", `| \`"pointers"\` |`);
+  rowCell(CN, "config.folding.context.recallProtocol", `| \`"pointers"\` |`);
+  assert.match(RR, /protocol = "pointers"/); // 真值：recallOnce 缺省协议（recall-runner.js）
+});

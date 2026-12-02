@@ -6231,6 +6231,13 @@ not the main model or the fold summarizer.
 |---|---|---|---|---|
 | `config.folding.context.recallTimeoutMs` | milliseconds | no timeout (provider decides) | positive safe integer; omission only restores default | `recall-ask.js` → `recall-runner.js` `Promise.race` timer |
 | `config.folding.context.recallContextWindowTokens` | tokens | no window declared (full text sent, no truncation) | positive safe integer; omission only restores default | `recall-ask.js` → `buildRecallRequest` truncation gate |
+| `config.folding.context.recallClueBudgetTokens` | tokens | `32768` | positive safe integer; omission only restores default | `recall-ask.js` → rolling clue-round full-prompt budget gate |
+| `config.folding.context.maxClueChars` | chars | `120` | positive safe integer; omission only restores default | `recall-ask.js` → rolling clue first-line snippet cap (shrinks 120→80→60→40→20) |
+| `config.folding.context.recallWindowTokens` | tokens | `8192` | positive safe integer; omission only restores default | `recall-ask.js` → rolling window packing + `oversized_round` gate |
+| `config.folding.context.maxEvidenceRounds` | rounds | `4` | positive safe integer; omission only restores default | `recall-ask.js` → rolling evidence-round cap |
+| `config.folding.context.maxWindowsPerRound` | windows | `4` | positive safe integer; omission only restores default | `recall-ask.js` → rolling full-text windows read per evidence round |
+| `config.folding.context.maxEvidenceRefs` | refs | `5` | positive safe integer; omission only restores default | `recall-ask.js` → final `evidenceRefs` trim (does not affect `sufficient`) |
+| `config.folding.context.recallProtocol` | `"pointers"` \| `"rolling"` | `"pointers"` | mode selector (string, not a positive integer); omission only restores default | `recall-ask.js` → protocol dispatch (rolling = clue round + evidence rounds, issue #1025) |
 
 Validation follows the `#493` / `#469` discipline (identical to the fold summarizer caps):
 **only omission restores the default**. A present value that is not a safe positive integer —
@@ -6249,6 +6256,34 @@ to its own internal default (no timeout / full text).
 
 These knobs configure the **sub-call** (the `recallProvider` port), which can have a completely
 different window than the main model’s `budgetTokens` / `contextWindowTokens` — do not confuse them.
+
+### Rolling mode — `recallProtocol: "rolling"` (issue #1025)
+
+When the host sets `context.recallProtocol = "rolling"`, `recall_ask` switches from the single-shot
+pointers protocol to a **clue round + rolling evidence rounds** protocol. The **default stays
+`"pointers"`** (byte-for-byte unchanged); rolling is opt-in and the model cannot set it (it is a host
+context key, not in `inputSchema`).
+
+- **`status` is a closed enum:** `found | insufficient | timeout | invalid | unavailable`.
+  `found` means the engine produced an answer (**not** that the answer is correct).
+- **`insufficient` always carries a `reason`**, one of exactly five, resolved by **strict priority**
+  (first match wins; `oversized_round` / `clue_budget_exceeded` are decided before any provider call):
+  1. `parse_failed` — the last round still produced no parsable structure (no answer is taken);
+  2. `oversized_round` — a single round's body exceeds `recallWindowTokens` (no sharding);
+  3. `clue_budget_exceeded` — the clue prompt still exceeds `recallClueBudgetTokens` even at `maxClueChars = 20` (zero calls sent);
+  4. `rounds_exhausted` — all `maxEvidenceRounds` spent and still `sufficient:false`;
+  5. `no_next_windows` — the model reported `sufficient:false` but gave no `nextWindows`.
+- **Usage fields:** `recallCalls` (= `clueCalls` + `evidenceCalls`), `clueCalls`, `evidenceCalls`,
+  `inputTokens`, `outputTokens`, `elapsedMs`, `refsDropped`, `usageIncomplete`. A **failed call with
+  no usage is reported as `inputTokens: null` / `outputTokens: null` + `usageIncomplete: true`** —
+  never as `0`.
+- **`evidenceRefs` are trimmed only at the final return** to `maxEvidenceRefs` (`round_no` desc →
+  `charRange[0]` asc → `msg_seq` asc); trimming never changes `sufficient`/`found`. Clue text can
+  **never** become a ref; every ref is re-verified with sha256 against the window text read that round.
+- **Three facts the contract must state (and `found`'s `nextStep` repeats):** `found` does **not**
+  mean the answer is correct; `answerUnbacked: false` does **not** mean the ref supports the conclusion
+  (only that ≥1 ref can be replayed verbatim); the engine does **no semantic validation** of the answer.
+
 
 ## Host steer at the turn boundary — `capabilities.hooks.nextUserTurn` (issue #753 C1)
 

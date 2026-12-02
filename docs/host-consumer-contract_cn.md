@@ -4883,6 +4883,13 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 |---|---|---|---|---|
 | `config.folding.context.recallTimeoutMs` | 毫秒 | 无超时（由 provider 决定） | 正安全整数；只有省略才回退默认 | `recall-ask.js` → `recall-runner.js` `Promise.race` 定时器 |
 | `config.folding.context.recallContextWindowTokens` | tokens | 未声明窗口（全文发、不截断） | 正安全整数；只有省略才回退默认 | `recall-ask.js` → `buildRecallRequest` 截断门 |
+| `config.folding.context.recallClueBudgetTokens` | tokens | `32768` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 滚动线索轮完整 prompt 预算门 |
+| `config.folding.context.maxClueChars` | 字符 | `120` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 滚动线索首行截断（逐档缩 120→80→60→40→20） |
+| `config.folding.context.recallWindowTokens` | tokens | `8192` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 滚动切窗 + `oversized_round` 门 |
+| `config.folding.context.maxEvidenceRounds` | 轮 | `4` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 滚动证据轮上限 |
+| `config.folding.context.maxWindowsPerRound` | 窗 | `4` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 每证据轮读的全文窗数 |
+| `config.folding.context.maxEvidenceRefs` | 条 | `5` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 最终 `evidenceRefs` 裁剪（不影响 `sufficient`） |
+| `config.folding.context.recallProtocol` | `"pointers"` \| `"rolling"` | `"pointers"` | 模式选择器（字符串，非正整数）；只有省略才回退默认 | `recall-ask.js` → 协议分发（rolling = 线索轮 + 证据轮，issue #1025） |
 
 校值走 `#493` / `#469` 口径（与折叠摘要旋钮族同一份逻辑）：
 **只有省略才退回默认**。给了、但不是安全正整数——`null`、`"4096"`、`0`、`-1`、`NaN`——
@@ -4896,6 +4903,29 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 宿主经 `config.folding.context` 给值；不给则 `recall-ask.js` 的 `Number.isFinite` 兆底走内部默认（无超时 / 全文）。
 
 这两个旋钮配置的是**子调用**（`recallProvider` 端口），它的窗口可以与主模型的 `budgetTokens` / `contextWindowTokens` 完全不同——不要混用。
+
+### 滚动模式——`recallProtocol: "rolling"`（issue #1025）
+
+宿主设 `context.recallProtocol = "rolling"` 时，`recall_ask` 从单发指针协议切为**线索轮 + 滚动证据轮**
+协议。**缺省仍是 `"pointers"`**（逐字不变）；滚动是 opt-in，模型改不了（它是宿主 context 键，不在 `inputSchema`）。
+
+- **`status` 是封闭枚举：** `found | insufficient | timeout | invalid | unavailable`。
+  `found` 只表示引擎给出了答案（**不**表示答案正确）。
+- **`insufficient` 必带 `reason`**，恰为五个之一，按**严格优先级**取第一个命中（`oversized_round` /
+  `clue_budget_exceeded` 在任何 provider 调用**之前**就判）：
+  1. `parse_failed` —— 最后一轮仍解析不出合法结构（不采用其中任何文本）；
+  2. `oversized_round` —— 单轮正文超过 `recallWindowTokens`（不分片）；
+  3. `clue_budget_exceeded` —— 线索 prompt 缩到 `maxClueChars = 20` 仍超 `recallClueBudgetTokens`（**0 次调用**）；
+  4. `rounds_exhausted` —— 用满 `maxEvidenceRounds` 轮仍 `sufficient:false`；
+  5. `no_next_windows` —— 模型报 `sufficient:false` 但没给 `nextWindows`。
+- **用量字段：** `recallCalls`（= `clueCalls` + `evidenceCalls`）、`clueCalls`、`evidenceCalls`、
+  `inputTokens`、`outputTokens`、`elapsedMs`、`refsDropped`、`usageIncomplete`。**失败调用拿不到 usage ⇒
+  记 `inputTokens: null` / `outputTokens: null` + `usageIncomplete: true`**，**绝不**记 `0`。
+- **`evidenceRefs` 只在最终返回处**裁到 `maxEvidenceRefs`（`round_no` 降序 → `charRange[0]` 升序 →
+  `msg_seq` 升序）；裁剪从不改变 `sufficient`/`found`。线索文本**永不**变成 ref；每条 ref 都在**本轮读到的
+  窗原文**上重算 sha256 命中。
+- **契约必须陈述的三句事实（`found` 的 `nextStep` 也重复）：** `found` 不表示答案正确；`answerUnbacked: false`
+  不表示 ref 支持结论（只表示 ≥一1 条 ref 可逐字回账本）；引擎对答案**不做语义校验**。
 
 ## 轮边界的主机转向——`capabilities.hooks.nextUserTurn`（issue #753 C1）
 
