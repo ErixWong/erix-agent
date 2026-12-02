@@ -107,25 +107,85 @@ export const RECALL_SYSTEM_PROMPT =
   + DISCIPLINE_TEXT;
 
 /**
- * issue #1025 / 261202-08（subagent + grep）：子循环的 system 提示词。**grep 是主路，slice 是兜底**——
- * 子模型先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）grep，命中才读命中附近原文；
- * 实在没抓手（grep 全 `no_match`）才退到 slice 顺序读块。每轮只输出一个 JSON 对象：
- *   工具调用：`{tool:"grep", pattern, acc}` 或 `{tool:"slice", fromRound, toRound, acc}`；
- *   终态：`{done:true, sufficient, answer, refs:[{round, row_key, msg_seq, charRange:[start,end]}], acc}`。
- * `acc` 是跨轮携带的「已找到 / 还缺什么」笔记（引擎会限长）。
+ * issue #1025 / 261202-08（subagent + grep）→ 261202-09：**原生 tool calling**。
+ * 子模型用**原生工具调用**（不是 JSON 文本协议）访问两个工具——**grep 是主路，slice 是兜底**：
+ * 先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）调 `grep`，命中才读命中附近原文；
+ * 实在没抓手（grep 全 `no_match`）才退到 `slice` 顺序读块。**终态 = 不再调用工具**：用一句话给答案，
+ * 并在文本里附 `{answer, refs:[...]}`（引擎此刻才用 `extractJsonObject` 抽这一处；抽不出 ⇒ `parse_failed`，
+ * 绝不把散文当答案）。为什么终态选「文本 JSON」而不是「再来一个 answer 工具」：判据把终态定义为
+ * 「无 `tool_use` + 文本含 `{answer, refs}`」，且旧故障是「每一轮（连工具调用都算）都要吐文本 JSON」——
+ * 现在工具调用走原生通道，只剩最后一轮需要文本结构，`extractJsonObject` 足以兜住散文前缀，风险面大幅缩小。
  * 纪律与指针口径**逐字沿用** `DISCIPLINE_TEXT`：`refs` 就是旧协议的指针形状，引擎在**原文**上重算
  * sha256 命中——不命中即作废；**只能引用本轮真的读过（grep 命中或 slice 读到）的轮**。
  */
 export const RECALL_SUBAGENT_SYSTEM_PROMPT =
-  "你是回忆子代理，只能在引擎给你的工具结果里找证据，不得凭记忆编造。你有两个工具，**grep 是主路，slice 是兜底**："
-  + "先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）`grep`；命中就只读命中附近原文判够不够；"
-  + "不够就换 pattern 再 `grep`；实在没抓手（grep 全部 `no_match`）才退到 `slice` 顺序读块。"
-  + "每轮**只输出一个 JSON 对象**，可以是工具调用："
-  + '{tool:"grep", pattern:"...", acc:"已找到/还缺什么"} 或 {tool:"slice", fromRound:整数, toRound:整数, acc:"..."}；'
-  + "也可以是终态：{done:true, sufficient:true|false, answer:\"...\", refs:[{round, row_key, msg_seq, charRange:[start,end]}], acc:\"...\"}。"
-  + "sufficient=true 才给 answer；refs 只能引用你**本轮真的读过**的行（grep 命中或 slice 读到），charRange 照抄工具给你的标签。"
-  + "判定够了且每条答案都有可回验证据就立即停，不要再读。"
+  "你是回忆子代理，只能在引擎提供的工具结果里找证据，不得凭记忆编造（没真的执行过工具就别声称「从结果来看」）。你有两个工具，**grep 是主路，slice 是兜底**："
+  + "先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）调用 `grep` 工具；命中就只读命中附近原文判够不够；"
+  + "不够就换 pattern 再 `grep`；实在没抓手（grep 全部 `no_match`）才退到 `slice` 工具顺序读块；还没 `grep` 过时别直接调 `slice`。"
+  + "判够了就**停止调用工具**，用一句话给出答案，并在最后附一个 JSON 对象："
+  + "{answer:\"...\", refs:[{round, row_key, msg_seq, charRange:[start,end]}]}（判定不够时加 sufficient:false 并说明还缺什么）。"
+  + "refs 只能引用你**本轮真的读过**的行（grep 命中或 slice 读到），charRange 照抄工具结果里给你的标签。"
+  + "每条答案都有可回验证据就立即停，不要再读。"
   + DISCIPLINE_TEXT;
+
+/**
+ * 261202-09：子循环暴露给模型的**原生工具声明**（canonical 形状 `{name, description, inputSchema}`，
+ * provider 侧 `canonicalToolsToOpenAI` 会转成 OpenAI 的 `{type:"function", function:{...}}` 并按名字排序，
+ * 故这里**不要**自己写 `type:"function"`）。形状照 `recall.js` 的 `recall_read`（`type:"object"` + `properties`）。
+ * `acc` 是跨轮「已找到 / 还缺什么」累加器（引擎限长），挂在工具入参上随调用携带。
+ */
+export const RECALL_SUBAGENT_TOOLS = [
+  {
+    name: "grep",
+    description:
+      "在已装入的归档正文里做确定性检索（默认子串；pattern 含正则元字符时按正则、非法回落子串）。"
+      + "返回每条命中的行身份 {round_no,row_key,msg_seq,charRange:[start,end],excerpt}——refs 照抄这些标签。"
+      + "主路工具：先想抓手再 grep，命中不够就换 pattern 再 grep。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", minLength: 1, description: "检索词；含 . * + ? ( ) [ ] { } | ^ $ \\ 时按正则，否则按子串" },
+        acc: { type: "string", description: "跨轮累加器「已找到 / 还缺什么」（可选，引擎会限长）" },
+      },
+      required: ["pattern"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "slice",
+    description:
+      "兜底工具：按轮区间 [fromRound, toRound]（含端点）顺序读回正文，每片段带行身份标签与 charRange=[0,正文长度]。"
+      + "只有在 grep 全部 `no_match`、确实没抓手时才用；还没 grep 过会被引擎挡回。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        fromRound: { type: "integer", description: "区间下界（含端点）" },
+        toRound: { type: "integer", description: "区间上界（含端点）" },
+        acc: { type: "string", description: "跨轮累加器「已找到 / 还缺什么」（可选，引擎会限长）" },
+      },
+      required: ["fromRound", "toRound"],
+      additionalProperties: false,
+    },
+  },
+];
+
+/**
+ * 261202-09：子循环执行工具后回给模型的 `tool_result` 块（canonical 形状）。
+ * 包成工厂而非就地 `push({ type: ... })`：一是 DRY，二是让调用点不以 `{ type:` 开场（与 event-tier
+ * 守卫对齐：content block 的 `type` 是块类型、不是事件名，不应被当作发射点）。
+ * @param {any} id 对应 tool_use 的 id
+ * @param {string} content 工具结果正文
+ * @param {boolean} [isError]
+ */
+function subToolResultBlock(id, content, isError) {
+  return {
+    type: "tool_result",
+    tool_use_id: id,
+    content,
+    ...(isError ? { is_error: true } : {}),
+  };
+}
+
 /** 段间分隔符（计入预算，旧版手抄的「约 2 tokens」改成按同一口径实算）。 */
 const SEGMENT_SEPARATOR = "\n\n---\n\n";
 
@@ -554,15 +614,18 @@ export async function recallOnce(deps, { question, folds, protocol = "pointers" 
  * @param {{ system: string, text: string }} built 已组装好的 system 提示与 user 正文
  * @returns {Promise<{ response: any, raw: string, usage: { input_tokens?: number, output_tokens?: number } | undefined, effectiveTimeoutMs: number | undefined }>}
  */
-async function runRecallProviderCall(evaluator, deps, { system, text }) {
+async function runRecallProviderCall(evaluator, deps, { system, text, messages, tools }) {
   const { signal, addUsage, awaitWithAbort, timeoutMs } = deps;
 
   const request = {
     system,
-    messages: [{ role: "user", content: [{ type: "text", text }] }],
+    // 缺省单发（pointers/judge 旧路径）：只给一句 text；子循环（261202-09）直接传整段多轮 messages。
+    messages: messages ?? [{ role: "user", content: [{ type: "text", text }] }],
     maxTokens: RECALL_MAX_TOKENS,
     temperature: 0,
   };
+  // 原生 tool calling：子循环带上工具声明，provider 侧 canonicalToolsToOpenAI 会转成 OpenAI tools。
+  if (Array.isArray(tools) && tools.length > 0) request.tools = tools;
 
   let timeoutController;
   let timeoutId;
@@ -621,8 +684,9 @@ async function runRecallProviderCall(evaluator, deps, { system, text }) {
     }
     : undefined;
 
-  const raw = textFromBlocks(blocksFor(response?.content));
-  return { response, raw, usage, effectiveTimeoutMs: timeoutMs };
+  const blocks = blocksFor(response?.content);
+  const raw = textFromBlocks(blocks);
+  return { response, raw, blocks, usage, effectiveTimeoutMs: timeoutMs };
 }
 
 /**
@@ -830,12 +894,13 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
   let toolCallCount = 0;
   let accText = "";
   let accTruncated = false;
-  let transcript = "";
+  // 原生 tool calling 会话历史：初轮只给问题，工具结果以 tool_result 块逐轮追加（照 runToolLoop 形状）。
+  const messages = [{ role: "user", content: [{ type: "text", text: `问题：\n${question}` }] }];
   /** @type {Set<number>} */
   const readRounds = new Set();
 
   const elapsedMs = () => Date.now() - start;
-  const maxTurns = knobs.maxToolCalls + 4; // 硬闸：防无进展空转（含 done 与 slice 前置 grep 的软提示轮）。
+  const maxTurns = knobs.maxToolCalls + 4; // 硬闸：防无进展空转（含终态与 slice 前置 grep 的软提示轮）。
 
   const finalize = (/** @type {any} */ o) => ({
     available: true,
@@ -854,30 +919,30 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
     verifiedRefs: [], pointerRejections: [], refsDropped: 0,
   });
 
-  // grep 是主路的**引擎不变式**：没先 grep 过一次就请求 slice ⇒ 只回软提示、不计 sliceCall、不占额度。
+  // 原生 tool calling（261202-09）：会话历史逐轮累积——assistant 带 tool_use，工具结果以 tool_result 块回填，
+  // 照主循环 runToolLoop 的形状。grep-first 引擎不变式保留：没先 grep 过一次就请求 slice ⇒ 软提示、不执行、不计数、不占额度。
   try {
     for (let turn = 0; ; turn += 1) {
       if (turn > maxTurns) return insufficient("budget_exhausted");
       if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
 
-      const userText = `问题：\n${question}\n\n[累加器（已找到 / 还缺什么）]\n${accText || "（空）"}\n\n[工具结果记录（只能引用这里出现过的行）]\n${transcript || "（还没有任何工具结果；先用题面能想到的抓手 grep）"}\n\n按系统提示输出一个 JSON 对象。`;
-      const { raw, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
+      const { blocks, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
         system: RECALL_SUBAGENT_SYSTEM_PROMPT,
-        text: userText,
+        messages,
+        tools: RECALL_SUBAGENT_TOOLS,
       });
       accUsage(callUsage);
-      const decision = extractJsonObject(raw);
-      if (decision === null) return insufficient("parse_failed");
+      const uses = blocks.filter((/** @type {any} */ b) => b && b.type === "tool_use");
 
-      // 累加器：模型带 acc 就更新，超上限截断并记 accTruncated。
-      if (typeof decision.acc === "string" && decision.acc.length > 0) {
-        const clipped = truncateToTokenBudget(decision.acc, RECALL_SUBAGENT_ACC_MAX_TOKENS);
-        accText = clipped.text;
-        if (clipped.truncated) accTruncated = true;
-      }
-
-      // 终态：够不够 + refs 验 sha256。
-      if (decision.done === true) {
+      // 无 tool_use ⇒ 终态：从**文本**里抽 {answer, refs}（这里才用 extractJsonObject；抽不出 ⇒ parse_failed，绝不把散文当答案）。
+      if (uses.length === 0) {
+        const decision = extractJsonObject(textFromBlocks(blocks));
+        if (decision === null) return insufficient("parse_failed");
+        if (typeof decision.acc === "string" && decision.acc.length > 0) {
+          const clipped = truncateToTokenBudget(decision.acc, RECALL_SUBAGENT_ACC_MAX_TOKENS);
+          accText = clipped.text;
+          if (clipped.truncated) accTruncated = true;
+        }
         /** @type {any[]} */
         const reject = [];
         const allowed = [];
@@ -891,7 +956,8 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         }
         const { refs: kept, rejected } = buildEvidenceForPointers(allowed, lines);
         for (const rj of rejected) reject.push(rj);
-        let sufficient = decision.sufficient === true;
+        // sufficient 默认真（判据允许终态文本只给 {answer, refs}）；但显式 sufficient:false，或答案为空 / 无可回验证据 ⇒ 作废。
+        let sufficient = decision.sufficient !== false;
         if (sufficient && (typeof decision.answer !== "string" || decision.answer.length === 0)) sufficient = false;
         if (sufficient && kept.length === 0) sufficient = false;
         if (sufficient) {
@@ -904,36 +970,48 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         return insufficient("model_insufficient");
       }
 
-      // 工具调用：先查额度（要再执行一个工具时额度已满 ⇒ budget_exhausted）。
-      if (decision.tool === "grep") {
-        if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
-        const res = grepFolds(lines, decision.pattern);
-        for (const h of res.hits) readRounds.add(h.round_no);
-        transcript += `\n[grep pattern=${JSON.stringify(String(decision.pattern ?? ""))} → ${res.status}] `
-          + res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`).join("\n");
-        grepCalls += 1;
-        toolCallCount += 1;
-        continue;
-      }
-      if (decision.tool === "slice") {
-        if (grepCalls === 0) {
-          // 兜底工具的主路前置：还没 grep 过 ⇒ 软提示，不执行、不计数。
-          transcript += "\n[slice 被引擎挡回：grep 是主路，先用题面能想到的抓手 grep，实在没抓手（全 no_match）才 slice]";
+      // 有 tool_use ⇒ 把整条 assistant（含 tool_use 块）并入会话，逐个本地执行、结果以 tool_result 块追加，继续下一轮。
+      messages.push({ role: "assistant", content: blocks.map((/** @type {any} */ b) => ({ ...b })) });
+      /** @type {any[]} */
+      const resultBlocks = [];
+      for (const use of uses) {
+        const input = use.input && typeof use.input === "object" ? use.input : {};
+        if (typeof input.acc === "string" && input.acc.length > 0) {
+          const clipped = truncateToTokenBudget(input.acc, RECALL_SUBAGENT_ACC_MAX_TOKENS);
+          accText = clipped.text;
+          if (clipped.truncated) accTruncated = true;
+        }
+        const id = use.id;
+        if (use.name === "grep") {
+          if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
+          const res = grepFolds(lines, input.pattern);
+          for (const h of res.hits) readRounds.add(h.round_no);
+          resultBlocks.push(subToolResultBlock(id, `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}] `
+            + res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`).join("\n")));
+          grepCalls += 1;
+          toolCallCount += 1;
           continue;
         }
-        if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
-        const from = Number.isInteger(decision.fromRound) ? decision.fromRound : -Infinity;
-        const to = Number.isInteger(decision.toRound) ? decision.toRound : Infinity;
-        const res = sliceFolds(lines, from, to, knobs.sliceTokens);
-        for (const r of res.rounds) readRounds.add(r);
-        transcript += `\n[slice rounds=${res.rounds.join(",")} → ${res.status}${res.truncated ? " (已截到 sliceTokens)" : ""}]\n${res.text}`;
-        sliceCalls += 1;
-        toolCallCount += 1;
-        continue;
+        if (use.name === "slice") {
+          if (grepCalls === 0) {
+            // 兜底工具的主路前置：还没 grep 过 ⇒ 软提示，不执行、不计数、不占额度。
+            resultBlocks.push(subToolResultBlock(id, "[slice 被引擎挡回：grep 是主路，先用题面能想到的抓手 grep，实在没抓手（全 no_match）才 slice]"));
+            continue;
+          }
+          if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
+          const from = Number.isInteger(input.fromRound) ? input.fromRound : -Infinity;
+          const to = Number.isInteger(input.toRound) ? input.toRound : Infinity;
+          const res = sliceFolds(lines, from, to, knobs.sliceTokens);
+          for (const r of res.rounds) readRounds.add(r);
+          resultBlocks.push(subToolResultBlock(id, `[slice rounds=${res.rounds.join(",")} → ${res.status}${res.truncated ? " (已截到 sliceTokens)" : ""}]\n${res.text}`));
+          sliceCalls += 1;
+          toolCallCount += 1;
+          continue;
+        }
+        // 未知工具名 ⇒ 以错误 tool_result 回明可用工具，不计数不占额度（会话继续，最终由 maxTurns 兜底）。
+        resultBlocks.push(subToolResultBlock(id, `[未知工具 ${JSON.stringify(String(use.name ?? ""))}；只有 grep / slice 可用]`, true));
       }
-
-      // 既非终态也非可识别工具 ⇒ 无结构可用（保守按 parse_failed，不采用任何文本）。
-      return insufficient("parse_failed");
+      messages.push({ role: "user", content: resultBlocks });
     }
   } catch (error) {
     if (error && /** @type {any} */ (error).code === "recall_timeout") {
