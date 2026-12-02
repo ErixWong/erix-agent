@@ -67,12 +67,12 @@ test("R2 清单行由注册面生成：注册面与短语表两侧逐名对齐�
   }
 });
 
-test("C2② 短语表留着 searchText 而注册面删掉 ⇒ build 期抛错（提示词 ⊄ 注册面）", () => {
+test("C2② 短语表留着 readFile 而注册面删掉 ⇒ build 期抛错（提示词 ⊄ 注册面）", () => {
   const names = binTools.cliToolDefinitions({ delegate: true })
-    .map((s) => s.name).filter((n) => n !== "searchText");
+    .map((s) => s.name).filter((n) => n !== "readFile");
   assert.throws(
     () => binTools.buildCliToolsSystemPrompt({ names, fullNames: names }),
-    /短语表里有注册面没有的名字[\s\S]*searchText/u,
+    /短语表里有注册面没有的名字[\s\S]*readFile/u,
     "删了工具却留着文案，正是旧世界静默的那一侧",
   );
 });
@@ -132,14 +132,14 @@ test("C3 第三条：清单写了未注册的工具 ⇒ 装配期抛错（引擎
   }), []);
 });
 
-test("C4 「有 createCliTools、无 buildCliToolsSystemPrompt」走生成路径：列全 8 个，不退六件套", () => {
+test("C4 「有 createCliTools、无 buildCliToolsSystemPrompt」走生成路径：列全注册面，不退旧手抄六件套", () => {
   const lib = { binTools: { createCliTools: binTools.createCliTools, CLI_TOOL_PROMPT_PHRASES: binTools.CLI_TOOL_PROMPT_PHRASES } };
   const prompt = core.buildSystemPrompt({ lib, cwd: "/nonexistent-cwd" });
   for (const name of binTools.cliToolDefinitions({ todo: false }).map((s) => s.name)) {
     assert.match(prompt, new RegExp(`(?:^|[^A-Za-z0-9_])${name}(?:[^A-Za-z0-9_]|$)`, "u"), `生成分支必须列出 ${name}`);
   }
-  assert.match(prompt, /searchText/u, "旧手抄缺的两个之一");
-  assert.match(prompt, /\bedit\b/u, "旧手抄缺的另一个");
+  // edit 是旧手抄六件套里没有的（#191 才加）：它在场即证明走的是生成路径而非旧手抄。
+  assert.match(prompt, /\bedit\b/u, "旧手抄六件套缺的工具（内容搜索工具已删除，edit 是存量的那一个）");
   assert.equal(/readFile\/rg\/grep\/tree\/writeFile\/exec/u.test(prompt), false, "旧手抄字符串不得复活");
 });
 
@@ -160,7 +160,7 @@ test("C4 拿不到注册面（无 createCliTools、无 buildCliToolsSystemPrompt
   });
   // #498 S6：`system` 的规位是 `config.input.system`（顶层不再有同名扁平键）。
   assert.equal(options.system, undefined, "扁平键必须已经搬走（留一份就是两个真相来源）");
-  assert.match(options.config.input.system, /searchText\b/u, "system 缺省时也必须从实际注册面生成");
+  assert.match(options.config.input.system, /\bedit\b/u, "system 缺省时也必须从实际注册面生成（edit 是旧手抄没有的存量工具）");
   assert.match(options.config.input.system, /本工具面另注册：[^\n]*note_forget/u);
 });
 
