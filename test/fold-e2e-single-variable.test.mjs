@@ -21,7 +21,9 @@ const SCRIPT = readFileSync(path.join(here, "..", "scripts", "fold-e2e.mjs"), "u
 const ALL_SCENARIOS = SCRIPT;
 
 test("① 两组只差 tools：maxTokens/system/toolContext 一律不分组", () => {
-  assert.match(SCRIPT, /const\s+GEN_MAX_TOKENS\s*=\s*2048/, "输出上限必须是单值常量 2048（选它的理由写在脚本头①）");
+  // 单值常量本身（261201-11 从 2048 抬到 8192：思考型模型在 103k token 窗口下 2048 会把**可见正文**
+  // 挤空；抬上限是**两组同步抬**，仍是单变量，理由写在脚本头①）。
+  assert.match(SCRIPT, /const\s+GEN_MAX_TOKENS\s*=\s*8192/, "输出上限必须是单值常量 8192（261201-11 从 2048 抬上来，理由写在脚本头①）");
   assert.doesNotMatch(SCRIPT, /maxTokens:\s*recall\s*\?/, "不许再有 recall ? 2048 : 1024 这种按组取值的写法");
   assert.doesNotMatch(SCRIPT, /maxTokens:\s*[^\n]*\?\s*\d+\s*:\s*\d+/, "生成上限不许在任何地方按组三元取值");
   assert.doesNotMatch(SCRIPT, /SYSTEM_RECALL/, "第二版系统提示必须已删除（提示词差异 = 第二个自变量）");
@@ -145,4 +147,30 @@ test("⑤ 裁判：判两次、不一致记 UNDECIDABLE、关键数值错一个�
   assert.doesNotMatch(JUDGE_PROMPT, /可算正确/, "裁判提示词里不许再有「…可算正确」这类宽恕");
   assert.match(JUDGE_PROMPT, /只容忍纯排版差异/, "只允许纯排版差异（空格/大小写/Markdown）");
   assert.match(JUDGE_PROMPT, /任何一个字符的增、删、替换都算错/, "关键数值/标记错一个字符就是错");
+});
+
+// 工单 261201-11：S1 那 3 格「被测回答为空」是**测量工具的假失败**——小循环撞 MAX_TOOL_ROUNDS
+// 时直接空跳（`answerText` 留空 ⇒ 裁判判空=错），而产品 `runToolLoop` 会补一发无工具请求作答。
+// 这里把「必须补那一发」与「补完仍空 ⇒ 单列 UNDECIDABLE、不许算答错」钉死，不许退回去。
+test("①② 撞上限必须补一发「拿掉工具强制作答」，补完仍空 ⇒ UNDECIDABLE 单列（不算答错）", () => {
+  // ① 那一发的请求体：除 `tools: []` 外与前面同一展开（同一累积 messages / 同一 bodyBase）。
+  assert.match(SCRIPT, /provider\.chat\(\{ \.\.\.bodyBase, messages: msgs, tools: \[\] \}\)/,
+    "撞上限后必须再发一次 `tools: []` 的请求（bodyBase 同展开、messages 同一份累积）");
+  assert.doesNotMatch(SCRIPT, /if \(round === MAX_TOOL_ROUNDS\) \{ termination = "max_tool_rounds"; broke = true; break; \}/,
+    "旧的「撞上限直接空跳」必须已删除（那正是 S1 三格假失败的来源）");
+  assert.match(SCRIPT, /termination = "max_tool_rounds_answered"/, "补的那一发有 text ⇒ 记已作答");
+  assert.match(SCRIPT, /termination = "max_tool_rounds_no_answer"/, "补的那一发仍无 text ⇒ 才记 no_answer");
+  // `real` 组（无工具）一次就终止 ⇒ 强制作答对它恒 false。
+  assert.match(SCRIPT, /real: realAsk\.forcedAnswer === true,/, "real 组的 forcedAnswer 照口径落字段（恒 false）");
+  // ② 空答不许混进答错：该格 `correct=null`、rep 记 UNDECIDABLE 并给可区分理由。
+  assert.match(SCRIPT, /const realRecallCorrect = noAnswerAfterCap\s*\?\s*null/, "强制作答后仍空 ⇒ 该格 null（不是 false）");
+  assert.match(SCRIPT, /allJudges\.some\(\(j\) => j && j\.correct === null\) \|\| noAnswerAfterCap/, "noAnswerAfterCap 也算 UNDECIDABLE");
+  assert.match(SCRIPT, /validityReason = "no_answer_after_cap"/, "这类 UNDECIDABLE 有独立理由（与裁判不可解析/两次不一致分开）");
+  // ② 单列计数 + ③ 每组 recall 调用次数分布（0/1/2/3/4/5+）。
+  assert.match(SCRIPT, /noAnswerAfterCap: 0, forcedAnswer: 0,/, "按组单列 noAnswerAfterCap / forcedAnswer");
+  assert.match(SCRIPT, /recallCallDistribution: \{ 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, "5\+": 0 \}/, "recall 调用次数分布桶（0/1/2/3/4/5+）");
+  // 证据面：空回答到底是「真空 content」还是「有块但不是 text」，必须能事后查。
+  assert.match(SCRIPT, /function describeResponse\(/, "响应形状抽取器（keys/content 是否数组/块类型与字数/stopReason/usage）");
+  assert.match(SCRIPT, /loopRoundTrace/, "逐轮证据进结果 JSON");
+  assert.match(SCRIPT, /forcedAnswerRaw/, "强制作答那一发的原始形状进结果 JSON");
 });
