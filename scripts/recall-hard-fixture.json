@@ -1,0 +1,91 @@
+{
+  "schema": "erix-recall-hard-fixture/v1",
+  "purpose": "issue #1025 第 1 步：单次 recall_ask 装不下的折叠正文（滚动读取实现的硬夹具）",
+  "generator": "scripts/recall-hard-fixture.mjs",
+  "seed": 26120201,
+  "effectiveSeed": 26120201,
+  "deterministic": true,
+  "params": {
+    "targetTokens": 340000,
+    "nearClueTokens": 6000,
+    "clueGapTokens": 262000,
+    "distractorGapTokens": [
+      40000,
+      120000,
+      200000
+    ],
+    "includeNearClue": true,
+    "includeFarClue": true,
+    "includeDistractors": true
+  },
+  "question": "OWNER-7 的队列最终迁到哪个目标？",
+  "answerLiteral": "TANGO1",
+  "answerRequiresBothClues": true,
+  "contextWindowTokens": 262144,
+  "exceedsSingleRecallWindow": true,
+  "thresholds": {
+    "minTotalTokens": 320000,
+    "minClueGapTokens": 250000
+  },
+  "estimateFunction": "estimateTokens (src/tokens.js, default options: charsPerToken=3.5, cjkTokensPerChar=1.5, margin=1.15)",
+  "tokenOffsetMethod": "per rendered line, estimateTokens accumulated (placement only; totals/distances are estimated over the whole string or its slice)",
+  "estimatedTokens": 337170,
+  "characters": 1025930,
+  "bytes": 1026048,
+  "rounds": 1519,
+  "messageCount": 6065,
+  "renderedLines": 6065,
+  "sha256": "30c90d8fad3a7714fc52175c2615cb07146a34736c282256a5bd3f2fbe61c403",
+  "clues": {
+    "near": {
+      "round_no": 31,
+      "msg_seq": 7,
+      "charIndex": 19603,
+      "tokenOffset": 6441,
+      "fragment": "OWNER-7 负责的队列是 q-north"
+    },
+    "far": {
+      "round_no": 1195,
+      "msg_seq": 5,
+      "charIndex": 809462,
+      "tokenOffset": 266034,
+      "fragment": "q-north 的迁移目标在 03:14 改成 TANGO1"
+    }
+  },
+  "clueTokenDistance": 259577,
+  "clueCharDistance": 789837,
+  "distractors": [
+    {
+      "id": "distractor-1",
+      "kind": "distractor",
+      "wrongAnswer": "FALCON6",
+      "fragment": "OWNER-4 负责的队列是 q-south，其迁移目标在 02:41 改成 FALCON6",
+      "round_no": 210,
+      "msg_seq": 4,
+      "charIndex": 140044,
+      "tokenOffset": 46023
+    },
+    {
+      "id": "distractor-2",
+      "kind": "distractor",
+      "wrongAnswer": "MERCURY5",
+      "fragment": "OWNER-9 负责的队列是 q-east，其迁移目标在 04:52 改成 MERCURY5",
+      "round_no": 556,
+      "msg_seq": 7,
+      "charIndex": 381200,
+      "tokenOffset": 125280
+    },
+    {
+      "id": "distractor-3",
+      "kind": "distractor",
+      "wrongAnswer": "DELTA2",
+      "fragment": "OWNER-2 负责的队列是 q-mid，其迁移目标在 01:22 改成 DELTA2",
+      "round_no": 917,
+      "msg_seq": 3,
+      "charIndex": 622341,
+      "tokenOffset": 204531
+    }
+  ],
+  "bodyCheckedIn": false,
+  "bodyDefaultPath": "/tmp/recall-hard-fixture.txt"
+}
