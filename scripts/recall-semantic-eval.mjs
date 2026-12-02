@@ -439,7 +439,7 @@ async function runFrozenQuestion(args) {
         // recallProtocol:"subagent" ⇒ 子模型自己 grep/slice（原生 tool calling）。
         // ⚠ 261202 复审抓到的坑：这里曾写已退役的 "rolling"，引擎不报错、静默退回旧一次性
         //   路径 ⇒ askOnly/realRecall 那两组的数**根本没测到 subagent**。协议名改了必须同步改这里。
-        out = await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS, recallProtocol: "subagent", recallScanOnly: g === "scanOnly" } });
+        out = await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS, recallProtocol: "subagent", recallScanOnly: group === "scanOnly" } });
       } catch (err) {
         // 工具执行异常（如回忆超窗/超时）不能崩掉整轮：给模型一个错误 tool_result（可收窄区间重试）。
         toolErrors += 1;
