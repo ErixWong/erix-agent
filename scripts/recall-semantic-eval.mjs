@@ -50,7 +50,7 @@ import { generateFixture } from "./recall-semantic-fixture.mjs";
 
 const MODEL = "qwen3.8-flash-next"; // 一律用它（endpoint/key 从 slot 读，模型名强制覆盖）
 const GEN_MAX_TOKENS = 8192;        // 所有组、所有请求统一上限（含裁判、含强制作答）
-const MAX_TOOL_ROUNDS = 4;          // 小循环工具轮上限（照工单口径）
+const MAX_TOOL_ROUNDS = 8;          // 小循环工具轮（261202 由 4 提到 8：4 轮时 grep 驱动的检索常在给答案前就被截断，测出来的是 harness 上限而不是能力）上限（照工单口径）
 const KEEP_ROUNDS = 4;              // 折叠保留的最近轮数（照 fold-e2e）
 const DEFAULT_BUDGET_TOKENS = 60_000; // 折叠预算（<129k ⇒ 触发真折叠；无窗口元数据时引擎按内置小窗派生）
 const RECALL_TIMEOUT_MS = 45_000;

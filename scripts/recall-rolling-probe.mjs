@@ -199,7 +199,7 @@ async function main() {
   const request = {
     name: "recall_ask",
     input: { question: manifest.question, fromRound: 1, toRound: manifest.rounds },
-    context: { recallProvider: provider, recallTimeoutMs: timeoutMs, recallProtocol: "rolling" },
+    context: { recallProvider: provider, recallTimeoutMs: timeoutMs, recallProtocol: "subagent" },
   };
 
   /** @type {{status:string, code?:string|null, message?:string|null, parsed?:any}} */
