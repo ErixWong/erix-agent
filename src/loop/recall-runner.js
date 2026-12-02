@@ -118,6 +118,24 @@ export const RECALL_SYSTEM_PROMPT =
  * 纪律与指针口径**逐字沿用** `DISCIPLINE_TEXT`：`refs` 就是旧协议的指针形状，引擎在**原文**上重算
  * sha256 命中——不命中即作废；**只能引用本轮真的读过（grep 命中或 slice 读到）的轮**。
  */
+/**
+ * 261202-13：**扫描模式**（实验）——只给 `slice`、不给 `grep`。
+ *
+ * 为什么需要它：缺省子循环是「grep 优先，grep 全部 no_match 才退 slice」。但归档里
+ * 噪声很多时 grep **永远不会** no_match，于是 slice 从不触发 ⇒ 「顺序读全部」这条路
+ * 在实测里从未被执行过。本模式强制走它，用来测「读到原文之后模型能不能认出答案」。
+ *
+ * 不是产品模式，是测量开关：`context.recallScanOnly === true` 才生效。
+ */
+export const RECALL_SCAN_SYSTEM_PROMPT =
+  "你是回忆子代理，只能按轮区间顺序读取归档正文，不能检索。"
+  + "每次用 `slice` 读一段（区间由你决定，读过的轮不要重复读），读到的片段会带轮号与行身份。"
+  + "读到足以回答问题的证据就停：用一段话给出答案，并在同一段里给出 JSON 证据 "
+  + '{answer:"…", refs:[{round,row_key,msg_seq,charRange:[start,end]}]}。'
+  + "refs 只能引用你**真的读过**的行。找不到就明确说找不到，不要编。";
+
+/** 扫描模式下可用的工具：只有 slice。 */
+
 export const RECALL_SUBAGENT_SYSTEM_PROMPT =
   "你是回忆子代理，只能在引擎提供的工具结果里找证据，不得凭记忆编造（没真的执行过工具就别声称「从结果来看」）。你有两个工具，**grep 是主路，slice 是兜底**："
   + "先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）调用 `grep` 工具；命中就只读命中附近原文判够不够；"
@@ -168,6 +186,10 @@ export const RECALL_SUBAGENT_TOOLS = [
     },
   },
 ];
+
+/** 扫描模式下可用的工具：只有 slice（261202-13 实验）。 */
+export const RECALL_SCAN_TOOLS = RECALL_SUBAGENT_TOOLS.filter((t) => t.name === "slice");
+
 
 /**
  * 261202-09：子循环执行工具后回给模型的 `tool_result` 块（canonical 形状）。
@@ -927,9 +949,9 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
       if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
 
       const { blocks, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
-        system: RECALL_SUBAGENT_SYSTEM_PROMPT,
+        system: knobs?.scanOnly === true ? RECALL_SCAN_SYSTEM_PROMPT : RECALL_SUBAGENT_SYSTEM_PROMPT,
         messages,
-        tools: RECALL_SUBAGENT_TOOLS,
+        tools: knobs?.scanOnly === true ? RECALL_SCAN_TOOLS : RECALL_SUBAGENT_TOOLS,
       });
       accUsage(callUsage);
       const uses = blocks.filter((/** @type {any} */ b) => b && b.type === "tool_use");
@@ -993,7 +1015,8 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           continue;
         }
         if (use.name === "slice") {
-          if (grepCalls === 0) {
+          // scanOnly 实验模式没有 grep 工具 ⇒ 该前置不适用（否则永远读不到原文）。
+          if (grepCalls === 0 && knobs?.scanOnly !== true) {
             // 兜底工具的主路前置：还没 grep 过 ⇒ 软提示，不执行、不计数、不占额度。
             resultBlocks.push(subToolResultBlock(id, "[slice 被引擎挡回：grep 是主路，先用题面能想到的抓手 grep，实在没抓手（全 no_match）才 slice]"));
             continue;

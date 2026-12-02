@@ -282,6 +282,9 @@ async function runRecallSubagentEnvelope({ question, folds, context, provider, r
     maxToolCalls: posKnob(context?.recallSubagentMaxToolCalls, DEFAULT_SUBAGENT_KNOBS.recallSubagentMaxToolCalls),
     budgetTokens: posKnob(context?.recallSubagentBudgetTokens, DEFAULT_SUBAGENT_KNOBS.recallSubagentBudgetTokens),
     sliceTokens: posKnob(context?.recallSliceTokens, DEFAULT_SUBAGENT_KNOBS.recallSliceTokens),
+    // 261202-13：实验开关——**只给 slice、不给 grep**，用来测「顺序读全部」这条路本身
+    // 能不能答语义题（此前从未被测过：grep 在噪声里永不 no_match，兜底 slice 永不触发）。
+    scanOnly: context?.recallScanOnly === true,
   };
   const deps = {
     recallProviderPort: provider,

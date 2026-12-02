@@ -62,12 +62,15 @@ const SYSTEM = "这是一次性的记忆问答评测，不是任务继续、不�
   + "只依据你现在能看到的内容、或你用工具取回的内容作答。"
   + "禁止输出恢复状态汇报或等待指令式的回应。";
 
-const GROUPS = ["real", "grepOnly", "askOnly", "realRecall"];
+const GROUPS = ["real", "grepOnly", "askOnly", "realRecall", "scanOnly"];
 const GROUP_TOOLS = {
   real: [],
   grepOnly: ["recall_read"],
   askOnly: ["recall_ask"],
   realRecall: ["recall_read", "recall_ask"],
+  // 261202-13 实验组：只挂 recall_ask，但 context 里 `recallScanOnly:true` ⇒ 子代理
+  // 只拿得到 slice（顺序读），测「读到原文之后能不能认出答案」——这条路此前从未被执行。
+  scanOnly: ["recall_ask"],
 };
 
 // 结果文件的稳定 schema（供报告读取）。
@@ -436,7 +439,7 @@ async function runFrozenQuestion(args) {
         // recallProtocol:"subagent" ⇒ 子模型自己 grep/slice（原生 tool calling）。
         // ⚠ 261202 复审抓到的坑：这里曾写已退役的 "rolling"，引擎不报错、静默退回旧一次性
         //   路径 ⇒ askOnly/realRecall 那两组的数**根本没测到 subagent**。协议名改了必须同步改这里。
-        out = await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS, recallProtocol: "subagent" } });
+        out = await executeTool({ id: u.id, name: u.name, input: u.input, context: { recallProvider: provider, recallTimeoutMs: RECALL_TIMEOUT_MS, recallProtocol: "subagent", recallScanOnly: g === "scanOnly" } });
       } catch (err) {
         // 工具执行异常（如回忆超窗/超时）不能崩掉整轮：给模型一个错误 tool_result（可收窄区间重试）。
         toolErrors += 1;
