@@ -353,7 +353,9 @@ Anthropic 适配器退役之后它们只是"配了等于没配"的空转旋钮�
  */
 ```
 
-`config.folding.context` 选项接受 `strategy`、`budgetTokens`、`keepRounds`、`keepRatio`、`toolContext` 和 `task`。循环转发的策略选项包括 `summaryRole`（默认 `"user"`）、`recoveryHint`、`stripHistoricalImages`（默认 `false`）、`onBeforeFold`、`onAfterFold` 和 `stubFor`（`protectedMessage` 已由 issue #898 退役）。`keepRounds` 默认为 `6`。如果未配置 `config.folding.context` 或预算，循环不会压缩。如果配置了预算但没有策略，超出预算时循环使用滑动窗口回退。
+`config.folding.context` 选项接受 `strategy`、`budgetTokens`、`keepRounds`、`keepRatio`、`toolContext` 和 `task`。循环转发的策略选项包括 `summaryRole`（默认 `"user"`）、`recoveryHint`、`stripHistoricalImages`（默认 `false`）、`onBeforeFold`、`onAfterFold` 和 `stubFor`（`protectedMessage` 已由 issue #898 退役）。`keepRatio`（默认 `0.5`，issue 261201-06）是**唯一的深度旋钮**：保留的原始轮最多占 `keepRatio × 预算`；
+`keepRounds` 是**legacy** 旋钮，只有宿主显式给了才生效。如果未配置 `config.folding.context` 或预算，循环不会压缩。
+如果配置了预算但没有策略，循环注入内置的 `fold-llm` 策略（issue 261127-12）；**不再有任何机械回退**。
 
 ```js
 computeBudget({ contextWindowTokens, maxOutputTokens }) => number
@@ -377,7 +379,8 @@ issue 261201-07 删除了机械的 `sliding-window` 策略、`budget-fit` 与 `s
 `compaction_strategy_fallback` 事件和 `degradeReason = "budget_fallback_mechanical"`。
 
 折叠之后请求仍然超出预算时，循环**拆轮**（`splitRoundForBudget`，`src/compact/split-round.js`）：
-把最新一轮的最后一次事务之前全部折掉，仍超则按码点切片保留**尾部**。被拆的那一轮记为
+把最新一轮的最后一次事务之前全部折掉，仍超则按码点切片保留**尾部**——但**只有**当最后一次事务是**单条可切的纯文本消息**时才会这样切；
+多消息事务、或不可切的内容保持整块，请求仍可能超预算。被拆的那一轮记为
 `foldedFacts.partialRound`，**不算作已折轮**。仍装不下就由 provider 报 `context_window_exceeded`
 ——没有静默截断，也没有「尽力而为的副本」。
 

@@ -539,7 +539,9 @@ together with the `compaction_strategy_fallback` event and
 When the request is still over budget after folding, the loop splits the newest
 round (`splitRoundForBudget`, `src/compact/split-round.js`): everything before
 that round's last transaction is folded, and — only if that is still too big —
-the transaction itself is sliced at code points keeping the **tail**. A partial
+the transaction itself is sliced at code points keeping the **tail** — only when that transaction
+is a **single sliceable plain-text message**; a multi-message transaction (or unsliceable content) is
+left whole, and the request may still exceed the budget. A partial
 round is recorded as `foldedFacts.partialRound` and is **not** counted as a
 folded round. If the request still does not fit, the provider reports
 `context_window_exceeded`; there is no silent truncation and no best-effort
