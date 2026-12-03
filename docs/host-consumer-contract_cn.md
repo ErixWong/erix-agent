@@ -18,7 +18,7 @@
 # 宿主消费者契约
 
 > 英文版：[host-consumer-contract.md](host-consumer-contract.md)
-> 同步基线：host-consumer-contract.md @ 2026-10-16（已同步 #307 「统一入口 `parseModelJson`」（三态失败可分 / 失败不带 value / 无 repair / topOnly 两档 / requireKeys 是 any-of 键存在性 / 四处迁移裁决表）与 #305 「Reflection 决策解析」；#220 「成功返回的四种顶层形态」（readFile/edit→string、writeFile→number、searchText→{content,metadata} 逐个钉 typeof，加 `classifyFileToolResult` 判别式与 default:assertNever 用法）；#282 「终局前的增值调用在中止时的行为」（aborted 永远优先于 judge_done / final_guard_*：已中止则跳过整次 judge 调用、judge 在飞时立即中断、judge 已返回但终局未定也必须抛 aborted 并保留 #180 载荷）；#283 「中止后事实的真相分布」（β 裁决：不为被中止的进行中轮补写 RoundRecord；`partial:true` 只指终局载荷不指 transcript；六行渠道对照表）；#179 HTTP 状态码分类（`invalid_request`/`not_found`/`conflict` 三个新 code 与取值表、`retryable` 与重试面逐字不变、未列出的状态码仍落 `unknown`）；#197 技能加载器注册（`bundledDir` 归调用方、库内不猜层级、内置 < 全局 < 项目的优先级、不阻塞且可枚举的 `{skillId, dir, error}` 失败形状、产出即 `ToolSchema`、无新沙箱）与 `skillsLoaderContract` 套件；#184 文件工具注册（`allowRead`/`allowWrite` 谓词与「false → 错误结果而不抛」属 Stable、marker 字面量属 Experimental → #188 三层分级；追加轮 A：`rg` 默认翻回**正则**与真实命令一致、`is_regex=false` = `rg --fixed-strings`/`grep -F`、不读 `.gitignore` 与硬编码 vendor 跳过的偏离声明）；#165 judge 记录关联字段与 run 级 outcome 汇总事件；#167 压缩策略选择（`context.strategy` 名字|对象、fold-llm 默认 summarizer 的成本与 usage 记账）；#170 终止裁决决策表；#182 模型元数据与预算推导 + 多模型槽位装配示例与一次性 `model_metadata_missing` 诊断事件；#181 provider 请求注入口 defaultHeaders/extraBody；#173 观察者回调抛错统一隔离；#183 重试预算（`retry` 默认 false / 两条独立循环 / 不覆盖清单 / 可断言观测点）与契约测试套件定位（漂移哨兵≠宿主一致性测试、标准注入用法、套件清单）；#157 appendUserTurn 成对可选快路径探针；0.16.0 宿主保真、同轮保序契约与升级指南指针）
+> 同步基线：host-consumer-contract.md @ 2026-10-16（已同步 #307 「统一入口 `parseModelJson`」（三态失败可分 / 失败不带 value / 无 repair / topOnly 两档 / requireKeys 是 any-of 键存在性 / 四处迁移裁决表）与 #305 「Reflection 决策解析」；#220 「成功返回的顶层形态」（readFile/edit/tree/glob/sqlite_query→string、writeFile→number 逐个钉 typeof，加 `classifyFileToolResult` 判别式与 default:assertNever 用法；`content-metadata` 形态随内容搜索工具退役，仅 kind 留在联合里）；#282 「终局前的增值调用在中止时的行为」（aborted 永远优先于 judge_done / final_guard_*：已中止则跳过整次 judge 调用、judge 在飞时立即中断、judge 已返回但终局未定也必须抛 aborted 并保留 #180 载荷）；#283 「中止后事实的真相分布」（β 裁决：不为被中止的进行中轮补写 RoundRecord；`partial:true` 只指终局载荷不指 transcript；六行渠道对照表）；#179 HTTP 状态码分类（`invalid_request`/`not_found`/`conflict` 三个新 code 与取值表、`retryable` 与重试面逐字不变、未列出的状态码仍落 `unknown`）；#197 技能加载器注册（`bundledDir` 归调用方、库内不猜层级、内置 < 全局 < 项目的优先级、不阻塞且可枚举的 `{skillId, dir, error}` 失败形状、产出即 `ToolSchema`、无新沙箱）与 `skillsLoaderContract` 套件；#184 文件工具注册（`allowRead`/`allowWrite` 谓词与「false → 错误结果而不抛」属 Stable、marker 字面量属 Experimental → #188 三层分级）；#261202-07（`glob` 注册与默认值、`sqlite_query` Node ≥ 22.5 条件注册 + 懒加载 + 可写、内容搜索三工具退役、`READONLY_INTERCEPT_TOOLS` 随之少两项）；#165 judge 记录关联字段与 run 级 outcome 汇总事件；#167 压缩策略选择（`context.strategy` 名字|对象、fold-llm 默认 summarizer 的成本与 usage 记账）；#170 终止裁决决策表；#182 模型元数据与预算推导 + 多模型槽位装配示例与一次性 `model_metadata_missing` 诊断事件；#181 provider 请求注入口 defaultHeaders/extraBody；#173 观察者回调抛错统一隔离；#183 重试预算（`retry` 默认 false / 两条独立循环 / 不覆盖清单 / 可断言观测点）与契约测试套件定位（漂移哨兵≠宿主一致性测试、标准注入用法、套件清单）；#157 appendUserTurn 成对可选快路径探针；0.16.0 宿主保真、同轮保序契约与升级指南指针）
 
 本文定义 `erix-agent` 的宿主集成边界。引擎维护可审计的运行事实；工具权限、归档策略、
 重试/重跑策略以及最终消费决策归宿主。责任边界见
@@ -2090,9 +2090,7 @@ provider、工具与 transcript 适配器，因此没有宿主需要一次性迁
 | 工具 | 出厂入口 | 今天标了 `replay` 吗 | `per-tool-declaration` 下的续跑行为 | 副作用类别 |
 | --- | --- | --- | --- | --- |
 | `readFile` | `erix-agent/tools` | 没标 | 不重放 → interrupted | 无 |
-| `searchText` | 同上 | 没标 | 不重放 → interrupted | 无 |
-| `rg` | 同上 | 没标 | 不重放 → interrupted | 无（已弃用别名） |
-| `grep` | 同上 | 没标 | 不重放 → interrupted | 无（已弃用别名） |
+| `glob` | 同上 | 没标 | 不重放 → interrupted | 无 |
 | `tree` | 同上 | 没标 | 不重放 → interrupted | 无 |
 | `edit` | 同上 | 没标 | 不重放 → interrupted | 写文件 |
 | `writeFile` | 同上 | 没标 | 不重放 → interrupted | 写文件 |
@@ -4325,14 +4323,12 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
 
 返回对象包含：
 
-- `definitions`：`readFile` / `searchText` / `rg` / `grep` / `tree` / `edit` / `writeFile` 七个
-  schema（项数由契约套件 `fileToolsContract` 断言：`searchText` 由 issue #195 加入、`edit` 由
-  issue #191 加入）。工具名与既有字段（`offset`/`limit`/`path`/`pattern`/`glob`/`is_regex`/
-  `max_results`/`maxResults`/`depth`）保持不变，自带过 CLI 那份实现的宿主接上本
-  工厂是零迁移——**但有一条行为口径要注意**：`rg` 的 `is_regex` 默认是 `true`（#184
-  追加轮 A，与真实 `rg` 命令一致），而已退役的 CLI 那份实现把「不传 `is_regex`」当作
-  字面量，携那个默认的宿主会看到不同的命中结果（见下面的默认值清单）；新参数一律
-  snake_case，两个搜索工具都同时接受 `max_results` 与 `maxResults` 两种上限写法；
+- `definitions`：`readFile` / `tree` / `edit` / `writeFile` / `glob` / `sqlite_query` 六个
+  schema（项数与名字由契约套件 `fileToolsContract` 断言：`test/contract/file-tools.js`；
+  `glob` 与 `sqlite_query` 由 issue #261202-07 加入，三个内容搜索工具在同一版本退役）。
+  工具名与既有字段（`offset`/`limit`/`path`/`pattern`/`glob`/`depth`）保持不变，自带过 CLI
+  那份实现的宿主接上本工厂是零迁移；新参数一律 snake_case：`glob` 收
+  `pattern`/`path`/`exclude`，`sqlite_query` 收 `path`/`sql`；
 - `executeTool({id, name, input, context, signal})`：与 `runToolLoop` /
   run-snapshot-executor 调用约定对齐的结构化视图（同时保留位置形态
   `executeTool(name, input, context)` 以兼容现有调用方）。放在**顶层**的 `signal`
@@ -4364,16 +4360,14 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
 一条没有出口的 marker 等于让模型自己猜那个数。所以每一处读/搜截断的 marker 都以
 `；下一步：<工具> 传 <参数>=<值>` 收尾，带的是**本次调用**的真值——行窗口或 `max_bytes`
 触顶后下一次 `readFile` 该传的 `offset`、超宽行的**行号加文件路径**、命中截断后的续读
-`offset`。marker 里允许出现的工具名只有本模块自己的（`readFile` / `searchText`）：
+`offset`。marker 里允许出现的工具名只有本模块自己的（`readFile` / `glob`）：
 `exec` 属 CLI 装配层（`bin/tools.js`），ADR-005 把「会执行东西的工具」挡在库外，写进去
 就是给模型开一张本库兑不了现的支票——这一条相对 issue 原文是收紧。
 两个追加细节（issue #196 第二轮）：其一，超宽行**没跨读块**时也要回报——整行落在一个
 64 KiB 读块内时它是一字节都没回来（而不是回了一半），而 `max_bytes` 触顶 marker 的
 `offset` 语义钉死为「下一个未读整行」，照做正好跳过它，那条行的剩余内容永远取不到；
 所以两条 marker 的先后是固定的（触顶在前，被裁那行自己的行号 / `offset` / 路径 / 文件
-大小在后），且触顶那条**不得声称内容完整**。其二，`rg` / `grep` 别名的截断 marker 现在
-给出与 `searchText` 同源的数（本次返回的命中条数，也就是 `metadata.searchNextOffset`
-里那个值），但它自己仍不接受 `offset` 参数——给数与吃参数是两条承诺。
+大小在后），且触顶那条**不得声称内容完整**。
 
 **结果文本里的字节数一律人类可读**（issue #196 R2）。`formatSize()`（与 `toolMarker()`
 同文件、由 `src/tools/file-tools.js` 导出）按 1024 基数渲染 `B`/`KB`/`MB`/`GB`/`TB`
@@ -4396,7 +4390,7 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
 宿主必须知道的默认值，因为它们会改变模型看到的东西（ADR-010：默认去噪只有在可撤销
 时才是合法的）：
 
-- `rg` / `grep` / `tree` 默认跳过 `node_modules`、`dist`、`build`、`target`、
+- `tree` 默认跳过 `node_modules`、`dist`、`build`、`target`、
   `vendor` 与 `.` 开头的目录（含 `.git`），除非传 `include_vendor=true` /
   `include_hidden=true`；结果尾部会带跳过数量，以及能撤销它们的开关名。排除账只点名
   **本次真的被跳过的类别**（vendor 目录 / 隐藏目录，各自带自己的计数与真实目录名样本），
@@ -4421,17 +4415,12 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
   把这次失败从账本上抹掉——但 message 用的是本模块自己的句式，且只出现相对工具根目录的路径，宿主的
   绝对路径不再被注进 transcript。`readFile` 指向**目录**时返回文本结果（`错误：路径是目录：…`），与
   `edit` 同口径：那是调用方给错了东西，不是 I/O 故障；
-- **两个搜索工具都默认按正则匹配**（`rg` 与 `grep` 一致，也是真实 `rg` / `grep`
-  命令自己的默认；#184 追加轮 A 推翻了此前「`rg` 默认字面量」的选择——同一库里两个
-  搜索工具默认相反才是本轮修掉的反常）。`is_regex=false` 是字面量逃生口，按真实旗标
-  命名：等价 `rg --fixed-strings` / `grep -F`。非法正则返回工具错误结果
-  `错误：无效正则：…`，**绝不抛异常**（真实命令是非零退出）；
-- **两个搜索工具把每条命中行截到同一个 500 字符** + 尾部一个 `…`，共用**同一个**上限，两边不可能
-  再各自漂移（#184 追加轮 A：上限原先是 200，会把正常代码行截成半行，模型看到半行容易误判；且当时
-  只有 `grep` 截、`rg` 原样输出，同一库里两个搜索工具口径相反）。真实 `rg` / `grep` 命令**都不截行**
-  （已实测：807 字符的命中行逐字节原样输出），所以这个截断是**本实现自己的输出预算**——一个超长行
-  （minified 文件常见：一行几百 KB）能独自把一次工具调用撑爆。这个数是**本实现的默认值**，不是对宿主
-  的要求，且已写进两个工具的描述；
+- **`glob` 是 Node 22 `fs.globSync` 的薄封装**（issue #261202-07）：它匹配的是**文件名/路径**
+  而不是内容，且是纯 Node 子集——**完全不读 `.gitignore`**。`*` 不匹配点开头文件，`**` 跨目录，
+  支持 `{a,b}` 交替。内置排除表（`node_modules`/`dist`/`build`/`target`/`vendor`、`.git`，以及
+  `**/.*/**` 点目录）先生效，用户 `exclude` 的模式追加其后。结果上限 **1000** 条；触顶的结果追加
+  一行截断说明，报出总条数与收窄 pattern/path 的建议，且每个结果都以作用域回显收尾。
+  内容搜索不再是工具：走 `exec` 加宿主提供的 `grep`/`rg`；
 - 空命中结果是 `（无命中）`，不再是空串；
 - `tree` 截断永远带 marker，并给出剩余计数与能放宽它的参数；
 - `readFile` 有界：单次返回不超过 `max_bytes` 个 UTF-8 字节（默认 `262144`，可用
@@ -4443,18 +4432,16 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
   给同一份返回设第二道闸，字节上限仍然生效，**两者取更小的那个**。被 token 上限截住时，返回里
   会有一条 marker 点名该参数并给出续读要传的 `offset`——内容没有丢，只是分了页；
 - 每条截断 marker 都以「可执行的下一步」收尾，带的是**本次调用**的真值（续读要传的
-  `readFile` `offset`、被截那行的行号与文件路径、或搜索的续读 `offset`），且只允许点名
-  `readFile` 或 `searchText`——`exec` 是 CLI 自己的工具，不属于库（issue #196 R1）；
+  `readFile` `offset`、被截那行的行号与文件路径），且只允许点名 `readFile` 或 `glob`——
+  `exec` 是 CLI 自己的工具，不属于库（issue #196 R1）；
 - 结果文本里的字节数一律人类可读（`B`/`KB`/`MB`/`GB`/`TB`，1024 基数，走 `formatSize`），
   可读值与裸字节数不在同一段结果文本里并存（issue #196 R2）；裸的默认值继续留在本文
   与 `metadata` 里。
 
-**搜索是纯 Node 子集，不是 `rg` / `grep` 二进制**（issue #184）。只有默认值与逃生口命名
-跟真实命令一致，能力面故意不一致：没有 `-i`、没有 `-A`/`-B` 上下文行、没有 `--type`/
-`--include`，模式是 JavaScript 正则（ripgrep 内置的是另一套正则引擎，GNU `grep` 默认是
-BRE，都不是这里用的 JavaScript flavor），**完全不读 `.gitignore`**，vendor 排除是一份硬
-编码清单（`node_modules`/`dist`/`build`/`target`/`vendor`），以结果尾部的排除账回报，而不
-是 ripgrep 那套 ignore 文件遍历。宿主不得把自己的模型或用户误导成「这就是 ripgrep 二进制」。
+**`glob` 是纯 Node 子集，不是 shell glob**（issue #261202-07）。底层就是
+`fs.globSync`；能力面故意收窄：**完全不读 `.gitignore`**，`*` 不匹配点开头文件，vendor
+排除是一份硬编码的内置清单，以结果尾部的作用域回显回报，而不是 ripgrep 那套 ignore
+文件遍历。宿主不得把自己的模型或用户误导成「这就是 shell `find`」。
 
 CLI 只保留装配与呈现：`bin/tools.js` import 本模块，自己只加 `exec` 与 `todo_*`，
 且不传任何谓词，所以 CLI 行为与以前一致，仍是「无边界」。`bin/` 不再持有第二套
@@ -4466,10 +4453,10 @@ CLI 只保留装配与呈现：`bin/tools.js` import 本模块，自己只加 `e
 
 | 通道 | 示例调用 | 调用方今天拿到什么 |
 |---|---|---|
-| 静默强转 / 归一 | `rg {pattern: 1}` / `readFile {max_bytes: "abc"}` | 照跑（`1` 被当 `"1"` 搜）；`readFile` 尾部挂 `[参数校正：…]` |
+| 静默强转 / 归一 | `readFile {max_bytes: "abc"}` | 照跑（数字字符串被强转）；`readFile` 尾部挂 `[参数校正：…]` |
 | 文本 + 形状提示 | `edit {edits: "x"}` / `readFile {path: <目录>}` | `错误：…（收到 字符串 "x"）` / `错误：路径是目录：…` |
-| 文本无提示 | `searchText {pattern: 1}` | `错误：searchText 的 pattern 必须是非空字符串` —— 不说「收到了什么」 |
-| 裸 `TypeError` | `grep {pattern: 1}` / `writeFile {content: 1}` | `TypeError: grep pattern must be a non-empty string` |
+| 文本无提示 | *（pattern 示例随内容搜索工具一起退役）* | 通道仍在，任何发得出它的工具都还走它，但当前没有内置工具真的走到 |
+| 裸 `TypeError` | `writeFile {content: 1}` | `TypeError: writeFile content must be a string` |
 
 0.29.0 **新增**一个统一出口，那四条通道**原样保留**：默认行为一个字节都不变；旧通道自
 **0.29.0 起标 deprecated**，在下一个 major 版本退役（见下文「退役」）。
@@ -4498,8 +4485,6 @@ CLI 只保留装配与呈现：`bin/tools.js` import 本模块，自己只加 `e
 
 | 调用 | 旧通道 | 新出口 |
 |---|---|---|
-| `rg {pattern: 1}` | 强转后真搜；一条参数事实都不带 | `tool=rg field=pattern received=number(1) next` |
-| `grep {pattern: 1}` | `TypeError`，英文措辞，没有收到的值 | 同样抛；`tool` / `field` / `expected` / `received` / `next` |
 | `readFile {max_bytes: "abc"}` | `[参数校正：max_bytes="abc" …已按 262144 处理；下一步：…]` | field / 原值 / detail / next 逐条等于旧 marker |
 | `readFile {path: <目录>}` | `错误：路径是目录：sub（readFile 只读文件；…）` | 同一个目录名、同一句 detail，外加指向 `tree` 的 `next` |
 | `writeFile {content: 1}` | `TypeError`，没有收到的值 | 同样抛；`content` / `number(1)` / 不强转的理由 / `next` |
@@ -4512,32 +4497,38 @@ CLI 只保留装配与呈现：`bin/tools.js` import 本模块，自己只加 `e
 （或把 `paramErrorMode` 切到 `"unified"`），下一个 major 版本删掉旧文案并把会抛的两条
 并入统一结果。在那之前两套都在、两套都被测。
 
-### 成功返回的四种顶层形态（issue #220）
+### 成功返回的顶层形态（issue #220）
 
-`createFileTools().executeTool()` 的**成功**返回值有四种互不相同的顶层形态。这些形态是契约，
-不是实现细节：随包的 `fileToolsContract` 套件逐个断言它们的 `typeof`（以及下面那个判别式
-返回的 `kind`），以以下列任何一种改动都会把套件跑红，而不是静悄悄落到宿主界面上：把四种
-摊平、包一层、或「统一成一种」。
+`createFileTools().executeTool()` 的**成功**返回值要么是 `string`（每一次 `readFile` /
+`tree` / `edit` / `glob` / `sqlite_query` 调用），要么是 `number`（只有 `writeFile`）。这些
+形态是契约，不是实现细节：随包的 `fileToolsContract` 套件逐个断言它们的 `typeof`（以及
+下面那个判别式返回的 `kind`），所以摊平、包一层或「统一成一种」都会把套件跑红，而不是
+静悄悄落到宿主界面上。
 
 | 工具 | 成功时的顶层形态 | 里面装的是什么 | `classifyFileToolResult().kind` |
 |---|---|---|---|
 | `readFile` | `string` | 带行号的正文；截断与跳过账以尾部 marker 行追加 | `text` |
 | `edit` | `string` | 一行摘要 + unified diff | `text` |
+| `tree` | `string` | 目录清单；剩余计数 marker 带能放宽它的参数 | `text` |
+| `glob` | `string` | 匹配到的路径，随后一行作用域回显（触顶 1000 时另有一行截断说明） | `text` |
+| `sqlite_query` | `string` | 结果行以文本渲染，超过 200 行时另有一行截断说明；失败返回 `错误：…` 文本 | `text` |
 | `writeFile` | `number` | 写入字节数——是真正的数字，所以 `0` 是合法的成功值 | `bytes` |
-| `searchText` | `object`，顶层键恰好是 `content` 与 `metadata` | `content` 是命中正文，`metadata` 携带结构化账（截断 / 跳过 / 上限） | `content-metadata` |
 
 宿主可以程着写的规则：
 
 - **用 `erix-agent/tools` 导出的 `classifyFileToolResult` 钉形态，而不是用字符串包含去猜。**
   它返回 `{ kind, text, bytes, metadata }`，其中 `kind` 是判别联合
-  `"text" | "bytes" | "content-metadata" | "unknown"`。宿主按 `kind` 分支，并在 `default` 里
-  `assertNever(kind)`：引擎日后新增第五种形态时，是宿主自己的编译在那个 `default` 上报错，
+  `"text" | "bytes" | "content-metadata" | "unknown"`。`content-metadata` 是已退役内容搜索
+  工具的形态；当前没有内置工具产出它，但这个 kind 留在联合里，让迁移途中的宿主仍能通过
+  类型检查。宿主按 `kind` 分支，并在 `default` 里
+  `assertNever(kind)`：引擎日后新增形态时，是宿主自己的编译在那个 `default` 上报错，
   而不是界面渲染出 `[object Object]`。
 - `typeof result === "string"` **不是**成败判据：错误结果也是字符串（前缀 `"错误："`），
   顶层形态与 `readFile` 一致。区分两者只看错误前缀，绝不看形态。
 - 裸 `number` 正是 `if (!result)` 这个写法出错的原因：`writeFile` 返回 `0` 的意思是
   「写入空文件成功」。
-- 套件里的 `contentOf` / `metadataOf` 仍作为过渡期读取子保留给手工收敛的宿主。它们是读取子，
+- 套件里的 `contentOf` 保留为给仍手工收敛的宿主准备的迁移期读取子（`metadataOf` 读取子
+  随搜索工具一起退役了）。它是读取子，
   不是契约——上面那些断言才是。
 
 ### 文件编辑工具 `edit`（issue #191）
@@ -4584,8 +4575,8 @@ const denied = await createFileTools({ cwd, allowWrite: () => false })
 
 **为什么本轮不做模糊兜底。** pi 的 `edit` 带 NFKC 归一、弯引号折叠与行尾空白容忍，
 那是它的 transcript **踩坑之后**加的：模型从 `readFile` 回显里抄错一个字符就 0 命中。
-本库没有这类 transcript 证据（与 issue #195 R4 把 `-i`/`-A`/`.gitignore` 挡在
-`searchText` 门外是同一条规则：没证据就别扩面），而兜底会把模型唯一能自证的信号
+本库没有这类 transcript 证据（与 issue #195 R4 把 `-i`/`-A`/`.gitignore` 挡在已退役的
+内容搜索工具门外是同一条规则：没证据就别扩面），而兜底会把模型唯一能自证的信号
 ——`0 命中`，一个它可以据此行动的错误结果——换成「静默改到了另一个位置」。这正是
 issue #184/#195 一路在收的那类静默撒谎。具体算账：一个看着像但错的模糊命中要一整轮
 往返才能发现，一次精确匹配落空只花一次重试。日后要加兜底是 additive 的（它只放宽
@@ -4596,67 +4587,63 @@ issue #184/#195 一路在收的那类静默撒谎。具体算账：一个看着�
 名单会漏报每一次编辑。退役前的 `bin/tools.js` 工具面从来没有过这件事，而 CLI 现在把
 `edit` 列进了工具清单行——这正是本次发布 `test/fixtures/cli-golden.json` 变更的原因。
 
-### 搜索工具（issue #195）
+### Glob 工具 `glob`（issue #261202-07）
 
-`searchText` 是唯一的搜索入口（Tier 2 host integration，注册路径与「文件工具注册」
-一致），`rg` 与 `grep` 现在它的**薄别名**。为什么要一个新名字：`rg` 与 `grep` 是我们
-自己写的纯 Node 实现（整文件工具里没有任何 `execFile`/`spawn`），却借了两个 CLI 命令的
-名字——**借来的名字会带来借来的先验**。模型看到 `rg` 就会写 `glob: "**/*.test.ts"`（这里
-的名称过滤从不跨 `/`）、先验地以为 `.gitignore` 生效（不生效）、把「没命中」读成「仓库里
-真没有」（其实可能整棵 `vendor` 被跳过）。最后一类正是 issue #184 干掉的那批静默撒谎，
-只是撒谎的主体从输出换成了**名字**。
+`glob` 接替已退役的内容搜索三件套，负责**文件名/路径发现**（Tier 2 host
+integration，注册路径与「文件工具注册」一致）。内容搜索本身不再是工具——
+它走 `exec` 加宿主提供的 `grep`/`rg`。`glob` 是 Node 22 `fs.globSync` 的薄
+封装：匹配路径，从不匹配文件内容。
 
 宿主可以依赖的契约面：
 
-- `mode` **必填且无默认值**——合法取值只有 `"literal"`（字面量）与 `"regex"`（JavaScript
-  正则）。没传或传了非法值会返回工具错误结果`错误：searchText 必须显式给出 mode …
-  （无默认值）`，绝不自己猜一个。这就是这个工具的存在理由：issue #184 不得不翻转一对
-  「`rg` 默认字面量 / `grep` 默认正则」的相反默认，而「默认 `literal`」只会把歧义留给
-  调用方。别名仍保留布尔逃生口：那里的 `is_regex=false` 就是 `mode: "literal"`（等价
-  `rg --fixed-strings` / `grep -F`），正则默认未动。
-- 名称过滤参数叫 `name_pattern`：它**只匹配文件名**、**从不跨 `/`**，所以 `**/*.ts`
-  这类模式一律不命中。它不再叫 `glob`——**只有子集能力就不该顶着完整能力的名字**。
-  `searchText` **不接受 `glob`**：传了会返回一错误结果并指向 `name_pattern`，而不是
-  静默忽略一个「看着能用」的键；`grep` 别名继续吃 `glob`（语义相同），因为它的入参
-  形状属 Stable。
-- `content` 是扁平的 `path:line:命中行` 形态，一行一条命中。两个别名保留各自的历史渲染
-  （`rg` 扁平、`grep` 按文件分组），所以**跳工具的不变式是「命中行正文」**：三个入口共跑
-  同一份实现体，连 500 字符行宽上限、`（无命中）` 口径与排除账都一起产生。契约套件逐字钉
-  住了这个等式（issue #195 硬判据）；宿主不得在别名上假定扁平形态去写解析器。别名的截断 marker 带的是与规范入口同一个数
-（`…；下一步：改用 searchText 传 offset=N 继续（本别名不接受 offset）`，N = 本次返回的
-命中条数），即别名**给真值但不因此获得参数**（issue #196 追加轮）。
-- `path` **不存在**时返回**错误结果，永不落 `（无命中）`**（issue #219）。`（无命中）` 的
-  语义是「搜过了，没有」；路径写错时给同一句话就是**假阴性**——`metadata.searchFiles` 只进
-  transcript、不上 wire，模型唯一的通道就是那句字符串，于是会把「路径写错了」读成「代码里
-  没有这个」。三个入口一律返回文本结果 `错误：路径不存在：<path>`（与 jail 越界、无效正则
-  同一条通道：文本，不抛）。两种情形严格分开：**存在**但没有命中的目录仍是 `（无命中）`；
-  `path` 指向**文件**时只搜这个文件（行为未变，现由契约套件钉住）。
-- `searchText` 返回 `{ content, metadata }`。`metadata` 携带 `searchHits`、
-  `searchMatchedLines`、`searchFiles`、`searchLimit`、`searchOffset`、`searchTruncated`、
-  `searchNextOffset`（仅在截断时）与 `searchSkipped { vendorDirectories,
-  hiddenDirectories, largeFiles, binaryFiles, deniedPaths }`。这些字段**进 transcript、
-  不上 wire**：模型侧读的仍是 marker 文本（`[已跳过 …]`、`[命中过多，已按
-  max_results=N 截断；下一步：searchText 传 offset=N 继续]`、`（无命中）`），
-  仍由单一 `toolMarker()` 函数产出（文案属
-  Experimental，issue #188）。需要稳定信号的宿主按 `metadata` 分支，**不要按 marker 子串
-  匹配**，也不要要求上面没列出的键。`offset` 用来续读被截断的结果：把
-  `metadata.searchNextOffset` 原样传回来即可。marker 里的数字与这些字段是**同一个值，不是两个**
-  （issue #208）：marker 的 `max_results=N` 就是 `metadata.searchLimit`，续读的 `offset=N` 就是
-  `metadata.searchNextOffset`——实现里两者读的是同一份截断记录，契约套件逐字段断言相等，所以
-  marker 与账目对不上是**测试失败**，不是文案选择。
-- 本轮弃用只是**告警**（issue #188：工具名与入参形状属 Stable，移除要等 major）。
-  `rg` 与 `grep` 会在结果尾部挂一行 `[已弃用 rg：它是 searchText 的薄别名，…]`。拿工具
-  输出做逐字相等比较的宿主会看到这一行——它是模型可见变更；CLI 系统提示的工具清单行与
-  `test/fixtures/cli-golden.json` 同理。
-  这一行里的迁移提示按**本次入参**生成（issue #221）：`is_regex=false` → `mode="literal"`，
-  其余 → `mode="regex"`；`grep` 只在本次真的传了 `glob` 时才点名 `name_pattern`。写死
-  `mode="regex"` 会静默换语义——`literal` 不解释元字符、`regex` 解释（`a.b`、`\d+`、`(x)`
-  的命中集不同），而 `mode` 无默认值，这条提示就是模型唯一的迁移依据。契约套件钉住「照提示
-  改写 → 命中集不变」。
-- **没发生**的事（issue #195 R4）：没加 `-i`、没加 `-A`/`-B`/`-C` 上下文行、没加
-  `--type`、没加 `.gitignore` 感知。每一条都会与边界注入/输出预算/中止交叉（`-A`/`-B`
-  会顶破字节上限；读 `.gitignore` 本身要过 `allowRead`），所以上游要求先看 transcript
-  证据——模型到底写了哪些我们不支持的参数形状、因此误判了几次。
+- **参数**：`glob(pattern, path?, exclude?)`。`pattern` 必填且为非空字符串；
+  `path` 默认 `"."`（工具根目录 / cwd），与其它文件工具走同一套路径解析规则；
+  `exclude` 是可选的额外模式数组。`pattern` 缺失或为空返回错误结果文本
+  `错误：glob 需要非空字符串 pattern（收到 <值>）；下一步：glob { pattern: "**/*.js" }`，
+  无效 pattern 返回 `错误：glob pattern 无效：…`——都不抛。
+- **glob 语法**：`*` 从不匹配点开头文件，`**` 跨目录边界，支持 `{a,b}` 交替；
+  **不**查 `.gitignore`。
+- **内置排除永远先生效**：`node_modules/**`、`dist/**`、`build/**`、`target/**`、
+  `vendor/**`、`.git/**`，以及 `**/.*/**`（点目录）。用户传的 `exclude` 数组
+  **追加**在这张内置表之后。
+- **两种 `exclude` 基准不同，不许混用**（在 Node v22.23.2 上验证过，且已钉进
+  源码注释）：**数组**形态按 **cwd** 解析模式——`["sub/deep/**"]` 有效而
+  `["deep/**"]` 无效；**函数**形态收到的路径则相对 pattern 的静态前缀（配
+  `sub/**/*.js` 时递到手里的是 `"c.js"` / `"deep"` / `"d.js"`）。两个参照系，
+  选错一个就静默地什么都没排除。
+- **结果**：一份纯 `string` 的匹配路径清单，每条都和其它文件工具一样经
+  `path.resolve(root, p)` 过一遍 `allowRead`（被拒的条目只计数，不是错误）。
+  结果上限 **1000** 条；触顶的结果追加一行截断说明，报出总条数
+  （`（已截断：仅显示前 1000 条，共 N 条；建议收窄 pattern 或 path 后重试）`）与
+  收窄建议。每个结果都以**作用域回显**收尾：`在 <path> 下按 <pattern> 查找，
+  已排除 node_modules/dist/build/target/vendor/.git 与点目录`（搜索根就是工具根
+  时 `<path>` 渲染为 `.`），模型因此永远知道自己搜了什么、什么被藏了。
+
+### SQL 工具 `sqlite_query`（issue #261202-07）
+
+`sqlite_query(path, sql)` 经 Node 内置 `node:sqlite`（`DatabaseSync`）对一个
+SQLite 文件执行 SQL。它是**可写**工具——`CREATE TABLE` / `INSERT` 都能跑——
+所以它**不在** `READONLY_INTERCEPT_TOOLS` 里（该只读放行集合是 `readFile` /
+`tree` / `glob` / `note_read` / `note_list`）；按副作用分类的宿主必须把它
+当写。
+
+宿主可以依赖的契约面：
+
+- **注册是门控的，模块是懒加载的。** 装配期**不** import 该模块：
+  `process.getBuiltinModule("node:sqlite")` 在 Node 22 上会向 stderr 打一条
+  `ExperimentalWarning`，每次启动各一次，这在每次拉起都不可接受。工具注册的条件是
+  `typeof process.getBuiltinModule === "function"` **且** Node ≥ 22.5，模块在
+  **首次调用**时才取。取不到时工具返回
+  `错误：本运行时没有 node:sqlite（getBuiltinModule 取不到 DatabaseSync；需 Node ≥ 22.5 且启用 SQLite）`。
+- **探测可注入**：`createFileTools({ sqlite })`——传 `undefined` 走上面的默认
+  探测；传 `null` 表示「不可用」，工具**根本不注册**。这就是「不可用则缺席」这条
+  契约在能 import 该模块的宿主上被钉住的方式。
+- **path** 与其它文件工具一样相对工具根解析；数据库以 `DatabaseSync` 打开、
+  执行、在 `try/finally` 里关闭。
+- **结果**：行以文本渲染，上限 **200 行**，超出附一行截断说明
+  （`（已截断：仅显示前 200 行，共 N 行；建议加 LIMIT 收窄）`）；任何 SQL /
+  运行时错误都以 `错误：…` 文本返回而非抛出。
+
 ### 技能加载器注册（issue #197）
 
 技能包 loader 的规范实现是 `src/skills/loader.js`，经 `erix-agent/tools` 导出——

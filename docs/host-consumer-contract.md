@@ -2615,9 +2615,7 @@ of the key are the startup validator (`partialPersistenceConfig` at `src/loop/or
 | Tool | Ships from | Declares `replay` today | Behaviour on resume under `per-tool-declaration` | Side effect class |
 | --- | --- | --- | --- | --- |
 | `readFile` | `erix-agent/tools` | no | not replayed → interrupted | none |
-| `searchText` | same | no | not replayed → interrupted | none |
-| `rg` | same | no | not replayed → interrupted | none (deprecated alias) |
-| `grep` | same | no | not replayed → interrupted | none (deprecated alias) |
+| `glob` | same | no | not replayed → interrupted | none |
 | `tree` | same | no | not replayed → interrupted | none |
 | `edit` | same | no | not replayed → interrupted | writes a file |
 | `writeFile` | same | no | not replayed → interrupted | writes a file |
@@ -5475,18 +5473,15 @@ wrapping `executeTool` from the outside.
 
 The returned object contains:
 
-- `definitions` — the seven `readFile` / `searchText` / `rg` / `grep` / `tree` /
-  `edit` / `writeFile` schemas (the count is asserted by the contract suite
-  `fileToolsContract`, `test/contract/file-tools.js`: `searchText` was added in
-  issue #195 and `edit` in issue #191). Tool names and existing input fields (`offset`/`limit`/`path`/
-  `pattern`/`glob`/`is_regex`/`max_results`/`maxResults`/`depth`) are unchanged,
-  so registering this factory is a zero-migration change for a host that already
-  shipped the CLI's copies — **with one behavioural caveat**: `rg`'s `is_regex`
-  defaults to `true` (issue #184 round A, aligned with the real `rg` command),
-  whereas the CLI's retired copy treated an omitted `is_regex` as a literal
-  match, so a host that carried that default will see different hits (see the
-  defaults list below); new parameters are snake_case, and both search-limit
-  spellings (`max_results` and `maxResults`) are accepted by both search tools;
+- `definitions` — the `readFile` / `tree` / `edit` / `writeFile` / `glob` /
+  `sqlite_query` schemas (the count and names are asserted by the contract suite
+  `fileToolsContract`, `test/contract/file-tools.js`; `glob` and `sqlite_query` were
+  added in issue #261202-07, the three content-search tools were retired in the
+  same release). Tool names and existing input fields (`offset`/`limit`/`path`/
+  `pattern`/`glob`/`depth`) are unchanged, so registering this factory is a
+  zero-migration change for a host that already shipped the CLI's copies; `glob`
+  takes `pattern`/`path`/`exclude` and `sqlite_query` takes `path`/`sql`, both new
+  in snake_case;
 - `executeTool({id, name, input, context, signal})` — the structured view that
   matches the `runToolLoop` / run-snapshot-executor calling convention (the
   positional `executeTool(name, input, context)` form is retained for existing
@@ -5530,7 +5525,7 @@ truncation marker therefore ends with a `；下一步：<tool> 传 <参数>=<值
 carrying **this call's** values — the `offset` to hand the next `readFile` after a
 line-window or `max_bytes` cut, the truncated line's **line number plus file path**
 for an over-wide line, and the continuation `offset` after a capped search. The tool
-names a marker may use are limited to this module's own (`readFile` / `searchText`):
+names a marker may use are limited to this module's own (`readFile` / `glob`):
 `exec` belongs to the CLI assembly layer (`bin/tools.js`) and ADR-005 keeps
 "executes something" out of the library, so naming it would hand the model a cheque
 this library cannot cash — a tightening relative to the original issue text.
@@ -5540,10 +5535,7 @@ it never crossed a read block — a long line that fits inside one 64 KiB block 
 unread whole line", so following it walks straight past that line and its remainder is
 unreachable; the two markers therefore appear in a fixed order (byte cap first, then the
 clipped line's own line number / `offset` / path / file size) and the byte-cap wording
-must not claim the content is complete. Second, the `rg` / `grep` aliases now quote the
-same continuation number as `searchText` — this call's hit count, the very value
-`metadata.searchNextOffset` carries — while still not accepting an `offset` parameter:
-giving the number and taking the parameter are different promises.
+must not claim the content is complete.
 
 **Byte quantities inside a result are human-readable** (issue #196 R2).
 `formatSize()`, exported next to `toolMarker()` from `src/tools/file-tools.js`,
@@ -5571,7 +5563,7 @@ above), so read the structured `metadata` fields instead of parsing marker text.
 Defaults a host must know about, because they change what the model sees
 (ADR-010: default denoising is legal only while it stays revocable):
 
-- `rg` / `grep` / `tree` skip `node_modules`, `dist`, `build`, `target`,
+- `tree` skips `node_modules`, `dist`, `build`, `target`,
   `vendor` and dot-directories (`.git` included) unless `include_vendor=true`
   / `include_hidden=true`, and state the skipped counts at the end of the
   result together with the switch names that undo them. The account names **the
@@ -5613,25 +5605,16 @@ Defaults a host must know about, because they change what the model sees
   absolute paths no longer leak into the transcript. `readFile` pointed at a
   **directory** returns a text result (`错误：路径是目录：…`), matching `edit`,
   because that is a caller-side mistake rather than an I/O failure;
-- **both search tools default to regex matching** (`rg` and `grep` alike, which
-  is what the real `rg` / `grep` commands do; issue #184 round A reversed an
-  earlier `rg`-defaults-to-literal choice that made the two tools in one library
-  disagree). `is_regex=false` is the literal escape hatch and is named after the
-  real flags: it is `rg --fixed-strings` / `grep -F`. An invalid regular
-  expression is returned as the tool error result `错误：无效正则：…` — it never
-  throws, unlike the real commands exiting non-zero;
-- **both search tools truncate each matched line to the same 500 characters**
-  plus a trailing `…` — one shared limit, so `rg` and `grep` cannot drift apart
-  (issue #184 round A: the limit used to be 200, which cut ordinary code lines
-  in half and made the model misread them; and only `grep` truncated at all,
-  leaving the two search tools in one library with opposite behaviour). Real
-  `rg` / `grep` binaries do **not** truncate lines (verified: an 807 character
-  hit is echoed verbatim), so this cut is **this implementation's own output
-  budget** — a single long line (minified files routinely put hundreds of KB on
-  one line) could otherwise blow up one tool call. The number is this
-  implementation's default, not an obligation on hosts, and it is stated in both
-  tool descriptions;
-- an empty search result is `（无命中）`, never an empty string;
+- **`glob` is a thin wrapper over the Node 22 `fs.globSync`** (issue #261202-07):
+  it matches file **names/paths**, not content, and is a pure-Node subset — no
+  `.gitignore` is consulted. `*` never matches a leading dot file, `**` crosses
+  directories, `{a,b}` alternation is supported. A built-in exclusion list
+  (`node_modules`/`dist`/`build`/`target`/`vendor`, `.git`, and `**/.*/**`
+  dot-directories) applies first and any user `exclude` patterns append after it.
+  Results cap at **1000** entries; a capped result appends one truncation line
+  stating the total count and how to narrow the pattern, and every result echoes
+  its scope. Content search is no longer a tool: it goes through `exec` with the
+  `grep`/`rg` the host provides;
 - `tree` truncation always carries a marker with the remainder count and the
   parameter that would widen it;
 - `readFile` is bounded: one call returns at most `max_bytes` UTF-8 bytes
@@ -5648,22 +5631,18 @@ Defaults a host must know about, because they change what the model sees
   — it is only paged;
 - every truncation marker ends with an executable next step carrying **this call's**
   values (the `readFile` `offset` to continue from, the truncated line's number and
-  file path, or the search continuation `offset`), and it may only name `readFile`
-  or `searchText` — `exec` is the CLI's own tool, not the library's (issue #196 R1);
+  file path), and it may only name `readFile`
+  or `glob` — `exec` is the CLI's own tool, not the library's (issue #196 R1);
 - byte quantities inside a result are human-readable (`B`/`KB`/`MB`/`GB`/`TB`, 1024 base,
   via `formatSize`), and the human-readable value and the raw byte count never appear in
   the same result text (issue #196 R2); the raw defaults stay here and in `metadata`.
 
-**Search is a pure-Node subset, not the `rg` / `grep` binary** (issue #184). The
-default and the escape-hatch naming follow the real commands; the capability
-surface deliberately does not: no `-i`, no `-A`/`-B` context lines, no
-`--type`/`--include`, patterns are JavaScript regular expressions (ripgrep embeds
-a different regex engine, and GNU `grep` defaults to BRE rather than the
-JavaScript flavour used here), **`.gitignore` is not read at all**, and the
-vendor exclusion is a hard-coded list (`node_modules`/`dist`/`build`/`target`/
-`vendor`) reported as an exclusion account at the end of the result instead of
-ripgrep's ignore-file walk. A host must not describe these tools as "the ripgrep
-binary" to its model or its users.
+**`glob` is a pure-Node subset, not a shell glob** (issue #261202-07). It is
+`fs.globSync` under the hood; the capability surface deliberately stays narrow:
+**`.gitignore` is not read at all**, `*` does not match a leading dot file, and
+the vendor exclusion is a hard-coded built-in list reported through the scope
+echo at the end of the result rather than an ignore-file walk. A host must not
+describe it as "a shell `find`" to its model or its users.
 
 The CLI keeps only assembly and presentation: `bin/tools.js` imports this module,
 adds `exec` and `todo_*`, and passes no predicates, so CLI behaviour stays
@@ -5677,10 +5656,10 @@ and telling them apart means reading the wording:
 
 | channel | example call | what the caller gets |
 |---|---|---|
-| silent coercion / normalization | `rg {pattern: 1}` / `readFile {max_bytes: "abc"}` | the call runs anyway (`1` is searched as `"1"`); `readFile` appends `[参数校正：…]` |
+| silent coercion / normalization | `readFile {max_bytes: "abc"}` | the call runs anyway (a numeric string is coerced); `readFile` appends `[参数校正：…]` |
 | text + shape hint | `edit {edits: "x"}` / `readFile {path: <directory>}` | `错误：…（收到 字符串 "x"）` / `错误：路径是目录：…` |
-| text without a hint | `searchText {pattern: 1}` | `错误：searchText 的 pattern 必须是非空字符串` — no "what did I receive" |
-| raw `TypeError` | `grep {pattern: 1}` / `writeFile {content: 1}` | `TypeError: grep pattern must be a non-empty string` |
+| text without a hint | *(the pattern example retired with the content-search tools)* | the channel still exists for any tool that emits it, but no current built-in exercises it |
+| raw `TypeError` | `writeFile {content: 1}` | `TypeError: writeFile content must be a string` |
 
 0.29.0 **adds** one normalized exit and leaves those four channels in place. The
 default behaviour does not move one byte; the old channels are **deprecated as of
@@ -5717,8 +5696,6 @@ asserts this cell by cell against two real calls, not by eyeballing:
 
 | call | old channel | new exit |
 |---|---|---|
-| `rg {pattern: 1}` | coerces and searches; carries no parameter fact at all | `tool=rg field=pattern received=number(1) next` |
-| `grep {pattern: 1}` | `TypeError`, English wording, no received value | same throw; `tool` / `field` / `expected` / `received` / `next` |
 | `readFile {max_bytes: "abc"}` | `[参数校正：max_bytes="abc" …已按 262144 处理；下一步：…]` | field / original value / detail / next each equal to the old marker |
 | `readFile {path: <directory>}` | `错误：路径是目录：sub（readFile 只读文件；…）` | same directory name, same detail, plus `next` pointing at `tree` |
 | `writeFile {content: 1}` | `TypeError`, no received value | same throw; `content` / `number(1)` / the no-coercion reason / `next` |
@@ -5735,8 +5712,9 @@ into the unified result. Until then both are live and both are tested.
 
 ### Success result shapes (issue #220)
 
-`createFileTools().executeTool()` returns a **successful** result in four different
-top-level shapes. Those shapes are contract, not implementation detail: the packaged
+`createFileTools().executeTool()` returns a **successful** result as either a `string`
+(every `readFile` / `tree` / `edit` / `glob` / `sqlite_query` call) or a `number` (only
+`writeFile`). Those shapes are contract, not implementation detail: the packaged
 `fileToolsContract` suite asserts the `typeof` of each one (and the `kind` returned by the
 discriminator below), so flattening, wrapping, or "unifying" any of them fails the suite
 instead of landing silently on a host's UI.
@@ -5745,23 +5723,28 @@ instead of landing silently on a host's UI.
 |---|---|---|---|
 | `readFile` | `string` | numbered lines; truncation and skip accounts are appended as trailing marker lines | `text` |
 | `edit` | `string` | one summary line plus a unified diff | `text` |
+| `tree` | `string` | the directory listing; remainder markers carry the widening parameter | `text` |
+| `glob` | `string` | matched paths, then a scope echo line (and a truncation line when capped at 1000) | `text` |
+| `sqlite_query` | `string` | the result rows as text, then a truncation line when over 200 rows; `错误：…` text on failure | `text` |
 | `writeFile` | `number` | bytes written — a real number, so `0` is a valid success value | `bytes` |
-| `searchText` | `object` with exactly `content` and `metadata` | `content` is the hit text; `metadata` holds the structured account (truncation / skips / caps) | `content-metadata` |
 
 Rules a host can code against:
 
 - **Pin the shape with `classifyFileToolResult`, exported from `erix-agent/tools` — not with
   string containment.** It returns `{ kind, text, bytes, metadata }`, where `kind` is the
-  discriminated union `"text" | "bytes" | "content-metadata" | "unknown"`. Switch on `kind`
-  and close the switch with `default: assertNever(kind)`: when the engine adds a fifth shape,
+  discriminated union `"text" | "bytes" | "content-metadata" | "unknown"`. `content-metadata`
+  was the retired content-search tool's shape; no current built-in produces it, but the kind
+  stays in the union so a host mid-migration still type-checks. Switch on `kind`
+  and close the switch with `default: assertNever(kind)`: when the engine adds a new shape,
   the host's own compile fails at that `default` instead of the UI rendering `[object Object]`.
 - `typeof result === "string"` is **not** a success test: error results are strings too
   (`"错误：…"`), the same top-level shape as `readFile`. Separate them by the error prefix,
   never by shape.
 - A bare `number` result is exactly why `if (!result)` is a bug: `writeFile` returning `0`
   means "wrote an empty file successfully".
-- The suite's `contentOf` / `metadataOf` helpers remain as migration readers for hosts that
-  still normalise by hand. They are readers, not the contract — the assertions above are.
+- The suite's `contentOf` helper remains as a migration reader for hosts that still
+  normalise by hand (the old `metadataOf` reader went away with the search tools). It is a
+  reader, not the contract — the assertions above are.
 
 ### File edit tool `edit` (issue #191)
 
@@ -5813,7 +5796,7 @@ What a host can code against:
 normalisation, curly-quote folding and trailing-whitespace tolerance, added
 *after* its transcripts showed models mistyping a character while copying
 `readFile` output. This library has no such transcript evidence (the same rule
-that kept `-i`/`-A`/`.gitignore` out of `searchText` in issue #195 R4: no
+that kept `-i`/`-A`/`.gitignore` out of the retired content-search tool in issue #195 R4: no
 evidence, no scope), and folding would exchange the one signal a model can
 self-verify — `0 matches`, an error result it can act on — for a silent
 "matched somewhere else". That is the exact class of silent lying issues
@@ -5829,94 +5812,70 @@ will under-report every edit. The retired `bin/tools.js` tool surface never had
 one, and the CLI now lists `edit` in its tool-list line, which is why
 `test/fixtures/cli-golden.json` changed in this release.
 
-### Search tool (issue #195)
+### Glob tool `glob` (issue #261202-07)
 
-`searchText` is the single search entry point (Tier 2 host integration, same
-registration path as `File tool registration`); `rg` and `grep` are now **thin
-aliases** of it. Why a new name: `rg` and `grep` are our own pure-Node
-implementations (no `execFile`/`spawn` anywhere), yet they borrow two CLI command
-names — and a borrowed name carries borrowed priors. A model that sees `rg`
-writes `glob: "**/*.test.ts"` (the name filter here never crosses `/`), assumes
-`.gitignore` is honoured (it is not), and reads "no hits" as "absent from the
-repository" when a whole `vendor` tree may have been skipped. That last class is
-the silent-lying class issue #184 removed; only the liar changed from the output
-to the **name**.
+`glob` replaces the retired content-search trio for **file-name/path discovery**
+(Tier 2 host integration, same registration path as `File tool registration`).
+Content search itself is no longer a tool — it goes through `exec` with the
+`grep`/`rg` the host provides. `glob` is a thin wrapper over the Node 22
+`fs.globSync`; it matches paths, never file contents.
 
 What a host can code against:
 
-- `mode` is **required** and has **no default** — the only legal values are
-  `"literal"` (fixed string) and `"regex"` (JavaScript regular expression). A
-  missing or unknown `mode` returns the tool error result
-  `错误：searchText 必须显式给出 mode … （无默认值）` and never falls back to a
-  guess. That is the point of the tool: issue #184 had to reverse an
-  `rg`-defaults-to-literal / `grep`-defaults-to-regex pair of opposite defaults,
-  and "default to `literal`" would only move the ambiguity to the caller. Note
-  the aliases keep the boolean escape hatch instead: `is_regex=false` is
-  `mode: "literal"` there (`rg --fixed-strings` / `grep -F`), with the regex
-  default unchanged.
-- the name filter is `name_pattern`: it matches the **file name only** and
-  **never crosses `/`**, so `**/*.ts`-style patterns match nothing. It is no
-  longer called `glob` because a subset capability must not wear the full
-  capability's name. `searchText` **does not accept `glob`** — passing it returns
-  an error result pointing at `name_pattern` rather than silently ignoring a
-  plausible-looking key; the `grep` alias keeps taking `glob` (same semantics)
-  because its input shape is Stable.
-- `content` is the flat `path:line:matched line` form, one hit per line. The
-  aliases keep their own historical renderings (`rg` flat, `grep` grouped by
-  file), so the cross-tool invariant is the **matched-line body**: one shared
-  implementation produces it for all three entry points, including the
-  500-character line-width cap, the `（无命中）` no-match text and the exclusion
-  account. The contract suite pins this verbatim equality (issue #195 hard
-  criterion); hosts must not build a parser that assumes the flat form on the
-  aliases. The alias truncation marker carries the same number the canonical entry would
-  (`…；下一步：改用 searchText 传 offset=N 继续（本别名不接受 offset）`, N = this call's hit
-  count), so the aliases give the truth without acquiring the parameter (issue #196
-  follow-up).
-- a `path` that **does not exist** is an **error result, never `（无命中）`**
-  (issue #219). `（无命中）` means "searched it, nothing there"; returning it for a
-  typo'd path is a false negative — `metadata.searchFiles` goes into the
-  transcript only, so the model's whole channel is that string and it would
-  conclude "this code is not in the repo". All three entry points return the text
-  result `错误：路径不存在：<path>` (same channel as the jail-denied and
-  invalid-regex results: text, never a throw). The two cases stay strictly
-  apart: an **existing** directory with no hits is still `（无命中）`, and a `path`
-  naming a **file** searches that one file (unchanged behaviour, now pinned by
-  the contract suite).
-- `searchText` returns `{ content, metadata }`. `metadata` carries
-  `searchHits`, `searchMatchedLines`, `searchFiles`, `searchLimit`,
-  `searchOffset`, `searchTruncated`, `searchNextOffset` (only when truncated) and
-  `searchSkipped { vendorDirectories, hiddenDirectories, largeFiles, binaryFiles,
-  deniedPaths }`. These fields go **into the transcript, not onto the wire**: the
-  model still reads the marker text (`[已跳过 …]`,
-  `[命中过多，已按 max_results=N 截断；下一步：searchText 传 offset=N 继续]`,
-  `（无命中）`), produced only by the single
-  `toolMarker()` function (Experimental wording, issue #188). Hosts that need a
-  stable signal branch on `metadata`, never on a marker substring, and must not
-  require keys beyond the list above. `offset` continues a truncated search: pass
-  `metadata.searchNextOffset` back in. The marker's numbers and these fields are **one value, not
-  two** (issue #208): `max_results=N` in the marker *is* `metadata.searchLimit`, and the
-  continuation `offset=N` *is* `metadata.searchNextOffset` — both are read from a single truncation
-  record in the implementation, and the contract suite asserts the equality field by field, so a
-  marker that disagrees with the ledger is a test failure rather than a wording choice.
-- alias deprecation is a **warning only** in this round (issue #188: tool names
-  and input shapes are Stable, so removal needs a major bump). `rg` and `grep`
-  append one line at the end of the result,
-  `[已弃用 rg：它是 searchText 的薄别名，…]`. Hosts comparing tool output with
-  exact string equality will see that line — it is a model-visible change, as is
-  the CLI system prompt's tool-list line and `test/fixtures/cli-golden.json`.
-  That line's migration hint is derived from **this call's arguments** (issue
-  #221): `is_regex=false` → `mode="literal"`, otherwise → `mode="regex"`, and
-  `grep` names `name_pattern` only when the call actually passed `glob`. A fixed
-  `mode="regex"` hint would silently swap semantics — `literal` does not
-  interpret metacharacters and `regex` does (`a.b`, `\d+`, `(x)` give different
-  hit sets), and `mode` has no default, so the hint is the model's only migration
-  evidence. The contract suite pins "rewrite as hinted → identical hit set".
-- what did **not** happen (issue #195 R4): no `-i`, no `-A`/`-B`/`-C` context
-  lines, no `--type`, no `.gitignore` support. Each of those crosses the
-  boundary-injection, output-budget and abort paths (`-A`/`-B` breaks the byte
-  bound; reading `.gitignore` must itself pass `allowRead`), so they wait for
-  transcript evidence about which unsupported parameter shapes the model actually
-  writes.
+- **parameters**: `glob(pattern, path?, exclude?)`. `pattern` is a required
+  non-empty string — a missing or empty one returns the error result
+  `错误：glob 需要非空字符串 pattern（收到 <值>）；下一步：glob { pattern: "**/*.js" }` and an
+  invalid pattern returns `错误：glob pattern 无效：…`, neither throws; `path` defaults to `"."` (the tool root / cwd) and is resolved
+  with the same path rules as the other file tools; `exclude` is an optional array
+  of extra patterns.
+- **glob syntax**: `*` never matches a leading dot file, `**` crosses directory
+  boundaries, and `{a,b}` alternation is supported; `.gitignore` is **not**
+  consulted.
+- **built-in exclusions always apply first**: `node_modules/**`, `dist/**`,
+  `build/**`, `target/**`, `vendor/**`, `.git/**`, and `**/.*/**` (dot-directories).
+  A user-supplied `exclude` array is **appended after** this built-in table.
+- **the two `exclude` bases are different and must not be mixed** (verified on Node
+  v22.23.2, and pinned in a source comment): the **array** form resolves patterns
+  against the **cwd** — `["sub/deep/**"]` works but `["deep/**"]` does not — while
+  the **function** form receives paths relative to the pattern's static prefix
+  (with `sub/**/*.js` it is handed `"c.js"` / `"deep"` / `"d.js"`). Two reference
+  frames; picking the wrong one silently excludes nothing.
+- **result**: a plain `string` of matched paths, each one vetted with
+  `path.resolve(root, p)` through `allowRead` like every other file tool (a denied
+  entry is counted, not an error). Results cap at **1000** entries; a capped result
+  appends one truncation line stating the total count
+  (`（已截断：仅显示前 1000 条，共 N 条；建议收窄 pattern 或 path 后重试）`) and a
+  narrowing suggestion. Every result ends with a **scope echo**: `在 <path> 下按
+  <pattern> 查找，已排除 node_modules/dist/build/target/vendor/.git 与点目录` (the
+  search root renders as `.` when it is the tool root), so the
+  model always knows what was searched and what was hidden.
+
+### SQL tool `sqlite_query` (issue #261202-07)
+
+`sqlite_query(path, sql)` runs SQL over a SQLite file via the Node built-in
+`node:sqlite` (`DatabaseSync`). It is a **writable** tool — `CREATE TABLE` /
+`INSERT` work — so it is deliberately **not** in `READONLY_INTERCEPT_TOOLS`;
+hosts classifying side effects must treat it as a write.
+
+What a host can code against:
+
+- **registration is gated, and the module loads lazily.** At assembly time the
+  module is **not** imported: `process.getBuiltinModule("node:sqlite")` prints an
+  `ExperimentalWarning` to stderr on Node 22, once per startup, which is
+  unacceptable on every launch. Instead the tool is registered when
+  `typeof process.getBuiltinModule === "function"` **and** Node is ≥ 22.5, and the
+  module is fetched on **first call**. If it cannot be obtained, the tool returns
+  `错误：本运行时没有 node:sqlite（getBuiltinModule 取不到 DatabaseSync；需 Node ≥ 22.5 且启用 SQLite）`.
+- **probe is injectable**: `createFileTools({ sqlite })` — passing `undefined`
+  runs the default probe above, passing `null` means "unavailable" and the tool is
+  **not registered** at all. This is how the "absent when unavailable" contract is
+  pinned on a host whose Node can import the module.
+- **path** is resolved relative to the tool root like the other file tools; the
+  database is opened with `DatabaseSync`, executed, and closed in a
+  `try/finally`.
+- **result**: rows are rendered as text with a **200-row** cap and a truncation
+  note (`（已截断：仅显示前 200 行，共 N 行；建议加 LIMIT 收窄）`); any SQL/runtime error
+  is returned as `错误：…` text rather than thrown.
 ### Skills loader registration (issue #197)
 
 The canonical skill-package loader is `src/skills/loader.js`, exported from
