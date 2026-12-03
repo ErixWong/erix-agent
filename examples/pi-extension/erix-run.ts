@@ -369,7 +369,7 @@ export const erixRunTool = defineTool({
   label: "Erix run",
   description:
     "把一个自包含的编码任务交给内嵌的 erix-agent headless 运行时执行：它会在给定目录里跑完整的"
-    + "多轮工具循环（readFile/rg/grep/tree/writeFile/exec），自己读写文件并执行命令。"
+    + "多轮工具循环（readFile/tree/edit/writeFile/glob/sqlite_query + exec），自己读写文件并执行命令。"
     + "返回结构化终局 {finalText, rounds, usage, termination, verification, artifacts, extensionCount, maxExtensions, resumable, diagnostics, timeout}；"
     + "termination.reason 是引擎裁决（end_turn/judge_done/no_tool/stall/max_rounds_cap/aborted/failed…），"
     + "失败时读 termination.errorCode 再决定重试；verification.status 是引擎对最终答案的验证结论（只有 verified 可当已验证事实，end_turn 本身不是）；artifacts 给出过程产物（transcript / judge.log）的真路径，未落盘为 null。"

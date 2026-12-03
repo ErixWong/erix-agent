@@ -152,6 +152,8 @@ function resolveApiKey(config, env = process.env) {
 - 按 `classifyFileToolResult().kind === "content-metadata"` 分支的代码仍能通过类型检查——那个
   kind 留在联合里——但已没有任何内置工具产出它：退役工具的 `{ content, metadata }` 结果形状与
   `metadataOf` 读取子都已消失。
+- `GREP_MAX_RESULTS_HARD_CAP`（**200**）**保留导出**。三个搜索工具没了，但宿主自建 grep 类工具时
+  仍可用这个常量当共享命中上限（ADR-023）。
 
 ## 4. `allowRead` / `allowWrite` 已删除（issue #1051）
 

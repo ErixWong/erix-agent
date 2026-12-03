@@ -4330,6 +4330,9 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
   工具名与既有字段（`offset`/`limit`/`path`/`pattern`/`glob`/`depth`）保持不变，自带过 CLI
   那份实现的宿主接上本工厂是零迁移；新参数一律 snake_case：`glob` 收
   `pattern`/`path`/`exclude`，`sqlite_query` 收 `path`/`sql`；
+- `GREP_MAX_RESULTS_HARD_CAP`（**200**）仍从 `erix-agent/tools` 导出，但库已**不再自带**内容
+  搜索工具（ADR-023）。它是**宿主自建搜索工具的共享命中上限**：把这类工具的 `max_results` 钳到
+  这个值，输出预算与已退役的工具同一口径。改它属契约变更，由 `test/docs-defaults-drift.test.js` 钉住；
 - `executeTool({id, name, input, context, signal})`：与 `runToolLoop` /
   run-snapshot-executor 调用约定对齐的结构化视图（同时保留位置形态
   `executeTool(name, input, context)` 以兼容现有调用方）。放在**顶层**的 `signal`

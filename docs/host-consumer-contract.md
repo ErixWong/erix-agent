@@ -5484,6 +5484,11 @@ The returned object contains:
   zero-migration change for a host that already shipped the CLI's copies; `glob`
   takes `pattern`/`path`/`exclude` and `sqlite_query` takes `path`/`sql`, both new
   in snake_case;
+- `GREP_MAX_RESULTS_HARD_CAP` (**200**) is still exported from `erix-agent/tools`, but the library
+  ships **no** content-search tool any more (ADR-023). It is the **shared hit cap for a
+  host-implemented search tool**: cap that tool's `max_results` here so its output stays inside the
+  budget the retired tools used. Changing it is a contract change, pinned by
+  `test/docs-defaults-drift.test.js`;
 - `executeTool({id, name, input, context, signal})` — the structured view that
   matches the `runToolLoop` / run-snapshot-executor calling convention (the
   positional `executeTool(name, input, context)` form is retained for existing
