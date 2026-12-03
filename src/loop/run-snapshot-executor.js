@@ -30,6 +30,7 @@ import { noteRecallHint } from "./note-prompt-hint.js";
 export const READONLY_INTERCEPT_TOOLS = new Set([
   "readFile",
   "tree",
+  "glob",
   // 内容搜索工具已删除，搜索走 exec。
   "note_read",
   "note_list",

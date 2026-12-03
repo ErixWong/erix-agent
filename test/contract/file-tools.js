@@ -477,11 +477,11 @@ async function withDirectory(callback) {
  *   => { definitions: object[], executeTool: Function } }} deps 待验实现
  */
 export function fileToolsContract(label, { createFileTools }) {
-  test(`${label}: 导出四个文件工具的 definitions（#191 新增 edit；#195 的三个内容搜索工具已删除）`, () => {
+  test(`${label}: 导出五个文件工具的 definitions（#191 新增 edit；#195 的三个内容搜索工具已删除；261202-07 新增 glob）`, () => {
     const tools = createFileTools({ cwd: process.cwd() });
     assert.deepEqual(
       tools.definitions.map((definition) => definition.name).sort(),
-      ["edit", "readFile", "tree", "writeFile"],
+      ["edit", "glob", "readFile", "tree", "writeFile"],
     );
     for (const definition of tools.definitions) {
       assert.ok(definition.inputSchema, `${definition.name} 必须有 inputSchema`);

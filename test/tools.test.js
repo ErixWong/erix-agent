@@ -43,6 +43,7 @@ test("createCliTools exposes all builtin tools including the todo quartet", () =
     [
       "edit",
       "exec",
+      "glob",
       "readFile",
       "todo_add",
       "todo_clear",
@@ -58,7 +59,7 @@ test("createCliTools({ todo: false }) drops the todo quartet (issue #69)", async
   const { tools, executeTool } = createCliTools({ todo: false });
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
-    ["edit", "exec", "readFile", "tree", "writeFile"],
+    ["edit", "exec", "glob", "readFile", "tree", "writeFile"],
   );
   await assert.rejects(executeTool("todo_add", { text: "x" }), /未知工具/u);
 });
@@ -88,7 +89,7 @@ test("默认跳 vendor + 开关名写进了系统提示（#184：「告诉模型
     assert.match(prompt, /include_vendor=true、include_hidden=true/u);
     assert.match(prompt, /结果尾部会回报跳过数量/u);
     // 清单行里的工具文案：表 ⇄ 提示词逐字对齐（内容搜索工具已删除，只剩留存的工具）
-    for (const name of ["readFile", "tree", "edit", "writeFile", "exec"]) {
+    for (const name of ["readFile", "tree", "glob", "edit", "writeFile", "exec"]) {
       assert.ok(prompt.includes(phrase(name)), `清单行少了 ${name} 的文案（或表与提示词已不同源）`);
     }
     // 旧的「默认字面量」口径不得复活（模型读到旧口径就等于本轮白做）
@@ -121,10 +122,11 @@ test("CLI 文件工具完全来自库实现，且 exec/todo_* 行为不变（#18
     await writeFile(join(cwd, "node_modules", "pkg", "i.js"), "needle vendor\n", "utf8");
     const { tools, executeTool } = createCliTools({ cwd });
 
-    // schema 名单与顺序（文件工具在前、exec 在后；内容搜索工具已删除，#191 在 writeFile 之前插入 edit，其余位置不动）
+    // schema 名单与顺序（文件工具在前、exec 在后；内容搜索工具已删除，#191 在 writeFile 之前插入 edit，
+    // 261202-07 在 writeFile 之后、exec 之前插入 glob，其余位置不动）
     assert.deepEqual(
       tools.map((tool) => tool.name),
-      ["readFile", "tree", "edit", "writeFile", "exec", "todo_add", "todo_list", "todo_done", "todo_clear"],
+      ["readFile", "tree", "edit", "writeFile", "glob", "exec", "todo_add", "todo_list", "todo_done", "todo_clear"],
     );
     // 库里新增的参数从 CLI 一路可用（不是 CLI 自己另写一套）
     assert.ok(tools.find((tool) => tool.name === "readFile").inputSchema.properties.max_bytes);

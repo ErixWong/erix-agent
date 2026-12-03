@@ -27,6 +27,7 @@
 // walk 同理）。**无 signal 时完全不插入让出**，非中止路径行为与开销零变化。
 import {
   closeSync,
+  globSync,
   mkdirSync,
   openSync,
   readSync,
@@ -69,6 +70,24 @@ export const FILE_READ_MAX_BYTES_DEFAULT = 262_144; // 256 KiB（原由 docs-dri
 const FILE_READ_MAX_BYTES_MIN = 1_024;
 const FILE_READ_MAX_BYTES_CEILING = 4 * 1024 * 1024;
 const ABORT_CHECKPOINT_EVERY = 32;
+// glob 工具：结果条数上限（超出给一行截断提示 + 收窄建议）与内置排除表。
+// ⚠ 实测事实（Node v22.23.2）——`fs.globSync` 的 exclude 两套基准不可混用：
+//   * 数组形式按 **cwd（即传给 globSync 的 `cwd` 选项）解析**：`["sub/deep/**"]` 生效，
+//     `["deep/**"]` 不生效（因为它要相对 cwd，不是相对 pattern 的静态前缀）；
+//   * 函数形式收到的是**相对 pattern 静态前缀**的路径（配 `sub/**/*.js` 时会同时收到
+//     裸名 `"a.js"`/`"deep"`/`"b.js"` 与相对 cwd 的 `"sub/deep"`）。
+//   因此内置表与用户追加的都是**数组形式**，统一按搜索根（= globSync 的 cwd）解析。
+export const GLOB_MAX_RESULTS = 1000;
+// 内置排除表（数组形式 ⇒ 按搜索根解析）：vendor/构建产物/版本库/点目录。
+export const BUILTIN_GLOB_EXCLUDES = Object.freeze([
+  "node_modules/**",
+  "dist/**",
+  "build/**",
+  "target/**",
+  "vendor/**",
+  ".git/**",
+  "**/.*/**",
+]);
 const READ_BLOCK_BYTES = 64 * 1024;
 // 结果尾部 marker 的字节预留：保证「单次返回不超过 max_bytes」对整段文本成立。
 const READ_MARKER_RESERVE = 512;
@@ -1314,6 +1333,33 @@ export const FILE_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "glob",
+    // 描述里钉住 glob 的四条语义事实（都是实测）：`*` 不匹配点文件、`**` 跨目录、
+    // `{a,b}` 支持、不读 `.gitignore`；另外钉住内置排除表、上限与可回显作用域。
+    description: "Find file paths by a glob pattern using `fs.globSync` (Node 22+). "
+      + "Semantics: `*` does NOT match dotfiles, `**` crosses directories, `{a,b}` braces are expanded, "
+      + "and `.gitignore` is NOT read. A built-in exclude table (node_modules/dist/build/target/vendor/.git and "
+      + "any dot-directory) is always applied; a caller-supplied `exclude` array is appended after it (both resolve "
+      + "relative to the search root, which is the `cwd` handed to globSync). `path` defaults to `.` = the tool root/cwd. "
+      + "Results are capped at 1000 with a truncation note giving the total and a narrowing hint, and every result "
+      + "echoes the scope (which path, which pattern, what was excluded). Each match is checked against the host's "
+      + "allowRead; denied entries are counted, not errored.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Glob pattern (e.g. `**/*.test.js`, `src/**/*.{js,mjs}`); `*` does not match dotfiles." },
+        path: { type: "string", description: "Search root; default `.` = tool root/cwd." },
+        exclude: {
+          type: "array",
+          items: { type: "string" },
+          description: "Extra glob patterns appended after the built-in excludes; resolve relative to the search root.",
+        },
+      },
+      required: ["pattern"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1886,7 +1932,48 @@ export function createFileTools({
     return Buffer.byteLength(content, "utf8");
   };
 
-  const executors = { readFile, tree, edit, writeFile };
+  const glob = async (input) => {
+    const { pattern, path: searchPath = ".", exclude } = input ?? {};
+    if (typeof pattern !== "string" || pattern.length === 0) {
+      return `错误：glob 需要非空字符串 pattern（收到 ${pattern === undefined ? "undefined" : JSON.stringify(pattern).slice(0, 80)}）；下一步：glob { pattern: "**/*.js" }`;
+    }
+    const resolvedSearchRoot = resolveToolPath(root, searchPath);
+    if (!canRead(resolvedSearchRoot)) return readDenied(resolvedSearchRoot);
+    // 用户 exclude 只吃字符串数组，**追加**在内置表之后（两者都是数组形式 ⇒ 同一基准：搜索根）。
+    const userExclude = Array.isArray(exclude) ? exclude.filter((item) => typeof item === "string") : [];
+    const excludePatterns = [...BUILTIN_GLOB_EXCLUDES, ...userExclude];
+    let matches;
+    try {
+      matches = globSync(pattern, { cwd: resolvedSearchRoot, exclude: excludePatterns });
+    } catch (error) {
+      // 无效 pattern 走错误结果文本而非抛（与其它文件工具的错误口径一致）。
+      return `错误：glob pattern 无效：${truncateDisplayText(String(error?.message ?? error), 200)}`;
+    }
+    // 逐条过 allowRead（绝对路径）；被拒的只计数不报错。
+    const included = [];
+    let denied = 0;
+    for (const rel of matches) {
+      const absolute = path.resolve(resolvedSearchRoot, rel);
+      if (!canRead(absolute)) { denied += 1; continue; }
+      included.push(String(rel).split(path.sep).join("/"));
+    }
+    included.sort();
+    const total = included.length;
+    const shown = included.slice(0, GLOB_MAX_RESULTS);
+    const pathLabel = resolvedSearchRoot === root ? "." : displayName(resolvedSearchRoot);
+    const lines = [...shown];
+    if (total === 0) lines.push("（无命中）");
+    const notes = [];
+    if (total > GLOB_MAX_RESULTS) {
+      notes.push(`（已截断：仅显示前 ${GLOB_MAX_RESULTS} 条，共 ${total} 条；建议收窄 pattern 或 path 后重试）`);
+    }
+    if (denied > 0) notes.push(`（另有 ${denied} 条被宿主读取边界拒绝，未列出）`);
+    // 作用域回显永远是最后一行。
+    notes.push(`在 ${pathLabel} 下按 ${pattern} 查找，已排除 node_modules/dist/build/target/vendor/.git 与点目录`);
+    return [...lines, ...notes].join("\n");
+  };
+
+  const executors = { readFile, tree, glob, edit, writeFile };
 
   const runExecutor = async (name, input, context) => {
     const executor = executors[name];

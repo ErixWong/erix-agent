@@ -509,6 +509,7 @@ export const CLI_TOOL_PROMPT_PHRASES = {
       + "oldText 要与原文逐字符相等且恰好命中 1 次，0 次或多处都是错误结果并告知下一步；不做模糊兜底；返回短 diff）",
   },
   writeFile: { group: "base", phrase: "writeFile 写入 UTF-8 文本" },
+  glob: { group: "base", phrase: "glob 按 glob 模式找文件路径（fs.globSync；默认排除 node_modules/dist/build/target/vendor/.git 与点目录、不读 .gitignore）" },
   exec: { group: "base", phrase: "exec 执行 shell 命令并返回输出" },
   todo_add: { group: "todo", phrase: "todo_add 添加待办任务" },
   todo_list: { group: "todo", phrase: "todo_list 列出待办" },
