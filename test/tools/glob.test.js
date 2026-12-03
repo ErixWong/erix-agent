@@ -6,7 +6,7 @@
 //   ② `exclude` 的数组形式与函数形式各一条，分别钉两套基准（数组按搜索根解析、函数收相对
 //      pattern 静态前缀的路径）；
 //   ③ `*` 不匹配点文件 / `**` 跨目录 / `{a,b}` 展开各一条。
-// 外加：上限截断提示、逐条 allowRead 的拒绝计数、结果尾部的作用域回显。
+// 外加：上限截断提示、结果尾部的作用域回显（逐条 allowRead 拒绝计数已随 #1051 删除）。
 // 隔离：临时目录用 test/helpers/tmp.js（不读写真实 ~/.erix），真仓那条只读不写。
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -194,22 +194,6 @@ test("上限截断：>1000 条时只列前 1000 条并给「共 N 条」截断�
     assert.ok(trunc, "应有一行截断提示");
     assert.match(trunc, new RegExp(`共 ${n} 条`, "u"), `截断提示应说明共 ${n} 条`);
     assert.match(trunc, /收窄/u, "截断提示应给收窄建议");
-  });
-});
-
-test("逐条 allowRead：被拒的条目只计数、出现在尾部说明里", async () => {
-  await withDirectory(async (cwd) => {
-    await writeFile(join(cwd, "keep.js"), "x", "utf8");
-    await writeFile(join(cwd, "drop.js"), "x", "utf8");
-    const tools = createFileTools({
-      cwd,
-      allowRead: (abs) => !abs.endsWith("drop.js"),
-    });
-    const out = String(await tools.executeTool("glob", { pattern: "*.js" }));
-    const { hits, notes } = splitGlobOutput(out);
-    assert.deepEqual(hits, ["keep.js"], "drop.js 应被 allowRead 拒掉，不出现在命中里");
-    assert.ok(notes.some((line) => line.includes("1 条被宿主读取边界拒绝")),
-      `应有一行说明被拒 1 条，实得 ${JSON.stringify(notes)}`);
   });
 });
 

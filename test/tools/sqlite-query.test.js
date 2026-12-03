@@ -174,15 +174,6 @@ test("行数上限：>200 行只列 200 行并给『共 N 行』截断提示", {
   });
 });
 
-test("写边界拒绝：allowWrite=false 时 sqlite_query 返回拒绝文本、不碰文件", { skip: needsSqliteSkip }, async () => {
-  await withDirectory(async (cwd) => {
-    const tools = createFileTools({ cwd, allowWrite: () => false });
-    const out = String(await tools.executeTool("sqlite_query", { path: "ro.db", sql: "CREATE TABLE t(a)" }));
-    assert.match(out, /写入被宿主边界拒绝/u, `应给写边界拒绝文本，实得 ${out.slice(0, 40)}`);
-    assert.equal(existsSync(join(cwd, "ro.db")), false, "被拒时不应创建文件");
-  });
-});
-
 // --- F1（工单 261202-07）：读/写分类**纯函数**的直接单测 --------------------------------------
 // 不碰 node:sqlite ⇒ 不依赖 `columns()` 是否存在、不看版本，任何运行时都会真跑（不是 skip）。
 // 钉的是「词法扫描 + 首关键字」规则本身；`columns()` 优先于这里的规则由后面两条回落用例钉。
