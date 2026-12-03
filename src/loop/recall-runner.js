@@ -869,6 +869,159 @@ function sliceFolds(lines, fromRound, toRound, sliceTokens) {
   return { status: "found", text: clipped.text, rounds, truncated: clipped.truncated };
 }
 
+/**
+ * 261202-15：**穷尽式读取**（scanOnly 的实现）。
+ *
+ * 为什么改成两段式：把「读」和「判断」分开。
+ *   MAP   —— 遍历**每一块**归档（一块不漏、没有「够就停」），每块一次小请求，
+ *            只做一件事：逐字摘出「可能回答该问题的句子」+ 坐标（没有就空）。
+ *   REDUCE —— 拿**全部候选**做一次判断，选答案 + 引证。
+ *
+ * 为什么必须分开：单段循环里「读」和「判断」是同一个动作 ⇒ 模型读到第一个看着像的
+ * 候选就 `found`（实测：q01 读了第 14/15/17 轮，把「3.9MB 最大」当成「最先吃不消」，
+ * 而真事实在第 92 轮的 `14:02 触顶，比另外两块早了十八分钟`）。穷尽读 + 统一判断，
+ * 才能保证「所有候选同时在桌上」。
+ *
+ * @param {any} deps
+ * @param {{question:string, folds:any[], knobs:any}} args
+ * @returns {Promise<any>}
+ */
+export async function runRecallExhaustive(deps, { question, folds, knobs }) {
+  const evaluator = deps.recallProviderPort;
+  if (evaluator === undefined || evaluator === null) {
+    return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
+  }
+  const start = Date.now();
+  const usage = { sumIn: 0, sumOut: 0, incomplete: false };
+  const accUsage = (/** @type {any} */ u) => {
+    if (u === undefined || u === null) { usage.incomplete = true; return; }
+    if (Number.isFinite(u.input_tokens)) usage.sumIn += u.input_tokens; else usage.incomplete = true;
+    if (Number.isFinite(u.output_tokens)) usage.sumOut += u.output_tokens; else usage.incomplete = true;
+  };
+  const usageView = () => (usage.incomplete
+    ? { inputTokens: null, outputTokens: null, usageIncomplete: true }
+    : { inputTokens: usage.sumIn, outputTokens: usage.sumOut, usageIncomplete: false });
+
+  const lines = (Array.isArray(folds) ? folds : [])
+    .map((/** @type {any} */ f) => ({
+      round_no: f.round_no, row_key: f.row_key, msg_seq: f.msg_seq, body: archivedBody(f),
+    }))
+    .filter((/** @type {any} */ l) => typeof l.body === "string" && l.body.length > 0);
+
+  // ── 切块：按轮累加到 sliceTokens 就封块（一轮不切两半）───────────────────────
+  const chunkTokens = Math.max(1000, knobs.sliceTokens ?? 15000);
+  /** @type {Array<{from:number,to:number,text:string}>} */
+  const chunks = [];
+  let cur = { from: 0, to: 0, parts: /** @type {string[]} */ ([]), tokens: 0 };
+  const flushChunk = () => {
+    if (cur.parts.length === 0) return;
+    chunks.push({ from: cur.from, to: cur.to, text: cur.parts.join("\n\n---\n\n") });
+    cur = { from: 0, to: 0, parts: [], tokens: 0 };
+  };
+  for (const l of lines) {
+    const piece = `[round_no=${l.round_no} row_key=${l.row_key} msg_seq=${l.msg_seq} charRange=[0,${l.body.length}]] ${l.body}`;
+    const t = estimateTokens(piece);
+    if (cur.parts.length > 0 && cur.tokens + t > chunkTokens) flushChunk();
+    if (cur.parts.length === 0) cur.from = l.round_no;
+    cur.to = l.round_no;
+    cur.parts.push(piece);
+    cur.tokens += t;
+  }
+  flushChunk();
+
+  let mapFailures = 0;
+  const finalize = (/** @type {any} */ o) => ({
+    available: true, protocol: "exhaustive",
+    grepCalls: 0, sliceCalls: chunks.length, recallCalls: chunks.length + 1,
+    elapsedMs: Date.now() - start, accTruncated: false,
+    ...usageView(), ...o,
+  });
+  const insufficient = (/** @type {string} */ reason) => finalize({
+    status: "insufficient", reason, answer: "", answerUnbacked: true, uncertain: true,
+    nextStep: SUB_NEXT_STEP[reason] ?? SUB_NEXT_STEP.model_insufficient,
+    verifiedRefs: [], pointerRejections: [], refsDropped: 0,
+    // 诊断：穷尽式失败时最需要知道的就是「切了几块、摘了几条、几块解析失败」。
+    candidateCount: candidates.length, chunkCount: chunks.length, mapFailures,
+  });
+
+  // ── MAP：每块一次小请求，只摘候选，不判断 ─────────────────────────────────
+  /** @type {Array<{round:number,row_key:string,msg_seq:number,snippet:string}>} */
+  const candidates = [];
+  const MAX_CANDIDATES = 60;
+  for (const chunk of chunks) {
+    if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
+    const { blocks, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
+      system: RECALL_MAP_SYSTEM_PROMPT,
+      messages: [{ role: "user", content: [{ type: "text",
+        text: `问题：\n${question}\n\n本段归档原文（第 ${chunk.from}–${chunk.to} 轮）：\n${chunk.text}` }] }],
+      tools: [],
+    });
+    accUsage(callUsage);
+    const decision = extractJsonObject(textFromBlocks(blocks));
+    if (decision === null) { mapFailures += 1; continue; }
+    for (const c of Array.isArray(decision.candidates) ? decision.candidates : []) {
+      if (candidates.length >= MAX_CANDIDATES) break;
+      const rn = Number.isInteger(c?.round) ? c.round : undefined;
+      const sn = typeof c?.snippet === "string" ? c.snippet : "";
+      if (rn === undefined || sn === "") continue;
+      const line = lines.find((l) => l.round_no === rn);
+      if (line === undefined || !line.body.includes(sn)) continue; // 只收**逐字**命中原文的
+      candidates.push({ round: rn, row_key: line.row_key, msg_seq: line.msg_seq, snippet: sn });
+    }
+  }
+  if (candidates.length === 0) {
+    return insufficient(mapFailures > 0 && mapFailures === chunks.length ? "parse_failed" : "model_insufficient");
+  }
+
+  // ── REDUCE：全部候选一次判断 ──────────────────────────────────────────────
+  if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
+  const rendered = candidates.map((c, i) =>
+    `${i + 1}. [round_no=${c.round} row_key=${c.row_key} msg_seq=${c.msg_seq}] ${c.snippet}`).join("\n");
+  const { blocks, usage: reduceUsage } = await runRecallProviderCall(evaluator, deps, {
+    system: RECALL_REDUCE_SYSTEM_PROMPT,
+    messages: [{ role: "user", content: [{ type: "text",
+      text: `问题：\n${question}\n\n全部候选（已穷尽读取归档 ${chunks.length} 块，共 ${lines.length} 行）：\n${rendered}` }] }],
+    tools: [],
+  });
+  accUsage(reduceUsage);
+  const decision = extractJsonObject(textFromBlocks(blocks));
+  if (decision === null) return insufficient("parse_failed");
+  const answer = typeof decision.answer === "string" ? decision.answer : "";
+  if (answer === "") return insufficient("model_insufficient");
+  /** @type {any[]} */
+  const reject = [];
+  const allowed = [];
+  for (const ref of Array.isArray(decision.refs) ? decision.refs : []) {
+    const rn = ref && typeof ref === "object" ? ref.round : undefined;
+    if (!Number.isInteger(rn) || !candidates.some((c) => c.round === rn)) {
+      reject.push({ pointer: ref, reason: "引用了候选之外的轮（只能引用 MAP 摘出的候选）" });
+      continue;
+    }
+    allowed.push(ref);
+  }
+  const { refs: kept, rejected } = buildEvidenceForPointers(allowed, lines);
+  for (const rj of rejected) reject.push(rj);
+  if (kept.length === 0) return insufficient("model_insufficient");
+  return finalize({
+    status: "found", answer, answerUnbacked: false, uncertain: false,
+    nextStep: SUB_NEXT_STEP.found, verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
+    candidateCount: candidates.length, chunkCount: chunks.length, mapFailures,
+  });
+}
+
+export const RECALL_MAP_SYSTEM_PROMPT =
+  "你是归档扫描器。只做一件事：从给定的这一小段归档原文里，**逐字**摘出所有「可能回答该问题」的句子。"
+  + "不要判断哪条最好，不要总结，不要改写——摘录必须是原文里的连续字面。"
+  + '没有就返回 {"candidates":[]}。只输出 JSON：{"candidates":[{"round":整数,"snippet":"原文连续字面"}]}。'
+  + "宁可多摘（把像的都摘上），也不要漏；判断留给下一段。";
+
+export const RECALL_REDUCE_SYSTEM_PROMPT =
+  "你是归档判断题。给定问题与**全部候选**（已穷尽读取整个归档），选出唯一满足题目全部判据的答案。"
+  + "注意：候选里可能有多条「看起来像」的，但它们各自满足的判据不同（例如「最大」≠「最早」）；"
+  + "要按题目实际问的那个判据选。"
+  + '只输出 JSON：{"answer":"一句话","refs":[{"round":整数,"row_key":"…","msg_seq":整数,"charRange":[起,止]}]}。'
+  + "refs 只能引用候选中出现过的轮。";
+
 const SUB_NEXT_STEP = {
   found: "found 只表示引擎给出了答案（**不**表示答案正确）；answerUnbacked=false 只表示≥一条 ref 可逐字回账本，**不**表示 ref 支持该结论；引擎不做语义校验。可核对入口：recall_read({evidenceRef}) 逐字回账本、recall_read({pattern}) 检索。",
   budget_exhausted: "子循环已达工具调用 / 预算上限仍未判定充分；可缩小 fromRound/toRound，或提高 recallSubagentMaxToolCalls / recallSubagentBudgetTokens 后重试。",
@@ -892,6 +1045,9 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
   if (evaluator === undefined || evaluator === null) {
     return { available: false, reason: "recallProvider 未提供：回忆能力不可用（不是降级）" };
   }
+  // 261202-15：scanOnly 现在是**穷尽式**（MAP 全块 + REDUCE 全候选），不再是单段循环。
+  if (knobs?.scanOnly === true) return runRecallExhaustive(deps, { question, folds, knobs });
+
   // 归一化行：body 取归档正文（与缺省 pointers 路径同一口径），行身份三分量原样带。
   /** @type {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} */
   const lines = (Array.isArray(folds) ? folds : [])

@@ -93,7 +93,7 @@ async function main() {
       // 预算必须放开：缺省 budgetTokens=32000 / maxToolCalls=6，而顺序读一份 129k 的归档
       // 至少要 9 次 slice × 15k ⇒ 缺省下必然 budget_exhausted（那不是能力问题，是预算问题）。
       const ctx = { recallProvider: provider, recallTimeoutMs: timeoutMs, recallProtocol: "subagent",
-        recallSubagentBudgetTokens: 600000, recallSubagentMaxToolCalls: 40,
+        recallSubagentBudgetTokens: 1200000, recallSubagentMaxToolCalls: 60,
         ...(mode === "scan" ? { recallScanOnly: true } : {}) };
       const started = Date.now();
       let parsed = null; let error = null;
