@@ -6,7 +6,8 @@
 // 一次就能继续的 run 被判成不可恢复失败。本文件钉三件事：① 分类 ② 一次有界自恢复 ③ 账本留痕。
 //
 // 子串清单来源：**不是凭记忆编**——照抄本仓既有同源正则 `src/compact/fold-llm.js:567`
-// （`classifyFoldDegradeKind`），真机样本见 `docs/issue-469-470-fix-plan.md:165`。本文件第 ① 格
+// （`classifyFoldDegradeKind`），真机样本见 `docs/issue-469-470-fix-plan.md` §9（该档案已移出仓库，
+// 原件读 `git show 51c1937e:docs/issue-469-470-fix-plan.md`）。本文件第 ① 格
 // 之外另钉「两处清单逐字同源」这条不变量（见文件末尾）。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -34,7 +35,7 @@ const CONTEXT_WINDOW_BODIES = [
       code: "context_length_exceeded",
     },
   }),
-  // 本地 relay 真机样本（docs/issue-469-470-fix-plan.md:165 原样）。
+  // 本地 relay 真机样本（原样摘自 `docs/issue-469-470-fix-plan.md` §9，原件读 `git show 51c1937e:docs/issue-469-470-fix-plan.md`）。
   '400 message = input length `16584` is longer than configured context length `16384`',
   // 网关族 `context window` 措辞。
   JSON.stringify({ error: { message: "Input exceeds the model context window." } }),
