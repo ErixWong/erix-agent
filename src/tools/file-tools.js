@@ -63,7 +63,12 @@ export const EDIT_HIT_COUNT_CAP = 100;
 // 单次调用最多几条 edit：每条都要对原文扫一遍（未命中时是 O(文件长 × 条数)），所以要有硬顶。
 // 64 是参考 pi 的 maxEditItems（本仓没 transcript 证据说模型会一次发上百条）。
 export const EDIT_MAX_EDITS = 64;
-// 搜索上限硬顶：防爆输出（2026-09-20 基准：无上限搜索曾单次返回数千行拖慢主循环）。
+/**
+ * 命中条数硬顶（200）。**库不再自带内容搜索工具**（ADR-023：grep/rg/searchText 已退役）——
+ * 此常量作为**宿主自建搜索工具时的共享预算上限**保留，库内 0 消费者。
+ * 来历：2026-09-20 基准，无上限搜索曾单次返回数千行拖慢主循环。
+ * 它属契约值：改它等于改所有遵守该约定的宿主的输出预算 ⇒ 由 `test/docs-defaults-drift.test.js` 钉住。
+ */
 export const GREP_MAX_RESULTS_HARD_CAP = 200;
 export const FILE_READ_MAX_BYTES_DEFAULT = 262_144; // 256 KiB（原由 docs-drift-check 对账，该闸已删）
 const FILE_READ_MAX_BYTES_MIN = 1_024;

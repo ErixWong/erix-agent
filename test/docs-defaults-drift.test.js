@@ -98,3 +98,14 @@ test("recall subagent knobs defaults (issue #261202-08)", () => {
   rowCell(CN, "config.folding.context.recallProtocol", `| \`"subagent"\` |`);
   assert.match(RR, /protocol = "pointers"/); // 真值：recallOnce 缺省协议（recall-runner.js）
 });
+
+test("GREP_MAX_RESULTS_HARD_CAP stays 200 (shared cap for host-implemented search tools)", () => {
+  // 库不再自带内容搜索工具（ADR-023），但这个常量作为**宿主自建搜索工具的共享上限**保留导出
+  // ⇒ 它是契约值，不是死常量：文档两边各一句 + 源码真值，三处必须对齐（改它等于改宿主的输出预算）。
+  assert.match(EN, /`GREP_MAX_RESULTS_HARD_CAP` \(\*\*200\*\*\)/); // 契约句（EN）
+  assert.match(CN, /`GREP_MAX_RESULTS_HARD_CAP`（\*\*200\*\*）/); // 契约句（CN）
+  assert.match(
+    codeOnly(read("src/tools/file-tools.js")),
+    /export const GREP_MAX_RESULTS_HARD_CAP = 200;/,
+  ); // 真值（注释已被 codeOnly 剥掉，写进注释里的旧值骗不过这条）
+});

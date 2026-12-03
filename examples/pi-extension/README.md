@@ -109,7 +109,7 @@ pi --extension ./examples/pi-extension/erix-run.ts
 
 > ⚠ **`~` 展开只认正斜杠 `~/`（#194）**：`~` → home、`~/x` → `<home>/x`；`~\x`（反斜杠）与
 > `~x`（未知用户前缀）**原样返回、不展开**——与库内文件工具的 `expandHomePath`
-> （`src/tools/file-tools.js`，CLI 的文件工具五件套也走它）同一条口径（`~\x` 不是「Windows 风格的家目录」：
+> （`src/tools/file-tools.js`，CLI 的文件工具 readFile/tree/edit/writeFile/glob/sqlite_query 也走它）同一条口径（`~\x` 不是「Windows 风格的家目录」：
 > POSIX 下反斜杠是合法文件名字符，把它当分隔符就是给模型一条「有时能用」的陷阱）。`cwd` / `sessionDir` 传 `~\x` 会因为它不再是绝对路径而当场 `bad_params`，
 > 不再静默落进 `<home>/x`。这条同口径由 `test/examples/erix-run-core.test.js` 拿**真库函数**逐一相等钉住。
 

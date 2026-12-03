@@ -170,6 +170,8 @@ through `exec` with the `grep` / `rg` the host provides. Two new tools land in t
 - Code that branched on `classifyFileToolResult().kind === "content-metadata"` still type-checks —
   the kind stays in the union — but no built-in produces it: the retired tools'
   `{ content, metadata }` result shape and the `metadataOf` reader are both gone.
+- `GREP_MAX_RESULTS_HARD_CAP` (**200**) stays exported. The three search tools are gone, but a host
+  that ships its own grep-like tool can still use this constant as the shared hit cap (ADR-023).
 
 ## 4. `allowRead` / `allowWrite` deleted (issue #1051)
 

@@ -1244,7 +1244,8 @@ async function completeInnerNotes(notesAssembler, { progress } = {}) {
 
 /**
  * 内层工具集：复用 bin/tools.js 的同一装配函数 `createCliTools`
- * （readFile/rg/grep/tree/writeFile/exec，todo 四件套默认关，见 README）。
+ * （readFile/tree/edit/writeFile/glob/sqlite_query + exec，todo 四件套默认关，见 README）。
+ * 内容搜索工具已退役（#1050 / ADR-023）：要搜内容走 `exec` + 宿主提供的 grep/rg。
  *
  * ⚠ **本层不得对工具结果做任何截断**（issue #261 系列修复，见 README「宿主层不再截结果」）：
  * 1. 引擎已有归档语义——`outputHygiene`（ADR-015）在结果超限时把**原文**归档进 round record 的
