@@ -9,6 +9,13 @@ docs/tasks/
 # 交付报告同样是本机档案（与 docs/tasks/ 同口径）。教训（2026-10-15 三点实测）：`scripts/docs-drift-check.mjs` 的 IGNORED_DIR_CLASSES 登记判据均已删 ⇒ 新增 ignore 目录规则没有自动判据对账 ignore 规则与分类表，全靠人工记得。
 docs/delivery/
 
+# 交付/验收报告一律落本机档案 `docs/delivery/`（上面那条目录规则已覆盖它自己），仓库根目录不许再出现报告。
+# 只 ignore 根层（`/` 前缀），故 docs/ 下的跟踪文档不受影响。
+# 2026-11 那 18 份 REPORT-*/REVIEW-* 与 delivery/ 目录是这条约定生效之前提交的，已移出仓库（内容在 git 历史里）。
+/REPORT-*.md
+/REVIEW-*.md
+/delivery/
+
 # 临时工作目录（复现脚本、对照树、一次性产物，不入库；issue #337）。
 # 同 docs/delivery/ 上面那条教训：`scripts/docs-drift-check.mjs` 的 IGNORED_DIR_CLASSES 登记判据均已删，
 # 新增 ignore 目录规则没有自动判据对账 ignore 规则与分类表，全靠人工记得（还要决定它进不进扫描面）。
