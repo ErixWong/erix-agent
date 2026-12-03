@@ -314,7 +314,12 @@ lets the **first writer win** on a duplicate name (recording a `{ name, error }`
 silently overwriting), builds `executors` that call `part.executeTool(name, input, context)`, and
 returns `{ definitions, executeTool, executors, errors }` with `executeTool` built on
 `createToolRegistry` — so input validation and the `Unknown tool: <name>` text match what the library
-did before. Empty `parts` returns an empty surface (it does not throw).
+did before. Empty `parts` returns an empty surface (it does not throw). A part whose `executeTool` is
+missing or not a function contributes **no** definitions (one `errors` entry for the whole part), and
+a definition whose `name` is not a non-empty string is skipped with an entry of its own — the surface
+never shows the model a tool it cannot run. Hosts that kept the old **throwing** behavior for an
+unregistered name (`未知工具：${name}`, the CLI and REPL) get `createCliExecuteTool(surface)` from
+`bin/tools.js` and reuse it; the library surface itself still returns the `Unknown tool:` text.
 
 If you assembled tools by hand before (the CLI's `combineTools`, the REPL's `buildExecuteTool`, or
 `examples/pi-extension`'s `createInnerTools`), replace that hand-merge with one

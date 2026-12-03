@@ -72,8 +72,10 @@ import {
 } from "./skills.js";
 import {
   assembleToolSurface,
+  createCliExecuteTool,
   createCliTools,
   filterToolsByAllowlist,
+  formatToolSurfaceError,
   purgeInactiveNoteScopes,
   resolveExecCeiling,
   wrapExecuteTool,
@@ -1280,7 +1282,17 @@ async function runChatWithNotes({
     });
   }
   const toolSurface = assembleToolSurface({ parts: toolParts });
-  const combinedTools = { tools: toolSurface.definitions, executeTool: toolSurface.executeTool };
+  // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）不能没人看：
+  // 逐条 stderr 告警，不抛（装配器自已是“留痕而非静默”口径，不因一个坏 part 打死整场）。
+  for (const issue of toolSurface.errors) {
+    console.error(formatToolSurfaceError(issue));
+  }
+  const combinedTools = {
+    tools: toolSurface.definitions,
+    // issue #1060（M3 评审 F2）：CLI 的「未知工具」是**抛** `未知工具：${name}`（不是 registry 的返回
+    // 文案）——与 `createCliTools` 共用 `createCliExecuteTool` 同一份实现，不再默默改成返回字符串。
+    executeTool: createCliExecuteTool(toolSurface),
+  };
   // --tools 白名单：未知名字 stderr 警告并忽略；过滤后为空 → usageError
   let tools;
   try {

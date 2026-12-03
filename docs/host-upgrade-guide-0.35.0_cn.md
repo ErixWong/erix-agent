@@ -261,7 +261,11 @@ part。`createFileTools` 与 `createBuiltinNotesTools` 未改（本来就两种�
 再导出一份）。它逐 part 收 `definitions`，重名**先到者赢**（往 `errors` 记一条 `{ name, error }`，不静默
 覆盖），按名建 `executors` 去调 `part.executeTool(name, input, context)`，返回
 `{ definitions, executeTool, executors, errors }`，其中 `executeTool` 由 `createToolRegistry` 生成——于是输入
-校验与 `Unknown tool: <name>` 文案与库此前完全一致。空 `parts` 返回空面（不抛）。
+校验与 `Unknown tool: <name>` 文案与库此前完全一致。空 `parts` 返回空面（不抛）。`executeTool` 缺失或
+不是函数的 part **不贡献任何定义**（整份往 `errors` 记一条），`name` 不是非空字符串的定义单独跳过并
+各记一条——面上不会出现「模型看得见却跑不了」的工具。保留了「未注册名字**抛** `未知工具：${name}`」
+旧口径的宿主（CLI 与 REPL），用 `bin/tools.js` 导出的 `createCliExecuteTool(surface)` 复用那一份实现；
+库面自己仍是返回 `Unknown tool:` 文案。
 
 如果你以前手拼工具面（CLI 的 `combineTools`、repl 的 `buildExecuteTool`、或
 `examples/pi-extension` 的 `createInnerTools`），把那一段手拼换成一次 `assembleToolSurface({ parts: [...] })`。

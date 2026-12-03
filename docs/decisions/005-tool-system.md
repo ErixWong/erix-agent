@@ -111,7 +111,11 @@ form assembly uses.
 only in `assembleToolSurface({ parts })` (`src/tools/surface.js`, exported from `erix-agent/tools`
 and re-exported from `bin/tools.js`). It first-writer-wins on duplicate names (recording an
 `errors` entry rather than silently overwriting) and builds `executeTool` on `createToolRegistry`,
-so validation and the `Unknown tool:` text are uniform. **The factories remain multiple** —
+so validation and the `Unknown tool:` text are uniform. **A part that cannot execute contributes
+nothing**: a part whose `executeTool` is missing or not a function has its definitions skipped whole
+(one `errors` entry, `"part 缺少 executeTool，整份跳过"`), and a definition whose `name` is not a
+non-empty string is skipped on its own — a tool the model can see but never run is worse than an
+absent one. **The factories remain multiple** —
 `createFileTools`, `createBuiltinNotesTools`, `createBuiltinRecallTools`, `createRecallAskTool`,
 `createDelegateTool`, `buildSkillTools`, `createCliTools` — because each takes different
 constructor arguments. What was collapsed from four copies to one is the *assembly*, not the

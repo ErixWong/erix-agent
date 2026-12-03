@@ -1073,6 +1073,41 @@ function normalizeCommand(command) {
   return String(command).replaceAll(/\r\n?/gu, "\n").trim();
 }
 
+/**
+ * CLI / REPL 的「未知工具」口径：**抛** `未知工具：${name}`（issue #1060 M3 评审 F2）。
+ *
+ * 库面的 `assembleToolSurface` 把 `executeTool` 建在 `createToolRegistry` 上，未注册名字是**返回**
+ * `Unknown tool: ${name}`（不抛）；但 CLI 与 REPL 自旧手拼时代起就是**抛**——提示词、错误回显与
+ * `bin/tools.test` 一类断言都按「抛」写。装配收敛到一处后，这条口径不能默默变，于是包住装配面
+ * 的这层实现只保留一份：`createCliTools` 自己用它（外加 CLI 特有的 lastToolMetadata 记账），
+ * `bin/cli.js` 与 `bin/repl.js` 拿整张 surface 时也用它。
+ *
+ * @param {{ executors?: Record<string, Function> }} surface `assembleToolSurface` 的返回（只读 `executors`）
+ * @param {(name: string) => void} [options.onExecute] 每次真实执行**前**回调（`createCliTools` 用它记 `lastToolMetadata`）
+ * @returns {(name: string, input: object, context?: object) => Promise<unknown>}
+ */
+export function createCliExecuteTool(surface, { onExecute } = {}) {
+  return async function executeTool(name, input, context) {
+    const executor = surface?.executors?.[name];
+    if (typeof executor !== "function") {
+      throw new Error(`未知工具：${name}`);
+    }
+    if (typeof onExecute === "function") onExecute(name);
+    // ADR-016：重跑值错配风险由提示语承担；context（含 signal）原样透传。
+    return executor(input, context);
+  };
+}
+
+/**
+ * 装配留痕（重名 / part 缺 `executeTool` / 非法 `name`）的人读文案——`assembleToolSurface` 只记
+ * `errors` 不抛，宿主（CLI / REPL）自己逐条告警；文案只在这里一份，两条边不各自漂（issue #1060 N3）。
+ * @param {{ name?: string, error?: string }} issue
+ * @returns {string}
+ */
+export function formatToolSurfaceError({ name, error } = {}) {
+  return `警告：工具装配：${name ?? "(part)"}：${error ?? "未说明"}`;
+}
+
 
 /**
  * @param {object} [options]
@@ -1196,8 +1231,8 @@ export function createCliTools({
 
   // issue #1060（M3）：装配点唯一。文件工具 part（createFileTools 本身就是合法 part：
   // `{definitions, executeTool(name,input,context)}`）+ 自有 exec/todo_*/（可选 delegate）part，
-  // 一次 `assembleToolSurface`。对外 executeTool 仍在本函数里包一层：CLI 的「未知工具」是**抛**
-  // `未知工具：${name}`（与库面 registry 的「返回 `Unknown tool:`」不同口径），且要记 lastToolMetadata。
+  // 一次 `assembleToolSurface`。对外 executeTool 仍在本函数里包一层：口径见 `createCliExecuteTool`
+  // （未注册名**抛**），本处只接上 CLI 特有的 lastToolMetadata 记账。
   const ownExecutors = {
     exec: (input, context) => executeExecCommand(input, root, execCeilingMs),
   };
@@ -1230,15 +1265,10 @@ export function createCliTools({
   // 文件工具与自有工具名字天然不相交 ⇒ 先到者赢规则不触发，errors 恒空。
   const surface = assembleToolSurface({ parts: [fileTools, ownPart] });
 
-  async function executeTool(name, input, context) {
-    const executor = surface.executors[name];
-    if (typeof executor !== "function") {
-      throw new Error(`未知工具：${name}`);
-    }
-    lastToolMetadata = { name };
-    // ADR-016：重跑值错配风险由提示语承担；context（含 signal）原样透传。
-    return executor(input, context);
-  }
+  // 「未知工具」抛口径与 lastToolMetadata 记账都在这一行接上（实现只有一份，见上方 createCliExecuteTool）。
+  const executeTool = createCliExecuteTool(surface, {
+    onExecute: (name) => { lastToolMetadata = { name }; },
+  });
 
   return {
     // issue #312(b) R2：名字清单走单一来源 `cliToolDefinitions`（与提示词同源）；实现与

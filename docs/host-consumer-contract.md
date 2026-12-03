@@ -5955,7 +5955,13 @@ arguments. A host can hand this part straight to `assembleToolSurface({ parts })
 single assembly point, exported from `erix-agent/tools` and re-exported from `bin/tools.js`)
 together with any other part; that assembler dedups by name (first writer wins) and builds
 `executeTool` off `createToolRegistry`, so validation and the `Unknown tool:` text behave
-identically across the whole surface.
+identically across the whole surface. A part whose `executeTool` is missing or not a function
+contributes no definitions at all (one `errors` entry for the whole part), and a definition whose
+`name` is not a non-empty string is skipped with an entry of its own — nothing enters the surface
+that cannot execute. The library surface returns the `Unknown tool:` text; the CLI and REPL wrap it
+with `createCliExecuteTool(surface)` (`bin/tools.js`) to keep their own long-standing behavior of
+**throwing** `未知工具：${name}`, and both report `errors` entries as warnings on stderr instead of
+throwing on them.
 
 `skillsLoaderContract(label, { discoverSkills, loadSkill, buildSkillTools })` in
 `erix-agent/contract-tests` asserts the parameterised bundled root, the

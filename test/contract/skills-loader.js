@@ -66,7 +66,7 @@ export function ${toolName}() { return ${JSON.stringify(id)}; }
  *   loadSkill: (dir: string) => Promise<{ skillId: string, entrypoint: string, tools: object[] }>,
  *   buildSkillTools: (options: { home?: string, cwd?: string, skillsDir?: string, bundledDir?: string,
  *     excludeSkillIds?: string[], builtinNames?: string[] })
- *     => Promise<{ tools: object[], executeTool: Function, errors: object[] }>,
+ *     => Promise<{ definitions: object[], executeTool: Function, errors: object[] }>,
  * }} deps 待验实现
  */
 export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSkillTools }) {

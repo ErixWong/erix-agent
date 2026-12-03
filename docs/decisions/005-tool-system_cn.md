@@ -75,3 +75,36 @@ recall({ fromRound?, toRound?, pattern? }) → 被折叠轮次的原文摘录
 - 项目侧迁移工作量 = schema 格式转换 +（可选）换用 createJail。
 - 参考实现的质量边界要在文档写明："参考级，生产慎用，严肃场景请自建执行层"。
 - 未来若出现第三个消费方需要新协议（Gemini），只动第一层适配，二三层不受影响。
+
+## 修正（issue #1060）：工具 part 契约与唯一装配点
+
+本修正只改上面第二层的**形状**，三层决策本身不动。
+
+**工具 part 契约（一个形状、两个字段、位置参数调用）。** 第二层的每个工厂现在都恰好返回：
+
+```ts
+type ToolPart = {
+  definitions: ToolSchema[];
+  executeTool(name, input, context): Promise<unknown>;   // 位置参数
+};
+```
+
+一个 part 可以继续接受结构化调用，但**位置形态**必须可用——装配只用这一种形态。
+
+**装配只有一处，工厂仍然是多个。** 把若干 part 拼成可执行面只发生在
+`assembleToolSurface({ parts })`（`src/tools/surface.js`，从 `erix-agent/tools` 导出、`bin/tools.js`
+再导出一份）。重名**先到者赢**（往 `errors` 记一条而不是静默覆盖），`executeTool` 由
+`createToolRegistry` 生成，于是输入校验与 `Unknown tool:` 文案全局一致。**跑不了的 part 什么也不贡献**：
+`executeTool` 缺失或不是函数的 part，整份定义被跳过（往 `errors` 记一条
+`"part 缺少 executeTool，整份跳过"`）；`name` 不是非空字符串的定义单独跳过——一个模型看得见却永远
+跑不了的工具，比不装更糟。**工厂仍然是多个**——`createFileTools`、`createBuiltinNotesTools`、
+`createBuiltinRecallTools`、`createRecallAskTool`、`createDelegateTool`、`buildSkillTools`、
+`createCliTools`——因为构造参数各不相同。从四份收成一份的是**装配**，不是构造。旧的手拼
+（`bin/cli.js` 的 `combineTools`、`bin/repl.js` 的 `buildExecuteTool`、`examples/pi-extension` 的
+`createInnerTools`）已删除。
+
+**bin 侧的「未知工具」口径与库面不同，且被保留。** 库面 registry 对未注册名字是**返回**
+`Unknown tool: ${name}`；CLI 与 REPL 自旧手拼时代起就是**抛** `未知工具：${name}`。装配收敛后这条口径
+由 `bin/tools.js` 的 `createCliExecuteTool(surface)` 一处实现（`createCliTools`、`bin/cli.js`、
+`bin/repl.js` 共用），装配留痕的告警文案同样只有一份（`formatToolSurfaceError`），由宿主逐条写
+stderr——不抛。
