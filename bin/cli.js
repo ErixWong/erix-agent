@@ -763,13 +763,13 @@ function parseMcpArgs(args) {
 function combineTools(cliTools, skillTools, mcpProxy, notesAssembler) {
   const tools = [
     ...cliTools.tools,
-    ...skillTools.tools,
+    ...skillTools.definitions,
     ...(notesAssembler?.definitions ?? []),
   ];
   if (mcpProxy?.enabled) {
     tools.push(mcpProxy.schema);
   }
-  const skillToolNames = new Set(skillTools.tools.map((tool) => tool.name));
+  const skillToolNames = new Set(skillTools.definitions.map((tool) => tool.name));
   const notesToolNames = new Set(notesAssembler?.definitions.map((tool) => tool.name) ?? []);
   return {
     tools,

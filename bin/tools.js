@@ -1077,9 +1077,10 @@ function normalizeCommand(command) {
  * @param {boolean} [options.delegate] issue #617 P2：是否注册 `delegate`（**默认 false**）。
  *   `true` 时必须同时注入 `delegateTool`——宿主（CLI）用库的 `createDelegateTool` 装配好
  *   `runChild` 再交进来；`bin/` 不自己拼 runChild，也不 import `child_process`。
- * @param {{execute: (input: object, context?: object) => Promise<object>}} [options.delegateTool]
- *   `createDelegateTool(...)` 返回的 `{ definition, execute }`（只取 `execute`：definition 归库，
- *   名字与 schema 从 `cliToolDefinitions` 来，不在两个地方各存一份）。
+ * @param {{executeTool: (name: string, input: object, context?: object) => Promise<object>}} [options.delegateTool]
+ *   `createDelegateTool(...)` 返回的工具 part（`{ definitions, executeTool }`，issue #1060：只取
+ *   `executeTool(name, input, context)` 的位置形态：definition 归库，名字与 schema 从 `cliToolDefinitions` 来，
+ *   不在两个地方各存一份）。
  * @param {number | null} [options.execCeilingMs] exec 天花板（issue #433 T0）：装配处按 idle 算出的
  *   `execCeilingMsForIdle(...)`；`null`/未传 = 不钳（`getCommandTimeoutMs` 的默认行为）。
  */
@@ -1096,7 +1097,7 @@ export function createCliTools({
   // 开关与实现必须同侧：一面有工具名、一面没执行器（或反过来）都是「提示词跟注册面各说各话」，
   // 那是装配期错误，宁可当场抛也不要在模型视野里静默少一个工具（issue #312(b) 的同一口径）。
   if (delegateEnabled && (delegateTool === null || typeof delegateTool !== "object"
-    || typeof delegateTool.execute !== "function")) {
+    || typeof delegateTool.executeTool !== "function")) {
     throw new TypeError(
       "createCliTools({ delegate: true }) 必须注入 delegateTool（宿主先用 createDelegateTool 装配 runChild）",
     );
@@ -1207,7 +1208,7 @@ export function createCliTools({
   // 统一的 `executeTool(name, input, context)` 面，于是 chat 的 combineTools 与 repl 的
   // buildExecuteTool 都不需要为它加分支。
   if (delegateEnabled) {
-    executors.delegate = (input, context) => delegateTool.execute(input, context);
+    executors.delegate = (input, context) => delegateTool.executeTool("delegate", input, context);
   }
 
   async function executeTool(name, input, context) {

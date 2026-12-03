@@ -472,7 +472,7 @@ function clearScreen(output) {
 }
 
 function buildExecuteTool(cliTools, skillTools, mcpProxy, notesAssembler) {
-  const skillToolNames = new Set(skillTools.tools.map((tool) => tool.name));
+  const skillToolNames = new Set(skillTools.definitions.map((tool) => tool.name));
   const notesToolNames = new Set(notesAssembler?.definitions.map((tool) => tool.name) ?? []);
   return async (name, input, context) => {
     if (name === "mcp" && mcpProxy?.enabled) {
@@ -660,7 +660,7 @@ export async function runRepl(argv, io = {}) {
   if (options.tools !== undefined) {
     const allTools = [
       ...cliTools.tools,
-      ...skillTools.tools,
+      ...skillTools.definitions,
       ...(notesAssembler?.definitions ?? []),
     ];
     if (mcpProxy?.enabled) allTools.push(mcpProxy.schema);
@@ -713,7 +713,7 @@ export async function runRepl(argv, io = {}) {
   function replPromptToolSurface() {
     const all = [
       ...cliTools.tools,
-      ...skillTools.tools,
+      ...skillTools.definitions,
       ...(notesAssembler?.definitions ?? []),
     ];
     if (mcpProxy?.enabled) all.push(mcpProxy.schema);
@@ -809,11 +809,11 @@ export async function runRepl(argv, io = {}) {
       return;
     }
     if (command.command === "skills") {
-      if (skillTools.tools.length === 0) {
+      if (skillTools.definitions.length === 0) {
         writeLine(output, "当前未加载 skill 工具");
       } else {
         writeLine(output, "当前已加载 skill 工具：");
-        for (const tool of skillTools.tools) {
+        for (const tool of skillTools.definitions) {
           writeLine(output, `  - ${tool.name}`);
         }
       }
@@ -922,7 +922,7 @@ export async function runRepl(argv, io = {}) {
           : undefined,
         ({ content }) => buildCaptureStub({ content }, { noteTools: noteToolSurface(replPromptToolSurface()) }),
       );
-      const tools = [...cliTools.tools, ...skillTools.tools];
+      const tools = [...cliTools.tools, ...skillTools.definitions];
       if (mcpProxy?.enabled) {
         tools.push(mcpProxy.schema);
       }

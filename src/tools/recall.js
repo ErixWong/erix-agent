@@ -258,11 +258,15 @@ export function createBuiltinRecallTools(options = {}) {
     },
   };
 
-  async function executeTool(request) {
-    const input = (request && typeof request === "object" && !Array.isArray(request) && typeof request.name === "string")
-      ? request.input
-      : request;
-    return recallRead(input ?? {});
+  async function executeTool(firstArg, positionalInput) {
+    // issue #1060：三种入口都吃——
+    //   ① 结构化 `{name, input, context}`（契约套件 / runToolLoop）；
+    //   ② 位置 `(name, input, context)`（装配器唯一调用的形态，首参是工具名字符串）；
+    //   ③ 裸 input（既有直接传 input 对象的调用方）。
+    const structured = firstArg && typeof firstArg === "object" && !Array.isArray(firstArg) && typeof firstArg.name === "string";
+    if (structured) return recallRead(firstArg.input ?? {});
+    if (typeof firstArg === "string") return recallRead(positionalInput ?? {});
+    return recallRead(firstArg ?? {});
   }
 
   async function recallRead(/** @type {any} */ input) {

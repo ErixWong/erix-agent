@@ -143,7 +143,7 @@ test("createCliTools({ delegate: true }) 必须注入 delegateTool（开关与�
   const { tools, executeTool } = createCliTools({
     cwd: "/nonexistent-cwd",
     delegate: true,
-    delegateTool: { execute: async (input, context) => { calls.push({ input, context }); return { ok: true }; } },
+    delegateTool: { executeTool: async (name, input, context) => { calls.push({ input, context }); return { ok: true }; } },
   });
   const definition = tools.find((tool) => tool.name === "delegate");
   assert.ok(definition, "delegate 必须出现在注册面上");
@@ -395,7 +395,7 @@ test("真装配（#626 C1）：createCliDelegation 派生的子 run 在名册里
     childToolOutput: () => {},
   });
 
-  const ran = await delegation.execute({ action: "run", task: "写一个文件然后收尾" }, { runId: "parent-626" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "写一个文件然后收尾" }, { runId: "parent-626" });
   assert.equal(ran.ok, true, `前台派生应该成功：${JSON.stringify(ran)}`);
   assert.equal(ran.state, "completed");
   assert.equal(await readFile(childOnlyFile, "utf8"), "child-tail-626", "子 run 的工具真的执行了");
@@ -425,7 +425,7 @@ test("真装配（#626 C1）：createCliDelegation 派生的子 run 在名册里
   );
   const sizeBefore = statSync(record.transcriptPath).size;
 
-  const tail = await delegation.execute({ action: "tail", runId: ran.runId }, { runId: "parent-626" });
+  const tail = await delegation.executeTool("delegate", { action: "tail", runId: ran.runId }, { runId: "parent-626" });
   assert.equal(tail.ok, true, `tail 必须读得到（不是 no_transcript_path / no_transcript）：${JSON.stringify(tail)}`);
   assert.equal(tail.transcriptPath, record.transcriptPath);
   assert.equal(tail.state, "completed");

@@ -80,7 +80,7 @@ test("必修 2a：父 allowlist 把笔记滤掉 ⇒ 子提示词一个 note_* �
     toolAllowlist: "readFile,exec",
   });
 
-  const ran = await delegation.execute({ action: "run", task: "只读任务" }, { runId: "parent-746r2" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "只读任务" }, { runId: "parent-746r2" });
   assert.equal(ran.ok, true, `派生应成功：${JSON.stringify(ran)}`);
   const child = provider.requests.find((entry) => entry.role === "child");
   assert.ok(child, "子 run 必须真的被跑起来");
@@ -116,7 +116,7 @@ test("必修 2b：白名单**点名**笔记工具 ⇒ 子提示词回到 note-fi
     toolAllowlist: "readFile,exec,note_take,note_list,note_read,note_forget",
   });
 
-  const ran = await delegation.execute({ action: "run", task: "带笔记任务" }, { runId: "parent-746r2b" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "带笔记任务" }, { runId: "parent-746r2b" });
   assert.equal(ran.ok, true, `派生应成功：${JSON.stringify(ran)}`);
   const record = readRecord(join(root, "roster"), ran.runId);
   assert.equal(
@@ -173,7 +173,7 @@ test("必修 2d：子侧折叠桩不再撞 ReferenceError（noteToolSurface 必�
     childToolOutput: () => {},
     toolAllowlist: "readFile,exec",
   });
-  const ran = await delegation.execute(
+  const ran = await delegation.executeTool("delegate", 
     { action: "run", task: "短任务：回显两次再收尾" },
     { runId: "parent-746r2-fold" },
   );
