@@ -1400,6 +1400,73 @@ export function defaultSqliteAvailable() {
   return major > 22 || (major === 22 && minor >= 5);
 }
 
+// `sqlite_query` 的读/写语句分类（**纯函数**：只吃 SQL 文本，不碰 node:sqlite ⇒ 任何运行时都能直接单测）。
+// 为什么必须有：`StatementSync.columns()` 并非自 22.5 就有（22.5 的 API 里没有它），拿不到列元数据时
+// 得自己判，而**不能靠 `all()` 抛不抛**——不返回行的语句 `all()` 返回空数组且**不抛**，于是
+// `CREATE TABLE` / 普通 `INSERT` 会被渲染成「（无列）（共 0 行）」而不是 changes（`SELECT … WHERE 0`
+// 反过来会丢列名）。判法：先剥前导空白与 `--` 行注释 / `/* */` 块注释 / 单引号字符串字面量，
+// 再按**首关键字**归类：
+//   read  = SELECT / VALUES / EXPLAIN / PRAGMA（不含 `=` 赋值）/ 以 WITH 开头且主体是查询；
+//   write = INSERT / UPDATE / DELETE / REPLACE / CREATE / DROP / ALTER / VACUUM / ATTACH /
+//           DETACH / REINDEX / ANALYZE，外加首关键字不认识的一切（BEGIN / COMMIT / SAVEPOINT … 都不返回行）。
+// 已知取舍：`INSERT … RETURNING` 按首关键字算 write（回传行会丢）——该情形由运行时的 `columns()`
+// 非空覆盖：判定顺序永远是**先看 `columns()`**，只有它不可用或抛错时才走这里。
+const SQL_READ_FIRST_KEYWORDS = new Set(["SELECT", "VALUES", "EXPLAIN"]);
+const SQL_WRITE_FIRST_KEYWORDS = new Set([
+  "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER",
+  "VACUUM", "ATTACH", "DETACH", "REINDEX", "ANALYZE",
+]);
+
+// 剥注释与字符串字面量：注释会盖住首关键字（`-- x\nSELECT 1`），字符串会喂进假关键字（`'update t'`）。
+// 未闭合的块注释一路吃到末尾（和 sqlite 自己的口径一致）；`''` 是转义引号、不结束字面量。
+function stripSqlNoise(sql) {
+  return String(sql ?? "")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\*[\s\S]*/g, " ")
+    .replace(/--[^\n\r]*/g, " ")
+    .replace(/'(?:[^']|'')*'/g, " ");
+}
+
+// 扫标识符整词并跟踪括号深度：只在**顶层**（深度 0）认写关键字，这样
+// `WITH t AS (SELECT 1) DELETE FROM x` 的 DELETE 算主体，而 CTE 体内的词、以及 `UPDATED_AT`
+// 这种整词都不会被切成 `UPDATE`（标识符是**整体吃掉**的，不做子串匹配）。
+function hasTopLevelSqlWriteKeyword(text) {
+  const upper = text.toUpperCase();
+  let depth = 0;
+  let index = 0;
+  while (index < upper.length) {
+    const char = upper[index];
+    if (char === "(") { depth += 1; index += 1; continue; }
+    if (char === ")") { depth -= 1; index += 1; continue; }
+    if (char >= "A" && char <= "Z") {
+      let end = index;
+      while (end < upper.length && /[A-Z0-9_]/.test(upper[end])) end += 1;
+      if (depth === 0 && SQL_WRITE_FIRST_KEYWORDS.has(upper.slice(index, end))) return true;
+      index = end;
+      continue;
+    }
+    index += 1;
+  }
+  return false;
+}
+
+/**
+ * 分类一条 SQL 语句是否会返回行（`sqlite_query` 在拿不到 `columns()` 时的回落判据）。
+ * @param {string} sql SQL 文本（非字符串按空串处理）
+ * @returns {"read" | "write"} `"read"` = 有返回行（取行），`"write"` = 无返回行（报 changes）
+ */
+export function classifySqlStatementKind(sql) {
+  const text = stripSqlNoise(sql);
+  const first = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(text)?.[1]?.toUpperCase() ?? "";
+  // `PRAGMA user_version=1` 是赋值（不返回行），`PRAGMA user_version` 是读。
+  if (first === "PRAGMA") return text.includes("=") ? "write" : "read";
+  if (SQL_READ_FIRST_KEYWORDS.has(first)) return "read";
+  if (first === "WITH") return hasTopLevelSqlWriteKeyword(text) ? "write" : "read";
+  if (SQL_WRITE_FIRST_KEYWORDS.has(first)) return "write";
+  // 首关键字不认识（含空串）⇒ 按写渲染 changes：谎称「共 0 行」比报错贵（#219 同一口径）。
+  return "write";
+}
+
 // ---------------------------------------------------------------------------
 // 工厂
 // ---------------------------------------------------------------------------
@@ -1499,8 +1566,8 @@ function assertPredicate(predicate, label) {
  * @param {string} [options.cwd] 相对路径的解析根（默认进程 cwd；测试与宿主必须显式注入）
  * @param {(absolutePath: string) => boolean} [options.allowRead]  读边界谓词，默认恒 true；库以**绝对路径**逐条调用
  * @param {(absolutePath: string) => boolean} [options.allowWrite] 写边界谓词，默认恒 true
- * @param {object | null} [options.sqlite] `node:sqlite` 注入：`undefined`（缺省）= 按运行时探测自动注册；
- *   `null` = 显式不可用 ⇒ **不注册** sqlite_query；传对象（带 `DatabaseSync`）= 用注入的模块。
+ * @param {object | null} [options.sqlite] `node:sqlite` 注入：`undefined`（缺省）= 按运行时版本注册，
+ *   模块缺失时首次调用返回错误；`null` = 宿主**显式关闭**（不注册）；传对象（带 `DatabaseSync`）= 用注入的模块。
  * @param {"legacy" | "unified"} [options.paramErrorMode] 参数错误通道（issue #375）：
  *   `"legacy"`（默认）= 四条旧通道逐字不变；`"unified"` = 改由 `paramError` 统一出口出词。
  *   两种模式**只换文案、不换控制流**（归一的仍归一、抛的仍抛），旧通道将在下一个 major 退役。
@@ -1516,9 +1583,11 @@ export function createFileTools({
   const root = path.resolve(cwd);
   // sqlite_query 的注册决策（**装配期不碰 node:sqlite**：require/getBuiltinModule/构造 DatabaseSync
   // 会往 stderr 打 ExperimentalWarning，每次启动都打不可接受，所以只探版本、不取模块）：
-  //   sqlite === null       → 显式不可用，不注册（测试用这个钉「不可用时不挂」）；
+  //   sqlite === null       → 宿主**显式关闭** ⇒ 不注册（测试用这个钉「关掉就没有」；它是 opt-out，
+  //                            不等于「不可用」——缺省才是按运行时探测的那一条）；
   //   传入对象（注入模块）  → 视为可用（首调用时取注入对象的 DatabaseSync）；
-  //   undefined（缺省）      → 按版本探测：有 getBuiltinModule 且 Node ≥ 22.5 才注册。
+  //   undefined（缺省）      → 按版本探测：有 getBuiltinModule 且 Node ≥ 22.5 才注册；运行时没编入 SQLite
+  //                            （模块取不到）时**仍然注册**，由首次调用返回错误文本。
   const sqliteInjected = sqlite !== undefined && sqlite !== null ? sqlite : null;
   const sqliteRegistered = sqlite === null
     ? false
@@ -2017,6 +2086,17 @@ export function createFileTools({
       return `错误：glob 搜索根无效：${truncateDisplayText(String(error?.message ?? error), 200)}`;
     }
     if (!canRead(resolvedSearchRoot)) return readDenied(resolvedSearchRoot);
+    // 搜索根必须真实存在且是目录：`globSync` 对不存在的 cwd **不保证抛**（本机 Node 22.23.2 直接返 []），
+    // 于是「根路径写错了」会被渲染成「（无命中）」——而 #219 定的口径是假阴性比报错贵（模型会把
+    // 「路径写错」读成「这里没有」）。故显式探测，并入下面同一支「搜索根不可用」文案，跨运行时口径一致。
+    try {
+      if (!statSync(resolvedSearchRoot).isDirectory()) {
+        return `错误：glob 搜索根不可用（ENOTDIR）：${truncateDisplayText(displayName(resolvedSearchRoot), 200)} 不是目录`;
+      }
+    } catch (error) {
+      const code = String(error?.code ?? "ENOENT");
+      return `错误：glob 搜索根不可用（${code}）：${truncateDisplayText(String(error?.message ?? error), 200)}`;
+    }
     let matches;
     try {
       matches = globSync(pattern, { cwd: resolvedSearchRoot, exclude: excludePatterns });
@@ -2077,23 +2157,28 @@ export function createFileTools({
         const extra = info?.lastInsertRowid !== undefined ? `，lastInsertRowid=${String(info.lastInsertRowid)}` : "";
         return `执行成功：无返回行（changes=${changes}${extra}）`;
       };
-      // 读/写判定不再靠正则猜：正则会被前导注释（`-- x\nSELECT`）、字符串/注释里的
-      // RETURNING、以及 `PRAGMA user_version=1` 这类赋值骗到。node:sqlite 的
-      // StatementSync.columns() 在执行前就给出列元数据：列数 > 0 ⇒ 读（取行），
-      // 列数 = 0 ⇒ 写（run 报 changes）。旧运行时拿不到 columns() ⇒ 回落 all()，
-      // all() 抛（该语句不返回数据）按写处理，绝不把异常抛给调用方。
+      // 读/写判定顺序（工单 261202-07 F1）：**先看 `stmt.columns()`**——它在执行前就给出列元数据：
+      // 可用且非空 ⇒ 读（取行；`INSERT … RETURNING` 在这一步被认成读），可用且为空 ⇒ 写（run 报 changes）。
+      // `columns()` 不可用或抛错时（`StatementSync.columns()` 并非自 Node 22.5 就有，22.5 的 API 里没有它）
+      // 才回落纯函数 classifySqlStatementKind(sql)：**不能再靠 `all()` 抛不抛探路**——不返回行的语句
+      // `all()` 返回空数组且不抛 ⇒ CREATE TABLE / 普通 INSERT 会被渲染成「（无列）（共 0 行）」，
+      // `SELECT … WHERE 0` 反过来会丢列名。异常仍不外抛（外层 catch 转错误文本）。
       let rows;
       let columns;
       if (typeof stmt.columns === "function") {
-        columns = stmt.columns().map((column) => String(column?.name ?? ""));
+        try {
+          columns = stmt.columns().map((column) => String(column?.name ?? ""));
+        } catch {
+          columns = undefined; // 个别语句/运行时的 columns() 会抛 ⇒ 同样交给纯函数分类
+        }
+      }
+      if (columns !== undefined) {
         if (columns.length === 0) return renderWrite(stmt.run());
         rows = stmt.all();
+      } else if (classifySqlStatementKind(sql) === "write") {
+        return renderWrite(stmt.run());
       } else {
-        try {
-          rows = stmt.all();
-        } catch {
-          return renderWrite(stmt.run());
-        }
+        rows = stmt.all();
         columns = rows[0] !== undefined ? Object.keys(rows[0]) : [];
       }
       const shown = rows.slice(0, SQLITE_MAX_ROWS);

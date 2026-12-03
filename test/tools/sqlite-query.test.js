@@ -1,8 +1,8 @@
 // src/tools/file-tools.js 里 `sqlite_query` 工具的实现侧测试（工单 261202-07 / M3）。
 // 判据（对应工单）：
 //   ① 建表 + 插入 + 查询一条完整用例（真 node:sqlite，走临时文件，测毕清理）；
-//   ② `sqlite: null` ⇒ definitions 里没有 sqlite_query（钉「不可用时不挂」——本机可导入，
-//      「不可用」分支只能靠注入触发）；
+//   ② `sqlite: null` ⇒ definitions 里没有 sqlite_query：`null` 是**宿主显式关闭**（opt-out ⇒ 不注册），
+//      它**不等于「不可用」**——缺省才是「按运行时版本注册、模块缺失时首次调用返回错误」（见注入用例）；
 //   外加：注入坏模块（无 DatabaseSync）⇒ 首调用返回「本运行时没有 node:sqlite」文本、不抛；
 //        行数上限 200 截断提示；SQL 报错返回「错误：…」文本而非抛；写边界拒绝；可写 ⇒ 不入只读集。
 // 零 npm 依赖、纯 node:sqlite；不读写真实 ~/.erix。
@@ -13,18 +13,32 @@ import { join } from "node:path";
 import { existsSync } from "node:fs";
 
 import { makeTmp } from "../helpers/tmp.js";
-import { createFileTools, SQLITE_MAX_ROWS, SQLITE_QUERY_DEFINITION } from "../../src/tools/file-tools.js";
+import { createFileTools, SQLITE_MAX_ROWS, SQLITE_QUERY_DEFINITION, classifySqlStatementKind } from "../../src/tools/file-tools.js";
 import { READONLY_INTERCEPT_TOOLS } from "../../src/loop/run-snapshot-executor.js";
 
-function nodeHasSqlite() {
+// 条件一：版本门槛（node:sqlite 自 22.5.0 起才存在，与实现的 defaultSqliteAvailable 同一口径）。
+function nodeSqliteVersionOk() {
   if (typeof process.getBuiltinModule !== "function") return false;
   const [major, minor] = String(process.versions.node).split(".").map((p) => Number.parseInt(p, 10));
   return major > 22 || (major === 22 && minor >= 5);
 }
 
-// 真 node:sqlite 用例的跳过开关：Node 22.0–22.4 无 node:sqlite（且实现那时不注册），
-// 直接跑会无条件失败，故为假就 skip，不让低版本运行时出现假红。
-const needsSqliteSkip = nodeHasSqlite() ? false : "运行时 Node < 22.5（或无 getBuiltinModule）无 node:sqlite，跳过真库用例";
+// 条件二：模块**真的可用**——不能只看版本：运行时可能没把 SQLite 编进去（工单 B2 明确支持这种
+// 情形），那时版本够但模块取不到、真库用例照样会失败 ⇒ 这里实际探测一次（在测试里触发
+// ExperimentalWarning 可以接受：探测本身就是目的，需要避警告的是装配期）。
+function nodeHasSqlite() {
+  if (!nodeSqliteVersionOk()) return false; // 两个条件**都**保留
+  try {
+    const mod = process.getBuiltinModule("node:sqlite");
+    return typeof mod?.DatabaseSync === "function";
+  } catch {
+    return false;
+  }
+}
+
+// 真 node:sqlite 用例的跳过开关：版本不够、或版本够但没编入 SQLite ⇒ skip（否则是假红而非真失败）。
+const needsSqliteSkip = nodeHasSqlite() ? false
+  : "运行时无可用 node:sqlite（Node < 22.5 / 无 getBuiltinModule / 未编入 SQLite），跳过真库用例";
 
 async function withDirectory(callback) {
   const directory = await makeTmp("erix-sqlite-");
@@ -40,14 +54,14 @@ test("sqlite_query 是可写工具：不在 READONLY_INTERCEPT_TOOLS 里", () =>
     "sqlite_query 能 CREATE/INSERT，绝不能进只读放行集");
 });
 
-test("缺省（运行时可导入）⇒ definitions 里有 sqlite_query", async () => {
+test("缺省 ⇒ 按版本门槛注册（与模块能否取到无关；模块缺失只是首调用返错误）", async () => {
   await withDirectory(async (cwd) => {
     const tools = createFileTools({ cwd });
     const names = tools.definitions.map((d) => d.name);
-    if (nodeHasSqlite()) {
-      assert.ok(names.includes("sqlite_query"), "22.5+ 默认探测应注册 sqlite_query");
+    if (nodeSqliteVersionOk()) {
+      assert.ok(names.includes("sqlite_query"), "22.5+ 应按版本注册 sqlite_query（即使没编入 SQLite 也要注册）");
     } else {
-      assert.ok(!names.includes("sqlite_query"), "低版本默认探测不该注册 sqlite_query");
+      assert.ok(!names.includes("sqlite_query"), "低于 22.5 无 node:sqlite ⇒ 默认不该注册");
     }
     // 定义对象本身的形状。
     assert.equal(SQLITE_QUERY_DEFINITION.name, "sqlite_query");
@@ -166,5 +180,99 @@ test("写边界拒绝：allowWrite=false 时 sqlite_query 返回拒绝文本、�
     const out = String(await tools.executeTool("sqlite_query", { path: "ro.db", sql: "CREATE TABLE t(a)" }));
     assert.match(out, /写入被宿主边界拒绝/u, `应给写边界拒绝文本，实得 ${out.slice(0, 40)}`);
     assert.equal(existsSync(join(cwd, "ro.db")), false, "被拒时不应创建文件");
+  });
+});
+
+// --- F1（工单 261202-07）：读/写分类**纯函数**的直接单测 --------------------------------------
+// 不碰 node:sqlite ⇒ 不依赖 `columns()` 是否存在、不看版本，任何运行时都会真跑（不是 skip）。
+// 钉的是「剥注释 + 首关键字」规则本身；`columns()` 优先于这里的规则由后面两条回落用例钉。
+test("classifySqlStatementKind：10 条钉死（前导注释 / PRAGMA 赋值 / WITH 主体 / RETURNING）", () => {
+  const cases = [
+    ["-- 注释\nSELECT 1", "read"],
+    ["/* c */ SELECT 1", "read"],
+    ["PRAGMA user_version", "read"],
+    ["PRAGMA user_version=1", "write"],
+    ["WITH t AS (SELECT 1) SELECT * FROM t", "read"],
+    ["WITH t AS (SELECT 1) DELETE FROM x", "write"],
+    ["INSERT INTO t VALUES (1)", "write"],
+    ["INSERT INTO t VALUES (1) RETURNING a", "write"],
+    ["UPDATE t SET a=1", "write"],
+    ["CREATE TABLE t(a)", "write"],
+  ];
+  for (const [sql, want] of cases) {
+    assert.equal(classifySqlStatementKind(sql), want, `「${sql}」应判成 ${want}`);
+  }
+});
+
+// 假 sqlite 模块：只造 sqlite_query 用到的三个方法，并**如实复刻旧运行时的坑**——不返回行的语句
+// `all()` 返回 [] 且**不抛**（这正是「裸 all() 探路」把 CREATE/INSERT 说成「共 0 行」的根因）。
+// `withColumns: false` ⇒ 语句没有 `columns()`，等价「有 node:sqlite 但还没有列元数据」那一档。
+const FAKE_SQL = {
+  "CREATE TABLE t(a)": { cols: [], rows: [], info: { changes: 0, lastInsertRowid: 0 } },
+  "INSERT INTO t VALUES (1)": { cols: [], rows: [], info: { changes: 1, lastInsertRowid: 9 } },
+  "UPDATE t SET a=1": { cols: [], rows: [], info: { changes: 1, lastInsertRowid: 0 } },
+  "SELECT a FROM t": { cols: ["a"], rows: [{ a: 7 }], info: { changes: 0 } },
+  "INSERT INTO t VALUES (1) RETURNING a": { cols: ["a"], rows: [{ a: 42 }], info: { changes: 1, lastInsertRowid: 9 } },
+};
+
+function fakeSqliteModule({ withColumns }) {
+  class FakeStatement {
+    constructor(sql) { this.spec = FAKE_SQL[sql]; }
+    all() { return this.spec.rows.map((row) => ({ ...row })); }
+    run() { return { ...this.spec.info }; }
+  }
+  if (withColumns) {
+    FakeStatement.prototype.columns = function columns() {
+      return this.spec.cols.map((name) => ({ name }));
+    };
+  }
+  class FakeDatabase {
+    constructor(file) { this.file = file; }
+    prepare(sql) {
+      if (!FAKE_SQL[sql]) throw new Error(`fake 模块不认识这条 SQL：${sql}`);
+      return new FakeStatement(sql);
+    }
+    close() {}
+  }
+  return { DatabaseSync: FakeDatabase };
+}
+
+test("F1 回落：没有 columns() 的运行时上写语句报 changes，而不是「（无列）（共 0 行）」", async () => {
+  await withDirectory(async (cwd) => {
+    const tools = createFileTools({ cwd, sqlite: fakeSqliteModule({ withColumns: false }) });
+    for (const [sql, expect] of [
+      ["CREATE TABLE t(a)", "changes=0"],
+      ["INSERT INTO t VALUES (1)", "changes=1"],
+      ["UPDATE t SET a=1", "changes=1"],
+    ]) {
+      const out = String(await tools.executeTool("sqlite_query", { path: "f.db", sql }));
+      assert.match(out, /执行成功：无返回行/u, `${sql} 应走写分支，实得 ${out}`);
+      assert.ok(out.includes(expect), `${sql} 应报 ${expect}，实得 ${out}`);
+      assert.ok(!out.includes("（无列）") && !out.includes("共 0 行"),
+        `不该再出现裸 all() 探路的假阴性渲染，实得 ${out}`);
+    }
+    // 读语句在同一个假模块上仍然取行：回落不能顺手把读也判成写。
+    const sel = String(await tools.executeTool("sqlite_query", { path: "f.db", sql: "SELECT a FROM t" }));
+    assert.match(sel, /"a"/u, `读语句应渲染列名，实得 ${sel}`);
+    assert.match(sel, /\b7\b/u, `读语句应渲染行值，实得 ${sel}`);
+    // 已知取舍：没有 columns() 时 `INSERT … RETURNING` 按首关键字算 write（回传行会丢），
+    // 拿得回来靠的是 columns() 非空——见下一条。
+    const ret = String(await tools.executeTool("sqlite_query", {
+      path: "f.db", sql: "INSERT INTO t VALUES (1) RETURNING a",
+    }));
+    assert.match(ret, /changes=1/u, `无 columns() 时 RETURNING 走写分支，实得 ${ret}`);
+    assert.ok(!ret.includes("42"), `此时回传行拿不到（改由 columns() 覆盖），实得 ${ret}`);
+  });
+});
+
+test("F1 判定顺序：columns() 优先于纯函数（非空 ⇒ 读，哪怕首关键字是 INSERT）", async () => {
+  await withDirectory(async (cwd) => {
+    const tools = createFileTools({ cwd, sqlite: fakeSqliteModule({ withColumns: true }) });
+    const out = String(await tools.executeTool("sqlite_query", {
+      path: "g.db", sql: "INSERT INTO t VALUES (1) RETURNING a",
+    }));
+    assert.match(out, /"a"/u, `columns() 非空应走取行分支，实得 ${out}`);
+    assert.match(out, /\b42\b/u, `应渲染 RETURNING 回传的行，实得 ${out}`);
+    assert.ok(!out.includes("changes="), `不该落到写分支，实得 ${out}`);
   });
 });

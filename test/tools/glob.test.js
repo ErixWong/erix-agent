@@ -273,8 +273,19 @@ test("S2 path 非字符串返错误文本（不抛）；字符串坏根不抛且
     assert.ok(objPath.startsWith("错误：") && objPath.includes("path 必须是字符串"),
       `对象 path 应返错误文本，实得 ${objPath.slice(0, 50)}`);
     // 字符串但指向不存在的目录：不抛，也不能误报成 pattern 无效（旧 catch 会一划到 pattern）。
+    // 字符串但指向不存在的目录：不抛、不能误报 pattern 无效，也**不能**被渲染成「（无命中）」——
+    // 路径写错必须是搜索根类报错（#219：假阴性比报错贵，模型会把「根不存在」读成「这里没有文件」）。
     const missingRoot = String(await tools.executeTool("glob", { pattern: "*.js", path: "no/such/dir" }));
+    assert.match(missingRoot, /^错误：glob 搜索根不可用（(?:ENOENT|ENOTDIR|EACCES|EPERM)）/u,
+      `必须命中实现里的「搜索根不可用」那一支，实得 ${missingRoot.slice(0, 60)}`);
     assert.ok(!missingRoot.startsWith("错误：glob pattern 无效"),
-      `不存在的目录不该被归为 pattern 无效，实得 ${missingRoot.slice(0, 60)}`);
+      `不存在的目录不得被归为 pattern 无效，实得 ${missingRoot.slice(0, 60)}`);
+    assert.ok(!missingRoot.includes("（无命中）"),
+      `不存在的目录不得伪装成「无命中」，实得 ${missingRoot.slice(0, 60)}`);
+    // 同一支的另一半：根是**文件**而不是目录 ⇒ ENOTDIR，同样不是「无命中」。
+    await writeFile(join(cwd, "afile.js"), "// x", "utf8");
+    const fileRoot = String(await tools.executeTool("glob", { pattern: "*.js", path: "afile.js" }));
+    assert.match(fileRoot, /^错误：glob 搜索根不可用（ENOTDIR）/u,
+      `文件当搜索根应给 ENOTDIR，实得 ${fileRoot.slice(0, 60)}`);
   });
 });
