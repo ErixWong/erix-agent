@@ -787,6 +787,39 @@ function isBackgroundCommand(command) {
   return command.trim().endsWith("&");
 }
 
+// 命令未找到（exit 127 / “command not found”）的安装建议表（按命令名）。
+// 只影响结果尾部一行提示，不改退出码、不改结果主体。未入表的命令走通用措辞。
+const EXEC_INSTALL_HINTS = {
+  grep: "debian: apt-get install grep / alpine: apk add busybox-extras",
+  rg: "debian: apt-get install ripgrep / alpine: apk add ripgrep",
+  find: "debian: apt-get install findutils / alpine: apk add findutils",
+  sed: "debian: apt-get install sed / alpine: apk add busybox",
+  awk: "debian: apt-get install mawk / alpine: apk add busybox",
+  sqlite3: "debian: apt-get install sqlite3 / alpine: apk add sqlite",
+};
+
+/** 取命令里的程序名（第一个空白分隔的 token 的 basename），用于安装建议。 */
+function firstCommandName(command) {
+  const first = String(command).trim().split(/\s+/u)[0] ?? "";
+  return first.split("/").pop();
+}
+
+/**
+ * 命令未找到时的尾部提示：命中 exit 127 或 stderr 里的 “command not found”/“: not found”。
+ * 命中已知命令名给具体安装建议，否则给通用措辞；两都附「或由宿主提供该命令」。不命返回空串。
+ */
+function execCommandNotFoundHint({ code, stderr, command }) {
+  const stderrText = String(stderr ?? "");
+  const looksNotFound = code === 127 || /command not found|: not found/u.test(stderrText);
+  if (!looksNotFound) return "";
+  const name = firstCommandName(command);
+  const install = EXEC_INSTALL_HINTS[name];
+  const prefix = install
+    ? `命令 \`${name}\` 未找到（可能未安装）。安装建议（${name}）：${install}`
+    : `命令 \`${name}\` 未找到（exit 127 / not found）。请确认已安装该命令`;
+  return `\n提示：${prefix}；或由宿主提供该命令。`;
+}
+
 function executeExecCommand(input, cwd, execCeilingMs) {
   const command = input?.command;
   if (typeof command !== "string") {
@@ -822,12 +855,15 @@ function executeExecCommand(input, cwd, execCeilingMs) {
         }
 
         const output = [stdout, stderr].filter(Boolean).join("");
+        // 命令未找到（exit 127 / stderr 命中 not found）只往尾部追加一行安装建议，
+        // 不改结果主体、不改退出码语义（只加提示）。
+        const notFoundHint = execCommandNotFoundHint({ code: error?.code, stderr, command });
         if (output) {
-          resolve(output);
+          resolve(output + notFoundHint);
           return;
         }
         if (error) {
-          resolve(`exit ${error.code ?? "未知"}（命令失败）`);
+          resolve(`exit ${error.code ?? "未知"}（命令失败）` + notFoundHint);
           return;
         }
         resolve("exit 0（无输出）");
@@ -944,7 +980,9 @@ export function summarizeToolResult(name, result) {
     ? headTailTruncate(
       text,
       limit,
-      (omitted, total) => `中间省略 ${omitted} 字符，共 ${total} 字符`,
+      // 保留“中间省略 N 字符，共 M 字符”原子串（既有断言依赖），额外给一条可执行的续读写法：
+      // 本截断按字符头尾保留、中段丢弃，要看中段就重跑并限行。
+      (omitted, total) => `中间省略 ${omitted} 字符，共 ${total} 字符（被省略的是中段，头尾已保留）；` + "要看中段请重跑原命令并限行，例如末尾接 `| sed -n 'A,Bp'` 或 `| tail -n +N`",
     )
     : truncateDisplayText(text, limit);
 }
