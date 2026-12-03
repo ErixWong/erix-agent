@@ -48,6 +48,10 @@
 - Validation follows touwaka validateSkillDefinition: schema_version, non-empty skill.id,
   tools array, unique name, entrypoint relative path must not escape the skill root
 - A tool name conflicting with a built-in tool (readFile/rg/tree) → report an error and skip that skill (do not silently overwrite)
+  **Amended (2026-12-03, issues #1050/#1051): the built-in name set used for that conflict check is the
+  current surface — `readFile` / `tree` / `edit` / `writeFile` / `glob` / `sqlite_query` / `exec` /
+  `todo_*`. `rg` / `searchText` no longer exist. The rule itself is unchanged: a colliding name is
+  reported and the skill is skipped, built-in wins.**
 
 ### Layer three: Execution and security
 

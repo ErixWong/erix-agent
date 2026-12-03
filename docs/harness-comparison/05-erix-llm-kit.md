@@ -155,8 +155,10 @@ provider 与代码 schema 合并是**求交而非覆盖**：`maxLength` 取更�
 
 **工具数量与 token 预算：未找到显式预算。** 代码里没有任何「工具 schema 占多少 token」的计量或上限；只有
 ADR-007 引用的外部经验「19 个精确工具优于 46 个」作为方向（docs/decisions/007-memory-architecture.md:76）。
-实测量级：CLI 内置 5 个（readFile/rg/tree/writeFile/exec，bin/tools.js:147-215）+ notes skill 4 个
-（skills/notes/skill.mjs:768-830）+ 可选 1 个 MCP 代理 + 引擎 1 个 recall ≈ **10-11 个**。
+实测量级：CLI 内置 **10–11 个**（`readFile`/`tree`/`edit`/`writeFile`/`glob` + `sqlite_query`（Node ≥ 22.5
+条件注册）+ `exec` + `todo_add`/`todo_list`/`todo_done`/`todo_clear`，bin/tools.js 的 `cliToolDefinitions`）
++ notes skill 4 个
+（skills/notes/skill.mjs:768-830）+ 可选 1 个 MCP 代理 + 引擎 1 个 recall ≈ **16-17 个**。
 
 **MCP 集成：单一代理工具 + 命名空间 ID。** 无论配了多少 server，模型只多看到**一个** `mcp` 工具，action 为
 `list|search|call|status`；`search` 是元数据检索（匹配 server/工具名/描述并回传完整 inputSchema），
