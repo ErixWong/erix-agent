@@ -454,3 +454,196 @@ test("fix-261201-03-判据1c 没有账本行 + 窗口小于固定开销 ⇒ 仍�
   });
   assert.equal(recall.state.calls, 0, "固定开销本身就超窗口时，即使没有账本行也不许发请求");
 });
+
+// ═══ fix-261203（PR #1052 复审①④）：宿主旋钮**真的接线** + **缺省路径**覆盖 ═════════
+//
+// 复审①：契约 EN/CN 写了四个子代理宿主键（`recallProtocol` + 三个预算旋钮），但 orchestrator
+// 只透传了 `recallProvider` / `recallTimeoutMs` / `recallContextWindowTokens` ⇒ 宿主按文档配的全不生效。
+// 下面每一格都是**行为级**断言（旋钮值从配置面一路走到子循环里可见），不是「键存在」断言：
+// 删掉 orchestrator 里对应的接线行 ⇒ context 里没这个键 ⇒ 退默认值 ⇒ 断言红。
+//
+// 复审④：此前**没有任何测试跑过「省略 recallProtocol」的真实缺省路径**（子循环测试总显式传
+// `"subagent"`，旧路径测试总显式传 `"pointers"`）。缺省那格现在是端到端的。
+
+/** 一条带可 grep 标记的小账本。 */
+function makeMarkedRows(/** @type {number} */ pad = 0) {
+  return [{
+    kind: "round",
+    round: 1,
+    roundKey: "wiring:round:1",
+    messages: [{ role: "user", content: `第1轮原文 MARK1 折叠前落盘的内容${"巨".repeat(pad)}` }],
+  }];
+}
+
+const grepUse = (/** @type {string} */ pattern) => [
+  { type: "tool_use", id: "g1", name: "grep", input: { pattern } },
+];
+const sliceUse = (/** @type {number} */ from, /** @type {number} */ to) => [
+  { type: "tool_use", id: "s1", name: "slice", input: { fromRound: from, toRound: to } },
+];
+
+/**
+ * 子循环脚本化 recall provider：按 turns（数组或函数）逐次返回块，**永不发网络**。
+ * @param {{ turns: any[] | ((i:number, req:any)=>any), usage?: any }} opts `usage:null` ⇒ 不回报用量
+ */
+function makeScriptRecallProvider(opts) {
+  /** @type {{ calls:number, requests:any[] }} */
+  const state = { calls: 0, requests: [] };
+  let i = 0;
+  const usage = opts.usage === null ? undefined : (opts.usage ?? { input_tokens: 5, output_tokens: 2 });
+  const provider = (/** @type {any} */ request) => {
+    state.calls += 1;
+    state.requests.push(request);
+    const spec = typeof opts.turns === "function" ? opts.turns(i, request) : opts.turns[i];
+    i += 1;
+    const blocks = typeof spec === "string"
+      ? [{ type: "text", text: spec }]
+      : (Array.isArray(spec) ? spec : [{ type: "text", text: JSON.stringify(spec ?? {}) }]);
+    return Promise.resolve({ content: blocks, ...(usage === undefined ? {} : { usage }) });
+  };
+  return { provider, state };
+}
+
+/**
+ * 经 orchestrator 装配跑一次 `recall_ask`，**不注入任何 recall* 键**（宿主只给 config）。
+ * @returns {Promise<{ env: any, ctx: any, toolResults: string[] }>}
+ */
+async function runAskViaOrchestrator(/** @type {any} */ o) {
+  const { definitions, executeTool: recallAskExecute } = createRecallAskTool({
+    readLedgerRows: () => o.rows,
+  });
+  const main = makeModelProvider({ question: o.question ?? "MARK1 是什么", fromRound: 1, toRound: 1 });
+  /** @type {string[]} */ const toolResults = [];
+  /** @type {any} */ let seenContext = null;
+  const executeTool = async (/** @type {any} */ opts) => {
+    if (opts?.name !== "recall_ask") return "ok";
+    seenContext = opts.context;
+    const out = await recallAskExecute(opts); // 注意：**不碰 recallProtocol**，吃的就是引擎注入的 context
+    toolResults.push(out);
+    return out;
+  };
+  await runToolLoop({
+    provider: main.provider,
+    tools: definitions,
+    executeTool,
+    capabilities: { ports: { recallProvider: o.provider } },
+    config: { folding: { context: o.context ?? {} }, run: { maxRounds: 4 } },
+  });
+  assert.equal(toolResults.length, 1, "recall_ask 必须被调用一次");
+  return { env: JSON.parse(toolResults[0]), ctx: seenContext, toolResults };
+}
+
+// —— 复审④：缺省路径（不传 recallProtocol）端到端走 subagent ——
+test("#1052-④ 缺省路径：不传 recallProtocol ⇒ 走子代理循环（信封有 grepCalls，无 pointers）", async () => {
+  let capturedRef = null;
+  const { provider, state } = makeScriptRecallProvider({
+    turns: (/** @type {number} */ i, /** @type {any} */ req) => {
+      if (i === 0) return grepUse("^[\\s\\S]*$"); // 命中整行 ⇒ 命中片段 = 整行
+      const text = JSON.stringify(req.messages ?? []);
+      const m = /round_no=1 row_key=([^ ]+) msg_seq=(\d+) charRange=\[(\d+),(\d+)\]/u.exec(text);
+      if (m === null) return { answer: "没看到命中行", refs: [], sufficient: false };
+      capturedRef = {
+        round: 1, row_key: m[1], msg_seq: Number(m[2]), charRange: [Number(m[3]), Number(m[4])],
+      };
+      return { answer: "MARK1 在第一轮", refs: [capturedRef] };
+    },
+  });
+  const { env } = await runAskViaOrchestrator({ rows: makeMarkedRows(), provider });
+
+  assert.ok(capturedRef, "子循环必须把 grep 命中的行身份回喂给下一轮");
+  assert.equal(env.status, "found", `缺省路径要能真的拿到答案：${env.status} / ${env.reason ?? ""}`);
+  assert.ok("grepCalls" in env, `子代理信封必须有 grepCalls：${Object.keys(env).join(",")}`);
+  assert.equal(env.grepCalls, 1);
+  assert.ok(!("pointers" in env), `缺省不再是旧 pointers 信封（不该有 pointers 键）：${Object.keys(env).join(",")}`);
+  assert.equal(env.evidenceCount, 1, `ref 应在原文上验过：${JSON.stringify(env.pointerRejections)}`);
+  // 子循环特征：每次请求都带 grep/slice 两个工具声明（旧单发路径不带工具）。
+  const toolNames = (state.requests[0].tools ?? []).map((/** @type {any} */ t) => t.name).sort();
+  assert.deepEqual(toolNames, ["grep", "slice"], `缺省必须带子循环工具：${JSON.stringify(toolNames)}`);
+});
+
+// —— 复审①：`recallProtocol` 接线（宿主能真的切回旧单发）——
+test("#1052-① recallProtocol 接线：宿主配 \"pointers\" ⇒ 真的走旧单发信封", async () => {
+  const recall = makeRecallProvider({ answer: "OLD_SINGLE" });
+  const { env, ctx } = await runAskViaOrchestrator({
+    rows: makeMarkedRows(), provider: recall.provider, context: { recallProtocol: "pointers" },
+  });
+  assert.equal(ctx?.recallProtocol, "pointers", "context 里必须看到宿主给的 recallProtocol");
+  assert.ok("pointers" in env, `旧单发信封必须有 pointers 键：${Object.keys(env).join(",")}`);
+  assert.ok(!("grepCalls" in env), `旧单发信封不该有子循环字段：${Object.keys(env).join(",")}`);
+  assert.equal(env.status, "found");
+});
+
+// —— 复审①：三个预算旋钮接线 ——
+test("#1052-① recallSubagentMaxToolCalls 接线：额度 1 ⇒ 只能执行 1 次工具", async () => {
+  const { provider } = makeScriptRecallProvider({
+    turns: (/** @type {number} */ i) => (i > 10 ? { answer: "stop", refs: [], sufficient: false } : grepUse("MARK1")),
+  });
+  const { env, ctx } = await runAskViaOrchestrator({
+    rows: makeMarkedRows(), provider, context: { recallSubagentMaxToolCalls: 1 },
+  });
+  assert.equal(ctx?.recallSubagentMaxToolCalls, 1, "context 里必须看到宿主给的额度");
+  assert.equal(env.status, "insufficient");
+  assert.equal(env.reason, "budget_exhausted");
+  assert.equal(env.grepCalls, 1, `额度 1 就只能执行 1 次工具（没接线会是默认的 6）：${env.grepCalls}`);
+});
+
+test("#1052-① recallSubagentBudgetTokens 接线：预算 5 ⇒ 第一次调用后就收账", async () => {
+  const { provider } = makeScriptRecallProvider({
+    usage: { input_tokens: 5, output_tokens: 2 },
+    turns: (/** @type {number} */ i) => (i > 10 ? { answer: "stop", refs: [], sufficient: false } : grepUse("MARK1")),
+  });
+  const { env, ctx } = await runAskViaOrchestrator({
+    rows: makeMarkedRows(), provider, context: { recallSubagentBudgetTokens: 5 },
+  });
+  assert.equal(ctx?.recallSubagentBudgetTokens, 5, "context 里必须看到宿主给的预算");
+  assert.equal(env.reason, "budget_exhausted");
+  assert.equal(env.grepCalls, 1, `累计输入到达预算后不得再调（没接线会一路调到工具额度 6）：${env.grepCalls}`);
+});
+
+test("#1052-① recallSliceTokens 接线：小额度 ⇒ slice 真的被夹断并在结果里标出", async () => {
+  const { provider, state } = makeScriptRecallProvider({
+    turns: [
+      grepUse("不存在的东西_ZZZ"), // 先试一次 grep（没命中）
+      sliceUse(1, 1),             // 退到 slice：读一个 800 字的长行
+      { answer: "够少了", refs: [], sufficient: false },
+    ],
+  });
+  const { env, ctx } = await runAskViaOrchestrator({
+    rows: makeMarkedRows(800), provider, context: { recallSliceTokens: 5 },
+  });
+  assert.equal(ctx?.recallSliceTokens, 5, "context 里必须看到宿主给的 sliceTokens");
+  assert.equal(env.sliceCalls, 1, `slice 必须真的执行：${env.sliceCalls}`);
+  const third = JSON.stringify(state.requests[2]?.messages ?? []);
+  assert.ok(
+    third.includes("已截到 sliceTokens"),
+    `宿主的小 sliceTokens 必须真的夹断 slice（没接线会是默认 15000，不夹断）：${third.slice(0, 300)}`,
+  );
+});
+
+// —— 复审①：装配期校值与名单（三个正整数旋钮点名；recallProtocol 是字符串模式选择器；scanOnly 不开口子）——
+test("#1052-① 校值与名单：子代理旋钮走正整数族，recallProtocol 不按整数校，recallScanOnly 不进宿主名单", () => {
+  for (const key of ["recallSubagentMaxToolCalls", "recallSubagentBudgetTokens", "recallSliceTokens"]) {
+    const bad = validateContextRecallKnobs({ [key]: 0 });
+    assert.equal(bad.length, 1, `${key}=0 必须报错点名`);
+    assert.match(bad[0], new RegExp(`${key} must be a positive integer`));
+    assert.ok(CONTEXT_OPTION_NAMES.includes(key), `${key} 必须在 context 白名单里`);
+  }
+  assert.deepEqual(validateContextRecallKnobs({ recallProtocol: "pointers" }), [],
+    "recallProtocol 是字符串模式选择器，不得被正整数校值误拦");
+  assert.ok(CONTEXT_OPTION_NAMES.includes("recallProtocol"), "recallProtocol 必须在白名单里（否则宿主配它会被当未知键抛）");
+  assert.ok(!CONTEXT_OPTION_NAMES.includes("recallScanOnly"),
+    "recallScanOnly 是实验测量开关：不许接进宿主配置面（名单里有它 = 口子开了）");
+});
+
+test("#1052-① 校值端到端：config.folding.context.recallSubagentMaxToolCalls=0 ⇒ 装配期抛并点名", async () => {
+  await assert.rejects(
+    () => runWithInvalidContext({ recallSubagentMaxToolCalls: 0 }),
+    (/** @type {any} */ err) => {
+      assert(String(err.message).includes("recallSubagentMaxToolCalls"),
+        `报错必须点名，实得：${err.message}`);
+      return true;
+    },
+  );
+  await assert.doesNotReject(() => runWithInvalidContext({ recallProtocol: "pointers" }),
+    "合法的字符串模式选择器不得被装配期拦下");
+});

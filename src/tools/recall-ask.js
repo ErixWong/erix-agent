@@ -1,5 +1,8 @@
 // @ts-check
-// issue #896 §3-C（PR #969 复审①）：让**模型**能发起的单发回忆检索工具 `recall_ask`。
+// issue #896 §3-C（PR #969 复审①）：让**模型**能发起的回忆检索工具 `recall_ask`。
+// 协议现状（#261202-16 翻缺省）：**缺省是子代理子循环**（grep 主路 + slice 兜底，多轮），
+// 旧「单发指针」路径只有宿主显式 `context.recallProtocol === "pointers"` 才走。下面几段
+// 历史注释里说「单发」的地方说的都是那条旧路径（它逐字不变，仍是 opt-in 行为）。
 //
 // 为什么需要它：`recallOnce`（`src/loop/recall-runner.js`）是个单发回忆调用的**单元**，但它没有
 // 任何生产路径会走到——orchestrator 不调、工具面没有入口、`record.recallEvidence` 从不被写。
@@ -63,7 +66,7 @@ const PASS_THROUGH_AWAIT = (/** @type {Promise<any>} */ p) => p;
 const RECALL_ASK_DEFINITION = {
   name: "recall_ask",
   description:
-    "对指定轮区间发起一次**单发回忆检索**：把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**喂给一个回忆模型，让它只指不说——只给答案指针，绝不改写。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），整段全文拼进请求，**每段段首标出该行身份（round_no + row_key + msg_seq + 正文长度）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄段首标注（只有已装入视野的行可指），charRange 是**那段正文内**的字符下标（含 start 不含 end），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到回忆结果（answer/answerUnbacked/nextStep/uncertain/pointers/evidenceRefs/evidenceCount/pointerRejections）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）；invalid 入参非法（question 空、轮区间非法）；timeout 回忆端口超时。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中本次装入视野的行（被预算丢弃、或幻觉行身份）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。显式挂载（同 recall_read，不进默认工具面）。",
+    "对指定轮区间发起一次**回忆子代理检索**（缺省协议）：引擎把要回忆的那几轮（往往正是被折叠掉的那几轮）的**账本原文**装进一个子循环，交给一个回忆模型**多轮**自己找证据——主路是 `grep`（确定性检索，只回命中片段），兜底是 `slice`（按轮区间顺序读整行）；先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读。子代理**可能向回忆端口发多次请求**（每次都受 recallTimeoutMs 约束），它读了什么、推理过程**不回主上下文**——回到主上下文的只有下面这个 JSON 信封。when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。fromRound/toRound 指定要回忆的轮区间（含端点，轮号 1 起）；引擎从账本原文取这些轮的消息（消息行 + 轮载体行同口径），每个可读片段都带**行身份标签（round_no + row_key + msg_seq + charRange）**。指针格式：`{round, row_key, msg_seq, charRange:[start,end]}`——行身份照抄工具结果里的标签，charRange **只能落在引擎真的展示过的那一段里**（grep 只覆盖命中片段，slice 覆盖整行），且这段的 UTF-8 字节数 ≤ 2048 才可回验。返回 status：found 拿到答案与可回验证据（answer/answerUnbacked/nextStep/uncertain/evidenceRefs/evidenceCount/pointerRejections）；insufficient 没找到或预算用尽（reason: budget_exhausted | parse_failed | model_insufficient，此时 answer 为空）；timeout 回忆端口的**某一次**请求超时（子代理会发多次请求，超时是单次口径）；invalid 入参非法（question 空、轮区间非法）；unavailable recallProvider 端口未提供（不降级、不调任何 provider）。信封还带子循环用量：grepCalls/sliceCalls/recallCalls/inputTokens/outputTokens/elapsedMs/refsDropped/accTruncated/usageIncomplete（某次调用拿不到用量时 inputTokens/outputTokens 是 null 且 usageIncomplete:true，不是 0）。返回的 evidenceRefs[] 是**按指针区间生成的**：引擎拿每个指针的 charRange 在账本原文上切一段，sha256/bytes/charRange 全按这段算（至多给 5 条，evidenceCount 是本次生成的 ref 总数；落账一条不少），所以 recall_read({evidenceRef}) 逐字回验的就是**指针所指的那段**（不是该行的前缀）。行身份没命中已装入的行（被预算丢弃、或幻觉行身份）、引用了**没被展示过的片段**（reason：「引用了未展示的片段」）、charRange 越出该行正文、或切片超 2048 字节的指针会被**作废**，不生成 ref，逐项原因在 pointerRejections 里给出（含「指针范围超过可回验上限」）。answerUnbacked 是**引擎算的事实**（不是模型自评）：true 表示**没有任何一个指针能生成合法 ref**——指针为空，或指针全被作废；**反过来不成立**：false 只表示「至少一个指针已被引擎按区间在原文上切出可逐字回验的切片」，不证明答案内容被那段原文支持（引擎读不懂答案）；要判断内容对不对，拿 evidenceRefs 去 recall_read({evidenceRef}) 逐字回账本。uncertain 才是模型自评的把握，两者相互独立。宿主可用 `config.folding.context.recallProtocol: \"pointers\"` 切回旧的**单发**指针协议（一次性把整段原文交给模型；大归档实测必爆窗）。显式挂载（同 recall_read，不进默认工具面）。",
   inputSchema: {
     type: "object",
     properties: {

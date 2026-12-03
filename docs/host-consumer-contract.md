@@ -6229,7 +6229,7 @@ not the main model or the fold summarizer.
 
 | Key | Unit | Default (when omitted) | Validation | Consumer |
 |---|---|---|---|---|
-| `config.folding.context.recallTimeoutMs` | milliseconds | no timeout (provider decides) | positive safe integer; omission only restores default | `recall-ask.js` → `recall-runner.js` `Promise.race` timer |
+| `config.folding.context.recallTimeoutMs` | milliseconds | no timeout (provider decides) | positive safe integer; omission only restores default | `recall-ask.js` → `recall-runner.js` `Promise.race` timer — **one per provider request**, not a deadline for the whole `recall_ask` call (see below) |
 | `config.folding.context.recallContextWindowTokens` | tokens | no window declared (full text sent, no truncation) | positive safe integer; omission only restores default | `recall-ask.js` → `buildRecallRequest` truncation gate |
 | `config.folding.context.recallSubagentMaxToolCalls` | tool calls | `6` | positive safe integer; omission only restores default | `recall-ask.js` → subagent tool-call budget (`runRecallSubagent`) |
 | `config.folding.context.recallSubagentBudgetTokens` | tokens | `32000` | positive safe integer; omission only restores default | `recall-ask.js` → subagent cumulative-input-token budget |
@@ -6246,10 +6246,17 @@ They are **not** in `FOLD_SUMMARIZER_CAP_NAMES`: that table covers the summarize
 knobs are a separate family consumed by `recall_ask`, and `contextOptionNameSelfCheck()` (which
 cross-checks that table against the whitelist) is deliberately unaffected.
 
-Wiring: `baseToolContext` in `src/loop/orchestrator.js` conditionally injects each key into the tool
-context (same conditional-spread pattern as `recallProvider`). The host supplies the value through
-`config.folding.context`; if not supplied, `recall-ask.js` falls through its `Number.isFinite` guard
-to its own internal default (no timeout / full text).
+Wiring (#1052 review ①): `baseToolContext` in `src/loop/orchestrator.js` conditionally injects **seven keys**
+into the tool context (same conditional-spread pattern as `recallProvider`): `recallProvider`,
+`recallTimeoutMs`, `recallContextWindowTokens`, `recallProtocol`, `recallSubagentMaxToolCalls`,
+`recallSubagentBudgetTokens`, `recallSliceTokens`. A value of `undefined` means **the key is not injected**.
+The host supplies the values through `config.folding.context`; if not supplied, `recall-ask.js` falls through
+its `Number.isFinite` / `posKnob` guards to its own internal defaults (no timeout / full text / the table
+above). **`recallScanOnly` is deliberately not injected**: it is the 261202-13 *measurement* switch
+(exhaustive-scan experiment, measured 3/10 and ~40× more expensive), it is not in
+`CONTEXT_OPTION_NAMES`, and it stays reachable only for probes that put it into the context directly — a host
+must not be able to turn it on by accident. The wiring is pinned by **behaviour-level** tests
+(`#1052-①` in `test/loop/recall-wiring-261202.test.js`: delete any one wiring line and that cell goes red).
 
 These knobs configure the **sub-call** (the `recallProvider` port), which can have a completely
 different window than the main model’s `budgetTokens` / `contextWindowTokens` — do not confuse them.
@@ -6266,17 +6273,42 @@ keeping `subagent` opt-in made the better path (7/10 vs 3/10 on semantic recall)
 
 - **grep is the main path, slice is the fallback.** The sub-model greps with handles from the question
   (entity names / error codes / dates / numbers / CJK keywords); it reads hits first and greps again with
-  another pattern if not enough. It falls back to `slice` (sequential read of a round range) **only** when
-  grep has nothing to grab (all `no_match`). The engine enforces the invariant: a `slice` requested before
-  any `grep` is bounced with a soft nudge and does **not** count as a tool call.
+  another pattern if not enough. The invariant is one sentence — **try `grep` at least once; when there
+  really is no handle to grab (or the hits are not enough to answer), switch to `slice` and read
+  sequentially** — and it is written **verbatim** in this contract (EN and CN), in the sub-loop prompt, in
+  the `slice` tool description, in the engine's bounce text and in the tests. The engine only requires
+  **at least one** `grep`: a hit counts as having tried, so `slice` stays reachable (the older wording,
+  "only after every grep returned `no_match`", never holds in a noisy archive ⇒ the fallback would never
+  fire — a dead end, unified in #1052 review ②). A `slice` requested before any `grep` is bounced with a
+  soft nudge and does **not** count as a tool call.
 - **JSON robustness:** the sub-model may emit prose before the structure; the engine strips fenced code blocks,
   then scans the first **balanced** `{...}`; only if none parses is it `parse_failed`. The prose is **never**
   taken as the answer.
-- **Only read rounds:** every fragment handed back is tagged with `round_no` / `msg_seq` / `charRange`; refs
-  are re-verified with sha256 on the **original** ledger text and dropped if they miss. A ref to a round the
-  sub-model never read (no grep hit / no slice) is rejected into `pointerRejections`.
+- **Only what was actually shown (line/span level, not round level — #1052 review ③):** every fragment
+  handed back is tagged with `round_no` / `row_key` / `msg_seq` / `charRange`, and the engine records the
+  **shown spans** per line: a `grep` covers only its **hit span** (the ±40-character `excerpt` is context,
+  not reading), a `slice` covers the **whole rendered line** `[0, body length]` (whatever the `sliceTokens`
+  clamp cut away does not count). A ref whose `(round, row_key, msg_seq)` was never shown, or whose
+  `charRange` does not sit **entirely inside one shown span**, is rejected with
+  `reason: "引用了未展示的片段"` into `pointerRejections` (the round-level bookkeeping this replaced let a
+  model cite lines and offsets inside a round it had only skimmed — sha256 still matched on the original
+  text, so nothing caught it). Refs that survive are re-verified with sha256 on the **original** ledger text
+  and dropped if they miss.
 - **Budget:** `recallSubagentMaxToolCalls` (tool calls) and `recallSubagentBudgetTokens` (cumulative input
   tokens). Exhausted ⇒ `status: "insufficient"`, `reason: "budget_exhausted"`, and **`answer` is empty**.
+- **`recallTimeoutMs` is a per-request timeout, not a total deadline (#1052 review ⑤).** The sub-agent may
+  issue **several** provider requests (one per tool turn plus the final answer turn), and each one gets its
+  own `Promise.race` timer. Worst-case wall time for a single `recall_ask` is therefore ≈
+  `(recallSubagentMaxToolCalls + 4) × recallTimeoutMs` (`maxTurns` in `runRecallSubagent` is
+  `maxToolCalls + 4`; a token/tool budget stops it earlier). Any single request timing out ends the whole
+  call with `status: "timeout"` — it does **not** retry. **Cost and latency versus the old single-shot
+  path:** the old path was 1 request; the sub-loop is `1 + tool calls` requests (at most
+  `maxToolCalls + 1`), so latency multiplies by the number of turns and `inputTokens` / `outputTokens` are
+  **summed across those requests** (the envelope reports them as-is). What that buys is that every request
+  fits the window instead of shipping the whole archive in one call (which measured
+  `context_window_exceeded` at 253,953 input tokens on a 337k archive), with semantic recall measured at
+  7/10 versus 3/10. A host that wants a bounded total should lower `recallSubagentMaxToolCalls` — not treat
+  `recallTimeoutMs` as a total budget.
 - **Accumulator cap:** the cross-turn "found / still-missing" note is capped at 2000 tokens; overflow is
   truncated and reported as `accTruncated: true`.
 - **Stop:** once the model says it has enough and its refs verify, the loop stops immediately — it never reads on.

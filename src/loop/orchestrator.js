@@ -2067,6 +2067,18 @@ export async function runToolLoop(options) {
     // 经 `context` 变量流入此处）。不给就不注入该键 ⇒ `recall-ask.js` 的 `Number.isFinite` 兆底走默认。
     ...(context?.recallTimeoutMs === undefined ? {} : { recallTimeoutMs: context.recallTimeoutMs }),
     ...(context?.recallContextWindowTokens === undefined ? {} : { recallContextWindowTokens: context.recallContextWindowTokens }),
+    // #1052 复审①：子代理协议的模式选择器与三个子代理预算旋钮**同样必须接线**。
+    // 此前契约 EN/CN 都写了这四个宿主键，但这里只透传了上面三个 ⇒ 宿主按文档配的
+    // `recallProtocol: "pointers"` 与三个预算旋钮**全都不生效**（`recall-ask.js` 只从 tool context
+    // 读它们，读不到就退内部默认，宿主既拿不到报错也看不到差异——就是 #493 的「配了、不生效」形状）。
+    // 口径照上面两行：`undefined` 就不注入该键（注入 `undefined` 会让「省略」与「显式给 undefined」
+    // 无法区分，且白名单交叉自检按键存在性判断）。
+    // **不透传 `recallScanOnly`**：它是 261202-13 的**测量开关**（穷尽式扫描实验，实测 3/10 且贵 ~40 倍），
+    // 只给探针直接经 context 注入用；接进宿主配置面就是让人误开一条已知更差的路。
+    ...(context?.recallProtocol === undefined ? {} : { recallProtocol: context.recallProtocol }),
+    ...(context?.recallSubagentMaxToolCalls === undefined ? {} : { recallSubagentMaxToolCalls: context.recallSubagentMaxToolCalls }),
+    ...(context?.recallSubagentBudgetTokens === undefined ? {} : { recallSubagentBudgetTokens: context.recallSubagentBudgetTokens }),
+    ...(context?.recallSliceTokens === undefined ? {} : { recallSliceTokens: context.recallSliceTokens }),
   };
   const toolSignal = signal ?? new AbortController().signal;
   // reflection 未显式配置时，长任务（>=16 轮）默认开启基础 judge——无头宿主零配置获得保护

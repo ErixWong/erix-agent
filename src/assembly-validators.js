@@ -261,11 +261,16 @@ export function validateContextKeepRatio(context) {
 }
 
 /**
- * fix-261201-02：`context.recallTimeoutMs` / `context.recallContextWindowTokens` 的正整数校值。
+ * fix-261201-02 / 261202-08：`context` 上回忆子调用旋钮的**正整数校值族**（五个）：
+ * `recallTimeoutMs` / `recallContextWindowTokens` / `recallSubagentMaxToolCalls` /
+ * `recallSubagentBudgetTokens` / `recallSliceTokens`。
  *
  * 口径与 `validateFoldSummarizerCaps` 逐字一致：
  * **只有省略才退回默认**；`null` / `"4096"` / `0` / `-1` / `NaN` 都是「给了但给错」
  * ⇒ 装配期抛并点名键名。
+ *
+ * #1052 复审①：这份名单与接线现在对得上（`orchestrator.js` 的 `baseToolContext` 逐个条件展开
+ * 注入）；行为级接线判据在 `test/loop/recall-wiring-261202.test.js`（`#1052-①` 四格）。
  *
  * @param {unknown} context
  * @returns {string[]} 问题列表（空 = 通过）
@@ -273,9 +278,10 @@ export function validateContextKeepRatio(context) {
 const RECALL_KNOB_NAMES = [
   "recallTimeoutMs",
   "recallContextWindowTokens",
-  // issue #1025 / 261202-08（subagent + grep）：三个宿主旋钮。
+  // issue #1025 / 261202-08（subagent + grep）：三个宿主旋钮（#1052 复审①已确认与接线同步）。
   // `recallProtocol` 是**字符串**（"pointers" / "subagent"），不进这份正整数校值名单（会被误判），
-  // 只进 `CONTEXT_OPTION_NAMES` 白名单。
+  // 只进 `CONTEXT_OPTION_NAMES` 白名单——与其他「字符串模式选择器」同一处理方式。
+  // `recallScanOnly`（261202-13 测量开关）**两份名单都不进**：不许宿主在配置面上误开。
   "recallSubagentMaxToolCalls",
   "recallSubagentBudgetTokens",
   "recallSliceTokens",

@@ -110,7 +110,8 @@ export const RECALL_SYSTEM_PROMPT =
  * issue #1025 / 261202-08（subagent + grep）→ 261202-09：**原生 tool calling**。
  * 子模型用**原生工具调用**（不是 JSON 文本协议）访问两个工具——**grep 是主路，slice 是兜底**：
  * 先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）调 `grep`，命中才读命中附近原文；
- * 实在没抓手（grep 全 `no_match`）才退到 `slice` 顺序读块。**终态 = 不再调用工具**：用一句话给答案，
+ * 不够就换 pattern 再 `grep`；**先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读**。
+ * **终态 = 不再调用工具**：用一句话给答案，
  * 并在文本里附 `{answer, refs:[...]}`（引擎此刻才用 `extractJsonObject` 抽这一处；抽不出 ⇒ `parse_failed`，
  * 绝不把散文当答案）。为什么终态选「文本 JSON」而不是「再来一个 answer 工具」：判据把终态定义为
  * 「无 `tool_use` + 文本含 `{answer, refs}`」，且旧故障是「每一轮（连工具调用都算）都要吐文本 JSON」——
@@ -121,8 +122,9 @@ export const RECALL_SYSTEM_PROMPT =
 /**
  * 261202-13：**扫描模式**（实验）——只给 `slice`、不给 `grep`。
  *
- * 为什么需要它：缺省子循环是「grep 优先，grep 全部 no_match 才退 slice」。但归档里
- * 噪声很多时 grep **永远不会** no_match，于是 slice 从不触发 ⇒ 「顺序读全部」这条路
+ * 为什么需要它：缺省子循环是「grep 优先，先用 grep 至少试一次、确实没抓手（或命中不足以回答）
+ * 才退 slice」。但归档里噪声很多时 grep **永远不会** no_match，于是兜底 slice 在实测里
+ * 几乎从不触发 ⇒ 「顺序读全部」这条路
  * 在实测里从未被执行过。本模式强制走它，用来测「读到原文之后模型能不能认出答案」。
  *
  * 不是产品模式，是测量开关：`context.recallScanOnly === true` 才生效。
@@ -139,10 +141,12 @@ export const RECALL_SCAN_SYSTEM_PROMPT =
 export const RECALL_SUBAGENT_SYSTEM_PROMPT =
   "你是回忆子代理，只能在引擎提供的工具结果里找证据，不得凭记忆编造（没真的执行过工具就别声称「从结果来看」）。你有两个工具，**grep 是主路，slice 是兜底**："
   + "先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）调用 `grep` 工具；命中就只读命中附近原文判够不够；"
-  + "不够就换 pattern 再 `grep`；实在没抓手（grep 全部 `no_match`）才退到 `slice` 工具顺序读块；还没 `grep` 过时别直接调 `slice`。"
+  + "不够就换 pattern 再 `grep`；先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读"
+  + "（引擎强制这条不变式：还没 `grep` 过一次就调 `slice` 会被挡回，不执行也不计数）。"
   + "判够了就**停止调用工具**，用一句话给出答案，并在最后附一个 JSON 对象："
   + "{answer:\"...\", refs:[{round, row_key, msg_seq, charRange:[start,end]}]}（判定不够时加 sufficient:false 并说明还缺什么）。"
-  + "refs 只能引用你**本轮真的读过**的行（grep 命中或 slice 读到），charRange 照抄工具结果里给你的标签。"
+  + "refs 只能引用你**真的被展示过的那一段**：grep 只展示了命中片段（charRange 就是那段），slice 展示整行；"
+  + "charRange 照抄工具结果里给你的标签，不许比它宽（引用没展示过的片段会被引擎拒收）。"
   + "每条答案都有可回验证据就立即停，不要再读。"
   + DISCIPLINE_TEXT;
 
@@ -158,7 +162,8 @@ export const RECALL_SUBAGENT_TOOLS = [
     description:
       "在已装入的归档正文里做确定性检索（默认子串；pattern 含正则元字符时按正则、非法回落子串）。"
       + "返回每条命中的行身份 {round_no,row_key,msg_seq,charRange:[start,end],excerpt}——refs 照抄这些标签。"
-      + "主路工具：先想抓手再 grep，命中不够就换 pattern 再 grep。",
+      + "主路工具：先想抓手再 grep，命中不够就换 pattern 再 grep。只展示命中片段（外加左右各 40 字上下文 excerpt），"
+      + "refs 的 charRange 只能落在命中的那段里。",
     inputSchema: {
       type: "object",
       properties: {
@@ -173,7 +178,7 @@ export const RECALL_SUBAGENT_TOOLS = [
     name: "slice",
     description:
       "兜底工具：按轮区间 [fromRound, toRound]（含端点）顺序读回正文，每片段带行身份标签与 charRange=[0,正文长度]。"
-      + "只有在 grep 全部 `no_match`、确实没抓手时才用；还没 grep 过会被引擎挡回。",
+      + "先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读；还没 `grep` 过一次就调它会被引擎挡回。",
     inputSchema: {
       type: "object",
       properties: {
@@ -855,18 +860,39 @@ function grepFolds(lines, pattern) {
  * @param {number} fromRound
  * @param {number} toRound
  * @param {number} sliceTokens
- * @returns {{ status: "found" | "empty", text: string, rounds: number[], truncated: boolean }}
+ * @returns {{ status: "found" | "empty", text: string, rounds: number[], truncated: boolean, shown: Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number]}> }}
+ *   `shown` 是 #1052 复审③的**已展示口径**：每行**真的出现在返回文本里**的那一段。
+ *   未截断时就是标签里写的整行 `[0, body.length]`（与渲染口径逐字一致）；被 `sliceTokens`
+ *   夹断时，截到一半的那行只记已展示的前缀，完全落在刀口之后的行**不记**。
  */
 function sliceFolds(lines, fromRound, toRound, sliceTokens) {
   const lo = Math.min(fromRound, toRound);
   const hi = Math.max(fromRound, toRound);
   const picked = lines.filter((l) => l.round_no >= lo && l.round_no <= hi);
-  if (picked.length === 0) return { status: "empty", text: "", rounds: [], truncated: false };
+  if (picked.length === 0) return { status: "empty", text: "", rounds: [], truncated: false, shown: [] };
   const rounds = [...new Set(picked.map((l) => l.round_no))];
   const blocks = picked.map((l) =>
     `[round_no=${l.round_no} row_key=${l.row_key} msg_seq=${l.msg_seq} charRange=[0,${l.body.length}]]\n${l.body}`);
-  const clipped = truncateToTokenBudget(blocks.join("\n\n---\n\n"), sliceTokens);
-  return { status: "found", text: clipped.text, rounds, truncated: clipped.truncated };
+  const SEP = "\n\n---\n\n";
+  const clipped = truncateToTokenBudget(blocks.join(SEP), sliceTokens);
+  // `truncateToTokenBudget` 取的是**前缀**，所以每块在拼接串里的偏移可以确定性算出：
+  // 已展示的 body 长度 = 刀口 - 本块起点 - 标签头长度（负数 = 完全没展示，不记）。
+  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number]}>} */
+  const shown = [];
+  let offset = 0;
+  for (let i = 0; i < picked.length; i += 1) {
+    const line = picked[i];
+    const block = blocks[i];
+    const headerLen = block.length - line.body.length; // 标签 + 一个 `\n`
+    const bodyShown = Math.max(0, Math.min(line.body.length, clipped.text.length - offset - headerLen));
+    if (bodyShown > 0) {
+      shown.push({
+        round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq, charRange: [0, bodyShown],
+      });
+    }
+    offset += block.length + SEP.length;
+  }
+  return { status: "found", text: clipped.text, rounds, truncated: clipped.truncated, shown };
 }
 
 /**
@@ -1092,8 +1118,44 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
     if (lastResultText !== "") parts.push(`【上一轮工具结果】\n${lastResultText}`);
     return parts.join("\n\n");
   };
-  /** @type {Set<number>} */
-  const readRounds = new Set();
+  /**
+   * #1052 复审③：**已展示范围**（行级/区间级），取代旧的 `readRounds: Set<round_no>`。
+   *
+   * 为什么要改：只记轮号是个**粒度旁路**——grep 命中或 slice 选中某轮后，模型可以引用
+   * **该轮里根本没展示过的行 / 片段**，而 `buildEvidenceForPointers` 仍会从全部已装入账本行
+   * 里生成 ref（能在原文上算出合法 sha256）——「引用了没读过的东西」因此不被拦住。
+   * 口径：grep 只展示命中片段 ⇒ **片段级**覆盖；slice 逐行渲染整行 ⇒ **整行**覆盖
+   * （被 `sliceTokens` 夹断时只算已展示前缀，见 `sliceFolds.shown`）。
+   */
+  /** @type {Map<string, Array<[number, number]>}} */
+  const readSpans = new Map();
+  const spanKey = (/** @type {any} */ roundNo, /** @type {any} */ rowKey, /** @type {any} */ msgSeq) =>
+    `${roundNo}:${rowKey}:${msgSeq}`;
+  const markShown = (
+    /** @type {any} */ roundNo, /** @type {any} */ rowKey, /** @type {any} */ msgSeq,
+    /** @type {any} */ start, /** @type {any} */ end,
+  ) => {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start) return;
+    const k = spanKey(roundNo, rowKey, msgSeq);
+    const list = readSpans.get(k);
+    if (list === undefined) readSpans.set(k, [[start, end]]);
+    else list.push([start, end]);
+  };
+  /**
+   * ref 是否落在已展示范围内。行身份不在 `readSpans` 里 ⇒ 否；
+   * `charRange` 形状非法（非两整数区间）⇒ **不拦**，留给 `buildEvidenceForPointers` 报它自己的原因
+   * （否则同一个坏指针会被两条判据重复拒收，原因还会替错）。
+   */
+  const wasShown = (/** @type {any} */ ref) => {
+    const list = readSpans.get(spanKey(ref?.round, ref?.row_key, ref?.msg_seq));
+    if (list === undefined) return false;
+    const range = ref?.charRange;
+    if (!Array.isArray(range) || range.length !== 2) return true;
+    const start = Number(range[0]);
+    const end = Number(range[1]);
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return true;
+    return list.some(([a, b]) => start >= a && end <= b);
+  };
 
   const elapsedMs = () => Date.now() - start;
   const maxTurns = knobs.maxToolCalls + 4; // 硬闸：防无进展空转（含终态与 slice 前置 grep 的软提示轮）。
@@ -1109,10 +1171,13 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
     ...usageView(),
     ...o,
   });
-  const insufficient = (/** @type {string} */ reason) => finalize({
+  const insufficient = (/** @type {string} */ reason, /** @type {any} */ extra = {}) => finalize({
     status: "insufficient", reason, answer: "", answerUnbacked: true, uncertain: true,
     nextStep: SUB_NEXT_STEP[reason] ?? SUB_NEXT_STEP.model_insufficient,
     verifiedRefs: [], pointerRejections: [], refsDropped: 0,
+    // #1052 复审③：终态已经算过的拒收（含「引用了未展示的片段」）必须随信封带出——
+    // 否则模型只被告知「不够」，不知道为什么，也改不了（契约承诺拒收逐项带原因）。
+    ...extra,
   });
 
   // 原生 tool calling（261202-09）：会话历史逐轮累积——assistant 带 tool_use，工具结果以 tool_result 块回填，
@@ -1143,9 +1208,9 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         const reject = [];
         const allowed = [];
         for (const ref of Array.isArray(decision.refs) ? decision.refs : []) {
-          const rn = ref && typeof ref === "object" ? ref.round : undefined;
-          if (!Number.isInteger(rn) || !readRounds.has(rn)) {
-            reject.push({ pointer: ref, reason: "引用了本轮从未读过的轮（只能引用 grep 命中或 slice 读到的行）" });
+          if (!wasShown(ref)) {
+            // 行身份从未展示过，或 charRange 超出了真的读过的那一段（#1052 复审③）。
+            reject.push({ pointer: ref, reason: "引用了未展示的片段" });
             continue;
           }
           allowed.push(ref);
@@ -1163,7 +1228,7 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
             nextStep: SUB_NEXT_STEP.found, verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
           });
         }
-        return insufficient("model_insufficient");
+        return insufficient("model_insufficient", { pointerRejections: reject, refsDropped: reject.length });
       }
 
       // 有 tool_use ⇒ 把整条 assistant（含 tool_use 块）并入会话，逐个本地执行、结果以 tool_result 块追加，继续下一轮。
@@ -1180,7 +1245,8 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         if (use.name === "grep") {
           if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
           const res = grepFolds(lines, input.pattern);
-          for (const h of res.hits) readRounds.add(h.round_no);
+          // #1052 复审③：grep 只把**命中片段**展示给模型 ⇒ 已展示范围记到片段级（不是整行、不是整轮）。
+          for (const h of res.hits) markShown(h.round_no, h.row_key, h.msg_seq, h.charRange[0], h.charRange[1]);
           resultBlocks.push(subToolResultBlock(id, `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}] `
             + res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`).join("\n")));
           grepCalls += 1;
@@ -1191,14 +1257,16 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           // scanOnly 实验模式没有 grep 工具 ⇒ 该前置不适用（否则永远读不到原文）。
           if (grepCalls === 0 && knobs?.scanOnly !== true) {
             // 兜底工具的主路前置：还没 grep 过 ⇒ 软提示，不执行、不计数、不占额度。
-            resultBlocks.push(subToolResultBlock(id, "[slice 被引擎挡回：grep 是主路，先用题面能想到的抓手 grep，实在没抓手（全 no_match）才 slice]"));
+            resultBlocks.push(subToolResultBlock(id, "[slice 被引擎挡回：先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读]"));
             continue;
           }
           if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
           const from = Number.isInteger(input.fromRound) ? input.fromRound : -Infinity;
           const to = Number.isInteger(input.toRound) ? input.toRound : Infinity;
           const res = sliceFolds(lines, from, to, knobs.sliceTokens);
-          for (const r of res.rounds) readRounds.add(r);
+          // #1052 复审③：slice 逐行渲染整行 ⇒ 已展示范围是**整行** `[0, body.length]`；
+          // 被 `sliceTokens` 夹断的部分不在 `res.shown` 里 ⇒ 引用被刀口切掉的内容同样拒收。
+          for (const s of res.shown) markShown(s.round_no, s.row_key, s.msg_seq, s.charRange[0], s.charRange[1]);
           resultBlocks.push(subToolResultBlock(id, `[slice rounds=${res.rounds.join(",")} → ${res.status}${res.truncated ? " (已截到 sliceTokens)" : ""}]\n${res.text}`));
           sliceCalls += 1;
           toolCallCount += 1;

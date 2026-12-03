@@ -33,8 +33,24 @@ function makeLedger(/** @type {number} */ n) {
   return { rows, readLedgerRows: () => rows };
 }
 
-/** 指向 round r 全文的合法指针（charRange 覆盖整段正文，sha256 必中）。 */
+/**
+ * 指向 round r 的**合法**指针。#1052 复审③后，子代理只能引用**真的被展示过的那一段**：
+ * grep 只展示命中片段 ⇒ 缺省给**命中片段**的指针（`MARK<r>` 那 5 个字符）。
+ * 要测「整行合法」请另用 `fullRefFor`（只有 slice 读过该行才算展示过）。
+ */
 function refFor(/** @type {number} */ r, /** @type {string} */ rowKey) {
+  const token = `MARK${r}`;
+  const start = contentOf(r).indexOf(token);
+  return {
+    round: r,
+    row_key: rowKey ?? `msg-row:${r}:0`,
+    msg_seq: 0,
+    charRange: [start, start + token.length],
+  };
+}
+
+/** 指向 round r **整行**的指针：只有 slice 读过该行时才算「已展示」（#1052 复审③）。 */
+function fullRefFor(/** @type {number} */ r, /** @type {string} */ rowKey) {
   return {
     round: r,
     row_key: rowKey ?? `msg-row:${r}:0`,
@@ -160,9 +176,11 @@ test("判据2 有抓手时第一次执行的工具是 grep 而非 slice", async 
   assert.equal(env.sliceCalls, 0, `有抓手时不该 slice：sliceCalls=${env.sliceCalls}`);
 });
 
-// —— 判据 3：没抓手才 slice（grep 全 no_match ⇒ 模型退到 slice，引擎执行之）——
+// —— 判据 3：没抓手才 slice（grep 没命中 ⇒ 模型退到 slice，引擎放行并执行）——
+// 统一后的不变式（#1052 复审②）：**先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读**。
+// 旧口径是「grep 全部 `no_match` 才退 slice」——噪声归档里 grep 永远不会全 no_match ⇒ 兜底永不触发，是死路。
 // 变异：引擎若永不走 slice 兜底 ⇒ sliceCalls 变 0 ⇒ 本条红。
-test("判据3 grep 全 no_match 才退到 slice", async () => {
+test("判据3 grep 没抓手（no_match）后退到 slice", async () => {
   const ledger = makeLedger(2);
   const { provider } = makeSubProvider({
     turns: [
@@ -177,9 +195,11 @@ test("判据3 grep 全 no_match 才退到 slice", async () => {
   assert.equal(env.sliceCalls, 1, `no_match 后应退到 slice：sliceCalls=${env.sliceCalls}`);
 });
 
-// —— 判据 3b（grep-first 引擎不变式）：没先 grep 就请求 slice ⇒ 引擎挡回（不执行、不计数），grep 后才放行 ——
+// —— 判据 3b（grep-first 引擎不变式）：**先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读**。
+// 引擎只要求「至少 grep 过一次」：命中过也算试过了 ⇒ 之后的 slice 放行并计数；
+// 一次 grep 都没做过就请求 slice ⇒ 被软提示挡回（不执行、不计数）。
 // 变异：去掉 grepCalls===0 的前置闸 ⇒ 首次 slice 直接执行 ⇒ sliceCalls 变 2 ⇒ 本条红。
-test("判据3b 没先 grep 就 slice ⇒ 引擎挡回，grep 之后的 slice 才计数", async () => {
+test("判据3b 没先 grep 就 slice ⇒ 引擎挡回，grep 至少试过一次后的 slice 才计数", async () => {
   const ledger = makeLedger(2);
   const { provider } = makeSubProvider({
     turns: [
@@ -192,7 +212,43 @@ test("判据3b 没先 grep 就 slice ⇒ 引擎挡回，grep 之后的 slice 才
   const env = await runSub(ledger, provider, {}, { question: "MARK1", fromRound: 1, toRound: 2 });
   assert.equal(env.status, "found");
   assert.equal(env.grepCalls, 1);
-  assert.equal(env.sliceCalls, 1, `只有 grep 之后的 slice 该计数：sliceCalls=${env.sliceCalls}`);
+  assert.equal(env.sliceCalls, 1, `只有「先用 grep 至少试一次」之后的 slice 该计数：sliceCalls=${env.sliceCalls}`);
+});
+
+// —— 判据 3c（#1052 复审③：粒度旁路已堵）——
+// grep 只把**命中片段**展示给模型 ⇒ 引用同一行里没展示的部分必须被拒收；
+// slice 逐行渲染**整行** ⇒ 同一根整行指针在 slice 读过之后就是合法的。
+// 变异：把已展示范围改回「只记轮号」（`readRounds`）或去掉 `wasShown` 区间判据
+// ⇒ 第一格的整行指针会被收下 ⇒ status 变 found ⇒ 本条红。
+test("判据3c grep 只覆盖命中片段：同一行未展示的片段被拒收，slice 读过整行后同一指针即合法", async () => {
+  const ledger = makeLedger(2);
+  // 格 A：只 grep 过（命中 MARK1）⇒ 引用 round1 **整行**超出已展示范围。
+  const a = makeSubProvider({
+    turns: [
+      { tool: "grep", pattern: "MARK1" },
+      { answer: "引用整行", refs: [fullRefFor(1)] },
+    ],
+  });
+  const envA = await runSub(ledger, a.provider, {}, { question: "MARK1", fromRound: 1, toRound: 2 });
+  assert.equal(envA.status, "insufficient", `整行引用应被拒收（无可回验 ref）：${envA.status}`);
+  assert.equal(envA.answer, "", "被拒收后不得带着未展示的答案返回");
+  assert.equal(envA.evidenceCount, 0, `不应生成任何 ref：${envA.evidenceCount}`);
+  assert.equal(envA.pointerRejections.length, 1, `应落一条拒收：${JSON.stringify(envA.pointerRejections)}`);
+  assert.equal(envA.pointerRejections[0].reason, "引用了未展示的片段",
+    `拒收原因必须点名「未展示的片段」：${envA.pointerRejections[0].reason}`);
+
+  // 格 B：同一根整行指针，但模型**真的**用 slice 读过 round1 ⇒ 合法。
+  const b = makeSubProvider({
+    turns: [
+      { tool: "grep", pattern: "不存在的东西_ZZZ" }, // 先试一次 grep（满足主路前置）
+      { tool: "slice", fromRound: 1, toRound: 1 },  // slice 展示 round1 整行
+      { answer: "引用整行", refs: [fullRefFor(1)] },
+    ],
+  });
+  const envB = await runSub(ledger, b.provider, {}, { question: "MARK1", fromRound: 1, toRound: 2 });
+  assert.equal(envB.status, "found", `slice 读过整行后同一指针应合法：${envB.status}`);
+  assert.equal(envB.evidenceCount, 1, `整行 ref 应生成：${envB.evidenceCount}`);
+  assert.equal(envB.evidenceRefs[0].bytes > 0, true, "ref 要带非零字节数（在原文上切出来的）");
 });
 
 // —— 判据 4：终态 = 无 tool_use + 文本含 {answer, refs} ⇒ found，且 refs 在原文上验过 sha256 ——
@@ -222,7 +278,7 @@ test("判据4b 验不过的 ref 被丢弃并记进 pointerRejections", async () 
   const ledger = makeLedger(2);
   const { provider } = makeSubProvider({
     turns: [
-      { tool: "grep", pattern: "MARK1" }, // 读 round1 ⇒ round1 进 readRounds
+      { tool: "grep", pattern: "MARK1" }, // 命中 ⇒ 该行已展示范围 = MARK1 那段（片段级）
       {
         answer: "ok",
         refs: [
