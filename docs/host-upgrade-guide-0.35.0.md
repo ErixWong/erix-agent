@@ -191,23 +191,32 @@ enforcing a security boundary is worse than a hard error).
 The library never enforced the boundary it appeared to expose. Per ADR-009 the cage
 is the host's job, so the boundary moves to the host's runtime environment.
 
-**What a host does instead.** Isolate paths in the **runtime environment**, not in
-the library:
+**What a host does instead.** There are **two separate boundaries**, each with its own
+mechanism — they do **not** substitute for one another:
 
-- run the process in a **container** (or chroot / restricted cwd) whose filesystem
-  view *is* the allowed set; or
-- **do not expose `exec`**, or gate it behind your own exec policy, so nothing escapes
-  the tool set; or
-- route file access through **your own file service** that does the containment.
+1. **Path boundary** (what `allowRead` / `allowWrite` used to pretend to be): constrain it
+   only with the **runtime environment's filesystem view** — run the process in a
+   **container** (or chroot / read-only mount / restricted cwd) whose filesystem view *is*
+   the allowed set, or route file access through **your own file service** that does the
+   containment in place of the direct file tools. **Merely not exposing `exec`, or adding an
+   `exec` policy, does *not* restrict the paths the file tools read and write** — those tools
+   still use `path.resolve(root, value)` (absolute paths, `..` and symlinks are all
+   unaffected), so the path boundary is enforced *only* by the filesystem view above.
+2. **Command-execution boundary:** not exposing `exec`, or gating it behind your own exec
+   policy, closes the "model can execute arbitrary commands" bypass. This is a *different*
+   concern from the path boundary: an exec policy stops command execution, not file-tool path
+   escapes, and it cannot stand in for the filesystem view.
 
 **Migration, item by item.**
 
 - Delete `allowRead` / `allowWrite` from every `createFileTools({ … })` call —
   passing them now throws `TypeError`.
-- Where a predicate used to return `false` to block a path, enforce that path at the
-  runtime layer (container mount / `exec` policy / your file service). The tools no
-  longer return a "denied → error result" for a blocked path — they simply never reject
-  one — and a traversal no longer prints the "被宿主边界拒绝" exclusion-account line.
+- Where a predicate used to return `false` to block a path, enforce that path with the
+  **runtime environment's filesystem view** (container mount / read-only mount / restricted
+  cwd / your own file service) — **not** with an `exec` policy, which governs command
+  execution and does nothing to the file tools' paths. The tools no longer return a "denied →
+  error result" for a blocked path — they simply never reject one — and a traversal no longer
+  prints the "被宿主边界拒绝" exclusion-account line.
 
 ## 5. What does not change
 

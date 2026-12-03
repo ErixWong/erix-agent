@@ -5501,7 +5501,8 @@ no exclusion-account line for denied paths, and no "denied → error result, nev
 a throw" rule left to code against. The host isolates paths with its own runtime
 environment (container / `exec` policy, ADR-009). Passing `allowRead` /
 `allowWrite` to `createFileTools` now throws a `TypeError` (the option was deleted
-in 0.35.0).
+in 0.35.0). The check fires only when `allowRead` / `allowWrite` is not `undefined`: explicitly
+passing `undefined` does **not** throw, `null` **does**, and any other unknown option is ignored.
 
 **Marker literals are Experimental** (issue #188 three-tier classification, may
 change in any minor release). Every "skipped / truncated / no-match" string — the

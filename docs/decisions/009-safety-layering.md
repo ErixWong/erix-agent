@@ -103,3 +103,7 @@ so a later session that reads only the 2026-09 withdrawal does not delete them a
 - Host-facing contract: `docs/host-consumer-contract.md` → "File tool registration". The predicate
   signature and "returning `false` yields an error result rather than a throw" are Stable; marker literals
   are Experimental (issue #188).
+  **Revision (2026-12-03, issue #1051): the predicates are deleted** — the "predicate signature / returning
+  `false` yields an error result" clause above no longer applies to them; the path boundary is now owned by the
+  host's runtime-environment **filesystem view** (container / chroot / read-only mount / restricted cwd / your own
+  file service) — not by a library predicate, and not by an `exec` policy either.

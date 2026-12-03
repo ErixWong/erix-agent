@@ -489,6 +489,34 @@ export function fileToolsContract(label, { createFileTools }) {
     }
   });
 
+  test(`${label}: 传已删除的 allowRead / allowWrite 各抛 TypeError（#1051 公开契约：message 含 0.35.0）`, () => {
+    // 契约注释（本文件顶部）承诺传这两个谓词会抛——这条承诺属公开契约，必须在套件里钉住，
+    // 不能只留在实现侧 test/tools/file-tools.test.js。契约侧只要求 message 含 0.35.0。
+    assert.throws(
+      () => createFileTools({ cwd: process.cwd(), allowRead: () => true }),
+      (error) => error instanceof TypeError && /0\.35\.0/u.test(error.message),
+      "传 allowRead 必须抛 message 含 0.35.0 的 TypeError",
+    );
+    assert.throws(
+      () => createFileTools({ cwd: process.cwd(), allowWrite: () => true }),
+      (error) => error instanceof TypeError && /0\.35\.0/u.test(error.message),
+      "传 allowWrite 必须抛 message 含 0.35.0 的 TypeError",
+    );
+  });
+
+  test(`${label}: 抛错边界只认 allowRead / allowWrite 是否 !== undefined（#1051：undefined 不抛 / null 抛 / 未知键忽略）`, () => {
+    // 抛错条件就是 options.allowRead !== undefined || options.allowWrite !== undefined，
+    // 故三条边界必须在契约里钉住（不改实现）：显式 undefined 视同不传、null 仍抛、其它未知键忽略。
+    assert.doesNotThrow(() => createFileTools({ cwd: process.cwd(), allowRead: undefined, allowWrite: undefined }),
+      "显式传 undefined 视同不传，不得抛");
+    assert.throws(() => createFileTools({ cwd: process.cwd(), allowRead: null }), TypeError,
+      "allowRead: null 必须抛 TypeError");
+    assert.throws(() => createFileTools({ cwd: process.cwd(), allowWrite: null }), TypeError,
+      "allowWrite: null 必须抛 TypeError");
+    assert.doesNotThrow(() => createFileTools({ cwd: process.cwd(), foo: 1 }),
+      "未知键一律忽略，不得抛");
+  });
+
   test(`${label}: edit 的 schema 把「精确匹配、无模糊兜底」写成模型读得到的声明（#191）`, () => {
     const tools = createFileTools({ cwd: process.cwd() });
     const edit = tools.definitions.find((definition) => definition.name === "edit");

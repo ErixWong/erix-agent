@@ -89,3 +89,5 @@
 - **命名。** `createFileTools` 刻意沿用原名：它不再与 `createJail` 配对，工厂内部也没有任何边界默认可让人误解。
 - 宿主口径见 `docs/host-consumer-contract.md` 的「文件工具注册」一节：谓词签名与「返回 `false` → 错误结果而非抛」
   属 Stable；marker 字面量属 Experimental（issue #188）。
+  **修订（2026-12-03，issue #1051）：谓词已删除**——上方「谓词签名 / 返回 `false` → 错误结果而非抛」这条 Stable 声明已不再适用于它们；
+  路径边界改由宿主运行环境的**文件系统视图**负责（容器 / chroot / 只读挂载 / 受限 cwd / 你自己的文件服务）——既不是库谓词，也不是 exec 策略。
