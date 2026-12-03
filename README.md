@@ -1091,10 +1091,9 @@ The shared CLI flags are:
   the transaction itself is sliced at code points keeping the **tail** — but only when that
   transaction is a **single sliceable plain-text message**: a multi-message transaction, or content
   that cannot be sliced, is left whole and the request may still exceed the budget. A partial round is recorded as
-  `foldedFacts.partialRound` and is **not** counted as a folded round. **There is no mechanical
-  fallback and no safe truncation any more** (`sliding-window`, `budget-fit` and
-  `safeTruncateMessages` were deleted by issue #261201-07; the `compaction_strategy_fallback` event and
-  `degradeReason = "budget_fallback_mechanical"` went with them). If the request still does not fit,
+  `foldedFacts.partialRound` and is **not** counted as a folded round. **These mechanisms were all deleted by issue #261201-07 and no longer exist**: the
+  `sliding-window` strategy, `budget-fit`, `safeTruncateMessages` (safe truncation), the
+  `compaction_strategy_fallback` event, and `degradeReason = "budget_fallback_mechanical"`. If the request still does not fit,
   the provider reports `context_window_exceeded` — the engine does not silently shrink your history.
   An over-budget run that still cannot fit fails
   through the existing `cannot_fit` / `budgetUnreachable` path. Since issue #673 `erix chat`
