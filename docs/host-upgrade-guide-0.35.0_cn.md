@@ -136,6 +136,12 @@ function resolveApiKey(config, env = process.env) {
   `name_pattern`（只匹配文件名、从不跨 `/`）→ 改由命令自己的旗标承担，
   `grep --include='*.test.js'` / `rg -g '*.test.js'`。正则方言从此是命令自己的
   （`grep -E` 是 ERE，`rg` 内置另一套引擎），不再是 JavaScript 的。
+ - 旧 `searchText` 的 `include_vendor` / `include_hidden` 两个布尔也一并没了——该工具默认跳过
+   `node_modules` / `dist` / `build` / `target` / `vendor` 与点目录，而**工具侧不再有对应开关**。这层控制
+   搬到命令自己的旗标上：`rg` 用 `--hidden` 把点文件纳回来、`--no-ignore` 停止按 `.gitignore` 跳过（都不传
+   就维持跳过；要排除则加 `--glob '!vendor/'` / `--glob '!*/'`），`grep` 本来就会走 vendor 与隐藏文件，
+   要排除用 `--exclude-dir=node_modules`（每个目录重复一次）。新的 `glob` 工具**没有**等价开关：它的内置
+   排除表永远生效，用户 `exclude` 只能往后追加。
 - `rg` / `grep` 别名（含 `is_regex=false` 逃生口、`glob`、`max_results` / `maxResults`）→ 同上两条
   命令。原先的结果上限改由 shell 承担：命中条数用 `| head -n N`，而**行不再被截**——真实命令
   把超长行整行输出。

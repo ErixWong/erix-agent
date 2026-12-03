@@ -151,6 +151,14 @@ through `exec` with the `grep` / `rg` the host provides. Two new tools land in t
   `name_pattern` (matched the file name only and never crossed `/`) → the command's own flag,
   `grep --include='*.test.js'` / `rg -g '*.test.js'`. The regex flavor is now the command's
   (`grep -E` is ERE, `rg` ships its own engine), not JavaScript's.
+ - The old `searchText`'s `include_vendor` / `include_hidden` booleans are gone too — the tool skipped
+   `node_modules` / `dist` / `build` / `target` / `vendor` and dot-directories by default, and there is
+   **no** tool-side switch for that any more. Move it to the command's own flags: with `rg`, `--hidden`
+   re-includes dot files and `--no-ignore` stops `.gitignore`-based skipping (omit them to keep skipping;
+   add `--glob '!vendor/'` / `--glob '!*/'` to exclude instead), and with `grep` — which already walks
+   vendor and hidden files — use `--exclude-dir=node_modules` (repeat it per directory). The new `glob`
+   tool has **no** equivalent toggle: its built-in exclusion table always applies and a user `exclude`
+   can only append to it.
 - The `rg` / `grep` aliases (including the `is_regex=false` escape hatch, `glob`, and
   `max_results` / `maxResults`) → the same two commands. The old result caps become shell-side:
   `| head -n N` for the hit cap, and there is **no** per-line cut any more — the real commands

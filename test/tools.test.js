@@ -23,6 +23,8 @@ import {
   EXEC_CEILING_MARGIN_MS,
 } from "../bin/idle.js";
 import * as notes from "../src/tools/notes.js";
+// 261202-07 B3：CLI 注册面上的 sqlite_query 按运行时版本门控，名单断言必须同门控。
+import { defaultSqliteAvailable } from "../src/tools/file-tools.js";
 // #867：readFile 返回末尾的 token 估值行（剥掉它才能逐字比正文）。
 import { withoutTokenEstimate } from "./contract/file-tools.js";
 import { CLI_TOOLS_SYSTEM_PROMPT_PLAN_BULLET } from "../bin/tools.js";
@@ -38,29 +40,17 @@ async function withDirectory(callback) {
 
 test("createCliTools exposes all builtin tools including the todo quartet", () => {
   const { tools } = createCliTools();
-  assert.deepEqual(
-    tools.map((tool) => tool.name).sort(),
-    [
-      "edit",
-      "exec",
-      "glob",
-      "readFile",
-      "todo_add",
-      "todo_clear",
-      "todo_done",
-      "todo_list",
-      "tree",
-      "writeFile",
-    ],
-  );
+  // sqlite_query 按运行时版本门控（261202-07 B3）：有 node:sqlite 才上注册面。
+  const expected = ["edit", "exec", "glob", "readFile", "todo_add", "todo_clear", "todo_done", "todo_list", "tree", "writeFile"];
+  if (defaultSqliteAvailable()) expected.push("sqlite_query");
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), expected.sort());
 });
 
 test("createCliTools({ todo: false }) drops the todo quartet (issue #69)", async () => {
   const { tools, executeTool } = createCliTools({ todo: false });
-  assert.deepEqual(
-    tools.map((tool) => tool.name).sort(),
-    ["edit", "exec", "glob", "readFile", "tree", "writeFile"],
-  );
+  const expectedNoTodo = ["edit", "exec", "glob", "readFile", "tree", "writeFile"];
+  if (defaultSqliteAvailable()) expectedNoTodo.push("sqlite_query");
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), expectedNoTodo.sort());
   await assert.rejects(executeTool("todo_add", { text: "x" }), /未知工具/u);
 });
 
@@ -123,11 +113,13 @@ test("CLI 文件工具完全来自库实现，且 exec/todo_* 行为不变（#18
     const { tools, executeTool } = createCliTools({ cwd });
 
     // schema 名单与顺序（文件工具在前、exec 在后；内容搜索工具已删除，#191 在 writeFile 之前插入 edit，
-    // 261202-07 在 writeFile 之后、exec 之前插入 glob，其余位置不动）
-    assert.deepEqual(
-      tools.map((tool) => tool.name),
-      ["readFile", "tree", "edit", "writeFile", "glob", "exec", "todo_add", "todo_list", "todo_done", "todo_clear"],
-    );
+    // 261202-07 在 writeFile 之后、exec 之前插入 glob，sqlite_query 再插 glob 之后、exec 之前且按运行时版本门控，其余位置不动）
+    const expectedNames = [
+      "readFile", "tree", "edit", "writeFile", "glob",
+      ...(defaultSqliteAvailable() ? ["sqlite_query"] : []),
+      "exec", "todo_add", "todo_list", "todo_done", "todo_clear",
+    ];
+    assert.deepEqual(tools.map((tool) => tool.name), expectedNames);
     // 库里新增的参数从 CLI 一路可用（不是 CLI 自己另写一套）
     assert.ok(tools.find((tool) => tool.name === "readFile").inputSchema.properties.max_bytes);
     assert.ok(tools.find((tool) => tool.name === "tree").inputSchema.properties.include_vendor);
