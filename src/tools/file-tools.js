@@ -2053,18 +2053,31 @@ export function createFileTools({
     let db;
     try {
       db = new DatabaseSync(target);
-      const reader = /^\s*(?:SELECT|WITH|PRAGMA|EXPLAIN|VALUES)\b/iu.test(sql) || /\bRETURNING\b/iu.test(sql);
       const stmt = db.prepare(sql);
-      if (!reader) {
-        const info = stmt.run();
+      const renderWrite = (info) => {
         const changes = Number(info?.changes ?? 0);
         const extra = info?.lastInsertRowid !== undefined ? `，lastInsertRowid=${String(info.lastInsertRowid)}` : "";
         return `执行成功：无返回行（changes=${changes}${extra}）`;
+      };
+      // 读/写判定不再靠正则猜：正则会被前导注释（`-- x\nSELECT`）、字符串/注释里的
+      // RETURNING、以及 `PRAGMA user_version=1` 这类赋值骗到。node:sqlite 的
+      // StatementSync.columns() 在执行前就给出列元数据：列数 > 0 ⇒ 读（取行），
+      // 列数 = 0 ⇒ 写（run 报 changes）。旧运行时拿不到 columns() ⇒ 回落 all()，
+      // all() 抛（该语句不返回数据）按写处理，绝不把异常抛给调用方。
+      let rows;
+      let columns;
+      if (typeof stmt.columns === "function") {
+        columns = stmt.columns().map((column) => String(column?.name ?? ""));
+        if (columns.length === 0) return renderWrite(stmt.run());
+        rows = stmt.all();
+      } else {
+        try {
+          rows = stmt.all();
+        } catch {
+          return renderWrite(stmt.run());
+        }
+        columns = rows[0] !== undefined ? Object.keys(rows[0]) : [];
       }
-      const rows = stmt.all();
-      const columns = typeof stmt.columns === "function"
-        ? stmt.columns().map((column) => String(column?.name ?? ""))
-        : (rows[0] !== undefined ? Object.keys(rows[0]) : []);
       const shown = rows.slice(0, SQLITE_MAX_ROWS);
       const renderCell = (value) => (value === undefined ? "NULL" : JSON.stringify(value));
       const lines = [columns.length > 0 ? columns.map((name) => JSON.stringify(name)).join(" | ") : "（无列）"];

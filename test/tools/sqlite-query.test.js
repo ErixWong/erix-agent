@@ -22,6 +22,10 @@ function nodeHasSqlite() {
   return major > 22 || (major === 22 && minor >= 5);
 }
 
+// 真 node:sqlite 用例的跳过开关：Node 22.0–22.4 无 node:sqlite（且实现那时不注册），
+// 直接跑会无条件失败，故为假就 skip，不让低版本运行时出现假红。
+const needsSqliteSkip = nodeHasSqlite() ? false : "运行时 Node < 22.5（或无 getBuiltinModule）无 node:sqlite，跳过真库用例";
+
 async function withDirectory(callback) {
   const directory = await makeTmp("erix-sqlite-");
   try {
@@ -51,7 +55,7 @@ test("缺省（运行时可导入）⇒ definitions 里有 sqlite_query", async 
   });
 });
 
-test("① 完整用例：CREATE → INSERT → SELECT（真 node:sqlite，落临时文件）", async () => {
+test("① 完整用例：CREATE → INSERT → SELECT（真 node:sqlite，落临时文件）", { skip: needsSqliteSkip }, async () => {
   await withDirectory(async (cwd) => {
     const tools = createFileTools({ cwd });
     const create = String(await tools.executeTool("sqlite_query", {
@@ -75,6 +79,41 @@ test("① 完整用例：CREATE → INSERT → SELECT（真 node:sqlite，落临
   });
 });
 
+test("B1 读/写判定靠 columns()，不被正则骗（注释 / RETURNING / PRAGMA 赋值）", { skip: needsSqliteSkip }, async () => {
+  await withDirectory(async (cwd) => {
+    const tools = createFileTools({ cwd });
+    await tools.executeTool("sqlite_query", { path: "m.db", sql: "CREATE TABLE t(a INTEGER)" });
+
+    // 前导注释的 SELECT：旧正则会当作非 reader 走 run()丢行；columns()=1 必须走取行分支。
+    const commented = String(await tools.executeTool("sqlite_query", {
+      path: "m.db", sql: "-- lead comment\nSELECT 1 AS x",
+    }));
+    assert.match(commented, /"x"/u, `注释后 SELECT 应渲染列名，实得 ${commented}`);
+    assert.match(commented, /共 1 行/u, `注释后 SELECT 应返回行而非 changes，实得 ${commented}`);
+
+    // INSERT … RETURNING：columns()=1 ⇒ 走取行分支，能看到回传的 a。
+    const ret = String(await tools.executeTool("sqlite_query", {
+      path: "m.db", sql: "INSERT INTO t VALUES (2) RETURNING a",
+    }));
+    assert.match(ret, /"a"/u, `INSERT…RETURNING 应渲染 RETURNING 列，实得 ${ret}`);
+    assert.match(ret, /共 1 行/u, `INSERT…RETURNING 应返回回传行，实得 ${ret}`);
+
+    // PRAGMA user_version=1（写）：columns()=0 ⇒ 走 run 报 changes，不报行。
+    const pvWrite = String(await tools.executeTool("sqlite_query", {
+      path: "m.db", sql: "PRAGMA user_version=1",
+    }));
+    assert.match(pvWrite, /执行成功：无返回行/u, `PRAGMA 赋值应走写分支报 changes，实得 ${pvWrite}`);
+
+    // PRAGMA user_version（读）：columns()=1 ⇒ 走取行分支，回显当前值 1。
+    const pvRead = String(await tools.executeTool("sqlite_query", {
+      path: "m.db", sql: "PRAGMA user_version",
+    }));
+    assert.match(pvRead, /user_version/u, `PRAGMA 读应渲染列名，实得 ${pvRead}`);
+    assert.match(pvRead, /共 1 行/u, `PRAGMA 读应走取行分支，实得 ${pvRead}`);
+    assert.match(pvRead, /\b1\b/u, `PRAGMA 读应回显 user_version=1，实得 ${pvRead}`);
+  });
+});
+
 test("② sqlite:null ⇒ definitions 里没有 sqlite_query，且执行它走未知工具", async () => {
   await withDirectory(async (cwd) => {
     const tools = createFileTools({ cwd, sqlite: null });
@@ -94,7 +133,7 @@ test("注入无 DatabaseSync 的模块 ⇒ 已注册但首调用返回『没有 
   });
 });
 
-test("SQL 报错返回『错误：…』文本而非抛", async () => {
+test("SQL 报错返回『错误：…』文本而非抛", { skip: needsSqliteSkip }, async () => {
   await withDirectory(async (cwd) => {
     await writeFile(join(cwd, "e.db"), "", "utf8").catch(() => {});
     const tools = createFileTools({ cwd });
@@ -106,7 +145,7 @@ test("SQL 报错返回『错误：…』文本而非抛", async () => {
   });
 });
 
-test("行数上限：>200 行只列 200 行并给『共 N 行』截断提示", async () => {
+test("行数上限：>200 行只列 200 行并给『共 N 行』截断提示", { skip: needsSqliteSkip }, async () => {
   await withDirectory(async (cwd) => {
     const tools = createFileTools({ cwd });
     await tools.executeTool("sqlite_query", { path: "big.db", sql: "CREATE TABLE n(i INTEGER)" });
@@ -121,7 +160,7 @@ test("行数上限：>200 行只列 200 行并给『共 N 行』截断提示", a
   });
 });
 
-test("写边界拒绝：allowWrite=false 时 sqlite_query 返回拒绝文本、不碰文件", async () => {
+test("写边界拒绝：allowWrite=false 时 sqlite_query 返回拒绝文本、不碰文件", { skip: needsSqliteSkip }, async () => {
   await withDirectory(async (cwd) => {
     const tools = createFileTools({ cwd, allowWrite: () => false });
     const out = String(await tools.executeTool("sqlite_query", { path: "ro.db", sql: "CREATE TABLE t(a)" }));
