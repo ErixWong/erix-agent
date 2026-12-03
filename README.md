@@ -241,7 +241,9 @@ src/
     strategy-resolution.js         Built-in strategy name resolution for context.strategy
     fold-fidelity.js               Verbatim user-input quotes and reverse-signal detection
     helpers.js                     Shared folding, protection, stub, and hook helpers
-    sliding-window.js              Sliding-window folding strategy
+    rolling-fold.js                Fixed-length rolling rewrite: `rollingSummarize` (chunk → draft loop)
+    split-round.js                 Budget-phase last resort: fold everything before the newest round's
+                                   last transaction, then slice that transaction keeping the tail
   store/
     file.js                        JSONL transcript, checkpoint, and state store
     memory.js                      In-process transcript, checkpoint, and state store
@@ -757,11 +759,10 @@ decide whether to consume the result.
   precedence
   in this order: explicit `task`, `context.task`, then the last user message
   in the entry transcript.
-- Compaction supports `summaryRole`, `recoveryHint`, `protectedMessage`,
+- Compaction supports `summaryRole`, `recoveryHint`,
   `stripHistoricalImages`, `onBeforeFold`, `onAfterFold`, and `stubFor`.
-  Protected messages can be downgraded if the protected set itself cannot
-  fit the budget; the result records `compactionStats[].protectedDowngraded`.
-  A single protected message that cannot fit produces `invalid_budget`.
+  `protectedMessage` (and `compactionStats[].protectedDowngraded`) was
+  **retired by issue #898**: no message is exempt from folding any more.
 - A `stubFor(message)` hook can retain a bounded, non-secret stub for folded
   tool results (all of them, not a marked subset — ADR-016). The CLI's stub is
   limited to 200 characters and at most three safe `label=value` facts. Fold
@@ -1084,14 +1085,16 @@ The shared CLI flags are:
   (the engine injects a default summarizer), so folding does **not** switch off because no strategy was
   written; the way to turn folding off is **not to provide a budget** (no `budgetTokens` ⇒ the engine
   never triggers a fold; on the CLI that means giving no context window and no explicit budget).
-  `fold-llm` costs one extra main-model call per compaction. **One exception, and it is deliberate**:
-  when the budget still cannot be met *after* LLM folding, the engine's last resort is the mechanical
-  `slidingWindow` layer — it leaves a detectable mark in the fold record
-  (`degradeReason = "budget_fallback_mechanical"`) rather than pretending to be a summary (the
-  one-shot `compaction_strategy_fallback` diagnostic fires only when the **strategy declined the round**
-  (`shouldCompact` said no while `overBudget` held) and the engine's own `sliding-window` folded instead;
-  the budget-fallback case above is reported by `compaction.strategyName` and that `degradeReason`, not by
-  the event. Only the old "no strategy configured" branch was removed by #261127-12). An over-budget run that still cannot fit fails
+  `fold-llm` costs one extra main-model call per compaction. **When the budget still cannot be met
+  *after* LLM folding, the engine splits the newest round** (`splitRoundForBudget`, issue #261201-07):
+  everything before that round's last transaction is folded, and — only if that is still too big —
+  the transaction itself is sliced at code points keeping the **tail**. A partial round is recorded as
+  `foldedFacts.partialRound` and is **not** counted as a folded round. **There is no mechanical
+  fallback and no safe truncation any more** (`sliding-window`, `budget-fit` and
+  `safeTruncateMessages` were deleted by issue #261201-07; the `compaction_strategy_fallback` event and
+  `degradeReason = "budget_fallback_mechanical"` went with them). If the request still does not fit,
+  the provider reports `context_window_exceeded` — the engine does not silently shrink your history.
+  An over-budget run that still cannot fit fails
   through the existing `cannot_fit` / `budgetUnreachable` path. Since issue #673 `erix chat`
   also **shows** which layer really folded: each real fold prints one stderr line
   (`[compaction] round=… strategy=… foldedRounds=… tokensBefore=… tokensAfter=…`), the run ends
@@ -1106,8 +1109,7 @@ The shared CLI flags are:
   `run_outcome` record for the run (that record is written even when the judge was off:
   it is the run terminal record, not a decision, and it is what makes per-model run
   accounting possible without a second archive) and, since issue #673, one record per real
-  fold (`type: "compaction"`, carrying the executing `strategyName`) plus the one-shot
-  `compaction_strategy_fallback`. Default location is
+  fold (`type: "compaction"`, carrying the executing `strategyName`). Default location is
   `<archive dir>/judge.log`; unset fields mean "could not resolve", never a
   placeholder. The archive is written verbatim (redaction was retired in #55).
 

@@ -353,7 +353,7 @@ Anthropic 适配器退役之后它们只是"配了等于没配"的空转旋钮�
  */
 ```
 
-`config.folding.context` 选项接受 `strategy`、`budgetTokens`、`keepRounds`、`toolContext` 和 `task`。循环转发的策略选项包括 `summaryRole`（默认 `"user"`）、`recoveryHint`、`stripHistoricalImages`（默认 `false`）、`onBeforeFold`、`onAfterFold` 和 `stubFor`（`protectedMessage` 已由 issue #898 退役）。`keepRounds` 默认为 `6`。如果未配置 `config.folding.context` 或预算，循环不会压缩。如果配置了预算但没有策略，超出预算时循环使用滑动窗口回退。
+`config.folding.context` 选项接受 `strategy`、`budgetTokens`、`keepRounds`、`keepRatio`、`toolContext` 和 `task`。循环转发的策略选项包括 `summaryRole`（默认 `"user"`）、`recoveryHint`、`stripHistoricalImages`（默认 `false`）、`onBeforeFold`、`onAfterFold` 和 `stubFor`（`protectedMessage` 已由 issue #898 退役）。`keepRounds` 默认为 `6`。如果未配置 `config.folding.context` 或预算，循环不会压缩。如果配置了预算但没有策略，超出预算时循环使用滑动窗口回退。
 
 ```js
 computeBudget({ contextWindowTokens, maxOutputTokens }) => number
@@ -364,7 +364,6 @@ computeBudget({ contextWindowTokens, maxOutputTokens }) => number
 内置策略为：
 
 ```js
-createSlidingWindowStrategy(options = {})
 createFoldLlmStrategy({
   summarizer,
   maxSummaryTokens = 1400, // src/compact/fold-llm.js 的 DEFAULT_SUMMARY_MAX_TOKENS
@@ -372,9 +371,30 @@ createFoldLlmStrategy({
 })
 ```
 
-内置策略都会分组并移除完整轮次。`sliding-window` 是预算兜底策略（引擎内部对象形态，不再是可选名字）。`fold-llm`——产品的唯一折叠路径——使用折叠载荷调用注入的 `summarizer`，并通过 `enforceSize` 确定性地强制摘要大小，同时保留 `foldedPayload` 以便归档恢复。**机械折叠策略已退役（261130-02）**：`createFoldStatisticalStrategy` 已从包入口导出面移除，只作为测试夹具存活（`test/helpers/fold-statistical-strategy.js`），产品只走 LLM 折叠。（它原先用到的机械文本零件——`summarizeFoldedPayload`、`formatFoldSummary`、`toolCallInventory`、`buildFoldNavigationRecord`——仍留在 `src`，由 `sliding-window` 与 `fold-llm` 共用。）
+内置策略都会分组并移除完整轮次。`rollingSummarize`（`src/compact/rolling-fold.js`）是定长滚动改写：
+每块与上一版草稿一起发出（`draft_i = rewrite(draft_{i-1} + chunk_i)`），成本随块数**线性**增长。
+issue 261201-07 删除了机械的 `sliding-window` 策略、`budget-fit` 与 `safeTruncateMessages`，以及
+`compaction_strategy_fallback` 事件和 `degradeReason = "budget_fallback_mechanical"`。
 
-当配置的策略仍使请求超出预算时，循环首先回退到保留数为零的滑动窗口，然后使用确定性的安全截断。最终回退会按需裁剪字段、移除图像、清空工具输入并整条删除消息。issue #898 退役了 `protectedMessage` 旋钮与 `compactionStats[].protectedDowngraded`：不再有任何消息例外，而安全层逐条删掉的消息现在全部进 `foldedPayload`，所以它们的原文仍在归档里（也仍可用 `recall_read`（issue #896）逐字取回）。装不下时仍不抛错：安全层交出尽力而为的消息，并通过既有 `compaction` 事件与 CLI stderr 明示 `budgetUnreachable`。
+折叠之后请求仍然超出预算时，循环**拆轮**（`splitRoundForBudget`，`src/compact/split-round.js`）：
+把最新一轮的最后一次事务之前全部折掉，仍超则按码点切片保留**尾部**。被拆的那一轮记为
+`foldedFacts.partialRound`，**不算作已折轮**。仍装不下就由 provider 报 `context_window_exceeded`
+——没有静默截断，也没有「尽力而为的副本」。
+
+issue #898 退役了 `protectedMessage` 与 `compactionStats[].protectedDowngraded`：不再有任何消息
+豁免折叠；被折叠移除的每条消息都进 `foldedPayload`，原文留在账本里（`recall_read` 可取回，issue #896）。
+
+
+#### 账本回忆层（issue #896 / #261202）
+
+折叠之所以在实际使用中「不丢东西」，靠的就是这一层。**`recall_read`** 是确定性的逐字取回（按轮、
+按 grep 式 pattern、或按 `evidenceRef` 指纹）；**`recall_ask`** 是**子代理子循环**：它自己去读归档
+正文，主上下文不必看见——子模型拿到 `grep`（主路）与 `slice`（兜底）两个原生工具，维护自己的有界
+累加器，返回的每条 `evidenceRef` 都由引擎回账本重算 sha256 校验，且**每轮发一个全新请求**（不累积
+会话历史 ⇒ 成本线性）。
+
+自 issue #261202 起它是**缺省协议**（`context.recallProtocol: "subagent"`）；`"pointers"` 退回旧的
+一次性路径——那条在归档大于模型窗口时必然 `context_window_exceeded`。
 
 #### Tool-result TTL 折叠
 
