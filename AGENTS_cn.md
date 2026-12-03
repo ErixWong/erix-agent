@@ -17,6 +17,9 @@
   import，不是工具链：`typescript` 与 `@types/node` 是用户授权进来的 devDependencies（issue #213）——只为生成
   声明而存在，`src/` 与 `bin/` 都不 import 它们。
 - `package-lock.json` 刻意 gitignore ⇒ 装依赖用 `npm install --include=dev`，**永远不要** `npm ci`。
+- **标准命令不进库**（ADR-023）：不提供 `grep` / `rg` / `find` / `sed` / `awk` 这类同名工具——JS 子集会**静默出错**
+  （POSIX 字符类零命中、>1MiB 文件被跳过）。宿主想要就做成 **skill 工具**，或装命令走 `exec`；把 Node 内建暴露成工具
+  （`fs.globSync` → `glob`、`node:sqlite` → `sqlite_query`）则是允许的。
 
 ## 2. 代码结构住在哪里
 

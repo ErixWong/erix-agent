@@ -20,6 +20,10 @@
   commit a token. The line binds imports, not the toolchain: `typescript` and `@types/node` are devDependencies by
   user authorization (issue #213) — they exist to generate declarations and are never imported by `src/` or `bin/`.
 - `package-lock.json` is git-ignored on purpose ⇒ install with `npm install --include=dev`, **never** `npm ci`.
+- **Standard commands stay out of the library** (ADR-023): no `grep` / `rg` / `find` / `sed` / `awk`-shaped
+  tools — a JS subset fails silently (POSIX classes match nothing, files over 1 MiB are skipped). A host
+  that wants one ships it as a **skill tool** or installs the command and goes through `exec`; a Node
+  built-in exposed as a tool (`fs.globSync` → `glob`, `node:sqlite` → `sqlite_query`) is fair game.
 
 ## 2. Where the code layout lives
 

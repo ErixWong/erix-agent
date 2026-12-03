@@ -39,6 +39,10 @@ It is not part of the main export; it is available only through an explicit `imp
    This is pure logic needed by both projects and is worth sharing because it is unrelated to "what to execute".
 2. **Reference filesystem tools** (readFile/rg/tree/writeFile/edit)—built on the jail,
    suitable for direct use in scripts/prototypes/low-risk scenarios; production scenarios may copy or replace them.
+   **Amended (2026-12-03, issues #1050/#1051): the reference set is now `readFile` / `tree` / `edit` /
+   `writeFile` / `glob` / `sqlite_query`.** `rg` and `searchText` are deleted (a subset of `grep`/`rg`
+   is silently wrong — ADR-023); `glob` (`fs.globSync`) and `sqlite_query` (`node:sqlite`, Node ≥ 22.5)
+   are new. Standard commands are not reimplemented in the library: see ADR-023.
    **Amended (2026-10, issue #184): the jail base is gone.** These tools are back in the library
    (`src/tools/file-tools.js`, exported as `createFileTools` on `erix-agent/tools`) but built on
    **host-injected `allowRead`/`allowWrite` predicates**; the library ships no jail default and no
