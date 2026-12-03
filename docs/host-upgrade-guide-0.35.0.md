@@ -4,8 +4,9 @@
 > Scope: the 0.35.0 version cut. **This is a breaking release of the public surface, not of the
 > engine.** Eight names are no longer exported from the package root (`.`); the modules they lived
 > in stay exactly where they were, and `bin/` keeps importing them by module path, so the CLI is
-> unaffected. The three names that carry the "get a slot definition → build a connection" chain are
-> kept and are the supported replacement. An already-running process is not migrated in place.
+> unaffected by those drops. The three names that carry the "get a slot definition → build a connection"
+> chain are kept and are the supported replacement. An already-running process is not migrated in place.
+> The same cut also retires the **content-search tool trio** and adds `glob` / `sqlite_query` — see §3.
 
 ## 1. Read this first
 
@@ -128,7 +129,40 @@ If you were calling the three helpers directly to talk to Anthropic, the migrati
 code, drop the imports, and read the canonical shapes from the contract document instead of from the
 retired converters.
 
-## 3. What does not change
+## 3. Content search tools retired (issue #261202-07)
+
+The same cut removes the **content-search trio**: `searchText`, `rg` and `grep` are no longer
+registered tools — not in `createFileTools().definitions`, not in the CLI's tool list, not on the
+model's tool surface. Reading file **contents** is no longer a library capability at all: it goes
+through `exec` with the `grep` / `rg` the host provides. Two new tools land in the same place.
+
+| Change | What happened | What a host must do |
+|---|---|---|
+| **Breaking** | The three names are gone, and the engine's read-only pass-through set `READONLY_INTERCEPT_TOOLS` loses `rg` and `searchText` with them — it is now `readFile` / `tree` / `glob` / `note_read` / `note_list`. | Update prompts, tool allow-lists and any side-effect (journaling / permission / TUI badge) table that names one of the three; they now point at tools that do not exist. |
+| **New** | `glob(pattern, path?, exclude?)` — a thin wrapper over the Node 22 `fs.globSync`. It matches **names / paths, never content**; the built-in exclusion table (`node_modules` / `dist` / `build` / `target` / `vendor`, `.git`, and dot-directories) always applies first and a user `exclude` array **appends after** it; results cap at **1000** entries, a capped result carries one truncation line with the total count, and every result ends with a **scope echo** naming what was searched and what was hidden. | Use it for file discovery. It is a pure-Node subset — `.gitignore` is **not** consulted — so never present it to a model or a user as a shell `find`. |
+| **New** | `sqlite_query(path, sql)` — one SQL statement against a SQLite file through the Node built-in `node:sqlite` (`DatabaseSync`). It registers only when `process.getBuiltinModule` exists **and** Node is ≥ 22.5, and the module is fetched **on first call**, never at assembly time (importing it prints an `ExperimentalWarning` on Node 22, once per startup). It is **writable** — `CREATE TABLE` / `INSERT` work — so it is deliberately **not** in `READONLY_INTERCEPT_TOOLS`; rows cap at **200** with a truncation note. | Classify it as a **write**. Expect the tool to be **absent** on a runtime without the module: probe tool presence, do not infer availability from a Node version string. |
+| **Non-breaking** | `exec` gained two **tail hints**. Command not found (exit `127`, or stderr matching `command not found` / `: not found`) appends one line — a concrete install suggestion for the known names (`grep` / `rg` / `find` / `sed` / `awk` / `sqlite3`), generic wording otherwise, always closing with `；或由宿主提供该命令。`. And the 4096-character head+tail output cap now names the way back to the omitted middle: `（被省略的是中段，头尾已保留）；要看中段请重跑原命令并限行，例如末尾接 `| sed -n 'A,Bp'` 或 `| tail -n +N``. The result body, the exit-code semantics and the engine-level `[中间省略…]` marker are byte-for-byte unchanged. | Nothing. Both are appended text on calls that had already failed or had already been capped. |
+
+**Migration, item by item.**
+
+- `searchText { pattern, mode, name_pattern }` → an `exec` command:
+  `mode: "regex"` → `grep -rnE '<pattern>' <path>` or `rg '<pattern>' <path>`;
+  `mode: "literal"` → `grep -rnF …` or `rg --fixed-strings …`;
+  `name_pattern` (matched the file name only and never crossed `/`) → the command's own flag,
+  `grep --include='*.test.js'` / `rg -g '*.test.js'`. The regex flavor is now the command's
+  (`grep -E` is ERE, `rg` ships its own engine), not JavaScript's.
+- The `rg` / `grep` aliases (including the `is_regex=false` escape hatch, `glob`, and
+  `max_results` / `maxResults`) → the same two commands. The old result caps become shell-side:
+  `| head -n N` for the hit cap, and there is **no** per-line cut any more — the real commands
+  print long lines whole.
+- Anything that continued a capped search through `metadata.searchNextOffset` → re-run the command
+  inside `exec` and page it with `| sed -n 'A,Bp'` (or `| tail -n +N`). When it is `exec`'s own
+  output cap that bit you, its new tail hint names exactly those coordinates.
+- Code that branched on `classifyFileToolResult().kind === "content-metadata"` still type-checks —
+  the kind stays in the union — but no built-in produces it: the retired tools'
+  `{ content, metadata }` result shape and the `metadataOf` reader are both gone.
+
+## 4. What does not change
 
 - **Options —** no `runToolLoop` option, its key, type or default changes in this release; only the
   package-entry export list loses the five names above.
@@ -138,13 +172,17 @@ retired converters.
 - **Diagnostic fields —** unchanged.
 - **On-disk formats —** unchanged; nothing new is written and nothing old is dropped.
 - **Final payload —** unchanged.
-- **CLI —** unaffected: `bin/config.js` imports `../src/config/json-file.js` by module path, not
-  through the package entry, so it keeps using `createJsonFileModelConfigProvider` regardless.
+- **CLI —** unaffected by the export drops: `bin/config.js` imports `../src/config/json-file.js` by
+  module path, not through the package entry, so it keeps using `createJsonFileModelConfigProvider`
+  regardless. Its **tool list** does change — see §3.
 
-## 4. Verify on your side
+## 5. Verify on your side
 
 - Grep your host for the five dropped names; each hit becomes either a `loadModelSlot` /
   `createProviderForSlot` call or a local read like §2.1–§2.4.
 - If you import the package entry (`import { … } from "erix-agent"`), the five names are now
   `undefined` there — a runtime check like `typeof index.resolveApiKey === "function"` is the
   fastest way to see whether any call site still expects them.
+- Grep your host for the retired tool names `searchText` / `rg` / `grep` — prompts, tool
+  allow-lists, side-effect tables, and any local copy of `READONLY_INTERCEPT_TOOLS` — and migrate
+  each hit per §3.
