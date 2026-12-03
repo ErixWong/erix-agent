@@ -500,10 +500,14 @@ The `config.folding.context` option accepts `strategy`, `budgetTokens`,
 `keepRounds`, `toolContext`, and `task`. Strategy options forwarded by the loop
 include `summaryRole` (default `"user"`), `recoveryHint`,
 `stripHistoricalImages` (default `false`), `onBeforeFold`, `onAfterFold`, and
-`stubFor` (`protectedMessage` was retired by issue #898). `keepRounds` defaults to `6`. If no `config.folding.context` or
-budget is configured, the loop does not compact. If a budget is configured
-without a strategy, the loop uses the sliding-window fallback when the budget
-is exceeded.
+`stubFor` (`protectedMessage` was retired by issue #898), plus `keepRatio`
+(default `0.5`, issue 261201-06) — the single depth knob: retained original
+rounds may occupy at most `keepRatio × budget`. `keepRounds` is a **legacy**
+knob that only takes effect when the host sets it explicitly. If no
+`config.folding.context` budget is configured, the loop does not compact. If a
+budget is configured without a strategy, the loop injects the built-in
+`fold-llm` strategy (issue 261127-12); there is no mechanical fallback any
+more.
 
 ```js
 computeBudget({ contextWindowTokens, maxOutputTokens }) => number
@@ -514,10 +518,9 @@ computeBudget({ contextWindowTokens, maxOutputTokens }) => number
 the context window, rounded up. Both inputs must be safe integer token counts,
 and the resulting budget must be positive.
 
-The built-in strategies are:
+The built-in strategy is:
 
 ```js
-createSlidingWindowStrategy(options = {})
 createFoldLlmStrategy({
   summarizer,
   maxSummaryTokens = 1400, // DEFAULT_SUMMARY_MAX_TOKENS in src/compact/fold-llm.js
@@ -525,19 +528,30 @@ createFoldLlmStrategy({
 })
 ```
 
-The built-in strategies group and remove complete rounds. `sliding-window` is the budget-fallback strategy (an engine-internal object, not a selectable name). `fold-llm` — the product's only folding path — calls the injected `summarizer` with the folded payload and enforces the summary size deterministically with `enforceSize`, and retains `foldedPayload` for archival recovery. **The mechanical folding strategy is retired (261130-02):** `createFoldStatisticalStrategy` is no longer exported from the package entry and survives only as a test fixture (`test/helpers/fold-statistical-strategy.js`); the product only runs LLM folding. (The mechanical text helpers it used — `summarizeFoldedPayload`, `formatFoldSummary`, `toolCallInventory`, `buildFoldNavigationRecord` — remain in `src` as shared parts used by `sliding-window` and `fold-llm`.)
+Folding groups and removes complete rounds. `rollingSummarize`
+(`src/compact/rolling-fold.js`) is the fixed-length rolling rewrite: each chunk
+is sent together with the previous draft (`draft_i = rewrite(draft_{i-1} + chunk_i)`),
+so the cost stays linear in the number of chunks. Issue 261201-07 deleted the
+mechanical `sliding-window` strategy, `budget-fit` and `safeTruncateMessages`,
+together with the `compaction_strategy_fallback` event and
+`degradeReason = "budget_fallback_mechanical"`.
 
-When a configured strategy still leaves the request over budget, the loop first
-falls back to a zero-keep sliding window and then uses deterministic safe
-truncation. That final fallback can trim fields, remove images, clear tool
-inputs and remove whole messages as needed. Issue #898 retired the
-`protectedMessage` knob together with `compactionStats[].protectedDowngraded`:
-no message is exempt any more, and every message the safety layer removes one
-by one now goes into `foldedPayload`, so its original text stays in the ledger
-archive (and stays reachable through `recall_read`, issue #896). A run whose
-best-effort copy still cannot fit does not throw: the safety layer returns
-the best-effort messages with `budgetUnreachable`, surfaced through the existing
-`compaction` event and CLI stderr.
+When the request is still over budget after folding, the loop splits the newest
+round (`splitRoundForBudget`, `src/compact/split-round.js`): everything before
+that round's last transaction is folded, and — only if that is still too big —
+the transaction itself is sliced at code points keeping the **tail** — only when that transaction
+is a **single sliceable plain-text message**; a multi-message transaction (or unsliceable content) is
+left whole, and the request may still exceed the budget. A partial
+round is recorded as `foldedFacts.partialRound` and is **not** counted as a
+folded round. If the request still does not fit, the provider reports
+`context_window_exceeded`; there is no silent truncation and no best-effort
+copy.
+
+Issue #898 retired the `protectedMessage` knob together with
+`compactionStats[].protectedDowngraded`: no message is exempt any more, and
+every message that folding removes goes into `foldedPayload`, so its original
+text stays in the ledger archive (and stays reachable through `recall_read`,
+issue #896).
 
 #### Tool-result TTL folding
 
@@ -684,10 +698,20 @@ the jail helpers (`JailError` / `createJail`) together with the `createFileTools
 of that day were deleted in the **0.6.0** breaking window (commit `a8cd193`; 0.5.1
 was the last release that carried them), and `createFileTools` came back in
 **0.18.0** as the canonical implementation named above. The jail never came back —
-per ADR-009 the library provides no security boundary. Model-facing retrieval
-is note-first **when there are notes to point at**: use `note_list` followed by
-`note_read`; there is no transcript transcript retrieval API; recall adapters
-were retired in 0.8.0. Since issue #741 **the fold substitute and the TTL
+per ADR-009 the library provides no security boundary. Model-facing retrieval has two families. **Notes** are note-first **when there
+are notes to point at**: `note_list` then `note_read` (the 0.8.0 "recall
+adapters" were a different, retired mechanism). **Folded history** is served by
+the ledger recall layer (issue #896), which is what makes folding lossless in
+practice: `recall_read` is a deterministic, verbatim read of the ledger (by
+round, by grep-style pattern, or by an `evidenceRef` fingerprint), and
+`recall_ask` is a **sub-agent sub-loop** that reads the archived bodies so the
+main context never has to — it gets `grep` (primary) and `slice` (fallback) as
+native tools, keeps its own bounded accumulator, verifies every returned
+`evidenceRef` against the ledger (sha256), and sends a fresh request per turn
+(no growing conversation ⇒ linear cost). Since issue 261202 it is the default
+protocol (`context.recallProtocol: "subagent"`); `"pointers"` opts back into the
+legacy single-shot path, which fails with `context_window_exceeded` on any
+archive larger than the model window. Since issue #741 **the fold substitute and the TTL
 placeholder** say so only on evidence (the note family on the tool surface plus a
 successful `note_take` in the visible ledger — paired with a result for that
 `tool_use_id`, its payload confirming success, and not later revoked by a successful
