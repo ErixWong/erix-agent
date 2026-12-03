@@ -1372,12 +1372,14 @@ export const FILE_TOOL_DEFINITIONS = [
  */
 export const SQLITE_QUERY_DEFINITION = {
   name: "sqlite_query",
-  description: "Run a single SQL statement against a SQLite database file via `node:sqlite` (Node 22+, lazy-loaded "
+  description: "Run a single SQL statement against a SQLite database file via `node:sqlite` (Node ≥ 22.5, lazy-loaded "
     + "on first call; the module is NOT touched at assembly time so CLI startup stays warning-free). "
     + "Writable: CREATE/INSERT/UPDATE/DELETE and SELECT all work. `path` resolves like the other file tools "
     + "(relative to the tool root). Statements that return rows come back as a pipe-separated text table; writes "
     + "report the change count. Reads are capped at 200 rows with a truncation note. Errors come back as "
-    + "`错误：…` text, never thrown. If the runtime has no node:sqlite the tool is not registered at all.",
+    + "`错误：…` text, never thrown. Registration is gated on the runtime version (Node ≥ 22.5 with "
+    + "`process.getBuiltinModule`); if that runtime was not built with SQLite, the first call returns an explicit "
+    + "error text rather than throwing. A host can disable this tool entirely with `createFileTools({ sqlite: null })`.",
   inputSchema: {
     type: "object",
     properties: {

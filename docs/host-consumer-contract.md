@@ -5866,10 +5866,13 @@ What a host can code against:
   `typeof process.getBuiltinModule === "function"` **and** Node is ≥ 22.5, and the
   module is fetched on **first call**. If it cannot be obtained, the tool returns
   `错误：本运行时没有 node:sqlite（getBuiltinModule 取不到 DatabaseSync；需 Node ≥ 22.5 且启用 SQLite）`.
-- **probe is injectable**: `createFileTools({ sqlite })` — passing `undefined`
-  runs the default probe above, passing `null` means "unavailable" and the tool is
-  **not registered** at all. This is how the "absent when unavailable" contract is
-  pinned on a host whose Node can import the module.
+- **host opt-out**: `createFileTools({ sqlite })` — passing `undefined` (the
+  default) runs the version-gated registration above, passing `null` is an
+  **explicit host opt-out** that removes the tool from the surface entirely. The
+  tool is never *auto*-absent: a Node ≥ 22.5 runtime that was not built with
+  SQLite still registers the tool and returns the error text above on first call.
+  A host that wants it gone regardless of runtime passes `null`; there is no
+  automatic "unavailable ⇒ not registered" path.
 - **path** is resolved relative to the tool root like the other file tools; the
   database is opened with `DatabaseSync`, executed, and closed in a
   `try/finally`.

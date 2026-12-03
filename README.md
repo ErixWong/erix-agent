@@ -59,7 +59,7 @@ gone.
 
 ## Quickstart
 
-Install from npm (Node 22+):
+Install from npm (Node ≥ 22.5):
 
 ```bash
 npm i erix-agent
@@ -378,7 +378,7 @@ handles legacy `function_call` streams.
 
 ## Engineering constraints
 
-- Zero runtime npm dependencies, pure ESM, Node 22+, and no build step for the
+- Zero runtime npm dependencies, pure ESM, Node ≥ 22.5, and no build step for the
   shipped JavaScript. The only npm dependencies this repository has are
   dev-only tooling (`typescript` + `@types/node`, issue #213): they exist to
   generate the published `.d.ts` declarations and are never imported by `src/`
@@ -1160,9 +1160,11 @@ leading dot file, `**` crosses directories, `{a,b}` alternation is supported, an
 and dot-directories are excluded by default and user `exclude` patterns append to
 that built-in set; results cap at 1000 with a truncation note, and every result
 echoes its scope (`在 <path> 下按 <pattern> 查找 …`). `sqlite_query(path, sql)` runs over
-`node:sqlite` and is **writable** (CREATE/INSERT work); it registers only when
-`process.getBuiltinModule` exists and Node is ≥ 22.5, loads the module lazily on
-first call, and is absent where the module is unavailable. `readFile` reads within a
+`node:sqlite` and is **writable** (CREATE/INSERT work); it registers by runtime version
+(`process.getBuiltinModule` present and Node ≥ 22.5), loads the module lazily on first call,
+and if that runtime was not built with SQLite the first call returns an explicit error text
+rather than throwing; a host can disable it entirely with `createFileTools({ sqlite: null })`.
+`readFile` reads within a
 byte bound (default `262144`, overridable through `ERIX_FILE_READ_MAX_BYTES`). They
 operate on arbitrary paths and commands. Tool outputs are retained in full by
 checkpoints while TTL folding may reduce only the provider request view.

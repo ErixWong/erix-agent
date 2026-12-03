@@ -4635,9 +4635,11 @@ SQLite 文件执行 SQL。它是**可写**工具——`CREATE TABLE` / `INSERT` 
   `typeof process.getBuiltinModule === "function"` **且** Node ≥ 22.5，模块在
   **首次调用**时才取。取不到时工具返回
   `错误：本运行时没有 node:sqlite（getBuiltinModule 取不到 DatabaseSync；需 Node ≥ 22.5 且启用 SQLite）`。
-- **探测可注入**：`createFileTools({ sqlite })`——传 `undefined` 走上面的默认
-  探测；传 `null` 表示「不可用」，工具**根本不注册**。这就是「不可用则缺席」这条
-  契约在能 import 该模块的宿主上被钉住的方式。
+- **宿主显式关掉**：`createFileTools({ sqlite })`——传 `undefined`（缺省）走
+  上面的按版本注册；传 `null` 是**宿主显式 opt-out**，把该工具从工具面上彻底
+  移掉。工具永远不会「自动缺席」：一个未编入 SQLite 的 Node ≥ 22.5 运行时仍会
+  注册该工具，并在首次调用时返回上面那段错误文本。无论运行时如何都想要它消失的
+  宿主传 `null`；没有「不可用 ⇒ 自动不注册」这条路径。
 - **path** 与其它文件工具一样相对工具根解析；数据库以 `DatabaseSync` 打开、
   执行、在 `try/finally` 里关闭。
 - **结果**：行以文本渲染，上限 **200 行**，超出附一行截断说明
