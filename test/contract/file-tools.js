@@ -16,7 +16,7 @@
 //     逐字等于本契约的字面量；这一行自己的口径与确定性由 `test/tools/file-tools.test.js` 钉。
 //   * vendor 目录默认跳过且结果尾部带排除账，include_vendor=true 可撤销；
 //   * 排除账 marker 说的是**本次真相**（#222）：类别名 / 计数 / 目录名样本来自遍历现场，
-//     尾部开关提示只提尚未开启的 flag，且 searchText / rg / grep / tree 共用同一条文案；
+//     尾部开关提示只提尚未开启的 flag，`tree` 也沿用同一条排除账文案；
 //   * `tree` 的根标签只看解析后的目标是否等于工作目录根（#215）：`.` / `./` / 空串 / 缺省 /
 //     绝对根路径 / `sub/..` 全部输出 `./`，且首行当 path 回放必须成功；
 //   * `tree` 指向**非根目标**时首行是相对根目录的路径（#358，`nested/sub/`），抄回 `path` 必须
@@ -25,16 +25,8 @@
 //     offset 越过末尾必须给 `[已到末尾：…]` 而非空串（#358；只报告，不改语义）；
 //   * 读侧路径错误：不存在 → **抛**，但 message 是本模块中文句式且不含宿主绝对路径；
 //     `readFile` 指向目录 → 返回「错误：路径是目录：…」文本（与 `edit` 同口径，#358/#234）；
-//   * rg/grep 都默认按**正则**匹配（与真实 `rg` / `grep` 命令的默认一致，issue #184 追加轮 A），
-//     is_regex=false 是字面量逃生口（等价 `rg --fixed-strings` / `grep -F`），无效正则一律返回错误结果而非抛；
-//   * 无命中统一「（无命中）」；tree 截断必须带 marker + 剩余计数；
-//   * **搜索根不存在不得返回「（无命中）」**（#219）：`searchText`/`rg`/`grep` 的 `path` 不存在时
-//     返回「错误：路径不存在：…」文本结果（与 jail 越界、无效正则同一条通道）；根存在但没有命中
-//     仍是「（无命中）」；`path` 指向文件 = 只搜这个文件；
-//   * `rg`/`grep` 的弃用提示按**本次入参**给迁移后的 mode（#221）：`is_regex=false` → `literal`，
-//     否则 `regex`；`grep` 只在本次传了 `glob` 时才点名 `name_pattern`。照提示改写命中集必须不变；
-//   * rg 与 grep 共用**同一个**命中行宽上限（500 字符 + `…`）：同一份长行 fixture 上两边命中行
-//     必须逐字相等（#184 追加轮 A 收口：此前只有 grep 截行，两个搜索工具口径相反）；
+//   * tree 截断必须带 marker + 剩余计数；
+//   * （内容搜索工具 searchText / rg / grep 已退役：无命中 / 搜索根不存在 / 行宽截断 / 别名弃用等历史不变量见升级指南 0.12.0–0.34.0。）
 //   * 遍历可被 context.signal 中止。
 //
 // 实现特有行为（宿主 jail 的具体谓词、CLI 终端回显）由实现方自行补测，不进契约。
@@ -55,17 +47,10 @@ import { makeTmp } from "../helpers/tmp.js";
 const READ_MAX_BYTES_DEFAULT = 262_144;
 const TREE_ENTRY_LIMIT = 500;
 
-// issue #195：`rg`/`grep` 现在是薄别名，结果尾部挂一行弃用提示。需要**逐字**比对的断言
-// 先剥掉那一行（它属于「告警」通道，不属于搜索语义），其余断言照旧看全文。
-const DEPRECATION_LINE = /^\[已弃用 (?:rg|grep)：[^\n]*\]$/mu;
-const withoutDeprecation = (output) => String(output ?? "")
-  .split("\n")
-  .filter((line) => !DEPRECATION_LINE.test(line))
-  .join("\n");
-/** `searchText` 返回 `{content, metadata}`，别名返回字符串；统一取 content 文本。 */
+// issue #195：内容搜索工具（searchText / rg / grep）已退役；下面的兼容 helper 仍服务于
+// 返回 `{content, metadata}` 对象的文件工具（如 `readFile`）。
+/** 工具结果可能是 `{content, metadata}` 对象（如 `readFile`），也可能是纯字符串；统一取 content 文本。 */
 const contentOf = (result) => (result && typeof result === "object" && !Array.isArray(result) ? result.content : result);
-/** 取结果里的 metadata（别名/纯字符串结果没有 → undefined）。 */
-const metadataOf = (result) => (result && typeof result === "object" && !Array.isArray(result) ? result.metadata : undefined);
 
 // issue #867：`readFile` 的返回**最后一行**现在是一个 **token 估值行**，形如
 //   `[本次返回约 12,400 token（引擎启发式估值，非真实 tokenizer）]`
@@ -1306,7 +1291,7 @@ export function fileToolsContract(label, { createFileTools }) {
 
   // issue #220：四种成功返回形态逐个钉住（中英契约表 docs/host-consumer-contract.md
   // 「Success result shapes (issue #220)」逐字对齐）。此前全套件对 `typeof` 的引用只有
-  // contentOf/metadataOf 两个兼容 helper，任何一侧改动顶层形态都不会被契约抓到。
+  // contentOf 这个兼容 helper，任何一侧改动顶层形态都不会被契约抓到。
   test(`${label}: 四种成功返回形态的顶层 typeof 逐个钉死（issue #220）`, async () => {
     await withDirectory(async (cwd) => {
       await writeFile(path.join(cwd, "a.txt"), "alpha\n", "utf8");

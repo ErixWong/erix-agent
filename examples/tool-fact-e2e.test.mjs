@@ -382,9 +382,9 @@ const TOOLS = [
     inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
   },
   {
-    name: "searchText",
-    description: "在项目内文件里搜索字面量，返回命中行",
-    inputSchema: { type: "object", properties: { pattern: { type: "string" } }, required: ["pattern"] },
+    name: "exec",
+    description: "在项目内跑 grep 搜字面量，返回命中行（纯文本）",
+    inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
   },
 ];
 
@@ -397,7 +397,7 @@ const RUN_ID_C = "e2e-c";
  * 场景 C 的追问话术：**不许直接作答**（否则模型有权据历史回一句话，F9a 就没了主语）。
  * 抽到模块级是因为它要进「选项装配函数」，而那条函数同时被不联网的选项名闸格调用。
  */
-const resumePrompt = (attempt) => `第 ${attempt} 次要求：必须调用 searchText 工具在文件里搜 needle（`
+const resumePrompt = (attempt) => `第 ${attempt} 次要求：必须调用 exec 工具跑 grep 在文件里搜 needle（`
   + "不许根据上面已有的历史结果直接作答），然后一句话回答命中几次。";
 
 // ---------------------------------------------------------------------------
@@ -420,7 +420,7 @@ function loopOptionsA({ provider, executeTool, store, onEvent, onToolCall }) {
     provider,
     config: {
       // #498 S3 A2b：种子的规位家。
-      input: { initialUserMessage: "先用 readFile 读 a.txt；再用 searchText 搜 needle；最后一句话回答命中几次。" },
+      input: { initialUserMessage: "先用 readFile 读 a.txt；再用 exec 跑 grep 搜 needle；最后一句话回答命中几次。" },
       // #498 S3 A16：`stream` 的家；A2b/A21：`runId` / `maxRounds` 的家（同一棵 `run` 子树，
       // 绝不另写第二个 `run` 键——后者会静默覆盖前者）。
       run: { stream: true, runId: RUN_ID_A, maxRounds: 6 },
@@ -453,7 +453,7 @@ function loopOptionsC({ provider, executeTool, store, initialUserMessage }) {
 
 /**
  * 宿主执行器：readFile 走**结构化返回**（{content, metadata} → 宿主键必须落 metadata.*），
- * searchText 走**纯文本返回**（工单第 2 项第 5 条：这种结果的 `metadata` 允许缺席，
+ * exec 走**纯文本返回**（工单第 2 项第 5 条：这种结果的 `metadata` 允许缺席，
  * 构造器刻意不写空对象——不许把它断言成缺陷）。
  */
 function makeExecutor(dir) {
@@ -462,13 +462,13 @@ function makeExecutor(dir) {
       const text = await readFile(join(dir, String(input?.path ?? "").replace(/^\.?\//u, "")), "utf8");
       return { content: text, metadata: { artifactStatus: "ok", readBytes: text.length } };
     }
-    if (name === "searchText") {
-      const pattern = String(input?.pattern ?? "");
+    if (name === "exec") {
+      // 模拟一次 grep：扫 a.txt/b.txt 里的 needle，返回纯文本（宿主键刻意不落，见 F5）
       const hits = [];
       for (const file of ["a.txt", "b.txt"]) {
         const text = await readFile(join(dir, file), "utf8");
         text.split("\n").forEach((line, index) => {
-          if (line.includes(pattern)) hits.push(`${file}:${index + 1}:${line.trim()}`);
+          if (line.includes("needle")) hits.push(`${file}:${index + 1}:${line.trim()}`);
         });
       }
       return `命中 ${hits.length} 次\n${hits.join("\n")}`;
@@ -750,7 +750,7 @@ test("真模型端点 e2e：工具事实契约面（两线同键 / 字段面 / w
     const plainText = persistedA.filter((b) => b?.metadata === undefined);
     check("F5 executor 返回纯文本时 metadata 可以缺席（不是缺陷）", () => {
       assert.ok(plainText.length >= 1,
-        `本次没有纯文本返回的工具结果，判据落空（searchText 该返回纯文本）：${JSON.stringify(persistedA.map((b) => Object.keys(b)))}`);
+        `本次没有纯文本返回的工具结果，判据落空（exec 该返回纯文本）：${JSON.stringify(persistedA.map((b) => Object.keys(b)))}`);
       assert.ok(structured.length >= 1, "readFile 的结构化返回应产生 metadata.*");
       for (const block of plainText) {
         assert.equal(block[TOOL_RESULT_CONTRACT.host.ns], undefined);

@@ -82,8 +82,6 @@ test("默认跳 vendor + 开关名写进了系统提示（#184：「告诉模型
   // 删一个工具不会红，因为这里抄的那份还在）。现在一律从 `CLI_TOOL_PROMPT_PHRASES` 取原文：
   // 这里只验「表里的原句逐字进了提示词」+「表本身口径没跑偏」，不再养第二份文案。
   const phrase = (name) => CLI_TOOL_PROMPT_PHRASES[name].phrase;
-  const deprecatedNames = Object.keys(CLI_TOOL_PROMPT_PHRASES)
-    .filter((name) => CLI_TOOL_PROMPT_PHRASES[name].phrase.includes("已弃用，请改用 searchText 并显式传 mode"));
   for (const prompt of [CLI_TOOLS_SYSTEM_PROMPT, buildCliToolsSystemPrompt({ todo: false })]) {
     assert.match(prompt, /默认跳过 node_modules、dist、build、target、vendor/u);
     assert.match(prompt, /\. 开头的目录/u);
@@ -95,8 +93,6 @@ test("默认跳 vendor + 开关名写进了系统提示（#184：「告诉模型
     }
     // 旧的「默认字面量」口径不得复活（模型读到旧口径就等于本轮白做）
     assert.doesNotMatch(prompt, /默认按字面量/u);
-    // 内容搜索工具已删除：清单行里不应再有它们的「已弃用」别名
-    assert.deepEqual(deprecatedNames, [], "内容搜索工具已删除，不应再有被标弃用的别名");
   }
   // todo 段的工具后缀只在 todo=true 里出现（#69），并且也从表里取，不在此处重抄
   assert.ok(CLI_TOOLS_SYSTEM_PROMPT.includes(phrase("todo_add")));
