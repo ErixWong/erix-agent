@@ -477,8 +477,9 @@ async function withDirectory(callback) {
  *   => { definitions: object[], executeTool: Function } }} deps 待验实现
  */
 export function fileToolsContract(label, { createFileTools }) {
-  test(`${label}: 导出五个文件工具的 definitions（#191 新增 edit；#195 的三个内容搜索工具已删除；261202-07 新增 glob）`, () => {
-    const tools = createFileTools({ cwd: process.cwd() });
+  test(`${label}: 导出五个核心文件工具的 definitions（#191 新增 edit；#195 内容搜索工具已删除；261202-07 新增 glob；sqlite_query 不在核心集——见下条注入测试）`, () => {
+    // 传 sqlite:null 取跨 Node 版本稳定的核心集（sqlite_query 按运行时可用性条件追加，不属静态核心）。
+    const tools = createFileTools({ cwd: process.cwd(), sqlite: null });
     assert.deepEqual(
       tools.definitions.map((definition) => definition.name).sort(),
       ["edit", "glob", "readFile", "tree", "writeFile"],

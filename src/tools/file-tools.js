@@ -78,6 +78,8 @@ const ABORT_CHECKPOINT_EVERY = 32;
 //     裸名 `"a.js"`/`"deep"`/`"b.js"` 与相对 cwd 的 `"sub/deep"`）。
 //   因此内置表与用户追加的都是**数组形式**，统一按搜索根（= globSync 的 cwd）解析。
 export const GLOB_MAX_RESULTS = 1000;
+// sqlite_query 返回行数上限（超出给截断提示）。
+export const SQLITE_MAX_ROWS = 200;
 // 内置排除表（数组形式 ⇒ 按搜索根解析）：vendor/构建产物/版本库/点目录。
 export const BUILTIN_GLOB_EXCLUDES = Object.freeze([
   "node_modules/**",
@@ -1362,6 +1364,39 @@ export const FILE_TOOL_DEFINITIONS = [
   },
 ];
 
+/**
+ * `sqlite_query` 的定义。**刻意不放进 `FILE_TOOL_DEFINITIONS`**：它依赖运行时的
+ * `node:sqlite`（Node ≥ 22.5），可用性是**按运行时判定**的，不能当成静态全量注册面的一部分
+ * （否则会污染 CLI 清单/短语表双向闸口与 golden）。`createFileTools` 仅在可用时才把它
+ * 追加到 `definitions`。可写（要能 CREATE/INSERT），故不入只读集。
+ */
+export const SQLITE_QUERY_DEFINITION = {
+  name: "sqlite_query",
+  description: "Run a single SQL statement against a SQLite database file via `node:sqlite` (Node 22+, lazy-loaded "
+    + "on first call; the module is NOT touched at assembly time so CLI startup stays warning-free). "
+    + "Writable: CREATE/INSERT/UPDATE/DELETE and SELECT all work. `path` resolves like the other file tools "
+    + "(relative to the tool root). Statements that return rows come back as a pipe-separated text table; writes "
+    + "report the change count. Reads are capped at 200 rows with a truncation note. Errors come back as "
+    + "`错误：…` text, never thrown. If the runtime has no node:sqlite the tool is not registered at all.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "SQLite database file; relative paths resolve against the tool root. Created if missing." },
+      sql: { type: "string", description: "A single SQL statement (SELECT/PRAGMA/CREATE/INSERT/…); bind not exposed, inline literals." },
+    },
+    required: ["path", "sql"],
+    additionalProperties: false,
+  },
+};
+
+// 只探版本、不取模块（避免装配期触发 ExperimentalWarning）：node:sqlite 自 22.5.0 起存在。
+function defaultSqliteAvailable() {
+  if (typeof process.getBuiltinModule !== "function") return false;
+  const [major, minor] = String(process.versions.node).split(".").map((part) => Number.parseInt(part, 10));
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+  return major > 22 || (major === 22 && minor >= 5);
+}
+
 // ---------------------------------------------------------------------------
 // 工厂
 // ---------------------------------------------------------------------------
@@ -1461,6 +1496,8 @@ function assertPredicate(predicate, label) {
  * @param {string} [options.cwd] 相对路径的解析根（默认进程 cwd；测试与宿主必须显式注入）
  * @param {(absolutePath: string) => boolean} [options.allowRead]  读边界谓词，默认恒 true；库以**绝对路径**逐条调用
  * @param {(absolutePath: string) => boolean} [options.allowWrite] 写边界谓词，默认恒 true
+ * @param {object | null} [options.sqlite] `node:sqlite` 注入：`undefined`（缺省）= 按运行时探测自动注册；
+ *   `null` = 显式不可用 ⇒ **不注册** sqlite_query；传对象（带 `DatabaseSync`）= 用注入的模块。
  * @param {"legacy" | "unified"} [options.paramErrorMode] 参数错误通道（issue #375）：
  *   `"legacy"`（默认）= 四条旧通道逐字不变；`"unified"` = 改由 `paramError` 统一出口出词。
  *   两种模式**只换文案、不换控制流**（归一的仍归一、抛的仍抛），旧通道将在下一个 major 退役。
@@ -1471,8 +1508,33 @@ export function createFileTools({
   allowRead = () => true,
   allowWrite = () => true,
   paramErrorMode = "legacy",
+  sqlite,
 } = {}) {
   const root = path.resolve(cwd);
+  // sqlite_query 的注册决策（**装配期不碰 node:sqlite**：require/getBuiltinModule/构造 DatabaseSync
+  // 会往 stderr 打 ExperimentalWarning，每次启动都打不可接受，所以只探版本、不取模块）：
+  //   sqlite === null       → 显式不可用，不注册（测试用这个钉「不可用时不挂」）；
+  //   传入对象（注入模块）  → 视为可用（首调用时取注入对象的 DatabaseSync）；
+  //   undefined（缺省）      → 按版本探测：有 getBuiltinModule 且 Node ≥ 22.5 才注册。
+  const sqliteInjected = sqlite !== undefined && sqlite !== null ? sqlite : null;
+  const sqliteRegistered = sqlite === null
+    ? false
+    : (sqliteInjected !== null ? true : defaultSqliteAvailable());
+  let databaseSyncMemo;
+  const resolveDatabaseSync = () => {
+    if (databaseSyncMemo !== undefined) return databaseSyncMemo;
+    try {
+      if (sqliteInjected !== null) {
+        databaseSyncMemo = typeof sqliteInjected.DatabaseSync === "function" ? sqliteInjected.DatabaseSync : null;
+      } else {
+        const mod = process.getBuiltinModule("node:sqlite");
+        databaseSyncMemo = mod && typeof mod.DatabaseSync === "function" ? mod.DatabaseSync : null;
+      }
+    } catch {
+      databaseSyncMemo = null;
+    }
+    return databaseSyncMemo;
+  };
   // 静默回落 = 又一种「参数不对却不报」的通道（#375 的病根），所以构造期 fail-loud。
   if (paramErrorMode !== "legacy" && paramErrorMode !== "unified") {
     throw new TypeError(`createFileTools 的 paramErrorMode 只接受 "legacy"（默认）或 "unified"（issue #375），收到 ${JSON.stringify(paramErrorMode)}`);
@@ -1973,7 +2035,57 @@ export function createFileTools({
     return [...lines, ...notes].join("\n");
   };
 
+  const sqliteQuery = async (input) => {
+    const { path: dbPath, sql } = input ?? {};
+    if (typeof dbPath !== "string" || dbPath.length === 0) {
+      return "错误：sqlite_query 需要字符串 path（相对路径按工具根目录解析）；下一步：sqlite_query { path: \"db.sqlite\", sql: \"SELECT 1\" }";
+    }
+    if (typeof sql !== "string" || sql.trim() === "") {
+      return "错误：sqlite_query 需要非空字符串 sql；下一步：传一条 SQL 语句";
+    }
+    const target = resolveToolPath(root, dbPath);
+    // 可写工具：按写边界门控（宿主不允许写就拒绝）。
+    if (!canWrite(target)) return writeDenied(target);
+    const DatabaseSync = resolveDatabaseSync();
+    if (typeof DatabaseSync !== "function") {
+      return "错误：本运行时没有 node:sqlite（getBuiltinModule 取不到 DatabaseSync；需 Node ≥ 22.5 且启用 SQLite）";
+    }
+    let db;
+    try {
+      db = new DatabaseSync(target);
+      const reader = /^\s*(?:SELECT|WITH|PRAGMA|EXPLAIN|VALUES)\b/iu.test(sql) || /\bRETURNING\b/iu.test(sql);
+      const stmt = db.prepare(sql);
+      if (!reader) {
+        const info = stmt.run();
+        const changes = Number(info?.changes ?? 0);
+        const extra = info?.lastInsertRowid !== undefined ? `，lastInsertRowid=${String(info.lastInsertRowid)}` : "";
+        return `执行成功：无返回行（changes=${changes}${extra}）`;
+      }
+      const rows = stmt.all();
+      const columns = typeof stmt.columns === "function"
+        ? stmt.columns().map((column) => String(column?.name ?? ""))
+        : (rows[0] !== undefined ? Object.keys(rows[0]) : []);
+      const shown = rows.slice(0, SQLITE_MAX_ROWS);
+      const renderCell = (value) => (value === undefined ? "NULL" : JSON.stringify(value));
+      const lines = [columns.length > 0 ? columns.map((name) => JSON.stringify(name)).join(" | ") : "（无列）"];
+      for (const row of shown) lines.push(columns.map((name) => renderCell(row[name])).join(" | "));
+      if (rows.length > SQLITE_MAX_ROWS) {
+        lines.push(`（已截断：仅显示前 ${SQLITE_MAX_ROWS} 行，共 ${rows.length} 行；建议加 LIMIT 收窄）`);
+      } else if (rows.length === 0) {
+        lines.push(`（共 0 行）`);
+      } else {
+        lines.push(`（共 ${rows.length} 行）`);
+      }
+      return lines.join("\n");
+    } catch (error) {
+      return `错误：sqlite_query 失败：${truncateDisplayText(String(error?.message ?? error), 200)}`;
+    } finally {
+      if (db) { try { db.close(); } catch { /* close 失败不改结果 */ } }
+    }
+  };
+
   const executors = { readFile, tree, glob, edit, writeFile };
+  if (sqliteRegistered) executors.sqlite_query = sqliteQuery;
 
   const runExecutor = async (name, input, context) => {
     const executor = executors[name];
@@ -2001,7 +2113,9 @@ export function createFileTools({
   };
 
   return {
-    definitions: FILE_TOOL_DEFINITIONS.map((definition) => structuredClone(definition)),
+    definitions: sqliteRegistered
+      ? [...FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION].map((definition) => structuredClone(definition))
+      : FILE_TOOL_DEFINITIONS.map((definition) => structuredClone(definition)),
     // 声明类型取 FileToolExecuteTool（结构化形态 = runToolLoop 的 executeTool 契约）。
     // writeFile 的字节数是 number，它只在 executors 那一层如实声明；这里交给 runToolLoop 的
     // 面按引擎契约口径收窄（引擎 normalizeExecutionResult 同样吃 number），故有一处显式 cast。
