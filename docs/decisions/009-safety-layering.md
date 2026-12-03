@@ -85,6 +85,10 @@ so a later session that reads only the 2026-09 withdrawal does not delete them a
   default to `() => true`, which reproduces exactly the bare behaviour this ADR chose in 2026-08
   (`path.resolve(root, value)`). The library normalises the path, calls the predicate per entry during
   traversal, and turns a `false` into a tool **error result**, never an exception.
+  **Revision (2026-12-03, issue #1051): the two predicates are deleted** — they could not install a
+  boundary (`exec` bypasses the library; a symlink in the cwd still reads an external file). The
+  boundary is now the host's runtime environment's job (container / exec policy); passing either
+  option to `createFileTools` throws a `TypeError`.
 - **What the 2026-09 withdrawal objected to was the direction of the boundary, not its presence.** Those
   helpers were withdrawn because nothing consumed them *and* because their names implied the library
   supplied a sandbox. With no jail default inside the library that implication is gone: the host owns the

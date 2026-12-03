@@ -4,7 +4,8 @@
 > 范围：0.35.0 这一版切割。**这是一次公开面的破坏性变更，不是引擎的破坏性变更。** 有八个名字不再从
 > 包根（`.`）导出；它们所在的模块原地不动，`bin/` 仍按模块路径直引，所以那些摘名不影响 CLI。承担
 > 「从 store 拿定义 → 造连接」这条链的三个名字被保留，且是官方替代。已经在跑的进程不做原地迁移。
-> 同一版还退役了**内容搜索工具三件套**，并新增 `glob` / `sqlite_query` —— 见 §3。
+> 同一版还退役了**内容搜索工具三件套**，并新增 `glob` / `sqlite_query` —— 见 §3；
+> 并删除文件工具的 `allowRead` / `allowWrite` 边界谓词 —— 见 §4。
 
 ## 1. 先读这一节
 
@@ -152,7 +153,35 @@ function resolveApiKey(config, env = process.env) {
   kind 留在联合里——但已没有任何内置工具产出它：退役工具的 `{ content, metadata }` 结果形状与
   `metadataOf` 读取子都已消失。
 
-## 4. 不变的部分
+## 4. `allowRead` / `allowWrite` 已删除（issue #1051）
+
+文件工具的宿主注入边界谓词**已删除**。`createFileTools` 不再接受 `allowRead` /
+`allowWrite`，传其中任何一个现在都抛 `TypeError`（fail-loud——静默忽略一个宿主
+以为正在生效的安全谓词，比抛错更危险）。
+
+**为什么留不下。** 它们装不出路径边界：
+
+- **`exec` 绕过它们。** `exec` 住在 CLI 装配层（`bin/tools.js`）、在库外（ADR-005
+  把会执行的工具挡在库外），所以模型能读写 `exec` 所及的一切，两个谓词都不被咨询。
+- **symlink 也绕过它们。** 库用 `path.resolve(root, value)` 归一路径且**不** `realpath`，
+  于是谓词收到的是 symlink 自身的路径、不是它的目标：cwd 里一个指向外部的 symlink
+  仍能读出外部文件，哪怕谓词对这个链接本身返回 `true`。
+
+库从来没有真正执行它所呈现的那个边界。按 ADR-009 牢笼归宿主，边界因此移到宿主的运行环境。
+
+**宿主改怎么做。** 在**运行环境**里隔离路径，而不是在库里：
+
+- 把进程跑在文件系统视图**就是**允许集的**容器**（或 chroot / 受限 cwd）里；或
+- **不暴露 `exec`**，或把它挡在你自己的 exec 策略之后，使任何东西都出不了工具集；或
+- 把文件访问走**你自己的文件服务**，由它做 containment。
+
+**迁移，逐条。**
+
+- 从每一处 `createFileTools({ … })` 调用里删掉 `allowRead` / `allowWrite`——现在传它们会抛 `TypeError`。
+- 原来靠谓词返回 `false` 挡住的某条路径，改到运行环境层去挡（容器挂载 / `exec` 策略 / 你的文件服务）。
+  工具不再对被挡的路径返回「越界 → 错误结果」——它们根本从不拒绝任何路径——遍历也不再打印「被宿主边界拒绝」的排除账行。
+
+## 5. 不变的部分
 
 - **选项——** 本版没有任何 `runToolLoop` 选项、它的键、类型或默认值变化；包入口导出清单只是少了上面那五个名字。
 - **默认值——** 不变：`maxRounds`、`stallDetection`、`finalGuardTimeoutMs`
@@ -164,7 +193,7 @@ function resolveApiKey(config, env = process.env) {
 - **CLI——** 不受导出摘名的影响：`bin/config.js` 按模块路径直引 `../src/config/json-file.js`，不走包入口，
   所以它继续用 `createJsonFileModelConfigProvider`，与那些摘名无关。它的**工具清单**确实变了——见 §3。
 
-## 5. 在你这边验证
+## 6. 在你这边验证
 
 - 在宿主里 grep 那五个被摘的名字；每一处命中要么改成 `loadModelSlot` / `createProviderForSlot` 调用，
   要么改成 §2.1–§2.4 那样的本地读取。

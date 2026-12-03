@@ -43,6 +43,11 @@ It is not part of the main export; it is available only through an explicit `imp
    (`src/tools/file-tools.js`, exported as `createFileTools` on `erix-agent/tools`) but built on
    **host-injected `allowRead`/`allowWrite` predicates**; the library ships no jail default and no
    boundary error type (see ADR-009 rev. 2026-10). The CLI is itself a consumer of them.
+   **Amended (2026-12-03, issue #1051): the `allowRead`/`allowWrite` predicates above are deleted** —
+   they could not install a real boundary (`exec` lives in the CLI assembly layer and bypasses the
+   library; a symlink in the cwd still reads an external file). The boundary is now the host's runtime
+   environment's job (container / exec policy, ADR-009); passing either option to `createFileTools`
+   throws a `TypeError`.
    **Amended (2026-10, issue #191): `edit` joins this set** as the **second write tool** —
    `{path, edits}`, byte-exact matching, each `oldText` must match exactly once, every edit matched
    against the **original** content, and 0-hit / multi-hit / out-of-bounds / no-change are error

@@ -2645,8 +2645,9 @@ schema, and these factories hand out schemas: the `definitions` arrays are plain
 that a host may route to whatever executor it likes (a sandboxed read, an `edit` that also
 writes an audit row, a `writeFile` that only enqueues). Baking `safe` into a library would
 be a claim about somebody else's executor, so the annotation lives with whoever owns
-`executeTool` — the same ADR-009 division that leaves `allowRead` / `allowWrite` as the
-whole boundary surface. Until a factory-side default lands, **labelling is host-side
+`executeTool` — the same ADR-009 division that leaves the path boundary with the host's
+runtime environment (container isolation / exec policy); the library exposes no boundary predicate
+(issue #1051). Until a factory-side default lands, **labelling is host-side
 work**, and the Side effect class column above is the shape of that future default
 (read-only tools safe, everything else unsafe). A skill pack is the one place the
 annotation is already the author's to make: `buildSkillTools` (`src/skills/loader.js`) passes each pack's
@@ -5458,18 +5459,19 @@ copy; portable integrations should use the npm package entry point.
 ### File tool registration
 
 The canonical file tool implementation is `src/tools/file-tools.js`. A headless
-host can call `createFileTools({ cwd, allowRead, allowWrite, paramErrorMode })` **only** from the
+host can call `createFileTools({ cwd, paramErrorMode })` **only** from the
 `erix-agent/tools` subpath: it is **not** exported from the package root (ADR-005
 Layer Two — "it is not part of the main export"; `package.json` `exports` maps
 only `.` / `./tools` / `./contract-tests`, no deep path), which is the Tier 2
-host integration. The library ships no
-jail: the two predicates are the whole boundary surface, and both default to
-`() => true`, which reproduces the historical `path.resolve(cwd, value)`
-behaviour exactly — no containment, no safety promise (ADR-009 keeps the cage on
-the host side). The library resolves every path itself and hands the
-**absolute** path to the predicate, and it consults the predicate **per entry
-during traversal**; that per-entry hook is exactly what a host cannot build by
-wrapping `executeTool` from the outside.
+host integration. The library ships no jail: the path boundary is **not** a
+library capability. It resolves every path with `path.resolve(cwd, value)` — no
+`realpath`, no containment — and makes no safety promise (ADR-009 keeps the cage
+on the host side: container isolation / exec policy). The historical
+`allowRead` / `allowWrite` predicates were removed in 0.35.0 (issue #1051): `exec`
+lives in the CLI assembly layer and bypasses the library entirely (ADR-005), and a
+symlink in the cwd pointing outside still reads an external file, so the predicates
+could not install a real boundary. Passing `allowRead` / `allowWrite` now throws a
+`TypeError`.
 
 The returned object contains:
 
@@ -5493,15 +5495,13 @@ The returned object contains:
   CLI, which assembles its own `exec` and `todo_*` tools next to it (ADR-005
   keeps "a tool that executes" out of the library).
 
-**Boundary semantics are Stable.** `allowRead` returning `false` for a traversal
-entry makes the tool skip that entry and count it in the exclusion account
-appended to the result; for `readFile`, and for a denied traversal root, the tool
-returns an error result text (`错误：…`) instead of throwing. `allowWrite`
-returning `false` likewise returns an error result text — no exception, and the
-library introduces no error type of its own. Hosts may code against the
-predicate signature `(absolutePath: string) => boolean` and against the
-"false → error result, never a throw" rule; they must not code against the
-wording of those error texts.
+**The path boundary is not a library capability** (issue #1051). The library does
+no out-of-bounds check: it never rejects a path, so there is no per-entry skip,
+no exclusion-account line for denied paths, and no "denied → error result, never
+a throw" rule left to code against. The host isolates paths with its own runtime
+environment (container / `exec` policy, ADR-009). Passing `allowRead` /
+`allowWrite` to `createFileTools` now throws a `TypeError` (the option was deleted
+in 0.35.0).
 
 **Marker literals are Experimental** (issue #188 three-tier classification, may
 change in any minor release). Every "skipped / truncated / no-match" string — the
@@ -5762,7 +5762,7 @@ a small span" from file-size to diff-size.
 ```js
 import { createFileTools } from "erix-agent/tools";
 
-const fileTools = createFileTools({ cwd, allowWrite: (absolutePath) => absolutePath === expectedPath });
+const fileTools = createFileTools({ cwd });
 
 const edited = await fileTools.executeTool({
   id: "toolu_edit_1",
@@ -5770,10 +5770,6 @@ const edited = await fileTools.executeTool({
   input: { path: "a.js", edits: [{ oldText: "const a = 1;", newText: "const a = 2;" }] },
   context: {},
 });
-
-// 越界写：allowWrite false 走的是与 writeFile 同一份错误结果，不抛、不落盘
-const denied = await createFileTools({ cwd, allowWrite: () => false })
-  .executeTool({ id: "toolu_edit_2", name: "edit", input: { path: "a.js", edits: [{ oldText: "const a = 2;", newText: "const a = 3;" }] }, context: {} });
 ```
 
 What a host can code against:
@@ -5785,7 +5781,6 @@ What a host can code against:
 | Uniqueness | each `oldText` must match exactly once. `0` matches and `N>1` matches are error results; the `N>1` text names the count and the first two hit lines |
 | Independence | every `oldText` is matched against the **original** content, not against the state produced by earlier edits in the same call; matched ranges must not overlap |
 | Atomicity | nothing is written unless every edit validated. There is no partial application, and an all-no-op call is an error result (`未做任何修改…`) rather than a silent success |
-| Write boundary | `allowWrite(absolutePath)` — the same predicate `writeFile` uses, consulted before anything is read. A denial is an error result, never a throw, and the file keeps its previous bytes |
 | Line endings | a BOM is preserved; a file whose newlines include CRLF is matched in LF space and written back with CRLF. A mixed-line-ending file is therefore normalised to CRLF on write — the result line says `CRLF 行尾已保留` rather than leaving that as hidden behaviour |
 | Result | a summary line (`已编辑 <path>，替换 N 处，首个变更行 N，写入 N 字节`, plus the BOM/CRLF notes when they apply) followed by a unified-style diff with 3 context lines, grouped per edit region and capped at 8 hunks / 200 diff lines. A capped diff appends a truncation marker with the remaining count and a `readFile` next step (ADR-010: denoising stays revocable) |
 | Diff fidelity | the diff is a **self-verification aid, not a patch**: hunks are per edit region with whole-line boundaries and prefix/suffix trimming, so it can show more changed lines than a minimal LCS diff (never fewer) and nothing promises `git apply` works. For byte-exact confirmation use `readFile` |
@@ -5840,9 +5835,7 @@ What a host can code against:
   the **function** form receives paths relative to the pattern's static prefix
   (with `sub/**/*.js` it is handed `"c.js"` / `"deep"` / `"d.js"`). Two reference
   frames; picking the wrong one silently excludes nothing.
-- **result**: a plain `string` of matched paths, each one vetted with
-  `path.resolve(root, p)` through `allowRead` like every other file tool (a denied
-  entry is counted, not an error). Results cap at **1000** entries; a capped result
+- **result**: a plain `string` of matched paths. Results cap at **1000** entries; a capped result
   appends one truncation line stating the total count
   (`（已截断：仅显示前 1000 条，共 N 条；建议收窄 pattern 或 path 后重试）`) and a
   narrowing suggestion. Every result ends with a **scope echo**: `在 <path> 下按

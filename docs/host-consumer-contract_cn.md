@@ -18,7 +18,7 @@
 # 宿主消费者契约
 
 > 英文版：[host-consumer-contract.md](host-consumer-contract.md)
-> 同步基线：host-consumer-contract.md @ 2026-10-16（已同步 #307 「统一入口 `parseModelJson`」（三态失败可分 / 失败不带 value / 无 repair / topOnly 两档 / requireKeys 是 any-of 键存在性 / 四处迁移裁决表）与 #305 「Reflection 决策解析」；#220 「成功返回的顶层形态」（readFile/edit/tree/glob/sqlite_query→string、writeFile→number 逐个钉 typeof，加 `classifyFileToolResult` 判别式与 default:assertNever 用法；`content-metadata` 形态随内容搜索工具退役，仅 kind 留在联合里）；#282 「终局前的增值调用在中止时的行为」（aborted 永远优先于 judge_done / final_guard_*：已中止则跳过整次 judge 调用、judge 在飞时立即中断、judge 已返回但终局未定也必须抛 aborted 并保留 #180 载荷）；#283 「中止后事实的真相分布」（β 裁决：不为被中止的进行中轮补写 RoundRecord；`partial:true` 只指终局载荷不指 transcript；六行渠道对照表）；#179 HTTP 状态码分类（`invalid_request`/`not_found`/`conflict` 三个新 code 与取值表、`retryable` 与重试面逐字不变、未列出的状态码仍落 `unknown`）；#197 技能加载器注册（`bundledDir` 归调用方、库内不猜层级、内置 < 全局 < 项目的优先级、不阻塞且可枚举的 `{skillId, dir, error}` 失败形状、产出即 `ToolSchema`、无新沙箱）与 `skillsLoaderContract` 套件；#184 文件工具注册（`allowRead`/`allowWrite` 谓词与「false → 错误结果而不抛」属 Stable、marker 字面量属 Experimental → #188 三层分级）；#261202-07（`glob` 注册与默认值、`sqlite_query` Node ≥ 22.5 条件注册 + 懒加载 + 可写、内容搜索三工具退役、`READONLY_INTERCEPT_TOOLS` 随之少两项）；#165 judge 记录关联字段与 run 级 outcome 汇总事件；#167 压缩策略选择（`context.strategy` 名字|对象、fold-llm 默认 summarizer 的成本与 usage 记账）；#170 终止裁决决策表；#182 模型元数据与预算推导 + 多模型槽位装配示例与一次性 `model_metadata_missing` 诊断事件；#181 provider 请求注入口 defaultHeaders/extraBody；#173 观察者回调抛错统一隔离；#183 重试预算（`retry` 默认 false / 两条独立循环 / 不覆盖清单 / 可断言观测点）与契约测试套件定位（漂移哨兵≠宿主一致性测试、标准注入用法、套件清单）；#157 appendUserTurn 成对可选快路径探针；0.16.0 宿主保真、同轮保序契约与升级指南指针）
+> 同步基线：host-consumer-contract.md @ 2026-10-16（已同步 #307 「统一入口 `parseModelJson`」（三态失败可分 / 失败不带 value / 无 repair / topOnly 两档 / requireKeys 是 any-of 键存在性 / 四处迁移裁决表）与 #305 「Reflection 决策解析」；#220 「成功返回的顶层形态」（readFile/edit/tree/glob/sqlite_query→string、writeFile→number 逐个钉 typeof，加 `classifyFileToolResult` 判别式与 default:assertNever 用法；`content-metadata` 形态随内容搜索工具退役，仅 kind 留在联合里）；#282 「终局前的增值调用在中止时的行为」（aborted 永远优先于 judge_done / final_guard_*：已中止则跳过整次 judge 调用、judge 在飞时立即中断、judge 已返回但终局未定也必须抛 aborted 并保留 #180 载荷）；#283 「中止后事实的真相分布」（β 裁决：不为被中止的进行中轮补写 RoundRecord；`partial:true` 只指终局载荷不指 transcript；六行渠道对照表）；#179 HTTP 状态码分类（`invalid_request`/`not_found`/`conflict` 三个新 code 与取值表、`retryable` 与重试面逐字不变、未列出的状态码仍落 `unknown`）；#197 技能加载器注册（`bundledDir` 归调用方、库内不猜层级、内置 < 全局 < 项目的优先级、不阻塞且可枚举的 `{skillId, dir, error}` 失败形状、产出即 `ToolSchema`、无新沙箱）与 `skillsLoaderContract` 套件；#184 文件工具注册（#1051 已删除 `allowRead`/`allowWrite` 谓词——传它们抛 `TypeError`；marker 字面量属 Experimental → #188 三层分级）；#261202-07（`glob` 注册与默认值、`sqlite_query` Node ≥ 22.5 条件注册 + 懒加载 + 可写、内容搜索三工具退役、`READONLY_INTERCEPT_TOOLS` 随之少两项）；#165 judge 记录关联字段与 run 级 outcome 汇总事件；#167 压缩策略选择（`context.strategy` 名字|对象、fold-llm 默认 summarizer 的成本与 usage 记账）；#170 终止裁决决策表；#182 模型元数据与预算推导 + 多模型槽位装配示例与一次性 `model_metadata_missing` 诊断事件；#181 provider 请求注入口 defaultHeaders/extraBody；#173 观察者回调抛错统一隔离；#183 重试预算（`retry` 默认 false / 两条独立循环 / 不覆盖清单 / 可断言观测点）与契约测试套件定位（漂移哨兵≠宿主一致性测试、标准注入用法、套件清单）；#157 appendUserTurn 成对可选快路径探针；0.16.0 宿主保真、同轮保序契约与升级指南指针）
 
 本文定义 `erix-agent` 的宿主集成边界。引擎维护可审计的运行事实；工具权限、归档策略、
 重试/重跑策略以及最终消费决策归宿主。责任边界见
@@ -2116,8 +2116,8 @@ filesWritten 计数器，`src/loop/orchestrator.js`）。挂起条目里没记�
 **为什么库一个都不标。**重放声明描述的是 **executor**，不是 schema，而这些工厂发出去的
 是 schema：`definitions` 数组是普通对象，宿主可以把它路由给自己选的任何 executor（沙箱化
 的读、同时写审计行的 edit、只入队的 writeFile）。把 `safe` 烧进库里等于替别人的 executor
-作保，所以标注住在拥有 `executeTool` 的那一方——与 ADR-009 把 `allowRead` / `allowWrite`
-作为全部边界面的分工一致。在出厂默认落地之前，**标注是宿主侧的活**，上表的副作用类别
+作保，所以标注住在拥有 `executeTool` 的那一方——与 ADR-009 把路径边界交给宿主的运行环境
+（容器隔离 / exec 策略）、库不暴露边界谓词的分工一致（issue #1051）。在出厂默认落地之前，**标注是宿主侧的活**，上表的副作用类别
 列就是那个将来默认值的形状（只读工具默认 safe，其余 unsafe）。技能包是唯一已经可以由
 作者自己标的地方：`buildSkillTools`（`src/skills/loader.js`）将每个包的 tool 条目原样透传；
 它的校验只要求 `name` 与 `inputSchema`（`validateTools`（`src/skills/loader.js`）），所以包自己标了就会被尊重。MCP 桥接是另一个地方——
@@ -4312,14 +4312,15 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
 ### 文件工具注册
 
 文件工具的规范实现是 `src/tools/file-tools.js`。无头宿主**只能**从 `erix-agent/tools`
-子路径调用 `createFileTools({ cwd, allowRead, allowWrite, paramErrorMode })`——它**不**从包根导出
+子路径调用 `createFileTools({ cwd, paramErrorMode })`——它**不**从包根导出
 （ADR-005 第二层：「不属于主导出，只能经显式 `import … from "erix-agent/tools"`」；
 `package.json` 的 `exports` 只有 `.` / `./tools` / `./contract-tests`，无深路径），
-这就是 Tier 2 host integration。库不带牢笼：两个谓词就是边界的全部，默认都是
-`() => true`，与历史 `path.resolve(cwd, value)` 行为完全一致（不做 containment、
-不做安全承诺；ADR-009 把牢笼留给宿主）。路径归一由库自己做，喂给谓词的是
-**绝对路径**，而且是在遍历中**逐条**判定；这个逐条挂钩正是宿主在外面包一层
-`executeTool` 做不到、必须在库里挂钩的理由。
+这就是 Tier 2 host integration。库不带牢笼：路径边界**不是**库的能力。库用
+`path.resolve(cwd, value)` 归一每个路径——不 `realpath`、不做 containment——且不做
+安全承诺（ADR-009 把牢笼留给宿主：容器隔离 / exec 策略）。历史上的
+`allowRead` / `allowWrite` 谓词已在 0.35.0 删除（issue #1051）：`exec` 住在 CLI 装配层、
+完全绕过库（ADR-005），且 cwd 里一个指向外部的 symlink 仍能读出外部文件，
+两个谓词装不出真正的边界。仍传 `allowRead` / `allowWrite` 会抛 `TypeError`。
 
 返回对象包含：
 
@@ -4337,12 +4338,11 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
 - `executors(name, input, context)`：registry 的位置参数视图，CLI 用的就是它，
   并在它旁边拼上自己的 `exec` 与 `todo_*`（ADR-005：库不自带会执行的工具）。
 
-**边界语义属 Stable。** `allowRead` 对某个遍历条目返回 `false`，工具就跳过该条目，
-并把计数写进结果尾部的排除账；`readFile` 以及被拒的遍历根路径则返回错误结果文本
-（`错误：…`）而非抛异常。`allowWrite` 返回 `false` 同样返回错误结果文本：不抛，
-库也不引入自己的错误类型。宿主可以依赖两件事：谓词签名
-`(absolutePath: string) => boolean`，以及「返回 `false` → 工具返回错误结果而不抛
-异常」这条规则；但不得把错误文本的措辞当契约。
+**路径边界不是库的能力**（issue #1051）。库不做越界判定：它从不拒绝任何路径，
+于是既没有逐条跳过、没有为被拒路径写的排除账，也没有「越界 → 错误结果而不抛」
+这条可依赖的规则了。宿主用自己的运行环境隔离路径（容器 / `exec` 策略，ADR-009）。
+向 `createFileTools` 传 `allowRead` / `allowWrite` 现在会抛 `TypeError`（该选项已在
+0.35.0 删除）。
 
 **marker 字面量属 Experimental**（issue #188 三层分级，可在任意 minor 变）。所有
 「跳过 / 截断 / 空命中」字符串：`[已跳过 …]` 排除账、`[另有 N 条未列出 …]` 与
@@ -4543,7 +4543,7 @@ CLI 只保留装配与呈现：`bin/tools.js` import 本模块，自己只加 `e
 ```js
 import { createFileTools } from "erix-agent/tools";
 
-const fileTools = createFileTools({ cwd, allowWrite: (absolutePath) => absolutePath === expectedPath });
+const fileTools = createFileTools({ cwd });
 
 const edited = await fileTools.executeTool({
   id: "toolu_edit_1",
@@ -4551,10 +4551,6 @@ const edited = await fileTools.executeTool({
   input: { path: "a.js", edits: [{ oldText: "const a = 1;", newText: "const a = 2;" }] },
   context: {},
 });
-
-// 越界写：allowWrite false 走的是与 writeFile 同一份错误结果，不抛、不落盘
-const denied = await createFileTools({ cwd, allowWrite: () => false })
-  .executeTool({ id: "toolu_edit_2", name: "edit", input: { path: "a.js", edits: [{ oldText: "const a = 2;", newText: "const a = 3;" }] }, context: {} });
 ```
 
 宿主可以依赖的事实：
@@ -4566,7 +4562,6 @@ const denied = await createFileTools({ cwd, allowWrite: () => false })
 | 唯一性 | 每条 `oldText` 必须命中且仅命中一次。0 次与 `N>1` 次都是错误结果；`N>1` 的文案会报出到底几处，以及前两处的行号 |
 | 独立性 | 每条 `oldText` 都对**原文**匹配，而不是对同一次调用里前几条改完的中间态匹配；各条命中区间不得重叠 |
 | 原子性 | 全部通过校验才写入。没有部分落盘，且「全部无变化」也是错误结果（`未做任何修改…`），不是静默成功 |
-| 写边界 | `allowWrite(absolutePath)`——与 `writeFile` 同一个谓词，且在读任何内容之前判定。越界是错误结果、绝不抛，文件保持原有字节 |
 | 行尾 | BOM 保留；行尾里含 CRLF 的文件在 LF 空间里匹配、按 CRLF 写回。因此混合行尾的文件写回时会被归一到 CRLF——结果首行会写 `CRLF 行尾已保留`，而不是把这件事藏起来 |
 | 结果 | 一行摘要（`已编辑 <path>，替换 N 处，首个变更行 N，写入 N 字节`，按实际情况追加 BOM/CRLF 说明），随后是 3 行上下文的 unified 风格 diff，按编辑区间分组，上限 8 段 / 200 行。被截断时追加一条带剩余计数与 `readFile` 下一步的截断 marker（ADR-010：去噪必须可撤销） |
 | diff 保真度 | 这个 diff 是**自证凭证，不是补丁**：hunk 按编辑区间切、取整行边界并剪公共前后缀，因此它可能比最小 LCS diff **多**报变更行（绝不会少报），并且不承诺 `git apply` 可用。要逐字节确认请用 `readFile` |
@@ -4611,9 +4606,7 @@ integration，注册路径与「文件工具注册」一致）。内容搜索本
   `["deep/**"]` 无效；**函数**形态收到的路径则相对 pattern 的静态前缀（配
   `sub/**/*.js` 时递到手里的是 `"c.js"` / `"deep"` / `"d.js"`）。两个参照系，
   选错一个就静默地什么都没排除。
-- **结果**：一份纯 `string` 的匹配路径清单，每条都和其它文件工具一样经
-  `path.resolve(root, p)` 过一遍 `allowRead`（被拒的条目只计数，不是错误）。
-  结果上限 **1000** 条；触顶的结果追加一行截断说明，报出总条数
+- **结果**：一份纯 `string` 的匹配路径清单。结果上限 **1000** 条；触顶的结果追加一行截断说明，报出总条数
   （`（已截断：仅显示前 1000 条，共 N 条；建议收窄 pattern 或 path 后重试）`）与
   收窄建议。每个结果都以**作用域回显**收尾：`在 <path> 下按 <pattern> 查找，
   已排除 node_modules/dist/build/target/vendor/.git 与点目录`（搜索根就是工具根
