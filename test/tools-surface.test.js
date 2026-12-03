@@ -191,3 +191,23 @@ test("bin 当前 part 组合（cli + skill + notes）装配 errors 为空（评�
       `进面的 ${definition.name} 必须有执行器（F3：可见即可执行）`);
   }
 });
+
+test("createCliExecuteTool 走 registry：原型链名字仍抛、缺必填字段返回校验错误（评审第 4 轮）", async () => {
+  const { createCliExecuteTool } = await import("../bin/tools.js");
+  const part = {
+    definitions: [{
+      name: "needs",
+      inputSchema: { type: "object", properties: { v: { type: "string" } }, required: ["v"] },
+    }],
+    executeTool: async (_name, input) => `ran:${input.v}`,
+  };
+  const surface = assembleToolSurface({ parts: [part] });
+  const executeTool = createCliExecuteTool(surface);
+  // 原型链上的名字（toString / constructor）必须按「未知工具」抛，不得被当成工具执行。
+  await assert.rejects(() => executeTool("toString", {}), /^Error: 未知工具：toString$/u);
+  await assert.rejects(() => executeTool("constructor", {}), /^Error: 未知工具：constructor$/u);
+  // 缺必填字段：必须拿到 registry 的校验文案，而不是把 undefined 递给执行器。
+  assert.equal(await executeTool("needs", {}),
+    'Tool needs input is missing required field "v"');
+  assert.equal(await executeTool("needs", { v: "ok" }), "ran:ok");
+});

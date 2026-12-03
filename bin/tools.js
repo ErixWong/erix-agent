@@ -1088,13 +1088,16 @@ function normalizeCommand(command) {
  */
 export function createCliExecuteTool(surface, { onExecute } = {}) {
   return async function executeTool(name, input, context) {
-    const executor = surface?.executors?.[name];
-    if (typeof executor !== "function") {
+    // `Object.hasOwn` 而不是直接取值：`executors` 是普通对象，`toString` / `constructor`
+    // 这类名字会命中原型链上的函数，当成工具执行（issue #1060 评审第 4 轮）。
+    const executors = surface?.executors ?? {};
+    if (!Object.hasOwn(executors, name) || typeof executors[name] !== "function") {
       throw new Error(`未知工具：${name}`);
     }
     if (typeof onExecute === "function") onExecute(name);
-    // ADR-016：重跑值错配风险由提示语承担；context（含 signal）原样透传。
-    return executor(input, context);
+    // 走装配面（= `createToolRegistry`）而不是直接调 executor：必填/类型校验与库面同一条口径，
+    // 否则 skill / notes 这类 registry 支撑的工具会丢校验（issue #1060 评审第 4 轮）。
+    return surface.executeTool(name, input, context);
   };
 }
 
