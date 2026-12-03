@@ -174,8 +174,9 @@ through `exec` with the `grep` / `rg` the host provides. Two new tools land in t
 
 - **Options —** no `runToolLoop` option, its key, type or default changes in this release; only the
   package-entry export list loses the five names above.
-- **Defaults —** unchanged: `maxRounds`, `stallDetection`,
-  `finalGuardTimeoutMs` and the summarizer knobs.
+- **Defaults —** unchanged **except one**: `context.recallProtocol` now defaults to `"subagent"`
+  (see §6); `maxRounds`, `stallDetection`, `finalGuardTimeoutMs` and the summarizer knobs are
+  untouched.
 - **Observer events —** no event renamed, removed or added.
 - **Diagnostic fields —** unchanged.
 - **On-disk formats —** unchanged; nothing new is written and nothing old is dropped.
@@ -194,3 +195,36 @@ through `exec` with the `grep` / `rg` the host provides. Two new tools land in t
 - Grep your host for the retired tool names `searchText` / `rg` / `grep` — prompts, tool
   allow-lists, side-effect tables, and any local copy of `READONLY_INTERCEPT_TOOLS` — and migrate
   each hit per §3.
+
+## 6. `recall_ask` switched to a sub-agent and became the default (issue #261202)
+
+`recall_ask` (the tool that reads **folded** history out of the ledger) no longer sends the whole
+requested round range in one request. It runs a **sub-agent** with two native tools — `grep`
+(primary) and `slice` (fallback) — which greps the archived bodies, reads only what it hits, and
+returns an answer plus `evidenceRefs`. The engine re-verifies every ref against the ledger
+(sha256); the archive text never enters the main context.
+
+**Why it had to change:** the old single-shot path put every round of the range into one request,
+so any archive larger than the model window failed outright — on a 337k-token fixture the relay
+answered `context_window_exceeded` with `at least 253953 input tokens`. That is a hard failure, not
+a slow path.
+
+**What changes for a host that already calls `recall_ask`:**
+
+| | Before | After |
+|---|---|---|
+| provider requests per call | 1 | up to `maxToolCalls + 4` (default `6 + 4`) |
+| `recallTimeoutMs` applies to | the single request | **each** request, not the whole recall |
+| main-context tokens | the returned answer | the returned answer (unchanged) |
+| archive larger than the window | `context_window_exceeded` | works, bounded by the tool budget |
+
+Budget knobs (host-only, `config.folding.context`): `recallSubagentMaxToolCalls` (default `6`),
+`recallSubagentBudgetTokens` (default `32000`, cumulative input), `recallSliceTokens`
+(default `15000` per slice). `recallProtocol` is a closed enum —
+`"subagent"` (default) or `"pointers"`; any other value (including the retired `"rolling"`) throws
+at assembly instead of silently falling back.
+
+**If you need the old behaviour**, set `config.folding.context.recallProtocol: "pointers"`. It is
+kept byte-for-byte, but it still fails on archives larger than the model window — the new default
+exists because that path is the broken one.
+

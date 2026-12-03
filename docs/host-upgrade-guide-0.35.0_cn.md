@@ -155,8 +155,8 @@ function resolveApiKey(config, env = process.env) {
 ## 4. 不变的部分
 
 - **选项——** 本版没有任何 `runToolLoop` 选项、它的键、类型或默认值变化；包入口导出清单只是少了上面那五个名字。
-- **默认值——** 不变：`maxRounds`、`stallDetection`、`finalGuardTimeoutMs`
-  以及 summarizer 那几个旋钮。
+- **默认值——** 除**一处**外不变：`context.recallProtocol` 的缺省改为 `"subagent"`（见 §6）；
+  `maxRounds`、`stallDetection`、`finalGuardTimeoutMs` 与 summarizer 那几个旋钮照旧。
 - **观察者事件——** 没有事件被改名、删除或新增。
 - **诊断字段——** 不变。
 - **磁盘格式——** 不变；不新写任何东西，也不丢弃任何东西。
@@ -172,3 +172,30 @@ function resolveApiKey(config, env = process.env) {
   `typeof index.resolveApiKey === "function"` 这样的运行时探测，是看清还有没有调用点指望它们的最快办法。
 - 在宿主里 grep 退役的工具名 `searchText` / `rg` / `grep`——提示词、工具白名单、副作用表，以及任何
   `READONLY_INTERCEPT_TOOLS` 的本地拷贝——每一处命中按 §3 迁移。
+
+## 6. `recall_ask` 改为子代理并成为缺省（issue #261202）
+
+`recall_ask`（从账本里读**已折叠**历史的工具）不再把请求的轮区间一次性塞进一个请求。它跑一个
+**子代理**，带两个原生工具：`grep`（主路）与 `slice`（兜底）——子代理用 grep 检索归档正文，只读
+命中部分，返回答案与 `evidenceRefs`；每条引证由引擎回账本重算 sha256 校验，归档正文**永不进主
+上下文**。
+
+**为什么必须改：** 旧的一次性路径把区间内全部轮塞进一个请求，归档一超过模型窗口就直接失败——
+337k token 夹具上中继返回 `context_window_exceeded`，报 `at least 253953 input tokens`。那是**硬
+失败**，不是慢路径。
+
+**已经在调用 `recall_ask` 的宿主会看到的变化：**
+
+| | 以前 | 现在 |
+|---|---|---|
+| 每次调用的 provider 请求数 | 1 | 最多 `maxToolCalls + 4`（缺省 `6 + 4`）|
+| `recallTimeoutMs` 作用于 | 那一个请求 | **每次**请求，不是整次回忆 |
+| 主上下文 token | 返回的答案 | 返回的答案（不变）|
+| 归档大于窗口时 | `context_window_exceeded` | 能跑，受工具预算约束 |
+
+预算旋钮（宿主侧，`config.folding.context`）：`recallSubagentMaxToolCalls`（缺省 `6`）、
+`recallSubagentBudgetTokens`（缺省 `32000`，累计输入）、`recallSliceTokens`（缺省 `15000`/片）。`recallProtocol` 是**封闭枚举**——`"subagent"`（缺省）或 `"pointers"`；
+其它值（包括已退役的 `"rolling"`）在装配期报错，**不再静默退回**。
+
+**需要旧行为**就把 `config.folding.context.recallProtocol` 设成 `"pointers"`。它逐字节保留，但在
+归档大于模型窗口时仍然会失败——新缺省存在的原因正是「旧那条是坏的那条」。

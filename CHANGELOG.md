@@ -31,6 +31,22 @@
   （与 `guardExtension` 同一条纪律：成本闸，跨 resume 不许重置）。其余 400 仍保持 `invalid_request`——零压缩、零重试。
 
 ### Changed
+- **`recall_ask` now runs a sub-agent with `grep`/`slice` and is the default protocol (issue #261202, PR #1052).**
+  The old single-shot path sent every round of the requested range in one request, so any archive larger than the
+  model window failed outright (`context_window_exceeded`; measured 253,953 input tokens on a 337k-token fixture).
+  The sub-agent greps the archived bodies, reads only what it hits, and returns an answer plus `evidenceRefs` that
+  the engine re-verifies against the ledger (sha256); the archive text never enters the main context. It sends one
+  fresh request per turn (no growing conversation), so cost is linear. `context.recallProtocol` now defaults to
+  `"subagent"`; `"pointers"` opts back into the legacy path. **Cost/latency change for hosts that already call
+  `recall_ask`:** one call can now become up to `maxToolCalls + 4` provider requests, and `recallTimeoutMs` applies
+  **per request**, not to the whole recall. Migration is in `docs/host-upgrade-guide-0.35.0.md` §6.
+- **`recall_ask` 改成子代理 + `grep`/`slice`，并成为缺省协议（issue #261202，PR #1052）。**
+  旧的一次性路径把区间内全部轮塞进一个请求，归档一超过模型窗口就直接失败（`context_window_exceeded`；
+  337k 夹具实测 253,953 input token）。子代理用 grep 检索归档正文，只读命中部分，返回答案与 `evidenceRefs`，
+  每条引证由引擎回账本重算 sha256 校验；归档正文**永不进主上下文**。每轮发一个全新请求（不累积会话历史），
+  成本线性。`context.recallProtocol` 缺省改为 `"subagent"`；`"pointers"` 退回旧路径。**已调用 `recall_ask`
+  的宿主请注意成本与延迟变化：** 一次调用现在最多可变成 `maxToolCalls + 4` 次 provider 请求，且
+  `recallTimeoutMs` 是**每次请求**的超时，不是整次回忆的总预算。迁移说明见 `docs/host-upgrade-guide-0.35.0.md` §6。
 - **The fold summary's mechanical `## 锚点索引` section is deleted, together with the `anchors` knob
   (issue #261127-19).** `src/compact/anchors.js` (335 lines) regex-extracted `paths` / `shas` / `issues` /
   `urls` / `errors` out of the folded payload and appended them to the summary, capped at 20 entries and
