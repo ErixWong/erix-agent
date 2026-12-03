@@ -2,8 +2,9 @@
 # 宿主升级指南：0.35.0
 
 > 范围：0.35.0 这一版切割。**这是一次公开面的破坏性变更，不是引擎的破坏性变更。** 有八个名字不再从
-> 包根（`.`）导出；它们所在的模块原地不动，`bin/` 仍按模块路径直引，所以 CLI 不受影响。承担
+> 包根（`.`）导出；它们所在的模块原地不动，`bin/` 仍按模块路径直引，所以那些摘名不影响 CLI。承担
 > 「从 store 拿定义 → 造连接」这条链的三个名字被保留，且是官方替代。已经在跑的进程不做原地迁移。
+> 同一版还退役了**内容搜索工具三件套**，并新增 `glob` / `sqlite_query` —— 见 §3。
 
 ## 1. 先读这一节
 
@@ -114,7 +115,44 @@ function resolveApiKey(config, env = process.env) {
 如果你原来直接调这三个助手去对接 Anthropic，迁移就是：保留你的 HTTP 代码，删掉这些 import，
 按契约文档读 canonical 形状，而不是从退役的转换器读。
 
-## 3. 不变的部分
+## 3. 内容搜索工具退役（issue #261202-07）
+
+同一版切割把**内容搜索三件套**拿掉了：`searchText`、`rg`、`grep` 不再是注册工具——不在
+`createFileTools().definitions` 里、不在 CLI 的工具清单里、也不在模型的工具面上。读文件**内容**
+从此不再是库的能力：它走 `exec` 加宿主提供的 `grep` / `rg`。两把新工具落在同一个位置。
+
+| 变更 | 发生了什么 | 宿主必须做什么 |
+|---|---|---|
+| **破坏性** | 三个名字没了，引擎的只读放行集合 `READONLY_INTERCEPT_TOOLS` 随之少两项（去掉 `rg` 与 `searchText`）——现在是 `readFile` / `tree` / `glob` / `note_read` / `note_list`。 | 更新点名这三个的提示词、工具白名单与副作用表（记账 / 权限确认 / TUI 写徽标）；它们现在指向不存在的工具。 |
+| **新增** | `glob(pattern, path?, exclude?)`——Node 22 `fs.globSync` 的薄封装。匹配**文件名 / 路径，从不匹配内容**；内置排除表（`node_modules` / `dist` / `build` / `target` / `vendor`、`.git` 与点目录）**永远先生效**，用户 `exclude` 数组**追加其后**；结果上限 **1000** 条，触顶的结果带一行报总条数的截断说明，且每个结果都以**作用域回显**收尾，说清搜了什么、什么被藏了。 | 用它做文件发现。它是纯 Node 子集——**完全不读 `.gitignore`**——所以别把它对模型或用户说成 shell `find`。 |
+| **新增** | `sqlite_query(path, sql)`——经 Node 内置 `node:sqlite`（`DatabaseSync`）对一个 SQLite 文件执行一条 SQL。按运行时版本注册（有 `process.getBuiltinModule` **且** Node ≥ 22.5），且模块在**首次调用**时才取，装配期一律不碰（在 Node 22 上 import 它会每次启动往 stderr 打一条 `ExperimentalWarning`）。它是**可写**工具——`CREATE TABLE` / `INSERT` 都能跑——所以**故意不在** `READONLY_INTERCEPT_TOOLS` 里；行数上限 **200**，超出附截断说明。 | 把它归为**写**。注册是按版本门控的，所以工具存在**并不**保证模块能 import——一个未编入 SQLite 的 Node ≥ 22.5 运行时仍会挂出该工具并在**首次调用**返回明确错误文本——要处理那段文本。想在任何运行时都移掉它，传 `createFileTools({ sqlite: null })`。 |
+| **非破坏** | `exec` 新增两条**尾部提示**。命令未找到（exit `127`，或 stderr 命中 `command not found` / `: not found`）追加一行——已知名（`grep` / `rg` / `find` / `sed` / `awk` / `sqlite3`）给具体安装建议，未知名给通用措辞，两者都以 `；或由宿主提供该命令。` 收尾。而 4096 字符的头尾保留式截断现在也给出取回中段的写法：`（被省略的是中段，头尾已保留）；要看中段请重跑原命令并限行，例如末尾接 `| sed -n 'A,Bp'` 或 `| tail -n +N``。结果主体、退出码语义与引擎级的 `[中间省略…]` 标记逐字节不变。 | 什么都不用做。两条都只是「本来就失败 / 本来就触顶」的调用上追加的文本。 |
+
+**迁移建议，逐条。**
+
+- `searchText { pattern, mode, name_pattern }` → 一条 `exec` 命令：
+  `mode: "regex"` → `grep -rnE '<pattern>' <path>` 或 `rg '<pattern>' <path>`；
+  `mode: "literal"` → `grep -rnF …` 或 `rg --fixed-strings …`；
+  `name_pattern`（只匹配文件名、从不跨 `/`）→ 改由命令自己的旗标承担，
+  `grep --include='*.test.js'` / `rg -g '*.test.js'`。正则方言从此是命令自己的
+  （`grep -E` 是 ERE，`rg` 内置另一套引擎），不再是 JavaScript 的。
+ - 旧 `searchText` 的 `include_vendor` / `include_hidden` 两个布尔也一并没了——该工具默认跳过
+   `node_modules` / `dist` / `build` / `target` / `vendor` 与点目录，而**工具侧不再有对应开关**。这层控制
+   搬到命令自己的旗标上：`rg` 用 `--hidden` 把点文件纳回来、`--no-ignore` 停止按 `.gitignore` 跳过（都不传
+   就维持跳过；要排除则加 `--glob '!vendor/'` / `--glob '!*/'`），`grep` 本来就会走 vendor 与隐藏文件，
+   要排除用 `--exclude-dir=node_modules`（每个目录重复一次）。新的 `glob` 工具**没有**等价开关：它的内置
+   排除表永远生效，用户 `exclude` 只能往后追加。
+- `rg` / `grep` 别名（含 `is_regex=false` 逃生口、`glob`、`max_results` / `maxResults`）→ 同上两条
+  命令。原先的结果上限改由 shell 承担：命中条数用 `| head -n N`，而**行不再被截**——真实命令
+  把超长行整行输出。
+- 原先靠 `metadata.searchNextOffset` 续读截断搜索的 → 在 `exec` 里重跑原命令并限行
+  `| sed -n 'A,Bp'`（或 `| tail -n +N`）。如果被卡住的是 `exec` 自己的输出上限，它的新尾部提示
+  点名的正是这组坐标。
+- 按 `classifyFileToolResult().kind === "content-metadata"` 分支的代码仍能通过类型检查——那个
+  kind 留在联合里——但已没有任何内置工具产出它：退役工具的 `{ content, metadata }` 结果形状与
+  `metadataOf` 读取子都已消失。
+
+## 4. 不变的部分
 
 - **选项——** 本版没有任何 `runToolLoop` 选项、它的键、类型或默认值变化；包入口导出清单只是少了上面那五个名字。
 - **默认值——** 不变：`maxRounds`、`stallDetection`、`finalGuardTimeoutMs`
@@ -123,12 +161,14 @@ function resolveApiKey(config, env = process.env) {
 - **诊断字段——** 不变。
 - **磁盘格式——** 不变；不新写任何东西，也不丢弃任何东西。
 - **终局载荷——** 不变。
-- **CLI——** 不受影响：`bin/config.js` 按模块路径直引 `../src/config/json-file.js`，不走包入口，
-  所以它继续用 `createJsonFileModelConfigProvider`，与本版无关。
+- **CLI——** 不受导出摘名的影响：`bin/config.js` 按模块路径直引 `../src/config/json-file.js`，不走包入口，
+  所以它继续用 `createJsonFileModelConfigProvider`，与那些摘名无关。它的**工具清单**确实变了——见 §3。
 
-## 4. 在你这边验证
+## 5. 在你这边验证
 
 - 在宿主里 grep 那五个被摘的名字；每一处命中要么改成 `loadModelSlot` / `createProviderForSlot` 调用，
   要么改成 §2.1–§2.4 那样的本地读取。
 - 若你 import 包入口（`import { … } from "erix-agent"`），那五个名字现在在那里是 `undefined`——
   `typeof index.resolveApiKey === "function"` 这样的运行时探测，是看清还有没有调用点指望它们的最快办法。
+- 在宿主里 grep 退役的工具名 `searchText` / `rg` / `grep`——提示词、工具白名单、副作用表，以及任何
+  `READONLY_INTERCEPT_TOOLS` 的本地拷贝——每一处命中按 §3 迁移。

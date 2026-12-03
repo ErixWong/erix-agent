@@ -1,11 +1,10 @@
 // issue #375：参数错误的**四条旧通道**与**一个统一出口**的逐格对账。
 //
 // 现场（本仓 HEAD 现读，不是照抄工单正文——正文那六格有四处与树对不上，见交付报告的「取证边界」）：
-//   ① 静默归一/强转：`rg {pattern: 1}` 把 `1` 当 `"1"` 搜（一个字都不报）；
-//      `readFile {max_bytes: "abc"}` 回默认值并挂 `[参数校正：…]`（#358）；
+//   ① 静默归一/强转：`readFile {max_bytes: "abc"}` 回默认值并挂 `[参数校正：…]`（#358）；
 //   ② 文本 + 形状提示：`edit {edits: "x"}` 的 `错误：…（收到 字符串 "x"）`、`readFile {path: <目录>}`；
-//   ③ 文本无提示：`searchText {pattern: 1}` 的 `错误：…必须是非空字符串`；
-//   ④ 裸 `TypeError`：`grep {pattern: 1}` / `writeFile {content: 1}`。
+//   ③ 文本无提示：原例 `searchText {pattern: 1}` 已随内容搜索工具删除（保留编号）；
+//   ④ 裸 `TypeError`：`writeFile {content: 1}`。
 //
 // 本票**只做加法**：默认 `paramErrorMode: "legacy"` 时四条旧通道逐字不变（下面那条「字节不变」测试
 // 把六格逐字钉死），`paramErrorMode: "unified"` 时才改由 `paramError` 统一出口出词，**控制流不变**
@@ -77,48 +76,6 @@ function parseParamError(text) {
 // 每一格都问两件事：
 //   (a) 旧通道**带了的**事实，新出口必须逐字同值（等价性，不是「看起来一样」）；
 //   (b) 旧通道**没带的**事实，新出口必须带上（这正是本票要收的口子）。
-
-test("#375 对账 ① rg {pattern: 1}：旧通道静默强转（零参数信息）⇒ 新出口必须带 tool/field/received/next", async () => {
-  await withRoot(async (cwd) => {
-    const { legacy, unified } = await bothModes(cwd, "rg", { pattern: 1, path: "a.txt" });
-    // 旧通道：真的搜了（把 1 当 "1"），结果里没有一个字说「你的参数类型不对」。
-    assert.equal(legacy.threw, false);
-    assert.match(legacy.text, /a\.txt:1:hello 1/u, "旧通道必须仍然是「静默强转后真搜」——本票不改语义");
-    assert.doesNotMatch(legacy.text, /参数错误|参数校正/u, "旧通道在这一格不该有任何参数信息（这正是通道①的病）");
-
-    // 新出口：同一份事实补齐。
-    const facts = parseParamError(unified.text.split("\n").find((line) => line.startsWith("[参数错误：")));
-    assert.equal(facts.tool, "rg");
-    assert.equal(facts.field, "pattern");
-    assert.equal(facts.receivedType, "number");
-    assert.equal(facts.receivedPreview, "1", "收到的原值必须逐字回显（1 ≠ \"1\"）");
-    assert.match(facts.detail ?? "", /已按 "1" 处理/u);
-    assert.ok(facts.next, "新出口必须给下一步");
-    // 语义没变：正文命中行仍在（新出口只是多挂一行）。
-    assert.match(unified.text, /a\.txt:1:hello 1/u);
-  });
-});
-
-test("#375 对账 ② grep {pattern: 1}：旧通道裸 TypeError ⇒ 新出口仍然抛（计数不变）但带全事实", async () => {
-  await withRoot(async (cwd) => {
-    const { legacy, unified } = await bothModes(cwd, "grep", { pattern: 1, path: "a.txt" });
-    // 旧通道：裸 TypeError，消息里只有 tool + field + expected（英文），没有「收到什么」。
-    assert.equal(legacy.threw, true, "旧通道必须仍然抛——把抛改成文本会让 toolStats.failures 掉账");
-    assert.equal(legacy.text, "grep pattern must be a non-empty string");
-    assert.match(legacy.text, /^grep /u, "旧通道带 tool");
-    assert.match(legacy.text, /pattern/u, "旧通道带 field");
-    assert.match(legacy.text, /non-empty string/u, "旧通道带 expected");
-
-    // 新出口：仍然抛（控制流一致），消息换成统一形状并补齐 received / next。
-    assert.equal(unified.threw, true, "unified 模式也不许把抛改成返回文本（本票只换文案）");
-    const facts = parseParamError(unified.text);
-    assert.equal(facts.tool, "grep");
-    assert.equal(facts.field, "pattern");
-    assert.equal(facts.receivedType, "number");
-    assert.equal(facts.receivedPreview, "1");
-    assert.ok(facts.next);
-  });
-});
 
 test("#375 对账 ③ readFile {max_bytes: \"abc\"}：旧通道 [参数校正] 与新出口逐字等价", async () => {
   await withRoot(async (cwd) => {
@@ -229,14 +186,6 @@ test("#375 旧通道在默认模式下**逐字不变**（0.29 线上不改任何
       (await call("readFile", { path: "sub" })).text,
       "错误：路径是目录：sub（readFile 只读文件；要看目录用 tree）",
     );
-    assert.equal(
-      (await call("searchText", { pattern: 1, mode: "regex", path: "a.txt" })).text,
-      "错误：searchText 的 pattern 必须是非空字符串",
-    );
-    assert.deepEqual(await call("grep", { pattern: 1, path: "a.txt" }), {
-      threw: true,
-      text: "grep pattern must be a non-empty string",
-    });
     assert.deepEqual(await call("writeFile", { path: "x.txt", content: 1 }), {
       threw: true,
       text: "writeFile content must be a string",
@@ -245,9 +194,6 @@ test("#375 旧通道在默认模式下**逐字不变**（0.29 线上不改任何
       (await call("edit", { path: "a.txt", edits: "x" })).text,
       "错误：edit 的 edits 是字符串但不是合法 JSON：\"x\"；传数组本身（不要多包一层引号），或确保它是合法 JSON：[{\"oldText\":\"…\",\"newText\":\"…\"}]",
     );
-    // ① 的旧语义：仍然静默强转并真搜（不是报错）。
-    const rgLegacy = await call("rg", { pattern: 1, path: "a.txt" });
-    assert.match(rgLegacy.text, /^a\.txt:1:hello 1\n\[已弃用 rg：/u);
   });
 });
 

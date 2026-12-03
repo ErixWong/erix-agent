@@ -38,16 +38,15 @@ const TOOLS = [
     },
   },
   {
-    name: "searchText",
-    description: "Search text files for a pattern with an explicit match mode (literal or regex).",
+    name: "tree",
+    description: "List a directory tree; skips node_modules/dist/build/target/vendor and dot-directories by default.",
     inputSchema: {
       type: "object",
       properties: {
-        pattern: { type: "string" },
-        mode: { enum: ["literal", "regex"] },
         path: { type: "string" },
+        depth: { type: "number" },
+        include_vendor: { type: "boolean" },
       },
-      required: ["pattern", "mode"],
     },
   },
   {

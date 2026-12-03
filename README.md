@@ -59,7 +59,7 @@ gone.
 
 ## Quickstart
 
-Install from npm (Node 22+):
+Install from npm (Node ≥ 22.5):
 
 ```bash
 npm i erix-agent
@@ -271,7 +271,7 @@ src/
     repair-json.js                  L1 deterministic repair rules: structure only, never a value's bytes (issue #409)
     label.js                       Note/findings label normalization
   tools/
-    file-tools.js                  Canonical file tools: readFile/searchText/rg/grep/tree/edit/writeFile
+    file-tools.js                  Canonical file tools: readFile/tree/edit/writeFile/glob/sqlite_query
     index.js                       Optional tools subpath exports
     notes.js                       Host-side notes tools
     recall.js                      Deterministic ledger recall tool (`recall_read`): locate a round in the
@@ -378,7 +378,7 @@ handles legacy `function_call` streams.
 
 ## Engineering constraints
 
-- Zero runtime npm dependencies, pure ESM, Node 22+, and no build step for the
+- Zero runtime npm dependencies, pure ESM, Node ≥ 22.5, and no build step for the
   shipped JavaScript. The only npm dependencies this repository has are
   dev-only tooling (`typescript` + `@types/node`, issue #213): they exist to
   generate the published `.d.ts` declarations and are never imported by `src/`
@@ -1150,27 +1150,27 @@ Two consequences to know:
   they all remain resumable with `--session <full id>`, which only requires
   a non-empty transcript.
 
-The built-in CLI tools are `readFile`, `searchText`, `rg`, `grep`, `tree`, `edit`,
-`writeFile`, and `exec`. `searchText` is the single search entry point (issue
-#195): its `mode` is **required with no default** — `literal` matches the pattern
-as a fixed string, `regex` as a JavaScript regular expression, and a missing or
-unknown `mode` is an explicit error rather than a guess. Its name filter is
-`name_pattern`, which matches the **file name only and never crosses `/`** (so
-`**/*.ts` matches nothing). `rg` and `grep` are now **thin aliases** of it (both
-map to `mode` = `regex`, and `grep` keeps taking `glob` for the file-name-only
-filter); each appends one deprecation line to its result, while their tool names
-and input shapes keep working — removing them needs a major bump (issue #188).
-**All three** search tools are pure-Node implementations, not the `rg`/`grep`
-binaries: the aliases' `is_regex` default is `true`, i.e. patterns are
-regex (matching the real commands); pass `is_regex=false` for literal matching —
-the equivalent of `rg --fixed-strings` / `grep -F`. Each matched line is truncated
-to 500 characters by a single shared limit, `node_modules`/`dist`/`build`/
-`target`/`vendor` and dot-directories are skipped by default (the skip count is
-reported at the end of the result; `.gitignore` is **not** read), and there is a
-hard result cap of 200. `readFile` reads within a byte bound (default `262144`,
-overridable through `ERIX_FILE_READ_MAX_BYTES`). They operate on arbitrary paths
-and commands. Tool outputs are retained in full by checkpoints while TTL folding
-may reduce only the provider request view.
+The built-in CLI tools are `readFile`, `tree`, `edit`, `writeFile`, `glob`,
+`sqlite_query`, and `exec`. Content search is no longer a built-in tool: the
+`searchText`/`rg`/`grep` trio has been retired — search through `exec` with the
+`grep`/`rg` the host provides. `glob(pattern, path?, exclude?)` matches file
+**names/paths** (not content) through the Node 22 `fs.globSync`: `*` never matches a
+leading dot file, `**` crosses directories, `{a,b}` alternation is supported, and
+`.gitignore` is **not** consulted; `node_modules`/`dist`/`build`/`target`/`vendor`
+and dot-directories are excluded by default and user `exclude` patterns append to
+that built-in set; results cap at 1000 with a truncation note, and every result
+echoes its scope (`在 <path> 下按 <pattern> 查找 …`). `sqlite_query(path, sql)` runs over
+`node:sqlite` and is **writable** (CREATE/INSERT work); it registers by runtime version
+(`process.getBuiltinModule` present and Node ≥ 22.5), loads the module lazily on first call,
+and if that runtime was not built with SQLite the first call returns an explicit error text
+rather than throwing; a host can disable it entirely with `createFileTools({ sqlite: null })`.
+On runtimes without `StatementSync.columns()` the read/write decision falls back to
+first-keyword classification; there `INSERT … RETURNING` is treated as a write and its
+returned rows are not returned.
+`readFile` reads within a
+byte bound (default `262144`, overridable through `ERIX_FILE_READ_MAX_BYTES`). They
+operate on arbitrary paths and commands. Tool outputs are retained in full by
+checkpoints while TTL folding may reduce only the provider request view.
 There is no replayability classification, rerun detection, or rerun notice: a
 repeated command executes normally and returns its fresh output (ADR-016).
 When an earlier exact value is needed, use the note-first sequence

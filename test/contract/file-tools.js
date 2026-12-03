@@ -16,7 +16,7 @@
 //     逐字等于本契约的字面量；这一行自己的口径与确定性由 `test/tools/file-tools.test.js` 钉。
 //   * vendor 目录默认跳过且结果尾部带排除账，include_vendor=true 可撤销；
 //   * 排除账 marker 说的是**本次真相**（#222）：类别名 / 计数 / 目录名样本来自遍历现场，
-//     尾部开关提示只提尚未开启的 flag，且 searchText / rg / grep / tree 共用同一条文案；
+//     尾部开关提示只提尚未开启的 flag，`tree` 也沿用同一条排除账文案；
 //   * `tree` 的根标签只看解析后的目标是否等于工作目录根（#215）：`.` / `./` / 空串 / 缺省 /
 //     绝对根路径 / `sub/..` 全部输出 `./`，且首行当 path 回放必须成功；
 //   * `tree` 指向**非根目标**时首行是相对根目录的路径（#358，`nested/sub/`），抄回 `path` 必须
@@ -25,16 +25,8 @@
 //     offset 越过末尾必须给 `[已到末尾：…]` 而非空串（#358；只报告，不改语义）；
 //   * 读侧路径错误：不存在 → **抛**，但 message 是本模块中文句式且不含宿主绝对路径；
 //     `readFile` 指向目录 → 返回「错误：路径是目录：…」文本（与 `edit` 同口径，#358/#234）；
-//   * rg/grep 都默认按**正则**匹配（与真实 `rg` / `grep` 命令的默认一致，issue #184 追加轮 A），
-//     is_regex=false 是字面量逃生口（等价 `rg --fixed-strings` / `grep -F`），无效正则一律返回错误结果而非抛；
-//   * 无命中统一「（无命中）」；tree 截断必须带 marker + 剩余计数；
-//   * **搜索根不存在不得返回「（无命中）」**（#219）：`searchText`/`rg`/`grep` 的 `path` 不存在时
-//     返回「错误：路径不存在：…」文本结果（与 jail 越界、无效正则同一条通道）；根存在但没有命中
-//     仍是「（无命中）」；`path` 指向文件 = 只搜这个文件；
-//   * `rg`/`grep` 的弃用提示按**本次入参**给迁移后的 mode（#221）：`is_regex=false` → `literal`，
-//     否则 `regex`；`grep` 只在本次传了 `glob` 时才点名 `name_pattern`。照提示改写命中集必须不变；
-//   * rg 与 grep 共用**同一个**命中行宽上限（500 字符 + `…`）：同一份长行 fixture 上两边命中行
-//     必须逐字相等（#184 追加轮 A 收口：此前只有 grep 截行，两个搜索工具口径相反）；
+//   * tree 截断必须带 marker + 剩余计数；
+//   * （内容搜索工具 searchText / rg / grep 已退役：无命中 / 搜索根不存在 / 行宽截断 / 别名弃用等历史不变量见升级指南 0.12.0–0.34.0。）
 //   * 遍历可被 context.signal 中止。
 //
 // 实现特有行为（宿主 jail 的具体谓词、CLI 终端回显）由实现方自行补测，不进契约。
@@ -55,17 +47,10 @@ import { makeTmp } from "../helpers/tmp.js";
 const READ_MAX_BYTES_DEFAULT = 262_144;
 const TREE_ENTRY_LIMIT = 500;
 
-// issue #195：`rg`/`grep` 现在是薄别名，结果尾部挂一行弃用提示。需要**逐字**比对的断言
-// 先剥掉那一行（它属于「告警」通道，不属于搜索语义），其余断言照旧看全文。
-const DEPRECATION_LINE = /^\[已弃用 (?:rg|grep)：[^\n]*\]$/mu;
-const withoutDeprecation = (output) => String(output ?? "")
-  .split("\n")
-  .filter((line) => !DEPRECATION_LINE.test(line))
-  .join("\n");
-/** `searchText` 返回 `{content, metadata}`，别名返回字符串；统一取 content 文本。 */
+// issue #195：内容搜索工具（searchText / rg / grep）已退役；下面的兼容 helper 仍服务于
+// 返回 `{content, metadata}` 对象的文件工具（如 `readFile`）。
+/** 工具结果可能是 `{content, metadata}` 对象（如 `readFile`），也可能是纯字符串；统一取 content 文本。 */
 const contentOf = (result) => (result && typeof result === "object" && !Array.isArray(result) ? result.content : result);
-/** 取结果里的 metadata（别名/纯字符串结果没有 → undefined）。 */
-const metadataOf = (result) => (result && typeof result === "object" && !Array.isArray(result) ? result.metadata : undefined);
 
 // issue #867：`readFile` 的返回**最后一行**现在是一个 **token 估值行**，形如
 //   `[本次返回约 12,400 token（引擎启发式估值，非真实 tokenizer）]`
@@ -492,11 +477,12 @@ async function withDirectory(callback) {
  *   => { definitions: object[], executeTool: Function } }} deps 待验实现
  */
 export function fileToolsContract(label, { createFileTools }) {
-  test(`${label}: 导出七个文件工具的 definitions（#195 新增 searchText、#191 新增 edit）`, () => {
-    const tools = createFileTools({ cwd: process.cwd() });
+  test(`${label}: 导出五个核心文件工具的 definitions（#191 新增 edit；#195 内容搜索工具已删除；261202-07 新增 glob；sqlite_query 不在核心集——见下条注入测试）`, () => {
+    // 传 sqlite:null 取跨 Node 版本稳定的核心集（sqlite_query 按运行时可用性条件追加，不属静态核心）。
+    const tools = createFileTools({ cwd: process.cwd(), sqlite: null });
     assert.deepEqual(
       tools.definitions.map((definition) => definition.name).sort(),
-      ["edit", "grep", "readFile", "rg", "searchText", "tree", "writeFile"],
+      ["edit", "glob", "readFile", "tree", "writeFile"],
     );
     for (const definition of tools.definitions) {
       assert.ok(definition.inputSchema, `${definition.name} 必须有 inputSchema`);
@@ -520,23 +506,6 @@ export function fileToolsContract(label, { createFileTools }) {
     assert.match(edit.description, /allowWrite false/u);
     assert.match(edit.description, /never thrown/u);
     assert.match(edit.description, /BOM and CRLF are preserved/u);
-  });
-
-  test(`${label}: searchText 的 mode 是必填枚举（无默认值），name_pattern 顶掉 glob`, () => {
-    const tools = createFileTools({ cwd: process.cwd() });
-    const searchText = tools.definitions.find((definition) => definition.name === "searchText");
-    // 「无默认」靠 schema 的 required + enum 落地：漏传 mode 是 schema 错误，不是回落某个模式
-    assert.deepEqual(searchText.inputSchema.required, ["pattern", "mode"]);
-    assert.deepEqual(searchText.inputSchema.properties.mode.enum, ["literal", "regex"]);
-    // R2：只匹配文件名的参数不得顶著 glob 的名字
-    assert.ok(searchText.inputSchema.properties.name_pattern, "参数名必须是 name_pattern");
-    assert.equal(searchText.inputSchema.properties.glob, undefined, "searchText 不得再接受 glob");
-    assert.match(searchText.inputSchema.properties.name_pattern.description, /FILE NAME only/iu);
-    assert.match(searchText.inputSchema.properties.name_pattern.description, /never crosses `\/`|never crosses \//iu);
-    // 名字不借 CLI 先验 → 能力面偏离必须写进描述（模型只读得到描述与 marker 文本）
-    assert.match(searchText.description, /\.gitignore is NOT read/u);
-    assert.match(searchText.description, /no -i\/?-B|--type/u);
-    assert.match(searchText.description, /pure-Node/iu);
   });
 
   test(`${label}: executeTool 两种调用形态都可用`, async () => {
@@ -601,13 +570,11 @@ export function fileToolsContract(label, { createFileTools }) {
         allowRead: (target) => !target.includes(`${path.sep}private`),
       });
 
-      const output = await tools.executeTool("grep", { pattern: "needle" });
-      assert.match(output, /keep\.txt/u);
-      assert.doesNotMatch(output, /needle private/u);
-      assert.match(output, /宿主边界拒绝/u, "越界条目必须计入排除账");
-
+      // 内容搜索工具已删除（261202-07）：逐条 allowRead 的遍历改由 tree 承载。
       const tree = await tools.executeTool("tree", { path: "." });
-      assert.doesNotMatch(tree, /hidden\.txt/u);
+      assert.match(tree, /keep\.txt/u, "tree 必须列出被允许的 keep.txt");
+      assert.doesNotMatch(tree, /hidden\.txt/u, "allowRead false 的条目不得列出");
+      assert.match(tree, /宿主边界拒绝/u, "越界条目必须计入排除账");
     });
   });
 
@@ -623,8 +590,6 @@ export function fileToolsContract(label, { createFileTools }) {
       assert.match(String(written), /^错误：/u);
       assert.equal(existsSync(path.join(cwd, "out.txt")), false, "allowWrite false 不得落盘");
 
-      const search = await tools.executeTool("rg", { pattern: "secret" });
-      assert.match(search, /^错误：/u);
       const tree = await tools.executeTool("tree", { path: "." });
       assert.match(tree, /^错误：/u);
 
@@ -977,27 +942,6 @@ export function fileToolsContract(label, { createFileTools }) {
       await writeFile(path.join(cwd, "app.js"), "needle app\n", "utf8");
       const tools = createFileTools({ cwd });
 
-      for (const name of ["rg", "grep"]) {
-        const skipped = await tools.executeTool(name, { pattern: "needle" });
-        assert.doesNotMatch(skipped, /needle vendor/u, `${name} 默认必须跳 node_modules`);
-        assert.doesNotMatch(skipped, /needle git/u, `${name} 默认必须跳 .git`);
-        assert.match(skipped, /needle app/u);
-        assert.match(skipped, /已跳过/u, `${name} 必须回报排除账`);
-        // issue #222：排除账按**实际被跳过的类别**点名（原来是写死的「node_modules/.git 等 N 个目录」
-        // 聚合句）。这条断言比旧的 `/2 个目录/u` 更严：它同时钉类别名与各类别自己的计数。
-        assert.match(skipped, /1 个 vendor 目录/u, `排除账必须点名 vendor 类别及其实计数：${skipped}`);
-        assert.match(skipped, /1 个隐藏目录/u, `排除账必须点名隐藏目录类别及其实计数：${skipped}`);
-        assert.match(skipped, /include_vendor=true/u, "排除账必须给出撤销开关名");
-
-        const withVendor = await tools.executeTool(name, {
-          pattern: "needle",
-          include_vendor: true,
-          include_hidden: true,
-        });
-        assert.match(withVendor, /node_modules\/x\/index\.js/u, `${name} include_vendor=true 必须搜到 vendor`);
-        assert.match(withVendor, /needle vendor/u);
-        assert.doesNotMatch(withVendor, /已跳过/u, "全量搜索后排除账应清空");
-      }
 
       const treeDefault = await tools.executeTool("tree", { path: "." });
       const listing = (output) => output.split("\n").map((line) => line.trim());
@@ -1157,238 +1101,6 @@ export function fileToolsContract(label, { createFileTools }) {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // issue #222：排除账 marker 必须说的是**本次的真相**。旧文案写死「node_modules/.git 等 N 个
-  // 目录」与「传 include_vendor=true, include_hidden=true」，于是只开了 `include_vendor=true` 的
-  // 那次调用还在点名 node_modules、还在劝一个已经传过的开关——模型据此判定「参数没生效」，弃用
-  // 工具去跑 shell（宿主实录）。这里按三个格子 + 一个「全开」格子钉住：类别名、计数、目录名样本、
-  // 开关提示四者都只能来自本次真实账目，且四个载体（searchText / rg / grep / tree）共用同一条文案。
-  // -------------------------------------------------------------------------
-  test(`${label}: 排除账 marker 说的是真相：类别/计数/开关提示都来自本次账目（#222）`, async () => {
-    await withDirectory(async (cwd) => {
-      await mkdir(path.join(cwd, "node_modules", "x"), { recursive: true });
-      await mkdir(path.join(cwd, ".git"), { recursive: true });
-      await writeFile(path.join(cwd, "node_modules", "x", "index.js"), "needle vendor\n", "utf8");
-      await writeFile(path.join(cwd, ".git", "config.txt"), "needle git\n", "utf8");
-      await writeFile(path.join(cwd, "app.js"), "needle app\n", "utf8");
-      const tools = createFileTools({ cwd });
-
-      const markerOf = (result) => String(contentOf(result))
-        .split("\n")
-        .find((line) => line.includes("已跳过")) ?? "";
-
-      // 三格子：默认 / 只开 vendor / 只开 hidden（每个格子的真相由 `metadata.searchSkipped` 给）
-      const cells = [
-        { flags: {}, vendor: 1, hidden: 1 },
-        { flags: { include_vendor: true }, vendor: 0, hidden: 1 },
-        { flags: { include_hidden: true }, vendor: 1, hidden: 0 },
-      ];
-      for (const { flags, vendor, hidden } of cells) {
-        const title = JSON.stringify(flags);
-        const results = {
-          searchText: await tools.executeTool("searchText", { pattern: "needle", mode: "literal", ...flags }),
-          rg: await tools.executeTool("rg", { pattern: "needle", ...flags }),
-          grep: await tools.executeTool("grep", { pattern: "needle", ...flags }),
-          tree: await tools.executeTool("tree", { path: ".", ...flags }),
-        };
-        const account = metadataOf(results.searchText).searchSkipped;
-        assert.equal(account.vendorDirectories, vendor, `${title} 的 vendorDirectories 真值`);
-        assert.equal(account.hiddenDirectories, hidden, `${title} 的 hiddenDirectories 真值`);
-
-        const marker = markerOf(results.searchText);
-        assert.match(marker, /^\[已跳过 /u, `${title} 必须有排除账（此时确有目录被跳）：${marker}`);
-        // 一条文案四个载体共用（#222 要求 3：tree 与三个搜索入口不许写两份口径）
-        for (const [name, result] of Object.entries(results)) {
-          assert.equal(markerOf(result), marker, `${title} 的 ${name} 排除账文案必须与 searchText 逐字相同`);
-        }
-
-        // 1) 类别名与计数必须与 `searchSkipped` 一致
-        if (vendor > 0) {
-          assert.match(marker, new RegExp(`\\b${vendor} 个 vendor 目录`, "u"), `${title} 必须点名 vendor 类别与计数：${marker}`);
-          assert.match(marker, /node_modules\//u, `${title} 必须给出真实被跳过的目录名样本：${marker}`);
-        } else {
-          assert.doesNotMatch(marker, /node_modules|vendor/u,
-            `${title} 本次 vendorDirectories=0（node_modules 已搜）→ marker 不许再点名它：${marker}`);
-        }
-        if (hidden > 0) {
-          assert.match(marker, new RegExp(`\\b${hidden} 个隐藏目录`, "u"), `${title} 必须点名隐藏目录类别与计数：${marker}`);
-          assert.match(marker, /\.git\//u, `${title} 必须给出真实被跳过的目录名样本：${marker}`);
-        } else {
-          assert.doesNotMatch(marker, /隐藏目录|\.git/u,
-            `${title} 本次 hiddenDirectories=0（.git 已搜）→ marker 不许再点名它：${marker}`);
-        }
-
-        // 2) 尾部提示只提**尚未开启**的开关（已传过的不再劝一遍，否则模型会判定参数没生效）
-        if (flags.include_vendor === true) {
-          assert.doesNotMatch(marker, /include_vendor/u, `${title} 已经传了 include_vendor=true，提示里不许再出现它：${marker}`);
-        } else {
-          assert.match(marker, /include_vendor=true/u, `${title} 未传 include_vendor=true → 提示里必须给出它：${marker}`);
-        }
-        if (flags.include_hidden === true) {
-          assert.doesNotMatch(marker, /include_hidden/u, `${title} 已经传了 include_hidden=true，提示里不许再出现它：${marker}`);
-        } else {
-          assert.match(marker, /include_hidden=true/u, `${title} 未传 include_hidden=true → 提示里必须给出它：${marker}`);
-        }
-      }
-
-      // 全开：排除账本身清空，且不再提任何开关（没有可跳过的东西了）
-      const both = await tools.executeTool("searchText", {
-        pattern: "needle",
-        mode: "literal",
-        include_vendor: true,
-        include_hidden: true,
-      });
-      assert.equal(markerOf(both), "", "两个开关都传了 → 不该还有排除账");
-      assert.deepEqual(both.metadata.searchSkipped, {
-        vendorDirectories: 0, hiddenDirectories: 0, largeFiles: 0, binaryFiles: 0, deniedPaths: 0,
-      }, "全开之后排除账必须清空（marker 消失与账目清空是同一件事）");
-    });
-  });
-
-  test(`${label}: 无命中统一（无命中），不返回空串`, async () => {
-    await withDirectory(async (cwd) => {
-      await writeFile(path.join(cwd, "a.txt"), "alpha\n", "utf8");
-      const tools = createFileTools({ cwd });
-      assert.equal(withoutDeprecation(await tools.executeTool("rg", { pattern: "nope-not-here" })), "（无命中）");
-      assert.equal(withoutDeprecation(await tools.executeTool("grep", { pattern: "nope-not-here" })), "（无命中）");
-      // #195：规范入口同样统一口径，且排除账与截断另有结构化字段（进 transcript、不上 wire）
-      assert.equal(contentOf(await tools.executeTool("searchText", { pattern: "nope-not-here", mode: "literal" })), "（无命中）");
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // issue #219：搜索根**不存在**时不得返回「（无命中）」。
-  // 「（无命中）」的语义是「搜过了，没有」；路径写错时给同一句话就是**假阴性**——模型读不到
-  // `metadata.searchFiles`（只进 transcript、不上 wire），只能把「路径写错了」读成「代码里没有」，
-  // 并据此收结论。抛错反而逼它改路径重试，但本模块的既有口径是「工具错误返回文本」（jail 越界、
-  // 无效正则都是文本），所以这里也是**文本**错误结果，且与「根存在但没有命中」严格分开。
-  // -------------------------------------------------------------------------
-  test(`${label}: 搜索根不存在返回错误结果而非「（无命中）」；根存在但无命中仍是「（无命中）」（#219）`, async () => {
-    await withDirectory(async (cwd) => {
-      await writeFile(path.join(cwd, "src.js"), "react\n", "utf8");
-      await mkdir(path.join(cwd, "empty"), { recursive: true });
-      const tools = createFileTools({ cwd });
-
-      // 三个载体同一条口径（searchText 是规范入口，rg/grep 是薄别名）
-      const missingRoots = ["nope-不存在", path.join("empty", "deeper", "nope.js")];
-      for (const missing of missingRoots) {
-        const calls = {
-          searchText: () => tools.executeTool("searchText", { pattern: "react", path: missing, mode: "literal" }),
-          rg: () => tools.executeTool("rg", { pattern: "react", path: missing }),
-          grep: () => tools.executeTool("grep", { pattern: "react", path: missing }),
-        };
-        for (const [name, run] of Object.entries(calls)) {
-          const output = String(contentOf(await run()));
-          const where = `${name} path=${JSON.stringify(missing)}`;
-          assert.match(output, /^错误：路径不存在：/u, `${where} 必须给错误结果（与 jail 越界、无效正则同一条通道）：${output}`);
-          assert.ok(output.includes(missing.split(path.sep).join("/")), `${where} 的错误必须点名调用方给的那个路径：${output}`);
-          assert.doesNotMatch(output, /无命中/u, `${where} 不得把「路径不存在」说成「（无命中）」：${output}`);
-        }
-      }
-
-      // 反向对照：路径**存在**但没有命中，仍是「（无命中）」（这条不许被上一条吞掉）
-      for (const [name, run] of Object.entries({
-        searchText: () => tools.executeTool("searchText", { pattern: "react", path: "empty", mode: "literal" }),
-        rg: () => tools.executeTool("rg", { pattern: "react", path: "empty" }),
-        grep: () => tools.executeTool("grep", { pattern: "react", path: "empty" }),
-      })) {
-        const output = withoutDeprecation(contentOf(await run()));
-        assert.equal(output, "（无命中）", `${name} 对「存在但没有命中」的目录必须仍给「（无命中）」：${output}`);
-        assert.doesNotMatch(output, /^错误：/u, `${name} 不得把「没搜到」报成错误：${output}`);
-      }
-
-      // `path` 指向**文件**：本实现按「只搜这个文件」处理（不是错误、也不是无命中）——契约把现状钉住，
-      // 免得日后三个载体各自漂成三种口径。
-      for (const [name, run] of Object.entries({
-        searchText: () => tools.executeTool("searchText", { pattern: "react", path: "src.js", mode: "literal" }),
-        rg: () => tools.executeTool("rg", { pattern: "react", path: "src.js" }),
-        grep: () => tools.executeTool("grep", { pattern: "react", path: "src.js" }),
-      })) {
-        const output = withoutDeprecation(contentOf(await run()));
-        assert.match(output, /src\.js/u, `${name} 传文件路径必须只搜这个文件：${output}`);
-        assert.match(output, /react/u, `${name} 传文件路径必须真的命中：${output}`);
-        assert.doesNotMatch(output, /^错误：/u, `${name} 传文件路径不是错误：${output}`);
-      }
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // issue #221：弃用提示必须按**本次入参**给出迁移后的 mode。
-  // `literal` 不解释元字符、`regex` 解释：`a.b` / `\d+` / `(x)` 两种模式的命中集不同，而
-  // `searchText.mode` 必填且无默认值——这条提示就是模型唯一的迁移依据。写死 `mode="regex"`
-  // 等于把「字面量搜索」的调用**静默换成**「正则搜索」，那不是迁移，是换语义。
-  // 判据不是「文案里有没有 literal 三个字」，而是**照提示改写后命中集逐条相同**。
-  // -------------------------------------------------------------------------
-  test(`${label}: 弃用提示按本次入参给迁移 mode，照提示改写命中集不变（#221）`, async () => {
-    await withDirectory(async (cwd) => {
-      // 同一份 fixture 上两种模式的命中集不同（否则这条测试没有判别力，见下面的反向对照）
-      await writeFile(path.join(cwd, "code.js"), "a.b literal\naxb literal\n", "utf8");
-      await writeFile(path.join(cwd, "notes.txt"), "a.b text\n", "utf8");
-      const tools = createFileTools({ cwd });
-
-      const hintOf = (result) => String(contentOf(result) ?? "")
-        .split("\n")
-        .find((line) => DEPRECATION_LINE.test(line)) ?? "";
-      const hintedMode = (result) => hintOf(result).match(/mode="(literal|regex)"/u)?.[1];
-      // 两家前缀不同（rg/searchText = `文件:行号:`，grep = `行号: `），只比「行号 + 命中行正文」
-      const hits = (result) => String(contentOf(result) ?? "")
-        .split("\n")
-        .filter((line) => !DEPRECATION_LINE.test(line))
-        .map((line) => line.match(/(?:^|:)(\d+):\s?(.*)$/u))
-        .filter((match) => match !== null)
-        .map((match) => `${match[1]}:${match[2]}`);
-
-      const cells = [
-        { name: "rg", input: { pattern: "a.b" }, mode: "regex" },
-        { name: "rg", input: { pattern: "a.b", is_regex: true }, mode: "regex" },
-        { name: "rg", input: { pattern: "a.b", is_regex: false }, mode: "literal" },
-        // grep 的实际语义仍是**默认正则**（`is_regex = true`，等价 `grep -E`）、`is_regex=false`
-        // 才是字面量（`grep -F`），所以提示跟着这个真值走，而不是一律 literal。
-        { name: "grep", input: { pattern: "a.b" }, mode: "regex" },
-        { name: "grep", input: { pattern: "a.b", is_regex: false }, mode: "literal" },
-        { name: "grep", input: { pattern: "a.b", glob: "code.js" }, mode: "regex", nameFilter: true },
-      ];
-      for (const { name, input, mode, nameFilter } of cells) {
-        const title = `${name} ${JSON.stringify(input)}`;
-        const aliasResult = await tools.executeTool(name, input);
-        const hint = hintOf(aliasResult);
-        assert.ok(hint !== "", `${title} 必须挂弃用提示行`);
-        assert.equal(hintedMode(aliasResult), mode, `${title} 的迁移 mode 必须是 ${mode}：${hint}`);
-        // 另一档不许同时出现（否则模型照抄哪一档都对，提示等于没说）
-        assert.doesNotMatch(hint, new RegExp(`mode="${mode === "regex" ? "literal" : "regex"}"`, "u"),
-          `${title} 的提示不得同时给出另一种 mode：${hint}`);
-        // name_pattern 只在本次真的用了名称过滤（`glob`）时才点名
-        if (nameFilter === true) {
-          assert.match(hint, /name_pattern/u, `${title} 传了 glob → 提示必须点名 name_pattern：${hint}`);
-        } else {
-          assert.doesNotMatch(hint, /name_pattern/u, `${title} 没传 glob → 提示不得劝一个空参数：${hint}`);
-        }
-        // ★ 核心判据：照提示改写命中集必须逐条相同。改写 = 换入口 + 把 `mode` 换成提示里那一档，
-        // 另把别名的入参名翻成规范名（`is_regex` 由 mode 取代、`glob` → `name_pattern`，提示里那句
-        // 「原 glob」就是这个映射）——别名入参形状属 Stable，`searchText` 不接受这两个键。
-        const { glob, is_regex: _isRegex, ...rest } = input;
-        const migratedInput = {
-          ...rest,
-          mode: hintedMode(aliasResult),
-          ...(typeof glob === "string" ? { name_pattern: glob } : {}),
-        };
-        const migrated = await tools.executeTool("searchText", migratedInput);
-        assert.deepEqual(hits(migrated), hits(aliasResult),
-          `${title} 照提示改写成 searchText(${JSON.stringify(migratedInput)}) 后命中集变了：${hint}`);
-      }
-
-      // 反向对照：fixture 必须对两种 mode 敏感，否则上面的等式恒真（`a.b` 正则多命中 `axb` 那行）
-      const literalHits = hits(await tools.executeTool("searchText", { pattern: "a.b", mode: "literal" }));
-      const regexHits = hits(await tools.executeTool("searchText", { pattern: "a.b", mode: "regex" }));
-      assert.notDeepEqual(literalHits, regexHits, "fixture 对两种 mode 不敏感 → 上一条等式没有判别力");
-      // 而 `rg {is_regex:false}` 的实际命中集正是 literal 那一档（提示说的是真话）
-      assert.deepEqual(hits(await tools.executeTool("rg", { pattern: "a.b", is_regex: false })), literalHits,
-        "rg is_regex=false 的命中集必须等于 mode=literal 那一档");
-      assert.deepEqual(hits(await tools.executeTool("rg", { pattern: "a.b" })), regexHits,
-        "rg 默认的命中集必须等于 mode=regex 那一档");
-    });
-  });
-
   test(`${label}: tree 截断带 marker 与剩余计数`, async () => {
     await withDirectory(async (cwd) => {
       await Promise.all(Array.from({ length: TREE_ENTRY_LIMIT + 40 }, async (_, index) => {
@@ -1421,10 +1133,6 @@ export function fileToolsContract(label, { createFileTools }) {
       controller.abort();
 
       await assert.rejects(
-        tools.executeTool("rg", { pattern: "needle" }, { signal: controller.signal }),
-        (error) => error?.name === "AbortError",
-      );
-      await assert.rejects(
         tools.executeTool({
           id: "toolu_abort",
           name: "tree",
@@ -1433,102 +1141,6 @@ export function fileToolsContract(label, { createFileTools }) {
         }),
         (error) => error?.name === "AbortError",
       );
-    });
-  });
-
-  test(`${label}: 搜索上限新旧两种参数名都收`, async () => {
-    await withDirectory(async (cwd) => {
-      const lines = Array.from({ length: 260 }, (_, index) => `hit ${index}`);
-      await writeFile(path.join(cwd, "hits.txt"), `${lines.join("\n")}\n`, "utf8");
-      const tools = createFileTools({ cwd });
-
-      for (const key of ["max_results", "maxResults"]) {
-        const capped = await tools.executeTool("rg", { pattern: "hit", [key]: 3 });
-        assert.equal(capped.split("\n").filter((line) => /:hit /.test(line)).length, 3);
-        assert.match(capped, /max_results=3 截断/u, "截断必须有 marker");
-      }
-      const hardCapped = await tools.executeTool("grep", { pattern: "hit", max_results: 9_999 });
-      assert.match(hardCapped, /max_results=200 截断/u, "硬上限 200 必须钳住");
-    });
-  });
-
-  test(`${label}: rg 默认正则（与真实 rg 一致）、is_regex=false 走字面量、无效正则返回错误结果`, async () => {
-    await withDirectory(async (cwd) => {
-      // 同一份 fixture 上并排钉住两种模式：`a.b` 按正则同时命中 "a.b" 与 "axb"，
-      // 按字面量只命中含字面 "a.b" 的那一行；`foo|bar` 同理（正则 3 行 vs 字面量 1 行）。
-      const fixture = "a.b literal\naxb literal\nfoo|bar pipeline\nfoo alone\nbar alone\n";
-      await writeFile(path.join(cwd, "code.js"), fixture, "utf8");
-      const tools = createFileTools({ cwd });
-      const hits = (output) => output.split("\n").filter((line) => line.startsWith("code.js:")).length;
-
-      // 默认（不传 is_regex）= 正则，与 ripgrep 的真实默认、以及本库 grep 的默认同口径
-      const defaultRegex = await tools.executeTool("rg", { pattern: "a.b" });
-      assert.match(defaultRegex, /code\.js:1:a\.b literal/u);
-      assert.match(defaultRegex, /code\.js:2:axb literal/u, "默认必须是正则：a.b 也得命中 axb");
-      // 同一份 fixture、同一个模式，is_regex=false 按字面量：不得命中 axb
-      const literal = await tools.executeTool("rg", { pattern: "a.b", is_regex: false });
-      assert.match(literal, /code\.js:1:a\.b literal/u);
-      assert.doesNotMatch(literal, /axb/u, "is_regex=false 必须按字面量：点号不是元字符");
-      // 交替写法再钉一次：正则 3 行 vs 字面量 1 行
-      assert.equal(hits(await tools.executeTool("rg", { pattern: "foo|bar" })), 3, "默认正则：foo|bar 命中三行");
-      const literalAlternation = await tools.executeTool("rg", { pattern: "foo|bar", is_regex: false });
-      assert.equal(hits(literalAlternation), 1, "is_regex=false：只命中含字面 foo|bar 的那一行");
-      assert.match(literalAlternation, /code\.js:3:foo\|bar pipeline/u);
-      // 正则里 `\.` 是转义：默认（正则）下命中真点号那行；字面量下搜的是含反斜杠的原文 → 无命中
-      assert.match(await tools.executeTool("rg", { pattern: "a\\.b" }), /code\.js:1:a\.b literal/u);
-      assert.equal(withoutDeprecation(await tools.executeTool("rg", { pattern: "a\\.b", is_regex: false })), "（无命中）");
-      // 默认正则：「(」是非法正则 → 错误结果而不是抛（此前默认字面量时无命中）
-      assert.match(await tools.executeTool("rg", { pattern: "(" }), /^错误：无效正则/u);
-      assert.match(await tools.executeTool("rg", { pattern: "(", is_regex: true }), /^错误：无效正则/u);
-      // 字面量逃生口下「(」不是元字符，也不是非法模式 → 无命中
-      assert.equal(withoutDeprecation(await tools.executeTool("rg", { pattern: "(", is_regex: false })), "（无命中）");
-      assert.match(await tools.executeTool("grep", { pattern: "(" }), /^错误：无效正则/u);
-      // grep 的正则默认值与本轮前一致（is_regex 默认 true），且字面量逃生口（grep -F）照用
-      const grepRegex = await tools.executeTool("grep", { pattern: "a.b" });
-      assert.match(grepRegex, /1: a\.b literal/u);
-      assert.match(grepRegex, /2: axb literal/u, "grep 默认仍是正则");
-      const grepLiteral = await tools.executeTool("grep", { pattern: "a.b", is_regex: false });
-      assert.match(grepLiteral, /1: a\.b literal/u);
-      assert.doesNotMatch(grepLiteral, /axb/u, "grep is_regex=false = grep -F：点号不是元字符");
-    });
-  });
-
-  test(`${label}: rg 与 grep 共用同一个命中行宽上限（同一份长行 fixture 上两边命中行必须一模一样）`, async () => {
-    await withDirectory(async (cwd) => {
-      // 本轮真正要钉的不变式只有一个：**两个搜索工具必须是同一个数**。
-      // 历史缺陷：`grep` 截行、`rg` 不截，同一个库里两个搜索工具口径相反（与刚修掉的
-      // 「两个工具默认值相反」同形状）。真实 `rg` / `grep` 命令**都不截行**（已实测 807 字符的
-      // 命中行逐字节原样输出），所以这里的截断是**本实现自己的输出预算**（一个 minified
-      // 超长行——一行几百 KB——能独自把一次工具调用撑爆），不是对真实命令行为的声明。
-      const longLine = `needle ${"y".repeat(800)}`; //   807 字符：> 上限，两边都得截
-      const normalLine = `needle ${"z".repeat(290)}`; // 297 字符：≤ 上限，两边都得整行返回
-      await writeFile(path.join(cwd, "long.txt"), `${longLine}\n`, "utf8");
-      await writeFile(path.join(cwd, "normal.txt"), `${normalLine}\n`, "utf8");
-      const tools = createFileTools({ cwd });
-
-      // 剥掉各工具自己的前缀（rg = `文件:行号:`，grep = `行号: `），只比命中行正文
-      const hitBody = async (name, file) => {
-        const output = await tools.executeTool(name, { pattern: "needle", path: path.join(cwd, file) });
-        const line = output.split("\n").find((entry) => entry.includes("needle "));
-        assert.ok(line !== undefined, `${name} 必须命中那一行：${output}`);
-        return line.slice(line.indexOf("needle "));
-      };
-
-      const rgLong = await hitBody("rg", "long.txt");
-      const grepLong = await hitBody("grep", "long.txt");
-      // ← 不变式本体：同一份长行上两边正文逐字相等（长度自然相等）
-      assert.equal(rgLong, grepLong, "rg 与 grep 的命中行必须一模一样（行宽上限口径唯一）");
-      assert.equal(rgLong.length, grepLong.length, "rg 与 grep 的命中行长度必须相等");
-      // 具体数也钉住（否则两边一起缩到 200 也能满足上面的等式）：500 正文 + 1 个省略号
-      assert.equal(rgLong.length, 501, `rg 必须按 500 + 省略号截断，实得到 ${rgLong.length}`);
-      assert.equal(grepLong.length, 501, `grep 必须按 500 + 省略号截断，实得到 ${grepLong.length}`);
-      assert.ok(rgLong.endsWith("…") && grepLong.endsWith("…"), "截断必须留省略号尾巴");
-
-      const rgNormal = await hitBody("rg", "normal.txt");
-      const grepNormal = await hitBody("grep", "normal.txt");
-      assert.equal(rgNormal, grepNormal, "未触顶的行两边都得整行返回");
-      assert.equal(rgNormal, normalLine, "297 字符的命中行不得被截断");
-      assert.doesNotMatch(`${rgNormal}${grepNormal}`, /…/u, "未触顶的行不得带省略号");
     });
   });
 
@@ -1542,252 +1154,6 @@ export function fileToolsContract(label, { createFileTools }) {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // issue #195：单一搜索入口 searchText（mode 显式、无先验）+ rg/grep 薄别名
-  // -------------------------------------------------------------------------
-
-  test(`${label}: searchText 的 mode 两种各钉一条，非法/缺失一律显式报错而不是回落默认`, async () => {
-    await withDirectory(async (cwd) => {
-      // 同一份 fixture：`a.b` 按正则同时命中 "a.b" 与 "axb"，按字面量只命中字面 "a.b" 那一行。
-      await writeFile(
-        path.join(cwd, "code.js"),
-        "a.b literal\naxb literal\nfoo|bar pipeline\nfoo alone\nbar alone\n",
-        "utf8",
-      );
-      const tools = createFileTools({ cwd });
-      const hits = (result) => contentOf(result)
-        .split("\n")
-        .filter((line) => line.startsWith("code.js:"))
-        .map((line) => line.slice("code.js:".length));
-
-      const asRegex = await tools.executeTool("searchText", { pattern: "a.b", mode: "regex" });
-      assert.deepEqual(hits(asRegex), ["1:a.b literal", "2:axb literal"], "mode=regex 按正则：点号是元字符");
-      const asLiteral = await tools.executeTool("searchText", { pattern: "a.b", mode: "literal" });
-      assert.deepEqual(hits(asLiteral), ["1:a.b literal"], "mode=literal 按字面量：点号不是元字符");
-      // 交替写法再钉一次（两种模式的差异不是偶然）：正则 3 行 / 字面量 1 行
-      assert.equal(hits(await tools.executeTool("searchText", { pattern: "foo|bar", mode: "regex" })).length, 3);
-      assert.equal(hits(await tools.executeTool("searchText", { pattern: "foo|bar", mode: "literal" })).length, 1);
-
-      // 非法 mode：**显式报错**，不得回落任何一个默认（回落就是把歧义留给调用方）
-      for (const mode of ["fixed", "LITERAL", "", null, 0, true, ["regex"]]) {
-        const output = contentOf(await tools.executeTool("searchText", { pattern: "a.b", mode }));
-        assert.match(output, /^错误：/u, `非法 mode ${JSON.stringify(mode)} 必须报错：${output}`);
-        assert.match(output, /mode/u);
-        assert.doesNotMatch(output, /a\.b literal/u, `非法 mode ${JSON.stringify(mode)} 不得回落成命中结果`);
-      }
-      // 缺失 mode 同样报错（这就是「无默认」的可断言形式）
-      assert.match(contentOf(await tools.executeTool("searchText", { pattern: "a.b" })), /^错误：/u);
-      assert.doesNotMatch(contentOf(await tools.executeTool("searchText", { pattern: "a.b" })), /axb/u,
-        "不传 mode 不得默默当成正则");
-      assert.match(contentOf(await tools.executeTool("searchText", { pattern: "a.b" })), /无默认值/u);
-      // 非法正则（mode=regex）仍走 #184 的错误结果口径，不抱
-      assert.match(contentOf(await tools.executeTool("searchText", { pattern: "(", mode: "regex" })), /^错误：无效正则/u);
-      // mode=literal 下「(」不是元字符也不是非法模式
-      assert.equal(contentOf(await tools.executeTool("searchText", { pattern: "(", mode: "literal" })), "（无命中）");
-    });
-  });
-
-  test(`${label}: name_pattern 只匹配文件名、不跨 /；传 glob 直接报参数错（不静默忽略）`, async () => {
-    await withDirectory(async (cwd) => {
-      await writeFile(path.join(cwd, "app.js"), "needle app\n", "utf8");
-      await mkdir(path.join(cwd, "src", "nested"), { recursive: true });
-      await writeFile(path.join(cwd, "src", "nested", "deep.js"), "needle nested\n", "utf8");
-      await writeFile(path.join(cwd, "notes.txt"), "needle text\n", "utf8");
-      const tools = createFileTools({ cwd });
-
-      const filtered = await tools.executeTool("searchText", { pattern: "needle", mode: "regex", name_pattern: "*.js" });
-      assert.match(filtered.content, /app\.js/u);
-      assert.match(filtered.content, /nested\/deep\.js/u, "只匹配 basename，所以任意层级的 .js 都能中");
-      assert.doesNotMatch(filtered.content, /notes\.txt/u);
-
-      // R2 要钉的就是这个：完整 glob 写法在本实现里**不工作**（名字已经因此改名）
-      const globStyle = await tools.executeTool("searchText", { pattern: "needle", mode: "regex", name_pattern: "**/*.js" });
-      assert.equal(contentOf(globStyle), "（无命中）", `**/*.js 不跨 /，必须无命中：${contentOf(globStyle)}`);
-
-      // glob 这个键在 searchText 里不存在：报错而不是静默忽略（静默忽略 = 同一个谎的另一面）
-      const rejected = await tools.executeTool("searchText", { pattern: "needle", mode: "regex", glob: "*.js" });
-      assert.match(contentOf(rejected), /^错误：/u);
-      assert.match(contentOf(rejected), /glob/u);
-      assert.match(contentOf(rejected), /name_pattern/u, "错误文本必须给出可执行的下一步");
-
-      // grep 别名继续吃 glob（入参形状不变），语义就是 name_pattern
-      assert.match(withoutDeprecation(await tools.executeTool("grep", { pattern: "needle", glob: "*.js" })), /app\.js/u);
-    });
-  });
-
-  test(`${label}: 别名等价性硬判据——同一 fixture 上 searchText(mode:regex)/rg/grep 的命中正文逐字相等`, async () => {
-    await withDirectory(async (cwd) => {
-      // 造三个样本：一个超宽行（验证行宽上限同口径）、一个普通行、一个多命中文件
-      const longLine = `needle ${"y".repeat(800)}`;      // 807 字符 > 500：三家都得截
-      const normalLine = `needle ${"z".repeat(290)}`;    // 297 字符 ≤ 500：三家都得整行
-      await writeFile(path.join(cwd, "long.txt"), `${longLine}\n`, "utf8");
-      await writeFile(path.join(cwd, "normal.txt"), `${normalLine}\nlong.txt more needle tail\n`, "utf8");
-      await writeFile(path.join(cwd, "vendor.js"), `needle ${"w".repeat(120)}\n`, "utf8");
-      const tools = createFileTools({ cwd });
-
-      // 剥掉三家各自的前缀（searchText/rg = `文件:行号:`，grep = 分组头 + `行号: `），只比命中行正文
-      const hitBodies = async (run) => {
-        const output = withoutDeprecation(contentOf(await run()));
-        const bodies = [];
-        for (const line of output.split("\n")) {
-          const at = line.indexOf("needle ");
-          if (line.trimEnd().endsWith("tail")) continue;
-          if (at === -1) continue;
-          bodies.push(line.slice(at));
-        }
-        return bodies;
-      };
-
-      const viaSearchText = await hitBodies(() => tools.executeTool("searchText", { pattern: "needle", mode: "regex" }));
-      const viaRg = await hitBodies(() => tools.executeTool("rg", { pattern: "needle" }));
-      const viaGrep = await hitBodies(() => tools.executeTool("grep", { pattern: "needle" }));
-
-      assert.ok(viaSearchText.length >= 3, `fixture 没造出足够命中：${JSON.stringify(viaSearchText)}`);
-      assert.deepEqual(viaRg, viaSearchText, "rg 别名的命中正文必须与 searchText(mode:regex) 逐字相等");
-      assert.deepEqual(viaGrep, viaSearchText, "grep 别名的命中正文必须与 searchText(mode:regex) 逐字相等");
-      // 具体数也钉住：三家共用的就是 500 + 一个省略号（否则一起缩到 200 也能满足上面的等式）
-      assert.equal(viaSearchText[0].length, 501, `超宽行必须按 500 + 省略号截断，实得到 ${viaSearchText[0].length}`);
-      assert.ok(viaSearchText[0].endsWith("…"));
-      assert.ok(viaSearchText.includes(normalLine), "未触顶的行三家都整行返回");
-
-      // 字面量口径也只在一处：mode=literal 与两个别名的 is_regex=false 逐字同果
-      const literalBodies = await hitBodies(() => tools.executeTool("searchText", { pattern: "needle y{20}", mode: "literal" }));
-      assert.deepEqual(literalBodies, [], "字面量下 `needle y{20}` 不是重复量词，不命中任何行");
-
-      // 弃用告警只属于别名，不属于规范入口；且不改变命中正文
-      const rgOutput = contentOf(await tools.executeTool("rg", { pattern: "needle" }));
-      const grepOutput = contentOf(await tools.executeTool("grep", { pattern: "needle" }));
-      assert.match(rgOutput, DEPRECATION_LINE, "rg 必须挂弃用提示行");
-      assert.match(grepOutput, DEPRECATION_LINE, "grep 必须挂弃用提示行");
-      assert.match(rgOutput, /searchText/u, "弃用提示必须点名继任入口");
-      assert.doesNotMatch(viaSearchText.join("\n"), /已弃用/u, "searchText 自己不应带弃用告警");
-      assert.equal(withoutDeprecation(rgOutput).split("\n").length, contentOf(await tools.executeTool("searchText", { pattern: "needle", mode: "regex" })).split("\n").length,
-        "除去弃用行后 rg 与 searchText 的行数必须一致");
-      assert.equal(withoutDeprecation(grepOutput).includes("normal.txt"), true);
-    });
-  });
-
-  test(`${label}: searchText 的跳过账/截断/next_offset 同时走结构化 metadata（模型侧仍读 marker）`, async () => {
-    await withDirectory(async (cwd) => {
-      await mkdir(path.join(cwd, "node_modules", "x"), { recursive: true });
-      await mkdir(path.join(cwd, ".git"), { recursive: true });
-      await writeFile(path.join(cwd, "node_modules", "x", "index.js"), "needle vendor\n", "utf8");
-      await writeFile(path.join(cwd, ".git", "config.txt"), "needle git\n", "utf8");
-      await writeFile(path.join(cwd, "app.js"), "needle app\n", "utf8");
-      await writeFile(path.join(cwd, "hits.txt"), `${Array.from({ length: 7 }, (_, i) => `hit ${i}`).join("\n")}\n`, "utf8");
-      const tools = createFileTools({ cwd });
-
-      const skipped = await tools.executeTool("searchText", { pattern: "needle", mode: "regex" });
-      assert.match(skipped.content, /已跳过/u, "marker 仍是模型侧的通道");
-      assert.equal(skipped.metadata.searchSkipped.vendorDirectories, 1);
-      assert.equal(skipped.metadata.searchSkipped.hiddenDirectories, 1);
-      assert.equal(skipped.metadata.searchHits, 1);
-      assert.equal(skipped.metadata.searchTruncated, false);
-      assert.equal(skipped.metadata.searchNextOffset, undefined, "未截断就不该给 next_offset");
-
-      const capped = await tools.executeTool("searchText", { pattern: "hit", mode: "literal", max_results: 3 });
-      assert.match(capped.content, /max_results=3 截断/u);
-      assert.equal(capped.metadata.searchTruncated, true);
-      assert.equal(capped.metadata.searchHits, 3);
-      assert.equal(capped.metadata.searchNextOffset, 3, "next_offset 必须是可续读的偏移");
-      // issue #195（主 agent 验收补漏）：提示词承诺「截断时给出续读 offset」——首查（不传 offset）
-      // 被截时也必须给得出，不能只住在不进 wire 的 metadata 里。
-      assert.match(capped.content, /offset=3 继续/u, `规范入口首查被截的 marker 必须自带续读 offset：${capped.content}`);
-      // 别名不吃 offset **入参**（issue #188：入参形状属 Stable，别名也不得被继任入口带跑），
-      // 但 #196 追加轮 R5 之后它的截断 marker 给的是**本次真值**（主 agent 裁决：把数藏起来等于让
-      // 模型自己数命中行）。原来那条 `doesNotMatch(/offset=\d+ 继续/)` 守的是「别名不给数」，语义
-      // 已反转 → 现在钉「marker 里的数字 == 本次返回的命中条数 == metadata.searchNextOffset（同一
-      // 个表达式算出来的，不是各算一套）」；「别名传 offset 参数仍不生效」降级成下面的行为断言。
-      const rgCapped = await tools.executeTool("rg", { pattern: "hit", max_results: 3 });
-      assert.match(rgCapped, /max_results=3 截断/u);
-      assert.match(rgCapped, /改用 searchText 传 offset=3 继续（本别名不接受 offset）/u,
-        `别名 marker 的 offset 必须就是本次返回的命中条数：${rgCapped}`);
-      assert.equal(Number(rgCapped.match(/offset=(\d+)/u)[1]), capped.metadata.searchNextOffset,
-        "别名 marker 的 offset 与规范入口的 searchNextOffset 必须同源");
-      assert.equal(rgCapped.split("\n").filter((line) => line.includes("hit ")).length, 3,
-        "对照用：本次确实返回 3 条命中（marker 给的数就是它）");
-      const rgWithOffset = await tools.executeTool("rg", { pattern: "hit", max_results: 3, offset: 3 });
-      assert.match(rgWithOffset, /hit 0/u, "别名不吃 offset：传了也从头给");
-      assert.doesNotMatch(rgWithOffset, /hit 3/u, "别名传 offset=3 不得真的跳过 3 条");
-      assert.equal(withoutDeprecation(rgWithOffset), withoutDeprecation(rgCapped),
-        "别名带不带 offset，输出逐字相同（入参形状属 Stable，未动）");
-
-      // offset 续读：next_offset 传回去能拿到剩下那批（截断可撤销，ADR-010）
-      const next = await tools.executeTool("searchText", { pattern: "hit", mode: "literal", max_results: 3, offset: capped.metadata.searchNextOffset });
-      assert.match(next.content, /hit 3/u, `offset 续读必须拿到后半段：${next.content}`);
-      assert.equal(next.metadata.searchOffset, 3);
-      assert.match(next.content, /offset=6 继续/u, "带 offset 的调用要给出下一个续读偏移");
-
-      // vendor 取回仍可逆：include_vendor/include_hidden 与 marker 里的开关名一致
-      const all = await tools.executeTool("searchText", { pattern: "needle", mode: "regex", include_vendor: true, include_hidden: true });
-      assert.match(all.content, /needle vendor/u);
-      assert.match(all.content, /needle git/u);
-      assert.equal(all.metadata.searchSkipped.vendorDirectories, 0);
-    });
-  });
-
-  // issue #208（收缩后的内核）：marker 文本里的数字与 `metadata` 里的同名字段必须**逐一相等**。
-  // 它们从前是两处表达式各算一遍（`offset + hits.length` 在 `searchNextOffset` 与 marker 各写一份），
-  // 改一处忘另一处就是「文案说 3、账目说 4」。本切片只钉这一条不变量：R1（结构化结果模型）与
-  // R3（给 `readFile` 补 metadata）已明确暂缓，**不改任何返回类型**（`readFile` 仍是字符串）。
-  test(`${label}: 截断 marker 的数字与 metadata 同名字段逐一相等（#208）`, async () => {
-    await withDirectory(async (cwd) => {
-      await writeFile(path.join(cwd, "alpha.txt"), `${Array.from({ length: 40 }, (_, i) => `needle ${i}`).join("\n")}\n`, "utf8");
-      await mkdir(path.join(cwd, "sub"), { recursive: true });
-      await writeFile(path.join(cwd, "sub", "beta-longer-name.txt"),
-        `${Array.from({ length: 25 }, (_, i) => `needle ${i}`).join("\n")}\n`, "utf8");
-      const tools = createFileTools({ cwd });
-
-      // 两份 fixture 的 path / max_results / offset 都不同：模板占位在这里必然过不了。
-      const cells = [
-        { path: "alpha.txt", max_results: 3, offset: 0 },
-        { path: "sub/beta-longer-name.txt", max_results: 5, offset: 2 },
-      ];
-      for (const cell of cells) {
-        const result = await tools.executeTool("searchText", { pattern: "needle", mode: "literal", ...cell });
-        const mismatches = truncationMarkerMismatches(result.content, result.metadata);
-        assert.deepEqual(mismatches, [],
-          `${JSON.stringify(cell)} 的 marker 与 metadata 对不上：${JSON.stringify(mismatches)}\n${result.content}`);
-        // 独立再钉一次「这一格真的走了截断分支」，否则上面的空数组可能是空跑。
-        assert.equal(result.metadata.searchTruncated, true, `${JSON.stringify(cell)} 应当被截断`);
-        assert.equal(result.metadata.searchHits, cell.max_results);
-        assert.equal(result.metadata.searchNextOffset, cell.offset + cell.max_results);
-        assert.match(result.content, new RegExp(`max_results=${cell.max_results} 截断`, "u"));
-        assert.match(result.content, new RegExp(`offset=${cell.offset + cell.max_results} 继续`, "u"));
-      }
-
-      // 反向证（纯内存，不碰 src）：把**一侧**改歪，检测器必须点名是哪个字段。
-      const sample = await tools.executeTool("searchText", {
-        pattern: "needle", mode: "literal", path: "alpha.txt", max_results: 3,
-      });
-      const doctoredOffset = truncationMarkerMismatches(sample.content,
-        { ...sample.metadata, searchNextOffset: sample.metadata.searchNextOffset + 1 });
-      assert.deepEqual(doctoredOffset.map((m) => m.field), ["searchNextOffset"],
-        `改歪 metadata.searchNextOffset 必须被点名：${JSON.stringify(doctoredOffset)}`);
-      const doctoredLimit = truncationMarkerMismatches(sample.content,
-        { ...sample.metadata, searchLimit: sample.metadata.searchLimit + 1 });
-      assert.deepEqual(doctoredLimit.map((m) => m.field), ["searchLimit"],
-        `改歪 metadata.searchLimit 必须被点名：${JSON.stringify(doctoredLimit)}`);
-      const doctoredContent = truncationMarkerMismatches(sample.content.replace(/max_results=\d+/u, "max_results=9"),
-        sample.metadata);
-      assert.deepEqual(doctoredContent.map((m) => m.field), ["searchLimit"],
-        `改歪 marker 一侧的 max_results 必须被点名：${JSON.stringify(doctoredContent)}`);
-      // 未截断的结果本来就没有 marker：检测器不许凭空报错（也不许把「没 marker」当成没检查）。
-      const notCapped = await tools.executeTool("searchText", {
-        pattern: "needle", mode: "literal", path: "alpha.txt", max_results: 100,
-      });
-      assert.equal(notCapped.metadata.searchTruncated, false);
-      assert.equal(notCapped.metadata.searchNextOffset, undefined);
-      assert.deepEqual(truncationMarkerMismatches(notCapped.content, notCapped.metadata), []);
-    });
-  });
-
-  // issue #196 R1：三类截断（行数续读 / 字节上限 / 单行超宽 / 搜索命中）都必须给出
-  // **可执行的下一步**，而且里面的数字与路径是**本次调用的真值**。
-  // 钉「不是模板」的办法：同一条断言跑在两份不同 fixture 上（不同 path / 不同 limit /
-  // 不同 max_bytes / 不同 max_results），值必须跟着调用变；模板占位在这里必然过不了。
-  // ⚠ 同时钉住「marker 里只许出现本模块的 readFile / searchText」——`exec` 属 CLI 装配层
-  //   （bin/tools.js），库不能假设宿主有它（这条相对 issue #196 原文是收紧）。
   test(`${label}: 截断 marker 给得出可执行的下一步，且真值随调用变化（#196 R1）`, async () => {
     await withDirectory(async (cwd) => {
       await writeFile(path.join(cwd, "alpha.txt"), `${Array.from({ length: 12 }, (_, i) => `a ${i}`).join("\n")}\n`, "utf8");
@@ -1846,34 +1212,10 @@ export function fileToolsContract(label, { createFileTools }) {
       // 超宽行往往同时触字节上限：两条 marker 各自都得带出口，不许一条哑着（#196 R1.2）
       assert.equal(nextStepCount(wideOneRaw), 2, `触顶 + 超宽两条 marker 都要有下一步：${wideOneRaw.split("\n").slice(-2).join(" / ")}`);
 
-      // 4) 搜索命中截断（searchTruncated）：续读 offset 跟着 max_results 变
-      const search3Raw = await tools.executeTool("searchText", { pattern: "needle", mode: "literal", max_results: 3 });
-      const search3 = markerWith(search3Raw, /命中过多/u);
-      const search5 = markerWith(await tools.executeTool("searchText", { pattern: "needle", mode: "literal", max_results: 5 }), /命中过多/u);
-      assert.match(search3, /searchText 传 offset=3 继续/u, search3);
-      assert.match(search5, /searchText 传 offset=5 继续/u, search5);
-      // 别名**不吃 offset 入参**（#188），但 marker 给的是**本次真值**（#196 追加轮 R5）：数字 ==
-      // 本次实际返回的命中条数，且跟着 max_results 变。原先这条是 `doesNotMatch(/offset=\d+/)`
-      //（守「别名不给数」）→ 语义反转成「给的必须是这个数」；「别名传 offset 参数仍不生效」由
-      // 最后的逐字等式守住（别名只是把数交给模型，它自己不会续读）。
-      const aliasCapped = withoutDeprecation(await tools.executeTool("grep", { pattern: "needle", max_results: 4 }));
-      const aliasCapped6 = withoutDeprecation(await tools.executeTool("grep", { pattern: "needle", max_results: 6 }));
-      const aliasCapped3 = withoutDeprecation(await tools.executeTool("grep", { pattern: "needle", max_results: 3 }));
-      const hitCount = (output) => (output.match(/needle \d/gu) ?? []).length;
-      assert.match(aliasCapped, /下一步[^\n]*searchText/u, `别名也要有出口，且只能指向 searchText：${aliasCapped}`);
-      assert.match(aliasCapped, /本别名不接受 offset）\]$/u, `出口要同时说清别名不吃这个参数：${aliasCapped}`);
-      assert.equal(offsetOf(aliasCapped), hitCount(aliasCapped), `offset 必须等于本次命中条数：${aliasCapped}`);
-      assert.equal(offsetOf(aliasCapped6), hitCount(aliasCapped6), aliasCapped6);
-      assert.equal(offsetOf(aliasCapped), 4, `max_results=4 → 本次 4 条 → 给 4：${aliasCapped}`);
-      assert.equal(offsetOf(aliasCapped6), 6, aliasCapped6);
-      assert.ok(offsetOf(aliasCapped6) > offsetOf(aliasCapped), "max_results 变了 offset 就得跟着变（不是模板）");
-      assert.equal(offsetOf(aliasCapped3), offsetOf(search3), "别名与规范入口的 offset 同源（同一表达式）");
-      const aliasWithOffset = withoutDeprecation(await tools.executeTool("grep", { pattern: "needle", max_results: 4, offset: 10 }));
-      assert.equal(aliasWithOffset, aliasCapped, "别名带 offset 的输出必须与不带时逐字相同");
 
       // 收紧条款：marker 里不得出现本模块没有的工具名（宿主可能根本没装 exec）
-      for (const marker of [rows5, rows7, cap4Marker, cap8Marker, wideOne, wideTwo, search3, search5, aliasCapped]) {
-        assert.doesNotMatch(marker, /\b(?:exec|sed|awk|cat|head|tail|shell)\b/u, `marker 只能提 readFile / searchText：${marker}`);
+      for (const marker of [rows5, rows7, cap4Marker, cap8Marker, wideOne, wideTwo]) {
+        assert.doesNotMatch(marker, /\b(?:exec|sed|awk|cat|head|tail|shell)\b/u, `marker 只能提 readFile：${marker}`);
       }
     });
   });
@@ -1950,7 +1292,7 @@ export function fileToolsContract(label, { createFileTools }) {
 
   // issue #220：四种成功返回形态逐个钉住（中英契约表 docs/host-consumer-contract.md
   // 「Success result shapes (issue #220)」逐字对齐）。此前全套件对 `typeof` 的引用只有
-  // contentOf/metadataOf 两个兼容 helper，任何一侧改动顶层形态都不会被契约抓到。
+  // contentOf 这个兼容 helper，任何一侧改动顶层形态都不会被契约抓到。
   test(`${label}: 四种成功返回形态的顶层 typeof 逐个钉死（issue #220）`, async () => {
     await withDirectory(async (cwd) => {
       await writeFile(path.join(cwd, "a.txt"), "alpha\n", "utf8");
@@ -1959,27 +1301,29 @@ export function fileToolsContract(label, { createFileTools }) {
       const read = await tools.executeTool("readFile", { path: "a.txt" });
       const edited = await tools.executeTool("edit", { path: "a.txt", edits: [{ oldText: "alpha", newText: "omega" }] });
       const written = await tools.executeTool("writeFile", { path: "b.txt", content: "beta\n" });
-      const searched = await tools.executeTool("searchText", { pattern: "beta", mode: "literal" });
+
+      // issue #195 的内容搜索工具已删除；content-metadata 分支改用合成结果直喂判别式（公开契约保留）。
+      const contentMeta = { content: "beta\n", metadata: { searchSkipped: {} } };
 
       assert.equal(typeof read, "string", `readFile 成功必须返回 string，实得 ${typeof read}`);
       assert.equal(typeof edited, "string", `edit 成功必须返回 string，实得 ${typeof edited}`);
       assert.equal(typeof written, "number", `writeFile 成功必须返回 number（写入字节数），实得 ${typeof written}`);
       assert.equal(written, 5, "writeFile 的 number 就是字节数");
-      assert.equal(typeof searched, "object", `searchText 成功必须返回对象，实得 ${typeof searched}`);
-      assert.ok(searched !== null && !Array.isArray(searched), "searchText 的结果必须是普通对象");
-      assert.deepEqual(Object.keys(searched).sort(), ["content", "metadata"],
-        `searchText 的顶层键必须只包含 content 与 metadata，实得 ${Object.keys(searched).join(",")}`);
-      assert.equal(typeof searched.content, "string");
+      assert.equal(typeof contentMeta, "object", "content-metadata 形态必须是对象");
+      assert.ok(contentMeta !== null && !Array.isArray(contentMeta), "content-metadata 的结果必须是普通对象");
+      assert.deepEqual(Object.keys(contentMeta).sort(), ["content", "metadata"],
+        "content-metadata 形态的顶层键必须只包含 content 与 metadata");
+      assert.equal(typeof contentMeta.content, "string");
 
       // 判别式与形态逐一对应：宿主 switch 的四个 case + default（assertNever）就拿这个。
       assert.equal(classifyFileToolResult(read).kind, "text");
       assert.equal(classifyFileToolResult(edited).kind, "text");
       assert.equal(classifyFileToolResult(written).kind, "bytes");
       assert.equal(classifyFileToolResult(written).bytes, 5);
-      assert.equal(classifyFileToolResult(searched).kind, "content-metadata");
-      assert.equal(classifyFileToolResult(searched).text, searched.content);
-      assert.ok(classifyFileToolResult(searched).metadata !== undefined,
-        "searchText 的 metadata 必须能被取到（截断/跳过账住在里面）");
+      assert.equal(classifyFileToolResult(contentMeta).kind, "content-metadata");
+      assert.equal(classifyFileToolResult(contentMeta).text, contentMeta.content);
+      assert.ok(classifyFileToolResult(contentMeta).metadata !== undefined,
+        "content-metadata 的 metadata 必须能被取到");
       // 未知形态必须落到判别式的 unknown，而不是静默归入某一种
       assert.equal(classifyFileToolResult(undefined).kind, "unknown");
       assert.equal(classifyFileToolResult({ metadata: {} }).kind, "unknown");

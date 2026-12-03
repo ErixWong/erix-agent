@@ -23,6 +23,8 @@ import {
   EXEC_CEILING_MARGIN_MS,
 } from "../bin/idle.js";
 import * as notes from "../src/tools/notes.js";
+// 261202-07 B3：CLI 注册面上的 sqlite_query 按运行时版本门控，名单断言必须同门控。
+import { defaultSqliteAvailable } from "../src/tools/file-tools.js";
 // #867：readFile 返回末尾的 token 估值行（剥掉它才能逐字比正文）。
 import { withoutTokenEstimate } from "./contract/file-tools.js";
 import { CLI_TOOLS_SYSTEM_PROMPT_PLAN_BULLET } from "../bin/tools.js";
@@ -38,31 +40,17 @@ async function withDirectory(callback) {
 
 test("createCliTools exposes all builtin tools including the todo quartet", () => {
   const { tools } = createCliTools();
-  assert.deepEqual(
-    tools.map((tool) => tool.name).sort(),
-    [
-      "edit",
-      "exec",
-      "grep",
-      "readFile",
-      "rg",
-      "searchText",
-      "todo_add",
-      "todo_clear",
-      "todo_done",
-      "todo_list",
-      "tree",
-      "writeFile",
-    ],
-  );
+  // sqlite_query 按运行时版本门控（261202-07 B3）：有 node:sqlite 才上注册面。
+  const expected = ["edit", "exec", "glob", "readFile", "todo_add", "todo_clear", "todo_done", "todo_list", "tree", "writeFile"];
+  if (defaultSqliteAvailable()) expected.push("sqlite_query");
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), expected.sort());
 });
 
 test("createCliTools({ todo: false }) drops the todo quartet (issue #69)", async () => {
   const { tools, executeTool } = createCliTools({ todo: false });
-  assert.deepEqual(
-    tools.map((tool) => tool.name).sort(),
-    ["edit", "exec", "grep", "readFile", "rg", "searchText", "tree", "writeFile"],
-  );
+  const expectedNoTodo = ["edit", "exec", "glob", "readFile", "tree", "writeFile"];
+  if (defaultSqliteAvailable()) expectedNoTodo.push("sqlite_query");
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), expectedNoTodo.sort());
   await assert.rejects(executeTool("todo_add", { text: "x" }), /未知工具/u);
 });
 
@@ -71,7 +59,7 @@ test("buildCliToolsSystemPrompt({ todo: false }) removes all todo mentions (issu
   assert.doesNotMatch(disabled, /todo/i);
   // 基础段自身完整：工具清单行句号收尾、规划 bullet 保留、notes 纪律不受影响
   // （#184：工具清单行后面插了一句 vendor 默认 + 开关名）
-  assert.match(disabled, /执行 shell 命令并返回输出。\n搜索与目录类工具/u);
+  assert.match(disabled, /执行 shell 命令并返回输出。\n目录类工具/u);
   assert.match(disabled, /include_vendor=true、include_hidden=true。\n\n\[你的处境\]/u);
   assert.ok(disabled.includes(`${CLI_TOOLS_SYSTEM_PROMPT_PLAN_BULLET}\n`));
   assert.match(disabled, /note_take/u);
@@ -85,28 +73,17 @@ test("默认跳 vendor + 开关名写进了系统提示（#184：「告诉模型
   // 删一个工具不会红，因为这里抄的那份还在）。现在一律从 `CLI_TOOL_PROMPT_PHRASES` 取原文：
   // 这里只验「表里的原句逐字进了提示词」+「表本身口径没跑偏」，不再养第二份文案。
   const phrase = (name) => CLI_TOOL_PROMPT_PHRASES[name].phrase;
-  const deprecatedNames = Object.keys(CLI_TOOL_PROMPT_PHRASES)
-    .filter((name) => CLI_TOOL_PROMPT_PHRASES[name].phrase.includes("已弃用，请改用 searchText 并显式传 mode"));
   for (const prompt of [CLI_TOOLS_SYSTEM_PROMPT, buildCliToolsSystemPrompt({ todo: false })]) {
     assert.match(prompt, /默认跳过 node_modules、dist、build、target、vendor/u);
     assert.match(prompt, /\. 开头的目录/u);
     assert.match(prompt, /include_vendor=true、include_hidden=true/u);
     assert.match(prompt, /结果尾部会回报跳过数量/u);
-    // 清单行里的工具文案：表 ⇄ 提示词逐字对齐（rg/grep/searchText 是 #184/#195 改过的重点）
-    for (const name of ["readFile", "searchText", "rg", "grep", "tree", "edit", "writeFile", "exec"]) {
+    // 清单行里的工具文案：表 ⇄ 提示词逐字对齐（内容搜索工具已删除，只剩留存的工具）
+    for (const name of ["readFile", "tree", "glob", "edit", "writeFile", "exec"]) {
       assert.ok(prompt.includes(phrase(name)), `清单行少了 ${name} 的文案（或表与提示词已不同源）`);
     }
-    // rg/grep 的默认口径不得跑回旧世界（正则默认 vs 字面量逃生口都是模型要会用的旗标）
-    assert.match(phrase("rg"), /默认按正则匹配，与 rg 命令一致/u);
-    assert.match(phrase("rg"), /is_regex=false 按字面量匹配，等价 rg --fixed-strings/u);
-    assert.match(phrase("grep"), /默认正则，等价 grep -E；传 is_regex=false 按字面量，等价 grep -F/u);
     // 旧的「默认字面量」口径不得复活（模型读到旧口径就等于本轮白做）
     assert.doesNotMatch(prompt, /默认按字面量/u);
-    // issue #195：新入口与它的两个「已弃用」别名都必须在清单行里（不是藏在描述里）
-    assert.match(phrase("searchText"), /mode 必填、无默认值：literal 按字面量、regex 按 JavaScript 正则/u);
-    assert.match(phrase("searchText"), /name_pattern 只匹配文件名、不跨 \//u);
-    assert.deepEqual(deprecatedNames, ["rg", "grep"], "被标弃用的应当只有 rg 与 grep");
-    assert.match(phrase("grep"), /glob 文件名过滤（只匹配文件名、不跨 \//u);
   }
   // todo 段的工具后缀只在 todo=true 里出现（#69），并且也从表里取，不在此处重抄
   assert.ok(CLI_TOOLS_SYSTEM_PROMPT.includes(phrase("todo_add")));
@@ -114,21 +91,16 @@ test("默认跳 vendor + 开关名写进了系统提示（#184：「告诉模型
   assert.doesNotMatch(buildCliToolsSystemPrompt({ todo: false }), /todo_add 添加待办任务/u);
 });
 
-test("searchText 的 {content, metadata} 结果在 CLI 回显里看得见（#195）", async () => {
+test("tree 结果在 CLI 回显里看得见（#195 回显口径）", async () => {
   await withDirectory(async (cwd) => {
     await writeFile(join(cwd, "a.txt"), "needle here\n", "utf8");
     const lines = [];
     const echo = wrapExecuteTool(createCliTools({ cwd }).executeTool, { output: (line) => lines.push(line) });
-    const result = await echo("searchText", { pattern: "needle", mode: "regex" });
-    assert.equal(typeof result, "object", "库侧形状：{content, metadata}（引擎 normalizeExecutionResult 认这个形状）");
-    assert.match(result.content, /a\.txt:1:needle here/u);
-    assert.equal(result.metadata.searchHits, 1);
-    assert.match(lines.at(-1), /a\.txt:1:needle here/u, "回显必须打正文，不是 [object Object]");
+    const result = await echo("tree", { path: "." });
+    assert.equal(typeof result, "string", "tree 结果按字符串回显（内容搜索工具已删除，无 {content, metadata} 结构体）");
+    assert.match(result, /a\.txt/u);
+    assert.match(lines.at(-1), /a\.txt/u, "回显必须打正文，不是 [object Object]");
     assert.doesNotMatch(lines.at(-1), /\[object Object\]/u);
-    // 纯字符串结果（别名）不受影响
-    const alias = await echo("rg", { pattern: "needle" });
-    assert.equal(typeof alias, "string");
-    assert.match(alias, /已弃用/u);
   });
 });
 
@@ -140,30 +112,25 @@ test("CLI 文件工具完全来自库实现，且 exec/todo_* 行为不变（#18
     await writeFile(join(cwd, "node_modules", "pkg", "i.js"), "needle vendor\n", "utf8");
     const { tools, executeTool } = createCliTools({ cwd });
 
-    // schema 名单与顺序（文件工具在前、exec 在后；#195 在 rg 之前插入 searchText、#191 在 writeFile 之前插入 edit，其余位置不动）
-    assert.deepEqual(
-      tools.map((tool) => tool.name),
-      ["readFile", "searchText", "rg", "grep", "tree", "edit", "writeFile", "exec", "todo_add", "todo_list", "todo_done", "todo_clear"],
-    );
-    // 新工具的 schema 从库里一路可用（不是 CLI 自己另写一套）
-    const searchTextSchema = tools.find((tool) => tool.name === "searchText").inputSchema;
-    assert.deepEqual(searchTextSchema.required, ["pattern", "mode"]);
-    assert.ok(searchTextSchema.properties.name_pattern);
+    // schema 名单与顺序（文件工具在前、exec 在后；内容搜索工具已删除，#191 在 writeFile 之前插入 edit，
+    // 261202-07 在 writeFile 之后、exec 之前插入 glob，sqlite_query 再插 glob 之后、exec 之前且按运行时版本门控，其余位置不动）
+    const expectedNames = [
+      "readFile", "tree", "edit", "writeFile", "glob",
+      ...(defaultSqliteAvailable() ? ["sqlite_query"] : []),
+      "exec", "todo_add", "todo_list", "todo_done", "todo_clear",
+    ];
+    assert.deepEqual(tools.map((tool) => tool.name), expectedNames);
     // 库里新增的参数从 CLI 一路可用（不是 CLI 自己另写一套）
     assert.ok(tools.find((tool) => tool.name === "readFile").inputSchema.properties.max_bytes);
-    assert.ok(tools.find((tool) => tool.name === "rg").inputSchema.properties.include_vendor);
+    assert.ok(tools.find((tool) => tool.name === "tree").inputSchema.properties.include_vendor);
     // issue #191：`edit` 的 schema 也只能来自库（CLI 不再自己塑一份工具面）
     assert.match(tools.find((tool) => tool.name === "edit").description, /EXACT matching only/u);
 
-    // 排除账 + 无命中口径从 CLI 可见
-    const skipped = await executeTool("grep", { pattern: "needle" });
-    assert.match(skipped, /已跳过/u);
-    assert.match(skipped, /include_vendor=true/u);
-    // 无命中同样统一口径，且排除账一起给出（不是空串）
-    assert.match(
-      await executeTool("rg", { pattern: "nothing-here" }),
-      /^（无命中）\n\[已跳过 /u,
-    );
+    // 排除账从 CLI 可见：node_modules 默认不进遍历（tree 返回字符串）
+    const listed = await executeTool("tree", { path: "." });
+    assert.equal(typeof listed, "string");
+    assert.match(listed, /src/u);
+    assert.doesNotMatch(listed, /i\.js/u, "node_modules 默认跳过");
     // exec 不受影响（ADR-005：不下库）
     assert.equal(await executeTool("exec", { command: "printf ok" }), "ok");
   });
@@ -205,137 +172,12 @@ test("signal 不再被丢：createCliTools.executeTool 把 context 透传给 exe
     controller.abort();
 
     await assert.rejects(
-      executeTool("rg", { pattern: "needle" }, { signal: controller.signal }),
+      executeTool("tree", { path: "." }, { signal: controller.signal }),
       (error) => error?.name === "AbortError",
       "context 没透传的话，库里的中止检查永远看不到 signal",
     );
-    await assert.rejects(
-      executeTool("tree", { path: "." }, { signal: controller.signal }),
-      (error) => error?.name === "AbortError",
-    );
     // 无 signal 路径行为不变
-    assert.match(await executeTool("rg", { pattern: "needle" }), /a\.txt:1:needle/);
-  });
-});
-
-test("grep finds matches grouped by file with line numbers", async () => {
-  await withDirectory(async (cwd) => {
-    await mkdir(join(cwd, "src"));
-    await writeFile(join(cwd, "src", "a.js"), "const needle = 1;\nconst other = 2;\n", "utf8");
-    await writeFile(join(cwd, "src", "b.js"), "let needle2 = needle;\n", "utf8");
-    const { executeTool } = createCliTools({ cwd });
-
-    const output = await executeTool("grep", { pattern: "needle", path: "src" });
-    assert.match(output, /src\/a\.js\n1: const needle = 1;/);
-    assert.match(output, /src\/b\.js\n1: let needle2 = needle;/);
-    // 按文件分组：a.js 的命中块在 b.js 之前，块间空行分隔
-    assert.ok(output.indexOf("src/a.js") < output.indexOf("src/b.js"));
-  });
-});
-
-test("grep supports literal mode and reports invalid regex", async () => {
-  await withDirectory(async (cwd) => {
-    await writeFile(join(cwd, "x.txt"), "a.b (literal)\n", "utf8");
-    const { executeTool } = createCliTools({ cwd });
-
-    // 字面量：点号不当正则元字符
-    assert.match(
-      await executeTool("grep", { pattern: "a.b (literal)", path: cwd, is_regex: false }),
-      /x\.txt\n1: a\.b \(literal\)/,
-    );
-    // 正则模式默认开启
-    assert.match(
-      await executeTool("grep", { pattern: "a\.b", path: cwd }),
-      /x\.txt\n1: a\.b \(literal\)/,
-    );
-    // 无效正则返回错误提示而不是抛异常
-    assert.match(
-      await executeTool("grep", { pattern: "([", path: cwd }),
-      /无效正则/,
-    );
-  });
-});
-
-test("grep truncates at max_results with a truncation note", async () => {
-  await withDirectory(async (cwd) => {
-    const lines = Array.from({ length: 20 }, (_, index) => `hit line ${index}`);
-    await writeFile(join(cwd, "many.txt"), `${lines.join("\n")}\n`, "utf8");
-    const { executeTool } = createCliTools({ cwd });
-
-    const output = await executeTool("grep", {
-      pattern: "hit line",
-      path: cwd,
-      max_results: 5,
-    });
-    // 5 条命中（文件头 + 5 行），另有截断说明段
-    const hitLines = output.split("\n").filter((line) => /^\d+: /.test(line));
-    assert.equal(hitLines.length, 5);
-    assert.match(output, /max_results=5 截断/);
-    // 硬上限 200：传 999 也只按 200 截断
-    const more = await makeTmp("erix-grep-cap-");
-    try {
-      const many = Array.from({ length: 250 }, (_, index) => `hit line ${index}`);
-      await writeFile(join(more, "many.txt"), `${many.join("\n")}\n`, "utf8");
-      const capped = await executeTool("grep", {
-        pattern: "hit line",
-        path: more,
-        max_results: 999,
-      });
-      const cappedHits = capped.split("\n").filter((line) => /^\d+: /.test(line));
-      assert.equal(cappedHits.length, 200);
-      assert.match(capped, /max_results=200 截断/);
-    } finally {
-      await rm(more, { recursive: true, force: true });
-    }
-  });
-});
-
-test("grep skips node_modules, .git, hidden directories, and oversized files", async () => {
-  await withDirectory(async (cwd) => {
-    await mkdir(join(cwd, "node_modules", "pkg"), { recursive: true });
-    await mkdir(join(cwd, ".git"), { recursive: true });
-    await mkdir(join(cwd, ".hidden"), { recursive: true });
-    await writeFile(join(cwd, "node_modules", "pkg", "index.js"), "needle nm\n", "utf8");
-    await writeFile(join(cwd, ".git", "config.txt"), "needle git\n", "utf8");
-    await writeFile(join(cwd, ".hidden", "secret.txt"), "needle hidden\n", "utf8");
-    await writeFile(join(cwd, "big.log"), `needle ${"x".repeat(2 * 1024 * 1024)}\n`, "utf8");
-    await writeFile(join(cwd, "keep.txt"), "needle keep\n", "utf8");
-    const { executeTool } = createCliTools({ cwd });
-
-    const output = await executeTool("grep", { pattern: "needle", path: cwd });
-    assert.match(output, /keep\.txt\n1: needle keep/);
-    assert.doesNotMatch(output, /needle nm/);
-    assert.doesNotMatch(output, /needle git/);
-    assert.doesNotMatch(output, /needle hidden/);
-    assert.doesNotMatch(output, /big\.log/);
-  });
-});
-
-test("grep glob filters file names and truncates long lines at 500 chars (200 → 500，#184 追加轮 A)", async () => {
-  await withDirectory(async (cwd) => {
-    await writeFile(join(cwd, "a.js"), "needle js\n", "utf8");
-    await writeFile(join(cwd, "b.txt"), "needle txt\n", "utf8");
-    await writeFile(join(cwd, "long.js"), `needle ${"y".repeat(800)}\n`, "utf8");
-    // 297 字符：旧的 200 上限会把它截成半行（本轮要修的就是这个），新上限下必须整行返回
-    await writeFile(join(cwd, "normal.js"), `needle ${"z".repeat(290)}\n`, "utf8");
-    const { executeTool } = createCliTools({ cwd });
-
-    const byGlob = await executeTool("grep", { pattern: "needle", path: cwd, glob: "*.js" });
-    assert.match(byGlob, /a\.js/);
-    assert.doesNotMatch(byGlob, /b\.txt/);
-
-    const longLine = await executeTool("grep", { pattern: "needle", path: cwd, glob: "long.js" });
-    const hitLine = longLine.split("\n").find((line) => line.startsWith("1: "));
-    // 恰 500 字符正文 + 1 个省略号 + 3 个前缀字符（"1: "）；旧的 200 上限会是 204
-    assert.equal(hitLine.length, 3 + 500 + 1, `命中行必须按 500 字符截断，实得到 ${hitLine.length}`);
-    assert.ok(hitLine.endsWith("…"), "截断必须留省略号尾巴");
-
-    const normal = await executeTool("grep", { pattern: "needle", path: cwd, glob: "normal.js" });
-    assert.ok(
-      normal.includes(`1: needle ${"z".repeat(290)}`),
-      "297 字符的正常行不得再被截断（这就是 200 → 500 的理由）",
-    );
-    assert.doesNotMatch(normal, /…/u, "未触顶的行不得带省略号");
+    assert.match(await executeTool("tree", { path: "." }), /a\.txt/);
   });
 });
 
@@ -352,10 +194,6 @@ test("file tools operate on paths outside the working directory", async () => {
         "1: first\n2: second",
       );
       assert.match(
-        await executeTool("rg", { pattern: "needle", path: outside }),
-        /nested\.txt:1:needle here/,
-      );
-      assert.match(
         await executeTool("tree", { path: outside, depth: 1 }),
         /notes\.txt/,
       );
@@ -363,7 +201,7 @@ test("file tools operate on paths outside the working directory", async () => {
   });
 });
 
-test("rg and tree skip dangling symlinks without crashing", async () => {
+test("tree skips dangling symlinks without crashing", async () => {
   await withDirectory(async (cwd) => {
     await writeFile(join(cwd, "real.txt"), "needle in real file\n", "utf8");
     // 悬空 symlink：指向不存在的目标，statSync 会抛 ENOENT（benchmark 中 /dev/fd 场景）
@@ -371,13 +209,6 @@ test("rg and tree skip dangling symlinks without crashing", async () => {
     await symlink(join(cwd, "missing-target"), join(cwd, "sub", "dangling"));
     const { executeTool } = createCliTools({ cwd });
 
-    assert.doesNotReject(
-      executeTool("rg", { pattern: "needle", path: cwd }),
-    );
-    assert.match(
-      await executeTool("rg", { pattern: "needle", path: cwd }),
-      /real\.txt:1:needle in real file/,
-    );
     assert.doesNotReject(
       executeTool("tree", { path: cwd, depth: 2 }),
     );

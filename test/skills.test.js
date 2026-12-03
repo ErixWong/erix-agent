@@ -297,7 +297,7 @@ test("buildSkillTools reports conflicts with built-in tools", async () => {
       home: cwd,
       cwd,
       skillsDir: skillsDirectory,
-      builtinNames: ["readFile", "rg", "tree"],
+      builtinNames: ["readFile", "edit", "tree"],
     });
     assert.deepEqual(result.tools, []);
     assert.equal(result.errors.length, 1);

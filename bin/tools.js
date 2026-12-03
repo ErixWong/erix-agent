@@ -20,9 +20,9 @@ import {
   execCeilingMsForIdle,
 } from "./idle.js";
 
-// 文件工具（readFile/rg/grep/tree/writeFile）的规范实现在 src/tools/file-tools.js，CLI 反过来 import 它
+// 文件工具（readFile/tree/edit/writeFile）的规范实现在 src/tools/file-tools.js，CLI 反过来 import 它
 // （issue #184：ADR-005 第二层，先例 src/tools/notes.js）。bin/ 只做装配与呈现。
-import { createFileTools, FILE_TOOL_DEFINITIONS, truncateDisplayText } from "../src/tools/file-tools.js";
+import { createFileTools, FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION, defaultSqliteAvailable, truncateDisplayText } from "../src/tools/file-tools.js";
 // 派生工具的 definition 归库（issue #617 P1b）：CLI 不手抄 schema，只做「装不装」的开关与执行器注入。
 import { DELEGATE_DEFINITION } from "../src/tools/delegation/tool.js";
 
@@ -446,9 +446,10 @@ const schemas = [
   },
 ].map(normalizeSchema);
 
-// issue #195：工具清单行新增 `searchText` 并把 `rg`/`grep` 标为已弃用——这是**模型可见面**变更
+// issue #195 曾新增内容搜索工具、并把两个同名命令标为已弃用——那是**模型可见面**变更
 // （`test/fixtures/cli-golden.json` 内嵌整段提示词，golden 随之变更；这是刻意的，
-// 不允许为了 golden 不变而把新工具藏进描述文字）。
+// 不允许为了 golden 不变而把新工具藏进描述文字）。这三个内容搜索工具现已删除（261202-07：
+// 库不再提供内容搜索，搜索走 exec + 宿主提供的 grep/rg），清单行随之不再点名它们。
 
 // CLI 系统提示拆成「基础段 + todo 段」（issue #69）：
 // --no-todo / ERIX_NO_TODO=1 时 todo 段整体消失（工具清单行后缀 + 工具纪律行的 todo 分句），
@@ -462,8 +463,8 @@ const schemas = [
 //   · 短语表（`CLI_TOOL_PROMPT_PHRASES`）= 文案的单一来源 ⇒ 表里出现注册面没有的名字 ⇒ build 时抛错
 //     （「提示词 ⊆ 注册面」，治陈旧手抄：删一个工具却忘了删文案，以前是静默的，现在红）。
 // 注册面上有名字而短语表没有 ⇒ 同样抛错：宁可炸，也不要在模型视野里静默少一个工具。
-// 硬约束：**输出逐字节不变**（`test/fixtures/cli-golden.json` 不重烤就是这条的判据，issue #195 的
-// 「新增 searchText / 标弃用 rg·grep」仍然要求清单行点名，文案一个字没动）。
+// 硬约束：**输出逐字节不变**（`test/fixtures/cli-golden.json` 不重烤就是这条的判据；issue #195 的
+// 「新增内容搜索工具 / 标弃用两个命令别名」当时也要求清单行点名——现这些工具已删除，见 261202-07）。
 // ---------------------------------------------------------------------------
 
 /** 工具清单行的分段样式：base 段用「，」分隔；todo / delegate 段各自另起一段（「、」分隔 + 组级注释）。 */
@@ -501,21 +502,6 @@ const CLI_TOOL_PROMPT_GROUPS = {
  */
 export const CLI_TOOL_PROMPT_PHRASES = {
   readFile: { group: "base", phrase: "readFile 读取文本文件（支持行范围与 max_bytes 上限）" },
-  searchText: {
-    group: "base",
-    phrase: "searchText 搜索文本文件（mode 必填、无默认值：literal 按字面量、regex 按 JavaScript 正则；"
-      + "name_pattern 只匹配文件名、不跨 /；命中按「文件:行号:命中行」返回；截断时给出续读 offset）",
-  },
-  rg: {
-    group: "base",
-    phrase: "rg 递归搜索文本文件（默认按正则匹配，与 rg 命令一致；传 is_regex=false 按字面量匹配，等价 rg --fixed-strings；"
-      + "已弃用，请改用 searchText 并显式传 mode）",
-  },
-  grep: {
-    group: "base",
-    phrase: "grep 递归搜索文件内容（默认正则，等价 grep -E；传 is_regex=false 按字面量，等价 grep -F；"
-      + "支持 glob 文件名过滤（只匹配文件名、不跨 /），结果按文件分组；已弃用，请改用 searchText 并显式传 mode）",
-  },
   tree: { group: "base", phrase: "tree 列出目录树" },
   edit: {
     group: "base",
@@ -523,6 +509,8 @@ export const CLI_TOOL_PROMPT_PHRASES = {
       + "oldText 要与原文逐字符相等且恰好命中 1 次，0 次或多处都是错误结果并告知下一步；不做模糊兜底；返回短 diff）",
   },
   writeFile: { group: "base", phrase: "writeFile 写入 UTF-8 文本" },
+  glob: { group: "base", phrase: "glob 按 glob 模式找文件路径（fs.globSync；默认排除 node_modules/dist/build/target/vendor/.git 与点目录、不读 .gitignore）" },
+  sqlite_query: { group: "base", phrase: "sqlite_query 对一个 SQLite 文件跑一条 SQL（node:sqlite；可写，读返回行、写返回 changes）" },
   exec: { group: "base", phrase: "exec 执行 shell 命令并返回输出" },
   todo_add: { group: "todo", phrase: "todo_add 添加待办任务" },
   todo_list: { group: "todo", phrase: "todo_list 列出待办" },
@@ -541,6 +529,11 @@ export const CLI_TOOL_PROMPT_PHRASES = {
   },
 };
 
+// 261202-07 B3：短语表与注册面必须同源。运行时拿不到 node:sqlite 时 `cliToolDefinitions` 不挂
+// sqlite_query，短语表也必须同关（否则双向核对会把这条报成陈旧手抄）。两侧共用
+// `defaultSqliteAvailable()` 这一个谓词 ⇒ 任何运行时上两边同开同关。
+if (!defaultSqliteAvailable()) delete CLI_TOOL_PROMPT_PHRASES.sqlite_query;
+
 /**
  * 注册面的单一来源（issue #312(b) R2）：`createCliTools` 的 `tools` 与提示词清单行都从这里来，
  * 于是一处改、两处同变。文件工具的 definitions 与 `src/tools/file-tools.js` 的 `FILE_TOOL_DEFINITIONS`
@@ -551,7 +544,11 @@ export function cliToolDefinitions({ todo = true, delegate = false } = {}) {
   // issue #617 P2：`delegate` 默认**关**（显式开启才注册）。两个开关各自独立过滤，互不牵连——
   // `--no-todo --delegate` 是合法组合。
   const delegateEnabled = delegate === true;
-  return [...FILE_TOOL_DEFINITIONS, ...schemas, DELEGATE_DEFINITION]
+  // 261202-07 B3：sqlite_query 必须与库同源。库那边（createFileTools）按 defaultSqliteAvailable()
+  // 决定挂不挂；这里取同一个谓词决定是否把 SQLITE_QUERY_DEFINITION 接进注册面，于是模型看得见、
+  // 也能调。短语表侧下方按同一谓词同开同关（两侧同源 ⇒ 双向核对恒成立）。
+  const sqliteTools = defaultSqliteAvailable() ? [SQLITE_QUERY_DEFINITION] : [];
+  return [...FILE_TOOL_DEFINITIONS, ...sqliteTools, ...schemas, DELEGATE_DEFINITION]
     .filter((schema) => todoEnabled || !TODO_TOOL_NAMES.has(schema.name))
     .filter((schema) => delegateEnabled || !DELEGATE_TOOL_NAMES.has(schema.name));
 }
@@ -625,7 +622,7 @@ function buildCliToolsToolListLine(names, { phrases = CLI_TOOL_PROMPT_PHRASES } 
 export const RERUN_VALUE_DRIFT_CLAUSE = "重跑同一命令可能得到不同的值";
 
 const CLI_TOOLS_SYSTEM_PROMPT_VENDOR =
-  "\n搜索与目录类工具（searchText/rg/grep/tree）默认跳过 node_modules、dist、build、target、vendor 与 . 开头的目录（结果尾部会回报跳过数量）；要一起搜传 include_vendor=true、include_hidden=true";
+  "\n目录类工具（tree）默认跳过 node_modules、dist、build、target、vendor 与 . 开头的目录（结果尾部会回报跳过数量）；要一起看传 include_vendor=true、include_hidden=true";
 
 // issue #746（B1）：本段的四句笔记指令以前是**硬编码在基础段里**的，于是 `--no-notes` /
 // `ERIX_NO_NOTES=1`（以及 `--tools` 把笔记工具过滤掉）时，提示词仍在命令模型去调三个**不存在**的
@@ -800,6 +797,55 @@ function isBackgroundCommand(command) {
   return command.trim().endsWith("&");
 }
 
+// 命令未找到（exit 127 / “command not found”）的安装建议表（按命令名）。
+// 只影响结果尾部一行提示，不改退出码、不改结果主体。未入表的命令走通用措辞。
+const EXEC_INSTALL_HINTS = {
+  grep: "debian: apt-get install grep / alpine: apk add busybox-extras",
+  rg: "debian: apt-get install ripgrep / alpine: apk add ripgrep",
+  find: "debian: apt-get install findutils / alpine: apk add findutils",
+  sed: "debian: apt-get install sed / alpine: apk add busybox",
+  awk: "debian: apt-get install mawk / alpine: apk add busybox",
+  sqlite3: "debian: apt-get install sqlite3 / alpine: apk add sqlite",
+};
+
+/**
+ * 取命令里的程序名（用于安装建议）。不能只取第一个空白 token：
+ * `sudo rg`、`FOO=1 rg`、`env rg`、`'rg'` 都取不到真程序名。改成：跳过 `KEY=VALUE`
+ * 环境变量前缀与 sudo/env/nohup/command/time 这类包装词，并剥掉包裹的引号，再取 basename。
+ */
+const COMMAND_WRAPPER_WORDS = new Set(["sudo", "env", "nohup", "command", "time"]);
+const ENV_ASSIGNMENT_PREFIX = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+function stripEnclosingQuotes(token) {
+  return token.replace(/^['"`]+/u, "").replace(/['"`]+$/u, "");
+}
+export function firstCommandName(command) {
+  const tokens = String(command).trim().split(/\s+/u).filter(Boolean);
+  for (const raw of tokens) {
+    const token = stripEnclosingQuotes(raw);
+    if (token === "") continue;
+    if (COMMAND_WRAPPER_WORDS.has(token)) continue; // sudo / env / nohup / command / time
+    if (ENV_ASSIGNMENT_PREFIX.test(token)) continue; // KEY=VALUE 环境变量前缀
+    return token.split("/").pop();
+  }
+  return "";
+}
+
+/**
+ * 命令未找到时的尾部提示：命中 exit 127 或 stderr 里的 “command not found”/“: not found”。
+ * 命中已知命令名给具体安装建议，否则给通用措辞；两都附「或由宿主提供该命令」。不命返回空串。
+ */
+function execCommandNotFoundHint({ code, stderr, command }) {
+  const stderrText = String(stderr ?? "");
+  const looksNotFound = code === 127 || /command not found|: not found/u.test(stderrText);
+  if (!looksNotFound) return "";
+  const name = firstCommandName(command);
+  const install = EXEC_INSTALL_HINTS[name];
+  const prefix = install
+    ? `命令 \`${name}\` 未找到（可能未安装）。安装建议（${name}）：${install}`
+    : `命令 \`${name}\` 未找到（exit 127 / not found）。请确认已安装该命令`;
+  return `\n提示：${prefix}；或由宿主提供该命令。`;
+}
+
 function executeExecCommand(input, cwd, execCeilingMs) {
   const command = input?.command;
   if (typeof command !== "string") {
@@ -835,12 +881,15 @@ function executeExecCommand(input, cwd, execCeilingMs) {
         }
 
         const output = [stdout, stderr].filter(Boolean).join("");
+        // 命令未找到（exit 127 / stderr 命中 not found）只往尾部追加一行安装建议，
+        // 不改结果主体、不改退出码语义（只加提示）。
+        const notFoundHint = execCommandNotFoundHint({ code: error?.code, stderr, command });
         if (output) {
-          resolve(output);
+          resolve(output + notFoundHint);
           return;
         }
         if (error) {
-          resolve(`exit ${error.code ?? "未知"}（命令失败）`);
+          resolve(`exit ${error.code ?? "未知"}（命令失败）` + notFoundHint);
           return;
         }
         resolve("exit 0（无输出）");
@@ -911,7 +960,7 @@ function summarizeToolInput(name, input) {
 /**
  * 工具结果 → 可显示文本（`← name: …` 那一行的正文）。
  *
- * 优先 `{content: string}`：issue #195 里 `searchText` 按引擎支持的 `{content, metadata}` 形状返回
+ * 优先 `{content: string}`：issue #195 的内容搜索工具按引擎支持的 `{content, metadata}` 形状返回
  * （跳过账/截断走结构化字段），回显取 content，否则终端会打出 `[object Object]`。
  *
  * 其余**对象/数组一律 JSON 紧凑序列化**（issue #617）。为什么是通用修法而不是再加一个键名：
@@ -957,7 +1006,9 @@ export function summarizeToolResult(name, result) {
     ? headTailTruncate(
       text,
       limit,
-      (omitted, total) => `中间省略 ${omitted} 字符，共 ${total} 字符`,
+      // 保留“中间省略 N 字符，共 M 字符”原子串（既有断言依赖），额外给一条可执行的续读写法：
+      // 本截断按字符头尾保留、中段丢弃，要看中段就重跑并限行。
+      (omitted, total) => `中间省略 ${omitted} 字符，共 ${total} 字符（被省略的是中段，头尾已保留）；` + "要看中段请重跑原命令并限行，例如末尾接 `| sed -n 'A,Bp'` 或 `| tail -n +N`",
     )
     : truncateDisplayText(text, limit);
 }
@@ -1057,7 +1108,7 @@ export function createCliTools({
   // lastToolMetadata 仅存工具名（元数据通道收窄）。
   let lastToolMetadata;
 
-  // 文件工具五件套（readFile/rg/grep/tree/writeFile）不再在 CLI 里各写一份：直接用
+  // 文件工具四件套（readFile/tree/edit/writeFile）不再在 CLI 里各写一份：直接用
   // src/tools/file-tools.js 的规范实现（issue #184）。边界谓词不传 = 默认 () => true，
   // 与 CLI 历史行为一致（本地信任域，不做 containment；ADR-009 牢笼归宿主）。
   const fileTools = createFileTools({ cwd: root });

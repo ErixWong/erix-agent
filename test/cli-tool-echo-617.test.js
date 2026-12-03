@@ -41,12 +41,12 @@ test("通用修法覆盖「对象/数组」这一类：没有 content 键也看�
   assert.equal(summarizeToolResult("someNewTool", 42), "42");
 });
 
-test("{content: string} 仍优先取正文，不被 JSON 序列化顶掉（#195 先例）", () => {
-  const line = summarizeToolResult("searchText", {
-    content: "a.txt:1:needle here",
-    metadata: { searchHits: 1 },
+test("{content: string} 仍优先取正文，不被 JSON 序列化顶掉（宿主面 {content} 容差）", () => {
+  const line = summarizeToolResult("readFile", {
+    content: "1: first line of the file",
+    metadata: { tokens: 12 },
   });
-  assert.equal(line, "a.txt:1:needle here", "回显必须是正文，不是整包 JSON");
+  assert.equal(line, "1: first line of the file", "回显必须是正文，不是整包 JSON");
   assert.doesNotMatch(line, /metadata/u);
 });
 

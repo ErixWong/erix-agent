@@ -4,7 +4,7 @@
   "description": "Headless coding-agent runtime for unattended, host-scheduled use: zero-dependency, dual-protocol streaming, tool loop, context compaction, checkpoint/resume. The CLI is a verifier/debugger.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.5"
   },
   "bin": {
     "erix": "bin/cli.js"

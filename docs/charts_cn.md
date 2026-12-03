@@ -245,7 +245,7 @@ sequenceDiagram
 ### 要点
 
 - **阶段 0 是 fail-fast 契约**：未知选项（含拼写近似提示）、缺*必需*方法（`appendRound`/`load`）、策略键非法全部在调 provider 之前抛错——宿主集成错误不可能拖到运行期才炸。缺*可选* capability（run-state / 恢复行）不抛错：引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`），run 照常执行（issue #78）
-- **阶段 2 的工具路径带 judge 审计**：拦截 judge 只拦“写路径”（readFile/tree/rg/searchText/note_read/note_list 只读工具豁免）；执行前不再有 checkpoint 写盘——executeTool 之后落一条 `tool-executed` 恢复行作执行证据，尚未提交进账本的结果标记 `executed_uncommitted` 但保留
+- **阶段 2 的工具路径带 judge 审计**：拦截 judge 只拦“写路径”（readFile/tree/glob/note_read/note_list 只读工具豁免）；执行前不再有 checkpoint 写盘——executeTool 之后落一条 `tool-executed` 恢复行作执行证据，尚未提交进账本的结果标记 `executed_uncommitted` 但保留
 - **max_tokens 截断在同轮内续写**：reasoning 模型推理过长触发截断时最多续 3 次（`config.run.maxTokenContinuations`），续写前若已超预算先压缩——不会把预算耗死在截断循环（issue #11）
 - **阶段 3 只有 `verified` 能当"已核验"用**：`skipped`/`unverified`/`error` 都要求宿主自行处理；guard 自身报错/超时也**不算** verified
 - **阶段 4 的 result.transcript 只是内存快照**：权威档案在 `TranscriptStore`；两者刻意分离，宿主可换 DB 后端（实现两个必需方法 + 需要的可选 capability 即可，见 ADR-002、issue #78）
@@ -380,7 +380,7 @@ flowchart TD
 
 - **round judge（end_turn 评估）**：模型说"做完了"不等于做完。独立（或共享）provider 用客观时间线（工具调用、文件足迹、L0 事实）评估终稿，`done:true` 且 `confidence ≥ 0.7` 才判 `judge_done`；否则注入纠偏消息续跑。解析失败/评估器错误**降级**到普通 governor，连续失败 3 次后停用 judge——治理故障永远不把 run 卡死
 - **工具透明审计（intercept）**：每 `judgeIntervalRound` 次真实工具执行（默认 **10**；`config.run.reflection.judgeIntervalRound` 或 `ERIX_JUDGE_INTERVAL` 可覆盖——解析处在 `runToolLoop` 选项解析段，grep `judgeIntervalRound`），审计下一次调用：`done:false` 拦截原执行并把审计结果当 tool_result 还给模型（模型得到“为什么不该这么做”而不是静默失败）；`off_track` 不拦工具，只给下一轮上下文加方向提示。`env ERIX_NO_ROUND_JUDGE=1` 可独立关轮判
-- **只读工具豁免**：readFile / tree / rg / searchText / note_read / note_list 被拦净收益为负（实测拦 readFile 反而漏缺陷）——审计对这类调用直接放行，写路径（exec/writeFile/mcp 等）维持拦截语义
+- **只读工具豁免**：readFile / tree / glob / note_read / note_list 被拦净收益为负（实测拦 readFile 反而漏缺陷）——审计对这类调用直接放行，写路径（exec/writeFile/mcp 等）维持拦截语义
 - **governor 是确定性的**：纯函数、无副作用，输入信号（停滞 streak、无工具 streak、错误重复数、剩余时间、扩预算次数）输出续/停/收尾动作。硬预算到期前以"引导收尾"软着陆（注入 wrap-up 提示），而非硬杀
 - **自适应预算**：越过 reflection 触发点（`nearLimit`，轮数 ≥ `effectiveMaxRounds` 的 80%）后 governor 进入扩轮考虑——真正扩轮需要 judge 裁决（`extend:true` + plan）：`effectiveMaxRounds += extensionStep`（`extensionStep` 默认 `Math.max(8, Math.floor(config.run.maxRounds * 0.5))`——默认 `config.run.maxRounds = 8` 时即 8——扩后封顶 `maxRoundsCap`），最多 `maxExtensions` 次——长任务不被初始轮数拍死，也不会无限膨胀
 - **nearLimit 扩轮（round 与 intercept 路径共用）**：`nearLimit` 时携带 `extend`/`extendReason`/`plan` 的 judge 裁决进入 `governor.decideWithEvaluation`（`governor.js:135-179`）：`extend:true` → `effectiveMaxRounds += extensionStep`，plan 注入为 continuation user 消息；判 `off_track`（打转模式）→ `extend+redirect`（换思路）；`extend:false` → 收敛 nudge；超时守卫则只跑完剩余轮次不扩轮。intercept 审计在工具途中命中 nearLimit 时把决策回传，轮末走同一路径（`run-snapshot-executor` → `interceptJudgeDecision` → `decideWithEvaluation`）
