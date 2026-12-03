@@ -350,7 +350,9 @@ export async function buildSkillTools({
 
   const registry = createToolRegistry({ executors, schemas });
   return {
-    tools: schemas,
+    // issue #1060：统一工具 part 契约——技能面与其余工厂同名同形，字段叫 `definitions`（旧的
+    // `tools` 别名在 0.35.0 窗口直接改干净，不留兼容）。
+    definitions: schemas,
     executeTool: registry.executeTool,
     errors,
   };

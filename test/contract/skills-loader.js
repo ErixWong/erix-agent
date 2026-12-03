@@ -15,7 +15,7 @@
 //   * 校验失败**不阻塞、可枚举**：一个坏技能不阻止同根好技能装配，`errors[]` 每项形状是
 //     `{skillId, dir, error}`（`error` 是字符串），整体跳过该技能而不是部分生效；
 //   * 与内置工具同名 → 记一条「工具名冲突：…」错误并整体跳过该 skill（不静默覆盖内置）；
-//   * `buildSkillTools` 产出的 `tools` 就是库的 `ToolSchema` 形态：直接被
+//   * `buildSkillTools` 产出的 `definitions` 就是库的 `ToolSchema` 形态：直接被
 //     `createToolRegistry` 消费，因此 input 校验（type / required / 字段类型）必须真的生效，
 //     未知工具返回 `Unknown tool: <name>` 文本而不是抛。
 //
@@ -66,7 +66,7 @@ export function ${toolName}() { return ${JSON.stringify(id)}; }
  *   loadSkill: (dir: string) => Promise<{ skillId: string, entrypoint: string, tools: object[] }>,
  *   buildSkillTools: (options: { home?: string, cwd?: string, skillsDir?: string, bundledDir?: string,
  *     excludeSkillIds?: string[], builtinNames?: string[] })
- *     => Promise<{ tools: object[], executeTool: Function, errors: object[] }>,
+ *     => Promise<{ definitions: object[], executeTool: Function, errors: object[] }>,
  * }} deps 待验实现
  */
 export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSkillTools }) {
@@ -89,7 +89,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
 
       // 装配面也要跟着目录走：schema 与执行函数必须是新目录里那一份。
       const built = await buildSkillTools({ home, cwd, bundledDir: bundledB });
-      assert.deepEqual(built.tools.map((tool) => tool.name), ["beta_tool"]);
+      assert.deepEqual(built.definitions.map((tool) => tool.name), ["beta_tool"]);
       assert.equal(built.errors.length, 0);
       assert.equal(await built.executeTool("beta_tool", {}), "beta");
 
@@ -124,7 +124,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
       }
 
       const built = await buildSkillTools({ home, cwd });
-      assert.deepEqual(built.tools.map((tool) => tool.name), ["user_tool", "project_tool"]);
+      assert.deepEqual(built.definitions.map((tool) => tool.name), ["user_tool", "project_tool"]);
       assert.equal(built.errors.length, 0);
     });
   });
@@ -205,7 +205,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
       await writeSkill(skillsRoot, "good", v1Definition("good", "good_tool"));
 
       const built = await buildSkillTools({ home: cwd, cwd, bundledDir: path.join(sandbox, "none") });
-      assert.deepEqual(built.tools.map((tool) => tool.name), ["good_tool"]);
+      assert.deepEqual(built.definitions.map((tool) => tool.name), ["good_tool"]);
       assert.equal(built.errors.length, 1);
       const [failure] = built.errors;
       assert.deepEqual(Object.keys(failure).sort(), ["dir", "error", "skillId"]);
@@ -291,8 +291,8 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
 
       const built = await buildSkillTools({ home: cwd, cwd });
       assert.equal(built.errors.length, 0);
-      assert.equal(built.tools.length, 1);
-      const [schema] = built.tools;
+      assert.equal(built.definitions.length, 1);
+      const [schema] = built.definitions;
       assert.equal(schema.name, "echo");
       assert.equal(schema.description, "echo the value");
       assert.equal(schema.inputSchema.type, "object");
@@ -333,7 +333,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
       `);
 
       const built = await buildSkillTools({ home: cwd, cwd, builtinNames: ["readFile"] });
-      assert.deepEqual(built.tools, [], "冲突技能必须整体跳过，不能只丢掉冲突的那一个");
+      assert.deepEqual(built.definitions, [], "冲突技能必须整体跳过，不能只丢掉冲突的那一个");
       assert.equal(built.errors.length, 1);
       assert.match(built.errors[0].error, /^工具名冲突：readFile$/);
       assert.equal(built.errors[0].skillId, "conflict");
@@ -363,7 +363,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
         excludeSkillIds: ["notes"],
         builtinNames: ["note_take"],
       });
-      assert.deepEqual(built.tools.map((tool) => tool.name), ["other_tool"]);
+      assert.deepEqual(built.definitions.map((tool) => tool.name), ["other_tool"]);
       assert.equal(built.errors.length, 0);
       assert.equal(await built.executeTool("other_tool", {}), "other");
     });

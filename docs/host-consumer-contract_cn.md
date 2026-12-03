@@ -4660,7 +4660,7 @@ SQLite 文件执行 SQL。它是**可写**工具——`CREATE TABLE` / `INSERT` 
   尾部挂一个不可枚举的 `errors` 数组；
 - `loadSkill(dir)` / `loadAllSkills(options)` — 校验单个技能目录 / 全部已发现的目录；
 - `buildSkillTools({ home, cwd, skillsDir, bundledDir, excludeSkillIds, builtinNames })` —
-  装配出 `{ tools, executeTool, errors }`，`errors` 同时带上所有被跳过的原因；
+  装配出 `{ definitions, executeTool, errors }`，`errors` 同时带上所有被跳过的原因；
 - `warnBuiltinToolConflicts(errors, { warn })` — CLI 那条同名冲突的一次性告警。
 
 **`bundledDir` 是宿主必须看懂的那个选项。** 内置技能目录**归调用方所有**：库绞不按自身
@@ -4688,6 +4688,16 @@ SQLite 文件执行 SQL。它是**可写**工具——`CREATE TABLE` / `INSERT` 
 registry 的 `Tool <name> …` 文本，未注册的名字拿回 `Unknown tool: <name>`，都不抛。
 技能模块是**在宿主进程内、以宿主的权限**被 import 的——库不提供任何沙箱（ADR-008，
 ADR-009 把牢笼留在宿主侧），所以 `excludeSkillIds` 与 `builtinNames` 是策略输入，不是安全边界。
+
+**0.35.0** 起，装 schema 清单的那个字段改叫 `definitions`（旧名 `tools`），于是 `buildSkillTools`
+交出的就是每个工厂都产出的那一个**工具 part** 形状——`{ definitions, executeTool(name, input, context) }`，
+位置参数。宿主可以把它连同别的 part 一起直接交给 `assembleToolSurface({ parts })`（唯一的装配点，从
+`erix-agent/tools` 导出、`bin/tools.js` 再导出一份）；该装配器按名去重（先到者赢）、用 `createToolRegistry`
+造 `executeTool`，于是校验与 `Unknown tool:` 文案在整张面上行为一致。`executeTool` 缺失或不是函数的
+part **一条定义也不贡献**（整份往 `errors` 记一条），`name` 不是非空字符串的定义单独跳过并各记一条——
+不会让跑不了的东西进面。库面是返回 `Unknown tool:` 文案；CLI 与 REPL 用 `bin/tools.js` 的
+`createCliExecuteTool(surface)` 包住它，保留自己“未注册名**抛** `未知工具：${name}`”的旧口径，并把
+`errors` 逐条写 stderr 告警（不因它抛）。
 
 `erix-agent/contract-tests` 里的 `skillsLoaderContract(label, { discoverSkills, loadSkill,
 buildSkillTools })` 会断言「内置目录由参数决定」「优先级」「不阻塞且可枚举的 errors 形状」

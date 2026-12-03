@@ -278,3 +278,51 @@ at assembly instead of silently falling back.
 kept byte-for-byte, but it still fails on archives larger than the model window — the new default
 exists because that path is the broken one.
 
+## 7. Tool part contract unified; assembly collapsed to one point (issue #1060)
+
+Every tool factory now returns the **one** part shape, and assembling parts into an executable
+surface happens in exactly **one** place.
+
+The unified part contract:
+
+```ts
+type ToolPart = {
+  definitions: ToolSchema[];
+  executeTool(name, input, context): Promise<unknown>;   // positional arguments
+};
+```
+
+A part that already accepted structured calls (`runToolLoop`'s `executeTool({ id, name, input,
+context, signal })`) may keep doing so, but **the positional form must work** — that is the only
+form the assembler uses.
+
+**Breaking return-shape changes:**
+
+| Factory | Before | After (0.35.0) |
+|---|---|---|
+| `buildSkillTools` | `{ tools, executeTool, errors }` | `{ definitions, executeTool, errors }` — `tools` renamed to `definitions`, no alias left |
+| `createDelegateTool` | `{ definition, execute }` | `{ definitions, executeTool }` — `execute(input, context)` survives internally; `executeTool(name, input, context)` validates the name then forwards |
+
+`createBuiltinRecallTools` and `createRecallAskTool` keep their structured entry **and** gained a
+positional entry, so they are now valid parts too. `createFileTools` and `createBuiltinNotesTools`
+were unchanged (they already accepted both forms). `createCliTools` additionally gained a
+`definitions` field (identical to its existing `tools`) so the whole CLI surface is itself a part.
+
+**New, and the only assembly point:** `assembleToolSurface({ parts })` (exported from
+`erix-agent/tools` and re-exported from `bin/tools.js`). It collects `definitions` from each part,
+lets the **first writer win** on a duplicate name (recording a `{ name, error }` entry rather than
+silently overwriting), builds `executors` that call `part.executeTool(name, input, context)`, and
+returns `{ definitions, executeTool, executors, errors }` with `executeTool` built on
+`createToolRegistry` — so input validation and the `Unknown tool: <name>` text match what the library
+did before. Empty `parts` returns an empty surface (it does not throw). A part whose `executeTool` is
+missing or not a function contributes **no** definitions (one `errors` entry for the whole part), and
+a definition whose `name` is not a non-empty string is skipped with an entry of its own — the surface
+never shows the model a tool it cannot run. Hosts that kept the old **throwing** behavior for an
+unregistered name (`未知工具：${name}`, the CLI and REPL) get `createCliExecuteTool(surface)` from
+`bin/tools.js` and reuse it; the library surface itself still returns the `Unknown tool:` text.
+
+If you assembled tools by hand before (the CLI's `combineTools`, the REPL's `buildExecuteTool`, or
+`examples/pi-extension`'s `createInnerTools`), replace that hand-merge with one
+`assembleToolSurface({ parts: [...] })` call. **Factories stay multiple** — they take different
+constructor arguments — only the *assembly* is unified.
+

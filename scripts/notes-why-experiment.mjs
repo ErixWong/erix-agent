@@ -153,7 +153,7 @@ function noteDescription(name) {
 }
 
 function toolsForVariant(cliTools, skillTools, variant, notesDefinitions = []) {
-  const tools = [...cliTools.tools, ...skillTools.tools, ...notesDefinitions]
+  const tools = [...cliTools.tools, ...skillTools.definitions, ...notesDefinitions]
     .map((tool) => structuredClone(tool));
   if (variant !== "V3") return tools;
   for (const tool of tools) {

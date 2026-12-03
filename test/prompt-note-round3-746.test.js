@@ -203,7 +203,7 @@ async function runChildWith({ tag, toolAllowlist }) {
     childToolOutput: () => {},
     toolAllowlist,
   });
-  const ran = await delegation.execute({ action: "run", task: "小修回归" }, { runId: `parent-746r3-${tag}` });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "小修回归" }, { runId: `parent-746r3-${tag}` });
   return { root, ran, child: provider.requests.find((entry) => entry.role === "child") };
 }
 

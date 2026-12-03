@@ -569,5 +569,15 @@ export function createDelegateTool(options) {
     return { ok: false, reason: "unknown_action", action: action ?? null };
   };
 
-  return { definition: DELEGATE_DEFINITION, execute };
+  // issue #1060：统一工具 part 契约——对外只暴露 `{ definitions, executeTool(name, input, context) }`。
+  // 位置形态是装配器唯一调用的入口：`name` 恒等于本工具定义名（防御性校验，别的名字不静默吞），
+  // 校验后原样转给内部 `execute(input, context)`（旧的两参实现保留，行为逐字不变）。
+  const executeTool = async (name, input, context) => {
+    if (name !== undefined && name !== DELEGATE_DEFINITION.name) {
+      return `Unknown tool: ${name}`;
+    }
+    return execute(input, context);
+  };
+
+  return { definitions: [DELEGATE_DEFINITION], executeTool };
 }

@@ -83,9 +83,9 @@ test("delegate e2e: 父 runToolLoop 挂工具、runChild 是嵌套真 runToolLoo
       },
       ...DONE,
     ]),
-    tools: [delegate.definition],
+    tools: [delegate.definitions[0]],
     executeTool: async ({ name, input, context }) => (
-      name === "delegate" ? delegate.execute(input, context) : "ok"
+      name === "delegate" ? delegate.executeTool("delegate", input, context) : "ok"
     ),
     maxRounds: 4,
     completion: false,
@@ -93,7 +93,7 @@ test("delegate e2e: 父 runToolLoop 挂工具、runChild 是嵌套真 runToolLoo
     seed: "delegate one child",
   });
   assert.equal(result.termination?.reason, "end_turn", "父 run 正常收尾");
-  const records = (await delegate.execute({ action: "list" })).records;
+  const records = (await delegate.executeTool("delegate", { action: "list" })).records;
   assert.equal(records.length, 1, "名册恰好一条子记录");
   const child = records[0];
   assert.equal(child.parentRunId, parentRunId, "子记录 parentRunId 逐字等于父 runId（上下文自取）");
@@ -105,11 +105,11 @@ test("delegate: parentRunId 只能在执行上下文里来——给了 context.r
   const dir = await makeTmp("delegate-617-");
   const delegate = createDelegateTool({ runChild: runChildNestedLoop, rosterDir: dir });
   // 不给上下文 runId：库不编造父身份，记录里整键不存在。
-  const noParent = await delegate.execute({ action: "run", task: "orphan", background: false });
+  const noParent = await delegate.executeTool("delegate", { action: "run", task: "orphan", background: false });
   assert.equal(noParent.ok, true);
   assert.ok(!("parentRunId" in readRecord(dir, noParent.runId)), "没给就不写 parentRunId 键");
   // 给了：逐字落盘。
-  const withParent = await delegate.execute(
+  const withParent = await delegate.executeTool("delegate", 
     { action: "run", task: "child", background: false },
     { runId: "parent-ctx-9" },
   );
@@ -128,7 +128,7 @@ test("delegate: 后台完成唤醒恰好一次；父 result 自取后不再被�
     rosterDir: dir,
     notifyParent: (text) => notifications.push(text),
   });
-  const started = await delegate.execute(
+  const started = await delegate.executeTool("delegate", 
     { action: "run", task: "bg", background: true },
     { runId: "parent-wake-1" },
   );
@@ -145,7 +145,7 @@ test("delegate: 后台完成唤醒恰好一次；父 result 自取后不再被�
   assert.match(notifications[0], /state=completed/u);
 
   // 父自取终局：ok，且登记二元组——之后这次完成不再触发唤醒。
-  const got = await delegate.execute({ action: "result", runId: started.runId });
+  const got = await delegate.executeTool("delegate", { action: "result", runId: started.runId });
   assert.equal(got.ok, true);
   assert.equal(got.state, "completed");
   assert.equal(got.termination, "end_turn");
@@ -156,10 +156,10 @@ test("delegate: 后台完成唤醒恰好一次；父 result 自取后不再被�
 test("delegate: result 对活态 run 报 still_running，不消费", async () => {
   const dir = await makeTmp("delegate-617-");
   const delegate = createDelegateTool({ runChild: neverSettles, rosterDir: dir });
-  const started = await delegate.execute({ action: "run", task: "slow", background: true });
-  const early = await delegate.execute({ action: "result", runId: started.runId });
+  const started = await delegate.executeTool("delegate", { action: "run", task: "slow", background: true });
+  const early = await delegate.executeTool("delegate", { action: "result", runId: started.runId });
   assert.deepEqual(early, { ok: false, reason: "still_running", runId: started.runId, state: "running" });
-  const missing = await delegate.execute({ action: "result", runId: "sub-never-existed" });
+  const missing = await delegate.executeTool("delegate", { action: "result", runId: "sub-never-existed" });
   assert.deepEqual(missing, { ok: false, reason: "not_found", runId: "sub-never-existed" });
 });
 
@@ -175,23 +175,23 @@ test("delegate: 子中途取消 ⇒ 名册 aborted（termination 原样）；新
   });
 
   // 3a：cancel 本进程持有的后台 run ⇒ 名册终态 aborted。
-  const started = await delegate.execute(
+  const started = await delegate.executeTool("delegate", 
     { action: "run", task: "abortable", background: true },
     { runId: "parent-cancel-1" },
   );
-  const cancelled = await delegate.execute({ action: "cancel", runId: started.runId });
+  const cancelled = await delegate.executeTool("delegate", { action: "cancel", runId: started.runId });
   assert.deepEqual(cancelled, { ok: true, runId: started.runId, aborted: true });
   await waitFor(() => readRecord(dir, started.runId)?.state === "aborted");
   assert.equal(readRecord(dir, started.runId).termination, "aborted", "termination 原样保留");
 
   // 3b：另一条后台 run 永不收尾（模拟父进程重启前的活态遗留）——新实例读同名册目录，
   //     list 先 reconcile：无人认领 ⇒ interrupted，endedAt 取原 updatedAt。
-  const lingering = await delegate.execute({ action: "run", task: "orphan", background: true });
+  const lingering = await delegate.executeTool("delegate", { action: "run", task: "orphan", background: true });
   assert.equal(readRecord(dir, lingering.runId).state, "running");
   // issue #630 S2（D）：谓词必须给——模拟「旧父进程真的没了」。不给谓词时库拒绝判死（见
   // `tools-delegation-foreign-630.test.js` 的 D-3）。
   const revived = createDelegateTool({ runChild: neverSettles, rosterDir: dir, isProcessAlive: () => false });
-  const listed = await revived.execute({ action: "list" });
+  const listed = await revived.executeTool("delegate", { action: "list" });
   const orphan = listed.records.find((record) => record.runId === lingering.runId);
   assert.equal(orphan.state, "interrupted", "新实例 reconcile：活态且无人认领 ⇒ interrupted");
   assert.equal(typeof orphan.endedAt, "number");
@@ -203,9 +203,9 @@ test("delegate: 子中途取消 ⇒ 名册 aborted（termination 原样）；新
 test("delegate: 配额满 ⇒ ok:false capacity_full 点名持有者，不排队", async () => {
   const dir = await makeTmp("delegate-617-");
   const delegate = createDelegateTool({ runChild: neverSettles, rosterDir: dir, maxConcurrent: 1 });
-  const first = await delegate.execute({ action: "run", task: "occupies the only slot", background: true });
+  const first = await delegate.executeTool("delegate", { action: "run", task: "occupies the only slot", background: true });
   assert.equal(first.ok, true);
-  const second = await delegate.execute({ action: "run", task: "must not queue", background: true });
+  const second = await delegate.executeTool("delegate", { action: "run", task: "must not queue", background: true });
   assert.equal(second.ok, false);
   assert.equal(second.reason, "capacity_full");
   assert.equal(second.maxConcurrent, 1);
@@ -214,7 +214,7 @@ test("delegate: 配额满 ⇒ ok:false capacity_full 点名持有者，不排队
     "失败结果点名当前持有者",
   );
   // 租约还是一份：没排队、没自旋、没多抢。
-  const stillOne = await delegate.execute({ action: "list" });
+  const stillOne = await delegate.executeTool("delegate", { action: "list" });
   assert.equal(stillOne.records.length, 1, "没有第二条名册记录");
 });
 
@@ -226,12 +226,12 @@ test("delegate: cancel 非本进程持有的 runId ⇒ not_owned，不谎称成�
   const delegate = createDelegateTool({ runChild: neverSettles, rosterDir: dir });
   // 另一个实例（模拟另一进程）持有的 runId：
   const other = createDelegateTool({ runChild: neverSettles, rosterDir: otherDir });
-  const foreign = await other.execute({ action: "run", task: "foreign", background: true });
-  const res = await delegate.execute({ action: "cancel", runId: foreign.runId });
+  const foreign = await other.executeTool("delegate", { action: "run", task: "foreign", background: true });
+  const res = await delegate.executeTool("delegate", { action: "cancel", runId: foreign.runId });
   assert.deepEqual(res, { ok: false, reason: "not_owned", runId: foreign.runId });
   // 纯属捏造的 runId 同样 not_owned：
   assert.deepEqual(
-    await delegate.execute({ action: "cancel", runId: "sub-made-up" }),
+    await delegate.executeTool("delegate", { action: "cancel", runId: "sub-made-up" }),
     { ok: false, reason: "not_owned", runId: "sub-made-up" },
   );
 });
@@ -241,19 +241,19 @@ test("delegate: cancel 非本进程持有的 runId ⇒ not_owned，不谎称成�
 test("delegate: schema 不存在 parentRunId 键；动作封闭六值（#626 C1 加 tail）", async () => {
   const dir = await makeTmp("delegate-617-");
   const delegate = createDelegateTool({ runChild: runChildNestedLoop, rosterDir: dir });
-  const properties = delegate.definition.inputSchema.properties;
+  const properties = delegate.definitions[0].inputSchema.properties;
   assert.ok(!("parentRunId" in properties), "schema 里没有 parentRunId（父身份不可由模型填）");
-  assert.ok(!JSON.stringify(delegate.definition).includes("parentRunId"), "description 里也不出现该键名");
-  assert.deepEqual(delegate.definition.inputSchema.properties.action.enum,
+  assert.ok(!JSON.stringify(delegate.definitions[0]).includes("parentRunId"), "description 里也不出现该键名");
+  assert.deepEqual(delegate.definitions[0].inputSchema.properties.action.enum,
     ["run", "status", "result", "list", "cancel", "tail"]);
-  const unknown = await delegate.execute({ action: "pause" });
+  const unknown = await delegate.executeTool("delegate", { action: "pause" });
   assert.deepEqual(unknown, { ok: false, reason: "unknown_action", action: "pause" });
 });
 
 test("delegate: 前台 run 等完返回子 text；runChild 抛错 ⇒ 名册 failed 且如实报 error", async () => {
   const dir = await makeTmp("delegate-617-");
   const okTool = createDelegateTool({ runChild: runChildNestedLoop, rosterDir: dir });
-  const ok = await okTool.execute({ action: "run", task: "sync-child", background: false });
+  const ok = await okTool.executeTool("delegate", { action: "run", task: "sync-child", background: false });
   assert.equal(ok.ok, true);
   assert.equal(ok.text, "child-text:sync-child", "前台把子 run 的 text 作为工具结果返回");
   assert.equal(ok.state, "completed");
@@ -263,7 +263,7 @@ test("delegate: 前台 run 等完返回子 text；runChild 抛错 ⇒ 名册 fai
     runChild: async () => { throw new Error("child exploded"); },
     rosterDir: dir,
   });
-  const bad = await failing.execute({ action: "run", task: "boom", background: false });
+  const bad = await failing.executeTool("delegate", { action: "run", task: "boom", background: false });
   assert.equal(bad.ok, false);
   assert.equal(bad.state, "failed");
   assert.match(bad.error, /child exploded/u);
@@ -292,11 +292,11 @@ test("delegate: 经 runToolLoop 的结构化 executeTool 桥接（context.runId 
       },
       ...DONE,
     ]),
-    tools: [delegate.definition],
+    tools: [delegate.definitions[0]],
     executeTool: async ({ id, name, input, context, signal }) => {
       assert.equal(id, "d9");
       assert.ok(signal instanceof AbortSignal, "引擎把 toolSignal 递进来");
-      return name === "delegate" ? delegate.execute(input, context) : "ok";
+      return name === "delegate" ? delegate.executeTool("delegate", input, context) : "ok";
     },
     maxRounds: 4,
     completion: false,
@@ -304,7 +304,7 @@ test("delegate: 经 runToolLoop 的结构化 executeTool 桥接（context.runId 
     seed: "go",
   });
   assert.equal(engineResult.termination?.reason, "end_turn");
-  const records = (await delegate.execute({ action: "list" })).records;
+  const records = (await delegate.executeTool("delegate", { action: "list" })).records;
   assert.equal(records.length, 1);
   assert.equal(records[0].parentRunId, "parent-engine-bridge");
 });

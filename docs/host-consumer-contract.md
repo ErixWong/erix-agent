@@ -5902,7 +5902,7 @@ The surface is six functions:
 - `loadSkill(dir)` / `loadAllSkills(options)` — validate one skill directory /
   everything that was discovered;
 - `buildSkillTools({ home, cwd, skillsDir, bundledDir, excludeSkillIds, builtinNames })`
-  — the assembled `{ tools, executeTool, errors }` triple, `errors` also carrying
+  — the assembled `{ definitions, executeTool, errors }` triple, `errors` also carrying
   everything that got skipped;
 - `warnBuiltinToolConflicts(errors, { warn })` — the CLI's one-line notice for
   same-name collisions.
@@ -5947,6 +5947,21 @@ and nothing throws. Skill modules are imported **in process, with the host's
 privileges** — the library adds no sandbox (ADR-008, and ADR-009 keeps the cage
 on the host side), so `excludeSkillIds` and `builtinNames` are policy inputs, not
 a security boundary.
+
+Since **0.35.0** the field carrying the schema list is named `definitions` (it was
+`tools` before) so that `buildSkillTools` returns the one **tool part** shape every
+factory produces — `{ definitions, executeTool(name, input, context) }`, positional
+arguments. A host can hand this part straight to `assembleToolSurface({ parts })` (the
+single assembly point, exported from `erix-agent/tools` and re-exported from `bin/tools.js`)
+together with any other part; that assembler dedups by name (first writer wins) and builds
+`executeTool` off `createToolRegistry`, so validation and the `Unknown tool:` text behave
+identically across the whole surface. A part whose `executeTool` is missing or not a function
+contributes no definitions at all (one `errors` entry for the whole part), and a definition whose
+`name` is not a non-empty string is skipped with an entry of its own — nothing enters the surface
+that cannot execute. The library surface returns the `Unknown tool:` text; the CLI and REPL wrap it
+with `createCliExecuteTool(surface)` (`bin/tools.js`) to keep their own long-standing behavior of
+**throwing** `未知工具：${name}`, and both report `errors` entries as warnings on stderr instead of
+throwing on them.
 
 `skillsLoaderContract(label, { discoverSkills, loadSkill, buildSkillTools })` in
 `erix-agent/contract-tests` asserts the parameterised bundled root, the

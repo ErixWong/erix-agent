@@ -92,7 +92,7 @@ test("端到端：wrapExecuteTool 的 `← delegate: …` 回显行里看得见�
     delegate: true,
     delegateTool: {
       // 桩执行器：本文件只验回显，子 run 由 test/cli-delegate-617.test.js 与库侧测试真跑。
-      execute: async (input, context) => {
+      executeTool: async (name, input, context) => {
         calls.push(input);
         seenContext = context;
         return {

@@ -299,7 +299,7 @@ test("buildSkillTools reports conflicts with built-in tools", async () => {
       skillsDir: skillsDirectory,
       builtinNames: ["readFile", "edit", "tree"],
     });
-    assert.deepEqual(result.tools, []);
+    assert.deepEqual(result.definitions, []);
     assert.equal(result.errors.length, 1);
     assert.match(result.errors[0].error, /工具名冲突：readFile/);
   });
@@ -390,7 +390,7 @@ test("buildSkillTools excludes only notes when requested", async () => {
       skillsDir: skillsDirectory,
       excludeSkillIds: ["notes"],
     });
-    assert.deepEqual(result.tools.map((tool) => tool.name), ["other_tool"]);
+    assert.deepEqual(result.definitions.map((tool) => tool.name), ["other_tool"]);
     assert.equal(await result.executeTool("other_tool", {}), "other");
     assert.equal(await result.executeTool("note_take", {}), "Unknown tool: note_take");
   });
@@ -527,7 +527,7 @@ test("CLI 层的校验失败形状与 ToolSchema 形态不变（issue #197 硬�
     `);
 
     const built = await cliSkills.buildSkillTools({ home: cwd, cwd, bundledDir: null });
-    assert.deepEqual(built.tools.map((tool) => tool.name), ["cli_echo"]);
+    assert.deepEqual(built.definitions.map((tool) => tool.name), ["cli_echo"]);
     assert.equal(built.errors.length, 1);
     assert.deepEqual(Object.keys(built.errors[0]).sort(), ["dir", "error", "skillId"]);
     assert.equal(built.errors[0].dir, badDirectory);

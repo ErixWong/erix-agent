@@ -1,4 +1,6 @@
 export { createToolRegistry } from "./registry.js";
+// issue #1060（M2）：唯一的工具面装配器。导出供库内与宿主（经 bin/tools.js re-export）复用。
+export { assembleToolSurface } from "./surface.js";
 // 文件工具规范实现（issue #184）：**只从 `erix-agent/tools` 子路径导出**，不在包根
 // （ADR-005 第二层：「不属于主导出」；实测 `src/index.js` 不转出 `createFileTools`），CLI 反过来 import 它。
 export {

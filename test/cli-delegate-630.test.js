@@ -117,7 +117,7 @@ test("真装配（#630 A）：后台子 run 完成后 result 带回子的终稿�
     childToolOutput: () => {},
   });
 
-  const ran = await delegation.execute({ action: "run", task: "回答 pong", background: true }, { runId: "parent-630a" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "回答 pong", background: true }, { runId: "parent-630a" });
   assert.equal(ran.ok, true, `后台派生应立刻返回：${JSON.stringify(ran)}`);
   assert.equal(ran.background, true);
   // issue #630 S2（D）：`running` 在调 `runChild` 之前就写进名册了，所以立刻返回的是 `running`
@@ -125,7 +125,7 @@ test("真装配（#630 A）：后台子 run 完成后 result 带回子的终稿�
   assert.equal(ran.state, "running", "后台分支立刻返回 running（`queued → running` 已经落盘），终态由名册异步写");
 
   const result = await waitFor(async () => {
-    const r = await delegation.execute({ action: "result", runId: ran.runId }, { runId: "parent-630a" });
+    const r = await delegation.executeTool("delegate", { action: "result", runId: ran.runId }, { runId: "parent-630a" });
     return r.ok === true ? r : null;
   });
   assert.equal(result.state, "completed", `子 run 应正常收尾：${JSON.stringify(result)}`);
@@ -143,7 +143,7 @@ test("真装配（#630 A）：后台子 run 完成后 result 带回子的终稿�
   assert.equal("resultTruncated" in record, false, "未截断 ⇒ 名册里没有 resultTruncated 这个键");
   assert.equal("errorMessage" in record, false, "正常结束 ⇒ 名册里没有 errorMessage 这个键");
   // status 返回整条记录，所以自然也能看到终稿（期望行为，不是副作用）。
-  const status = await delegation.execute({ action: "status", runId: ran.runId }, { runId: "parent-630a" });
+  const status = await delegation.executeTool("delegate", { action: "status", runId: ran.runId }, { runId: "parent-630a" });
   assert.equal(status.record.resultText, childText);
 });
 
@@ -167,9 +167,9 @@ test("真装配（#630 A）：长终稿截到 4000 字符并带 truncated:true",
     childToolOutput: () => {},
   });
 
-  const ran = await delegation.execute({ action: "run", task: "写长报告", background: true }, { runId: "parent-630at" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "写长报告", background: true }, { runId: "parent-630at" });
   const result = await waitFor(async () => {
-    const r = await delegation.execute({ action: "result", runId: ran.runId }, { runId: "parent-630at" });
+    const r = await delegation.executeTool("delegate", { action: "result", runId: ran.runId }, { runId: "parent-630at" });
     return r.ok === true ? r : null;
   });
   assert.equal(result.state, "completed");
@@ -197,10 +197,10 @@ test("真装配（#630 A）：子 run 抛错时 result 带回 error 且 state=fa
     childToolOutput: () => {},
   });
 
-  const ran = await delegation.execute({ action: "run", task: "注定失败", background: true }, { runId: "parent-630ae" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "注定失败", background: true }, { runId: "parent-630ae" });
   assert.equal(ran.ok, true, "后台派生本身成功（失败是子的结局，不是父的异常）");
   const result = await waitFor(async () => {
-    const r = await delegation.execute({ action: "result", runId: ran.runId }, { runId: "parent-630ae" });
+    const r = await delegation.executeTool("delegate", { action: "result", runId: ran.runId }, { runId: "parent-630ae" });
     return r.ok === true ? r : null;
   });
   assert.equal(result.state, "failed", `子抛错 ⇒ 名册 failed：${JSON.stringify(result)}`);
@@ -244,7 +244,7 @@ test("真装配（#630 B）：模型不给 cwd ⇒ 名册记父 cwd 的绝对路
     childToolOutput: () => {},
   });
 
-  const ran = await delegation.execute({ action: "run", task: "写一个相对路径文件" }, { runId: "parent-630b" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "写一个相对路径文件" }, { runId: "parent-630b" });
   assert.equal(ran.ok, true, `前台派生应成功：${JSON.stringify(ran)}`);
 
   const record = readRecord(delegationDir, ran.runId);
@@ -283,7 +283,7 @@ test("真装配（#630 B）：模型给相对 cwd ⇒ 名册是解析后的绝�
     childToolOutput: () => {},
   });
 
-  const ran = await delegation.execute({ action: "run", task: "在相对目录里跑", cwd: requested }, { runId: "parent-630br" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "在相对目录里跑", cwd: requested }, { runId: "parent-630br" });
   assert.equal(ran.ok, true, `前台派生应成功：${JSON.stringify(ran)}`);
 
   const record = readRecord(delegationDir, ran.runId);
@@ -310,7 +310,7 @@ test("库面（#630 B）：cwdFor 的返回值既写名册又交给 runChild；�
     },
   });
 
-  const ran = await tool.execute({ action: "run", task: "t" }, { runId: "parent-630bl" });
+  const ran = await tool.executeTool("delegate", { action: "run", task: "t" }, { runId: "parent-630bl" });
   assert.equal(ran.ok, true, JSON.stringify(ran));
   const record = readRecord(rosterDir, ran.runId);
   assert.equal(record.cwd, join(root, "resolved-by-host"), "名册记的必须是 cwdFor 的返回值");
@@ -325,7 +325,7 @@ test("库面（#630 B）：cwdFor 的返回值既写名册又交给 runChild；�
       runChild: async () => ({ text: "never", termination: "end_turn" }),
     });
     await assert.rejects(
-      () => badTool.execute({ action: "run", task: "t" }, { runId: "parent-630bad" }),
+      () => badTool.executeTool("delegate", { action: "run", task: "t" }, { runId: "parent-630bad" }),
       (error) => {
         assert.equal(error instanceof TypeError, true, `必须是 TypeError：${error}`);
         assert.match(error.message, /cwdFor/u);
@@ -357,7 +357,7 @@ test("真装配（#630 C）：父 allowlist 只含 readFile ⇒ 子工具面 ⊆
     toolAllowlist: "readFile",
   });
 
-  const ran = await delegation.execute({ action: "run", task: "只读任务" }, { runId: "parent-630c" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "只读任务" }, { runId: "parent-630c" });
   assert.equal(ran.ok, true, `前台派生应成功：${JSON.stringify(ran)}`);
 
   const childRequest = provider.requests.find((r) => r.role === "child");
@@ -400,7 +400,7 @@ test("真装配（#630 C）：allowlist 缺省 ⇒ 父子都全量（子仍有 e
     childToolOutput: () => {},
   });
 
-  const ran = await delegation.execute({ action: "run", task: "全量任务" }, { runId: "parent-630cd" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "全量任务" }, { runId: "parent-630cd" });
   assert.equal(ran.ok, true, JSON.stringify(ran));
   const childRequest = provider.requests.find((r) => r.role === "child");
   assert.ok(childRequest.toolNames.includes("exec"), "allowlist 缺省时子工具面照旧是全量");

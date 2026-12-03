@@ -72,20 +72,20 @@ test("真装配（#630 S2 D-1）：A 派发后 B 调 status ⇒ 记录仍是 run
   const a = createDelegateTool({ runChild: neverSettles, rosterDir, isProcessAlive });
   const b = createDelegateTool({ runChild: neverSettles, rosterDir, isProcessAlive });
 
-  const started = await a.execute({ action: "run", task: "后台跑着", background: true }, { runId: "parent-a" });
+  const started = await a.executeTool("delegate", { action: "run", task: "后台跑着", background: true }, { runId: "parent-a" });
   assert.equal(started.ok, true, JSON.stringify(started));
   assert.equal(started.state, "running", "D-1 前置：派发后名册就是 running（D-4 的另一半）");
   const before = rawRecord(rosterDir, started.runId);
 
   // B 只调一次 status —— 这正是真机缺陷的触发动作（缺陷：返回 interrupted，并把 A 的记录改写掉）。
-  const status = await b.execute({ action: "status", runId: started.runId }, { runId: "parent-b" });
+  const status = await b.executeTool("delegate", { action: "status", runId: started.runId }, { runId: "parent-b" });
   assert.equal(status.ok, true, JSON.stringify(status));
   assert.equal(status.record.state, "running", "别的进程养着的活子不许被本进程判死");
   assert.equal(status.record.endedAt, undefined, "没有结束，就不许有 endedAt");
   assert.equal(rawRecord(rosterDir, started.runId), before, "盘上记录必须逐字节未被改写（D 的核心判据）");
 
   // B 的 list：这条进 foreignOwned（点名让宿主看见），interrupted / unverified 都是空。
-  const listed = await b.execute({ action: "list" }, { runId: "parent-b" });
+  const listed = await b.executeTool("delegate", { action: "list" }, { runId: "parent-b" });
   assert.deepEqual(listed.interrupted, [], "活着的记录不许进 interrupted");
   assert.deepEqual(listed.unverified, [], "有谓词、且谓词说活 ⇒ 不是 unverified");
   assert.deepEqual(listed.foreignOwned.map((entry) => entry.runId), [started.runId]);
@@ -93,9 +93,9 @@ test("真装配（#630 S2 D-1）：A 派发后 B 调 status ⇒ 记录仍是 run
   assert.match(listed.foreignOwned[0].reason, /另一宿主/u);
 
   // A 自己的 status 也不许自我误伤（ownedRunIds 那一支）。
-  const own = await a.execute({ action: "status", runId: started.runId }, { runId: "parent-a" });
+  const own = await a.executeTool("delegate", { action: "status", runId: started.runId }, { runId: "parent-a" });
   assert.equal(own.record.state, "running");
-  await a.execute({ action: "cancel", runId: started.runId });
+  await a.executeTool("delegate", { action: "cancel", runId: started.runId });
 });
 
 // ── D-2：谓词说「死」⇒ interrupted，endedAt == 原 updatedAt ───────────────────────────
@@ -108,13 +108,13 @@ test("真装配（#630 S2 D-2）：谓词说死（真退出的 pid）⇒ interru
   const written = writeRecord(rosterDir, { runId, state: "running", updatedAt: 1_700_000_000_000, pid: deadPid });
   const a = createDelegateTool({ runChild: neverSettles, rosterDir, isProcessAlive });
 
-  const status = await a.execute({ action: "status", runId });
+  const status = await a.executeTool("delegate", { action: "status", runId });
   assert.equal(status.ok, true, JSON.stringify(status));
   assert.equal(status.record.state, "interrupted", "谓词说死 ⇒ 照旧判 interrupted（既有正确语义）");
   assert.equal(status.record.endedAt, written.updatedAt, "endedAt 取**原记录的 updatedAt**，不是 now");
   assert.ok(status.record.updatedAt > written.updatedAt, "updatedAt 照常前移到重算时刻");
 
-  const listed = await a.execute({ action: "list" });
+  const listed = await a.executeTool("delegate", { action: "list" });
   // 幂等：上面那次 `status` 已经把它改成终态，所以再重算一次不会再产生新的 `interrupted`。
   assert.deepEqual(listed.interrupted, [], "终态记录不再参与重算（幂等）");
   assert.equal(listed.records.find((record) => record.runId === runId).state, "interrupted");
@@ -134,7 +134,7 @@ test("真装配（#630 S2 D-3）：没有谓词 ⇒ 带 pid 的活态记录不�
 
   // 不传 `isProcessAlive`：这就是「宿主没接谓词」的形状。
   const a = createDelegateTool({ runChild: neverSettles, rosterDir });
-  const listed = await a.execute({ action: "list" });
+  const listed = await a.executeTool("delegate", { action: "list" });
 
   assert.deepEqual(listed.interrupted, [], "没有谓词就没有陈旧清理：宁可留脏记录，也不许谎报别人家的活子是死的");
   assert.deepEqual(listed.foreignOwned, []);
@@ -162,7 +162,7 @@ test("库面（#630 S2 D-3）：谓词自己抛错 ⇒ 同样按「无法证明�
     rosterDir,
     isProcessAlive: () => { throw new Error("谓词坏了 630"); },
   });
-  const listed = await a.execute({ action: "list" });
+  const listed = await a.executeTool("delegate", { action: "list" });
   assert.deepEqual(listed.interrupted, [], "谓词抛错不是判死的理由");
   assert.equal(listed.unverified.length, 1);
   assert.match(listed.unverified[0].reason, /谓词坏了 630/u, "点名谓词的错误");
@@ -188,7 +188,7 @@ test("真装配（#630 S2 D-4）：runChild 被调用的那一刻名册已经是
     },
   });
 
-  const started = await a.execute({ action: "run", task: "卡住不回", background: true }, { runId: "parent-d4" });
+  const started = await a.executeTool("delegate", { action: "run", task: "卡住不回", background: true }, { runId: "parent-d4" });
   assert.equal(started.ok, true, JSON.stringify(started));
   assert.equal(stateAtChildStart, "running", "调 runChild 之前就必须把 queued 改成 running（七状态里 running 以前从未被写入）");
   assert.ok(
@@ -196,10 +196,10 @@ test("真装配（#630 S2 D-4）：runChild 被调用的那一刻名册已经是
     `updatedAt 必须前移（createdAt ${createdAtAtChildStart} / running ${updatedAtAtChildStart}）`,
   );
   // 子 run 起来之后 status 看到的就是 running（不是 queued）。
-  const status = await a.execute({ action: "status", runId: started.runId });
+  const status = await a.executeTool("delegate", { action: "status", runId: started.runId });
   assert.equal(status.record.state, "running");
   assert.equal(status.record.createdAt, createdAtAtChildStart, "queued 那一次写的 createdAt 必须保留");
-  await a.execute({ action: "cancel", runId: started.runId });
+  await a.executeTool("delegate", { action: "cancel", runId: started.runId });
 });
 
 // ── D-5：result 对卡在活态的死记录会先重算 ────────────────────────────────────────────
@@ -215,7 +215,7 @@ test("真装配（#630 S2 D-5）：result 先重算 ⇒ 卡在活态的死记录
   });
   const a = createDelegateTool({ runChild: neverSettles, rosterDir, isProcessAlive });
 
-  const result = await a.execute({ action: "result", runId: "sub-stuck-630" });
+  const result = await a.executeTool("delegate", { action: "result", runId: "sub-stuck-630" });
   assert.equal(result.ok, true, `死记录必须被重算成终态：${JSON.stringify(result)}`);
   assert.equal(result.state, "interrupted", "重算后的终态是 interrupted");
   assert.equal(result.endedAt, 1_700_000_000_000, "endedAt 仍是原 updatedAt（不是 now）");
@@ -225,15 +225,15 @@ test("真装配（#630 S2 D-5 反向证）：真正活着的子，result 仍答 
   const rosterDir = await makeTmp("erix-delegation-630-d5-live-");
   const a = createDelegateTool({ runChild: neverSettles, rosterDir, isProcessAlive });
   const b = createDelegateTool({ runChild: neverSettles, rosterDir, isProcessAlive });
-  const started = await a.execute({ action: "run", task: "真的在跑", background: true }, { runId: "parent-live" });
+  const started = await a.executeTool("delegate", { action: "run", task: "真的在跑", background: true }, { runId: "parent-live" });
 
-  const early = await b.execute({ action: "result", runId: started.runId }, { runId: "parent-b" });
+  const early = await b.executeTool("delegate", { action: "result", runId: started.runId }, { runId: "parent-b" });
   assert.deepEqual(
     early,
     { ok: false, reason: "still_running", runId: started.runId, state: "running" },
     "重算之后仍然是活态 ⇒ 照旧 still_running（先重算不等于一律判死）",
   );
-  await a.execute({ action: "cancel", runId: started.runId });
+  await a.executeTool("delegate", { action: "cancel", runId: started.runId });
 });
 
 // ── F：父的显式压缩预算下传给子（issue #682 改成合法整数的正面断言） ─────────────────────
@@ -284,7 +284,7 @@ test("真装配（#682 判据）：父的显式 compactBudget 以合法整数下
   assert.equal(child.budgetSource, "flag", "来源必须是旗标（--compact-budget）");
 
   // ② 落盘的名册记录同样带来源（issue #682 的「子 run 记录里带上预算来源」）。
-  const ran = await delegation.execute({ action: "run", task: "随便干点什么" }, { runId: "parent-682-flag" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "随便干点什么" }, { runId: "parent-682-flag" });
   assert.equal(ran.ok, true, JSON.stringify(ran));
   const record = readRecord(join(root, "delegation"), ran.runId);
   assert.equal(record.budgetSource, "flag", "名册记录必须带预算来源");
@@ -305,7 +305,7 @@ test("真装配（#682 判据）：没有旗标时预算来自配置叶子，值
   assert.equal(child.budgetTokens, 2222, "配置叶子的值必须原样到子 run");
   assert.equal(child.budgetSource, "config", "来源必须是配置叶子");
 
-  const ran = await delegation.execute({ action: "run", task: "随便干点什么" }, { runId: "parent-682-config" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "随便干点什么" }, { runId: "parent-682-config" });
   assert.equal(ran.ok, true, JSON.stringify(ran));
   assert.equal(readRecord(join(root, "delegation"), ran.runId).budgetSource, "config");
 });
@@ -350,7 +350,7 @@ test("输入校验（原 #630 S2 F 探针，归位）：非整数预算由子引
     compactBudget: 1234.5,
   });
 
-  const ran = await delegation.execute({ action: "run", task: "随便干点什么" }, { runId: "parent-630f" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "随便干点什么" }, { runId: "parent-630f" });
   assert.equal(ran.ok, false, `非整数预算必须让子引擎当场拒：${JSON.stringify(ran)}`);
   assert.equal(ran.state, "failed");
   assert.match(
@@ -365,7 +365,7 @@ test("真装配（#630 S2 F 反向证）：不给 compactBudget ⇒ 子侧行为
   const delegation = delegationFor(root, {
     config: { model: "fake-model", maxOutputTokens: 1000 },
   });
-  const ran = await delegation.execute({ action: "run", task: "随便干点什么" }, { runId: "parent-630fn" });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "随便干点什么" }, { runId: "parent-630fn" });
   assert.equal(ran.ok, true, `没给预算 ⇒ 子照旧跑得起来（undefined 分支不许变）：${JSON.stringify(ran)}`);
   assert.equal(ran.state, "completed");
 });
@@ -381,7 +381,7 @@ test("真装配（#630 S2 G）：state / updatedAt 形状不对 ⇒ 点名 corru
   writeRecord(rosterDir, { runId: "good", state: "running", updatedAt: 1_700_000_000_000, pid: process.pid });
 
   const a = createDelegateTool({ runChild: neverSettles, rosterDir, isProcessAlive });
-  const listed = await a.execute({ action: "list" });
+  const listed = await a.executeTool("delegate", { action: "list" });
 
   assert.deepEqual(listed.records.map((record) => record.runId), ["good"], "坏记录不得混进正常记录");
   assert.deepEqual(

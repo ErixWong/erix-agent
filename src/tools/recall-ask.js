@@ -259,14 +259,18 @@ export function createRecallAskTool(options = {}) {
   }
 
   /**
-   * @param {any} request 引擎传入的工具调用：`{name, input, context, signal}`；也接受裸 input。
+   * @param {any} firstArg 引擎传入的工具调用：`{name, input, context, signal}`；位置形态 `(name, input, context)`（issue #1060，装配器用）；也接受裸 input。
    * @returns {Promise<string>}
    */
-  async function executeTool(request) {
-    const isStructured = request !== null && typeof request === "object" && !Array.isArray(request)
-      && typeof request.name === "string";
-    const input = isStructured ? request.input : request;
-    const context = isStructured ? request.context : undefined;
+  async function executeTool(firstArg, positionalInput, positionalContext) {
+    const isStructured = firstArg !== null && typeof firstArg === "object" && !Array.isArray(firstArg)
+      && typeof firstArg.name === "string";
+    if (typeof firstArg === "string") {
+      // 位置形态 executeTool(name, input, context)：首参是工具名字符串，input/context 在后两位。
+      return recallAsk(positionalInput ?? {}, positionalContext ?? {});
+    }
+    const input = isStructured ? firstArg.input : firstArg;
+    const context = isStructured ? firstArg.context : undefined;
     return recallAsk(input ?? {}, context ?? {});
   }
 

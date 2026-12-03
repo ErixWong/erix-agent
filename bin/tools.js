@@ -25,6 +25,10 @@ import {
 import { createFileTools, FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION, defaultSqliteAvailable, truncateDisplayText } from "../src/tools/file-tools.js";
 // 派生工具的 definition 归库（issue #617 P1b）：CLI 不手抄 schema，只做「装不装」的开关与执行器注入。
 import { DELEGATE_DEFINITION } from "../src/tools/delegation/tool.js";
+// issue #1060（M2）：唯一的工具面装配器。host 形态（examples/pi-extension）只 import bin/tools.js，
+// 故在此 re-export，让它不碰 src/ 也能拿到装配点。同时本文件自己也要用它装配 `createCliTools`（M3）。
+import { assembleToolSurface } from "../src/tools/surface.js";
+export { assembleToolSurface } from "../src/tools/surface.js";
 
 // todo 四件套的名字（issue #69：--no-todo / ERIX_NO_TODO=1 时整体不注册）。
 // 住在 `schemas` 之前：注册面单一来源 `cliToolDefinitions` 与提示词装配都要用它，而后者在
@@ -1069,6 +1073,44 @@ function normalizeCommand(command) {
   return String(command).replaceAll(/\r\n?/gu, "\n").trim();
 }
 
+/**
+ * CLI / REPL 的「未知工具」口径：**抛** `未知工具：${name}`（issue #1060 M3 评审 F2）。
+ *
+ * 库面的 `assembleToolSurface` 把 `executeTool` 建在 `createToolRegistry` 上，未注册名字是**返回**
+ * `Unknown tool: ${name}`（不抛）；但 CLI 与 REPL 自旧手拼时代起就是**抛**——提示词、错误回显与
+ * `bin/tools.test` 一类断言都按「抛」写。装配收敛到一处后，这条口径不能默默变，于是包住装配面
+ * 的这层实现只保留一份：`createCliTools` 自己用它（外加 CLI 特有的 lastToolMetadata 记账），
+ * `bin/cli.js` 与 `bin/repl.js` 拿整张 surface 时也用它。
+ *
+ * @param {{ executors?: Record<string, Function> }} surface `assembleToolSurface` 的返回（只读 `executors`）
+ * @param {(name: string) => void} [options.onExecute] 每次真实执行**前**回调（`createCliTools` 用它记 `lastToolMetadata`）
+ * @returns {(name: string, input: object, context?: object) => Promise<unknown>}
+ */
+export function createCliExecuteTool(surface, { onExecute } = {}) {
+  return async function executeTool(name, input, context) {
+    // `Object.hasOwn` 而不是直接取值：`executors` 是普通对象，`toString` / `constructor`
+    // 这类名字会命中原型链上的函数，当成工具执行（issue #1060 评审第 4 轮）。
+    const executors = surface?.executors ?? {};
+    if (!Object.hasOwn(executors, name) || typeof executors[name] !== "function") {
+      throw new Error(`未知工具：${name}`);
+    }
+    if (typeof onExecute === "function") onExecute(name);
+    // 走装配面（= `createToolRegistry`）而不是直接调 executor：必填/类型校验与库面同一条口径，
+    // 否则 skill / notes 这类 registry 支撑的工具会丢校验（issue #1060 评审第 4 轮）。
+    return surface.executeTool(name, input, context);
+  };
+}
+
+/**
+ * 装配留痕（重名 / part 缺 `executeTool` / 非法 `name`）的人读文案——`assembleToolSurface` 只记
+ * `errors` 不抛，宿主（CLI / REPL）自己逐条告警；文案只在这里一份，两条边不各自漂（issue #1060 N3）。
+ * @param {{ name?: string, error?: string }} issue
+ * @returns {string}
+ */
+export function formatToolSurfaceError({ name, error } = {}) {
+  return `警告：工具装配：${name ?? "(part)"}：${error ?? "未说明"}`;
+}
+
 
 /**
  * @param {object} [options]
@@ -1077,9 +1119,10 @@ function normalizeCommand(command) {
  * @param {boolean} [options.delegate] issue #617 P2：是否注册 `delegate`（**默认 false**）。
  *   `true` 时必须同时注入 `delegateTool`——宿主（CLI）用库的 `createDelegateTool` 装配好
  *   `runChild` 再交进来；`bin/` 不自己拼 runChild，也不 import `child_process`。
- * @param {{execute: (input: object, context?: object) => Promise<object>}} [options.delegateTool]
- *   `createDelegateTool(...)` 返回的 `{ definition, execute }`（只取 `execute`：definition 归库，
- *   名字与 schema 从 `cliToolDefinitions` 来，不在两个地方各存一份）。
+ * @param {{executeTool: (name: string, input: object, context?: object) => Promise<object>}} [options.delegateTool]
+ *   `createDelegateTool(...)` 返回的工具 part（`{ definitions, executeTool }`，issue #1060：只取
+ *   `executeTool(name, input, context)` 的位置形态：definition 归库，名字与 schema 从 `cliToolDefinitions` 来，
+ *   不在两个地方各存一份）。
  * @param {number | null} [options.execCeilingMs] exec 天花板（issue #433 T0）：装配处按 idle 算出的
  *   `execCeilingMsForIdle(...)`；`null`/未传 = 不钳（`getCommandTimeoutMs` 的默认行为）。
  */
@@ -1096,7 +1139,7 @@ export function createCliTools({
   // 开关与实现必须同侧：一面有工具名、一面没执行器（或反过来）都是「提示词跟注册面各说各话」，
   // 那是装配期错误，宁可当场抛也不要在模型视野里静默少一个工具（issue #312(b) 的同一口径）。
   if (delegateEnabled && (delegateTool === null || typeof delegateTool !== "object"
-    || typeof delegateTool.execute !== "function")) {
+    || typeof delegateTool.executeTool !== "function")) {
     throw new TypeError(
       "createCliTools({ delegate: true }) 必须注入 delegateTool（宿主先用 createDelegateTool 装配 runChild）",
     );
@@ -1189,43 +1232,56 @@ export function createCliTools({
     return `已清空全部任务（共 ${before} 条）`;
   }
 
-  const executors = {
+  // issue #1060（M3）：装配点唯一。文件工具 part（createFileTools 本身就是合法 part：
+  // `{definitions, executeTool(name,input,context)}`）+ 自有 exec/todo_*/（可选 delegate）part，
+  // 一次 `assembleToolSurface`。对外 executeTool 仍在本函数里包一层：口径见 `createCliExecuteTool`
+  // （未注册名**抛**），本处只接上 CLI 特有的 lastToolMetadata 记账。
+  const ownExecutors = {
     exec: (input, context) => executeExecCommand(input, root, execCeilingMs),
   };
-  // 文件工具名以库里的 definitions 为准，避免两处名单漂移。
-  for (const { name } of fileTools.definitions) {
-    executors[name] = (input, context) => fileTools.executors(name, input, context);
-  }
   // issue #69：--no-todo / ERIX_NO_TODO=1 时 todo 四工具不注册（schemas 同步过滤，见 return）。
   if (todoEnabled) {
-    executors.todo_add = todoAdd;
-    executors.todo_list = todoList;
-    executors.todo_done = todoDone;
-    executors.todo_clear = todoClear;
+    ownExecutors.todo_add = todoAdd;
+    ownExecutors.todo_list = todoList;
+    ownExecutors.todo_done = todoDone;
+    ownExecutors.todo_clear = todoClear;
   }
-  // issue #617 P2：派生工具的执行器由宿主注入（库不 fork / 不 spawn）；本文件只负责把它接进
-  // 统一的 `executeTool(name, input, context)` 面，于是 chat 的 combineTools 与 repl 的
-  // buildExecuteTool 都不需要为它加分支。
+  // issue #617 P2：派生工具的执行器由宿主注入（库不 fork / 不 spawn）；这里只把它接进自有 part，
+  // 于是 chat / repl 都不需要再为它加分支（装配点只剩这一处）。
   if (delegateEnabled) {
-    executors.delegate = (input, context) => delegateTool.execute(input, context);
+    ownExecutors.delegate = (input, context) => delegateTool.executeTool("delegate", input, context);
   }
+  // 自有 part 的 definitions：exec（恒有）+ todo_*（开关内）+ delegate（开关内）；文件工具与
+  // sqlite 由 fileTools part 自己带来，名单以库里的 definitions 为准，避免两处漂移。
+  const ownDefinitions = [
+    ...schemas.filter((schema) => schema.name === "exec"
+      || (todoEnabled && TODO_TOOL_NAMES.has(schema.name))),
+    ...(delegateEnabled ? [DELEGATE_DEFINITION] : []),
+  ];
+  const ownPart = {
+    definitions: ownDefinitions,
+    executeTool: async (name, input, context) => {
+      const executor = ownExecutors[name];
+      return typeof executor === "function" ? executor(input, context) : undefined;
+    },
+  };
+  // 文件工具与自有工具名字天然不相交 ⇒ 先到者赢规则不触发，errors 恒空。
+  const surface = assembleToolSurface({ parts: [fileTools, ownPart] });
 
-  async function executeTool(name, input, context) {
-    const executor = executors[name];
-    if (typeof executor !== "function") {
-      throw new Error(`未知工具：${name}`);
-    }
-    lastToolMetadata = { name };
-    // ADR-016：重跑值错配风险由提示语承担，引擎不做幂等分类/重跑检测/捕值。
-    // issue #184：以前这里连 context 都不传（signal 在 CLI 侧被丢的第二次），
-    // 库里的遍历/有界读就拿不到中止信号；`~` 展开也已随实现下库。
-    return executor(input, context);
-  }
+  // 「未知工具」抛口径与 lastToolMetadata 记账都在这一行接上（实现只有一份，见上方 createCliExecuteTool）。
+  const executeTool = createCliExecuteTool(surface, {
+    onExecute: (name) => { lastToolMetadata = { name }; },
+  });
 
   return {
     // issue #312(b) R2：名字清单走单一来源 `cliToolDefinitions`（与提示词同源）；实现与
     // executor 仍来自 `createFileTools`，这里的 structuredClone 保留（对外形状不得共享引用）。
     tools: cliToolDefinitions({ todo: todoEnabled, delegate: delegateEnabled })
+      .map((schema) => structuredClone(schema)),
+    // issue #1060（M3）：让 `createCliTools` 自己也是一个合法工具 part（`{definitions, executeTool}`），
+    // 于是 chat / repl 能把整张 CLI 面作为一个 part 交给 `assembleToolSurface`。`definitions` 与 `tools`
+    // 同源同形（同一份 structuredClone 清单），不新增第二份事实。
+    definitions: cliToolDefinitions({ todo: todoEnabled, delegate: delegateEnabled })
       .map((schema) => structuredClone(schema)),
     executeTool,
     getLastToolMetadata: () => lastToolMetadata,

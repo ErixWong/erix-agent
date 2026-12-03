@@ -74,8 +74,11 @@ import {
   resolveDelegationDir,
 } from "./delegation.js";
 import {
+  assembleToolSurface,
+  createCliExecuteTool,
   createCliTools,
   filterToolsByAllowlist,
+  formatToolSurfaceError,
   purgeInactiveNoteScopes,
   resolveExecCeiling,
   wrapExecuteTool,
@@ -471,22 +474,8 @@ function clearScreen(output) {
   }
 }
 
-function buildExecuteTool(cliTools, skillTools, mcpProxy, notesAssembler) {
-  const skillToolNames = new Set(skillTools.tools.map((tool) => tool.name));
-  const notesToolNames = new Set(notesAssembler?.definitions.map((tool) => tool.name) ?? []);
-  return async (name, input, context) => {
-    if (name === "mcp" && mcpProxy?.enabled) {
-      return mcpProxy.execute(input);
-    }
-    if (skillToolNames.has(name)) {
-      return skillTools.executeTool(name, input, context);
-    }
-    if (notesToolNames.has(name)) {
-      return notesAssembler.executors(name, input, context);
-    }
-    return cliTools.executeTool(name, input, context);
-  };
-}
+// issue #1060（M3）：原先此处的 dispatch 函数已删——repl 的工具执行分发改走 `assembleToolSurface`
+//（与 chat 同一个装配器）；「未知工具」的抛口径由 `createCliExecuteTool(surface)` 保留（见 runRepl）。
 
 /**
  * repl 侧「构造 idle 失败」的那一步——issue #440 评审必修 2 的**观测缝**。
@@ -654,13 +643,29 @@ export async function runRepl(argv, io = {}) {
   //（saveAndFinish）completeRun 后接着跑一次统一保留期清理（store.purge
   // 全量扫描），维护失败不影响主流程。
   const mcpProxy = createMcpProxyTool({ mcpConfigPath: options.configPath, cwd });
+  // issue #1060（M3）：repl 的工具执行分发改走唯一装配器（与 chat 同一处）。part 顺序 cli→skill→
+  // notes→mcp；mcp 仅 enabled 时作为一个 part。内联的工具清单（allTools / replPromptToolSurface /
+  // visibleTools）保持不变，只有 executeTool 改为 createCliExecuteTool(surface)（保留抛口径）。
+  const toolParts = [cliTools, skillTools];
+  if (notesAssembler !== undefined && notesAssembler !== null) toolParts.push(notesAssembler);
+  if (mcpProxy?.enabled) {
+    toolParts.push({
+      definitions: [mcpProxy.schema],
+      executeTool: async (name, input) => mcpProxy.execute(input),
+    });
+  }
+  const surface = assembleToolSurface({ parts: toolParts });
+  // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
+  for (const issue of surface.errors) {
+    writeLine(errorOutput, formatToolSurfaceError(issue));
+  }
   // --tools 白名单：启动时校验一次——未知名字 stderr 警告并忽略，过滤后为空 → usageError。
   // 之后每轮输入只按名字集合过滤可见工具，不重复警告。
   let toolsAllowlistNames;
   if (options.tools !== undefined) {
     const allTools = [
       ...cliTools.tools,
-      ...skillTools.tools,
+      ...skillTools.definitions,
       ...(notesAssembler?.definitions ?? []),
     ];
     if (mcpProxy?.enabled) allTools.push(mcpProxy.schema);
@@ -673,7 +678,9 @@ export async function runRepl(argv, io = {}) {
     }
   }
   const executeTool = wrapExecuteTool(
-    buildExecuteTool(cliTools, skillTools, mcpProxy, notesAssembler),
+    // issue #1060（M3 评审 F2）：CLI/REPL 的「未知工具」是**抛** `未知工具：${name}`（不是库面 registry 的
+    // 返回文案）——与 `createCliTools` 共用 `createCliExecuteTool` 同一份实现。
+    createCliExecuteTool(surface),
     {
       output: (line) => writeLine(output, line),
       getToolMetadata: cliTools.getLastToolMetadata,
@@ -713,7 +720,7 @@ export async function runRepl(argv, io = {}) {
   function replPromptToolSurface() {
     const all = [
       ...cliTools.tools,
-      ...skillTools.tools,
+      ...skillTools.definitions,
       ...(notesAssembler?.definitions ?? []),
     ];
     if (mcpProxy?.enabled) all.push(mcpProxy.schema);
@@ -809,11 +816,11 @@ export async function runRepl(argv, io = {}) {
       return;
     }
     if (command.command === "skills") {
-      if (skillTools.tools.length === 0) {
+      if (skillTools.definitions.length === 0) {
         writeLine(output, "当前未加载 skill 工具");
       } else {
         writeLine(output, "当前已加载 skill 工具：");
-        for (const tool of skillTools.tools) {
+        for (const tool of skillTools.definitions) {
           writeLine(output, `  - ${tool.name}`);
         }
       }
@@ -922,7 +929,7 @@ export async function runRepl(argv, io = {}) {
           : undefined,
         ({ content }) => buildCaptureStub({ content }, { noteTools: noteToolSurface(replPromptToolSurface()) }),
       );
-      const tools = [...cliTools.tools, ...skillTools.tools];
+      const tools = [...cliTools.tools, ...skillTools.definitions];
       if (mcpProxy?.enabled) {
         tools.push(mcpProxy.schema);
       }

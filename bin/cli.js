@@ -71,8 +71,11 @@ import {
   warnBuiltinToolConflicts,
 } from "./skills.js";
 import {
+  assembleToolSurface,
+  createCliExecuteTool,
   createCliTools,
   filterToolsByAllowlist,
+  formatToolSurfaceError,
   purgeInactiveNoteScopes,
   resolveExecCeiling,
   wrapExecuteTool,
@@ -760,33 +763,8 @@ function parseMcpArgs(args) {
   return options;
 }
 
-function combineTools(cliTools, skillTools, mcpProxy, notesAssembler) {
-  const tools = [
-    ...cliTools.tools,
-    ...skillTools.tools,
-    ...(notesAssembler?.definitions ?? []),
-  ];
-  if (mcpProxy?.enabled) {
-    tools.push(mcpProxy.schema);
-  }
-  const skillToolNames = new Set(skillTools.tools.map((tool) => tool.name));
-  const notesToolNames = new Set(notesAssembler?.definitions.map((tool) => tool.name) ?? []);
-  return {
-    tools,
-    executeTool: async (name, input, context) => {
-      if (name === "mcp" && mcpProxy?.enabled) {
-        return mcpProxy.execute(input);
-      }
-      if (skillToolNames.has(name)) {
-        return skillTools.executeTool(name, input, context);
-      }
-      if (notesToolNames.has(name)) {
-        return notesAssembler.executors(name, input, context);
-      }
-      return cliTools.executeTool(name, input, context);
-    },
-  };
-}
+// issue #1060（M3）：原先此处的手拼工具面函数已删——工具面装配只剩 `assembleToolSurface` 一处（见调用点）。
+// mcp 的 `{schema, execute}` 在调用点包成一个 part：`{definitions:[schema], executeTool:(n,i)=>mcpProxy.execute(i)}`。
 
 function skillDirectoryLabels(skillsDir) {
   if (skillsDir !== undefined) {
@@ -1292,7 +1270,29 @@ async function runChatWithNotes({
     });
   };
   const mcpProxy = createMcpProxyTool({ mcpConfigPath: configPath, cwd });
-  const combinedTools = combineTools(cliTools, skillTools, mcpProxy, notesAssembler);
+  // issue #1060（M3）：工具面装配唯一入口。part 顺序与旧手拼函数的 definitions 顺序一致
+  //（cli → skill → notes → mcp），因为名字天然不相交（skill 已按 builtinNames 去重），“先到者赢”
+  // 不触发，于是注册面逐字不变（golden 钉着）。mcp 仅在 enabled 时作为一个 part。
+  const toolParts = [cliTools, skillTools];
+  if (notesAssembler !== undefined && notesAssembler !== null) toolParts.push(notesAssembler);
+  if (mcpProxy?.enabled) {
+    toolParts.push({
+      definitions: [mcpProxy.schema],
+      executeTool: async (name, input) => mcpProxy.execute(input),
+    });
+  }
+  const toolSurface = assembleToolSurface({ parts: toolParts });
+  // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）不能没人看：
+  // 逐条 stderr 告警，不抛（装配器自已是“留痕而非静默”口径，不因一个坏 part 打死整场）。
+  for (const issue of toolSurface.errors) {
+    console.error(formatToolSurfaceError(issue));
+  }
+  const combinedTools = {
+    tools: toolSurface.definitions,
+    // issue #1060（M3 评审 F2）：CLI 的「未知工具」是**抛** `未知工具：${name}`（不是 registry 的返回
+    // 文案）——与 `createCliTools` 共用 `createCliExecuteTool` 同一份实现，不再默默改成返回字符串。
+    executeTool: createCliExecuteTool(toolSurface),
+  };
   // --tools 白名单：未知名字 stderr 警告并忽略；过滤后为空 → usageError
   let tools;
   try {

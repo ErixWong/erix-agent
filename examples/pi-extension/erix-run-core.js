@@ -1278,31 +1278,30 @@ export function createInnerTools({
   onToolEvent,
 }) {
   const cliTools = lib.binTools.createCliTools({ cwd, todo });
-  // note_* 不在 bin/tools.js 里（它属于 src/ 公共面），在本层拼上，见 createInnerNotesTools。
+  // note_* 不在 bin/tools.js 里（它属于 src/ 公共面），在本层作为一个 part 交出去，见 createInnerNotesTools。
   const notesAssembler = notes === false
     ? undefined
     : createInnerNotesTools({ lib, runId, sessionDir, notesStore });
-  const notesToolNames = new Set(notesAssembler?.definitions?.map((tool) => tool.name) ?? []);
-  const tools = notesAssembler === undefined
-    ? cliTools.tools
-    : [...cliTools.tools, ...notesAssembler.definitions];
+  // issue #1060（M4）：不再手拼 notes——`cliTools`（现在本身就是一个 part：`{definitions, executeTool}`）
+  // 与 notes assembler（createBuiltinNotesTools 已返 `{definitions, executeTool(name,input,context)}`）各作为一个
+  // part，一次 `assembleToolSurface` 装配（经 bin/tools.js 的 re-export 拿到，与 bin 侧同一个装配器）。
+  // part 顺序 cli → notes，与旧手拼的 `[...cliTools.tools, ...notesAssembler.definitions]` 同序。
+  const toolParts = notesAssembler === undefined ? [cliTools] : [cliTools, notesAssembler];
+  const surface = lib.binTools.assembleToolSurface({ parts: toolParts });
+  const tools = surface.definitions;
 
   async function executeTool(execution = {}) {
     const name = typeof execution === "object" ? execution.name : execution;
     const input = typeof execution === "object" ? execution.input : undefined;
     onToolEvent?.({ phase: "start", name, input });
     try {
-      // bin/tools.js 的 executor 只吃 input（context/signal 不参与执行，exec 自带
-      // ERIX_EXEC_TIMEOUT_MS 超时）。结果**原样返回**，理由见 createInnerTools 的注释：
-      // 体积护栏是引擎 outputHygiene + aggregate-budget + exec maxBuffer 的职责，不是这里的。
-      // note_* 走引擎的 notes assembler（同一个 (name, input, context) 位置参数形状）。
-      const raw = await (notesToolNames.has(name) ? notesAssembler.executors : cliTools.executeTool)(
-        name, input, {
-          ...(execution.context ?? {}),
-          toolUseId: execution.id,
-          signal: execution.signal,
-        },
-      );
+      // 结果**原样返回**（体积护栏是引擎 outputHygiene + aggregate-budget + exec maxBuffer 的职责，
+      // 不是这里的）。context（含 toolUseId / signal）原样透传给 part 的位置形态 executeTool。
+      const raw = await surface.executeTool(name, input, {
+        ...(execution.context ?? {}),
+        toolUseId: execution.id,
+        signal: execution.signal,
+      });
       const text = typeof raw === "string" ? raw : String(raw ?? "");
       onToolEvent?.({ phase: "end", name, chars: text.length, isError: /^\s*错误[：:]/u.test(text) });
       return text;

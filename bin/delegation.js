@@ -441,8 +441,8 @@ export function createCliDelegation({
   });
 
   return {
-    definition: delegate.definition,
-    execute: delegate.execute,
+    definitions: delegate.definitions,
+    executeTool: delegate.executeTool,
     rosterDir: resolvedRosterDir,
     runChild,
   };

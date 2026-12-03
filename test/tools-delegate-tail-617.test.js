@@ -75,7 +75,7 @@ test("delegate transcriptPathFor: 创建记录时一次写就把 transcriptPath 
       return { text: "ok", termination: "end_turn" };
     },
   });
-  const ran = await withKnob.execute({ action: "run", task: "t" }, { runId: "parent-x" });
+  const ran = await withKnob.executeTool("delegate", { action: "run", task: "t" }, { runId: "parent-x" });
   assert.equal(ran.ok, true);
   assert.equal(seenInChild.transcriptPath, `/somewhere/${ran.runId}.jsonl`, "runChild 起手时字段就必须在");
   // 终态写回不丢 opaque 字段（finishRun 保留 previous）
@@ -86,9 +86,9 @@ test("delegate transcriptPathFor: 创建记录时一次写就把 transcriptPath 
     rosterDir: dir,
     runChild: async () => ({ text: "ok", termination: "end_turn" }),
   });
-  const plain = await without.execute({ action: "run", task: "t" }, { runId: "parent-y" });
+  const plain = await without.executeTool("delegate", { action: "run", task: "t" }, { runId: "parent-y" });
   assert.equal(readRecord(dir, plain.runId).transcriptPath, undefined, "没接旋钮就不许凭空造一个路径");
-  const tail = await without.execute({ action: "tail", runId: plain.runId });
+  const tail = await without.executeTool("delegate", { action: "tail", runId: plain.runId });
   assert.equal(tail.reason, "no_transcript_path", "没接旋钮的宿主应该看到配置缺陷，不是「子没干活」");
 
   // ③ 形状拒绝：非函数 / 返回非非空字符串（宿主 bug 当场抛，不留「租约已拿、记录没建」的孤儿）
@@ -102,7 +102,7 @@ test("delegate transcriptPathFor: 创建记录时一次写就把 transcriptPath 
     runChild: async () => ({ text: "x" }),
   });
   await assert.rejects(
-    () => badValue.execute({ action: "run", task: "t" }, { runId: "parent-z" }),
+    () => badValue.executeTool("delegate", { action: "run", task: "t" }, { runId: "parent-z" }),
     /transcriptPathFor\(.+\) 必须返回非空字符串/u,
   );
   // 抛之前没建记录、也没拿租约（否则后续派生会被空租约卡住）
@@ -179,8 +179,8 @@ test("delegate tail e2e: 真嵌套子 run 跑完后，tail 的 rows 含子 run �
       },
       { content: [{ type: "text", text: "parent done" }], stopReason: "end_turn" },
     ]),
-    executeTool: ({ name, input, context }) => (name === "delegate" ? delegate.execute(input, context) : "ok"),
-    tools: [delegate.definition],
+    executeTool: ({ name, input, context }) => (name === "delegate" ? delegate.executeTool("delegate", input, context) : "ok"),
+    tools: [delegate.definitions[0]],
     maxRounds: 4,
     completion: false,
     config: { run: { runId: "delegate-tail-parent" } },
@@ -188,7 +188,7 @@ test("delegate tail e2e: 真嵌套子 run 跑完后，tail 的 rows 含子 run �
   });
 
   assert.equal(typeof childRunId, "string", "runChild 必须被调用过");
-  const tail = await delegate.execute({ action: "tail", runId: childRunId });
+  const tail = await delegate.executeTool("delegate", { action: "tail", runId: childRunId });
   assert.equal(tail.ok, true);
   assert.equal(tail.runId, childRunId);
   assert.equal(tail.state, "completed");
@@ -276,12 +276,12 @@ test("delegate tail: 名册记录缺 transcriptPath ⇒ no_transcript_path（宿
   const delegate = createDelegateTool({ runChild: async () => ({ text: "x" }), rosterDir: dir });
 
   // ① 名册记录不存在（压根没这个子 run）
-  const notFound = await delegate.execute({ action: "tail", runId: "sub-does-not-exist" });
+  const notFound = await delegate.executeTool("delegate", { action: "tail", runId: "sub-does-not-exist" });
   assert.deepEqual(notFound, { ok: false, reason: "not_found", runId: "sub-does-not-exist" });
 
   // ② 记录在，但里面连 transcriptPath 都没有（宿主没落这个字段）⇒ **配置缺陷**，不是「子没干活」
   writeRecord(dir, { runId: "sub-no-path", state: "running", updatedAt: 1_000 });
-  const noPath = await delegate.execute({ action: "tail", runId: "sub-no-path" });
+  const noPath = await delegate.executeTool("delegate", { action: "tail", runId: "sub-no-path" });
   assert.equal(noPath.ok, false);
   assert.equal(noPath.reason, "no_transcript_path");
   assert.notEqual(noPath.reason, "not_found", "记录在就是记录在，不许报成没有这个子 run");
@@ -310,7 +310,7 @@ test("delegate tail: 有 transcriptPath 但文件不在/打不开 ⇒ no_transcr
 
   // ① 记录里登记了路径，但文件不在（子 run 还没落第一行 / 档案已清理）
   writeRecord(dir, { runId: "sub-no-transcript", state: "running", updatedAt: 1_000, transcriptPath: gone });
-  const noTranscript = await delegate.execute({ action: "tail", runId: "sub-no-transcript" });
+  const noTranscript = await delegate.executeTool("delegate", { action: "tail", runId: "sub-no-transcript" });
   assert.equal(noTranscript.ok, false);
   assert.equal(noTranscript.reason, "no_transcript");
   assert.equal(noTranscript.transcriptPath, gone, "理由里要把那个找不到的路径带出来");
@@ -353,13 +353,13 @@ test("delegate tail: 手写名册记录 + transcript（未经 owned 登记）⇒
   });
 
   const delegate = createDelegateTool({ runChild: async () => ({ text: "x" }), rosterDir: dir });
-  const tail = await delegate.execute({ action: "tail", runId });
+  const tail = await delegate.executeTool("delegate", { action: "tail", runId });
   assert.equal(tail.ok, true, "tail 必须能读别的进程养的子（它不看 owned）");
   assert.equal(tail.rows.at(-1).text, "another process wrote this");
   assert.equal(tail.state, "running");
 
   // 钉子：同一个 runId，cancel 明确拒绝——这就是 tail 与 cancel 的关键差别。
-  const cancel = await delegate.execute({ action: "cancel", runId });
+  const cancel = await delegate.executeTool("delegate", { action: "cancel", runId });
   assert.deepEqual(cancel, { ok: false, reason: "not_owned", runId });
 });
 
@@ -382,7 +382,7 @@ test("delegate tail: 返回里的 state / updatedAt 逐字等于名册记录", a
 
   const clock = () => 42_000;
   const delegate = createDelegateTool({ runChild: async () => ({ text: "x" }), rosterDir: dir, clock });
-  const tail = await delegate.execute({ action: "tail", runId });
+  const tail = await delegate.executeTool("delegate", { action: "tail", runId });
   assert.equal(tail.state, record.state);
   assert.equal(tail.updatedAt, record.updatedAt);
   assert.equal(tail.readAt, 42_000, "readAt 走宿主注入的时钟");
