@@ -140,7 +140,8 @@ test("fix-261201-01-4 端到端：事实在 2KiB 之后 ⇒ recall_ask 交给 pr
   await executeTool({
     name: "recall_ask",
     input: { question: "kv[9] 是什么", fromRound: 1, toRound: 1 },
-    context: { recallProvider },
+    // 专门测旧 pointers 单发路径（固定开销/前缀通知/整段全文都是旧路径特征），显式 opt-in。
+    context: { recallProvider, recallProtocol: "pointers" },
   });
 
   assert.equal(state.calls, 1, "provider 必须被调用");
@@ -225,7 +226,8 @@ test("fix-261201-01-4b 端到端截断：声明 recallContextWindowTokens 且装
     // 窗口必须**装得下固定开销 + 最小通知、但装不下正文**（fix-261201-03 之后：连最小通知都
     // 装不下的窗口会走 overBudget 直接不发请求，那时本格测的就不是「截断通知」了）。
     // 实测固定开销 = system(249) + 输出保留(1024) + 问题/抬头/纪律(251) ≈ 1524 ⇒ 1600 起才有通知。
-    context: { recallProvider, recallContextWindowTokens: 1600 },
+    // 截断通知（「未装入」）是旧 pointers 路径特有 ⇒ 显式 opt-in。
+    context: { recallProvider, recallContextWindowTokens: 1600, recallProtocol: "pointers" },
   });
 
   const requestText = JSON.stringify(capturedRequest);

@@ -4886,7 +4886,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 | `config.folding.context.recallSubagentMaxToolCalls` | 工具调用数 | `6` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 子循环工具调用预算（`runRecallSubagent`） |
 | `config.folding.context.recallSubagentBudgetTokens` | tokens | `32000` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 子循环累计输入 token 预算 |
 | `config.folding.context.recallSliceTokens` | tokens | `15000` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 每次 `slice` 读块的 token 上限 |
-| `config.folding.context.recallProtocol` | `"pointers"` \| `"subagent"` | `"pointers"` | 模式选择器（字符串，非正整数）；只有省略才回退默认 | `recall-ask.js` → 协议分发（subagent = grep 主路 + slice 兜底子循环，issue #261202-08） |
+| `config.folding.context.recallProtocol` | `"pointers"` \| `"subagent"` | `"subagent"` | 模式选择器（字符串，非正整数）；**省略即 `"subagent"`**（grep 子循环）；显式 `"pointers"` 才是旧单发路径 | `recall-ask.js` → 协议分发（subagent = grep 主路 + slice 兜底子循环，issue #261202-08；缺省于 #261202-16 翻为 subagent） |
 
 校值走 `#493` / `#469` 口径（与折叠摘要旋钮族同一份逻辑）：
 **只有省略才退回默认**。给了、但不是安全正整数——`null`、`"4096"`、`0`、`-1`、`NaN`——
@@ -4901,9 +4901,9 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 
 这两个旋钮配置的是**子调用**（`recallProvider` 端口），它的窗口可以与主模型的 `budgetTokens` / `contextWindowTokens` 完全不同——不要混用。
 
-### 子循环模式——`recallProtocol: "subagent"`（issue #261202-08）
+### 子循环模式（缺省）——`recallProtocol` 缺省即 `"subagent"`（issue #261202-08；缺省于 #261202-16 翻定）
 
-宿主设 `context.recallProtocol = "subagent"` 时，`recall_ask` 从单发指针协议切为**带两个工具的子代理子循环：`grep`（主路）与 `slice`（兜底）**。**缺省仍是 `"pointers"`**（逐字不变）；子循环是 opt-in，模型改不了（它是宿主 context 键，不在 `inputSchema`）。
+`recall_ask` 缺省即走**带两个工具的子代理子循环：`grep`（主路）与 `slice`（兜底）**。**旧单发指针协议现在是 opt-in**：只有 `context.recallProtocol = "pointers"` 才切回它（逐字不变）。模型改不了这个（它是宿主 context 键，不在 `inputSchema`）。缺省在 #261202-16 从 `pointers` 翻为 `subagent`：旧单发把整段归档一次性塞进单次调用，在大归档上必然爆窗（实测 337k 归档 253,953 input 直接 `context_window_exceeded`）；而把 subagent 设成 opt-in 会让更好的那条路（语义回忆实测 7/10 vs 3/10）在生产里不可达。
 
 - **grep 是主路，slice 是兜底。** 子模型先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）`grep`；先读命中，不够就换 pattern 再 `grep`。只在 grep 实在没抓手（全部 `no_match`）时才退到 `slice`（按轮区间顺序读）。引擎强制这条不变式：**一次 grep 都没做过就请求 `slice` ⇒ 被软提示挡回，不计入工具调用**。
 - **JSON 鲁棒抽取：** 子模型可能在结构前先讲一段散文；引擎先剥围栏代码块、再扫第一个**平衡**的 `{...}`；仍解析不出才 `parse_failed`。散文**绝不**当答案。

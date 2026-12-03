@@ -6234,7 +6234,7 @@ not the main model or the fold summarizer.
 | `config.folding.context.recallSubagentMaxToolCalls` | tool calls | `6` | positive safe integer; omission only restores default | `recall-ask.js` → subagent tool-call budget (`runRecallSubagent`) |
 | `config.folding.context.recallSubagentBudgetTokens` | tokens | `32000` | positive safe integer; omission only restores default | `recall-ask.js` → subagent cumulative-input-token budget |
 | `config.folding.context.recallSliceTokens` | tokens | `15000` | positive safe integer; omission only restores default | `recall-ask.js` → per-`slice` block token cap |
-| `config.folding.context.recallProtocol` | `"pointers"` \| `"subagent"` | `"pointers"` | mode selector (string, not a positive integer); omission only restores default | `recall-ask.js` → protocol dispatch (subagent = grep-primary + slice-fallback sub-loop, issue #261202-08) |
+| `config.folding.context.recallProtocol` | `"pointers"` \| `"subagent"` | `"subagent"` | mode selector (string, not a positive integer); **omission → `"subagent"`** (grep sub-loop); explicit `"pointers"` is the legacy single-shot path | `recall-ask.js` → protocol dispatch (subagent = grep-primary + slice-fallback sub-loop, issue #261202-08; default flipped to subagent in #261202-16) |
 
 Validation follows the `#493` / `#469` discipline (identical to the fold summarizer caps):
 **only omission restores the default**. A present value that is not a safe positive integer —
@@ -6254,12 +6254,15 @@ to its own internal default (no timeout / full text).
 These knobs configure the **sub-call** (the `recallProvider` port), which can have a completely
 different window than the main model’s `budgetTokens` / `contextWindowTokens` — do not confuse them.
 
-### Subagent mode — `recallProtocol: "subagent"` (issue #261202-08)
+### Subagent mode (the default) — `recallProtocol` defaults to `"subagent"` (issue #261202-08; default flipped in #261202-16)
 
-When the host sets `context.recallProtocol = "subagent"`, `recall_ask` switches from the single-shot
-pointers protocol to a **sub-agent sub-loop with two tools: `grep` (primary) and `slice` (fallback)**.
-The **default stays `"pointers"`** (byte-for-byte unchanged); subagent is opt-in and the model cannot set
-it (a host context key, not in `inputSchema`).
+`recall_ask` runs the **sub-agent sub-loop with two tools: `grep` (primary) and `slice` (fallback)**
+**by default**. The **legacy single-shot pointers protocol is now opt-in**: only
+`context.recallProtocol = "pointers"` switches back to it (byte-for-byte unchanged). The model cannot set
+this — it is a host context key, not in `inputSchema`. The default was flipped from `pointers` to `subagent`
+in #261202-16: the single-shot path feeds the whole archive into one call and hits
+`context_window_exceeded` on large archives (measured: 253,953 input tokens on a 337k archive), while
+keeping `subagent` opt-in made the better path (7/10 vs 3/10 on semantic recall) unreachable in production.
 
 - **grep is the main path, slice is the fallback.** The sub-model greps with handles from the question
   (entity names / error codes / dates / numbers / CJK keywords); it reads hits first and greps again with

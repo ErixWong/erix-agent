@@ -153,9 +153,13 @@ export function createRecallAskTool(options = {}) {
       text: s.text,
     }));
 
-    // 3b) issue #261202-08：subagent + grep 子循环（grep 主路 / slice 兑底）。**缺省仍走 pointers 旧路径**（逐字不变）；
-    //     只有宿主在工具上下文里传 `recallProtocol: "subagent"` 才走子循环。模型改不了这个（不在 inputSchema）。
-    if (context?.recallProtocol === "subagent") {
+    // 3b) issue #261202-08：subagent + grep 子循环（grep 主路 / slice 兜底）现在是**缺省**；
+    //     只有宿主在工具上下文里显式传 `recallProtocol: "pointers"` 才回旧一次性路径（逐字不变）。
+    //     为什么翻（#261202-16）：旧一次性路径把整段归档一次性塞进单次调用——实测在 337k 归档上直接
+    //     `context_window_exceeded`（253,953 input），大归档上必然爆窗；而「要求宿主主动传 subagent 才走
+    //     新路径」= opt-in，会让更好的新路径（实测 7/10 vs 3/10）在生产里不可达。故翻成缺省 subagent，
+    //     显式 pointers 才是旧路径。模型改不了这个（不在 inputSchema）。
+    if (context?.recallProtocol !== "pointers") {
       return await runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence });
     }
 
@@ -271,7 +275,8 @@ export function createRecallAskTool(options = {}) {
 
 /**
  * issue #261202-08：`recall_ask` 的 subagent + grep 子循环信封。由 `recallAsk` 在
- * `context.recallProtocol === "subagent"` 时调用；检索 / 预算 / 累加器 / refs 验签全在 `runRecallSubagent`
+ * `context.recallProtocol !== "pointers"` 时调用（即缺省；只有显式 `pointers` 才不走子循环）；
+ * 检索 / 预算 / 累加器 / refs 验签全在 `runRecallSubagent`
  * （`recall-runner.js`），本函数只做三件事：① 从 context 取三个旋钮（只有省略才退默认）；
  * ② 把结果对象组装成信封 JSON；③ found 时把验过的 ref 经 `recordEvidence` 落账。正文不回主上下文。
  * @param {{ question: string, folds: Array<{round_no:number,row_key:string,msg_seq:number,text:string}>, context: any, provider: any, recordEvidence?: (entry: any) => void }} args
@@ -284,6 +289,8 @@ async function runRecallSubagentEnvelope({ question, folds, context, provider, r
     sliceTokens: posKnob(context?.recallSliceTokens, DEFAULT_SUBAGENT_KNOBS.recallSliceTokens),
     // 261202-13：实验开关——**只给 slice、不给 grep**，用来测「顺序读全部」这条路本身
     // 能不能答语义题（此前从未被测过：grep 在噪声里永不 no_match，兜底 slice 永不触发）。
+    // 实测 3/10、比 subagent+grep 贵 ~40 倍（30万+ token vs ~7k），**不接进产品缺省**；
+    // 保留它只是为了给「穷尽读也答不好、且贵得离谱」留可复现证据。仅 context 显式传 true 才生效。
     scanOnly: context?.recallScanOnly === true,
   };
   const deps = {

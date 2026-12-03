@@ -93,8 +93,8 @@ test("recall subagent knobs defaults (issue #261202-08)", () => {
     rowCell(CN, key, cell); // 文档句（CN）
     assert.match(RA, new RegExp(codePat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `代码真值缺失：${codePat}`);
   }
-  // 第七个：recallProtocol 默认 "pointers"（字符串模式选择器）
-  rowCell(EN, "config.folding.context.recallProtocol", `| \`"pointers"\` |`);
-  rowCell(CN, "config.folding.context.recallProtocol", `| \`"pointers"\` |`);
+  // 第七个：recallProtocol 缺省 "subagent"（字符串模式选择器；#261202-16 翻缺省后）
+  rowCell(EN, "config.folding.context.recallProtocol", `| \`"subagent"\` |`);
+  rowCell(CN, "config.folding.context.recallProtocol", `| \`"subagent"\` |`);
   assert.match(RR, /protocol = "pointers"/); // 真值：recallOnce 缺省协议（recall-runner.js）
 });

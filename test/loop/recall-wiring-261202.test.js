@@ -103,7 +103,8 @@ test("fix-261201-02-1 端到端：宿主经 config.folding.context.recallContext
   const main = makeModelProvider({ question: "q", fromRound: 1, toRound: 1 });
 
   const executeTool = async (/** @type {any} */ opts) => {
-    if (opts.name === "recall_ask") return recallAskExecute(opts);
+    // 截断通知是旧 pointers 单发路径特有 ⇒ 测试侧显式 opt-in（orchestrator 不注入 recallProtocol）。
+    if (opts.name === "recall_ask") return recallAskExecute({ ...opts, context: { ...opts.context, recallProtocol: "pointers" } });
     return "ok";
   };
 
@@ -264,8 +265,8 @@ test("fix-261201-02-变异1 无接线时不截断：直接 executeTool 不带 re
   // 模拟变异：不给 recallContextWindowTokens（如同接线行被删）
   const executeTool = async (/** @type {any} */ opts) => {
     if (opts.name === "recall_ask") {
-      // 手动把 recallContextWindowTokens 从 context 里拿掉
-      const mutatedOpts = { ...opts, context: { ...opts.context, recallContextWindowTokens: undefined } };
+      // 手动把 recallContextWindowTokens 从 context 里拿掉；同时显式 opt-in 旧 pointers 路径（截断与否只在旧路径上有意义）
+      const mutatedOpts = { ...opts, context: { ...opts.context, recallContextWindowTokens: undefined, recallProtocol: "pointers" } };
       return recallAskExecute(mutatedOpts);
     }
     return "ok";
@@ -370,7 +371,7 @@ test("fix-261201-03-7 装配口路线：policy.config.folding.context.recallCont
       // 两种调用约定都吃：结构化 ToolExecutor `(name, input, context)` 与请求对象 `(request)`。
       executeTool: async (.../** @type {any[]} */ args) => {
         const req = typeof args[0] === "string" ? { name: args[0], input: args[1], context: args[2] } : args[0];
-        if (req?.name === "recall_ask") return recallAskExecute(req);
+        if (req?.name === "recall_ask") return recallAskExecute({ ...req, context: { ...req.context, recallProtocol: "pointers" } });
         return `工具不存在：${String(req?.name)}`;
       },
     },
@@ -414,8 +415,9 @@ test("fix-261201-03-判据1b 声明窗口连最小请求都装不下 ⇒ 不向 
   const { definitions, executeTool: recallAskExecute } = createRecallAskTool({ readLedgerRows: () => rows });
   const recall = makeRecallProvider();
   const main = makeModelProvider({ question: "q", fromRound: 1, toRound: 1 });
+  // overBudget「装不下就不发请求」是旧 pointers 路径特有 ⇒ 显式 opt-in。
   const executeTool = async (/** @type {any} */ opts) => (
-    opts.name === "recall_ask" ? recallAskExecute(opts) : "ok"
+    opts.name === "recall_ask" ? recallAskExecute({ ...opts, context: { ...opts.context, recallProtocol: "pointers" } }) : "ok"
   );
   await runToolLoop({
     provider: main.provider,
@@ -439,8 +441,9 @@ test("fix-261201-03-判据1c 没有账本行 + 窗口小于固定开销 ⇒ 仍�
   });
   const recall = makeRecallProvider();
   const main = makeModelProvider({ question: "q", fromRound: 1, toRound: 1 });
+  // overBudget「装不下就不发请求」与 dropped 无关，也是旧 pointers 路径特有 ⇒ 显式 opt-in。
   const executeTool = async (/** @type {any} */ opts) => (
-    opts.name === "recall_ask" ? recallAskExecute(opts) : "ok"
+    opts.name === "recall_ask" ? recallAskExecute({ ...opts, context: { ...opts.context, recallProtocol: "pointers" } }) : "ok"
   );
   await runToolLoop({
     provider: main.provider,
