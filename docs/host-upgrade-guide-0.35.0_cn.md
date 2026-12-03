@@ -228,3 +228,41 @@ function resolveApiKey(config, env = process.env) {
 
 **需要旧行为**就把 `config.folding.context.recallProtocol` 设成 `"pointers"`。它逐字节保留，但在
 归档大于模型窗口时仍然会失败——新缺省存在的原因正是「旧那条是坏的那条」。
+
+## 7. 统一工具 part 契约，装配收成一处（issue #1060）
+
+每个工具工厂现在都返回**同一个** part 形状，而把若干 part 装配成可执行面这件事现在只发生在
+**一处**。
+
+统一后的 part 契约：
+
+```ts
+type ToolPart = {
+  definitions: ToolSchema[];
+  executeTool(name, input, context): Promise<unknown>;   // 位置参数
+};
+```
+
+已经支持结构化调用（`runToolLoop` 的 `executeTool({ id, name, input, context, signal })`）的 part
+可以继续两种都吃，但**位置形态必须能调**——那是装配器唯一使用的形态。
+
+**破坏性的返回形状变化：**
+
+| 工厂 | 变化前 | 变化后（0.35.0） |
+|---|---|---|
+| `buildSkillTools` | `{ tools, executeTool, errors }` | `{ definitions, executeTool, errors }`——`tools` 改名 `definitions`，不留 alias |
+| `createDelegateTool` | `{ definition, execute }` | `{ definitions, executeTool }`——内部 `execute(input, context)` 保留；`executeTool(name, input, context)` 校验 name 后转发 |
+
+`createBuiltinRecallTools` 与 `createRecallAskTool` 保留结构化入口**并**新增了位置入口，于是也成了合法
+part。`createFileTools` 与 `createBuiltinNotesTools` 未改（本来就两种形态都吃）。`createCliTools` 额外
+多了一个 `definitions` 字段（与现有 `tools` 同形），于是整张 CLI 面本身就是一个 part。
+
+**新增，且是唯一的装配点：**`assembleToolSurface({ parts })`（从 `erix-agent/tools` 导出、`bin/tools.js`
+再导出一份）。它逐 part 收 `definitions`，重名**先到者赢**（往 `errors` 记一条 `{ name, error }`，不静默
+覆盖），按名建 `executors` 去调 `part.executeTool(name, input, context)`，返回
+`{ definitions, executeTool, executors, errors }`，其中 `executeTool` 由 `createToolRegistry` 生成——于是输入
+校验与 `Unknown tool: <name>` 文案与库此前完全一致。空 `parts` 返回空面（不抛）。
+
+如果你以前手拼工具面（CLI 的 `combineTools`、repl 的 `buildExecuteTool`、或
+`examples/pi-extension` 的 `createInnerTools`），把那一段手拼换成一次 `assembleToolSurface({ parts: [...] })`。
+**工厂仍然是多个**——因为构造参数不同——被收成一个的只有**装配**。

@@ -89,3 +89,31 @@ These carry the project's security model and business semantics; sharing them wo
 - Project-side migration work = schema format conversion + (optionally) switching to `createJail`.
 - The reference implementation's quality boundary must be stated in the documentation: "reference-grade, use with caution in production; build your own execution layer for serious scenarios".
 - If a third consumer later needs a new protocol (Gemini), only the first-layer adapter changes; layers two and three are unaffected.
+
+## Amendment (issue #1060): Tool part contract and a single assembly point
+
+This amends the layer-two shape described above without changing the three-layer decision itself.
+
+**The tool part contract (one shape, two fields, positional call).** Every factory in layer two
+now returns exactly:
+
+```ts
+type ToolPart = {
+  definitions: ToolSchema[];
+  executeTool(name, input, context): Promise<unknown>;   // positional
+};
+```
+
+A part may keep accepting structured calls, but the **positional** form must work — it is the only
+form assembly uses.
+
+**Assembly is one place, factories stay many.** Assembling parts into an executable surface happens
+only in `assembleToolSurface({ parts })` (`src/tools/surface.js`, exported from `erix-agent/tools`
+and re-exported from `bin/tools.js`). It first-writer-wins on duplicate names (recording an
+`errors` entry rather than silently overwriting) and builds `executeTool` on `createToolRegistry`,
+so validation and the `Unknown tool:` text are uniform. **The factories remain multiple** —
+`createFileTools`, `createBuiltinNotesTools`, `createBuiltinRecallTools`, `createRecallAskTool`,
+`createDelegateTool`, `buildSkillTools`, `createCliTools` — because each takes different
+constructor arguments. What was collapsed from four copies to one is the *assembly*, not the
+construction. The former hand-merges (`bin/cli.js`'s `combineTools`, `bin/repl.js`'s
+`buildExecuteTool`, `examples/pi-extension`'s `createInnerTools`) are gone.
