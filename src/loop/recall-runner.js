@@ -1184,7 +1184,9 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
   // 照主循环 runToolLoop 的形状。grep-first 引擎不变式保留：没先 grep 过一次就请求 slice ⇒ 软提示、不执行、不计数、不占额度。
   try {
     for (let turn = 0; ; turn += 1) {
-      if (turn > maxTurns) return insufficient("budget_exhausted");
+      // 261203 复审⑤：`turn` 从 0 起算，`turn >= maxTurns` 才是**恰好 maxTurns 次请求**
+      // （旧写法 `turn > maxTurns` 会多发一次 ⇒ 实际上界比契约写的大 1）。
+      if (turn >= maxTurns) return insufficient("budget_exhausted");
       if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
 
       const { blocks, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {

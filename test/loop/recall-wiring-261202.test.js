@@ -22,6 +22,8 @@ import {
   CONTEXT_OPTION_NAMES,
   FOLD_SUMMARIZER_CAP_NAMES,
   validateContextRecallKnobs,
+  validateContextRecallProtocol,
+  collectSemanticOptionProblems,
 } from "../../src/assembly-validators.js";
 import { createAssemblyPort } from "../../src/assembly.js";
 
@@ -646,4 +648,20 @@ test("#1052-① 校值端到端：config.folding.context.recallSubagentMaxToolCa
   );
   await assert.doesNotReject(() => runWithInvalidContext({ recallProtocol: "pointers" }),
     "合法的字符串模式选择器不得被装配期拦下");
+});
+
+// —— #1052 终验：`recallProtocol` 是封闭枚举（退役名字不许静默当缺省）——
+// 变异：把校验去掉 ⇒ 这条红（"rolling" 会被当成缺省 subagent，正是两轮测量作废的原因）。
+test("#1052-⑤ recallProtocol 只接受 pointers/subagent，退役名字直接报错", async () => {
+  assert.deepEqual(validateContextRecallProtocol({}), []);
+  assert.deepEqual(validateContextRecallProtocol({ recallProtocol: "pointers" }), []);
+  assert.deepEqual(validateContextRecallProtocol({ recallProtocol: "subagent" }), []);
+  assert.equal(validateContextRecallProtocol({ recallProtocol: "rolling" }).length, 1);
+  assert.equal(validateContextRecallProtocol({ recallProtocol: 1 }).length, 1);
+
+  // **接线**也要钉住：光测函数不够（变异自检实测：去掉接线，函数级断言仍绿）。
+  // 走装配期的聚合入口，确认它真的被调用。
+  const viaAssembly = collectSemanticOptionProblems({ context: { recallProtocol: "rolling" } });
+  assert.ok(viaAssembly.some((/** @type {string} */ m) => m.includes("recallProtocol")),
+    `装配期必须真的校 recallProtocol：${JSON.stringify(viaAssembly)}`);
 });

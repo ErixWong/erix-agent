@@ -287,6 +287,29 @@ const RECALL_KNOB_NAMES = [
   "recallSliceTokens",
 ];
 
+/** `recallProtocol` 的封闭枚举（#1052 复审：此前只白名单、不校验值）。 */
+const RECALL_PROTOCOLS = new Set(["pointers", "subagent"]);
+
+/**
+ * `context.recallProtocol` 的枚举校值（#1052 终验补）。
+ *
+ * 口径同本文件其它旋钮：**只有省略才退回缺省（subagent）**；给了但不在枚举里 ⇒
+ * 装配期抛并点名键名。**不许**把 `"rolling"` 这类退役名字静默当缺省处理——
+ * 那正是 261202 两轮测量作废的原因（引擎不报错、静默退回旧路径）。
+ *
+ * @param {unknown} context
+ * @returns {string[]} 问题列表（空 = 通过）
+ */
+export function validateContextRecallProtocol(context) {
+  if (context === undefined || context === null || typeof context !== "object") return [];
+  const raw = /** @type {Record<string, unknown>} */ (context).recallProtocol;
+  if (raw === undefined) return [];
+  if (typeof raw !== "string" || !RECALL_PROTOCOLS.has(raw)) {
+    return [`recallProtocol must be one of: pointers, subagent`];
+  }
+  return [];
+}
+
 export function validateContextRecallKnobs(context) {
   if (context === undefined || context === null || typeof context !== "object") return [];
   const problems = [];
@@ -705,6 +728,8 @@ export function collectSemanticOptionProblems(options) {
       validateContextKeepRatio(context);
       // fix-261201-02：recall_ask 子调用超时 / 上下文窗口的正整数校值。
       problems.push(...validateContextRecallKnobs(context));
+      // #1052 终验：`recallProtocol` 的封闭枚举（退役名字如 "rolling" 不许静默当缺省）。
+      problems.push(...validateContextRecallProtocol(context));
       problems.push(...validateContextCallbackShapes(context));
     }
   }
