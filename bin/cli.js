@@ -71,6 +71,7 @@ import {
   warnBuiltinToolConflicts,
 } from "./skills.js";
 import {
+  assembleToolSurface,
   createCliTools,
   filterToolsByAllowlist,
   purgeInactiveNoteScopes,
@@ -760,33 +761,8 @@ function parseMcpArgs(args) {
   return options;
 }
 
-function combineTools(cliTools, skillTools, mcpProxy, notesAssembler) {
-  const tools = [
-    ...cliTools.tools,
-    ...skillTools.definitions,
-    ...(notesAssembler?.definitions ?? []),
-  ];
-  if (mcpProxy?.enabled) {
-    tools.push(mcpProxy.schema);
-  }
-  const skillToolNames = new Set(skillTools.definitions.map((tool) => tool.name));
-  const notesToolNames = new Set(notesAssembler?.definitions.map((tool) => tool.name) ?? []);
-  return {
-    tools,
-    executeTool: async (name, input, context) => {
-      if (name === "mcp" && mcpProxy?.enabled) {
-        return mcpProxy.execute(input);
-      }
-      if (skillToolNames.has(name)) {
-        return skillTools.executeTool(name, input, context);
-      }
-      if (notesToolNames.has(name)) {
-        return notesAssembler.executors(name, input, context);
-      }
-      return cliTools.executeTool(name, input, context);
-    },
-  };
-}
+// issue #1060（M3）：原先此处的手拼工具面函数已删——工具面装配只剩 `assembleToolSurface` 一处（见调用点）。
+// mcp 的 `{schema, execute}` 在调用点包成一个 part：`{definitions:[schema], executeTool:(n,i)=>mcpProxy.execute(i)}`。
 
 function skillDirectoryLabels(skillsDir) {
   if (skillsDir !== undefined) {
@@ -1292,7 +1268,19 @@ async function runChatWithNotes({
     });
   };
   const mcpProxy = createMcpProxyTool({ mcpConfigPath: configPath, cwd });
-  const combinedTools = combineTools(cliTools, skillTools, mcpProxy, notesAssembler);
+  // issue #1060（M3）：工具面装配唯一入口。part 顺序与旧手拼函数的 definitions 顺序一致
+  //（cli → skill → notes → mcp），因为名字天然不相交（skill 已按 builtinNames 去重），“先到者赢”
+  // 不触发，于是注册面逐字不变（golden 钉着）。mcp 仅在 enabled 时作为一个 part。
+  const toolParts = [cliTools, skillTools];
+  if (notesAssembler !== undefined && notesAssembler !== null) toolParts.push(notesAssembler);
+  if (mcpProxy?.enabled) {
+    toolParts.push({
+      definitions: [mcpProxy.schema],
+      executeTool: async (name, input) => mcpProxy.execute(input),
+    });
+  }
+  const toolSurface = assembleToolSurface({ parts: toolParts });
+  const combinedTools = { tools: toolSurface.definitions, executeTool: toolSurface.executeTool };
   // --tools 白名单：未知名字 stderr 警告并忽略；过滤后为空 → usageError
   let tools;
   try {

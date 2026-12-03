@@ -26,7 +26,8 @@ import { createFileTools, FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION, defaul
 // 派生工具的 definition 归库（issue #617 P1b）：CLI 不手抄 schema，只做「装不装」的开关与执行器注入。
 import { DELEGATE_DEFINITION } from "../src/tools/delegation/tool.js";
 // issue #1060（M2）：唯一的工具面装配器。host 形态（examples/pi-extension）只 import bin/tools.js，
-// 故在此 re-export，让它不碰 src/ 也能拿到装配点。
+// 故在此 re-export，让它不碰 src/ 也能拿到装配点。同时本文件自己也要用它装配 `createCliTools`（M3）。
+import { assembleToolSurface } from "../src/tools/surface.js";
 export { assembleToolSurface } from "../src/tools/surface.js";
 
 // todo 四件套的名字（issue #69：--no-todo / ERIX_NO_TODO=1 时整体不注册）。
@@ -1193,36 +1194,49 @@ export function createCliTools({
     return `已清空全部任务（共 ${before} 条）`;
   }
 
-  const executors = {
+  // issue #1060（M3）：装配点唯一。文件工具 part（createFileTools 本身就是合法 part：
+  // `{definitions, executeTool(name,input,context)}`）+ 自有 exec/todo_*/（可选 delegate）part，
+  // 一次 `assembleToolSurface`。对外 executeTool 仍在本函数里包一层：CLI 的「未知工具」是**抛**
+  // `未知工具：${name}`（与库面 registry 的「返回 `Unknown tool:`」不同口径），且要记 lastToolMetadata。
+  const ownExecutors = {
     exec: (input, context) => executeExecCommand(input, root, execCeilingMs),
   };
-  // 文件工具名以库里的 definitions 为准，避免两处名单漂移。
-  for (const { name } of fileTools.definitions) {
-    executors[name] = (input, context) => fileTools.executors(name, input, context);
-  }
   // issue #69：--no-todo / ERIX_NO_TODO=1 时 todo 四工具不注册（schemas 同步过滤，见 return）。
   if (todoEnabled) {
-    executors.todo_add = todoAdd;
-    executors.todo_list = todoList;
-    executors.todo_done = todoDone;
-    executors.todo_clear = todoClear;
+    ownExecutors.todo_add = todoAdd;
+    ownExecutors.todo_list = todoList;
+    ownExecutors.todo_done = todoDone;
+    ownExecutors.todo_clear = todoClear;
   }
-  // issue #617 P2：派生工具的执行器由宿主注入（库不 fork / 不 spawn）；本文件只负责把它接进
-  // 统一的 `executeTool(name, input, context)` 面，于是 chat 的 combineTools 与 repl 的
-  // buildExecuteTool 都不需要为它加分支。
+  // issue #617 P2：派生工具的执行器由宿主注入（库不 fork / 不 spawn）；这里只把它接进自有 part，
+  // 于是 chat / repl 都不需要再为它加分支（装配点只剩这一处）。
   if (delegateEnabled) {
-    executors.delegate = (input, context) => delegateTool.executeTool("delegate", input, context);
+    ownExecutors.delegate = (input, context) => delegateTool.executeTool("delegate", input, context);
   }
+  // 自有 part 的 definitions：exec（恒有）+ todo_*（开关内）+ delegate（开关内）；文件工具与
+  // sqlite 由 fileTools part 自己带来，名单以库里的 definitions 为准，避免两处漂移。
+  const ownDefinitions = [
+    ...schemas.filter((schema) => schema.name === "exec"
+      || (todoEnabled && TODO_TOOL_NAMES.has(schema.name))),
+    ...(delegateEnabled ? [DELEGATE_DEFINITION] : []),
+  ];
+  const ownPart = {
+    definitions: ownDefinitions,
+    executeTool: async (name, input, context) => {
+      const executor = ownExecutors[name];
+      return typeof executor === "function" ? executor(input, context) : undefined;
+    },
+  };
+  // 文件工具与自有工具名字天然不相交 ⇒ 先到者赢规则不触发，errors 恒空。
+  const surface = assembleToolSurface({ parts: [fileTools, ownPart] });
 
   async function executeTool(name, input, context) {
-    const executor = executors[name];
+    const executor = surface.executors[name];
     if (typeof executor !== "function") {
       throw new Error(`未知工具：${name}`);
     }
     lastToolMetadata = { name };
-    // ADR-016：重跑值错配风险由提示语承担，引擎不做幂等分类/重跑检测/捕值。
-    // issue #184：以前这里连 context 都不传（signal 在 CLI 侧被丢的第二次），
-    // 库里的遍历/有界读就拿不到中止信号；`~` 展开也已随实现下库。
+    // ADR-016：重跑值错配风险由提示语承担；context（含 signal）原样透传。
     return executor(input, context);
   }
 
@@ -1230,6 +1244,11 @@ export function createCliTools({
     // issue #312(b) R2：名字清单走单一来源 `cliToolDefinitions`（与提示词同源）；实现与
     // executor 仍来自 `createFileTools`，这里的 structuredClone 保留（对外形状不得共享引用）。
     tools: cliToolDefinitions({ todo: todoEnabled, delegate: delegateEnabled })
+      .map((schema) => structuredClone(schema)),
+    // issue #1060（M3）：让 `createCliTools` 自己也是一个合法工具 part（`{definitions, executeTool}`），
+    // 于是 chat / repl 能把整张 CLI 面作为一个 part 交给 `assembleToolSurface`。`definitions` 与 `tools`
+    // 同源同形（同一份 structuredClone 清单），不新增第二份事实。
+    definitions: cliToolDefinitions({ todo: todoEnabled, delegate: delegateEnabled })
       .map((schema) => structuredClone(schema)),
     executeTool,
     getLastToolMetadata: () => lastToolMetadata,
