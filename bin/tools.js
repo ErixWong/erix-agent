@@ -25,6 +25,9 @@ import {
 import { createFileTools, FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION, defaultSqliteAvailable, truncateDisplayText } from "../src/tools/file-tools.js";
 // 派生工具的 definition 归库（issue #617 P1b）：CLI 不手抄 schema，只做「装不装」的开关与执行器注入。
 import { DELEGATE_DEFINITION } from "../src/tools/delegation/tool.js";
+// issue #1060（M2）：唯一的工具面装配器。host 形态（examples/pi-extension）只 import bin/tools.js，
+// 故在此 re-export，让它不碰 src/ 也能拿到装配点。
+export { assembleToolSurface } from "../src/tools/surface.js";
 
 // todo 四件套的名字（issue #69：--no-todo / ERIX_NO_TODO=1 时整体不注册）。
 // 住在 `schemas` 之前：注册面单一来源 `cliToolDefinitions` 与提示词装配都要用它，而后者在
