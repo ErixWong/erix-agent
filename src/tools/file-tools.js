@@ -1392,7 +1392,8 @@ export const SQLITE_QUERY_DEFINITION = {
 };
 
 // 只探版本、不取模块（避免装配期触发 ExperimentalWarning）：node:sqlite 自 22.5.0 起存在。
-function defaultSqliteAvailable() {
+// 导出给 CLI 侧同源门控（`bin/tools.js` 的 `cliToolDefinitions` 与短语表都按它决定是否挂 sqlite_query）。
+export function defaultSqliteAvailable() {
   if (typeof process.getBuiltinModule !== "function") return false;
   const [major, minor] = String(process.versions.node).split(".").map((part) => Number.parseInt(part, 10));
   if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;

@@ -22,7 +22,7 @@ import {
 
 // 文件工具（readFile/tree/edit/writeFile）的规范实现在 src/tools/file-tools.js，CLI 反过来 import 它
 // （issue #184：ADR-005 第二层，先例 src/tools/notes.js）。bin/ 只做装配与呈现。
-import { createFileTools, FILE_TOOL_DEFINITIONS, truncateDisplayText } from "../src/tools/file-tools.js";
+import { createFileTools, FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION, defaultSqliteAvailable, truncateDisplayText } from "../src/tools/file-tools.js";
 // 派生工具的 definition 归库（issue #617 P1b）：CLI 不手抄 schema，只做「装不装」的开关与执行器注入。
 import { DELEGATE_DEFINITION } from "../src/tools/delegation/tool.js";
 
@@ -510,6 +510,7 @@ export const CLI_TOOL_PROMPT_PHRASES = {
   },
   writeFile: { group: "base", phrase: "writeFile 写入 UTF-8 文本" },
   glob: { group: "base", phrase: "glob 按 glob 模式找文件路径（fs.globSync；默认排除 node_modules/dist/build/target/vendor/.git 与点目录、不读 .gitignore）" },
+  sqlite_query: { group: "base", phrase: "sqlite_query 对一个 SQLite 文件跑一条 SQL（node:sqlite；可写，读返回行、写返回 changes）" },
   exec: { group: "base", phrase: "exec 执行 shell 命令并返回输出" },
   todo_add: { group: "todo", phrase: "todo_add 添加待办任务" },
   todo_list: { group: "todo", phrase: "todo_list 列出待办" },
@@ -528,6 +529,11 @@ export const CLI_TOOL_PROMPT_PHRASES = {
   },
 };
 
+// 261202-07 B3：短语表与注册面必须同源。运行时拿不到 node:sqlite 时 `cliToolDefinitions` 不挂
+// sqlite_query，短语表也必须同关（否则双向核对会把这条报成陈旧手抄）。两侧共用
+// `defaultSqliteAvailable()` 这一个谓词 ⇒ 任何运行时上两边同开同关。
+if (!defaultSqliteAvailable()) delete CLI_TOOL_PROMPT_PHRASES.sqlite_query;
+
 /**
  * 注册面的单一来源（issue #312(b) R2）：`createCliTools` 的 `tools` 与提示词清单行都从这里来，
  * 于是一处改、两处同变。文件工具的 definitions 与 `src/tools/file-tools.js` 的 `FILE_TOOL_DEFINITIONS`
@@ -538,7 +544,11 @@ export function cliToolDefinitions({ todo = true, delegate = false } = {}) {
   // issue #617 P2：`delegate` 默认**关**（显式开启才注册）。两个开关各自独立过滤，互不牵连——
   // `--no-todo --delegate` 是合法组合。
   const delegateEnabled = delegate === true;
-  return [...FILE_TOOL_DEFINITIONS, ...schemas, DELEGATE_DEFINITION]
+  // 261202-07 B3：sqlite_query 必须与库同源。库那边（createFileTools）按 defaultSqliteAvailable()
+  // 决定挂不挂；这里取同一个谓词决定是否把 SQLITE_QUERY_DEFINITION 接进注册面，于是模型看得见、
+  // 也能调。短语表侧下方按同一谓词同开同关（两侧同源 ⇒ 双向核对恒成立）。
+  const sqliteTools = defaultSqliteAvailable() ? [SQLITE_QUERY_DEFINITION] : [];
+  return [...FILE_TOOL_DEFINITIONS, ...sqliteTools, ...schemas, DELEGATE_DEFINITION]
     .filter((schema) => todoEnabled || !TODO_TOOL_NAMES.has(schema.name))
     .filter((schema) => delegateEnabled || !DELEGATE_TOOL_NAMES.has(schema.name));
 }
