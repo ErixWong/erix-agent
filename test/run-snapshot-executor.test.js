@@ -75,11 +75,13 @@ test("createRunSnapshotExecutor executes a tool and indexes its result by tool i
   assert.strictEqual(harness.ctx.toolResultsById.get(TOOL_BLOCK.id), result);
 });
 
-test("只读放行集合：内容搜索工具已删除（261202-07），集合只剩 readFile/tree/note_*", async () => {
+test("只读放行集合：内容搜索工具已删除（261202-07），集合是 readFile/tree/glob/note_*", async () => {
   const { READONLY_INTERCEPT_TOOLS } = await import("../src/loop/run-snapshot-executor.js");
-  for (const name of ["readFile", "tree", "note_read", "note_list"]) {
+  for (const name of ["readFile", "tree", "glob", "note_read", "note_list"]) {
     assert.ok(READONLY_INTERCEPT_TOOLS.has(name), `${name} 应在只读放行集合里`);
   }
+  // 261202-07 S3：glob 只读（只枚举名字/路径，不改内容），必须在只读放行集合里。
+  assert.equal(READONLY_INTERCEPT_TOOLS.has("glob"), true, "glob 是只读工具，应在集合里");
   // 内容搜索工具已删除：不得再残留在只读集合里（集合与注册面同源）
   assert.equal(READONLY_INTERCEPT_TOOLS.has("searchText"), false, "searchText 已删除，不得残留在集合里");
   assert.equal(READONLY_INTERCEPT_TOOLS.has("rg"), false, "rg 已删除，不得残留在集合里");

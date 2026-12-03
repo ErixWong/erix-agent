@@ -2002,16 +2002,30 @@ export function createFileTools({
     if (typeof pattern !== "string" || pattern.length === 0) {
       return `错误：glob 需要非空字符串 pattern（收到 ${pattern === undefined ? "undefined" : JSON.stringify(pattern).slice(0, 80)}）；下一步：glob { pattern: "**/*.js" }`;
     }
-    const resolvedSearchRoot = resolveToolPath(root, searchPath);
-    if (!canRead(resolvedSearchRoot)) return readDenied(resolvedSearchRoot);
+    // path 必须是字符串：非字符串（数字/对象/数组）直接返错误文本，别让 resolveToolPath 抛出去。
+    if (typeof searchPath !== "string") {
+      return `错误：glob 的 path 必须是字符串（收到 ${searchPath === undefined ? "undefined" : JSON.stringify(searchPath).slice(0, 80)}）；下一步：glob { pattern: "**/*.js", path: "src" }`;
+    }
     // 用户 exclude 只吃字符串数组，**追加**在内置表之后（两者都是数组形式 ⇒ 同一基准：搜索根）。
     const userExclude = Array.isArray(exclude) ? exclude.filter((item) => typeof item === "string") : [];
     const excludePatterns = [...BUILTIN_GLOB_EXCLUDES, ...userExclude];
+    // 搜索根解析单独成段：解析错误是「搜索根」类，不混进 pattern 无效那一路。
+    let resolvedSearchRoot;
+    try {
+      resolvedSearchRoot = resolveToolPath(root, searchPath);
+    } catch (error) {
+      return `错误：glob 搜索根无效：${truncateDisplayText(String(error?.message ?? error), 200)}`;
+    }
+    if (!canRead(resolvedSearchRoot)) return readDenied(resolvedSearchRoot);
     let matches;
     try {
       matches = globSync(pattern, { cwd: resolvedSearchRoot, exclude: excludePatterns });
     } catch (error) {
-      // 无效 pattern 走错误结果文本而非抛（与其它文件工具的错误口径一致）。
+      // 两类错误分开文案：ENOENT/ENOTDIR/EACCES/EPERM 是搜索根/文件系统问题，其余按 pattern 无效。
+      const code = error?.code;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM") {
+        return `错误：glob 搜索根不可用（${String(code)}）：${truncateDisplayText(String(error?.message ?? error), 200)}`;
+      }
       return `错误：glob pattern 无效：${truncateDisplayText(String(error?.message ?? error), 200)}`;
     }
     // 逐条过 allowRead（绝对路径）；被拒的只计数不报错。
@@ -2033,8 +2047,9 @@ export function createFileTools({
       notes.push(`（已截断：仅显示前 ${GLOB_MAX_RESULTS} 条，共 ${total} 条；建议收窄 pattern 或 path 后重试）`);
     }
     if (denied > 0) notes.push(`（另有 ${denied} 条被宿主读取边界拒绝，未列出）`);
-    // 作用域回显永远是最后一行。
-    notes.push(`在 ${pathLabel} 下按 ${pattern} 查找，已排除 node_modules/dist/build/target/vendor/.git 与点目录`);
+    // 作用域回显永远是最后一行；契约承诺「排除了什么」⇒ 用户传的 exclude 也必须列进来。
+    const userExcludeNote = userExclude.length > 0 ? `，以及你指定的 ${userExclude.join("、")}` : "";
+    notes.push(`在 ${pathLabel} 下按 ${pattern} 查找，已排除 node_modules/dist/build/target/vendor/.git 与点目录${userExcludeNote}`);
     return [...lines, ...notes].join("\n");
   };
 

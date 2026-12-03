@@ -7,7 +7,7 @@ import test from "node:test";
 import { rm } from "node:fs/promises";
 
 import { makeTmp } from "../helpers/tmp.js";
-import { createCliTools, summarizeToolResult, truncateResult } from "../../bin/tools.js";
+import { createCliTools, summarizeToolResult, truncateResult, firstCommandName } from "../../bin/tools.js";
 
 async function withDirectory(callback) {
   const directory = await makeTmp("erix-exec-tips-");
@@ -76,4 +76,15 @@ test("② 引擎级 truncateResult 的标记格式逐字节不变（续读提示
   assert.match(result, /\n\[中间省略 \d+ 字符，共 \d+ 字符\]\n/u);
   assert.doesNotMatch(result, /被省略的是中段/u, "truncateResult 不该带 exec 回显分支的续读提示");
   assert.doesNotMatch(result, /sed -n/u);
+});
+
+test("S4 firstCommandName 跳过 KEY=VALUE 前缀与 sudo/env 包装词、剥引号（旧实现只取首 token）", () => {
+  // 工单点名要钉的两条。
+  assert.equal(firstCommandName("FOO=1 rg --version"), "rg", "KEY=VALUE 前缀应被跳过");
+  assert.equal(firstCommandName("sudo rg x"), "rg", "sudo 包装词应被跳过");
+  // 同一机制的其余形式：多个包装词/环境变量、env、引号包裹、绝对路径 basename。
+  assert.equal(firstCommandName("env rg x"), "rg", "env 包装词应被跳过");
+  assert.equal(firstCommandName("A=1 B=2 sudo rg"), "rg", "多个环境变量 + 包装词都要跳过");
+  assert.equal(firstCommandName("'rg' x"), "rg", "包裹引号应剥掉");
+  assert.equal(firstCommandName("/usr/bin/rg x"), "rg", "绝对路径取 basename");
 });

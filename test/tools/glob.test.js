@@ -248,3 +248,33 @@ test("无命中给（无命中），pattern 非法给错误文本而非抛", asy
     assert.ok(notString.startsWith("错误："), "pattern 非字符串应返回错误文本");
   });
 });
+
+test("S1 作用域回显把用户传的 exclude 也列出来（契约承诺「排除了什么」）", async () => {
+  await withDirectory(async (cwd) => {
+    await writeFile(join(cwd, "a.js"), "x", "utf8");
+    const tools = createFileTools({ cwd });
+    const out = String(await tools.executeTool("glob", { pattern: "*.js", exclude: ["secret/**", "*.map"] }));
+    const last = out.split("\n").at(-1);
+    assert.ok(last.includes("以及你指定的 secret/**、*.map"), `回显应列出用户 exclude，实得 ${last}`);
+    // 未传 exclude 时不无中生有。
+    const plain = String(await tools.executeTool("glob", { pattern: "*.js" }));
+    assert.ok(!plain.includes("以及你指定的"), "没传 exclude 时不应出现用户排除段");
+  });
+});
+
+test("S2 path 非字符串返错误文本（不抛）；字符串坏根不抛且不误报 pattern 无效", async () => {
+  await withDirectory(async (cwd) => {
+    const tools = createFileTools({ cwd });
+    // path 传非字符串：以前 resolveToolPath 在 try 外会抛出去；现在先校验、返错误文本。
+    const numPath = String(await tools.executeTool("glob", { pattern: "*.js", path: 42 }));
+    assert.ok(numPath.startsWith("错误：") && numPath.includes("path 必须是字符串"),
+      `非字符串 path 应返错误文本，实得 ${numPath.slice(0, 50)}`);
+    const objPath = String(await tools.executeTool("glob", { pattern: "*.js", path: { a: 1 } }));
+    assert.ok(objPath.startsWith("错误：") && objPath.includes("path 必须是字符串"),
+      `对象 path 应返错误文本，实得 ${objPath.slice(0, 50)}`);
+    // 字符串但指向不存在的目录：不抛，也不能误报成 pattern 无效（旧 catch 会一划到 pattern）。
+    const missingRoot = String(await tools.executeTool("glob", { pattern: "*.js", path: "no/such/dir" }));
+    assert.ok(!missingRoot.startsWith("错误：glob pattern 无效"),
+      `不存在的目录不该被归为 pattern 无效，实得 ${missingRoot.slice(0, 60)}`);
+  });
+});

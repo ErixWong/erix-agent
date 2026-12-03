@@ -77,6 +77,9 @@ import {
   resolveExecCeiling,
   wrapExecuteTool,
 } from "./tools.js";
+// 261202-07 S3：`erix skills` 的内置名冲突判定必须与库/CLI 同源——glob、sqlite_query 都算内置。
+// sqlite_query 按与注册面同一个谓词门控（拿不到 node:sqlite 时它本就不在注册面上）。
+import { defaultSqliteAvailable } from "../src/tools/file-tools.js";
 // issue #716：系统提示装配（含项目约定注入）与 repl 共用同一条路——两条边不再各抄一份。
 import { buildCliSystemPrompt, noteToolSurface } from "./system-prompt.js";
 import { resolveChatSessionSelection } from "./sessions.js";
@@ -801,7 +804,10 @@ async function runSkills({ skillsDir }) {
   const loaded = await loadAllSkills(options);
   const built = await buildSkillTools({
     ...options,
-    builtinNames: ["readFile", "tree", "edit", "writeFile", "exec", "mcp"],
+    builtinNames: [
+      "readFile", "tree", "edit", "writeFile", "glob", "exec", "mcp",
+      ...(defaultSqliteAvailable() ? ["sqlite_query"] : []),
+    ],
   });
   const errorsByDir = new Map(built.errors.map((item) => [item.dir, item]));
   const skillsByDir = new Map(loaded.skills.map((skill) => [skill.dir, skill]));

@@ -808,10 +808,26 @@ const EXEC_INSTALL_HINTS = {
   sqlite3: "debian: apt-get install sqlite3 / alpine: apk add sqlite",
 };
 
-/** 取命令里的程序名（第一个空白分隔的 token 的 basename），用于安装建议。 */
-function firstCommandName(command) {
-  const first = String(command).trim().split(/\s+/u)[0] ?? "";
-  return first.split("/").pop();
+/**
+ * 取命令里的程序名（用于安装建议）。不能只取第一个空白 token：
+ * `sudo rg`、`FOO=1 rg`、`env rg`、`'rg'` 都取不到真程序名。改成：跳过 `KEY=VALUE`
+ * 环境变量前缀与 sudo/env/nohup/command/time 这类包装词，并剥掉包裹的引号，再取 basename。
+ */
+const COMMAND_WRAPPER_WORDS = new Set(["sudo", "env", "nohup", "command", "time"]);
+const ENV_ASSIGNMENT_PREFIX = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+function stripEnclosingQuotes(token) {
+  return token.replace(/^['"`]+/u, "").replace(/['"`]+$/u, "");
+}
+export function firstCommandName(command) {
+  const tokens = String(command).trim().split(/\s+/u).filter(Boolean);
+  for (const raw of tokens) {
+    const token = stripEnclosingQuotes(raw);
+    if (token === "") continue;
+    if (COMMAND_WRAPPER_WORDS.has(token)) continue; // sudo / env / nohup / command / time
+    if (ENV_ASSIGNMENT_PREFIX.test(token)) continue; // KEY=VALUE 环境变量前缀
+    return token.split("/").pop();
+  }
+  return "";
 }
 
 /**
