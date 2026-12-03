@@ -5499,7 +5499,9 @@ The returned object contains:
 no out-of-bounds check: it never rejects a path, so there is no per-entry skip,
 no exclusion-account line for denied paths, and no "denied → error result, never
 a throw" rule left to code against. The host isolates paths with its own runtime
-environment (container / `exec` policy, ADR-009). Passing `allowRead` /
+environment's **filesystem view** (container / chroot / read-only mount / restricted cwd,
+or its own file service; ADR-009) — an `exec` policy stops command execution only and
+does **not** constrain which paths the file tools read or write. Passing `allowRead` /
 `allowWrite` to `createFileTools` now throws a `TypeError` (the option was deleted
 in 0.35.0). The check fires only when `allowRead` / `allowWrite` is not `undefined`: explicitly
 passing `undefined` does **not** throw, `null` **does**, and any other unknown option is ignored.

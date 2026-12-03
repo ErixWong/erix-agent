@@ -1650,7 +1650,7 @@ export function createFileTools(options = {}) {
   // 读/写边界谓词曾在 0.34.x 及更早由宿主注入；0.35.0 删除（issue #1051）。谓词装不出边界
   // （exec 与 symlink 均可绕过），静默忽略一个宿主以为在生效的安全谓词比抛错更危险 ⇒ 构造期 fail-loud。
   if (options.allowRead !== undefined || options.allowWrite !== undefined) {
-    throw new TypeError("allowRead/allowWrite 已在 0.35.0 删除（issue #1051）：库装不出路径边界（exec 与 symlink 均可绕过），安全由宿主负责（ADR-009：容器隔离 / exec 策略）；删掉该选项即可");
+    throw new TypeError("allowRead/allowWrite 已在 0.35.0 删除（issue #1051）：库装不出路径边界（exec 与 symlink 均可绕过），安全由宿主负责（ADR-009：由运行环境的文件系统视图隔离路径；exec 策略只关命令执行）；删掉该选项即可");
   }
 
   const displayName = (target) => {

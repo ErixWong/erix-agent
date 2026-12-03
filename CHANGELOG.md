@@ -3,6 +3,23 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+### Breaking
+- **`createFileTools` no longer accepts `allowRead` / `allowWrite` (issue #1051).** These two
+  predicates could not install a path boundary (`exec` bypasses the library; `path.resolve` does
+  no `realpath`, so a symlink in the cwd bypasses them too); passing either one now throws a
+  `TypeError`. The path boundary is now the host's runtime-environment **filesystem view**'s job
+  (container / chroot / read-only mount / restricted cwd / your own file service, ADR-009) — an
+  `exec` policy closes command execution only and is not a substitute.
+- **`createFileTools` 不再接受 `allowRead` / `allowWrite`（issue #1051）。** 这两个谓词装不出路径边界（`exec`
+  绕过库、`path.resolve` 不 realpath ⇒ cwd 里一个 symlink 也绕过），传了现在抛 `TypeError`；路径边界改由宿主的运行环境
+  **文件系统视图**负责（容器 / chroot / 只读挂载 / 受限 cwd / 你自己的文件服务，ADR-009）——`exec` 策略只关命令执行，不能替代。
+- **The minimum Node version is now 22.5 (issue #261202-07).** `node:sqlite` — the module
+  `sqlite_query` uses — only exists from 22.5 (`fs.globSync` needs 22.0). Declared in
+  `engines.node`; a runtime without the module still registers the tool and returns an explicit
+  error on first call.
+- **最低 Node 版本提到 22.5（issue #261202-07）。** `sqlite_query` 用的 `node:sqlite` 自 22.5 才有
+  （`fs.globSync` 22.0 就有）；已写进 `engines.node`。运行时未编入该模块时工具仍注册，首次调用返回明确错误。
+
 ### Fixed
 - **A context-window overflow is now classified separately and gets one bounded self-heal (issue #930, task 261126-52).**
   `classifyHttpError` mapped every 400/422 to the non-retryable `invalid_request`, so a run that upstream rejected with a
@@ -31,15 +48,6 @@
   （与 `guardExtension` 同一条纪律：成本闸，跨 resume 不许重置）。其余 400 仍保持 `invalid_request`——零压缩、零重试。
 
 ### Changed
-- **`createFileTools` no longer accepts `allowRead` / `allowWrite` (issue #1051).** These two
-  predicates could not install a path boundary (`exec` bypasses the library; `path.resolve` does
-  no `realpath`, so a symlink in the cwd bypasses them too); passing either one now throws a
-  `TypeError`. The path boundary is now the host's runtime-environment **filesystem view**'s job
-  (container / chroot / read-only mount / restricted cwd / your own file service, ADR-009) — an
-  `exec` policy closes command execution only and is not a substitute.
-- **`createFileTools` 不再接受 `allowRead` / `allowWrite`（issue #1051）。** 这两个谓词装不出路径边界（`exec`
-  绕过库、`path.resolve` 不 realpath ⇒ cwd 里一个 symlink 也绕过），传了现在抛 `TypeError`；路径边界改由宿主的运行环境
-  **文件系统视图**负责（容器 / chroot / 只读挂载 / 受限 cwd / 你自己的文件服务，ADR-009）——`exec` 策略只关命令执行，不能替代。
 - **The fold summary's mechanical `## 锚点索引` section is deleted, together with the `anchors` knob
   (issue #261127-19).** `src/compact/anchors.js` (335 lines) regex-extracted `paths` / `shas` / `issues` /
   `urls` / `errors` out of the folded payload and appended them to the summary, capped at 20 entries and

@@ -4340,8 +4340,9 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
 
 **路径边界不是库的能力**（issue #1051）。库不做越界判定：它从不拒绝任何路径，
 于是既没有逐条跳过、没有为被拒路径写的排除账，也没有「越界 → 错误结果而不抛」
-这条可依赖的规则了。宿主用自己的运行环境隔离路径（容器 / `exec` 策略，ADR-009）。
-向 `createFileTools` 传 `allowRead` / `allowWrite` 现在会抛 `TypeError`（该选项已在
+这条可依赖的规则了。宿主用自己运行环境的**文件系统视图**隔离路径（容器 / chroot / 只读挂载 /
+受限 cwd，或宿主自己的文件服务；ADR-009）——`exec` 策略只关命令执行，**约束不住**文件工具
+读写哪些路径。向 `createFileTools` 传 `allowRead` / `allowWrite` 现在会抛 `TypeError`（该选项已在
 0.35.0 删除）。抛错只在 `allowRead` / `allowWrite` 不为 `undefined` 时触发：显式传 `undefined` 不抛、传 `null` 抛、其它未知键一律忽略。
 
 **marker 字面量属 Experimental**（issue #188 三层分级，可在任意 minor 变）。所有

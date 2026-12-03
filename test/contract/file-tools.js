@@ -489,18 +489,20 @@ export function fileToolsContract(label, { createFileTools }) {
     }
   });
 
-  test(`${label}: 传已删除的 allowRead / allowWrite 各抛 TypeError（#1051 公开契约：message 含 0.35.0）`, () => {
+  test(`${label}: 传已删除的 allowRead / allowWrite 各抛 TypeError（#1051 公开契约）`, () => {
     // 契约注释（本文件顶部）承诺传这两个谓词会抛——这条承诺属公开契约，必须在套件里钉住，
-    // 不能只留在实现侧 test/tools/file-tools.test.js。契约侧只要求 message 含 0.35.0。
+    // 不能只留在实现侧 test/tools/file-tools.test.js。
+    // 只钉「类型 + 点名了哪个选项」：公开套件也被别的实现跑，把具体版本号写成要求等于把
+    // 文案绑进契约（#1051 评审 R2）。
     assert.throws(
       () => createFileTools({ cwd: process.cwd(), allowRead: () => true }),
-      (error) => error instanceof TypeError && /0\.35\.0/u.test(error.message),
-      "传 allowRead 必须抛 message 含 0.35.0 的 TypeError",
+      (error) => error instanceof TypeError && /allowRead/u.test(error.message),
+      "传 allowRead 必须抛点名 allowRead 的 TypeError",
     );
     assert.throws(
       () => createFileTools({ cwd: process.cwd(), allowWrite: () => true }),
-      (error) => error instanceof TypeError && /0\.35\.0/u.test(error.message),
-      "传 allowWrite 必须抛 message 含 0.35.0 的 TypeError",
+      (error) => error instanceof TypeError && /allowWrite/u.test(error.message),
+      "传 allowWrite 必须抛点名 allowWrite 的 TypeError",
     );
   });
 
