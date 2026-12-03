@@ -1992,7 +1992,8 @@
   direction has the version's own truth behind it (the delivery report measures 28 distinct backticked
   names in the `[0.31.0]` section, **0** of them inside any of the six cells), and the six cell ids,
   both language name sets and both marker regexes were read out of `SURFACE_CELLS` in
-  `scripts/docs-drift-check.mjs` rather than hand-copied (`delivery/698-guide-031-unchanged.md`).
+  `scripts/docs-drift-check.mjs` rather than hand-copied (the delivery report `delivery/698-guide-031-unchanged.md`;
+  that path is no longer tracked — read the original with `git show 0a96921f:delivery/698-guide-031-unchanged.md`).
   What was missing from this section is the **name**, not the story — which is exactly what issue #691
   exists to catch (issue #686's post-mortem measured 48 unwritten merges where a human reading by
   topic found 4).
@@ -2009,7 +2010,8 @@
   **不变**，末尾再加一行 notes 工具面、文件工具、delegation 记账模块、各 provider 协议助手与零依赖规则。
   这个方向有本版真值作证（交付报告实测 `[0.31.0]` 段里 28 个不同的反引号名字，落进六格的是 **0 个**），
   而六格的 id、中英格名与标记正则都是从 `scripts/docs-drift-check.mjs` 的 `SURFACE_CELLS` 现读的，
-  没手抄（`delivery/698-guide-031-unchanged.md`）。本段缺的是那个**号**，不是那段叙述——而这正是 issue #691
+  没手抄（交付报告 `delivery/698-guide-031-unchanged.md`；该路径已不入库，原件读 `git show 0a96921f:delivery/698-guide-031-unchanged.md`）。
+  本段缺的是那个**号**，不是那段叙述——而这正是 issue #691
   存在的理由（issue #686 的复盘实测：48 个没写到的合并，人按主题只找出 4 个）。
 
 ### Added
