@@ -3,12 +3,11 @@
 // 分层：凡「可被 import」的实现放 src/tools/，`bin/` 只做装配与呈现（先例 src/tools/notes.js）。
 // 本文件是 readFile/rg/grep/tree/writeFile 的规范实现，CLI 反过来 import 它。
 //
-// 边界（ADR-009「牢笼归宿主」）：库只暴露 `allowRead`/`allowWrite` 两个布尔谓词，
-// 默认 `() => true` —— 与历史 `path.resolve(cwd, value)` 行为完全一致（不做 containment）。
-// 库负责把路径 `path.resolve` 归一后把**绝对路径**喂给谓词，并在遍历中**逐条**判定
-// （宿主在外面包一层 executeTool 做不到这件事，所以必须在库里挂钩）。
-// 越界一律返回「错误：…」**文本结果而非抛**（沿用 bin/tools.js 既有的「错误结果而非异常」口径），
-// 库不引入任何错误类型、不做任何安全承诺。
+// 边界（ADR-009「牢笼归宿主」，issue #1051）：库不做路径越界判定。`resolveToolPath = path.resolve(root, value)`
+// 只做归一，不 realpath、不做 containment。会执行的工具（`exec`）在 `bin/tools.js`（ADR-005 把它挡在库外），
+// 完全绕过库；即便不跑 exec，cwd 里一个指向外部的 symlink 也能读出外部文件（谓词只会收到 symlink 自身路径）。
+// ⇒ 边界不是库的能力：库不引入错误类型、不做安全承诺，路径边界由宿主的运行环境负责（容器隔离 / exec 策略）。
+// 历史上的读/写边界谓词（两个布尔谓词）已在 0.35.0 删除（issue #1051）；宿主仍传这两个选项会抛 `TypeError`。
 //
 // 「静默撒谎」收口（ADR-010「默认去噪合法，但必须可撤销」）：
 //   * rg/grep/tree 共用同一套 vendor/隐藏目录跳过逻辑，跳过数量写进结果尾部**排除账** + 开关名；
@@ -248,7 +247,6 @@ function createSkipAccount() {
     hiddenDirectoryNames: [],
     largeFiles: 0,
     binaryFiles: 0,
-    deniedPaths: 0,
   };
 }
 
@@ -276,8 +274,7 @@ function recordDirectorySkip(account, category, name) {
  * 所有「跳过 / 截断 / 空命中」提示文案的**唯一**出口（issue #188 分级预备）。
  *
  * 方括号、分隔与固定措辞只在这里出现一次：工具 executor 只传语义值，不许各自拼字面量。
- * marker 文案属 **Experimental**（改文案/加字段只动这一处 + 同步契约测试）；
- * `allowRead`/`allowWrite` 的形状与「false → 返回错误结果而不抛」属 **Stable**（issue #188）。
+ * marker 文案属 **Experimental**（改文案/加字段只动这一处 + 同步契约测试）。
  *
  * 「下一步」措辞统一为 `；下一步：<工具名> 传 <参数>=<本次真值>`（issue #196 R1）：只报状态不给
  * 出口的 marker 等于让模型自己猜取回方式，而 `metadata` 不上 wire，模型读得到的只有这段文本。
@@ -316,7 +313,6 @@ export function toolMarker(kind, values = {}) {
       const hiddenDirectories = markerCount(values.hiddenDirectories);
       const largeFiles = markerCount(values.largeFiles);
       const binaryFiles = markerCount(values.binaryFiles);
-      const deniedPaths = markerCount(values.deniedPaths);
       if (vendorDirectories > 0) {
         parts.push(directoryPart(vendorDirectories, values.vendorDirectoryNames, " vendor 目录"));
       }
@@ -327,7 +323,6 @@ export function toolMarker(kind, values = {}) {
         parts.push(`${largeFiles} 个 >${MAX_FILE_BYTES / (1024 * 1024)}MiB 文件`);
       }
       if (binaryFiles > 0) parts.push(`${binaryFiles} 个二进制文件`);
-      if (deniedPaths > 0) parts.push(`${deniedPaths} 个宿主边界拒绝的路径`);
       const switches = Array.isArray(values.suggestSwitches) ? values.suggestSwitches : [];
       const switchHint = switches.length > 0
         ? `；要一起搜传 ${switches.join(", ")}`
@@ -404,7 +399,7 @@ export function toolMarker(kind, values = {}) {
  */
 function skipAccountMarker(account, { includeVendor = false, includeHidden = false } = {}) {
   const directories = account.vendorDirectories + account.hiddenDirectories;
-  const total = directories + account.largeFiles + account.binaryFiles + account.deniedPaths;
+  const total = directories + account.largeFiles + account.binaryFiles;
   if (total === 0) return undefined;
   const switches = [];
   if (account.vendorDirectories > 0 && includeVendor !== true) switches.push("include_vendor=true");
@@ -416,7 +411,6 @@ function skipAccountMarker(account, { includeVendor = false, includeHidden = fal
     hiddenDirectoryNames: account.hiddenDirectoryNames,
     largeFiles: account.largeFiles,
     binaryFiles: account.binaryFiles,
-    deniedPaths: account.deniedPaths,
     suggestSwitches: switches,
   });
 }
@@ -1297,7 +1291,7 @@ export const FILE_TOOL_DEFINITIONS = [
       + "2+ matches are both error results that name the edit and say what to do next (re-read the file / add context so "
       + "the match is unique). Matched ranges must not overlap. BOM and CRLF are preserved: a uniformly CRLF file is "
       + "matched in LF space and written back as CRLF, a BOM is kept, and mixed line endings are matched verbatim. "
-      + "A denied write (allowWrite false) and every other failure are returned as an error result, never thrown. "
+      + "Every failure is returned as an error result, never thrown. "
       + "The result is a short unified diff with 3 context lines plus the first changed line, so the change can be "
       + "verified without re-reading the file; the diff is capped and says so when it is capped.",
     inputSchema: {
@@ -1345,8 +1339,7 @@ export const FILE_TOOL_DEFINITIONS = [
       + "any dot-directory) is always applied; a caller-supplied `exclude` array is appended after it (both resolve "
       + "relative to the search root, which is the `cwd` handed to globSync). `path` defaults to `.` = the tool root/cwd. "
       + "Results are capped at 1000 with a truncation note giving the total and a narrowing hint, and every result "
-      + "echoes the scope (which path, which pattern, what was excluded). Each match is checked against the host's "
-      + "allowRead; denied entries are counted, not errored.",
+      + "echoes the scope (which path, which pattern, what was excluded).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1523,13 +1516,6 @@ export function classifySqlStatementKind(sql) {
 // 工厂
 // ---------------------------------------------------------------------------
 
-function assertPredicate(predicate, label) {
-  if (typeof predicate !== "function") {
-    throw new TypeError(`${label} must be a function`);
-  }
-  return predicate;
-}
-
 /**
  * 工具 schema 的 JSON Schema 节点。字段就是 `FILE_TOOL_DEFINITIONS` 里实际出现过的那些：
  * `type` / `description` / `properties` / `required` / `additionalProperties` / `items` / `enum`
@@ -1616,8 +1602,6 @@ function assertPredicate(predicate, label) {
  *
  * @param {object} [options]
  * @param {string} [options.cwd] 相对路径的解析根（默认进程 cwd；测试与宿主必须显式注入）
- * @param {(absolutePath: string) => boolean} [options.allowRead]  读边界谓词，默认恒 true；库以**绝对路径**逐条调用
- * @param {(absolutePath: string) => boolean} [options.allowWrite] 写边界谓词，默认恒 true
  * @param {object | null} [options.sqlite] `node:sqlite` 注入：`undefined`（缺省）= 按运行时版本注册，
  *   模块缺失时首次调用返回错误；`null` = 宿主**显式关闭**（不注册）；传对象（带 `DatabaseSync`）= 用注入的模块。
  * @param {"legacy" | "unified"} [options.paramErrorMode] 参数错误通道（issue #375）：
@@ -1625,13 +1609,12 @@ function assertPredicate(predicate, label) {
  *   两种模式**只换文案、不换控制流**（归一的仍归一、抛的仍抛），旧通道将在下一个 major 退役。
  * @returns {{ definitions: FileToolDefinition[], executeTool: FileToolExecuteTool, executors: FileToolExecutors }}
  */
-export function createFileTools({
-  cwd = process.cwd(),
-  allowRead = () => true,
-  allowWrite = () => true,
-  paramErrorMode = "legacy",
-  sqlite,
-} = {}) {
+export function createFileTools(options = {}) {
+  const {
+    cwd = process.cwd(),
+    paramErrorMode = "legacy",
+    sqlite,
+  } = options;
   const root = path.resolve(cwd);
   // sqlite_query 的注册决策（**装配期不碰 node:sqlite**：require/getBuiltinModule/构造 DatabaseSync
   // 会往 stderr 打 ExperimentalWarning，每次启动都打不可接受，所以只探版本、不取模块）：
@@ -1664,15 +1647,16 @@ export function createFileTools({
     throw new TypeError(`createFileTools 的 paramErrorMode 只接受 "legacy"（默认）或 "unified"（issue #375），收到 ${JSON.stringify(paramErrorMode)}`);
   }
   const unifiedParamErrors = paramErrorMode === "unified";
-  const canRead = assertPredicate(allowRead, "allowRead");
-  const canWrite = assertPredicate(allowWrite, "allowWrite");
+  // 读/写边界谓词曾在 0.34.x 及更早由宿主注入；0.35.0 删除（issue #1051）。谓词装不出边界
+  // （exec 与 symlink 均可绕过），静默忽略一个宿主以为在生效的安全谓词比抛错更危险 ⇒ 构造期 fail-loud。
+  if (options.allowRead !== undefined || options.allowWrite !== undefined) {
+    throw new TypeError("allowRead/allowWrite 已在 0.35.0 删除（issue #1051）：库装不出路径边界（exec 与 symlink 均可绕过），安全由宿主负责（ADR-009：由运行环境的文件系统视图隔离路径；exec 策略只关命令执行）；删掉该选项即可");
+  }
 
   const displayName = (target) => {
     const relative = path.relative(root, target);
     return (relative || path.basename(target)).split(path.sep).join("/");
   };
-  const readDenied = (target) => `错误：读取被宿主边界拒绝：${truncateDisplayText(displayName(target), 200)}`;
-  const writeDenied = (target) => `错误：写入被宿主边界拒绝：${truncateDisplayText(displayName(target), 200)}`;
 
   /**
    * 读侧路径的前置 stat（issue #358 + #234 尾巴）：errno 文案换成本模块的中文句式，且只出现
@@ -1771,8 +1755,6 @@ export function createFileTools({
       next: "重传 readFile 并传整数 max_estimated_tokens",
     });
     const target = resolveToolPath(root, filePath);
-    if (!canRead(target)) return readDenied(target);
-
     const targetStat = normalizedReadStat(target);
     if (targetStat.isDirectory()) {
       // 目录不是文件：调用方给错了东西，与 `edit` 同类输入同口径 ⇒ 返回文本（不抛）。
@@ -1816,7 +1798,6 @@ export function createFileTools({
     const includeVendor = normalizeFlag(input?.include_vendor);
     const includeHidden = normalizeFlag(input?.include_hidden);
     const resolvedTreePath = resolveToolPath(root, treePath);
-    if (!canRead(resolvedTreePath)) return readDenied(resolvedTreePath);
     const signal = context?.signal;
     if (signal) throwIfAborted(signal);
     const checkpoint = createCheckpoint(signal);
@@ -1871,10 +1852,6 @@ export function createFileTools({
         const skipped = directorySkipReason(child, { includeVendor, includeHidden });
         if (skipped !== undefined) {
           recordDirectorySkip(account, skipped, child.name);
-          continue;
-        }
-        if (!canRead(childPath)) {
-          account.deniedPaths += 1;
           continue;
         }
         await checkpoint();
@@ -1942,8 +1919,6 @@ export function createFileTools({
       }, `错误：edit 的 path 必须是非空字符串（收到 ${describeInputShape(filePath)}）：给一个已存在的文件路径（相对路径按工具根目录解析）`);
     }
     const target = resolveToolPath(root, filePath);
-    // 写边界：与 `writeFile` 逐字一致的谓词与错误结果（越界不报异常，不落盘）。
-    if (!canWrite(target)) return writeDenied(target);
     const label = displayName(target);
 
     const parsed = parseEditOperations(input?.edits, { unified: unifiedParamErrors });
@@ -2112,7 +2087,6 @@ export function createFileTools({
       }, "writeFile content must be a string"));
     }
     const target = resolveToolPath(root, filePath);
-    if (!canWrite(target)) return writeDenied(target);
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, content, "utf8");
     return Buffer.byteLength(content, "utf8");
@@ -2137,7 +2111,6 @@ export function createFileTools({
     } catch (error) {
       return `错误：glob 搜索根无效：${truncateDisplayText(String(error?.message ?? error), 200)}`;
     }
-    if (!canRead(resolvedSearchRoot)) return readDenied(resolvedSearchRoot);
     // 搜索根必须真实存在且是目录：`globSync` 对不存在的 cwd **不保证抛**（本机 Node 22.23.2 直接返 []），
     // 于是「根路径写错了」会被渲染成「（无命中）」——而 #219 定的口径是假阴性比报错贵（模型会把
     // 「路径写错」读成「这里没有」）。故显式探测，并入下面同一支「搜索根不可用」文案，跨运行时口径一致。
@@ -2160,14 +2133,7 @@ export function createFileTools({
       }
       return `错误：glob pattern 无效：${truncateDisplayText(String(error?.message ?? error), 200)}`;
     }
-    // 逐条过 allowRead（绝对路径）；被拒的只计数不报错。
-    const included = [];
-    let denied = 0;
-    for (const rel of matches) {
-      const absolute = path.resolve(resolvedSearchRoot, rel);
-      if (!canRead(absolute)) { denied += 1; continue; }
-      included.push(String(rel).split(path.sep).join("/"));
-    }
+    const included = matches.map((rel) => String(rel).split(path.sep).join("/"));
     included.sort();
     const total = included.length;
     const shown = included.slice(0, GLOB_MAX_RESULTS);
@@ -2178,7 +2144,6 @@ export function createFileTools({
     if (total > GLOB_MAX_RESULTS) {
       notes.push(`（已截断：仅显示前 ${GLOB_MAX_RESULTS} 条，共 ${total} 条；建议收窄 pattern 或 path 后重试）`);
     }
-    if (denied > 0) notes.push(`（另有 ${denied} 条被宿主读取边界拒绝，未列出）`);
     // 作用域回显永远是最后一行；契约承诺「排除了什么」⇒ 用户传的 exclude 也必须列进来。
     const userExcludeNote = userExclude.length > 0 ? `，以及你指定的 ${userExclude.join("、")}` : "";
     notes.push(`在 ${pathLabel} 下按 ${pattern} 查找，已排除 node_modules/dist/build/target/vendor/.git 与点目录${userExcludeNote}`);
@@ -2200,8 +2165,6 @@ export function createFileTools({
       return "错误：sqlite_query 只接受单条语句（检测到分号后还有内容）；下一步：拆成多次调用";
     }
     const target = resolveToolPath(root, dbPath);
-    // 可写工具：按写边界门控（宿主不允许写就拒绝）。
-    if (!canWrite(target)) return writeDenied(target);
     const DatabaseSync = resolveDatabaseSync();
     if (typeof DatabaseSync !== "function") {
       return "错误：本运行时没有 node:sqlite（getBuiltinModule 取不到 DatabaseSync；需 Node ≥ 22.5 且启用 SQLite）";

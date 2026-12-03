@@ -38,6 +38,9 @@
    （`src/tools/file-tools.js`，以 `createFileTools` 从 `erix-agent/tools` 导出），但改为建在
    **宿主注入的 `allowRead`/`allowWrite` 谓词**上；库内不放 jail 默认、也不引入越界错误类型
    （见 ADR-009 修订记录 2026-10）。CLI 自己就是它的消费者。
+   **修订（2026-12-03，issue #1051）：上述 `allowRead`/`allowWrite` 谓词已删除**——它们装不出真正的边界（`exec` 住在 CLI 装配层、
+   完全绕过库；cwd 里一个指向外部的 symlink 仍能读出外部文件）。边界改由宿主运行环境的**文件系统视图**负责
+   （容器 / chroot / 只读挂载；`exec` 策略只关命令执行，ADR-009）；仍向 `createFileTools` 传这两个选项会抛 `TypeError`。
    **修订（2026-10，issue #191）：`edit` 加入这一组**，成为**第二个写工具** —— `{path, edits}`，
    字节级精确匹配、每条 `oldText` 必须唯一命中、各条均按**原始内容**匹配，且 0 命中 / 多次命中 /
    越界写 / 内容无变化都是**错误结果而非抛错**。因为它是写工具，judge 的默认 `writeToolNames` 随之

@@ -9,7 +9,7 @@
 //
 // 契约面（派单 261009-184 的交付物 4）：
 //   * executeTool 的两种调用形态（位置 (name, input, context) 与结构化 {name,input,context,signal}）；
-//   * allowRead/allowWrite 以**绝对路径**被调用，越界返回「错误：…」文本结果而非抛；
+//   * 路径边界已移出库（#1051）：库不做越界判定，传 allowRead/allowWrite 会抛 TypeError；
 //   * readFile 单次返回不超过 max_bytes（默认 262144）；
 //     ⚠ #867：返回的**最后一行**是一个 token 估值行（`[本次返回约 N token（引擎启发式估值，非真实 tokenizer）]`）。
 //     本套件**不强制**宿主 fork 也给这一行（它是库自己的输出口径），只要求剥掉它之后正文与 marker
@@ -35,7 +35,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
 import path from "node:path";
 
 // issue #220：契约从「怎么把四种形态读成正文」升级为「把四种形态逐个钉住」。
@@ -473,7 +472,7 @@ async function withDirectory(callback) {
 
 /**
  * @param {string} label 实现名（测试标题前缀）
- * @param {{ createFileTools: (options: { cwd?: string, allowRead?: Function, allowWrite?: Function })
+ * @param {{ createFileTools: (options: { cwd?: string, sqlite?: object | null })
  *   => { definitions: object[], executeTool: Function } }} deps 待验实现
  */
 export function fileToolsContract(label, { createFileTools }) {
@@ -490,6 +489,36 @@ export function fileToolsContract(label, { createFileTools }) {
     }
   });
 
+  test(`${label}: 传已删除的 allowRead / allowWrite 各抛 TypeError（#1051 公开契约）`, () => {
+    // 契约注释（本文件顶部）承诺传这两个谓词会抛——这条承诺属公开契约，必须在套件里钉住，
+    // 不能只留在实现侧 test/tools/file-tools.test.js。
+    // 只钉「类型 + 点名了哪个选项」：公开套件也被别的实现跑，把具体版本号写成要求等于把
+    // 文案绑进契约（#1051 评审 R2）。
+    assert.throws(
+      () => createFileTools({ cwd: process.cwd(), allowRead: () => true }),
+      (error) => error instanceof TypeError && /allowRead/u.test(error.message),
+      "传 allowRead 必须抛点名 allowRead 的 TypeError",
+    );
+    assert.throws(
+      () => createFileTools({ cwd: process.cwd(), allowWrite: () => true }),
+      (error) => error instanceof TypeError && /allowWrite/u.test(error.message),
+      "传 allowWrite 必须抛点名 allowWrite 的 TypeError",
+    );
+  });
+
+  test(`${label}: 抛错边界只认 allowRead / allowWrite 是否 !== undefined（#1051：undefined 不抛 / null 抛 / 未知键忽略）`, () => {
+    // 抛错条件就是 options.allowRead !== undefined || options.allowWrite !== undefined，
+    // 故三条边界必须在契约里钉住（不改实现）：显式 undefined 视同不传、null 仍抛、其它未知键忽略。
+    assert.doesNotThrow(() => createFileTools({ cwd: process.cwd(), allowRead: undefined, allowWrite: undefined }),
+      "显式传 undefined 视同不传，不得抛");
+    assert.throws(() => createFileTools({ cwd: process.cwd(), allowRead: null }), TypeError,
+      "allowRead: null 必须抛 TypeError");
+    assert.throws(() => createFileTools({ cwd: process.cwd(), allowWrite: null }), TypeError,
+      "allowWrite: null 必须抛 TypeError");
+    assert.doesNotThrow(() => createFileTools({ cwd: process.cwd(), foo: 1 }),
+      "未知键一律忽略，不得抛");
+  });
+
   test(`${label}: edit 的 schema 把「精确匹配、无模糊兜底」写成模型读得到的声明（#191）`, () => {
     const tools = createFileTools({ cwd: process.cwd() });
     const edit = tools.definitions.find((definition) => definition.name === "edit");
@@ -503,7 +532,6 @@ export function fileToolsContract(label, { createFileTools }) {
     assert.match(edit.description, /NFKC/u);
     assert.match(edit.description, /ORIGINAL file/u);
     assert.match(edit.description, /must match exactly once/u);
-    assert.match(edit.description, /allowWrite false/u);
     assert.match(edit.description, /never thrown/u);
     assert.match(edit.description, /BOM and CRLF are preserved/u);
   });
@@ -524,81 +552,6 @@ export function fileToolsContract(label, { createFileTools }) {
         context: { round: 2 },
       });
       assert.equal(withoutTokenEstimate(structured), "2: world");
-    });
-  });
-
-  test(`${label}: allowRead/allowWrite 以绝对路径被调用`, async () => {
-    await withDirectory(async (cwd) => {
-      await writeFile(path.join(cwd, "a.txt"), "hello\n", "utf8");
-      const reads = [];
-      const writes = [];
-      const tools = createFileTools({
-        cwd,
-        allowRead: (target) => {
-          reads.push(target);
-          return true;
-        },
-        allowWrite: (target) => {
-          writes.push(target);
-          return true;
-        },
-      });
-
-      await tools.executeTool("readFile", { path: "a.txt" });
-      await tools.executeTool("tree", { path: "." });
-      await tools.executeTool("writeFile", { path: "sub/b.txt", content: "x" });
-      // issue #191：`edit` 是第二个写工具，必须吃同一个 allowWrite 谓词（宿主只包 executeTool 外层拦不住）
-      await tools.executeTool("edit", { path: "sub/b.txt", edits: [{ oldText: "x", newText: "y" }] });
-
-      assert.ok(reads.length >= 2, `allowRead 必须被调用（实际 ${reads.length} 次）`);
-      assert.ok(writes.length >= 2, `allowWrite 必须被 writeFile 与 edit 各调一次（实际 ${writes.length} 次）`);
-      for (const target of [...reads, ...writes]) {
-        assert.ok(path.isAbsolute(target), `谓词必须收到绝对路径，实际收到 ${target}`);
-      }
-      assert.ok(reads.includes(path.join(cwd, "a.txt")), "readFile 的解析结果必须原样喂给 allowRead");
-      assert.ok(writes.includes(path.resolve(cwd, "sub/b.txt")), "两个写工具的解析结果必须原样喂给 allowWrite");
-    });
-  });
-
-  test(`${label}: 遍历中逐条判定 allowRead（宿主在 executeTool 外包一层做不到）`, async () => {
-    await withDirectory(async (cwd) => {
-      await mkdir(path.join(cwd, "private"), { recursive: true });
-      await writeFile(path.join(cwd, "keep.txt"), "needle keep\n", "utf8");
-      await writeFile(path.join(cwd, "private", "hidden.txt"), "needle private\n", "utf8");
-      const tools = createFileTools({
-        cwd,
-        allowRead: (target) => !target.includes(`${path.sep}private`),
-      });
-
-      // 内容搜索工具已删除（261202-07）：逐条 allowRead 的遍历改由 tree 承载。
-      const tree = await tools.executeTool("tree", { path: "." });
-      assert.match(tree, /keep\.txt/u, "tree 必须列出被允许的 keep.txt");
-      assert.doesNotMatch(tree, /hidden\.txt/u, "allowRead false 的条目不得列出");
-      assert.match(tree, /宿主边界拒绝/u, "越界条目必须计入排除账");
-    });
-  });
-
-  test(`${label}: 越界读/写返回错误结果而非抛`, async () => {
-    await withDirectory(async (cwd) => {
-      await writeFile(path.join(cwd, "secret.txt"), "top secret\n", "utf8");
-      const tools = createFileTools({ cwd, allowRead: () => false, allowWrite: () => false });
-
-      const read = await tools.executeTool("readFile", { path: "secret.txt" });
-      assert.match(read, /^错误：/u);
-
-      const written = await tools.executeTool("writeFile", { path: "out.txt", content: "x" });
-      assert.match(String(written), /^错误：/u);
-      assert.equal(existsSync(path.join(cwd, "out.txt")), false, "allowWrite false 不得落盘");
-
-      const tree = await tools.executeTool("tree", { path: "." });
-      assert.match(tree, /^错误：/u);
-
-      // issue #191：`edit` 的越界写也是错误结果而非 throw，且不得落盘
-      const edited = await tools.executeTool("edit", { path: "secret.txt", edits: [{ oldText: "top", newText: "bot" }] });
-      assert.match(String(edited), /^错误：/u);
-      assert.match(String(edited), /宿主边界拒绝|写入被.*拒绝/u, "越界写要说清是宿主边界挡的");
-      assert.equal(await readFile(path.join(cwd, "secret.txt"), "utf8"), "top secret\n",
-        "allowWrite false 时 edit 不得改文件");
     });
   });
 

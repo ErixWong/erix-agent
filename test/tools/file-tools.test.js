@@ -47,9 +47,17 @@ test("库默认不做 containment：cwd 之外的路径照样可读可写（ADR-
   });
 });
 
-test("allowRead/allowWrite 非函数是装配错误，直接 TypeError", () => {
-  assert.throws(() => createFileTools({ cwd: process.cwd(), allowRead: true }), TypeError);
-  assert.throws(() => createFileTools({ cwd: process.cwd(), allowWrite: "no" }), TypeError);
+test("allowRead/allowWrite 已删除（#1051）：宿主仍传就在构造期抛 TypeError（文案含 0.35.0 与 #1051）", () => {
+  assert.throws(
+    () => createFileTools({ cwd: process.cwd(), allowRead: () => true }),
+    (error) => error instanceof TypeError && /0\.35\.0/u.test(error.message) && /#1051/u.test(error.message),
+    "传 allowRead 必须抛含 0.35.0 与 #1051 的 TypeError",
+  );
+  assert.throws(
+    () => createFileTools({ cwd: process.cwd(), allowWrite: () => true }),
+    (error) => error instanceof TypeError && /0\.35\.0/u.test(error.message) && /#1051/u.test(error.message),
+    "传 allowWrite 必须抛含 0.35.0 与 #1051 的 TypeError",
+  );
 });
 
 test("ERIX_FILE_READ_MAX_BYTES 三件套：合法生效、非法回退、默认值钳进 [1KiB, 4MiB]", () => {

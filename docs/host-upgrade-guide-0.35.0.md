@@ -6,7 +6,8 @@
 > in stay exactly where they were, and `bin/` keeps importing them by module path, so the CLI is
 > unaffected by those drops. The three names that carry the "get a slot definition → build a connection"
 > chain are kept and are the supported replacement. An already-running process is not migrated in place.
-> The same cut also retires the **content-search tool trio** and adds `glob` / `sqlite_query` — see §3.
+> The same cut also retires the **content-search tool trio** and adds `glob` / `sqlite_query` — see §3,
+> and deletes the file tools' `allowRead` / `allowWrite` boundary predicates — see §4.
 
 ## 1. Read this first
 
@@ -170,7 +171,54 @@ through `exec` with the `grep` / `rg` the host provides. Two new tools land in t
   the kind stays in the union — but no built-in produces it: the retired tools'
   `{ content, metadata }` result shape and the `metadataOf` reader are both gone.
 
-## 4. What does not change
+## 4. `allowRead` / `allowWrite` deleted (issue #1051)
+
+The file tools' host-injected boundary predicates are **gone**. `createFileTools`
+no longer accepts `allowRead` / `allowWrite`, and passing either one now throws a
+`TypeError` (fail-loud — silently ignoring a predicate that a host believes is
+enforcing a security boundary is worse than a hard error).
+
+**Why they could not stay.** They could not install a path boundary:
+
+- **`exec` bypasses them.** `exec` lives in the CLI assembly layer (`bin/tools.js`),
+  outside the library (ADR-005 keeps "a tool that executes" out of the library), so a
+  model reads and writes whatever `exec` reaches and neither predicate is consulted.
+- **A symlink bypasses them too.** The library resolves paths with
+  `path.resolve(root, value)` and does **not** `realpath`, so a predicate receives the
+  symlink's own path, not its target: one symlink in the cwd pointing outside still
+  reads an external file even when the predicate returns `true` for the link itself.
+
+The library never enforced the boundary it appeared to expose. Per ADR-009 the cage
+is the host's job, so the boundary moves to the host's runtime environment.
+
+**What a host does instead.** There are **two separate boundaries**, each with its own
+mechanism — they do **not** substitute for one another:
+
+1. **Path boundary** (what `allowRead` / `allowWrite` used to pretend to be): constrain it
+   only with the **runtime environment's filesystem view** — run the process in a
+   **container** (or chroot / read-only mount / restricted cwd) whose filesystem view *is*
+   the allowed set, or route file access through **your own file service** that does the
+   containment in place of the direct file tools. **Merely not exposing `exec`, or adding an
+   `exec` policy, does *not* restrict the paths the file tools read and write** — those tools
+   still use `path.resolve(root, value)` (absolute paths, `..` and symlinks are all
+   unaffected), so the path boundary is enforced *only* by the filesystem view above.
+2. **Command-execution boundary:** not exposing `exec`, or gating it behind your own exec
+   policy, closes the "model can execute arbitrary commands" bypass. This is a *different*
+   concern from the path boundary: an exec policy stops command execution, not file-tool path
+   escapes, and it cannot stand in for the filesystem view.
+
+**Migration, item by item.**
+
+- Delete `allowRead` / `allowWrite` from every `createFileTools({ … })` call —
+  passing them now throws `TypeError`.
+- Where a predicate used to return `false` to block a path, enforce that path with the
+  **runtime environment's filesystem view** (container mount / read-only mount / restricted
+  cwd / your own file service) — **not** with an `exec` policy, which governs command
+  execution and does nothing to the file tools' paths. The tools no longer return a "denied →
+  error result" for a blocked path — they simply never reject one — and a traversal no longer
+  prints the "被宿主边界拒绝" exclusion-account line.
+
+## 5. What does not change
 
 - **Options —** no `runToolLoop` option, its key, type or default changes in this release; only the
   package-entry export list loses the five names above.
@@ -185,7 +233,7 @@ through `exec` with the `grep` / `rg` the host provides. Two new tools land in t
   module path, not through the package entry, so it keeps using `createJsonFileModelConfigProvider`
   regardless. Its **tool list** does change — see §3.
 
-## 5. Verify on your side
+## 6. Verify on your side
 
 - Grep your host for the five dropped names; each hit becomes either a `loadModelSlot` /
   `createProviderForSlot` call or a local read like §2.1–§2.4.
