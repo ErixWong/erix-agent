@@ -1164,6 +1164,9 @@ echoes its scope (`在 <path> 下按 <pattern> 查找 …`). `sqlite_query(path,
 (`process.getBuiltinModule` present and Node ≥ 22.5), loads the module lazily on first call,
 and if that runtime was not built with SQLite the first call returns an explicit error text
 rather than throwing; a host can disable it entirely with `createFileTools({ sqlite: null })`.
+On runtimes without `StatementSync.columns()` the read/write decision falls back to
+first-keyword classification; there `INSERT … RETURNING` is treated as a write and its
+returned rows are not returned.
 `readFile` reads within a
 byte bound (default `262144`, overridable through `ERIX_FILE_READ_MAX_BYTES`). They
 operate on arbitrary paths and commands. Tool outputs are retained in full by

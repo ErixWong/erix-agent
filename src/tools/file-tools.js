@@ -1404,7 +1404,7 @@ export function defaultSqliteAvailable() {
 // 为什么必须有：`StatementSync.columns()` 并非自 22.5 就有（22.5 的 API 里没有它），拿不到列元数据时
 // 得自己判，而**不能靠 `all()` 抛不抛**——不返回行的语句 `all()` 返回空数组且**不抛**，于是
 // `CREATE TABLE` / 普通 `INSERT` 会被渲染成「（无列）（共 0 行）」而不是 changes（`SELECT … WHERE 0`
-// 反过来会丢列名）。判法：先剥前导空白与 `--` 行注释 / `/* */` 块注释 / 单引号字符串字面量，
+// 反过来会丢列名）。判法：先按**词法单趟扫描**（`scanSqlHead`）剥注释、吃掉字符串与引用标识符，
 // 再按**首关键字**归类：
 //   read  = SELECT / VALUES / EXPLAIN / PRAGMA（不含 `=` 赋值）/ 以 WITH 开头且主体是查询；
 //   write = INSERT / UPDATE / DELETE / REPLACE / CREATE / DROP / ALTER / VACUUM / ATTACH /
@@ -1417,14 +1417,66 @@ const SQL_WRITE_FIRST_KEYWORDS = new Set([
   "VACUUM", "ATTACH", "DETACH", "REINDEX", "ANALYZE",
 ]);
 
-// 剥注释与字符串字面量：注释会盖住首关键字（`-- x\nSELECT 1`），字符串会喂进假关键字（`'update t'`）。
-// 未闭合的块注释一路吃到末尾（和 sqlite 自己的口径一致）；`''` 是转义引号、不结束字面量。
-function stripSqlNoise(sql) {
-  return String(sql ?? "")
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\*[\s\S]*/g, " ")
-    .replace(/--[^\n\r]*/g, " ")
-    .replace(/'(?:[^']|'')*'/g, " ");
+// 剥注释、吃掉字符串与引用标识符，并顺便检测「顶层分号后是否还有内容」。**必须按词法走，
+// 不能用正则剥**：正则分不出「字符串里的 `--`」和真注释（`SELECT '--'` 不是注释，真注释会吞掉
+// 后面的写关键字），也分不出「双引号标识符里的 DELETE」和真关键字。规则：
+//   '...' 单引号字符串（`''` 是转义引号，整段内容既不算关键字也不算注释）；
+//   "..." / `...` / [...] 引用标识符（同理，整段不算关键字；SQLite 口径下 ] 无法转义，直接找闭合 ]）；
+//   -- 行注释到行尾；/* ... */ 块注释到 `*/`（不嵌套；未闭合吃到末尾，与 sqlite 自己的口径一致）；
+//   其余字符原样保留；字符串/注释/标识符以单个空格占位，内容不参与首关键字判定。
+// 返回 { text, hasSecondStatement }：hasSecondStatement = 深度 0 的分号之后还有**非空白、非注释**
+// 内容——工具契约是单条语句（新版 node:sqlite 的 prepare() 对多语句不抛、只执行首条，必须显式拒）；
+// 尾部单个分号 `SELECT 1;` 与字符串/注释里的分号不算多语句。
+function scanSqlHead(sql) {
+  const source = String(sql ?? "");
+  let text = "";
+  let depth = 0;
+  let seenTopLevelSemicolon = false;
+  let hasSecondStatement = false;
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    if (char === "-" && next === "-") {
+      while (index < source.length && source[index] !== "\n") index += 1;
+      text += " ";
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      index += 2;
+      const end = source.indexOf("*/", index);
+      index = end === -1 ? source.length : end + 2;
+      text += " ";
+      continue;
+    }
+    // 注释分支已在上面跳过 ⇒ 这里遇到的非空白都是真内容。
+    if (seenTopLevelSemicolon && char.trim() !== "") hasSecondStatement = true;
+    if (char === "'" || char === '"' || char === "`") {
+      index += 1;
+      while (index < source.length) {
+        if (source[index] === char) {
+          if (source[index + 1] === char) { index += 2; continue; } // 双写引号 = 转义引号
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      text += " ";
+      continue;
+    }
+    if (char === "[") {
+      const end = source.indexOf("]", index + 1);
+      index = end === -1 ? source.length : end + 1;
+      text += " ";
+      continue;
+    }
+    if (char === "(") depth += 1;
+    else if (char === ")") { if (depth > 0) depth -= 1; }
+    else if (char === ";" && depth === 0) seenTopLevelSemicolon = true;
+    text += char;
+    index += 1;
+  }
+  return { text, hasSecondStatement };
 }
 
 // 扫标识符整词并跟踪括号深度：只在**顶层**（深度 0）认写关键字，这样
@@ -1456,7 +1508,7 @@ function hasTopLevelSqlWriteKeyword(text) {
  * @returns {"read" | "write"} `"read"` = 有返回行（取行），`"write"` = 无返回行（报 changes）
  */
 export function classifySqlStatementKind(sql) {
-  const text = stripSqlNoise(sql);
+  const text = scanSqlHead(sql).text;
   const first = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(text)?.[1]?.toUpperCase() ?? "";
   // `PRAGMA user_version=1` 是赋值（不返回行），`PRAGMA user_version` 是读。
   if (first === "PRAGMA") return text.includes("=") ? "write" : "read";
@@ -2140,6 +2192,12 @@ export function createFileTools({
     }
     if (typeof sql !== "string" || sql.trim() === "") {
       return "错误：sqlite_query 需要非空字符串 sql；下一步：传一条 SQL 语句";
+    }
+    // 契约是**单条语句**：多语句必须显式拒绝（新版 node:sqlite 的 prepare() 不抛、只静默执行
+    // 首条，`SELECT 1; DELETE FROM t` 会悄悄丢掉 DELETE）。尾部单个分号与字符串/注释里的
+    // 分号不算多语句（判据来自 scanSqlHead 的词法扫描）。
+    if (scanSqlHead(sql).hasSecondStatement) {
+      return "错误：sqlite_query 只接受单条语句（检测到分号后还有内容）；下一步：拆成多次调用";
     }
     const target = resolveToolPath(root, dbPath);
     // 可写工具：按写边界门控（宿主不允许写就拒绝）。

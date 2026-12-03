@@ -185,8 +185,8 @@ test("写边界拒绝：allowWrite=false 时 sqlite_query 返回拒绝文本、�
 
 // --- F1（工单 261202-07）：读/写分类**纯函数**的直接单测 --------------------------------------
 // 不碰 node:sqlite ⇒ 不依赖 `columns()` 是否存在、不看版本，任何运行时都会真跑（不是 skip）。
-// 钉的是「剥注释 + 首关键字」规则本身；`columns()` 优先于这里的规则由后面两条回落用例钉。
-test("classifySqlStatementKind：10 条钉死（前导注释 / PRAGMA 赋值 / WITH 主体 / RETURNING）", () => {
+// 钉的是「词法扫描 + 首关键字」规则本身；`columns()` 优先于这里的规则由后面两条回落用例钉。
+test("classifySqlStatementKind：14 条钉死（前导注释 / PRAGMA 赋值 / WITH 主体 / RETURNING / 字符串与引用标识符词法）", () => {
   const cases = [
     ["-- 注释\nSELECT 1", "read"],
     ["/* c */ SELECT 1", "read"],
@@ -198,10 +198,33 @@ test("classifySqlStatementKind：10 条钉死（前导注释 / PRAGMA 赋值 / W
     ["INSERT INTO t VALUES (1) RETURNING a", "write"],
     ["UPDATE t SET a=1", "write"],
     ["CREATE TABLE t(a)", "write"],
+    // 词法扫描（第 4 轮评审 G1）：字符串里的 `--` 不是注释（否则吞掉后面的 DELETE 误判 read），
+    // 双引号标识符里的 DELETE 不是关键字（否则误判 write）。
+    ["WITH c AS (SELECT '--') DELETE FROM t", "write"],
+    ["WITH t(\"delete\") AS (VALUES (7)) SELECT \"delete\" FROM t", "read"],
+    // 另两条边界：字符串/注释不得把读语句拉成写。
+    ["SELECT '-- not a comment' AS x", "read"],
+    ["SELECT /* x */ 1", "read"],
   ];
   for (const [sql, want] of cases) {
     assert.equal(classifySqlStatementKind(sql), want, `「${sql}」应判成 ${want}`);
   }
+});
+
+// G2（第 4 轮评审）：工具契约是**单条语句**。新版 node:sqlite 的 prepare() 对多语句**不抛**、
+// 只静默执行首条（`SELECT 1; DELETE FROM t` 会悄悄丢掉 DELETE）⇒ 执行器在 prepare 前显式拒绝。
+// 尾部单个分号与字符串/注释里的分号不算多语句。
+test("多语句显式拒绝：分号后还有内容返错误文本；尾部单分号与字符串内分号照常放行", { skip: needsSqliteSkip }, async () => {
+  await withDirectory(async (cwd) => {
+    const tools = createFileTools({ cwd });
+    const tail = String(await tools.executeTool("sqlite_query", { path: "ms.db", sql: "SELECT 1;" }));
+    assert.match(tail, /共 1 行/u, `尾部单个分号应照常接受，实得 ${tail}`);
+    const multi = String(await tools.executeTool("sqlite_query", { path: "ms.db", sql: "SELECT 1; DELETE FROM t" }));
+    assert.equal(multi, "错误：sqlite_query 只接受单条语句（检测到分号后还有内容）；下一步：拆成多次调用",
+      `多语句应逐字返该错误文本，实得 ${multi}`);
+    const inString = String(await tools.executeTool("sqlite_query", { path: "ms.db", sql: "SELECT ';' AS x" }));
+    assert.match(inString, /共 1 行/u, `字符串里的分号不算多语句，实得 ${inString}`);
+  });
 });
 
 // 假 sqlite 模块：只造 sqlite_query 用到的三个方法，并**如实复刻旧运行时的坑**——不返回行的语句

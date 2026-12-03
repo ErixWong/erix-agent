@@ -5879,6 +5879,10 @@ What a host can code against:
 - **result**: rows are rendered as text with a **200-row** cap and a truncation
   note (`（已截断：仅显示前 200 行，共 N 行；建议加 LIMIT 收窄）`); any SQL/runtime error
   is returned as `错误：…` text rather than thrown.
+- **fallback read/write classification**: on runtimes without
+  `StatementSync.columns()`, the read/write decision falls back to first-keyword
+  classification; there `INSERT … RETURNING` is treated as a write and its
+  returned rows are not returned.
 ### Skills loader registration (issue #197)
 
 The canonical skill-package loader is `src/skills/loader.js`, exported from
