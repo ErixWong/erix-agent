@@ -1,0 +1,127 @@
+{
+  "schema": "erix-recall-rolling-verify-phaseA/v1",
+  "issue": "#1025 阶段A 硬夹具真机验证 rolling 路径",
+  "branch": "feat-261202-01-recall-hard-fixture",
+  "head": "f0f76c4f",
+  "model": {
+    "slot": "default",
+    "configPath": "/home/eric/.erix/config.json",
+    "model": "qwen3.8-flash-next",
+    "endpoint": "https://api.ai.erix.vip/v1",
+    "reasoningEffort": "low",
+    "recallOnceHardcodedMaxTokens": 1024,
+    "probeMaxTokensOverride": 8192,
+    "timeoutMs": 240000,
+    "rollingKnobs": "生产缺省（recallClueBudgetTokens 32768 / maxClueChars 120 / recallWindowTokens 8192 / maxEvidenceRounds 4 / maxWindowsPerRound 4 / maxEvidenceRefs 5）"
+  },
+  "attempts": [
+    {
+      "label": "initial",
+      "judgment": {
+        "verdict": "FAIL",
+        "verdictReason": "status=insufficient reason=parse_failed ⇒ 未拿到答案",
+        "status": "insufficient",
+        "answer": "",
+        "answerContainsLiteral": false,
+        "refRounds": [],
+        "pointsFar": false
+      },
+      "recorded": {
+        "status": "insufficient",
+        "reason": "parse_failed",
+        "answer": "",
+        "evidenceRefs": [],
+        "evidenceCount": 0,
+        "refsDropped": 0,
+        "pointerRejections": [],
+        "recallCalls": 1,
+        "clueCalls": 1,
+        "evidenceCalls": 0,
+        "inputTokens": 50453,
+        "outputTokens": 561,
+        "usageIncomplete": false,
+        "elapsedMsToolReported": 13598,
+        "clueRoundsUsed": null,
+        "clueMaxCharsUsed": null,
+        "clueBudgetLadderUsed": null,
+        "clueAttempted": null,
+        "windowsScanned": null,
+        "answerUnbacked": true,
+        "uncertain": true,
+        "nextStep": "线索轮回忆调用未能产出可解析的结构，引擎未采用其中任何文本（线索文本从不作为证据）；可缩小轮区间重试，或用 recall_read({pattern}) 自行检索。"
+      },
+      "providerAttempts": [
+        {
+          "role": "clue",
+          "sentChars": 107275,
+          "sentEstimatedTokens": 35337,
+          "maxTokens": 8192,
+          "ok": true,
+          "ms": 13554,
+          "inputTokens": 50453,
+          "outputTokens": 561,
+          "stopReason": null,
+          "contentChars": 2042,
+          "code": null
+        }
+      ]
+    },
+    {
+      "label": "retry-1",
+      "judgment": {
+        "verdict": "FAIL",
+        "verdictReason": "status=insufficient reason=parse_failed ⇒ 未拿到答案",
+        "status": "insufficient",
+        "answer": "",
+        "answerContainsLiteral": false,
+        "refRounds": [],
+        "pointsFar": false
+      },
+      "recorded": {
+        "status": "insufficient",
+        "reason": "parse_failed",
+        "answer": "",
+        "evidenceRefs": [],
+        "evidenceCount": 0,
+        "refsDropped": 0,
+        "pointerRejections": [],
+        "recallCalls": 1,
+        "clueCalls": 1,
+        "evidenceCalls": 0,
+        "inputTokens": 50453,
+        "outputTokens": 821,
+        "usageIncomplete": false,
+        "elapsedMsToolReported": 9967,
+        "clueRoundsUsed": null,
+        "clueMaxCharsUsed": null,
+        "clueBudgetLadderUsed": null,
+        "clueAttempted": null,
+        "windowsScanned": null,
+        "answerUnbacked": true,
+        "uncertain": true,
+        "nextStep": "线索轮回忆调用未能产出可解析的结构，引擎未采用其中任何文本（线索文本从不作为证据）；可缩小轮区间重试，或用 recall_read({pattern}) 自行检索。"
+      },
+      "providerAttempts": [
+        {
+          "role": "clue",
+          "sentChars": 107275,
+          "sentEstimatedTokens": 35337,
+          "maxTokens": 8192,
+          "ok": true,
+          "ms": 9923,
+          "inputTokens": 50453,
+          "outputTokens": 821,
+          "stopReason": null,
+          "contentChars": 2891,
+          "reasoningChars": null,
+          "code": null,
+          "contentTextExcerpt": "The question asks about \"OWNER-7 的队列最终迁到哪个目标？\" (What target did OWNER-7's queue ultimately migrate to?)\n\nLooking through the window fragments, I see many scheduler log lines with queue names like q-vault, q-coral, q-drift, q-ember, q-quartz. These show queue depths and lag times but don't explicitly mention \"OWNER-7\" or migration targets in the truncated first lines.\n\nThe question is about a specific owner (OWNER-7) and their queue migration target. This information would likely be in the full content of rounds that mention scheduler queue operations, possibly in rounds that show queue reassig"
+        }
+      ]
+    }
+  ],
+  "phaseA_verdict": "FAIL",
+  "retry_count": 1,
+  "root_cause": "线索轮要求严格JSON {clues,likelyWindows:[int]}；qwen3.8-flash-next（reasoning, temperature0）返回散文推理，未吐出JSON即耗尽/结束输出，parseClueDecision JSON.parse 失败→clueResult null→reason=parse_failed。两次均如此，结构性非瞬时。",
+  "next": "阶段A FAIL 按纪律停止：不跑阶段B(60题回归)、不跑阶段C(归因)。"
+}

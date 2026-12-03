@@ -164,7 +164,8 @@ test("#896A-2 可达性：真经 orchestrator，recall_ask 从工具上下文拿
   const executeTool = async (/** @type {any} */ opts) => {
     if (opts.name === "recall_ask") {
       // 把引擎给的整包（含 context）转给工厂的 executeTool——context.recallProvider 由 orchestrator 注入。
-      const out = await recallAskExecute(opts);
+      // 本格测旧 pointers 单发路径（断言 parsed.pointers 旧信封），且 orchestrator 不注入 recallProtocol ⇒ 测试侧显式 opt-in。
+      const out = await recallAskExecute({ ...opts, context: { ...opts.context, recallProtocol: "pointers" } });
       toolResults.push(out);
       return out;
     }
@@ -240,7 +241,7 @@ test("#896A-4 e2e：recall_ask 请求里只有指定轮区间的原文（区间�
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "REAL_Q", fromRound: 1, toRound: 2 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.equal(out.status, "found");
   const sent = JSON.stringify(recall.state.lastRequest);
@@ -256,7 +257,7 @@ test("#896A-5 e2e：recall_ask 的 evidenceRefs 经 recall_read({evidenceRef}) �
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 2 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.equal(out.evidenceRefs.length, 2);
   const { executeTool: readTool } = createBuiltinRecallTools({ readLedgerRows });
@@ -277,7 +278,7 @@ test("#896A-6 把账本原文改一个字 ⇒ 同一 evidenceRef ⇒ stale（绝
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 2 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   const refOld = out.evidenceRefs.find((/** @type {any} */ r) => r.round_no === 1);
   assert.ok(refOld, "应有 round 1 的 ref");
@@ -343,7 +344,7 @@ async function carrierRefFor(readLedgerRows) {
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 1 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   const carrierSha = sha256Hex(CARRIER_TEXT);
   const ref = out.evidenceRefs.find((/** @type {any} */ r) => r.sha256 === carrierSha);
@@ -401,7 +402,7 @@ test("#896D-7 真实形状账本（轮载体行**无** seq）⇒ recall_ask 交�
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 4, toRound: 4 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.equal(out.status, "found");
   assert.equal(out.evidenceRefs.length, 2, "两条正文各出一个 evidenceRef");
@@ -465,7 +466,7 @@ test("#261127-13-1 refs 只来自指针：20 行切片、pointers 指其中 2 �
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 20 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.equal(out.status, "found");
   assert.equal(out.evidenceRefs.length, 2, "pointers 只指 2 行 ⇒ 只有那两行有 ref（不再把 20 行全倒给模型）");
@@ -484,7 +485,7 @@ test("#261127-13-2 无 pointers ⇒ 返回 0 条（不取前 3 充数）、evide
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 20 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.equal(out.evidenceRefs.length, 0, "无 pointers ⇒ 没有任何一段被指过 ⇒ 不生成 ref（不用无关切片充数）");
   assert.equal(out.evidenceCount, 0, "总数同步为 0");
@@ -499,7 +500,7 @@ test("#261127-13-3 上限：pointers 命中 8 行 ⇒ 返回 ≤5 条（实为 5
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 20 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.ok(out.evidenceRefs.length <= 5, `上限 5 条（实得 ${out.evidenceRefs.length}）`);
   assert.equal(out.evidenceRefs.length, 5, "命中 8 行 ⇒ 截到 5 条");
@@ -526,7 +527,7 @@ test("#261127-13-4 nextStep 两态：uncertain false/true 各钉一句字面，�
     return JSON.parse(await executeTool({
       name: "recall_ask",
       input: { question: "q", fromRound: 1, toRound: 3 },
-      context: { recallProvider: recall.provider },
+      context: { recallProvider: recall.provider, recallProtocol: "pointers" },
     }));
   };
   const calm = await ask(false);
@@ -552,7 +553,7 @@ const ASK = async (/** @type {any} */ { readLedgerRows, pointers, uncertain }) =
   return JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 20 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
 };
 
@@ -595,7 +596,7 @@ test("#261127-13-5 键顺序：JSON.stringify 里「answer」出现在「evidenc
   const raw = await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 20 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   });
   assert.ok(raw.includes('"answer"') && raw.includes('"evidenceRefs"'), "两个键都必须在返回里");
   assert.ok(raw.indexOf('"answer"') < raw.indexOf('"evidenceRefs"'),
@@ -612,7 +613,7 @@ test("#261127-13-6 found 形状：status/answer/answerUnbacked/nextStep/uncertai
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 4 },
-    context: { recallProvider: recall.provider },
+    context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.deepEqual(Object.keys(out),
     ["status", "answer", "answerUnbacked", "nextStep", "uncertain", "pointers", "evidenceRefs", "evidenceCount",
@@ -622,7 +623,7 @@ test("#261127-13-6 found 形状：status/answer/answerUnbacked/nextStep/uncertai
   assert.equal(out.pointers.length, 1, "pointers 原样透传（不被收窄）");
   // 旧状态面（invalid）一字不变：不带 nextStep / evidenceCount。
   const bad = JSON.parse(await executeTool({
-    name: "recall_ask", input: { question: "", fromRound: 1, toRound: 2 }, context: { recallProvider: recall.provider },
+    name: "recall_ask", input: { question: "", fromRound: 1, toRound: 2 }, context: { recallProvider: recall.provider, recallProtocol: "pointers" },
   }));
   assert.equal(bad.status, "invalid");
   assert.ok(!("nextStep" in bad) && !("evidenceCount" in bad), "invalid 面保持旧形状不变");
@@ -655,7 +656,8 @@ async function runAsk({ rows, input, providerPayload, context = {} }) {
   const out = JSON.parse(await executeTool({
     name: "recall_ask",
     input: { question: "q", fromRound: 1, toRound: 2, ...input },
-    context: { recallProvider, ...context },
+    // 本文件整片都是旧 pointers 单发路径的测试（假 provider 回单发 {answer,pointers}）⇒ 显式 opt-in。
+    context: { recallProvider, recallProtocol: "pointers", ...context },
   }));
   const text = String(seen[0]?.messages?.[0]?.content?.[0]?.text ?? "");
   return { out, text, seen };

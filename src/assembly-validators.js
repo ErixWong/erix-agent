@@ -261,11 +261,16 @@ export function validateContextKeepRatio(context) {
 }
 
 /**
- * fix-261201-02：`context.recallTimeoutMs` / `context.recallContextWindowTokens` 的正整数校值。
+ * fix-261201-02 / 261202-08：`context` 上回忆子调用旋钮的**正整数校值族**（五个）：
+ * `recallTimeoutMs` / `recallContextWindowTokens` / `recallSubagentMaxToolCalls` /
+ * `recallSubagentBudgetTokens` / `recallSliceTokens`。
  *
  * 口径与 `validateFoldSummarizerCaps` 逐字一致：
  * **只有省略才退回默认**；`null` / `"4096"` / `0` / `-1` / `NaN` 都是「给了但给错」
  * ⇒ 装配期抛并点名键名。
+ *
+ * #1052 复审①：这份名单与接线现在对得上（`orchestrator.js` 的 `baseToolContext` 逐个条件展开
+ * 注入）；行为级接线判据在 `test/loop/recall-wiring-261202.test.js`（`#1052-①` 四格）。
  *
  * @param {unknown} context
  * @returns {string[]} 问题列表（空 = 通过）
@@ -273,7 +278,37 @@ export function validateContextKeepRatio(context) {
 const RECALL_KNOB_NAMES = [
   "recallTimeoutMs",
   "recallContextWindowTokens",
+  // issue #1025 / 261202-08（subagent + grep）：三个宿主旋钮（#1052 复审①已确认与接线同步）。
+  // `recallProtocol` 是**字符串**（"pointers" / "subagent"），不进这份正整数校值名单（会被误判），
+  // 只进 `CONTEXT_OPTION_NAMES` 白名单——与其他「字符串模式选择器」同一处理方式。
+  // `recallScanOnly`（261202-13 测量开关）**两份名单都不进**：不许宿主在配置面上误开。
+  "recallSubagentMaxToolCalls",
+  "recallSubagentBudgetTokens",
+  "recallSliceTokens",
 ];
+
+/** `recallProtocol` 的封闭枚举（#1052 复审：此前只白名单、不校验值）。 */
+const RECALL_PROTOCOLS = new Set(["pointers", "subagent"]);
+
+/**
+ * `context.recallProtocol` 的枚举校值（#1052 终验补）。
+ *
+ * 口径同本文件其它旋钮：**只有省略才退回缺省（subagent）**；给了但不在枚举里 ⇒
+ * 装配期抛并点名键名。**不许**把 `"rolling"` 这类退役名字静默当缺省处理——
+ * 那正是 261202 两轮测量作废的原因（引擎不报错、静默退回旧路径）。
+ *
+ * @param {unknown} context
+ * @returns {string[]} 问题列表（空 = 通过）
+ */
+export function validateContextRecallProtocol(context) {
+  if (context === undefined || context === null || typeof context !== "object") return [];
+  const raw = /** @type {Record<string, unknown>} */ (context).recallProtocol;
+  if (raw === undefined) return [];
+  if (typeof raw !== "string" || !RECALL_PROTOCOLS.has(raw)) {
+    return [`recallProtocol must be one of: pointers, subagent`];
+  }
+  return [];
+}
 
 export function validateContextRecallKnobs(context) {
   if (context === undefined || context === null || typeof context !== "object") return [];
@@ -368,6 +403,12 @@ export const CONTEXT_OPTION_NAMES = [
   // `FOLD_SUMMARIZER_CAP_NAMES`（那是摘要器专属，白名单交叉自检不管这两个）。
   "recallTimeoutMs",
   "recallContextWindowTokens",
+  // issue #1025 / 261202-08：subagent + grep 的三个正整数旋钮（校值走 `validateContextRecallKnobs`）
+  // + 模式选择器 `recallProtocol`（字符串，不做正整数校，只进白名单免被当未知键抛）。
+  "recallSubagentMaxToolCalls",
+  "recallSubagentBudgetTokens",
+  "recallSliceTokens",
+  "recallProtocol",
 ];
 
 const CONTEXT_OPTION_NAME_SET = new Set(CONTEXT_OPTION_NAMES);
@@ -687,6 +728,8 @@ export function collectSemanticOptionProblems(options) {
       validateContextKeepRatio(context);
       // fix-261201-02：recall_ask 子调用超时 / 上下文窗口的正整数校值。
       problems.push(...validateContextRecallKnobs(context));
+      // #1052 终验：`recallProtocol` 的封闭枚举（退役名字如 "rolling" 不许静默当缺省）。
+      problems.push(...validateContextRecallProtocol(context));
       problems.push(...validateContextCallbackShapes(context));
     }
   }

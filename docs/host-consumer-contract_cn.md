@@ -4881,8 +4881,12 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 
 | 键 | 单位 | 缺省（省略时） | 校值 | 消费点 |
 |---|---|---|---|---|
-| `config.folding.context.recallTimeoutMs` | 毫秒 | 无超时（由 provider 决定） | 正安全整数；只有省略才回退默认 | `recall-ask.js` → `recall-runner.js` `Promise.race` 定时器 |
+| `config.folding.context.recallTimeoutMs` | 毫秒 | 无超时（由 provider 决定） | 正安全整数；只有省略才回退默认 | `recall-ask.js` → `recall-runner.js` `Promise.race` 定时器（**每次 provider 请求一个**，不是整次 `recall_ask` 的总 deadline，见下） |
 | `config.folding.context.recallContextWindowTokens` | tokens | 未声明窗口（全文发、不截断） | 正安全整数；只有省略才回退默认 | `recall-ask.js` → `buildRecallRequest` 截断门 |
+| `config.folding.context.recallSubagentMaxToolCalls` | 工具调用数 | `6` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 子循环工具调用预算（`runRecallSubagent`） |
+| `config.folding.context.recallSubagentBudgetTokens` | tokens | `32000` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 子循环累计输入 token 预算 |
+| `config.folding.context.recallSliceTokens` | tokens | `15000` | 正安全整数；只有省略才回退默认 | `recall-ask.js` → 每次 `slice` 读块的 token 上限 |
+| `config.folding.context.recallProtocol` | `"pointers"` \| `"subagent"` | `"subagent"` | 模式选择器（字符串，非正整数）；**省略即 `"subagent"`**（grep 子循环）；显式 `"pointers"` 才是旧单发路径 | `recall-ask.js` → 协议分发（subagent = grep 主路 + slice 兜底子循环，issue #261202-08；缺省于 #261202-16 翻为 subagent） |
 
 校值走 `#493` / `#469` 口径（与折叠摘要旋钮族同一份逻辑）：
 **只有省略才退回默认**。给了、但不是安全正整数——`null`、`"4096"`、`0`、`-1`、`NaN`——
@@ -4892,10 +4896,25 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 它们**不在** `FOLD_SUMMARIZER_CAP_NAMES` 里：那张表是摘要器专属，回忆旋钮是被 `recall_ask` 消费的独立族，
 `contextOptionNameSelfCheck()`（交叉核对那张表与白名单）不受影响。
 
-接线：`src/loop/orchestrator.js` 的 `baseToolContext` 按条件展开注入这两个键（同 `recallProvider` 那一行的写法）。
-宿主经 `config.folding.context` 给值；不给则 `recall-ask.js` 的 `Number.isFinite` 兆底走内部默认（无超时 / 全文）。
+接线（#1052 复审①）：`src/loop/orchestrator.js` 的 `baseToolContext` 按条件展开注入**七个键**（同 `recallProvider` 那一行的写法）：`recallProvider`、`recallTimeoutMs`、`recallContextWindowTokens`、`recallProtocol`、`recallSubagentMaxToolCalls`、`recallSubagentBudgetTokens`、`recallSliceTokens`。值为 `undefined` 就**不注入该键**。宿主经 `config.folding.context` 给值；不给则 `recall-ask.js` 的 `Number.isFinite` / `posKnob` 兜底走内部默认（无超时 / 全文 / 上表缺省值）。
+**刻意不透传 `recallScanOnly`**：它是 261202-13 的**测量开关**（穷尽式扫描实验，实测 3/10 且贵 ~40 倍），也不在 `CONTEXT_OPTION_NAMES` 里——只给探针直接经 context 注入用，不许宿主在配置面上误开。接线有**行为级**判据兜住（`test/loop/recall-wiring-261202.test.js` 的 `#1052-①` 四格：删掉任一接线行该格就红）。
 
 这两个旋钮配置的是**子调用**（`recallProvider` 端口），它的窗口可以与主模型的 `budgetTokens` / `contextWindowTokens` 完全不同——不要混用。
+
+### 子循环模式（缺省）——`recallProtocol` 缺省即 `"subagent"`（issue #261202-08；缺省于 #261202-16 翻定）
+
+`recall_ask` 缺省即走**带两个工具的子代理子循环：`grep`（主路）与 `slice`（兜底）**。**旧单发指针协议现在是 opt-in**：只有 `context.recallProtocol = "pointers"` 才切回它（逐字不变）。模型改不了这个（它是宿主 context 键，不在 `inputSchema`）。缺省在 #261202-16 从 `pointers` 翻为 `subagent`：旧单发把整段归档一次性塞进单次调用，在大归档上必然爆窗（实测 337k 归档 253,953 input 直接 `context_window_exceeded`）；而把 subagent 设成 opt-in 会让更好的那条路（语义回忆实测 7/10 vs 3/10）在生产里不可达。
+
+- **grep 是主路，slice 是兜底。** 子模型先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）`grep`；先读命中，不够就换 pattern 再 `grep`。**先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读**——这句是引擎不变式，**逐字**写在本契约（EN/CN）、子循环提示词、`slice` 工具描述、引擎挡回文案与测试里。引擎只要求「**至少 grep 过一次**」：命中过就算试过了 ⇒ `slice` 依旧可达（旧口径「grep 全部 `no_match` 才退 slice」在噪声归档里永不成立 ⇒ 兜底永不触发，是死路，#1052 复审②已统一）。一次 grep 都没做过就请求 `slice` ⇒ 被软提示挡回，**不计入工具调用**。
+- **JSON 鲁棒抽取：** 子模型可能在结构前先讲一段散文；引擎先剥围栏代码块、再扫第一个**平衡**的 `{...}`；仍解析不出才 `parse_failed`。散文**绝不**当答案。
+- **只能引用真的展示过的那一段（#1052 复审③：行级/区间级，不是轮号）：** 每个回喂的片段都带 `round_no` / `row_key` / `msg_seq` / `charRange` 标签，引擎按行记住**已展示区间**：`grep` 只覆盖**命中片段**（excerpt 只是旁的上下文，不算已读），`slice` 覆盖**整行** `[0, 正文长度]`（被 `sliceTokens` 夹断的部分不算）。ref 的 `(round, row_key, msg_seq)` 必须曾被展示，且它的 `charRange` 必须**完整落在某个已展示区间内**；否则拒收，`reason: "引用了未展示的片段"`，落进 `pointerRejections`（旧口径只记轮号 ⇒ 引用同一轮里没展示过的行/片段也能通过，而 sha256 仍能在原文上算中——那个粒度旁路已被堵）。活下来的 refs 由引擎在**账本原文**上重算 sha256，不命中即丢弃。
+- **预算：** `recallSubagentMaxToolCalls`（工具调用数）与 `recallSubagentBudgetTokens`（累计输入 token）。用尽 ⇒ `status: "insufficient"`、`reason: "budget_exhausted"`，且 **`answer` 为空**。
+- **`recallTimeoutMs` 是「每次请求」的超时，不是总 deadline（#1052 复审⑤）：** 子代理可能发**多次** provider 请求（每个工具轮一次 + 终态答案一次），每一次都有自己的 `Promise.race` 定时器。因此单次 `recall_ask` 的总耗时上界 ≈ `(recallSubagentMaxToolCalls + 4) × recallTimeoutMs`（`runRecallSubagent` 的 `maxTurns` 就是 `maxToolCalls + 4`；预算先到则更早收账）。任意一次超时 ⇒ 整次调用 `status: "timeout"`（**不重试**）。**相对旧单发的成本与延迟**：旧路径是 1 次请求；子循环是 `1 + 工具调用数` 次（上限 `maxToolCalls + 1`）⇒ 延迟按轮数乘上去，`inputTokens` / `outputTokens` 是**多次求和**（信封全如实带出）；换来的是每次请求都装得进窗口（旧单发在 337k 归档上单次 253,953 input 直接 `context_window_exceeded`），且实测语义回忆 7/10 vs 3/10。宿主若既要保护延迟又要控制总额，应该调**小** `recallSubagentMaxToolCalls`（而不是把 `recallTimeoutMs` 当总预算）。
+- **累加器硬限长：** 跨轮携带的「已找到 / 还缺什么」笔记上限 2000 token，超了由引擎截断并记 `accTruncated: true`。
+- **停止：** 模型判定够了且 refs 验过 ⇒ 立即停，**不许**继续读。
+- **`status` 是封闭枚举：** `found | insufficient | timeout | invalid | unavailable`；`insufficient` 必带 `reason`，为 `budget_exhausted | parse_failed | model_insufficient` 之一。
+- **用量字段（全如实记）：** `grepCalls`、`sliceCalls`、`recallCalls`、`inputTokens`、`outputTokens`、`elapsedMs`、`refsDropped`、`accTruncated`、`usageIncomplete`。**失败调用拿不到 usage ⇒ 记 `inputTokens: null` / `outputTokens: null` + `usageIncomplete: true`**，**绝不**记 `0`。
+- **契约必须陈述的三句事实（`found` 的 `nextStep` 也重复）：** `found` 不表示答案正确；`answerUnbacked: false` 不表示 ref 支持结论（只表示 ≥1 条 ref 可逐字回账本）；引擎对答案**不做语义校验**。
 
 ## 轮边界的主机转向——`capabilities.hooks.nextUserTurn`（issue #753 C1）
 

@@ -71,3 +71,30 @@ test("final guard timeout defaults 30s", () => {
   assert.match(CN, /guard 自身超时默认 30s/); // 文档句（CN，单位：秒）
   assert.match(ORCH, /finalGuardTimeoutMs = 30_000,/); // 真值：finalGuardTimeoutMs（orchestrator.js:871，单位：毫秒 = 30s）
 });
+
+// issue #261202-08：`recall_ask` subagent + grep 子循环的四个旋钮默认值——文档 EN/CN 原句 + 代码真值必须相等。
+test("recall subagent knobs defaults (issue #261202-08)", () => {
+  const RA = codeOnly(read("src/tools/recall-ask.js"));
+  const RR = codeOnly(read("src/loop/recall-runner.js"));
+  const rowCell = (doc, keyToken, cell) => {
+    const line = doc.split("\n").find((l) => l.includes(`\`${keyToken}\``) && l.includes("|"));
+    assert.ok(line, `doc table line for ${keyToken} missing`);
+    assert.ok(line.includes(cell), `default cell ${cell} missing for ${keyToken}`);
+  };
+  // 三个正整数旋钮
+  const num = [
+    ["config.folding.context.recallSubagentMaxToolCalls", 6, "recallSubagentMaxToolCalls: 6,"],
+    ["config.folding.context.recallSubagentBudgetTokens", 32000, "recallSubagentBudgetTokens: 32000,"],
+    ["config.folding.context.recallSliceTokens", 15000, "recallSliceTokens: 15000,"],
+  ];
+  for (const [key, value, codePat] of num) {
+    const cell = `| \`${value}\` |`;
+    rowCell(EN, key, cell); // 文档句（EN）
+    rowCell(CN, key, cell); // 文档句（CN）
+    assert.match(RA, new RegExp(codePat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `代码真值缺失：${codePat}`);
+  }
+  // 第七个：recallProtocol 缺省 "subagent"（字符串模式选择器；#261202-16 翻缺省后）
+  rowCell(EN, "config.folding.context.recallProtocol", `| \`"subagent"\` |`);
+  rowCell(CN, "config.folding.context.recallProtocol", `| \`"subagent"\` |`);
+  assert.match(RR, /protocol = "pointers"/); // 真值：recallOnce 缺省协议（recall-runner.js）
+});
