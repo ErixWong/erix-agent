@@ -1,6 +1,6 @@
 # erix-agent v0.3.x 宿主升级指南（touwaka / app_container）
 
-> English version: [host-upgrade-guide-v030.md](host-upgrade-guide-v030.md)
+> English version: [host-upgrade-guide-0.3.x.md](host-upgrade-guide-0.3.x.md)
 
 > 本指南面向 erix-agent 的两个宿主消费者：**touwaka**（专家对话链路）和 **app_container**（PI Agent 审计/开发链路）。
 > 本文说明从 erix-agent <=0.2.0 升级到 **v0.3.x**（0.3.0 起；v0.3.x 参考版本为 npm 0.3.4）时宿主可见的变化。

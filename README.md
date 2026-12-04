@@ -1310,7 +1310,7 @@ library-level controls
   includes the termination decision table (per-reason mechanism, precedence, host
   switch, recommended action) and the model metadata / budget-derivation field
   contract with a multi-model slot assembly example
-- [docs/host-upgrade-guide-v030.md](https://github.com/ErixWong/erix-agent/blob/main/docs/host-upgrade-guide-v030.md) - host
+- [docs/host-upgrade-guide-0.3.x.md](https://github.com/ErixWong/erix-agent/blob/main/docs/host-upgrade-guide-0.3.x.md) - host
   upgrade guidance for `touwaka` / `app_container` and v0.3.x behavior
 - [docs/maintenance-policy.md](https://github.com/ErixWong/erix-agent/blob/main/docs/maintenance-policy.md) - maintenance
   policy and internal replacement/stop-loss criteria
