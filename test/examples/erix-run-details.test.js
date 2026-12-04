@@ -482,7 +482,8 @@ test("feat-261204-05 ①：没检测到 ⇒ 三处可机读面都不出现这个
 
 // ---------------------------------------------------------------------------
 // feat-261204-05 ②③（引擎 0.34 issue #881）：`diagnostics.deliverableBlind` 与**合成一份**后的
-// `diagnostics.persistenceErrors`（引擎 `result.unpersisted` + 本层 `judgeLog`/`onPersistenceError`）
+// `diagnostics.persistenceErrors`（引擎 `result.unpersisted` + 本层独有的 `judgeLog`；回调
+// `onPersistenceError` 已不再产生账单，但条目上的 channel 只是文本 ⇒ 本格钉的是投影不拆块不丢条）
 // 必须同时活在四面上：同步 `details`、异步 `view`（result / status / status.json）、以及两侧文本面。
 // 两份事实都住在 `diagnostics` 里 ⇒ **不新增顶层键**，键集断言就此钉死这一点。
 // ---------------------------------------------------------------------------
@@ -624,7 +625,8 @@ test("feat-261204-05 ⑤：缺席纪律——宿主自带 summarizer 时 details
   // 单元面：连根因码也没有 ⇒ code 退到包装码，再退到 unknown（不抛、不发明）
   assert.deepEqual(engineFailureFacts({ details: {} }), { code: "unknown" });
   assert.deepEqual(engineFailureFacts({ code: "boom", details: {} }), { code: "boom" });
-  assert.deepEqual(engineFailureFacts({ details: { unpersisted: [{}, {}] } }), { code: "unknown", unpersistedCount: 2 });
+  assert.deepEqual(engineFailureFacts({ details: { unpersisted: [{}, {}] } }), { code: "unknown" },
+    "引擎从不产生 `details.unpersisted`（死键 unpersistedCount 已删）⇒ 人工塞进来也不读出任何东西");
 });
 
 test("feat-261204-05 ⑤：成功路径 engineFailure===null（零值形状，键恒在），三处异步面同形", async () => {

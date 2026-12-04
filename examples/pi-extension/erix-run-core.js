@@ -1862,24 +1862,31 @@ export function normalizeUnpersistedBill(entries) {
 }
 
 /**
- * 两份持久化账单合成一份（feat-261204-05 ③，修正版）：**引擎账单原样 + 只补引擎没有的**。
+ * 两份持久化账单合成一份（feat-261204-05 ③，第二次修正）：**引擎账单原样 + 只补本层独有的 `judgeLog`**。
  *
  * - 引擎那份**一条不丢**（引擎已按 9 段 identity 去重好，见 `normalizeUnpersistedBill`）；
- * - 本层 `judgeLog` **总是追加**：审计面写失败是本层独有的账，引擎那份账单里没有这个通道；
- * - 本层 `onPersistenceError` 的记录**只在引擎没记过它时才追加**：引擎的 `reportPersistenceError`
- *   （`src/loop/orchestrator.js`）**先** `errorLedger.record(...)`（无条件入账）**再**
- *   `await onPersistenceError(error)` ⇒ 回调拿到的那条失败引擎**已经记进自己的账**了，两份直接
- *   相加会把同一条失败算两条、`count` 虚高。这里以 message 为对齐键挡掉（两边都是
- *   `textOf(error.message)` 同一算法）；引擎账单里没这条 message 的（例如宿主自己那条通道给的）
- *   照旧一条不丢。
+ * - 本层 `judgeLog` **总是追加**：审计面写失败是本层独有的账，引擎那份账单里没有这个通道。
+ *
+ * 为什么**不再**试图把本层 `onPersistenceError` 的记录「匹配去重后追加」——因为那条记录**必然重复**：
+ * 引擎的 `reportPersistenceError`（`src/loop/orchestrator.js:1326-1337`）**先**无条件
+ * `errorLedger.record({ port, operation, phase, fatal, error })` **再** `await onPersistenceError(error)`，
+ * 所以回调每被叫一次，引擎那边就已经多了一条账 ⇒ 「引擎账本 = 权威」这条本来就是我们自己定的口径
+ * （见上面注释与 `docs/host-consumer-contract.md`）。上一版拿 message 做对齐键挡不住两条路：
+ *   1. 引擎的 `capErrorMessage`（`src/loop/error-ledger.js:8,24-28`）把超过
+ *      `MAX_ERROR_MESSAGE_LENGTH = 500` 的消息截断并加 `… [truncated N chars]` 后缀，而本层记的是
+ *      **原文** ⇒ 同一条失败两边 message 不等 ⇒ 计两次；
+ *   2. 空 message 被 `engineMessages` 的 `.filter((m) => m !== "")` 挡在集合外 ⇒ 本层那条空消息
+ *      照样追加 ⇒ 又计两次。
+ * 根因是这个**顺序**而不是匹配不够聪明，所以正确修法是**本层干脆不记**（见 `onPersistenceError`
+ * 回调：只 `progress(...)` 给人看，不进账单），于是这里也不再有可被绕过的匹配逻辑。
  *
  * @param {{own?: any[], unpersisted?: any[]}} [bills]
  */
 export function mergePersistenceBills({ own = [], unpersisted = [] } = {}) {
   const engine = normalizeUnpersistedBill(unpersisted);
-  const engineMessages = new Set(engine.map((item) => item.message).filter((message) => message !== ""));
-  const extra = (Array.isArray(own) ? own : [])
-    .filter((item) => item?.channel === "judgeLog" || !engineMessages.has(textOf(item?.message ?? "")));
+  // 本层只补 `judgeLog`：`onPersistenceError` 的记录已在源头不再产生（引擎先入账后回调，见上面注释），
+  // 这里再兜一层 ⇒ 即便有人手工往 `own` 里塞一条回调记录，它也不会变成第二条账。
+  const extra = (Array.isArray(own) ? own : []).filter((item) => item?.channel === "judgeLog");
   return [...engine, ...extra];
 }
 
@@ -2425,7 +2432,7 @@ function formatNoteTally(notes) {
  * 红线（逐键「有才写」）：
  *   - `code` 取**根因码** `error.errorCode`（如 `summarizer_timeout`），而非包装码
  *     `termination.errorCode`（`summarizer_failed`）；两者同名不同层，别混。取不到才退 `error.code`，再退 `"unknown"`。
- *   - 其余键（`kind` / 五条预算 / `attempts` / `budgetExhausted`）与 `unpersistedCount`**逐键**：
+ *   - 其余键（`kind` / 五条预算 / `attempts` / `budgetExhausted`）**逐键**「有才写」：
  *     缺席就**不出现这个键**，绝不拿 `0` / `null` 顶替（宿主注入自己的 summarizer 时 `timeoutMs` /
  *     `instanceTimeoutMs` 会缺席——那不是「超时是 0ms」）。
  *
@@ -2444,7 +2451,10 @@ export function engineFailureFacts(error) {
   ]) {
     if (details[key] !== undefined) facts[key] = details[key];
   }
-  if (Array.isArray(details.unpersisted)) facts.unpersistedCount = details.unpersisted.length;
+  // 这里**不读** `details.unpersisted`：引擎从不产生那个键（`grep -rn "details.unpersisted" src/` 为空；
+  // `src/compact/fold-llm.js:826-836` 的 `summarizerFailure` 只给 kind/五条预算/attempts/budgetExhausted）。
+  // 真账挂在 `failure.unpersisted`（`orchestrator.js:411`）与 `result.unpersisted`（`:3710`），
+  // 那一路已经由 `diagnostics.persistenceErrors` 从 `source.unpersisted` 读走（见 `mergePersistenceBills`）。
   return facts;
 }
 
@@ -2461,7 +2471,7 @@ export function engineFailureTextLine(engineFailure) {
   const parts = [];
   for (const key of [
     "code", "kind", "budgetMs", "spentMs", "timeoutMs", "perCallTimeoutMs", "instanceTimeoutMs",
-    "attempts", "budgetExhausted", "unpersistedCount",
+    "attempts", "budgetExhausted",
   ]) {
     if (engineFailure[key] !== undefined) parts.push(`${key}=${String(engineFailure[key])}`);
   }
@@ -2493,10 +2503,12 @@ function buildDiagnostics(input, source, isFailure = false) {
       ? { count: metadataEvents.length, detail: preview(metadataEvents[0]?.detail, 300) }
       : (context.metadataMissing ?? null),
     ledgerErrors: sampleList(ledgerErrors),
-    // feat-261204-05 ③（0.34 #881 同批，修正版）：**一份**账单 = 引擎那份**原样**（引擎已按 9 段
-    // identity 去重、`repeat` 带着「同一条失败发生几次」）+ 本层那两条 channel 记录里**引擎没有的**
-    // （`judgeLog` 总追加；`onPersistenceError` 与引擎同 message 的那条不重复追加，否则同一条失败
-    // 会被两边各算一次）。`count` 就是这一份的条数，既不虚高也不吞信息。口径见 `mergePersistenceBills`。
+    // feat-261204-05 ③（0.34 #881 同批，第二次修正）：**一份**账单 = 引擎那份**原样**（引擎已按 9 段
+    // identity 去重、`repeat` 带着「同一条失败发生几次」）+ 本层**独有**的那条 `judgeLog`。
+    // 回调 `onPersistenceError` **不进账单**：引擎先无条件入账再回调（`orchestrator.js:1326-1337`），
+    // 所以回调记录 100% 是引擎那条账的复本 ⇒ 在源头就不记，而不是到这里再想办法去重
+    // （上一版按 message 匹配挡不住截断长消息与空消息，口径见 `mergePersistenceBills`）。
+    // `count` 就是这一份的条数，既不虚高也不吞信息。
     persistenceErrors: sampleList(mergePersistenceBills({
       own: input.persistenceErrors ?? [],
       unpersisted: engineUnpersistedBill,
@@ -3074,7 +3086,12 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       onJudge: appendJudgeLogRecord,
       onObserverError: recordObserverError,
       onPersistenceError: (error) => {
-        persistenceErrors.push({ channel: "onPersistenceError", message: textOf(error?.message ?? error) });
+        // **只提示、不记账**（feat-261204-05 ③ 第二次修正）：引擎的 `reportPersistenceError`
+        // （`src/loop/orchestrator.js:1326-1337`）已经**无条件先** `errorLedger.record(...)` 记进
+        // `result.unpersisted` / `failure.unpersisted` 了，这里再 push 一条就是同一条失败的第二份账。
+        // 上一版按 message 匹配去重挡不住：引擎侧 `capErrorMessage` 截断超长消息
+        // （`src/loop/error-ledger.js:8,24-28`）而本层记原文、空消息又被排除在匹配集合外 ⇒ 各计两次。
+        // 「引擎账本 = 权威」，所以这里只留给人看的那一行提示。
         progress(`⚠ 持久化错误：${preview(error?.message ?? error)}`);
       },
       diagnostics: {
