@@ -250,7 +250,7 @@ pi 的「折叠」有两条机制：**compaction**（上下文超限或 `/compac
 
 ### 7.5 erix 侧的缓存断点：自动打标，不是「透传」（#192 订正，2026-10-31）
 
-- **订正对象**：`docs/suggestions/05-pi-1x-refresh.md` 里「erix 只透传块级 `cache_control`，断点得宿主自己打」这句**不成立**（它当时依据的是 `src/messages/anthropic.js` 里「透传宿主给的 `cache_control`」那一小段，漏看了同一文件按标记生成断点的另一半）。真实形态：#40 起，`src/messages/anthropic.js` 就把 canonical 消息上的 `cacheBoundary` 标记转成 Anthropic 的 `cache_control`，而循环默认（`config.input.cacheStablePrefix: true`）就在 system 与**首条 user 消息**上打标；断点上限 4、从后往前保留。
+- **订正对象**：`docs/suggestions/05-pi-1x-refresh.md`（该草稿目录已整批移出仓库，原件读 `git show 6ea6c119:docs/suggestions/05-pi-1x-refresh.md`）里「erix 只透传块级 `cache_control`，断点得宿主自己打」这句**不成立**（它当时依据的是 `src/messages/anthropic.js` 里「透传宿主给的 `cache_control`」那一小段，漏看了同一文件按标记生成断点的另一半）。真实形态：#40 起，`src/messages/anthropic.js` 就把 canonical 消息上的 `cacheBoundary` 标记转成 Anthropic 的 `cache_control`，而循环默认（`config.input.cacheStablePrefix: true`）就在 system 与**首条 user 消息**上打标；断点上限 4、从后往前保留。
 - **#192 追加的第三条**：**尾部滚动断点**——落在**持久历史**的末尾（下一轮请求里仍在同一位置的那条消息）。三种「每请求一块」的块被**排除**：run-state、#598 的交接指令（都在尾部选定之后才追加）、#568 的续接块（每轮被挪到尾部）。理由写在 `docs/architecture.md` 的「Prompt-cache breakpoints」小节：断点缓存的是它之前的整个前缀，标在「每轮新建或每轮移位」的块上等于按写入溢价付一段没人读得回的前缀。
 - **仍未做（裁决：等实测）**：最后一个工具定义上的断点；可配置的 1h 缓存 TTL（今天只有协议默认的 5 分钟 `ephemeral`，且**没有配置叶**）。
 - **与 pi 的对照口径**（别再把两侧说成同一件事）：pi 是 system + **最后一个 tool 定义** + 最后一条 user/system 消息的尾块；erix 是 system + **首条 user** + 持久历史尾部。差异有两处——「首条 user vs 最后一个 tool」，以及「消息尾块」的定义（erix 排除每请求块与每轮移位的续接块）。
