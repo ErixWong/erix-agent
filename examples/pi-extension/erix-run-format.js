@@ -18,7 +18,7 @@
 //
 // `AgentToolResult` 的字段出处见 erix-run.ts 头部注释（docs/extensions.md / dist 类型）。
 
-import { formatPayloadForModel, toPiUsage } from "./erix-run-core.js";
+import { formatPayloadForModel, toPiUsage, engineFailureTextLine } from "./erix-run-core.js";
 
 /** 守卫兜底时 `details` 的判别键（宿主/模型看到它就该知道「这轮的可机读面被丢了」）。 */
 export const DETAILS_DROPPED_KEY = "detailsDropped";
@@ -317,6 +317,11 @@ export function formatAsyncResult(outcome) {
     // `sent` / 还没尝试时 `deliveryNote` 是 `null`，这一行**不出现**（正常路径不贴噪音）。拼装只此一处，
     // `status` 与 `result` 共用。
     if (typeof view?.deliveryNote === "string" && view.deliveryNote !== "") lines.push(view.deliveryNote);
+    // feat-261204-05 ⑤：引擎失败事实（预算账）进异步文本面。与同步面 `formatPayloadForModel` 同一
+    // helper（`engineFailureTextLine`）⇒ 两条终局面逐字同形。**只在有对象时出**（成功路径是 null），
+    // 缺席的键不打印（不拿 0 冒充生效值）。事实住在 `diagnostics.engineFailure` 里 ⇒ 整块投影自动同形。
+    const engineFailureLine = engineFailureTextLine(view?.diagnostics?.engineFailure);
+    if (engineFailureLine !== null) lines.push(`  ${engineFailureLine}`);
     // #276：异步文本面也得把 diagnostics 的自查结论报出来。工具描述写着「ok:false 先读
     // termination.errorCode / diagnostics」，而模型读的是**文本**——视图里带上了但文本不报，
     // 对模型等于还是没给（同步面 `formatPayloadForModel` 本来就有这一行，口径照它）。

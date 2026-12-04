@@ -586,6 +586,8 @@ export const TERMINAL_FIELD_SHAPES = {
   // `mergePersistenceBills`）都在
   // `diagnostics` **整块**里 ⇒ 不新增顶层同步字段，`UNPROJECTED_SYNC_FIELDS` 仍靠这条口径恒为空；
   // 异步面也不自己重算（投影只读 `payload.diagnostics`，两边同一份账）。
+  // feat-261204-05 ⑤（0.36 #1074）同一受益方：`diagnostics.engineFailure`（引擎失败预算账）也住在
+  // `diagnostics` 整块里 ⇒ 同样不新增顶层字段，`UNPROJECTED_SYNC_FIELDS` 仍恒为空。
   diagnostics: (payload) => payload?.diagnostics ?? null,
   error: (payload, job) => payload?.error
     ?? (job?.cancelReason === undefined ? undefined : { name: "AbortError", message: job.cancelReason }),

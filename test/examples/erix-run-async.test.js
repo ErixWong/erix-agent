@@ -2847,3 +2847,46 @@ test("feat-261204-05 ②③：deliverableBlind 与合并后的持久化账单在
   assert.equal(jobsApi.SYNC_RESULT_FIELDS.includes("deliverableBlind"), false,
     "deliverableBlind 住在 diagnostics 里，不是顶层同步字段");
 });
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ⑤（0.36 #1074）：`diagnostics.engineFailure`（引擎失败预算账）走 `diagnostics`
+// **整块投影**进三处异步面，**不新增顶层同步字段** ⇒ #276 的「未投影字段恒空」看守继续成立。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ⑤：engineFailure 在三处异步面同形，不新增顶层字段（#276 字段表恒空）", async () => {
+  const engineFailure = {
+    code: "summarizer_timeout", kind: "timeout", budgetMs: 30_000, spentMs: 29_811,
+    timeoutMs: 12_411, perCallTimeoutMs: 12_411, attempts: 2,
+  };
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    model: "slot-model",
+    engineFailure,
+  };
+  const { runtime, runId, sessionDir } = await settledRun({
+    payload: { ...P_OK, ok: false, termination: { reason: "failed", detail: "summarizer failed", errorCode: "summarizer_failed" }, diagnostics },
+    prefix: "erix-run-261204-enginefailure",
+    outcome: "failed",
+  });
+  const places = {
+    "action:result": runtime.act({ action: "result", runId }).view,
+    "action:status": runtime.act({ action: "status", runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir, runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(places)) {
+    assert.deepEqual(view.diagnostics.engineFailure, engineFailure,
+      `${label}: engineFailure 必须整块同形（逐键，缺席键不出现）`);
+    assert.equal("timeoutMs" in view.diagnostics.engineFailure, true);
+  }
+  assert.deepEqual(missingSyncFields({ ...P_OK, ok: false, termination: { reason: "failed" }, diagnostics }, places["action:result"]), [],
+    "engineFailure 住在 diagnostics 里 ⇒ 同步载荷对异步面仍然一个键也不缺");
+
+  const text = textOf(formatAsyncResult(runtime.act({ action: "result", runId })));
+  assert.match(text, /↳ 引擎失败事实：code=summarizer_timeout kind=timeout budgetMs=30000 spentMs=29811 timeoutMs=12411 perCallTimeoutMs=12411 attempts=2/u,
+    `异步文本面要与同步面逐字同形，实测：${text}`);
+
+  // 字段表口径：没新增顶层字段 ⇒ 「未投影字段恒空」对新事实继续成立；engineFailure 不是顶层同步字段。
+  assert.deepEqual([...jobsApi.UNPROJECTED_SYNC_FIELDS], [], "engineFailure 之后未投影字段仍须恒空");
+  assert.equal(jobsApi.SYNC_RESULT_FIELDS.includes("engineFailure"), false,
+    "engineFailure 住在 diagnostics 里，不是顶层同步字段");
+});

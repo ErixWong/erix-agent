@@ -2100,7 +2100,7 @@ export function buildErrorPayload(error, input) {
       code: typeof error?.code === "string" ? error.code : undefined,
       stage: typeof error?.stage === "string" ? error.stage : undefined,
     },
-    diagnostics: buildDiagnostics(input, error),
+    diagnostics: buildDiagnostics(input, error, true),
   };
 }
 
@@ -2414,7 +2414,61 @@ function formatNoteTally(notes) {
     + `${names === "" ? "" : ` ｜ ${names}`} ｜ 来源 ${notes.source ?? NOTE_COUNT_SOURCE}`;
 }
 
-function buildDiagnostics(input, source) {
+/**
+ * feat-261204-05 ⑤（erix-agent 0.36 issue #1074）：把引擎在终局 `summarizer_failed` 上备好的
+ * **失败预算账**读进诊断面（`diagnostics.engineFailure`，**单键**、不散落顶层）。
+ *
+ * 病根：本宿主此前只读 `error.code`（包装码 `summarizer_failed`），**完全不读 `error.details`**，
+ * 于是「预算用完了」与「模型真慢」在诊断面无法区分（主 agent 因只看到 `timed out after …ms`
+ * 误判过两次）。0.36 在 `error.details` 上纯加法给了五条预算事实 ⇒ 这里把它们读出来。
+ *
+ * 红线（逐键「有才写」）：
+ *   - `code` 取**根因码** `error.errorCode`（如 `summarizer_timeout`），而非包装码
+ *     `termination.errorCode`（`summarizer_failed`）；两者同名不同层，别混。取不到才退 `error.code`，再退 `"unknown"`。
+ *   - 其余键（`kind` / 五条预算 / `attempts` / `budgetExhausted`）与 `unpersistedCount`**逐键**：
+ *     缺席就**不出现这个键**，绝不拿 `0` / `null` 顶替（宿主注入自己的 summarizer 时 `timeoutMs` /
+ *     `instanceTimeoutMs` 会缺席——那不是「超时是 0ms」）。
+ *
+ * @param {any} error 抛错路径上的异常对象（`buildErrorPayload` 把它当 source 递进来）
+ * @returns {Record<string, unknown>}
+ */
+export function engineFailureFacts(error) {
+  const details = error?.details !== null && typeof error?.details === "object" ? error.details : {};
+  const code = typeof error?.errorCode === "string" ? error.errorCode
+    : (typeof error?.code === "string" ? error.code : "unknown");
+  const facts = { code };
+  // 逐键「有才写」：缺席 = 没有这个事实，不出现这个键（绝不写 0/null 冒充生效值）。
+  for (const key of [
+    "kind", "timeoutMs", "budgetMs", "spentMs", "perCallTimeoutMs", "instanceTimeoutMs",
+    "attempts", "budgetExhausted",
+  ]) {
+    if (details[key] !== undefined) facts[key] = details[key];
+  }
+  if (Array.isArray(details.unpersisted)) facts.unpersistedCount = details.unpersisted.length;
+  return facts;
+}
+
+/**
+ * `engineFailure` → 一行「人话」文本（同步面 `formatPayloadForModel` 与异步面 `formatAsyncResult`
+ * 共用，两条终局面文本同形）。只在**有 engineFailure 对象**时出这一行；缺席的键**不打印**
+ * （绝不写 0 冒充）。`code` 恒在（最差 `"unknown"`），其余逐键拼。
+ *
+ * @param {any} engineFailure `diagnostics.engineFailure`
+ * @returns {string | null}
+ */
+export function engineFailureTextLine(engineFailure) {
+  if (engineFailure === null || typeof engineFailure !== "object") return null;
+  const parts = [];
+  for (const key of [
+    "code", "kind", "budgetMs", "spentMs", "timeoutMs", "perCallTimeoutMs", "instanceTimeoutMs",
+    "attempts", "budgetExhausted", "unpersistedCount",
+  ]) {
+    if (engineFailure[key] !== undefined) parts.push(`${key}=${String(engineFailure[key])}`);
+  }
+  return `↳ 引擎失败事实：${parts.join(" ")}`;
+}
+
+function buildDiagnostics(input, source, isFailure = false) {
   const {
     context, observerErrors = [], metadataEvents = [], ledgerErrors = [], deliverableBlindEvents = [],
   } = input;
@@ -2479,6 +2533,9 @@ function buildDiagnostics(input, source) {
       observed: input.eventStreamObserved === true,
       source: `onEvent:${"model_metadata_missing"}`,
     },
+    // feat-261204-05 ⑤：引擎失败事实（预算账）。两条终局路径**形状不分叉**：成功路径无 error ⇒
+    // 给**零值形状 `null`**（键恒在），抛错路径读 `source`（=异常）上的 `errorCode` + `details.*`。
+    engineFailure: isFailure ? engineFailureFacts(source) : null,
     model: context.model,
     configPath: context.configPath,
     cwd: context.cwd,
@@ -3171,6 +3228,10 @@ export function formatPayloadForModel(payload, { limit = 20_000 } = {}) {
     if (diagnostics.modelMetadataMissing?.detail) {
       lines.push(`  ↳ ${diagnostics.modelMetadataMissing.detail}`);
     }
+    // feat-261204-05 ⑤：引擎失败事实（预算账）。只在**真失败（有 engineFailure 对象）**时贴这一行；
+    // 成功路径是 `null` ⇒ 这行不出现。缺席的键不打印（不拿 0 冒充生效值）。与异步面同口径。
+    const engineFailureLine = engineFailureTextLine(diagnostics.engineFailure);
+    if (engineFailureLine !== null) lines.push(`  ${engineFailureLine}`);
     // #313 R1/R2/R3：分层削减分别命名分别渲染，再补 notes 写/读计数（同一来源纪律：取不到就 unknown）。
     lines.push(formatCompactionLayerSummary(diagnostics.compaction?.layers));
     // feat-261204-05 ④：超窗自恢复的计数直接进 `[diagnostics]` 那一行的读者能看见的那一面。
