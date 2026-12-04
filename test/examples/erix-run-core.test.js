@@ -2653,6 +2653,18 @@ test("feat-261204-05 ③（第二次修正）：result.unpersisted 与本层 per
     "引擎账单在前，本层只补 judgeLog；即便有人手工塞一条回调记录也不变成第二份账",
   );
   assert.deepEqual(core.normalizeUnpersistedBill([]), [], "没账单就是空数组");
+  // feat-261204-05 ③（第三次修正）：引擎账本上限（100 条）之后，新失败不进账本、只在
+  // `toUnpersisted()` 末尾留一条 `{kind:"ledger_overflow", dropped}`。`dropped` 是「还丢了多少条」的
+  // 唯一数字 ⇒ 必须原值透传（丢了它，「账本不完整」就静默了）；非 overflow 条目不许凭空多出这个键。
+  const overflow = core.normalizeUnpersistedBill([
+    { kind: "ledger_overflow", port: "diagnostics", dropped: 7, fatal: false },
+  ]);
+  assert.equal(overflow[0].dropped, 7, "ledger_overflow 的 dropped 原值透传");
+  assert.equal(overflow[0].kind, "ledger_overflow");
+  const plainBill = core.normalizeUnpersistedBill([
+    { kind: "transcript", port: "store", operation: "append", repeat: 2 },
+  ]);
+  assert.equal(Object.hasOwn(plainBill[0], "dropped"), false, "非 overflow 条目不许有 dropped 键");
   const errored = core.buildErrorPayload(new Error("boom-261204"), {
     timeout: false,
     aborted: false,

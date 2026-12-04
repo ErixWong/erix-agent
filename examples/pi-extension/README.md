@@ -934,14 +934,19 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
     // 引擎已按 **9 段** identity 去重（`kind│port│operation│phase│fatal│error.name│error.message│
     // error.phase│failedEvent`）并把「同一条失败发生几次」累在 `repeat` 上 ⇒ 本层**不再按 `kind`/
     // `port`/`operation` 三元组合并第二次**（那是 9 段的子集，会把不同 message / 不同 phase 的失败
-    // 压成一条、只留首条 message）。本层那两条 channel 记录只补引擎没记的：`judgeLog` **总追加**
-    //（引擎不管审计面，账单里没这个通道）；`onPersistenceError` 与引擎**同 message** 的那条**不重复
-    // 追加**——引擎 `reportPersistenceError` 是先入账再回调，两边相加会把同一条失败算两条。
+    // 压成一条、只留首条 message）。本层**只补 `judgeLog`**（总追加，因为引擎不管审计面、账单里
+    // 没这个通道）；`onPersistenceError` **已不再产生记录**——引擎 `reportPersistenceError` 是
+    // **先无条件入账、再回调**，所以回调记录必然重复，而按 message 匹配挡不住长消息截断与空消息
+    // （两条都已实测）。所以干脆不记，只留给人看的 progress 提示。
+    // 边界：引擎账本有上限（100 条），满了之后新失败只累加 `dropped`、回调照调，最终只能从
+    // `kind: "ledger_overflow"` 那条的 `dropped` 知道丢了多少 ⇒ 本层把 `dropped` 原值透传，
+    // 不让「账本不完整」这件事静默。
     // 抛错路径同样有引擎账单：它挂在**异常**上（`error.unpersisted`，与 `result.unpersisted` 同名）。
-    // 它们没那三个键 ⇒ 条目键集与引擎那份不同，机读面仍分得清谁给的。
+    // `judgeLog` 那条没那三个键 ⇒ 条目键集与引擎那份不同，机读面仍分得清谁给的。
     "persistenceErrors": { "count": 3, "samples": [
       { "channel": "unpersisted", "message": "…", "kind": "transcript", "port": "store", "operation": "append", "repeat": 3 },
-      { "channel": "judgeLog", "message": "…" }, { "channel": "onPersistenceError", "message": "…" } ] },
+      { "channel": "judgeLog", "message": "…" },
+      { "channel": "unpersisted", "message": "", "kind": "ledger_overflow", "port": "diagnostics", "operation": "unknown", "repeat": 1, "dropped": 7 } ] },
     // 0.34 #881（feat-261204-05）：交付物判据**这一次判不了**（只在配了 finalGuard/deliverables 的 run 里
     // 可能发，每 run 最多一条）。含义是「没结论」，不是「判了不合格」。两个 exec 计数取不到就是 `null`
     // ——写 0 会被读成「数过了，一次也没写过文件」；`observed:false` = 事件流未建立，此时 count=0 不是事实。
