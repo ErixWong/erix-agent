@@ -1813,6 +1813,62 @@ function decisionFacts(input) {
 }
 
 /**
+ * 撤回标记行的 `kind` 判据种类：从**包根**取那一份（`CANCEL_ROW_KIND`，`src/index.js:48` 那条
+ * 导出门放出来的两个撤回符号之一），本层不抄字面量。
+ *
+ * 装载方式照本文件下方 `createMemoryNotesStore` 那份先例（`await import(...)` 包 try/catch，
+ * 解不到就是 `undefined`）：不能静态 `import "erix-agent"`——本层的装载面是「`ERIX_LIB_PATH`
+ * 指向的本地 checkout → 裸包名」（见 `resolveLibCandidates`），静态 import 会让只有第一条
+ * 成立的那部署在**模块加载期**就炸；README 的 `cp -r` 部署里相对路径也解不到 ⇒ 运行期由
+ * guard 读口把**本次 run 已装载的 lib** 那份注进来（`deps.cancelRowKind`，与
+ * `createInnerNotesTools` 优先取 `libIndex.createMemoryNotesStore` 同一口径）。
+ */
+let engineCancelRowKind;
+try {
+  ({ CANCEL_ROW_KIND: engineCancelRowKind } = await import(
+    new URL("../../src/index.js", import.meta.url).href
+  ));
+} catch {
+  engineCancelRowKind = undefined;
+}
+
+/**
+ * fix-261204-04 #797 H7b：**只统计、不改写**。滤行语义仍只有一份（引擎的
+ * `projectCancelledRows`，`src/store/message-rows.js:71`，在包外不可达）⇒ 本层不许自己按
+ * `targetKey` 再滤一次（那是第二份口径），只能把「看到多少撤回标记、被点名的行真在不在
+ * 这批行里」当作**事实**递出去，由 `buildLedgerEvidence` 并进同一个 completeness 表达式。
+ *
+ * 行键口径（`dedupKey ?? roundKey`）与引擎那份一致，但只用做「是否真在这批行里」的比对，
+ * 不改任何行、也不决任何结论。
+ *
+ * 已知局限（不在本层解决）：回落探针 `load` 里标记行已被投影吃掉 ⇒ 这一格 `markers` 观察到 0
+ * ⇒ 行为逐字回到今天；要补那一格得能用上引擎的投影（本单不开）。
+ *
+ * @param {Array<object>|undefined|null} rows 从 store 读到的**原始行**
+ * @param {string|undefined} kind `CANCEL_ROW_KIND`；解不到时返回全 0（行为回到今天）
+ * @returns {{markers:number, targets:number}}
+ */
+function countCancelMarkers(rows, kind) {
+  if (typeof kind !== "string" || kind === "" || !Array.isArray(rows)) return { markers: 0, targets: 0 };
+  const keys = new Set();
+  const markerTargets = new Set();
+  let markers = 0;
+  for (const row of rows) {
+    const key = row?.dedupKey ?? row?.roundKey;
+    if (key !== undefined) keys.add(key);
+    if (row?.kind !== kind) continue;
+    markers += 1;
+    const targetKey = row?.targetKey;
+    if (typeof targetKey === "string" && targetKey !== "") markerTargets.add(targetKey);
+  }
+  let targets = 0;
+  for (const targetKey of markerTargets) {
+    if (keys.has(targetKey)) targets += 1;
+  }
+  return { markers, targets };
+}
+
+/**
  * issue #797：读本次 run 的**账本**并折成谓词能用的证据面。只在**开了 `finalGuard`** 时被调，
  * 且调用点在 guard 回调内部（不是装配期，也不是 run 之前）。
  *
@@ -1834,6 +1890,11 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
   const rowLimit = Number.isSafeInteger(deps.finalGuardLedgerRowLimit) && deps.finalGuardLedgerRowLimit > 0
     ? deps.finalGuardLedgerRowLimit
     : undefined;
+  // fix-261204-04 #797 H7b：观察到多少条 `kind:"cancel"` 标记行。原始行里混着被宿主撤回的行，
+  // 本层没有第二份投影可滤 ⇒ 这条事实只能递到 `buildLedgerEvidence` 去降级完整性。
+  const cancelRowKind = typeof deps.cancelRowKind === "string" && deps.cancelRowKind !== ""
+    ? deps.cancelRowKind
+    : engineCancelRowKind;
   // 注入缝：`deps.finalGuardLedger` 是函数时**替掉默认读口**（返行数组，或返一个「成形」的证据对象）。
   if (typeof deps.finalGuardLedger === "function") {
     let given;
@@ -1859,6 +1920,8 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
       : (Array.isArray(preformed?.rows) ? preformed.rows : undefined);
     return buildLedgerEvidence(rows, {
       source: typeof preformed?.source === "string" && preformed.source !== "" ? preformed.source : "injected",
+      // 注入读口也只许贡献**行数据**：撤回标记从实际取到的 `rows` 重算，不读注入值自报的那份。
+      cancelled: countCancelMarkers(rows, cancelRowKind),
       ...(rowLimit === undefined ? {} : { rowLimit }),
     });
   }
@@ -1878,7 +1941,11 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
   }
   try {
     const rows = await store[probe](runId);
-    return buildLedgerEvidence(rows, { source: probe, ...(rowLimit === undefined ? {} : { rowLimit }) });
+    return buildLedgerEvidence(rows, {
+      source: probe,
+      cancelled: countCancelMarkers(rows, cancelRowKind),
+      ...(rowLimit === undefined ? {} : { rowLimit }),
+    });
   } catch (error) {
     return buildLedgerEvidence(undefined, {
       source: `${probe}:error`,
@@ -2498,7 +2565,14 @@ export async function runErixRun(rawParams = {}, deps = {}) {
         // 读口：它只在 run 里被调，那时 `ledgerTarget` 两个字段都已赋上（见下方 `ledgerTarget.store = …`）。
         ...(finalGuardTally === undefined || deps.finalGuardLedger === false
           ? {}
-          : { readLedger: (payload) => readLedgerEvidence({ store: ledgerTarget.store, runId: payload?.runId ?? ledgerTarget.runId, deps }) }),
+          : { readLedger: (payload) => readLedgerEvidence({
+            store: ledgerTarget.store,
+            runId: payload?.runId ?? ledgerTarget.runId,
+            // fix-261204-04 #797 H7b：撤回标记的 `kind` 优先取**本次 run 已装载的那份 lib**（与
+            // `libIndex` 同版本，两个装载面都照得到）；模块级那份只是本仓/已安装部署的兜底。
+            // `libIndex` 在上面才赋值，而 guard 回调只会在那之后被调 ⇒ 引用安全。
+            deps: { ...deps, cancelRowKind: deps.cancelRowKind ?? libIndex?.CANCEL_ROW_KIND },
+          }) }),
       });
     // 坑 ①：guard 的等待（最多 1 + 2 次 × `finalGuardTimeoutMs`）发生在 stop 判定之后，
     // 而引擎只在**轮边界**查截止线（`src/loop/orchestrator.js` 的 `remainingMs()`），

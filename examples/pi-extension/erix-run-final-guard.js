@@ -307,6 +307,8 @@ export function findDerivedConclusionFlags(finalText) {
  *   · 没有折叠行 ⇒ `foldCeiling = null` = **本次没观察到压缩**（不是 0，也不是「折到第 0 轮」）。
  *
  * 完整性纪律（宁可留今天的 `max_retries`，也不造新假话）：读失败 / 探针缺席 / 行数截断
+ * / **观察到撤回标记**（fix-261204-04 #797 H7b：`loadRawRows` 的原始行里混着被 `kind:"cancel"`
+ * 点名的行，而滤行投影在包外不可达，本层既不滤它也不假装它不在）
  * 任一成立 ⇒ `ledgerComplete = false` ⇒ 谓词**不许**下 `not_in_ledger` 结论。
  *
  * **这个函数是元数据的唯一生产者**（R2 F1）：宿主读口把任何来源（store 探针、注入的数组、
@@ -316,12 +318,14 @@ export function findDerivedConclusionFlags(finalText) {
  * 上限的次序也只有一种：先保留**最新的 N 条原始行**（`slice`），再由这些行构造证据面。
  *
  * @param {Array<{round?:number, messages?:unknown[], foldedRoundRange?:{from?:number,to?:number}}>|undefined|null} rows
- * @param {{source?:string, rowLimit?:number, readFailed?:boolean, readError?:string}} [options]
+ * @param {{source?:string, rowLimit?:number, readFailed?:boolean, readError?:string,
+ *   cancelled?:{markers?:number, targets?:number}}} [options] `cancelled` 是读口**统计**出来的事实
+ *   （`{markers:N, targets:M}`），本函数只归一化并使用它，不在这里重新数行。
  * @returns {{rows:Array<{round:number|null,text:string}>, foldRows:number, foldCeiling:number|null,
  *   truncated:boolean, readFailed:boolean, source:string, readError:string|null, ledgerComplete:boolean,
- *   rowLimit:number}}
+ *   cancelled:{markers:number, targets:number}, rowLimit:number}}
  */
-export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGER_EVIDENCE_ROW_LIMIT, readFailed = false, readError } = {}) {
+export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGER_EVIDENCE_ROW_LIMIT, readFailed = false, readError, cancelled } = {}) {
   const limit = Number.isSafeInteger(rowLimit) && rowLimit > 0 ? rowLimit : LEDGER_EVIDENCE_ROW_LIMIT;
   const given = Array.isArray(rows) ? rows : [];
   // 非数组（store 的探针返回了 undefined / 抛错被上层吞掉）＝**没读到**，与「读到 0 行」不同：
@@ -350,6 +354,11 @@ export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGE
   // `ledgerRows:0` 就是这件事的记录（尾巴上会写「账本 0 行 … 账本不完整」）；而调用方自报的
   // `ledgerComplete:true` 不算数（上面那段：完整性只从 rows 推）。
   const emptyLedger = shaped.length === 0;
+  // fix-261204-04 #797 H7b：「观察到撤回标记」是同一格里的第四个事实，**不新开第二个
+  // completeness 概念**：下面那一句表达式多一个合取项而已。脏值（非对象 / 非安全整数 / 负数）
+  // 一律当 0 ⇒ 不时报「观察到」也不会把完整性拉下来（行为逐字回到今天）。
+  const cancelMarkers = Number.isSafeInteger(cancelled?.markers) && cancelled.markers > 0 ? cancelled.markers : 0;
+  const cancelTargets = Number.isSafeInteger(cancelled?.targets) && cancelled.targets > 0 ? cancelled.targets : 0;
   return {
     rows: shaped,
     foldRows,
@@ -360,7 +369,9 @@ export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGE
     readError: readError ?? (notRead
       ? "账本读口没返回数组 ⇒ 本次没有账本可读"
       : (emptyLedger ? "账本读到 0 行 ⇒ 没有可引用的取证，推不出「全账本 0 命中」" : null)),
-    ledgerComplete: !failed && !truncated && !emptyLedger,
+    // additive 键：读到多少条 `kind:"cancel"` 标记行、被它 `targetKey` 点名的行真有几个在这批行里。
+    cancelled: { markers: cancelMarkers, targets: cancelTargets },
+    ledgerComplete: !failed && !truncated && !emptyLedger && cancelMarkers === 0,
     rowLimit: limit,
   };
 }
@@ -502,6 +513,8 @@ function buildEvidenceReport(located, notInLedger, ledger) {
     foldRows: ledger.foldRows ?? 0,
     ledgerRows: (ledger.rows ?? []).length,
     ledgerComplete: ledger.ledgerComplete === true,
+    // fix-261204-04 #797 H7b：撤回标记的观察量也进终局面（additive，既有键一个不动）。
+    cancelled: ledger.cancelled ?? { markers: 0, targets: 0 },
     ledgerSource: ledger.source ?? "unknown",
     ...(ledger.truncated === true ? { ledgerTruncated: true } : {}),
     ...(ledger.readFailed === true ? { ledgerReadFailed: true } : {}),
@@ -705,5 +718,5 @@ function summarizeEvidenceFace(tally) {
     + repeatNote
     + (evidence.ledgerComplete === true
       ? "，账本完整）"
-      : `，账本不完整⇒不下 not_in_ledger 结论${evidence.ledgerTruncated === true ? "（已截断）" : ""}${evidence.ledgerReadError ? `：${evidence.ledgerReadError}` : ""}）`);
+      : `，账本不完整⇒不下 not_in_ledger 结论${evidence.ledgerTruncated === true ? "（已截断）" : ""}${Number.isSafeInteger(evidence.cancelled?.markers) && evidence.cancelled.markers > 0 ? `（观察到 ${evidence.cancelled.markers} 条撤回标记，被点名且在账的行 ${evidence.cancelled.targets} 条）` : ""}${evidence.ledgerReadError ? `：${evidence.ledgerReadError}` : ""}）`);
 }
