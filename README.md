@@ -450,6 +450,8 @@ quoted blocks below against it):
   "docs/host-upgrade-guide-0.34.0_cn.md",
   "docs/host-upgrade-guide-0.35.0.md",
   "docs/host-upgrade-guide-0.35.0_cn.md",
+  "docs/host-upgrade-guide-0.36.0.md",
+  "docs/host-upgrade-guide-0.36.0_cn.md",
   "test/contract/assembly-port.js",
   "test/contract/engine-api.js",
   "test/contract/execute-tool.js",
@@ -1345,7 +1347,7 @@ current contract. And a path that points into **another** repository is written 
 ## Status and version history
 
 The authoritative version is the `version` field of
-line below against it. Current release: **v0.35.0** (2026-12-04). The complete,
+line below against it. Current release: **v0.36.0** (2026-12-04). The complete,
 authoritative history is [CHANGELOG.md](CHANGELOG.md); the bullets below list
 only the releases that changed how a host consumes the runtime. The 0.6.0
 migration steps remain in
