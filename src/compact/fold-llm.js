@@ -788,6 +788,48 @@ function assertUsableSummary(summary) {
 }
 
 /**
+ * issue #1074：把「整折死线」与「这一发摘要调用的超时」凑成一份预算事实，供
+ * `summarizerFailure` 放进 `error.details`——宿主不必去解析 `timed out after 25ms` 这类文案。
+ *
+ * 三个超时键的**来源各不相同**，混了就等于没写：
+ *   · `timeoutMs` —— 这一发**实际生效**的超时（`min(perCall, 实例上限)` 或
+ *     `perCall ?? 实例默认` 归一化**之后**的值）。只有内置摘要器知道自己生效了多少 ⇒
+ *     **只**从错误上读它戳的值；读不到就不加键，**绝不**拿 `perCallFallback` 顶上冒充生效值。
+ *   · `perCallTimeoutMs` —— 调用方按剩余预算传下去的那个值：优先用摘要器戳回来的（同一发），
+ *     戳不到时退回本文件记下的「最后一次发出去的值」。
+ *   · `instanceTimeoutMs` —— 实例侧的默认或宿主显式上限，同样只来自戳。
+ *
+ * `budgetMs` / `spentMs` 只在整折**真的**有死线（`budgetMs` 是有限正数）时成立：没有死线就
+ * 没有「已花」可言，两个键都不加（additive 口径：无值不加键，与 `droppedMessages` / `attempts` 同）。
+ *
+ * @param {any} error 底层错误（可能带内置摘要器戳的 `timeoutMs` / `perCallTimeoutMs` /
+ *   `instanceTimeoutMs`）
+ * @param {{ budgetMs?: number, startedAt?: number, perCallFallback?: number }} [options]
+ *   `budgetMs` 整折死线长度，`startedAt` 死线建立时刻（`Date.now()`），`perCallFallback`
+ *   本文件最后一次发出去的 per-call 超时
+ * @returns {{ budgetMs?: number, spentMs?: number, timeoutMs?: number,
+ *   perCallTimeoutMs?: number, instanceTimeoutMs?: number }}
+ */
+function summarizerBudgetFacts(error, { budgetMs, startedAt, perCallFallback } = {}) {
+  // 整折一侧的事实：只有真的有死线（budgetMs 有限正数）时才成立。
+  const started = Number.isFinite(startedAt) ? /** @type {number} */ (startedAt) : Date.now();
+  const fold = Number.isFinite(budgetMs) && budgetMs > 0
+    ? { budgetMs, spentMs: Math.max(0, Date.now() - started) }
+    : {};
+  // 单发一侧的事实：生效值只有摘要器自己知道 ⇒ 只从 error 上读，读不到就不加键。
+  const pick = (value) => (Number.isFinite(value) && value > 0 ? value : undefined);
+  const effective = pick(error?.timeoutMs);
+  const instance = pick(error?.instanceTimeoutMs);
+  const perCall = pick(error?.perCallTimeoutMs) ?? pick(perCallFallback);
+  return {
+    ...fold,
+    ...(effective === undefined ? {} : { timeoutMs: effective }),
+    ...(perCall === undefined ? {} : { perCallTimeoutMs: perCall }),
+    ...(instance === undefined ? {} : { instanceTimeoutMs: instance }),
+  };
+}
+
+/**
  * issue #661：摘要器失败的**唯一**出口。
  *
  * 改前这里是「返回一份降级替代物」（issue #33 D），于是摘要器挂了的 run 与摘要器正常的 run
@@ -812,7 +854,9 @@ function assertUsableSummary(summary) {
  * @param {*} error 底层错误（超时 / 网关 400 / 空摘要 / 任意 reject）
  * @param {{ kind?: "timeout"|"context_window_exceeded"|"empty_summary"|"error",
  *   droppedMessages?: number, droppedRounds?: number, attempts?: number,
- *   budgetExhausted?: boolean }} [facts]
+ *   budgetExhausted?: boolean,
+ *   budgetMs?: number, spentMs?: number, timeoutMs?: number,
+ *   perCallTimeoutMs?: number, instanceTimeoutMs?: number }} [facts]
  * @returns {KitError}
  */
 function summarizerFailure(error, facts = {}) {
@@ -831,6 +875,19 @@ function summarizerFailure(error, facts = {}) {
       ...(facts.droppedRounds > 0 ? { droppedRounds: facts.droppedRounds } : {}),
       ...(facts.attempts > 1 ? { attempts: facts.attempts } : {}),
       ...(facts.budgetExhausted === true ? { budgetExhausted: true } : {}),
+      // issue #1074：预算事实，同样「有值才加键」。前两个是**整折**一侧（只要整折有死线就有，
+      // `spentMs` 从死线建立算到失败，含超窗重试花掉的时间）；后三个是**单发**一侧，只有内置
+      // 摘要器戳得到（宿主自带 summarizer 不戳 ⇒ 三键缺席）。`timeoutMs` 是生效值，
+      // `perCallTimeoutMs` 是调用方传下去的值，两者可以不相等——别把后者当生效值。
+      ...(Number.isFinite(facts.budgetMs) ? { budgetMs: facts.budgetMs } : {}),
+      ...(Number.isFinite(facts.spentMs) ? { spentMs: facts.spentMs } : {}),
+      ...(Number.isFinite(facts.timeoutMs) ? { timeoutMs: facts.timeoutMs } : {}),
+      ...(Number.isFinite(facts.perCallTimeoutMs)
+        ? { perCallTimeoutMs: facts.perCallTimeoutMs }
+        : {}),
+      ...(Number.isFinite(facts.instanceTimeoutMs)
+        ? { instanceTimeoutMs: facts.instanceTimeoutMs }
+        : {}),
     },
   });
   return failure;
@@ -1027,9 +1084,14 @@ async function callSummarizerWithBound({
     });
   }
   const deadlineAt = Number.isFinite(budgetMs) && budgetMs > 0 ? Date.now() + budgetMs : undefined;
+  // issue #1074：`startedAt` 是整折死线的起点（`spentMs` 的零点）；`lastPerCallTimeoutMs` 记本
+  // 函数**最后一次真正发出去**的 per-call 超时——摘要器没戳生效值时用它顶 `perCallTimeoutMs`。
+  const startedAt = Date.now();
+  let lastPerCallTimeoutMs;
   const remaining = () => (deadlineAt === undefined ? undefined : deadlineAt - Date.now());
   const invoke = (messages) => {
     const left = remaining();
+    if (left !== undefined) lastPerCallTimeoutMs = Math.max(1, left);
     return summarizer({
       messages,
       roundRange,
@@ -1041,6 +1103,9 @@ async function callSummarizerWithBound({
   };
   const fail = (error, droppedMessages, extra = {}) => summarizerFailure(error, {
     droppedMessages,
+    ...summarizerBudgetFacts(error, {
+      budgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
+    }),
     ...extra,
   });
   const first = trimFoldedPayloadToLimits(payload, {
@@ -1082,6 +1147,11 @@ async function callSummarizerWithBound({
         droppedMessages: first.dropped + retry.dropped + retry.collapsed,
         droppedRounds: first.droppedRounds,
         attempts: 2,
+        // issue #1074：重试那一发同样带整折死线与这一发的 per-call 事实（`spentMs` 因此
+        // 含首发花掉的时间，不是只算重试那一发）。
+        ...summarizerBudgetFacts(retryError, {
+          budgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
+        }),
       });
     }
   }
@@ -1206,6 +1276,10 @@ async function callSummarizerChunked({
     oversizedPolicy: "split",
   });
   let calls = 0;
+  // issue #1074：与 `callSummarizerWithBound` 同一口径——整折死线起点 + 最后一次发出去的
+  // per-call 超时（分块路径下每发的 `timeoutMs` 由 `rollingSummarize` 按剩余预算算下来）。
+  const startedAt = Date.now();
+  let lastPerCallTimeoutMs;
   let rolling;
   try {
     rolling = await rollingSummarize({
@@ -1216,6 +1290,8 @@ async function callSummarizerChunked({
       ...(priorSummary === undefined ? {} : { priorSummary }),
       invoke: async ({ index, chunk, draft, priorSummary: seed, maxTokens, timeoutMs }) => {
         calls += 1;
+        // issue #1074：记下这一发真正发出去的超时（未定义 ⇒ 整折没死线，不记）。
+        if (timeoutMs !== undefined) lastPerCallTimeoutMs = timeoutMs;
         return summarizer({
           messages: [
             ...(draft === "" ? [] : [rollingDraftMessage(draft)]),
@@ -1238,7 +1314,12 @@ async function callSummarizerChunked({
     });
   } catch (error) {
     if (error?.code === "fold_chunk_oversized") throw error;
-    throw summarizerFailure(error, { attempts: calls });
+    throw summarizerFailure(error, {
+      attempts: calls,
+      ...summarizerBudgetFacts(error, {
+        budgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
+      }),
+    });
   }
   return {
     summary: assertUsableSummary(rolling.draft),
