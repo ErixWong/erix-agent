@@ -91,9 +91,9 @@ const RECALL_ASK_DEFINITION = {
  * }} options
  *   - `readLedgerRows`：只读访问器，返回该 run 的账本行（`store.load(runId)` 的输出）。
  *   - `recordEvidence`：可选。每片指纹经它落 `record.recallEvidence`；不提供就只在返回里给 `evidenceRefs`。
- * @returns {{ definitions: object[], executeTool: (req: any) => Promise<string> }}
+ * @returns {{ definitions: object[], executeTool: (req: any, positionalInput?: any, positionalContext?: any) => Promise<string> }}
  */
-export function createRecallAskTool(options = {}) {
+export function createRecallAskTool(options = /** @type {any} */ ({})) {
   const accessor = options?.readLedgerRows;
   if (typeof accessor !== "function") {
     throw new TypeError("createRecallAskTool requires options.readLedgerRows to be a function");

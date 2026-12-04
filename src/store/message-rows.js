@@ -313,7 +313,7 @@ function stampRowPosition(message, row, index) {
  * @param {any} message
  * @param {any} row
  * @param {number} index
- * @returns {{ round_no: number, msg_seq: number } | null}
+ * @returns {{ round_no: number, row_key: string, msg_seq: number } | null}
  */
 export function messageRowPosition(message, row, index) {
   if (message !== null && typeof message === "object" && !Array.isArray(message)

@@ -170,7 +170,7 @@ export function toFoldRecord(foldedFacts, extras = {}) {
  * - `truncated` / `degradeReason` 是可选契约键、九列里没有 ⇒ **缺席**（不写 `false` / `null`）。
  * - `foldId` / `seq` 直接搬。
  *
- * @param {FoldRecord} record
+ * @param {FoldRecord[]} records
  * @param {FoldFactsExtras} [extras]
  * @returns {Record<string, unknown>}
  */

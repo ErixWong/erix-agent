@@ -103,7 +103,9 @@ export function nextFoldSeq(allocator, existingRows, fold) {
  *     所以改用 `record`按内容身份登记，否则这些已存在的 `seq` 抬不动 `lastSeq`、
  *     新折叠会从头编号。
  *
- * @param {ReturnType<typeof createFoldIdentityAllocator>} allocator
+ * @param {{ seed: (rows: object[]) => number, record: (key: string, seq: number) => void }} allocator 只用到 `seed` / `record` 这两面（结构类型，不写
+ *   `ReturnType<typeof createFoldIdentityAllocator>`：那个写法会让 tsc 在 `seed` 的回指上判
+ *   TS2502 循环注解，而本函数根本不碰分配器其余方法）
  * @param {object[]} rows
  * @returns {void}
  */
