@@ -582,7 +582,8 @@ export const TERMINAL_FIELD_SHAPES = {
   resumable: (payload) => payload?.resumable === true,
   // #276 的主角。#266 的 `notesLifecycle` 就在它下面，所以三处下游（status/result/status.json）一起活。
   // feat-261204-05 ②③（0.34 #881）同一受益方：`diagnostics.deliverableBlind` 与合成一份后的
-  // `diagnostics.persistenceErrors`（引擎 `result.unpersisted` + 本层两条 channel 记录）都在
+  // `diagnostics.persistenceErrors`（引擎那份原样 + 只补引擎没有的本层 channel 记录，见
+  // `mergePersistenceBills`）都在
   // `diagnostics` **整块**里 ⇒ 不新增顶层同步字段，`UNPROJECTED_SYNC_FIELDS` 仍靠这条口径恒为空；
   // 异步面也不自己重算（投影只读 `payload.diagnostics`，两边同一份账）。
   diagnostics: (payload) => payload?.diagnostics ?? null,

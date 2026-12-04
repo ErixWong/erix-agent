@@ -930,9 +930,15 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
     "observerErrors": { "count": 0, "samples": [] },
     "modelMetadataMissing": null,
     "ledgerErrors": { … },
-    // 0.34 #881 同批（feat-261204-05）：**一份**合并账单 = 引擎的 `result.unpersisted`（以它为准，按
-    // `kind`/`port`/`operation` 去重，同一条失败发生几次累加 `repeat`）+ 本层两条 channel 记录
-    // （`judgeLog` / `onPersistenceError`，一条也不丢；它们没那三个键 ⇒ 条目键集与引擎那份不同）。
+    // 0.34 #881 同批（feat-261204-05，修正版）：**一份**合并账单 = 引擎那份**原样** + 只补引擎没有的。
+    // 引擎已按 **9 段** identity 去重（`kind│port│operation│phase│fatal│error.name│error.message│
+    // error.phase│failedEvent`）并把「同一条失败发生几次」累在 `repeat` 上 ⇒ 本层**不再按 `kind`/
+    // `port`/`operation` 三元组合并第二次**（那是 9 段的子集，会把不同 message / 不同 phase 的失败
+    // 压成一条、只留首条 message）。本层那两条 channel 记录只补引擎没记的：`judgeLog` **总追加**
+    //（引擎不管审计面，账单里没这个通道）；`onPersistenceError` 与引擎**同 message** 的那条**不重复
+    // 追加**——引擎 `reportPersistenceError` 是先入账再回调，两边相加会把同一条失败算两条。
+    // 抛错路径同样有引擎账单：它挂在**异常**上（`error.unpersisted`，与 `result.unpersisted` 同名）。
+    // 它们没那三个键 ⇒ 条目键集与引擎那份不同，机读面仍分得清谁给的。
     "persistenceErrors": { "count": 3, "samples": [
       { "channel": "unpersisted", "message": "…", "kind": "transcript", "port": "store", "operation": "append", "repeat": 3 },
       { "channel": "judgeLog", "message": "…" }, { "channel": "onPersistenceError", "message": "…" } ] },

@@ -1834,56 +1834,53 @@ export function summarizeDeliverableBlind(events = [], observed = false) {
   };
 }
 
-/** 引擎持久化账单条目的去重身份（引擎自己就是按这三元组去重并累加 `repeat`，这里同口径）。 */
-function unpersistedIdentityOf(entry) {
-  return ["kind", "port", "operation"].map((field) => textOf(entry?.[field]) || "unknown").join("|");
-}
-
 /**
  * `result.unpersisted`（引擎的持久化失败账单）→ 与本层 `persistenceErrors` **同一形状**的条目。
  *
- * 条目字段是 `kind` / `port` / `operation` / `repeat` / `error.message`。引擎已按 identity 去重并
- * 累加 `repeat`，这里再按同一口径兜一次（防它给重）；`message` 取 `error.message`，`channel` 记成
- * `"unpersisted"` —— 合成一份之后 `samples` 仍是 `{channel, message, …}`，谁给的看得见。
+ * 条目字段是 `kind` / `port` / `operation` / `repeat` / `error.message`，**逐条原样透传**：
+ * 去重是引擎的活，且引擎的口径比本层宽得多——`src/loop/error-ledger.js` 的 `dedupKey` 是 **9 段**
+ * （`kind│port│operation│phase│fatal│error.name│error.message│error.phase│failedEvent`），
+ * 「同一条失败发生几次」已经在引擎那侧累进 `repeat` 里了。本层**不再按 `kind`/`port`/`operation`
+ * 三元组兜第二次**（feat-261204-05 修正）：那三元组只是那 9 段的子集，拿它合并会把**不同
+ * message / 不同 phase** 的两个失败压成一条、只留首条 message ⇒ 信息丢失（repeat 累加不该吞信息）。
+ * `message` 取 `error.message`，`channel` 记成 `"unpersisted"` —— 合成一份之后 `samples` 仍是
+ * `{channel, message, …}`，谁给的看得见。
  *
  * @param {any[]} [entries]
  */
 export function normalizeUnpersistedBill(entries) {
   const list = Array.isArray(entries) ? entries : [];
-  /** @type {Map<string, Record<string, unknown>>} */
-  const merged = new Map();
-  for (const entry of list) {
-    const identity = unpersistedIdentityOf(entry);
-    const repeat = Number.isFinite(entry?.repeat) && entry.repeat > 0 ? Math.trunc(entry.repeat) : 1;
-    const message = textOf(entry?.error?.message ?? entry?.message ?? entry?.error ?? "");
-    const hit = merged.get(identity);
-    if (hit === undefined) {
-      merged.set(identity, {
-        channel: "unpersisted",
-        message,
-        kind: textOf(entry?.kind) || "unknown",
-        port: textOf(entry?.port) || "unknown",
-        operation: textOf(entry?.operation) || "unknown",
-        repeat,
-      });
-      continue;
-    }
-    hit.repeat = (typeof hit.repeat === "number" ? hit.repeat : 1) + repeat;
-    if (!hit.message && message !== "") hit.message = message;
-  }
-  return [...merged.values()];
+  return list.map((entry) => ({
+    channel: "unpersisted",
+    message: textOf(entry?.error?.message ?? entry?.message ?? entry?.error ?? ""),
+    kind: textOf(entry?.kind) || "unknown",
+    port: textOf(entry?.port) || "unknown",
+    operation: textOf(entry?.operation) || "unknown",
+    // `repeat` 原样带过来（**不累加、不丢**，累加是引擎的事）；缺省或非法值记 1 = 「这一条报了一次」。
+    repeat: Number.isFinite(entry?.repeat) && entry.repeat > 0 ? Math.trunc(entry.repeat) : 1,
+  }));
 }
 
 /**
- * 两份持久化账单合成一份（feat-261204-05 ③）：**以引擎账单为准**（排在前面、按
- * `kind`/`port`/`operation` 去重），但本层自己那两条 channel 记录（`judgeLog` /
- * `onPersistenceError`）一条都不丢——它们没有那三个键 ⇒ 不参与同一 identity 去重，
- * 只会被原样排在引擎那份之后。计数不丢：引擎那侧「同一条失败发生几次」由 `repeat` 带着。
+ * 两份持久化账单合成一份（feat-261204-05 ③，修正版）：**引擎账单原样 + 只补引擎没有的**。
+ *
+ * - 引擎那份**一条不丢**（引擎已按 9 段 identity 去重好，见 `normalizeUnpersistedBill`）；
+ * - 本层 `judgeLog` **总是追加**：审计面写失败是本层独有的账，引擎那份账单里没有这个通道；
+ * - 本层 `onPersistenceError` 的记录**只在引擎没记过它时才追加**：引擎的 `reportPersistenceError`
+ *   （`src/loop/orchestrator.js`）**先** `errorLedger.record(...)`（无条件入账）**再**
+ *   `await onPersistenceError(error)` ⇒ 回调拿到的那条失败引擎**已经记进自己的账**了，两份直接
+ *   相加会把同一条失败算两条、`count` 虚高。这里以 message 为对齐键挡掉（两边都是
+ *   `textOf(error.message)` 同一算法）；引擎账单里没这条 message 的（例如宿主自己那条通道给的）
+ *   照旧一条不丢。
  *
  * @param {{own?: any[], unpersisted?: any[]}} [bills]
  */
 export function mergePersistenceBills({ own = [], unpersisted = [] } = {}) {
-  return [...normalizeUnpersistedBill(unpersisted), ...(Array.isArray(own) ? own : [])];
+  const engine = normalizeUnpersistedBill(unpersisted);
+  const engineMessages = new Set(engine.map((item) => item.message).filter((message) => message !== ""));
+  const extra = (Array.isArray(own) ? own : [])
+    .filter((item) => item?.channel === "judgeLog" || !engineMessages.has(textOf(item?.message ?? "")));
+  return [...engine, ...extra];
 }
 
 /**
@@ -2308,6 +2305,10 @@ export function summarizeCompactionLayers(compactionStats, runState) {
     // 两者不相同时渲染层才能说清「零压缩」与「有条目但没分层字段」这两件不同的事。
     entriesObserved: stats.length,
     // feat-261204-05 ④（0.35 #930）：本次发生过几次**上下文超窗自恢复**（trigger 条目计数）。
+    // ⚠ 这是挂在**分层汇总**里的那一份（给 `formatCompactionLayerSummary` 那一行「上下文超窗
+    //    自恢复=N 次」用的）；与 `diagnostics.compaction.contextWindowExceeded` 是**同一件事的两个
+    //    位置**（同一个 `countContextWindowExceededTriggers`、同一个入参），不是两项独立事实，
+    //    消费者读一处即可，**相加会得到双倍的数**。
     contextWindowExceeded: countContextWindowExceededTriggers(stats),
     // #313 追加：自报数据源（本层读 run 返回值那份全量统计）。
     source: COMPACTION_STATS_SOURCE,
@@ -2424,6 +2425,12 @@ function buildDiagnostics(input, source) {
   const runState = input.runState !== undefined
     ? input.runState
     : readRunStateFile({ sessionDir: context.sessionDir, runId: context.runId });
+  // feat-261204-05 ③（修正）：引擎那份账单在两条终局路径上的**挂载点不同**——正常返回挂在
+  // `result.unpersisted`，抛错时引擎把它挂在**异常对象**上（`src/loop/orchestrator.js` 里
+  // `failure.unpersisted = errorLedger?.toUnpersisted?.() ?? []`，字段名同为 `unpersisted`）。
+  // 本函数的 `source` 在成功路径是 result、在抛错路径是那个异常（`buildErrorPayload` 把 error
+  // 直接当 source 递进来）⇒ **一处读 `source?.unpersisted` 两条路都拿得到**，抛错路径不是「账单缺席」。
+  const engineUnpersistedBill = source?.unpersisted ?? [];
   /** @type {Record<string, unknown>} */
   const diagnostics = {
     observerErrors: sampleList(observerErrors),
@@ -2432,13 +2439,13 @@ function buildDiagnostics(input, source) {
       ? { count: metadataEvents.length, detail: preview(metadataEvents[0]?.detail, 300) }
       : (context.metadataMissing ?? null),
     ledgerErrors: sampleList(ledgerErrors),
-    // feat-261204-05 ③（0.34 #881 同批）：**一份**账单 = 引擎的 `result.unpersisted`（以它为准、按
-    // kind/port/operation 去重）+ 本层两条 channel 记录（一条都不丢）。`count` 是去重后的条数；
-    // 「同一条失败发生几次」在条目的 `repeat` 上，所以合成一份不吞信息。
-    // 抛错路径没有 `result` ⇒ `source.unpersisted` 天然缺席，两条终局形状不分叉（都走这里）。
+    // feat-261204-05 ③（0.34 #881 同批，修正版）：**一份**账单 = 引擎那份**原样**（引擎已按 9 段
+    // identity 去重、`repeat` 带着「同一条失败发生几次」）+ 本层那两条 channel 记录里**引擎没有的**
+    // （`judgeLog` 总追加；`onPersistenceError` 与引擎同 message 的那条不重复追加，否则同一条失败
+    // 会被两边各算一次）。`count` 就是这一份的条数，既不虚高也不吞信息。口径见 `mergePersistenceBills`。
     persistenceErrors: sampleList(mergePersistenceBills({
       own: input.persistenceErrors ?? [],
-      unpersisted: source?.unpersisted ?? [],
+      unpersisted: engineUnpersistedBill,
     })),
     // feat-261204-05 ②（0.34 #881）：交付物判据判不了的事件账（见 `DELIVERABLE_BLIND_EVENT_TYPE`）。
     // 没配 finalGuard 的 run 恒为 `{count: 0, observed: …}` —— 那是「这次没这回事」，不是「判据坏了」。
@@ -2459,6 +2466,9 @@ function buildDiagnostics(input, source) {
       layers: summarizeCompactionLayers(compactionStats, runState),
       // feat-261204-05 ④（0.35 #930）：本次发生过几次**上下文超窗自恢复**（与 `compaction.events`
       // = 条目总数分开报：超窗自恢复是「被上游打回来才压」那一子集，0 = 本次没这回事）。
+      // ⚠ 挂在 **compaction 面**的这一份是 **trigger 计数**（`compactionStats[].trigger` 命中数）；
+      //    同名键在 `compaction.layers` 里也有一份，那是**同一件事**挂在分层汇总里的位置（当前同源
+      //    同值），两者不是两项事实，读一处即可、不许相加。
       contextWindowExceeded: countContextWindowExceededTriggers(compactionStats),
     },
     // #313 R3：notes 写/读计数（来源：事件流 tool_use，见 `countNoteToolEvent` 的注释）与

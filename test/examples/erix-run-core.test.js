@@ -2575,7 +2575,7 @@ test("feat-261204-05 ②：deliverable_blind 事件记账进 diagnostics.deliver
     { execWriteCount: null, execWriteUnresolvedCount: null, detail: "" });
 });
 
-test("feat-261204-05 ③：result.unpersisted 与本层 persistenceErrors 合成一份（引擎为准、按 identity 去重、两条 channel 记录不丢）", async () => {
+test("feat-261204-05 ③（修正）：result.unpersisted 与本层 persistenceErrors 合成一份（引擎账单原样一条不丢、不同 message 各自保留、本层记录不丢）", async () => {
   const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
     provider: createFakeProvider([]),
     extra: {
@@ -2590,7 +2590,8 @@ test("feat-261204-05 ③：result.unpersisted 与本层 persistenceErrors 合成
           compactionStats: [],
           unpersisted: [
             { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "disk full" } },
-            // 同 identity、没给 repeat ⇒ 记 1，并到上一条上（去重不是丢弃）。
+            // **同一三元组、不同 message**（引擎按 9 段 identity 分成两条）⇒ 必须各自保留，
+            // 不许被本层的 kind/port/operation 三元组压成一条（那会吞掉这条 message）。
             { kind: "transcript", port: "store", operation: "append", error: { message: "disk full again" } },
             { kind: "judgeLog", port: "file", operation: "write", repeat: 1, error: { message: "judge.log EIO" } },
           ],
@@ -2600,25 +2601,42 @@ test("feat-261204-05 ③：result.unpersisted 与本层 persistenceErrors 合成
   }));
 
   const bill = payload.diagnostics.persistenceErrors;
-  assert.equal(bill.count, 3, "引擎侧 2 条 identity（第 2 条并进第 1 条的 repeat）+ 本层 onPersistenceError 1 条");
+  assert.equal(bill.count, 4, "引擎侧 3 条原样一条不丢（不同 message 不互压）+ 本层 onPersistenceError 1 条");
   assert.deepEqual(bill.samples[0], {
     channel: "unpersisted",
     message: "disk full",
     kind: "transcript",
     port: "store",
     operation: "append",
-    repeat: 3,
-  }, "以引擎账单为准，排在最前；同 identity 累加 repeat");
-  assert.equal(bill.samples[1].channel, "unpersisted");
-  assert.equal(bill.samples[1].operation, "write");
-  assert.equal(bill.samples[1].repeat, 1);
-  assert.equal(bill.samples[2].channel, "onPersistenceError", "本层那条 channel 记录不许被引擎账单顶掉");
-  assert.equal(bill.samples[2].message, "append threw");
-  assert.equal(Object.hasOwn(bill.samples[2], "kind"), false,
+    repeat: 2,
+  }, "以引擎账单为准、排在最前；repeat 原样带过（**不累加**，累加是引擎的事）");
+  assert.deepEqual(bill.samples[1], {
+    channel: "unpersisted",
+    message: "disk full again",
+    kind: "transcript",
+    port: "store",
+    operation: "append",
+    repeat: 1,
+  }, "同 kind/port/operation 但不同 message ⇒ **自己一条**：message 不许被首条覆盖，repeat 也不许加到上一条上");
+  assert.equal(bill.samples[2].channel, "unpersisted");
+  assert.equal(bill.samples[2].message, "judge.log EIO");
+  assert.equal(bill.samples[2].operation, "write");
+  assert.equal(bill.samples[2].repeat, 1);
+  assert.equal(bill.samples[3].channel, "onPersistenceError", "本层那条 channel 记录不许被引擎账单顶掉");
+  assert.equal(bill.samples[3].message, "append threw");
+  assert.equal(Object.hasOwn(bill.samples[3], "kind"), false,
     "本层记录没有 kind/port/operation ⇒ 这些键不出现（不渲染成 undefined 也不发明 unknown）");
-  assert.match(core.formatPayloadForModel(payload), /persistenceErrors=3/u, "文本面的计数要跟着合成后的这一份");
+  assert.match(core.formatPayloadForModel(payload), /persistenceErrors=4/u, "文本面的计数要跟着合成后的这一份");
 
-  // 单元面：两份账单的合并口径 + 引擎账单缺席（抛错路径没有 result）时的形状。
+  // 单元面：两份账单的合并口径 + 引擎账单缺席时的形状。
+  assert.deepEqual(
+    core.normalizeUnpersistedBill([
+      { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "disk full" } },
+      { kind: "transcript", port: "store", operation: "append", repeat: 5, error: { message: "disk full again" } },
+    ]).map((item) => [item.message, item.repeat]),
+    [["disk full", 2], ["disk full again", 5]],
+    "逐条透传：同三元组不同 message 仍是两条，repeat 原样（2 / 5）而不是被并成一条 7",
+  );
   assert.deepEqual(
     core.mergePersistenceBills({
       own: [
@@ -2628,7 +2646,7 @@ test("feat-261204-05 ③：result.unpersisted 与本层 persistenceErrors 合成
       unpersisted: [{ kind: "transcript", port: "store", operation: "append", repeat: 4, error: { message: "engine says so" } }],
     }).map((item) => item.channel),
     ["unpersisted", "judgeLog", "onPersistenceError"],
-    "引擎账单在前，本层两条一条不少",
+    "引擎账单在前，本层两条一条不少（两条 message 引擎都没记过）",
   );
   assert.deepEqual(core.normalizeUnpersistedBill([]), [], "没账单就是空数组");
   const errored = core.buildErrorPayload(new Error("boom-261204"), {
@@ -2641,6 +2659,80 @@ test("feat-261204-05 ③：result.unpersisted 与本层 persistenceErrors 合成
     context: {},
   });
   assert.deepEqual(errored.diagnostics.persistenceErrors.samples.map((sample) => sample.channel), ["judgeLog"],
-    "抛错路径没有 result ⇒ 没有引擎账单，但本层记录照旧在场");
+    "异常上没挂账单 ⇒ 没有引擎那份，但本层记录照旧在场");
   assert.equal(errored.diagnostics.deliverableBlind.count, 0);
+});
+
+test("feat-261204-05 ③修正（阻塞 1）：引擎已入账的同一条失败不被 onPersistenceError 重复计数", async () => {
+  // 引擎的 `reportPersistenceError`（`src/loop/orchestrator.js`）**先** `errorLedger.record(...)`
+  // **再** `await onPersistenceError(error)` ⇒ 回调拿到的那条失败引擎**已经记进自己的账**了。
+  // 两份直接相加就是把同一条失败算两条（`count` 虚高），这里钉住「合成后只算一条」。
+  const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onPersistenceError")(new Error("store append EIO"));
+        return {
+          finalText: "任务已完成",
+          rounds: 1,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          termination: { reason: "end_turn" },
+          compactionStats: [],
+          unpersisted: [
+            { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "store append EIO" } },
+          ],
+        };
+      },
+    },
+  }));
+
+  const bill = payload.diagnostics.persistenceErrors;
+  assert.deepEqual(bill.count, 1, "同一条失败两边各一笔 ⇒ 合成后仍是一条");
+  assert.deepEqual(bill.samples, [
+    { channel: "unpersisted", message: "store append EIO", kind: "transcript", port: "store", operation: "append", repeat: 2 },
+  ], "留下的是引擎那份（kind/port/operation/repeat 一条不少）：被挡掉的是重复的那笔，不是信息");
+  assert.match(core.formatPayloadForModel(payload), /persistenceErrors=1/u, "文本面也不许报成 2");
+
+  // 单元面：同 message 的 `onPersistenceError` 不追加，但 `judgeLog` **总是追加**（本层独有通道，
+  // 引擎那份账单里没有这个通道，不能因为 message 相同就被挡掉）。
+  assert.deepEqual(
+    core.mergePersistenceBills({
+      own: [
+        { channel: "onPersistenceError", message: "store append EIO" },
+        { channel: "judgeLog", message: "store append EIO" },
+      ],
+      unpersisted: [{ kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "store append EIO" } }],
+    }).map((item) => item.channel),
+    ["unpersisted", "judgeLog"],
+    "同 message：onPersistenceError 被挡住、judgeLog 照旧追加",
+  );
+});
+
+test("feat-261204-05 ③修正（抛错路径）：挂在异常上的 unpersisted 也要进 diagnostics.persistenceErrors", async () => {
+  // 引擎抛错时把账单挂在**异常**上（`src/loop/orchestrator.js` 的 `failure.unpersisted`），而
+  // `buildErrorPayload` 就是把那个异常当 source 递进 `buildDiagnostics` ⇒ 抛错路径同样读得到。
+  // （上面那格用裸 `Error` 只能证「异常上没账单时不发明」，证不了「挂了就读得到」。）
+  const failed = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onPersistenceError")(new Error("sink write EIO"));
+        const failure = new Error("feat-261204-05 throw-with-bill");
+        failure.unpersisted = [
+          { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "sink write EIO" } },
+          { kind: "transcript", port: "store", operation: "append", repeat: 1, error: { message: "state write EIO" } },
+        ];
+        throw failure;
+      },
+    },
+  }));
+
+  assert.equal(failed.ok, false);
+  const bill = failed.diagnostics.persistenceErrors;
+  assert.deepEqual(bill.count, 2, "异常上的两条都要进来（onPersistenceError 那条已被引擎入账 ⇒ 不重复追加）");
+  assert.deepEqual(bill.samples.map((sample) => [sample.channel, sample.message, sample.repeat]),
+    [["unpersisted", "sink write EIO", 2], ["unpersisted", "state write EIO", 1]],
+    "抛错路径同样是「引擎原样 + 只补引擎没有的」");
+  assert.equal(failed.error.message, "feat-261204-05 throw-with-bill", "读账单不改异常本身的账");
+  assert.match(core.formatPayloadForModel(failed), /persistenceErrors=2/u, "抛错面的文本计数跟着走");
 });
