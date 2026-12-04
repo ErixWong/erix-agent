@@ -471,3 +471,79 @@ test("feat-261204-05 ①：没检测到 ⇒ 三处可机读面都不出现这个
   assert.doesNotMatch(result.content[0].text, /终稿形状/u);
   assert.doesNotMatch(result.content[0].text, /contextWindowExceeded/u, "没发生过就不贴这个噪音");
 });
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ②③（引擎 0.34 issue #881）：`diagnostics.deliverableBlind` 与**合成一份**后的
+// `diagnostics.persistenceErrors`（引擎 `result.unpersisted` + 本层 `judgeLog`/`onPersistenceError`）
+// 必须同时活在四面上：同步 `details`、异步 `view`（result / status / status.json）、以及两侧文本面。
+// 两份事实都住在 `diagnostics` 里 ⇒ **不新增顶层键**，键集断言就此钉死这一点。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ②③：deliverableBlind 与合并后的持久化账单进 details / view / status.json（键集钉死）", async () => {
+  const bill = {
+    count: 3,
+    samples: [
+      // 引擎账单条目：kind/port/operation/repeat 四个键要在场
+      { channel: "unpersisted", message: "disk full", kind: "transcript", port: "store", operation: "append", repeat: 3 },
+      // 本层两条 channel 记录：只有 channel/message 两个键，一条也不许被去重去掉
+      { channel: "judgeLog", message: "judge.log down" },
+      { channel: "onPersistenceError", message: "store threw" },
+    ],
+  };
+  const blind = {
+    count: 1, observed: true, source: "onEvent:deliverable_blind",
+    execWriteCount: 2, execWriteUnresolvedCount: 1,
+  };
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    ledgerErrors: { count: 0, samples: [] },
+    persistenceErrors: bill,
+    deliverableBlind: blind,
+    compaction: { events: 0, compactedRounds: 0, foldedRounds: 0 },
+    model: "slot-model",
+    runId: "erix-run-261204-05-m2",
+  };
+  assert.deepEqual(Object.keys(bill.samples[0]).sort(), ["channel", "kind", "message", "operation", "port", "repeat"],
+    "引擎账单条目的键集钉死（多塞/漏抄都算红）");
+  assert.deepEqual(Object.keys(bill.samples[1]).sort(), ["channel", "message"],
+    "本层记录只有这两个键：没被塞进 kind=unknown 这种替引擎发明的假事实");
+
+  const payload = okPayload({ diagnostics });
+  const sync = formatSyncResult(payload);
+  assertMachineReadableResult(sync, "sync（带 M2 两份事实）");
+  assert.deepEqual(Object.keys(sync.details).sort(), Object.keys(payload).sort(),
+    "details 仍是那份载荷本身；M2 的两份事实住在 diagnostics 里，不新增顶层键");
+  assert.deepEqual(sync.details.diagnostics.deliverableBlind, blind, "同步 details 必须带着判盲账");
+  assert.deepEqual(sync.details.diagnostics.persistenceErrors, bill, "合并账单在 details 里不许被拆开或丢条目");
+  assert.match(sync.content[0].text, /deliverableBlind=1/u, "同步文本面要点名");
+  assert.match(sync.content[0].text, /execWriteCount=2\/execWriteUnresolvedCount=1/u);
+  assert.match(sync.content[0].text, /persistenceErrors=3/u, "文本面计数要跟合并后的这一份");
+
+  const job = gatedJob({ payload });
+  const { runtime, registry } = await makeRuntime({ job: job.job });
+  const sessionDir = await tempDir("erix-run-details-261204-m2-");
+  const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "completed", { label: "completed" });
+
+  for (const kind of ["status", "result"]) {
+    const result = formatAsyncResult(runtime.act({ action: kind, runId: handle.runId }));
+    assertMachineReadableResult(result, `路径 ${kind}（带 M2 两份事实）`);
+    assert.deepEqual(result.details.kind === "status"
+      ? Object.keys(result.details).sort() : Object.keys(result.details).sort(), ["kind", "source", "view"],
+    `${kind}: details 键集仍是 {kind, source, view}（新事实不塞进 details 顶层）`);
+    assert.deepEqual(result.details.view.diagnostics.deliverableBlind, blind, `${kind}: 判盲账必须同形`);
+    assert.deepEqual(result.details.view.diagnostics.persistenceErrors, bill, `${kind}: 合并账单必须同形`);
+    assert.deepEqual(result.details.view.diagnostics.persistenceErrors.samples.map((sample) => sample.channel),
+      ["unpersisted", "judgeLog", "onPersistenceError"],
+      `${kind}: 本层两条 channel 记录在异步面也不许被引擎账单顶掉`);
+    const text = result.content[0].text;
+    assert.match(text, /deliverableBlind=1/u, `${kind}: 异步 [diagnostics] 行要带判盲计数`);
+    assert.match(text, /交付物判据这次判不了/u, `${kind}: 异步文本面也要有那一句人话`);
+    assert.match(text, /persistenceErrors=3/u, `${kind}: 异步文本面的合并计数`);
+  }
+
+  const disk = JSON.parse(readFileSync(runtime.act({ action: "status", runId: handle.runId }).view.statusPath, "utf8"));
+  assert.deepEqual(disk.diagnostics.deliverableBlind, blind, "status.json 是 /reload 后唯一残留，判盲账不许丢");
+  assert.deepEqual(disk.diagnostics.persistenceErrors, bill, "status.json 里的合并账单一条也不许少");
+});

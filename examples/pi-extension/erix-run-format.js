@@ -38,6 +38,12 @@ function diagnosticsLineOf(diagnostics) {
     + ` persistenceErrors=${diagnostics.persistenceErrors?.count ?? 0}`
     + ` ledgerErrors=${diagnostics.ledgerErrors?.count ?? 0}`
     + ` modelMetadataMissing=${diagnostics.modelMetadataMissing ? "YES" : "no"}`
+    // feat-261204-05 ②（0.34 #881）：交付物判据这次判不了。与同步面 `formatPayloadForModel` 那行**同形**：
+    // **没发生过就不贴这一格**（不拿 `deliverableBlind=0` 冒充「判据跑过了」）。计数在
+    // `diagnostics.deliverableBlind` 里 ⇒ 异步三处（result / status / status.json）整块投影自动同形。
+    + ((diagnostics.deliverableBlind?.count ?? 0) > 0
+      ? ` deliverableBlind=${diagnostics.deliverableBlind.count}`
+      : "")
     // feat-261204-05 ④（0.35 #930）：上下文超窗自恢复（判据 4：与同步面 `formatPayloadForModel`
     // 的那一行同形）。**只在真发生过时出现**：0 次不贴噪音，也不拿「没这个键」渲染成 `=0`。
     + ((diagnostics.compaction?.contextWindowExceeded ?? 0) > 0
@@ -288,6 +294,15 @@ export function formatAsyncResult(outcome) {
         ? `（${view?.steerPending} 条未被消费 ⇒ 模型没读过；看 view.steerLog 里 injected:false 的那几条正文）`
         : ""),
     );
+    // feat-261204-05 ②（0.34 #881）：判据判不了的那一句人话与同步面 `formatPayloadForModel` 逐字同口径
+    // （可机读面有、文本不报 = 模型没拿到）。取不到的两个计数写 `unknown`，不写 0。
+    if ((view?.diagnostics?.deliverableBlind?.count ?? 0) > 0) {
+      const blind = view.diagnostics.deliverableBlind;
+      lines.push(`  ↳ 交付物判据这次判不了（deliverable_blind ×${blind.count}）：`
+        + ` execWriteCount=${blind.execWriteCount ?? "unknown"}`
+        + `/execWriteUnresolvedCount=${blind.execWriteUnresolvedCount ?? "unknown"}`
+        + " ⇒ 本次没有交付物结论（不是「判了不合格」，也不是「没配判据」）");
+    }
     // feat-261204-05 ①（0.34 #862）：终稿形状。这个字段在**载荷顶层**而不是 diagnostics，
     // 所以不能搭 `diagnosticsLineOf` 那一行；异步面自己补一句（口径照同步面：没检测到 ⇒
     // 视图里没这个键 ⇒ 这一行也不出现，绝不替引擎渲染成 `false`）。

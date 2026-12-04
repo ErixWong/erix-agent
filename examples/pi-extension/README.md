@@ -929,7 +929,18 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
   "diagnostics": {
     "observerErrors": { "count": 0, "samples": [] },
     "modelMetadataMissing": null,
-    "ledgerErrors": { … }, "persistenceErrors": { … },
+    "ledgerErrors": { … },
+    // 0.34 #881 同批（feat-261204-05）：**一份**合并账单 = 引擎的 `result.unpersisted`（以它为准，按
+    // `kind`/`port`/`operation` 去重，同一条失败发生几次累加 `repeat`）+ 本层两条 channel 记录
+    // （`judgeLog` / `onPersistenceError`，一条也不丢；它们没那三个键 ⇒ 条目键集与引擎那份不同）。
+    "persistenceErrors": { "count": 3, "samples": [
+      { "channel": "unpersisted", "message": "…", "kind": "transcript", "port": "store", "operation": "append", "repeat": 3 },
+      { "channel": "judgeLog", "message": "…" }, { "channel": "onPersistenceError", "message": "…" } ] },
+    // 0.34 #881（feat-261204-05）：交付物判据**这一次判不了**（只在配了 finalGuard/deliverables 的 run 里
+    // 可能发，每 run 最多一条）。含义是「没结论」，不是「判了不合格」。两个 exec 计数取不到就是 `null`
+    // ——写 0 会被读成「数过了，一次也没写过文件」；`observed:false` = 事件流未建立，此时 count=0 不是事实。
+    "deliverableBlind": { "count": 0, "observed": true, "source": "onEvent:deliverable_blind",
+      "execWriteCount": null, "execWriteUnresolvedCount": null },
     "compaction": { "events": 0, "compactedRounds": 0, "foldedRounds": 0,
       // 0.35 #930（feat-261204-05）：本次发生过几次**上下文超窗自恢复**（条目带 trigger=context_window_exceeded，
       // = 上游把超窗回成 400、引擎强制压一发才继续的那一类折叠）；0 = 本次没这回事（与「预算到了自己折」分开）。

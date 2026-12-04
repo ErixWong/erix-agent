@@ -2790,3 +2790,60 @@ test("#875 接线3：session_shutdown 不分 reason 一律放 lease —— reloa
     sessionHandles.delete(sessionD);
   }
 });
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ②③（引擎 0.34 issue #881）：`diagnostics.deliverableBlind` 与**合成一份**后的
+// `diagnostics.persistenceErrors` 的异步面同形。两份事实都住在 `diagnostics` 整块里 ⇒
+// 不新增顶层同步字段，`UNPROJECTED_SYNC_FIELDS` 对新字段仍然恒空（#276 那条性质继续成立）。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ②③：deliverableBlind 与合并后的持久化账单在三处异步面同形，且不新增顶层字段", async () => {
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    model: "slot-model",
+    deliverableBlind: {
+      count: 1, observed: true, source: "onEvent:deliverable_blind",
+      execWriteCount: 2, execWriteUnresolvedCount: 1,
+    },
+    persistenceErrors: {
+      count: 3,
+      samples: [
+        { channel: "unpersisted", message: "disk full", kind: "transcript", port: "store", operation: "append", repeat: 3 },
+        { channel: "judgeLog", message: "judge.log down" },
+        { channel: "onPersistenceError", message: "store threw" },
+      ],
+    },
+  };
+  const { runtime, runId, sessionDir } = await settledRun({
+    payload: { ...P_OK, diagnostics },
+    prefix: "erix-run-261204-blind",
+  });
+  const places = {
+    "action:result": runtime.act({ action: "result", runId }).view,
+    "action:status": runtime.act({ action: "status", runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir, runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(places)) {
+    assert.deepEqual(view.diagnostics.deliverableBlind, diagnostics.deliverableBlind,
+      `${label}: 判据判盲账必须整块同形（含 execWriteCount / execWriteUnresolvedCount）`);
+    assert.deepEqual(view.diagnostics.persistenceErrors, diagnostics.persistenceErrors,
+      `${label}: 合并后的账单不许在投影时被拆开或丢条目`);
+    assert.deepEqual(view.diagnostics.persistenceErrors.samples.map((sample) => sample.channel),
+      ["unpersisted", "judgeLog", "onPersistenceError"],
+      `${label}: 本层两条 channel 记录在异步面同样一条不少`);
+    assert.deepEqual(view.diagnostics.persistenceErrors.samples[0].repeat, 3, `${label}: repeat 是「发生几次」的账，不许丢`);
+  }
+  assert.deepEqual(missingSyncFields({ ...P_OK, diagnostics }, places["action:result"]), [],
+    "两份事实都在 diagnostics 里 ⇒ 同步载荷对异步面仍然一个键也不缺");
+
+  const text = textOf(formatAsyncResult(runtime.act({ action: "result", runId })));
+  assert.match(text, /deliverableBlind=1/u, "异步 [diagnostics] 行要与同步面同形");
+  assert.match(text, /execWriteCount=2\/execWriteUnresolvedCount=1/u, "异步文本面也要带那两个计数");
+  assert.match(text, /交付物判据这次判不了/u);
+  assert.match(text, /persistenceErrors=3/u);
+
+  // 字段表口径：没新增顶层字段 ⇒ #276 的「未投影字段恒空」看守对新事实同样成立。
+  assert.deepEqual([...jobsApi.UNPROJECTED_SYNC_FIELDS], [], "M2 之后未投影字段仍须恒空");
+  assert.equal(jobsApi.SYNC_RESULT_FIELDS.includes("deliverableBlind"), false,
+    "deliverableBlind 住在 diagnostics 里，不是顶层同步字段");
+});
