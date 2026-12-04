@@ -6,6 +6,12 @@
 //   3. observer 错误计数
 //   4. 配置缺失的报错形状
 // 外加：lib 装载回退顺序、超时标注、载荷格式化。
+//
+// ⚠ fix-261204-04 #797 H7b（文末尾那格）**钉的是已知缺陷**：guard 的证据面读 `loadRawRows`
+// 的原始行，而引擎的撤回投影 `projectCancelledRows`（`src/store/message-rows.js:71`）在包外
+// 不可达（三道导出门只放 `cancelUserTurn`/`CANCEL_ROW_KIND`，见 `src/index.js:48`）⇒
+// 被 `kind:"cancel"` 点名的那一行整行留在证据面里。第 2 步（观察到撤回标记 ⇒ 证据不完整）
+// 改完**必须把那格改成钉正确行为**。
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -14,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { createMemoryTranscriptStore, createFileTranscriptStore, runToolLoop } from "../../src/index.js";
+import { CANCEL_ROW_KIND, appendUserTurn, cancelUserTurn, createFileTranscriptStore, createMemoryTranscriptStore, runToolLoop } from "../../src/index.js";
 // issue #929：createJsonFileModelConfigProvider 已从包入口摘掉；本测试只把它当配置夹具，按模块路径直引。
 import { createJsonFileModelConfigProvider } from "../../src/config/json-file.js";
 // #313：层 id 与观测器直取引擎声明（`COMPACTION_LAYER_IDS` 由 `COMPACTION_PIPELINE` 的 id 派生），
@@ -2376,4 +2382,129 @@ test("#797 H7（R2 F1）注入的「成形证据」自称完整 ⇒ 也不许据
   assert.equal(payload.diagnostics.finalGuard.ledgerSource, "injected", "读口来源要如实留痕");
   assert.match(core.formatPayloadForModel(payload), /verification=unverified\/max_retries/u);
   assert.match(core.formatPayloadForModel(payload), /账本不完整/u);
+});
+
+// ---------------------------------------------------------------------------
+// fix-261204-04 #797 H7b：被撤回的那一轮在 guard 证据面上的**实际行为**
+//
+// **本格钉的是已知缺陷**（现验结果，跑法 `node --test test/examples/erix-run-core.test.js
+// --test-name-pattern "H7b"`）：本层 `readLedgerEvidence` 走 `store.loadRawRows` 原始行，
+// 而 `projectCancelledRows` 在包外不可达 ⇒ 实测**确实漏**：
+//   ① 证据面交出 3 行（被点名行 + 标记行 + 折叠行），被撤回那行的 `tool_result` 正文
+//      逐字进文本池，`ledgerComplete` 仍为 `true`，返回里没有 `cancelled` 键；
+//   ② 基点只出现在被撤回那一行时谓词照样判可溯源 ⇒ `verification=verified`；
+//   ③ 全账本 0 命中（且观察到压缩）时今天下的是 `not_in_ledger`；
+//   ④ 走真 `cancelUserTurn` 的预写 user 轮（`text` 块）正文不进文本池（文本池只摄
+//      `tool_result`），但那一行连带标记行仍计入 `ledgerRows` / `ledgerComplete`。
+// 第 2 步（观察到撤回标记 ⇒ 证据不完整）改完**必须把 ①③ 与 ②④ 里关于
+// `ledgerComplete` / `not_in_ledger` 的断言改成钉正确行为**。
+//
+// 造法照上面的 #797 段：真 `runToolLoop` + 假 provider + 预置 store。账本里放一条
+// 被 `kind:"cancel"` 标记行（形状逐字照 `cancelUserTurn` 的落盘形状）`targetKey` 点名的
+// 取证行，其 `tool_result` 正文里放着基点会去匹配的字面值。
+// ---------------------------------------------------------------------------
+
+const H797C_WITHDRAWN_SHA = "deadcafe41";
+const H797C_ABSENT_SHA = "b0b0feed9";
+
+/** 与 `H797_DRAFT` 同形状，只是基点字面值由调用方给。 */
+function draft797c(base) {
+  return {
+    content: [{
+      type: "text",
+      text: "任务已完成\n\n## 取证边界\n只跑了取基点的命令\n\n## 基点\n"
+        + `- ${base}\n\n## 结论\n一切就绪\n\n## 未验证\n无`,
+    }],
+    stopReason: "end_turn",
+    usage: { input_tokens: 3, output_tokens: 2 },
+  };
+}
+
+/**
+ * 一本含撤回标记的账本：被 `targetKey` 点名的取证行（round 23，正文含
+ * `H797C_WITHDRAWN_SHA`）+ 一条 `kind:"cancel"` 标记行 + 一条折叠行（让「观察到压缩」成立）。
+ */
+async function seed797CancelStore() {
+  const store = createMemoryTranscriptStore();
+  const targetKey = "fixture:797c:input:m1";
+  await store.appendRound(H797_RUN_ID, {
+    round: 23,
+    dedupKey: targetKey,
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "fx1c", name: "exec", input: { command: "git rev-parse --short HEAD" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "fx1c", content: `HEAD detached at ${H797C_WITHDRAWN_SHA}\n` }] },
+    ],
+  });
+  await store.appendRound(H797_RUN_ID, {
+    round: 23,
+    messages: [],
+    kind: CANCEL_ROW_KIND,
+    dedupKey: `${targetKey}:cancel:m1`,
+    targetKey,
+  });
+  await store.appendRound(H797_RUN_ID, {
+    round: H797_FOLD_TO,
+    dedupKey: "fixture:797c:fold",
+    folded: true,
+    foldedRoundRange: { from: 1, to: H797_FOLD_TO },
+    messages: [],
+  });
+  return store;
+}
+
+test("#797 H7b：被 `kind:\"cancel\"` 点名的那一行仍整行留在证据面里（现验：钉已知缺陷）", async () => {
+  // ① 证据面本身：标记行与被撤回的行都不许从证据面消失（本层没有第二份投影），
+  //    而且今天**没有任何一处**记下「观察到撤回标记」。
+  const evidence = await core.readLedgerEvidence({ store: await seed797CancelStore(), runId: H797_RUN_ID });
+  const allText = evidence.rows.map((row) => row?.text ?? "").join("\n");
+  assert.equal(evidence.source, "loadRawRows", "读的是原始行探针（标记行与被撤回的行都不经过投影）");
+  assert.equal(evidence.rows.length, 3, `被撤回的行与标记行都还在证据面里：${JSON.stringify(evidence.rows)}`);
+  assert.match(allText, new RegExp(`HEAD detached at ${H797C_WITHDRAWN_SHA}`, "u"),
+    "已知缺陷：被撤回那一轮的 `tool_result` 正文仍作为基点证据候选");
+  assert.equal(evidence.ledgerComplete, true, "已知缺陷：观察到撤回标记仍被判「账本完整」");
+  assert.equal(Object.hasOwn(evidence, "cancelled"), false, "已知缺陷：今天不记「观察到几条撤回标记」");
+
+  // ② 基点只在被撤回那一行里 ⇒ 今天谓词照样判可溯源 ⇒ `verified`（撤回的话被当成基点）。
+  const withdrawnStore = await seed797CancelStore();
+  const withdrawnAsBase = await core.runErixRun(
+    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
+    makeDeps({
+      provider: createFakeProvider([{ ...draft797c(H797C_WITHDRAWN_SHA), times: 6 }]),
+      extra: { createStore: () => withdrawnStore, runId: H797_RUN_ID },
+    }),
+  );
+  assert.equal(withdrawnAsBase.verification.status, "verified",
+    `已知缺陷：基点只在被撤回的那一行里仍算 verified：${JSON.stringify(withdrawnAsBase.verification)}`);
+  assert.deepEqual(withdrawnAsBase.diagnostics.finalGuard.notInLedgerBases, []);
+  assert.equal(withdrawnAsBase.diagnostics.finalGuard.ledgerComplete, true,
+    "已知缺陷：这一路的完整性也没考虑撤回标记");
+
+  // ③ 全账本真 0 命中（且观察到压缩）⇒ 今天下的是 `not_in_ledger`。第 2 步要改成 `max_retries`。
+  const absentStore = await seed797CancelStore();
+  const absentBase = await core.runErixRun(
+    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
+    makeDeps({
+      provider: createFakeProvider([{ ...draft797c(H797C_ABSENT_SHA), times: 6 }]),
+      extra: { createStore: () => absentStore, runId: H797_RUN_ID },
+    }),
+  );
+  assert.equal(absentBase.verification.reason, "not_in_ledger",
+    `已知缺陷：账本里有撤回标记仍敢下「全账本 0 命中」：${JSON.stringify(absentBase.verification)}`);
+  assert.deepEqual(absentBase.diagnostics.finalGuard.notInLedgerBases, [H797C_ABSENT_SHA]);
+  assert.equal(absentBase.diagnostics.finalGuard.ledgerComplete, true);
+
+  // ④ 另记一条事实：文本池只摄 `tool_result` 块 ⇒ 真走 `cancelUserTurn` 的「宿主预写 user 轮」
+  //    （落盘是 `text` 块）被撤回后正文**不进**文本池，但那一行连带标记行仍计入
+  //    `ledgerRows` / `ledgerComplete` ⇒ 它撑得起「全账本 0 命中」这句话。
+  const canonical = createMemoryTranscriptStore();
+  await appendUserTurn(canonical, { key: H797_RUN_ID, messageId: "m1", text: `基点是 ${H797C_WITHDRAWN_SHA}` });
+  const cancelled = await cancelUserTurn(canonical, { key: H797_RUN_ID, messageId: "m1" });
+  assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled));
+  const canonicalEvidence = await core.readLedgerEvidence({ store: canonical, runId: H797_RUN_ID });
+  assert.equal(canonicalEvidence.source, "loadRawRows");
+  assert.ok(canonicalEvidence.rows.length >= 2, JSON.stringify(canonicalEvidence.rows));
+  assert.ok(!canonicalEvidence.rows.map((row) => row?.text ?? "").join("\n").includes(H797C_WITHDRAWN_SHA),
+    "文本池只摄 tool_result：预写 user 轮的 text 块不进池子");
+  assert.equal(canonicalEvidence.ledgerComplete, true,
+    "已知缺陷：全是撤回行的账本仍算「完整」");
 });
