@@ -3,6 +3,27 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+### Added
+- **A summarizer timeout now hands the host the budget facts instead of a sentence (issue #1074,**
+  task 261204-06). The built-in summarizer stamps the timeout **actually in force** for that call
+  on the error (`timeoutMs`, after `min(perCall, instance cap)` / `perCall ?? instance default`
+  has been resolved) together with what the caller handed down (`perCallTimeoutMs`) and the
+  instance-side cap (`instanceTimeoutMs`); `fold-llm` folds those into
+  `error.details` of the terminal `summarizer_failed` along with the whole-fold deadline and what
+  it has already burned (`budgetMs` / `spentMs`, the latter including time spent on an
+  over-window retry). Every key is optional — a host-provided summarizer stamps nothing, so
+  `timeoutMs` / `instanceTimeoutMs` stay absent, while `perCallTimeoutMs` still carries what the
+  engine handed down; never read the latter as the effective timeout. Purely additive: no
+  default moved, no `details.kind` / `errorCode` / `unpersisted` semantics changed, no retry,
+  degrade or swallowed error.
+- **摘要器超时不再只给宿主一句文案（issue #1074，工单 261204-06）。** 内置摘要器把**这一发实际生效**的超时
+  （`timeoutMs`，即 `min(perCall, 实例上限)` / `perCall ?? 实例默认` 归一化之后的值）连同调用方传下去的值
+  （`perCallTimeoutMs`）与实例侧上限（`instanceTimeoutMs`）戳在错误上；`fold-llm` 再把它们与整折死线及其已花
+  时间（`budgetMs` / `spentMs`，后者含超窗重试烧掉的时间）一起折进终局 `summarizer_failed` 的
+  `error.details`。全是可选键——宿主自带的 summarizer 不戳 ⇒ `timeoutMs` / `instanceTimeoutMs` 缺席，
+  而 `perCallTimeoutMs` 仍会带上引擎发出去的值，**不得**当生效值读。
+  纯加法：没动任何默认值，`details.kind` / `errorCode` / `unpersisted` 口径不变，不重试、不降级、不吞错。
+
 ## [0.35.0] - 2026-12-04
 
 ### Breaking

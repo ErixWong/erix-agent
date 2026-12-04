@@ -2331,7 +2331,17 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   `termination.reason === "failed"`、`termination.errorCode === "summarizer_failed"` 收尾。异常本身带三个
   事实：`details.kind`（`timeout` / `context_window_exceeded` / `empty_summary` / `error`）、`errorCode`
   （根因自己的 `code`，没有就是 `"unknown"`——与 `persistence_failed` 同一条规则）、`unpersisted`
-  （#109 的账单：异常路径不返回 result，账单只能随异常走）。引擎**不**改写宿主策略抛上来的错误对象：
+  （#109 的账单：异常路径不返回 result，账单只能随异常走）。异常还带着这**一整份预算账**（issue #1074；
+  下面每个键都是可选的——没有那个事实就没有那个键）：只要整折有死线，内置折叠抛出的**每一条**
+  `summarizer_failed` 都带 `budgetMs` 与 `spentMs`（`spentMs` 从整折死线建立那一刻算到失败那一刻，
+  **含**超窗重试烧掉的时间）；`timeoutMs` 是**这一发实际生效**的超时（`min(perCall, 实例上限)` /
+  `perCall ?? 实例默认` 归一化**之后**的值，不是从报错文案里抓出来的数），`perCallTimeoutMs` 是调用方
+  按剩余预算传下去的那个值，`instanceTimeoutMs` 是实例默认或宿主显式配的上限。后三个**不是同一种事实**：
+  `timeoutMs` 与 `instanceTimeoutMs` **只有内置摘要器会戳**，宿主自带的 summarizer 不戳 ⇒ 这两个键
+  就是缺席；`perCallTimeoutMs` 不同——只要整折有死线，引擎**总会**记下它发出去的值，即使什么都没
+  戳回来，这个键也还在。所以宿主**不得**把 `perCallTimeoutMs` 当生效值读：`timeoutMs` 缺席的意思是
+  「生效值未知」，**不是**「它等于 `perCallTimeoutMs`」。两个名字、两层含义：终局的 `termination.errorCode` 是**包装码**（`summarizer_failed`），
+  `error.errorCode` 是**根因码**（如 `summarizer_timeout`）。引擎**不**改写宿主策略抛上来的错误对象：
   账单挂在本 run 新建的终局错误载体上（同原型 ⇒ 来者是 `KitError` 时 `instanceof` 仍成立；`code` /
   `message` / `details` / `cause` 与来者一致），宿主自己那个对象一个字段都不动——跨折叠复用同一个
   `Error` 实例，也就不会把上一次的陈旧账单串到下一次。唯一保留的自动重试是**超窗缩输入**
