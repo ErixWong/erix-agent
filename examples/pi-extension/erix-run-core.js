@@ -1737,6 +1737,13 @@ export function buildLoopOptions(input) {
   // 不新增配置面）。
   // 零回归：工具面上没有 recall 工具时**不出现 `ports` 键**（老调用方 options 逐字不变，
   // 既有零回归锚「没回调 ⇒ 连 capabilities 容器都没有」照旧成立）。
+  //
+  // ⚠ 判据是**名称级**同源，不是「保证可执行」：`executeTool` 是个函数，本层无法静态知道它分发哪些
+  // 名字（唯一办法是调用它，那会真执行工具）。所以：
+  //   · `createInnerTools` 挂的工具 ⇒ 名称与执行分发同时成立，这层判断准确；
+  //   · `deps.createAssembly` 自定义装配（绕过 `createInnerTools`）若在 `tools` 里声明了这两个名字、
+  //     却不让自己的 `executeTool` 分发它们 ⇒ 端口会接、工具跑不了，**本层发现不了**。
+  //     那是装配方的责任：自定义装配要么两个都真挂，要么别声明这两个名字。
   const mountedToolNames = new Set((tools?.tools ?? []).map((t) => t?.name).filter((n) => typeof n === "string"));
   const recallMounted = mountedToolNames.has("recall_read") && mountedToolNames.has("recall_ask");
   if (recallMounted) capabilities.ports = { recallProvider: provider };
@@ -2764,8 +2771,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       store,
       signal: controller.signal,
       runId,
-      // 0.35.0：回忆开关往下传（`buildLoopOptions` 据此决定要不要接 `capabilities.ports.recallProvider`，
-      // 必须与 createInnerTools 的挂载条件同源，否则会出现「工具在、端口不在」的 unavailable）。
+      // 0.35.0：回忆开关往下传，但**它只决定 `createInnerTools` 要不要挂这两个工具**；
+      // `capabilities.ports.recallProvider` 现在看的是**最终工具面上有没有这两个名字**（`buildLoopOptions`
+      // 自己算），所以关掉这个开关并不会让一个已经挂上 recall 工具的自定义装配丢端口。
       recall: params.recall !== false,
       system: lib.binTools === undefined
         ? undefined

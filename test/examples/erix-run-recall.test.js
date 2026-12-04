@@ -155,6 +155,14 @@ test("buildLoopOptions：端口接线看最终工具面（与挂载同源），�
   // 零回归锚：老调用方（不传 recall、装配面没 recall 工具）⇒ options 逐字不变，不凭空多一个 `ports` 键。
   const legacy = optionsFor(withTools(["exec"]));
   assert.equal(Object.hasOwn(legacy, "capabilities"), false, "不传这个字段且面里没 recall ⇒ options 一个字节都不许多");
+
+  // 格 E（**边界事实**，不是「应该如此」）：判据只能到**名称**级。自定义装配声明了这两个名字、
+  // 但它的 executeTool 根本不分发它们时，本层**发现不了** ⇒ 端口照接。这条把「名称级同源」的边界
+  // 钉成被记录的事实（而不是让它当隐含假设）：要保证可执行性只能调用工具，那会真执行。
+  const lyingAssembly = { tools: [{ name: "recall_read" }, { name: "recall_ask" }], executeTool: async () => "ok" };
+  const lying = optionsFor(lyingAssembly);
+  assert.equal(lying.capabilities.ports.recallProvider, provider,
+    "边界：只看名字 ⇒ 声明了名字但执行不到时本层照接端口（执行能力由装配方负责）");
 });
 
 // -------------------------------------------------------------------------
