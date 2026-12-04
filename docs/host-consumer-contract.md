@@ -3420,6 +3420,21 @@ ledger row `cancelled` so the assembly side skips it while the ledger keeps the 
    only one is forbidden. The built-in store needs nothing here: `load()` folds the
    marker, `loadRawRows()` shows the raw `kind: "cancel"` marker row as-is, and both
    are correct because the engine's consumers fold the raw rows before use.
+   **Consumers of `loadRawRows()` project the marks themselves with `projectCancelledRows`,
+   which the package root exports** (issue #1073) — it drops the **effective** `kind: "cancel"`
+   marker rows (those whose `targetKey` is a non-empty string; a marker with no usable
+   `targetKey` is left alone, and when no effective marker exists the input array comes back
+   *by the same reference*) and puts `cancelled: true` on the rows they name. A host that only
+   held `CANCEL_ROW_KIND` could recognise the marker but not project it away, which is what
+   this export closes; re-implementing the marker semantics host-side is a second definition
+   of the rule and is discouraged.
+   **This projection is *not* a replacement for `load()`.** `load()` is `foldMessageRows` over
+   the records (`src/store/file.js` / `src/store/memory.js`): besides projecting cancellation
+   marks it also folds message rows into logical messages. A host that calls
+   `projectCancelledRows(loadRawRows())` therefore gets the cancellation projection **without**
+   that folding — the two surfaces are equal only when the ledger holds no foldable message
+   rows. If a host needs a `load()`-equivalent view, it must run the message folding as well;
+   the package exports no combined helper for that.
 6. **Only set it when the run never started.** A run that started and *then* was
    cancelled is the mid-run abandonment contract, not this retract semantics; do not
    mark those rows `cancelled`.
