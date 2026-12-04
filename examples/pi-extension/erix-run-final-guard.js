@@ -312,9 +312,14 @@ export function findDerivedConclusionFlags(finalText) {
  * 任一成立 ⇒ `ledgerComplete = false` ⇒ 谓词**不许**下 `not_in_ledger` 结论。
  *
  * **这个函数是元数据的唯一生产者**（R2 F1）：宿主读口把任何来源（store 探针、注入的数组、
- * 注入的「成形证据」对象）都只当成**行数据**递进来，`truncated` / `readFailed` / `foldCeiling` /
- * `foldRows` / `ledgerComplete` 一律在这里重算，**不读调用方自报的那一份** ⇒ 没人能拿一份
- * 自称完整的证据面把上面那条完整性纪律饶过去。脏行（`null` 一类）在这里就被安全化。
+ * 注入的「成形证据」对象）都只当成**行数据**递进来，`readFailed` / `foldCeiling` / `foldRows` /
+ * `ledgerComplete` 一律在这里重算，**不读调用方自报的那一份** ⇒ 没人能拿一份自称完整的证据面把上面
+ * 那条完整性纪律饶过去。脏行（`null` 一类）在这里就被安全化。
+ *
+ * ⚠ **`truncated` 是唯一例外**（fix-261204-04 阻塞 3）：它收一个可选的 `injectedTruncated` 入参，
+ * 与内部按行数推的那份取**或**。理由不是「信任调用方」，而是方向：注入方说「我给的行已被截断过」
+ * 时，**长度未触顶也可能已丢行**，而本层无法从行数反推——这是它唯一能表达该事实的渠道。采信它只会
+ * 让证据更**不**完整（`ledgerComplete` 变 false），永远不会把一个不完整的账本说成完整。
  * 上限的次序也只有一种：先保留**最新的 N 条原始行**（`slice`），再由这些行构造证据面。
  *
  * @param {Array<{round?:number, messages?:unknown[], foldedRoundRange?:{from?:number,to?:number}}>|undefined|null} rows

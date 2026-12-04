@@ -1928,9 +1928,15 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
     }
     // R2 F1：**不论注入的是行数组还是成形证据对象，一律重建**。成形对象只许贡献两样东西：
     // 它的 `rows`（当那是数组时）与它的 `source` 字符串（缺省 `"injected"`）。
-    // `ledgerComplete` / `truncated` / `foldCeiling` / `foldRows` 这些元数据**不读注入值**——
+    // `ledgerComplete` / `foldCeiling` / `foldRows` 这些元数据**不读注入值**——
     // 否则调用方递 `{rows:[], truncated:true, ledgerComplete:true}` 就能把「账本不完整 ⇒ 不下结论」
     // 这条安全纪律饶过去，`rowLimit` 也会一起被绕过（copilot 审计的 F1，主会话复现探针①②）。
+    //
+    // ⚠ **`truncated` 是这条纪律的唯一例外，别按上面那句把它删掉**（fix-261204-04 阻塞 3）：
+    // 它不参与「完整性可以由调用方自报」那条禁令，而是相反方向的事实——注入方说「我给的行已经被
+    // 截断过」时，**长度未触顶也可能已丢行**，这是它唯一能表达的信息（本层无法从行数反推）。
+    // 所以 `preformed.truncated === true` 会被采信并与内部按行数推的那份取**或**；采信的结果只会
+    // 让证据更**不**完整，永远不会把一个不完整账本说成完整。
     const preformed = given !== null && typeof given === "object" && !Array.isArray(given) ? given : undefined;
     const rows = Array.isArray(given)
       ? given
