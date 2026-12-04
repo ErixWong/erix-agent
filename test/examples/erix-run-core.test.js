@@ -128,6 +128,8 @@ test("parseRunParams：默认值、~ 展开、逐项校验", async () => {
     cwd: "/tmp",
     maxRounds: core.DEFAULT_MAX_ROUNDS,
     timeoutMs: core.DEFAULT_TIMEOUT_MS,
+    // 0.35.0：回忆开关**默认开且总写进 params**（下游 `params.recall !== false` 永远拿到真布尔）。
+    recall: true,
   });
 
   const fakeHome = await tempDir("erix-run-home-");
@@ -1750,6 +1752,7 @@ test("#314 R1：finalGuard 只认真布尔；没开启时传超时是 bad_params
   }
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: false }), {
     task: "t", cwd: "/tmp", maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS,
+    recall: true, // 0.35.0：回忆开关默认开（与 finalGuard 的「默认关 ⇒ 不写键」相反）
   }, "finalGuard:false 必须与「没传」逐字同形（默认路径零变化）");
   assert.equal(core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: true }).finalGuard, true);
   assert.throws(
@@ -1778,7 +1781,10 @@ test("#391 R5：requireDeliverable 只认真布尔、必须与 finalGuard 同用
     (error) => error.code === "bad_params" && /只在 finalGuard: true 时有意义/u.test(error.message),
   );
   // 默认路径零变化：false / 没传都与既有形状逐字同形。
-  const bare = { task: "t", cwd: "/tmp", maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS };
+  const bare = {
+    task: "t", cwd: "/tmp", maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS,
+    recall: true, // 0.35.0：回忆开关默认开且总写进 params
+  };
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp", requireDeliverable: false }), bare);
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp" }), bare);
   assert.equal(
