@@ -2922,9 +2922,13 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   after `min(perCall, instance cap)` / `perCall ?? instance default` has been resolved, not a
   number scraped out of the message — `perCallTimeoutMs` is what the caller handed down from the
   remaining budget, and `instanceTimeoutMs` is the instance default or the cap the host set.
-  Those last three are stamped by the **built-in summarizer only**: a host-supplied summarizer
-  stamps nothing, so the three keys are simply absent, and a host must **not** treat
-  `perCallTimeoutMs` as the effective timeout. Two names, two layers: the terminal
+  Those last three are **not** the same kind of fact: `timeoutMs` and `instanceTimeoutMs` are
+  stamped by the **built-in summarizer only**, so a host-supplied summarizer leaves those two
+  keys absent; `perCallTimeoutMs` is different — once the fold had a deadline the engine always
+  records the value it handed down, so that key survives even when nothing was stamped back. A
+  host must therefore **not** read `perCallTimeoutMs` as the effective timeout: a missing
+  `timeoutMs` means "the effective timeout is unknown", never "it equals `perCallTimeoutMs`".
+  Two names, two layers: the terminal
   `termination.errorCode` is the **wrapper** code (`summarizer_failed`) while `error.errorCode`
   is the **root-cause** code (e.g. `summarizer_timeout`). The engine does **not**
   rewrite the error object a host strategy threw: the ledger is attached to a fresh

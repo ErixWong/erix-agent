@@ -1083,10 +1083,11 @@ async function callSummarizerWithBound({
       chunkCompressionRatio,
     });
   }
-  const deadlineAt = Number.isFinite(budgetMs) && budgetMs > 0 ? Date.now() + budgetMs : undefined;
   // issue #1074：`startedAt` 是整折死线的起点（`spentMs` 的零点）；`lastPerCallTimeoutMs` 记本
   // 函数**最后一次真正发出去**的 per-call 超时——摘要器没戳生效值时用它顶 `perCallTimeoutMs`。
+  // 死线由同一个读数算出：两次 `Date.now()` 会让 `spentMs` 少算中间那段间隔。
   const startedAt = Date.now();
+  const deadlineAt = Number.isFinite(budgetMs) && budgetMs > 0 ? startedAt + budgetMs : undefined;
   let lastPerCallTimeoutMs;
   const remaining = () => (deadlineAt === undefined ? undefined : deadlineAt - Date.now());
   const invoke = (messages) => {
@@ -1278,6 +1279,7 @@ async function callSummarizerChunked({
   let calls = 0;
   // issue #1074：与 `callSummarizerWithBound` 同一口径——整折死线起点 + 最后一次发出去的
   // per-call 超时（分块路径下每发的 `timeoutMs` 由 `rollingSummarize` 按剩余预算算下来）。
+  // 放在分块之后：切块本身不是摘要时间，不许算进 `spentMs`。
   const startedAt = Date.now();
   let lastPerCallTimeoutMs;
   let rolling;

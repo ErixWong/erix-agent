@@ -171,3 +171,29 @@ test("#1074-⑤ 分块路径：超时事实同样进 details（带戳用戳，�
   assert.ok(Number.isFinite(plain[0].timeoutMs) && plain[0].timeoutMs > 0);
   assert.equal(e2.details.perCallTimeoutMs, plain[0].timeoutMs, "分块路径也要记下发出去的超时");
 });
+
+// `spentMs` 的**零点**必须钉住：它得从整折死线建立那一刻算起，不是从「抛错那一刻」倒推 0。
+// 让摘要器先挂 15 ms 再抛，若零点写错（例如取 catch 时刻），这里会得到 0 而不是 ≥ 10。
+test("#1074-⑥ spentMs 从整折死线建立起算（不是从抛错那一刻）", async () => {
+  const strategy = createFoldLlmStrategy({
+    summarizerBudgetMs: 30_000,
+    summarizer: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      throw Object.assign(new Error("fold summarizer timed out after 7000ms"), {
+        code: "summarizer_timeout",
+        timeoutMs: 7000,
+      });
+    },
+  });
+  const error = await strategy.compact(conversation(), { keepRounds: 1 }).then(
+    () => assert.fail("摘要器超时必须抛终局错误"),
+    (thrown) => thrown,
+  );
+  assert.equal(error.details.kind, "timeout");
+  assert.equal(error.details.budgetMs, 30000);
+  assert.ok(
+    error.details.spentMs >= 10,
+    `spentMs 必须含死线建立起的那段耗时（≥10ms），实际 ${error.details.spentMs}`,
+  );
+  assert.ok(error.details.spentMs <= 30000, `spentMs 不可能超过整折死线，实际 ${error.details.spentMs}`);
+});
