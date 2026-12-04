@@ -1439,6 +1439,71 @@ test("#276 R2⑤：刻意只给子集的两个视图要钉死，并在 README �
 });
 
 // ---------------------------------------------------------------------------
+// feat-261204-05 ①④：新增终局事实的**异步面同形**（#276 那条性质对新字段同样成立）。
+//
+// 两类字段要分开钉：
+//   - `finalTextShape`（0.34 #862）：**缺席 = 没检测到**，零值口径对它不适用——载荷里有就三处同形，
+//     没有就三处都不得出现（也不能被 `TERMINAL_FIELD_SHAPES` 造成 `null`）。
+//   - `diagnostics.compaction.contextWindowExceeded`（0.35 #930）：在 `diagnostics` 整块里，
+//     靠整块透传跟进三处，并在异步文本面的 `[diagnostics]` 行里报出来（与同步面同形）。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ①：finalTextShape 在载荷里 ⇒ 三处异步面同形；不在 ⇒ 三处都不出现（也不许造 null）", async () => {
+  const shape = { textualizedToolCall: true, marker: "<invoke name=\"edit\">" };
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    model: "slot-model",
+    // 0.35 #930：超窗自恢复计数（跟着 diagnostics 整块走）。
+    compaction: { events: 2, compactedRounds: 0, foldedRounds: 0, contextWindowExceeded: 3 },
+  };
+
+  const withShape = await settledRun({
+    payload: { ...P_OK, diagnostics, finalTextShape: shape },
+    prefix: "erix-run-261204-shape",
+  });
+  const presentPlaces = {
+    "action:result": withShape.runtime.act({ action: "result", runId: withShape.runId }).view,
+    "action:status": withShape.runtime.act({ action: "status", runId: withShape.runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir: withShape.sessionDir, runId: withShape.runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(presentPlaces)) {
+    assert.deepEqual(view.finalTextShape, shape, `${label}: 同步面有的键，异步面必须同形带上`);
+    assert.equal(view.diagnostics.compaction.contextWindowExceeded, 3, `${label}: 超窗自恢复计数不许丢`);
+  }
+  assert.deepEqual(
+    missingSyncFields({ ...P_OK, diagnostics, finalTextShape: shape }, presentPlaces["action:result"]),
+    [],
+    "带 finalTextShape 的同步载荷对异步面仍是「一个键都不缺」",
+  );
+  // 异步文本面也要报（与同步面 `formatPayloadForModel` 同形）：终稿形状一句 + `[diagnostics]` 行里的计数。
+  const shapeText = textOf(formatAsyncResult(withShape.runtime.act({ action: "result", runId: withShape.runId })));
+  assert.match(shapeText, /终稿形状=被文本化的工具调用/u);
+  assert.match(shapeText, /contextWindowExceeded=3/u);
+
+  const withoutShape = await settledRun({
+    payload: { ...P_OK, diagnostics: { observerErrors: { count: 0, samples: [] }, compaction: { events: 0 } } },
+    prefix: "erix-run-261204-noshape",
+  });
+  const absentPlaces = {
+    "action:result": withoutShape.runtime.act({ action: "result", runId: withoutShape.runId }).view,
+    "action:status": withoutShape.runtime.act({ action: "status", runId: withoutShape.runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir: withoutShape.sessionDir, runId: withoutShape.runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(absentPlaces)) {
+    assert.equal("finalTextShape" in view, false, `${label}: 没检测到就不许出现这个键`);
+    assert.doesNotMatch(JSON.stringify(view), /"finalTextShape":(null|false)/u, `${label}: 也不许造 null/false`);
+  }
+
+  // 字段表自身的口径：这类「缺席即事实」的字段不进零值口径表，所以不会被探进字段表，
+  // 也不会让 UNPROJECTED_SYNC_FIELDS 报红。
+  assert.deepEqual([...jobsApi.ABSENT_MEANS_UNDETECTED_SYNC_FIELDS], ["finalTextShape"]);
+  assert.equal(jobsApi.TERMINAL_FIELD_SHAPES.finalTextShape, undefined,
+    "不进 TERMINAL_FIELD_SHAPES：那里的口径全是「未终局也给个零值」，对这类字段是假事实");
+  assert.equal(jobsApi.SYNC_RESULT_FIELDS.includes("finalTextShape"), false);
+  assert.deepEqual([...jobsApi.UNPROJECTED_SYNC_FIELDS], []);
+});
+
+// ---------------------------------------------------------------------------
 // issue #654：异步完成唤醒的「投递可观测性」与「按会话隔离投递句柄」。
 //
 // 现场：pi-web 在**一个 Node 进程里跑 N 个会话**，扩展 factory 对每个会话各调一次（pi 的

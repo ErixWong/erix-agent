@@ -1576,6 +1576,127 @@ test("#313 R1/R3：拿不到分层与事件流（老条目 / 装配期就失败�
   assert.match(text, /unknown（拿到的 compactionStats 条目没有 layers 字段）\n  ↳ 来源 runResult\.compactionStats（全量）/u);
 });
 
+// ---------------------------------------------------------------------------
+// feat-261204-05 ①（erix-agent 0.34 #862）：`result.finalTextShape` 接进终局载荷。
+// 判据：**缺席 = 没检测到**（引擎绝不写 `false`）⇒ 我们也不出现这个键，载荷里任何位置都不许
+// 出现 `false` 这种替引擎发明的假事实。既有判定语义（ok / termination / verification）一条不动。
+// ---------------------------------------------------------------------------
+
+function successProbe(result, extra = {}) {
+  return core.buildSuccessPayload(result, {
+    timeout: false,
+    aborted: false,
+    observerErrors: [],
+    metadataEvents: [],
+    ledgerErrors: [],
+    persistenceErrors: [],
+    context: { model: "m", cwd: "/w", runId: "r" },
+    ...extra,
+  });
+}
+
+test("feat-261204-05 ①：finalTextShape 命中时原样进载荷顶层并渲染进文本；未命中时键缺席且绝不写 false", () => {
+  const hit = successProbe({
+    finalText: "<invoke name=\"exec\">…</invoke>",
+    rounds: 2,
+    usage: { input_tokens: 3, output_tokens: 3 },
+    termination: { reason: "end_turn" },
+    finalTextShape: { textualizedToolCall: true, marker: "<invoke name=\"exec\">" },
+  });
+  assert.deepEqual(hit.finalTextShape, { textualizedToolCall: true, marker: "<invoke name=\"exec\">" });
+  const hitText = core.formatPayloadForModel(hit);
+  assert.match(hitText, /终稿形状=被文本化的工具调用（marker="<invoke name=\\"exec\\">"）/u);
+  // 采纳判据一条没动：这条事实只加告警，不把 end_turn 降级。
+  assert.equal(hit.ok, true);
+  assert.equal(hit.termination.reason, "end_turn");
+
+  // 未命中：键**不出现**（不是 false、不是 null、不是空对象）。
+  const miss = successProbe({
+    finalText: "任务已完成",
+    rounds: 1,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    termination: { reason: "end_turn" },
+  });
+  assert.equal("finalTextShape" in miss, false, "没检测到就不出现这个键（缺席就是缺席）");
+  assert.doesNotMatch(core.formatPayloadForModel(miss), /终稿形状/u);
+
+  // 形状不对（引擎只会写 true）一律当没命中：不发明 false、也不搬空壳。
+  for (const junk of [{ textualizedToolCall: false, marker: "x" }, {}, null, "tool_call", []]) {
+    const shaped = successProbe({
+      finalText: "x", rounds: 1, usage: { input_tokens: 1, output_tokens: 1 },
+      termination: { reason: "end_turn" }, finalTextShape: junk,
+    });
+    assert.equal("finalTextShape" in shaped, false, `junk=${JSON.stringify(junk)} 不得进载荷`);
+  }
+  // 载荷里任何位置都不许出现替引擎发明的 `finalTextShape: false`。
+  assert.doesNotMatch(JSON.stringify(hit), /"finalTextShape":false/u);
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ④（erix-agent 0.35 #930）：`compactionStats[].trigger` 接进诊断面，
+// 并修一处空转文案（零压缩时不该说「条目没有 layers 字段」）。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ④：compactionStats[].trigger=context_window_exceeded 如实报 N 次，别的取值不计", () => {
+  const withTrigger = (trigger) => ({
+    compacted: true, foldedRounds: 0, tokensBefore: 200_000, tokensAfter: 120_000,
+    layers: createEmptyCompactionLayers(),
+    ...(trigger === undefined ? {} : { trigger }),
+  });
+  const payload = successProbe({
+    finalText: "任务已完成",
+    rounds: 9,
+    usage: { input_tokens: 4, output_tokens: 4 },
+    termination: { reason: "end_turn" },
+    compactionStats: [
+      withTrigger("context_window_exceeded"),
+      withTrigger("context_window_exceeded"),
+      withTrigger("some_future_trigger"),
+      withTrigger(),
+    ],
+  });
+
+  assert.equal(payload.diagnostics.compaction.contextWindowExceeded, 2,
+    "诊断面如实报「本次发生过 N 次上下文超窗自恢复」（未知取值不计）");
+  assert.equal(payload.diagnostics.compaction.layers.contextWindowExceeded, 2);
+  assert.equal(payload.diagnostics.compaction.layers.entriesObserved, 4);
+  assert.equal(payload.diagnostics.compaction.layers.roundsObserved, 4);
+  // 文本面两条都要有（模型读的是文本）：计数 + 与「预算到了自己折」的区分。
+  const text = core.formatPayloadForModel(payload);
+  assert.match(text, /本次发生过 2 次上下文超窗自恢复/u);
+  assert.match(text, /上下文超窗自恢复=2 次/u);
+  assert.match(text, /compactionStats\[\]\.trigger=context_window_exceeded/u);
+  assert.match(text, /不是预算到了自己折/u);
+  // 既有条目的三个数语义不变（additive 只在旁边加键）。
+  assert.equal(payload.diagnostics.compaction.events, 4);
+  assert.equal(payload.diagnostics.compaction.compactedRounds, 4);
+});
+
+test("feat-261204-05 ④：零压缩（compactionStats 是空数组）不再打「条目没有 layers 字段」，而如实说没有压缩条目", () => {
+  const empty = successProbe({
+    finalText: "任务已完成",
+    rounds: 1,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    termination: { reason: "end_turn" },
+    compactionStats: [],
+  });
+  const text = core.formatPayloadForModel(empty);
+  assert.doesNotMatch(text, /条目没有 layers 字段/u, "空数组时说「条目没有 layers 字段」是假事实");
+  assert.match(text, /本次没有压缩条目：compactionStats 是空数组/u);
+  assert.equal(empty.diagnostics.compaction.layers.entriesObserved, 0);
+  assert.equal(empty.diagnostics.compaction.layers.roundsObserved, 0);
+  assert.equal(empty.diagnostics.compaction.contextWindowExceeded, 0);
+  // 数据源声明照旧要自报（换了文案也不能把 #313 那条主张弄丢）。
+  assert.match(text, /n\/a（本次没有压缩条目：compactionStats 是空数组，没有任何压缩发生）\n  ↳ 来源 runResult\.compactionStats（全量）/u);
+  // 有条目但没 layers 的那条老文案必须原样保留（上面 #313 的既有断言也钉着它）。
+  const legacy = core.formatCompactionLayerSummary(core.summarizeCompactionLayers([
+    { compacted: true, foldedRounds: 1, tokensBefore: 10, tokensAfter: 5 },
+  ]));
+  assert.match(legacy, /分层削减=unknown（拿到的 compactionStats 条目没有 layers 字段）/u);
+  assert.match(legacy, /来源 runResult\.compactionStats（全量）/u);
+  assert.doesNotMatch(legacy, /本次没有压缩条目/u);
+});
+
 test("#313 R3：notes 写/读与 model_metadata_missing 事件数从**事件流**取，并进终局面文本", async () => {
   const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
     provider: createFakeProvider([]),

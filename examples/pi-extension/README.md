@@ -922,12 +922,21 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
   "maxExtensions": 0,                      // 本次生效的扩轮上限：judge 没开就是 0；开着且未传参 = 引擎缺省 2
   "resumable": true,                       // #207 R2：**事实**——盘上有可续跑的账本才是 true（纯内存 run 是 false + 原因）
   "verification": { "status": "skipped" },  // 引擎的验证结论（来自 runToolLoop 的返回）；没给时是 undefined，JSON 里不落盘
+  // 0.34 #862（feat-261204-05）：终稿正文是一段**被文本化的工具调用**（模型把 tool call 吐进了 content）时才有。
+  // **缺席 = 没检测到**：引擎绝不写 false，本层也不写（没检测到就整个键不存在，异步三面同样不出现）。
+  "finalTextShape": { "textualizedToolCall": true, "marker": "<invoke name=\"exec\">" },
   "error": { "name": "Error", "message": "…", "code": "…", "stage": "…" },  // **只在抛错路径**：成功载荷里没这个键（#277：两个面都真会返它，schema 已声明）
   "diagnostics": {
     "observerErrors": { "count": 0, "samples": [] },
     "modelMetadataMissing": null,
     "ledgerErrors": { … }, "persistenceErrors": { … },
-    "compaction": { "events": 0, "compactedRounds": 0, "foldedRounds": 0 },
+    "compaction": { "events": 0, "compactedRounds": 0, "foldedRounds": 0,
+      // 0.35 #930（feat-261204-05）：本次发生过几次**上下文超窗自恢复**（条目带 trigger=context_window_exceeded，
+      // = 上游把超窗回成 400、引擎强制压一发才继续的那一类折叠）；0 = 本次没这回事（与「预算到了自己折」分开）。
+      "contextWindowExceeded": 0,
+      // #313 R1：分层削减汇总。零压缩时 `layers.entriesObserved=0`，文本面如实说「本次没有压缩条目」
+      //（以前会说「条目没有 layers 字段」——一个条目都没有时那是假事实）。
+      "layers": { "roundsObserved": 0, "entriesObserved": 0, "contextWindowExceeded": 0, "tokensBeforePeak": 0, "byLayerId": { … }, "roles": [ … ], "unattributed": [], "source": "runResult.compactionStats", "compactionStatsWindow": null, "truncationNote": "…" } },
     "model": "deepseek-flash", "configPath": "…", "cwd": "…",
     "libSource": "ERIX_AGENT_LIB=…", "strategy": "sliding-window",
     "runId": "…", "maxRounds": 8, "timeoutMs": 300000, "elapsedMs": 6276,

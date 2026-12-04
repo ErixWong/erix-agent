@@ -1902,6 +1902,37 @@ function honestVerification(verification, tally) {
 }
 
 /**
+ * feat-261204-05 ①（erix-agent 0.34 issue #862）：终稿形状事实的**唯一读取口径**。
+ *
+ * 引擎侧（`src/loop/orchestrator.js` 的 result 声明 + `src/loop/termination.js` 的 `finish`）只在
+ * 真命中「模型把 tool call 吐进了 content」时写
+ * `result.finalTextShape = { textualizedToolCall: true, marker }`；**没命中就整键缺席**（与
+ * `finalTextFallback` 同一条口径：引擎绝不写 `false`）。所以本层的读法只有两种结果：
+ *   - 命中 ⇒ 原样透传那两条键（`marker` 按本层既有口径压到 200 字符，防载荷被撑大）；
+ *   - 缺席 / 形状不对（非对象、`textualizedToolCall` 不是 `true`）⇒ 返回 `{}`，载荷里**不出现**这个键。
+ *
+ * ⚠ 红线：绝不替引擎发明 `finalTextShape: false`——「没检测到」在这套契约里的表示法是**缺键**，
+ * 写成 false 会把「没检测」渲染成「检测过且不是工具调用」那种假事实。
+ * 也不改任何判定语义：`ok` / `termination` / `verification` 都不因它变（它是一条告警事实）。
+ *
+ * @param {any} source runToolLoop 的返回值（引擎只在 result 上写这条；抛错路径没有）
+ * @returns {{finalTextShape?: {textualizedToolCall: true, marker?: string}}}
+ */
+export function finalTextShapeFact(source) {
+  const shape = source?.finalTextShape;
+  if (shape === null || typeof shape !== "object" || Array.isArray(shape)) return {};
+  if (shape.textualizedToolCall !== true) return {};
+  return {
+    finalTextShape: {
+      textualizedToolCall: true,
+      ...(typeof shape.marker === "string" && shape.marker !== ""
+        ? { marker: preview(shape.marker, 200) }
+        : {}),
+    },
+  };
+}
+
+/**
  * 正常返回 → 结构化载荷。
  *
  * @param {any} result runToolLoop 的返回值
@@ -1927,6 +1958,8 @@ export function buildSuccessPayload(result, input) {
     timeout: input.timeout === true,
     aborted: input.aborted === true,
     ...decisionFacts(input),
+    // feat-261204-05 ①（0.34 #862）：终稿形状。缺席 = 没检测到 ⇒ 这个键**不出现**（见 `finalTextShapeFact`）。
+    ...finalTextShapeFact(result),
     diagnostics: buildDiagnostics(input, result),
   };
 }
@@ -2004,6 +2037,32 @@ export const COMPACTION_LAYER_ROLES = Object.freeze([
  * 所以终局面自带这一份源声明（`layers.source` / `layers.truncationNote`，并渲染进文本）。
  */
 export const COMPACTION_STATS_SOURCE = "runResult.compactionStats";
+
+/**
+ * feat-261204-05 ④（erix-agent 0.35 issue #930）：`compactionStats[].trigger` 目前**唯一**的写入值。
+ *
+ * 引擎侧（`src/compact/pipeline.js` 的 `createCompactionStat` 声明 + `src/loop/orchestrator.js` 的
+ * `CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER`）：上游把上下文超窗回成 400、引擎强制压一发才有的
+ * 那一类折叠，会在**那一条**统计上写 `trigger: "context_window_exceeded"`；**缺席 = 预算到了自己折**。
+ * 它是留痕字段：宿主必须能区分「被上游打回来才压」与「预算到了自己折」，静默自愈是不允许的。
+ * 本层只**数条目**（不自编别的取值）。
+ */
+export const COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED = "context_window_exceeded";
+
+/**
+ * `compactionStats` 里带超窗自恢复 `trigger` 的**条目数**（= 本次发生过几次上下文超窗自恢复）。
+ *
+ * 口径：只比 `trigger === COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED`；非数组 / 条目不是对象 /
+ * `trigger` 是别的值（未来引擎新取值）一律不计，**不拿「未知 trigger」冒充超窗**。取不到就是 0，
+ * 这是「条目里没这个取值」的事实，不是「没拿到数据」（后者由 `roundsObserved`/`entriesObserved` 自报）。
+ *
+ * @param {any} compactionStats
+ * @returns {number}
+ */
+export function countContextWindowExceededTriggers(compactionStats) {
+  const stats = Array.isArray(compactionStats) ? compactionStats : [];
+  return stats.filter((stat) => stat?.trigger === COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED).length;
+}
 
 /**
  * #373：`layers.truncationNote` 的文案**不再硬编码条数**，一律念 `<runId>.state.json` 自报的
@@ -2141,6 +2200,11 @@ export function summarizeCompactionLayers(compactionStats, runState) {
     .filter(([layerId]) => !attributed.has(layerId))
     .map(([layerId, totals]) => ({ layerId, ...totals }));
   return { roundsObserved, tokensBeforePeak, byLayerId, roles, unattributed,
+    // feat-261204-05 ④：**拿到的条目数**（与「此里有 layers 的条目数」`roundsObserved` 分开）——
+    // 两者不相同时渲染层才能说清「零压缩」与「有条目但没分层字段」这两件不同的事。
+    entriesObserved: stats.length,
+    // feat-261204-05 ④（0.35 #930）：本次发生过几次**上下文超窗自恢复**（trigger 条目计数）。
+    contextWindowExceeded: countContextWindowExceededTriggers(stats),
     // #313 追加：自报数据源（本层读 run 返回值那份全量统计）。
     source: COMPACTION_STATS_SOURCE,
     // #373：窗口账与文案都从文件里读（没有就 `null` / 如实说没得引用），不写死条数。
@@ -2157,8 +2221,22 @@ export function summarizeCompactionLayers(compactionStats, runState) {
  */
 export function formatCompactionLayerSummary(summary) {
   const layers = summary ?? summarizeCompactionLayers([]);
+  // feat-261204-05 ④（0.35 #930）：超窗自恢复条——**只在真发生过时出现**（0 次不贴噪音）。
+  // 两个分支都拼（有分层条目时跟行后，无分层条目时紧跟第一行）：`trigger` 是条目顶层字段，
+  // 与有没有 `layers` 无关，不该因为分层信息缺失就连这条也不报。
+  const contextWindowRow = (layers.contextWindowExceeded ?? 0) > 0
+    ? `\n  ↳ 上下文超窗自恢复=${layers.contextWindowExceeded} 次`
+      + `（compactionStats[].trigger=${COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED}：上游把上下文超窗回成 400、`
+      + "引擎强制压一发才有的折叠，与「预算到了自己折」不是一回事）"
+    : "";
   if (!(layers.roundsObserved > 0)) {
-    return "分层削减=unknown（拿到的 compactionStats 条目没有 layers 字段）"
+    // feat-261204-05 ④：修一处空转文案。零压缩（`compactionStats` 是空数组）时以前也会打
+    // 「拿到的 compactionStats 条目没有 layers 字段」——一个条目都没有，谈不上有没有 layers，
+    // 那句话把「本次没压缩」说成了「压缩了但数据没分层」，是假事实。现在分开说。
+    const head = (layers.entriesObserved ?? 0) === 0
+      ? "分层削减=n/a（本次没有压缩条目：compactionStats 是空数组，没有任何压缩发生）"
+      : "分层削减=unknown（拿到的 compactionStats 条目没有 layers 字段）";
+    return head + contextWindowRow
       + `\n  ↳ 来源 ${layers.source ?? COMPACTION_STATS_SOURCE}（全量）`
       + `；若改读 state.json：${layers.truncationNote ?? compactionStatsTruncationNote(null)}`;
   }
@@ -2167,6 +2245,7 @@ export function formatCompactionLayerSummary(summary) {
   for (const extra of layers.unattributed ?? []) {
     rows.push(`  ↳ ${extra.layerId}（未归组层 id）=${extra.triggered} 次/${extra.tokensSaved} tok`);
   }
+  if (contextWindowRow !== "") rows.push(contextWindowRow.slice(1));
   rows.push(`  ↳ 分层观测=${layers.roundsObserved} 条评估条目，tokensBefore 峰值 ${layers.tokensBeforePeak}`);
   // #313 追加 / #373：自报数据源，并给出**文件里**的窗口账（有就引它的数字，没有就说没有）。
   rows.push(`  ↳ 来源 ${layers.source ?? COMPACTION_STATS_SOURCE}（全量）`
@@ -2262,6 +2341,9 @@ function buildDiagnostics(input, source) {
       // #313 R1：分层削减（每个真实层 id 的 triggered / tokensSaved）+ 评估条目数 + tokensBefore 峰值。
       // #373：第二个参数是那份 state 文件（决定 `truncationNote` 引哪几个数字）。
       layers: summarizeCompactionLayers(compactionStats, runState),
+      // feat-261204-05 ④（0.35 #930）：本次发生过几次**上下文超窗自恢复**（与 `compaction.events`
+      // = 条目总数分开报：超窗自恢复是「被上游打回来才压」那一子集，0 = 本次没这回事）。
+      contextWindowExceeded: countContextWindowExceededTriggers(compactionStats),
     },
     // #313 R3：notes 写/读计数（来源：事件流 tool_use，见 `countNoteToolEvent` 的注释）与
     // model_metadata_missing **事件数**（来源：onEvent 收到的该类型事件，一条都不落）。
@@ -2950,6 +3032,19 @@ export function formatPayloadForModel(payload, { limit = 20_000 } = {}) {
     }
     // #313 R1/R2/R3：分层削减分别命名分别渲染，再补 notes 写/读计数（同一来源纪律：取不到就 unknown）。
     lines.push(formatCompactionLayerSummary(diagnostics.compaction?.layers));
+    // feat-261204-05 ④：超窗自恢复的计数直接进 `[diagnostics]` 那一行的读者能看见的那一面。
+    // **只在真发生过时出现**（与 `formatCompactionLayerSummary` 同一口径，不把「没有」渲染成噪音）。
+    if ((diagnostics.compaction?.contextWindowExceeded ?? 0) > 0) {
+      lines.push(`  ↳ 本次发生过 ${diagnostics.compaction.contextWindowExceeded} 次上下文超窗自恢复`
+        + `（trigger=${COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED}：上游回 400 ⇒ 引擎强制压一发才继续，`
+        + "不是预算到了自己折）");
+    }
+    // feat-261204-05 ①：终稿是**被文本化的工具调用**时点名（可机读面里有、文本不报 = 模型没拿到）。
+    // 没检测到 ⇒ 载荷里没这个键 ⇒ 这一行也不出现（不拿 `finalTextShape=false` 冒充「已检测过」）。
+    if (payload?.finalTextShape !== undefined && payload.finalTextShape !== null) {
+      lines.push(`  ↳ 终稿形状=被文本化的工具调用（marker=${JSON.stringify(payload.finalTextShape.marker ?? "")}）：`
+        + "模型把 tool call 当正文吐出来了，终稿里没有给宿主用的交付物（不改终局，只是告警）");
+    }
     lines.push(`  ↳ ${formatNoteTally(diagnostics.notes)}`);
     // #314 R3：guard 的成本与结论（开启时是次数/累计等待/revise 轮数 + 本次 verification，
     // 没开启时是一行 disabled，不说「已通过」）。

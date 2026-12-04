@@ -38,6 +38,11 @@ function diagnosticsLineOf(diagnostics) {
     + ` persistenceErrors=${diagnostics.persistenceErrors?.count ?? 0}`
     + ` ledgerErrors=${diagnostics.ledgerErrors?.count ?? 0}`
     + ` modelMetadataMissing=${diagnostics.modelMetadataMissing ? "YES" : "no"}`
+    // feat-261204-05 ④（0.35 #930）：上下文超窗自恢复（判据 4：与同步面 `formatPayloadForModel`
+    // 的那一行同形）。**只在真发生过时出现**：0 次不贴噪音，也不拿「没这个键」渲染成 `=0`。
+    + ((diagnostics.compaction?.contextWindowExceeded ?? 0) > 0
+      ? ` contextWindowExceeded=${diagnostics.compaction.contextWindowExceeded}`
+      : "")
     + (diagnostics.errorCode ? ` errorCode=${diagnostics.errorCode}` : "")
     + (diagnostics.notesLifecycle
       ? ` notesClosed=${diagnostics.notesLifecycle.completed ?? 0}/errors=${diagnostics.notesLifecycle.errors?.length ?? 0}`
@@ -283,6 +288,13 @@ export function formatAsyncResult(outcome) {
         ? `（${view?.steerPending} 条未被消费 ⇒ 模型没读过；看 view.steerLog 里 injected:false 的那几条正文）`
         : ""),
     );
+    // feat-261204-05 ①（0.34 #862）：终稿形状。这个字段在**载荷顶层**而不是 diagnostics，
+    // 所以不能搭 `diagnosticsLineOf` 那一行；异步面自己补一句（口径照同步面：没检测到 ⇒
+    // 视图里没这个键 ⇒ 这一行也不出现，绝不替引擎渲染成 `false`）。
+    if (view?.finalTextShape !== undefined && view.finalTextShape !== null) {
+      lines.push(`  ↳ 终稿形状=被文本化的工具调用（marker=${JSON.stringify(view.finalTextShape.marker ?? "")}）：`
+        + "模型把 tool call 当正文吐出来了，终稿里没有给宿主用的交付物（不改终局，只是告警）");
+    }
     // #665：**投递诊断进文本面**。以前投递事实只落在盘上（`delivery` / `notifyError` / `notifyRetries`），
     // 会话面完全静默 —— 投失败、owner 会话已不在、派工时没会话身份，调用方看到的都只是「`resumable=true`
     // 却等不到唤醒」。现在只要 `delivery` 不是 `sent` 就有一句人话（句子由 jobs 层的

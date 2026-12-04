@@ -19,6 +19,7 @@
 // 全部离线：内层 run 走注入的 `runJob`，`cwd` / `home` / `sessionDir` 一律临时目录。
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
@@ -395,4 +396,78 @@ test("#276：失败终局的 details/文本把 errorCode 报到（工具描述�
   assert.equal(result.isError, true, "非采纳终局要报 isError（既有口径）");
   assert.equal(result.details.view.termination.errorCode, "provider_error", "errorCode 不能被视图层削掉");
   assert.match(result.content[0].text, /termination=failed errorCode=provider_error/u, `文本面要点名 errorCode，实测：${result.content[0].text}`);
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05（M1）：新增的终局事实（0.34 #862 `finalTextShape`、0.35 #930
+// `compactionStats[].trigger` 的超窗自恢复计数）必须同时活在**三处可机读面**：
+// 同步 `details`（= 那份载荷）、异步 `view`（result / status / status.json）、以及两边的文本面。
+// 键集依旧钉死（与上面 #237 那批 `Object.keys(...).sort()` 同口径）：新键要显式登记，多塞也算红。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ①④：finalTextShape 与 compaction.contextWindowExceeded 进 details / view / 两侧文本", async () => {
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    ledgerErrors: { count: 0, samples: [] },
+    persistenceErrors: { count: 0, samples: [] },
+    // 0.35 #930：诊断面新增的超窗自恢复计数（与 events 分开报）。
+    compaction: { events: 3, compactedRounds: 1, foldedRounds: 2, contextWindowExceeded: 2 },
+    model: "slot-model",
+    runId: "erix-run-261204-05",
+  };
+  const shape = { textualizedToolCall: true, marker: "<invoke name=\"writeFile\">" };
+  const payload = okPayload({ finalTextShape: shape, diagnostics, verification: { status: "skipped" } });
+
+  // 同步面：details / structuredContent 仍是那份载荷，新键原样活着且是纯数据。
+  const sync = formatSyncResult(payload);
+  assertMachineReadableResult(sync, "sync（带终局新事实）");
+  assert.deepEqual(Object.keys(sync.details).sort(), [
+    "aborted", "artifacts", "diagnostics", "extensionCount", "finalText", "finalTextShape", "maxExtensions",
+    "ok", "resumable", "rounds", "termination", "timeout", "truncated", "usage", "verification",
+  ], "同步 details 的键集钉死：新增终局事实必须显式登记在这里");
+  assert.deepEqual(sync.details.finalTextShape, shape);
+  assert.equal(sync.details.diagnostics.compaction.contextWindowExceeded, 2);
+  assert.match(sync.content[0].text, /终稿形状=被文本化的工具调用/u);
+  assert.match(sync.content[0].text, /本次发生过 2 次上下文超窗自恢复/u);
+
+  const job = gatedJob({ payload });
+  const { runtime, registry } = await makeRuntime({ job: job.job });
+  const sessionDir = await tempDir("erix-run-details-261204-");
+  const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "completed", { label: "completed" });
+
+  for (const kind of ["status", "result"]) {
+    const result = formatAsyncResult(runtime.act({ action: kind, runId: handle.runId }));
+    assertMachineReadableResult(result, `路径 ${kind}（带终局新事实）`);
+    assert.deepEqual(result.details.view.finalTextShape, shape, `${kind}: 异步 view 必须同形带上 finalTextShape`);
+    assert.equal(result.details.view.diagnostics.compaction.contextWindowExceeded, 2, `${kind}: diagnostics 整块同形`);
+    assert.match(result.content[0].text, /终稿形状=被文本化的工具调用/u, `${kind}: 异步文本面也要报终稿形状`);
+    assert.match(result.content[0].text, /contextWindowExceeded=2/u, `${kind}: [diagnostics] 行要带超窗自恢复计数`);
+  }
+
+  // `status.json` 是 /reload 后唯一残留：两个新键落盘回读也不许丢。
+  const disk = JSON.parse(readFileSync(runtime.act({ action: "status", runId: handle.runId }).view.statusPath, "utf8"));
+  assert.deepEqual(disk.finalTextShape, shape, "status.json 必须带着 finalTextShape");
+  assert.equal(disk.diagnostics.compaction.contextWindowExceeded, 2, "status.json 必须带着超窗自恢复计数");
+});
+
+test("feat-261204-05 ①：没检测到 ⇒ 三处可机读面都不出现这个键（也不许被零值口径造成 null）", async () => {
+  const job = gatedJob({ payload: okPayload({ diagnostics: { observerErrors: { count: 0, samples: [] }, compaction: { events: 0 } } }) });
+  const { runtime, registry } = await makeRuntime({ job: job.job });
+  const sessionDir = await tempDir("erix-run-details-261204-absent-");
+  const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
+
+  // 未终局时也不能提前造这个键（#276 R2④ 的零值形状对这类字段不适用）。
+  const running = runtime.registry.get(handle.runId);
+  assert.equal("finalTextShape" in (running.payload ?? {}), false);
+
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "completed", { label: "completed" });
+
+  const result = formatAsyncResult(runtime.act({ action: "result", runId: handle.runId }));
+  assert.equal("finalTextShape" in result.details.view, false,
+    "同步载荷没这个键 ⇒ 异步 view 也不许出现（更不能是 null/false 这种替引擎发明的假事实）");
+  assert.doesNotMatch(result.content[0].text, /终稿形状/u);
+  assert.doesNotMatch(result.content[0].text, /contextWindowExceeded/u, "没发生过就不贴这个噪音");
 });

@@ -553,8 +553,10 @@ export const SYNC_RESULT_FIELDS = Object.freeze(probeSyncResultFields());
  * 终局事实的**逐字段口径表**：只回答「这个字段怎么投（含未终局时的零值形状）」，
  * **不回答「有哪些字段」**（后者由 `SYNC_RESULT_FIELDS` 定）——所以加字段只需要在一处登记口径，
  * 而口径没登记也不会丢数据（走 `projectUnknownField`），只是 `UNPROJECTED_SYNC_FIELDS` 非空报红。
+ * feat-261204-05：这张表 **导出来**，让测试能直接断言「某类字段故意不在表里」
+ * （缺席即事实的那类，见 `ABSENT_MEANS_UNDETECTED_SYNC_FIELDS`），而不是只能靠反向探映射。
  */
-const TERMINAL_FIELD_SHAPES = {
+export const TERMINAL_FIELD_SHAPES = {
   ok: (payload) => payload?.ok ?? null,
   finalText: (payload) => (typeof payload?.finalText === "string" ? payload.finalText : ""),
   rounds: (payload) => payload?.rounds ?? 0,
@@ -587,6 +589,18 @@ export const UNPROJECTED_SYNC_FIELDS = Object.freeze(
 );
 
 /**
+ * feat-261204-05 ①（0.34 #862）：**缺席本身就是事实**的同步字段。
+ *
+ * `finalTextShape` 的契约是「没检测到 ⇒ 整键缺席，引擎绝不写 `false`」。而
+ * `TERMINAL_FIELD_SHAPES` 里的口径全部是「未终局也给个零值」（查询侧不必分两种形状，#276 R2④）——
+ * 这两条对这类字段是矛盾的：替它造一个 `null`/`false` 就是把「没检测」渲染成「检测过」。
+ * 所以这类字段**不进** `TERMINAL_FIELD_SHAPES`，而是由 `projectTerminalFacts` 的「载荷自带的键
+ * 原样透传」那一段接手：同步面有，三处异步面就有；同步面没，三处也都不得出现（#276 同形）。
+ * 下面的显式守门是为了：将来若有人给它们登记了零值口径（或被探进字段表），缺席仍然是缺席。
+ */
+export const ABSENT_MEANS_UNDETECTED_SYNC_FIELDS = Object.freeze(["finalTextShape"]);
+
+/**
  * 同步终局载荷 → 视图的终局事实块：字段集 = `SYNC_RESULT_FIELDS` ∪ 载荷自带的键。
  * 还没终局（没载荷）时字段仍然恒在场（与 #261 的 `finalText: ""` 同口径，查询侧不必分两种形状）。
  */
@@ -602,6 +616,11 @@ function projectTerminalFacts(job) {
   // 真值源比探针多知道的字段（宿主自己注入的 runJob、或装载期没探到的新字段）也不许丢。
   for (const field of Object.keys(payload ?? {})) {
     if (facts[field] === undefined) facts[field] = payload[field];
+  }
+  // feat-261204-05 ①：「缺席 = 没检测到」那一类字段反向守门——载荷里没有就连键删掉，
+  // 绝不留下上面零值口径造出来的 `null`（0.34 #862 的红线：不许替引擎写 false / null 冒充检测过）。
+  for (const field of ABSENT_MEANS_UNDETECTED_SYNC_FIELDS) {
+    if (payload?.[field] === undefined) delete facts[field];
   }
   return facts;
 }
