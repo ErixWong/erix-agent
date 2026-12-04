@@ -6,8 +6,9 @@
 //   1. `createInnerTools({recall:true, readLedgerRows})` 的 definitions **有** recall_read / recall_ask，
 //      `recall:false` 时**没有**（缺账本读口同样不挂：不静默降级成「能看见却跑不了」）；
 //   2. 系统提示词（`buildSystemPrompt`）里出现这两个名字（挂了才出现，没挂不出现）；
-//   3. `buildLoopOptions` 在 recall 开着时 `capabilities.ports.recallProvider === provider`，
-//      关掉时**没有** `capabilities.ports` 键（不接端口 ⇒ recall_ask 恒 unavailable，不降级）；
+//   3. `buildLoopOptions` 的端口接线**看最终工具面**（与挂载同源）：`tools.tools` 同时含 recall_read
+//      与 recall_ask ⇒ `capabilities.ports.recallProvider === provider`；只含其一或都没 ⇒ **没有** `ports`
+//      键（不接端口 ⇒ recall_ask 恒 unavailable，不降级）；`recall` 开关只决定挂不挂，不再决定接不接。
 //   4. `readLedgerRows` 真转发到 `store.load(runId)`（假 store 断言被调用、参数是本次 runId）。
 
 import assert from "node:assert/strict";
@@ -117,10 +118,9 @@ test("buildSystemPrompt：挂了 recall ⇒ 清单里出现 recall_read / recall
 // 判据 3：回忆端口的开关（不接 ⇒ recall_ask 恒 unavailable，所以必须与挂载同源）
 // -------------------------------------------------------------------------
 
-test("buildLoopOptions：recall 开着 ⇒ capabilities.ports.recallProvider === provider；关掉 ⇒ 没有 ports 键", () => {
+test("buildLoopOptions：端口接线看最终工具面（与挂载同源），不看 recall 开关", () => {
   const provider = { chat: async () => ({ content: [], stopReason: "end_turn" }) };
-  const assembly = { tools: [{ name: "exec" }], executeTool: async () => "ok" };
-  const optionsFor = (extra = {}) => core.buildLoopOptions({
+  const optionsFor = (assembly, extra = {}) => core.buildLoopOptions({
     params: { task: "t", cwd: "/w", maxRounds: 8, timeoutMs: 1_000 },
     slot: fakeSlot().slot,
     provider,
@@ -131,18 +131,30 @@ test("buildLoopOptions：recall 开着 ⇒ capabilities.ports.recallProvider ===
     system: "SYS",
     ...extra,
   });
+  const withTools = (names) => ({ tools: names.map((name) => ({ name })), executeTool: async () => "ok" });
 
-  const on = optionsFor({ recall: true });
-  assert.equal(on.capabilities.ports.recallProvider, provider, "端口就是主 provider（本单不引入第二个模型）");
-  assert.deepEqual(Object.keys(on.capabilities.ports), ["recallProvider"], "只开这一格端口");
+  // 格 A（新增）：装配面同时挂了 recall_read + recall_ask ⇒ 接端口，端口就是主 provider。
+  const both = optionsFor(withTools(["exec", "recall_read", "recall_ask"]));
+  assert.equal(both.capabilities.ports.recallProvider, provider, "工具面真挂了 recall ⇒ 端口就是主 provider");
+  assert.deepEqual(Object.keys(both.capabilities.ports), ["recallProvider"], "只开这一格端口");
 
-  const off = optionsFor({ recall: false });
-  assert.equal(Object.hasOwn(off.capabilities ?? {}, "ports"), false, "关掉 ⇒ 连 capabilities.ports 键都没有");
-  assert.equal(Object.hasOwn(off, "capabilities"), false, "本例没有别的钩子 ⇒ 连容器都不该有");
+  // 格 B（新增）：装配面只有 recall_read（半个回忆面）⇒ 不接端口（两个都在才算挂上）。
+  const onlyRead = optionsFor(withTools(["recall_read"]));
+  assert.equal(Object.hasOwn(onlyRead.capabilities ?? {}, "ports"), false, "只有 recall_read ⇒ 两个都在才算挂上，不接端口");
 
-  // 零回归锚：老调用方（不传 recall）拿到的 options 逐字不变，不凭空多一个 `ports` 键。
-  const legacy = optionsFor();
-  assert.equal(Object.hasOwn(legacy, "capabilities"), false, "不传这个字段的调用方 ⇒ options 一个字节都不许多");
+  // 格 C（改掉钉坏组合的旧断言）：装配面根本没有 recall 工具（旧 {tools:[exec]} 面）⇒ 没有 ports 键，
+  //   即便 recall:true 也不接 —— 这正是「工具没挂 ⇒ 端口不该白接」。
+  const execOnly = optionsFor(withTools(["exec"]), { recall: true });
+  assert.equal(Object.hasOwn(execOnly.capabilities ?? {}, "ports"), false, "工具面没挂 recall ⇒ 即便 recall:true 也不接端口");
+  assert.equal(Object.hasOwn(execOnly, "capabilities"), false, "本例没别的钩子 ⇒ 连容器都不该有");
+
+  // 格 D（本单要避免的坏组合）：装配面含 recall 工具但 recall:false ⇒ 端口照样接（判据看工具面）。
+  const mountedButRecallFalse = optionsFor(withTools(["recall_read", "recall_ask"]), { recall: false });
+  assert.equal(mountedButRecallFalse.capabilities.ports.recallProvider, provider, "工具挂了却不接端口才是 unavailable；现在端口看工具面，recall:false 仍接");
+
+  // 零回归锚：老调用方（不传 recall、装配面没 recall 工具）⇒ options 逐字不变，不凭空多一个 `ports` 键。
+  const legacy = optionsFor(withTools(["exec"]));
+  assert.equal(Object.hasOwn(legacy, "capabilities"), false, "不传这个字段且面里没 recall ⇒ options 一个字节都不许多");
 });
 
 // -------------------------------------------------------------------------

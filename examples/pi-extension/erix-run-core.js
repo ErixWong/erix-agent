@@ -1624,6 +1624,11 @@ export function formatLoopEvent(event) {
  *   //   判据本体由 `bin/final-guard.js` 的 `createDeliverableChecks()` 给（不在这里手抄第二份口径）。
  *   //   不传 ⇒ options 上连这个键都没有（引擎「未声明 ⇒ 逐字不变」的回归锚靠的就是这个形状）。
  *   deliverables?: {name:string, check:Function}[],
+ *   // 0.35.0：回忆工具挂载开关（`runErixRun` 传 `params.recall !== false` 这个真布尔下来）。
+ *   //   注意：`capabilities.ports.recallProvider` 的接线**不再读这个字段**，而是看最终工具面
+ *   //   （`tools.tools`）上是否真挂了 recall 工具（与 createInnerTools 挂载同源）；保留入参
+ *   //   只为与调用点对称。挂载与否的语义本体在 createInnerTools。
+ *   recall?: boolean,
  * }} input
  * @returns {object} runToolLoop 的 options 对象（`config` / `capabilities` 两个容器 + 端口对象）
  */
@@ -1632,7 +1637,8 @@ export function buildLoopOptions(input) {
     params, slot, provider, tools, store, signal, runId,
     system, onEvent, onObserverError, onPersistenceError, onJudge, diagnostics,
     reflection, finalGuard, deliverables, nextUserTurn,
-    // 0.35.0：回忆工具挂载开关（由 `runErixRun` 传 `params.recall !== false` 这个真布尔下来）。
+    // 0.35.0：回忆开关由 `runErixRun` 传 `params.recall !== false` 这个真布尔下来；本函数不读它
+    // 接线（端口改看最终工具面、与挂载同源，见下方 capabilities 组装），保留解构仅为与调用点对称。
     recall,
   } = input;
 
@@ -1722,13 +1728,18 @@ export function buildLoopOptions(input) {
   if (Object.keys(hooks).length > 0) capabilities.hooks = hooks;
   // 回忆端口（0.35.0）：`recall_ask` 从 `request.context.recallProvider` 读端口（引擎把
   // `capabilities.ports` 展进工具上下文）。**不接端口 ⇒ recall_ask 恒返回 status:"unavailable"，
-  // 不降级**，所以「挂了工具却没接端口」必须避免：挂载条件在 createInnerTools，这里的开关与它同源。
+  // 不降级**，所以「挂了工具却没接端口」必须避免。判据与挂载**同源**：直接看最终工具面
+  // （入参 `tools`）上是否真的挂了两个 recall 工具，而**不是**看 `recall === true` —— 后者是
+  // createInnerTools 决定「要不要挂」的开关，自定义装配可返回含 recall 工具的面却传 `recall:false`
+  // （工具挂了、端口没接 ⇒ recall_ask 恒 unavailable），反之亦可，两个不同源的判据必坏其一。
+  // 两个工具都在才算挂上：装配面只有其中一个时不接端口（半个回忆面跑不了 recall_ask）。
   // 端口接受「对象且带 chat 方法」或「函数」⇒ 直接给主 `provider`（本单不引入第二个模型、
   // 不新增配置面）。
-  // 为什么是 `recall === true` 而不是 `!== false`：既有零回归锚「没回调 ⇒ 连 capabilities 容器
-  // 都没有」钉的是「不传这个字段的调用方 ⇒ options 逐字不变」，`!== false` 会让老调用方凭空多
-  // 一个 `ports` 键；而 `runErixRun` 的调用点**总是**传真布尔下来 ⇒ 生产路径默认仍接。
-  if (recall === true) capabilities.ports = { recallProvider: provider };
+  // 零回归：工具面上没有 recall 工具时**不出现 `ports` 键**（老调用方 options 逐字不变，
+  // 既有零回归锚「没回调 ⇒ 连 capabilities 容器都没有」照旧成立）。
+  const mountedToolNames = new Set((tools?.tools ?? []).map((t) => t?.name).filter((n) => typeof n === "string"));
+  const recallMounted = mountedToolNames.has("recall_read") && mountedToolNames.has("recall_ask");
+  if (recallMounted) capabilities.ports = { recallProvider: provider };
   // #391 R5 / #498 S4b：交付物判据的规位是能力面（每一条都带函数 `check`）；默认关时连这一组都没有。
   if (deliverables !== undefined) capabilities.checks = { deliverables };
 
