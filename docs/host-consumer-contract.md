@@ -3420,6 +3420,13 @@ ledger row `cancelled` so the assembly side skips it while the ledger keeps the 
    only one is forbidden. The built-in store needs nothing here: `load()` folds the
    marker, `loadRawRows()` shows the raw `kind: "cancel"` marker row as-is, and both
    are correct because the engine's consumers fold the raw rows before use.
+   **Consumers of `loadRawRows()` project the marks themselves with `projectCancelledRows`,
+   which the package root exports** (issue #1073) — it drops the `kind: "cancel"` marker
+   rows and puts `cancelled: true` on the rows they name, and returns the input array
+   *by the same reference* when no marker is present. A host that only held
+   `CANCEL_ROW_KIND` could recognise the marker but not project it away, which is what
+   this export closes; re-implementing the marker semantics host-side is a second
+   definition of the rule and is discouraged.
 6. **Only set it when the run never started.** A run that started and *then* was
    cancelled is the mid-run abandonment contract, not this retract semantics; do not
    mark those rows `cancelled`.

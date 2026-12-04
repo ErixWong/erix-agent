@@ -206,4 +206,28 @@ export function engineApiContract(label, getEntry) {
     assert.ok(!("maxOutputTokens" in bare), "槽位没给预算元数据就不该凭空造一个");
     assert.throws(() => entry.createProviderForSlot(null), TypeError);
   });
+
+  // issue #1073：契约第 5 条要求**读原始行（`loadRawRows`）的消费者自己投影撤回标记**。
+  // 在此之前包根只给了 `CANCEL_ROW_KIND`：宿主认得出标记行、却投影不出该滤掉的行。
+  // 这一格钉住「投影函数本身在包面上」以及它的两条对外口径。
+  test(`${label}: 包入口导出 projectCancelledRows（function），读原始行的宿主能自行投影撤回标记（issue #1073）`, async () => {
+    const entry = await getEntry();
+    assert.equal(typeof entry.projectCancelledRows, "function",
+      "契约第 5 条要宿主自己投影：投影函数必须在包根可达（#1073）");
+    const target = { kind: "message", seq: 1, dedupKey: "k:input:m1", messages: [{ role: "user" }] };
+    const plain = { kind: "message", seq: 2, dedupKey: "k:output:m1", messages: [{ role: "assistant" }] };
+    const marker = { kind: "cancel", targetKey: "k:input:m1" };
+    const projected = entry.projectCancelledRows([target, marker, plain]);
+    assert.ok(!projected.some((row) => row.kind === "cancel"), "标记行不该出现在投影结果里");
+    assert.deepEqual(
+      projected.map((row) => [row.dedupKey, row.cancelled === true]),
+      [["k:input:m1", true], ["k:output:m1", false]],
+      "被点名的行带 cancelled:true，没被点名的行不该凭空长出一个 cancelled",
+    );
+    assert.ok(!("cancelled" in plain), "没被点名的行不能有 cancelled 键");
+    // 无标记 ⇒ 同一引用（老账本零改写）。钉住它，免得以后有人改成无条件拷贝。
+    const untouched = [{ kind: "message", seq: 1, dedupKey: "k:input:m9", messages: [] }];
+    assert.equal(entry.projectCancelledRows(untouched), untouched,
+      "无 cancel 标记时必须返回入参同一引用");
+  });
 }
