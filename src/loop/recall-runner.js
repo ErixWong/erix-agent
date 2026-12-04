@@ -1190,7 +1190,8 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
       if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
 
       const { blocks, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
-        // scanOnly 在上面的入口处已整体分派给 runRecallExhaustive，走到这里恒为 false。
+        // scanOnly 在上面的入口处已整体分派给 runRecallExhaustive，**本函数其后不再读它**；
+        // 不写成「恒为 false」：knobs 是调用方的对象引用，等待期间被改写时那句话就不成立了。
         system: RECALL_SUBAGENT_SYSTEM_PROMPT,
         messages: [{ role: "user", content: [{ type: "text", text: buildTurnPrompt() }] }],
         tools: RECALL_SUBAGENT_TOOLS,
