@@ -3,6 +3,8 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-04
+
 ### Added
 - **A summarizer timeout now hands the host the budget facts instead of a sentence (issue #1074,**
   task 261204-06). The built-in summarizer stamps the timeout **actually in force** for that call
