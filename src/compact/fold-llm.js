@@ -876,9 +876,11 @@ function summarizerFailure(error, facts = {}) {
       ...(facts.attempts > 1 ? { attempts: facts.attempts } : {}),
       ...(facts.budgetExhausted === true ? { budgetExhausted: true } : {}),
       // issue #1074：预算事实，同样「有值才加键」。前两个是**整折**一侧（只要整折有死线就有，
-      // `spentMs` 从死线建立算到失败，含超窗重试花掉的时间）；后三个是**单发**一侧，只有内置
-      // 摘要器戳得到（宿主自带 summarizer 不戳 ⇒ 三键缺席）。`timeoutMs` 是生效值，
-      // `perCallTimeoutMs` 是调用方传下去的值，两者可以不相等——别把后者当生效值。
+      // `spentMs` 从死线建立算到失败，含超窗重试花掉的时间）；后三个是**单发**一侧，但**不是同一种
+      // 事实**：`timeoutMs` / `instanceTimeoutMs` 只有内置摘要器戳得到（宿主自带 summarizer 不戳 ⇒
+      // 这两个键缺席），`perCallTimeoutMs` 则由调用方一直记着（戳不到时用 `perCallFallback`），
+      // 所以它几乎总在——`timeoutMs` 是生效值，`perCallTimeoutMs` 只是发下去的值，两者可以不相等，
+      // 别把后者当生效值。
       ...(Number.isFinite(facts.budgetMs) ? { budgetMs: facts.budgetMs } : {}),
       ...(Number.isFinite(facts.spentMs) ? { spentMs: facts.spentMs } : {}),
       ...(Number.isFinite(facts.timeoutMs) ? { timeoutMs: facts.timeoutMs } : {}),
