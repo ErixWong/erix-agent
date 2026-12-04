@@ -778,7 +778,7 @@ export function createBuiltinRecallTools(options = {}) {
  * @param {any[]} rows 账本行（store.load(runId) 的输出）
  * @param {number} fromRound 区间下界（含）
  * @param {number} toRound 区间上界（含）
- * @returns {Array<{round_no:number, msg_seq:number, text:string}>}
+ * @returns {Array<{round_no:number, row_key:string, msg_seq:number, text:string}>}
  */
 export function collectRoundMessagesInRange(rows, fromRound, toRound) {
   const safeRows = Array.isArray(rows) ? rows : [];
@@ -791,7 +791,7 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
     }
   }
   rounds.sort((a, b) => a - b);
-  /** @type {Array<{round_no:number, msg_seq:number, text:string}>} */
+  /** @type {Array<{round_no:number, row_key:string, msg_seq:number, text:string}>} */
   const out = [];
   for (const round of rounds) {
     const numbered = safeRows

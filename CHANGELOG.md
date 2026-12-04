@@ -3,6 +3,8 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-04
+
 ### Breaking
 - **`createFileTools` no longer accepts `allowRead` / `allowWrite` (issue #1051).** These two
   predicates could not install a path boundary (`exec` bypasses the library; `path.resolve` does

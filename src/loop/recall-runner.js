@@ -274,7 +274,7 @@ function truncationNoticeOf(dropped) {
  * @param {string} question
  * @param {any[]} folds
  * @param {{ contextWindowTokens?: number }} [opts]
- * @returns {{ text: string, notice: string, lines: Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>, dropped: Array<{ round_no: number, row_key: string, msg_seq: number, body: string }> }}
+ * @returns {{ text: string, notice: string, lines: Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>, dropped: Array<{ round_no: number, row_key: string, msg_seq: number, body: string }>, overBudget?: { contextWindowTokens: number, requiredTokens: number } }}
  */
 export function buildRecallRequest(question, folds, opts) {
   /**
@@ -577,7 +577,7 @@ export function parseRecallDecision(rawText) {
  *   timeoutMs?: number,
  *   contextWindowTokens?: number,
  * }} deps
- * @param {{ question: string, folds: any[] }} input
+ * @param {{ question: string, folds: any[], protocol?: string }} input
  * @returns {Promise<any>}
  */
 export async function recallOnce(deps, { question, folds, protocol = "pointers" }) {
@@ -638,8 +638,8 @@ export async function recallOnce(deps, { question, folds, protocol = "pointers" 
  *
  * @param {any} evaluator recallProvider 端口（函数或带 `.chat` 的对象）
  * @param {any} deps 含 `signal` / `addUsage` / `awaitWithAbort` / `timeoutMs`
- * @param {{ system: string, text: string }} built 已组装好的 system 提示与 user 正文
- * @returns {Promise<{ response: any, raw: string, usage: { input_tokens?: number, output_tokens?: number } | undefined, effectiveTimeoutMs: number | undefined }>}
+ * @param {{ system: string, text?: string, messages?: any[], tools?: any[] }} built 已组装好的 system 提示与 user 正文
+ * @returns {Promise<{ response: any, raw: string, blocks: any[], usage: { input_tokens?: number, output_tokens?: number } | undefined, effectiveTimeoutMs: number | undefined }>}
  */
 async function runRecallProviderCall(evaluator, deps, { system, text, messages, tools }) {
   const { signal, addUsage, awaitWithAbort, timeoutMs } = deps;
@@ -1063,7 +1063,7 @@ const SUB_NEXT_STEP = {
  *
  * 返回一个结果对象（由 recall-ask 组装成信封 JSON）；**正文不回主上下文**（只回 answer + refs + 计数）。
  * @param {{ recallProviderPort: any, signal?: any, addUsage: Function, awaitWithAbort: Function, timeoutMs?: number }} deps
- * @param {{ question: string, folds: any[], knobs: { maxToolCalls: number, budgetTokens: number, sliceTokens: number } }} input
+ * @param {{ question: string, folds: any[], knobs: { maxToolCalls: number, budgetTokens: number, sliceTokens: number, scanOnly?: boolean } }} input
  * @returns {Promise<any>}
  */
 export async function runRecallSubagent(deps, { question, folds, knobs }) {
@@ -1127,7 +1127,7 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
    * 口径：grep 只展示命中片段 ⇒ **片段级**覆盖；slice 逐行渲染整行 ⇒ **整行**覆盖
    * （被 `sliceTokens` 夹断时只算已展示前缀，见 `sliceFolds.shown`）。
    */
-  /** @type {Map<string, Array<[number, number]>}} */
+  /** @type {Map<string, Array<[number, number]>>} */
   const readSpans = new Map();
   const spanKey = (/** @type {any} */ roundNo, /** @type {any} */ rowKey, /** @type {any} */ msgSeq) =>
     `${roundNo}:${rowKey}:${msgSeq}`;
@@ -1190,9 +1190,11 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
       if (usage.sumIn >= knobs.budgetTokens) return insufficient("budget_exhausted");
 
       const { blocks, usage: callUsage } = await runRecallProviderCall(evaluator, deps, {
-        system: knobs?.scanOnly === true ? RECALL_SCAN_SYSTEM_PROMPT : RECALL_SUBAGENT_SYSTEM_PROMPT,
+        // scanOnly 在上面的入口处已整体分派给 runRecallExhaustive，**本函数其后不再读它**；
+        // 不写成「恒为 false」：knobs 是调用方的对象引用，等待期间被改写时那句话就不成立了。
+        system: RECALL_SUBAGENT_SYSTEM_PROMPT,
         messages: [{ role: "user", content: [{ type: "text", text: buildTurnPrompt() }] }],
-        tools: knobs?.scanOnly === true ? RECALL_SCAN_TOOLS : RECALL_SUBAGENT_TOOLS,
+        tools: RECALL_SUBAGENT_TOOLS,
       });
       accUsage(callUsage);
       const uses = blocks.filter((/** @type {any} */ b) => b && b.type === "tool_use");
@@ -1256,8 +1258,8 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           continue;
         }
         if (use.name === "slice") {
-          // scanOnly 实验模式没有 grep 工具 ⇒ 该前置不适用（否则永远读不到原文）。
-          if (grepCalls === 0 && knobs?.scanOnly !== true) {
+          // scanOnly 实验模式没有 grep 工具 ⇒ 该前置不适用；但 scanOnly 已在入口分派走，这里不适用分支。
+          if (grepCalls === 0) {
             // 兜底工具的主路前置：还没 grep 过 ⇒ 软提示，不执行、不计数、不占额度。
             resultBlocks.push(subToolResultBlock(id, "[slice 被引擎挡回：先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读]"));
             continue;

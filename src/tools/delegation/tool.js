@@ -193,7 +193,7 @@ function requireChildRunId(input) {
  *   的，就不许把它写成 `interrupted`（真机缺陷：进程 A 派发后台子，进程 B 只调一次 `status` 就把 A 的
  *   记录改写成了 `interrupted`）。代价写在明面上：**不接这个谓词就拿不到陈旧清理**——这是刻意的取舍，
  *   宁可留脏记录，也不许谎报别人家的活子是死的。
- * @returns {{ definition: object, execute: (input: object, context: object) => Promise<object> }}
+ * @returns {{ definitions: object[], executeTool: (name: string, input: object, context: object) => Promise<any> }}
  */
 export function createDelegateTool(options) {
   if (options === null || typeof options !== "object" || Array.isArray(options)) {
