@@ -533,6 +533,9 @@ function probeSyncResultFields() {
     metadataEvents: [],
     ledgerErrors: [],
     persistenceErrors: [],
+    // feat-261204-05 ②（0.34 #881）：探针输入跟着 core 的真实入参走（`buildDiagnostics` 对新键有
+    // 默认值，功向上可不加，但探针一旦与真调用方入参漂开，野出的字段表就只会在测试里报红）。
+    deliverableBlindEvents: [],
     context: {},
   };
   /** @type {Set<string>} */
@@ -553,8 +556,10 @@ export const SYNC_RESULT_FIELDS = Object.freeze(probeSyncResultFields());
  * 终局事实的**逐字段口径表**：只回答「这个字段怎么投（含未终局时的零值形状）」，
  * **不回答「有哪些字段」**（后者由 `SYNC_RESULT_FIELDS` 定）——所以加字段只需要在一处登记口径，
  * 而口径没登记也不会丢数据（走 `projectUnknownField`），只是 `UNPROJECTED_SYNC_FIELDS` 非空报红。
+ * feat-261204-05：这张表 **导出来**，让测试能直接断言「某类字段故意不在表里」
+ * （缺席即事实的那类，见 `ABSENT_MEANS_UNDETECTED_SYNC_FIELDS`），而不是只能靠反向探映射。
  */
-const TERMINAL_FIELD_SHAPES = {
+export const TERMINAL_FIELD_SHAPES = {
   ok: (payload) => payload?.ok ?? null,
   finalText: (payload) => (typeof payload?.finalText === "string" ? payload.finalText : ""),
   rounds: (payload) => payload?.rounds ?? 0,
@@ -576,6 +581,13 @@ const TERMINAL_FIELD_SHAPES = {
   maxExtensions: (payload) => payload?.maxExtensions ?? 0,
   resumable: (payload) => payload?.resumable === true,
   // #276 的主角。#266 的 `notesLifecycle` 就在它下面，所以三处下游（status/result/status.json）一起活。
+  // feat-261204-05 ②③（0.34 #881）同一受益方：`diagnostics.deliverableBlind` 与合成一份后的
+  // `diagnostics.persistenceErrors`（引擎那份原样 + 只补引擎没有的本层 channel 记录，见
+  // `mergePersistenceBills`）都在
+  // `diagnostics` **整块**里 ⇒ 不新增顶层同步字段，`UNPROJECTED_SYNC_FIELDS` 仍靠这条口径恒为空；
+  // 异步面也不自己重算（投影只读 `payload.diagnostics`，两边同一份账）。
+  // feat-261204-05 ⑤（0.36 #1074）同一受益方：`diagnostics.engineFailure`（引擎失败预算账）也住在
+  // `diagnostics` 整块里 ⇒ 同样不新增顶层字段，`UNPROJECTED_SYNC_FIELDS` 仍恒为空。
   diagnostics: (payload) => payload?.diagnostics ?? null,
   error: (payload, job) => payload?.error
     ?? (job?.cancelReason === undefined ? undefined : { name: "AbortError", message: job.cancelReason }),
@@ -585,6 +597,18 @@ const TERMINAL_FIELD_SHAPES = {
 export const UNPROJECTED_SYNC_FIELDS = Object.freeze(
   SYNC_RESULT_FIELDS.filter((field) => TERMINAL_FIELD_SHAPES[field] === undefined),
 );
+
+/**
+ * feat-261204-05 ①（0.34 #862）：**缺席本身就是事实**的同步字段。
+ *
+ * `finalTextShape` 的契约是「没检测到 ⇒ 整键缺席，引擎绝不写 `false`」。而
+ * `TERMINAL_FIELD_SHAPES` 里的口径全部是「未终局也给个零值」（查询侧不必分两种形状，#276 R2④）——
+ * 这两条对这类字段是矛盾的：替它造一个 `null`/`false` 就是把「没检测」渲染成「检测过」。
+ * 所以这类字段**不进** `TERMINAL_FIELD_SHAPES`，而是由 `projectTerminalFacts` 的「载荷自带的键
+ * 原样透传」那一段接手：同步面有，三处异步面就有；同步面没，三处也都不得出现（#276 同形）。
+ * 下面的显式守门是为了：将来若有人给它们登记了零值口径（或被探进字段表），缺席仍然是缺席。
+ */
+export const ABSENT_MEANS_UNDETECTED_SYNC_FIELDS = Object.freeze(["finalTextShape"]);
 
 /**
  * 同步终局载荷 → 视图的终局事实块：字段集 = `SYNC_RESULT_FIELDS` ∪ 载荷自带的键。
@@ -602,6 +626,11 @@ function projectTerminalFacts(job) {
   // 真值源比探针多知道的字段（宿主自己注入的 runJob、或装载期没探到的新字段）也不许丢。
   for (const field of Object.keys(payload ?? {})) {
     if (facts[field] === undefined) facts[field] = payload[field];
+  }
+  // feat-261204-05 ①：「缺席 = 没检测到」那一类字段反向守门——载荷里没有就连键删掉，
+  // 绝不留下上面零值口径造出来的 `null`（0.34 #862 的红线：不许替引擎写 false / null 冒充检测过）。
+  for (const field of ABSENT_MEANS_UNDETECTED_SYNC_FIELDS) {
+    if (payload?.[field] === undefined) delete facts[field];
   }
   return facts;
 }

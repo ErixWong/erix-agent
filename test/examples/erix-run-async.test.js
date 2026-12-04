@@ -1439,6 +1439,71 @@ test("#276 R2⑤：刻意只给子集的两个视图要钉死，并在 README �
 });
 
 // ---------------------------------------------------------------------------
+// feat-261204-05 ①④：新增终局事实的**异步面同形**（#276 那条性质对新字段同样成立）。
+//
+// 两类字段要分开钉：
+//   - `finalTextShape`（0.34 #862）：**缺席 = 没检测到**，零值口径对它不适用——载荷里有就三处同形，
+//     没有就三处都不得出现（也不能被 `TERMINAL_FIELD_SHAPES` 造成 `null`）。
+//   - `diagnostics.compaction.contextWindowExceeded`（0.35 #930）：在 `diagnostics` 整块里，
+//     靠整块透传跟进三处，并在异步文本面的 `[diagnostics]` 行里报出来（与同步面同形）。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ①：finalTextShape 在载荷里 ⇒ 三处异步面同形；不在 ⇒ 三处都不出现（也不许造 null）", async () => {
+  const shape = { textualizedToolCall: true, marker: "<invoke name=\"edit\">" };
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    model: "slot-model",
+    // 0.35 #930：超窗自恢复计数（跟着 diagnostics 整块走）。
+    compaction: { events: 2, compactedRounds: 0, foldedRounds: 0, contextWindowExceeded: 3 },
+  };
+
+  const withShape = await settledRun({
+    payload: { ...P_OK, diagnostics, finalTextShape: shape },
+    prefix: "erix-run-261204-shape",
+  });
+  const presentPlaces = {
+    "action:result": withShape.runtime.act({ action: "result", runId: withShape.runId }).view,
+    "action:status": withShape.runtime.act({ action: "status", runId: withShape.runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir: withShape.sessionDir, runId: withShape.runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(presentPlaces)) {
+    assert.deepEqual(view.finalTextShape, shape, `${label}: 同步面有的键，异步面必须同形带上`);
+    assert.equal(view.diagnostics.compaction.contextWindowExceeded, 3, `${label}: 超窗自恢复计数不许丢`);
+  }
+  assert.deepEqual(
+    missingSyncFields({ ...P_OK, diagnostics, finalTextShape: shape }, presentPlaces["action:result"]),
+    [],
+    "带 finalTextShape 的同步载荷对异步面仍是「一个键都不缺」",
+  );
+  // 异步文本面也要报（与同步面 `formatPayloadForModel` 同形）：终稿形状一句 + `[diagnostics]` 行里的计数。
+  const shapeText = textOf(formatAsyncResult(withShape.runtime.act({ action: "result", runId: withShape.runId })));
+  assert.match(shapeText, /终稿形状=被文本化的工具调用/u);
+  assert.match(shapeText, /contextWindowExceeded=3/u);
+
+  const withoutShape = await settledRun({
+    payload: { ...P_OK, diagnostics: { observerErrors: { count: 0, samples: [] }, compaction: { events: 0 } } },
+    prefix: "erix-run-261204-noshape",
+  });
+  const absentPlaces = {
+    "action:result": withoutShape.runtime.act({ action: "result", runId: withoutShape.runId }).view,
+    "action:status": withoutShape.runtime.act({ action: "status", runId: withoutShape.runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir: withoutShape.sessionDir, runId: withoutShape.runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(absentPlaces)) {
+    assert.equal("finalTextShape" in view, false, `${label}: 没检测到就不许出现这个键`);
+    assert.doesNotMatch(JSON.stringify(view), /"finalTextShape":(null|false)/u, `${label}: 也不许造 null/false`);
+  }
+
+  // 字段表自身的口径：这类「缺席即事实」的字段不进零值口径表，所以不会被探进字段表，
+  // 也不会让 UNPROJECTED_SYNC_FIELDS 报红。
+  assert.deepEqual([...jobsApi.ABSENT_MEANS_UNDETECTED_SYNC_FIELDS], ["finalTextShape"]);
+  assert.equal(jobsApi.TERMINAL_FIELD_SHAPES.finalTextShape, undefined,
+    "不进 TERMINAL_FIELD_SHAPES：那里的口径全是「未终局也给个零值」，对这类字段是假事实");
+  assert.equal(jobsApi.SYNC_RESULT_FIELDS.includes("finalTextShape"), false);
+  assert.deepEqual([...jobsApi.UNPROJECTED_SYNC_FIELDS], []);
+});
+
+// ---------------------------------------------------------------------------
 // issue #654：异步完成唤醒的「投递可观测性」与「按会话隔离投递句柄」。
 //
 // 现场：pi-web 在**一个 Node 进程里跑 N 个会话**，扩展 factory 对每个会话各调一次（pi 的
@@ -2724,4 +2789,104 @@ test("#875 接线3：session_shutdown 不分 reason 一律放 lease —— reloa
     sessionHandles.delete(sessionC);
     sessionHandles.delete(sessionD);
   }
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ②③（引擎 0.34 issue #881）：`diagnostics.deliverableBlind` 与**合成一份**后的
+// `diagnostics.persistenceErrors` 的异步面同形。两份事实都住在 `diagnostics` 整块里 ⇒
+// 不新增顶层同步字段，`UNPROJECTED_SYNC_FIELDS` 对新字段仍然恒空（#276 那条性质继续成立）。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ②③：deliverableBlind 与合并后的持久化账单在三处异步面同形，且不新增顶层字段", async () => {
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    model: "slot-model",
+    deliverableBlind: {
+      count: 1, observed: true, source: "onEvent:deliverable_blind",
+      execWriteCount: 2, execWriteUnresolvedCount: 1,
+    },
+    persistenceErrors: {
+      count: 3,
+      samples: [
+        { channel: "unpersisted", message: "disk full", kind: "transcript", port: "store", operation: "append", repeat: 3 },
+        { channel: "judgeLog", message: "judge.log down" },
+        { channel: "onPersistenceError", message: "store threw" },
+      ],
+    },
+  };
+  const { runtime, runId, sessionDir } = await settledRun({
+    payload: { ...P_OK, diagnostics },
+    prefix: "erix-run-261204-blind",
+  });
+  const places = {
+    "action:result": runtime.act({ action: "result", runId }).view,
+    "action:status": runtime.act({ action: "status", runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir, runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(places)) {
+    assert.deepEqual(view.diagnostics.deliverableBlind, diagnostics.deliverableBlind,
+      `${label}: 判据判盲账必须整块同形（含 execWriteCount / execWriteUnresolvedCount）`);
+    assert.deepEqual(view.diagnostics.persistenceErrors, diagnostics.persistenceErrors,
+      `${label}: 合并后的账单不许在投影时被拆开或丢条目`);
+    assert.deepEqual(view.diagnostics.persistenceErrors.samples.map((sample) => sample.channel),
+      ["unpersisted", "judgeLog", "onPersistenceError"],
+      `${label}: 本层两条 channel 记录在异步面同样一条不少`);
+    assert.deepEqual(view.diagnostics.persistenceErrors.samples[0].repeat, 3, `${label}: repeat 是「发生几次」的账，不许丢`);
+  }
+  assert.deepEqual(missingSyncFields({ ...P_OK, diagnostics }, places["action:result"]), [],
+    "两份事实都在 diagnostics 里 ⇒ 同步载荷对异步面仍然一个键也不缺");
+
+  const text = textOf(formatAsyncResult(runtime.act({ action: "result", runId })));
+  assert.match(text, /deliverableBlind=1/u, "异步 [diagnostics] 行要与同步面同形");
+  assert.match(text, /execWriteCount=2\/execWriteUnresolvedCount=1/u, "异步文本面也要带那两个计数");
+  assert.match(text, /交付物判据这次判不了/u);
+  assert.match(text, /persistenceErrors=3/u);
+
+  // 字段表口径：没新增顶层字段 ⇒ #276 的「未投影字段恒空」看守对新事实同样成立。
+  assert.deepEqual([...jobsApi.UNPROJECTED_SYNC_FIELDS], [], "M2 之后未投影字段仍须恒空");
+  assert.equal(jobsApi.SYNC_RESULT_FIELDS.includes("deliverableBlind"), false,
+    "deliverableBlind 住在 diagnostics 里，不是顶层同步字段");
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ⑤（0.36 #1074）：`diagnostics.engineFailure`（引擎失败预算账）走 `diagnostics`
+// **整块投影**进三处异步面，**不新增顶层同步字段** ⇒ #276 的「未投影字段恒空」看守继续成立。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ⑤：engineFailure 在三处异步面同形，不新增顶层字段（#276 字段表恒空）", async () => {
+  const engineFailure = {
+    code: "summarizer_timeout", kind: "timeout", budgetMs: 30_000, spentMs: 29_811,
+    timeoutMs: 12_411, perCallTimeoutMs: 12_411, attempts: 2,
+  };
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    model: "slot-model",
+    engineFailure,
+  };
+  const { runtime, runId, sessionDir } = await settledRun({
+    payload: { ...P_OK, ok: false, termination: { reason: "failed", detail: "summarizer failed", errorCode: "summarizer_failed" }, diagnostics },
+    prefix: "erix-run-261204-enginefailure",
+    outcome: "failed",
+  });
+  const places = {
+    "action:result": runtime.act({ action: "result", runId }).view,
+    "action:status": runtime.act({ action: "status", runId }).view,
+    "status.json": JSON.parse(readFileSync(statusFilePath({ sessionDir, runId }), "utf8")),
+  };
+  for (const [label, view] of Object.entries(places)) {
+    assert.deepEqual(view.diagnostics.engineFailure, engineFailure,
+      `${label}: engineFailure 必须整块同形（逐键，缺席键不出现）`);
+    assert.equal("timeoutMs" in view.diagnostics.engineFailure, true);
+  }
+  assert.deepEqual(missingSyncFields({ ...P_OK, ok: false, termination: { reason: "failed" }, diagnostics }, places["action:result"]), [],
+    "engineFailure 住在 diagnostics 里 ⇒ 同步载荷对异步面仍然一个键也不缺");
+
+  const text = textOf(formatAsyncResult(runtime.act({ action: "result", runId })));
+  assert.match(text, /↳ 引擎失败事实：code=summarizer_timeout kind=timeout budgetMs=30000 spentMs=29811 timeoutMs=12411 perCallTimeoutMs=12411 attempts=2/u,
+    `异步文本面要与同步面逐字同形，实测：${text}`);
+
+  // 字段表口径：没新增顶层字段 ⇒ 「未投影字段恒空」对新事实继续成立；engineFailure 不是顶层同步字段。
+  assert.deepEqual([...jobsApi.UNPROJECTED_SYNC_FIELDS], [], "engineFailure 之后未投影字段仍须恒空");
+  assert.equal(jobsApi.SYNC_RESULT_FIELDS.includes("engineFailure"), false,
+    "engineFailure 住在 diagnostics 里，不是顶层同步字段");
 });

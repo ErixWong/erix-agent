@@ -19,6 +19,7 @@
 // 全部离线：内层 run 走注入的 `runJob`，`cwd` / `home` / `sessionDir` 一律临时目录。
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
@@ -32,7 +33,15 @@ import {
   formatCrashResult,
   formatSyncResult,
 } from "../../examples/pi-extension/erix-run-format.js";
-import { assertMachineReadableResult, findLivePath } from "./plain-data.js";
+import {
+  assertMachineReadableResult,
+  findLivePath,
+} from "./plain-data.js";
+import {
+  buildErrorPayload,
+  buildSuccessPayload,
+  engineFailureFacts,
+} from "../../examples/pi-extension/erix-run-core.js";
 import { makeTmp } from "../helpers/tmp.js";
 
 async function tempDir(prefix = "erix-run-details-") {
@@ -396,3 +405,262 @@ test("#276：失败终局的 details/文本把 errorCode 报到（工具描述�
   assert.equal(result.details.view.termination.errorCode, "provider_error", "errorCode 不能被视图层削掉");
   assert.match(result.content[0].text, /termination=failed errorCode=provider_error/u, `文本面要点名 errorCode，实测：${result.content[0].text}`);
 });
+
+// ---------------------------------------------------------------------------
+// feat-261204-05（M1）：新增的终局事实（0.34 #862 `finalTextShape`、0.35 #930
+// `compactionStats[].trigger` 的超窗自恢复计数）必须同时活在**三处可机读面**：
+// 同步 `details`（= 那份载荷）、异步 `view`（result / status / status.json）、以及两边的文本面。
+// 键集依旧钉死（与上面 #237 那批 `Object.keys(...).sort()` 同口径）：新键要显式登记，多塞也算红。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ①④：finalTextShape 与 compaction.contextWindowExceeded 进 details / view / 两侧文本", async () => {
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    ledgerErrors: { count: 0, samples: [] },
+    persistenceErrors: { count: 0, samples: [] },
+    // 0.35 #930：诊断面新增的超窗自恢复计数（与 events 分开报）。
+    compaction: { events: 3, compactedRounds: 1, foldedRounds: 2, contextWindowExceeded: 2 },
+    model: "slot-model",
+    runId: "erix-run-261204-05",
+  };
+  const shape = { textualizedToolCall: true, marker: "<invoke name=\"writeFile\">" };
+  const payload = okPayload({ finalTextShape: shape, diagnostics, verification: { status: "skipped" } });
+
+  // 同步面：details / structuredContent 仍是那份载荷，新键原样活着且是纯数据。
+  const sync = formatSyncResult(payload);
+  assertMachineReadableResult(sync, "sync（带终局新事实）");
+  assert.deepEqual(Object.keys(sync.details).sort(), [
+    "aborted", "artifacts", "diagnostics", "extensionCount", "finalText", "finalTextShape", "maxExtensions",
+    "ok", "resumable", "rounds", "termination", "timeout", "truncated", "usage", "verification",
+  ], "同步 details 的键集钉死：新增终局事实必须显式登记在这里");
+  assert.deepEqual(sync.details.finalTextShape, shape);
+  assert.equal(sync.details.diagnostics.compaction.contextWindowExceeded, 2);
+  assert.match(sync.content[0].text, /终稿形状=被文本化的工具调用/u);
+  assert.match(sync.content[0].text, /本次发生过 2 次上下文超窗自恢复/u);
+
+  const job = gatedJob({ payload });
+  const { runtime, registry } = await makeRuntime({ job: job.job });
+  const sessionDir = await tempDir("erix-run-details-261204-");
+  const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "completed", { label: "completed" });
+
+  for (const kind of ["status", "result"]) {
+    const result = formatAsyncResult(runtime.act({ action: kind, runId: handle.runId }));
+    assertMachineReadableResult(result, `路径 ${kind}（带终局新事实）`);
+    assert.deepEqual(result.details.view.finalTextShape, shape, `${kind}: 异步 view 必须同形带上 finalTextShape`);
+    assert.equal(result.details.view.diagnostics.compaction.contextWindowExceeded, 2, `${kind}: diagnostics 整块同形`);
+    assert.match(result.content[0].text, /终稿形状=被文本化的工具调用/u, `${kind}: 异步文本面也要报终稿形状`);
+    assert.match(result.content[0].text, /contextWindowExceeded=2/u, `${kind}: [diagnostics] 行要带超窗自恢复计数`);
+  }
+
+  // `status.json` 是 /reload 后唯一残留：两个新键落盘回读也不许丢。
+  const disk = JSON.parse(readFileSync(runtime.act({ action: "status", runId: handle.runId }).view.statusPath, "utf8"));
+  assert.deepEqual(disk.finalTextShape, shape, "status.json 必须带着 finalTextShape");
+  assert.equal(disk.diagnostics.compaction.contextWindowExceeded, 2, "status.json 必须带着超窗自恢复计数");
+});
+
+test("feat-261204-05 ①：没检测到 ⇒ 三处可机读面都不出现这个键（也不许被零值口径造成 null）", async () => {
+  const job = gatedJob({ payload: okPayload({ diagnostics: { observerErrors: { count: 0, samples: [] }, compaction: { events: 0 } } }) });
+  const { runtime, registry } = await makeRuntime({ job: job.job });
+  const sessionDir = await tempDir("erix-run-details-261204-absent-");
+  const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
+
+  // 未终局时也不能提前造这个键（#276 R2④ 的零值形状对这类字段不适用）。
+  const running = runtime.registry.get(handle.runId);
+  assert.equal("finalTextShape" in (running.payload ?? {}), false);
+
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "completed", { label: "completed" });
+
+  const result = formatAsyncResult(runtime.act({ action: "result", runId: handle.runId }));
+  assert.equal("finalTextShape" in result.details.view, false,
+    "同步载荷没这个键 ⇒ 异步 view 也不许出现（更不能是 null/false 这种替引擎发明的假事实）");
+  assert.doesNotMatch(result.content[0].text, /终稿形状/u);
+  assert.doesNotMatch(result.content[0].text, /contextWindowExceeded/u, "没发生过就不贴这个噪音");
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ②③（引擎 0.34 issue #881）：`diagnostics.deliverableBlind` 与**合成一份**后的
+// `diagnostics.persistenceErrors`（引擎 `result.unpersisted` + 本层独有的 `judgeLog`；回调
+// `onPersistenceError` 已不再产生账单，但条目上的 channel 只是文本 ⇒ 本格钉的是投影不拆块不丢条）
+// 必须同时活在四面上：同步 `details`、异步 `view`（result / status / status.json）、以及两侧文本面。
+// 两份事实都住在 `diagnostics` 里 ⇒ **不新增顶层键**，键集断言就此钉死这一点。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ②③：deliverableBlind 与合并后的持久化账单进 details / view / status.json（键集钉死）", async () => {
+  const bill = {
+    count: 3,
+    samples: [
+      // 引擎账单条目：kind/port/operation/repeat 四个键要在场
+      { channel: "unpersisted", message: "disk full", kind: "transcript", port: "store", operation: "append", repeat: 3 },
+      // 本层两条 channel 记录：只有 channel/message 两个键，一条也不许被去重去掉
+      { channel: "judgeLog", message: "judge.log down" },
+      { channel: "onPersistenceError", message: "store threw" },
+    ],
+  };
+  const blind = {
+    count: 1, observed: true, source: "onEvent:deliverable_blind",
+    execWriteCount: 2, execWriteUnresolvedCount: 1,
+  };
+  const diagnostics = {
+    observerErrors: { count: 0, samples: [] },
+    ledgerErrors: { count: 0, samples: [] },
+    persistenceErrors: bill,
+    deliverableBlind: blind,
+    compaction: { events: 0, compactedRounds: 0, foldedRounds: 0 },
+    model: "slot-model",
+    runId: "erix-run-261204-05-m2",
+  };
+  assert.deepEqual(Object.keys(bill.samples[0]).sort(), ["channel", "kind", "message", "operation", "port", "repeat"],
+    "引擎账单条目的键集钉死（多塞/漏抄都算红）");
+  assert.deepEqual(Object.keys(bill.samples[1]).sort(), ["channel", "message"],
+    "本层记录只有这两个键：没被塞进 kind=unknown 这种替引擎发明的假事实");
+
+  const payload = okPayload({ diagnostics });
+  const sync = formatSyncResult(payload);
+  assertMachineReadableResult(sync, "sync（带 M2 两份事实）");
+  assert.deepEqual(Object.keys(sync.details).sort(), Object.keys(payload).sort(),
+    "details 仍是那份载荷本身；M2 的两份事实住在 diagnostics 里，不新增顶层键");
+  assert.deepEqual(sync.details.diagnostics.deliverableBlind, blind, "同步 details 必须带着判盲账");
+  assert.deepEqual(sync.details.diagnostics.persistenceErrors, bill, "合并账单在 details 里不许被拆开或丢条目");
+  assert.match(sync.content[0].text, /deliverableBlind=1/u, "同步文本面要点名");
+  assert.match(sync.content[0].text, /execWriteCount=2\/execWriteUnresolvedCount=1/u);
+  assert.match(sync.content[0].text, /persistenceErrors=3/u, "文本面计数要跟合并后的这一份");
+
+  const job = gatedJob({ payload });
+  const { runtime, registry } = await makeRuntime({ job: job.job });
+  const sessionDir = await tempDir("erix-run-details-261204-m2-");
+  const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "completed", { label: "completed" });
+
+  for (const kind of ["status", "result"]) {
+    const result = formatAsyncResult(runtime.act({ action: kind, runId: handle.runId }));
+    assertMachineReadableResult(result, `路径 ${kind}（带 M2 两份事实）`);
+    assert.deepEqual(result.details.kind === "status"
+      ? Object.keys(result.details).sort() : Object.keys(result.details).sort(), ["kind", "source", "view"],
+    `${kind}: details 键集仍是 {kind, source, view}（新事实不塞进 details 顶层）`);
+    assert.deepEqual(result.details.view.diagnostics.deliverableBlind, blind, `${kind}: 判盲账必须同形`);
+    assert.deepEqual(result.details.view.diagnostics.persistenceErrors, bill, `${kind}: 合并账单必须同形`);
+    assert.deepEqual(result.details.view.diagnostics.persistenceErrors.samples.map((sample) => sample.channel),
+      ["unpersisted", "judgeLog", "onPersistenceError"],
+      `${kind}: 本层两条 channel 记录在异步面也不许被引擎账单顶掉`);
+    const text = result.content[0].text;
+    assert.match(text, /deliverableBlind=1/u, `${kind}: 异步 [diagnostics] 行要带判盲计数`);
+    assert.match(text, /交付物判据这次判不了/u, `${kind}: 异步文本面也要有那一句人话`);
+    assert.match(text, /persistenceErrors=3/u, `${kind}: 异步文本面的合并计数`);
+  }
+
+  const disk = JSON.parse(readFileSync(runtime.act({ action: "status", runId: handle.runId }).view.statusPath, "utf8"));
+  assert.deepEqual(disk.diagnostics.deliverableBlind, blind, "status.json 是 /reload 后唯一残留，判盲账不许丢");
+  assert.deepEqual(disk.diagnostics.persistenceErrors, bill, "status.json 里的合并账单一条也不许少");
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ⑤（erix-agent 0.36 issue #1074）：引擎在终局 `summarizer_failed` 的
+// `error.details` 上纯加法备好的**五条预算事实**必须被读进诊断面（`diagnostics.engineFailure`，
+// 单键、逐键「有才写」、缺席不拿 0/null 顶替）。三格断言：失败逐键对上（code 取根因码）、
+// 缺席纪律（宿主自带 summarizer ⇒ 只有 code+kind）、成功路径零值形状 null + 三处异步面同形。
+// ---------------------------------------------------------------------------
+
+const EF_INPUT = {
+  timeout: false,
+  aborted: false,
+  observerErrors: [],
+  metadataEvents: [],
+  ledgerErrors: [],
+  context: { model: "m", cwd: "/w", runId: "r-ef", maxRounds: 4, timeoutMs: 30_000, elapsedMs: 1 },
+};
+
+function efFailurePayload() {
+  const error = new Error("summarizer timed out after 12411ms");
+  error.code = "summarizer_failed"; // 包装码（termination.errorCode 那层）
+  error.errorCode = "summarizer_timeout"; // 根因码（engineFailure.code 要的）
+  error.details = {
+    kind: "timeout", budgetMs: 30_000, spentMs: 29_811,
+    timeoutMs: 12_411, perCallTimeoutMs: 12_411, attempts: 2,
+  };
+  return buildErrorPayload(error, EF_INPUT);
+}
+
+test("feat-261204-05 ⑤：失败路径 engineFailure 逐键对上，code 取根因码（不是包装码）", async () => {
+  const payload = efFailurePayload();
+  assert.equal(payload.diagnostics.engineFailure.code, "summarizer_timeout", "code 必须是 error.errorCode 根因码");
+  assert.notEqual(payload.diagnostics.engineFailure.code, "summarizer_failed", "绝不把包装码当根因码");
+  assert.deepEqual(payload.diagnostics.engineFailure, {
+    code: "summarizer_timeout", kind: "timeout", budgetMs: 30_000, spentMs: 29_811,
+    timeoutMs: 12_411, perCallTimeoutMs: 12_411, attempts: 2,
+  }, "逐键对上；details 里没有的 budgetExhausted/instanceTimeoutMs/unpersistedCount 不出现");
+  assert.deepEqual(Object.keys(payload.diagnostics.engineFailure).sort(),
+    ["attempts", "budgetMs", "code", "kind", "perCallTimeoutMs", "spentMs", "timeoutMs"],
+    "键集钉死：只读进 details 实际给的那些");
+
+  const sync = formatSyncResult(payload);
+  assertMachineReadableResult(sync, "sync（带 engineFailure）");
+  assert.equal(sync.details.diagnostics.engineFailure.timeoutMs, 12_411, "engineFailure 住在 diagnostics 里 ⇒ details 整块带着");
+  assert.deepEqual(Object.keys(sync.details).sort(), Object.keys(payload).sort(),
+    "engineFailure 是 diagnostics 子键，不新增顶层键");
+  assert.match(sync.content[0].text, /↳ 引擎失败事实：code=summarizer_timeout kind=timeout budgetMs=30000 spentMs=29811 timeoutMs=12411 perCallTimeoutMs=12411 attempts=2/u,
+    `同步文本面要点名，实测：${sync.content[0].text}`);
+});
+
+test("feat-261204-05 ⑤：缺席纪律——宿主自带 summarizer 时 details 只给 kind ⇒ 只有 code+kind，绝不写 0/null 顶替", () => {
+  const error = new Error("summarizer failed");
+  error.code = "summarizer_failed";
+  error.errorCode = "summarizer_timeout";
+  error.details = { kind: "timeout" }; // 宿主注入自己的 summarizer：timeoutMs/instanceTimeoutMs 等全缺席
+  const payload = buildErrorPayload(error, EF_INPUT);
+  assert.deepEqual(payload.diagnostics.engineFailure, { code: "summarizer_timeout", kind: "timeout" });
+  assert.deepEqual(Object.keys(payload.diagnostics.engineFailure).sort(), ["code", "kind"],
+    "缺席键不许出现（不 timeoutMs:0 / budgetMs:null 冒充生效值）");
+  for (const absent of ["timeoutMs", "budgetMs", "spentMs", "perCallTimeoutMs", "instanceTimeoutMs", "attempts", "budgetExhausted", "unpersistedCount"]) {
+    assert.equal(absent in payload.diagnostics.engineFailure, false, `${absent} 缺席就不该这个键`);
+  }
+  // 缺席的键不打印 ⇒ 文本面也不得出现 `budgetMs=0` / `timeoutMs=0` 这种顶替值
+  const absentText = formatSyncResult(payload).content[0].text;
+  assert.match(absentText, /↳ 引擎失败事实：code=summarizer_timeout kind=timeout\b/u, "只打 code+kind");
+  assert.doesNotMatch(absentText, /引擎失败事实：[^\n]*\b(budgetMs|spentMs|timeoutMs|perCallTimeoutMs|instanceTimeoutMs|attempts)=0\b/u,
+    "缺席键不许被渲染成 0");
+  // 单元面：连根因码也没有 ⇒ code 退到包装码，再退到 unknown（不抛、不发明）
+  assert.deepEqual(engineFailureFacts({ details: {} }), { code: "unknown" });
+  assert.deepEqual(engineFailureFacts({ code: "boom", details: {} }), { code: "boom" });
+  assert.deepEqual(engineFailureFacts({ details: { unpersisted: [{}, {}] } }), { code: "unknown" },
+    "引擎从不产生 `details.unpersisted`（死键 unpersistedCount 已删）⇒ 人工塞进来也不读出任何东西");
+});
+
+test("feat-261204-05 ⑤：成功路径 engineFailure===null（零值形状，键恒在），三处异步面同形", async () => {
+  const success = buildSuccessPayload(
+    { finalText: "任务已完成", rounds: 1, usage: { input_tokens: 1, output_tokens: 1 }, termination: { reason: "end_turn" }, compactionStats: [] },
+    EF_INPUT,
+  );
+  assert.equal(success.diagnostics.engineFailure, null, "成功路径无 error ⇒ 零值形状 null（不是缺键）");
+  assert.ok(Object.keys(success.diagnostics).includes("engineFailure"), "键必须恒在场（两条终局形状不分叉）");
+  assert.doesNotMatch(core_format(success), /引擎失败事实/u, "成功路径文本面不贴这一行");
+
+  // 异步面：把失败载荷喂进 gatedJob ⇒ result / status / status.json 三处与文本同形
+  const failPayload = efFailurePayload();
+  const job = gatedJob({ payload: failPayload });
+  const { runtime, registry } = await makeRuntime({ job: job.job });
+  const sessionDir = await tempDir("erix-run-details-ef-");
+  const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "failed", { label: "failed" });
+
+  for (const kind of ["status", "result"]) {
+    const result = formatAsyncResult(runtime.act({ action: kind, runId: handle.runId }));
+    assertMachineReadableResult(result, `${kind}（带 engineFailure）`);
+    assert.deepEqual(Object.keys(result.details).sort(), ["kind", "source", "view"], `${kind}: 不塞进 details 顶层`);
+    assert.deepEqual(result.details.view.diagnostics.engineFailure, {
+      code: "summarizer_timeout", kind: "timeout", budgetMs: 30_000, spentMs: 29_811,
+      timeoutMs: 12_411, perCallTimeoutMs: 12_411, attempts: 2,
+    }, `${kind}: diagnostics 整块投影同形`);
+    assert.match(result.content[0].text, /↳ 引擎失败事实：code=summarizer_timeout/u, `${kind}: 异步文本面也要点名`);
+  }
+  const disk = JSON.parse(readFileSync(runtime.act({ action: "status", runId: handle.runId }).view.statusPath, "utf8"));
+  assert.equal(disk.diagnostics.engineFailure.timeoutMs, 12_411, "status.json 是 /reload 后唯一残留，engineFailure 不许丢");
+});
+
+function core_format(payload) {
+  return formatSyncResult(payload).content[0].text;
+}
