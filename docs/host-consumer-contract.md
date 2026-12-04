@@ -2913,7 +2913,20 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   error itself carries three facts: `details.kind` (`timeout` / `context_window_exceeded` /
   `empty_summary` / `error`), `errorCode` (the root cause's own `code`, `"unknown"` when it has
   none — the same rule `persistence_failed` uses) and `unpersisted` (the #109 ledger: an
-  exception path returns no result, so the ledger rides on the error). The engine does **not**
+  exception path returns no result, so the ledger rides on the error). The error carries the
+  fold's **budget accounting** as well (issue #1074; every one of these keys is optional — no
+  fact, no key): `budgetMs` and `spentMs` are present on **every** `summarizer_failed` raised by
+  the built-in fold as long as a fold deadline existed (`spentMs` runs from the moment that
+  deadline was established to the moment of failure, so it *includes* the time burned by an
+  over-window retry); `timeoutMs` is the timeout **actually in force for that call** — the value
+  after `min(perCall, instance cap)` / `perCall ?? instance default` has been resolved, not a
+  number scraped out of the message — `perCallTimeoutMs` is what the caller handed down from the
+  remaining budget, and `instanceTimeoutMs` is the instance default or the cap the host set.
+  Those last three are stamped by the **built-in summarizer only**: a host-supplied summarizer
+  stamps nothing, so the three keys are simply absent, and a host must **not** treat
+  `perCallTimeoutMs` as the effective timeout. Two names, two layers: the terminal
+  `termination.errorCode` is the **wrapper** code (`summarizer_failed`) while `error.errorCode`
+  is the **root-cause** code (e.g. `summarizer_timeout`). The engine does **not**
   rewrite the error object a host strategy threw: the ledger is attached to a fresh
   terminal-error carrier created for this run (same prototype, so `instanceof KitError` still
   holds when the thrown error was one; same `code` / `message` / `details` / `cause`), and the
