@@ -362,12 +362,14 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  * @param {{task?:unknown, cwd?:unknown, maxRounds?:unknown, strategy?:unknown, timeoutMs?:unknown, model?:unknown,
  *   sessionDir?:unknown, transcript?:unknown, maxExtensions?:unknown, maxRoundsCap?:unknown, extensionStep?:unknown,
  *   judgeDoneAdvisory?:unknown, finalGuard?:unknown, finalGuardTimeoutMs?:unknown,
- *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown}} raw
+ *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown,
+ *   recall?:unknown}} raw
  * @param {{home?:string}} [options]
  * @returns {{task:string, cwd?:string, maxRounds:number, strategy?:string, timeoutMs:number, model?:string,
  *   sessionDir?:string, maxExtensions?:number, maxRoundsCap?:number, extensionStep?:number,
  *   judgeDoneAdvisory?:boolean, finalGuard?:boolean, finalGuardTimeoutMs?:number,
- *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object}}
+ *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object,
+ *   recall?:boolean}}
  */
 export function parseRunParams(raw = {}, { home = homedir() } = {}) {
   // #207 R2：resume 先解析——它决定 `task` / `cwd` 的必填性（续跑可以不带新任务、也可以沿用账本里的
@@ -544,6 +546,25 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
       `交付物判据合计最多 ${DELIVERABLE_PATHS_LIMIT} 条（引擎 DELIVERABLES_LIMIT），`
       + `收到 ${declaredCriteria} 条（requireDeliverable ${params.requireDeliverable === true ? 1 : 0} + deliverablePaths ${params.deliverablePaths?.length ?? 0}）`,
     );
+  }
+
+  // 0.35.0：回忆工具挂载开关，**默认开**（需要回忆的正是被折叠过的长 run，而这两个工具只在
+  // 模型真调用时才花钱）。形状照 `finalGuard`：只认真布尔，`"true"` / `1` 归 bad_params
+  // （当成「没传」就是把用户意图吞掉）。与 finalGuard 的差别只在**默认值**：这里缺省 true，
+  // 且**总是写进 params**（含 false），让下游 `params.recall !== false` 永远拿到真布尔。
+  // 本单**不做**：不接 `recordEvidence`（见 HOST_REGISTERED_TOOL_PHRASES 上方的说明）、
+  // 不新增配置面、不引入第二个模型（recallProvider 就是主 provider）。
+  const recallRaw = raw?.recall;
+  if (recallRaw !== undefined && recallRaw !== null && recallRaw !== "") {
+    if (typeof recallRaw !== "boolean") {
+      throw new ErixRunError(
+        "bad_params",
+        `recall 只能是 true | false，收到 ${JSON.stringify(recallRaw)}`,
+      );
+    }
+    params.recall = recallRaw;
+  } else {
+    params.recall = true;
   }
 
   // issue #322 的宿主侧口子：评审意见回灌开关，**默认关**（没传就不写进 params，
@@ -1263,6 +1284,8 @@ async function completeInnerNotes(notesAssembler, { progress } = {}) {
  *   sessionDir?: string,
  *   notesStore?: object,
  *   notes?: boolean,
+ *   recall?: boolean,
+ *   readLedgerRows?: () => any[] | Promise<any[]>,
  *   onToolEvent?: (info:{phase:string, name:string, input?:object, chars?:number, isError?:boolean}) => void,
  * }} input
  * @returns {{tools:object[], executeTool:(options:object)=>Promise<string>}}
@@ -1275,6 +1298,10 @@ export function createInnerTools({
   sessionDir,
   notesStore,
   notes = true,
+  // 0.35.0：`recall_read` / `recall_ask` **都不进默认工具面**，必须宿主显式挂载（CLI 一处都没挂）。
+  // `readLedgerRows` 是账本只读访问器（= `store.load(runId)`），由 `runErixRun` 晚绑定注入。
+  recall = true,
+  readLedgerRows,
   onToolEvent,
 }) {
   const cliTools = lib.binTools.createCliTools({ cwd, todo });
@@ -1286,7 +1313,24 @@ export function createInnerTools({
   // 与 notes assembler（createBuiltinNotesTools 已返 `{definitions, executeTool(name,input,context)}`）各作为一个
   // part，一次 `assembleToolSurface` 装配（经 bin/tools.js 的 re-export 拿到，与 bin 侧同一个装配器）。
   // part 顺序 cli → notes，与旧手拼的 `[...cliTools.tools, ...notesAssembler.definitions]` 同序。
-  const toolParts = notesAssembler === undefined ? [cliTools] : [cliTools, notesAssembler];
+  // 回忆工具（0.35.0 起宿主显式挂载：recall_read / recall_ask 都不在默认工具面）。
+  // 端口/账本读口由 runErixRun 注入；缺任一件就不挂（不静默降级成「能看见却跑不了」）。
+  // 工厂在**包根**（src/index.js）导出，而 `runErixRun` 递给本函数的是 `loadErixAgent` 的**包装面**
+  // （`{index, binTools, binFinalGuard, …}`）⇒ 真跑时工厂在 `lib.index` 上。两个来源都认：
+  // 直接传包根命名空间（单测 / 其它宿主）也行。都拿不到 ⇒ 不挂，不静默给半个工具面。
+  const recallFactories = typeof lib?.createBuiltinRecallTools === "function"
+    && typeof lib?.createRecallAskTool === "function"
+    ? lib
+    : lib?.index;
+  const recallParts = [];
+  if (recall !== false
+    && typeof readLedgerRows === "function"
+    && typeof recallFactories?.createBuiltinRecallTools === "function"
+    && typeof recallFactories?.createRecallAskTool === "function") {
+    recallParts.push(recallFactories.createBuiltinRecallTools({ readLedgerRows }));
+    recallParts.push(recallFactories.createRecallAskTool({ readLedgerRows }));
+  }
+  const toolParts = [cliTools, ...(notesAssembler === undefined ? [] : [notesAssembler]), ...recallParts];
   const surface = lib.binTools.assembleToolSurface({ parts: toolParts });
   const tools = surface.definitions;
 
@@ -1328,6 +1372,14 @@ export const HOST_REGISTERED_TOOL_PHRASES = {
   note_list: "note_list 列出已记笔记的 key",
   note_read: "note_read 按 key 读回笔记",
   note_forget: "note_forget 撤销一条笔记",
+  // 0.35.0：回忆工具（宿主挂载，见 createInnerTools）。**键名必须是工具名**——清单行由实际注册
+  // 数组生成，`buildSystemPrompt` 末端的 `assertToolListMatchesRegistered` 拿这张表当候选集：
+  // 缺条目 ⇒ 模型不知道工具存在，而且那条一致性判据会红。
+  // 本单**不做**的两件事（别顺手做）：不接 `createRecallAskTool` 的 `recordEvidence`
+  // （0.35 里 `record.recallEvidence` 的生产写回路径本来就不存在，要做得另开一条 append 通道；
+  // v1 只保证 `evidenceRefs` 在工具结果里可回验）；不新增配置面、不引入第二个模型。
+  recall_read: "recall_read 从账本逐字取回某轮历史，或按字面/正则在被折叠的历史里检索片段",
+  recall_ask: "recall_ask 让回忆子代理在指定轮区间里找证据（多轮 grep/slice；只回答案与可回验证据）",
 };
 
 /** 从实际注册数组取名字（顺序即注册顺序；没有名字就交回空数组，由调用方决定怎么硬失败）。 */
@@ -1580,6 +1632,8 @@ export function buildLoopOptions(input) {
     params, slot, provider, tools, store, signal, runId,
     system, onEvent, onObserverError, onPersistenceError, onJudge, diagnostics,
     reflection, finalGuard, deliverables, nextUserTurn,
+    // 0.35.0：回忆工具挂载开关（由 `runErixRun` 传 `params.recall !== false` 这个真布尔下来）。
+    recall,
   } = input;
 
   // #498 S6：`reflection` 是「一块数据 + 一个回调」的复合旋钮，按判据一分为二：
@@ -1666,6 +1720,15 @@ export function buildLoopOptions(input) {
   /** @type {Record<string, unknown>} */
   const capabilities = {};
   if (Object.keys(hooks).length > 0) capabilities.hooks = hooks;
+  // 回忆端口（0.35.0）：`recall_ask` 从 `request.context.recallProvider` 读端口（引擎把
+  // `capabilities.ports` 展进工具上下文）。**不接端口 ⇒ recall_ask 恒返回 status:"unavailable"，
+  // 不降级**，所以「挂了工具却没接端口」必须避免：挂载条件在 createInnerTools，这里的开关与它同源。
+  // 端口接受「对象且带 chat 方法」或「函数」⇒ 直接给主 `provider`（本单不引入第二个模型、
+  // 不新增配置面）。
+  // 为什么是 `recall === true` 而不是 `!== false`：既有零回归锚「没回调 ⇒ 连 capabilities 容器
+  // 都没有」钉的是「不传这个字段的调用方 ⇒ options 逐字不变」，`!== false` 会让老调用方凭空多
+  // 一个 `ports` 键；而 `runErixRun` 的调用点**总是**传真布尔下来 ⇒ 生产路径默认仍接。
+  if (recall === true) capabilities.ports = { recallProvider: provider };
   // #391 R5 / #498 S4b：交付物判据的规位是能力面（每一条都带函数 `check`）；默认关时连这一组都没有。
   if (deliverables !== undefined) capabilities.checks = { deliverables };
 
@@ -1750,6 +1813,74 @@ function decisionFacts(input) {
 }
 
 /**
+ * 撤回标记行的 `kind` 判据种类：从**包根**取那一份（`CANCEL_ROW_KIND`，`src/index.js:48` 那条
+ * 导出门放出来的两个撤回符号之一），本层不抄字面量。
+ *
+ * 装载方式照本文件下方 `createMemoryNotesStore` 那份先例（`await import(...)` 包 try/catch，
+ * 解不到就是 `undefined`）：不能静态 `import "erix-agent"`——本层的装载面是「`ERIX_LIB_PATH`
+ * 指向的本地 checkout → 裸包名」（见 `resolveLibCandidates`），静态 import 会让只有第一条
+ * 成立的那部署在**模块加载期**就炸；README 的 `cp -r` 部署里相对路径也解不到 ⇒ 运行期由
+ * guard 读口把**本次 run 已装载的 lib** 那份注进来（`deps.cancelRowKind`，与
+ * `createInnerNotesTools` 优先取 `libIndex.createMemoryNotesStore` 同一口径）。
+ */
+let engineCancelRowKind;
+try {
+  ({ CANCEL_ROW_KIND: engineCancelRowKind } = await import(
+    new URL("../../src/index.js", import.meta.url).href
+  ));
+} catch {
+  engineCancelRowKind = undefined;
+}
+
+/**
+ * fix-261204-04 #797 H7b：**只统计、不改写**。滤行语义仍只有一份（引擎的
+ * `projectCancelledRows`，`src/store/message-rows.js:71`，在包外不可达）⇒ 本层不许自己按
+ * `targetKey` 再滤一次（那是第二份口径），只能把「看到多少撤回标记、被点名的行真在不在
+ * 这批行里」当作**事实**递出去，由 `buildLedgerEvidence` 并进同一个 completeness 表达式。
+ *
+ * 行键口径（`dedupKey ?? roundKey`）与引擎那份一致，但只用做「是否真在这批行里」的比对，
+ * 不改任何行、也不决任何结论。
+ *
+ * 撤回痕迹两类**分开数**（fix-261204-04 阻塞 2）：`markers` = `kind` 标记行数；`projected` =
+ * 已被投影吃掉、只在目标行留下 `cancelled: true` 的行数（引擎给的判据，见
+ * `src/store/cancel-user-turn.js:99-105`）——回落 `load` 时标记行不在、痕迹只剩这一条，数它不是
+ * 第二份投影语义，仍**只统计、不滤行**。任一 > 0 ⇒ 证据不完整。
+ *
+ * fail-closed（fix-261204-04 阻塞 1）：`kind` 判据取不到 ⇒ `kindResolved:false`（与读失败/截断同档，
+ * 不是「0 标记所以完整」）⇒ 由 `buildLedgerEvidence` 判这条证据**不完整**。
+ *
+ * @param {Array<object>|undefined|null} rows 从 store 读到的**原始行**
+ * @param {string|undefined} kind `CANCEL_ROW_KIND`；解不到 ⇒ `kindResolved:false`
+ * @returns {{markers:number, targets:number, projected:number, kindResolved:boolean}}
+ */
+function countCancelMarkers(rows, kind) {
+  const kindResolved = typeof kind === "string" && kind !== "";
+  // 阻塞 1（fail-closed）：判据不可得 ⇒ 报 `kindResolved:false`，让这条证据走「不完整」而非「0 标记=完整」。
+  if (!kindResolved || !Array.isArray(rows)) {
+    return { markers: 0, targets: 0, projected: 0, kindResolved };
+  }
+  const keys = new Set();
+  const markerTargets = new Set();
+  let markers = 0;
+  let projected = 0;
+  for (const row of rows) {
+    const key = row?.dedupKey ?? row?.roundKey;
+    if (key !== undefined) keys.add(key);
+    // 阻塞 2：投影后的目标行带 `cancelled: true` = 引擎给的撤回痕迹；与 kind 标记行分档统计，不改写、不滤行。
+    if (row?.cancelled === true) projected += 1;
+    if (row?.kind !== kind) continue;
+    markers += 1;
+    const targetKey = row?.targetKey;
+    if (typeof targetKey === "string" && targetKey !== "") markerTargets.add(targetKey);
+  }
+  let targets = 0;
+  for (const targetKey of markerTargets) {
+    if (keys.has(targetKey)) targets += 1;
+  }
+  return { markers, targets, projected, kindResolved: true };
+}
+
+/**
  * issue #797：读本次 run 的**账本**并折成谓词能用的证据面。只在**开了 `finalGuard`** 时被调，
  * 且调用点在 guard 回调内部（不是装配期，也不是 run 之前）。
  *
@@ -1771,6 +1902,16 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
   const rowLimit = Number.isSafeInteger(deps.finalGuardLedgerRowLimit) && deps.finalGuardLedgerRowLimit > 0
     ? deps.finalGuardLedgerRowLimit
     : undefined;
+  // fix-261204-04 #797 H7b：观察到多少条 `kind:"cancel"` 标记行。原始行里混着被宿主撤回的行，
+  // 本层没有第二份投影可滤 ⇒ 这条事实只能递到 `buildLedgerEvidence` 去降级完整性。
+  // fix-261204-04 阻塞 1（fail-closed）：`deps.cancelRowKind === false` 是显式声明「判据不可得」的测试缝
+  // ⇒ 不回落到模块级那份（区别于 `undefined` = 「用引擎那份」）；拿不到判据时 `countCancelMarkers`
+  // 报 `kindResolved:false` ⇒ 证据不完整。
+  const cancelRowKind = deps.cancelRowKind === false
+    ? undefined
+    : (typeof deps.cancelRowKind === "string" && deps.cancelRowKind !== ""
+      ? deps.cancelRowKind
+      : engineCancelRowKind);
   // 注入缝：`deps.finalGuardLedger` 是函数时**替掉默认读口**（返行数组，或返一个「成形」的证据对象）。
   if (typeof deps.finalGuardLedger === "function") {
     let given;
@@ -1787,15 +1928,25 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
     }
     // R2 F1：**不论注入的是行数组还是成形证据对象，一律重建**。成形对象只许贡献两样东西：
     // 它的 `rows`（当那是数组时）与它的 `source` 字符串（缺省 `"injected"`）。
-    // `ledgerComplete` / `truncated` / `foldCeiling` / `foldRows` 这些元数据**不读注入值**——
+    // `ledgerComplete` / `foldCeiling` / `foldRows` 这些元数据**不读注入值**——
     // 否则调用方递 `{rows:[], truncated:true, ledgerComplete:true}` 就能把「账本不完整 ⇒ 不下结论」
     // 这条安全纪律饶过去，`rowLimit` 也会一起被绕过（copilot 审计的 F1，主会话复现探针①②）。
+    //
+    // ⚠ **`truncated` 是这条纪律的唯一例外，别按上面那句把它删掉**（fix-261204-04 阻塞 3）：
+    // 它不参与「完整性可以由调用方自报」那条禁令，而是相反方向的事实——注入方说「我给的行已经被
+    // 截断过」时，**长度未触顶也可能已丢行**，这是它唯一能表达的信息（本层无法从行数反推）。
+    // 所以 `preformed.truncated === true` 会被采信并与内部按行数推的那份取**或**；采信的结果只会
+    // 让证据更**不**完整，永远不会把一个不完整账本说成完整。
     const preformed = given !== null && typeof given === "object" && !Array.isArray(given) ? given : undefined;
     const rows = Array.isArray(given)
       ? given
       : (Array.isArray(preformed?.rows) ? preformed.rows : undefined);
     return buildLedgerEvidence(rows, {
       source: typeof preformed?.source === "string" && preformed.source !== "" ? preformed.source : "injected",
+      // 注入读口也只许贡献**行数据**：撤回标记从实际取到的 `rows` 重算，不读注入值自报的那份。
+      cancelled: countCancelMarkers(rows, cancelRowKind),
+      // 阻塞 3：`truncated` 是注入方唯一能表达的事实（长度未触顶也可能已被截断）⇒ 传进去与内部取或。
+      truncated: preformed?.truncated === true,
       ...(rowLimit === undefined ? {} : { rowLimit }),
     });
   }
@@ -1815,7 +1966,11 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
   }
   try {
     const rows = await store[probe](runId);
-    return buildLedgerEvidence(rows, { source: probe, ...(rowLimit === undefined ? {} : { rowLimit }) });
+    return buildLedgerEvidence(rows, {
+      source: probe,
+      cancelled: countCancelMarkers(rows, cancelRowKind),
+      ...(rowLimit === undefined ? {} : { rowLimit }),
+    });
   } catch (error) {
     return buildLedgerEvidence(undefined, {
       source: `${probe}:error`,
@@ -2435,7 +2590,14 @@ export async function runErixRun(rawParams = {}, deps = {}) {
         // 读口：它只在 run 里被调，那时 `ledgerTarget` 两个字段都已赋上（见下方 `ledgerTarget.store = …`）。
         ...(finalGuardTally === undefined || deps.finalGuardLedger === false
           ? {}
-          : { readLedger: (payload) => readLedgerEvidence({ store: ledgerTarget.store, runId: payload?.runId ?? ledgerTarget.runId, deps }) }),
+          : { readLedger: (payload) => readLedgerEvidence({
+            store: ledgerTarget.store,
+            runId: payload?.runId ?? ledgerTarget.runId,
+            // fix-261204-04 #797 H7b：撤回标记的 `kind` 优先取**本次 run 已装载的那份 lib**（与
+            // `libIndex` 同版本，两个装载面都照得到）；模块级那份只是本仓/已安装部署的兜底。
+            // `libIndex` 在上面才赋值，而 guard 回调只会在那之后被调 ⇒ 引用安全。
+            deps: { ...deps, cancelRowKind: deps.cancelRowKind ?? libIndex?.CANCEL_ROW_KIND },
+          }) }),
       });
     // 坑 ①：guard 的等待（最多 1 + 2 次 × `finalGuardTimeoutMs`）发生在 stop 判定之后，
     // 而引擎只在**轮边界**查截止线（`src/loop/orchestrator.js` 的 `remainingMs()`），
@@ -2515,11 +2677,24 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     }
     const runId = resumeTarget?.runId ?? deps.runId ?? newRunId(now);
     context.runId = runId;
+    // 0.35.0：回忆工具的账本读口 holder（晚绑定，下面 store 建好后才赋字段）。
+    const recallLedger = { store: undefined, runId: undefined };
+    // 顺序坑：工具在 store **之前**装配 ⇒ 账本读口只能拿引用不能拿值，写法照上面的 `ledgerTarget`
+    // （同一生命周期纪律：只在被调时读，那时两个字段都已赋上）。
     const tools = deps.createAssembly
       ? deps.createAssembly({ lib: libIndex, cwd: params.cwd, runId, sessionDir: params.sessionDir, onToolEvent: (info) => {
         if (info?.phase === "start") progress(`→ ${info.name} ${preview(info.input)}`);
       } })
-      : createInnerTools({ lib, cwd: params.cwd, runId, sessionDir: params.sessionDir });
+      : createInnerTools({
+        lib,
+        cwd: params.cwd,
+        runId,
+        sessionDir: params.sessionDir,
+        // `deps.createAssembly` 那条自定义装配分支**不传** readLedgerRows ⇒ 按 createInnerTools
+        // 的条件自然不挂 recall（不给陌生的工具面自作主张塞工具）。
+        recall: params.recall !== false,
+        readLedgerRows: () => recallLedger.store.load(recallLedger.runId),
+      });
     // #266：自定义装配（deps.createAssembly）可以根本没有 notes 字段，甚至返回 undefined——
     // 只做存在判定，后续 completeInnerNotes 对非函数一律跳过（不硬取属性，不会 TypeError）。
     notesAssembler = tools?.notes;
@@ -2549,6 +2724,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     // issue #797：账本证据面的读口到这才真能读到东西（上面只建了回调）。
     ledgerTarget.store = store;
     ledgerTarget.runId = runId;
+    // 0.35.0：回忆工具的账本读口到这里才真能读到东西（上面只递了个闭包）。
+    recallLedger.store = store;
+    recallLedger.runId = runId;
     const appendJudgeLogRecord = runPersistence.appendJudgeLogRecord;
     context.sessionDir = params.sessionDir;
     persistence = {
@@ -2674,6 +2852,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       store,
       signal: controller.signal,
       runId,
+      // 0.35.0：回忆开关往下传（`buildLoopOptions` 据此决定要不要接 `capabilities.ports.recallProvider`，
+      // 必须与 createInnerTools 的挂载条件同源，否则会出现「工具在、端口不在」的 unavailable）。
+      recall: params.recall !== false,
       system: lib.binTools === undefined
         ? undefined
         : buildSystemPrompt({

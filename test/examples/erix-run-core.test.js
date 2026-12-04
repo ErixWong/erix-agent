@@ -6,6 +6,12 @@
 //   3. observer 错误计数
 //   4. 配置缺失的报错形状
 // 外加：lib 装载回退顺序、超时标注、载荷格式化。
+//
+// ⚠ fix-261204-04 #797 H7b（文末尾那格）：guard 的证据面读 `loadRawRows` 的原始行，而引擎的
+// 撤回投影 `projectCancelledRows`（`src/store/message-rows.js:71`）在包外不可达（三道导出门
+// 只放 `cancelUserTurn`/`CANCEL_ROW_KIND`，见 `src/index.js:48`）⇒ 被 `kind:"cancel"` 点名的
+// 那一行整行留在证据面里。本格钉**修后行为**：观察到撤回标记 ⇒ 证据不完整 ⇒ 不许下
+// `not_in_ledger`（本层不滤行——滤行语义只有一份，在引擎里）。
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -14,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { createMemoryTranscriptStore, createFileTranscriptStore, runToolLoop } from "../../src/index.js";
+import { CANCEL_ROW_KIND, appendUserTurn, cancelUserTurn, createFileTranscriptStore, createMemoryTranscriptStore, runToolLoop } from "../../src/index.js";
 // issue #929：createJsonFileModelConfigProvider 已从包入口摘掉；本测试只把它当配置夹具，按模块路径直引。
 import { createJsonFileModelConfigProvider } from "../../src/config/json-file.js";
 // #313：层 id 与观测器直取引擎声明（`COMPACTION_LAYER_IDS` 由 `COMPACTION_PIPELINE` 的 id 派生），
@@ -128,6 +134,8 @@ test("parseRunParams：默认值、~ 展开、逐项校验", async () => {
     cwd: "/tmp",
     maxRounds: core.DEFAULT_MAX_ROUNDS,
     timeoutMs: core.DEFAULT_TIMEOUT_MS,
+    // 0.35.0：回忆开关**默认开且总写进 params**（下游 `params.recall !== false` 永远拿到真布尔）。
+    recall: true,
   });
 
   const fakeHome = await tempDir("erix-run-home-");
@@ -1750,6 +1758,7 @@ test("#314 R1：finalGuard 只认真布尔；没开启时传超时是 bad_params
   }
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: false }), {
     task: "t", cwd: "/tmp", maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS,
+    recall: true, // 0.35.0：回忆开关默认开（与 finalGuard 的「默认关 ⇒ 不写键」相反）
   }, "finalGuard:false 必须与「没传」逐字同形（默认路径零变化）");
   assert.equal(core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: true }).finalGuard, true);
   assert.throws(
@@ -1778,7 +1787,10 @@ test("#391 R5：requireDeliverable 只认真布尔、必须与 finalGuard 同用
     (error) => error.code === "bad_params" && /只在 finalGuard: true 时有意义/u.test(error.message),
   );
   // 默认路径零变化：false / 没传都与既有形状逐字同形。
-  const bare = { task: "t", cwd: "/tmp", maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS };
+  const bare = {
+    task: "t", cwd: "/tmp", maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS,
+    recall: true, // 0.35.0：回忆开关默认开且总写进 params
+  };
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp", requireDeliverable: false }), bare);
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp" }), bare);
   assert.equal(
@@ -2370,4 +2382,243 @@ test("#797 H7（R2 F1）注入的「成形证据」自称完整 ⇒ 也不许据
   assert.equal(payload.diagnostics.finalGuard.ledgerSource, "injected", "读口来源要如实留痕");
   assert.match(core.formatPayloadForModel(payload), /verification=unverified\/max_retries/u);
   assert.match(core.formatPayloadForModel(payload), /账本不完整/u);
+});
+
+// ---------------------------------------------------------------------------
+// fix-261204-04 #797 H7b：被撤回的那一轮与 guard 的证据面（**钉修后行为**）
+//
+// 现验（修前实测，commit 50c6b64a）确实**漏**：`readLedgerEvidence` 走 `store.loadRawRows`
+// 原始行、而 `projectCancelledRows` 在包外不可达 ⇒ 被撤回那行的 `tool_result` 正文逐字进了
+// 文本池、`ledgerComplete` 仍为 `true`、也没任何一处记下「观察到撤回标记」。
+// 修法（保守，不重写投影语义）：读口只**统计**标记条数与被点名且真在这批行里的行数，作为
+// additive 键 `cancelled:{markers,targets}` 递出去；`buildLedgerEvidence` 把「markers>0」并进
+// 同一个 `ledgerComplete` 表达式（不新开第二个 completeness 概念）⇒
+//   ① 证据面仍交出 3 行（**不滤行**），但 `cancelled` 记下 `{markers:1, targets:1}` 且
+//      `ledgerComplete === false`；
+//   ② 全账本 0 命中（且观察到压缩）⇒ 不许再下 `not_in_ledger`，逐字回到 `max_retries`；
+//   ③ accept 侧不在本单（完整性不是 accept 的闸门）：基点只在被撤回那一行时仍算
+//      `verified`，但终局面如实报 `ledgerComplete:false` + `cancelled` 与尾巴文案；
+//   ④ 走真 `cancelUserTurn` 的预写 user 轮（`text` 块）正文不进文本池（文本池只摄
+//      `tool_result`），但同样被记为观察到撤回标记 ⇒ 证据不完整。
+// 已知局限：回落探针 `load` 里标记行已被投影吃掉 ⇒ 那一格 `markers` 观察到 0。
+//
+// 造法照上面的 #797 段：真 `runToolLoop` + 假 provider + 预置 store。账本里放一条
+// 被 `kind:"cancel"` 标记行（形状逐字照 `cancelUserTurn` 的落盘形状）`targetKey` 点名的
+// 取证行，其 `tool_result` 正文里放着基点会去匹配的字面值。
+// ---------------------------------------------------------------------------
+
+const H797C_WITHDRAWN_SHA = "deadcafe41";
+const H797C_ABSENT_SHA = "b0b0feed9";
+
+/** 与 `H797_DRAFT` 同形状，只是基点字面值由调用方给。 */
+function draft797c(base) {
+  return {
+    content: [{
+      type: "text",
+      text: "任务已完成\n\n## 取证边界\n只跑了取基点的命令\n\n## 基点\n"
+        + `- ${base}\n\n## 结论\n一切就绪\n\n## 未验证\n无`,
+    }],
+    stopReason: "end_turn",
+    usage: { input_tokens: 3, output_tokens: 2 },
+  };
+}
+
+/**
+ * 主 fixture（真实形状）：`appendUserTurn` 写一条宿主预写 user 轮（`text` 块），`cancelUserTurn`
+ * 撤回它——标记行与目标行的落盘形状逐字照真实 helper（本层不手工摆）。再补一条折叠行让
+ * 「观察到压缩」成立。真实 helper **只接受**「无 `kind`、恰好 1 条、`role:"user"`、`content` 全是
+ * `text` 块」的预写行（`src/store/cancel-user-turn.js:26-35`），造不出指向 `tool_result` 行的形状。
+ */
+async function seed797CancelStore() {
+  const store = createMemoryTranscriptStore();
+  await appendUserTurn(store, { key: H797_RUN_ID, messageId: "m1", text: `基点是 ${H797C_WITHDRAWN_SHA}` });
+  await cancelUserTurn(store, { key: H797_RUN_ID, messageId: "m1" });
+  await store.appendRound(H797_RUN_ID, {
+    round: H797_FOLD_TO,
+    dedupKey: "fixture:797c:fold",
+    folded: true,
+    foldedRoundRange: { from: 1, to: H797_FOLD_TO },
+    messages: [],
+  });
+  return store;
+}
+
+/**
+ * 前瞻格（手工形状）：真实 `cancelUserTurn` 只接受宿主预写的 user `text` 轮，造不出「标记行指向
+ * 一条含 `assistant`/`tool_use`/`tool_result` 的取证行」这个形状 ⇒ 只能手工 `appendRound` 摆。
+ * **引擎将来若允许撤回任意行，这条路径才有对象；现在真实 helper 造不出这个形状。** 保留它是为了
+ * 钉「不滤行 ⇒ 被撤回那行的 `tool_result` 正文仍逐字留在文本池，只是不再算『完整』」这条口径。
+ */
+async function seed797CancelStoreManual() {
+  const store = createMemoryTranscriptStore();
+  const targetKey = "fixture:797c:input:m1";
+  await store.appendRound(H797_RUN_ID, {
+    round: 23,
+    dedupKey: targetKey,
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "fx1c", name: "exec", input: { command: "git rev-parse --short HEAD" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "fx1c", content: `HEAD detached at ${H797C_WITHDRAWN_SHA}\n` }] },
+    ],
+  });
+  await store.appendRound(H797_RUN_ID, {
+    round: 23,
+    messages: [],
+    kind: CANCEL_ROW_KIND,
+    dedupKey: `${targetKey}:cancel:m1`,
+    targetKey,
+  });
+  await store.appendRound(H797_RUN_ID, {
+    round: H797_FOLD_TO,
+    dedupKey: "fixture:797c:fold",
+    folded: true,
+    foldedRoundRange: { from: 1, to: H797_FOLD_TO },
+    messages: [],
+  });
+  return store;
+}
+
+test("#797 H7b：观察到撤回标记 ⇒ 证据不完整 ⇒ 不许下 not_in_ledger（不滤行）", async () => {
+  // ① 证据面（真实形状主 fixture）：标记行与被撤回的行**不滤**（本层不许重写第二份投影），
+  //    但必须把「观察到撤回标记」记下来并因此判不完整；真实 user `text` 块不进文本池。
+  const evidence = await core.readLedgerEvidence({ store: await seed797CancelStore(), runId: H797_RUN_ID });
+  assert.equal(evidence.source, "loadRawRows", "读的是原始行探针（标记行与被撤回的行都不经过投影）");
+  assert.ok(evidence.rows.length >= 2, `不滤行：撤回标记行与目标行都还在证据面里：${JSON.stringify(evidence.rows)}`);
+  assert.ok(!evidence.rows.map((row) => row?.text ?? "").join("\n").includes(H797C_WITHDRAWN_SHA),
+    "真实 cancelUserTurn 是宿主预写 user `text` 轮，文本池只摄 tool_result ⇒ 正文不进池");
+  assert.deepEqual(evidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true },
+    "additive 键 cancelled 要记下标记条数、被点名且在账的行数、投影痕迹条数与判据是否可得");
+  assert.equal(evidence.ledgerComplete, false, "观察到撤回标记 ⇒ 证据不完整");
+  // 前瞻格（手工形状，真实 helper 造不出）：钉「不滤行 ⇒ 被撤回那行的 tool_result 正文仍逐字
+  // 留在文本池，只是不再算『完整』」。引擎将来若允许撤回任意行，这条路径才有对象。
+  const manualEvidence = await core.readLedgerEvidence({ store: await seed797CancelStoreManual(), runId: H797_RUN_ID });
+  assert.equal(manualEvidence.source, "loadRawRows");
+  assert.equal(manualEvidence.rows.length, 3, `不滤行：被撤回的行与标记行都还在证据面里：${JSON.stringify(manualEvidence.rows)}`);
+  assert.match(manualEvidence.rows.map((row) => row?.text ?? "").join("\n"), new RegExp(`HEAD detached at ${H797C_WITHDRAWN_SHA}`, "u"),
+    "本层不滤行（滤行语义只有引擎那一份）：正文仍在池子里，只是不再算「完整」");
+  assert.deepEqual(manualEvidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
+  assert.equal(manualEvidence.ledgerComplete, false, "观察到撤回标记 ⇒ 证据不完整");
+
+  // ② 全账本 0 命中（且有折叠行 = 观察到压缩）：修前这里下 `not_in_ledger`，修后逐字回到
+  //    今天的 `max_retries`（观察到撤回标记 ⇒ 不许说「全账本 0 命中」）。
+  const absentStore = await seed797CancelStore();
+  const absentBase = await core.runErixRun(
+    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
+    makeDeps({
+      provider: createFakeProvider([{ ...draft797c(H797C_ABSENT_SHA), times: 6 }]),
+      extra: { createStore: () => absentStore, runId: H797_RUN_ID },
+    }),
+  );
+  assert.equal(absentBase.verification.status, "unverified", JSON.stringify(absentBase.verification));
+  assert.equal(absentBase.verification.reason, "max_retries",
+    `观察到撤回标记不许下 not_in_ledger：${JSON.stringify(absentBase.verification)}`);
+  assert.equal(Object.hasOwn(absentBase.verification, "engineReason"), false,
+    "完整性不成立 ⇒ 压根没改写，不许多出 engineReason 这个键");
+  assert.deepEqual(absentBase.diagnostics.finalGuard.notInLedgerBases, [], "不完整 ⇒ 一条 0 命中也不下");
+  assert.equal(absentBase.diagnostics.finalGuard.ledgerComplete, false);
+  assert.deepEqual(absentBase.diagnostics.finalGuard.evidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
+  assert.match(core.formatPayloadForModel(absentBase), /账本不完整/u);
+  assert.match(core.formatPayloadForModel(absentBase), /观察到 1 条撤回标记/u,
+    "尾巴要说清为什么不完整（不许只说「已截断」或默默降级）");
+
+  // ③ accept 侧不在本单：完整性不是 accept 的闸门 ⇒ 基点只在被撤回那一行时仍算 verified，
+  //    但终局面必须如实报「不完整 + 观察到几根标记」。用前瞻格（手工 tool_result 形状）：被撤回
+  //    那行的 tool_result 正文进了文本池 ⇒ accept 侧仍据此判 verified。
+  //    ⚠ 这是 accept 侧**未解决**的问题（被撤回行的正文不该再撑核验），已单独立案
+  //    ErixWong/erix-agent#1073（上游把 `projectCancelledRows` 放出来才能干净关掉）——本格钉的是**现状**。
+  const withdrawnStore = await seed797CancelStoreManual();
+  const withdrawnAsBase = await core.runErixRun(
+    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
+    makeDeps({
+      provider: createFakeProvider([{ ...draft797c(H797C_WITHDRAWN_SHA), times: 6 }]),
+      extra: { createStore: () => withdrawnStore, runId: H797_RUN_ID },
+    }),
+  );
+  assert.equal(withdrawnAsBase.verification.status, "verified",
+    `本单不改 accept 侧闸门：${JSON.stringify(withdrawnAsBase.verification)}`);
+  assert.deepEqual(withdrawnAsBase.diagnostics.finalGuard.notInLedgerBases, []);
+  assert.equal(withdrawnAsBase.diagnostics.finalGuard.ledgerComplete, false,
+    "但完整性要如实降级，并留下撤回标记这个事实");
+  assert.deepEqual(withdrawnAsBase.diagnostics.finalGuard.evidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
+
+  // ④ 真走 `cancelUserTurn` 的宿主预写 user 轮（`text` 块）：正文不进文本池（`collectToolResultText`
+  //    只摄 `tool_result` 块），但同样要记为「观察到撤回标记」⇒ 证据不完整。
+  const canonical = createMemoryTranscriptStore();
+  await appendUserTurn(canonical, { key: H797_RUN_ID, messageId: "m1", text: `基点是 ${H797C_WITHDRAWN_SHA}` });
+  const cancelled = await cancelUserTurn(canonical, { key: H797_RUN_ID, messageId: "m1" });
+  assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled));
+  const canonicalEvidence = await core.readLedgerEvidence({ store: canonical, runId: H797_RUN_ID });
+  assert.equal(canonicalEvidence.source, "loadRawRows");
+  assert.ok(canonicalEvidence.rows.length >= 2, JSON.stringify(canonicalEvidence.rows));
+  assert.ok(!canonicalEvidence.rows.map((row) => row?.text ?? "").join("\n").includes(H797C_WITHDRAWN_SHA),
+    "文本池只摄 tool_result：预写 user 轮的 text 块不进池子");
+  assert.deepEqual(canonicalEvidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
+  assert.equal(canonicalEvidence.ledgerComplete, false, "全是撤回行的账本不算「完整」");
+});
+
+// ---------------------------------------------------------------------------
+// fix-261204-04 修复单：三处 fail-open 各钉一格（阻塞 1 / 阻塞 2 / 阻塞 3）
+// ---------------------------------------------------------------------------
+
+test("#797 H7b-投影（阻塞 2）：只提供 load（标记行已被投影吃掉）时，目标行的 cancelled:true 仍是撤回痕迹 ⇒ 证据不完整", async () => {
+  // 真实 store 的 load() 会把 kind 标记行投影删掉、只在目标行留下 `cancelled: true`
+  // （`src/store/cancel-user-turn.js:99-105`）。这一格 markers 观察到 0，但投影痕迹必须数到 ⇒ 不完整。
+  const projRows = [
+    { round: 23, dedupKey: "fixture:797c:proj:m1", cancelled: true,
+      messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "fx1p", content: `HEAD detached at ${H797C_WITHDRAWN_SHA}` }] }] },
+    { round: H797_FOLD_TO, dedupKey: "fixture:797c:proj:fold", folded: true, foldedRoundRange: { from: 1, to: H797_FOLD_TO }, messages: [] },
+  ];
+  const store = { load: async () => projRows };  // 只给 load，不给 loadRawRows ⇒ 走投影过的回落探针
+  const ev = await core.readLedgerEvidence({ store, runId: H797_RUN_ID, deps: { cancelRowKind: CANCEL_ROW_KIND } });
+  assert.equal(ev.source, "load", "只有 load 探针 ⇒ 读的是投影过的回落行");
+  assert.deepEqual(ev.cancelled, { markers: 0, targets: 0, projected: 1, kindResolved: true },
+    "标记行已被投影吃掉 ⇒ markers 归 0，但投影痕迹 cancelled:true 要数到");
+  assert.equal(ev.ledgerComplete, false, "任何撤回痕迹 > 0 ⇒ 证据不完整");
+});
+
+test("#797 H7b-注入（阻塞 3）：注入方自报 truncated:true（行数未触顶）⇒ 证据不完整、不许下 not_in_ledger", async () => {
+  // 注入方是「已截断」这条信息的唯一来源：长度没到上限也可能已被截断 ⇒ 必须算数，不能被行数推的 truncated 洗掉。
+  const injRows = [
+    { round: 5, dedupKey: "inj:base", messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "z", content: "无关的取证文本" }] }] },
+    { round: H797_FOLD_TO, dedupKey: "inj:fold", folded: true, foldedRoundRange: { from: 1, to: H797_FOLD_TO }, messages: [] },
+  ];
+  const injBase = await core.runErixRun(
+    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
+    makeDeps({
+      provider: createFakeProvider([{ ...draft797c(H797C_ABSENT_SHA), times: 6 }]),
+      extra: {
+        createStore: () => createMemoryTranscriptStore(),
+        runId: H797_RUN_ID,
+        finalGuardLedger: () => ({ rows: injRows, truncated: true }),
+      },
+    }),
+  );
+  assert.equal(injBase.verification.status, "unverified", JSON.stringify(injBase.verification));
+  assert.equal(injBase.verification.reason, "max_retries",
+    `注入方自报截断不许说 not_in_ledger：${JSON.stringify(injBase.verification)}`);
+  assert.equal(injBase.diagnostics.finalGuard.ledgerComplete, false);
+  assert.equal(injBase.diagnostics.finalGuard.evidence.ledgerTruncated, true, "注入自报的 truncated 必须进到终局面");
+  assert.deepEqual(injBase.diagnostics.finalGuard.notInLedgerBases, [], "不完整 ⇒ 一条 0 命中也不下");
+});
+
+test("#797 H7b-判据（阻塞 1）：kind 判据不可得 ⇒ fail-closed（ledgerComplete:false），不许下 not_in_ledger", async () => {
+  // `deps.cancelRowKind === false` 是显式声明「判据不可得」的缝（模拟 README `cp -r` 部署里
+  // 模块级 import 解不到 ⇒ undefined）。判据取不到时报 0 标记 ≠ 完整：这条证据必须判不完整。
+  const kindStore = await seed797CancelStore();
+  const kindEv = await core.readLedgerEvidence({ store: kindStore, runId: H797_RUN_ID, deps: { cancelRowKind: false } });
+  assert.equal(kindEv.source, "loadRawRows");
+  assert.deepEqual(kindEv.cancelled, { markers: 0, targets: 0, projected: 0, kindResolved: false },
+    "判据不可得 ⇒ 计数全 0 但 kindResolved:false（不是『0 标记所以完整』）");
+  assert.equal(kindEv.ledgerComplete, false, "判据不可得 ⇒ fail-closed ⇒ 证据不完整");
+
+  const kindBase = await core.runErixRun(
+    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
+    makeDeps({
+      provider: createFakeProvider([{ ...draft797c(H797C_ABSENT_SHA), times: 6 }]),
+      extra: { createStore: () => kindStore, runId: H797_RUN_ID, cancelRowKind: false },
+    }),
+  );
+  assert.equal(kindBase.verification.reason, "max_retries",
+    `判据不可得不许下 not_in_ledger：${JSON.stringify(kindBase.verification)}`);
+  assert.equal(kindBase.diagnostics.finalGuard.ledgerComplete, false);
+  assert.deepEqual(kindBase.diagnostics.finalGuard.notInLedgerBases, []);
 });
