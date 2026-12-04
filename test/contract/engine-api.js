@@ -224,7 +224,14 @@ export function engineApiContract(label, getEntry) {
       [["k:input:m1", true], ["k:output:m1", false]],
       "被点名的行带 cancelled:true，没被点名的行不该凭空长出一个 cancelled",
     );
-    assert.ok(!("cancelled" in plain), "没被点名的行不能有 cancelled 键");
+    assert.ok(!("cancelled" in plain), "没被点名的【输入】行不能被改写");
+    // 上一条只看输入对象：实现若改成「克隆未标记行并给它加 cancelled: false」，输入对象仍干净、
+    // `row.cancelled === true` 也仍是 false ⇒ 两条都照过。所以必须直接检查【输出行】上有没有这个键
+    // （宿主靠 `'cancelled' in row` 区分「撤回过」与「没撤回」，undefined 与 false 必须都不出现）。
+    const projectedPlain = projected.find((row) => row.dedupKey === "k:output:m1");
+    assert.ok(projectedPlain !== undefined, "未被点名的行必须仍在投影结果里（投影不是过滤）");
+    assert.ok(!("cancelled" in projectedPlain),
+      "未被点名的输出行不能有 cancelled 键（连 cancelled:false 也不行）");
     // 无标记 ⇒ 同一引用（老账本零改写）。钉住它，免得以后有人改成无条件拷贝。
     const untouched = [{ kind: "message", seq: 1, dedupKey: "k:input:m9", messages: [] }];
     assert.equal(entry.projectCancelledRows(untouched), untouched,
