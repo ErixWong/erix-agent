@@ -7,6 +7,14 @@
 - **活文档**（architecture.md、testing.md、charts.md、README 等）描述「现在」——行为变更时更新到最新状态；
 - **带日期的快照文档**（docs/design/<日期>-*.md、docs/tasks/、docs/research/、评审/会议记录）是时点历史——**不许改写**，变更只在对应 ADR 末尾追加修订记录（如 ADR-007 §issue #55）。
 
+## 文件摆放决定
+
+每条连同它**不肯付的代价**一起记，免得下次再争一遍。
+
+- **宿主升级指南继续平铺在 `docs/` 根。** `README.md` 逐份点名其中 43 份（共 65 行），`README_cn.md` 点名 43 份（共 62 行），`test/host-cwd-wiring.test.js:61` 还按路径读 `docs/host-upgrade-guide-0.24.0.md`。把 44 份指南拐进子目录要同时付这三处的代价，而买到的只是摆放 ⇒ 不做。
+- **`docs/eval/` 只有一份报告也留着。** 它放的是**运行时行为评估**，`docs/harness-comparison/` 放的是**静态代码横向对比**，是两个类别；把小的那个合并进 `docs/research/` 会抹掉读者需要的这个区分 ⇒ 不做。
+- **带日期的实测台账落 `docs/research/<YYYY-MM-DD>-<名>.md`，与自己的 `_cn` 副本相邻，并且不需要入链** —— 研究台账靠检索到，不靠导航到。先例：`docs/research/2026-11-30-config-leaf-value-status.md`（+_cn，issue #586），2026-12-04 从 `docs/` 根移出，原因是跟踪面没有任何地方引用它。
+
 ## 技术替代触发条件
 
 1. **需要集成第三个非 OpenAI 兼容的原生协议（Gemini native / Bedrock / Azure）时**，迁移到 AI SDK 作为底座。
