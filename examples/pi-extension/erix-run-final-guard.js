@@ -319,19 +319,23 @@ export function findDerivedConclusionFlags(finalText) {
  *
  * @param {Array<{round?:number, messages?:unknown[], foldedRoundRange?:{from?:number,to?:number}}>|undefined|null} rows
  * @param {{source?:string, rowLimit?:number, readFailed?:boolean, readError?:string,
- *   cancelled?:{markers?:number, targets?:number}}} [options] `cancelled` 是读口**统计**出来的事实
- *   （`{markers:N, targets:M}`），本函数只归一化并使用它，不在这里重新数行。
+ *   cancelled?:{markers?:number, targets?:number, projected?:number, kindResolved?:boolean},
+ *   truncated?:boolean}} [options] `cancelled` 是读口**统计**出来的事实（`{markers,targets,projected,kindResolved}`），
+ *   本函数只归一化并使用它，不在这里重新数行；`truncated` 是注入读口唯一能自报的截断事实
+ *   （行数没触顶也可能已被截断），与内部按行数推的那份取**或**。
  * @returns {{rows:Array<{round:number|null,text:string}>, foldRows:number, foldCeiling:number|null,
  *   truncated:boolean, readFailed:boolean, source:string, readError:string|null, ledgerComplete:boolean,
- *   cancelled:{markers:number, targets:number}, rowLimit:number}}
+ *   cancelled:{markers:number, targets:number, projected:number, kindResolved:boolean}, rowLimit:number}}
  */
-export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGER_EVIDENCE_ROW_LIMIT, readFailed = false, readError, cancelled } = {}) {
+export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGER_EVIDENCE_ROW_LIMIT, readFailed = false, readError, cancelled, truncated: injectedTruncated = false } = {}) {
   const limit = Number.isSafeInteger(rowLimit) && rowLimit > 0 ? rowLimit : LEDGER_EVIDENCE_ROW_LIMIT;
   const given = Array.isArray(rows) ? rows : [];
   // 非数组（store 的探针返回了 undefined / 抛错被上层吞掉）＝**没读到**，与「读到 0 行」不同：
   // 后者是账本真的空，前者是读口没给出事实，两者都必须能区分（`not_read`）。
   const notRead = !Array.isArray(rows);
-  const truncated = given.length > limit;
+  // fix-261204-04 阻塞 3：注入方自报「已截断」是这条信息的唯一来源（长度没触顶也可能已被截断）
+  // ⇒ 与内部按行数推的那份取**或**（注入方说截断了就是截断了）。
+  const truncated = given.length > limit || injectedTruncated === true;
   const kept = truncated ? given.slice(given.length - limit) : given;
   let foldRows = 0;
   let foldCeiling = null;
@@ -359,6 +363,12 @@ export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGE
   // 一律当 0 ⇒ 不时报「观察到」也不会把完整性拉下来（行为逐字回到今天）。
   const cancelMarkers = Number.isSafeInteger(cancelled?.markers) && cancelled.markers > 0 ? cancelled.markers : 0;
   const cancelTargets = Number.isSafeInteger(cancelled?.targets) && cancelled.targets > 0 ? cancelled.targets : 0;
+  // fix-261204-04 阻塞 2：回落 `load` 把标记行投影吃掉、只在目标行留下 `cancelled: true`——这是引擎
+  // 给的撤回判据（`src/store/cancel-user-turn.js:99-105`），数它不是第二份投影，仍只统计、不滤行。
+  const cancelProjected = Number.isSafeInteger(cancelled?.projected) && cancelled.projected > 0 ? cancelled.projected : 0;
+  // fix-261204-04 阻塞 1：`kind` 判据不可得 ⇒ fail-closed（只在显式 `kindResolved:false` 时降级；读口
+  // 没给 cancelled 的读失败等另由 `failed` 拦，不靠这里）。
+  const cancelKindResolved = !(cancelled && cancelled.kindResolved === false);
   return {
     rows: shaped,
     foldRows,
@@ -370,8 +380,10 @@ export function buildLedgerEvidence(rows, { source = "unknown", rowLimit = LEDGE
       ? "账本读口没返回数组 ⇒ 本次没有账本可读"
       : (emptyLedger ? "账本读到 0 行 ⇒ 没有可引用的取证，推不出「全账本 0 命中」" : null)),
     // additive 键：读到多少条 `kind:"cancel"` 标记行、被它 `targetKey` 点名的行真有几个在这批行里。
-    cancelled: { markers: cancelMarkers, targets: cancelTargets },
-    ledgerComplete: !failed && !truncated && !emptyLedger && cancelMarkers === 0,
+    cancelled: { markers: cancelMarkers, targets: cancelTargets, projected: cancelProjected, kindResolved: cancelKindResolved },
+    // fix-261204-04：任何撤回痕迹（kind 标记 / 投影痕迹）> 0，或 `kind` 判据不可得 ⇒ 不完整
+    // ——全并进同一个 completeness 表达式，不新造第二个 completeness 概念。
+    ledgerComplete: !failed && !truncated && !emptyLedger && cancelMarkers === 0 && cancelProjected === 0 && cancelKindResolved,
     rowLimit: limit,
   };
 }
@@ -514,7 +526,7 @@ function buildEvidenceReport(located, notInLedger, ledger) {
     ledgerRows: (ledger.rows ?? []).length,
     ledgerComplete: ledger.ledgerComplete === true,
     // fix-261204-04 #797 H7b：撤回标记的观察量也进终局面（additive，既有键一个不动）。
-    cancelled: ledger.cancelled ?? { markers: 0, targets: 0 },
+    cancelled: ledger.cancelled ?? { markers: 0, targets: 0, projected: 0, kindResolved: true },
     ledgerSource: ledger.source ?? "unknown",
     ...(ledger.truncated === true ? { ledgerTruncated: true } : {}),
     ...(ledger.readFailed === true ? { ledgerReadFailed: true } : {}),
@@ -711,6 +723,18 @@ function summarizeEvidenceFace(tally) {
   const repeatNote = repeats.length === 0 ? "" : repeats.map((entry) => `，首次命中第 ${entry.firstRound} 轮`
     + `${Number.isSafeInteger(ceiling) && entry.firstRound <= ceiling ? "（≤ 水位）" : ""}`
     + `／最后一次第 ${entry.lastRound} 轮（闸门按最后一次，首次命中只当诊断）`).join("");
+  // fix-261204-04：撤回痕迹进尾巴——kind 标记与投影痕迹分开说，判据不可得也如实说（阻塞 1/2）。
+  const cancelNote = (() => {
+    const c = evidence.cancelled;
+    if (c === undefined || c === null) return "";
+    const markers = Number.isSafeInteger(c.markers) && c.markers > 0 ? c.markers : 0;
+    const projected = Number.isSafeInteger(c.projected) && c.projected > 0 ? c.projected : 0;
+    if (markers > 0) {
+      return `（观察到 ${markers} 条撤回标记，被点名且在账的行 ${c.targets} 条${projected > 0 ? `，另有 ${projected} 条投影撤回痕迹` : ""}）`;
+    }
+    if (projected > 0) return `（观察到 ${projected} 条投影撤回痕迹）`;
+    return c.kindResolved === false ? "（撤回判据不可得）" : "";
+  })();
   return ` ｜ 证据面=存活窗口∪账本（来源 ${evidence.ledgerSource ?? "unknown"}`
     + `，账本 ${evidence.ledgerRows ?? 0} 行，折叠 ${evidence.foldRows ?? 0} 层`
     + `，最后一次压缩≤第 ${evidence.foldCeiling ?? "?"} 轮`
@@ -718,5 +742,5 @@ function summarizeEvidenceFace(tally) {
     + repeatNote
     + (evidence.ledgerComplete === true
       ? "，账本完整）"
-      : `，账本不完整⇒不下 not_in_ledger 结论${evidence.ledgerTruncated === true ? "（已截断）" : ""}${Number.isSafeInteger(evidence.cancelled?.markers) && evidence.cancelled.markers > 0 ? `（观察到 ${evidence.cancelled.markers} 条撤回标记，被点名且在账的行 ${evidence.cancelled.targets} 条）` : ""}${evidence.ledgerReadError ? `：${evidence.ledgerReadError}` : ""}）`);
+      : `，账本不完整⇒不下 not_in_ledger 结论${evidence.ledgerTruncated === true ? "（已截断）" : ""}${cancelNote}${evidence.ledgerReadError ? `：${evidence.ledgerReadError}` : ""}）`);
 }

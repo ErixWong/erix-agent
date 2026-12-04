@@ -1841,21 +1841,33 @@ try {
  * 行键口径（`dedupKey ?? roundKey`）与引擎那份一致，但只用做「是否真在这批行里」的比对，
  * 不改任何行、也不决任何结论。
  *
- * 已知局限（不在本层解决）：回落探针 `load` 里标记行已被投影吃掉 ⇒ 这一格 `markers` 观察到 0
- * ⇒ 行为逐字回到今天；要补那一格得能用上引擎的投影（本单不开）。
+ * 撤回痕迹两类**分开数**（fix-261204-04 阻塞 2）：`markers` = `kind` 标记行数；`projected` =
+ * 已被投影吃掉、只在目标行留下 `cancelled: true` 的行数（引擎给的判据，见
+ * `src/store/cancel-user-turn.js:99-105`）——回落 `load` 时标记行不在、痕迹只剩这一条，数它不是
+ * 第二份投影语义，仍**只统计、不滤行**。任一 > 0 ⇒ 证据不完整。
+ *
+ * fail-closed（fix-261204-04 阻塞 1）：`kind` 判据取不到 ⇒ `kindResolved:false`（与读失败/截断同档，
+ * 不是「0 标记所以完整」）⇒ 由 `buildLedgerEvidence` 判这条证据**不完整**。
  *
  * @param {Array<object>|undefined|null} rows 从 store 读到的**原始行**
- * @param {string|undefined} kind `CANCEL_ROW_KIND`；解不到时返回全 0（行为回到今天）
- * @returns {{markers:number, targets:number}}
+ * @param {string|undefined} kind `CANCEL_ROW_KIND`；解不到 ⇒ `kindResolved:false`
+ * @returns {{markers:number, targets:number, projected:number, kindResolved:boolean}}
  */
 function countCancelMarkers(rows, kind) {
-  if (typeof kind !== "string" || kind === "" || !Array.isArray(rows)) return { markers: 0, targets: 0 };
+  const kindResolved = typeof kind === "string" && kind !== "";
+  // 阻塞 1（fail-closed）：判据不可得 ⇒ 报 `kindResolved:false`，让这条证据走「不完整」而非「0 标记=完整」。
+  if (!kindResolved || !Array.isArray(rows)) {
+    return { markers: 0, targets: 0, projected: 0, kindResolved };
+  }
   const keys = new Set();
   const markerTargets = new Set();
   let markers = 0;
+  let projected = 0;
   for (const row of rows) {
     const key = row?.dedupKey ?? row?.roundKey;
     if (key !== undefined) keys.add(key);
+    // 阻塞 2：投影后的目标行带 `cancelled: true` = 引擎给的撤回痕迹；与 kind 标记行分档统计，不改写、不滤行。
+    if (row?.cancelled === true) projected += 1;
     if (row?.kind !== kind) continue;
     markers += 1;
     const targetKey = row?.targetKey;
@@ -1865,7 +1877,7 @@ function countCancelMarkers(rows, kind) {
   for (const targetKey of markerTargets) {
     if (keys.has(targetKey)) targets += 1;
   }
-  return { markers, targets };
+  return { markers, targets, projected, kindResolved: true };
 }
 
 /**
@@ -1892,9 +1904,14 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
     : undefined;
   // fix-261204-04 #797 H7b：观察到多少条 `kind:"cancel"` 标记行。原始行里混着被宿主撤回的行，
   // 本层没有第二份投影可滤 ⇒ 这条事实只能递到 `buildLedgerEvidence` 去降级完整性。
-  const cancelRowKind = typeof deps.cancelRowKind === "string" && deps.cancelRowKind !== ""
-    ? deps.cancelRowKind
-    : engineCancelRowKind;
+  // fix-261204-04 阻塞 1（fail-closed）：`deps.cancelRowKind === false` 是显式声明「判据不可得」的测试缝
+  // ⇒ 不回落到模块级那份（区别于 `undefined` = 「用引擎那份」）；拿不到判据时 `countCancelMarkers`
+  // 报 `kindResolved:false` ⇒ 证据不完整。
+  const cancelRowKind = deps.cancelRowKind === false
+    ? undefined
+    : (typeof deps.cancelRowKind === "string" && deps.cancelRowKind !== ""
+      ? deps.cancelRowKind
+      : engineCancelRowKind);
   // 注入缝：`deps.finalGuardLedger` 是函数时**替掉默认读口**（返行数组，或返一个「成形」的证据对象）。
   if (typeof deps.finalGuardLedger === "function") {
     let given;
@@ -1922,6 +1939,8 @@ export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
       source: typeof preformed?.source === "string" && preformed.source !== "" ? preformed.source : "injected",
       // 注入读口也只许贡献**行数据**：撤回标记从实际取到的 `rows` 重算，不读注入值自报的那份。
       cancelled: countCancelMarkers(rows, cancelRowKind),
+      // 阻塞 3：`truncated` 是注入方唯一能表达的事实（长度未触顶也可能已被截断）⇒ 传进去与内部取或。
+      truncated: preformed?.truncated === true,
       ...(rowLimit === undefined ? {} : { rowLimit }),
     });
   }
