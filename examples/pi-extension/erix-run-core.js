@@ -1779,8 +1779,9 @@ function sampleList(items) {
       ...(item.type === undefined ? {} : { type: item.type }),
       ...(item.round === undefined ? {} : { round: item.round }),
       // feat-261204-05 ③（0.34 #881 同批）：引擎持久化账单（`result.unpersisted`）的条目带这四个键，
-      // 与本层 channel 记录合成一份后仍走这一条渲染。本层那两条 `judgeLog` / `onPersistenceError`
-      // 没有这四个键 ⇒ 不出现（不是渲染成 `undefined`），机读面因此仍然分得清谁给的。
+      // 与本层 channel 记录合成一份后仍走这一条渲染。本层那条 `judgeLog` 记录没有这四个键
+      // ⇒ 不出现（不是渲染成 `undefined`），机读面因此仍然分得清谁给的。
+      // （`onPersistenceError` 已不再产生记录：引擎先入账后回调 ⇒ 它必然重复，见 `mergePersistenceBills`。）
       ...(item.kind === undefined ? {} : { kind: item.kind }),
       ...(item.port === undefined ? {} : { port: item.port }),
       ...(item.operation === undefined ? {} : { operation: item.operation }),
@@ -1858,6 +1859,10 @@ export function normalizeUnpersistedBill(entries) {
     operation: textOf(entry?.operation) || "unknown",
     // `repeat` 原样带过来（**不累加、不丢**，累加是引擎的事）；缺省或非法值记 1 = 「这一条报了一次」。
     repeat: Number.isFinite(entry?.repeat) && entry.repeat > 0 ? Math.trunc(entry.repeat) : 1,
+    // 引擎账本满（`MAX_LEDGER_ENTRIES`）后，`toUnpersisted()` 末尾会多一条
+    // `{ kind: "ledger_overflow", port: "diagnostics", dropped }`。`dropped` 是「上限之后又丢了多少条」
+    // 的唯一数字，丢掉它就等于把「账本不完整」这件事静默了 ⇒ 有才写、原值透传。
+    ...(Number.isFinite(entry?.dropped) && entry.dropped > 0 ? { dropped: Math.trunc(entry.dropped) } : {}),
   }));
 }
 
@@ -1866,6 +1871,13 @@ export function normalizeUnpersistedBill(entries) {
  *
  * - 引擎那份**一条不丢**（引擎已按 9 段 identity 去重好，见 `normalizeUnpersistedBill`）；
  * - 本层 `judgeLog` **总是追加**：审计面写失败是本层独有的账，引擎那份账单里没有这个通道。
+ *
+ * ⚠ **边界（别把「引擎账本 = 权威」读成绝对）**：引擎账本是有界的（`MAX_LEDGER_ENTRIES = 100`）。
+ * 满了之后 `record()` 只 `dropped += 1; return false`（`src/loop/error-ledger.js:110-112`），而
+ * `reportPersistenceError` **不看返回值、仍然调回调** ⇒ 上限之后的新失败**不进账本**，最终只能从
+ * `toUnpersisted()` 末尾那条 `{ kind: "ledger_overflow", dropped }` 知道「还丢了多少条」（具体消息已无）。
+ * 所以准确说法是「**上限之内**，回调每被叫一次引擎就已经多了一条账」，不是无条件成立。
+ * `normalizeUnpersistedBill` 会把 `dropped` 透传出去，就是为了不让这件事静默。
  *
  * 为什么**不再**试图把本层 `onPersistenceError` 的记录「匹配去重后追加」——因为那条记录**必然重复**：
  * 引擎的 `reportPersistenceError`（`src/loop/orchestrator.js:1326-1337`）**先**无条件
