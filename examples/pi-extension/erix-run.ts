@@ -106,6 +106,25 @@ const parameters = Type.Object({
       description: "覆盖 ~/.erix/config.json slots.default 里的 model 名（endpoint/apiKey 仍走该槽位）。",
     }),
   ),
+  // erix-agent 0.35.0：`recall_read` / `recall_ask` **都不进默认工具面**，必须宿主显式挂载
+  // （CLI 一处都没挂），本扩展就是那个挂载点。只认真布尔：`"true"` / `1` 归 bad_params。
+  recall: Type.Optional(
+    Type.Boolean({
+      description:
+        "**默认开**：挂载回忆工具 `recall_read` 与 `recall_ask`（erix-agent 0.35.0 起两者都不在默认工具面，\n"
+        + "只能由宿主显式挂）。为什么默认开：工具只在模型真调用时才花钱，而真正需要回忆的正是\n"
+        + "被折叠过的长 run（不挂 ⇒ 内层模型只能靠已折叠摘要里的信息，历史拿不回来）。`false` 关掉。\n"
+        + "挂的两个工具：\n"
+        + "· `recall_read`：确定性回账本——逐字取回某轮历史，或按字面/正则在被折叠的历史里检索片段，\n"
+        + "  也能按 `recall_ask` 给的 `evidenceRefs` 逐字回验。不花模型钱。\n"
+        + "· `recall_ask`：回忆子代理——在指定轮区间里多轮 grep/slice 自己找证据，只回答案与可回验证据\n"
+        + "  （refs/指针）。**一次调用最多 `maxToolCalls + 4` 次模型请求**（不是 1 次）；\n"
+        + "  `recallTimeoutMs` 是**每请求**超时，不是本次调用总预算。\n"
+        + "代价：`recall_ask` 开了就会真的起一个子循环（花 recall 端口的钱）。本单不接它的\n"
+        + "`recordEvidence`（0.35 里没有 `record.recallEvidence` 的生产写回路径），所以 `evidenceRefs`\n"
+        + "只在工具结果里可回验，不落账本新记录。不接回忆端口 ⇒ `recall_ask` 恒 unavailable（不降级）。",
+    }),
+  ),
   finalGuard: Type.Optional(
     Type.Boolean({
       description:

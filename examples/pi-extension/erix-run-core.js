@@ -362,12 +362,14 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  * @param {{task?:unknown, cwd?:unknown, maxRounds?:unknown, strategy?:unknown, timeoutMs?:unknown, model?:unknown,
  *   sessionDir?:unknown, transcript?:unknown, maxExtensions?:unknown, maxRoundsCap?:unknown, extensionStep?:unknown,
  *   judgeDoneAdvisory?:unknown, finalGuard?:unknown, finalGuardTimeoutMs?:unknown,
- *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown}} raw
+ *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown,
+ *   recall?:unknown}} raw
  * @param {{home?:string}} [options]
  * @returns {{task:string, cwd?:string, maxRounds:number, strategy?:string, timeoutMs:number, model?:string,
  *   sessionDir?:string, maxExtensions?:number, maxRoundsCap?:number, extensionStep?:number,
  *   judgeDoneAdvisory?:boolean, finalGuard?:boolean, finalGuardTimeoutMs?:number,
- *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object}}
+ *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object,
+ *   recall?:boolean}}
  */
 export function parseRunParams(raw = {}, { home = homedir() } = {}) {
   // #207 R2：resume 先解析——它决定 `task` / `cwd` 的必填性（续跑可以不带新任务、也可以沿用账本里的
@@ -544,6 +546,25 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
       `交付物判据合计最多 ${DELIVERABLE_PATHS_LIMIT} 条（引擎 DELIVERABLES_LIMIT），`
       + `收到 ${declaredCriteria} 条（requireDeliverable ${params.requireDeliverable === true ? 1 : 0} + deliverablePaths ${params.deliverablePaths?.length ?? 0}）`,
     );
+  }
+
+  // 0.35.0：回忆工具挂载开关，**默认开**（需要回忆的正是被折叠过的长 run，而这两个工具只在
+  // 模型真调用时才花钱）。形状照 `finalGuard`：只认真布尔，`"true"` / `1` 归 bad_params
+  // （当成「没传」就是把用户意图吞掉）。与 finalGuard 的差别只在**默认值**：这里缺省 true，
+  // 且**总是写进 params**（含 false），让下游 `params.recall !== false` 永远拿到真布尔。
+  // 本单**不做**：不接 `recordEvidence`（见 HOST_REGISTERED_TOOL_PHRASES 上方的说明）、
+  // 不新增配置面、不引入第二个模型（recallProvider 就是主 provider）。
+  const recallRaw = raw?.recall;
+  if (recallRaw !== undefined && recallRaw !== null && recallRaw !== "") {
+    if (typeof recallRaw !== "boolean") {
+      throw new ErixRunError(
+        "bad_params",
+        `recall 只能是 true | false，收到 ${JSON.stringify(recallRaw)}`,
+      );
+    }
+    params.recall = recallRaw;
+  } else {
+    params.recall = true;
   }
 
   // issue #322 的宿主侧口子：评审意见回灌开关，**默认关**（没传就不写进 params，
@@ -1263,6 +1284,8 @@ async function completeInnerNotes(notesAssembler, { progress } = {}) {
  *   sessionDir?: string,
  *   notesStore?: object,
  *   notes?: boolean,
+ *   recall?: boolean,
+ *   readLedgerRows?: () => any[] | Promise<any[]>,
  *   onToolEvent?: (info:{phase:string, name:string, input?:object, chars?:number, isError?:boolean}) => void,
  * }} input
  * @returns {{tools:object[], executeTool:(options:object)=>Promise<string>}}
@@ -1275,6 +1298,10 @@ export function createInnerTools({
   sessionDir,
   notesStore,
   notes = true,
+  // 0.35.0：`recall_read` / `recall_ask` **都不进默认工具面**，必须宿主显式挂载（CLI 一处都没挂）。
+  // `readLedgerRows` 是账本只读访问器（= `store.load(runId)`），由 `runErixRun` 晚绑定注入。
+  recall = true,
+  readLedgerRows,
   onToolEvent,
 }) {
   const cliTools = lib.binTools.createCliTools({ cwd, todo });
@@ -1286,7 +1313,24 @@ export function createInnerTools({
   // 与 notes assembler（createBuiltinNotesTools 已返 `{definitions, executeTool(name,input,context)}`）各作为一个
   // part，一次 `assembleToolSurface` 装配（经 bin/tools.js 的 re-export 拿到，与 bin 侧同一个装配器）。
   // part 顺序 cli → notes，与旧手拼的 `[...cliTools.tools, ...notesAssembler.definitions]` 同序。
-  const toolParts = notesAssembler === undefined ? [cliTools] : [cliTools, notesAssembler];
+  // 回忆工具（0.35.0 起宿主显式挂载：recall_read / recall_ask 都不在默认工具面）。
+  // 端口/账本读口由 runErixRun 注入；缺任一件就不挂（不静默降级成「能看见却跑不了」）。
+  // 工厂在**包根**（src/index.js）导出，而 `runErixRun` 递给本函数的是 `loadErixAgent` 的**包装面**
+  // （`{index, binTools, binFinalGuard, …}`）⇒ 真跑时工厂在 `lib.index` 上。两个来源都认：
+  // 直接传包根命名空间（单测 / 其它宿主）也行。都拿不到 ⇒ 不挂，不静默给半个工具面。
+  const recallFactories = typeof lib?.createBuiltinRecallTools === "function"
+    && typeof lib?.createRecallAskTool === "function"
+    ? lib
+    : lib?.index;
+  const recallParts = [];
+  if (recall !== false
+    && typeof readLedgerRows === "function"
+    && typeof recallFactories?.createBuiltinRecallTools === "function"
+    && typeof recallFactories?.createRecallAskTool === "function") {
+    recallParts.push(recallFactories.createBuiltinRecallTools({ readLedgerRows }));
+    recallParts.push(recallFactories.createRecallAskTool({ readLedgerRows }));
+  }
+  const toolParts = [cliTools, ...(notesAssembler === undefined ? [] : [notesAssembler]), ...recallParts];
   const surface = lib.binTools.assembleToolSurface({ parts: toolParts });
   const tools = surface.definitions;
 
@@ -1328,6 +1372,14 @@ export const HOST_REGISTERED_TOOL_PHRASES = {
   note_list: "note_list 列出已记笔记的 key",
   note_read: "note_read 按 key 读回笔记",
   note_forget: "note_forget 撤销一条笔记",
+  // 0.35.0：回忆工具（宿主挂载，见 createInnerTools）。**键名必须是工具名**——清单行由实际注册
+  // 数组生成，`buildSystemPrompt` 末端的 `assertToolListMatchesRegistered` 拿这张表当候选集：
+  // 缺条目 ⇒ 模型不知道工具存在，而且那条一致性判据会红。
+  // 本单**不做**的两件事（别顺手做）：不接 `createRecallAskTool` 的 `recordEvidence`
+  // （0.35 里 `record.recallEvidence` 的生产写回路径本来就不存在，要做得另开一条 append 通道；
+  // v1 只保证 `evidenceRefs` 在工具结果里可回验）；不新增配置面、不引入第二个模型。
+  recall_read: "recall_read 从账本逐字取回某轮历史，或按字面/正则在被折叠的历史里检索片段",
+  recall_ask: "recall_ask 让回忆子代理在指定轮区间里找证据（多轮 grep/slice；只回答案与可回验证据）",
 };
 
 /** 从实际注册数组取名字（顺序即注册顺序；没有名字就交回空数组，由调用方决定怎么硬失败）。 */
@@ -1572,6 +1624,11 @@ export function formatLoopEvent(event) {
  *   //   判据本体由 `bin/final-guard.js` 的 `createDeliverableChecks()` 给（不在这里手抄第二份口径）。
  *   //   不传 ⇒ options 上连这个键都没有（引擎「未声明 ⇒ 逐字不变」的回归锚靠的就是这个形状）。
  *   deliverables?: {name:string, check:Function}[],
+ *   // 0.35.0：回忆工具挂载开关（`runErixRun` 传 `params.recall !== false` 这个真布尔下来）。
+ *   //   注意：`capabilities.ports.recallProvider` 的接线**不再读这个字段**，而是看最终工具面
+ *   //   （`tools.tools`）上是否真挂了 recall 工具（与 createInnerTools 挂载同源）；保留入参
+ *   //   只为与调用点对称。挂载与否的语义本体在 createInnerTools。
+ *   recall?: boolean,
  * }} input
  * @returns {object} runToolLoop 的 options 对象（`config` / `capabilities` 两个容器 + 端口对象）
  */
@@ -1580,6 +1637,9 @@ export function buildLoopOptions(input) {
     params, slot, provider, tools, store, signal, runId,
     system, onEvent, onObserverError, onPersistenceError, onJudge, diagnostics,
     reflection, finalGuard, deliverables, nextUserTurn,
+    // 0.35.0：回忆开关由 `runErixRun` 传 `params.recall !== false` 这个真布尔下来；本函数不读它
+    // 接线（端口改看最终工具面、与挂载同源，见下方 capabilities 组装），保留解构仅为与调用点对称。
+    recall,
   } = input;
 
   // #498 S6：`reflection` 是「一块数据 + 一个回调」的复合旋钮，按判据一分为二：
@@ -1666,6 +1726,20 @@ export function buildLoopOptions(input) {
   /** @type {Record<string, unknown>} */
   const capabilities = {};
   if (Object.keys(hooks).length > 0) capabilities.hooks = hooks;
+  // 回忆端口（0.35.0）：`recall_ask` 从 `request.context.recallProvider` 读端口（引擎把
+  // `capabilities.ports` 展进工具上下文）。**不接端口 ⇒ recall_ask 恒返回 status:"unavailable"，
+  // 不降级**，所以「挂了工具却没接端口」必须避免。判据与挂载**同源**：直接看最终工具面
+  // （入参 `tools`）上是否真的挂了两个 recall 工具，而**不是**看 `recall === true` —— 后者是
+  // createInnerTools 决定「要不要挂」的开关，自定义装配可返回含 recall 工具的面却传 `recall:false`
+  // （工具挂了、端口没接 ⇒ recall_ask 恒 unavailable），反之亦可，两个不同源的判据必坏其一。
+  // 两个工具都在才算挂上：装配面只有其中一个时不接端口（半个回忆面跑不了 recall_ask）。
+  // 端口接受「对象且带 chat 方法」或「函数」⇒ 直接给主 `provider`（本单不引入第二个模型、
+  // 不新增配置面）。
+  // 零回归：工具面上没有 recall 工具时**不出现 `ports` 键**（老调用方 options 逐字不变，
+  // 既有零回归锚「没回调 ⇒ 连 capabilities 容器都没有」照旧成立）。
+  const mountedToolNames = new Set((tools?.tools ?? []).map((t) => t?.name).filter((n) => typeof n === "string"));
+  const recallMounted = mountedToolNames.has("recall_read") && mountedToolNames.has("recall_ask");
+  if (recallMounted) capabilities.ports = { recallProvider: provider };
   // #391 R5 / #498 S4b：交付物判据的规位是能力面（每一条都带函数 `check`）；默认关时连这一组都没有。
   if (deliverables !== undefined) capabilities.checks = { deliverables };
 
@@ -2515,11 +2589,24 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     }
     const runId = resumeTarget?.runId ?? deps.runId ?? newRunId(now);
     context.runId = runId;
+    // 0.35.0：回忆工具的账本读口 holder（晚绑定，下面 store 建好后才赋字段）。
+    const recallLedger = { store: undefined, runId: undefined };
+    // 顺序坑：工具在 store **之前**装配 ⇒ 账本读口只能拿引用不能拿值，写法照上面的 `ledgerTarget`
+    // （同一生命周期纪律：只在被调时读，那时两个字段都已赋上）。
     const tools = deps.createAssembly
       ? deps.createAssembly({ lib: libIndex, cwd: params.cwd, runId, sessionDir: params.sessionDir, onToolEvent: (info) => {
         if (info?.phase === "start") progress(`→ ${info.name} ${preview(info.input)}`);
       } })
-      : createInnerTools({ lib, cwd: params.cwd, runId, sessionDir: params.sessionDir });
+      : createInnerTools({
+        lib,
+        cwd: params.cwd,
+        runId,
+        sessionDir: params.sessionDir,
+        // `deps.createAssembly` 那条自定义装配分支**不传** readLedgerRows ⇒ 按 createInnerTools
+        // 的条件自然不挂 recall（不给陌生的工具面自作主张塞工具）。
+        recall: params.recall !== false,
+        readLedgerRows: () => recallLedger.store.load(recallLedger.runId),
+      });
     // #266：自定义装配（deps.createAssembly）可以根本没有 notes 字段，甚至返回 undefined——
     // 只做存在判定，后续 completeInnerNotes 对非函数一律跳过（不硬取属性，不会 TypeError）。
     notesAssembler = tools?.notes;
@@ -2549,6 +2636,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     // issue #797：账本证据面的读口到这才真能读到东西（上面只建了回调）。
     ledgerTarget.store = store;
     ledgerTarget.runId = runId;
+    // 0.35.0：回忆工具的账本读口到这里才真能读到东西（上面只递了个闭包）。
+    recallLedger.store = store;
+    recallLedger.runId = runId;
     const appendJudgeLogRecord = runPersistence.appendJudgeLogRecord;
     context.sessionDir = params.sessionDir;
     persistence = {
@@ -2674,6 +2764,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       store,
       signal: controller.signal,
       runId,
+      // 0.35.0：回忆开关往下传（`buildLoopOptions` 据此决定要不要接 `capabilities.ports.recallProvider`，
+      // 必须与 createInnerTools 的挂载条件同源，否则会出现「工具在、端口不在」的 unavailable）。
+      recall: params.recall !== false,
       system: lib.binTools === undefined
         ? undefined
         : buildSystemPrompt({
