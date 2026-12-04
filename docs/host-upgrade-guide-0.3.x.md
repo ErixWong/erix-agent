@@ -1,6 +1,6 @@
 # erix-agent v0.3.x Host Upgrade Guide (touwaka / app_container)
 
-> Chinese version: [host-upgrade-guide-v030_cn.md](host-upgrade-guide-v030_cn.md)
+> Chinese version: [host-upgrade-guide-0.3.x_cn.md](host-upgrade-guide-0.3.x_cn.md)
 
 > This guide is for erix-agent's two host consumers: **touwaka** (the expert conversation path) and **app_container** (the PI Agent audit/development path).
 > It describes the host-visible changes when upgrading from erix-agent <=0.2.0 to **v0.3.x** (0.3.0 onward; the v0.3.x reference point is npm 0.3.4).
