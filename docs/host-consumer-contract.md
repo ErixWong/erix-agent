@@ -2928,9 +2928,10 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   records the value it handed down, so that key survives even when nothing was stamped back. A
   host must therefore **not** read `perCallTimeoutMs` as the effective timeout: a missing
   `timeoutMs` means "the effective timeout is unknown", never "it equals `perCallTimeoutMs`".
-  Two names, two layers: the terminal
-  `termination.errorCode` is the **wrapper** code (`summarizer_failed`) while `error.errorCode`
-  is the **root-cause** code (e.g. `summarizer_timeout`). The engine does **not**
+  Two names, two layers: `termination.errorCode` is `error.code` verbatim — for this family that is
+  the **wrapper** code (`summarizer_failed`), while for an unwrapped error such as `rate_limited` it
+  **is** the root cause; `error.errorCode` is always the root cause's own `code` (e.g.
+  `summarizer_timeout`), so the two holding the same value is a legal state, not a duplicate. The engine does **not**
   rewrite the error object a host strategy threw: the ledger is attached to a fresh
   terminal-error carrier created for this run (same prototype, so `instanceof KitError` still
   holds when the thrown error was one; same `code` / `message` / `details` / `cause`), and the
@@ -2942,6 +2943,18 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   no `compactionStats` entry, no `type: "compaction"` event, no advance of the fold watermark,
   and no "previous summary" carried into the next fold. The `[fold-llm 摘要失败…]` marker is
   gone — that shape no longer exists.
+ - **The in-memory error object and the on-disk run state are two different surfaces (issue #1081).**
+   Because the carrier keeps the thrown error's own property descriptors, a `details` object that a
+   **host-supplied** strategy put on its error also rides along on the thrown terminal error: the
+   engine neither rewrites it nor vouches for its shape, and it may well contain values JSON cannot
+   represent (`Map`, `bigint`, functions, cycles). That is the **in-memory** surface. The **disk**
+   surface is narrower: in `<runId>.state.json`, `deterministic.termination` carries `reason` only
+   today (the enrichment requested in #1081 — the engine's own error facts, whitelisted keys only —
+   is not implemented yet), and **nothing from the in-memory `details` is projected onto disk**. A
+   host that needs a host-authored `details` after the process exits must record the thrown error
+   itself; the run state is not that ledger. Symmetrically, `termination.errorCode` is absent from a
+   failure that was killed between the two state writes — absent means "this write did not make it",
+   never "this failure had no root cause".
  - **A transaction larger than the chunk cap is a terminal `fold_chunk_oversized` (issue #261201-02).**
    Chunked rolling fold splits the folded payload at **transaction boundaries**: a transaction is one
    message carrying `tool_use` plus the immediately-following messages carrying its paired

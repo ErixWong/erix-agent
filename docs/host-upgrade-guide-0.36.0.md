@@ -48,12 +48,15 @@ The resolution rule has three branches, and the numbers identify which one appli
 
 ### 2.3 Wrapper code vs root-cause code
 
-Two fields named `errorCode` exist and they are **not the same value**: `termination.errorCode` is the
-wrapper (`summarizer_failed`) while `error.errorCode` is the root cause (`summarizer_timeout`,
-`summarizer_empty_summary`, `unknown` …). The contract already said this about `error.errorCode`; 0.36.0
-states the two-layer relationship explicitly because a host that looked up its root-cause classification
-through the terminal field concluded the classification had been lost. **No name changed** — renaming
-`errorCode` would be breaking for every host that branches on `summarizer_failed`.
+Two fields named `errorCode` exist, and whether they agree depends on whether the error was wrapped.
+`termination.errorCode` is `error.code` verbatim: for a compaction failure that is the **wrapper**
+(`summarizer_failed`), while for an unwrapped error such as `rate_limited` it **is** the root cause.
+`error.errorCode` is always the root cause's own `code` (`summarizer_timeout`,
+`summarizer_empty_summary`, `unknown` …). So `termination.errorCode === error.errorCode` is a legal
+state, not a duplicate. 0.36.0 states this layering explicitly because a host that looked up its
+root-cause classification through the terminal field concluded the classification had been lost.
+**No name changed** — renaming `errorCode` would be breaking for every host that branches on
+`summarizer_failed`.
 
 ### 2.4 A host-injected summarizer stamps nothing
 

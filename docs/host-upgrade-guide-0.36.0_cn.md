@@ -46,10 +46,12 @@
 
 ### 2.3 包装码与根因码
 
-有两个同名 `errorCode`，**值不一样**：`termination.errorCode` 是包装码（`summarizer_failed`），
-`error.errorCode` 是根因码（`summarizer_timeout` / `summarizer_empty_summary` / `unknown` …）。
-契约一直说的是 `error.errorCode` 那一个；0.36.0 把「两者同名不同层」写明，因为拿终局字段去查根因分类的
-宿主会以为分类丢了。**没有改名**——改 `errorCode` 对每个按 `summarizer_failed` 分流的宿主都是破坏性变更。
+有两个同名 `errorCode`，**值是否相同取决于错误有没有被包装**：`termination.errorCode` 就是 `error.code`
+原样——在 compaction 这一族里它是包装码（`summarizer_failed`），而在 `rate_limited` 这类未被包装的错误上
+它**就是**根因码；`error.errorCode` 则始终是根因自己的 `code`（`summarizer_timeout` /
+`summarizer_empty_summary` / `unknown` …）。所以 `termination.errorCode === error.errorCode` 是**合法状态**，
+不是重复写。0.36.0 把「两者同名不同层」写明，因为拿终局字段去查根因分类的宿主会以为分类丢了。
+**没有改名**——改 `errorCode` 对每个按 `summarizer_failed` 分流的宿主都是破坏性变更。
 
 ### 2.4 宿主注入的摘要器什么都不戳
 
