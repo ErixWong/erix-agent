@@ -2340,8 +2340,10 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   `timeoutMs` 与 `instanceTimeoutMs` **只有内置摘要器会戳**，宿主自带的 summarizer 不戳 ⇒ 这两个键
   就是缺席；`perCallTimeoutMs` 不同——只要整折有死线，引擎**总会**记下它发出去的值，即使什么都没
   戳回来，这个键也还在。所以宿主**不得**把 `perCallTimeoutMs` 当生效值读：`timeoutMs` 缺席的意思是
-  「生效值未知」，**不是**「它等于 `perCallTimeoutMs`」。两个名字、两层含义：终局的 `termination.errorCode` 是**包装码**（`summarizer_failed`），
-  `error.errorCode` 是**根因码**（如 `summarizer_timeout`）。引擎**不**改写宿主策略抛上来的错误对象：
+  「生效值未知」，**不是**「它等于 `perCallTimeoutMs`」。两个名字、两层含义：`termination.errorCode` 就是
+  `error.code` 原样——在 compaction 这一族里它是**包装码**（`summarizer_failed`），而在 `rate_limited`
+  这类未被包装的错误上它**就是**根因码；`error.errorCode` 则始终是根因自己的 `code`（如
+  `summarizer_timeout`），所以两者同值是**合法状态**，不是重复写。引擎**不**改写宿主策略抛上来的错误对象：
   账单挂在本 run 新建的终局错误载体上（同原型 ⇒ 来者是 `KitError` 时 `instanceof` 仍成立；`code` /
   `message` / `details` / `cause` 与来者一致），宿主自己那个对象一个字段都不动——跨折叠复用同一个
   `Error` 实例，也就不会把上一次的陈旧账单串到下一次。唯一保留的自动重试是**超窗缩输入**
@@ -2349,6 +2351,14 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   `context_window_exceeded`。失败那一折**什么都不应用**：没有 `record.foldedFacts`、没有
   `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推折叠水位线、也不给下一次折叠留
   「上一份摘要」。`[fold-llm 摘要失败…]` 那条标记已删——那个形状不再存在。
+- **内存面上的错误对象与盘上的 run state 是两个面，不许混（issue #1081）。** 因为载体保留了抛出错误
+  自己的属性描述符，**宿主自带**策略挂在自己错误上的 `details` 也会跟着出现在抛出的终局错误上：引擎既不
+  改写它，也不为它的形状背书——它完全可能装 JSON 装不下的东西（`Map` / `bigint` / 函数 / 循环引用）。
+  这是**内存面**。**盘面**窄得多：`<runId>.state.json` 的 `deterministic.termination` 今天只带 `reason`
+  （#1081 请求的那份 enrichment——只含引擎自有白名单键的错误事实——尚未实现），**内存面的 `details`
+  一个字节都不投到盘上**。宿主需要宿主自造的 `details` 活到进程退出之后，得自己记抛出的那个错误；
+  run state 不是那本账。同理，一次失败若被杀在两次状态写盘之间，`termination.errorCode` 会缺席——
+  缺席的意思是「这次写盘没赶上」，**从来不是**「这次失败没有根因」。
 - **一个事务超过分块上界是终局 `fold_chunk_oversized`（issue #261201-02）。** 分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条含 `tool_use` 的消息 + 紧随其后、携带其配对 `tool_result`（按 `tool_use_id` 配对）的那些消息，于是 `tool_use` 永远不会与它的结果被切开；其余消息各自成一个单消息事务。当**单个事务（含单条超大消息）本身就超过分块上界**时，本切片**不**切它的内部：直接抛 `KitError("fold_chunk_oversized", …, { retryable: false })`，`error.details` 带 `round` / `seq` / `tokens`（外加 `bytes`、实际生效的 `maxChunkBytes` / `maxChunkTokens`，以及 `transactionSize`——那个越界事务含多少条消息）。run 以 `termination.reason === "failed"`、`termination.errorCode === "fold_chunk_oversized"` 收尾（引擎**不**把它裹成 `summarizer_failed`：摘要器一次都没调过，裹上会谎报「摘要器挂了」）。这是**故意**的失败，不是降级：悄悄丢掉那个超界事务会让摘要看起来完整但内容残缺——正是分块滚动折叠要治的那个「静默丢消息」。与超窗那条路一样，失败那一折什么都不应用（没有 `foldedFacts`、没有 `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推水位线）。
   分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条携带 `tool_use` 的消息 + 紧随其后、
   携带其配对 `tool_result` 的那些消息（按 `tool_use_id` 配对），因此 `tool_use` 永远不会和它的
