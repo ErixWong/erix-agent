@@ -109,6 +109,7 @@ import {
   FINAL_GUARD_TERMINATION_REASONS,
   annotateTermination,
   createTerminationManager,
+  failureFactsForRunState,
   isFileWritesBlind,
   makeTermination,
   terminationDetailForError,
@@ -1688,6 +1689,19 @@ export async function runToolLoop(options) {
       withTerminationPayload(termination, loopPayload),
       loopPayload,
     );
+    // issue #1081：把引擎自有的失败事实补写进 run state（早写只有 {reason}，那时 errorCode 还不存在）。
+    // ⚠ 这次写盘的失败**只静默丢弃**：绝不走早写那条 `finalError = persistenceError`，
+    // 否则一次 failed 会变成 persistence_failed（改终局语义）。
+    const failureFacts = failureFactsForRunState(termination, finalError);
+    if (failureFacts !== undefined && runLoopState.currentRunState?.deterministic) {
+      Object.assign(runLoopState.currentRunState.deterministic.termination, failureFacts);
+      runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState);
+      try {
+        await persist("saveRunState", runId, runLoopState.currentRunState);
+      } catch {
+        // 盘上的错误事实是 best-effort；权威仍是抛出的错误对象。
+      }
+    }
     // issue #165：抛错终局（aborted/failed/persistence_failed）同样留一条 run 级 outcome 记录——
     // 没终局的 run 在 per-model 账面上会被当成「没跑过」。
     emitRunOutcome({
