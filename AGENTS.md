@@ -78,8 +78,7 @@ npm run release:day -- --stage finalize      # tag the version cut → dual push
 - Publish burns the version number; a `+ erix-agent@<ver>` line is not availability (the registry lags) ⇒ poll
   `npm view erix-agent version --prefer-online`, then install with `--prefer-online` and run
   `erix --version && erix chat "…"`.
-- Current version: `package.json` says `0.37.0`; npm's `dist-tags.latest` is `0.36.0` (it becomes 0.37.0
-  once 0.37.0 is published). Use
+- Current version: `package.json` says `0.37.0`; npm's `dist-tags.latest` is `0.37.0`. Use
   `npm version <x.y.z> --no-git-tag-version`.
 - `package.json` face: `private` absent, `repository.url` in `git+https://…` form, `files` a long explicit allowlist
   (read `package.json`, never transcribe it); inspect with `npm publish --dry-run`.
