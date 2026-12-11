@@ -289,48 +289,16 @@ await runToolLoop({ assemblyPort });
 
 ## 可复用的归一化原语
 
-自带 OpenAI 兼容传输层的宿主可以从包根导入这些辅助函数（不做 I/O、不调用模型）：
-`normalizeOpenAIUsage`、`normalizeOpenAIStopReason`、`parseOpenAIToolArguments`、
-`createOpenAIStreamAccumulator`。完整语义表见
-[docs/host-consumer-contract_cn.md](docs/host-consumer-contract_cn.md)。
+自带 OpenAI 兼容传输层的宿主可以从包根导入这些协议归一化辅助函数。它们是纯函数，不做网络或模型调用：
 
-公共 `exports` 为：
+| 导出 | 签名 | 语义 |
+|---|---|---|
+| `normalizeOpenAIUsage` | `(usage) -> canonical usage \| undefined` | `null`/`undefined` 返回 `undefined`；其他输入返回由 `prompt_tokens`/`completion_tokens` 构造的 `{ input_tokens?, output_tokens? }`（所以 `{}`、数组或字符串会得到 `{}`）。**不**接受规范别名。 |
+| `normalizeOpenAIStopReason` | `(reason, fallback = "unknown") -> string` | 把 OpenAI 的 finish reason 映射到规范的 `end_turn`、`tool_use` 或 `max_tokens`；未知值原样透传。 |
+| `parseOpenAIToolArguments` | `(rawArguments) -> any` | 解析 JSON，缺参数默认 `{}`，非法输入保留在 `_truncatedArguments`/`_raw` 里而不是抛错。 |
+| `createOpenAIStreamAccumulator` | `() -> accumulator` | 累积带下标的 OpenAI tool-call 增量；`getToolUseBlocks()` 返回规范 tool-use 块，畸形 JSON 走 `parseOpenAIToolArguments`。 |
 
-```json
-{
-  ".": {
-    "types": "./src/index.d.ts",
-    "default": "./src/index.js"
-  },
-  "./tools": {
-    "types": "./src/tools/index.d.ts",
-    "default": "./src/tools/index.js"
-  },
-  "./contract-tests": "./test/contract/index.js"
-}
-```
-
-类型声明随包发布（issue #213）：顶层 `types` 指向 `./src/index.d.ts`，`.` 与 `./tools`
-两个子路径各带一个 `types` 条件。`./contract-tests` **刻意不带** `types` 键：它的目标落在
-`test/` 下，不在声明依赖图里，`prepack` 永远不为它产出声明，挂 `types` 就是清单里一句永远不成立的
-话。宿主 import 该子路径拿到的是标准的「无声明模块」信号（实测 `TS7016 Could not find a declaration
-file for module 'erix-agent/contract-tests'`），这是诚实的口径——而把 `types` 指向一个不存在的文件
-不是（实测：`tsc` 随后静默解析到 JavaScript，一个错都不报）。
-
-声明是生成物、不入库：`npm run types:build` 把它们写到 `src/**/*.d.ts`（`files` 白名单里
-本来就有 `src`，因此不用改白名单），`prepack` 钩子在 `npm pack` / `npm publish` 之前跑同一个
-生成器——消费者从 registry 安装时不跑，这正是「tarball 里有声明而仓库里没有」的原因——而
-跑完把生成物删掉以保持工作树干净。
-
-当前版本的中英两份升级指南都在、随包的 `test/contract/` 文件一个不少、`files` 白名单之外没有杂物——Markdown
-跑随包契约套件，用 `tsc --strict --skipLibCheck` 编译一个真 TypeScript 宿主（退 0，且未知的 `runToolLoop` option
-键必须被 `TS2353` 拒掉——这就是「类型面不是 `any`」的证据）并把编译产物真跑一遍，最后拿本地假上游冒烟装好的
-命令行。它全程离线（一次性 npm cache 与 userconfig、假 `HOME`）、跑完把临时目录和生成的声明一并清掉，红的时候点名第几步。
-
-真模型端点那一半也是一条命令（工单 261021-13；闸门是 `ERIX_E2E_MODEL=1`，旧名 `ERIX_E2E_REAL` 已退役：设了不开闸，
-（`examples/tool-fact-e2e.test.mjs`、`examples/resume-real-e2e.test.mjs`、
-`examples/cross-version-real-e2e.test.mjs`、`examples/pi-extension/erix-run-e2e.test.mjs`），
-不带 `ERIX_E2E_MODEL=1` 时它一步都不跑、exit 0 并打分类原因，因此永远不会变成默认门禁的硬依赖——
+OpenAI provider 与 `openAIResponseToCanonical` 用的是同一批辅助函数，宿主适配器不需要再维护第二份归一化实现。stream accumulator 也接受回调形态 `{ index, id, name, argumentsDelta }`；它的 `addFunctionCallDelta` 方法处理旧式 `function_call` 流。
 
 ## 工程约束
 
@@ -418,6 +386,30 @@ file for module 'erix-agent/contract-tests'`），这是诚实的口径——而
   "test/helpers/tmp.js"
 ]
 ```
+
+公共 `exports` 为：
+
+```json
+{
+  ".": {
+    "types": "./src/index.d.ts",
+    "default": "./src/index.js"
+  },
+  "./tools": {
+    "types": "./src/tools/index.d.ts",
+    "default": "./src/tools/index.js"
+  },
+  "./contract-tests": "./test/contract/index.js"
+}
+```
+
+类型声明随包发布（issue #213）：顶层 `types` 字段指向 `./src/index.d.ts`，`.` 与 `./tools` 两个条目各带一个 `types` 条件。`./contract-tests` **刻意不带** `types` 键：它的目标落在 `test/` 下，不在声明依赖图里，`prepack` 永远不为它产出声明，挂 `types` 就是清单里一句永远不成立的话。宿主 import 该子路径拿到的是标准的「无声明模块」信号（实测 `TS7016 Could not find a declaration file for module 'erix-agent/contract-tests'`），这是诚实的口径——而把 `types` 指向一个不存在的文件不是（实测：`tsc` 随后静默解析到 JavaScript，一个错都不报）。
+
+声明是生成物、不入库：`npm run types:build` 把它们写到 `src/**/*.d.ts`（`files` 白名单里本来就有 `src`，因此不用改白名单），`prepack` 钩子在 `npm pack` / `npm publish` 之前跑同一个生成器——消费者从 registry 安装时不跑，这正是「tarball 里有声明而仓库里没有」的原因。生成器仍断言 `runToolLoop` / `createFileTools` 出现在生成面里，并且**在自己的断言失败时**删掉本次的半套生成物；成功时生成的 `.d.ts` 留在盘上，所以跑过 `npm run types:build` 的工作树要自己 `find src -name '*.d.ts' -delete`。
+
+发布产物今天是**手工**验收的：一条命令跑完的那个检查器（issue #257 T5）随其余门禁一起删掉了。操作者改按 `AGENTS.md` §4 走——`npm run release:day -- --stage publish` 打印操作单并 exit 3，`npm publish` 由人自己跑，`--stage writeback` 回写发布态，`--stage finalize` 在发布态没落盘或工作树不干净时拒绝打 tag。tarball 的形状（声明在、当前版本的中英两份升级指南都在、随包的 `test/contract/` 文件一个不少、`files` 白名单之外没有杂物）用 `npm publish --dry-run` 看。
+
+真模型端点那几条套件由同一个环境变量开闸（工单 261021-13；闸门是 `ERIX_E2E_MODEL=1`，旧名 `ERIX_E2E_REAL` 已退役：设了不开闸，它会带着两个名字判红）：`examples/tool-fact-e2e.test.mjs`、`examples/resume-real-e2e.test.mjs`、`examples/cross-version-real-e2e.test.mjs` 与 `examples/pi-extension/erix-run-e2e.test.mjs` 只有在该变量存在时才真跑，且每条自己点名失败的步骤。不带 `ERIX_E2E_MODEL=1` 时它们一步都不跑、exit 0 并打分类原因，因此永远不会变成默认门禁的硬依赖——但闸门开着而配置不可用是**错误**，不是跳过。
 
 ## `runToolLoop` API
 
