@@ -20,6 +20,9 @@ import { createJsonFileModelConfigProvider } from "../../src/config/json-file.js
 // #313：层 id 与观测器直取引擎声明（`COMPACTION_LAYER_IDS` 由 `COMPACTION_PIPELINE` 的 id 派生），
 // 单测用它钉住「终局面不许自创层名」。
 import { COMPACTION_LAYER_IDS, createEmptyCompactionLayers, observeCompactionLayer } from "../../src/compact/pipeline.js";
+// feat-261204-05 ③（阻塞 1 长消息路径）：引擎的 500 字符上限截断（`src/loop/error-ledger.js:8,24-28`）
+// 是账面对不齐的真原因之一，测试直接用它造「被截断的 message」夹具，不自己抄一份。
+import { capErrorMessage } from "../../src/loop/error-ledger.js";
 import { safeRunId } from "../../src/store/file.js";
 // #194：库侧 `~` 展开的真值——本层（`expandUserPath`）必须与它**逐一相等**，不是「两份抄得像」。
 import { expandHomePath } from "../../src/tools/file-tools.js";
@@ -504,7 +507,8 @@ test("runErixRun：观察者抛错只计数不杀 run（进度通道自防 + 引
   assert.equal(payload.diagnostics.observerErrors.samples[0].channel, "onProgress");
   assert.equal(payload.diagnostics.observerErrors.samples[0].message, "onUpdate exploded");
 
-  // (b) 引擎隔离观察者抛错后经 onObserverError 上报的错，以及持久化错误，同样只能计数
+  // (b) 引擎隔离观察者抛错后经 onObserverError 上报的错要计数；持久化错误则**只提示不记账**
+  //     （引擎的 `reportPersistenceError` 已无条件先入账 ⇒ 引擎账本 = 权威）
   const engineReported = await core.runErixRun({ task: "t", cwd: repoRoot }, {
     env: {},
     home: "/tmp/fake-home",
@@ -538,8 +542,8 @@ test("runErixRun：观察者抛错只计数不杀 run（进度通道自防 + 引
     },
     { channel: "onJudge", round: 3 },
   );
-  assert.equal(engineReported.diagnostics.persistenceErrors.count, 1);
-  assert.equal(engineReported.diagnostics.persistenceErrors.samples[0].message, "store down");
+  assert.deepEqual(engineReported.diagnostics.persistenceErrors, { count: 0, samples: [] },
+    "回调不产生独立账单：这个 fake runLoop 没交回 `unpersisted` ⇒ 引擎说没东西没存上 ⇒ 本层不替它补记");
 });
 
 test("runErixRun：引擎抛错路径同样给出结构化载荷（termination/usage/rounds 齐全）", async () => {
@@ -1576,6 +1580,127 @@ test("#313 R1/R3：拿不到分层与事件流（老条目 / 装配期就失败�
   assert.match(text, /unknown（拿到的 compactionStats 条目没有 layers 字段）\n  ↳ 来源 runResult\.compactionStats（全量）/u);
 });
 
+// ---------------------------------------------------------------------------
+// feat-261204-05 ①（erix-agent 0.34 #862）：`result.finalTextShape` 接进终局载荷。
+// 判据：**缺席 = 没检测到**（引擎绝不写 `false`）⇒ 我们也不出现这个键，载荷里任何位置都不许
+// 出现 `false` 这种替引擎发明的假事实。既有判定语义（ok / termination / verification）一条不动。
+// ---------------------------------------------------------------------------
+
+function successProbe(result, extra = {}) {
+  return core.buildSuccessPayload(result, {
+    timeout: false,
+    aborted: false,
+    observerErrors: [],
+    metadataEvents: [],
+    ledgerErrors: [],
+    persistenceErrors: [],
+    context: { model: "m", cwd: "/w", runId: "r" },
+    ...extra,
+  });
+}
+
+test("feat-261204-05 ①：finalTextShape 命中时原样进载荷顶层并渲染进文本；未命中时键缺席且绝不写 false", () => {
+  const hit = successProbe({
+    finalText: "<invoke name=\"exec\">…</invoke>",
+    rounds: 2,
+    usage: { input_tokens: 3, output_tokens: 3 },
+    termination: { reason: "end_turn" },
+    finalTextShape: { textualizedToolCall: true, marker: "<invoke name=\"exec\">" },
+  });
+  assert.deepEqual(hit.finalTextShape, { textualizedToolCall: true, marker: "<invoke name=\"exec\">" });
+  const hitText = core.formatPayloadForModel(hit);
+  assert.match(hitText, /终稿形状=被文本化的工具调用（marker="<invoke name=\\"exec\\">"）/u);
+  // 采纳判据一条没动：这条事实只加告警，不把 end_turn 降级。
+  assert.equal(hit.ok, true);
+  assert.equal(hit.termination.reason, "end_turn");
+
+  // 未命中：键**不出现**（不是 false、不是 null、不是空对象）。
+  const miss = successProbe({
+    finalText: "任务已完成",
+    rounds: 1,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    termination: { reason: "end_turn" },
+  });
+  assert.equal("finalTextShape" in miss, false, "没检测到就不出现这个键（缺席就是缺席）");
+  assert.doesNotMatch(core.formatPayloadForModel(miss), /终稿形状/u);
+
+  // 形状不对（引擎只会写 true）一律当没命中：不发明 false、也不搬空壳。
+  for (const junk of [{ textualizedToolCall: false, marker: "x" }, {}, null, "tool_call", []]) {
+    const shaped = successProbe({
+      finalText: "x", rounds: 1, usage: { input_tokens: 1, output_tokens: 1 },
+      termination: { reason: "end_turn" }, finalTextShape: junk,
+    });
+    assert.equal("finalTextShape" in shaped, false, `junk=${JSON.stringify(junk)} 不得进载荷`);
+  }
+  // 载荷里任何位置都不许出现替引擎发明的 `finalTextShape: false`。
+  assert.doesNotMatch(JSON.stringify(hit), /"finalTextShape":false/u);
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ④（erix-agent 0.35 #930）：`compactionStats[].trigger` 接进诊断面，
+// 并修一处空转文案（零压缩时不该说「条目没有 layers 字段」）。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ④：compactionStats[].trigger=context_window_exceeded 如实报 N 次，别的取值不计", () => {
+  const withTrigger = (trigger) => ({
+    compacted: true, foldedRounds: 0, tokensBefore: 200_000, tokensAfter: 120_000,
+    layers: createEmptyCompactionLayers(),
+    ...(trigger === undefined ? {} : { trigger }),
+  });
+  const payload = successProbe({
+    finalText: "任务已完成",
+    rounds: 9,
+    usage: { input_tokens: 4, output_tokens: 4 },
+    termination: { reason: "end_turn" },
+    compactionStats: [
+      withTrigger("context_window_exceeded"),
+      withTrigger("context_window_exceeded"),
+      withTrigger("some_future_trigger"),
+      withTrigger(),
+    ],
+  });
+
+  assert.equal(payload.diagnostics.compaction.contextWindowExceeded, 2,
+    "诊断面如实报「本次发生过 N 次上下文超窗自恢复」（未知取值不计）");
+  assert.equal(payload.diagnostics.compaction.layers.contextWindowExceeded, 2);
+  assert.equal(payload.diagnostics.compaction.layers.entriesObserved, 4);
+  assert.equal(payload.diagnostics.compaction.layers.roundsObserved, 4);
+  // 文本面两条都要有（模型读的是文本）：计数 + 与「预算到了自己折」的区分。
+  const text = core.formatPayloadForModel(payload);
+  assert.match(text, /本次发生过 2 次上下文超窗自恢复/u);
+  assert.match(text, /上下文超窗自恢复=2 次/u);
+  assert.match(text, /compactionStats\[\]\.trigger=context_window_exceeded/u);
+  assert.match(text, /不是预算到了自己折/u);
+  // 既有条目的三个数语义不变（additive 只在旁边加键）。
+  assert.equal(payload.diagnostics.compaction.events, 4);
+  assert.equal(payload.diagnostics.compaction.compactedRounds, 4);
+});
+
+test("feat-261204-05 ④：零压缩（compactionStats 是空数组）不再打「条目没有 layers 字段」，而如实说没有压缩条目", () => {
+  const empty = successProbe({
+    finalText: "任务已完成",
+    rounds: 1,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    termination: { reason: "end_turn" },
+    compactionStats: [],
+  });
+  const text = core.formatPayloadForModel(empty);
+  assert.doesNotMatch(text, /条目没有 layers 字段/u, "空数组时说「条目没有 layers 字段」是假事实");
+  assert.match(text, /本次没有压缩条目：compactionStats 是空数组/u);
+  assert.equal(empty.diagnostics.compaction.layers.entriesObserved, 0);
+  assert.equal(empty.diagnostics.compaction.layers.roundsObserved, 0);
+  assert.equal(empty.diagnostics.compaction.contextWindowExceeded, 0);
+  // 数据源声明照旧要自报（换了文案也不能把 #313 那条主张弄丢）。
+  assert.match(text, /n\/a（本次没有压缩条目：compactionStats 是空数组，没有任何压缩发生）\n  ↳ 来源 runResult\.compactionStats（全量）/u);
+  // 有条目但没 layers 的那条老文案必须原样保留（上面 #313 的既有断言也钉着它）。
+  const legacy = core.formatCompactionLayerSummary(core.summarizeCompactionLayers([
+    { compacted: true, foldedRounds: 1, tokensBefore: 10, tokensAfter: 5 },
+  ]));
+  assert.match(legacy, /分层削减=unknown（拿到的 compactionStats 条目没有 layers 字段）/u);
+  assert.match(legacy, /来源 runResult\.compactionStats（全量）/u);
+  assert.doesNotMatch(legacy, /本次没有压缩条目/u);
+});
+
 test("#313 R3：notes 写/读与 model_metadata_missing 事件数从**事件流**取，并进终局面文本", async () => {
   const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
     provider: createFakeProvider([]),
@@ -2376,4 +2501,341 @@ test("#797 H7（R2 F1）注入的「成形证据」自称完整 ⇒ 也不许据
   assert.equal(payload.diagnostics.finalGuard.ledgerSource, "injected", "读口来源要如实留痕");
   assert.match(core.formatPayloadForModel(payload), /verification=unverified\/max_retries/u);
   assert.match(core.formatPayloadForModel(payload), /账本不完整/u);
+});
+
+// ---------------------------------------------------------------------------
+// feat-261204-05 ②③（引擎 0.34 issue #881）：`deliverable_blind` 事件与 `result.unpersisted`
+// 这两份终局事实必须落进 `diagnostics`，且成功 / 抛错两条终局形状不分叉。
+// 全部离线：注入的 runLoop 直接发事件、直接给账单，不打模型。
+// ---------------------------------------------------------------------------
+
+test("feat-261204-05 ②：deliverable_blind 事件记账进 diagnostics.deliverableBlind，并进同步文本面", async () => {
+  const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onEvent")({
+          type: "deliverable_blind", execWriteCount: 3, execWriteUnresolvedCount: 1,
+        });
+        return {
+          finalText: "任务已完成",
+          rounds: 2,
+          usage: { input_tokens: 4, output_tokens: 2 },
+          termination: { reason: "end_turn" },
+          compactionStats: [],
+        };
+      },
+    },
+  }));
+
+  assert.deepEqual(payload.diagnostics.deliverableBlind, {
+    count: 1,
+    observed: true,
+    source: "onEvent:deliverable_blind",
+    execWriteCount: 3,
+    execWriteUnresolvedCount: 1,
+  }, "事件里的两个 exec 写计数要原样落账（含义：判据这次判不了）");
+  const text = core.formatPayloadForModel(payload);
+  assert.match(text, / deliverableBlind=1/u, `[diagnostics] 行要点名，实测：${text}`);
+  assert.match(text, /execWriteCount=3\/execWriteUnresolvedCount=1/u, "↳ 那一句要把两个数带出来");
+  assert.match(text, /交付物判据这次判不了/u);
+
+  // 这次没判盲：计数 0、observed 仍说真话，文本面不许出现 `deliverableBlind=0` 这种假格子。
+  const quiet = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async () => ({
+        finalText: "任务已完成",
+        rounds: 1,
+        usage: { input_tokens: 1, output_tokens: 1 },
+        termination: { reason: "end_turn" },
+        compactionStats: [],
+      }),
+    },
+  }));
+  assert.deepEqual(quiet.diagnostics.deliverableBlind, {
+    count: 0, observed: true, source: "onEvent:deliverable_blind",
+    execWriteCount: null, execWriteUnresolvedCount: null,
+  });
+  assert.doesNotMatch(core.formatPayloadForModel(quiet), /deliverableBlind/u, "没发生过就不贴噪音");
+
+  // 抛错路径同形：两条终局形状的键集必须一致，blind 也不能只在成功路径记账。
+  const failed = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onEvent")({ type: "deliverable_blind" });
+        throw new Error("feat-261204-05 boom");
+      },
+    },
+  }));
+  assert.equal(failed.ok, false);
+  assert.deepEqual(Object.keys(failed.diagnostics).sort(), Object.keys(payload.diagnostics).sort(),
+    "抛错路径的 diagnostics 键集必须与成功路径一致（两条终局形状不许分叉）");
+  assert.equal(failed.diagnostics.deliverableBlind.count, 1, "抛错路径也要收 blind 事件");
+  assert.deepEqual(failed.diagnostics.deliverableBlind.execWriteCount, null,
+    "载荷没带那个数 ⇒ null，绝不写成 0（0 会被读成「数过了，一次也没写过」）");
+  assert.deepEqual(core.deliverableBlindFactsOf({ type: "deliverable_blind" }),
+    { execWriteCount: null, execWriteUnresolvedCount: null, detail: "" });
+});
+
+test("feat-261204-05 ③（第二次修正）：result.unpersisted 与本层 persistenceErrors 合成一份（引擎账单原样一条不丢、不同 message 各自保留、本层 judgeLog 不丢）", async () => {
+  const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        // 回调只给人看一行提示，**不产生账单**（引擎已先入账）⇒ 这里叫一下只会验证它不记账。
+        at(options, "capabilities.hooks.onPersistenceError")(new Error("append threw"));
+        return {
+          finalText: "任务已完成",
+          rounds: 1,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          termination: { reason: "end_turn" },
+          compactionStats: [],
+          unpersisted: [
+            { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "disk full" } },
+            // **同一三元组、不同 message**（引擎按 9 段 identity 分成两条）⇒ 必须各自保留，
+            // 不许被本层的 kind/port/operation 三元组压成一条（那会吞掉这条 message）。
+            { kind: "transcript", port: "store", operation: "append", error: { message: "disk full again" } },
+            { kind: "judgeLog", port: "file", operation: "write", repeat: 1, error: { message: "judge.log EIO" } },
+          ],
+        };
+      },
+    },
+  }));
+
+  const bill = payload.diagnostics.persistenceErrors;
+  assert.equal(bill.count, 3, "只有引擎那 3 条（不同 message 不互压）；回调记的那条不在账里（引擎已先入账）");
+  assert.deepEqual(bill.samples[0], {
+    channel: "unpersisted",
+    message: "disk full",
+    kind: "transcript",
+    port: "store",
+    operation: "append",
+    repeat: 2,
+  }, "以引擎账单为准、排在最前；repeat 原样带过（**不累加**，累加是引擎的事）");
+  assert.deepEqual(bill.samples[1], {
+    channel: "unpersisted",
+    message: "disk full again",
+    kind: "transcript",
+    port: "store",
+    operation: "append",
+    repeat: 1,
+  }, "同 kind/port/operation 但不同 message ⇒ **自己一条**：message 不许被首条覆盖，repeat 也不许加到上一条上");
+  assert.equal(bill.samples[2].channel, "unpersisted");
+  assert.equal(bill.samples[2].message, "judge.log EIO");
+  assert.equal(bill.samples[2].operation, "write");
+  assert.equal(bill.samples[2].repeat, 1);
+  assert.deepEqual(bill.samples.map((sample) => sample.channel), ["unpersisted", "unpersisted", "unpersisted"],
+    "回调不产生独立账单：channel 列表里**不许**出现 onPersistenceError");
+  assert.equal(bill.samples.some((sample) => sample.message === "append threw"), false,
+    "回调那条原文不许以第二份账的面目出现");
+  assert.match(core.formatPayloadForModel(payload), /persistenceErrors=3/u, "文本面的计数要跟着合成后的这一份");
+
+  // 单元面：两份账单的合并口径 + 引擎账单缺席时的形状。
+  assert.deepEqual(
+    core.normalizeUnpersistedBill([
+      { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "disk full" } },
+      { kind: "transcript", port: "store", operation: "append", repeat: 5, error: { message: "disk full again" } },
+    ]).map((item) => [item.message, item.repeat]),
+    [["disk full", 2], ["disk full again", 5]],
+    "逐条透传：同三元组不同 message 仍是两条，repeat 原样（2 / 5）而不是被并成一条 7",
+  );
+  assert.deepEqual(
+    core.mergePersistenceBills({
+      own: [
+        { channel: "judgeLog", message: "judge.log down" },
+        { channel: "onPersistenceError", message: "store threw" },
+      ],
+      unpersisted: [{ kind: "transcript", port: "store", operation: "append", repeat: 4, error: { message: "engine says so" } }],
+    }).map((item) => item.channel),
+    ["unpersisted", "judgeLog"],
+    "引擎账单在前，本层只补 judgeLog；即便有人手工塞一条回调记录也不变成第二份账",
+  );
+  assert.deepEqual(core.normalizeUnpersistedBill([]), [], "没账单就是空数组");
+  // feat-261204-05 ③（第三次修正）：引擎账本上限（100 条）之后，新失败不进账本、只在
+  // `toUnpersisted()` 末尾留一条 `{kind:"ledger_overflow", dropped}`。`dropped` 是「还丢了多少条」的
+  // 唯一数字 ⇒ 必须原值透传（丢了它，「账本不完整」就静默了）；非 overflow 条目不许凭空多出这个键。
+  const overflow = core.normalizeUnpersistedBill([
+    { kind: "ledger_overflow", port: "diagnostics", dropped: 7, fatal: false },
+  ]);
+  assert.equal(overflow[0].dropped, 7, "ledger_overflow 的 dropped 原值透传");
+  assert.equal(overflow[0].kind, "ledger_overflow");
+  const plainBill = core.normalizeUnpersistedBill([
+    { kind: "transcript", port: "store", operation: "append", repeat: 2 },
+  ]);
+  assert.equal(Object.hasOwn(plainBill[0], "dropped"), false, "非 overflow 条目不许有 dropped 键");
+  const errored = core.buildErrorPayload(new Error("boom-261204"), {
+    timeout: false,
+    aborted: false,
+    observerErrors: [],
+    metadataEvents: [],
+    ledgerErrors: [],
+    persistenceErrors: [{ channel: "judgeLog", message: "judge.log down" }],
+    context: {},
+  });
+  assert.deepEqual(errored.diagnostics.persistenceErrors.samples.map((sample) => sample.channel), ["judgeLog"],
+    "异常上没挂账单 ⇒ 没有引擎那份，但本层记录照旧在场");
+  assert.equal(errored.diagnostics.deliverableBlind.count, 0);
+});
+
+test("feat-261204-05 ③修正（阻塞 1）：回调不产生独立账单（引擎账 + 回调同一条失败 ⇒ 只有引擎那一条）", async () => {
+  // 引擎的 `reportPersistenceError`（`src/loop/orchestrator.js:1326-1337`）**先**无条件
+  // `errorLedger.record(...)` **再** `await onPersistenceError(error)` ⇒ 回调拿到的那条失败引擎
+  // **已经记进自己的账**了。所以本层**不再记**（而不是记了再想办法匹配掉）：合成后只剩引擎那一条，
+  // `channel` 里根本不出现 `onPersistenceError`。
+  const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onPersistenceError")(new Error("store append EIO"));
+        return {
+          finalText: "任务已完成",
+          rounds: 1,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          termination: { reason: "end_turn" },
+          compactionStats: [],
+          unpersisted: [
+            { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "store append EIO" } },
+          ],
+        };
+      },
+    },
+  }));
+
+  const bill = payload.diagnostics.persistenceErrors;
+  assert.deepEqual(bill.count, 1, "引擎记一条、回调不记 ⇒ 合成后就是一条");
+  assert.deepEqual(bill.samples, [
+    { channel: "unpersisted", message: "store append EIO", kind: "transcript", port: "store", operation: "append", repeat: 2 },
+  ], "留下的就是引擎那份（kind/port/operation/repeat 一条不少）：回调那条从源头上不存在");
+  assert.equal(bill.samples.some((sample) => sample.channel === "onPersistenceError"), false,
+    "channel 里不许出现 onPersistenceError（回调不记账）");
+  assert.match(core.formatPayloadForModel(payload), /persistenceErrors=1/u, "文本面也不许报成 2");
+
+  // 单元面：`judgeLog` **总是追加**（本层独有通道，引擎那份账单里没有这个通道），而回调那种记录
+  // 即有人手工塞进来也不当第二份账。
+  assert.deepEqual(
+    core.mergePersistenceBills({
+      own: [
+        { channel: "onPersistenceError", message: "store append EIO" },
+        { channel: "judgeLog", message: "store append EIO" },
+      ],
+      unpersisted: [{ kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "store append EIO" } }],
+    }).map((item) => item.channel),
+    ["unpersisted", "judgeLog"],
+    "同 message：回调记录不成为第二份账、judgeLog 照旧追加",
+  );
+});
+
+// 阻塞 1 的两条失败路径：上一版拿 message 做对齐键去重，这两条都挡不住（都计成两次）。
+// 现在本层根本不记 ⇒ 这两格是**回归钉**：无论两边 message 同不同形，账上只有引擎那一条。
+test("feat-261204-05 ③修正（阻塞 1 长消息路径）：引擎侧被 capErrorMessage 截断的 message 与回调原文仍是同一条", async () => {
+  // 引擎 `capErrorMessage`（`src/loop/error-ledger.js:8,24-28`）把超过 500 字符的消息截断
+  // 并加 `… [truncated N chars]` 后缀，而回调拿到的是**原文** ⇒ 两边 message 不等。
+  const raw = "E".repeat(600);
+  const capped = capErrorMessage(raw);
+  assert.ok(capped.length < raw.length && capped.endsWith("… [truncated 100 chars]"),
+    "夹具本身要真的被截断（否则这格是空跑）");
+
+  const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onPersistenceError")(new Error(raw));
+        return {
+          finalText: "任务已完成",
+          rounds: 1,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          termination: { reason: "end_turn" },
+          compactionStats: [],
+          unpersisted: [
+            { kind: "transcript", port: "store", operation: "append", repeat: 1, error: { message: capped } },
+          ],
+        };
+      },
+    },
+  }));
+
+  const bill = payload.diagnostics.persistenceErrors;
+  assert.equal(bill.count, 1, "长消息两边 message 不等也只得算一条");
+  assert.deepEqual(bill.samples.map((sample) => sample.channel), ["unpersisted"],
+    "没多出 onPersistenceError 那条原文账");
+  assert.match(core.formatPayloadForModel(payload), /persistenceErrors=1/u);
+
+  // 单元面直接钉住上一版的漏网之处：原文与截断串不相等，所以匹配式会放行第二条。
+  assert.deepEqual(
+    core.mergePersistenceBills({
+      own: [{ channel: "onPersistenceError", message: raw }],
+      unpersisted: [{ kind: "transcript", port: "store", operation: "append", repeat: 1, error: { message: capped } }],
+    }).map((item) => item.channel),
+    ["unpersisted"],
+    "只认引擎账 ⇒ 不等形的原文也变不出第二条",
+  );
+});
+
+test("feat-261204-05 ③修正（阻塞 1 空消息路径）：message 是空串时仍然只算一条", async () => {
+  // 上一版的 `engineMessages` 集合把空串过滤掉了（`.filter((m) => m !== "")`），于是本层那条空消息
+  // 永远进不了匹配 ⇒ 照样追加 ⇒ 同一条失败计两次。
+  const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onPersistenceError")(new Error(""));
+        return {
+          finalText: "任务已完成",
+          rounds: 1,
+          usage: { input_tokens: 1, output_tokens: 1 },
+          termination: { reason: "end_turn" },
+          compactionStats: [],
+          unpersisted: [
+            { kind: "state", port: "file", operation: "write", repeat: 1, error: { message: "" } },
+          ],
+        };
+      },
+    },
+  }));
+
+  const bill = payload.diagnostics.persistenceErrors;
+  assert.equal(bill.count, 1, "空 message 也只算引擎那一条");
+  assert.deepEqual(bill.samples.map((sample) => [sample.channel, sample.message]), [["unpersisted", ""]],
+    "引擎那条空消息原样在场（不吞信息），且没第二条空消息账");
+  assert.match(core.formatPayloadForModel(payload), /persistenceErrors=1/u);
+
+  assert.deepEqual(
+    core.mergePersistenceBills({
+      own: [{ channel: "onPersistenceError", message: "" }, { channel: "judgeLog", message: "" }],
+      unpersisted: [{ kind: "state", port: "file", operation: "write", repeat: 1, error: { message: "" } }],
+    }).map((item) => item.channel),
+    ["unpersisted", "judgeLog"],
+    "空串同理：只补 judgeLog，不补回调记录",
+  );
+});
+
+test("feat-261204-05 ③修正（抛错路径）：挂在异常上的 unpersisted 也要进 diagnostics.persistenceErrors", async () => {
+  // 引擎抛错时把账单挂在**异常**上（`src/loop/orchestrator.js` 的 `failure.unpersisted`），而
+  // `buildErrorPayload` 就是把那个异常当 source 递进 `buildDiagnostics` ⇒ 抛错路径同样读得到。
+  // （上面那格用裸 `Error` 只能证「异常上没账单时不发明」，证不了「挂了就读得到」。）
+  const failed = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
+    provider: createFakeProvider([]),
+    extra: {
+      runLoop: async (options) => {
+        at(options, "capabilities.hooks.onPersistenceError")(new Error("sink write EIO"));
+        const failure = new Error("feat-261204-05 throw-with-bill");
+        failure.unpersisted = [
+          { kind: "transcript", port: "store", operation: "append", repeat: 2, error: { message: "sink write EIO" } },
+          { kind: "transcript", port: "store", operation: "append", repeat: 1, error: { message: "state write EIO" } },
+        ];
+        throw failure;
+      },
+    },
+  }));
+
+  assert.equal(failed.ok, false);
+  const bill = failed.diagnostics.persistenceErrors;
+  assert.deepEqual(bill.count, 2, "异常上的两条都要进来（回调那条不记账 ⇒ 就是引擎这两条）");
+  assert.deepEqual(bill.samples.map((sample) => [sample.channel, sample.message, sample.repeat]),
+    [["unpersisted", "sink write EIO", 2], ["unpersisted", "state write EIO", 1]],
+    "抛错路径同样是「引擎原样 + 只补引擎没有的」");
+  assert.equal(failed.error.message, "feat-261204-05 throw-with-bill", "读账单不改异常本身的账");
+  assert.match(core.formatPayloadForModel(failed), /persistenceErrors=2/u, "抛错面的文本计数跟着走");
 });

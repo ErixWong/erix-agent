@@ -1796,8 +1796,128 @@ function sampleList(items) {
       message: preview(item.message ?? "", 200),
       ...(item.type === undefined ? {} : { type: item.type }),
       ...(item.round === undefined ? {} : { round: item.round }),
+      // feat-261204-05 ③（0.34 #881 同批）：引擎持久化账单（`result.unpersisted`）的条目带这四个键，
+      // 与本层 channel 记录合成一份后仍走这一条渲染。本层那条 `judgeLog` 记录没有这四个键
+      // ⇒ 不出现（不是渲染成 `undefined`），机读面因此仍然分得清谁给的。
+      // （`onPersistenceError` 已不再产生记录：引擎先入账后回调 ⇒ 它必然重复，见 `mergePersistenceBills`。）
+      ...(item.kind === undefined ? {} : { kind: item.kind }),
+      ...(item.port === undefined ? {} : { port: item.port }),
+      ...(item.operation === undefined ? {} : { operation: item.operation }),
+      ...(item.repeat === undefined ? {} : { repeat: item.repeat }),
     })),
   };
+}
+
+/**
+ * feat-261204-05 ②（引擎 0.34 issue #881）：交付物判据「这一次判不了」的事件名。
+ *
+ * 只有**配了 finalGuard / deliverables** 的 run 才可能发，且**每 run 最多一条**（引擎在
+ * final-guard 载荷构造完、宿主自己的 deliverables 检查之前发出）。含义是「判据没结论」，
+ * 既不是「判了不合格」也不是「没配判据」⇒ 只记账，不参与任何终局判定。
+ */
+export const DELIVERABLE_BLIND_EVENT_TYPE = "deliverable_blind";
+
+/**
+ * `deliverable_blind` 事件 → 要落进账本的那几个数。
+ *
+ * 载荷**可能带** `execWriteCount` / `execWriteUnresolvedCount`（引擎只有真数得出来才给）⇒
+ * 缺席一律记成 `null`，不写 `0`：`0` 会被读成「数过了，本次一次都没写过文件」。
+ *
+ * @param {object} [event]
+ */
+export function deliverableBlindFactsOf(event) {
+  const countOf = (value) => (Number.isFinite(value) ? Math.trunc(value) : null);
+  return {
+    execWriteCount: countOf(event?.execWriteCount),
+    execWriteUnresolvedCount: countOf(event?.execWriteUnresolvedCount),
+    detail: textOf(event?.detail ?? event?.reason ?? ""),
+  };
+}
+
+/**
+ * `deliverable_blind` 事件账 → `diagnostics.deliverableBlind`。
+ *
+ * `observed` 单独报（与 `modelMetadataMissingEvents` 同一条纪律）：事件流没建立时「一条也没收到」
+ * 不等于「判据这次有结论」，不能把 `count: 0` 当成事实。
+ */
+export function summarizeDeliverableBlind(events = [], observed = false) {
+  const list = Array.isArray(events) ? events : [];
+  const first = list[0] ?? {};
+  return {
+    count: list.length,
+    observed: observed === true,
+    source: `onEvent:${DELIVERABLE_BLIND_EVENT_TYPE}`,
+    execWriteCount: first.execWriteCount ?? null,
+    execWriteUnresolvedCount: first.execWriteUnresolvedCount ?? null,
+    ...(first.detail === undefined || first.detail === "" ? {} : { detail: preview(first.detail, 200) }),
+  };
+}
+
+/**
+ * `result.unpersisted`（引擎的持久化失败账单）→ 与本层 `persistenceErrors` **同一形状**的条目。
+ *
+ * 条目字段是 `kind` / `port` / `operation` / `repeat` / `error.message`，**逐条原样透传**：
+ * 去重是引擎的活，且引擎的口径比本层宽得多——`src/loop/error-ledger.js` 的 `dedupKey` 是 **9 段**
+ * （`kind│port│operation│phase│fatal│error.name│error.message│error.phase│failedEvent`），
+ * 「同一条失败发生几次」已经在引擎那侧累进 `repeat` 里了。本层**不再按 `kind`/`port`/`operation`
+ * 三元组兜第二次**（feat-261204-05 修正）：那三元组只是那 9 段的子集，拿它合并会把**不同
+ * message / 不同 phase** 的两个失败压成一条、只留首条 message ⇒ 信息丢失（repeat 累加不该吞信息）。
+ * `message` 取 `error.message`，`channel` 记成 `"unpersisted"` —— 合成一份之后 `samples` 仍是
+ * `{channel, message, …}`，谁给的看得见。
+ *
+ * @param {any[]} [entries]
+ */
+export function normalizeUnpersistedBill(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  return list.map((entry) => ({
+    channel: "unpersisted",
+    message: textOf(entry?.error?.message ?? entry?.message ?? entry?.error ?? ""),
+    kind: textOf(entry?.kind) || "unknown",
+    port: textOf(entry?.port) || "unknown",
+    operation: textOf(entry?.operation) || "unknown",
+    // `repeat` 原样带过来（**不累加、不丢**，累加是引擎的事）；缺省或非法值记 1 = 「这一条报了一次」。
+    repeat: Number.isFinite(entry?.repeat) && entry.repeat > 0 ? Math.trunc(entry.repeat) : 1,
+    // 引擎账本满（`MAX_LEDGER_ENTRIES`）后，`toUnpersisted()` 末尾会多一条
+    // `{ kind: "ledger_overflow", port: "diagnostics", dropped }`。`dropped` 是「上限之后又丢了多少条」
+    // 的唯一数字，丢掉它就等于把「账本不完整」这件事静默了 ⇒ 有才写、原值透传。
+    ...(Number.isFinite(entry?.dropped) && entry.dropped > 0 ? { dropped: Math.trunc(entry.dropped) } : {}),
+  }));
+}
+
+/**
+ * 两份持久化账单合成一份（feat-261204-05 ③，第二次修正）：**引擎账单原样 + 只补本层独有的 `judgeLog`**。
+ *
+ * - 引擎那份**一条不丢**（引擎已按 9 段 identity 去重好，见 `normalizeUnpersistedBill`）；
+ * - 本层 `judgeLog` **总是追加**：审计面写失败是本层独有的账，引擎那份账单里没有这个通道。
+ *
+ * ⚠ **边界（别把「引擎账本 = 权威」读成绝对）**：引擎账本是有界的（`MAX_LEDGER_ENTRIES = 100`）。
+ * 满了之后 `record()` 只 `dropped += 1; return false`（`src/loop/error-ledger.js:110-112`），而
+ * `reportPersistenceError` **不看返回值、仍然调回调** ⇒ 上限之后的新失败**不进账本**，最终只能从
+ * `toUnpersisted()` 末尾那条 `{ kind: "ledger_overflow", dropped }` 知道「还丢了多少条」（具体消息已无）。
+ * 所以准确说法是「**上限之内**，回调每被叫一次引擎就已经多了一条账」，不是无条件成立。
+ * `normalizeUnpersistedBill` 会把 `dropped` 透传出去，就是为了不让这件事静默。
+ *
+ * 为什么**不再**试图把本层 `onPersistenceError` 的记录「匹配去重后追加」——因为那条记录**必然重复**：
+ * 引擎的 `reportPersistenceError`（`src/loop/orchestrator.js:1326-1337`）**先**无条件
+ * `errorLedger.record({ port, operation, phase, fatal, error })` **再** `await onPersistenceError(error)`，
+ * 所以回调每被叫一次，引擎那边就已经多了一条账 ⇒ 「引擎账本 = 权威」这条本来就是我们自己定的口径
+ * （见上面注释与 `docs/host-consumer-contract.md`）。上一版拿 message 做对齐键挡不住两条路：
+ *   1. 引擎的 `capErrorMessage`（`src/loop/error-ledger.js:8,24-28`）把超过
+ *      `MAX_ERROR_MESSAGE_LENGTH = 500` 的消息截断并加 `… [truncated N chars]` 后缀，而本层记的是
+ *      **原文** ⇒ 同一条失败两边 message 不等 ⇒ 计两次；
+ *   2. 空 message 被 `engineMessages` 的 `.filter((m) => m !== "")` 挡在集合外 ⇒ 本层那条空消息
+ *      照样追加 ⇒ 又计两次。
+ * 根因是这个**顺序**而不是匹配不够聪明，所以正确修法是**本层干脆不记**（见 `onPersistenceError`
+ * 回调：只 `progress(...)` 给人看，不进账单），于是这里也不再有可被绕过的匹配逻辑。
+ *
+ * @param {{own?: any[], unpersisted?: any[]}} [bills]
+ */
+export function mergePersistenceBills({ own = [], unpersisted = [] } = {}) {
+  const engine = normalizeUnpersistedBill(unpersisted);
+  // 本层只补 `judgeLog`：`onPersistenceError` 的记录已在源头不再产生（引擎先入账后回调，见上面注释），
+  // 这里再兜一层 ⇒ 即便有人手工往 `own` 里塞一条回调记录，它也不会变成第二条账。
+  const extra = (Array.isArray(own) ? own : []).filter((item) => item?.channel === "judgeLog");
+  return [...engine, ...extra];
 }
 
 /**
@@ -1920,6 +2040,37 @@ function honestVerification(verification, tally) {
 }
 
 /**
+ * feat-261204-05 ①（erix-agent 0.34 issue #862）：终稿形状事实的**唯一读取口径**。
+ *
+ * 引擎侧（`src/loop/orchestrator.js` 的 result 声明 + `src/loop/termination.js` 的 `finish`）只在
+ * 真命中「模型把 tool call 吐进了 content」时写
+ * `result.finalTextShape = { textualizedToolCall: true, marker }`；**没命中就整键缺席**（与
+ * `finalTextFallback` 同一条口径：引擎绝不写 `false`）。所以本层的读法只有两种结果：
+ *   - 命中 ⇒ 原样透传那两条键（`marker` 按本层既有口径压到 200 字符，防载荷被撑大）；
+ *   - 缺席 / 形状不对（非对象、`textualizedToolCall` 不是 `true`）⇒ 返回 `{}`，载荷里**不出现**这个键。
+ *
+ * ⚠ 红线：绝不替引擎发明 `finalTextShape: false`——「没检测到」在这套契约里的表示法是**缺键**，
+ * 写成 false 会把「没检测」渲染成「检测过且不是工具调用」那种假事实。
+ * 也不改任何判定语义：`ok` / `termination` / `verification` 都不因它变（它是一条告警事实）。
+ *
+ * @param {any} source runToolLoop 的返回值（引擎只在 result 上写这条；抛错路径没有）
+ * @returns {{finalTextShape?: {textualizedToolCall: true, marker?: string}}}
+ */
+export function finalTextShapeFact(source) {
+  const shape = source?.finalTextShape;
+  if (shape === null || typeof shape !== "object" || Array.isArray(shape)) return {};
+  if (shape.textualizedToolCall !== true) return {};
+  return {
+    finalTextShape: {
+      textualizedToolCall: true,
+      ...(typeof shape.marker === "string" && shape.marker !== ""
+        ? { marker: preview(shape.marker, 200) }
+        : {}),
+    },
+  };
+}
+
+/**
  * 正常返回 → 结构化载荷。
  *
  * @param {any} result runToolLoop 的返回值
@@ -1945,6 +2096,8 @@ export function buildSuccessPayload(result, input) {
     timeout: input.timeout === true,
     aborted: input.aborted === true,
     ...decisionFacts(input),
+    // feat-261204-05 ①（0.34 #862）：终稿形状。缺席 = 没检测到 ⇒ 这个键**不出现**（见 `finalTextShapeFact`）。
+    ...finalTextShapeFact(result),
     diagnostics: buildDiagnostics(input, result),
   };
 }
@@ -1984,7 +2137,7 @@ export function buildErrorPayload(error, input) {
       code: typeof error?.code === "string" ? error.code : undefined,
       stage: typeof error?.stage === "string" ? error.stage : undefined,
     },
-    diagnostics: buildDiagnostics(input, error),
+    diagnostics: buildDiagnostics(input, error, true),
   };
 }
 
@@ -2022,6 +2175,32 @@ export const COMPACTION_LAYER_ROLES = Object.freeze([
  * 所以终局面自带这一份源声明（`layers.source` / `layers.truncationNote`，并渲染进文本）。
  */
 export const COMPACTION_STATS_SOURCE = "runResult.compactionStats";
+
+/**
+ * feat-261204-05 ④（erix-agent 0.35 issue #930）：`compactionStats[].trigger` 目前**唯一**的写入值。
+ *
+ * 引擎侧（`src/compact/pipeline.js` 的 `createCompactionStat` 声明 + `src/loop/orchestrator.js` 的
+ * `CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER`）：上游把上下文超窗回成 400、引擎强制压一发才有的
+ * 那一类折叠，会在**那一条**统计上写 `trigger: "context_window_exceeded"`；**缺席 = 预算到了自己折**。
+ * 它是留痕字段：宿主必须能区分「被上游打回来才压」与「预算到了自己折」，静默自愈是不允许的。
+ * 本层只**数条目**（不自编别的取值）。
+ */
+export const COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED = "context_window_exceeded";
+
+/**
+ * `compactionStats` 里带超窗自恢复 `trigger` 的**条目数**（= 本次发生过几次上下文超窗自恢复）。
+ *
+ * 口径：只比 `trigger === COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED`；非数组 / 条目不是对象 /
+ * `trigger` 是别的值（未来引擎新取值）一律不计，**不拿「未知 trigger」冒充超窗**。取不到就是 0，
+ * 这是「条目里没这个取值」的事实，不是「没拿到数据」（后者由 `roundsObserved`/`entriesObserved` 自报）。
+ *
+ * @param {any} compactionStats
+ * @returns {number}
+ */
+export function countContextWindowExceededTriggers(compactionStats) {
+  const stats = Array.isArray(compactionStats) ? compactionStats : [];
+  return stats.filter((stat) => stat?.trigger === COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED).length;
+}
 
 /**
  * #373：`layers.truncationNote` 的文案**不再硬编码条数**，一律念 `<runId>.state.json` 自报的
@@ -2159,6 +2338,15 @@ export function summarizeCompactionLayers(compactionStats, runState) {
     .filter(([layerId]) => !attributed.has(layerId))
     .map(([layerId, totals]) => ({ layerId, ...totals }));
   return { roundsObserved, tokensBeforePeak, byLayerId, roles, unattributed,
+    // feat-261204-05 ④：**拿到的条目数**（与「此里有 layers 的条目数」`roundsObserved` 分开）——
+    // 两者不相同时渲染层才能说清「零压缩」与「有条目但没分层字段」这两件不同的事。
+    entriesObserved: stats.length,
+    // feat-261204-05 ④（0.35 #930）：本次发生过几次**上下文超窗自恢复**（trigger 条目计数）。
+    // ⚠ 这是挂在**分层汇总**里的那一份（给 `formatCompactionLayerSummary` 那一行「上下文超窗
+    //    自恢复=N 次」用的）；与 `diagnostics.compaction.contextWindowExceeded` 是**同一件事的两个
+    //    位置**（同一个 `countContextWindowExceededTriggers`、同一个入参），不是两项独立事实，
+    //    消费者读一处即可，**相加会得到双倍的数**。
+    contextWindowExceeded: countContextWindowExceededTriggers(stats),
     // #313 追加：自报数据源（本层读 run 返回值那份全量统计）。
     source: COMPACTION_STATS_SOURCE,
     // #373：窗口账与文案都从文件里读（没有就 `null` / 如实说没得引用），不写死条数。
@@ -2175,8 +2363,22 @@ export function summarizeCompactionLayers(compactionStats, runState) {
  */
 export function formatCompactionLayerSummary(summary) {
   const layers = summary ?? summarizeCompactionLayers([]);
+  // feat-261204-05 ④（0.35 #930）：超窗自恢复条——**只在真发生过时出现**（0 次不贴噪音）。
+  // 两个分支都拼（有分层条目时跟行后，无分层条目时紧跟第一行）：`trigger` 是条目顶层字段，
+  // 与有没有 `layers` 无关，不该因为分层信息缺失就连这条也不报。
+  const contextWindowRow = (layers.contextWindowExceeded ?? 0) > 0
+    ? `\n  ↳ 上下文超窗自恢复=${layers.contextWindowExceeded} 次`
+      + `（compactionStats[].trigger=${COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED}：上游把上下文超窗回成 400、`
+      + "引擎强制压一发才有的折叠，与「预算到了自己折」不是一回事）"
+    : "";
   if (!(layers.roundsObserved > 0)) {
-    return "分层削减=unknown（拿到的 compactionStats 条目没有 layers 字段）"
+    // feat-261204-05 ④：修一处空转文案。零压缩（`compactionStats` 是空数组）时以前也会打
+    // 「拿到的 compactionStats 条目没有 layers 字段」——一个条目都没有，谈不上有没有 layers，
+    // 那句话把「本次没压缩」说成了「压缩了但数据没分层」，是假事实。现在分开说。
+    const head = (layers.entriesObserved ?? 0) === 0
+      ? "分层削减=n/a（本次没有压缩条目：compactionStats 是空数组，没有任何压缩发生）"
+      : "分层削减=unknown（拿到的 compactionStats 条目没有 layers 字段）";
+    return head + contextWindowRow
       + `\n  ↳ 来源 ${layers.source ?? COMPACTION_STATS_SOURCE}（全量）`
       + `；若改读 state.json：${layers.truncationNote ?? compactionStatsTruncationNote(null)}`;
   }
@@ -2185,6 +2387,7 @@ export function formatCompactionLayerSummary(summary) {
   for (const extra of layers.unattributed ?? []) {
     rows.push(`  ↳ ${extra.layerId}（未归组层 id）=${extra.triggered} 次/${extra.tokensSaved} tok`);
   }
+  if (contextWindowRow !== "") rows.push(contextWindowRow.slice(1));
   rows.push(`  ↳ 分层观测=${layers.roundsObserved} 条评估条目，tokensBefore 峰值 ${layers.tokensBeforePeak}`);
   // #313 追加 / #373：自报数据源，并给出**文件里**的窗口账（有就引它的数字，没有就说没有）。
   rows.push(`  ↳ 来源 ${layers.source ?? COMPACTION_STATS_SOURCE}（全量）`
@@ -2248,8 +2451,67 @@ function formatNoteTally(notes) {
     + `${names === "" ? "" : ` ｜ ${names}`} ｜ 来源 ${notes.source ?? NOTE_COUNT_SOURCE}`;
 }
 
-function buildDiagnostics(input, source) {
-  const { context, observerErrors = [], metadataEvents = [], ledgerErrors = [] } = input;
+/**
+ * feat-261204-05 ⑤（erix-agent 0.36 issue #1074）：把引擎在终局 `summarizer_failed` 上备好的
+ * **失败预算账**读进诊断面（`diagnostics.engineFailure`，**单键**、不散落顶层）。
+ *
+ * 病根：本宿主此前只读 `error.code`（包装码 `summarizer_failed`），**完全不读 `error.details`**，
+ * 于是「预算用完了」与「模型真慢」在诊断面无法区分（主 agent 因只看到 `timed out after …ms`
+ * 误判过两次）。0.36 在 `error.details` 上纯加法给了五条预算事实 ⇒ 这里把它们读出来。
+ *
+ * 红线（逐键「有才写」）：
+ *   - `code` 取**根因码** `error.errorCode`（如 `summarizer_timeout`），而非包装码
+ *     `termination.errorCode`（`summarizer_failed`）；两者同名不同层，别混。取不到才退 `error.code`，再退 `"unknown"`。
+ *   - 其余键（`kind` / 五条预算 / `attempts` / `budgetExhausted`）**逐键**「有才写」：
+ *     缺席就**不出现这个键**，绝不拿 `0` / `null` 顶替（宿主注入自己的 summarizer 时 `timeoutMs` /
+ *     `instanceTimeoutMs` 会缺席——那不是「超时是 0ms」）。
+ *
+ * @param {any} error 抛错路径上的异常对象（`buildErrorPayload` 把它当 source 递进来）
+ * @returns {Record<string, unknown>}
+ */
+export function engineFailureFacts(error) {
+  const details = error?.details !== null && typeof error?.details === "object" ? error.details : {};
+  const code = typeof error?.errorCode === "string" ? error.errorCode
+    : (typeof error?.code === "string" ? error.code : "unknown");
+  const facts = { code };
+  // 逐键「有才写」：缺席 = 没有这个事实，不出现这个键（绝不写 0/null 冒充生效值）。
+  for (const key of [
+    "kind", "timeoutMs", "budgetMs", "spentMs", "perCallTimeoutMs", "instanceTimeoutMs",
+    "attempts", "budgetExhausted",
+  ]) {
+    if (details[key] !== undefined) facts[key] = details[key];
+  }
+  // 这里**不读** `details.unpersisted`：引擎从不产生那个键（`grep -rn "details.unpersisted" src/` 为空；
+  // `src/compact/fold-llm.js:826-836` 的 `summarizerFailure` 只给 kind/五条预算/attempts/budgetExhausted）。
+  // 真账挂在 `failure.unpersisted`（`orchestrator.js:411`）与 `result.unpersisted`（`:3710`），
+  // 那一路已经由 `diagnostics.persistenceErrors` 从 `source.unpersisted` 读走（见 `mergePersistenceBills`）。
+  return facts;
+}
+
+/**
+ * `engineFailure` → 一行「人话」文本（同步面 `formatPayloadForModel` 与异步面 `formatAsyncResult`
+ * 共用，两条终局面文本同形）。只在**有 engineFailure 对象**时出这一行；缺席的键**不打印**
+ * （绝不写 0 冒充）。`code` 恒在（最差 `"unknown"`），其余逐键拼。
+ *
+ * @param {any} engineFailure `diagnostics.engineFailure`
+ * @returns {string | null}
+ */
+export function engineFailureTextLine(engineFailure) {
+  if (engineFailure === null || typeof engineFailure !== "object") return null;
+  const parts = [];
+  for (const key of [
+    "code", "kind", "budgetMs", "spentMs", "timeoutMs", "perCallTimeoutMs", "instanceTimeoutMs",
+    "attempts", "budgetExhausted",
+  ]) {
+    if (engineFailure[key] !== undefined) parts.push(`${key}=${String(engineFailure[key])}`);
+  }
+  return `↳ 引擎失败事实：${parts.join(" ")}`;
+}
+
+function buildDiagnostics(input, source, isFailure = false) {
+  const {
+    context, observerErrors = [], metadataEvents = [], ledgerErrors = [], deliverableBlindEvents = [],
+  } = input;
   const compactionStats = Array.isArray(source?.compactionStats) ? source.compactionStats : [];
   // #373：窗口账从 `<sessionDir>/<runId>.state.json` **读文件**（不写死条数）。
   // `input.runState` 是显式覆盖口（测试 / 宿主已经读过那份文件时不必再读一遍）；
@@ -2257,6 +2519,12 @@ function buildDiagnostics(input, source) {
   const runState = input.runState !== undefined
     ? input.runState
     : readRunStateFile({ sessionDir: context.sessionDir, runId: context.runId });
+  // feat-261204-05 ③（修正）：引擎那份账单在两条终局路径上的**挂载点不同**——正常返回挂在
+  // `result.unpersisted`，抛错时引擎把它挂在**异常对象**上（`src/loop/orchestrator.js` 里
+  // `failure.unpersisted = errorLedger?.toUnpersisted?.() ?? []`，字段名同为 `unpersisted`）。
+  // 本函数的 `source` 在成功路径是 result、在抛错路径是那个异常（`buildErrorPayload` 把 error
+  // 直接当 source 递进来）⇒ **一处读 `source?.unpersisted` 两条路都拿得到**，抛错路径不是「账单缺席」。
+  const engineUnpersistedBill = source?.unpersisted ?? [];
   /** @type {Record<string, unknown>} */
   const diagnostics = {
     observerErrors: sampleList(observerErrors),
@@ -2265,7 +2533,19 @@ function buildDiagnostics(input, source) {
       ? { count: metadataEvents.length, detail: preview(metadataEvents[0]?.detail, 300) }
       : (context.metadataMissing ?? null),
     ledgerErrors: sampleList(ledgerErrors),
-    persistenceErrors: sampleList(input.persistenceErrors ?? []),
+    // feat-261204-05 ③（0.34 #881 同批，第二次修正）：**一份**账单 = 引擎那份**原样**（引擎已按 9 段
+    // identity 去重、`repeat` 带着「同一条失败发生几次」）+ 本层**独有**的那条 `judgeLog`。
+    // 回调 `onPersistenceError` **不进账单**：引擎先无条件入账再回调（`orchestrator.js:1326-1337`），
+    // 所以回调记录 100% 是引擎那条账的复本 ⇒ 在源头就不记，而不是到这里再想办法去重
+    // （上一版按 message 匹配挡不住截断长消息与空消息，口径见 `mergePersistenceBills`）。
+    // `count` 就是这一份的条数，既不虚高也不吞信息。
+    persistenceErrors: sampleList(mergePersistenceBills({
+      own: input.persistenceErrors ?? [],
+      unpersisted: engineUnpersistedBill,
+    })),
+    // feat-261204-05 ②（0.34 #881）：交付物判据判不了的事件账（见 `DELIVERABLE_BLIND_EVENT_TYPE`）。
+    // 没配 finalGuard 的 run 恒为 `{count: 0, observed: …}` —— 那是「这次没这回事」，不是「判据坏了」。
+    deliverableBlind: summarizeDeliverableBlind(deliverableBlindEvents, input.eventStreamObserved === true),
     compaction: {
       // ⚠ 这三个字段的**含义与取值一律不动**（#313 R2：判定语义不变，additive only）：
       //    compactedRounds 仍是「compacted===true 的条目数」，foldedRounds 仍是整轮折叠轮数总和。
@@ -2280,6 +2560,12 @@ function buildDiagnostics(input, source) {
       // #313 R1：分层削减（每个真实层 id 的 triggered / tokensSaved）+ 评估条目数 + tokensBefore 峰值。
       // #373：第二个参数是那份 state 文件（决定 `truncationNote` 引哪几个数字）。
       layers: summarizeCompactionLayers(compactionStats, runState),
+      // feat-261204-05 ④（0.35 #930）：本次发生过几次**上下文超窗自恢复**（与 `compaction.events`
+      // = 条目总数分开报：超窗自恢复是「被上游打回来才压」那一子集，0 = 本次没这回事）。
+      // ⚠ 挂在 **compaction 面**的这一份是 **trigger 计数**（`compactionStats[].trigger` 命中数）；
+      //    同名键在 `compaction.layers` 里也有一份，那是**同一件事**挂在分层汇总里的位置（当前同源
+      //    同值），两者不是两项事实，读一处即可、不许相加。
+      contextWindowExceeded: countContextWindowExceededTriggers(compactionStats),
     },
     // #313 R3：notes 写/读计数（来源：事件流 tool_use，见 `countNoteToolEvent` 的注释）与
     // model_metadata_missing **事件数**（来源：onEvent 收到的该类型事件，一条都不落）。
@@ -2289,6 +2575,9 @@ function buildDiagnostics(input, source) {
       observed: input.eventStreamObserved === true,
       source: `onEvent:${"model_metadata_missing"}`,
     },
+    // feat-261204-05 ⑤：引擎失败事实（预算账）。两条终局路径**形状不分叉**：成功路径无 error ⇒
+    // 给**零值形状 `null`**（键恒在），抛错路径读 `source`（=异常）上的 `errorCode` + `details.*`。
+    engineFailure: isFailure ? engineFailureFacts(source) : null,
     model: context.model,
     configPath: context.configPath,
     cwd: context.cwd,
@@ -2387,6 +2676,8 @@ export async function runErixRun(rawParams = {}, deps = {}) {
   const metadataEvents = [];
   const ledgerErrors = [];
   const persistenceErrors = [];
+  // feat-261204-05 ②（0.34 #881）：`deliverable_blind` 事件账（每 run 最多一条，来源只有事件流）。
+  const deliverableBlindEvents = [];
   // #313 R3：notes 写/读计数的累加器（来源：事件流 tool_use）与「事件流是否建立」标记：
   // 后者只为「没进循环 ⇒ 一个事件也没收」时把计数渲染成 unknown，而不是假称 0。
   const noteToolCalls = createNoteCallTally();
@@ -2801,6 +3092,12 @@ export async function runErixRun(rawParams = {}, deps = {}) {
           if (event?.type === "model_metadata_missing") {
             metadataEvents.push({ detail: event.detail });
           }
+          // feat-261204-05 ②（0.34 #881）：交付物判据这次判不了（只在配了 finalGuard/deliverables 的
+          // run 里可能发，每 run 一次）。跟着上面那条 `if` 的写法走：事件名就在这一处分流，
+          // 不另起一条收集管道（另起一条就多一个「事件在、账没记」的漏点）。
+          if (event?.type === DELIVERABLE_BLIND_EVENT_TYPE) {
+            deliverableBlindEvents.push(deliverableBlindFactsOf(event));
+          }
           // #313 R3：notes 写/读只从事件流的 tool_use 数（真来源，不拿 notesLifecycle 推算）。
           countNoteToolEvent(noteToolCalls, event);
           // #207 R3：run 终局汇总也落进同一个 judge.log（照 bin/cli.js：只抄这一条，
@@ -2820,7 +3117,12 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       onJudge: appendJudgeLogRecord,
       onObserverError: recordObserverError,
       onPersistenceError: (error) => {
-        persistenceErrors.push({ channel: "onPersistenceError", message: textOf(error?.message ?? error) });
+        // **只提示、不记账**（feat-261204-05 ③ 第二次修正）：引擎的 `reportPersistenceError`
+        // （`src/loop/orchestrator.js:1326-1337`）已经**无条件先** `errorLedger.record(...)` 记进
+        // `result.unpersisted` / `failure.unpersisted` 了，这里再 push 一条就是同一条失败的第二份账。
+        // 上一版按 message 匹配去重挡不住：引擎侧 `capErrorMessage` 截断超长消息
+        // （`src/loop/error-ledger.js:8,24-28`）而本层记原文、空消息又被排除在匹配集合外 ⇒ 各计两次。
+        // 「引擎账本 = 权威」，所以这里只留给人看的那一行提示。
         progress(`⚠ 持久化错误：${preview(error?.message ?? error)}`);
       },
       diagnostics: {
@@ -2848,6 +3150,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       metadataEvents,
       ledgerErrors,
       persistenceErrors,
+      deliverableBlindEvents,
       noteToolCalls,
       eventStreamObserved,
       finalGuardTally,
@@ -2878,6 +3181,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       metadataEvents,
       ledgerErrors,
       persistenceErrors,
+      deliverableBlindEvents,
       noteToolCalls,
       eventStreamObserved,
       finalGuardTally,
@@ -2959,6 +3263,11 @@ export function formatPayloadForModel(payload, { limit = 20_000 } = {}) {
       + ` events=${diagnostics.modelMetadataMissingEvents?.observed === true
         ? diagnostics.modelMetadataMissingEvents?.count ?? 0
         : "unknown"}`
+      // feat-261204-05 ②：判据判不了。**没发生过就不贴这一格**（与 `contextWindowExceeded` 同一口径：
+      // 不拿 `deliverableBlind=0` 冒充「判据跑过了」，也不拿「没这格」渲染成 0）。
+      + ((diagnostics.deliverableBlind?.count ?? 0) > 0
+        ? ` deliverableBlind=${diagnostics.deliverableBlind.count}`
+        : "")
       // #266：notes 收口结果（只有真装配了 notes 才有这一行）；收尾失败不改终局，但要让宿主看见。
       + (diagnostics.notesLifecycle
         ? ` notesClosed=${diagnostics.notesLifecycle.completed ?? 0}`
@@ -2967,8 +3276,34 @@ export function formatPayloadForModel(payload, { limit = 20_000 } = {}) {
     if (diagnostics.modelMetadataMissing?.detail) {
       lines.push(`  ↳ ${diagnostics.modelMetadataMissing.detail}`);
     }
+    // feat-261204-05 ⑤：引擎失败事实（预算账）。只在**真失败（有 engineFailure 对象）**时贴这一行；
+    // 成功路径是 `null` ⇒ 这行不出现。缺席的键不打印（不拿 0 冒充生效值）。与异步面同口径。
+    const engineFailureLine = engineFailureTextLine(diagnostics.engineFailure);
+    if (engineFailureLine !== null) lines.push(`  ${engineFailureLine}`);
     // #313 R1/R2/R3：分层削减分别命名分别渲染，再补 notes 写/读计数（同一来源纪律：取不到就 unknown）。
     lines.push(formatCompactionLayerSummary(diagnostics.compaction?.layers));
+    // feat-261204-05 ④：超窗自恢复的计数直接进 `[diagnostics]` 那一行的读者能看见的那一面。
+    // **只在真发生过时出现**（与 `formatCompactionLayerSummary` 同一口径，不把「没有」渲染成噪音）。
+    if ((diagnostics.compaction?.contextWindowExceeded ?? 0) > 0) {
+      lines.push(`  ↳ 本次发生过 ${diagnostics.compaction.contextWindowExceeded} 次上下文超窗自恢复`
+        + `（trigger=${COMPACTION_TRIGGER_CONTEXT_WINDOW_EXCEEDED}：上游回 400 ⇒ 引擎强制压一发才继续，`
+        + "不是预算到了自己折）");
+    }
+    // feat-261204-05 ②（0.34 #881）：交付物判据判不了 ⇒ 点名「这一轮的交付物结论是空的」，并把引擎
+    // 给的两个 exec 写计数如实带出（拿不到就是 `unknown`，不写 0）。不改终局：blind 是「没结论」。
+    if ((diagnostics.deliverableBlind?.count ?? 0) > 0) {
+      const blind = diagnostics.deliverableBlind;
+      lines.push(`  ↳ 交付物判据这次判不了（deliverable_blind ×${blind.count}）：`
+        + ` execWriteCount=${blind.execWriteCount ?? "unknown"}`
+        + `/execWriteUnresolvedCount=${blind.execWriteUnresolvedCount ?? "unknown"}`
+        + " ⇒ 本次没有交付物结论（不是「判了不合格」，也不是「没配判据」）");
+    }
+    // feat-261204-05 ①：终稿是**被文本化的工具调用**时点名（可机读面里有、文本不报 = 模型没拿到）。
+    // 没检测到 ⇒ 载荷里没这个键 ⇒ 这一行也不出现（不拿 `finalTextShape=false` 冒充「已检测过」）。
+    if (payload?.finalTextShape !== undefined && payload.finalTextShape !== null) {
+      lines.push(`  ↳ 终稿形状=被文本化的工具调用（marker=${JSON.stringify(payload.finalTextShape.marker ?? "")}）：`
+        + "模型把 tool call 当正文吐出来了，终稿里没有给宿主用的交付物（不改终局，只是告警）");
+    }
     lines.push(`  ↳ ${formatNoteTally(diagnostics.notes)}`);
     // #314 R3：guard 的成本与结论（开启时是次数/累计等待/revise 轮数 + 本次 verification，
     // 没开启时是一行 disabled，不说「已通过」）。
