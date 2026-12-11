@@ -349,8 +349,14 @@ test("buildLoopOptions：参数 → runToolLoop 选项装配（策略名/预算�
   assert.equal(at(options, "config.input.wrapup"), false, "对话型宿主不收 JSON 信封");
   assert.equal(at(options, "config.run.stream"), false);
   assert.equal(at(options, "config.run.reflection"), false);
-  // issue #261127-12：删名字形态后 harness 不再下发 `config.folding.context`（名字串会被引擎 TypeError 拒）。
-  assert.equal(Object.hasOwn(options.config, "folding"), false, "harness 不再写 folding 组");
+  // issue #261127-12 禁的是**策略名字串**（`folding.context.strategy`，会被引擎 TypeError 拒），
+  // 不是整个 `folding` 组：261204 起 harness 显式下发折叠摘要的两条死线（引擎缺省 30s/30s 在长任务
+  // 上必超，而摘要器失败 0.35 起是终态错误 ⇒ 整条 run 死）。
+  assert.deepEqual(at(options, "config.folding"), {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000 },
+  }, "folding 组只许带这两条时间死线");
+  assert.equal(Object.hasOwn(at(options, "config.folding.context") ?? {}, "strategy"), false,
+    "issue #261127-12：策略名字串仍然不许出现");
   assert.deepEqual(at(options, "config.metadata.modelMetadata"), { contextWindowTokens: 200_000, maxOutputTokens: 4_096 });
   assert.equal(typeof at(options, "capabilities.hooks.onEvent"), "function");
   assert.equal(typeof at(options, "capabilities.hooks.onObserverError"), "function");
@@ -371,7 +377,11 @@ test("buildLoopOptions：参数 → runToolLoop 选项装配（策略名/预算�
     signal: controller.signal,
     runId: "run-2",
   });
-  assert.equal(Object.hasOwn(bare.config, "folding"), false, "issue #261127-12：harness 永不写 folding 组");
+  // 同上：只许带两条时间死线，不许带策略名字串（#261127-12 的禁令针对名字串）。
+  assert.deepEqual(at(bare, "config.folding"), {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000 },
+  }, "harness 只写两条时间死线，不写策略名");
+  assert.equal(Object.hasOwn(at(bare, "config.folding.context") ?? {}, "strategy"), false);
   assert.equal(Object.hasOwn(bare.config.metadata, "modelMetadata"), false);
   assert.equal(Object.hasOwn(bare.config.run, "reflection"), false, "reflection 未指定时交给引擎缺省");
   assert.equal(Object.hasOwn(bare, "capabilities"), false, "没有回调 ⇒ 连 capabilities 容器都没有");
@@ -418,8 +428,11 @@ test("runErixRun：正常路径产出结构化载荷（finalText/rounds/usage/te
 
   // 装配确实落到 runToolLoop 手上
   assert.equal(at(captured.options, "config.run.maxRounds"), 6);
-  // issue #261127-12：harness 不再下发 folding.context（名字串会被引擎 TypeError 拒）。
-  assert.equal(Object.hasOwn(captured.options.config ?? {}, "folding"), false);
+  // issue #261127-12 禁的是策略名字串；两条时间死线是 261204 起**必须**下发的。
+  assert.deepEqual(at(captured.options, "config.folding"), {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000 },
+  });
+  assert.equal(Object.hasOwn(at(captured.options, "config.folding.context") ?? {}, "strategy"), false);
   assert.deepEqual(at(captured.options, "config.metadata.modelMetadata"), { contextWindowTokens: 200_000, maxOutputTokens: 4_096 });
   assert.match(at(captured.options, "config.input.system"), /TOOLS\(todo=off\)/u);
   assert.match(at(captured.options, "config.input.system"), /工作目录 /u);
