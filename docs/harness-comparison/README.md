@@ -1,4 +1,5 @@
 # Agent Harness 上下文与记忆机制横向对比
+> 语言：中文（本文件只有中文版，没有英文对照）。
 
 > 快照档案（2026-09-17）：本文里的路径、数字与结论按**当时**为真；现状以 `docs/host-consumer-contract.md` 与 `CHANGELOG.md` 为准。
 > 目录用途：把 5 个 agent harness 在**上下文 / 记忆**方面的实现读透并横向对比，为自研 agent（本项目 erix-agent）的架构决策提供事实依据。

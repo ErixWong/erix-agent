@@ -1,4 +1,5 @@
 # Architecture Charts
+> Chinese version: [charts_cn.md](charts_cn.md).
 
 > Three charts: ① simplified data flow (PPT-level) ② module architecture ③ end-to-end sequence (one task lifecycle).
 > Terminology: **Host** = the application calling `runToolLoop` (app_container / touwaka / CLI);

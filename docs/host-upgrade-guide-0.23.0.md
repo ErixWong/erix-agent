@@ -1,5 +1,6 @@
 <!-- doc-version: 0.23.0 -->
 # Host upgrade guide: 0.23.0
+> Chinese version: [host-upgrade-guide-0.23.0_cn.md](host-upgrade-guide-0.23.0_cn.md).
 
 **This is the storage-convergence release.** 0.22.0 shipped the persistence-truth work (issue #326);
 0.23.0 changes *where the body text of a run lives*: the journal now gets **one row per message, written

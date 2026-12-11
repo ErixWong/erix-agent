@@ -1,4 +1,5 @@
 # 配置叶子的「值类型 / 值域」现状表（issue #586）
+> 英文版：[2026-11-30-config-leaf-value-status.md](2026-11-30-config-leaf-value-status.md)。
 
 ## 1. 探针口径（这张表到底测了什么）
 

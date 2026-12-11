@@ -1388,9 +1388,10 @@ Measured red cells: **307** on the single delete, **88** once the fixture transl
 **0** after the hand-written sites were migrated (47 direct `runToolLoop` call sites across 14 test
 files, the inline allowlist mirror, the two-shape equivalence sample, the `C1` conflict channel, the
 adjacency lists in A12 / A14 / A15 / A19, the shipped contract suite's envelope cells, the assembly
-port suite, and the two observation scripts `scripts/soak.mjs` / `scripts/message-journal-golden.mjs`
-rejection text verbatim and before any host port is called; `G` the data-value matrix above; `F` the
-function value rejected on both spellings; `R` a real run whose records are still keyed by the
+port suite, and the two observation scripts `scripts/soak.mjs` / `scripts/message-journal-golden.mjs`).
+The pin file is `test/loop-run-slice-498s3a20.test.js` (`P` rejection text verbatim and before any host
+port is called; `G` the data-value matrix above; `F` the function value rejected on both spellings; `R` a
+real run whose records are still keyed by the
 canonical value; `N` the four-way account and the derived "`run` group still has three config-home
 keys" count; `S` the fixture translation point; `T` the reverse pin that no rejection message may
 recommend a retired top-level name — the falsehood this slice also fixed in `src/assembly.js` /
@@ -1440,7 +1441,8 @@ call sites across 24 test files, the inline allowlist mirror, the suggestion mat
 priority-and-conflict channels, the adjacency lists in A11 / A13 / A14 / A15 / A20, the shipped
 contract suites (`assembly-port`, `boundary-parity`, `termination-payload`, `tool-result-envelope`;
 `doc-examples` was among them at the time and has since moved to `test/doc-examples.js`, outside the
-publish surface — #549 S8), and the three observation scripts `scripts/soak.mjs` /
+publish surface — #549 S8), and the two observation scripts `scripts/soak.mjs` /
+`scripts/message-journal-golden.mjs`). The pin file is
 `test/loop-run-slice-498s3a21.test.js` (`P` rejection text verbatim and before any host port is
 called; `G` the data-value matrix above; `F` the function value rejected on both spellings, with the
 two reasons kept apart; `R` a real run whose round budget still bites, the untouched destructure
@@ -2371,13 +2373,13 @@ issue #735 slice 1, machine absence assertion in `test/loop-snapshot-write-side-
 `compactionStats` retain their stopped-write evidence because tests still pin their shapes.
 
 The two coordinate columns below name the **file** each cell is implemented in (the write site, and the file
-that carries the read evidence) — they do **not** copy a source line number. The base of truth is the anchor
-the guard, the return site — never the key name), each anchor must hit its file exactly once, and the line it
-re-check each cell against that registry: the file named in a cell must equal the entry's `codePath`, the anchor
-must resolve unambiguously, and a citation that drifted onto a comment that merely mentions the key name goes
-red in the docs gate, not only in the test. Line numbers are derived from the anchor on demand and are never
-written into this table (so a source comment no longer drags a copy out of sync). The table is itself read as data
-by that test: a missing row, an axis value outside the vocabulary, or a CN/EN axis mismatch all go red.
+that carries the read evidence) — they do **not** copy a source line number. The anchor registry that used to pin
+one code shape per cell and per axis (`scripts/cell-axes-anchors.mjs`) was deleted together with the rest of the
+gates, and so was the test that read this table as data (`test/contract-snapshot-cell-axes-767.test.js`): nothing
+re-checks a cell any more. The shape rule still holds — a cell names the **file** its write site lives in and the
+file that carries the read evidence, never a source line number, so a source comment cannot drag a copy out of
+sync. A missing row, an axis value outside the vocabulary, or a CN/EN axis mismatch is now something a reviewer
+has to catch by reading the diff.
 
 <!-- erix:snapshot-cell-axes:begin -->
 | Cell (payload key) | write | read | Authority (double-written cells only) | Handoff condition (double-written cells only) | Today's write site file — or, for a cell that no longer writes, the file whose comment documents the stop | Today's readers |
@@ -2743,8 +2745,9 @@ that shape) cannot carry a single blanket verdict, and `unsafe` is the honest an
     to display "this one was labelled safe" reads it from its own `tools` array, not from
     an event.
 
-annotation in the tool sources, so this table can drift silently in either direction: a
-future factory-side labelling change and this subsection must ship in the same PR.
+**Not anchored.** Nothing reads the presence or absence of the annotation in the tool sources, so this table can
+drift silently in either direction: a future factory-side labelling change and this subsection must ship in the
+same PR.
 
 ## Model metadata and budget derivation (issue #182)
 
@@ -4001,6 +4004,7 @@ and `compacted` keeps its existing meaning (it may be `false`).
 | `user_turn_guard_unrecoverable` event | `onEvent`, one per request view that reaches the guard's last resort (i.e. per provider attempt) | **Additive (issue #296).** `{ type: "user_turn_guard_unrecoverable", runId?, parentRunId?, round, channel: "chat" \| "chatStream", reason: "empty_view" \| "no_user_turn" \| "invalid_view", detail: string }` — the request-view user-turn invariant ran out of fallbacks: `ensureUserTurnView` (`src/loop/request-user-view.js`) found no usable user turn in the request view **and** no donatable user turn in the unfolded source, so the request is sent **unchanged** — the engine neither fabricates a user turn nor throws. An upstream that requires a user query answers `400`; this event is emitted **before** that request goes out, so it is the join key between the failure and its cause (until #296 the case was filtered out and left no trace anywhere). `reason` names the sub-case: `empty_view` (nothing left in the view), `no_user_turn` (non-empty, no real user turn — a pure `tool_result` carrier does not count), `invalid_view` (a user turn exists but the `tool_use`/`tool_result` pairing is illegal). The first sentence of `detail` is fixed text hosts can assert on. The two other guard actions (`preserved_latest_user_turn` / `abandoned_fold`) keep landing in `compactionStats.userTurnGuard` and never emit this event; this one is deliberately **not** written into `compactionStats`, because it can fire in a round that compacted nothing and would make "did this round compact" unreadable. |
 | `host_steer_injected` event | `onEvent`, one per successful turn-boundary injection | **Additive (issue #753 C1).** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }` — `capabilities.hooks.nextUserTurn` answered with a non-empty string and the engine appended it as a real `role: "user"` turn **at the turn boundary**: after `throwIfAborted(signal)`, before the round slice (`const roundStart = messages.length`) opens. That placement is the whole contract: the injected turn sits inside the **next** round's record, so it needs no `:control:` line and a resume reads it as an ordinary user turn (`store.load()` shows its prose; the row is `kind: "message"` with a `seq`, never a `:control:` line). `round` is the boundary the hook was asked about (the text is consumed by the round that starts next, whose `round_start` carries `round + 1`); `chars` is the length of the injected text. Tier `fact` — see the event tier table. Declines are silent by design (`null` / `undefined` ⇒ no event, no row, byte-identical ledger); a throw or a non-string answer is counted in `diagnostics.steer.rejected` and reported through `reportObserverError(..., { channel: "nextUserTurn" })`, the same accounting as a `finalGuard` verification failure — **never** a different terminal state. |
 | `finalTextShape` result key + `final_text_textualized_tool_call` event | `result.finalTextShape` on every **non-throwing `finish()` path** — i.e. every terminal that finalizes via `finish()`: `end_turn` *and* `max_rounds_cap` / `final_guard_unverified` / `no_tool` / `stall` all carry the key and emit the event the same way (the test `test/loop-final-text-shape-862.test.js` pins `max_rounds_cap`); `failed` / `aborted` go through `fail()` / abort and carry **neither** the key nor the event; `onEvent` at most once per terminal (a resume re-run is a new terminal and emits one again) | **Additive (issue #862, fix A).** Some upstreams/gateways encode the tool call *into* `content`, so the engine's last round legitimately looks like "no `tool_use` + `end_turn` + non-empty text" and the run is judged `completed` while what it delivered is a textualized call, not a conclusion. `result.finalTextShape` = `{ textualizedToolCall: true, marker: string }` when the **final text** matches the shared marker set; **absence means no match** — the key is never written as `false`, the same "no fact, no key" rule as `finalTextFallback`. `marker` is the matched pattern verbatim (first hit in list order = priority). The companion event carries `{ type: "final_text_textualized_tool_call", runId?, round, marker }`. **Neither one changes any terminal semantics**: `termination.reason` stays `end_turn`, and `rounds` / `usage` / `verification` are untouched. (Refusing to *finalize* such a text was fix B, and fix B landed as issue #865 — what it refuses is the **`judge_done` stop**, not finalization: a plain `end_turn` run still accepts this text as its final text, so `termination.reason` stays `end_turn` and this key keeps its meaning.) The marker set is exported as `DEFAULT_TOOLCALL_MARKERS` (`src/loop/final-text-shape.js`, re-exported from the package root) so the host can drop **its own copy of the feature set and matching rule** — two sources of truth were the forbidden outcome of that ticket. What the host must **keep** is its `parseToolCallMarkers` (the shape gate at env-parse time) and the `TEXTUALIZED_MARKER_MAX_CHARS` upper-bound truncation: the kit version has no equivalent for either (no env surface, no 120-char cap, and `detectTextualizedToolCall` returns `string|null` rather than the host's `{ hit, marker, chars }`). `stripCode` runs before matching, so a marker quoted inside a fenced code block or `inline code` is not a hit. |
+| `deliverable_blind` event | `onEvent`, **at most one per run** (one-shot flag `deliverableBlindEmitted` in `runLoopState`, same family as `finalTextShapeEmitted`) | **Additive (issue #881).** "The deliverable criterion could not decide this run" is now said out loud. Emitted by `callFinalGuard` (`src/loop/termination.js`) **right after** `buildFinalGuardPayload` returns and **before** the host's `deliverables` checks, with `{ type: "deliverable_blind", runId?, round, execWriteCount?, execWriteUnresolvedCount? }`. The condition reads the payload's **own** three blind-spot keys — any one of them is enough: `fileWritesBlind === true` \|\| `fileWritesBlindToExec === true` \|\| `(execWriteUnresolvedCount ?? 0) > 0` (one source of truth: the emitter does not re-derive blindness). Numeric keys are written only when the payload carries them (`0` is never written, same rule as the payload), `runId` only when the host supplied one. **The event is deliberately NOT emitted inside `buildFinalGuardPayload`**: that is an exported **pure** constructor called directly by tests, and a side-effecting emitter would leak events into a caller that only wanted the payload. **No verdict changes**: `createDeliverableChecks` still answers `ok: true` with a "cannot decide" detail (#711's semantics kept — fail-closing would judge every shell-writing run red), and `termination.reason` / exit code are untouched. Tier `fact` — the three counters live only in the payload, so this event is the fact's only durable copy. **Two boundaries, both deliberate:** (1) it can only fire when a **`finalGuard` is configured** — `callFinalGuard` is reached only behind `typeof finalGuard === "function"`, and the deliverable criterion hangs off that guard, so with no guard there is no "cannot decide" to report; (2) it does **not** cover "the model declared no write at all" — and note the precondition: that only holds when **no `exec` ran at all**. A run that ran a *read-only* `exec` (`ls -la`) still trips the coarse flag `fileWritesBlind` (#386: exec ran + empty ledger), so this event **does** fire and the payload genuinely says "cannot decide". Only a run with neither a declaration nor any `exec` has an empty ledger and an empty criterion set (vacuously true), with none of the three keys present, and it still passes **silently**; that half belongs to issue #391 and is explicitly **not** part of this one. On the human-facing side `bin/run-event-handlers.js` exports `formatDeliverableBlindLine(event)` (same shape and channel as `formatTextualizedToolCallLine`: one neutral stderr line, or `null`) naming both counts — read it as "do not mistake 'the ledger has nothing' for 'no file was written'", and declare `deliverablePaths` (or use parseable write targets) when specific files must be delivered. |
 | `run_outcome` event | `onEvent`, exactly once per run — including runs where the judge never ran | `{ type: "run_outcome", runId?, model?, judgeModel?, rounds, judgeRecordCount, termination, verification }`. Emitted on the success path after persistence settles, and on the throwing path from `fail()`; a latch guarantees exactly one per run. `termination` / `verification` are copies of what `runToolLoop` returned (or what `fail()` built). |
 
 **Where an event lives in this document (issue #641).** The table above is the **additive** event
@@ -4221,7 +4225,8 @@ Within one round, exactly one mechanism gets to decide, in this order
    clause only when the count is non-zero, and `judgeDoneBlocker` keeps its #473 wording
    byte-for-byte for a caller whose `facts` object predates the key.
    Measured before/after (fake provider + fake judge pinned at `done:true / 0.85`, 5 runs per
-   went from mean 2 rounds / 0 nudges to 3 rounds / 5 nudges, and a run that then really delivered
+   scenario): a leaking final round went from mean 2 rounds / 0 nudges to 3 rounds / 5 nudges, and a run
+   that then really delivered
    went from "final text was still the markers in 5/5 runs" to 0/5, while the normal-delivery
    scenario did not move one cell.
 7. **post-stop verification** — after a stop reason exists, forced wrap-up may

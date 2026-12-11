@@ -1,5 +1,6 @@
 <!-- doc-version: 0.28.0 -->
 # Host upgrade guide: 0.28.0
+> Chinese version: [host-upgrade-guide-0.28.0_cn.md](host-upgrade-guide-0.28.0_cn.md).
 
 **Release: 0.28.0 (2026-10-29).** This is the release where the `runToolLoop` input surface stops having
 two addresses for one value: every configuration item now has exactly one canonical spelling under

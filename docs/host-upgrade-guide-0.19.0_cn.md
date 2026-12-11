@@ -1,5 +1,6 @@
 <!-- doc-version: 0.19.0 -->
 # 宿主升级指南：0.19.0
+> 英文版：[host-upgrade-guide-0.19.0.md](host-upgrade-guide-0.19.0.md)。
 
 0.19.0 没有任何删除：符号没少、签名没改、存储格式没动。但它对宿主**不是无感的**：有
 三处能观测到——CLI 的 `--session` 入口、4xx provider 错误携带的 `code` 取值，以及包从此

@@ -1,4 +1,5 @@
 # Config leaf value-type / value-range status table (issue #586)
+> Chinese version: [2026-11-30-config-leaf-value-status_cn.md](2026-11-30-config-leaf-value-status_cn.md).
 
 ## 1. Probe protocol (what this table actually measures)
 

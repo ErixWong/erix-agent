@@ -1,4 +1,5 @@
 # Bounded recall API 设计
+> 语言：中文（本文件只有中文版，没有英文对照）。
 
 > 快照档案（2026-09-14）：本文里的路径、数字与结论按**当时**为真；现状以 `docs/host-consumer-contract.md` 与 `CHANGELOG.md` 为准。
 - 状态：已实现（TranscriptStore memory/file 参考实现）

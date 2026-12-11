@@ -1,5 +1,6 @@
 <!-- doc-version: 0.21.0 -->
 # Host upgrade guide: 0.21.0
+> Chinese version: [host-upgrade-guide-0.21.0_cn.md](host-upgrade-guide-0.21.0_cn.md).
 
 This guide covers the changes a host can **see** in 0.21.0, named one by one: the
 reflection-decision fix (issue #305), the new `parseModelJson` entry point (issue #307), the

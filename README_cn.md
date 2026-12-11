@@ -165,6 +165,7 @@ src/
     event-tiers.js                 `LoopEvent` / `onEvent` 每一个类型与那三个流式片段名的保留档位（`fact` / `stream` / `derived`；诊断错误通道那批记录不在表内）与宿主清理判据（issue #743；只读侧——一个发射点都没动）
     state-view.js                  活引用状态视图工厂（按显式字段清单生成；#246 已接线两个消费者：runSnapshotContext 的 run-state 转发面、providerContext 的状态转发面；`messages` 仍手写）
     round-run-state-inject.js      同轮 run-state 注入观测的纯合并器，供 `round_end.runStateInject` 加法键（issue #872；布尔通道是本轮的并集，不是最后一次）
+    summary-suppression.js        把策略自己塞进消息流的摘要正文抑制掉：行表是请求里唯一的历史正文（issue #1027）
   providers/
     errors.js                       provider 错误与分类
     http-shared.js                  两个 provider 共用的 HTTP 与注入 helper（header/extraBody 红线）
@@ -192,6 +193,9 @@ src/
     rolling-fold.js                 定长滚动改写：`rollingSummarize`（块 → 草稿循环）
     split-round.js                  预算相的最后手段：把最新一轮的最后一次事务之前全部折掉，
                                     仍超则按码点切片保留**尾部**
+    history-block.js                历史块身份前缀与渲染输入适配（多重集合那套辅助函数已随 #1027 退役）
+    history-render.js               行表渲染器：一折一行、老的归组、确定性、零 LLM（issue #1027）
+    render-input.js                 折叠账本行 → 行表渲染器输入的适配器（issue 261129-04，纯函数）
   store/
     file.js                         JSONL transcript、checkpoint 与状态存储
     memory.js                        进程内 transcript、checkpoint 与状态存储
@@ -202,6 +206,9 @@ src/
     message-rows.js                 读侧折叠：把 `kind:"message"` 行按轮拼回轮行（内部模块）
     recovery-rows.js                快照独有格的 append-only 账本恢复行：行形状、事件键与读侧（内部模块）
     transcript-dedup.js             写侧共用的追加判据：去重 payload 判据 + 轮号守卫（内部模块）
+    cancel-user-turn.js             撤回一条宿主预写的 user 轮：往同一本账本追加一行取消标记（issue #1006/#1013）
+    fold-record.js                  今天的 `foldedFacts` 形状 ⇄ ADR-022 九列折叠记录的纯函数适配（issue 261128-09）
+    folds.js                        `folds` 事实通道两侧 store 必须逐字一致的纯函数：`seq` 分配、排序、合并读身份键
   config/
     api-key.js                      API key 物化
     env.js                          基于环境变量的模型配置
@@ -229,6 +236,8 @@ src/
     recall.js                       确定性账本召回工具（`recall_read`）：按轮号在账本里定位并逐字返回该轮消息（issue #896）
     providers.js                    tool-provider adapter
     registry.js                     工具 schema 与 executor registry
+    recall-ask.js                   模型可发起的回忆工具 `recall_ask`：缺省是子代理子循环，只有 `context.recallProtocol === "pointers"` 才走单发指针形态（issue #896）
+    surface.js                      工具 part 的唯一装配点：把 `{ definitions, executeTool }` 拼成一个可执行面（issue #1060）
     delegation/                    派生（子 run）纯簿记（issue #617 P1a），外加有界的 transcript 尾读
                                    （issue #626 C1）：不 fork/spawn，opaque 字段原样过，进程存活由宿主注入谓词
       roster.js                     名册：22 项记录（#630 S1 加 resultText / resultTruncated /
@@ -289,48 +298,16 @@ await runToolLoop({ assemblyPort });
 
 ## 可复用的归一化原语
 
-自带 OpenAI 兼容传输层的宿主可以从包根导入这些辅助函数（不做 I/O、不调用模型）：
-`normalizeOpenAIUsage`、`normalizeOpenAIStopReason`、`parseOpenAIToolArguments`、
-`createOpenAIStreamAccumulator`。完整语义表见
-[docs/host-consumer-contract_cn.md](docs/host-consumer-contract_cn.md)。
+自带 OpenAI 兼容传输层的宿主可以从包根导入这些协议归一化辅助函数。它们是纯函数，不做网络或模型调用：
 
-公共 `exports` 为：
+| 导出 | 签名 | 语义 |
+|---|---|---|
+| `normalizeOpenAIUsage` | `(usage) -> canonical usage \| undefined` | `null`/`undefined` 返回 `undefined`；其他输入返回由 `prompt_tokens`/`completion_tokens` 构造的 `{ input_tokens?, output_tokens? }`（所以 `{}`、数组或字符串会得到 `{}`）。**不**接受规范别名。 |
+| `normalizeOpenAIStopReason` | `(reason, fallback = "unknown") -> string` | 把 OpenAI 的 finish reason 映射到规范的 `end_turn`、`tool_use` 或 `max_tokens`；未知值原样透传。 |
+| `parseOpenAIToolArguments` | `(rawArguments) -> any` | 解析 JSON，缺参数默认 `{}`，非法输入保留在 `_truncatedArguments`/`_raw` 里而不是抛错。 |
+| `createOpenAIStreamAccumulator` | `() -> accumulator` | 累积带下标的 OpenAI tool-call 增量；`getToolUseBlocks()` 返回规范 tool-use 块，畸形 JSON 走 `parseOpenAIToolArguments`。 |
 
-```json
-{
-  ".": {
-    "types": "./src/index.d.ts",
-    "default": "./src/index.js"
-  },
-  "./tools": {
-    "types": "./src/tools/index.d.ts",
-    "default": "./src/tools/index.js"
-  },
-  "./contract-tests": "./test/contract/index.js"
-}
-```
-
-类型声明随包发布（issue #213）：顶层 `types` 指向 `./src/index.d.ts`，`.` 与 `./tools`
-两个子路径各带一个 `types` 条件。`./contract-tests` **刻意不带** `types` 键：它的目标落在
-`test/` 下，不在声明依赖图里，`prepack` 永远不为它产出声明，挂 `types` 就是清单里一句永远不成立的
-话。宿主 import 该子路径拿到的是标准的「无声明模块」信号（实测 `TS7016 Could not find a declaration
-file for module 'erix-agent/contract-tests'`），这是诚实的口径——而把 `types` 指向一个不存在的文件
-不是（实测：`tsc` 随后静默解析到 JavaScript，一个错都不报）。
-
-声明是生成物、不入库：`npm run types:build` 把它们写到 `src/**/*.d.ts`（`files` 白名单里
-本来就有 `src`，因此不用改白名单），`prepack` 钩子在 `npm pack` / `npm publish` 之前跑同一个
-生成器——消费者从 registry 安装时不跑，这正是「tarball 里有声明而仓库里没有」的原因——而
-跑完把生成物删掉以保持工作树干净。
-
-当前版本的中英两份升级指南都在、随包的 `test/contract/` 文件一个不少、`files` 白名单之外没有杂物——Markdown
-跑随包契约套件，用 `tsc --strict --skipLibCheck` 编译一个真 TypeScript 宿主（退 0，且未知的 `runToolLoop` option
-键必须被 `TS2353` 拒掉——这就是「类型面不是 `any`」的证据）并把编译产物真跑一遍，最后拿本地假上游冒烟装好的
-命令行。它全程离线（一次性 npm cache 与 userconfig、假 `HOME`）、跑完把临时目录和生成的声明一并清掉，红的时候点名第几步。
-
-真模型端点那一半也是一条命令（工单 261021-13；闸门是 `ERIX_E2E_MODEL=1`，旧名 `ERIX_E2E_REAL` 已退役：设了不开闸，
-（`examples/tool-fact-e2e.test.mjs`、`examples/resume-real-e2e.test.mjs`、
-`examples/cross-version-real-e2e.test.mjs`、`examples/pi-extension/erix-run-e2e.test.mjs`），
-不带 `ERIX_E2E_MODEL=1` 时它一步都不跑、exit 0 并打分类原因，因此永远不会变成默认门禁的硬依赖——
+OpenAI provider 与 `openAIResponseToCanonical` 用的是同一批辅助函数，宿主适配器不需要再维护第二份归一化实现。stream accumulator 也接受回调形态 `{ index, id, name, argumentsDelta }`；它的 `addFunctionCallDelta` 方法处理旧式 `function_call` 流。
 
 ## 工程约束
 
@@ -338,14 +315,13 @@ file for module 'erix-agent/contract-tests'`），这是诚实的口径——而
   依赖是**仅 dev** 的工具链（`typescript` + `@types/node`，issue #213）：它们只为生成随包发布
   的 `.d.ts` 声明而存在，`src/` 与 `bin/` 从不 import 它们（那里只允许 `node:` 内置与相对路径）。
 - 测试使用 `node --test`；类型信息通过 JSDoc typedef 表达。
-  引用的 `files`/`exports` 清单、模块地图、文中路径与命令，以及关键默认值白名单逐个比对
-  `package.json` 与源码，并对齐本文与 [README.md](README.md) 的标题骨架；
+- 本仓**没有文档门禁**：`check:*` 脚本、它们背后的脚本与 CI 工作流都已删除，唯一自动判据是
+  `npm test`。文中引用的 `files`/`exports` 清单、模块地图、路径与命令、以及下面的关键默认值，都是
+  **手工**与 `package.json` 和源码对账的，写歪了不会有任何东西报红。
 - 包以 `erix-agent` 发布到 npm，代码托管于 GitHub 的 `ErixWong/erix-agent`。
 - 永远不要提交 token、API key 或其他凭据。
 
-发布行）。当前发布版本：**v0.37.0**（2026-12-11；
-**0.27.0 从未发布**）。下面引用的 `files` 清单以
-`package.json` 为权威：
+发布包由 `package.json` 的 `files` 白名单控制（`package.json` 是权威清单，下面的块逐字引用它）：
 
 ```json
 [
@@ -419,6 +395,30 @@ file for module 'erix-agent/contract-tests'`），这是诚实的口径——而
   "test/helpers/tmp.js"
 ]
 ```
+
+公共 `exports` 为：
+
+```json
+{
+  ".": {
+    "types": "./src/index.d.ts",
+    "default": "./src/index.js"
+  },
+  "./tools": {
+    "types": "./src/tools/index.d.ts",
+    "default": "./src/tools/index.js"
+  },
+  "./contract-tests": "./test/contract/index.js"
+}
+```
+
+类型声明随包发布（issue #213）：顶层 `types` 字段指向 `./src/index.d.ts`，`.` 与 `./tools` 两个条目各带一个 `types` 条件。`./contract-tests` **刻意不带** `types` 键：它的目标落在 `test/` 下，不在声明依赖图里，`prepack` 永远不为它产出声明，挂 `types` 就是清单里一句永远不成立的话。宿主 import 该子路径拿到的是标准的「无声明模块」信号（实测 `TS7016 Could not find a declaration file for module 'erix-agent/contract-tests'`），这是诚实的口径——而把 `types` 指向一个不存在的文件不是（实测：`tsc` 随后静默解析到 JavaScript，一个错都不报）。
+
+声明是生成物、不入库：`npm run types:build` 把它们写到 `src/**/*.d.ts`（`files` 白名单里本来就有 `src`，因此不用改白名单），`prepack` 钩子在 `npm pack` / `npm publish` 之前跑同一个生成器——消费者从 registry 安装时不跑，这正是「tarball 里有声明而仓库里没有」的原因。生成器仍断言 `runToolLoop` / `createFileTools` 出现在生成面里，并且**在自己的断言失败时**删掉本次的半套生成物；成功时生成的 `.d.ts` 留在盘上，所以跑过 `npm run types:build` 的工作树要自己 `find src -name '*.d.ts' -delete`。
+
+发布产物今天是**手工**验收的：一条命令跑完的那个检查器（issue #257 T5）随其余门禁一起删掉了。操作者改按 `AGENTS.md` §4 走——`npm run release:day -- --stage publish` 打印操作单并 exit 3，`npm publish` 由人自己跑，`--stage writeback` 回写发布态，`--stage finalize` 在发布态没落盘或工作树不干净时拒绝打 tag。tarball 的形状（声明在、当前版本的中英两份升级指南都在、随包的 `test/contract/` 文件一个不少、`files` 白名单之外没有杂物）用 `npm publish --dry-run` 看。
+
+真模型端点那几条套件由同一个环境变量开闸（工单 261021-13；闸门是 `ERIX_E2E_MODEL=1`，旧名 `ERIX_E2E_REAL` 已退役：设了不开闸，它会带着两个名字判红）：`examples/tool-fact-e2e.test.mjs`、`examples/resume-real-e2e.test.mjs`、`examples/cross-version-real-e2e.test.mjs` 与 `examples/pi-extension/erix-run-e2e.test.mjs` 只有在该变量存在时才真跑，且每条自己点名失败的步骤。不带 `ERIX_E2E_MODEL=1` 时它们一步都不跑、exit 0 并打分类原因，因此永远不会变成默认门禁的硬依赖——但闸门开着而配置不可用是**错误**，不是跳过。
 
 ## `runToolLoop` API
 
@@ -659,6 +659,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
 - [docs/requirements_cn.md](https://github.com/ErixWong/erix-agent/blob/main/docs/requirements_cn.md) - 需求与阶段
 - [docs/architecture_cn.md](https://github.com/ErixWong/erix-agent/blob/main/docs/architecture_cn.md) - API 契约与数据流
 - [docs/decisions/](https://github.com/ErixWong/erix-agent/tree/main/docs/decisions) - 设计决策，包括配置、存储、压缩、reflection、工具、skill、安全、judge 方向、引擎/模型/宿主边界和 guard policy
+  （ADR 001–013 与 021 中英成对；014–020 与 022–023 仅中文）
 - [docs/testing_cn.md](https://github.com/ErixWong/erix-agent/blob/main/docs/testing_cn.md) - 测试策略与行为指标
 - [docs/host-consumer-contract_cn.md](docs/host-consumer-contract_cn.md) - 关于核验、note-first 取回、provenance 和重跑的宿主消费者契约；内含终止裁决决策表（逐 reason 的触发机制、优先级位置、宿主开关、推荐动作）与模型元数据 / 预算推导字段契约及多模型槽位装配示例
 - [docs/host-upgrade-guide-0.6.0.md](docs/host-upgrade-guide-0.6.0.md) - 0.6.0 破坏窗口迁移步骤（英文）
@@ -689,13 +690,17 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
 
 ### 文档家族与真值口径
 
-- **活文档——有门禁，必须「今天为真」。** `README*.md`、`AGENTS*.md`、中英契约（`docs/host-consumer-contract.md` /
-  工单 261021-03 B1 新纳面的中英架构（`docs/architecture.md` / `docs/architecture_cn.md`）、中英图表
-  （`docs/charts.md` / `docs/charts_cn.md`）、中英需求对照（`docs/requirements.md` / `docs/requirements_cn.md`）、
-  `erix_run` 的 README（`examples/pi-extension/README.md`）。份数就是锚点覆盖面：文件改名、
+- **活文档——必须「今天为真」。** `README*.md`、`AGENTS*.md`、中英契约（`docs/host-consumer-contract.md` /
+  `docs/host-consumer-contract_cn.md`）、**全部** `docs/host-upgrade-guide*.md`、中英架构
+  （`docs/architecture.md` / `docs/architecture_cn.md`）、中英图表（`docs/charts.md` / `docs/charts_cn.md`）、
+  中英需求对照（`docs/requirements.md` / `docs/requirements_cn.md`）、`erix_run` 的 README
+  （`examples/pi-extension/README.md`）。这就是锚点面：文件改名、符号搬走、引用解析不到，都是 bug，
+  而且没有任何东西会替你报红。
+  其中 `erix_run` 的 README 目前只有中文版。
 - **快照档案——「首部写的那一日为真」。** `docs/v0.0-contracts*.md` / `docs/v0.1-contracts*.md` /
-  `docs/v0.2-contracts*.md`、`docs/design/`、`docs/research/`、`docs/harness-comparison/`（共 28 份）。每份首部都有一行
-  `> 快照档案（<日期>）`：里面的路径、数字与结论按**当时**为真，“现在是什么”由中英契约与 `CHANGELOG.md` 回答而不是由它们
+  `docs/v0.2-contracts*.md`、`docs/design/`、`docs/research/`、`docs/harness-comparison/`（现有 31 份；其中 22 份
+  首部有一行 `> 快照档案（<日期>）`，六份 `v0.x-contracts*` 用的是英文的 *frozen for vX.Y* 注记）：里面的路径、数字与
+  结论按**当时**为真，“现在是什么”由中英契约与 `CHANGELOG.md` 回答而不是由它们
   回答。把它们改成“跟今天一致”等于揉掉它们作为证据的身份——这也是它们故意不进棘轮面的理由。
 - **ADR——编号就是时间点。** `docs/decisions/NNN-*.md` 记的是“那一刻做了什么决定”，不加快照抬头：ADR 的编号**就是**
   时间戳，它不会“今天错了”，只会被后面那个编号推翻。

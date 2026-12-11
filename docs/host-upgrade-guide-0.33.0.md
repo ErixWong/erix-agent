@@ -1,5 +1,6 @@
 <!-- doc-version: 0.33.0 -->
 # Host upgrade guide: 0.33.0
+> Chinese version: [host-upgrade-guide-0.33.0_cn.md](host-upgrade-guide-0.33.0_cn.md).
 
 > Scope: run-snapshot retirement and its host-facing consequences (#838), before the 0.33.0 version cut.
 > An already-running process is not migrated in place.

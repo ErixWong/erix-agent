@@ -1,5 +1,6 @@
 <!-- doc-version: 0.33.0 -->
 # 宿主升级指南：0.33.0
+> 英文版：[host-upgrade-guide-0.33.0.md](host-upgrade-guide-0.33.0.md)。
 
 > 范围：issue #838 的 run snapshot 退役及其宿主影响，写于 0.33.0 切版之前。
 > 已经在跑的进程不会原地迁移。

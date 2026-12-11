@@ -1,4 +1,5 @@
 # 策略方差与缓存经济学基准（2026-09-26）
+> 语言：中文（本文件只有中文版，没有英文对照）。
 
 > 快照档案（2026-09-26）：本文里的路径、数字与结论按**当时**为真；现状以 `docs/host-consumer-contract.md` 与 `CHANGELOG.md` 为准。
 > 任务文档（本地，不入库）：docs/tasks/done/260926-strategy-variance-benchmark/REPORT.md

@@ -1,5 +1,6 @@
 <!-- doc-version: 0.24.0 -->
 # Host upgrade guide: 0.24.0
+> Chinese version: [host-upgrade-guide-0.24.0_cn.md](host-upgrade-guide-0.24.0_cn.md).
 
 **This is the "the runtime stops guessing on your behalf" release.** 0.23.0 changed *where the body of a
 run lives*; 0.24.0 changes *what the engine tells you about its own work*: the state file now says how much

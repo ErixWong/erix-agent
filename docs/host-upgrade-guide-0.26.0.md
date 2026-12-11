@@ -1,5 +1,6 @@
 <!-- doc-version: 0.26.0 -->
 # Host upgrade guide: 0.26.0
+> Chinese version: [host-upgrade-guide-0.26.0_cn.md](host-upgrade-guide-0.26.0_cn.md).
 
 **This is the "a fold hands you its substitute, and a finished run always has a body" release.** 0.25.0 made a
 fold cheap on disk; 0.26.0 makes a fold **say what it removed**, and hands that text to you the moment the fold

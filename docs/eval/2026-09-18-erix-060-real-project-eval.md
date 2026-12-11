@@ -1,4 +1,5 @@
 # erix-agent 0.6.0 真实项目综合评估（touwaka × deepseek-flash）
+> 语言：中文（本文件只有中文版，没有英文对照）。
 
 > 测试时间：2026-09-18 13:12 ~ 13:45（串行约 35 分钟）
 > 被测对象：`erix-agent@0.6.0`（npm 全局包），模型 `deepseek-flash`（relay `api.ai.erix.vip`，`~/.erix/config.json`：contextWindow 131072 / maxOutput 32768）

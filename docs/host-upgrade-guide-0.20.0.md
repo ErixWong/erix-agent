@@ -1,5 +1,6 @@
 <!-- doc-version: 0.20.0 -->
 # Host upgrade guide: 0.20.0
+> Chinese version: [host-upgrade-guide-0.20.0_cn.md](host-upgrade-guide-0.20.0_cn.md).
 
 This guide covers the changes a host has to **act on** in 0.20.0. Two families: the storage
 side (T1/T2, issues #284 / #285 — the field namespace inside a stored tool result, plus the

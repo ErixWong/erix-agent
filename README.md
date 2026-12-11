@@ -215,6 +215,7 @@ src/
     event-tiers.js                 Retention tier of every `LoopEvent` / `onEvent` type and of the streaming-fragment names (`fact` / `stream` / `derived`) plus the host cleanup predicate (issue #743; the diagnostic error channel's records are outside this table; read-side only — no emission point moved)
     state-view.js                  Live-reference state view factory for the loop state (#246; two consumers wired — `runSnapshotContext`'s run-state fields and `providerContext`'s state fields; `messages` is still handwritten)
     round-run-state-inject.js      Pure merger of same-round run-state injection observations for the `round_end.runStateInject` additive key (issue #872; boolean channels are the union over a round, not the last injection)
+    summary-suppression.js        Drops a strategy-prepended summary from the message stream: the row table is the only history text (issue #1027)
   normalization/
     parse-model-json.js            Model-output normalization: normalizeModelJson — L1 byte-preserving repair, gate on the original bytes, optional L2 LLM fallback (issue #406)
   providers/
@@ -244,6 +245,9 @@ src/
     rolling-fold.js                Fixed-length rolling rewrite: `rollingSummarize` (chunk → draft loop)
     split-round.js                 Budget-phase last resort: fold everything before the newest round's
                                    last transaction, then slice that transaction keeping the tail
+    history-block.js               History-block identity prefix plus render-input adaptation (the multiset helpers retired in #1027)
+    history-render.js              Row-table renderer: one row per fold, oldest grouped, deterministic, zero LLM (issue #1027)
+    render-input.js                Fold-ledger rows to row-table renderer input (issue 261129-04, pure)
   store/
     file.js                        JSONL transcript, checkpoint, and state store
     memory.js                      In-process transcript, checkpoint, and state store
@@ -254,6 +258,9 @@ src/
     message-rows.js                Read-side folding of `kind:"message"` rows back into round rows (internal)
     recovery-rows.js               Append-only ledger recovery rows for the snapshot-only cells (internal)
     transcript-dedup.js            Shared write-side append rules: dedup payload fingerprint, round guard (internal)
+    cancel-user-turn.js            Retracts a host-pre-written user turn by appending a cancel-marker row to the same ledger (issue #1006/#1013)
+    fold-record.js                 Pure shape adapter between today's `foldedFacts` and ADR-022's nine-column fold record (issue 261128-09)
+    folds.js                       Shared `folds`-channel pure functions both stores must agree on: `seq` allocation, ordering, merge identity key
   config/
     api-key.js                     API-key materialization
     env.js                         Environment-backed model configuration
@@ -280,6 +287,8 @@ src/
                                    ledger and return its messages verbatim (issue #896)
     providers.js                   Tool-provider adapters
     registry.js                    Tool schemas and executor registry
+    recall-ask.js                  Model-initiated recall tool `recall_ask`: sub-agent sub-loop by default, pointer form only under `context.recallProtocol === "pointers"` (issue #896)
+    surface.js                     The single tool-part assembly point: `{ definitions, executeTool }` parts into one executable surface (issue #1060)
     delegation/                    Child-run bookkeeping (issue #617 P1a) plus the bounded transcript-tail
                                    read (issue #626 C1): no fork/spawn, opaque fields pass through,
                                    liveness is a host-injected predicate
@@ -386,16 +395,18 @@ handles legacy `function_call` streams.
   generate the published `.d.ts` declarations and are never imported by `src/`
   or `bin/`, where imports stay on `node:` built-ins and relative paths.
 - Tests use `node --test`; type information is expressed with JSDoc typedefs.
-- Documentation facts are machine-checked, so a stale README cannot pass CI
-  `files`/`exports` blocks, the module map, referenced paths and commands, and a
-  whitelist of key defaults against `package.json` and the source, and aligns
-  published declarations can still be generated and cleans the artifacts up again.
+- There is no documentation gate in this repository: the `check:*` scripts, the
+  scripts behind them and the CI workflow were all deleted, so `npm test` is the
+  only automated criterion. The quoted `files`/`exports` blocks, the module map,
+  referenced paths and commands, and the key defaults below are maintained by hand
+  against `package.json` and the source, and a line that drifts is a bug nothing
+  will report.
 - The package is published as `erix-agent` on npm and hosted at
   `ErixWong/erix-agent` on GitHub.
 - Never commit tokens, API keys, or other credentials.
 
 The npm tarball is controlled by the `files` allowlist in `package.json`
-quoted blocks below against it):
+(`package.json` is the authoritative list; the block below quotes it):
 
 ```json
 [
@@ -501,29 +512,31 @@ Declarations are generated, never committed: `npm run types:build` writes them
 into `src/**/*.d.ts` (the `files` allowlist already ships `src`, so no allowlist
 change was needed), the `prepack` hook runs that same generator before
 `npm pack` / `npm publish` — and not when a consumer installs from the registry,
-which is why the tarball carries declarations the repository does not — and
-`runToolLoop` / `createFileTools` in the emitted surface, then deletes the
-artifacts so the working tree stays clean.
+which is why the tarball carries declarations the repository does not. The
+generator still asserts that `runToolLoop` / `createFileTools` are present in the
+emitted surface, and it deletes the partial artifacts when its own assertions
+fail; on success the generated `.d.ts` files stay on disk, so a working tree that
+ran `npm run types:build` keeps them until `find src -name '*.d.ts' -delete`.
 
-The release artifact is verified by one command (issue #257 T5): `npm run
-both current-version upgrade guides, the shipped `test/contract/` files, nothing
-outside the `files` allowlist — Markdown link closure stays with
-project, runs the shipped contract suites **through the installed package**,
-compiles a real TypeScript host with `tsc --strict --skipLibCheck` (exit 0, and
-an unknown `runToolLoop` option key must be rejected with `TS2353` — proof the
-type surface is not `any`) and runs the compiled output, then smokes the
-installed CLI against a local scripted upstream. It stays offline (throwaway npm
-cache and userconfig, fake `HOME`), deletes its temporary tree and the generated
-declarations again, and names the failing step when it goes red.
+The release artifact is checked by hand today: the one-command checker (issue #257
+T5) went out with the rest of the gates. What the operator does instead is in
+`AGENTS.md` §4 — `npm run release:day -- --stage publish` prints the operation
+sheet and exits 3, `npm publish` is run manually, `--stage writeback` rewrites the
+release state, and `--stage finalize` refuses to tag unless that state is on disk
+and the worktree is clean. The tarball shape (declarations present, both
+current-version upgrade guides, the shipped `test/contract/` files, nothing outside
+the `files` allowlist) is inspected with `npm publish --dry-run`.
 
-The real model endpoint half is one command as well (ticket 261021-13; the gate is
-`ERIX_E2E_MODEL=1`, whose pre-#817 name `ERIX_E2E_REAL` is retired -- setting it no longer opens the gate, it
-(`examples/tool-fact-e2e.test.mjs`, `examples/resume-real-e2e.test.mjs`,
-`examples/cross-version-real-e2e.test.mjs`, `examples/pi-extension/erix-run-e2e.test.mjs`)
-exits non-zero only after the whole list is done and names the steps that went red. Without
-`ERIX_E2E_MODEL=1` it runs nothing and exits 0 with a categorized reason, so it never becomes
-a hard dependency of a default gate — but the gate being open with an unusable
-configuration is an error, not a skip. It and the documentation audit
+The real model endpoint suites are gated by one environment variable (ticket
+261021-13; the gate is `ERIX_E2E_MODEL=1`, whose pre-#817 name `ERIX_E2E_REAL` is
+retired -- setting it no longer opens the gate, it fails the run with a line naming
+both names): `examples/tool-fact-e2e.test.mjs`,
+`examples/resume-real-e2e.test.mjs`, `examples/cross-version-real-e2e.test.mjs` and
+`examples/pi-extension/erix-run-e2e.test.mjs` run for real only with that variable
+set, and each names its own failing step. Without `ERIX_E2E_MODEL=1` they run
+nothing and exit 0 with a categorized reason, so they never become a hard
+dependency of a default gate — but the gate being open with an unusable
+configuration is an error, not a skip.
 
 ## `runToolLoop` API
 
@@ -1263,6 +1276,7 @@ library-level controls
 - [docs/decisions/](https://github.com/ErixWong/erix-agent/tree/main/docs/decisions) - design decisions, including
   configuration, storage, compaction, reflection, tools, skills, safety,
   judge direction, engine/model/host boundaries, and guard policy
+  （ADR 001–013 and 021 ship as EN/CN pairs; 014–020 and 022–023 are Chinese only）
 - [docs/testing.md](https://github.com/ErixWong/erix-agent/blob/main/docs/testing.md) - test strategy and behavior metrics
 - [docs/host-upgrade-guide-0.6.0.md](docs/host-upgrade-guide-0.6.0.md) - 0.6.0
   breaking-window migration steps
@@ -1325,16 +1339,21 @@ library-level controls
 
 ### Documentation family and truth levels
 
-Not every Markdown file in this repository claims the same thing, and the gate knows the difference
+Not every Markdown file in this repository claims the same thing, and the difference matters to
+whoever reads them:
 
-- **Live documentation — gated, must be true *today*.** `README*.md`, `AGENTS*.md`, the consumer contract pair
-  (`docs/host-consumer-contract.md` / `docs/host-consumer-contract_cn.md`), **every** `docs/host-upgrade-guide*.md`
-  (`docs/architecture.md` / `docs/architecture_cn.md`), the chart pair (`docs/charts.md` / `docs/charts_cn.md`),
+- **Live documentation — must be true *today*.** `README*.md`, `AGENTS*.md`, the consumer contract pair
+  (`docs/host-consumer-contract.md` / `docs/host-consumer-contract_cn.md`), **every** `docs/host-upgrade-guide*.md`,
+  plus the architecture pair (`docs/architecture.md` / `docs/architecture_cn.md`), the chart pair (`docs/charts.md` / `docs/charts_cn.md`),
   the requirements pair (`docs/requirements.md` / `docs/requirements_cn.md`), the `erix_run` README
-  (`examples/pi-extension/README.md`). That is the anchor face: a renamed file, a moved
+  (`examples/pi-extension/README.md`). That is the anchor face: a renamed file, a
+  moved symbol or a reference that no longer resolves is a bug, and nothing reports
+  it for you.
+  The `erix_run` README is Chinese only today.
 - **Snapshot archives — true at the date in their own header.** `docs/v0.0-contracts*.md` /
   `docs/v0.1-contracts*.md` / `docs/v0.2-contracts*.md`, `docs/design/`, `docs/research/`, `docs/harness-comparison/`
-  (28 files). Each opens with a `> 快照档案（<date>）` line: its paths, numbers and conclusions were true **then**,
+  (31 files today; 22 of them open with a `> 快照档案（<date>）` line, and the six `v0.x-contracts*` files carry
+  an English *frozen for vX.Y* note instead): their paths, numbers and conclusions were true **then**,
   and "what is true now" is answered by the consumer contract and `CHANGELOG.md`, not by them. Rewriting a snapshot
   to match today would destroy the evidence it is — which is why they are deliberately outside the ratchet scope.
 - **ADRs — the number is the date.** `docs/decisions/NNN-*.md` records a decision taken at a point in time. They get
@@ -1349,7 +1368,7 @@ current contract. And a path that points into **another** repository is written 
 ## Status and version history
 
 The authoritative version is the `version` field of
-line below against it. Current release: **v0.37.0** (2026-12-11). The complete,
+[`package.json`](package.json). Current release: **v0.37.0** (2026-12-11). The complete,
 authoritative history is [CHANGELOG.md](CHANGELOG.md); the bullets below list
 only the releases that changed how a host consumes the runtime. The 0.6.0
 migration steps remain in

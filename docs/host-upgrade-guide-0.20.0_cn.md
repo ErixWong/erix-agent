@@ -1,5 +1,6 @@
 <!-- doc-version: 0.20.0 -->
 # 宿主升级指南：0.20.0
+> 英文版：[host-upgrade-guide-0.20.0.md](host-upgrade-guide-0.20.0.md)。
 
 这本指南只写宿主**需要动手**的变更，共两族加一条：存储侧（T1/T2，issue #284 / #285——
 落盘的 tool result 里的字段命名空间，以及随它一起发布的 CLI 退出码与打包事实）、中止侧

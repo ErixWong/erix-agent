@@ -1,4 +1,5 @@
 # ADR-021: Where the symbol-anchor claim chain lives — evaluation and migration plan (issue #644 ③)
+> Chinese version: [021-symbol-anchor-claim-chain-home_cn.md](021-symbol-anchor-claim-chain-home_cn.md).
 
 > **Status note (#908, later):** the three floors this ADR protects — `SYMBOL_ANCHOR_MIN_UNIQUE`, `REF_SCAN_DOCS_MINIMUM`, `BARE_LINE_REF_BASELINE` — have since been removed, and the two measurement ledgers `docs/maintenance/symbol-anchor-ledger*.md` have been deleted; the rest of this document is preserved as decision history and is not rewritten.
 

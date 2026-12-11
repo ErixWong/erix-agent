@@ -1,5 +1,6 @@
 <!-- doc-version: 0.37.0 -->
 # Host upgrade guide: 0.37.0
+> Chinese version: [host-upgrade-guide-0.37.0_cn.md](host-upgrade-guide-0.37.0_cn.md).
 
 > Scope: the 0.37.0 version cut. **Nothing is removed, renamed or re-defaulted.** What it adds is one
 > missing **disk** surface for facts the engine already computed (#1081), one function the contract

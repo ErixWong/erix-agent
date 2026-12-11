@@ -1,4 +1,5 @@
 # 架构图（中文版）
+> 英文版：[charts.md](charts.md)。
 
 > 三张图：① 简化数据流（PPT 级）② 模块架构 ③ 端到端时序（单任务生命周期）。
 > 术语：**宿主（Host）** = 调用 `runToolLoop` 的应用（app_container / touwaka / CLI）；

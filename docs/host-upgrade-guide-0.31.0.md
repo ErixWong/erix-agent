@@ -1,5 +1,6 @@
 <!-- doc-version: 0.31.0 -->
 # Host upgrade guide: 0.31.0
+> Chinese version: [host-upgrade-guide-0.31.0_cn.md](host-upgrade-guide-0.31.0_cn.md).
 
 > ⚠ **Superseded (0.35.0, issue #926):** the paragraph below titled "The protocol layer stays public and
 > supported" no longer holds. The three Anthropic protocol helpers are retired — see the 0.35.0 guide §2.4.
