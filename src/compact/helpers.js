@@ -256,8 +256,12 @@ function validateKeepRatio(keepRatio) {
   if (typeof keepRatio !== "number" || !Number.isFinite(keepRatio) || keepRatio <= 0 || keepRatio > 1) {
     throw new KitError(
       "invalid_keep_ratio",
+      // 非法值已经写进 message（`got …`）——这就是这个错误需要携带的全部信息。
+      // 不要写成 `{ retryable: false, details: { keepRatio } }`：`KitError` 的构造函数只吃
+      // retryable / status / phase / elapsedMs / cause，`details` 会被**静默丢掉**（issue #1081
+      // 复审实测），带它只会让下一个读者以为这个错误上有结构化 details 可读。
       `keepRatio must be a finite number in (0, 1] (got ${JSON.stringify(keepRatio)})`,
-      { retryable: false, details: { keepRatio } },
+      { retryable: false },
     );
   }
   return keepRatio;
