@@ -165,6 +165,7 @@ src/
     event-tiers.js                 `LoopEvent` / `onEvent` 每一个类型与那三个流式片段名的保留档位（`fact` / `stream` / `derived`；诊断错误通道那批记录不在表内）与宿主清理判据（issue #743；只读侧——一个发射点都没动）
     state-view.js                  活引用状态视图工厂（按显式字段清单生成；#246 已接线两个消费者：runSnapshotContext 的 run-state 转发面、providerContext 的状态转发面；`messages` 仍手写）
     round-run-state-inject.js      同轮 run-state 注入观测的纯合并器，供 `round_end.runStateInject` 加法键（issue #872；布尔通道是本轮的并集，不是最后一次）
+    summary-suppression.js        把策略自己塞进消息流的摘要正文抑制掉：行表是请求里唯一的历史正文（issue #1027）
   providers/
     errors.js                       provider 错误与分类
     http-shared.js                  两个 provider 共用的 HTTP 与注入 helper（header/extraBody 红线）
@@ -192,6 +193,9 @@ src/
     rolling-fold.js                 定长滚动改写：`rollingSummarize`（块 → 草稿循环）
     split-round.js                  预算相的最后手段：把最新一轮的最后一次事务之前全部折掉，
                                     仍超则按码点切片保留**尾部**
+    history-block.js                历史块身份前缀与渲染输入适配（多重集合那套辅助函数已随 #1027 退役）
+    history-render.js               行表渲染器：一折一行、老的归组、确定性、零 LLM（issue #1027）
+    render-input.js                 折叠账本行 → 行表渲染器输入的适配器（issue 261129-04，纯函数）
   store/
     file.js                         JSONL transcript、checkpoint 与状态存储
     memory.js                        进程内 transcript、checkpoint 与状态存储
@@ -202,6 +206,9 @@ src/
     message-rows.js                 读侧折叠：把 `kind:"message"` 行按轮拼回轮行（内部模块）
     recovery-rows.js                快照独有格的 append-only 账本恢复行：行形状、事件键与读侧（内部模块）
     transcript-dedup.js             写侧共用的追加判据：去重 payload 判据 + 轮号守卫（内部模块）
+    cancel-user-turn.js             撤回一条宿主预写的 user 轮：往同一本账本追加一行取消标记（issue #1006/#1013）
+    fold-record.js                  今天的 `foldedFacts` 形状 ⇄ ADR-022 九列折叠记录的纯函数适配（issue 261128-09）
+    folds.js                        `folds` 事实通道两侧 store 必须逐字一致的纯函数：`seq` 分配、排序、合并读身份键
   config/
     api-key.js                      API key 物化
     env.js                          基于环境变量的模型配置
@@ -229,6 +236,8 @@ src/
     recall.js                       确定性账本召回工具（`recall_read`）：按轮号在账本里定位并逐字返回该轮消息（issue #896）
     providers.js                    tool-provider adapter
     registry.js                     工具 schema 与 executor registry
+    recall-ask.js                   模型可发起的回忆工具 `recall_ask`：缺省是子代理子循环，只有 `context.recallProtocol === "pointers"` 才走单发指针形态（issue #896）
+    surface.js                      工具 part 的唯一装配点：把 `{ definitions, executeTool }` 拼成一个可执行面（issue #1060）
     delegation/                    派生（子 run）纯簿记（issue #617 P1a），外加有界的 transcript 尾读
                                    （issue #626 C1）：不 fork/spawn，opaque 字段原样过，进程存活由宿主注入谓词
       roster.js                     名册：22 项记录（#630 S1 加 resultText / resultTruncated /

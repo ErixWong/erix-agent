@@ -215,6 +215,7 @@ src/
     event-tiers.js                 Retention tier of every `LoopEvent` / `onEvent` type and of the streaming-fragment names (`fact` / `stream` / `derived`) plus the host cleanup predicate (issue #743; the diagnostic error channel's records are outside this table; read-side only — no emission point moved)
     state-view.js                  Live-reference state view factory for the loop state (#246; two consumers wired — `runSnapshotContext`'s run-state fields and `providerContext`'s state fields; `messages` is still handwritten)
     round-run-state-inject.js      Pure merger of same-round run-state injection observations for the `round_end.runStateInject` additive key (issue #872; boolean channels are the union over a round, not the last injection)
+    summary-suppression.js        Drops a strategy-prepended summary from the message stream: the row table is the only history text (issue #1027)
   normalization/
     parse-model-json.js            Model-output normalization: normalizeModelJson — L1 byte-preserving repair, gate on the original bytes, optional L2 LLM fallback (issue #406)
   providers/
@@ -244,6 +245,9 @@ src/
     rolling-fold.js                Fixed-length rolling rewrite: `rollingSummarize` (chunk → draft loop)
     split-round.js                 Budget-phase last resort: fold everything before the newest round's
                                    last transaction, then slice that transaction keeping the tail
+    history-block.js               History-block identity prefix plus render-input adaptation (the multiset helpers retired in #1027)
+    history-render.js              Row-table renderer: one row per fold, oldest grouped, deterministic, zero LLM (issue #1027)
+    render-input.js                Fold-ledger rows to row-table renderer input (issue 261129-04, pure)
   store/
     file.js                        JSONL transcript, checkpoint, and state store
     memory.js                      In-process transcript, checkpoint, and state store
@@ -254,6 +258,9 @@ src/
     message-rows.js                Read-side folding of `kind:"message"` rows back into round rows (internal)
     recovery-rows.js               Append-only ledger recovery rows for the snapshot-only cells (internal)
     transcript-dedup.js            Shared write-side append rules: dedup payload fingerprint, round guard (internal)
+    cancel-user-turn.js            Retracts a host-pre-written user turn by appending a cancel-marker row to the same ledger (issue #1006/#1013)
+    fold-record.js                 Pure shape adapter between today's `foldedFacts` and ADR-022's nine-column fold record (issue 261128-09)
+    folds.js                       Shared `folds`-channel pure functions both stores must agree on: `seq` allocation, ordering, merge identity key
   config/
     api-key.js                     API-key materialization
     env.js                         Environment-backed model configuration
@@ -280,6 +287,8 @@ src/
                                    ledger and return its messages verbatim (issue #896)
     providers.js                   Tool-provider adapters
     registry.js                    Tool schemas and executor registry
+    recall-ask.js                  Model-initiated recall tool `recall_ask`: sub-agent sub-loop by default, pointer form only under `context.recallProtocol === "pointers"` (issue #896)
+    surface.js                     The single tool-part assembly point: `{ definitions, executeTool }` parts into one executable surface (issue #1060)
     delegation/                    Child-run bookkeeping (issue #617 P1a) plus the bounded transcript-tail
                                    read (issue #626 C1): no fork/spawn, opaque fields pass through,
                                    liveness is a host-injected predicate
