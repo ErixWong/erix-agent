@@ -2913,7 +2913,25 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   error itself carries three facts: `details.kind` (`timeout` / `context_window_exceeded` /
   `empty_summary` / `error`), `errorCode` (the root cause's own `code`, `"unknown"` when it has
   none — the same rule `persistence_failed` uses) and `unpersisted` (the #109 ledger: an
-  exception path returns no result, so the ledger rides on the error). The engine does **not**
+  exception path returns no result, so the ledger rides on the error). The error carries the
+  fold's **budget accounting** as well (issue #1074; every one of these keys is optional — no
+  fact, no key): `budgetMs` and `spentMs` are present on **every** `summarizer_failed` raised by
+  the built-in fold as long as a fold deadline existed (`spentMs` runs from the moment that
+  deadline was established to the moment of failure, so it *includes* the time burned by an
+  over-window retry); `timeoutMs` is the timeout **actually in force for that call** — the value
+  after `min(perCall, instance cap)` / `perCall ?? instance default` has been resolved, not a
+  number scraped out of the message — `perCallTimeoutMs` is what the caller handed down from the
+  remaining budget, and `instanceTimeoutMs` is the instance default or the cap the host set.
+  Those last three are **not** the same kind of fact: `timeoutMs` and `instanceTimeoutMs` are
+  stamped by the **built-in summarizer only**, so a host-supplied summarizer leaves those two
+  keys absent; `perCallTimeoutMs` is different — once the fold had a deadline the engine always
+  records the value it handed down, so that key survives even when nothing was stamped back. A
+  host must therefore **not** read `perCallTimeoutMs` as the effective timeout: a missing
+  `timeoutMs` means "the effective timeout is unknown", never "it equals `perCallTimeoutMs`".
+  Two names, two layers: `termination.errorCode` is `error.code` verbatim — for this family that is
+  the **wrapper** code (`summarizer_failed`), while for an unwrapped error such as `rate_limited` it
+  **is** the root cause; `error.errorCode` is always the root cause's own `code` (e.g.
+  `summarizer_timeout`), so the two holding the same value is a legal state, not a duplicate. The engine does **not**
   rewrite the error object a host strategy threw: the ledger is attached to a fresh
   terminal-error carrier created for this run (same prototype, so `instanceof KitError` still
   holds when the thrown error was one; same `code` / `message` / `details` / `cause`), and the
@@ -2925,6 +2943,18 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
   no `compactionStats` entry, no `type: "compaction"` event, no advance of the fold watermark,
   and no "previous summary" carried into the next fold. The `[fold-llm 摘要失败…]` marker is
   gone — that shape no longer exists.
+ - **The in-memory error object and the on-disk run state are two different surfaces (issue #1081).**
+   Because the carrier keeps the thrown error's own property descriptors, a `details` object that a
+   **host-supplied** strategy put on its error also rides along on the thrown terminal error: the
+   engine neither rewrites it nor vouches for its shape, and it may well contain values JSON cannot
+   represent (`Map`, `bigint`, functions, cycles). That is the **in-memory** surface. The **disk**
+   surface is narrower: in `<runId>.state.json`, `deterministic.termination` carries `reason` only
+   today (the enrichment requested in #1081 — the engine's own error facts, whitelisted keys only —
+   is not implemented yet), and **nothing from the in-memory `details` is projected onto disk**. A
+   host that needs a host-authored `details` after the process exits must record the thrown error
+   itself; the run state is not that ledger. Symmetrically, `termination.errorCode` is absent from a
+   failure that was killed between the two state writes — absent means "this write did not make it",
+   never "this failure had no root cause".
  - **A transaction larger than the chunk cap is a terminal `fold_chunk_oversized` (issue #261201-02).**
    Chunked rolling fold splits the folded payload at **transaction boundaries**: a transaction is one
    message carrying `tool_use` plus the immediately-following messages carrying its paired
@@ -3403,6 +3433,21 @@ ledger row `cancelled` so the assembly side skips it while the ledger keeps the 
    only one is forbidden. The built-in store needs nothing here: `load()` folds the
    marker, `loadRawRows()` shows the raw `kind: "cancel"` marker row as-is, and both
    are correct because the engine's consumers fold the raw rows before use.
+   **Consumers of `loadRawRows()` project the marks themselves with `projectCancelledRows`,
+   which the package root exports** (issue #1073) — it drops the **effective** `kind: "cancel"`
+   marker rows (those whose `targetKey` is a non-empty string; a marker with no usable
+   `targetKey` is left alone, and when no effective marker exists the input array comes back
+   *by the same reference*) and puts `cancelled: true` on the rows they name. A host that only
+   held `CANCEL_ROW_KIND` could recognise the marker but not project it away, which is what
+   this export closes; re-implementing the marker semantics host-side is a second definition
+   of the rule and is discouraged.
+   **This projection is *not* a replacement for `load()`.** `load()` is `foldMessageRows` over
+   the records (`src/store/file.js` / `src/store/memory.js`): besides projecting cancellation
+   marks it also folds message rows into logical messages. A host that calls
+   `projectCancelledRows(loadRawRows())` therefore gets the cancellation projection **without**
+   that folding — the two surfaces are equal only when the ledger holds no foldable message
+   rows. If a host needs a `load()`-equivalent view, it must run the message folding as well;
+   the package exports no combined helper for that.
 6. **Only set it when the run never started.** A run that started and *then* was
    cancelled is the mid-run abandonment contract, not this retract semantics; do not
    mark those rows `cancelled`.

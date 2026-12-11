@@ -188,6 +188,18 @@ test("a failing summarizer fails the run with summarizer_failed instead of degra
   assert.equal(failure.details.kind, "error");
   assert.equal(failure.termination?.reason, "failed");
   assert.equal(failure.termination?.errorCode, "summarizer_failed");
+  // issue #1074：预算事实必须活到**宿主可见的终局错误**上——`copyErrorCarrier` 逐描述符复制，
+  // 所以这条锁的是「载体别哪天改成白名单」。整折有死线（默认 30 s）⇒ 两个整折键在；这里的
+  // 摘要器是**引擎内置**那个（假 provider 回 503，错误上什么戳都没有）⇒ 生效值与实例上限两键
+  // 必须缺席，而 `perCallTimeoutMs` 仍由 fold-llm 自己记的值顶上，**不许**被读成生效值。
+  assert.equal(typeof failure.details.budgetMs, "number");
+  assert.ok(failure.details.spentMs >= 0);
+  assert.equal("timeoutMs" in failure.details, false);
+  assert.equal("instanceTimeoutMs" in failure.details, false);
+  assert.ok(
+    Number.isFinite(failure.details.perCallTimeoutMs) && failure.details.perCallTimeoutMs > 0,
+    "没戳到生效值时，perCallTimeoutMs 仍应带上引擎发出去的那个值",
+  );
   // 反向锁：失败后没有第二次主请求，更没有把降级替代物塞进上下文。
   const nextRequest = JSON.stringify(provider.mainRequests.at(-1) ?? {});
   assert.doesNotMatch(nextRequest, /已降级为统计摘要/u);

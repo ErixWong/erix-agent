@@ -46,6 +46,11 @@ export { foldMessageRows } from "./store/message-rows.js";
 // 想继续用这份投影的宿主把那个文件抄进自己项目即可（对 `src/` 只有一处 `FOLD_SUMMARY_MARKER` 依赖）。
 export { appendUserTurn } from "./store/append-user-turn.js";
 export { cancelUserTurn, CANCEL_ROW_KIND } from "./store/cancel-user-turn.js";
+// issue #1073：`projectCancelledRows` 一起放出来。契约第 5 条（`docs/host-consumer-contract.md`
+// 的撤回一节）要求**读原始行（`loadRawRows`）的消费者自己投影撤回标记**——而在此之前包根只给了
+// `CANCEL_ROW_KIND`：宿主认得出标记行，却**投影不出**该滤掉的行，只能自己再抄一份标记语义
+// （第二份口径）或保守降级自己的判定。实现语义未改，只是把既有导出转出来。
+export { projectCancelledRows } from "./store/message-rows.js";
 export {
   createAssemblyPort,
   assemblyPortOptions,

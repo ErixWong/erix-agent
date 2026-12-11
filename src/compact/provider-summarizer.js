@@ -323,14 +323,19 @@ export function createProviderSummarizer({
     try {
       response = await (timeoutMs === undefined
         ? chat(request)
-        : Promise.race([chat(request), timeoutRejection(timeoutMs, controller, serialized.dropped)]));
+        : Promise.race([
+          chat(request),
+          timeoutRejection(timeoutMs, controller, serialized.dropped,
+            { perCallTimeoutMs: perCallMs, instanceTimeoutMs }),
+        ]));
     } catch (error) {
       // issue #486 P1-A：死线先到、provider 自己回了 aborted 时，形状是
       // `KitError(code="aborted")` / `AbortError`——`classifyFoldDegradeKind` 认不出它。
       // 只在「死线已到 且 不是宿主 abort」时改写成 `summarizer_timeout`：宿主主动 abort
       // 属于 `error`（不是超时），不许被这条改写成 timeout。
       if (deadlineFired && (signal === undefined || signal.aborted !== true)) {
-        throw timeoutError(timeoutMs, serialized.dropped);
+        throw timeoutError(timeoutMs, serialized.dropped,
+          { perCallTimeoutMs: perCallMs, instanceTimeoutMs });
       }
       throw error;
     } finally {
@@ -394,22 +399,33 @@ export function createProviderSummarizer({
 // 的声明字段——显式标注这个交叉类型，否则
 // `--checkJs` 下挂字段就是 TS2339（同一个坑在 #469 原型上踩过）
 // 。
-function timeoutError(timeoutMs, dropped) {
-  const error = /** @type {Error & { code?: string, droppedMessages?: number }} */ (
+function timeoutError(timeoutMs, dropped, facts = {}) {
+  const error = /** @type {Error & { code?: string, droppedMessages?: number,
+   * timeoutMs?: number, perCallTimeoutMs?: number, instanceTimeoutMs?: number }} */ (
     new Error(`fold summarizer timed out after ${timeoutMs}ms`)
   );
   error.code = "summarizer_timeout";
+  // issue #1074：把**这一发实际生效的**预算值也戳在错误上，宿主不必解析上面那句文案。
+  // 口径：戳的是归一化**之后**的生效值（`min(perCall, 实例上限)` 或 `perCall ?? 实例默认`），
+  // 不是文案里的字符串。谁小谁是「赢的那道」：`timeoutMs === instanceTimeoutMs` ⇒ 实例上限
+  // 就是这一发的死线；`timeoutMs < instanceTimeoutMs` ⇒ 调用方按剩余预算传下去的那道夹住了；
+  // `instanceTimeoutMs` 缺席 ⇒ 实例侧无上限，生效值只能来自 per-call。
+  Object.assign(error, {
+    timeoutMs,
+    ...(facts.perCallTimeoutMs === undefined ? {} : { perCallTimeoutMs: facts.perCallTimeoutMs }),
+    ...(facts.instanceTimeoutMs === undefined ? {} : { instanceTimeoutMs: facts.instanceTimeoutMs }),
+  });
   // 被裁过多少也带上：重试时 fold-llm 
   // 需要知道「已经裁到哪里」。
   error.droppedMessages = dropped > 0 ? dropped : 0;
   return error;
 }
 
-function timeoutRejection(timeoutMs, controller, dropped) {
+function timeoutRejection(timeoutMs, controller, dropped, facts = {}) {
   return new Promise((_, reject) => {
     const timer = setTimeout(() => {
       controller?.abort();
-      reject(timeoutError(timeoutMs, dropped));
+      reject(timeoutError(timeoutMs, dropped, facts));
     }, timeoutMs);
     timer.unref?.();
   });
