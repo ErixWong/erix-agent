@@ -963,7 +963,6 @@ export const DETAIL_KEYS_FOR_RUN_STATE = Object.freeze([
   "budgetMs", "spentMs", "timeoutMs", "perCallTimeoutMs", "instanceTimeoutMs",
   "round", "seq", "tokens", "bytes", "transactionSize", "oversized",
   "maxChunkBytes", "maxChunkTokens", "chunkIndex", "calls", "deadlineMs", "remainingMs",
-  "keepRatio",
 ]);
 
 /**
@@ -996,7 +995,10 @@ export function failureFactsForRunState(termination, error) {
   if (typeof rootErrorCode === "string" && rootErrorCode !== "") {
     facts.rootErrorCode = rootErrorCode;
   }
-  const sourceDetails = error?.details;
+  // issue #1081 复审：白名单挡得住**键名**，挡不住「宿主自己写了个同名键」——所以还要看**归属**：
+  // 只有引擎自己构造的 details 才带这个标记（`summarizerFailure` / `rolling-fold` 的两处）。
+  // 宿主自造的 details 即使键名撞白名单也一律不落盘（引擎不为它的形状与真伪背书）。
+  const sourceDetails = error?.detailsOwnedByEngine === true ? error.details : undefined;
   if (sourceDetails && typeof sourceDetails === "object" && !Array.isArray(sourceDetails)) {
     /** @type {Record<string, string | number | boolean>} */
     const details = {};

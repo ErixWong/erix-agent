@@ -5,7 +5,7 @@
 // 全部零真实 LLM：provider 用假脚本，折叠用注入的策略对象（或真 createFoldLlmStrategy +
 // 假 summarizer），store 用内存 store。不触 ~/.erix / ~/.pi。
 //
-// 七格（逐格钉字面值）：
+// 十一格（逐格钉字面值；①–⑧ 走真 runToolLoop，⑨ 走真 runToolLoop 钉归属，⑩⑪ 直钉纯函数口径）：
 //   1. 摘要器超时失败 ⇒ 盘上 {reason:"failed", errorCode:"summarizer_failed",
 //      rootErrorCode:"summarizer_timeout", details.kind:"timeout", details.budgetMs:30000}。
 //   2. fold_chunk_oversized ⇒ errorCode 与 details.{round,seq,tokens,bytes,transactionSize} 在盘上。
@@ -14,6 +14,10 @@
 //   5. aborted 与成功终局：盘上 termination 与今天逐字相同（只有 reason）。
 //   6. resume：上一轮 enrichment 不串档（最终盘上只有 reason）。
 //   7. 早写仍只带 {reason}，最后一次才有三键。
+//   8. 补写自己失败（store 抛）⇒ 只吞错：run 仍 failed，盘上留早写的 {reason}。
+//   9. 宿主自造的 details 即使键名撞白名单也不落盘（投影要求引擎的归属标记）。
+//  10. 纯函数：非 failed 一律 undefined（aborted 即便带 errorCode）。
+//  11. 纯函数：rootErrorCode 只在非空字符串时出现（不填 unknown / null）。
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -120,6 +124,8 @@ test("②fold_chunk_oversized：errorCode 与 round/seq/tokens/bytes/transaction
       const error = new Error("滚动折叠：单条消息或事务超过块上界");
       Object.assign(error, {
         code: "fold_chunk_oversized",
+        // 引擎自己在 rolling-fold 里打的就是这个标记（落盘投影只认它）。
+        detailsOwnedByEngine: true,
         details: {
           round: 3, seq: 7, tokens: 9999, bytes: 12345, transactionSize: 2,
           oversized: 1, maxChunkBytes: 4096, maxChunkTokens: 1024,
@@ -170,9 +176,10 @@ test("④白名单外的键不落盘：details.foo 被过滤，details.kind 保�
     shouldCompact: () => true,
     compact: () => {
       const error = new Error("fold summarizer timed out after 7000ms");
-      // 引擎自己产出的键（kind）留，宿主额外挂的键（foo）走。
+      // 引擎自己产出的键（kind）留，白名单外多出来的键（foo）走。
       Object.assign(error, {
         code: "summarizer_failed",
+        detailsOwnedByEngine: true,
         details: { kind: "timeout", foo: 1 },
       });
       throw error;
@@ -246,7 +253,11 @@ test("⑥resume：上一轮失败留下的 enrichment 不串档，最终盘上�
             shouldCompact: () => { compactCalls += 1; return compactCalls >= 2; },
             compact: () => {
               const error = new Error("boom");
-              Object.assign(error, { code: "summarizer_failed", details: { kind: "timeout" } });
+              Object.assign(error, {
+                code: "summarizer_failed",
+                detailsOwnedByEngine: true,
+                details: { kind: "timeout" },
+              });
               throw error;
             },
           },
@@ -291,6 +302,7 @@ test("⑦早写只带 {reason}，最后一次补写才有三个键", async () =>
       Object.assign(error, {
         code: "summarizer_failed",
         errorCode: "summarizer_timeout",
+        detailsOwnedByEngine: true,
         details: { kind: "timeout", budgetMs: 30_000 },
       });
       throw error;
@@ -342,6 +354,7 @@ test("⑧补写失败只吞错：run 仍是 failed（不是 persistence_failed�
           Object.assign(error, {
             code: "summarizer_failed",
             errorCode: "summarizer_timeout",
+            detailsOwnedByEngine: true,
             details: { kind: "timeout", budgetMs: 30_000 },
           });
           throw error;
@@ -366,4 +379,60 @@ test("⑧补写失败只吞错：run 仍是 failed（不是 persistence_failed�
   // 盘上只留下早写那一份（补写失败 = best-effort 丢失），且早写按纪律只有 reason。
   const last = saves[saves.length - 1];
   assert.deepEqual(Object.keys(last), ["reason"], `盘上应只有早写的 reason，实际 ${JSON.stringify(last)}`);
+});
+
+// ⑨ 归属：宿主自造的 details 即使**键名撞白名单**也不落盘。
+// 白名单挡键名、挡不住「宿主自己写了个同名键」⇒ 投影还要求引擎打的归属标记。
+// 没有这一格，「宿主 details 不转发」这句契约就没有运行时证据（验收轮的内存 store 探针就是靠它红的）。
+test("⑨宿主自造 details 撞白名单键名也不落盘（归属标记缺失 ⇒ 整块不写）", async () => {
+  const { saves } = await runFailingStrategy("i1081-provenance", {
+    shouldCompact: () => true,
+    compact: () => {
+      const error = new Error("host strategy blew up");
+      Object.assign(error, {
+        code: "host_strategy_failed",
+        // 键名全在白名单里、值也全是标量——但**不是引擎造的**（没有 detailsOwnedByEngine）。
+        details: { kind: "host-authored", budgetMs: 7, round: 9 },
+      });
+      throw error;
+    },
+  });
+  const last = saves[saves.length - 1];
+  assert.equal(last.reason, "failed");
+  assert.equal(last.errorCode, "host_strategy_failed");
+  assert.equal("details" in last, false,
+    `宿主自造的 details 不许落盘（实际 ${JSON.stringify(last.details)}）`);
+});
+
+// ⑩ 纯函数口径：`reason !== "failed"` 的守卫（验收轮 M3 变异曾全绿 ⇒ 这里直接钉函数本身）。
+test("⑩failureFactsForRunState：非 failed 一律 undefined（aborted 即便带 errorCode 也不写）", async () => {
+  const { failureFactsForRunState } = await import("../src/loop/termination.js");
+  const engineError = { code: "x", errorCode: "root_x", detailsOwnedByEngine: true, details: { kind: "timeout" } };
+  assert.equal(failureFactsForRunState({ reason: "aborted", errorCode: "x" }, engineError), undefined,
+    "aborted 不许产生落盘事实");
+  assert.equal(failureFactsForRunState({ reason: "end_turn" }, engineError), undefined);
+  assert.equal(failureFactsForRunState({ reason: "failed" }, engineError), undefined,
+    "没有 errorCode 就没有落盘事实（包装码缺失时整块不写）");
+  assert.deepEqual(failureFactsForRunState({ reason: "failed", errorCode: "x" }, engineError), {
+    errorCode: "x", rootErrorCode: "root_x", details: { kind: "timeout" },
+  });
+});
+
+// ⑪ 纯函数口径：`rootErrorCode` 只在 `error.errorCode` 是非空字符串时出现（验收轮 M4 变异曾全绿）。
+test("⑪failureFactsForRunState：rootErrorCode 缺席就不写键（不填 unknown / null）", async () => {
+  const { failureFactsForRunState } = await import("../src/loop/termination.js");
+  const noRoot = { code: "x", detailsOwnedByEngine: true, details: { kind: "timeout" } };
+  const facts = failureFactsForRunState({ reason: "failed", errorCode: "x" }, noRoot);
+  assert.deepEqual(facts, { errorCode: "x", details: { kind: "timeout" } });
+  assert.equal("rootErrorCode" in facts, false, "根因没带码时不许出现该键");
+  // 空串 / null / 非字符串同样不写键
+  for (const bad of ["", null, undefined, 42]) {
+    const f = failureFactsForRunState({ reason: "failed", errorCode: "x" }, { ...noRoot, errorCode: bad });
+    assert.equal("rootErrorCode" in f, false, `errorCode=${JSON.stringify(bad)} 时不许写 rootErrorCode`);
+  }
+  // "unknown" 是合法值，照写
+  assert.equal(
+    failureFactsForRunState({ reason: "failed", errorCode: "x" }, { ...noRoot, errorCode: "unknown" }).rootErrorCode,
+    "unknown",
+  );
 });

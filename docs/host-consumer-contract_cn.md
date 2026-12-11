@@ -2362,9 +2362,11 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
   `details` **只含引擎自有的白名单键**——`kind` / `droppedMessages` / `droppedRounds` / `attempts` /
   `budgetExhausted` / `budgetMs` / `spentMs` / `timeoutMs` / `perCallTimeoutMs` / `instanceTimeoutMs` /
   `round` / `seq` / `tokens` / `bytes` / `transactionSize` / `oversized` / `maxChunkBytes` /
-  `maxChunkTokens` / `chunkIndex` / `calls` / `deadlineMs` / `remainingMs` / `keepRatio`——每个值必须是有限
+  `maxChunkTokens` / `chunkIndex` / `calls` / `deadlineMs` / `remainingMs`——每个值必须是有限
   number / string / boolean，其余（`Map` / `bigint` / 函数 / 对象 / 数组）逐键跳过，过滤后一个不剩就没有
-  `details` 这个键。宿主的 `details` **不转发**——引擎不为它的形状背书。三条纪律：这三个键**只在
+  `details` 这个键。宿主的 `details` **不转发**——引擎不为它的形状与真伪背书，而光靠白名单挡不住：
+  投影还要求这个错误是**引擎自己构造**的（`detailsOwnedByEngine`），所以宿主的错误即使恰好带了白名单
+  键名（`kind` / `budgetMs` …），一个字节也不会落盘。三条纪律：这三个键**只在
   `termination.reason === "failed"` 时**出现（成功与 `aborted` 仍只有 `{reason}`）；enrichment 是
   **best-effort**（补写失败只静默丢弃，绝不改终局——一次 `failed` 不会因此变成 `persistence_failed`）；
   状态可能是**中间态**——被杀在早写（只带 `{reason}`）与补写之间的 run，`termination.errorCode` **缺席**，

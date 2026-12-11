@@ -2958,10 +2958,13 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
    engine's own whitelisted keys** — `kind`, `droppedMessages`, `droppedRounds`, `attempts`,
    `budgetExhausted`, `budgetMs`, `spentMs`, `timeoutMs`, `perCallTimeoutMs`, `instanceTimeoutMs`,
    `round`, `seq`, `tokens`, `bytes`, `transactionSize`, `oversized`, `maxChunkBytes`,
-   `maxChunkTokens`, `chunkIndex`, `calls`, `deadlineMs`, `remainingMs`, `keepRatio` — and every
+   `maxChunkTokens`, `chunkIndex`, `calls`, `deadlineMs`, `remainingMs` — and every
    value must be a finite number / string / boolean, with anything else (`Map` / `bigint` / function /
    object / array) dropped key-by-key; if nothing survives, the `details` key is absent. A host's
-   `details` is **not** forwarded — the engine does not vouch for its shape. Three disciplines: these
+   `details` is **not** forwarded — the engine does not vouch for its shape, and the whitelist alone
+   would not be enough: the projection also requires the error to be **engine-owned**
+   (`detailsOwnedByEngine`), so a host error that happens to carry whitelisted key names (`kind`,
+   `budgetMs`, …) still lands nothing. Three disciplines: these
    keys appear **only when `termination.reason === "failed"`** (success and `aborted` stay
    `{reason}`-only); the enrichment is **best-effort** (a failed second write is silently dropped and
    never changes the terminal reason — a `failed` run does not become `persistence_failed`); and the
