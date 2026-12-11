@@ -376,12 +376,14 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  * @param {{task?:unknown, cwd?:unknown, maxRounds?:unknown, strategy?:unknown, timeoutMs?:unknown, model?:unknown,
  *   sessionDir?:unknown, transcript?:unknown, maxExtensions?:unknown, maxRoundsCap?:unknown, extensionStep?:unknown,
  *   judgeDoneAdvisory?:unknown, finalGuard?:unknown, finalGuardTimeoutMs?:unknown,
- *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown}} raw
+ *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown,
+ *   recall?:unknown}} raw
  * @param {{home?:string}} [options]
  * @returns {{task:string, cwd?:string, maxRounds:number, strategy?:string, timeoutMs:number, model?:string,
  *   sessionDir?:string, maxExtensions?:number, maxRoundsCap?:number, extensionStep?:number,
  *   judgeDoneAdvisory?:boolean, finalGuard?:boolean, finalGuardTimeoutMs?:number,
- *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object}}
+ *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object,
+ *   recall?:boolean}}
  */
 export function parseRunParams(raw = {}, { home = homedir() } = {}) {
   // #207 R2：resume 先解析——它决定 `task` / `cwd` 的必填性（续跑可以不带新任务、也可以沿用账本里的
@@ -558,6 +560,25 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
       `交付物判据合计最多 ${DELIVERABLE_PATHS_LIMIT} 条（引擎 DELIVERABLES_LIMIT），`
       + `收到 ${declaredCriteria} 条（requireDeliverable ${params.requireDeliverable === true ? 1 : 0} + deliverablePaths ${params.deliverablePaths?.length ?? 0}）`,
     );
+  }
+
+  // 0.35.0：回忆工具挂载开关，**默认开**（需要回忆的正是被折叠过的长 run，而这两个工具只在
+  // 模型真调用时才花钱）。形状照 `finalGuard`：只认真布尔，`"true"` / `1` 归 bad_params
+  // （当成「没传」就是把用户意图吞掉）。与 finalGuard 的差别只在**默认值**：这里缺省 true，
+  // 且**总是写进 params**（含 false），让下游 `params.recall !== false` 永远拿到真布尔。
+  // 本单**不做**：不接 `recordEvidence`（见 HOST_REGISTERED_TOOL_PHRASES 上方的说明）、
+  // 不新增配置面、不引入第二个模型（recallProvider 就是主 provider）。
+  const recallRaw = raw?.recall;
+  if (recallRaw !== undefined && recallRaw !== null && recallRaw !== "") {
+    if (typeof recallRaw !== "boolean") {
+      throw new ErixRunError(
+        "bad_params",
+        `recall 只能是 true | false，收到 ${JSON.stringify(recallRaw)}`,
+      );
+    }
+    params.recall = recallRaw;
+  } else {
+    params.recall = true;
   }
 
   // issue #322 的宿主侧口子：评审意见回灌开关，**默认关**（没传就不写进 params，
@@ -1277,6 +1298,8 @@ async function completeInnerNotes(notesAssembler, { progress } = {}) {
  *   sessionDir?: string,
  *   notesStore?: object,
  *   notes?: boolean,
+ *   recall?: boolean,
+ *   readLedgerRows?: () => any[] | Promise<any[]>,
  *   onToolEvent?: (info:{phase:string, name:string, input?:object, chars?:number, isError?:boolean}) => void,
  * }} input
  * @returns {{tools:object[], executeTool:(options:object)=>Promise<string>}}
@@ -1289,6 +1312,10 @@ export function createInnerTools({
   sessionDir,
   notesStore,
   notes = true,
+  // 0.35.0：`recall_read` / `recall_ask` **都不进默认工具面**，必须宿主显式挂载（CLI 一处都没挂）。
+  // `readLedgerRows` 是账本只读访问器（= `store.load(runId)`），由 `runErixRun` 晚绑定注入。
+  recall = true,
+  readLedgerRows,
   onToolEvent,
 }) {
   const cliTools = lib.binTools.createCliTools({ cwd, todo });
@@ -1300,7 +1327,24 @@ export function createInnerTools({
   // 与 notes assembler（createBuiltinNotesTools 已返 `{definitions, executeTool(name,input,context)}`）各作为一个
   // part，一次 `assembleToolSurface` 装配（经 bin/tools.js 的 re-export 拿到，与 bin 侧同一个装配器）。
   // part 顺序 cli → notes，与旧手拼的 `[...cliTools.tools, ...notesAssembler.definitions]` 同序。
-  const toolParts = notesAssembler === undefined ? [cliTools] : [cliTools, notesAssembler];
+  // 回忆工具（0.35.0 起宿主显式挂载：recall_read / recall_ask 都不在默认工具面）。
+  // 端口/账本读口由 runErixRun 注入；缺任一件就不挂（不静默降级成「能看见却跑不了」）。
+  // 工厂在**包根**（src/index.js）导出，而 `runErixRun` 递给本函数的是 `loadErixAgent` 的**包装面**
+  // （`{index, binTools, binFinalGuard, …}`）⇒ 真跑时工厂在 `lib.index` 上。两个来源都认：
+  // 直接传包根命名空间（单测 / 其它宿主）也行。都拿不到 ⇒ 不挂，不静默给半个工具面。
+  const recallFactories = typeof lib?.createBuiltinRecallTools === "function"
+    && typeof lib?.createRecallAskTool === "function"
+    ? lib
+    : lib?.index;
+  const recallParts = [];
+  if (recall !== false
+    && typeof readLedgerRows === "function"
+    && typeof recallFactories?.createBuiltinRecallTools === "function"
+    && typeof recallFactories?.createRecallAskTool === "function") {
+    recallParts.push(recallFactories.createBuiltinRecallTools({ readLedgerRows }));
+    recallParts.push(recallFactories.createRecallAskTool({ readLedgerRows }));
+  }
+  const toolParts = [cliTools, ...(notesAssembler === undefined ? [] : [notesAssembler]), ...recallParts];
   const surface = lib.binTools.assembleToolSurface({ parts: toolParts });
   const tools = surface.definitions;
 
@@ -1342,6 +1386,14 @@ export const HOST_REGISTERED_TOOL_PHRASES = {
   note_list: "note_list 列出已记笔记的 key",
   note_read: "note_read 按 key 读回笔记",
   note_forget: "note_forget 撤销一条笔记",
+  // 0.35.0：回忆工具（宿主挂载，见 createInnerTools）。**键名必须是工具名**——清单行由实际注册
+  // 数组生成，`buildSystemPrompt` 末端的 `assertToolListMatchesRegistered` 拿这张表当候选集：
+  // 缺条目 ⇒ 模型不知道工具存在，而且那条一致性判据会红。
+  // 本单**不做**的两件事（别顺手做）：不接 `createRecallAskTool` 的 `recordEvidence`
+  // （0.35 里 `record.recallEvidence` 的生产写回路径本来就不存在，要做得另开一条 append 通道；
+  // v1 只保证 `evidenceRefs` 在工具结果里可回验）；不新增配置面、不引入第二个模型。
+  recall_read: "recall_read 从账本逐字取回某轮历史，或按字面/正则在被折叠的历史里检索片段",
+  recall_ask: "recall_ask 让回忆子代理在指定轮区间里找证据（多轮 grep/slice；只回答案与可回验证据）",
 };
 
 /** 从实际注册数组取名字（顺序即注册顺序；没有名字就交回空数组，由调用方决定怎么硬失败）。 */
@@ -1594,6 +1646,8 @@ export function buildLoopOptions(input) {
     params, slot, provider, tools, store, signal, runId,
     system, onEvent, onObserverError, onPersistenceError, onJudge, diagnostics,
     reflection, finalGuard, deliverables, nextUserTurn,
+    // 0.35.0：回忆工具挂载开关（由 `runErixRun` 传 `params.recall !== false` 这个真布尔下来）。
+    recall,
   } = input;
 
   // #498 S6：`reflection` 是「一块数据 + 一个回调」的复合旋钮，按判据一分为二：
@@ -1690,6 +1744,15 @@ export function buildLoopOptions(input) {
   /** @type {Record<string, unknown>} */
   const capabilities = {};
   if (Object.keys(hooks).length > 0) capabilities.hooks = hooks;
+  // 回忆端口（0.35.0）：`recall_ask` 从 `request.context.recallProvider` 读端口（引擎把
+  // `capabilities.ports` 展进工具上下文）。**不接端口 ⇒ recall_ask 恒返回 status:"unavailable"，
+  // 不降级**，所以「挂了工具却没接端口」必须避免：挂载条件在 createInnerTools，这里的开关与它同源。
+  // 端口接受「对象且带 chat 方法」或「函数」⇒ 直接给主 `provider`（本单不引入第二个模型、
+  // 不新增配置面）。
+  // 为什么是 `recall === true` 而不是 `!== false`：既有零回归锚「没回调 ⇒ 连 capabilities 容器
+  // 都没有」钉的是「不传这个字段的调用方 ⇒ options 逐字不变」，`!== false` 会让老调用方凭空多
+  // 一个 `ports` 键；而 `runErixRun` 的调用点**总是**传真布尔下来 ⇒ 生产路径默认仍接。
+  if (recall === true) capabilities.ports = { recallProvider: provider };
   // #391 R5 / #498 S4b：交付物判据的规位是能力面（每一条都带函数 `check`）；默认关时连这一组都没有。
   if (deliverables !== undefined) capabilities.checks = { deliverables };
 
@@ -1893,6 +1956,50 @@ export function buildSuccessPayload(result, input) {
 }
 
 /**
+ * 失败根因码（issue #1074 的另一半）：`error.errorCode` 是引擎用 `withErrorCode` 挂的**根因**
+ * （如 `summarizer_timeout` / `summarizer_empty_summary`），`error.code` 是**包装码**
+ * （如 `summarizer_failed`）。只读 `error.code` ⇒ 宿主看到 `summarizer_failed` 就再也分不清
+ * 是超时、超窗还是空摘要。
+ *
+ * ⚠ **不要拿它去写 `termination.errorCode`**：0.36.0 指南 §2.3 写明终局那格是**包装码**
+ * （宿主按 `summarizer_failed` 分流）。根因码的去处是 `error.errorCode` 与
+ * `diagnostics.failure.rootCode`。
+ * @param {any} error
+ * @returns {string}
+ */
+export function rootErrorCodeOf(error) {
+  const root = error?.errorCode;
+  if (typeof root === "string" && root !== "") return root;
+  const wrapper = error?.code;
+  return typeof wrapper === "string" && wrapper !== "" ? wrapper : "unknown";
+}
+
+/**
+ * 失败事实（结构化，不靠解析文案）：包装码 / 根因码 / `details.kind` / details 全量。
+ * 引擎的 `error.details` 带 `kind`（timeout / context_window_exceeded / empty / …）与
+ * `attempts` / `droppedRounds` / `droppedMessages` / `budgetExhausted`，issue #1074 落地后
+ * 还会带 `timeoutMs` / `budgetMs` / `timeoutSource` —— 这三个数以前只存在于
+ * `fold summarizer timed out after 12411ms` 这句文案里，而 12411 不是宿主配的那个超时。
+ * @param {any} error
+ * @returns {{wrapperCode?:string, rootCode?:string, kind?:string, details?:object}|undefined}
+ */
+export function failureFactsOf(error) {
+  if (error === null || typeof error !== "object") return undefined;
+  const wrapperCode = typeof error.code === "string" && error.code !== "" ? error.code : undefined;
+  const rootCode = typeof error.errorCode === "string" && error.errorCode !== "" ? error.errorCode : undefined;
+  const details = error.details !== null && typeof error.details === "object" && !Array.isArray(error.details)
+    ? { ...error.details }
+    : undefined;
+  if (wrapperCode === undefined && rootCode === undefined && details === undefined) return undefined;
+  return {
+    ...(wrapperCode === undefined ? {} : { wrapperCode }),
+    ...(rootCode === undefined ? {} : { rootCode }),
+    ...(details?.kind === undefined ? {} : { kind: details.kind }),
+    ...(details === undefined ? {} : { details }),
+  };
+}
+
+/**
  * 抛错路径 → 结构化载荷。#180：终局抛错一定带 error.usage/rounds/finalText（零值而非缺字段），
  * 中止还带 termination.usage/rounds/partial，这里一律读出来，绝不把最贵的 run 记成 0。
  */
@@ -1904,6 +2011,11 @@ export function buildErrorPayload(error, input) {
     : {
       reason: aborted ? "aborted" : "failed",
       detail: textOf(error?.message ?? error),
+      // ⚠ 这里写**包装码**（`error.code`），与引擎 `termination.errorCode` 同口径。
+      // 0.36.0 升级指南 §2.3 把这条写明了：终局的 `termination.errorCode` 是包装码
+      // （`summarizer_failed`，宿主按它分流），根因码在 `error.errorCode`（`summarizer_timeout`）。
+      // 两个同名不同层 ⇒ 这里**不许**换成根因码：那会让按契约分流的宿主认不出来。
+      // 根因码走 `error.errorCode` 与 `diagnostics.failure.rootCode`（下面两处）。
       ...(aborted ? {} : { errorCode: typeof error?.code === "string" ? error.code : "unknown" }),
     };
   const usage = error?.usage ?? terminationFromError?.usage ?? zeroUsage();
@@ -1925,6 +2037,8 @@ export function buildErrorPayload(error, input) {
       name: error?.name ?? "Error",
       message: textOf(error?.message ?? error),
       code: typeof error?.code === "string" ? error.code : undefined,
+      // additive：根因码单独一格（`code` 保持原样，不动既有消费方）。
+      ...(typeof error?.errorCode === "string" ? { errorCode: error.errorCode } : {}),
       stage: typeof error?.stage === "string" ? error.stage : undefined,
     },
     diagnostics: buildDiagnostics(input, error),
@@ -2275,6 +2389,11 @@ function buildDiagnostics(input, source) {
   if (typeof source?.termination?.errorCode === "string") {
     diagnostics.errorCode = source.termination.errorCode;
   }
+  // issue #1074 的另一半：失败事实结构化递出来（根因码 / 包装码 / details.kind / 预算数字）。
+  // 宿主不该被迫从 `fold summarizer timed out after 12411ms` 里正则抠数——那个 12411 是
+  // 「整折死线在这一发还剩多少」，不是它配的超时。
+  const failure = failureFactsOf(source);
+  if (failure !== undefined) diagnostics.failure = failure;
   return diagnostics;
 }
 
@@ -2539,11 +2658,24 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     }
     const runId = resumeTarget?.runId ?? deps.runId ?? newRunId(now);
     context.runId = runId;
+    // 0.35.0：回忆工具的账本读口 holder（晚绑定，下面 store 建好后才赋字段）。
+    const recallLedger = { store: undefined, runId: undefined };
+    // 顺序坑：工具在 store **之前**装配 ⇒ 账本读口只能拿引用不能拿值，写法照上面的 `ledgerTarget`
+    // （同一生命周期纪律：只在被调时读，那时两个字段都已赋上）。
     const tools = deps.createAssembly
       ? deps.createAssembly({ lib: libIndex, cwd: params.cwd, runId, sessionDir: params.sessionDir, onToolEvent: (info) => {
         if (info?.phase === "start") progress(`→ ${info.name} ${preview(info.input)}`);
       } })
-      : createInnerTools({ lib, cwd: params.cwd, runId, sessionDir: params.sessionDir });
+      : createInnerTools({
+        lib,
+        cwd: params.cwd,
+        runId,
+        sessionDir: params.sessionDir,
+        // `deps.createAssembly` 那条自定义装配分支**不传** readLedgerRows ⇒ 按 createInnerTools
+        // 的条件自然不挂 recall（不给陌生的工具面自作主张塞工具）。
+        recall: params.recall !== false,
+        readLedgerRows: () => recallLedger.store.load(recallLedger.runId),
+      });
     // #266：自定义装配（deps.createAssembly）可以根本没有 notes 字段，甚至返回 undefined——
     // 只做存在判定，后续 completeInnerNotes 对非函数一律跳过（不硬取属性，不会 TypeError）。
     notesAssembler = tools?.notes;
@@ -2573,6 +2705,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     // issue #797：账本证据面的读口到这才真能读到东西（上面只建了回调）。
     ledgerTarget.store = store;
     ledgerTarget.runId = runId;
+    // 0.35.0：回忆工具的账本读口到这里才真能读到东西（上面只递了个闭包）。
+    recallLedger.store = store;
+    recallLedger.runId = runId;
     const appendJudgeLogRecord = runPersistence.appendJudgeLogRecord;
     context.sessionDir = params.sessionDir;
     persistence = {
@@ -2698,6 +2833,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       store,
       signal: controller.signal,
       runId,
+      // 0.35.0：回忆开关往下传（`buildLoopOptions` 据此决定要不要接 `capabilities.ports.recallProvider`，
+      // 必须与 createInnerTools 的挂载条件同源，否则会出现「工具在、端口不在」的 unavailable）。
+      recall: params.recall !== false,
       system: lib.binTools === undefined
         ? undefined
         : buildSystemPrompt({
@@ -2893,6 +3031,28 @@ export function formatPayloadForModel(payload, { limit = 20_000 } = {}) {
     // #313 R1/R2/R3：分层削减分别命名分别渲染，再补 notes 写/读计数（同一来源纪律：取不到就 unknown）。
     lines.push(formatCompactionLayerSummary(diagnostics.compaction?.layers));
     lines.push(`  ↳ ${formatNoteTally(diagnostics.notes)}`);
+    // issue #1074 的另一半：失败那一行把根因、包装码、kind 与预算数字一次说清（有才写）。
+    const failure = diagnostics.failure;
+    if (failure !== undefined) {
+      // 没有根因码时（宿主自己的 ErixRunError 只有 code）退回包装码——那一格才是「为什么挂的」。
+      const headline = failure.rootCode ?? failure.wrapperCode ?? "?";
+      const facts = [];
+      // 包装码只在**与 headline 不同**时才单列（相同时两个一样的值并排是噪音）。
+      if (failure.wrapperCode !== undefined && failure.wrapperCode !== headline) {
+        facts.push(`包装码=${failure.wrapperCode}`);
+      }
+      if (failure.kind !== undefined) facts.push(`kind=${failure.kind}`);
+      // 0.36.0（#1074）落在 details 上的五个预算事实 + 既有诊断计数。**没有** `timeoutSource`
+      // 这个枚举：那一版用数字本身区分三种形状（timeoutMs===perCallTimeoutMs ⇒ 卡在剩余预算；
+      // timeoutMs<perCallTimeoutMs ⇒ 卡在实例上限；perCallTimeoutMs 缺席 ⇒ 整折没有死线）。
+      for (const key of [
+        "budgetMs", "spentMs", "timeoutMs", "perCallTimeoutMs", "instanceTimeoutMs",
+        "attempts", "droppedRounds", "droppedMessages",
+      ]) {
+        if (failure.details?.[key] !== undefined) facts.push(`${key}=${failure.details[key]}`);
+      }
+      lines.push(`  ↳ 失败根因=${headline}${facts.length === 0 ? "" : ` ｜ ${facts.join(" ")}`}`);
+    }
     // #314 R3：guard 的成本与结论（开启时是次数/累计等待/revise 轮数 + 本次 verification，
     // 没开启时是一行 disabled，不说「已通过」）。
     lines.push(`  ↳ ${summarizeFinalGuard(diagnostics.finalGuard)}`
