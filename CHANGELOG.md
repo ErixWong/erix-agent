@@ -3,6 +3,27 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+### Added
+- **A failed terminal now writes the engine's own failure facts into the run state (issue #1081,**
+  task feat-261211-01). Alongside the `{reason}`-only early write, `fail()` makes a second best-effort
+  write that adds `errorCode` / `rootErrorCode` / `details` to `deterministic.termination` in
+  `<runId>.state.json`, so a host can attribute a finished run from disk instead of scraping log text:
+  `errorCode` is `error.code` (the same value the thrown `termination.errorCode` carries),
+  `rootErrorCode` is `error.errorCode` and appears **only** when it is a non-empty string (`"unknown"`
+  is a legal value), and `details` carries **only the engine's own whitelisted keys** — a host's
+  `details` is never forwarded, and non-scalar / off-list values are dropped key-by-key. Purely
+  additive: the keys appear only when `reason === "failed"`, an absent fact produces no key (never
+  `null` / `false`), and a failed second write is silently dropped so a `failed` run never becomes
+  `persistence_failed`.
+- **失败终局把引擎自有的错误事实写进 run state（issue #1081，工单 feat-261211-01）。** 在只带
+  `{reason}` 的早写之外，`fail()` 追加一次 best-effort 的**补写**，往 `<runId>.state.json` 的
+  `deterministic.termination` 加 `errorCode` / `rootErrorCode` / `details`，让宿主事后从盘上归因、
+  不必扫日志文案：`errorCode` 是 `error.code`（与抛出的 `termination.errorCode` 同口径），`rootErrorCode`
+  是 `error.errorCode` 且**只在它是非空字符串时**出现（`"unknown"` 是合法值），`details` **只含引擎自有的
+  白名单键**——宿主的 `details` 从不转发、非白名单 / 非标量的值逐键丢掉。纯加法：只在 `reason === "failed"`
+  时出现、没有那个事实就没有那个键（绝不写 `null` / `false` 顶替），补写失败只静默丢弃 ⇒ 一次 `failed`
+  不会变成 `persistence_failed`。
+
 ## [0.36.0] - 2026-12-04
 
 ### Added
