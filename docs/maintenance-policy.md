@@ -7,6 +7,14 @@
 - **Living docs** (architecture.md, testing.md, charts.md, README, etc.) describe "now" — update them to the latest state when behavior changes.
 - **Dated snapshot docs** (docs/design/<date>-*.md, docs/tasks/, docs/research/, meeting/review records) are point-in-time history — never rewrite them; record changes only as appended revision notes in the corresponding ADR (e.g. ADR-007 §issue #55).
 
+## File Placement Decisions
+
+Recorded with the cost each one refuses to pay, so a later session does not relitigate them.
+
+- **Host upgrade guides stay flat in `docs/`.** `README.md` names 43 of them across 65 lines, `README_cn.md` names 43 across 62 lines, and `test/host-cwd-wiring.test.js:61` reads `docs/host-upgrade-guide-0.24.0.md` by path. Moving the 44 guide files into a subdirectory pays all three faces and buys nothing but placement, so it is not done.
+- **`docs/eval/` stays even though it holds one report.** It holds runtime-behavior evaluations; `docs/harness-comparison/` holds static cross-harness code comparison. Folding the smaller directory into `docs/research/` would erase a distinction a reader needs, so it is not done.
+- **A dated measurement table lives in `docs/research/<YYYY-MM-DD>-<name>.md`, next to its `_cn` twin, and needs no inbound link** — a research note is reached by search, not by navigation. Precedent: `docs/research/2026-11-30-config-leaf-value-status.md` (+ `_cn`, issue #586), moved out of the `docs/` root on 2026-12-04 because nothing in the tracked tree referred to it.
+
 ## Technical Replacement Trigger Conditions
 
 1. **When a third non-OpenAI-compatible native protocol (Gemini native / Bedrock / Azure) needs to be integrated**, migrate to AI SDK as the foundation.
