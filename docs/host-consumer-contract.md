@@ -2947,14 +2947,31 @@ not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or
    Because the carrier keeps the thrown error's own property descriptors, a `details` object that a
    **host-supplied** strategy put on its error also rides along on the thrown terminal error: the
    engine neither rewrites it nor vouches for its shape, and it may well contain values JSON cannot
-   represent (`Map`, `bigint`, functions, cycles). That is the **in-memory** surface. The **disk**
-   surface is narrower: in `<runId>.state.json`, `deterministic.termination` carries `reason` only
-   today (the enrichment requested in #1081 — the engine's own error facts, whitelisted keys only —
-   is not implemented yet), and **nothing from the in-memory `details` is projected onto disk**. A
-   host that needs a host-authored `details` after the process exits must record the thrown error
-   itself; the run state is not that ledger. Symmetrically, `termination.errorCode` is absent from a
-   failure that was killed between the two state writes — absent means "this write did not make it",
-   never "this failure had no root cause".
+   represent (`Map`, `bigint`, functions, cycles). That is the **in-memory** surface, and **nothing
+   from a host-authored `details` is ever forwarded to disk** — the engine projects only its **own**
+   facts. The **disk** surface (#1081, implemented): on a failed terminal, a best-effort **second
+   write** adds three keys to `deterministic.termination` in `<runId>.state.json`, each present
+   **only when that fact exists** (never `null` / `false` placeholders): `errorCode` = `error.code`,
+   the same value the thrown `termination.errorCode` carries (the 0.36.0 wording is unchanged);
+   `rootErrorCode` = `error.errorCode`, present **only when it is a non-empty string** (`"unknown"` is
+   a legal value) and absent when the root cause carries no code; `details` carries **only the
+   engine's own whitelisted keys** — `kind`, `droppedMessages`, `droppedRounds`, `attempts`,
+   `budgetExhausted`, `budgetMs`, `spentMs`, `timeoutMs`, `perCallTimeoutMs`, `instanceTimeoutMs`,
+   `round`, `seq`, `tokens`, `bytes`, `transactionSize`, `oversized`, `maxChunkBytes`,
+   `maxChunkTokens`, `chunkIndex`, `calls`, `deadlineMs`, `remainingMs`, `keepRatio` — and every
+   value must be a finite number / string / boolean, with anything else (`Map` / `bigint` / function /
+   object / array) dropped key-by-key; if nothing survives, the `details` key is absent. A host's
+   `details` is **not** forwarded — the engine does not vouch for its shape. Three disciplines: these
+   keys appear **only when `termination.reason === "failed"`** (success and `aborted` stay
+   `{reason}`-only); the enrichment is **best-effort** (a failed second write is silently dropped and
+   never changes the terminal reason — a `failed` run does not become `persistence_failed`); and the
+   state can be an **intermediate** shape — a run killed between the early write (which carries only
+   `{reason}`) and the enrichment write has `termination.errorCode` **absent**, which means "this
+   write did not make it", **never** "this failure had no root cause". A host that needs a
+   host-authored `details` after the process exits must still record the thrown error itself; the run
+   state is not that ledger. After a resume the new snapshot **rebuilds** `termination` from scratch
+   as `{reason}` (`createDeterministicRunState`), so a prior run's enrichment never leaks into a fresh
+   run's disk shape.
  - **A transaction larger than the chunk cap is a terminal `fold_chunk_oversized` (issue #261201-02).**
    Chunked rolling fold splits the folded payload at **transaction boundaries**: a transaction is one
    message carrying `tool_use` plus the immediately-following messages carrying its paired
