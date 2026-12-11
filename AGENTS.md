@@ -2,8 +2,9 @@
 
 > Chinese version: [AGENTS_cn.md](AGENTS_cn.md). Machine-wide conventions: `~/projects/AGENTS.md`.
 > **This page is part of the system prompt: re-sent in full every turn, and context folding does not touch it**
-> an agent does here; history, policy evolution, postmortems and per-file numbers live in the cold layer
-> pointer — never a hand-made copy.
+> (no gate owns its length any more — it is kept short by hand). It carries only facts that change what an
+> agent does here; history, policy evolution, postmortems and per-file numbers live elsewhere (issue bodies,
+> `CHANGELOG.md`, `docs/delivery/`). A number on this page is a pointer, never a hand-made copy.
 
 ## 1. What this repository is
 

@@ -338,14 +338,13 @@ file for module 'erix-agent/contract-tests'`），这是诚实的口径——而
   依赖是**仅 dev** 的工具链（`typescript` + `@types/node`，issue #213）：它们只为生成随包发布
   的 `.d.ts` 声明而存在，`src/` 与 `bin/` 从不 import 它们（那里只允许 `node:` 内置与相对路径）。
 - 测试使用 `node --test`；类型信息通过 JSDoc typedef 表达。
-  引用的 `files`/`exports` 清单、模块地图、文中路径与命令，以及关键默认值白名单逐个比对
-  `package.json` 与源码，并对齐本文与 [README.md](README.md) 的标题骨架；
+- 本仓**没有文档门禁**：`check:*` 脚本、它们背后的脚本与 CI 工作流都已删除，唯一自动判据是
+  `npm test`。文中引用的 `files`/`exports` 清单、模块地图、路径与命令、以及下面的关键默认值，都是
+  **手工**与 `package.json` 和源码对账的，写歪了不会有任何东西报红。
 - 包以 `erix-agent` 发布到 npm，代码托管于 GitHub 的 `ErixWong/erix-agent`。
 - 永远不要提交 token、API key 或其他凭据。
 
-发布行）。当前发布版本：**v0.37.0**（2026-12-11；
-**0.27.0 从未发布**）。下面引用的 `files` 清单以
-`package.json` 为权威：
+发布包由 `package.json` 的 `files` 白名单控制（`package.json` 是权威清单，下面的块逐字引用它）：
 
 ```json
 [
@@ -689,13 +688,16 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
 
 ### 文档家族与真值口径
 
-- **活文档——有门禁，必须「今天为真」。** `README*.md`、`AGENTS*.md`、中英契约（`docs/host-consumer-contract.md` /
-  工单 261021-03 B1 新纳面的中英架构（`docs/architecture.md` / `docs/architecture_cn.md`）、中英图表
-  （`docs/charts.md` / `docs/charts_cn.md`）、中英需求对照（`docs/requirements.md` / `docs/requirements_cn.md`）、
-  `erix_run` 的 README（`examples/pi-extension/README.md`）。份数就是锚点覆盖面：文件改名、
+- **活文档——必须「今天为真」。** `README*.md`、`AGENTS*.md`、中英契约（`docs/host-consumer-contract.md` /
+  `docs/host-consumer-contract_cn.md`）、**全部** `docs/host-upgrade-guide*.md`、中英架构
+  （`docs/architecture.md` / `docs/architecture_cn.md`）、中英图表（`docs/charts.md` / `docs/charts_cn.md`）、
+  中英需求对照（`docs/requirements.md` / `docs/requirements_cn.md`）、`erix_run` 的 README
+  （`examples/pi-extension/README.md`）。这就是锚点面：文件改名、符号搬走、引用解析不到，都是 bug，
+  而且没有任何东西会替你报红。
 - **快照档案——「首部写的那一日为真」。** `docs/v0.0-contracts*.md` / `docs/v0.1-contracts*.md` /
-  `docs/v0.2-contracts*.md`、`docs/design/`、`docs/research/`、`docs/harness-comparison/`（共 28 份）。每份首部都有一行
-  `> 快照档案（<日期>）`：里面的路径、数字与结论按**当时**为真，“现在是什么”由中英契约与 `CHANGELOG.md` 回答而不是由它们
+  `docs/v0.2-contracts*.md`、`docs/design/`、`docs/research/`、`docs/harness-comparison/`（现有 31 份；其中 22 份
+  首部有一行 `> 快照档案（<日期>）`，六份 `v0.x-contracts*` 用的是英文的 *frozen for vX.Y* 注记）：里面的路径、数字与
+  结论按**当时**为真，“现在是什么”由中英契约与 `CHANGELOG.md` 回答而不是由它们
   回答。把它们改成“跟今天一致”等于揉掉它们作为证据的身份——这也是它们故意不进棘轮面的理由。
 - **ADR——编号就是时间点。** `docs/decisions/NNN-*.md` 记的是“那一刻做了什么决定”，不加快照抬头：ADR 的编号**就是**
   时间戳，它不会“今天错了”，只会被后面那个编号推翻。
