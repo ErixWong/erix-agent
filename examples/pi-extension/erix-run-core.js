@@ -89,6 +89,20 @@ export const RESUME_REASON_MEMORY = "没有可续跑的账本：这次 run 没�
 export const RESUME_REASON_NO_TRANSCRIPT = "没有可续跑的账本：transcript 没写出来（装配期就失败 / 落盘失败），artifacts.transcriptPath 为 null";
 /** provider 单次请求/流的超时（对齐 bin/cli.js 的 300s，非 run 级超时）。 */
 export const PROVIDER_TIMEOUT_MS = 300_000;
+
+/**
+ * 折叠摘要那一发的时间预算（`folding.context` 的两个键，0.35 起由引擎从 context 读）。
+ *
+ * 为什么本层必须显式给：引擎缺省是 `summarizerBudgetMs = 30_000`（整条摘要步骤的总死线，首发与
+ * 「超窗重试」**共用这一条**）+ `summarizerTimeoutMs = 30_000`（单发上限），而每发实际生效的超时是
+ * `min(剩余死线, 单发上限)` ⇒ 重试那一发只剩几秒。实测三次派工 run 都死在这里（round 50 / 81，
+ * `fold summarizer timed out after 7569ms / 9081ms / 7677ms`），且 0.35 把摘要器失败定为**终态错误**
+ * （不再降级成统计摘要）⇒ 整条 run failed、已跑完的轮次全丢。上游 issue #1074 的另一半。
+ *
+ * 取值与上游 `scripts/fold-e2e.mjs` 同口径：60s 单发 / 300s 整步（大折叠要重试，首发 + 重试都得有余量）。
+ */
+export const FOLD_SUMMARIZER_TIMEOUT_MS = 60_000;
+export const FOLD_SUMMARIZER_BUDGET_MS = 300_000;
 /** issue #261127-12：策略名形态已删，本层不再有 STRATEGY_NAMES / 扁平 strategy 选项。 */
 /** diagnostics 里各类样本的保留条数。 */
 const SAMPLE_LIMIT = 10;
@@ -1703,10 +1717,20 @@ export function buildLoopOptions(input) {
       timeoutMs: params.timeoutMs,
       retry: { attempts: 2 },
     },
+    // 折叠摘要的两条死线：整步 300s、单发 60s（理由见 FOLD_SUMMARIZER_TIMEOUT_MS 的注释）。
+    folding: {
+      context: {
+        summarizerTimeoutMs: FOLD_SUMMARIZER_TIMEOUT_MS,
+        summarizerBudgetMs: FOLD_SUMMARIZER_BUDGET_MS,
+      },
+    },
     // 契约「#1.3 硬注意」/task 选项：判官/收尾的简报取显式 task，多轮宿主必须显式传。
     metadata: { task: params.task },
     // issue #261127-12：删名字形态后不再写 folding.context.strategy（名字串会被引擎 TypeError 拒）；
     // 引擎缺省即 fold-llm。`strategy` 参数面已删。
+    // 但 `folding.context` 这两个**时间**键必须显式给（见 FOLD_SUMMARIZER_TIMEOUT_MS 上方的事故账）：
+    // 引擎缺省 30s/30s 在长任务上必然超，而摘要器失败 0.35 起是终态错误 ⇒ 整条 run 死。
+    // 只写这两个键：`strategy` / `protectedMessage` 已退役，其余键本层不碰（引擎缺省即本站口径）。
     // #314 R1：只有调用方给了 `finalGuard` 才下发它的超时（默认关时 options 对象上**一个字节都不多**，
     // 这正是 C6「默认路径不回归」的硬约束）。`finalGuardTimeoutMs` 必须**显式给**：
     // 引擎默认 30_000 × 最多 3 次等待（1 + 2 次 revise）会撑爆宿主自己那根硬 abort（坑 ①）。

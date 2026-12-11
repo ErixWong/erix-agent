@@ -148,6 +148,9 @@ function legacyFlatOptions(input) {
         wrapup: false,
       },
       timing: { timeoutMs: params.timeoutMs, retry: { attempts: 2 } },
+      // 261204：折叠摘要的两条死线进了 `config.folding.context`（引擎缺省 30s/30s 在长任务上必超，
+      // 摘要器失败 0.35 起是终态错误）。golden 走**同一个规位**，等价断言照旧成立。
+      folding: { context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000 } },
       // #498 S3 A15: `cwd` is retired as a flat option too; its canonical home is `config.run.cwd`
       // (the expansion phase writes it back to `effectiveOptions.cwd`, so the equivalence claim is
       // unaffected). Merged into the **same** `config` tree.
@@ -339,7 +342,12 @@ test("S6-A2 默认路径一个字节都不多：没开 finalGuard / 没声明判
   });
   assert.equal(Object.hasOwn(options.config.run, "reflection"), false, "reflection 未指定时不下发（引擎缺省）");
   assert.equal(Object.hasOwn(options.config, "guard"), false, "finalGuard 未开时连 guard 组都没有");
-  assert.equal(Object.hasOwn(options.config, "folding"), false, "issue #261127-12：harness 永不写 folding 组");
+  // issue #261127-12 的「不写 strategy」仍成立；但 `folding.context` 的**两个时间键**从
+  // 261204 起**必须**下发（引擎缺省 30s/30s 在长任务上必超 ⇒ 摘要器失败是终态错误 ⇒ 整条 run 死）。
+  // 所以这里钉的是「只有那两个键」而不是「整个 folding 组不存在」。
+  assert.deepEqual(options.config.folding, {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000 },
+  }, "folding 组只许带摘要器的两条死线（strategy / protectedMessage 已退役，别再加回来）");
   assert.equal(Object.hasOwn(options.config.metadata, "modelMetadata"), false, "预算元数据不齐时一个字段都不给");
   assert.equal(Object.hasOwn(options, "capabilities"), false, "没有回调也没有判据 ⇒ 连 capabilities 容器都没有");
 });
