@@ -308,3 +308,62 @@ test("⑦早写只带 {reason}，最后一次补写才有三个键", async () =>
   assert.equal(last.details.kind, "timeout");
   assert.equal(last.details.budgetMs, 30_000);
 });
+
+// ⑧ 补写自己失败时的纪律：`fail()` 的第二次写盘必须**只吞错**。
+// 若照抄早写那条 `finalError = persistenceError`，一次 `failed` 会变成 `persistence_failed`
+// ——终局语义被改，而既有七格一格都抓不到（白名单已经保证 details 不可能让写盘失败，
+// 所以这里必须让 **store 自己抛**，而不是靠脏 details）。
+test("⑧补写失败只吞错：run 仍是 failed（不是 persistence_failed），盘上留下早写的 {reason}", async () => {
+  const store = createMemoryTranscriptStore();
+  const saves = recordSaves(store);
+  // 只让**补写**那一发抛错：判据是「这一份快照的 termination 上已经有 errorCode」
+  // ——早写与每轮落盘都没有它。按调用次数判会误伤第 1 轮的那次落盘（每轮都落一次）。
+  const realSave = store.saveRunState.bind(store);
+  let enrichmentAttempts = 0;
+  store.saveRunState = async (runId, snapshot) => {
+    if (snapshot?.deterministic?.termination?.errorCode !== undefined) {
+      enrichmentAttempts += 1;
+      throw new Error("disk full (injected)");
+    }
+    return realSave(runId, snapshot);
+  };
+  const provider = createFakeProvider([
+    { content: [{ type: "tool_use", id: "t1", name: "work", input: { path: "a.js" } }], stopReason: "tool_use" },
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+  ]);
+  let thrown;
+  try {
+    await runToolLoop({
+      provider,
+      capabilities: { ports: { strategy: {
+        shouldCompact: () => true,
+        compact: () => {
+          const error = new Error("fold summarizer timed out after 7000ms");
+          Object.assign(error, {
+            code: "summarizer_failed",
+            errorCode: "summarizer_timeout",
+            details: { kind: "timeout", budgetMs: 30_000 },
+          });
+          throw error;
+        },
+      } } },
+      config: {
+        input: { initialUserMessage: "start" },
+        run: { runId: "i1081-write-fails", completion: false },
+        folding: { context: { budgetTokens: 100_000, keepRounds: 5 } },
+      },
+      store,
+      executeTool: async () => "worked",
+    });
+  } catch (error) {
+    thrown = error;
+  }
+  assert.ok(thrown, "摘要器失败必须让 run 抛出");
+  assert.equal(thrown.code, "summarizer_failed", "补写失败不许把包装码改成 persistence_failed");
+  assert.equal(thrown.termination?.reason, "failed", `终局 reason 必须仍是 failed，实际 ${thrown.termination?.reason}`);
+  assert.equal(thrown.termination?.errorCode, "summarizer_failed");
+  assert.equal(enrichmentAttempts, 1, "补写必须真的试过一次（注入只打这一发）");
+  // 盘上只留下早写那一份（补写失败 = best-effort 丢失），且早写按纪律只有 reason。
+  const last = saves[saves.length - 1];
+  assert.deepEqual(Object.keys(last), ["reason"], `盘上应只有早写的 reason，实际 ${JSON.stringify(last)}`);
+});
