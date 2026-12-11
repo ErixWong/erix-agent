@@ -109,6 +109,7 @@ import {
   FINAL_GUARD_TERMINATION_REASONS,
   annotateTermination,
   createTerminationManager,
+  failureFactsForRunState,
   isFileWritesBlind,
   makeTermination,
   terminationDetailForError,
@@ -1688,6 +1689,21 @@ export async function runToolLoop(options) {
       withTerminationPayload(termination, loopPayload),
       loopPayload,
     );
+    // issue #1081：把引擎自有的失败事实补写进 run state（早写只有 {reason}，那时 errorCode 还不存在）。
+    // ⚠ 这次写盘的失败**只静默丢弃**（best-effort，权威仍是抛出的错误对象）：盘上缺一份 enrichment
+    // 不该让一个已经定性的失败再变一次身。也别照抄早写那条 `finalError = persistenceError`——
+    // 此处已在 `withErrorCode` 之后，改它对终局**不生效**（实测：变异后 8 格全绿），它只会让下一个
+    // 人以为补写参与终局分类；真把它挪到分类之前，那才会把 failed 变成 persistence_failed。
+    const failureFacts = failureFactsForRunState(termination, finalError);
+    if (failureFacts !== undefined && runLoopState.currentRunState?.deterministic) {
+      Object.assign(runLoopState.currentRunState.deterministic.termination, failureFacts);
+      runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState);
+      try {
+        await persist("saveRunState", runId, runLoopState.currentRunState);
+      } catch {
+        // 盘上的错误事实是 best-effort；权威仍是抛出的错误对象。
+      }
+    }
     // issue #165：抛错终局（aborted/failed/persistence_failed）同样留一条 run 级 outcome 记录——
     // 没终局的 run 在 per-model 账面上会被当成「没跑过」。
     emitRunOutcome({

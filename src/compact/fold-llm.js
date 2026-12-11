@@ -869,6 +869,9 @@ function summarizerFailure(error, facts = {}) {
   );
   Object.assign(failure, {
     errorCode: terminationErrorCodeForError(error),
+    // issue #1081 复审：`details` 的**归属**也要说清。落盘投影只认这个标记（白名单挡得住键名，
+    // 挡不住「宿主自己写了个同名键」）⇒ 只有引擎自己构造的 details 才会进 `state.json`。
+    detailsOwnedByEngine: true,
     details: {
       kind,
       ...(facts.droppedMessages > 0 ? { droppedMessages: facts.droppedMessages } : {}),

@@ -411,6 +411,8 @@ export function chunkFoldPayload(messages, limits = {}) {
       { retryable: false },
     );
     Object.assign(error, {
+      // issue #1081 复审：引擎自己构造的 details 打归属标记（落盘投影只认这个标记）。
+      detailsOwnedByEngine: true,
       details: {
         round: first.round,
         seq: first.seq,
@@ -550,6 +552,10 @@ function rollingTimeout(left, chunkIndex, calls, deadlineMs) {
     `滚动折叠超时：整折预算 ${deadlineMs}ms 已用尽（剩 ${left}ms，停在第 ${chunkIndex + 1} 块，已调 ${calls} 次）`,
     { retryable: false },
   );
-  Object.assign(error, { details: { chunkIndex, calls, deadlineMs, remainingMs: left } });
+  // issue #1081 复审：同上，引擎自造的 details 打归属标记。
+  Object.assign(error, {
+    detailsOwnedByEngine: true,
+    details: { chunkIndex, calls, deadlineMs, remainingMs: left },
+  });
   return error;
 }

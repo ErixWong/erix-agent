@@ -947,3 +947,73 @@ export function isFileWritesBlind(toolStats, fileWrites) {
     && Number.isFinite(execCalls)
     && execCalls > 0;
 }
+
+/**
+ * issue #1081：落盘用的**引擎自有**失败事实白名单。
+ *
+ * 只挑**引擎自己产出**的 `details` 键：宿主的 error 上带什么都不**不转发**
+ * （引擎不为它的形状背书）。逐键 + 值类型双重过滤（见 {@link failureFactsForRunState}），
+ * 全清单都是标量、天然有界（合计 < 300 B），因此不需要 `structuredClone` /
+ * `JSON.stringify` / 字节上限。
+ *
+ * @type {readonly string[]}
+ */
+export const DETAIL_KEYS_FOR_RUN_STATE = Object.freeze([
+  "kind", "droppedMessages", "droppedRounds", "attempts", "budgetExhausted",
+  "budgetMs", "spentMs", "timeoutMs", "perCallTimeoutMs", "instanceTimeoutMs",
+  "round", "seq", "tokens", "bytes", "transactionSize", "oversized",
+  "maxChunkBytes", "maxChunkTokens", "chunkIndex", "calls", "deadlineMs", "remainingMs",
+]);
+
+/**
+ * issue #1081：把终局错误的**引擎自有事实**抽成可落盘的一份对象，写进
+ * `<runId>.state.json` 的 `deterministic.termination`，让宿主事后归因不必扫日志文案。
+ *
+ * 口径（逐条钉，别扩）：
+ * 1. 只在 `termination.reason === "failed"` 且 `termination.errorCode` 是非空字符串时返回对象，
+ *    否则返回 `undefined`（调用方据此决定**不写**）——成功 / aborted / 没有根因码一律不产事实。
+ * 2. `errorCode`：`termination.errorCode` 原样（与抛出的 termination 同口径 = `error.code`）。
+ * 3. `rootErrorCode`：只在 `error.errorCode` 是**非空字符串**时才有这个键（`"unknown"` 是合法值，
+ *    照写；缺失就不写键，不写 `null` / `undefined` 顶替）。
+ * 4. `details`：仅当 `error.details` 是对象且非数组时构造；**逐键**只收 {@link DETAIL_KEYS_FOR_RUN_STATE}
+ *    里的键，且值必须是 `Number.isFinite` 的 number / string / boolean 三者之一，其余
+ *    （`Map` / `bigint` / 函数 / 对象 / 数组）跳过该键；过滤后**没有任何键就不加 `details`**。
+ * 5. 不做 `structuredClone`、不 `JSON.stringify`、不设字节上限——白名单保证天然有界。
+ *
+ * @param {{ reason?: unknown, errorCode?: unknown } | null | undefined} termination 抛出的 termination
+ * @param {any} error 终局错误（读它的 `errorCode` / `details`，均为引擎自有的 additive 字段）
+ * @returns {{ errorCode: string, rootErrorCode?: string, details?: Record<string, string | number | boolean> } | undefined}
+ *   可落盘的失败事实；不该写盘时为 `undefined`。
+ */
+export function failureFactsForRunState(termination, error) {
+  if (!termination || termination.reason !== "failed") return undefined;
+  const errorCode = termination.errorCode;
+  if (typeof errorCode !== "string" || errorCode === "") return undefined;
+  /** @type {{ errorCode: string, rootErrorCode?: string, details?: Record<string, string | number | boolean> }} */
+  const facts = { errorCode };
+  const rootErrorCode = error?.errorCode;
+  if (typeof rootErrorCode === "string" && rootErrorCode !== "") {
+    facts.rootErrorCode = rootErrorCode;
+  }
+  // issue #1081 复审：白名单挡得住**键名**，挡不住「宿主自己写了个同名键」——所以还要看**归属**：
+  // 只有引擎自己构造的 details 才带这个标记（`summarizerFailure` / `rolling-fold` 的两处）。
+  // 宿主自造的 details 即使键名撞白名单也一律不落盘（引擎不为它的形状与真伪背书）。
+  const sourceDetails = error?.detailsOwnedByEngine === true ? error.details : undefined;
+  if (sourceDetails && typeof sourceDetails === "object" && !Array.isArray(sourceDetails)) {
+    /** @type {Record<string, string | number | boolean>} */
+    const details = {};
+    let hasAny = false;
+    for (const key of DETAIL_KEYS_FOR_RUN_STATE) {
+      const value = /** @type {any} */ (sourceDetails)[key];
+      if (typeof value === "boolean" || typeof value === "string") {
+        details[key] = value;
+        hasAny = true;
+      } else if (typeof value === "number" && Number.isFinite(value)) {
+        details[key] = value;
+        hasAny = true;
+      }
+    }
+    if (hasAny) facts.details = details;
+  }
+  return facts;
+}

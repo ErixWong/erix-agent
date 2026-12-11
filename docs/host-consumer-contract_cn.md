@@ -2354,11 +2354,25 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
 - **内存面上的错误对象与盘上的 run state 是两个面，不许混（issue #1081）。** 因为载体保留了抛出错误
   自己的属性描述符，**宿主自带**策略挂在自己错误上的 `details` 也会跟着出现在抛出的终局错误上：引擎既不
   改写它，也不为它的形状背书——它完全可能装 JSON 装不下的东西（`Map` / `bigint` / 函数 / 循环引用）。
-  这是**内存面**。**盘面**窄得多：`<runId>.state.json` 的 `deterministic.termination` 今天只带 `reason`
-  （#1081 请求的那份 enrichment——只含引擎自有白名单键的错误事实——尚未实现），**内存面的 `details`
-  一个字节都不投到盘上**。宿主需要宿主自造的 `details` 活到进程退出之后，得自己记抛出的那个错误；
-  run state 不是那本账。同理，一次失败若被杀在两次状态写盘之间，`termination.errorCode` 会缺席——
-  缺席的意思是「这次写盘没赶上」，**从来不是**「这次失败没有根因」。
+  这是**内存面**，而**宿主自造的 `details` 一个字节都不投到盘上**——引擎只把**自己**的事实投下去。
+  **盘面**（#1081，已实现）：失败终局会以一次 best-effort 的**补写**，往 `<runId>.state.json` 的
+  `deterministic.termination` 加三个键，每个键**只在有那个事实时**才出现（绝不写 `null` / `false` 顶替）：
+  `errorCode` = `error.code`，与抛出的 `termination.errorCode` 同口径（0.36.0 那段措辞不变）；
+  `rootErrorCode` = `error.errorCode`，**只在它是非空字符串时**才出现（`"unknown"` 是合法值），根因没带码就没有这个键；
+  `details` **只含引擎自有的白名单键**——`kind` / `droppedMessages` / `droppedRounds` / `attempts` /
+  `budgetExhausted` / `budgetMs` / `spentMs` / `timeoutMs` / `perCallTimeoutMs` / `instanceTimeoutMs` /
+  `round` / `seq` / `tokens` / `bytes` / `transactionSize` / `oversized` / `maxChunkBytes` /
+  `maxChunkTokens` / `chunkIndex` / `calls` / `deadlineMs` / `remainingMs`——每个值必须是有限
+  number / string / boolean，其余（`Map` / `bigint` / 函数 / 对象 / 数组）逐键跳过，过滤后一个不剩就没有
+  `details` 这个键。宿主的 `details` **不转发**——引擎不为它的形状与真伪背书，而光靠白名单挡不住：
+  投影还要求这个错误是**引擎自己构造**的（`detailsOwnedByEngine`），所以宿主的错误即使恰好带了白名单
+  键名（`kind` / `budgetMs` …），一个字节也不会落盘。三条纪律：这三个键**只在
+  `termination.reason === "failed"` 时**出现（成功与 `aborted` 仍只有 `{reason}`）；enrichment 是
+  **best-effort**（补写失败只静默丢弃，绝不改终局——一次 `failed` 不会因此变成 `persistence_failed`）；
+  状态可能是**中间态**——被杀在早写（只带 `{reason}`）与补写之间的 run，`termination.errorCode` **缺席**，
+  缺席的意思是「这次写盘没赶上」，**从来不是**「这次失败没有根因」。宿主需要宿主自造的 `details` 活到
+  进程退出之后，仍得自己记抛出的那个错误；run state 不是那本账。resume 之后新快照会**从头重建**
+  `termination` 为 `{reason}`（`createDeterministicRunState`），于是上一轮的 enrichment 绝不串进新 run 的盘上形状。
 - **一个事务超过分块上界是终局 `fold_chunk_oversized`（issue #261201-02）。** 分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条含 `tool_use` 的消息 + 紧随其后、携带其配对 `tool_result`（按 `tool_use_id` 配对）的那些消息，于是 `tool_use` 永远不会与它的结果被切开；其余消息各自成一个单消息事务。当**单个事务（含单条超大消息）本身就超过分块上界**时，本切片**不**切它的内部：直接抛 `KitError("fold_chunk_oversized", …, { retryable: false })`，`error.details` 带 `round` / `seq` / `tokens`（外加 `bytes`、实际生效的 `maxChunkBytes` / `maxChunkTokens`，以及 `transactionSize`——那个越界事务含多少条消息）。run 以 `termination.reason === "failed"`、`termination.errorCode === "fold_chunk_oversized"` 收尾（引擎**不**把它裹成 `summarizer_failed`：摘要器一次都没调过，裹上会谎报「摘要器挂了」）。这是**故意**的失败，不是降级：悄悄丢掉那个超界事务会让摘要看起来完整但内容残缺——正是分块滚动折叠要治的那个「静默丢消息」。与超窗那条路一样，失败那一折什么都不应用（没有 `foldedFacts`、没有 `compactionStats` 那一条、没有 `type: "compaction"` 事件、不推水位线）。
   分块滚动折叠按**事务边界**切待折 payload：一个事务 = 一条携带 `tool_use` 的消息 + 紧随其后、
   携带其配对 `tool_result` 的那些消息（按 `tool_use_id` 配对），因此 `tool_use` 永远不会和它的
