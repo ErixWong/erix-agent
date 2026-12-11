@@ -1645,6 +1645,12 @@ await provider.chat({ messages });
   422 一律报 `unknown`。任何状态码的 `retryable` 都没动——这四个原本就不可重试、
   现在仍不可重试——`KitError` 既没加字段也没删字段，上表既有的每一行原样未动，
   因此重试路径依旧只重发 `retryable === true` 那一组（见下文「重试预算（issue #183）」）。
+- **`KitError` 的 options 对象只吃五个键：`retryable` / `status` / `phase` / `elapsedMs` /
+  `cause`。** 其余键——尤其是 `details`——会被构造函数**静默丢掉**（`src/providers/errors.js`），
+  于是传进去的 `details` 永远到不了 `error.details`（issue #1081 复审：引擎自己就有一处这样的
+  死参数，已删）。要挂额外事实请用赋值（`error.details = {…}`）或 `Object.assign(error, {…})`，
+  引擎内所有生产者（`summarizer_failed`、`fold_chunk_oversized`）都是这么做的。另外无论怎么挂，
+  **宿主自造的 `details` 都不会被投影进 `<runId>.state.json`**——见上方「内存面与盘面」那条。
 - **`"unknown"` 没有变成死值。** 表里没写到的状态码——402、405、410、413、415、
   418、499、600，或压根没有 status——继续落 `unknown`，所以宿主的 `unknown` 分支
   依然存在，只是不再兜住那四个状态码。按 `code === "unknown"`（或

@@ -2030,6 +2030,14 @@ Two facts are the whole contract here:
   field and lost none, and every pre-existing row above is untouched, so the
   retry path still repeats exactly the `retryable === true` set (see
   "Retry budget (issue #183)").
+- **`KitError`'s options object accepts exactly five keys: `retryable`, `status`, `phase`,
+  `elapsedMs`, `cause`.** Anything else — `details` in particular — is **silently dropped** by the
+  constructor (`src/providers/errors.js`), so a `details` handed in there never reaches
+  `error.details` (issue #1081 review: the engine itself had one such dead call, now removed).
+  Attach extra facts by assignment (`error.details = {…}`) or `Object.assign(error, {…})`, which is
+  what every in-tree producer does (`summarizer_failed`, `fold_chunk_oversized`). Note that a
+  **host**-authored `details` is never projected onto `<runId>.state.json` regardless — see the
+  in-memory-vs-disk rule above.
 - **`"unknown"` is not a dead value.** It stays the fallback for every status the
   table does not name — 402, 405, 410, 413, 415, 418, 499, 600, or a missing
   status — so a host's `unknown` branch still exists; it just no longer catches
