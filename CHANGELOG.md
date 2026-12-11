@@ -3,7 +3,22 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-11
+
 ### Added
+- **`projectCancelledRows` is exported from the package root (issue #1073).** The retraction contract
+  (clause 5) requires a host that reads raw rows through `loadRawRows()` to project the cancellation
+  markers itself; until now the package only handed out `CANCEL_ROW_KIND`, so a host could recognise a
+  marker row but not project it away. The exported function consumes the **effective** `kind: "cancel"`
+  markers (those whose `targetKey` is a non-empty string), sets `cancelled: true` on the rows they name,
+  and returns the input **by the same reference** when no effective marker exists. It is **not** a
+  substitute for `load()`: `load()` also folds message rows into logical messages. Additive only — the
+  implementation already existed and is unchanged.
+- **包根导出 `projectCancelledRows`（issue #1073）。** 撤回契约第 5 条要求读原始行（`loadRawRows()`）的宿主
+  自己投影取消标记；此前包只给 `CANCEL_ROW_KIND`，宿主认得出标记行却投影不出该滤掉的行。这个导出吃掉
+  **有效**的 `kind: "cancel"` 标记（`targetKey` 为非空字符串的那些），给被点名的行加 `cancelled: true`，
+  且**没有任何有效标记时返回入参同一引用**。它**不是** `load()` 的替代品（`load()` 还多一层消息折叠）。
+  纯加法：实现早已存在，本次只是转出。
 - **A failed terminal now writes the engine's own failure facts into the run state (issue #1081,**
   task feat-261211-01). Alongside the `{reason}`-only early write, `fail()` makes a second best-effort
   write that adds `errorCode` / `rootErrorCode` / `details` to `deterministic.termination` in
@@ -23,6 +38,20 @@
   白名单键**——宿主的 `details` 从不转发、非白名单 / 非标量的值逐键丢掉。纯加法：只在 `reason === "failed"`
   时出现、没有那个事实就没有那个键（绝不写 `null` / `false` 顶替），补写失败只静默丢弃 ⇒ 一次 `failed`
   不会变成 `persistence_failed`。
+
+### Changed
+- **`KitError`'s options object is documented as accepting exactly five keys (issue #1081 review).**
+  `retryable` / `status` / `phase` / `elapsedMs` / `cause` are read; anything else — `details` in
+  particular — was always **silently dropped** by the constructor, so a `details` handed in there never
+  reached `error.details`. The one in-tree call that relied on it (the `invalid_keep_ratio` argument) is
+  removed, and the contract now states the rule and the supported way to attach extra facts
+  (`error.details = {…}` / `Object.assign`). No public API change: the constructor's behaviour is
+  unchanged, only the documentation and one dead argument.
+- **`KitError` 的 options 只吃五个键，已写进契约（issue #1081 复审）。** 构造函数读
+  `retryable` / `status` / `phase` / `elapsedMs` / `cause`；其余键——尤其是 `details`——一直是**静默丢掉**的，
+  传进去的 `details` 永远到不了 `error.details`。引擎里唯一这么传的那处（`invalid_keep_ratio` 的参数）已删，
+  契约写明这条规则与受支持的挂法（`error.details = {…}` / `Object.assign`）。公共 API 无变化：
+  构造函数行为未动，只改了文档与一处死参数。
 
 ## [0.36.0] - 2026-12-04
 
