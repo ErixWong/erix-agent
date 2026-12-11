@@ -257,10 +257,7 @@ function validateKeepRatio(keepRatio) {
     throw new KitError(
       "invalid_keep_ratio",
       `keepRatio must be a finite number in (0, 1] (got ${JSON.stringify(keepRatio)})`,
-      // ⚠ `KitError` 的构造函数只吃 retryable / status / phase / elapsedMs / cause——
-      // `details` 传进去会被**静默丢掉**（实测 `new KitError(c,m,{details:{x:1}}).details === undefined`）。
-      // 所以这里从来没有 `details` 可落盘（issue #1081 复审发现，属既有的 KitError 口径，
-      // 本单不修；落盘白名单里因此也不收 `keepRatio`）。
+      { retryable: false, details: { keepRatio } },
     );
   }
   return keepRatio;
