@@ -1,5 +1,6 @@
 <!-- doc-version: 0.29.0 -->
 # Host upgrade guide: 0.29.0
+> Chinese version: [host-upgrade-guide-0.29.0_cn.md](host-upgrade-guide-0.29.0_cn.md).
 
 **Release: 0.29.0 (2026-10-31).** This is the release where the library learns to **bookkeep** a child
 run without ever starting one. Nothing on `runToolLoop`'s input surface moves: no option is retired,

@@ -1,3 +1,4 @@
+> 英文版：[host-consumer-contract.md](host-consumer-contract.md)。
 
 
 ## 折叠后的历史块形状（issue #1027，refactor-261201-07）

@@ -1,5 +1,6 @@
 <!-- doc-version: 0.32.0 -->
 # Host upgrade guide: 0.32.0
+> Chinese version: [host-upgrade-guide-0.32.0_cn.md](host-upgrade-guide-0.32.0_cn.md).
 
 > Scope: everything parked under `## [Unreleased]` in `CHANGELOG.md` at the time of writing.
 > Every claim below was re-opened in the tree at `origin/main` (f3e935a6) rather than copied from the

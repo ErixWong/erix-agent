@@ -1276,6 +1276,7 @@ library-level controls
 - [docs/decisions/](https://github.com/ErixWong/erix-agent/tree/main/docs/decisions) - design decisions, including
   configuration, storage, compaction, reflection, tools, skills, safety,
   judge direction, engine/model/host boundaries, and guard policy
+  （ADR 001–013 and 021 ship as EN/CN pairs; 014–020 and 022–023 are Chinese only）
 - [docs/testing.md](https://github.com/ErixWong/erix-agent/blob/main/docs/testing.md) - test strategy and behavior metrics
 - [docs/host-upgrade-guide-0.6.0.md](docs/host-upgrade-guide-0.6.0.md) - 0.6.0
   breaking-window migration steps
@@ -1348,6 +1349,7 @@ whoever reads them:
   (`examples/pi-extension/README.md`). That is the anchor face: a renamed file, a
   moved symbol or a reference that no longer resolves is a bug, and nothing reports
   it for you.
+  The `erix_run` README is Chinese only today.
 - **Snapshot archives — true at the date in their own header.** `docs/v0.0-contracts*.md` /
   `docs/v0.1-contracts*.md` / `docs/v0.2-contracts*.md`, `docs/design/`, `docs/research/`, `docs/harness-comparison/`
   (31 files today; 22 of them open with a `> 快照档案（<date>）` line, and the six `v0.x-contracts*` files carry

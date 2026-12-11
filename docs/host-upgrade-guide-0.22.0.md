@@ -1,5 +1,6 @@
 <!-- doc-version: 0.22.0 -->
 # Host upgrade guide: 0.22.0
+> Chinese version: [host-upgrade-guide-0.22.0_cn.md](host-upgrade-guide-0.22.0_cn.md).
 
 **Read this first: 0.21.0 was never published.** The registry's newest release is `0.20.0`, so
 this guide covers **0.20.0 → 0.22.0** in one hop. Everything 0.21.0 contained ships in this

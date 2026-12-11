@@ -1,5 +1,6 @@
 <!-- doc-version: 0.30.0 -->
 # Host upgrade guide: 0.30.0
+> Chinese version: [host-upgrade-guide-0.30.0_cn.md](host-upgrade-guide-0.30.0_cn.md).
 
 **Release: 0.30.0.** 0.30.0 is the
 breaking bundle the library has been pointing at since the deprecation registry landed: **16 exported

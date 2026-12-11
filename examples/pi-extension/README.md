@@ -1,4 +1,5 @@
 # erix_run — pi extension（pi 调度 erix 修代码）
+> 语言：中文（本文件只有中文版，没有英文对照）。
 
 把 **erix-agent 的 `runToolLoop` 内嵌成 pi 的原生工具**：pi（人机协同侧）把一个自包含的编码
 子任务交给 erix（无人值守 headless 运行时），erix 在指定目录里跑完整的多轮工具循环（读写文件、

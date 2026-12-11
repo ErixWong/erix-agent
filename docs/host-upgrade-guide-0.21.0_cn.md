@@ -1,5 +1,6 @@
 <!-- doc-version: 0.21.0 -->
 # 宿主升级指南：0.21.0
+> 英文版：[host-upgrade-guide-0.21.0.md](host-upgrade-guide-0.21.0.md)。
 
 这本指南覆盖 0.21.0 里宿主**能看见**的变更，逐条点名：reflection 决策解析的缺陷修复
 （issue #305）、新的公共入口 `parseModelJson`（issue #307）、user 轮请求形态守卫（issue #292）、

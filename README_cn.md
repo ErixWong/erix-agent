@@ -659,6 +659,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
 - [docs/requirements_cn.md](https://github.com/ErixWong/erix-agent/blob/main/docs/requirements_cn.md) - 需求与阶段
 - [docs/architecture_cn.md](https://github.com/ErixWong/erix-agent/blob/main/docs/architecture_cn.md) - API 契约与数据流
 - [docs/decisions/](https://github.com/ErixWong/erix-agent/tree/main/docs/decisions) - 设计决策，包括配置、存储、压缩、reflection、工具、skill、安全、judge 方向、引擎/模型/宿主边界和 guard policy
+  （ADR 001–013 与 021 中英成对；014–020 与 022–023 仅中文）
 - [docs/testing_cn.md](https://github.com/ErixWong/erix-agent/blob/main/docs/testing_cn.md) - 测试策略与行为指标
 - [docs/host-consumer-contract_cn.md](docs/host-consumer-contract_cn.md) - 关于核验、note-first 取回、provenance 和重跑的宿主消费者契约；内含终止裁决决策表（逐 reason 的触发机制、优先级位置、宿主开关、推荐动作）与模型元数据 / 预算推导字段契约及多模型槽位装配示例
 - [docs/host-upgrade-guide-0.6.0.md](docs/host-upgrade-guide-0.6.0.md) - 0.6.0 破坏窗口迁移步骤（英文）
@@ -695,6 +696,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
   中英需求对照（`docs/requirements.md` / `docs/requirements_cn.md`）、`erix_run` 的 README
   （`examples/pi-extension/README.md`）。这就是锚点面：文件改名、符号搬走、引用解析不到，都是 bug，
   而且没有任何东西会替你报红。
+  其中 `erix_run` 的 README 目前只有中文版。
 - **快照档案——「首部写的那一日为真」。** `docs/v0.0-contracts*.md` / `docs/v0.1-contracts*.md` /
   `docs/v0.2-contracts*.md`、`docs/design/`、`docs/research/`、`docs/harness-comparison/`（现有 31 份；其中 22 份
   首部有一行 `> 快照档案（<日期>）`，六份 `v0.x-contracts*` 用的是英文的 *frozen for vX.Y* 注记）：里面的路径、数字与

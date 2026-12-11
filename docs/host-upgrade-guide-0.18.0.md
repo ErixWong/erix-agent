@@ -1,5 +1,6 @@
 <!-- doc-version: 0.18.0 -->
 # Host upgrade guide: 0.18.0
+> Chinese version: [host-upgrade-guide-0.18.0_cn.md](host-upgrade-guide-0.18.0_cn.md).
 
 0.18.0 removes nothing: no signature changed, no tool disappeared, no store format
 moved. It is **not** a no-op upgrade for every host though. Three host habits break:

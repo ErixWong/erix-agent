@@ -1,5 +1,6 @@
 <!-- doc-version: 0.32.0 -->
 # 宿主升级指南：0.32.0
+> 英文版：[host-upgrade-guide-0.32.0.md](host-upgrade-guide-0.32.0.md)。
 
 > 范围：写本文件时 `CHANGELOG.md` 里 `## [Unreleased]` 之下的全部内容。
 > 下面每一条都在 `origin/main`（f3e935a6）那棵树上**重新打开过源码**，不是照抄 changelog 的措辞。

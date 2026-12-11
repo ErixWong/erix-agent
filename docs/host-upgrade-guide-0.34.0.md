@@ -1,5 +1,6 @@
 <!-- doc-version: 0.34.0 -->
 # Host upgrade guide: 0.34.0
+> Chinese version: [host-upgrade-guide-0.34.0_cn.md](host-upgrade-guide-0.34.0_cn.md).
 
 > Scope: the 0.34.0 version cut. **Nothing is removed, renamed or re-defaulted in this release** — what it
 > adds is *observability*: three facts that used to be invisible (a final text that is really a textualized

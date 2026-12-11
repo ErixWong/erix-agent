@@ -1,5 +1,6 @@
 <!-- doc-version: 0.35.0 -->
 # Host upgrade guide: 0.35.0
+> Chinese version: [host-upgrade-guide-0.35.0_cn.md](host-upgrade-guide-0.35.0_cn.md).
 
 > Scope: the 0.35.0 version cut. **This is a breaking release of the public surface, not of the
 > engine.** Eight names are no longer exported from the package root (`.`); the modules they lived

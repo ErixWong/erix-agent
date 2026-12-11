@@ -1,5 +1,6 @@
 <!-- doc-version: 0.25.0 -->
 # Host upgrade guide: 0.25.0
+> Chinese version: [host-upgrade-guide-0.25.0_cn.md](host-upgrade-guide-0.25.0_cn.md).
 
 **This is the "a fold stops re-billing you for bytes the ledger already has" release.** 0.24.0 changed what
 the engine *tells* you about its own work; 0.25.0 changes what a fold **costs you on disk**. Before this

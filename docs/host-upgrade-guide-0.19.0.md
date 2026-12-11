@@ -1,5 +1,6 @@
 <!-- doc-version: 0.19.0 -->
 # Host upgrade guide: 0.19.0
+> Chinese version: [host-upgrade-guide-0.19.0_cn.md](host-upgrade-guide-0.19.0_cn.md).
 
 0.19.0 removes nothing: no symbol disappeared, no signature changed, no stored format
 moved. It is **not** a no-op upgrade though. Three things a host can observe changed:

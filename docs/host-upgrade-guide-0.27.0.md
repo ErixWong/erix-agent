@@ -1,5 +1,6 @@
 <!-- doc-version: 0.27.0 -->
 # Host upgrade guide: 0.27.0
+> Chinese version: [host-upgrade-guide-0.27.0_cn.md](host-upgrade-guide-0.27.0_cn.md).
 
 **This is the "the fold summarizer finally gets a deadline, a budget and a size limit" release.** 0.26.0 made a
 fold say what it removed; 0.27.0 makes the LLM call behind that sentence **bounded** — in time, in input size,

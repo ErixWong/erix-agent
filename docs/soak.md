@@ -1,4 +1,5 @@
 # soak 长跑观察脚本（`scripts/soak.mjs`）
+> 语言：中文（本文件只有中文版，没有英文对照）。
 
 issue #257 的 T6（返工轮判据：#290 审阅结论 → T6-fix 工单，任务档案只在本机 `docs/tasks/` 下，不入库）。把「长轮回放 + 多次强制压缩 + **TTL 折叠** +
 中途 abort + `resumeRunSnapshot` 续跑 + 落盘一致性」压进**同一个 store**里跑，专门覆盖单测 /

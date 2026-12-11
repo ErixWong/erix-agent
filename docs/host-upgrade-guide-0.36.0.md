@@ -1,5 +1,6 @@
 <!-- doc-version: 0.36.0 -->
 # Host upgrade guide: 0.36.0
+> Chinese version: [host-upgrade-guide-0.36.0_cn.md](host-upgrade-guide-0.36.0_cn.md).
 
 > Scope: the 0.36.0 version cut. **Nothing is removed, renamed or re-defaulted in this release.** What it adds
 > is the arithmetic behind a summarizer timeout: the engine already computed those numbers, but only a
