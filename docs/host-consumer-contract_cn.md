@@ -469,6 +469,15 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   write it at the top level: tools: …)
   ```
 
+  **形状（issue #1091，M1）：数组，或一个取值函数 `() => ToolSchema[]`。** `tools: [{ name, description,
+  inputSchema, replay? }]` 是数组形态；`tools: () => [...]` 是函数形态，它在**每轮开始时解析一次**——
+  位置在本轮折叠判据与请求**之前**，所以宿主可以在 run 中途换掉本轮声明集（deferred 工具那条流程：
+  第 N 轮 `tool_search` 装载，第 N+1 轮的请求才带上它；同一轮内的多个 `tool_use` 仍对着同一份声明
+  发出，这是请求形状的结构性限制，不是漏洞）。某一轮解析出哪一份，那一轮的数就从哪一份算：
+  工具定义 token 估算、派生 `budgetTokens`、窗口硬上限校验都是**每轮**重算（函数返回非数组当场拒：
+  `TypeError: tools() must return an array of tool definitions`）。数组形态保住今天每一个可观察面：
+  只解析一次、同一个集、同一批数。
+
   引擎读侧一字未改：它读的仍是 `effectiveOptions.tools`，而扁平写法就是宿主该写的那一种。
   `config.input.tools` 对**所有**形状都不再存在——纯数据、数组、标量、`undefined` 一律拒（G5）——
   所以这是**闭门**，不是收窄。

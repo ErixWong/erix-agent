@@ -604,7 +604,7 @@ function mergeFoldedRoundRanges(first, second) {
  * @param {{
  *   assemblyPort?: import("../assembly.js").AssemblyPort,
  *   provider?: {chat?: (request: object) => Promise<object>, chatStream?: (request: object) => Promise<object>},
- *   tools?: object[],
+ *   tools?: object[] | (() => object[]),
  *   executeTool?: (options:{id:string, name:string, input:object, context:object, signal:AbortSignal})
  *     => Promise<string|{content:any, metadata?:object, success?:boolean}|Error>,
  *   finalGuard?:(payload:{finalText:string,messages:object[],round:number,rounds:number,signal:AbortSignal,termination:object}) => Promise<{action:"accept"}|{action:"skip",reason:string}|{action:"revise",message:string}>,
@@ -1003,15 +1003,34 @@ export async function runToolLoop(options) {
         ? {}
         : { minBytes: partialPersistence.minBytes }),
     };
-  if (Array.isArray(tools)) {
-    for (const [index, tool] of tools.entries()) {
+  // issue #1091（M1）：`tools` 允许**数组**，也允许 **`() => ToolSchema[]`**。函数形态在**每一轮开始时**
+  // （折叠决策与请求之前）重新解析一次 ⇒ 「本轮声明集」可以在 run 中途被宿主换掉（装载 deferred
+  // 工具的通路就是它）。数组形态逐字走今天的路径：解析一次、校验一次、值就是宿主给的那个数组。
+  const toolsResolver = typeof tools === "function" ? tools : undefined;
+  const validateToolReplayDeclarations = (surface) => {
+    for (const [index, tool] of surface.entries()) {
       if (tool?.replay !== undefined
         && tool.replay !== "safe"
         && tool.replay !== "unsafe") {
         throw new TypeError(`tools[${index}].replay must be "safe" or "unsafe"`);
       }
     }
-  }
+  };
+  const resolveToolSurface = () => {
+    if (toolsResolver === undefined) {
+      const surface = Array.isArray(tools) ? tools : [];
+      validateToolReplayDeclarations(surface);
+      return surface;
+    }
+    const surface = toolsResolver();
+    if (!Array.isArray(surface)) {
+      throw new TypeError("tools() must return an array of tool definitions");
+    }
+    validateToolReplayDeclarations(surface);
+    return surface;
+  };
+  // **本轮声明集**（run 内可变；数组形态下它恒等于宿主给的那个数组）。
+  let declaredTools = resolveToolSurface();
 
   const persistenceMode = persistence ?? (store === undefined ? "none" : "required");
   if (persistenceMode !== "none" && persistenceMode !== "required") {
@@ -1060,21 +1079,23 @@ export async function runToolLoop(options) {
       );
     }
   }
-  const hasReplayDeclarations = Array.isArray(tools) && tools.some((tool) => (
+  // `replay` 是引擎侧元数据，不出网：出网的定义里剥掉它（形状与今天逐字一致）。随 `declaredTools`
+  // 每轮重算（issue #1091 M1），所以收成一个函数而不是一个 run 作用域的常量。
+  const stripReplayDeclarations = (surface) => (surface.some((tool) => (
     tool && typeof tool === "object" && Object.hasOwn(tool, "replay")
-  ));
-  const providerTools = hasReplayDeclarations
-    ? tools.map((tool) => {
+  ))
+    ? surface.map((tool) => {
       if (!tool || typeof tool !== "object" || !Object.hasOwn(tool, "replay")) return tool;
       const { replay: _replay, ...providerTool } = tool;
       return providerTool;
     })
-    : tools;
+    : surface);
+  let providerTools = stripReplayDeclarations(declaredTools);
 
   // issue #741：本 run 工具面上的笔记工具名。引擎**不写笔记**（机制级缺口不在本切片），但它从今天
   // 起也不能断言笔记存在 —— 这个清单只用来决定模型可见措辞（TTL 占位符 / 折叠替代物广告语），
   // 不参与任何机制判定。空数组 = 宿主没装配 ⇒ 提示里不出现任何 `note_*` 指引。
-  const noteToolSurface = noteToolNamesOnSurface(tools);
+  const noteToolSurface = noteToolNamesOnSurface(declaredTools);
 
   const retryOptions = retry && typeof retry === "object" ? retry : null;
   const retryAttempts = retryOptions === null
@@ -1741,10 +1762,13 @@ export async function runToolLoop(options) {
   const budgetMetadataComplete = metadata?.contextWindowTokens !== undefined
     && metadata?.maxOutputTokens !== undefined;
   // issue #892：工具定义从来没被算进 token 估算——每个请求都带 `payload.tools`，而预算
-  // 与折叠判据只数 `messages` ⇒ 派生预算乐观（工具越多越乐观）。这里**一个 run 只算一次**
-  // （工具面在一轮内不变），同一个数喂给 `computeBudget`（派生预算）。默认无工具 ⇒ `0`
-  // ⇒ 下游逐字不变。折叠判据读的就是这个被扣后的 `budgetTokens`（同一口径，不重复加）。
-  const toolDefinitionTokens = estimateToolDefinitionTokens(tools);
+  // 与折叠判据只数 `messages` ⇒ 派生预算乐观（工具越多越乐观）。同一个数喂给 `computeBudget`
+  // （派生预算）。默认无工具 ⇒ `0` ⇒ 下游逐字不变。折叠判据读的就是这个被扣后的 `budgetTokens`
+  // （同一口径，不重复加）。
+  // issue #1091（M1）：**「一个 run 只算一次」改成「每一轮算一次」**——工具面现在在 run 内可变
+  // （`tools` 的函数形态 / 装载 deferred 工具），装载后声明集变大而预算还是启动时那个旧值 ⇒ 压缩
+  // 不够、超窗恢复判错。每轮的重算点在 `refreshToolSurfaceForRound`（轮圈顶、`compactBeforeRound` 前）。
+  let toolDefinitionTokens = estimateToolDefinitionTokens(declaredTools);
   // issue #682：引擎侧叶子 `config.metadata.modelMetadata.budgetTokens`（显式预算）优先于
   // `computeBudget` 派生。裁决点只有一个（`resolveBudgetTokens`（`src/loop/budget.js`）），
   // 于是「显式值 / 派生 / 关闭」不会再在两处各答一次（#682 的原始缺陷形状）。
@@ -1768,19 +1792,22 @@ export async function runToolLoop(options) {
   // 后者在元数据不齐时**永远拿不到工具项扣减**，折叠判据于是又变回乐观口径。
   // 两条来路都不许各自减一次（`resolveBudgetTokens` 自己从不扣），所以这里按来源**恰好扣一次**。
   const resolvedBudgetTokens = resolvedBudget.budgetTokens;
-  const derivedBudgetTokens = resolvedBudget.source === "derived"
-    ? (budgetMetadataComplete
-      ? computeBudget({
-        contextWindowTokens: metadata.contextWindowTokens,
-        maxOutputTokens: metadata.maxOutputTokens,
-        toolDefinitionTokens,
-      })
-      // 元数据不齐、但宿主已给出「派生」值：公式不在本层（拿不到窗口），只做这一次扣减；
-      // 扣成非正数由下面的 `validateBudget` 以 `invalid_budget` 拒掉（与 `computeBudget` 内部同口径）。
-      : (typeof resolvedBudgetTokens === "number"
-        ? resolvedBudgetTokens - toolDefinitionTokens
-        : resolvedBudgetTokens))
-    : resolvedBudgetTokens;
+  // issue #1091（M1）：派生预算收成一个**按工具项重算**的函数（参数 = 当轮的 `toolDefinitionTokens`）：
+  // 工具面变了就要重算，不能再拿启动时那份。公式本身（`computeBudget` / 只扣一次）逐字不变。
+  const derivedBudgetTokensFor = (toolDefinitionTokensValue) => (
+    resolvedBudget.source === "derived"
+      ? (budgetMetadataComplete
+        ? computeBudget({
+          contextWindowTokens: metadata.contextWindowTokens,
+          maxOutputTokens: metadata.maxOutputTokens,
+          toolDefinitionTokens: toolDefinitionTokensValue,
+        })
+        // 元数据不齐、但宿主已给出「派生」值：公式不在本层（拿不到窗口），只做这一次扣减；
+        // 扣成非正数由下面的 `validateBudget` 以 `invalid_budget` 拒掉（与 `computeBudget` 内部同口径）。
+        : (typeof resolvedBudgetTokens === "number"
+          ? resolvedBudgetTokens - toolDefinitionTokensValue
+          : resolvedBudgetTokens))
+      : resolvedBudgetTokens);
   // 261128-21（#996 用户裁决）：**谁给参数谁负责**。宿主声明了 `budgetTokens` 就必须自己保证
   // 它能装下——装不下的声明是**永远失败**的配置（模型窗口是硬上限），引擎不替它夹小
   // （夹小 = 宿主永远看不到自己的错），而是在启动期直接拒掉。
@@ -1793,22 +1820,30 @@ export async function runToolLoop(options) {
   // 而请求里还带 `payload.tools`（#892：工具定义从来没算进估算）与 `maxOutputTokens` 的生成位。
   // 元数据不全或不是安全整数 ⇒ 判不了 ⇒ **不校验**，照旧跑；此时宿主给的数就是唯一依据，
   // 超了由上游 400 兜，失败照样回到宿主。
-  const budgetTokens = /** @type {any} */ (derivedBudgetTokens);
+  let budgetTokens = /** @type {any} */ (derivedBudgetTokensFor(toolDefinitionTokens));
   if (budgetTokens !== undefined) validateBudget(budgetTokens);
-  const windowInputLimitTokens = Number.isSafeInteger(metadata?.contextWindowTokens)
-    && metadata.contextWindowTokens > 0
-    && Number.isSafeInteger(metadata?.maxOutputTokens)
-    && metadata.maxOutputTokens >= 0
-    ? metadata.contextWindowTokens - metadata.maxOutputTokens - toolDefinitionTokens
-    : undefined;
+  const windowInputLimitFor = (toolDefinitionTokensValue) => (
+    Number.isSafeInteger(metadata?.contextWindowTokens)
+      && metadata.contextWindowTokens > 0
+      && Number.isSafeInteger(metadata?.maxOutputTokens)
+      && metadata.maxOutputTokens >= 0
+      ? metadata.contextWindowTokens - metadata.maxOutputTokens - toolDefinitionTokensValue
+      : undefined);
+  let windowInputLimitTokens = windowInputLimitFor(toolDefinitionTokens);
   // 261128-21：宿主声明的预算大于模型能装下的量 ⇒ 拒绝，并把两个数与算式都摆出来。
   // 只在 `resolvedBudget.source !== "derived"` 时可能成立——派生值本来就小于这个上限。
   // 上限本身 ≤ 0（窗口连输出预留都装不下）⇒ **任何**正预算都装不下，一并拒掉：
   // 只判 `budgetTokens > 上限` 会漏掉这一格（copilot 复审 #1002 的第二个漏拒现场：
   // 窗口 2048 / 输出预留 2048 ⇒ 上限 0，宿主声明 1 会被放过，而 1 + 2048 > 2048）。
-  if (budgetTokens !== undefined
-    && windowInputLimitTokens !== undefined
-    && (windowInputLimitTokens <= 0 || budgetTokens > windowInputLimitTokens)) {
+  // issue #1091（M1）：这道硬上限闸从「只在启动期跳一次」改成**每轮重算后都跳**（读的是 `let`
+  // 绑定的当轮值）：装载工具后声明集变大、工具项扣变多，原本装得下的预算可能这轮装不下了——
+  // 这比让请求出去被上游 400 兜住说得更明白（同一个 `invalid_budget`，同一个消息形状）。
+  const assertBudgetFitsWindow = () => {
+    if (budgetTokens === undefined
+      || windowInputLimitTokens === undefined
+      || (windowInputLimitTokens > 0 && budgetTokens <= windowInputLimitTokens)) {
+      return;
+    }
     throw new KitError(
       "invalid_budget",
       `budgetTokens (${budgetTokens}) exceeds what the model window can hold`
@@ -1817,7 +1852,8 @@ export async function runToolLoop(options) {
         + " lower it, or omit it and let the engine derive it from the window",
       { retryable: false },
     );
-  }
+  };
+  assertBudgetFitsWindow();
   // issue #182：预算推不出来且原因确实是元数据不齐（宿主自己给了 context.budgetTokens 时
   // 压缩仍然启用，不该告警）——发一次性诊断事件。
   // issue #173 PR-B 决策③：启动期这条直调 onEvent 路径不再是 run 的终止机制。原先「宿主回调
@@ -1830,7 +1866,9 @@ export async function runToolLoop(options) {
   // 单轮聚合输出预算（issue #32 #2）：口径统一写在 src/loop/aggregate-budget.js 顶部（估算 token、
   // 计入 stub 开销与 framing）。预算基准**复用**上面算出的 budgetTokens，不新引 contextWindowTokens
   // 第二套口径；budgetTokens 不存在（宿主无窗口配置）或 outputHygiene 被 opt-out 时聚合层整体关闭。
-  const aggregateBudgetTokens = outputHygieneEnabled ? budgetTokens : undefined;
+  // issue #1091（M1）：`let` + 每轮重算（基准是当轮 `budgetTokens`）；读侧（工具执行器上下文）
+  // 已改成 getter，拿到的是当轮值而不是启动时那份快照。
+  let aggregateBudgetTokens = outputHygieneEnabled ? budgetTokens : undefined;
   // issue #167 方案 C：`context.strategy` 允许内置策略名字符串。名字形态时引擎注入默认
   // summarizer = 本 run 的主力 provider（宿主不再需要自己写调模型的胶水）。用法记账走
   // addUsage（trackLatest:false，与 wrapup judge 同口径：并入 run 总账但不污染压缩判断用的
@@ -1838,6 +1876,10 @@ export async function runToolLoop(options) {
   // 闭包引用后文才声明的 awaitWithAbort/addUsage：只在压缩触发时才被调用，无 TDZ 风险。
   // issue #469-②③：摘要这一发的**输入上限**与**结果状态**。上限复用上面算出的 `budgetTokens`（
   // 不新引第二套窗口口径），预留 prompt guide / 省略注 / 分词误差的余量；无窗口配置 ⇒ 不设上限。
+  // issue #1091（M1）边界：**这一格仍是启动期快照**——`createProviderSummarizer` 在构造时把
+  // `maxSummarizerInputTokens` 解构走了（`src/compact/provider-summarizer.js`），实例级字段不是活的，
+  // 这里改成 `let` 也传不进去。装载工具后摘要器的输入上限不随轮变（它守的是「摘要这一发能不能装下」，
+  // 与「本轮声明了哪些工具」不是同一件事）；真正的折叠判据读的是下面 `budgetTokens` 那个 `let`。
   const summarizerInputBoundTokens = Number.isFinite(budgetTokens) && budgetTokens > 0
     ? Math.max(1024, Math.floor(budgetTokens) - 2048)
     : undefined;
@@ -2060,6 +2102,34 @@ export async function runToolLoop(options) {
         ...(budgetTokens === undefined ? {} : { budgetTokens }),
         strategy: resolvedContextStrategy,
       };
+  // ── issue #1091（M1）：**工具面与预算的每轮重算** ──────────────────────────────────────────────
+  // 为什么必须每轮：`toolDefinitionTokens` 是派生预算（`computeBudget`）与窗口硬上限的**减项**，
+  // 而工具面现在在 run 内可变（`tools` 的函数形态；装载 deferred 工具后下一轮声明集更大）。
+  // 沿用启动时那份 ⇒ 装载后预算依旧乐观 ⇒ 折叠不够、`context_window_exceeded` 恢复判错。
+  // 位置：轮圈顶、`compactBeforeRound` **之前**——折叠判据（含 #930 的超窗自恢复那一发，同一轮内）
+  // 读的就是这些 `let` 绑定，因此它拿到的就是当轮值。`providerContext.tools` 是 getter，请求装配时
+  // 读的也是刚刷新的那份。
+  // **每轮只解析一次**（`toolSurfaceResolvedRound` 去重）：同一轮内的多个 `tool_use` 对着同一份声明
+  // 发出，这是既有请求形状的结构性限制，不是本片的漏洞。
+  let toolSurfaceResolvedRound = 0;
+  const refreshToolSurfaceForRound = (round) => {
+    if (toolSurfaceResolvedRound === round) return;
+    toolSurfaceResolvedRound = round;
+    declaredTools = resolveToolSurface();
+    providerTools = stripReplayDeclarations(declaredTools);
+    toolSchemaByName = buildToolSchemaIndex(declaredTools);
+    toolDefinitionTokens = estimateToolDefinitionTokens(declaredTools);
+    budgetTokens = derivedBudgetTokensFor(toolDefinitionTokens);
+    if (budgetTokens !== undefined) validateBudget(budgetTokens);
+    windowInputLimitTokens = windowInputLimitFor(toolDefinitionTokens);
+    assertBudgetFitsWindow();
+    aggregateBudgetTokens = outputHygieneEnabled ? budgetTokens : undefined;
+    // 折叠策略读的是这个对象上的 `budgetTokens`（`compactBeforeRound` 与策略实现都在调用时取值），
+    // 所以装载后折叠判据跟着走当轮预算。没装配折叠面 ⇒ 不动。
+    if (compactionContext !== undefined && budgetTokens !== undefined) {
+      compactionContext.budgetTokens = budgetTokens;
+    }
+  };
   const baseToolContext = {
     // issue #617（P0）：把当前 run 的身份递进工具上下文——派生工具（子 agent）据此自填父身份
     // （`parentRunId`），不靠模型或宿主传。只加 `runId` 这一个键。
@@ -2618,7 +2688,11 @@ export async function runToolLoop(options) {
     // 选的重放档与工具自己的 `replay` 声明，而这两样只有这里拿得到。
     // 都不传 ⇒ 恢复层逐字退回 #833 的默认语义（不替宿主补跑）。
     replayPolicy,
-    tools,
+    // issue #1091（M1）：`get` 而不是值拷贝——`resume-manager` 读 `ctx.tools` 拿 `replay: "safe"` 集，
+    // 工具面在 run 内可变（函数形态）时它必须读到当轮那份，而不是启动时的快照。
+    get tools() {
+      return declaredTools;
+    },
     // issue #790：出网桩措辞的证据格（上面那段为什么与 `resumeExecutedToolIds` 分开）。
     executedEvidenceToolIds,
     resumeLedgerToolResults,
@@ -3046,7 +3120,11 @@ export async function runToolLoop(options) {
   const providerContext = {
     provider,
     mainSystem,
-    tools: providerTools,
+    // issue #1091（M1）：getter —— 请求装配（`provider-runner` 的 `request.tools = ctx.tools`）每次
+    // 拿的都是**本轮**解析出的声明集（`refreshToolSurfaceForRound` 已在本轮 `compactBeforeRound` 前刷过）。
+    get tools() {
+      return providerTools;
+    },
     signal,
     maxTokens,
     temperature,
@@ -3236,9 +3314,7 @@ export async function runToolLoop(options) {
     if (resumedToolUse?.replay === "safe" || resumedToolUse?.replay === "unsafe") {
       return resumedToolUse.replay;
     }
-    const definition = Array.isArray(tools)
-      ? tools.find((candidate) => candidate?.name === toolUse?.name)
-      : undefined;
+    const definition = declaredTools.find((candidate) => candidate?.name === toolUse?.name);
     return definition?.replay === "safe" ? "safe" : "unsafe";
   };
 
@@ -3985,13 +4061,18 @@ export async function runToolLoop(options) {
   }, round, currentL0, options);
 
   // issue #409：判词里的「正确形状示例」用工具自己的 `inputSchema` 渲染（有就用，没有就泛化示例）。
-  // 只读、只在这里建一次；`tools` 是宿主给的 ToolSchema 数组（`{name, description, inputSchema}`）。
-  const toolSchemaByName = new Map();
-  for (const tool of Array.isArray(tools) ? tools : []) {
-    if (tool === null || typeof tool !== "object") continue;
-    if (typeof tool.name !== "string" || tool.name === "") continue;
-    toolSchemaByName.set(tool.name, tool.inputSchema ?? tool.input_schema);
-  }
+  // `tools` 是宿主给的 ToolSchema 数组（`{name, description, inputSchema}`）；issue #1091（M1）后它
+  // 每轮可变，因此这张表随本轮声明集重建（`refreshToolSurfaceForRound` 重赋）。
+  const buildToolSchemaIndex = (surface) => {
+    const index = new Map();
+    for (const tool of Array.isArray(surface) ? surface : []) {
+      if (tool === null || typeof tool !== "object") continue;
+      if (typeof tool.name !== "string" || tool.name === "") continue;
+      index.set(tool.name, tool.inputSchema ?? tool.input_schema);
+    }
+    return index;
+  };
+  let toolSchemaByName = buildToolSchemaIndex(declaredTools);
 
   const toolExecutorContext = {
     runId,
@@ -4006,7 +4087,10 @@ export async function runToolLoop(options) {
     // issue #746：两条归档桩（逐条超限 / 单轮聚合）的笔记证据门需要工具面事实。
     // 只传名字数组（不传整个 `tools`）：引擎不解析笔记载荷，只读只读地知道「整族在不在面上」。
     noteTools: noteToolSurface,
-    aggregateBudgetTokens,
+    // issue #1091（M1）：聚合输出预算的基准随轮变 ⇒ 这里用 getter，不烘入启动时那份快照。
+    get aggregateBudgetTokens() {
+      return aggregateBudgetTokens;
+    },
     emitEvent,
     archivedOutputs,
     toolSignal,
@@ -4125,9 +4209,10 @@ export async function runToolLoop(options) {
   // 下游十几处都在读这些字段。写错成 `void` 会让 TS 把它们全判成不存在（实测一次多出 17 条
   // `Property '…' does not exist on type 'void'`）——宁可不写，让它按实现推断。
   const compactBeforeRound = async (round = runLoopState.rounds + 1, recovery = undefined) => {
-    // issue #930：本函数体内的 `budgetTokens` 即 run 作用域那个 `const`——自恢复那一发不再发明
-    // 预算覆盖，直接复用既有折叠预算。（旧写法在此 shadow 一个 `recovery.targetBudgetTokens`，
-    // 已删：那个「窗口 × 0.7」没有实测依据，还可能大于刚被上游拒掉的预算。）
+    // issue #930：本函数体内的 `budgetTokens` 即 run 作用域那个绑定（issue #1091 M1 后是**每轮重算**
+    // 的 `let`，轮圈顶 `refreshToolSurfaceForRound` 已刷成当轮值）——自恢复那一发不再发明
+    // 预算覆盖，直接复用既有折叠预算（也就是**本轮**那份）。（旧写法在此 shadow 一个
+    // `recovery.targetBudgetTokens`，已删：那个「窗口 × 0.7」没有实测依据，还可能大于刚被上游拒掉的预算。）
     normalizeMessages(messages);
     // 每次折叠前清空「引擎自产摘要现场」：只有本次 compact 真的调了摘要器才会重新赋值（#326 wo-C）。
     lastFoldSummaryOutcome = undefined;
@@ -5681,6 +5766,10 @@ export async function runToolLoop(options) {
     // 这样预算提示 / 剩余轮数在工具执行期读到的就是正确值
     budgetRounds += 1;
     const round = runLoopState.rounds + 1;
+    // issue #1091（M1）：**本轮声明集与当轮预算**在此解析重算一次。位置的两半都是判据：
+    //   · 在 `compactBeforeRound` **之前** ⇒ 本轮折叠判据与 #930 超窗自恢复都走当轮预算；
+    //   · 在 `callProvider` **之前** ⇒ `providerContext.tools` 这个 getter 递出去的是新声明集。
+    refreshToolSurfaceForRound(round);
     runLoopState.toolExecutedThisRound = false;
     runLoopState.interceptJudgeDecision = undefined;
     runLoopState.roundEventDeltas = [];

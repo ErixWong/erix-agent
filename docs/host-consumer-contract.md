@@ -586,6 +586,17 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   write it at the top level: tools: …)
   ```
 
+  **Shape (issue #1091, M1): an array, or a thunk `() => ToolSchema[]`.** `tools: [{ name, description,
+  inputSchema, replay? }]` is the array form; `tools: () => [...]` is the function form, resolved **once
+  per round, before that round's compaction decision and its request** — so a host may swap the declared
+  set mid-run (the deferred-tool flow: `tool_search` loads a tool during round N, and round N+1 is the
+  first request that carries it; several `tool_use` blocks inside one round still face the same
+  declaration, which is a structural limit of the request shape, not a gap). Whatever set a round
+  resolves is what that round's numbers are derived from: the tool-definition token estimate, the derived
+  `budgetTokens` and the window hard-limit check are recomputed **per round** (a thunk that returns a
+  non-array is refused with `TypeError: tools() must return an array of tool definitions`). The array
+  form keeps every observable it has today: one resolution, the same set, the same numbers.
+
   The engine's read side is unchanged: it still reads `effectiveOptions.tools`, and the flat
   spelling is the one the host writes. `config.input.tools` is gone for **every** shape — plain data,
   arrays, scalars and `undefined` alike (G5) — so this is a closed door, not a narrowed one.
