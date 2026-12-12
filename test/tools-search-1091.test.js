@@ -286,3 +286,22 @@ test("#1091-F3 CJK 单字查询命中描述里的字；单字母仍是空查询"
   assert.deepEqual(empty.details.loaded, [], "单字母 a 仍是空查询");
   assert.match(empty.content, /needs a non-empty/);
 });
+
+// ── 二轮评审：无命中分支也必须有正文上界 ──────────────────────────────────────────────
+test("#1091 二轮：无命中分支的场景列表有界（500 个长场景 id 不得把正文撑过 6000）", async () => {
+  // 场景 id 由 deferred 索引里的 `scene` 字段推出（`sceneIds()`）：造 500 条互不匹配查询的工具。
+  const many = Array.from({ length: 500 }, (_, index) => ({
+    name: `tool_${String(index).padStart(3, "0")}`,
+    scene: `scene_${String(index).padStart(3, "0")}_${"x".repeat(40)}`,
+    description: "an unrelated capability",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    exposure: "deferred",
+  }));
+  const host = createHostState(many);
+  const result = await host.tool.executeTool("tool_search", { query: "zzzznomatch qqqq" }, {});
+  const content = String(result.content);
+  assert.ok(content.length <= 6000, `无命中正文必须有上界，实际 ${content.length}`);
+  assert.match(content, /No tool matched/u, "仍然是明确的「无匹配」");
+  assert.match(content, /… \(\+\d+ more\)/u, "被收起的场景要以 … (+N more) 交代，不静默丢");
+  assert.deepEqual([...host.loaded], [], "无命中不得装载任何工具");
+});

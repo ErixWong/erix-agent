@@ -52,6 +52,28 @@ function truncateDescription(/** @type {string} */ text) {
 }
 
 /**
+ * 场景 id 列表的**有界**渲染（issue #1091 二轮评审）：无命中分支把场景 id 直接 `join` 进正文，
+ * 场景多/名字长时正文会越过 `CONTENT_MAX_LENGTH`，而那条分支不走逐条裁切循环。
+ * 超出预算的尾部收成 `… (+N more)`，保证任何输入下正文都有上界。
+ * @param {readonly string[]} scenes
+ * @param {number} budget 字符预算（含省略尾注）
+ */
+function boundedSceneList(/** @type {readonly string[]} */ scenes, /** @type {number} */ budget) {
+  if (scenes.length === 0) return "(none declared)";
+  let text = "";
+  for (let index = 0; index < scenes.length; index += 1) {
+    const next = text === "" ? scenes[index] : `${text}, ${scenes[index]}`;
+    const remaining = scenes.length - index - 1;
+    const tail = remaining > 0 ? `, … (+${remaining} more)` : "";
+    if ((next + tail).length > budget) {
+      return text === "" ? `… (+${scenes.length} more)` : `${text}, … (+${scenes.length - index} more)`;
+    }
+    text = next;
+  }
+  return text;
+}
+
+/**
  * 词项化：统一小写、按非字母数字切词（下划线/连字符/驼峰都算分隔符），丢掉长度 < 2 的碎词。
  * **例外（issue #1091 F3）**：单个 CJK 字符（`库` / `表` 这类单字查询）是合法词项，不能被长度 < 2 丢弃；
  * 非 CJK 仍要求长度 ≥ 2。
@@ -176,9 +198,10 @@ export function createToolSearchTool(state) {
     const scenes = sceneIds();
     if (scored.length === 0) {
       // 一个都没命中：**明确说没有**，并把可搜索的场景 id 摆出来（不静默返回空清单）。
+      // 场景列表本身也走有界渲染：这条分支不经过下面的逐条裁切循环（issue #1091 二轮评审）。
       return {
         content: `${truncationNote}No tool matched "${query}". Nothing was loaded.`
-          + ` Searchable scene ids: ${scenes.length > 0 ? scenes.join(", ") : "(none declared)"}.`
+          + ` Searchable scene ids: ${boundedSceneList(scenes, CONTENT_MAX_LENGTH - 400)}.`
           + " Try a different wording, or check that the scene you expect is registered.",
         details: { query, matched: [], loaded: [], scenes, total: 0, queryTruncated },
       };
