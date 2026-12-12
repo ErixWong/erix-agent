@@ -476,7 +476,9 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   发出，这是请求形状的结构性限制，不是漏洞）。某一轮解析出哪一份，那一轮的数就从哪一份算：
   工具定义 token 估算、派生 `budgetTokens`、窗口硬上限校验都是**每轮**重算（函数返回非数组当场拒：
   `TypeError: tools() must return an array of tool definitions`）。数组形态保住今天每一个可观察面：
-  只解析一次、同一个集、同一批数。
+  只解析一次、同一个集、同一批数。引擎把**启动那一次解析当作首轮的解析**——`refreshToolSurfaceForRound`
+  直接复用启动结果、首轮不再调一次那个取值函数——所以一个新 run 对首轮只调一次。要让这种复用成立，
+  取值函数必须**纯且幂等**：同一轮内重复调用给出同一份声明集，且没有「被多解析一次就会出问题」的副作用。
 
   **deferred 工具（issue #1091，M2–M4）。** 场景条目可以带 `exposure: "deferred"`，含义是**只进索引、不进
   声明**：在宿主装载它之前，它不进 prompt。装配点只有一个——`assembleToolSurface({ parts, loaded })`
@@ -490,7 +492,10 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   不静默）。落盘有两层且**权威不同**：轮记录上的 `toolSurface` 增量（`{ declared, added, removed }`，
   **只在声明集真的变了时才写**）是**事实来源**——`rebuildLoadedToolNames(records)` 读的就是它，压缩之后
   仍读得回来；run-state 里的 `deterministic.loadedTools` 是供直读的**快照**，而且刻意**不是**
-  `deterministic.tools`（后者是「调了几次、失败几次」的计数表，还被裁到 16 项）。另外 `exposure` 不表示
+  `deterministic.tools`（后者是「调了几次、失败几次」的计数表，还被裁到 16 项）。快照只留 64 个名字并记
+  `omitted`；`omitted > 0` 时它**不完整**，`rebuildFromRunState` 会报出来（返回 `{ names, incomplete, omitted }`）
+  而不是静默接受——事实来源仍是轮记录，所以合并顺序是**先 run-state、后 records**（`rebuildFromRecords` 会清空并从
+  事实来源重算，于是合并结果等于 records 的完整集）。另外 `exposure` 不表示
   副作用类别：写工具集合与只读放行集合仍按名字判定，不从 exposure 推断。
 
   引擎读侧一字未改：它读的仍是 `effectiveOptions.tools`，而扁平写法就是宿主该写的那一种。

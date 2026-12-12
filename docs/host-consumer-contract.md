@@ -596,6 +596,10 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   `budgetTokens` and the window hard-limit check are recomputed **per round** (a thunk that returns a
   non-array is refused with `TypeError: tools() must return an array of tool definitions`). The array
   form keeps every observable it has today: one resolution, the same set, the same numbers.
+  The engine treats the startup resolution as **the first round's resolution**: `refreshToolSurfaceForRound`
+  reuses it instead of calling the thunk again on round 1, so a fresh run calls the thunk exactly once for
+  its first round. For that reuse to be sound the thunk must be **pure and idempotent** — the same declared
+  set on repeat calls within a round, and no side effect the engine could trip by resolving once more.
 
   **Deferred tools (issue #1091, M2–M4).** A scene entry may carry `exposure: "deferred"`, which means
   **indexed but not declared**: it stays out of the prompt until the host loads it. The assembly point is
@@ -613,7 +617,11 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   written **only when the declared set actually changed**) is the **fact source** —
   `rebuildLoadedToolNames(records)` reads it and it survives compaction — while `deterministic.loadedTools`
   in run state is a **snapshot** for direct reads, deliberately **not** `deterministic.tools` (that one is a
-  call/failure counter table trimmed to 16 entries). And `exposure` says nothing about side effects: the
+  call/failure counter table trimmed to 16 entries). The snapshot is trimmed to 64 names and records
+  `omitted`; when `omitted > 0` it is **incomplete**, and `rebuildFromRunState` reports that
+  (`{ names, incomplete, omitted }`) instead of failing silently — the round records stay authoritative, so
+  the merge order is **run state first, records second** (`rebuildFromRecords` clears and rebuilds from the
+  fact source, so the merged set equals the records' full set). And `exposure` says nothing about side effects: the
   write-tool and read-only sets stay name-based, never inferred from exposure.
 
   The engine's read side is unchanged: it still reads `effectiveOptions.tools`, and the flat

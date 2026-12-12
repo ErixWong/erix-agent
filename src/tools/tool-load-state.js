@@ -62,7 +62,7 @@ export function loadedToolNamesFromRunState(state) {
  *   isLoaded: (name: string) => boolean,
  *   names: () => string[],
  *   rebuildFromRecords: (records: any[]) => string[],
- *   rebuildFromRunState: (state: any) => string[],
+ *   rebuildFromRunState: (state: any) => { names: string[], incomplete: boolean, omitted: number },
  * }}
  */
 export function createToolLoadState({ initial = [] } = {}) {
@@ -94,11 +94,21 @@ export function createToolLoadState({ initial = [] } = {}) {
     return names();
   }
 
-  /** 用 run-state 快照重建（同上，快但可能被裁）。 */
+  /**
+   * 用 run-state 快照重建（快但可能被裁）。issue #1091（F4）：
+   *   · **不清空** `loaded`——保留之前由 `rebuildFromRecords` 落进来的增量结果（不静默丢掉事实来源）；
+   *     合并语义写死为「先 run-state、后 records」：records 是事实来源、会 clear 重算，故先 run-state
+   *     后 records 的合并结果 = records 的完整集；
+   *   · 快照被裁时（`omitted > 0`）返回**明确的不完整信号**（不抛、不静默接受）。
+   * @param {any} state
+   * @returns {{ names: string[], incomplete: boolean, omitted: number }}
+   */
   function rebuildFromRunState(state) {
-    loaded.clear();
     for (const name of loadedToolNamesFromRunState(state)) loaded.add(name);
-    return names();
+    const omitted = Number.isSafeInteger(state?.deterministic?.loadedTools?.omitted)
+      ? /** @type {number} */ (state.deterministic.loadedTools.omitted)
+      : 0;
+    return { names: names(), incomplete: omitted > 0, omitted };
   }
 
   const names = () => [...loaded].sort();

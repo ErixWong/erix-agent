@@ -133,6 +133,19 @@ test("#1091-M5 六步 e2e：deferred 的 db_query 从「不在 prompt」到「�
   // ── ⑥ 压缩一轮之后再组装 ⇒ db_query 仍在 ───────────────────────────────────────────────
   assert.ok(Array.isArray(result.compactionStats) && result.compactionStats.length > 0,
     "⑥ 前提：这一趟真的折过（预算 220，脚本四发）");
+  // F5（顺序断言，从**轮记录**取，不从内存状态）：装载事件的轮号必须严格早于折叠事件的轮号——
+  // 证明「装载发生在压缩之前」，于是压缩折掉装载轮的正文之后，装载事实仍能从轮记录的
+  // `toolSurface` 增量里恢复回来（这正是第⑥步要证的事）。把 `<` 改反就会红。
+  const loadRound = records.find((record) => (record?.toolSurface?.added ?? []).includes("db_query"))?.round;
+  const foldRounds = records
+    .filter((record) => record?.folded === true || record?.foldedRoundRange !== undefined)
+    .map((record) => record.round)
+    .filter((round) => Number.isFinite(round));
+  assert.ok(Number.isFinite(loadRound), `轮记录里要有 db_query 的装载轮号，实际：${JSON.stringify(loadRound)}`);
+  assert.ok(foldRounds.length > 0, "轮记录里要有折叠事件的轮号");
+  const firstFoldRound = Math.min(...foldRounds);
+  assert.ok(loadRound < firstFoldRound,
+    `F5 顺序：装载(第${loadRound}轮) 必须严格早于 折叠(第${firstFoldRound}轮)`);
   const rebuilt = createToolLoadState();
   const rebuiltNames = rebuilt.rebuildFromRecords(records);
   assert.deepEqual(rebuiltNames, ["db_query"], "⑥ 只靠账本重建装载集");

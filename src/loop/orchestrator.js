@@ -2115,7 +2115,11 @@ export async function runToolLoop(options) {
   // 读的也是刚刷新的那份。
   // **每轮只解析一次**（`toolSurfaceResolvedRound` 去重）：同一轮内的多个 `tool_use` 对着同一份声明
   // 发出，这是既有请求形状的结构性限制，不是本片的漏洞。
-  let toolSurfaceResolvedRound = 0;
+  // issue #1091（F6）：启动那一次 `resolveToolSurface()`（上面 `declaredTools = ...`）就是**首轮**的解析
+  // 结果——首轮号是 1（`const round = runLoopState.rounds + 1`，`rounds` 从 0 起）。初始化成 1 ⇒ 首轮的
+  // `refreshToolSurfaceForRound(1)` 直接复用启动结果，resolver 首轮只被调一次（少一次；且首轮预算与
+  // `previousDeclaredToolNames` 与启动结果同源，不基于两次可能不一致的解析）。前提见契约：resolver 纯且幂等。
+  let toolSurfaceResolvedRound = 1;
   // issue #1091（M4）：**装载事实的账**。引擎只看得见「本轮声明集与上一轮的差」，不知道哪条是场景
   // 自带的 direct、哪条是 `tool_search` 装载来的——所以记账口径是「进入声明集的增量」：
   //   · 逐轮增量（`added`/`removed`）写进**轮记录**（`record.toolSurface`）：这是事实来源，压缩之后仍在；

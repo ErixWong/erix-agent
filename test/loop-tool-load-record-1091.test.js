@@ -124,7 +124,7 @@ test("#1091-M4 装载那一轮的轮记录带 toolSurface.added；压缩过之�
   assert.ok(assembled.definitions.some((tool) => tool.name === "db_query"),
     `重建后组装必须带 db_query，实际：${JSON.stringify(assembled.definitions.map((tool) => tool.name))}`);
   // T5：快照重建与事实来源同口径。
-  assert.deepEqual(createToolLoadState().rebuildFromRunState(runState).slice(), names);
+  assert.deepEqual(createToolLoadState().rebuildFromRunState(runState).names.slice(), names);
 });
 
 // ── T5：没有 deferred 工具的 run ⇒ 空集，且轮记录里根本没这个键 ────────────────────────
@@ -157,4 +157,24 @@ test("#1091-M4 重建器的形状：只认 added，重复/空白/非字符串都
   assert.deepEqual(state.names(), ["preset"]);
   assert.deepEqual(state.load(["db_query", "db_query", ""]), ["db_query"], "load 幂等且只报真正新增的");
   assert.equal(state.isLoaded("db_query"), true);
+});
+
+// ── F4（评审修复）：装载快照不完整时的明确信号 + 先 run-state 后 records 的合并语义 ────────
+test("#1091-F4 快照被裁（omitted>0）⇒ rebuildFromRunState 明确报不完整；先 run-state 后 records = records 完整集", () => {
+  const loadedNames = Array.from({ length: 100 }, (_u, index) => `tool_${String(index).padStart(3, "0")}`);
+  // 快照的定长窗口只留 64 个、记 omitted=36（与 run-state `normalizeLoadedTools` 同形状）。
+  const state = { deterministic: { loadedTools: { names: loadedNames.slice(0, 64), total: 100, omitted: 36 } } };
+  // 事实来源（轮记录增量）是完整的 100 个。
+  const records = [{ round: 5, [TOOL_SURFACE_RECORD_FIELD]: { round: 5, added: loadedNames, removed: [] } }];
+
+  const st = createToolLoadState();
+  const snapshot = st.rebuildFromRunState(state);
+  assert.equal(snapshot.incomplete, true, "omitted>0 ⇒ 明确报不完整（不抛、不静默接受）");
+  assert.equal(snapshot.omitted, 36, "把裁掉的数量报出来");
+  assert.equal(snapshot.names.length, 64, "快照里看得见的那批仍并进结果");
+
+  // 先 run-state、后 records：records 是事实来源、会 clear 重算 ⇒ 合并结果 = records 的完整集。
+  const merged = st.rebuildFromRecords(records);
+  assert.equal(merged.length, 100, "合并结果含全部 100 个（不是被裁后的 64）");
+  assert.deepEqual(merged, [...loadedNames].sort(), "合并结果逐字等于 records 的完整集");
 });
