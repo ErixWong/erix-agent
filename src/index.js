@@ -149,3 +149,10 @@ export {
   compactSignature,
   searchDeferred,
 } from "./tools/tool-search.js";
+// issue #1091 M4：装载状态夹具与重建器（事实来源 = 轮记录上的逐轮增量 `record.toolSurface`）。
+export {
+  createToolLoadState,
+  rebuildLoadedToolNames,
+  loadedToolNamesFromRunState,
+  TOOL_SURFACE_RECORD_FIELD,
+} from "./tools/tool-load-state.js";

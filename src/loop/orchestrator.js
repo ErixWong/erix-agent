@@ -2112,10 +2112,37 @@ export async function runToolLoop(options) {
   // **每轮只解析一次**（`toolSurfaceResolvedRound` 去重）：同一轮内的多个 `tool_use` 对着同一份声明
   // 发出，这是既有请求形状的结构性限制，不是本片的漏洞。
   let toolSurfaceResolvedRound = 0;
+  // issue #1091（M4）：**装载事实的账**。引擎只看得见「本轮声明集与上一轮的差」，不知道哪条是场景
+  // 自带的 direct、哪条是 `tool_search` 装载来的——所以记账口径是「进入声明集的增量」：
+  //   · 逐轮增量（`added`/`removed`）写进**轮记录**（`record.toolSurface`）：这是事实来源，压缩之后仍在；
+  //   · 累计集合写进 **run-state 快照**（`deterministic.loadedTools`）：直读用，不是事实来源。
+  // 首轮**不记账**：那一批是场景自己声明的 direct 集（宿主每轮都会重新装配它们）。
+  let previousDeclaredToolNames = new Set(declaredNamesOf(declaredTools));
+  /** @type {{ round: number, declared: string[], added: string[], removed: string[] }|undefined} */
+  let roundToolSurfaceDelta = undefined;
+  /** 累计「进入过声明集」的名字（run-state 快照的内容，与轮记录增量同源）。 */
+  const loadedToolNames = new Set();
+  /** @param {any[]} surface @returns {string[]} */
+  function declaredNamesOf(surface) {
+    return [...new Set((Array.isArray(surface) ? surface : [])
+      .map((tool) => (typeof tool?.name === "string" ? tool.name : undefined))
+      .filter((name) => name !== undefined))];
+  }
   const refreshToolSurfaceForRound = (round) => {
     if (toolSurfaceResolvedRound === round) return;
     toolSurfaceResolvedRound = round;
     declaredTools = resolveToolSurface();
+    // M4：先记账再做预算（增量与预算读的是同一份刚解析出的声明集）。
+    {
+      const declaredNames = new Set(declaredNamesOf(declaredTools));
+      const added = [...declaredNames].filter((name) => !previousDeclaredToolNames.has(name));
+      const removed = [...previousDeclaredToolNames].filter((name) => !declaredNames.has(name));
+      roundToolSurfaceDelta = added.length > 0 || removed.length > 0
+        ? { round, declared: [...declaredNames].sort(), added, removed }
+        : undefined;
+      for (const name of added) loadedToolNames.add(name);
+      previousDeclaredToolNames = declaredNames;
+    }
     providerTools = stripReplayDeclarations(declaredTools);
     toolSchemaByName = buildToolSchemaIndex(declaredTools);
     toolDefinitionTokens = estimateToolDefinitionTokens(declaredTools);
@@ -3813,6 +3840,8 @@ export async function runToolLoop(options) {
       boardEvents: runLoopState.boardEvents,
       // issue #437 观测面：逐轮输出账随 run-state 落盘（可事后从 state.json 查每轮输出）。
       roundOutputTokens: runLoopState.roundOutputTokens,
+      // issue #1091（M4）：已装载集快照（名字集，**不是** `toolStats` 那张计数表）。
+      loadedTools: [...loadedToolNames],
     });
     if (semantic && typeof semanticStateProvider === "function") {
       try {
@@ -6570,6 +6599,12 @@ export async function runToolLoop(options) {
       ...(response?.sentRequestParams === undefined
         ? {}
         : { sentRequestParams: response.sentRequestParams }),
+      // issue #1091（M4，纯加法）：**本轮声明集变了什么**（`added` = 进入声明集的工具名，含 `tool_search`
+      // 装载的 deferred 工具；`removed` = 这轮不再声明的）。只在真的变了时出现（没变 ⇒ 整个键缺席，
+      // 没有 deferred 工具的 run 的轮记录逐字不变）。轮号就是 `record.round`，不另存。
+      // 这是「装载状态可重建」的**事实来源**：折叠只删正文与折叠通道里的行，轮记录里的这个键跟着
+      // 轮记录一起活着 ⇒ `rebuildLoadedToolNames(load())` 能把已装载集读回来（run-state 里那份只是快照）。
+      ...(roundToolSurfaceDelta === undefined ? {} : { toolSurface: { ...roundToolSurfaceDelta } }),
     };
     // issue #460：`record` 的字面量推断里没有折叠字段（`folded`/`foldedPayload`/`foldedRoundRange`/
     // `navigationRecord` 本来就在 --checkJs 的名册里），用一个带显式类型的别名承载这些咨询性
