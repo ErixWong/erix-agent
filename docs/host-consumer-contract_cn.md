@@ -478,6 +478,21 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   `TypeError: tools() must return an array of tool definitions`）。数组形态保住今天每一个可观察面：
   只解析一次、同一个集、同一批数。
 
+  **deferred 工具（issue #1091，M2–M4）。** 场景条目可以带 `exposure: "deferred"`，含义是**只进索引、不进
+  声明**：在宿主装载它之前，它不进 prompt。装配点只有一个——`assembleToolSurface({ parts, loaded })`
+  （`src/tools/surface.js`，`erix-agent/tools` 也转出它），返回 `{ definitions, deferred, executors, errors }`：
+  `definitions` 是本轮声明集（`direct` 条目 + `loaded` 里出现的名字），`deferred` 是未装载那些的元数据
+  （**字段一个都不剥，含 `replay`**），而 `executors`（连同 registry 的 schema 面）**永远是全量**，所以模型
+  真去点一个未装载的 deferred 工具时它照样能执行，不会回「未知工具」。装载状态归宿主持有：
+  `createToolLoadState()` 交出 `{ loaded, load, isLoaded, names, rebuildFromRecords, rebuildFromRunState }`；
+  `createToolSearchTool({ getDeferred, getLoaded, load })` 是 opt-in 的 `tool_search` part，命中即标为已装载
+  （词项匹配、名字命中优先，`limit` 默认 8、上限 20；一个都没命中时明说，并把可搜索的场景 id 列出来，
+  不静默）。落盘有两层且**权威不同**：轮记录上的 `toolSurface` 增量（`{ declared, added, removed }`，
+  **只在声明集真的变了时才写**）是**事实来源**——`rebuildLoadedToolNames(records)` 读的就是它，压缩之后
+  仍读得回来；run-state 里的 `deterministic.loadedTools` 是供直读的**快照**，而且刻意**不是**
+  `deterministic.tools`（后者是「调了几次、失败几次」的计数表，还被裁到 16 项）。另外 `exposure` 不表示
+  副作用类别：写工具集合与只读放行集合仍按名字判定，不从 exposure 推断。
+
   引擎读侧一字未改：它读的仍是 `effectiveOptions.tools`，而扁平写法就是宿主该写的那一种。
   `config.input.tools` 对**所有**形状都不再存在——纯数据、数组、标量、`undefined` 一律拒（G5）——
   所以这是**闭门**，不是收窄。

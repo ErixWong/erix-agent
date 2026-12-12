@@ -597,6 +597,25 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   non-array is refused with `TypeError: tools() must return an array of tool definitions`). The array
   form keeps every observable it has today: one resolution, the same set, the same numbers.
 
+  **Deferred tools (issue #1091, M2–M4).** A scene entry may carry `exposure: "deferred"`, which means
+  **indexed but not declared**: it stays out of the prompt until the host loads it. The assembly point is
+  `assembleToolSurface({ parts, loaded })` (`src/tools/surface.js`, also re-exported by `erix-agent/tools`),
+  returning `{ definitions, deferred, executors, errors }` — `definitions` is that round's declared set
+  (`direct` entries plus whatever names are in `loaded`), `deferred` is the metadata of the unloaded ones
+  (**every field kept, `replay` included**), and `executors` — together with the registry's schema side —
+  always covers **the whole catalog**, so a deferred tool the model happens to name still executes instead
+  of coming back as an unknown tool. Loading state belongs to the host: `createToolLoadState()` hands out
+  `{ loaded, load, isLoaded, names, rebuildFromRecords, rebuildFromRunState }`, and
+  `createToolSearchTool({ getDeferred, getLoaded, load })` is an opt-in `tool_search` part that marks what
+  it matches as loaded (term matching with name hits ranked first, `limit` default 8 / cap 20; when nothing
+  matches it says so and lists the searchable scene ids instead of returning silence). Persistence has two
+  layers with different authority: the round record's `toolSurface` delta (`{ declared, added, removed }`,
+  written **only when the declared set actually changed**) is the **fact source** —
+  `rebuildLoadedToolNames(records)` reads it and it survives compaction — while `deterministic.loadedTools`
+  in run state is a **snapshot** for direct reads, deliberately **not** `deterministic.tools` (that one is a
+  call/failure counter table trimmed to 16 entries). And `exposure` says nothing about side effects: the
+  write-tool and read-only sets stay name-based, never inferred from exposure.
+
   The engine's read side is unchanged: it still reads `effectiveOptions.tools`, and the flat
   spelling is the one the host writes. `config.input.tools` is gone for **every** shape — plain data,
   arrays, scalars and `undefined` alike (G5) — so this is a closed door, not a narrowed one.
