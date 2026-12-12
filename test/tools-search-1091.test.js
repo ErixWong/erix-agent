@@ -204,3 +204,85 @@ test("#1091-M3 纯函数面：searchDeferred / compactSignature 可单独复用�
   assert.deepEqual(searchDeferred(createIndex(), ""), []);
   assert.deepEqual(searchDeferred(/** @type {any} */ (undefined), "sql"), []);
 });
+
+// ── F2/F3（评审修复）：tool_search 的输出上界 + CJK 单字查询 ─────────────────────────────
+/** 本地装载状态（纯宿侧，不引 createToolLoadState）：`{ loaded }` 是宿主那个 `Set`。 */
+function makeHostState(/** @type {any[]} */ defs) {
+  const loaded = new Set();
+  const tool = createToolSearchTool({
+    getDeferred: () => defs,
+    getLoaded: () => loaded,
+    load: (/** @type {string[]} */ names) => {
+      for (const name of names) loaded.add(name);
+      return [...names];
+    },
+  });
+  return { tool, loaded };
+}
+
+test("#1091-F2 超长 query 截到前 500 字符并在结果里说明（不报错，仍能用那一段匹配）", async () => {
+  const { tool } = makeHostState([
+    { name: "db_query", scene: "s", description: "Run a SQL query against the project database",
+      inputSchema: { type: "object", properties: { sql: { type: "string" } }, required: ["sql"] }, exposure: "deferred" },
+  ]);
+  const longQuery = "sql ".repeat(300); // 1200 字符
+  assert.ok(longQuery.length > 500);
+  const result = await tool.executeTool("tool_search", { query: longQuery });
+  assert.equal(result.details.query.length, 500, "used query 只留前 500 字符");
+  assert.equal(result.details.query, longQuery.slice(0, 500));
+  assert.ok(result.details.queryTruncated, "details 记 queryTruncated");
+  assert.match(result.content, /truncated to its first 500 characters/);
+  // 截断后仍能匹配：前 500 全是 "sql " ⇒ 词项 `sql` 命中 db_query。
+  assert.deepEqual(result.details.loaded, ["db_query"], "截断不影响正常匹配与装载");
+});
+
+test("#1091-F2 单条 description 截到 160 字符并以省略号收尾", async () => {
+  const longDesc = "x".repeat(300);
+  const { tool } = makeHostState([
+    { name: "db_query", scene: "s", description: longDesc,
+      inputSchema: { type: "object", properties: { sql: { type: "string" } }, required: ["sql"] }, exposure: "deferred" },
+  ]);
+  const result = await tool.executeTool("tool_search", { query: "db_query" });
+  const shownDesc = `${longDesc.slice(0, 160)}…`;
+  assert.ok(result.content.includes(shownDesc), "内容含截断到 160 + 省略号的描述");
+  assert.ok(!result.content.includes(longDesc), "整段 300 字描述不得原样出现在输出里");
+});
+
+test("#1091-F2 命中 20 条各带长描述：整段输出 ≤ 6000，且装载数 = 实际列出的条数（被裁掉的不计装载）", async () => {
+  const defs = Array.from({ length: 20 }, (_unused, index) => ({
+    name: `tool_${String(index).padStart(2, "0")}`,
+    scene: `scene-${"z".repeat(120)}`,
+    description: `tool ${index} capability ` + "y".repeat(300),
+    inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+    exposure: "deferred",
+  }));
+  const { tool, loaded } = makeHostState(defs);
+  const result = await tool.executeTool("tool_search", { query: "tool", limit: 20 });
+  assert.ok(result.content.length <= 6000, `输出总长必须 ≤ 6000，实际 ${result.content.length}`);
+  const listedLines = result.content.split("\n").filter((line) => line.startsWith("- "));
+  assert.equal(result.details.loaded.length, listedLines.length, "装载数 = 实际列出的条数");
+  assert.equal(result.details.shown, listedLines.length, "details.shown = 列出条数");
+  assert.ok(result.details.loaded.length < 20, "长描述/长场景必然裁掉若干条");
+  assert.match(result.content, /more matched but were not shown; narrow the query\./);
+  // 被裁掉的工具不许计入装载：宿主装载集只含列出的那些。
+  assert.deepEqual([...loaded].sort(), [...result.details.loaded].sort(), "宿主装载集 = 列出的那批");
+  for (const name of result.details.loaded) assert.ok(result.content.includes(name));
+  assert.ok(!result.content.includes("tool_19"), "字典序最末、被裁掉的 tool_19 不得出现在输出里");
+  assert.ok(!result.details.loaded.includes("tool_19"), "被裁掉的 tool_19 不得计入装载");
+});
+
+test("#1091-F3 CJK 单字查询命中描述里的字；单字母仍是空查询", async () => {
+  const defs = [
+    { name: "db_helper", scene: "s", description: "查询数据库中的记录",
+      inputSchema: { type: "object", properties: {}, required: [] }, exposure: "deferred" },
+    { name: "file_read", scene: "s", description: "Read a file from disk",
+      inputSchema: { type: "object", properties: {}, required: [] }, exposure: "deferred" },
+  ];
+  const { tool } = makeHostState(defs);
+  const hit = await tool.executeTool("tool_search", { query: "库" });
+  assert.ok(hit.details.loaded.includes("db_helper"), "单字「库」必须命中描述含「库」的工具");
+  assert.match(hit.content, /db_helper/);
+  const empty = await tool.executeTool("tool_search", { query: "a" });
+  assert.deepEqual(empty.details.loaded, [], "单字母 a 仍是空查询");
+  assert.match(empty.content, /needs a non-empty/);
+});

@@ -1095,7 +1095,11 @@ export async function runToolLoop(options) {
   // issue #741：本 run 工具面上的笔记工具名。引擎**不写笔记**（机制级缺口不在本切片），但它从今天
   // 起也不能断言笔记存在 —— 这个清单只用来决定模型可见措辞（TTL 占位符 / 折叠替代物广告语），
   // 不参与任何机制判定。空数组 = 宿主没装配 ⇒ 提示里不出现任何 `note_*` 指引。
-  const noteToolSurface = noteToolNamesOnSurface(declaredTools);
+  // issue #1091（F1）：这是 `declaredTools` 的**派生**状态，故与它同源可变（`let`），在
+  // `refreshToolSurfaceForRound` 里与 `declaredTools` 同批重算——函数形态下声明集每轮可变，启动快照
+  // 会在「第 N 轮去掉 note_take」后让三个读点拿到旧集合。三个读点（工具执行上下文 getter、
+  // `toolResultFold` getter、`compactBeforeRound` 内的 `compactOptions`）都在调用时读**当前** `let` 值。
+  let noteToolSurface = noteToolNamesOnSurface(declaredTools);
 
   const retryOptions = retry && typeof retry === "object" ? retry : null;
   const retryAttempts = retryOptions === null
@@ -2132,6 +2136,9 @@ export async function runToolLoop(options) {
     if (toolSurfaceResolvedRound === round) return;
     toolSurfaceResolvedRound = round;
     declaredTools = resolveToolSurface();
+    // issue #1091（F1）：笔记工具面是**派生**状态，必须与 `declaredTools` 同批重算，否则第 N 轮去掉
+    // `note_take` 后，工具执行/schema/折叠三个读点仍拿到启动快照（陈旧）。
+    noteToolSurface = noteToolNamesOnSurface(declaredTools);
     // M4：先记账再做预算（增量与预算读的是同一份刚解析出的声明集）。
     {
       const declaredNames = new Set(declaredNamesOf(declaredTools));
@@ -4115,7 +4122,11 @@ export async function runToolLoop(options) {
     outputHygieneLimit,
     // issue #746：两条归档桩（逐条超限 / 单轮聚合）的笔记证据门需要工具面事实。
     // 只传名字数组（不传整个 `tools`）：引擎不解析笔记载荷，只读只读地知道「整族在不在面上」。
-    noteTools: noteToolSurface,
+    // issue #1091（F1）：`toolExecutorContext` 启动时只构造一次，`noteTools` 必须是 getter——直接写值会把
+    // 启动快照烘进对象里，动态工具面下（`refreshToolSurfaceForRound` 已重算 `noteToolSurface`）读到的就是旧集合。
+    get noteTools() {
+      return noteToolSurface;
+    },
     // issue #1091（M1）：聚合输出预算的基准随轮变 ⇒ 这里用 getter，不烘入启动时那份快照。
     get aggregateBudgetTokens() {
       return aggregateBudgetTokens;

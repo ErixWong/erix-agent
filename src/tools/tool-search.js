@@ -15,6 +15,13 @@
 //
 // `replay` 逐字留在命中项的元数据里（装载不丢字段，resume 还要读它）。
 
+// issue #1091（F2）：`tool_search` 是直接吐给模型的 direct 工具，它的输出不走通用输出卫生（那条只在
+// `outputHygieneEnabled` 时生效），所以自带三道上界：query 输入上界、单条描述上界、整段输出总长上界。
+// 声明必须早于 `TOOL_SEARCH_DEFINITION`（schema 里的 `maxLength` 在模块求值时引用 `QUERY_MAX_LENGTH`）。
+const QUERY_MAX_LENGTH = 500;
+const DESCRIPTION_MAX_LENGTH = 160;
+const CONTENT_MAX_LENGTH = 6000;
+
 /** `tool_search` 的声明：宿主把它作为一个 direct 工具挂进场景面。 */
 export const TOOL_SEARCH_DEFINITION = Object.freeze({
   name: "tool_search",
@@ -25,7 +32,11 @@ export const TOOL_SEARCH_DEFINITION = Object.freeze({
   inputSchema: {
     type: "object",
     properties: {
-      query: { type: "string", description: "Words describing the capability you need (e.g. \"sql query database\")." },
+      query: {
+        type: "string",
+        maxLength: QUERY_MAX_LENGTH,
+        description: "Words describing the capability you need (e.g. \"sql query database\"). Only the first " + QUERY_MAX_LENGTH + " characters are used.",
+      },
       limit: { type: "number", description: "Maximum tools to load (default 8, cap 20)." },
     },
     required: ["query"],
@@ -35,18 +46,29 @@ export const TOOL_SEARCH_DEFINITION = Object.freeze({
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 20;
 
+/** 描述截断：超过 160 字符留前 160 并以省略号收尾（单条命中的显示宽度上界）。 */
+function truncateDescription(/** @type {string} */ text) {
+  return text.length <= DESCRIPTION_MAX_LENGTH ? text : `${text.slice(0, DESCRIPTION_MAX_LENGTH)}…`;
+}
+
 /**
  * 词项化：统一小写、按非字母数字切词（下划线/连字符/驼峰都算分隔符），丢掉长度 < 2 的碎词。
+ * **例外（issue #1091 F3）**：单个 CJK 字符（`库` / `表` 这类单字查询）是合法词项，不能被长度 < 2 丢弃；
+ * 非 CJK 仍要求长度 ≥ 2。
  * @param {unknown} value
  * @returns {string[]}
  */
+function isKeepableTerm(/** @type {string} */ term) {
+  return term.length >= 2 || /^[\u4e00-\u9fff]$/.test(term);
+}
+
 function tokenize(value) {
   if (typeof value !== "string") return [];
   const spaced = value
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9\u4e00-\u9fff]+/u);
-  return spaced.filter((term) => term.length >= 2);
+  return spaced.filter(isKeepableTerm);
 }
 
 /**
@@ -71,7 +93,7 @@ export function compactSignature(definition) {
 function toHit(definition) {
   return {
     name: String(definition?.name ?? ""),
-    description: typeof definition?.description === "string" ? definition.description : "",
+    description: truncateDescription(typeof definition?.description === "string" ? definition.description : ""),
     signature: compactSignature(definition),
     scene: typeof definition?.scene === "string" ? definition.scene : undefined,
     replay: definition?.replay,
@@ -133,11 +155,18 @@ export function createToolSearchTool(state) {
 
   async function executeTool(/** @type {string} */ name, /** @type {any} */ input) {
     if (name !== TOOL_SEARCH_DEFINITION.name) return `Unknown tool: ${name}`;
-    const query = typeof input?.query === "string" ? input.query : "";
+    const rawQuery = typeof input?.query === "string" ? input.query : "";
+    // issue #1091（F2）：query 自身的上界——超长只取前 `QUERY_MAX_LENGTH` 字符，并在结果里说明被截断
+    // （不报错：模型仍拿到能用的那一段）。整段匹配都用截断后的 query。
+    const queryTruncated = rawQuery.length > QUERY_MAX_LENGTH;
+    const query = queryTruncated ? rawQuery.slice(0, QUERY_MAX_LENGTH) : rawQuery;
+    const truncationNote = queryTruncated
+      ? `Note: the query was too long and was truncated to its first ${QUERY_MAX_LENGTH} characters.\n`
+      : "";
     if (tokenize(query).length === 0) {
       return {
-        content: "tool_search needs a non-empty `query` (words describing the capability you need). Nothing was loaded.",
-        details: { query, matched: [], loaded: [], scenes: sceneIds() },
+        content: `${truncationNote}tool_search needs a non-empty \`query\` (words describing the capability you need). Nothing was loaded.`,
+        details: { query, matched: [], loaded: [], scenes: sceneIds(), queryTruncated },
       };
     }
     const requested = Number.isSafeInteger(input?.limit) && /** @type {number} */ (input.limit) > 0
@@ -148,35 +177,65 @@ export function createToolSearchTool(state) {
     if (scored.length === 0) {
       // 一个都没命中：**明确说没有**，并把可搜索的场景 id 摆出来（不静默返回空清单）。
       return {
-        content: `No tool matched "${query}". Nothing was loaded.`
+        content: `${truncationNote}No tool matched "${query}". Nothing was loaded.`
           + ` Searchable scene ids: ${scenes.length > 0 ? scenes.join(", ") : "(none declared)"}.`
           + " Try a different wording, or check that the scene you expect is registered.",
-        details: { query, matched: [], loaded: [], scenes, total: 0 },
+        details: { query, matched: [], loaded: [], scenes, total: 0, queryTruncated },
       };
     }
     const taken = scored.slice(0, requested);
-    const names = [...new Set(taken.map((entry) => entry.hit.name))];
     const already = new Set(loadedNames());
-    // 装载：交给宿主（它的是 `Set` ⇒ 重复命中同一名字不会重复计数）。这里只报「这次新装了几个」。
-    load(names);
-    const fresh = names.filter((toolName) => !already.has(toolName));
-    const lines = taken.map((entry) => `- ${entry.hit.name} — ${entry.hit.description} ${entry.hit.signature}`
+    // 整条命中的显示行（描述已在 `toHit` 里截到 160 字符）。
+    const lineOf = (/** @type {any} */ entry) => `- ${entry.hit.name} — ${entry.hit.description} ${entry.hit.signature}`
       + `${entry.hit.scene === undefined ? "" : ` [scene: ${entry.hit.scene}]`}`
-      + `${already.has(entry.hit.name) ? " [already loaded]" : ""}`);
-    return {
-      content: `Loaded ${names.length} tool(s) matching "${query}"`
+      + `${already.has(entry.hit.name) ? " [already loaded]" : ""}`;
+    // issue #1091（F2）：**整段输出的总长上界**（6000），裁剪以「整条命中」为单位——装不下的整条
+    // 不显示、也**不计入装载**（否则模型看不见它、却以为它可用）。从全部 taken 起逐条往回收，直到
+    // （头部 + 列出的行 + 尾部说明）落在上界内；头部里的 query 已截到 500，头部/尾部长有界，循环必收敛。
+    let shownCount = taken.length;
+    /** @type {string} */ let content;
+    /** @type {string[]} */ let names;
+    /** @type {string[]} */ let fresh;
+    for (;;) {
+      const shownEntries = taken.slice(0, shownCount);
+      names = [...new Set(shownEntries.map((entry) => entry.hit.name))];
+      fresh = names.filter((toolName) => !already.has(toolName));
+      const header = `Loaded ${names.length} tool(s) matching "${query}"`
         + ` (${fresh.length} newly, ${names.length - fresh.length} already declared).`
-        + ` They are declared from the next round onward.\n${lines.join("\n")}`
-        + (scored.length > taken.length ? `\n(${scored.length - taken.length} more matched but were not loaded; narrow the query or raise limit.)` : ""),
+        + " They are declared from the next round onward.";
+      const notes = [];
+      // 两类“没列出来”分开记账：超出 limit 的（本次不装）vs 被总长裁掉的（也不装）。
+      if (scored.length > taken.length) {
+        notes.push(`(${scored.length - taken.length} more matched but were not loaded; narrow the query or raise limit.)`);
+      }
+      if (taken.length > shownCount) {
+        notes.push(`(${taken.length - shownCount} more matched but were not shown; narrow the query.)`);
+      }
+      const candidate = truncationNote + header
+        + (shownEntries.length > 0 ? `\n${shownEntries.map(lineOf).join("\n")}` : "")
+        + (notes.length > 0 ? `\n${notes.join("\n")}` : "");
+      if (candidate.length <= CONTENT_MAX_LENGTH || shownCount === 0) {
+        content = candidate;
+        break;
+      }
+      shownCount -= 1;
+    }
+    // 装载只发「真的列出来的」那批（宿主的是 `Set` ⇒ 重复命中不重复计数）；被长度裁掉的不进装载集。
+    load(names);
+    return {
+      content,
       details: {
         query,
-        matched: taken.map((entry) => entry.hit),
+        queryTruncated,
+        matched: taken.slice(0, shownCount).map((entry) => entry.hit),
         names,
         loaded: names,
         newlyLoaded: fresh,
         scenes,
         total: scored.length,
         limit: requested,
+        shown: shownCount,
+        contentLength: content.length,
       },
     };
   }
