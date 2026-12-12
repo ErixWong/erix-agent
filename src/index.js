@@ -141,3 +141,18 @@ export { DEFAULT_REFLECTION_MIN_ROUNDS } from "./loop/reflection.js";
 export { createBuiltinRecallTools } from "./tools/recall.js";
 // issue #896 §3-C（PR #969 复审①）：单发回忆检索工具 `recall_ask`（opt-in，同由宿主显式挂载）。
 export { createRecallAskTool } from "./tools/recall-ask.js";
+// issue #1091 M3：`tool_search`（deferred 工具的装载入口，opt-in，同由宿主显式挂载）。
+// 装载状态归宿主持有：`createToolSearchTool({ getDeferred, getLoaded, load })`。
+export {
+  createToolSearchTool,
+  TOOL_SEARCH_DEFINITION,
+  compactSignature,
+  searchDeferred,
+} from "./tools/tool-search.js";
+// issue #1091 M4：装载状态夹具与重建器（事实来源 = 轮记录上的逐轮增量 `record.toolSurface`）。
+export {
+  createToolLoadState,
+  rebuildLoadedToolNames,
+  loadedToolNamesFromRunState,
+  TOOL_SURFACE_RECORD_FIELD,
+} from "./tools/tool-load-state.js";

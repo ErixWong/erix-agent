@@ -381,6 +381,11 @@ export function boundRunState(state) {
       ...(Array.isArray(deterministic.roundOutputTokens) && deterministic.roundOutputTokens.length > 0
         ? { roundOutputTokens: deterministic.roundOutputTokens.slice(-COMPACTION_STATS_STATE_LIMIT) }
         : {}),
+      // issue #1091（M4）：装载集快照同样活过最后一级体积兜底——它丢了就等于「这个 run 装载过什么」
+      // 事后查不到，而重建声明集需要它（轮记录上的逐轮增量仍是事实来源）。
+      ...(Array.isArray(deterministic.loadedTools?.names) && deterministic.loadedTools.names.length > 0
+        ? { loadedTools: deterministic.loadedTools }
+        : {}),
       // issue #386 切片 3：最后一级体积兜底也**不许把配额丢掉**——丢掉就等于「状态被压小过一次」
       // 让同一个 run 又能领一份补跑（无界成本）。它只有一个布尔，留着不占体积。
       ...(deterministic.guardExtension === undefined
@@ -532,6 +537,23 @@ function normalizeRoundOutputTokens(value, limit = COMPACTION_STATS_STATE_LIMIT)
     .slice(-limit);
 }
 
+/** issue #1091（M4）：已装载工具名集的定长窗口（与 `deterministic.tools` 的 16 项裁剪无关）。 */
+const LOADED_TOOLS_STATE_LIMIT = 64;
+
+/**
+ * issue #1091（M4）：装载集快照的归一——去重、去空、字典序（稳定形状，不依赖宿主插入顺序），
+ * 超窗只留前 N 个并**记账**（`total` / `omitted`），不静默丢名字。
+ * @param {unknown} value
+ * @returns {{ names: string[], total: number, omitted: number }}
+ */
+function normalizeLoadedTools(value) {
+  const unique = [...new Set((Array.isArray(value) ? value : [])
+    .filter((name) => typeof name === "string" && name.trim() !== "")
+    .map((name) => name.trim()))].sort();
+  const kept = unique.slice(0, LOADED_TOOLS_STATE_LIMIT);
+  return { names: kept, total: unique.length, omitted: Math.max(0, unique.length - kept.length) };
+}
+
 /**
  * @param {{
  *   runId?: string,
@@ -599,6 +621,12 @@ export function createDeterministicRunState({
   // （`COMPACTION_STATS_STATE_LIMIT` = 32，只留最后 32 条）；空/未给 ⇒ 不写键（旧 run 的 state.json 逐字不变）。
   // 存在的理由：此前逐轮输出只活在闭包 `roundUsage`（每轮清零）与轮记录 `record.usage` 里，**不进 run state**。
   roundOutputTokens,
+  // issue #1091（M4，纯加法）：**已装载的 deferred 工具名集合快照**（`string[]`）。它与 `deterministic.tools`
+  // **不是同一件事**：后者是「每个工具调了几次、失败几次」的**计数表**，且被 `compactStateForSize`
+  // 裁到 16 项（`:294`）——拿它存装载集会静默丢名字。所以另开一个键，**不参与那条裁剪**。
+  // 空 / 未给 ⇒ 不写键（没有 deferred 工具的 run 的 state.json 逐字不变）。
+  // 事实来源仍是轮记录上的逐轮增量（`record.toolSurface`）；这里是**快照**，供宿主与 resume 直读。
+  loadedTools,
 } = {}) {
   const safeRounds = safeInteger(rounds);
   // 双计数器（issue #32 #8）：rounds = 会话累计身份轮号（跨 resume 单调递增）；
@@ -616,6 +644,7 @@ export function createDeterministicRunState({
   const persistedCompactionStats = normalizeCompactionStats(compactionStats);
   // issue #437：逐轮输出账（定长窗口 32，同 `compactionStats`）。
   const persistedRoundOutputTokens = normalizeRoundOutputTokens(roundOutputTokens);
+  const persistedLoadedTools = normalizeLoadedTools(loadedTools);
   const state = {
     schemaVersion: RUN_STATE_SCHEMA_VERSION,
     runId: safeText(runId, 120),
@@ -664,6 +693,16 @@ export function createDeterministicRunState({
       // issue #437 观测面：逐轮输出账只在**有内容时**写（空 ⇒ 不写键，旧 run 逐字不变）。
       ...(persistedRoundOutputTokens.length > 0
         ? { roundOutputTokens: persistedRoundOutputTokens }
+        : {}),
+      // issue #1091（M4）：已装载集快照（名字集，不是计数）。只在真装过东西时写。
+      ...(persistedLoadedTools.names.length > 0
+        ? {
+          loadedTools: {
+            names: persistedLoadedTools.names,
+            total: persistedLoadedTools.total,
+            ...(persistedLoadedTools.omitted > 0 ? { omitted: persistedLoadedTools.omitted } : {}),
+          },
+        }
         : {}),
       // issue #386 切片 3：**只在真的用过配额时才出现这个键**（未 opt-in / opt-in 但没补跑的 run
       // 的 state.json 与今天逐字一致，与 `compactionStatsWindow` 同一个「缺席不是歧义」口径）。

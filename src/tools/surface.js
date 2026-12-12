@@ -17,19 +17,50 @@
 //   · `definition.name` 必须是**非空字符串**，否则跳过那一条定义并往 `errors` 记一条（不往
 //     registry 里塞一个按不到名字）；
 //   · 空 parts ⇒ 返回空面（不抛）。
+//
+// issue #1091（M2）：**一个可选的 `loaded` 名称集 + 一条 `exposure` 字段**，把装配分成三堆：
+//   · `definitions` = `direct` + **已装载**（`exposure` 缺省即 `direct`）——这一堆才是「本轮声明集」；
+//   · `deferred` = 未装载的 `exposure: "deferred"` 工具的**元数据**（逐字保留 `replay` 等全部字段，
+//     resume 靠它判未完成调用能否安全重放）；
+//   · `executors`（以及 registry 的 schemas）= **direct + deferred 全量**——只有「本轮声明集」做过滤。
+//     否则 deferred 工具被模型直接点名时会被 `createToolRegistry` 当「未知工具」（`registry.js` 要
+//     **同时**有 schema 与 executor 才执行），而工具面就变成「搜到了也跑不了」。
+//   向后兼容：不传 `loaded`、没有 `exposure` 时，`definitions` 与今天逐字一致（顺序、内容、条数都不变），
+//   `deferred` 是空数组；`cli-golden.json` 因此逐字不变。
 import { createToolRegistry } from "./registry.js";
 
 /**
- * 把若干工具 part 装配成一个可执行面。
- * @param {{ parts?: Array<{definitions?: any[], executeTool?: Function}> }} [options]
- * @returns {{ definitions: any[], executeTool: Function, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
+ * `loaded` 的合法形状：`Set<string>` / `string[]` / `{has(name)}` 这类容器 / `undefined`（= 一个都没装载）。
+ * 返回一个**活的**判定函数：宿主持有的是可变集合（装载发生在 run 中途），所以不快照、只引用。
+ * @param {any} loaded
+ * @returns {(name: string) => boolean}
  */
-export function assembleToolSurface({ parts } = {}) {
+function createLoadedMatcher(loaded) {
+  if (loaded === undefined || loaded === null) return () => false;
+  if (typeof loaded.has === "function") return (name) => loaded.has(name) === true;
+  if (Array.isArray(loaded)) {
+    const names = new Set(loaded.filter((name) => typeof name === "string" && name !== ""));
+    return (name) => names.has(name);
+  }
+  return () => false;
+}
+
+/**
+ * 把若干工具 part 装配成一个可执行面。
+ * @param {{ parts?: Array<{definitions?: any[], executeTool?: Function}>, loaded?: Set<string> | string[] | {has: (name: string) => boolean} }} [options]
+ * @returns {{ definitions: any[], deferred: any[], executeTool: Function, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
+ */
+export function assembleToolSurface({ parts, loaded } = {}) {
   const partList = Array.isArray(parts) ? parts : [];
   const definitions = [];
+  /** issue #1091（M2）：未装载的 deferred 元数据（不进 prompt，只进索引）。 */
+  const deferred = [];
+  /** 全量 catalog（direct + deferred）：只用来喂 registry 的 schema 面，不作为声明集外泄。 */
+  const catalog = [];
   const executors = {};
   const errors = [];
   const seen = new Set();
+  const isLoaded = createLoadedMatcher(loaded);
 
   for (const part of partList) {
     if (!part || typeof part !== "object") continue;
@@ -59,12 +90,32 @@ export function assembleToolSurface({ parts } = {}) {
         continue;
       }
       seen.add(name);
-      definitions.push(definition);
       // 装配器唯一调用的形态：位置参数。context（含 signal）原样透传（执行器已在上面整份校过）。
       executors[name] = (input, context) => partExecuteTool(name, input, context);
+      // **执行器面与 schema 面永远是全量**（direct + deferred）：声明集只是其中被挑出去的那一份。
+      catalog.push(definition);
+      if (definition.exposure === "deferred") {
+        // 已装载 ⇒ 回到声明集（下一轮的请求里就有它的 schema）；未装载 ⇒ 只进索引，不进 prompt。
+        if (isLoaded(name)) {
+          definitions.push(definition);
+        } else {
+          deferred.push(definition);
+        }
+      } else {
+        if (definition.exposure !== undefined && definition.exposure !== "direct") {
+          // 只认 `direct` / `deferred`；其它值按 `direct` 处理但**留痕**（不静默改语义）。
+          errors.push({
+            name,
+            error: `exposure 只认 "direct" / "deferred"，收到 ${JSON.stringify(definition.exposure)}，按 direct 处理`,
+          });
+        }
+        definitions.push(definition);
+      }
     }
   }
 
-  const registry = createToolRegistry({ executors, schemas: definitions });
-  return { definitions, executeTool: registry.executeTool, executors, errors };
+  // registry 拿的是**全量 catalog**：被模型直点的 deferred 工具必须能跑（要同时有 schema 与 executor），
+  // 没有 deferred 工具时 catalog 与 definitions 逐字相同 ⇒ 行为与今天无异。
+  const registry = createToolRegistry({ executors, schemas: catalog });
+  return { definitions, deferred, executeTool: registry.executeTool, executors, errors };
 }

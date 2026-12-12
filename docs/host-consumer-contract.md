@@ -586,6 +586,44 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   write it at the top level: tools: …)
   ```
 
+  **Shape (issue #1091, M1): an array, or a thunk `() => ToolSchema[]`.** `tools: [{ name, description,
+  inputSchema, replay? }]` is the array form; `tools: () => [...]` is the function form, resolved **once
+  per round, before that round's compaction decision and its request** — so a host may swap the declared
+  set mid-run (the deferred-tool flow: `tool_search` loads a tool during round N, and round N+1 is the
+  first request that carries it; several `tool_use` blocks inside one round still face the same
+  declaration, which is a structural limit of the request shape, not a gap). Whatever set a round
+  resolves is what that round's numbers are derived from: the tool-definition token estimate, the derived
+  `budgetTokens` and the window hard-limit check are recomputed **per round** (a thunk that returns a
+  non-array is refused with `TypeError: tools() must return an array of tool definitions`). The array
+  form keeps every observable it has today: one resolution, the same set, the same numbers.
+  The engine treats the startup resolution as **the first round's resolution**: `refreshToolSurfaceForRound`
+  reuses it instead of calling the thunk again on round 1, so a fresh run calls the thunk exactly once for
+  its first round. For that reuse to be sound the thunk must be **pure and idempotent** — the same declared
+  set on repeat calls within a round, and no side effect the engine could trip by resolving once more.
+
+  **Deferred tools (issue #1091, M2–M4).** A scene entry may carry `exposure: "deferred"`, which means
+  **indexed but not declared**: it stays out of the prompt until the host loads it. The assembly point is
+  `assembleToolSurface({ parts, loaded })` (`src/tools/surface.js`, also re-exported by `erix-agent/tools`),
+  returning `{ definitions, deferred, executors, errors }` — `definitions` is that round's declared set
+  (`direct` entries plus whatever names are in `loaded`), `deferred` is the metadata of the unloaded ones
+  (**every field kept, `replay` included**), and `executors` — together with the registry's schema side —
+  always covers **the whole catalog**, so a deferred tool the model happens to name still executes instead
+  of coming back as an unknown tool. Loading state belongs to the host: `createToolLoadState()` hands out
+  `{ loaded, load, isLoaded, names, rebuildFromRecords, rebuildFromRunState }`, and
+  `createToolSearchTool({ getDeferred, getLoaded, load })` is an opt-in `tool_search` part that marks what
+  it matches as loaded (term matching with name hits ranked first, `limit` default 8 / cap 20; when nothing
+  matches it says so and lists the searchable scene ids instead of returning silence). Persistence has two
+  layers with different authority: the round record's `toolSurface` delta (`{ declared, added, removed }`,
+  written **only when the declared set actually changed**) is the **fact source** —
+  `rebuildLoadedToolNames(records)` reads it and it survives compaction — while `deterministic.loadedTools`
+  in run state is a **snapshot** for direct reads, deliberately **not** `deterministic.tools` (that one is a
+  call/failure counter table trimmed to 16 entries). The snapshot is trimmed to 64 names and records
+  `omitted`; when `omitted > 0` it is **incomplete**, and `rebuildFromRunState` reports that
+  (`{ names, incomplete, omitted }`) instead of failing silently — the round records stay authoritative, so
+  the merge order is **run state first, records second** (`rebuildFromRecords` clears and rebuilds from the
+  fact source, so the merged set equals the records' full set). And `exposure` says nothing about side effects: the
+  write-tool and read-only sets stay name-based, never inferred from exposure.
+
   The engine's read side is unchanged: it still reads `effectiveOptions.tools`, and the flat
   spelling is the one the host writes. `config.input.tools` is gone for **every** shape — plain data,
   arrays, scalars and `undefined` alike (G5) — so this is a closed door, not a narrowed one.
