@@ -211,6 +211,15 @@ runToolLoop({
 rows 重建循环状态，使用持久化的消息及轮次状态，而不是初始消息；它不读取 run
 snapshot。
 
+`config.run.partialPersistence` 默认关闭。以 `{ intervalMs, minBytes? }` 开启后，流式 assistant
+文本会作为半截正文 recovery row 持久化进 transcript 账本（通过 `appendRecoveryRow` 追加）；
+crash 最多只丢失自上次提交之后生成的文本。使用默认阈值时，只要文本持续到达，引擎每
+`intervalMs` 至少提交一条 partial recovery row。写入是 single-flight 的：一次写入期间收到的
+delta 会合并进下一次提交。配置了 `minBytes` 时，比它更小的单个 delta 不会触发定时器调度。
+恢复时，只有在恢复该 partial 被捕获时所在的那一轮、且该轮的 assistant 消息尚未持久化时，
+匹配的 partial 才会作为 assistant 文本追加。当 store 未实现 `appendRecoveryRow` 时，这份持久化
+按可选 capability 降级。前置条件：设置 `config.run.stream: true`，否则启动即抛错。
+
 `executeTool` 支持以下任一形式：
 
 ```js
@@ -318,7 +327,7 @@ config: { run: { reflection: {
 
 每执行 `judgeIntervalRound` 次工具后，下一次工具调用会被透明审计。`done: false` 的审计会阻止原始执行，并向模型返回审计结果。审计错误和超时会降级为直接执行。带有 `direction: "off_track"` 的 judge 结果不会阻止工具；它会向下一次模型上下文添加方向提示。`onJudge` 会接收回合和拦截决策，包括降级决策。
 
-governor 是确定性的且无副作用。它处理重复错误、记忆丢失响应、无工具连续轮次、停滞连续轮次、时间截止、judge 驱动的扩轮和完成。judge 扩轮会把轮次增加 `extensionStep`，上限为 `maxRoundsCap`，最多进行 `maxExtensions` 次。judge 和 wrap-up 使用的任务简述按以下顺序选择：`task`、`context.task`，然后是入口 transcript 中最新的 user 文本。
+governor 是确定性的且无副作用。它处理重复错误、记忆丢失响应、无工具连续轮次、停滞连续轮次、时间截止、judge 驱动的扩轮和完成。judge 扩轮会把轮次增加 `extensionStep`，上限为 `maxRoundsCap`，最多进行 `maxExtensions` 次。judge 和 wrap-up 使用的任务简述按以下顺序选择：`config.metadata.task`、`config.folding.context.task`，然后是入口 transcript 中最新的 user 文本。
 
 Judge 拦截使用 6,000 token 的会话预算；round judge 请求最多输出 1,024 token，并设置 `reasoning_effort: "none"`。原始 judge 输出保留在 `judge.log` 中。最后一个预算轮保留工具面（issue #1029）；收尾由专门的一发强制收尾请求负责——它是 `tools: []` 加上「禁止调用任何工具」的指令，且不计入轮预算（`rounds` 不变）。
 
@@ -388,7 +397,7 @@ issue #898 退役了 `protectedMessage` 与 `compactionStats[].protectedDowngrad
 豁免折叠；被折叠移除的每条消息都进 `foldedPayload`，原文留在账本里（`recall_read` 可取回，issue #896）。
 
 
-#### 账本回忆层（issue #896 / #261202）
+**账本回忆层（issue #896 / #261202）**
 
 折叠之所以在实际使用中「不丢东西」，靠的就是这一层。**`recall_read`** 是确定性的逐字取回（按轮、
 按 grep 式 pattern、或按 `evidenceRef` 指纹）；**`recall_ask`** 是**子代理子循环**：它自己去读归档
@@ -440,7 +449,7 @@ resolveApiKey(config = {})
 
 该存储器设计为每个 `runId` 和每个进程一个写入方。它会修复缺少末尾换行符的完整 JSONL 记录，并隔离不完整的尾部片段。跨进程锁定不属于存储器契约。
 
-`runToolLoop` 在提供 store 时默认使用 `config.run.persistence: "required"`，并在 provider 调用前校验两个必需方法；run-state 与 recovery-row 方法为可选 capability。可选方法缺失时，引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`，整轮 run 去重），并跳过对应持久化——run 正常跑完，仅不支持中途 crash resume。run snapshot 持久化已于 0.33.0 退役（issue #838）：引擎既不写也不读 run snapshot，也没有回落到它的兜底。`config.run.persistence: "none"` 是显式的完全 no-op 模式。对 store 已实现的方法，required 写入复用 loop retry 策略，重试耗尽后通过 `diagnostics.error` 发出 `persistence_error`，并以 `persistence_failed` 终止。账本写入记录每一轮：必需写入在本轮工具执行之前失败时报告 `sideEffect: "not_started"`，在工具已执行之后失败时报告 `sideEffect: "executed_uncommitted"`（副作用已发生但未入账）。恢复会按原始顺序重放待处理的工具调用；这些待处理调用由 resume 路径上的 `resumePendingTools` 从账本推出，而非从 run snapshot 读取；宿主仍必须使有副作用的 `executeTool` 实现具备幂等性。
+`runToolLoop` 在提供 store 时默认使用 `config.run.persistence: "required"`，并在 provider 调用前校验两个必需方法；run-state 与 recovery-row 方法为可选 capability。可选方法缺失时，引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`，整轮 run 去重），并跳过对应持久化——run 正常跑完，仅不支持中途 crash resume。run snapshot 持久化已于 0.33.0 退役（issue #838）：引擎既不写也不读 run snapshot，也没有回落到它的兜底。`config.run.persistence: "none"` 是显式的完全 no-op 模式。对 store 已实现的方法，required 写入复用 loop retry 策略，重试耗尽后通过 `diagnostics.error` 发出 `persistence_error`，并以 `persistence_failed` 终止。账本写入记录每一轮：必需写入在本轮工具执行之前失败时报告 `sideEffect: "not_started"`，在工具已执行之后失败时报告 `sideEffect: "executed_uncommitted"`（副作用已发生但未入账）。恢复会按原始顺序重放待处理的工具调用；这些待处理调用由 resume 路径上的 `resumePendingTools` 从账本推出，而非从 run snapshot 读取；宿主仍必须使有副作用的 `executeTool` 实现具备幂等性。工具 schema 可以声明 `replay: "safe" | "unsafe"`（省略即默认 unsafe），该声明在恢复待处理工具调用时生效。引擎级的 `config.run.replayPolicy: "always-replay"` 这一默认档会在恢复期间忽略该声明；取 `"per-tool-declaration"` 时，safe 调用照旧重放，unsafe 调用被跳过并作为被打断的 tool result 返回给模型，可选的 `tool_replay_decision_required` 事件会把它们标记出来交给宿主裁决。
 
 安全文件名命名空间会让匹配 `[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*` 的简单 ID 保持可读，但 `"."`、`".."` 和保留的 `run-h-` 前缀除外。其他 ID 会变成 `run-h-` 加其 SHA-256 摘要的前 24 个十六进制字符。
 
@@ -469,14 +478,16 @@ createToolRegistry({ executors, schemas }) => {
 
 **刻意只接工具面门、不接账本证据门的能力陈述**（逐条带理由，不是暂时没做）：
 
-1. `bin/system-prompt.js` 的「你的处境」段与「具体数值来源」bullet，以及 `bin/tools.js` 的归档提示（两者都从装配后的真工具面现推，入口是 `notesOnToolSurface`）；`bin/delegation.js` 里子 run 的那一份是同一位点的**子侧**，入口是 `notesOnToolNames`（名单那一侧，同一个 `hasNoteToolSurface` 真值）。理由四条：① 这些句子在 **run 开始前**装配（chat 一次、REPL 会话启动时一次），那一层根本没有账本可拿——按 #741 四格判它们只能落在「无笔记写入」那一格，那是把「不知道」伪报成「本场没写过」，恰好是本单在 guard 那一侧刚修掉的同一个错的镜像；② 句子本身是**能力陈述**（「本场装配了 `note_*`，需要时先查再用」），它的真值只依赖装配事实，而那已经接了门；那几条动作句同样不是存在断言，而是**条件式工作流**——触发条件是「需要早期细节而想不起来时」这个模型自己的状态，不是「笔记里有它」；把它们改写成「你已记录的笔记 / 笔记里有」这类**存在断言**才会说谎；③ 硬要接门就得给装配层灌 `messages`（chat 没有历史，REPL 要逐轮重装配），换来的只是「整族在场却永远说没写过」这一种新谎；④ 缺省那一份文案是被**逐字节 golden** 钉住的（`buildCliToolsSystemPrompt() === CLI_TOOLS_SYSTEM_PROMPT`、`test/fixtures/cli-golden.json`，宿主侧 `examples/pi-extension` 另有一条「缺省清单行逐字节一致」断言）：接账本门必然重写缺省那一份 ⇒ 拿 #741 四格去要求这一位，付的是重烤一批 golden，买回来的仍是 ① 那句假话。**反向守卫**：这几段里一旦出现存在断言（「你已记录的笔记」「笔记里有」这类）⇒ 守卫红（`test/prompt-note-coverage-746.test.js`）；它的探针**带 `archiveDir`**，所以归档提示那一支也在观测范围内（第 2 轮的探针没带 ⇒ 归档提示的存在断言变异当场漏过）。
+1. `bin/system-prompt.js` 的「你的处境」段与「具体数值来源」bullet，以及 `bin/tools.js` 的归档提示（两者都从装配后的真工具面现推，入口是 `notesOnToolSurface`）；`bin/delegation.js` 里子 run 的那一份是同一位点的**子侧**，入口是 `notesOnToolNames`（名单那一侧，同一个 `hasNoteToolSurface` 真值）。理由四条：① 这些句子在 **run 开始前**装配（`chat` 一次、REPL 会话启动时一次），那一层根本没有账本可拿——按 #741 四格判它们只能落在「无笔记写入」那一格，那是把「不知道」伪报成「本场没写过」，恰好是本单在 guard 那一侧刚修掉的同一个错的镜像；② 句子本身是**能力陈述**（「本场装配了 `note_*`，需要时先查再用」），它的真值只依赖装配事实，而那已经接了门；那几条动作句同样不是存在断言，而是**条件式工作流**——触发条件是「需要早期细节而想不起来时」这个模型自己的状态，不是「笔记里有它」；把它们改写成「你已记录的笔记 / 笔记里有」这类**存在断言**才会说谎；③ 硬要接门就得给装配层灌 `messages`（`chat` 没有历史，REPL 要逐轮重装配），换来的只是「整族在场却永远说没写过」这一种新谎；④ 缺省那一份文案是被**逐字节 golden** 钉住的（`buildCliToolsSystemPrompt() === CLI_TOOLS_SYSTEM_PROMPT`、`test/fixtures/cli-golden.json`，宿主侧 `examples/pi-extension` 另有一条「缺省清单行逐字节一致」断言）：接账本门必然重写缺省那一份 ⇒ 拿 #741 四格去要求这一位，付的是重烤一批 golden，买回来的仍是 ① 那句假话。**反向守卫**：这几段里一旦出现存在断言（「你已记录的笔记」「笔记里有」这类）⇒ 守卫红（`test/prompt-note-coverage-746.test.js`）；它的探针**带 `archiveDir`**，所以归档提示那一支也在观测范围内（第 2 轮的探针没带 ⇒ 归档提示的存在断言变异当场漏过）。
 2. `src/loop/run-snapshot-executor.js` 那份只读工具白名单文本里的 `note_list`：它说的是「这个工具允许被选为只读复核手段」（#195 的能力面陈述），不是一条取回指令，接证据门会误杀。
 3. `src/reflection/governor.js` 的 memory-loss 提醒（**低风险档**）：它不命令调用任何工具，#746 只把措辞改成条件式（「如有笔记…」）并要求带重读退路；它跑在引擎里、拿得到上下文，但提醒的目标是「你可能丢过东西」而不是「笔记里一定有」，套整族门只会把提醒变成噪声。
 4. `examples/pi-extension/erix-run-core.js` 的 `buildSystemPrompt`：它是上面第 1 类在宿主侧的同一个位点，但**尚未接工具面门**（`buildCliToolsSystemPrompt` 不传 `notes`），已知仍是无条件——本支没动它（见下段）。
 
 有证据那一句是条件式检索指导，从不声称这条内容的要点已被记下。笔记可用性仍属宿主配置面——引擎自己不写笔记。
 
-上面那份清单是**登记过的清单**，不是「所有提示位都已干净」：第 4 条那个宿主位点（`examples/pi-extension/erix-run-core.js` 的 `buildSystemPrompt` 调 `buildCliToolsSystemPrompt` 时不传 `notes`）**已知仍未接工具面门**——它的内层 run 可以 `notes: false`，那条提示词于是仍会提到场上不存在的 `note_*`。修法是一行（把内层工具面推成 `notes` 传进去），但宿主不在 `src/` 与 `bin/` 的出口面上，本支没动它；坐标与后果记在 issue #746 的工作报告里。## 4. 源码布局
+上面那份清单是**登记过的清单**，不是「所有提示位都已干净」：第 4 条那个宿主位点（`examples/pi-extension/erix-run-core.js` 的 `buildSystemPrompt` 调 `buildCliToolsSystemPrompt` 时不传 `notes`）**已知仍未接工具面门**——它的内层 run 可以 `notes: false`，那条提示词于是仍会提到场上不存在的 `note_*`。修法是一行（把内层工具面推成 `notes` 传进去），但宿主不在 `src/` 与 `bin/` 的出口面上，本支没动它；坐标与后果记在 issue #746 的工作报告里。
+
+## 4. 源码布局
 
 拿那份清单与 `src/` 对账，所以本文只留一个指针，不再画第二棵会过期的树。各区域的职责在上面的
 接口章节里描述（Providers、runToolLoop、压缩、TranscriptStore，以及 tool-provider /
