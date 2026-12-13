@@ -498,6 +498,36 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   事实来源重算，于是合并结果等于 records 的完整集）。另外 `exposure` 不表示
   副作用类别：写工具集合与只读放行集合仍按名字判定，不从 exposure 推断。
 
+  **场景工厂 `createScene`（issue #1093，M1）。** 每个工具工厂现在都经由一个两层原语构建：
+  `createScene({ id, summary, tools })`（`src/tools/scene.js`，`erix-agent/tools` 也转出它），返回
+  `{ id, summary, definitions, executeTool }`。每个 `tools[]` 条目是一份完整定义（`name`、`description`、
+  `inputSchema`、`exposure`、`replay`）**外加一个必填的 `execute(input, ctx)`**；`createScene` 只剥掉 `execute`
+  键来产 `definitions`，其余键按原顺序保留（宿主看到的 definitions 与工具声明逐字一致）。**`execute` 必填：
+  缺它的工具在构造当场被 `TypeError` 拒**——绝不静默降级成「声明了但跑不了」。场景内工具名必须唯一（重名
+  抛错），`exposure` 只认 `direct` / `deferred`，`replay` 只认 `safe` / `unsafe`。`executeTool(name, input,
+  context)` 按名分发，**遇到未知名字抛错且消息里带场景 id**（`未知工具：<name>（场景 <id>）`）；它也接受结构化
+  的 `{ id, name, input, context, signal }` 调用形态（`id`→`context.toolUseId`、顶层 `signal`→`context.signal`）。
+  **构造期依赖（`cwd`、`notesDir`、`readLedgerRows` …）只闭包在每个工具自己的 `execute` 里，绝不进
+  `createScene` 的签名**——工具自己的 `inputSchema` + `description` 就是它的用法契约，工具之间不统一入参形状。
+  各工厂原来的双形态 `executeTool(firstArg, positionalInput, positionalContext)` 适配器已删：按名分发只留在
+  `createScene` 一处。
+
+  **场景清单 `scenes`（issue #1093，M2）。** `assembleToolSurface` 现在还返回 `scenes:
+  [{ id, summary, declared: string[], deferred: string[] }]`——每个**同时带 `id` 与非空 `summary`** 的 part 产
+  一条。`declared` 是本轮声明集里的名字（direct + 已装载的 deferred）；`deferred` 是仍未装载的 deferred 名字
+  （随 `loaded` 增长而变短，某场景 deferred 全部装载后清空）。没有 `id` / `summary` 的 part 是**匿名场景**：
+  照常装配（它的定义与执行器照进面），但**不**出现在 `scenes` 里。
+
+  **目录段（issue #1093，M3–M4）。** `renderSceneCatalog(scenes, { maxChars = 4096 })`（`src/tools/scene-catalog.js`，
+  已转出）是纯函数，把清单渲染成一段注入 system prompt 的文本：**只列还有未装载 deferred 工具的场景**（全
+  `direct` 的场景已经声明，不列），每行一条——`- <id> — <summary>（N 个未声明工具）`，N =
+  `scene.deferred.length`；摘要超长就地截断。整段总长上界 `maxChars`（缺省 **4096**）；超了就按**整行**裁剪，
+  末尾补 `… (+N more scene(s); narrow with tool_search)`。没有可列场景时返回 `undefined`（不注入空段）。是否
+  注入由宿主决定：给 `runToolLoop` 传 `systemCatalog: () => string | undefined`——一个像 `tools` 那样的**顶层
+  选项**（它是函数，进不了 data-only 的 `config`）。引擎**每轮调用它一次、与工具面刷新同批**，把它的文本追加
+  到**固定的 `config.input.system` 之后**、收尾指令之前，于是固定前缀逐字稳定、目录段是轮间唯一会动的东西：
+  `tool_search` 装载某场景的 deferred 工具后，下一轮该场景那行消失，且那些工具出现在那一轮的 `tools` 里。
+
   引擎读侧一字未改：它读的仍是 `effectiveOptions.tools`，而扁平写法就是宿主该写的那一种。
   `config.input.tools` 对**所有**形状都不再存在——纯数据、数组、标量、`undefined` 一律拒（G5）——
   所以这是**闭门**，不是收窄。

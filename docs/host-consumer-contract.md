@@ -624,6 +624,46 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   fact source, so the merged set equals the records' full set). And `exposure` says nothing about side effects: the
   write-tool and read-only sets stay name-based, never inferred from exposure.
 
+  **Scene factory `createScene` (issue #1093, M1).** Every tool factory is now built through one two-layer
+  primitive, `createScene({ id, summary, tools })` (`src/tools/scene.js`, re-exported by `erix-agent/tools`),
+  which returns `{ id, summary, definitions, executeTool }`. Each `tools[]` entry is a full definition
+  (`name`, `description`, `inputSchema`, `exposure`, `replay`) **plus a required `execute(input, ctx)`**;
+  `createScene` strips only the `execute` key to produce `definitions` and keeps every other key in its
+  original order (the definitions a host sees are byte-for-byte what the tools declared). **`execute` is
+  mandatory: a tool without it is refused at construction with `TypeError`** — never a silent "declared but
+  can't run". Names must be unique inside a scene (a duplicate throws), `exposure` accepts only `direct` /
+  `deferred`, and `replay` only `safe` / `unsafe`. `executeTool(name, input, context)` dispatches by name and
+  **throws for an unknown name, carrying the scene id in the message** (`未知工具：<name>（场景 <id>）`); it also
+  accepts the structured `{ id, name, input, context, signal }` call shape (`id`→`context.toolUseId`,
+  top-level `signal`→`context.signal`). **Construction-time dependencies (`cwd`, `notesDir`, `readLedgerRows`,
+  …) are closed over inside each tool's own `execute`, never passed through `createScene`'s signature** — a
+  tool's own `inputSchema` + `description` is its usage contract; there is no unified input shape across tools.
+  The per-factory dual-form `executeTool(firstArg, positionalInput, positionalContext)` adapters are gone:
+  name dispatch lives in `createScene` alone.
+
+  **Scene manifest `scenes` (issue #1093, M2).** `assembleToolSurface` now also returns `scenes:
+  [{ id, summary, declared: string[], deferred: string[] }]` — one entry per part that carries BOTH an `id`
+  and a non-empty `summary`. `declared` lists the names in that round's declared set (direct plus loaded
+  deferred); `deferred` lists the still-unloaded deferred names (it shrinks as `loaded` grows, and empties
+  once a scene's deferred tools are all loaded). A part without `id` / `summary` is an **anonymous scene**:
+  assembled exactly as before (its definitions and executors land in the surface) but it does **not** appear
+  in `scenes`.
+
+  **Scene catalog (issue #1093, M3–M4).** `renderSceneCatalog(scenes, { maxChars = 4096 })`
+  (`src/tools/scene-catalog.js`, re-exported) is a pure function that turns the manifest into a block for the
+  system prompt: it lists **only scenes that still have unloaded deferred tools** (an all-`direct` scene is
+  already declared and is not listed), one line each — `- <id> — <summary>（N 个未声明工具）` where `N` is
+  `scene.deferred.length`; an over-long summary is truncated in place. Total length is capped at `maxChars`
+  (default **4096**); when it would exceed the cap the block is trimmed **whole-line** and ends with
+  `… (+N more scene(s); narrow with tool_search)`. With nothing to list it returns `undefined` (no empty
+  section is injected). Injecting it is the host's call: pass `systemCatalog: () => string | undefined` to
+  `runToolLoop` — a **top-level option** like `tools` (it is a function, so it cannot live in the data-only
+  `config`). The engine calls it **once per round, alongside the tool-surface refresh**, and appends its text
+  **after the fixed `config.input.system`** and before the wrap-up instruction, so the fixed prefix stays
+  byte-stable and the catalog is the only thing that moves between rounds: after `tool_search` loads a
+  scene's deferred tools, that scene's line drops out on the next round and those tools appear in that
+  round's `tools`.
+
   The engine's read side is unchanged: it still reads `effectiveOptions.tools`, and the flat
   spelling is the one the host writes. `config.input.tools` is gone for **every** shape — plain data,
   arrays, scalars and `undefined` alike (G5) — so this is a closed door, not a narrowed one.
