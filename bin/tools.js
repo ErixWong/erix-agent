@@ -29,6 +29,14 @@ import { DELEGATE_DEFINITION } from "../src/tools/delegation/tool.js";
 // 故在此 re-export，让它不碰 src/ 也能拿到装配点。同时本文件自己也要用它装配 `createCliTools`（M3）。
 import { assembleToolSurface } from "../src/tools/surface.js";
 export { assembleToolSurface } from "../src/tools/surface.js";
+// issue #1095（M3）：CLI/REPL 的工具面改走**场景分配层**。各源（内置/file、skills、notes、mcp）
+// 各自包成 `createScene` 后 `register` 进 store，`createSceneSurface` 按 selected 装配。store 对来源零特判。
+import { createScene } from "../src/tools/scene.js";
+import { createSceneStore } from "../src/tools/scene-store.js";
+import { createSceneSurface } from "../src/tools/scene-surface.js";
+import { createToolLoadState } from "../src/tools/tool-load-state.js";
+export { createSceneStore } from "../src/tools/scene-store.js";
+export { createSceneSurface } from "../src/tools/scene-surface.js";
 
 // todo 四件套的名字（issue #69：--no-todo / ERIX_NO_TODO=1 时整体不注册）。
 // 住在 `schemas` 之前：注册面单一来源 `cliToolDefinitions` 与提示词装配都要用它，而后者在
@@ -1287,4 +1295,61 @@ export function createCliTools({
     getLastToolMetadata: () => lastToolMetadata,
     truncateResult,
   };
+}
+
+/**
+ * issue #1095（M3）：把 CLI/REPL 的四个工具源包成**场景**、`register` 进一个 `createSceneStore`，
+ * 再用 `createSceneSurface` 按 `selected` 装配。这是“哪些场景给这个 agent”从硬编码挪到
+ * 宿主配置的落地点：`selected` 就是“现有全部 id”（行为与手拼 parts 逐字一致），将来宿主可按需只选子集。
+ *
+ * **store 对来源零特判**：`cli`（内置/file）、`skills`、`notes`、`mcp` 四个源在这里一模一样地
+ * `register` 再 `resolve`——没有任何一个源走特殊通道（这正是工单 M3 判据要证的事）。
+ *
+ * - `cliTools`：`createCliTools` 的产出（无 id/summary 的 part）。包成 id="cli" 的场景，`definitions`
+ *   逐字保留（`createScene` 只剥 execute），每个工具的 `execute` 转交给 `cliTools.executeTool`——保住
+ *   `lastToolMetadata` 记账与“未知工具”抛口径（两层都在 `createCliExecuteTool` 里）。
+ * - `skillTools` / `notesAssembler`：本身就是 `createScene` 产出（id 分别为 "skills" / "notes"），直接 register。
+ * - `mcpProxy`：`enabled` 时包成 id="mcp" 的一个工具场景。
+ *
+ * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null }} parts
+ * @returns {{ store: any, surface: any, selected: string[], loadState: any }}
+ */
+export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy } = {}) {
+  const store = createSceneStore();
+  /** @type {string[]} */
+  const selected = [];
+
+  // 内置面（file + exec + todo + delegate）包成一个场景；execute 转交 cliTools.executeTool。
+  store.register(createScene({
+    id: "cli",
+    summary: "CLI 内置工具（文件 / exec / todo / delegate）",
+    tools: cliTools.definitions.map((definition) => ({
+      ...definition,
+      execute: (input, context) => cliTools.executeTool(definition.name, input, context),
+    })),
+  }));
+  selected.push("cli");
+
+  // skills / notes 已是 createScene 产出（带 id/summary），直接 register；selected 用其自带 id。
+  if (skillTools !== undefined && skillTools !== null) {
+    store.register(skillTools);
+    selected.push(skillTools.id);
+  }
+  if (notesAssembler !== undefined && notesAssembler !== null) {
+    store.register(notesAssembler);
+    selected.push(notesAssembler.id);
+  }
+  if (mcpProxy && mcpProxy.enabled) {
+    store.register(createScene({
+      id: "mcp",
+      summary: "MCP 代理工具",
+      tools: [{ ...mcpProxy.schema, execute: (input) => mcpProxy.execute(input) }],
+    }));
+    selected.push("mcp");
+  }
+
+  // CLI/REPL 当前不接 deferred 装载（没挂 tool_search）⇒ 装载状态为空，与手拼 parts 行为一致。
+  const loadState = createToolLoadState();
+  const surface = createSceneSurface({ store, selected, loadState });
+  return { store, surface, selected, loadState };
 }

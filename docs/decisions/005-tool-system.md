@@ -121,3 +121,22 @@ absent one. **The factories remain multiple** —
 constructor arguments. What was collapsed from four copies to one is the *assembly*, not the
 construction. The former hand-merges (`bin/cli.js`'s `combineTools`, `bin/repl.js`'s
 `buildExecuteTool`, `examples/pi-extension`'s `createInnerTools`) are gone.
+
+
+---
+
+## Revision note (2026-12-13, issue #1095) — reference implementations frozen, scene store as the allocation layer
+
+This note does **not** change the decision recorded above; it logs two consequences that arrived later.
+
+1. The reference tool implementations behind the `erix-agent/tools` subpath are **frozen**: bug fixes only,
+   no new tools. A new tool is the host's own `createScene(...)`, registered into the store. This keeps this
+   ADR's second layer ("reference implementations via a subpath") from drifting into a second contract the
+   library must maintain — the subpath stays optional, and the library's contract surface stays at the
+   factory / assembly layer.
+2. A **scene store as an allocation layer** (`createSceneStore` / `createSceneSurface`, documented in
+   `docs/host-consumer-contract.md`): "which scenes does this agent get" moved out of the CLI's hardcoded
+   parts list into a host-owned store. It allocates only — no load state, no persistence, no tool-origin
+   knowledge. It sits **one layer above** `assembleToolSurface` (the single assembly point this ADR fixed)
+   and reuses it unchanged, so it does not weaken "assembly collapsed to one place". `runToolLoop`'s `tools`
+   default stays `[]`.

@@ -108,3 +108,18 @@ type ToolPart = {
 由 `bin/tools.js` 的 `createCliExecuteTool(surface)` 一处实现（`createCliTools`、`bin/cli.js`、
 `bin/repl.js` 共用），装配留痕的告警文案同样只有一份（`formatToolSurfaceError`），由宿主逐条写
 stderr——不抛。
+
+
+---
+
+## 修订注记（2026-12-13，issue #1095）——参考实现冻结 + 场景 store 作为分配层
+
+本注记**不改动**上面记录的决定；它只登记后来到来的两个推论。
+
+1. `erix-agent/tools` 子路径背后的参考工具实现**冻结**：只修 bug、不加新工具。新工具是宿主自己的
+   `createScene(...)`，register 进 store。这让本 ADR 的第二层（「参考实现走子路径」）不至于漂成库必须维护的
+   第二份契约——子路径保持可选，库的契约面停留在工厂 / 装配层。
+2. **场景 store 作为分配层**（`createSceneStore` / `createSceneSurface`，记于 `docs/host-consumer-contract.md`）：
+   「这个 agent 拿哪些场景」从 CLI 硬编码的 parts 列表挪进一个宿主持有的 store。它只管分配——不持装载状态、
+   不持久化、不认识工具来源。它坐在 `assembleToolSurface`（本 ADR 钉下的唯一装配点）**之上的一层**，原样复用
+   它，因此不削弱「装配收成一处」。`runToolLoop` 的 `tools` 默认仍是 `[]`。

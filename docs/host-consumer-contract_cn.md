@@ -6268,3 +6268,65 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 挖空就少一段字节」）。而「每轮」那格算的是**不同事件**：一轮里 `K` 个不同的 `tool_use_id` 前缀就是 `K` 行，
 自 issue #827 第 1 刀起 `partial-text` 不再每次提交追加一条——一轮恰好保留一个槽行（它的字节仍随全文增长）；
 剩下的无上限增长只有一轮内 `tool-executed` 的事件数，那条已在飞侧退役的字节增长归 issue #791 记账。
+
+
+## 场景存储与场景面——把场景分配给一个 agent（issue #1095）
+
+**动机。** 这个 agent 该拿到**哪些**场景，过去硬编码在 CLI 里（`bin/cli.js` / `bin/repl.js` 的 `toolParts`
+列表）。`createSceneStore` + `createSceneSurface` 把这个决定挪进一个宿主持有的 store，让宿主决定场景集合，
+而不是库的调用点决定。
+
+**分配层 `createSceneStore()`**（`src/tools/scene-store.js`，由 `erix-agent/tools` 转出）。它**只管分配**：
+不持装载状态（`load` / `loaded` 在它里面一处都不出现——装载是宿主的事，归 `createToolLoadState`）、不持久化
+（没有文件格式、没有配置文件概念）、不认识工具来源（file / skills / notes / mcp / 宿主自己的场景在它眼里
+一模一样——没有来源特判）。方法：
+
+- `register(scene)`——`scene` 必须**符合该结构** `{ id, summary, definitions, executeTool }`（`id` 非空字符串、
+  `summary` 非空字符串、`definitions` 数组、`executeTool` 函数）；缺任一字段即 **`TypeError`**（fail-loud，与
+  `createScene` 同一口径）。这是**结构**校验而非身份校验：手搓一个同形状对象也接受，`createScene` 的额外约束
+  （如 id 不含换行）**不在这里重验**——要那些保证就传 `createScene` 的产出。id 跨场景唯一：同一 id 注册两次是
+  **`TypeError`**，绝不静默覆盖。
+- `list()` → `[{ id, summary, toolCount, deferredCount }]`。`toolCount` / `deferredCount` 从
+  `definitions[].exposure` **现算**（存一份计数会和 definitions 漂移，现算不会）。
+- `get(id)` → 该场景，或 `undefined`。
+- `resolve(ids)` → `{ parts, missing: string[] }`。缺的 id 进 `missing`、**不抛**；`parts` 保持传入 `ids` 的
+  顺序，于是调用方能保住声明集顺序（`cli-golden.json` 依赖这一点）。
+
+**三条硬边界。**（1）同一 id 注册两次 → `TypeError`（不静默覆盖）。（2）`resolve` 缺 id → 进 `missing`、
+**不抛**；`createSceneSurface` 才是**要抛**的地方——它在装配前就知道清单不合法。（3）`selected: []` **允许**，
+且 `tools() === []`——空选择是「什么都不给」，不是「全都给」。
+
+**宿主面 `createSceneSurface({ store, selected = [], loadState })`**（`src/tools/scene-surface.js`，由
+`erix-agent/tools` 转出）。它返回 `assembleToolSurface` 返回值的**超集**：`{ tools(), executeTool, scenes(),
+catalog(), deferred(), executors, errors }`。
+
+- 构造时跑 `store.resolve(selected)`；`missing` 非空 ⇒ 抛 `TypeError` 并列出缺的 id。
+- `tools()` **每次调用都重算**：`assembleToolSurface({ parts: store.resolve(selected).parts, loaded:
+  loadState.loaded }).definitions`（direct + 已装载）。装载发生在 run 中途，所以它是活的引用，不是快照。
+- `scenes()` 与 `catalog()` 同样实时重算、反映当前装载：某场景的 deferred 全装载后它从目录段消失；
+  `catalog()` 逐字等于 `renderSceneCatalog(scenes())`。
+- `executeTool` 既吃 `runToolLoop` 传的结构化单对象（`{ id, name, input, context, signal }`，`id →
+  context.toolUseId`、顶层 `signal → context.signal`），也吃位置形态 `(name, input, context)`。`executors` /
+  `errors` 是底层装配面的、与装载无关的透传，这让本面成了可直接交给 `createCliExecuteTool` 包装、并逐条告警
+  `errors` 的即插替身。
+- `selected` 是数组（**允许 `[]`**）。`loadState` 可以是 `createToolLoadState()` 的产出（读它的 `loaded`），
+  也可以直接给 `Set` / 数组 / `{ has }`。
+
+**库仍然不自动挂任何东西。** `runToolLoop` 的 `tools` 默认仍是 `[]`。宿主可以完全不 import
+`erix-agent/tools`——自己 `createScene(...)` 再 register 进 store。一条离线、脚本化 provider 的 e2e
+（`test/e2e-scene-store-api-only-1095.test.js`）证明了这点：注册两个场景（`api_billing` = 3 个 `direct` 工具，
+`fs` = `readFile`/`writeFile`/`edit`/`tree`/`glob`）且 `selected: ["api_billing"]` 时，**每一轮**的
+`request.tools` 精确等于那 3 个名字（长度 3，不含 `readFile`/`writeFile`/`edit`/`tree`/`glob`/`sqlite_query`），
+且 `tool_search` 的 deferred 索引（`getDeferred` 的来源）里没有 fs 的工具。反面对照把 `selected` 改成
+`["api_billing", "fs"]`，文件工具就出现——所以排除是 store 的分配，不是硬编码黑名单。
+
+**`erix-agent/tools` 的冻结政策。** `erix-agent/tools` 子路径背后的参考工具实现**冻结**：只修 bug、不加新
+工具。新工具由宿主实现——它自己的 `createScene(...)`——再 register 进 store；库不再扩参考工具集。子路径保持
+可选：宿主可以完全不用 import `erix-agent/tools` 也用 store。
+
+**刻意不做。** store 持久化 / 配置文件格式、按技能拆场景、装载状态跨 run、场景级权限。
+
+**CLI 现在改走 store，行为不变。** `bin/tools.js` 的 `assembleCliScenes({ cliTools, skillTools,
+notesAssembler, mcpProxy })` 把每个来源包成 `createScene`（id 为 `cli` / `skills` / `notes` / `mcp`），
+register 进去，并把 `selected` 设为全部。`test/fixtures/cli-golden.json` 逐字不变，且 store 没有任何来源
+特判——`file`、`skills`、`notes`、`mcp` 全都只是按 id 解析的已注册场景。

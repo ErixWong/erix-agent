@@ -8043,3 +8043,79 @@ the per-round figure is per **distinct event**: `K` different `tool_use_id` pref
 Since issue #827 slice 1 the `partial-text` side no longer accumulates per commit — the round keeps exactly one
 slot row (its size still grows with the full text); what remains uncapped is the `tool-executed` event count inside
 one round, and the inflight-side byte growth this retired is tracked as issue #791.
+
+
+## Scene store and scene surface — allocating scenes to an agent (issue #1095)
+
+**Motivation.** *Which* scenes an agent gets used to be hardcoded in the CLI (the `toolParts` list in
+`bin/cli.js` / `bin/repl.js`). `createSceneStore` + `createSceneSurface` move that decision into a
+host-owned store, so a host decides the scene set instead of the library's call sites.
+
+**The allocation layer, `createSceneStore()`** (`src/tools/scene-store.js`, re-exported by
+`erix-agent/tools`). It **only allocates**: it holds no load state (`load` / `loaded` appear nowhere in
+it — loading is a host concern held by `createToolLoadState`), does not persist (there is no file format,
+no config-file notion), and does not know tool origins (file / skills / notes / mcp / a host's own scene
+are identical to it — no per-origin special-casing). Methods:
+
+- `register(scene)` — `scene` must **conform to the structure** `{ id, summary, definitions, executeTool }`
+  (`id` a non-empty string, `summary` a non-empty string, `definitions` an array, `executeTool` a function);
+  a missing field is a **`TypeError`** (fail-loud, same posture as `createScene`). This is a **structural**
+  check, not an identity check: a hand-built object of the same shape is accepted too, and `createScene`'s
+  extra constraints (e.g. that the id contains no newline) are **not** re-validated here — pass a
+  `createScene` output when you want those guarantees. Ids are unique across
+  scenes: registering the same id twice is a **`TypeError`**, never a silent overwrite.
+- `list()` → `[{ id, summary, toolCount, deferredCount }]`. `toolCount` / `deferredCount` are computed
+  **fresh** from `definitions[].exposure` (a stored count would drift from the definitions; recomputing
+  cannot).
+- `get(id)` → the scene, or `undefined`.
+- `resolve(ids)` → `{ parts, missing: string[] }`. Missing ids land in `missing` and are **not thrown**;
+  `parts` keeps the order of `ids`, so the caller can preserve the declared-set order (`cli-golden.json`
+  depends on this).
+
+**Three hard boundaries.** (1) `register` of the same id twice → `TypeError` (not a silent overwrite).
+(2) `resolve` of a missing id → it goes into `missing`, **not thrown**; `createSceneSurface` is the place
+that **throws** on a missing id, because it knows before assembling that the manifest is invalid.
+(3) `selected: []` is **allowed** and yields `tools() === []` — an empty selection means "give it nothing",
+not "give it everything".
+
+**The host-facing surface, `createSceneSurface({ store, selected = [], loadState })`**
+(`src/tools/scene-surface.js`, re-exported by `erix-agent/tools`). It returns a **superset** of
+`assembleToolSurface`'s return: `{ tools(), executeTool, scenes(), catalog(), deferred(), executors,
+errors }`.
+
+- Construction runs `store.resolve(selected)`; a non-empty `missing` throws a `TypeError` listing the ids.
+- `tools()` recomputes **every call**: `assembleToolSurface({ parts: store.resolve(selected).parts,
+  loaded: loadState.loaded }).definitions` (direct + loaded). Loading happens mid-run, so this is a live
+  reference, not a snapshot.
+- `scenes()` and `catalog()` recompute live too, reflecting the current load: a scene drops out of the
+  catalog once its deferred tools are all loaded; `catalog()` is exactly `renderSceneCatalog(scenes())`.
+- `executeTool` accepts the structured single object `runToolLoop` passes (`{ id, name, input, context,
+  signal }`, with `id → context.toolUseId` and top-level `signal → context.signal`) as well as the
+  positional form `(name, input, context)`. `executors` / `errors` are loaded-independent passthroughs
+  from the underlying assembly, which makes the surface a drop-in for a host that wraps it with
+  `createCliExecuteTool` and warns on `errors`.
+- `selected` is an array (**`[]` allowed**). `loadState` may be a `createToolLoadState()` object (its
+  `loaded` is read) or a raw `Set` / array / `{ has }`.
+
+**The library still auto-attaches nothing.** `runToolLoop`'s `tools` default is still `[]`. A host may skip
+importing `erix-agent/tools` entirely — it builds its own `createScene(...)` and registers it into the store.
+This is proven by an offline, scripted-provider e2e (`test/e2e-scene-store-api-only-1095.test.js`): with two
+scenes registered (`api_billing` = 3 `direct` tools, `fs` = `readFile`/`writeFile`/`edit`/`tree`/`glob`) and
+`selected: ["api_billing"]`, **every round's** `request.tools` is exactly those 3 names (length 3, no
+`readFile`/`writeFile`/`edit`/`tree`/`glob`/`sqlite_query`), and the `tool_search` deferred index (the source
+of `getDeferred`) contains no `fs` tool. The control case selects `["api_billing", "fs"]` and the file tools
+appear — so exclusion is the store's allocation, not a hardcoded blacklist.
+
+**Freeze policy for `erix-agent/tools`.** The reference tool implementations behind the `erix-agent/tools`
+subpath are **frozen**: bug fixes only, no new tools. A new tool is implemented by the host — its own
+`createScene(...)` — and registered into the store; the library does not grow the reference set. The subpath
+stays optional: a host can use the store without ever importing `erix-agent/tools`.
+
+**Out of scope (deliberately).** Store persistence / a config-file format, splitting scenes per skill,
+carrying load state across runs, per-scene permissions.
+
+**The CLI now goes through the store with unchanged behaviour.** `bin/tools.js`'s
+`assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy })` wraps each origin into a
+`createScene` (ids `cli` / `skills` / `notes` / `mcp`), registers them, and sets `selected` to all of them.
+`test/fixtures/cli-golden.json` is byte-for-byte unchanged, and the store applies no per-origin
+special-casing — `file`, `skills`, `notes`, `mcp` are all just registered scenes resolved by id.
