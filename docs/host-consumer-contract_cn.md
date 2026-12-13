@@ -4804,9 +4804,11 @@ SQLite 文件执行 SQL。它是**可写**工具——`CREATE TABLE` / `INSERT` 
 也按同一条路回报并被跳过，而不是静默覆盖内置工具。宿主可以对「记录形状」与「整体跳过」这两件事
 编码，不得对那些错误文案编码。
 
-`buildSkillTools` 交出去的就是本库的 `ToolSchema` 列表，直接交给 `createToolRegistry`，所以
-技能工具身上 registry 的 input 校验是真生效的：缺 `required` 字段或字段类型不符会拿回
-registry 的 `Tool <name> …` 文本，未注册的名字拿回 `Unknown tool: <name>`，都不抛。
+`buildSkillTools` 交出去的是经 `createScene` 包装的工具 part，于是两条调用路径的行为不同，且都是
+有意的。经 `assembleToolSurface` 的 `executeTool`（宿主真正在跑的那张面）时 registry 先判：缺
+`required` 字段或字段类型不符会拿回 registry 的 `Tool <name> …` 文本，未注册的名字拿回
+`Unknown tool: <name>`——**这条路不抛**。直接调 part 自己的 `executeTool` 会绕过 registry，未知名
+在**那条路抛** `未知工具：<name>`（issue #1093：字符串形态会让未知工具名看起来像工具输出）。
 技能模块是**在宿主进程内、以宿主的权限**被 import 的——库不提供任何沙箱（ADR-008，
 ADR-009 把牢笼留在宿主侧），所以 `excludeSkillIds` 与 `builtinNames` 是策略输入，不是安全边界。
 

@@ -89,3 +89,18 @@ test("F3 systemCatalog 返回 \"\" ⇒ 不抛，且不追加空行（system 逐�
   assert.equal(result.termination?.reason, "end_turn");
   assert.equal(provider.requests[0].system, FIXED_SYSTEM, "空串 ⇒ 不追加空行，system 逐字 = 固定前缀");
 });
+
+test("F3（三审）systemCatalog 返回**被拒绝的** Promise ⇒ TypeError，且不留未处理拒绝", async () => {
+  // 关键：这里同步抛 TypeError，但那个 Promise 也必须被观察——否则 Node 会报
+  // `UnhandledPromiseRejection`（node --test 会把它记成一次失败/告警）。
+  let rejectedObserved = false;
+  const rejection = new Error("boom");
+  await assert.rejects(
+    () => runWith(() => Promise.reject(rejection), [endTurn("终稿")]),
+    (err) => err instanceof TypeError && /string or undefined/u.test(err.message),
+  );
+  // 给微任务一轮机会：若没有观察器，这里会触发未处理拒绝。
+  await new Promise((resolve) => setImmediate(resolve));
+  rejectedObserved = true;
+  assert.equal(rejectedObserved, true, "跑完这一轮（未处理拒绝会让本测试整体失败）");
+});

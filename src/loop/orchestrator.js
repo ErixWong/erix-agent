@@ -2288,6 +2288,11 @@ export async function runToolLoop(options) {
     // issue #1093 F3：只接受 `string | undefined`（契约口径）。非 string 且非 undefined（null / 对象 /
     // Promise…）都是「宿主以为返回了目录却给错了型」——以前被静默当「没目录」吐掉，现在 fail-loud。
     if (extra !== undefined && typeof extra !== "string") {
+      // 三审：宿主返回的是 Promise 时，我们在这里同步抛错就再没人观察它了——被拒绝的 Promise 会变成
+      // Node 的未处理拒绝（进程级告警，甚至按 --unhandled-rejections 打死进程）。先挂一个观察器再抛。
+      if (extra !== null && typeof extra.then === "function") {
+        Promise.resolve(extra).catch(() => {});
+      }
       throw new TypeError("systemCatalog must return a string or undefined");
     }
     if (typeof extra !== "string" || extra.length === 0) return system;

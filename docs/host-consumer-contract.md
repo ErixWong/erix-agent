@@ -6105,11 +6105,14 @@ overriding the built-in tool. Hosts may code against the record shape and the
 "skip the whole skill" rule; they must not code against the wording of those
 error strings.
 
-`buildSkillTools` returns the library's own `ToolSchema` list handed to
-`createToolRegistry`, so registry input validation is live on skill tools: a
+`buildSkillTools` returns a scene-wrapped tool part (`createScene`), so two call
+paths behave differently and both are deliberate. Through `assembleToolSurface`'s
+`executeTool` (the surface every host actually runs) the registry answers first: a
 missing `required` field or a wrongly typed property comes back as the registry's
-`Tool <name> …` text, an unregistered name comes back as `Unknown tool: <name>`,
-and nothing throws. Skill modules are imported **in process, with the host's
+`Tool <name> …` text, and an unregistered name comes back as `Unknown tool: <name>`
+— nothing throws there. Calling the part's own `executeTool` **directly** bypasses
+the registry, and an unknown name there **throws** `未知工具：<name>` (issue #1093;
+the string form made an unknown name look like tool output). Skill modules are imported **in process, with the host's
 privileges** — the library adds no sandbox (ADR-008, and ADR-009 keeps the cage
 on the host side), so `excludeSkillIds` and `builtinNames` are policy inputs, not
 a security boundary.
