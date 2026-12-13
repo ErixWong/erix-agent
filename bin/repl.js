@@ -86,6 +86,8 @@ import {
 // issue #716：系统提示装配（含项目约定注入）与 `erix chat` 共用同一条路——两条边不再各抄一份。
 // 唯一差别是 `planDirective`：chat 末尾那句「每轮先声明计划」repl 没有（0.31.0 的现状）。
 import { buildCliSystemPrompt, noteToolSurface } from "./system-prompt.js";
+// issue #1097（M2）：目录段渲染（与 chat 同源）。
+import { renderSceneCatalog } from "../src/tools/scene-catalog.js";
 import { formatGuardMetrics } from "./guard-metrics.js";
 
 const DEFAULT_MAX_ROUNDS = 32;
@@ -650,7 +652,7 @@ export async function runRepl(argv, io = {}) {
   // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
   // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
   // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
-  const { surface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy });
+  const { surface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy, enableToolSearch: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));
@@ -925,13 +927,8 @@ export async function runRepl(argv, io = {}) {
           : undefined,
         ({ content }) => buildCaptureStub({ content }, { noteTools: noteToolSurface(replPromptToolSurface()) }),
       );
-      const tools = [...cliTools.tools, ...skillTools.definitions];
-      if (mcpProxy?.enabled) {
-        tools.push(mcpProxy.schema);
-      }
-      const visibleTools = toolsAllowlistNames === undefined
-        ? tools
-        : tools.filter((tool) => toolsAllowlistNames.has(tool.name));
+      // issue #1097（M2）：工具面改走 **surface**（含 tool_search）并每轮重算，见下面 loopOptions 的
+      // `tools` 函数；以前手拼的 cliTools+skillTools+mcp 数组与 visibleTools 已下沉到 surface。
       const idle = createIdleTimeout(options.idleTimeout);
       const runController = new AbortController();
       activeRunController = runController;
@@ -999,7 +996,12 @@ export async function runRepl(argv, io = {}) {
           semanticStateProvider: notesAssembler.semanticStateProvider,
         }),
         // issue #527：`tools` 是永久顶层面（第三站），与 provider / executeTool / store 同类。
-        tools: visibleTools,
+        // issue #1097（M2）：函数形态 ⇒ 每轮重算（tool_search 装载的 deferred 下轮生效）；白名单每轮重算上再套。
+        tools: () => (toolsAllowlistNames === undefined
+          ? surface.tools()
+          : surface.tools().filter((tool) => toolsAllowlistNames.has(tool.name))),
+        // issue #1097（M2）：目录段——每轮重算的 system 追加段（无 deferred 场景 ⇒ undefined）。
+        systemCatalog: () => renderSceneCatalog(surface.scenes()),
         // —————————— 配置面：引擎校值并解释的数据 ——————————
         config: {
           input: {

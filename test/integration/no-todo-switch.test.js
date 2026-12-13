@@ -78,13 +78,16 @@ function optionAt(ref, path) {
 
 /** issue #527：`tools` 是永久顶层面（第三站），住在顶层；`config.input.tools` 不得存在。 */
 function toolsAt(ref) {
-  assert.equal(Array.isArray(ref.options.tools), true, "tools 必须在顶层（永久顶层面，第三站）");
+  // issue #1097（M2）：`tools` 现在是每轮重算的函数（仍在顶层）——调用它拿本轮面。
+  const surfaceTools = typeof ref.options.tools === "function" ? ref.options.tools() : ref.options.tools;
+  assert.equal(Object.hasOwn(ref.options, "tools"), true, "tools 必须在顶层（永久顶层面，第三站）");
+  assert.equal(Array.isArray(surfaceTools), true, "tools 顶层位必须是数组或每轮重算的函数");
   assert.equal(
     Object.hasOwn(ref.options.config?.input ?? {}, "tools"),
     false,
     "config.input.tools 叶子已被 #527 拆掉：它不得再出现在规位",
   );
-  return ref.options.tools;
+  return surfaceTools;
 }
 
 const TODO_NAMES = ["todo_add", "todo_list", "todo_done", "todo_clear"];

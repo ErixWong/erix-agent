@@ -35,6 +35,7 @@ import { createScene } from "../src/tools/scene.js";
 import { createSceneStore } from "../src/tools/scene-store.js";
 import { createSceneSurface } from "../src/tools/scene-surface.js";
 import { createToolLoadState } from "../src/tools/tool-load-state.js";
+import { createToolSearchTool } from "../src/tools/tool-search.js";
 export { createSceneStore } from "../src/tools/scene-store.js";
 export { createSceneSurface } from "../src/tools/scene-surface.js";
 
@@ -1311,10 +1312,10 @@ export function createCliTools({
  * - `skillTools` / `notesAssembler`：本身就是 `createScene` 产出（id 分别为 "skills" / "notes"），直接 register。
  * - `mcpProxy`：`enabled` 时包成 id="mcp" 的一个工具场景。
  *
- * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null }} parts
+ * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null, enableToolSearch?: boolean }} parts
  * @returns {{ store: any, surface: any, selected: string[], loadState: any }}
  */
-export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy } = {}) {
+export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy, enableToolSearch = false } = {}) {
   const store = createSceneStore();
   /** @type {string[]} */
   const selected = [];
@@ -1348,8 +1349,22 @@ export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpPro
     selected.push("mcp");
   }
 
-  // CLI/REPL 当前不接 deferred 装载（没挂 tool_search）⇒ 装载状态为空，与手拼 parts 行为一致。
+  // issue #1097（M2）：装载状态先建。宿主显式开 `enableToolSearch` 时，把 `tool_search` 作为一个
+  // **场景**（`createToolSearchTool` 直接返回场景形状，无需适配器）register 进 store 并进 selected。
+  // 必须在 `createSceneSurface` **之前**：好让它进 `executors` 快照（`createCliExecuteTool` 据此判未知工具）。
+  // 它要 `surface.deferred()` ⇒ `let surface` + 闭包延迟解引用（getDeferred 在 execute 时才调）。
+  // 缺省 `enableToolSearch: false` ⇒ 不挂 tool_search，面与手拼 parts 逐字一致（1095 的 J1/J2/J4 不变）。
   const loadState = createToolLoadState();
-  const surface = createSceneSurface({ store, selected, loadState });
+  /** @type {any} */
+  let surface;
+  if (enableToolSearch) {
+    store.register(createToolSearchTool({
+      getDeferred: () => surface.deferred(),
+      getLoaded: () => loadState.loaded,
+      load: (/** @type {string[]} */ names) => loadState.load(names),
+    }));
+    selected.push("tool_search");
+  }
+  surface = createSceneSurface({ store, selected, loadState });
   return { store, surface, selected, loadState };
 }

@@ -74,13 +74,17 @@ function canonicalLoopOption(captured, path) {
  * @returns {any[]} 顶层 `tools`
  */
 function flatLoopTools(captured) {
-  assert.equal(Array.isArray(captured.tools), true, "tools 必须在顶层（永久顶层面，第三站）");
+  // issue #1097（M2）：`tools` 自 M2 起是**每轮重算的函数**（`() => 工具面`）——仍在顶层（#527），
+  // 只是不再是静态数组。调用它拿本轮面；顶层位置断言不变（不在 `config.input.tools`）。
+  const surfaceTools = typeof captured.tools === "function" ? captured.tools() : captured.tools;
+  assert.equal(Object.hasOwn(captured, "tools"), true, "tools 必须在顶层（永久顶层面，第三站）");
+  assert.equal(Array.isArray(surfaceTools), true, "tools 顶层位必须是数组或每轮重算的函数");
   assert.equal(
     Object.hasOwn(captured.config?.input ?? {}, "tools"),
     false,
     "config.input.tools 叶子已被 #527 拆掉：它不得再出现在规位",
   );
-  return captured.tools;
+  return surfaceTools;
 }
 
 function normalizeGoldenEnvironment(value, cwd, fixtureCwd, goldenDirs = []) {

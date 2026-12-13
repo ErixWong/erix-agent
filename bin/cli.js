@@ -83,6 +83,8 @@ import {
 // 261202-07 S3：`erix skills` 的内置名冲突判定必须与库/CLI 同源——glob、sqlite_query 都算内置。
 // sqlite_query 按与注册面同一个谓词门控（拿不到 node:sqlite 时它本就不在注册面上）。
 import { defaultSqliteAvailable } from "../src/tools/file-tools.js";
+// issue #1097（M2）：目录段渲染——`systemCatalog` 每轮重算时把还有未装载 deferred 的场景渲染成目录段。
+import { renderSceneCatalog } from "../src/tools/scene-catalog.js";
 // issue #716：系统提示装配（含项目约定注入）与 repl 共用同一条路——两条边不再各抄一份。
 import { buildCliSystemPrompt, noteToolSurface } from "./system-prompt.js";
 import { resolveChatSessionSelection } from "./sessions.js";
@@ -1277,7 +1279,7 @@ async function runChatWithNotes({
   // store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致（golden 钉着）。
   // part 顺序 cli → skill → notes → mcp 在 `assembleCliScenes` 里以 selected 顺序保住，“先到者赢”
   // 不触发（名字天然不相交），注册面逐字不变。
-  const { surface: toolSurface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy });
+  const { surface: toolSurface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy, enableToolSearch: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）不能没人看：
   // 逐条 stderr 告警，不抛（装配器自已是“留痕而非静默”口径，不因一个坏 part 打死整场）。
   for (const issue of toolSurface.errors) {
@@ -1432,7 +1434,11 @@ async function runChatWithNotes({
     }),
     // issue #527：`tools` 是永久顶层面（第三站），与 provider / executeTool / store 同类。
     // 它不属 config（条目可以带函数成员），也不属 capabilities（引擎不调用这些成员）。
-    tools: tools.tools,
+    // issue #1097（M2）：`tools` 改成**函数形态** ⇒ 引擎每轮重算，`tool_search` 装载的 deferred 工具
+    // 下一轮就进声明集。白名单在每轮重算上再套一遍（同一结果；未知名字已在装配期告警过一次）。
+    tools: () => filterToolsByAllowlist(toolSurface.tools(), toolsAllowlist, { onUnknown: () => {} }),
+    // issue #1097（M2）：目录段——每轮重算的 system 追加段（无 deferred 场景 ⇒ undefined ⇒ 不追加）。
+    systemCatalog: () => renderSceneCatalog(toolSurface.scenes()),
     // —————————— 配置面：引擎校值并解释的数据 ——————————
     config: {
       input: {

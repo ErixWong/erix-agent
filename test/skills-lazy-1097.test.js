@@ -13,6 +13,9 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { buildSkillTools } from "../src/skills/loader.js";
+import { createToolSearchTool } from "../src/tools/tool-search.js";
+import { createSceneStore } from "../src/tools/scene-store.js";
+import { assembleToolSurface } from "../src/tools/surface.js";
 import { makeTmp } from "./helpers/tmp.js";
 
 /**
@@ -145,6 +148,51 @@ test("#1097-M1 manifest 单工具显式 exposure 覆盖策略", async () => {
       "manifest 显式 direct 覆盖 auto-deferred，其余按 auto",
     );
   });
+});
+
+test("#1097-M2 createToolSearchTool 直接返回可 register 的场景（且仍可当匿名 part 装配）", () => {
+  const toolSearch = createToolSearchTool({
+    getDeferred: () => [],
+    getLoaded: () => new Set(),
+    load: () => {},
+  });
+  // 1) 场景形状：非空 id / summary + definitions / executeTool。
+  assert.equal(typeof toolSearch.id, "string");
+  assert.ok(toolSearch.id.length > 0, "id 非空");
+  assert.equal(typeof toolSearch.summary, "string");
+  assert.ok(toolSearch.summary.length > 0, "summary 非空");
+  assert.ok(Array.isArray(toolSearch.definitions) && toolSearch.definitions.length === 1);
+  assert.equal(toolSearch.definitions[0].name, "tool_search");
+  assert.equal(typeof toolSearch.executeTool, "function");
+
+  // 2) 直接 register 进 store 不抛（无需适配器）。
+  const store = createSceneStore();
+  store.register(toolSearch);
+  assert.equal(store.get("tool_search").id, "tool_search");
+
+  // 3) assembleToolSurface 当匿名 part 拼它照旧能装配（向后兼容）。
+  const assembled = assembleToolSurface({ parts: [toolSearch], loaded: [] });
+  assert.ok(assembled.definitions.some((/** @type {any} */ d) => d.name === "tool_search"));
+});
+
+test("#1097-M2 缺省 assembleCliScenes 不挂 tool_search；enableToolSearch 才挂（且进 executors 快照）", async () => {
+  // 缺省形状不含 tool_search（1095 的 J1/J2/J4 依赖）；开启后 tool_search 进 tools() 与 executors。
+  const { createCliTools, assembleCliScenes } = await import("../bin/tools.js");
+  const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
+
+  const def = assembleCliScenes({ cliTools });
+  assert.equal(def.surface.tools().some((/** @type {any} */ t) => t.name === "tool_search"), false,
+    "缺省不挂 tool_search");
+
+  const on = assembleCliScenes({ cliTools, enableToolSearch: true });
+  assert.ok(on.surface.tools().some((/** @type {any} */ t) => t.name === "tool_search"),
+    "开启后 tools() 含 tool_search");
+  assert.ok(Object.hasOwn(on.surface.executors, "tool_search"),
+    "tool_search 进了 executors 快照（createCliExecuteTool 据此判未知工具）");
+  assert.equal(on.selected.includes("tool_search"), true);
+  // 首轮无 deferred ⇒ tool_search 搜索返回空（不抛）。
+  const res = await on.surface.executeTool("tool_search", { query: "todo" });
+  assert.equal(typeof res.content, "string");
 });
 
 test("#1097-M1 exposure:'deferred'（非 perSkillScenes）把单场景全部标 deferred", async () => {
