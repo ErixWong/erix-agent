@@ -226,7 +226,7 @@ package's version number rather than its own**, because it is developed in locks
 engine and loads that engine by package name. There is currently no version stamp inside the
 installed directory, so "which build is installed" is answered by comparing file hashes.
 
-**For contributors to this repository:** `node scripts/docs-drift-check.mjs --self-test`
+**For contributors to this repository:** `node scripts/docs-drift-check.mjs --self-test`  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 can be run in this repository's tree. 0.19.0 had one further restriction: in a checkout without
 the git-ignored local archive directory, 3 of its cases were known false reds (their
 expectations name neighbouring files that only exist on a development machine) — those reds were

@@ -110,8 +110,8 @@ judge 是一个**意见**。中途治理判定目标已达成时，这个判定�
 
 ```bash
 npm test                       # 1796 tests, 0 failing（node 22 与 24）
-npm run check:docs && npm run check:docs:strict
-npm run check:release          # 打包 → 装进一次性临时项目 → 跑随包契约套件
+npm run check:docs && npm run check:docs:strict  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
+npm run check:release          # 打包 → 装进一次性临时项目 → 跑随包契约套件  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
 ```
 
 对着你自己的 store，升级前值得用测试回答三个问题：

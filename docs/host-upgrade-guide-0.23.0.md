@@ -137,8 +137,8 @@ for display, raw for audit — and never swap them.
 
 ```bash
 npm test                       # 1,842 tests, 0 failing (baseline 1,833 passing + 9 skipped)
-npm run check:docs && npm run check:docs:strict
-npm run check:release          # packs, installs into a throwaway project, runs the shipped contract suites
+npm run check:docs && npm run check:docs:strict  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
+npm run check:release          # packs, installs into a throwaway project, runs the shipped contract suites  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
 ```
 
 Against your own store and your own UI, four questions are worth answering with a test before you upgrade:

@@ -121,8 +121,8 @@
 
 ```bash
 npm test                       # 1,842 例，0 失败（基线 1,833 通过 + 9 skip）
-npm run check:docs && npm run check:docs:strict
-npm run check:release          # 打包、装进临时工程、跑随包契约套件
+npm run check:docs && npm run check:docs:strict  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
+npm run check:release          # 打包、装进临时工程、跑随包契约套件  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
 ```
 
 针对你自己的 store 和 UI，升级前值得用测试回答四问：

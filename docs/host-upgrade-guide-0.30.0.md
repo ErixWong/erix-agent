@@ -87,7 +87,7 @@ Two of these rows deserve one sentence each, because "delete it" reads like a pr
 `createAnthropicProvider` (`src/providers/anthropic.js`) is the only name in this bundle that a host
 repository really imports today. The recorded host fact is an import of this factory at module scope
 in `app_container/apps/worker/src/pi/erix-adapter.js`; re-check it with the host-side probe
-(`npm run check:host-consumers -- --hosts <host repo dirs>`), which is the half of this decision this
+(`npm run check:host-consumers -- --hosts <host repo dirs>`), which is the half of this decision this  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 repository cannot see by itself.
 
 **Errata (issue #688): in 0.30.0 the factory was *not* gone** — `erix-agent@0.30.0` still exported
@@ -311,6 +311,6 @@ request). Remove the key, or make it a real budget. Nothing else about slot obje
 3. **Type-check against the published declarations** (`tsc --strict`). Every name in this bundle is
    absent from the generated declarations of 0.31.0 (**see the 0.31.0 upgrade guide**), so an import
    that survived the migration is a compile error, not a runtime surprise.
-4. **Re-run the gates that own this page.** `npm run check:docs` reconciles the tables above against
-   the live candidate list; `npm run check:exports:deprecated` reconciles the markers themselves. If
+4. **Re-run the gates that own this page.** `npm run check:docs` reconciles the tables above against  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
+   the live candidate list; `npm run check:exports:deprecated` reconciles the markers themselves. If  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
    you add or drop a name in the bundle, both move in the same commit.

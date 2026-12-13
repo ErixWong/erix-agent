@@ -364,6 +364,6 @@ If your alerts filter on event names, or your dashboards whitelist diagnostic fi
    action union are in the generated declarations for `erix-agent/tools`; a missing export or a
    wrong action name is a compile error, not a runtime surprise.
 6. **If you run the CLI's own gate**, the end-to-end proof is `examples/delegate-real-e2e.test.mjs`,
-   step 2 of `npm run check:release:real`: a real-upstream parent run delegates a child, and the test
+   step 2 of `npm run check:release:real`: a real-upstream parent run delegates a child, and the test  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
    asserts the child's roster record carries the parent's `config.run.runId`, the child ends
    `end_turn`, the roster ends `completed`, and the parent is woken **exactly once**.

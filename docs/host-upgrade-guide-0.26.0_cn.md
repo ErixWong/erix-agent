@@ -142,7 +142,7 @@ run 和一片空白。
 ```bash
 node --test test/loop-on-fold-summary.test.js test/compact/folded-facts.test.js
 node --test test/loop-judge-done-forced-final.test.js test/loop-resume-summary-history.test.js
-npm run check:release
+npm run check:release  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
 ```
 
 再看一条真会话。每条折叠过的轮记录都必须满足 `foldedFacts.bytes <= maxFoldedFactsBytes`。如果你传了

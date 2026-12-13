@@ -113,7 +113,7 @@ place a missing archive can show up.
 
 ```bash
 node --test test/compact/fold-archive.test.js   # the five criteria for this release
-npm run check:release                           # packaging + contract suite + tsc host + CLI smoke
+npm run check:release                           # packaging + contract suite + tsc host + CLI smoke  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
 ```
 
 Then check one real session against your own limits: for each record with `foldedPayloadMeta`,

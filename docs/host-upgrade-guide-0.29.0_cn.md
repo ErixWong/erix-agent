@@ -282,5 +282,5 @@ store 自己的命名助手推导，不要自己拼 `<runId>.jsonl`：store 会�
 5. **用发布出去的声明文件做类型检查**（`tsc --strict`）。`createDelegateTool` 与它的动作联合类型在
    `erix-agent/tools` 的生成声明里；少一个导出或动作名写错是编译错误，不是运行时惊喜。
 6. **如果你跑的是 CLI 自己的闸门**，端到端的证据是 `examples/delegate-real-e2e.test.mjs`，即
-   `npm run check:release:real` 的第 2 步：真上游下父 run 派生一个子 run，断言子名册记录带的是父的
+   `npm run check:release:real` 的第 2 步：真上游下父 run 派生一个子 run，断言子名册记录带的是父的  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
    `config.run.runId`、子 run 以 `end_turn` 收尾、名册终态 `completed`、父侧被唤醒**恰好一次**。

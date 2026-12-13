@@ -86,5 +86,5 @@ stops drifting with our own tree.
 - If you rely on `fileWrites` to prove a negative, check `fileWritesBlindToExec` first: when it is `true` the
   ledger could not see everything the model wrote through the shell.
 - If you read `deliverable_blind`, remember it is **one-shot per run** and fires only with a `finalGuard`.
-- `npm run check:release` and `ERIX_E2E_MODEL=1 npm run check:release:model-e2e` are the two commands this
+- `npm run check:release` and `ERIX_E2E_MODEL=1 npm run check:release:model-e2e` are the two commands this  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
   repository runs before cutting a version; both are green on the 0.34.0 tree.

@@ -18,7 +18,7 @@ below is opt-in per store implementation.
   1 (CLI resume path 3→2; 300-round single-call p50 50 ms → 22.5 ms). No API,
   format, or semantic changes.
 - Repository-side only: contract-document example checks (issue #158,
-  `npm run check:docs-examples`). No host impact.
+  `npm run check:docs-examples`). No host impact.  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 
 ## 2. Fast-path probes (optional, paired)
 

@@ -76,5 +76,5 @@
 - 如果你靠 `fileWrites` 证明一个否定命题，先看 `fileWritesBlindToExec`：它为 `true` 时，台账看不见模型
   通过 shell 写的全部内容。
 - 如果你读 `deliverable_blind`，记住它每 run 只发一次，且只在配了 `finalGuard` 时发。
-- `npm run check:release` 与 `ERIX_E2E_MODEL=1 npm run check:release:model-e2e` 是本仓切版前跑的两条命令，
+- `npm run check:release` 与 `ERIX_E2E_MODEL=1 npm run check:release:model-e2e` 是本仓切版前跑的两条命令，  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
   在 0.34.0 的树上都是绿的。

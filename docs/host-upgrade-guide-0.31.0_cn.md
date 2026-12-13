@@ -63,7 +63,7 @@ notes 工具原样保留。
 
 `createAnthropicProvider`（`src/providers/anthropic.js`）是这一包里唯一一个宿主仓今天真在 import 的名字。
 登记的宿主事实是 `app_container/apps/worker/src/pi/erix-adapter.js` 在模块作用域 import 了这个工厂；
-用宿主探针重核它（`npm run check:host-consumers -- --hosts <宿主仓目录>`）——那是本仓自己看不见的那一半。
+用宿主探针重核它（`npm run check:host-consumers -- --hosts <宿主仓目录>`）——那是本仓自己看不见的那一半。  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
 
 | Name | What it did | Migration clause | Entry | Definition |
 |---|---|---|---|---|
@@ -116,6 +116,6 @@ notes 工具原样保留。
    命中就意味着其中某一行适用于你。
 2. **对着发布的声明做类型检查**（`tsc --strict`）。这一包里的每个名字都不在 0.31.0 生成的声明里，所以迁移
    漏掉的 import 是编译错误，不是运行时惊喜。
-3. **重跑管这一页的门禁。** `npm run check:docs` 对账上面的表，`npm run check:exports:deprecated` 对账标记
-   与账本，`npm run check:release` 把本页与装好的包的运行时导出面再比一次。往包里加名字或删名字，三条要在
+3. **重跑管这一页的门禁。** `npm run check:docs` 对账上面的表，`npm run check:exports:deprecated` 对账标记  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
+   与账本，`npm run check:release` 把本页与装好的包的运行时导出面再比一次。往包里加名字或删名字，三条要在  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
    同一个提交里一起动。
