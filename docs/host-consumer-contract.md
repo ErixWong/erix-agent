@@ -634,6 +634,8 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   fact source, so the merged set equals the records' full set). And `exposure` says nothing about side effects: the
   write-tool and read-only sets stay name-based, never inferred from exposure.
 
+  **Skill-pack `exposure: "auto"` policy (issue #1103).** `buildSkillTools({ exposure: "auto" })` decides per skill pack whether its tools ship deferred, and the criterion is the **schema token cost**, not the tool count: it computes `estimateToolDefinitionTokens(tools)` over the pack's tools and defers the whole pack only when that estimate exceeds `AUTO_DEFER_TOKEN_THRESHOLD` (2,000, `src/skills/loader.js`). The threshold is the round-3 break-even: loading a deferred scene costs roughly one extra round-trip ≈ 6,000 input tokens, so deferring only pays off when `T × 3 > 6,000`, i.e. `T > 2,000`. Small packs therefore ship **direct** under `"auto"` (`todo` ≈ 254 tokens, `getTime` ≈ 49); to lazily load a small pack a host must declare `exposure: "deferred"` on its tools explicitly in the manifest — `"auto"` only catches genuinely heavy packs. A tool's own explicit `"direct"` / `"deferred"` always overrides the policy.
+
   **Scene factory `createScene` (issue #1093, M1).** Every tool factory is now built through one two-layer
   primitive, `createScene({ id, summary, tools })` (`src/tools/scene.js`, re-exported by `erix-agent/tools`),
   which returns `{ id, summary, definitions, executeTool }`. Each `tools[]` entry is a full definition
