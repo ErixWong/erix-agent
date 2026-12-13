@@ -5,6 +5,10 @@ export { createScene } from "./scene.js";
 export { assembleToolSurface } from "./surface.js";
 // issue #1093（M3）：目录段渲染（纯函数）：把 `scenes` 渲染成注入 system prompt 末尾的清单。
 export { renderSceneCatalog } from "./scene-catalog.js";
+// issue #1095（M1）：场景分配层——只管「哪些场景存在、按 id 取回/解析」，不持装载状态、不持久化、不认识工具来源。
+export { createSceneStore } from "./scene-store.js";
+// issue #1095（M2）：宿主用的场景工具面——把 store + selected + loadState 接成每轮重算的工具面。
+export { createSceneSurface } from "./scene-surface.js";
 // issue #1091（M3）：`tool_search`——deferred 工具的装载入口（opt-in：库不自己挂进任何工具面，
 // 由宿主自己往场景面上挂）。装载状态（`{ loaded, load }`）归宿主持有，库不猜 catalog。
 export { createToolSearchTool, TOOL_SEARCH_DEFINITION, compactSignature, searchDeferred } from "./tool-search.js";

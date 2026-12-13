@@ -1,0 +1,120 @@
+// @ts-check
+// issue #1095（M2）：**宿主用的工具面 `createSceneSurface`**。把「分配层（store）+ 选中清单（selected）
+// + 装载状态（loadState）」接成一个每轮重算的工具面：`tools()` 出本轮声明集、`executeTool` 执行、
+// `scenes()` / `catalog()` 出目录段。它是 `assembleToolSurface` 之上的**宿主装配口**，本身不认识任何
+// 工具来源——store 里放什么场景它就装配什么。
+//
+// 为什么单独一个文件（不并进 surface.js）：`surface.js` 是**不认识 store 的纯装配底层**，它的行为被
+// `cli-golden.json` 钉着、被一堆既有测试钉着；本模块是它**之上**的 store 支撑面（要 resolve、要处理
+// missing、要接 loadState）。把 store 依赖塞进 surface.js 会让那层纯函数染上分配语义、也动摇 golden
+// 的根据。两者分开：底层保持 store-agnostic，分配语义集中在这一层。
+//
+// 契约：
+//   createSceneSurface({ store, selected = [], loadState })
+//     → { tools(), executeTool, scenes(), catalog() }
+//   · `store` 必须是 `createSceneStore()` 的产出（要 resolve/get/list）；
+//   · `selected` 必须是数组（**`[]` 允许**：表示「一个场景都不给」，`tools()` 因此是 `[]`，不是全部）；
+//   · 装配前先 `store.resolve(selected)`：`missing` 非空 ⇒ **构造时 `TypeError`**，消息列出缺的 id
+//     （这是硬边界 2 的「要抛」那一半——缺 id 不合法，装配前就知道，不留到运行时才发现工具不见）；
+//   · `tools()` **每轮重算**：`assembleToolSurface({ parts, loaded: loadState.loaded })` 的声明集
+//     （direct + 已装载）。装载发生在 run 中途，所以不能快照、必须每次现算（活的引用，不是值）；
+//   · `scenes()` / `catalog()` 同样每轮现算，反映当前装载：某场景的 deferred 全装载后它从目录段消失；
+//   · `executeTool` 接受 runToolLoop 的结构化单对象 `{ id, name, input, context, signal }`，也接受位置
+//     形态 `(name, input, context)`；口径与 `createScene` / `wrapExecuteTool` 一致：
+//     `id → context.toolUseId`、顶层 `signal → context.signal`。执行面恒为全量（direct + deferred 全
+//     能跑，装载只决定「进不进本轮 prompt」，不决定「能不能执行」——与 1091 的装配口径同源）。
+
+import { assembleToolSurface } from "./surface.js";
+import { renderSceneCatalog } from "./scene-catalog.js";
+
+/** 结构化单对象调用形态：`{ name, input?, context?, id?, signal? }`（带字符串 `name`）。 */
+function isStructuredCall(firstArg) {
+  return Boolean(firstArg)
+    && typeof firstArg === "object"
+    && !Array.isArray(firstArg)
+    && typeof firstArg.name === "string";
+}
+
+/** `loadState` 允许是 `createToolLoadState()` 的产出（读它的 `loaded`），也允许直接给 Set/array/{has}。 */
+function extractLoaded(loadState) {
+  if (loadState === undefined || loadState === null) return undefined;
+  if (typeof loadState === "object" && "loaded" in loadState) return loadState.loaded;
+  return loadState;
+}
+
+/**
+ * 造一个宿主用的场景工具面。
+ * @param {{
+ *   store: { resolve: (ids: string[]) => { parts: any[], missing: string[] }, get: Function, list: Function },
+ *   selected?: string[],
+ *   loadState?: { loaded?: any } | Set<string> | string[] | { has: (name: string) => boolean },
+ * }} config
+ * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined }}
+ */
+export function createSceneSurface({ store, selected = [], loadState } = {}) {
+  if (!store || typeof store.resolve !== "function"
+    || typeof store.get !== "function" || typeof store.list !== "function") {
+    throw new TypeError("createSceneSurface 需要 store（createSceneStore 的产出，须有 register/list/get/resolve）");
+  }
+  if (!Array.isArray(selected)) {
+    throw new TypeError("createSceneSurface.selected 必须是数组（selected: [] 允许，表示一个场景都不给）");
+  }
+
+  const { parts, missing } = store.resolve(selected);
+  if (missing.length > 0) {
+    throw new TypeError(
+      `createSceneSurface：selected 里有未注册的场景 id：${missing.join(", ")}（先 register 再选）`,
+    );
+  }
+  const loaded = extractLoaded(loadState);
+
+  // 执行面与装载无关：`assembleToolSurface` 的 executors / registry schema 面恒为全量（direct +
+  // deferred），装载只切换「进不进本轮声明集」。所以 executeTool 用一份构造期装配就够，不必每轮重建。
+  const executorSurface = assembleToolSurface({ parts });
+
+  /** 每轮现算的装配（带当前 loaded）：声明集 / 场景清单 / 目录段都从这里来。 */
+  function assembleLive() {
+    return assembleToolSurface({ parts, loaded });
+  }
+
+  /** @returns {any[]} 本轮声明集（direct + 已装载）。 */
+  function tools() {
+    return assembleLive().definitions;
+  }
+
+  /** @returns {any[]} 目录段用的场景清单（每场景带 declared / deferred 当前名单）。 */
+  function scenes() {
+    return assembleLive().scenes;
+  }
+
+  /** @returns {string | undefined} `renderSceneCatalog(scenes())`；无可列场景 ⇒ undefined。 */
+  function catalog() {
+    return renderSceneCatalog(scenes());
+  }
+
+  /**
+   * @param {any} firstArg 结构化 `{ id, name, input, context, signal }` 或工具名字符串
+   * @param {any} [positionalInput]
+   * @param {any} [positionalContext]
+   * @returns {Promise<any>}
+   */
+  async function executeTool(firstArg, positionalInput, positionalContext) {
+    let name;
+    let input;
+    let context;
+    if (isStructuredCall(firstArg)) {
+      name = firstArg.name;
+      input = firstArg.input;
+      context = { ...(firstArg.context ?? {}) };
+      if (firstArg.id !== undefined) context.toolUseId = firstArg.id;
+      if (firstArg.signal !== undefined) context.signal = firstArg.signal;
+    } else {
+      name = firstArg;
+      input = positionalInput;
+      context = positionalContext;
+    }
+    return executorSurface.executeTool(name, input, context);
+  }
+
+  return { tools, executeTool, scenes, catalog };
+}
