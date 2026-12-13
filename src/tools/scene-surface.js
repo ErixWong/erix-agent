@@ -49,7 +49,7 @@ function extractLoaded(loadState) {
  *   selected?: string[],
  *   loadState?: { loaded?: any } | Set<string> | string[] | { has: (name: string) => boolean },
  * }} config
- * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
+ * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined, deferred: () => any[], executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
  */
 export function createSceneSurface({ store, selected = [], loadState } = {}) {
   if (!store || typeof store.resolve !== "function"
@@ -80,6 +80,11 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
   /** @returns {any[]} 本轮声明集（direct + 已装载）。 */
   function tools() {
     return assembleLive().definitions;
+  }
+
+  /** @returns {any[]} 当前未装载的 deferred 元数据（宿主接 `createToolSearchTool({ getDeferred })` 用它）。 */
+  function deferred() {
+    return assembleLive().deferred;
   }
 
   /** @returns {any[]} 目录段用的场景清单（每场景带 declared / deferred 当前名单）。 */
@@ -121,6 +126,7 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
     executeTool,
     scenes,
     catalog,
+    deferred,
     // 透传底层装配面的 `executors` / `errors`（与装载无关：执行器面恒全量、装配留痕只看名字冲突/缺
     // executeTool/非法 name）。这让 `createSceneSurface` 成为 `assembleToolSurface` 返回的**超集**，
     // 宿主（CLI/REPL）能直接把它交给 `createCliExecuteTool`（读 `executors` 判未知、抛口径）并逐条
