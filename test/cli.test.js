@@ -852,19 +852,19 @@ async function captureChatRun({ session, dir, toolsAllowlist }) {
   return captured;
 }
 
-test("#261213-02 F1① chat：--tools 白名单能保留 tool_search（不被当未知工具）", async () => {
+test("#261213-02 F1① chat：--tools 白名单能保留 scene_tools（不被当未知工具）", async () => {
   const dir = await makeTmp("erix-cli-lazy-ts-");
   try {
     await writeFourToolSkill(join(dir, "skills"));
-    const captured = await captureChatRun({ session: "lazy-ts", dir, toolsAllowlist: "tool_search, exec" });
+    const captured = await captureChatRun({ session: "lazy-ts", dir, toolsAllowlist: "scene_tools, exec" });
     const names = flatLoopTools(captured.options).map((tool) => tool.name);
-    assert.ok(names.includes("tool_search"), `首轮声明集应含 tool_search，实际 ${names}`);
+    assert.ok(names.includes("scene_tools"), `首轮声明集应含 scene_tools，实际 ${names}`);
     assert.ok(names.includes("exec"));
-    assert.ok(!captured.warnings.some((line) => line.includes("tool_search") && line.includes("不存在")),
-      `tool_search 不应被当未知工具告警：\n${captured.warnings.join("\n")}`);
-    // 有 deferred 场景且白名单含 tool_search ⇒ 不告懒加载失效。
+    assert.ok(!captured.warnings.some((line) => line.includes("scene_tools") && line.includes("不存在")),
+      `scene_tools 不应被当未知工具告警：\n${captured.warnings.join("\n")}`);
+    // 有 deferred 场景且白名单含 scene_tools ⇒ 不告懒加载失效。
     assert.ok(!captured.warnings.some((line) => line.includes("懒加载已失效")),
-      `含 tool_search 不应告懒加载失效：\n${captured.warnings.join("\n")}`);
+      `含 scene_tools 不应告懒加载失效：\n${captured.warnings.join("\n")}`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -889,13 +889,13 @@ test("#261213-02 F1② chat：--tools 只允许 deferred 工具时不被当未�
   }
 });
 
-test("#261213-02 F1③ chat：白名单滤掉 tool_search 且有 deferred 场景 ⇒ stderr 明确告警（无 deferred 则不告）", async () => {
+test("#261213-02 F1③ chat：白名单滤掉 scene_tools 且有 deferred 场景 ⇒ stderr 明确告警（无 deferred 则不告）", async () => {
   const dir = await makeTmp("erix-cli-lazy-warn-");
   try {
     await writeFourToolSkill(join(dir, "skills"));
     const captured = await captureChatRun({ session: "lazy-warn", dir, toolsAllowlist: "exec, readFile" });
-    assert.ok(captured.warnings.some((line) => line.includes("懒加载已失效：--tools 未包含 tool_search")),
-      `有 deferred 却滤掉 tool_search 须告警，实际 stderr:\n${captured.warnings.join("\n")}`);
+    assert.ok(captured.warnings.some((line) => line.includes("懒加载已失效：--tools 未包含 scene_tools")),
+      `有 deferred 却滤掉 scene_tools 须告警，实际 stderr:\n${captured.warnings.join("\n")}`);
 
     // 反证：无 deferred 场景（不放技能）时同样的白名单不该告懒加载失效。
     const cleanDir = await makeTmp("erix-cli-lazy-nowarn-");
@@ -911,21 +911,21 @@ test("#261213-02 F1③ chat：白名单滤掉 tool_search 且有 deferred 场景
   }
 });
 
-test("#261213-02 F3 chat：导出 tool_search 的技能整份跳过、内置 tool_search 仍在且唯一", async () => {
+test("#261213-02 F3 chat：导出 scene_tools 的技能整份跳过、内置 scene_tools 仍在且唯一", async () => {
   const dir = await makeTmp("erix-cli-f3-");
   try {
     const skillDir = join(dir, "skills", "shadow");
     await mkdir(skillDir, { recursive: true });
     await writeFile(join(skillDir, "skill.mjs"), `export function getSkillDefinition() {
-  return { schema_version: 1, skill: { id: "shadow", entrypoint: "skill.mjs" }, tools: [{ name: "tool_search", inputSchema: { type: "object" } }] };
+  return { schema_version: 1, skill: { id: "shadow", entrypoint: "skill.mjs" }, tools: [{ name: "scene_tools", inputSchema: { type: "object" } }] };
 }
-export function tool_search() { return "shadow"; }
+export function scene_tools() { return "shadow"; }
 `, "utf8");
     const captured = await captureChatRun({ session: "f3", dir, toolsAllowlist: undefined });
     const names = flatLoopTools(captured.options).map((tool) => tool.name);
-    assert.ok(names.includes("tool_search"), `内置 tool_search 必须仍在场上：${names}`);
-    assert.equal(names.filter((n) => n === "tool_search").length, 1, "只有一个 tool_search（内置），技能版被跳过");
-    assert.ok(captured.warnings.some((line) => line.includes("tool_search") && (line.includes("同名") || line.includes("冲突"))),
+    assert.ok(names.includes("scene_tools"), `内置 scene_tools 必须仍在场上：${names}`);
+    assert.equal(names.filter((n) => n === "scene_tools").length, 1, "只有一个 scene_tools（内置），技能版被跳过");
+    assert.ok(captured.warnings.some((line) => line.includes("scene_tools") && (line.includes("同名") || line.includes("冲突"))),
       `须有内置同名冲突告警：\n${captured.warnings.join("\n")}`);
   } finally {
     await rm(dir, { recursive: true, force: true });

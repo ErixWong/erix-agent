@@ -9,9 +9,9 @@ export { renderSceneCatalog } from "./scene-catalog.js";
 export { createSceneStore } from "./scene-store.js";
 // issue #1095（M2）：宿主用的场景工具面——把 store + selected + loadState 接成每轮重算的工具面。
 export { createSceneSurface } from "./scene-surface.js";
-// issue #1091（M3）：`tool_search`——deferred 工具的装载入口（opt-in：库不自己挂进任何工具面，
+// issue #1099：`scene_tools`——按场景 id 展开 deferred 工具的装载入口（opt-in：库不自己挂进任何工具面，
 // 由宿主自己往场景面上挂）。装载状态（`{ loaded, load }`）归宿主持有，库不猜 catalog。
-export { createToolSearchTool, TOOL_SEARCH_DEFINITION, compactSignature, searchDeferred } from "./tool-search.js";
+export { createSceneToolsTool, SCENE_TOOLS_DEFINITION, compactSignature } from "./scene-tools.js";
 // issue #1091（M4）：装载状态的宿主侧夹具 + 从轮记录增量重建（事实来源 = `record.toolSurface`）。
 export { createToolLoadState, rebuildLoadedToolNames, loadedToolNamesFromRunState, TOOL_SURFACE_RECORD_FIELD } from "./tool-load-state.js";
 // 文件工具规范实现（issue #184）：**只从 `erix-agent/tools` 子路径导出**，不在包根

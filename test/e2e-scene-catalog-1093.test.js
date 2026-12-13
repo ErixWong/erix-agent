@@ -2,7 +2,7 @@
 // issue #1093 M4（e2e）：目录段注入 system prompt，且**每轮随工具面重算**。
 // 离线脚本化假 provider，不调真实 API。判据：
 //   · 首轮请求的 system 里有 `- fs —`（fs 场景还有未装载的 deferred 工具）；
-//   · `tool_search` 装载 fs 场景全部 deferred 工具后，下一轮 system 里该行消失，
+//   · `scene_tools` 装载 fs 场景全部 deferred 工具后，下一轮 system 里该行消失，
 //     且那些工具确实出现在 `tools` 里。
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -13,7 +13,7 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { assembleToolSurface } from "../src/tools/surface.js";
 import { createScene } from "../src/tools/scene.js";
 import { renderSceneCatalog } from "../src/tools/scene-catalog.js";
-import { createToolSearchTool } from "../src/tools/tool-search.js";
+import { createSceneToolsTool } from "../src/tools/scene-tools.js";
 import { createToolLoadState } from "../src/tools/tool-load-state.js";
 
 const endTurn = (/** @type {string} */ value) => ({ content: [{ type: "text", text: value }], stopReason: "end_turn" });
@@ -26,7 +26,7 @@ const namesOf = (/** @type {any[]} */ tools) => (Array.isArray(tools) ? tools.ma
 const FIXED_SYSTEM = "你是一个固定前缀，永远稳定，目录段只追加在它之后。";
 
 test("#1093-M4 e2e：目录段首轮出现、装载后消失、下一轮工具声明里出现 deferred 工具", async () => {
-  // 一个 fs 场景：readFile direct，glob deferred；另挂 tool_search。装载状态由宿主持有。
+  // 一个 fs 场景：readFile direct，glob deferred；另挂 scene_tools。装载状态由宿主持有。
   const fsScene = createScene({
     id: "fs",
     summary: "读写文件、目录与本地 SQLite",
@@ -37,8 +37,8 @@ test("#1093-M4 e2e：目录段首轮出现、装载后消失、下一轮工具�
   });
   const loadState = createToolLoadState();
   const deferredIndex = fsScene.definitions.filter((tool) => tool.exposure === "deferred");
-  const searchPart = createToolSearchTool({
-    getDeferred: () => deferredIndex,
+  const searchPart = createSceneToolsTool({
+    getDeferredByScene: () => new Map([["fs", deferredIndex]]),
     getLoaded: () => loadState.loaded,
     load: (/** @type {string[]} */ names) => loadState.load(names),
   });
@@ -49,7 +49,7 @@ test("#1093-M4 e2e：目录段首轮出现、装载后消失、下一轮工具�
   const systemCatalog = () => renderSceneCatalog(surface().scenes);
 
   const provider = createFakeProvider([
-    toolTurn("c1", "tool_search", { query: "glob" }), // 装载 glob
+    toolTurn("c1", "scene_tools", { scene: "fs" }), // 按 id 装载 fs 场景
     endTurn("终稿：装好了"),
   ]);
 
@@ -79,7 +79,7 @@ test("#1093-M4 e2e：目录段首轮出现、装载后消失、下一轮工具�
   assert.ok(!firstToolNames.includes("glob"), `首轮 tools 不得含未装载的 glob：${JSON.stringify(firstToolNames)}`);
 
   // ── 装载后：glob 进了装载集 ──
-  assert.deepEqual([...loadState.loaded], ["glob"], "tool_search 必须已把 glob 标为装载");
+  assert.deepEqual([...loadState.loaded], ["glob"], "scene_tools 必须已把 glob 标为装载");
 
   // ── 下一轮：目录段里 `- fs —` 消失（该场景 deferred 降到 0），glob 出现在 tools ──
   const secondSystem = provider.requests[1].system ?? "";

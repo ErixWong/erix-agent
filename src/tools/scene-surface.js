@@ -98,9 +98,34 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
     return current().definitions;
   }
 
-  /** @returns {any[]} 当前未装载的 deferred 元数据（宿主接 `createToolSearchTool({ getDeferred })` 用它）；每次现算。 */
+  /** @returns {any[]} 当前未装载的 deferred 元数据（宿主接旧入口用它）；每次现算。 */
   function deferred() {
     return current().deferred;
+  }
+
+  /**
+   * issue #1099（M1）：**按场景 id 分组的 deferred 工具**，给宿主接 `createSceneToolsTool({ getDeferredByScene })`。
+   * 返回 `Map<sceneId, definition[]>`：key 是**含 deferred 工具的场景 id**，值是该场景的**全部** deferred 定义
+   * （direct 工具不进这里）。收录「有 deferred 工具」的场景，而非「还有未装载 deferred」的场景——因为
+   * `scene_tools` 的幂等语义要靠「场景仍在、但工具已被 `getLoaded` 标为已装载」来区分 `already` 与 `unknown`：
+   * 若一个场景装载完就从 Map 消失，重复装载会被误判成「未知 id」。哪些场景该从目录段隐藏是 `scenes()` / 目录段
+   * 的职责（那里按当前装载现算），与本 Map 各管各的。每次现算：`store.resolve(selected)` 用活引用。
+   * @returns {Map<string, any[]>}
+   */
+  function deferredByScene() {
+    /** @type {Map<string, any[]>} */
+    const map = new Map();
+    const { parts } = store.resolve(selected);
+    for (const part of parts) {
+      const definitions = Array.isArray(part?.definitions) ? part.definitions : [];
+      /** @type {any[]} */
+      const defs = [];
+      for (const definition of definitions) {
+        if (definition && definition.exposure === "deferred") defs.push(definition);
+      }
+      if (defs.length > 0) map.set(part.id, defs);
+    }
+    return map;
   }
 
   /** @returns {any[]} 目录段用的场景清单（每场景带 declared / deferred 当前名单）；每次现算。 */
@@ -144,6 +169,7 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
     scenes,
     catalog,
     deferred,
+    deferredByScene,
     // 透传底层装配面的 `executors` / `errors`（与装载无关：执行器面恒全量、装配留痕只看名字冲突/缺
     // executeTool/非法 name）。这让 `createSceneSurface` 成为 `assembleToolSurface` 返回的**超集**，
     // 宿主（CLI/REPL）能直接把它交给 `createCliExecuteTool`（读 `executors` 判未知、抛口径）并逐条

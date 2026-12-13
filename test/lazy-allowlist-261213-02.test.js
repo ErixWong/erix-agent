@@ -1,5 +1,5 @@
 // @ts-check
-// issue #261213-02：懒加载接线四缺陷的单元判据（F1 白名单 / F2 场景 id 冲突 / F3 tool_search 遮蔽 / F4 非法 exposure）。
+// issue #261213-02：懒加载接线四缺陷的单元判据（F1 白名单 / F2 场景 id 冲突 / F3 scene_tools 遮蔽 / F4 非法 exposure）。
 // 与 chat 级判据（test/cli.test.js 的 #261213-02 F1①②③）互补：这里在装配层与 loader 层直接钉行为。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ import { makeTmp } from "./helpers/tmp.js";
 test("#261213-02 F1 单元：knownCandidates 让 deferred-only 白名单不被当未知、不判空", () => {
   // 首轮声明集只有 direct（exec）；deferred 工具 big_t1 不在里面。
   const directOnly = [{ name: "exec" }];
-  const fullCandidates = [{ name: "exec" }, { name: "big_t1" }, { name: "tool_search" }];
+  const fullCandidates = [{ name: "exec" }, { name: "big_t1" }, { name: "scene_tools" }];
   /** @type {string[]} */
   const unknown = [];
   // 给 knownCandidates：big_t1 是「已知」，首轮过滤后为空也不抛（首轮没装载是正常的）。
@@ -47,7 +47,7 @@ test("#261213-02 F1 单元：不给 knownCandidates 时旧行为逐字不变（�
   );
 });
 
-test("#261213-02 F1 单元：collectAssembledToolDefinitions 出完整清单（含 deferred 与 tool_search）", () => {
+test("#261213-02 F1 单元：collectAssembledToolDefinitions 出完整清单（含 deferred 与 scene_tools）", () => {
   const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
   // 一个 4 工具的 deferred 技能场景（手工标 exposure:"deferred" 模拟 auto 结果）。
   const deferredSkill = createScene({
@@ -58,17 +58,17 @@ test("#261213-02 F1 单元：collectAssembledToolDefinitions 出完整清单（�
     })),
   });
   const { store, selected, surface } = assembleCliScenes({
-    cliTools, skillScenes: [deferredSkill], enableToolSearch: true,
+    cliTools, skillScenes: [deferredSkill], enableSceneTools: true,
   });
   const names = collectAssembledToolDefinitions(store, selected).map((d) => d.name);
   assert.ok(names.includes("big_t1"), "完整清单应含 deferred 技能工具");
-  assert.ok(names.includes("tool_search"), "完整清单应含 tool_search");
+  assert.ok(names.includes("scene_tools"), "完整清单应含 scene_tools");
   assert.ok(names.includes("readFile"), "完整清单应含内置工具");
   // 对照：首轮声明集不含 deferred 工具——这正是旧白名单的病根。
   assert.equal(surface.tools().some((t) => t.name === "big_t1"), false);
 });
 
-test("#261213-02 F1 单元：warnLazyLoadDisabled 只在滤掉 tool_search 且目录段非空时告警", () => {
+test("#261213-02 F1 单元：warnLazyLoadDisabled 只在滤掉 scene_tools 且目录段非空时告警", () => {
   const deferredScenes = [{ id: "big", summary: "s", declared: [], deferred: ["big_t1"] }];
   const directScenes = [{ id: "cli", summary: "s", declared: ["exec"], deferred: [] }];
   /** @param {any[]} scenes @param {string | undefined} allowlist @returns {string[]} */
@@ -78,9 +78,9 @@ test("#261213-02 F1 单元：warnLazyLoadDisabled 只在滤掉 tool_search 且�
     warnLazyLoadDisabled({ toolsAllowlist: allowlist, surface: { scenes: () => scenes }, write: (m) => out.push(m) });
     return out;
   };
-  assert.deepEqual(run(deferredScenes, "exec"), [LAZY_LOAD_DISABLED_WARNING], "有 deferred + 无 tool_search ⇒ 告警");
-  assert.equal(LAZY_LOAD_DISABLED_WARNING, "懒加载已失效：--tools 未包含 tool_search");
-  assert.deepEqual(run(deferredScenes, "exec, tool_search"), [], "含 tool_search ⇒ 不告警");
+  assert.deepEqual(run(deferredScenes, "exec"), [LAZY_LOAD_DISABLED_WARNING], "有 deferred + 无 scene_tools ⇒ 告警");
+  assert.equal(LAZY_LOAD_DISABLED_WARNING, "懒加载已失效：--tools 未包含 scene_tools");
+  assert.deepEqual(run(deferredScenes, "exec, scene_tools"), [], "含 scene_tools ⇒ 不告警");
   assert.deepEqual(run(deferredScenes, undefined), [], "没有白名单 ⇒ 不告警");
   assert.deepEqual(run(directScenes, "exec"), [], "目录段为空（无 deferred）⇒ 不告警");
 });
@@ -117,26 +117,26 @@ test("#261213-02 F2：技能场景 id=cli 时不抛、记 error、其余场景�
   assert.ok(conflictError && /场景 id 冲突/.test(conflictError.error), `须有场景 id 冲突 error：${JSON.stringify(surface.errors)}`);
 });
 
-test("#261213-02 F2：技能抢了后续固定 id（mcp / tool_search）也跳过、不打死启动", () => {
+test("#261213-02 F2：技能抢了后续固定 id（mcp / scene_tools）也跳过、不打死启动", () => {
   const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
   const mcpProxy = { enabled: true, schema: { name: "mcp", inputSchema: { type: "object" } }, execute: () => "m" };
   const grabMcp = createScene({ id: "mcp", summary: "抢 mcp", tools: [{ name: "g1", inputSchema: { type: "object" }, execute: () => "g" }] });
-  const grabTs = createScene({ id: "tool_search", summary: "抢 tool_search", tools: [{ name: "g2", inputSchema: { type: "object" }, execute: () => "g" }] });
+  const grabTs = createScene({ id: "scene_tools", summary: "抢 scene_tools", tools: [{ name: "g2", inputSchema: { type: "object" }, execute: () => "g" }] });
   let result;
   assert.doesNotThrow(() => {
-    result = assembleCliScenes({ cliTools, skillScenes: [grabMcp, grabTs], mcpProxy, enableToolSearch: true });
+    result = assembleCliScenes({ cliTools, skillScenes: [grabMcp, grabTs], mcpProxy, enableSceneTools: true });
   });
   const { surface, selected } = result;
-  // 真正的 mcp / tool_search 场景照常注册，被抢名的技能整份跳过。
+  // 真正的 mcp / scene_tools 场景照常注册，被抢名的技能整份跳过。
   assert.deepEqual(selected.filter((id) => id === "mcp").length, 1);
-  assert.deepEqual(selected.filter((id) => id === "tool_search").length, 1);
+  assert.deepEqual(selected.filter((id) => id === "scene_tools").length, 1);
   assert.equal(surface.tools().some((t) => t.name === "g1"), false, "抢 mcp 的技能工具被跳过");
-  assert.equal(surface.tools().some((t) => t.name === "g2"), false, "抢 tool_search 的技能工具被跳过");
-  assert.ok(surface.tools().some((t) => t.name === "tool_search"), "内置 tool_search 仍在");
+  assert.equal(surface.tools().some((t) => t.name === "g2"), false, "抢 scene_tools 的技能工具被跳过");
+  assert.ok(surface.tools().some((t) => t.name === "scene_tools"), "内置 scene_tools 仍在");
   assert.ok(surface.tools().some((t) => t.name === "mcp"), "mcp 工具仍在");
 });
 
-// ———————————— F3：技能导出 tool_search ⇒ 整份技能跳过（内置优先） ————————————
+// ———————————— F3：技能导出 scene_tools ⇒ 整份技能跳过（内置优先） ————————————
 
 /** 写一个技能：工具名可控。 */
 async function writeSkill(skillsRoot, id, toolNames) {
@@ -151,20 +151,20 @@ ${execs}
 `, "utf8");
 }
 
-test("#261213-02 F3：builtinNames 含 tool_search 时导出 tool_search 的技能整份跳过", async () => {
+test("#261213-02 F3：builtinNames 含 scene_tools 时导出 scene_tools 的技能整份跳过", async () => {
   const sandbox = await makeTmp("erix-f3-toolsearch-");
   try {
     const skillsRoot = join(sandbox, "skills");
     await mkdir(skillsRoot, { recursive: true });
-    await writeSkill(skillsRoot, "shadow", ["tool_search"]);
-    // CLI 现传的 builtinNames（含 tool_search）：技能应被判工具名冲突、整份跳过。
-    const cliLike = await buildSkillTools({ cwd: sandbox, skillsDir: skillsRoot, builtinNames: ["exec", "tool_search"], perSkillScenes: true });
-    assert.equal(cliLike.scenes.length, 0, "导出 tool_search 的技能应整份跳过");
-    assert.ok(cliLike.errors.some((e) => /^工具名冲突：tool_search$/.test(e.error)), `须有工具名冲突 error：${JSON.stringify(cliLike.errors)}`);
-    // 反证：不防 tool_search 时同一技能能装配（说明是 builtinNames 那条防住的，不是别的）。
+    await writeSkill(skillsRoot, "shadow", ["scene_tools"]);
+    // CLI 现传的 builtinNames（含 scene_tools）：技能应被判工具名冲突、整份跳过。
+    const cliLike = await buildSkillTools({ cwd: sandbox, skillsDir: skillsRoot, builtinNames: ["exec", "scene_tools"], perSkillScenes: true });
+    assert.equal(cliLike.scenes.length, 0, "导出 scene_tools 的技能应整份跳过");
+    assert.ok(cliLike.errors.some((e) => /^工具名冲突：scene_tools$/.test(e.error)), `须有工具名冲突 error：${JSON.stringify(cliLike.errors)}`);
+    // 反证：不防 scene_tools 时同一技能能装配（说明是 builtinNames 那条防住的，不是别的）。
     const noGuard = await buildSkillTools({ cwd: sandbox, skillsDir: skillsRoot, builtinNames: ["exec"], perSkillScenes: true });
-    assert.equal(noGuard.scenes.length, 1, "不防 tool_search 时技能照常装配");
-    assert.ok(noGuard.scenes[0].definitions.some((d) => d.name === "tool_search"));
+    assert.equal(noGuard.scenes.length, 1, "不防 scene_tools 时技能照常装配");
+    assert.ok(noGuard.scenes[0].definitions.some((d) => d.name === "scene_tools"));
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }

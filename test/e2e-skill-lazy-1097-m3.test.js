@@ -3,7 +3,7 @@
 // 判据：
 //   · 首轮 request.tools **不含** todo_add（todo 技能 4 工具 → auto 全 deferred），且首轮 system
 //     含目录段 `- todo —`；
-//   · 脚本调 `tool_search("todo")` 后，**次轮** request.tools 含 todo_add（装载下一轮生效）；
+//   · 脚本调 `scene_tools("todo")` 后，**次轮** request.tools 含 todo_add（装载下一轮生效）；
 //   · todo_add 能真的执行成功（结果回喂、循环正常收尾）。
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -17,7 +17,7 @@ import { createSceneStore } from "../src/tools/scene-store.js";
 import { createSceneSurface } from "../src/tools/scene-surface.js";
 import { createScene } from "../src/tools/scene.js";
 import { createToolLoadState } from "../src/tools/tool-load-state.js";
-import { createToolSearchTool } from "../src/tools/tool-search.js";
+import { createSceneToolsTool } from "../src/tools/scene-tools.js";
 import { renderSceneCatalog } from "../src/tools/scene-catalog.js";
 import { buildSkillTools } from "../src/skills/loader.js";
 import { makeTmp } from "./helpers/tmp.js";
@@ -55,7 +55,7 @@ ${execs}
   }
 }
 
-test("#1097-M3 e2e：首轮不含 todo_add + system 含 - todo —；tool_search(todo) 后次轮含 todo_add 且执行成功", async () => {
+test("#1097-M3 e2e：首轮不含 todo_add + system 含 - todo —；scene_tools(todo) 后次轮含 todo_add 且执行成功", async () => {
   await withTodoSkill(async ({ cwd, skillsDir }) => {
     // 用 M3 的产物本身造 deferred todo 场景（perSkillScenes + auto）。
     const built = await buildSkillTools({ cwd, skillsDir, perSkillScenes: true, exposure: "auto" });
@@ -64,7 +64,7 @@ test("#1097-M3 e2e：首轮不含 todo_add + system 含 - todo —；tool_search
     assert.deepEqual(todoScene.definitions.map((/** @type {any} */ d) => d.exposure), new Array(4).fill("deferred"),
       "4 工具技能在 auto 下应全 deferred");
 
-    // 装配：cli（direct，本测试的 cli 面不含 todo）+ 技能场景 + tool_search，selected 含全部技能 id。
+    // 装配：cli（direct，本测试的 cli 面不含 todo）+ 技能场景 + scene_tools，selected 含全部技能 id。
     const store = createSceneStore();
     store.register(createScene({
       id: "cli",
@@ -75,16 +75,16 @@ test("#1097-M3 e2e：首轮不含 todo_add + system 含 - todo —；tool_search
     const loadState = createToolLoadState();
     /** @type {any} */
     let surface;
-    store.register(createToolSearchTool({
-      getDeferred: () => surface.deferred(),
+    store.register(createSceneToolsTool({
+      getDeferredByScene: () => surface.deferredByScene(),
       getLoaded: () => loadState.loaded,
       load: (/** @type {string[]} */ names) => loadState.load(names),
     }));
-    const selected = ["cli", ...built.scenes.map((/** @type {any} */ s) => s.id), "tool_search"];
+    const selected = ["cli", ...built.scenes.map((/** @type {any} */ s) => s.id), "scene_tools"];
     surface = createSceneSurface({ store, selected, loadState });
 
     const provider = createFakeProvider([
-      useTool("t1", "tool_search", { query: "todo" }),
+      useTool("t1", "scene_tools", { scene: "todo" }),
       useTool("t2", "todo_add", { title: "买牛奶" }),
       endTurn("已记录"),
     ]);
@@ -109,15 +109,15 @@ test("#1097-M3 e2e：首轮不含 todo_add + system 含 - todo —；tool_search
     // —— 首轮：不含 todo_add，system 含目录段 - todo —。
     const firstNames = namesIn(provider.requests[0].tools);
     assert.equal(firstNames.includes("todo_add"), false, `首轮不得含 todo_add（deferred 未装载），实际 ${firstNames}`);
-    assert.ok(firstNames.includes("exec") && firstNames.includes("tool_search"),
-      `首轮应含 direct 的 exec 与 tool_search，实际 ${firstNames}`);
+    assert.ok(firstNames.includes("exec") && firstNames.includes("scene_tools"),
+      `首轮应含 direct 的 exec 与 scene_tools，实际 ${firstNames}`);
     assert.match(provider.requests[0].system, /- todo —/,
       `首轮 system 须含目录段 - todo —，实际:\n${provider.requests[0].system}`);
 
-    // —— 次轮：tool_search 已执行，todo_add 进声明集。
+    // —— 次轮：scene_tools 已执行，todo_add 进声明集。
     const secondNames = namesIn(provider.requests[1].tools);
     assert.equal(secondNames.includes("todo_add"), true,
-      `次轮应含 todo_add（tool_search 装载下一轮生效），实际 ${secondNames}`);
+      `次轮应含 todo_add（scene_tools 装载下一轮生效），实际 ${secondNames}`);
 
     // —— todo_add 真的执行成功：第三轮请求存在（结果已回喂），且消息里出现 todo_add 的执行输出。
     assert.ok(provider.requests.length >= 3, `todo_add 执行后应有第三轮请求，实际 ${provider.requests.length} 发`);

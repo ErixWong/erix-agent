@@ -348,22 +348,27 @@
       "additionalProperties": false
     }
   },
-  "tool_search": {
-    "tool_search": {
+  "scene_tools": {
+    "scene_tools": {
       "type": "object",
       "properties": {
-        "query": {
-          "type": "string",
-          "maxLength": 500,
-          "description": "Words describing the capability you need (e.g. \"sql query database\"). Only the first 500 characters are used."
-        },
-        "limit": {
-          "type": "number",
-          "description": "Maximum tools to load (default 8, cap 20)."
+        "scene": {
+          "description": "A scene id (string), or an array of scene ids, to load in full — e.g. \"stats\" or [\"stats\", \"strings\"]. The loadable ids are listed in the scene catalog in the system prompt.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
         }
       },
       "required": [
-        "query"
+        "scene"
       ]
     }
   },

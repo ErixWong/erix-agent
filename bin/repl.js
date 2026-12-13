@@ -636,7 +636,7 @@ export async function runRepl(argv, io = {}) {
     cwd,
     skillsDir: options.skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
-    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "tool_search"],
+    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "scene_tools"],
     // issue #1097（M3）：一技能一场景 + 按工具数定 direct/deferred（≤3 direct、>3 deferred）。
     perSkillScenes: true,
     exposure: "auto",
@@ -659,15 +659,15 @@ export async function runRepl(argv, io = {}) {
   // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
   // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
   // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
-  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableToolSearch: true });
+  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableSceneTools: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));
   }
   // --tools 白名单：启动时校验一次——未知名字 stderr 警告并忽略，过滤后为空 → usageError。
   // 之后每轮输入只按名字集合过滤可见工具，不重复警告。
-  // issue #261213-02 F1：白名单候选用**完整工具清单**（含 deferred 与 tool_search），而不是手拼的
-  // `cliTools.tools + skillDefinitions + notes`（那个既不含 tool_search、又把 deferred 技能工具当未知）。
+  // issue #261213-02 F1：白名单候选用**完整工具清单**（含 deferred 与 scene_tools），而不是手拼的
+  // `cliTools.tools + skillDefinitions + notes`（那个既不含 scene_tools、又把 deferred 技能工具当未知）。
   // 候选取已装配 store 里选中场景的全部 definitions；每轮的可见面仍按名字集合现算（见下面 tools）。
   let toolsAllowlistNames;
   if (options.tools !== undefined) {
@@ -679,7 +679,7 @@ export async function runRepl(argv, io = {}) {
     } catch (error) {
       usageError(error?.message ?? String(error));
     }
-    // issue #261213-02 F1：白名单把 tool_search 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
+    // issue #261213-02 F1：白名单把 scene_tools 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
     warnLazyLoadDisabled({ toolsAllowlist: options.tools, surface, write: (message) => writeLine(errorOutput, message) });
   }
   const executeTool = wrapExecuteTool(
@@ -934,7 +934,7 @@ export async function runRepl(argv, io = {}) {
           : undefined,
         ({ content }) => buildCaptureStub({ content }, { noteTools: noteToolSurface(replPromptToolSurface()) }),
       );
-      // issue #1097（M2）：工具面改走 **surface**（含 tool_search）并每轮重算，见下面 loopOptions 的
+      // issue #1097（M2）：工具面改走 **surface**（含 scene_tools）并每轮重算，见下面 loopOptions 的
       // `tools` 函数；以前手拼的 cliTools+skillTools+mcp 数组与 visibleTools 已下沉到 surface。
       const idle = createIdleTimeout(options.idleTimeout);
       const runController = new AbortController();
@@ -1003,7 +1003,7 @@ export async function runRepl(argv, io = {}) {
           semanticStateProvider: notesAssembler.semanticStateProvider,
         }),
         // issue #527：`tools` 是永久顶层面（第三站），与 provider / executeTool / store 同类。
-        // issue #1097（M2）：函数形态 ⇒ 每轮重算（tool_search 装载的 deferred 下轮生效）；白名单每轮重算上再套。
+        // issue #1097（M2）：函数形态 ⇒ 每轮重算（scene_tools 装载的 deferred 下轮生效）；白名单每轮重算上再套。
         tools: () => (toolsAllowlistNames === undefined
           ? surface.tools()
           : surface.tools().filter((tool) => toolsAllowlistNames.has(tool.name))),

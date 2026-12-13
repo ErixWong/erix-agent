@@ -8,7 +8,7 @@
 //   · 每行 `- <id> — <summary>（N 个未声明工具）`，N = `scene.deferred.length`；
 //   · 单行摘要超长会**就地截断**（一条超长不得把整段撑爆）；
 //   · 整段总长上界 `maxChars`（缺省 4096）；超了按**整行**裁剪，末尾补
-//     `… (+N more scene(s); narrow with tool_search)`（N = 被裁掉的场景数）；
+//     `… (+N more scene(s); narrow with scene_tools)`（N = 被裁掉的场景数）；
 //   · 没有任何可列场景 ⇒ 返回 `undefined`（不注入空段）。
 //
 // 纯函数：不读全局、不碰 IO，只依赖传入的 `scenes`；同一输入必得同一输出（system prompt 前缀稳定性靠它）。
@@ -64,7 +64,7 @@ export function renderSceneCatalog(scenes, { maxChars = 4096 } = {}) {
     shown -= 1;
     if (shown < 0) shown = 0;
     const remaining = candidates.length - shown;
-    const note = `… (+${remaining} more scene(s); narrow with tool_search)`;
+    const note = `… (+${remaining} more scene(s); narrow with scene_tools)`;
     const shownLines = lines.slice(0, shown);
     const candidate = shownLines.length > 0 ? `${shownLines.join("\n")}\n${note}` : note;
     // shown === 0 时只剩尾注（一行不可再切），无论预算多小都返回它——循环必收敛。

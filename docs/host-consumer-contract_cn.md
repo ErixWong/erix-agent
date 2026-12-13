@@ -472,7 +472,7 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   **形状（issue #1091，M1）：数组，或一个取值函数 `() => ToolSchema[]`。** `tools: [{ name, description,
   inputSchema, replay? }]` 是数组形态；`tools: () => [...]` 是函数形态，它在**每轮开始时解析一次**——
   位置在本轮折叠判据与请求**之前**，所以宿主可以在 run 中途换掉本轮声明集（deferred 工具那条流程：
-  第 N 轮 `tool_search` 装载，第 N+1 轮的请求才带上它；同一轮内的多个 `tool_use` 仍对着同一份声明
+  第 N 轮 `scene_tools` 装载，第 N+1 轮的请求才带上它；同一轮内的多个 `tool_use` 仍对着同一份声明
   发出，这是请求形状的结构性限制，不是漏洞）。某一轮解析出哪一份，那一轮的数就从哪一份算：
   工具定义 token 估算、派生 `budgetTokens`、窗口硬上限校验都是**每轮**重算（函数返回非数组当场拒：
   `TypeError: tools() must return an array of tool definitions`）。数组形态保住今天每一个可观察面：
@@ -487,9 +487,7 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   （**字段一个都不剥，含 `replay`**），而 `executors`（连同 registry 的 schema 面）**永远是全量**，所以模型
   真去点一个未装载的 deferred 工具时它照样能执行，不会回「未知工具」。装载状态归宿主持有：
   `createToolLoadState()` 交出 `{ loaded, load, isLoaded, names, rebuildFromRecords, rebuildFromRunState }`；
-  `createToolSearchTool({ getDeferred, getLoaded, load })` 是 opt-in 的 `tool_search` part，命中即标为已装载
-  （词项匹配、名字命中优先，`limit` 默认 8、上限 20；一个都没命中时明说，并把可搜索的场景 id 列出来，
-  不静默）。落盘有两层且**权威不同**：轮记录上的 `toolSurface` 增量（`{ declared, added, removed }`，
+  `createSceneToolsTool({ getDeferredByScene, getLoaded, load })`（issue #1099）是 opt-in 的 `scene_tools` part，**按场景 id 展开整个场景**——目录段里本来就带着每个场景的 id + 摘要，于是 id 就是句柄、摘要就是索引（不分词、不打分、不召回）。它的五条语义：（1）**整场景展开**，不做子集选择；（2）**未知 id 是明确报错**，并把可装载的场景 id 列出来、不静默；（3）**一次装载总量上界 40 个工具**——单个场景自身 > 40 报「场景太大，请拆细」；（4）**幂等**：已装载的不重复计数，在 `details` 里标进 `already`；（5）**装载与显示分离**：返回的清单总长上界 8000 字符，但**装载是完整的**，截断时明确写「已装载全部 N 个，这里只列出前 M 个」。它读的场景分组来自 `createSceneSurface({ store, selected, loadState }).deferredByScene()`，返回 `Map<sceneId, definition[]>`（收录所有**含 deferred 工具**的场景，值是该场景的全部 deferred 定义），于是 `scene_tools` 能把「已装载完的场景」（`already`）与「真正未知的 id」区分开。把装载完的场景从目录段隐去是另一件事（目录段每轮现算），`deferredByScene` 与目录段各管各的。落盘有两层且**权威不同**：轮记录上的 `toolSurface` 增量（`{ declared, added, removed }`，
   **只在声明集真的变了时才写**）是**事实来源**——`rebuildLoadedToolNames(records)` 读的就是它，压缩之后
   仍读得回来；run-state 里的 `deterministic.loadedTools` 是供直读的**快照**，而且刻意**不是**
   `deterministic.tools`（后者是「调了几次、失败几次」的计数表，还被裁到 16 项）。快照只留 64 个名字并记
@@ -530,11 +528,11 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   已转出）是纯函数，把清单渲染成一段注入 system prompt 的文本：**只列还有未装载 deferred 工具的场景**（全
   `direct` 的场景已经声明，不列），每行一条——`- <id> — <summary>（N 个未声明工具）`，N =
   `scene.deferred.length`；摘要超长就地截断。整段总长上界 `maxChars`（缺省 **4096**）；超了就按**整行**裁剪，
-  末尾补 `… (+N more scene(s); narrow with tool_search)`。没有可列场景时返回 `undefined`（不注入空段）。是否
+  末尾补 `… (+N more scene(s); narrow with scene_tools)`。没有可列场景时返回 `undefined`（不注入空段）。是否
   注入由宿主决定：给 `runToolLoop` 传 `systemCatalog: () => string | undefined`——一个像 `tools` 那样的**顶层
   选项**（它是函数，进不了 data-only 的 `config`）。引擎**每轮调用它一次、与工具面刷新同批**，把它的文本追加
   到**固定的 `config.input.system` 之后**、收尾指令之前，于是固定前缀逐字稳定、目录段是轮间唯一会动的东西：
-  `tool_search` 装载某场景的 deferred 工具后，下一轮该场景那行消失，且那些工具出现在那一轮的 `tools` 里。
+  `scene_tools` 装载某场景的 deferred 工具后，下一轮该场景那行消失，且那些工具出现在那一轮的 `tools` 里。
 
   引擎读侧一字未改：它读的仍是 `effectiveOptions.tools`，而扁平写法就是宿主该写的那一种。
   `config.input.tools` 对**所有**形状都不再存在——纯数据、数组、标量、`undefined` 一律拒（G5）——
@@ -6320,7 +6318,7 @@ catalog(), deferred(), executors, errors }`。
 （`test/e2e-scene-store-api-only-1095.test.js`）证明了这点：注册两个场景（`api_billing` = 3 个 `direct` 工具，
 `fs` = `readFile`/`writeFile`/`edit`/`tree`/`glob`）且 `selected: ["api_billing"]` 时，**每一轮**的
 `request.tools` 精确等于那 3 个名字（长度 3，不含 `readFile`/`writeFile`/`edit`/`tree`/`glob`/`sqlite_query`），
-且 `tool_search` 的 deferred 索引（`getDeferred` 的来源）里没有 fs 的工具。反面对照把 `selected` 改成
+且 `deferredByScene()`（`scene_tools` 读取的来源）里没有 fs 这个场景。反面对照把 `selected` 改成
 `["api_billing", "fs"]`，文件工具就出现——所以排除是 store 的分配，不是硬编码黑名单。
 
 **`erix-agent/tools` 的冻结政策。** `erix-agent/tools` 子路径背后的参考工具实现**冻结**：只修 bug、不加新

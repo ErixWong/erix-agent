@@ -12,7 +12,7 @@
 //
 // 状态归宿主（工单 M3 的同一口径）：库不猜 catalog、不藏第二个状态面。这里给的是一个可直接持有的
 // 小对象：`{ loaded, load, … }`——`loaded` 交给 `assembleToolSurface({ loaded })`，`load` 交给
-// `createToolSearchTool({ load })`。重建走 `rebuildFromRecords(records)`（推荐，读事实来源）或
+// `createSceneToolsTool({ load })`。重建走 `rebuildFromRecords(records)`（推荐，读事实来源）或
 // `rebuildFromRunState(state)`（快照，快但可能被裁）。
 
 /** 轮记录上那个键的名字（引擎与宿主共用一个常量，别在两处拼字符串）。 */

@@ -2,9 +2,9 @@
 // issue #1091 M5（六步 e2e）：一个 `deferred` 工具走通全链——离线、脚本化假 provider，不调真实 API。
 //
 // 六步（与工单逐条对应，顺序就是流程顺序，不并行不跳步）：
-//   ① 场景注册：1 个场景，`db_query` 标 `deferred`（direct 的 `work` + `tool_search` 一起装配）；
+//   ① 场景注册：1 个场景，`db_query` 标 `deferred`（direct 的 `work` + `scene_tools` 一起装配）；
 //   ② 第一次请求：`tools` 里**没有** `db_query`（只进索引，不进 prompt）；
-//   ③ 脚本化模型调 `tool_search({query:"sql"})` ⇒ 返回里含 `db_query`，且它被标为已装载；
+//   ③ 脚本化模型调 `scene_tools({query:"sql"})` ⇒ 返回里含 `db_query`，且它被标为已装载；
 //   ④ 第二次请求：`db_query` **出现**，且 `toolDefinitionTokens` 比第一次**大**（前后值都打出来）；
 //   ⑤ 模型直调 `db_query` ⇒ 执行成功（执行器面含全量，不被 registry 当未知工具）；
 //   ⑥ 压缩一轮后再组装 ⇒ `db_query` 仍在声明集里（装载事实来自轮记录，不活在内存里）。
@@ -17,7 +17,7 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { estimateToolDefinitionTokens } from "../src/tokens.js";
 import { assembleToolSurface } from "../src/tools/surface.js";
-import { createToolSearchTool, TOOL_SEARCH_DEFINITION } from "../src/tools/tool-search.js";
+import { createSceneToolsTool, SCENE_TOOLS_DEFINITION } from "../src/tools/scene-tools.js";
 import { createToolLoadState } from "../src/tools/tool-load-state.js";
 
 const text = (/** @type {string} */ value) => ({ type: "text", text: value });
@@ -50,8 +50,8 @@ test("#1091-M5 六步 e2e：deferred 的 db_query 从「不在 prompt」到「�
   };
   const loadState = createToolLoadState();
   const deferredIndex = scene.definitions.filter((tool) => tool.exposure === "deferred");
-  const searchPart = createToolSearchTool({
-    getDeferred: () => deferredIndex,
+  const searchPart = createSceneToolsTool({
+    getDeferredByScene: () => new Map([["demo", deferredIndex]]),
     getLoaded: () => loadState.loaded,
     load: (/** @type {string[]} */ names) => loadState.load(names),
   });
@@ -60,14 +60,14 @@ test("#1091-M5 六步 e2e：deferred 的 db_query 从「不在 prompt」到「�
   const runId = "1091-m5";
   const store = createMemoryTranscriptStore();
   const provider = createFakeProvider([
-    toolTurn("c1", TOOL_SEARCH_DEFINITION.name, { query: "sql" }),
+    toolTurn("c1", SCENE_TOOLS_DEFINITION.name, { scene: "demo" }), // 按 id 装载 demo 场景
     toolTurn("c2", "db_query", { sql: "select id, name from users" }),
     toolTurn("c3", "work", { step: "汇总" }),
     endTurn("终稿：查完并汇总"),
   ]);
 
   const surfaceAtStart = surface();
-  assert.deepEqual(surfaceAtStart.definitions.map((tool) => tool.name), [TOOL_SEARCH_DEFINITION.name, "work"]);
+  assert.deepEqual(surfaceAtStart.definitions.map((tool) => tool.name), [SCENE_TOOLS_DEFINITION.name, "work"]);
   assert.deepEqual(surfaceAtStart.deferred.map((tool) => tool.name), ["db_query"]);
   assert.equal(surfaceAtStart.deferred[0].replay, "unsafe", "① deferred 的 replay 一个字段都不许丢");
 
@@ -103,14 +103,14 @@ test("#1091-M5 六步 e2e：deferred 的 db_query 从「不在 prompt」到「�
   // ── ② 第一次请求里根本没有 db_query ─────────────────────────────────────────────────────
   assert.ok(provider.requests.length >= 4, `至少四发请求，实际 ${provider.requests.length}`);
   const firstNames = namesOf(provider.requests[0].tools);
-  assert.deepEqual(firstNames, [TOOL_SEARCH_DEFINITION.name, "work"], "② 首发的声明集里没有 db_query");
+  assert.deepEqual(firstNames, [SCENE_TOOLS_DEFINITION.name, "work"], "② 首发的声明集里没有 db_query");
   assert.ok(!firstNames.includes("db_query"));
   const tokensFirst = estimateToolDefinitionTokens(provider.requests[0].tools);
 
-  // ── ③ tool_search 命中并把 db_query 标为已装载 ──────────────────────────────────────────
+  // ── ③ scene_tools 命中并把 db_query 标为已装载 ──────────────────────────────────────────
   assert.deepEqual([...loadState.loaded], ["db_query"], "③ 命中项必须已装载");
   const searchText = toolResultOf("c1");
-  assert.match(searchText, /db_query/u, "③ tool_search 的返回里必须含 db_query");
+  assert.match(searchText, /db_query/u, "③ scene_tools 的返回里必须含 db_query");
   assert.match(searchText, /Run a SQL query against the project database/u, "命中条目带描述");
   assert.match(searchText, /sql: string/u, "命中条目带紧凑签名（必填字段）");
 
@@ -152,7 +152,7 @@ test("#1091-M5 六步 e2e：deferred 的 db_query 从「不在 prompt」到「�
   const afterFold = assembleToolSurface({ parts, loaded: rebuilt.loaded });
   assert.ok(afterFold.definitions.some((tool) => tool.name === "db_query"),
     `⑥ 折过之后再组装必须仍带 db_query，实际：${JSON.stringify(namesOf(afterFold.definitions))}`);
-  assert.deepEqual(namesOf(afterFold.definitions), [TOOL_SEARCH_DEFINITION.name, "work", "db_query"]);
+  assert.deepEqual(namesOf(afterFold.definitions), [SCENE_TOOLS_DEFINITION.name, "work", "db_query"]);
   // 重建出来的集喂回引擎，声明集的 token 数与折前一致（不是「名字回来了但元数据丢了」）。
   assert.equal(
     estimateToolDefinitionTokens(afterFold.definitions),
