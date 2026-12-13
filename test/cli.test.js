@@ -146,6 +146,24 @@ test("CLI fake-provider golden keeps model-visible prompt, stub, and notice stab
   const goldenDirs = [dir, cwd, fixture.input.dir];
   const notesDir = join(dir, "notes");
   const mcpConfigPath = await writeEmptyMcpConfig(dir);
+  // issue #1097（M4）：golden 现在要反映懒装载的目录段——放一个 **4 工具 deferred** 技能（id=demo，
+  // 名字不碰内置 todo_*以免冲突），auto 策略下它整体 deferred ⇒ 首轮 system 多出目录段行。
+  const goldenSkillsDir = join(dir, "skills");
+  const demoSkillDir = join(goldenSkillsDir, "demo");
+  await mkdir(demoSkillDir, { recursive: true });
+  await writeFile(join(demoSkillDir, "skill.mjs"), `export function getSkillDefinition() {
+  return { schema_version: 1, skill: { id: "demo", entrypoint: "skill.mjs", description: "演示场景" }, tools: [
+    { name: "demo_a", inputSchema: { type: "object" } },
+    { name: "demo_b", inputSchema: { type: "object" } },
+    { name: "demo_c", inputSchema: { type: "object" } },
+    { name: "demo_d", inputSchema: { type: "object" } }
+  ] };
+}
+export function demo_a() { return "demo_a"; }
+export function demo_b() { return "demo_b"; }
+export function demo_c() { return "demo_c"; }
+export function demo_d() { return "demo_d"; }
+`, "utf8");
   const provider = createFakeProvider([
     { content: [{ type: "text", text: fixture.modelVisible.output }], stopReason: "end_turn" },
   ]);
@@ -161,6 +179,8 @@ test("CLI fake-provider golden keeps model-visible prompt, stub, and notice stab
       ...fixture.input,
       cwd,
       dir,
+      // issue #1097（M4）：指向本次造的 deferred 技能目录（覆盖 fixture 里那个不存在的占位路径）。
+      skillsDir: goldenSkillsDir,
       provider,
       configPath: mcpConfigPath,
       idleTimeout: 0,
