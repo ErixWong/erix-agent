@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.19.0
 > Chinese version: [host-upgrade-guide-0.19.0_cn.md](host-upgrade-guide-0.19.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 0.19.0 removes nothing: no symbol disappeared, no signature changed, no stored format
 moved. It is **not** a no-op upgrade though. Three things a host can observe changed:
 the CLI's `--session` entry point, the `code` a 4xx provider error carries, and the fact

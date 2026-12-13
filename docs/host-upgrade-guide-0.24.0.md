@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.24.0
 > Chinese version: [host-upgrade-guide-0.24.0_cn.md](host-upgrade-guide-0.24.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 **This is the "the runtime stops guessing on your behalf" release.** 0.23.0 changed *where the body of a
 run lives*; 0.24.0 changes *what the engine tells you about its own work*: the state file now says how much
 of its own compaction ledger it kept, the two persistence-failure exits carry the **same keys with the same

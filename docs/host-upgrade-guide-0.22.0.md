@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.22.0
 > Chinese version: [host-upgrade-guide-0.22.0_cn.md](host-upgrade-guide-0.22.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 **Read this first: 0.21.0 was never published.** The registry's newest release is `0.20.0`, so
 this guide covers **0.20.0 → 0.22.0** in one hop. Everything 0.21.0 contained ships in this
 version too; `docs/host-upgrade-guide-0.21.0.md` stays the detailed text for those changes

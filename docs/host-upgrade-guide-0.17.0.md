@@ -1,6 +1,8 @@
 <!-- doc-version: 0.17.0 -->
 # Host upgrade guide: 0.17.0
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 Version 0.17.0 is additive: no API removals, no call-site changes, and no
 mandatory store changes. Hosts on 0.16.x can upgrade as-is; the fast path
 below is opt-in per store implementation.

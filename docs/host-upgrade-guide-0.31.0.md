@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.31.0
 > Chinese version: [host-upgrade-guide-0.31.0_cn.md](host-upgrade-guide-0.31.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 > ⚠ **Superseded (0.35.0, issue #926):** the paragraph below titled "The protocol layer stays public and
 > supported" no longer holds. The three Anthropic protocol helpers are retired — see the 0.35.0 guide §2.4.
 > The rest of this page is the historical 0.31.0 record and is kept as written.

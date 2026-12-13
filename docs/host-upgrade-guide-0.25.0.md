@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.25.0
 > Chinese version: [host-upgrade-guide-0.25.0_cn.md](host-upgrade-guide-0.25.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 **This is the "a fold stops re-billing you for bytes the ledger already has" release.** 0.24.0 changed what
 the engine *tells* you about its own work; 0.25.0 changes what a fold **costs you on disk**. Before this
 release every fold re-sent the whole removed body, so a long session re-copied the ledger from round 1 each
