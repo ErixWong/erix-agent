@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.30.0
 > Chinese version: [host-upgrade-guide-0.30.0_cn.md](host-upgrade-guide-0.30.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 **Release: 0.30.0.** 0.30.0 is the
 breaking bundle the library has been pointing at since the deprecation registry landed: **16 exported
 names are removed**.

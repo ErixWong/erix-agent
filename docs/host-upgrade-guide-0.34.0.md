@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.34.0
 > Chinese version: [host-upgrade-guide-0.34.0_cn.md](host-upgrade-guide-0.34.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 > Scope: the 0.34.0 version cut. **Nothing is removed, renamed or re-defaulted in this release** — what it
 > adds is *observability*: three facts that used to be invisible (a final text that is really a textualized
 > tool call, a run-state injection that really happened, and a deliverable criterion that could not decide),

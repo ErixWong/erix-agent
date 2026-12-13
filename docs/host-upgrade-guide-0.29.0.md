@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.29.0
 > Chinese version: [host-upgrade-guide-0.29.0_cn.md](host-upgrade-guide-0.29.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 **Release: 0.29.0 (2026-10-31).** This is the release where the library learns to **bookkeep** a child
 run without ever starting one. Nothing on `runToolLoop`'s input surface moves: no option is retired,
 renamed or re-homed, so a host that upgrades by bumping the version and changing nothing else keeps

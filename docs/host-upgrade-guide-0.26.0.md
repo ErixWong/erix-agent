@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.26.0
 > Chinese version: [host-upgrade-guide-0.26.0_cn.md](host-upgrade-guide-0.26.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 **This is the "a fold hands you its substitute, and a finished run always has a body" release.** 0.25.0 made a
 fold cheap on disk; 0.26.0 makes a fold **say what it removed**, and hands that text to you the moment the fold
 is finalised. It also closes the last case in which a run could finish as a success with no final text at all.

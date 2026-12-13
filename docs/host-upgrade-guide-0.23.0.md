@@ -2,6 +2,8 @@
 # Host upgrade guide: 0.23.0
 > Chinese version: [host-upgrade-guide-0.23.0_cn.md](host-upgrade-guide-0.23.0_cn.md).
 
+> **Historical note (261214).** This guide was written for the release named in its title. The `npm run check:*` commands it quotes were repository gates that have since been deleted (issues #961 / #967 / #968): today `npm test` is the only automated criterion in this repository.
+
 **This is the storage-convergence release.** 0.22.0 shipped the persistence-truth work (issue #326);
 0.23.0 changes *where the body text of a run lives*: the journal now gets **one row per message, written
 the moment the message is final**, and a round row keeps **metadata only**. `store.load()` puts the body
