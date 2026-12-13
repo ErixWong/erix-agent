@@ -1387,35 +1387,18 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   // skills / notes 已是 createScene 产出（带 id/summary），直接 register；selected 用其自带 id。
   // issue #1097（M3）：`skillScenes`（一技能一场景的数组，来自 buildSkillTools({perSkillScenes:true})）
   // 优先于单个 `skillTools`；两者走同一 register 通道，selected 含每个技能 id ⇒ store 层无来源特判。
-  // issue #261213-02 F2：技能场景 id 来自技能目录名/skill.id（只要求非空），完全可能是 `cli` / `mcp` /
-  // `scene_tools` / 另一个技能的 id——`store.register` 同 id 会抛 `TypeError` 直接打死整个 CLI 启动。
-  // 且技能先于 notes/mcp/scene_tools 注册：若技能抢了 `notes` / `mcp` / `scene_tools` 这些后续固定 id，
-  // 报错会落在后面的固定 register 上。所以先把「本轮会注册的内建固定 id」当保留名，技能撞到就跳过。
-  /** @type {Set<string>} */
-  const reservedSceneIds = new Set(["cli"]);
-  if (notesAssembler !== undefined && notesAssembler !== null) reservedSceneIds.add(notesAssembler.id);
-  if (mcpProxy && mcpProxy.enabled) reservedSceneIds.add("mcp");
-  if (enableSceneTools) reservedSceneIds.add("scene_tools");
-  // 口径与「技能工具名冲突 ⇒ 整份技能跳过 + 告警」一致：冲突时**跳过该技能场景**并记一条 error
-  // （交给宿主逐条告警），不抛、不打死其余场景。
-  /** @type {string[]} */
-  const sceneIdConflicts = [];
+  // 技能场景 id 来自技能目录名 / `skill.id`（只要求非空），撞上 `cli` / `notes` / `mcp` /
+  // `scene_tools` 或另一个技能是**宿主的配置错**——不静默跳过（跳过会让 `/skills` 与真实工具面
+  // 对不上，且带着残缺的技能面继续跑），直接让 `store.register` 抛 `TypeError` 点名那个 id。
+  // 与 `createFileTools`（已删选项）、`createScene`（坏形状）、`register`（同 id）同一口径：构造期 fail-loud。
   if (Array.isArray(skillScenes)) {
     for (const scene of skillScenes) {
-      if (reservedSceneIds.has(scene.id) || store.get(scene.id) !== undefined) {
-        sceneIdConflicts.push(scene.id);
-        continue;
-      }
       store.register(scene);
       selected.push(scene.id);
     }
   } else if (skillTools !== undefined && skillTools !== null) {
-    if (reservedSceneIds.has(skillTools.id) || store.get(skillTools.id) !== undefined) {
-      sceneIdConflicts.push(skillTools.id);
-    } else {
-      store.register(skillTools);
-      selected.push(skillTools.id);
-    }
+    store.register(skillTools);
+    selected.push(skillTools.id);
   }
   if (notesAssembler !== undefined && notesAssembler !== null) {
     store.register(notesAssembler);
@@ -1447,13 +1430,5 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
     selected.push("scene_tools");
   }
   surface = createSceneSurface({ store, selected, loadState });
-  // issue #261213-02 F2：把上面跳过的场景 id 冲突并入 `surface.errors`（宿主对 toolSurface.errors 逐条
-  // `formatToolSurfaceError` 告警的既有通道），文案与重名冲突同形，不中止启动。
-  for (const id of sceneIdConflicts) {
-    surface.errors.push({
-      name: id,
-      error: "场景 id 冲突：技能场景与已注册场景同名，已整份跳过该技能",
-    });
-  }
   return { store, surface, selected, loadState };
 }

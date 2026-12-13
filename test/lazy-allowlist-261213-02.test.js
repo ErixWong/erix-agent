@@ -1,5 +1,5 @@
 // @ts-check
-// issue #261213-02：懒加载接线四缺陷的单元判据（F1 白名单 / F2 场景 id 冲突 / F3 scene_tools 遮蔽 / F4 非法 exposure）。
+// issue #261213-02：懒加载接线四缺陷的单元判据（F1 白名单 / F2 场景 id 冲突 fail-loud / F3 scene_tools 遮蔽 / F4 非法 exposure）。
 // 与 chat 级判据（test/cli.test.js 的 #261213-02 F1①②③）互补：这里在装配层与 loader 层直接钉行为。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -85,55 +85,40 @@ test("#261213-02 F1 单元：warnLazyLoadDisabled 只在滤掉 scene_tools 且�
   assert.deepEqual(run(directScenes, "exec"), [], "目录段为空（无 deferred）⇒ 不告警");
 });
 
-// ———————————— F2：技能场景 id 冲突不中止启动 ————————————
+// ———————————— F2：技能场景 id 冲突 **fail-loud**（配置错就该起不来）————————————
+//
+// 口径变更（用户裁决）：冲突是宿主的配置错，不静默跳过——跳过会让 `/skills` 与真实工具面
+// 对不上，且带着残缺的技能面继续跑。与 `createFileTools`（已删选项）、`createScene`（坏形状）、
+// `register`（同 id）一致：构造期抛，消息点名那个 id。
 
-test("#261213-02 F2：技能场景 id=cli 时不抛、记 error、其余场景正常", () => {
+test("#261213-02 F2：技能场景 id=cli ⇒ 抛 TypeError 且消息点名 cli（不再静默跳过）", () => {
   const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
   const clash = createScene({
     id: "cli", summary: "抢了内置 id 的技能",
     tools: [{ name: "clash_tool", inputSchema: { type: "object" }, execute: () => "x" }],
   });
-  const okSkill = createScene({
-    id: "ok", summary: "正常技能",
-    tools: [{ name: "ok_tool", inputSchema: { type: "object" }, execute: () => "y" }],
-  });
-  let result;
-  assert.doesNotThrow(() => {
-    result = assembleCliScenes({ cliTools, skillScenes: [clash, okSkill] });
-  }, "id 冲突不得抛（旧实现 store.register 抛 TypeError 打死启动）");
-  const { store, selected, surface } = result;
-  // 冲突技能被整份跳过：selected 不含 "cli"（技能那个），内置 cli 场景仍在。
-  assert.ok(selected.includes("cli"), "内置 cli 场景仍在");
-  assert.equal(selected.filter((id) => id === "cli").length, 1, "cli 只注册一次（技能那个被跳过）");
-  assert.ok(selected.includes("ok"), "非冲突技能照常注册");
-  assert.equal(store.get("ok"), okSkill);
-  // 冲突技能的工具不进面，非冲突技能的工具进面。
-  const names = surface.tools().map((t) => t.name);
-  assert.equal(names.includes("clash_tool"), false, "被跳过的技能工具不进面");
-  assert.ok(names.includes("ok_tool"), "正常技能工具照常进面");
-  assert.ok(names.includes("readFile"), "内置工具不受影响");
-  // 冲突记进 surface.errors（宿主逐条 formatToolSurfaceError 告警的既有通道）。
-  const conflictError = surface.errors.find((e) => e.name === "cli");
-  assert.ok(conflictError && /场景 id 冲突/.test(conflictError.error), `须有场景 id 冲突 error：${JSON.stringify(surface.errors)}`);
+  assert.throws(
+    () => assembleCliScenes({ cliTools, skillScenes: [clash] }),
+    (error) => error instanceof TypeError && /场景 id 重复：cli/u.test(error.message),
+    "冲突必须抛，且消息点名冲突的 id",
+  );
 });
 
-test("#261213-02 F2：技能抢了后续固定 id（mcp / scene_tools）也跳过、不打死启动", () => {
+test("#261213-02 F2：技能抢了后续固定 id（mcp / scene_tools）同样抛、且点名那个 id", () => {
   const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
   const mcpProxy = { enabled: true, schema: { name: "mcp", inputSchema: { type: "object" } }, execute: () => "m" };
   const grabMcp = createScene({ id: "mcp", summary: "抢 mcp", tools: [{ name: "g1", inputSchema: { type: "object" }, execute: () => "g" }] });
+  assert.throws(
+    () => assembleCliScenes({ cliTools, skillScenes: [grabMcp], mcpProxy }),
+    (error) => error instanceof TypeError && /场景 id 重复：mcp/u.test(error.message),
+    "抢 mcp 的 id 必须抛，且点名 mcp",
+  );
   const grabTs = createScene({ id: "scene_tools", summary: "抢 scene_tools", tools: [{ name: "g2", inputSchema: { type: "object" }, execute: () => "g" }] });
-  let result;
-  assert.doesNotThrow(() => {
-    result = assembleCliScenes({ cliTools, skillScenes: [grabMcp, grabTs], mcpProxy, enableSceneTools: true });
-  });
-  const { surface, selected } = result;
-  // 真正的 mcp / scene_tools 场景照常注册，被抢名的技能整份跳过。
-  assert.deepEqual(selected.filter((id) => id === "mcp").length, 1);
-  assert.deepEqual(selected.filter((id) => id === "scene_tools").length, 1);
-  assert.equal(surface.tools().some((t) => t.name === "g1"), false, "抢 mcp 的技能工具被跳过");
-  assert.equal(surface.tools().some((t) => t.name === "g2"), false, "抢 scene_tools 的技能工具被跳过");
-  assert.ok(surface.tools().some((t) => t.name === "scene_tools"), "内置 scene_tools 仍在");
-  assert.ok(surface.tools().some((t) => t.name === "mcp"), "mcp 工具仍在");
+  assert.throws(
+    () => assembleCliScenes({ cliTools, skillScenes: [grabTs], enableSceneTools: true }),
+    (error) => error instanceof TypeError && /场景 id 重复：scene_tools/u.test(error.message),
+    "抢 scene_tools 的 id 必须抛，且点名 scene_tools",
+  );
 });
 
 // ———————————— F3：技能导出 scene_tools ⇒ 整份技能跳过（内置优先） ————————————
