@@ -647,8 +647,9 @@ from a run snapshot. Hosts must still make side-effecting
 `executeTool` implementations idempotent. Tool schemas may declare
 `replay: "safe" | "unsafe"` (omission defaults to unsafe), which is applied when
 recovering the pending tool calls. The engine-level
-`config.run.replayPolicy: "always-replay"` default ignores that declaration during
-recovery. With `"per-tool-declaration"`, safe calls replay as before and
+`config.run.replayPolicy` defaults to `"per-tool-declaration"`; setting it to
+`"always-replay"` ignores that declaration during recovery. Under the default,
+safe calls replay as before and
 unsafe calls are skipped and returned to the model as interrupted tool results;
 the optional `tool_replay_decision_required` event marks them for host
 resolution.
