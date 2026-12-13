@@ -651,6 +651,7 @@ function mergeFoldedRoundRanges(first, second) {
  *   },
  *   todoStateProvider?:(payload:{runId?:string,rounds:number})=>object|Promise<object>,
  *   semanticStateProvider?:(payload:{runId?:string,state:object,previous?:object})=>{text:string,version:number}|Promise<{text:string,version:number}>,
+ *   systemCatalog?:(()=>string|undefined)|undefined,
  *   modelConfig?: {contextWindowTokens?:number, maxOutputTokens?:number},
  *   session?:any,
  *   store?: {appendRound?: Function, load?:Function, // required pair (issue #78)
@@ -879,6 +880,8 @@ export async function runToolLoop(options) {
     context,
     todoStateProvider,
     semanticStateProvider,
+    // issue #1093（M4）：每轮重算的 system 追加段（目录段）：`() => string | undefined`。
+    systemCatalog,
     modelConfig,
     modelMetadata,
     model,
@@ -1007,6 +1010,12 @@ export async function runToolLoop(options) {
   // （折叠决策与请求之前）重新解析一次 ⇒ 「本轮声明集」可以在 run 中途被宿主换掉（装载 deferred
   // 工具的通路就是它）。数组形态逐字走今天的路径：解析一次、校验一次、值就是宿主给的那个数组。
   const toolsResolver = typeof tools === "function" ? tools : undefined;
+  // issue #1093（M4）：与 `tools` 同构——`systemCatalog` 是一个**每轮重算**的函数，产出一段追加在
+  // 固定 system 之后的文本（目录段）。缺省（不是函数）⇒ system 逐字不变（固定形态）。
+  const systemAugmenter = typeof systemCatalog === "function" ? systemCatalog : undefined;
+  if (systemCatalog !== undefined && systemAugmenter === undefined) {
+    throw new TypeError("systemCatalog must be a function returning a string or undefined");
+  }
   const validateToolReplayDeclarations = (surface) => {
     for (const [index, tool] of surface.entries()) {
       if (tool?.replay !== undefined
@@ -2140,6 +2149,10 @@ export async function runToolLoop(options) {
     if (toolSurfaceResolvedRound === round) return;
     toolSurfaceResolvedRound = round;
     declaredTools = resolveToolSurface();
+    // issue #1093（M4）：system 与声明集同批重算（函数形态）——装载变化后目录段随本轮更新。
+    if (systemAugmenter !== undefined) {
+      mainSystem = composeMainSystem(resolveBaseSystem());
+    }
     // issue #1091（F1）：笔记工具面是**派生**状态，必须与 `declaredTools` 同批重算，否则第 N 轮去掉
     // `note_take` 后，工具执行/schema/折叠三个读点仍拿到启动快照（陈旧）。
     noteToolSurface = noteToolNamesOnSurface(declaredTools);
@@ -2268,9 +2281,28 @@ export async function runToolLoop(options) {
   // `let` 删除后，四个访问器（`:1585`–`:1596` 与 `:2376`–`:2387`）与两处裸读写点全部改读格子，键名/形状一字未动。
   const wrapupEnabled = wrapup !== false
     && process.env.ERIX_NO_WRAPUP_INSTRUCTION?.trim() !== "1";
-  const mainSystem = wrapupEnabled
-    ? `${system ?? ""}${system ? "\n\n" : ""}${WRAPUP_INSTRUCTION}`
-    : system;
+  // issue #1093（M4）：`systemCatalog`（若给）产出一段**每轮重算**的追加文本，拼在固定 `system` 之后；
+  // 固定前缀逐字不变，目录段只在装载变化时变。函数形态在启动时先解析一次（= 首轮那份，与
+  // `declaredTools` 的启动解析同源）；装载变化后由 `refreshToolSurfaceForRound` 逐轮重算。
+  const joinFixedAndCatalog = (/** @type {any} */ extra) => {
+    // issue #1093 F3：只接受 `string | undefined`（契约口径）。非 string 且非 undefined（null / 对象 /
+    // Promise…）都是「宿主以为返回了目录却给错了型」——以前被静默当「没目录」吐掉，现在 fail-loud。
+    if (extra !== undefined && typeof extra !== "string") {
+      // 三审：宿主返回的是 Promise 时，我们在这里同步抛错就再没人观察它了——被拒绝的 Promise 会变成
+      // Node 的未处理拒绝（进程级告警，甚至按 --unhandled-rejections 打死进程）。先挂一个观察器再抛。
+      if (extra !== null && typeof extra.then === "function") {
+        Promise.resolve(extra).catch(() => {});
+      }
+      throw new TypeError("systemCatalog must return a string or undefined");
+    }
+    if (typeof extra !== "string" || extra.length === 0) return system;
+    return `${system ?? ""}${system ? "\n\n" : ""}${extra}`;
+  };
+  const composeMainSystem = (/** @type {any} */ base) => wrapupEnabled
+    ? `${base ?? ""}${base ? "\n\n" : ""}${WRAPUP_INSTRUCTION}`
+    : base;
+  const resolveBaseSystem = () => systemAugmenter === undefined ? system : joinFixedAndCatalog(systemAugmenter());
+  let mainSystem = composeMainSystem(resolveBaseSystem());
   // 归一化 evaluator：复用 judge/provider 配置（无 judge 时主 provider），供 wrapup LLM 归一化用
   const judgeConfig = effectiveReflection?.judge;
   // #498 S4c: `capabilities.ports.judgeProvider` is the canonical home of the judge evaluator; the
@@ -3157,7 +3189,10 @@ export async function runToolLoop(options) {
 
   const providerContext = {
     provider,
-    mainSystem,
+    // issue #1093（M4）：getter —— 目录段随工具面逐轮变，system 必须读本轮那份（`mainSystem` 逐轮重算）。
+    get mainSystem() {
+      return mainSystem;
+    },
     // issue #1091（M1）：getter —— 请求装配（`provider-runner` 的 `request.tools = ctx.tools`）每次
     // 拿的都是**本轮**解析出的声明集（`refreshToolSurfaceForRound` 已在本轮 `compactBeforeRound` 前刷过）。
     get tools() {
@@ -3916,7 +3951,10 @@ export async function runToolLoop(options) {
     guardMetrics,
     addUsage,
     estimateMessageTokens,
-    mainSystem,
+    // issue #1093（M4）：getter —— 与 providerContext 同源，终态/收尾也读本轮重算后的 system。
+    get mainSystem() {
+      return mainSystem;
+    },
     // issue #926：`cacheStablePrefix` 不再递给下面这个上下文——请求视图原样发出。
     maxTokens,
     temperature,

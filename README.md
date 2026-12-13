@@ -288,7 +288,9 @@ src/
     providers.js                   Tool-provider adapters
     registry.js                    Tool schemas and executor registry
     recall-ask.js                  Model-initiated recall tool `recall_ask`: sub-agent sub-loop by default, pointer form only under `context.recallProtocol === "pointers"` (issue #896)
-    surface.js                     The single tool-part assembly point: `{ definitions, executeTool }` parts into one executable surface (issue #1060)
+    scene.js                       Universal scene factory: `{ id, summary, tools[{…, execute}] }` → `{ id, summary, definitions, executeTool }`, the only name-dispatch point (issue #1093)
+    scene-catalog.js               Pure renderer: assembler `scenes` → system-prompt catalog block, listing scenes that still have unloaded deferred tools (issue #1093)
+    surface.js                     The single tool-part assembly point: `{ definitions, executeTool }` parts into one executable surface; also emits the `scenes` manifest (per-scene `declared`/`deferred`) (issues #1060, #1093)
     delegation/                    Child-run bookkeeping (issue #617 P1a) plus the bounded transcript-tail
                                    read (issue #626 C1): no fork/spawn, opaque fields pass through,
                                    liveness is a host-injected predicate

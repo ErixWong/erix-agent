@@ -392,7 +392,7 @@ test("buildSkillTools excludes only notes when requested", async () => {
     });
     assert.deepEqual(result.definitions.map((tool) => tool.name), ["other_tool"]);
     assert.equal(await result.executeTool("other_tool", {}), "other");
-    assert.equal(await result.executeTool("note_take", {}), "Unknown tool: note_take");
+    await assert.rejects(() => result.executeTool("note_take", {}), /未知工具：note_take（场景 skills）/u);
   });
 });
 
@@ -401,7 +401,7 @@ test("buildSkillTools returns a friendly result for an unknown tool", async () =
     const skillsDirectory = join(cwd, ".erix", "skills");
     await writeSkill(skillsDirectory, "known", v1Definition("known"));
     const result = await buildSkillTools({ cwd, home: cwd });
-    assert.equal(await result.executeTool("missing", {}), "Unknown tool: missing");
+    await assert.rejects(() => result.executeTool("missing", {}), /未知工具：missing（场景 skills）/u);
   });
 });
 
@@ -536,7 +536,7 @@ test("CLI 层的校验失败形状与 ToolSchema 形态不变（issue #197 硬�
     // ToolSchema 形态：input 校验由 createToolRegistry 真实执行，未知工具是文本结果。
     assert.equal(await built.executeTool("cli_echo", { value: "x" }), "cli:x");
     assert.match(await built.executeTool("cli_echo", {}), /missing required field "value"/);
-    assert.equal(await built.executeTool("nope", {}), "Unknown tool: nope");
+    await assert.rejects(() => built.executeTool("nope", {}), /未知工具：nope（场景 skills）/u);
   });
 });
 

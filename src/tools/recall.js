@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { estimateTokens } from "../tokens.js";
 // issue #896 §3-C（PR #969 复审③）：2 KiB 上限验证侧也要拦，与 recall-runner 生成侧共用同一常量。recall-runner 不 import 本文件，无循环。
 import { RECALL_MAX_EVIDENCE_BYTES } from "../loop/recall-runner.js";
+import { createScene } from "./scene.js";
 
 /** 硬顶（issue #896 §3-B 写死的数，照抄）：单段摘录 300 tok、最多 5 段、单次返回总 1500 tok、概览 500 tok。 */
 const MAX_SEGMENT_TOKENS = 300;
@@ -258,16 +259,7 @@ export function createBuiltinRecallTools(options = {}) {
     },
   };
 
-  async function executeTool(firstArg, positionalInput) {
-    // issue #1060：三种入口都吃——
-    //   ① 结构化 `{name, input, context}`（契约套件 / runToolLoop）；
-    //   ② 位置 `(name, input, context)`（装配器唯一调用的形态，首参是工具名字符串）；
-    //   ③ 裸 input（既有直接传 input 对象的调用方）。
-    const structured = firstArg && typeof firstArg === "object" && !Array.isArray(firstArg) && typeof firstArg.name === "string";
-    if (structured) return recallRead(firstArg.input ?? {});
-    if (typeof firstArg === "string") return recallRead(positionalInput ?? {});
-    return recallRead(firstArg ?? {});
-  }
+  // issue #1093（M1）：分发骨架已收进 `createScene`（见下方 return）——本工厂不再各写 executeTool 适配器。
 
   async function recallRead(/** @type {any} */ input) {
     // issue #896 §3-C：第三模式——给了 `evidenceRef` 就进 evidence 校验（优先级最高）。
@@ -753,10 +745,11 @@ export function createBuiltinRecallTools(options = {}) {
     return { hits, archiveClamped };
   }
 
-  return {
-    definitions: [TOOL_DEFINITION],
-    executeTool,
-  };
+  return createScene({
+    id: "recall",
+    summary: "从账本逐字取回/检索历史",
+    tools: [{ ...TOOL_DEFINITION, execute: (input) => recallRead(input ?? {}) }],
+  });
 }
 
 /**

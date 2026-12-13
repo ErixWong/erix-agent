@@ -29,6 +29,7 @@
 
 import { recallOnce, buildEvidenceForPointers, runRecallSubagent } from "../loop/recall-runner.js";
 import { collectRoundMessagesInRange } from "./recall.js";
+import { createScene } from "./scene.js";
 
 /** 端口缺失时的统一不可用话术（含「不可用」「未提供」，与 recall-runner 同口径）。 */
 const UNAVAILABLE_REASON = "recallProvider 未提供：回忆能力不可用（不是降级到主 provider）";
@@ -91,7 +92,7 @@ const RECALL_ASK_DEFINITION = {
  * }} options
  *   - `readLedgerRows`：只读访问器，返回该 run 的账本行（`store.load(runId)` 的输出）。
  *   - `recordEvidence`：可选。每片指纹经它落 `record.recallEvidence`；不提供就只在返回里给 `evidenceRefs`。
- * @returns {{ definitions: object[], executeTool: (req: any, positionalInput?: any, positionalContext?: any) => Promise<string> }}
+ * @returns {{ id: string, summary: string, definitions: object[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<string> }}
  */
 export function createRecallAskTool(options = /** @type {any} */ ({})) {
   const accessor = options?.readLedgerRows;
@@ -258,26 +259,13 @@ export function createRecallAskTool(options = /** @type {any} */ ({})) {
     });
   }
 
-  /**
-   * @param {any} firstArg 引擎传入的工具调用：`{name, input, context, signal}`；位置形态 `(name, input, context)`（issue #1060，装配器用）；也接受裸 input。
-   * @returns {Promise<string>}
-   */
-  async function executeTool(firstArg, positionalInput, positionalContext) {
-    const isStructured = firstArg !== null && typeof firstArg === "object" && !Array.isArray(firstArg)
-      && typeof firstArg.name === "string";
-    if (typeof firstArg === "string") {
-      // 位置形态 executeTool(name, input, context)：首参是工具名字符串，input/context 在后两位。
-      return recallAsk(positionalInput ?? {}, positionalContext ?? {});
-    }
-    const input = isStructured ? firstArg.input : firstArg;
-    const context = isStructured ? firstArg.context : undefined;
-    return recallAsk(input ?? {}, context ?? {});
-  }
+  // issue #1093（M1）：分发骨架已收进 `createScene`（见下方 return）——本工厂不再各写 executeTool 适配器。
 
-  return {
-    definitions: [RECALL_ASK_DEFINITION],
-    executeTool,
-  };
+  return createScene({
+    id: "recall_ask",
+    summary: "对已折叠轮区间发起回忆子代理检索",
+    tools: [{ ...RECALL_ASK_DEFINITION, execute: (input, context) => recallAsk(input, context) }],
+  });
 }
 
 /**

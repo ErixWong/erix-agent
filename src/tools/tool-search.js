@@ -15,6 +15,8 @@
 //
 // `replay` 逐字留在命中项的元数据里（装载不丢字段，resume 还要读它）。
 
+import { createScene } from "./scene.js";
+
 // issue #1091（F2）：`tool_search` 是直接吐给模型的 direct 工具，它的输出不走通用输出卫生（那条只在
 // `outputHygieneEnabled` 时生效），所以自带三道上界：query 输入上界、单条描述上界、整段输出总长上界。
 // 声明必须早于 `TOOL_SEARCH_DEFINITION`（schema 里的 `maxLength` 在模块求值时引用 `QUERY_MAX_LENGTH`）。
@@ -76,9 +78,9 @@ function boundedSceneList(/** @type {readonly string[]} */ scenes, /** @type {nu
 /**
  * 词项化：统一小写、按非字母数字切词（下划线/连字符/驼峰都算分隔符），丢掉长度 < 2 的碎词。
  * **例外（issue #1091 F3）**：单个 CJK 字符（`库` / `表` 这类单字查询）是合法词项，不能被长度 < 2 丢弃；
- * 非 CJK 仍要求长度 ≥ 2。
- * @param {unknown} value
- * @returns {string[]}
+ * 非 CJK 仍要求长度 ≥ 2。本函数判**单个切出的词项**是否保留（issue #1093 F1：JSDoc 曾误写成 `value`/`string[]`，落后于实现）。
+ * @param {string} term 切词后的单个词项
+ * @returns {boolean} 是否保留该词项
  */
 function isKeepableTerm(/** @type {string} */ term) {
   return term.length >= 2 || /^[\u4e00-\u9fff]$/.test(term);
@@ -175,8 +177,7 @@ export function createToolSearchTool(state) {
     .map((definition) => (typeof definition?.scene === "string" ? definition.scene : undefined))
     .filter((scene) => scene !== undefined))];
 
-  async function executeTool(/** @type {string} */ name, /** @type {any} */ input) {
-    if (name !== TOOL_SEARCH_DEFINITION.name) return `Unknown tool: ${name}`;
+  async function searchAndLoad(/** @type {any} */ input) {
     const rawQuery = typeof input?.query === "string" ? input.query : "";
     // issue #1091（F2）：query 自身的上界——超长只取前 `QUERY_MAX_LENGTH` 字符，并在结果里说明被截断
     // （不报错：模型仍拿到能用的那一段）。整段匹配都用截断后的 query。
@@ -263,5 +264,9 @@ export function createToolSearchTool(state) {
     };
   }
 
-  return { definitions: [TOOL_SEARCH_DEFINITION], executeTool };
+  return createScene({
+    id: "tool_search",
+    summary: "搜索并装载未声明的 deferred 工具",
+    tools: [{ ...TOOL_SEARCH_DEFINITION, execute: (input) => searchAndLoad(input) }],
+  });
 }

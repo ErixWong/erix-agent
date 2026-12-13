@@ -498,6 +498,44 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   事实来源重算，于是合并结果等于 records 的完整集）。另外 `exposure` 不表示
   副作用类别：写工具集合与只读放行集合仍按名字判定，不从 exposure 推断。
 
+  **场景工厂 `createScene`（issue #1093，M1）。** 每个工具工厂现在都经由一个两层原语构建：
+  `createScene({ id, summary, tools })`（`src/tools/scene.js`，`erix-agent/tools` 也转出它），返回
+  `{ id, summary, definitions, executeTool }`。每个 `tools[]` 条目是一份完整定义（`name`、`description`、
+  `inputSchema`、`exposure`、`replay`）**外加一个必填的 `execute(input, ctx)`**；`createScene` 只剥掉 `execute`
+  键来产 `definitions`，其余键按原顺序保留（宿主看到的 definitions 与工具声明逐字一致）。**`execute` 必填：
+  缺它的工具在构造当场被 `TypeError` 拒**——绝不静默降级成「声明了但跑不了」。场景内工具名必须唯一（重名
+  抛错），`exposure` 只认 `direct` / `deferred`，`replay` 只认 `safe` / `unsafe`。`executeTool(name, input,
+  context)` 按名分发，**遇到未知名字抛错且消息里带场景 id**（`未知工具：<name>（场景 <id>）`）；它也接受结构化
+  的 `{ id, name, input, context, signal }` 调用形态（`id`→`context.toolUseId`、顶层 `signal`→`context.signal`）。
+  **构造期依赖（`cwd`、`notesDir`、`readLedgerRows` …）只闭包在每个工具自己的 `execute` 里，绝不进
+  `createScene` 的签名**——工具自己的 `inputSchema` + `description` 就是它的用法契约，工具之间不统一入参形状。
+  各工厂原来的双形态 `executeTool(firstArg, positionalInput, positionalContext)` 适配器已删：按名分发只留在
+  `createScene` 一处。
+
+   **有意的契约变更——未知工具名（issue #1093）。** 在 `main` 上，`createBuiltinNotesTools` /
+   `createDelegateTool` 把未知工具名交给 `createToolRegistry`，后者**返回字符串** `Unknown tool: <name>`——一个
+   「像工具输出」的值，不是抛出的错误。经 `createScene` 构建后这条契约是**刻意**改的：未知名字现在**抛错**
+   （消息里带场景 id），不再伪装成工具结果，于是未知工具名不再被当成模型可见的工具输出。直接调用这些工厂的
+   `executeTool` 且名字可能未知的调用方，需要用 `try`/`catch` 包住调用（或先按 `definitions` 校名字）。走
+   `runToolLoop` / 装配面的调用方不受影响：装配面的 registry 仍对未知名回 `Unknown tool: <name>`。我们**没有**
+   把 `createScene` 改回字符串形态，这是有意为之。
+
+  **场景清单 `scenes`（issue #1093，M2）。** `assembleToolSurface` 现在还返回 `scenes:
+  [{ id, summary, declared: string[], deferred: string[] }]`——每个**同时带 `id` 与非空 `summary`** 的 part 产
+  一条。`declared` 是本轮声明集里的名字（direct + 已装载的 deferred）；`deferred` 是仍未装载的 deferred 名字
+  （随 `loaded` 增长而变短，某场景 deferred 全部装载后清空）。没有 `id` / `summary` 的 part 是**匿名场景**：
+  照常装配（它的定义与执行器照进面），但**不**出现在 `scenes` 里。
+
+  **目录段（issue #1093，M3–M4）。** `renderSceneCatalog(scenes, { maxChars = 4096 })`（`src/tools/scene-catalog.js`，
+  已转出）是纯函数，把清单渲染成一段注入 system prompt 的文本：**只列还有未装载 deferred 工具的场景**（全
+  `direct` 的场景已经声明，不列），每行一条——`- <id> — <summary>（N 个未声明工具）`，N =
+  `scene.deferred.length`；摘要超长就地截断。整段总长上界 `maxChars`（缺省 **4096**）；超了就按**整行**裁剪，
+  末尾补 `… (+N more scene(s); narrow with tool_search)`。没有可列场景时返回 `undefined`（不注入空段）。是否
+  注入由宿主决定：给 `runToolLoop` 传 `systemCatalog: () => string | undefined`——一个像 `tools` 那样的**顶层
+  选项**（它是函数，进不了 data-only 的 `config`）。引擎**每轮调用它一次、与工具面刷新同批**，把它的文本追加
+  到**固定的 `config.input.system` 之后**、收尾指令之前，于是固定前缀逐字稳定、目录段是轮间唯一会动的东西：
+  `tool_search` 装载某场景的 deferred 工具后，下一轮该场景那行消失，且那些工具出现在那一轮的 `tools` 里。
+
   引擎读侧一字未改：它读的仍是 `effectiveOptions.tools`，而扁平写法就是宿主该写的那一种。
   `config.input.tools` 对**所有**形状都不再存在——纯数据、数组、标量、`undefined` 一律拒（G5）——
   所以这是**闭门**，不是收窄。
@@ -4766,9 +4804,11 @@ SQLite 文件执行 SQL。它是**可写**工具——`CREATE TABLE` / `INSERT` 
 也按同一条路回报并被跳过，而不是静默覆盖内置工具。宿主可以对「记录形状」与「整体跳过」这两件事
 编码，不得对那些错误文案编码。
 
-`buildSkillTools` 交出去的就是本库的 `ToolSchema` 列表，直接交给 `createToolRegistry`，所以
-技能工具身上 registry 的 input 校验是真生效的：缺 `required` 字段或字段类型不符会拿回
-registry 的 `Tool <name> …` 文本，未注册的名字拿回 `Unknown tool: <name>`，都不抛。
+`buildSkillTools` 交出去的是经 `createScene` 包装的工具 part，于是两条调用路径的行为不同，且都是
+有意的。经 `assembleToolSurface` 的 `executeTool`（宿主真正在跑的那张面）时 registry 先判：缺
+`required` 字段或字段类型不符会拿回 registry 的 `Tool <name> …` 文本，未注册的名字拿回
+`Unknown tool: <name>`——**这条路不抛**。直接调 part 自己的 `executeTool` 会绕过 registry，未知名
+在**那条路抛** `未知工具：<name>`（issue #1093：字符串形态会让未知工具名看起来像工具输出）。
 技能模块是**在宿主进程内、以宿主的权限**被 import 的——库不提供任何沙箱（ADR-008，
 ADR-009 把牢笼留在宿主侧），所以 `excludeSkillIds` 与 `builtinNames` 是策略输入，不是安全边界。
 

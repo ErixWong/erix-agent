@@ -121,11 +121,12 @@ test("assembler dual views agree on the same input (executors vs structured exec
       assert.equal(readStructured, readPositional);
       assert.equal(JSON.parse(readStructured).value, "same-value");
     }
-    // 未知工具两种视图同样报 unknown
+    // 未知工具：`executors`（内部 registry）仍回 `Unknown tool` 字符串；`executeTool`（createScene）
+    // **抛错**且消息带场景 id（issue #1093：分发只留 createScene 一处）。
     assert.equal(await builtin.executors("nope", {}, {}), "Unknown tool: nope");
-    assert.equal(
-      await builtin.executeTool({ id: "x", name: "nope", input: {}, context: {} }),
-      "Unknown tool: nope",
+    await assert.rejects(
+      () => builtin.executeTool({ id: "x", name: "nope", input: {}, context: {} }),
+      /未知工具：nope（场景 notes）/u,
     );
   });
 });

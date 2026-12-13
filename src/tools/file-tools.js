@@ -42,6 +42,7 @@ import path from "node:path";
 import { throwIfAborted } from "../loop/abort.js";
 // issue #867：readFile 返回末尾的 token 估值行**只用**估算器，不改它（口径见 `readTokenEstimateLine`）。
 import { estimateTokens } from "../tokens.js";
+import { createScene } from "./scene.js";
 
 // 搜索类工具的单文件读取上限（超过即跳过并计入排除账）。
 export const MAX_FILE_BYTES = 1024 * 1024;
@@ -1597,9 +1598,10 @@ export function classifySqlStatementKind(sql) {
  */
 
 /**
- * 实现体的形状（两个形态共用同一份代码，所以实现比对外形状宽）：`firstArg` 可以是结构化对象，也可以是工具名。
+ * 实现体的形状。issue #1093（M1）：双形态适配器已删，对外只剩单一入口
+ * `(name, input, context)`（位置形态），结构化形态由 `createScene` 统一接手。
  *
- * @typedef {(firstArg:FileToolExecution|string, positionalInput?:object, positionalContext?:object) => Promise<FileToolExecutorResult>} FileToolExecuteToolImpl
+ * @typedef {(name:string, input?:object, context?:object) => Promise<FileToolExecutorResult>} FileToolExecuteToolImpl
  */
 
 /**
@@ -1612,7 +1614,7 @@ export function classifySqlStatementKind(sql) {
  * @param {"legacy" | "unified"} [options.paramErrorMode] 参数错误通道（issue #375）：
  *   `"legacy"`（默认）= 四条旧通道逐字不变；`"unified"` = 改由 `paramError` 统一出口出词。
  *   两种模式**只换文案、不换控制流**（归一的仍归一、抛的仍抛），旧通道将在下一个 major 退役。
- * @returns {{ definitions: FileToolDefinition[], executeTool: FileToolExecuteTool, executors: FileToolExecutors }}
+ * @returns {{ id: string, summary: string, definitions: FileToolDefinition[], executeTool: FileToolExecuteTool, executors: FileToolExecutors }}
  */
 export function createFileTools(options = {}) {
   const {
@@ -2236,32 +2238,26 @@ export function createFileTools(options = {}) {
     }
     return executor(normalizeToolInput(input), context);
   };
-  // 结构化形态：兼容 runToolLoop / run-snapshot-executor 的
-  // executeTool({id, name, input, context, signal})（signal 在顶层，必须并入 context，
-  // 否则库里的遍历拿不到中止信号）；同时保留位置形态 executeTool(name, input, context)。
-  /** @type {FileToolExecuteToolImpl} */
-  const executeTool = async (firstArg, positionalInput, positionalContext) => {
-    const structured = firstArg
-      && typeof firstArg === "object"
-      && !Array.isArray(firstArg)
-      && typeof firstArg.name === "string";
-    if (!structured) return runExecutor(firstArg, positionalInput, positionalContext);
-    const context = {
-      ...(firstArg.context ?? {}),
-      toolUseId: firstArg.id,
-      ...(firstArg.signal === undefined ? {} : { signal: firstArg.signal }),
-    };
-    return runExecutor(firstArg.name, firstArg.input, context);
-  };
+  // issue #1093（M1）：双形态 executeTool 适配器已删，分发收进 `createScene`（场景 id `fs`）。
+  // 工具入参归一（`normalizeToolInput`）继续包在每个工具的 execute 里，不交给 createScene。
+  const allExecutors = { ...executors };
+  const sceneDefinitions = sqliteRegistered
+    ? [...FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION]
+    : FILE_TOOL_DEFINITIONS;
+  const scene = createScene({
+    id: "fs",
+    summary: "读写文件、目录与本地 SQLite",
+    tools: sceneDefinitions.map((definition) => ({
+      // 逐字保留定义（克隆一份，与旧的 `structuredClone` 出口同口径），只附 execute。
+      ...structuredClone(definition),
+      execute: (input, context) => allExecutors[definition.name](normalizeToolInput(input), context),
+    })),
+  });
 
   return {
-    definitions: sqliteRegistered
-      ? [...FILE_TOOL_DEFINITIONS, SQLITE_QUERY_DEFINITION].map((definition) => structuredClone(definition))
-      : FILE_TOOL_DEFINITIONS.map((definition) => structuredClone(definition)),
-    // 声明类型取 FileToolExecuteTool（结构化形态 = runToolLoop 的 executeTool 契约）。
-    // writeFile 的字节数是 number，它只在 executors 那一层如实声明；这里交给 runToolLoop 的
-    // 面按引擎契约口径收窄（引擎 normalizeExecutionResult 同样吃 number），故有一处显式 cast。
-    executeTool: /** @type {FileToolExecuteTool} */ (executeTool),
+    ...scene,
+    // 位置形态的执行器面保留（宿主 / 测试可按 (name, input, context) 直接调）：未知名仍抛
+    // `未知工具：${name}`（与场景 executeTool 的带场景 id 文案并行，两条口径各有其主）。
     executors: (name, input, context) => runExecutor(name, input, context),
   };
 }
