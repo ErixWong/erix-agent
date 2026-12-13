@@ -641,6 +641,16 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   The per-factory dual-form `executeTool(firstArg, positionalInput, positionalContext)` adapters are gone:
   name dispatch lives in `createScene` alone.
 
+   **Intentional contract change — unknown tool name (issue #1093).** On `main`, `createBuiltinNotesTools` /
+   `createDelegateTool` routed an unknown tool name through `createToolRegistry`, which **returned the string**
+   `Unknown tool: <name>` — a tool-shaped value, not a thrown error. Building those scenes through `createScene`
+   changes that contract on purpose: an unknown name now **throws** (the message carries the scene id) instead of
+   being dressed up as a tool result, so an unknown tool name is no longer disguised as model-visible tool output.
+   A direct caller that invokes one of these factories’ `executeTool` with a possibly-unknown name must wrap the
+   call in `try`/`catch` (or check the name against `definitions` first). Callers going through `runToolLoop` / the
+   assembled surface are unaffected: the surface’s registry still answers an unknown name with
+   `Unknown tool: <name>`. We deliberately did **not** revert `createScene` to the string form.
+
   **Scene manifest `scenes` (issue #1093, M2).** `assembleToolSurface` now also returns `scenes:
   [{ id, summary, declared: string[], deferred: string[] }]` — one entry per part that carries BOTH an `id`
   and a non-empty `summary`. `declared` lists the names in that round's declared set (direct plus loaded

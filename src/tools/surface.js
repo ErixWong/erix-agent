@@ -62,6 +62,9 @@ export function assembleToolSurface({ parts, loaded } = {}) {
   const seen = new Set();
   /** issue #1093（M2）：带 `id` + `summary` 的 part 产出的场景清单（匿名 part 不进这里）。 */
   const scenes = [];
+  /** issue #1093（F6）：id → 已建场景条目，用于同 id 去重（合并到同一条，不重复出条目）。 */
+  /** @type {Map<string, { id: string, summary: string, declared: any[], deferred: any[] }>} */
+  const sceneById = new Map();
   const isLoaded = createLoadedMatcher(loaded);
 
   for (const part of partList) {
@@ -81,8 +84,17 @@ export function assembleToolSurface({ parts, loaded } = {}) {
     let sceneEntry;
     if (typeof part.id === "string" && part.id !== ""
       && typeof part.summary === "string" && part.summary !== "") {
-      sceneEntry = { id: part.id, summary: part.summary, declared: [], deferred: [] };
-      scenes.push(sceneEntry);
+      // issue #1093（F6）：同 id 不静默合并、也不重复出条目——复用首条（declared/deferred 归入同一条），
+      // 并把冲突写进 errors（不静默）。
+      const existing = sceneById.get(part.id);
+      if (existing !== undefined) {
+        sceneEntry = existing;
+        errors.push({ name: part.id, error: `场景 id 冲突：${part.id}（已把 declared/deferred 合并到同一条）` });
+      } else {
+        sceneEntry = { id: part.id, summary: part.summary, declared: [], deferred: [] };
+        sceneById.set(part.id, sceneEntry);
+        scenes.push(sceneEntry);
+      }
     }
     for (const definition of partDefinitions) {
       const name = definition?.name;

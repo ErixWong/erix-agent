@@ -17,12 +17,21 @@
 const SUMMARY_MAX_CHARS = 80;
 
 /**
+ * 把任意值折成单行：内部换行/回车压成空格并 trim。id 与 summary 共用同一处理（issue #1093 F5）。
+ * @param {unknown} value
+ * @returns {string}
+ */
+function foldToOneLine(value) {
+  return String(value ?? "").replace(/[\r\n]+/gu, " ").trim();
+}
+
+/**
  * 把摘要压成一行并截断到上界（内部换行/回车折成空格，超长补省略号）。
  * @param {unknown} summary
  * @returns {string}
  */
 function summarizeOneLine(summary) {
-  const oneLine = String(summary ?? "").replace(/[\r\n]+/gu, " ").trim();
+  const oneLine = foldToOneLine(summary);
   if (oneLine.length <= SUMMARY_MAX_CHARS) return oneLine;
   return `${oneLine.slice(0, SUMMARY_MAX_CHARS - 1)}…`;
 }
@@ -44,7 +53,7 @@ export function renderSceneCatalog(scenes, { maxChars = 4096 } = {}) {
   if (candidates.length === 0) return undefined;
 
   const lines = candidates.map((scene) =>
-    `- ${scene.id} — ${summarizeOneLine(scene.summary)}（${scene.deferred.length} 个未声明工具）`);
+    `- ${foldToOneLine(scene.id)} — ${summarizeOneLine(scene.summary)}（${scene.deferred.length} 个未声明工具）`);
 
   const full = lines.join("\n");
   if (full.length <= maxChars) return full;

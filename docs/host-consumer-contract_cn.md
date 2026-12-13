@@ -512,6 +512,14 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   各工厂原来的双形态 `executeTool(firstArg, positionalInput, positionalContext)` 适配器已删：按名分发只留在
   `createScene` 一处。
 
+   **有意的契约变更——未知工具名（issue #1093）。** 在 `main` 上，`createBuiltinNotesTools` /
+   `createDelegateTool` 把未知工具名交给 `createToolRegistry`，后者**返回字符串** `Unknown tool: <name>`——一个
+   「像工具输出」的值，不是抛出的错误。经 `createScene` 构建后这条契约是**刻意**改的：未知名字现在**抛错**
+   （消息里带场景 id），不再伪装成工具结果，于是未知工具名不再被当成模型可见的工具输出。直接调用这些工厂的
+   `executeTool` 且名字可能未知的调用方，需要用 `try`/`catch` 包住调用（或先按 `definitions` 校名字）。走
+   `runToolLoop` / 装配面的调用方不受影响：装配面的 registry 仍对未知名回 `Unknown tool: <name>`。我们**没有**
+   把 `createScene` 改回字符串形态，这是有意为之。
+
   **场景清单 `scenes`（issue #1093，M2）。** `assembleToolSurface` 现在还返回 `scenes:
   [{ id, summary, declared: string[], deferred: string[] }]`——每个**同时带 `id` 与非空 `summary`** 的 part 产
   一条。`declared` 是本轮声明集里的名字（direct + 已装载的 deferred）；`deferred` 是仍未装载的 deferred 名字

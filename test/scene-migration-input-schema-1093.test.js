@@ -1,0 +1,62 @@
+// @ts-check
+// issue #1093 F7：迁移到 createScene 时声明集（含 inputSchema）必须逐字不变。
+//   既有 scene-1093 迁移测试只查了键顺序与 description，没有深比较完整 inputSchema。
+//   本文件从 origin/main 取回迁移前的每个工具 inputSchema（见 fixtures/migrated-input-schemas-1093.json，
+//   由 `git archive origin/main` 动态导入六个工厂生成，非手抄），对当前六个迁移工厂逐个 deepEqual。
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+
+import { createBuiltinRecallTools } from "../src/tools/recall.js";
+import { createRecallAskTool } from "../src/tools/recall-ask.js";
+import { createBuiltinNotesTools } from "../src/tools/notes.js";
+import { createFileTools } from "../src/tools/file-tools.js";
+import { createToolSearchTool } from "../src/tools/tool-search.js";
+import { createDelegateTool } from "../src/tools/delegation/tool.js";
+import { makeTmp } from "./helpers/tmp.js";
+
+/** 迁移前的 inputSchema（按工厂 → 工具名）——从 origin/main 生成，逐字钉死。 */
+const BEFORE = JSON.parse(
+  readFileSync(new URL("./fixtures/migrated-input-schemas-1093.json", import.meta.url), "utf8"),
+);
+
+/** @param {any[]} defs @returns {Record<string, unknown>} */
+const schemasByName = (defs) => {
+  /** @type {Record<string, unknown>} */
+  const map = {};
+  for (const definition of defs) map[definition.name] = definition.inputSchema;
+  return map;
+};
+
+test("F7 迁移：createBuiltinRecallTools 的 inputSchema 逐字等于迁移前", () => {
+  const { definitions } = createBuiltinRecallTools({ readLedgerRows: () => [] });
+  assert.deepEqual(schemasByName(definitions), BEFORE.recall);
+});
+
+test("F7 迁移：createRecallAskTool 的 inputSchema 逐字等于迁移前", () => {
+  const { definitions } = createRecallAskTool({ readLedgerRows: () => [] });
+  assert.deepEqual(schemasByName(definitions), BEFORE.recall_ask);
+});
+
+test("F7 迁移：createBuiltinNotesTools 的 inputSchema 逐字等于迁移前", async () => {
+  const { definitions } = createBuiltinNotesTools({ notesDir: await makeTmp("f7-notes") });
+  assert.deepEqual(schemasByName(definitions), BEFORE.notes);
+});
+
+test("F7 迁移：createFileTools 的 inputSchema 逐字等于迁移前", async () => {
+  const { definitions } = createFileTools({ cwd: await makeTmp("f7-fs") });
+  assert.deepEqual(schemasByName(definitions), BEFORE.file_tools);
+});
+
+test("F7 迁移：createToolSearchTool 的 inputSchema 逐字等于迁移前", () => {
+  const { definitions } = createToolSearchTool({});
+  assert.deepEqual(schemasByName(definitions), BEFORE.tool_search);
+});
+
+test("F7 迁移：createDelegateTool 的 inputSchema 逐字等于迁移前", async () => {
+  const { definitions } = createDelegateTool({
+    runChild: async () => ({ ok: true }),
+    rosterDir: await makeTmp("f7-deleg"),
+  });
+  assert.deepEqual(schemasByName(definitions), BEFORE.delegate);
+});

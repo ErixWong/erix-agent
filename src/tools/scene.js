@@ -40,6 +40,10 @@ export function createScene({ id, summary, tools } = {}) {
   if (typeof id !== "string" || id.length === 0) {
     throw new TypeError("createScene 需要非空字符串 id");
   }
+  // issue #1093 F5：id 会逐字进目录段的“每行一条”渲染，含换行会破坏行结构——早失败（渲染层另有兼底）。
+  if (/[\r\n]/u.test(id)) {
+    throw new TypeError("createScene 的 id 不得含换行（\\n / \\r）：目录段每场景一行，id 必须单行");
+  }
   if (typeof summary !== "string" || summary.length === 0) {
     throw new TypeError(`createScene 需要非空字符串 summary（场景 ${id}）`);
   }

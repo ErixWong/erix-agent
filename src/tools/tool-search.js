@@ -78,9 +78,9 @@ function boundedSceneList(/** @type {readonly string[]} */ scenes, /** @type {nu
 /**
  * 词项化：统一小写、按非字母数字切词（下划线/连字符/驼峰都算分隔符），丢掉长度 < 2 的碎词。
  * **例外（issue #1091 F3）**：单个 CJK 字符（`库` / `表` 这类单字查询）是合法词项，不能被长度 < 2 丢弃；
- * 非 CJK 仍要求长度 ≥ 2。
- * @param {unknown} value
- * @returns {string[]}
+ * 非 CJK 仍要求长度 ≥ 2。本函数判**单个切出的词项**是否保留（issue #1093 F1：JSDoc 曾误写成 `value`/`string[]`，落后于实现）。
+ * @param {string} term 切词后的单个词项
+ * @returns {boolean} 是否保留该词项
  */
 function isKeepableTerm(/** @type {string} */ term) {
   return term.length >= 2 || /^[\u4e00-\u9fff]$/.test(term);

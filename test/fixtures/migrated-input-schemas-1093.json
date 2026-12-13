@@ -1,0 +1,420 @@
+{
+  "recall": {
+    "recall_read": {
+      "type": "object",
+      "properties": {
+        "round": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "grep 式检索；含 . * + ? ( ) [ ] { } | ^ $ \\ 时按正则，否则按子串；回显时截到 200 字符并带 patternTruncated"
+        },
+        "fromRound": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "检索轮区间下界（含端点）"
+        },
+        "toRound": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "检索轮区间上界（含端点）"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "run"
+          ],
+          "default": "run"
+        },
+        "evidenceRef": {
+          "type": "object",
+          "description": "引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需",
+          "properties": {
+            "round_no": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "定位必需的轮号（1 起）"
+            },
+            "row_key": {
+              "type": "string",
+              "minLength": 1,
+              "description": "行身份（`dedupKey` ?? `roundKey`）：同一轮里可以有多条带正文的行（引擎为不同 control slot 各写一条），只靠 msg_seq 会撞号 ⇒ 缺它一律 invalid"
+            },
+            "msg_seq": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "本轮内的稳定消息位置：消息行是行上的 seq，轮载体行是该消息在该行 messages 里的下标"
+            },
+            "charRange": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "sha256": {
+              "type": "string",
+              "minLength": 1
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "recall_ask": {
+    "recall_ask": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "description": "要回忆的问题"
+        },
+        "fromRound": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "要回忆的轮区间下界（含端点）"
+        },
+        "toRound": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "要回忆的轮区间上界（含端点）"
+        }
+      },
+      "required": [
+        "question",
+        "fromRound",
+        "toRound"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "notes": {
+    "note_take": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "artifactRef": {},
+        "scope": {
+          "type": "string",
+          "enum": [
+            "run"
+          ],
+          "default": "run"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "relevance": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "provenance": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "note_read": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "run"
+          ],
+          "default": "run"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "note_list": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "run"
+          ],
+          "default": "run"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "includeInactive": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "note_forget": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "run"
+          ],
+          "default": "run"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "file_tools": {
+    "readFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "0-based index of the first line to return (default 0). Result line numbers are 1-based: to continue after the last line shown as `200:`, pass offset=200."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Number of lines to return (default 200). Non-finite/negative values are normalized to the default/0."
+        },
+        "max_bytes": {
+          "type": "integer",
+          "description": "Maximum UTF-8 bytes returned per call (default 262144 = 256KB). Values outside 1024-4194304, or non-integers, are NOT clamped to the bounds — they are ignored and the default is used."
+        },
+        "max_estimated_tokens": {
+          "type": "integer",
+          "description": "Optional cap on the estimated token size of this call's result (no default: omit it and no token cap applies). It is the engine's own character-class heuristic, NOT a real tokenizer, so treat it as an order-of-magnitude budget. `max_bytes` still applies: both limits are enforced and the smaller one wins. When this cap stops the read, the result says so and carries the exact `offset` to continue from, so nothing is lost — it is only paged. Non-integers are ignored; values below 256 are raised to 256."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "tree": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer"
+        },
+        "include_vendor": {
+          "type": "boolean",
+          "description": "Default false: skip node_modules/dist/build/target/vendor."
+        },
+        "include_hidden": {
+          "type": "boolean",
+          "description": "Default false: skip dot-directories such as .git."
+        }
+      },
+      "additionalProperties": false
+    },
+    "edit": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "edits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "oldText": {
+                "type": "string",
+                "description": "Exact span of the ORIGINAL file to replace; must occur exactly once."
+              },
+              "newText": {
+                "type": "string",
+                "description": "Replacement text; an empty string deletes the matched span."
+              }
+            },
+            "required": [
+              "oldText",
+              "newText"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Ordered replacement list. Also accepted: a single {oldText, newText} object, or this array as a JSON string."
+        }
+      },
+      "required": [
+        "path",
+        "edits"
+      ],
+      "additionalProperties": false
+    },
+    "writeFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "additionalProperties": false
+    },
+    "glob": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Glob pattern (e.g. `**/*.test.js`, `src/**/*.{js,mjs}`); `*` does not match dotfiles."
+        },
+        "path": {
+          "type": "string",
+          "description": "Search root; default `.` = tool root/cwd."
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra glob patterns appended after the built-in excludes; resolve relative to the search root."
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    },
+    "sqlite_query": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "SQLite database file; relative paths resolve against the tool root. Created if missing."
+        },
+        "sql": {
+          "type": "string",
+          "description": "A single SQL statement (SELECT/PRAGMA/CREATE/INSERT/…); bind not exposed, inline literals."
+        }
+      },
+      "required": [
+        "path",
+        "sql"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "tool_search": {
+    "tool_search": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Words describing the capability you need (e.g. \"sql query database\"). Only the first 500 characters are used."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Maximum tools to load (default 8, cap 20)."
+        }
+      },
+      "required": [
+        "query"
+      ]
+    }
+  },
+  "delegate": {
+    "delegate": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "run",
+            "status",
+            "result",
+            "list",
+            "cancel",
+            "tail"
+          ],
+          "description": "Which delegate action to perform."
+        },
+        "task": {
+          "type": "string",
+          "description": "action=run: the task text handed to the child run."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "action=run: child working directory (optional)."
+        },
+        "background": {
+          "type": "boolean",
+          "description": "action=run: true returns immediately with the child runId and wakes the parent on completion; false (default) waits and returns the child text."
+        },
+        "model": {
+          "type": "string",
+          "description": "action=run: child model (optional, opaque)."
+        },
+        "deadlineMs": {
+          "type": "number",
+          "description": "action=run: child time budget in ms (optional)."
+        },
+        "runId": {
+          "type": "string",
+          "description": "action=status/result/cancel/tail: the child run identity."
+        },
+        "limit": {
+          "type": "number",
+          "description": "action=tail: how many rows to return (default 8, capped at 20)."
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  }
+}
