@@ -347,7 +347,7 @@ async function runReplProbe({ tag, toolsFlag, noteWrite = false }) {
   await run;
   return {
     captured,
-    toolNames: (captured.tools ?? []).map((tool) => tool.name),
+    toolNames: (typeof captured.tools === "function" ? captured.tools() : captured.tools ?? []).map((tool) => tool.name),
     stub: await captured.capabilities.hooks.stubFor(
       { content: [{ type: "tool_result", tool_use_id: "c1", content: "nonce=gold-4173\n" }] },
       { round: 2 },

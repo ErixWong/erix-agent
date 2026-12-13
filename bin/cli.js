@@ -72,17 +72,21 @@ import {
 } from "./skills.js";
 import {
   assembleCliScenes,
+  collectAssembledToolDefinitions,
   createCliExecuteTool,
   createCliTools,
   filterToolsByAllowlist,
   formatToolSurfaceError,
   purgeInactiveNoteScopes,
   resolveExecCeiling,
+  warnLazyLoadDisabled,
   wrapExecuteTool,
 } from "./tools.js";
 // 261202-07 S3：`erix skills` 的内置名冲突判定必须与库/CLI 同源——glob、sqlite_query 都算内置。
 // sqlite_query 按与注册面同一个谓词门控（拿不到 node:sqlite 时它本就不在注册面上）。
 import { defaultSqliteAvailable } from "../src/tools/file-tools.js";
+// issue #1097（M2）：目录段渲染——`systemCatalog` 每轮重算时把还有未装载 deferred 的场景渲染成目录段。
+import { renderSceneCatalog } from "../src/tools/scene-catalog.js";
 // issue #716：系统提示装配（含项目约定注入）与 repl 共用同一条路——两条边不再各抄一份。
 import { buildCliSystemPrompt, noteToolSurface } from "./system-prompt.js";
 import { resolveChatSessionSelection } from "./sessions.js";
@@ -1247,14 +1251,17 @@ async function runChatWithNotes({
   // 用户级 notes skill 经 excludeSkillIds 排除：notes 装配统一走工厂，否则会出现两套同名 note_* 工具
   // （bundled notes skill 已于 v0.11.0 退役，见 issue #61）。
   // todo 关闭时用户级 todo skill 同样经 excludeSkillIds 排除（内置实现与 skill 不同名共存会双份）。
-  const skillTools = await buildSkillTools({
+  const skillSurface = await buildSkillTools({
     cwd,
     skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
-    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget"],
+    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "tool_search"],
+    // issue #1097（M3）：一技能一场景 + 按工具数定 direct/deferred（≤3 direct、>3 deferred）。
+    perSkillScenes: true,
+    exposure: "auto",
   });
   // 同名 skill 工具冲突：内置实现优先，skill 版本被忽略，此处一次性告警（issue #65）。
-  warnBuiltinToolConflicts(skillTools.errors);
+  warnBuiltinToolConflicts(skillSurface.errors);
   // --no-notes / ERIX_NO_NOTES：不装配工厂（用户级 notes skill 仍经 excludeSkillIds 排除，对外行为等价）。
   const notesAssembler = notesDisabled || !notesStore
     ? undefined
@@ -1277,12 +1284,16 @@ async function runChatWithNotes({
   // store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致（golden 钉着）。
   // part 顺序 cli → skill → notes → mcp 在 `assembleCliScenes` 里以 selected 顺序保住，“先到者赢”
   // 不触发（名字天然不相交），注册面逐字不变。
-  const { surface: toolSurface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy });
+  const { store: toolStore, surface: toolSurface, selected: toolSelected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableToolSearch: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）不能没人看：
   // 逐条 stderr 告警，不抛（装配器自已是“留痕而非静默”口径，不因一个坏 part 打死整场）。
   for (const issue of toolSurface.errors) {
     console.error(formatToolSurfaceError(issue));
   }
+  // issue #261213-02 F1：`--tools` 白名单的「已知全集」用**完整工具清单**（含 deferred 与 tool_search），
+  // 而不是首轮的 `toolSurface.tools()`（只有 direct + 已装载）——否则只允许某个 deferred 工具时会被
+  // 当未知工具过滤掉、过滤后为空直接 usageError。清单取已装配 store 里选中场景的全部 definitions。
+  const fullToolCandidates = collectAssembledToolDefinitions(toolStore, toolSelected);
   const combinedTools = {
     tools: toolSurface.tools(),
     // issue #1060（M3 评审 F2）：CLI 的「未知工具」是**抛** `未知工具：${name}`（不是 registry 的返回
@@ -1296,11 +1307,14 @@ async function runChatWithNotes({
       ...combinedTools,
       tools: filterToolsByAllowlist(combinedTools.tools, toolsAllowlist, {
         onUnknown: (message) => console.error(message),
+        knownCandidates: fullToolCandidates,
       }),
     };
   } catch (error) {
     usageError(error?.message ?? String(error));
   }
+  // issue #261213-02 F1：白名单把 tool_search 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
+  warnLazyLoadDisabled({ toolsAllowlist, surface: toolSurface, write: (message) => console.error(message) });
   // issue #682：恢复提示的开关与预算同源（旗标 > 配置叶子 > 窗口派生 > 关闭），
   // 不再自己拼 `compactBudget !== undefined || config.contextWindowTokens` 那半套次序。
   const compactionBudgetEnabled = resolveCompactionBudget(config, compactBudget).budgetTokens !== undefined;
@@ -1432,7 +1446,11 @@ async function runChatWithNotes({
     }),
     // issue #527：`tools` 是永久顶层面（第三站），与 provider / executeTool / store 同类。
     // 它不属 config（条目可以带函数成员），也不属 capabilities（引擎不调用这些成员）。
-    tools: tools.tools,
+    // issue #1097（M2）：`tools` 改成**函数形态** ⇒ 引擎每轮重算，`tool_search` 装载的 deferred 工具
+    // 下一轮就进声明集。白名单在每轮重算上再套一遍（同一结果；未知名字已在装配期告警过一次）。
+    tools: () => filterToolsByAllowlist(toolSurface.tools(), toolsAllowlist, { onUnknown: () => {}, knownCandidates: fullToolCandidates }),
+    // issue #1097（M2）：目录段——每轮重算的 system 追加段（无 deferred 场景 ⇒ undefined ⇒ 不追加）。
+    systemCatalog: () => renderSceneCatalog(toolSurface.scenes()),
     // —————————— 配置面：引擎校值并解释的数据 ——————————
     config: {
       input: {

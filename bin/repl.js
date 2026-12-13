@@ -75,17 +75,21 @@ import {
 } from "./delegation.js";
 import {
   assembleCliScenes,
+  collectAssembledToolDefinitions,
   createCliExecuteTool,
   createCliTools,
   filterToolsByAllowlist,
   formatToolSurfaceError,
   purgeInactiveNoteScopes,
   resolveExecCeiling,
+  warnLazyLoadDisabled,
   wrapExecuteTool,
 } from "./tools.js";
 // issue #716：系统提示装配（含项目约定注入）与 `erix chat` 共用同一条路——两条边不再各抄一份。
 // 唯一差别是 `planDirective`：chat 末尾那句「每轮先声明计划」repl 没有（0.31.0 的现状）。
 import { buildCliSystemPrompt, noteToolSurface } from "./system-prompt.js";
+// issue #1097（M2）：目录段渲染（与 chat 同源）。
+import { renderSceneCatalog } from "../src/tools/scene-catalog.js";
 import { formatGuardMetrics } from "./guard-metrics.js";
 
 const DEFAULT_MAX_ROUNDS = 32;
@@ -628,14 +632,19 @@ export async function runRepl(argv, io = {}) {
   });
   // 用户级 notes skill 仍经 excludeSkillIds 排除：notes 装配统一走工厂（ERIX_NO_NOTES=1 时不装配工厂）。
   // todo 关闭时用户级 todo skill 同样经 excludeSkillIds 排除。
-  const skillTools = await buildSkillTools({
+  const skillSurface = await buildSkillTools({
     cwd,
     skillsDir: options.skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
-    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget"],
+    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "tool_search"],
+    // issue #1097（M3）：一技能一场景 + 按工具数定 direct/deferred（≤3 direct、>3 deferred）。
+    perSkillScenes: true,
+    exposure: "auto",
   });
+  // 所有技能场景的展平定义（供白名单校验 / 提示词工具面 / `/skills` 报告）。
+  const skillDefinitions = skillSurface.scenes.flatMap((scene) => scene.definitions);
   // 同名 skill 工具冲突：内置实现优先，skill 版本被忽略，此处一次性告警（issue #65）。
-  warnBuiltinToolConflicts(skillTools.errors);
+  warnBuiltinToolConflicts(skillSurface.errors);
   const notesAssembler = notesDisabled || !notesStore
     ? undefined
     : createBuiltinNotesTools({ runId: options.session, notesDir, notesStore });
@@ -650,21 +659,19 @@ export async function runRepl(argv, io = {}) {
   // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
   // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
   // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
-  const { surface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy });
+  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableToolSearch: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));
   }
   // --tools 白名单：启动时校验一次——未知名字 stderr 警告并忽略，过滤后为空 → usageError。
   // 之后每轮输入只按名字集合过滤可见工具，不重复警告。
+  // issue #261213-02 F1：白名单候选用**完整工具清单**（含 deferred 与 tool_search），而不是手拼的
+  // `cliTools.tools + skillDefinitions + notes`（那个既不含 tool_search、又把 deferred 技能工具当未知）。
+  // 候选取已装配 store 里选中场景的全部 definitions；每轮的可见面仍按名字集合现算（见下面 tools）。
   let toolsAllowlistNames;
   if (options.tools !== undefined) {
-    const allTools = [
-      ...cliTools.tools,
-      ...skillTools.definitions,
-      ...(notesAssembler?.definitions ?? []),
-    ];
-    if (mcpProxy?.enabled) allTools.push(mcpProxy.schema);
+    const allTools = collectAssembledToolDefinitions(cliSceneStore, selected);
     try {
       toolsAllowlistNames = new Set(filterToolsByAllowlist(allTools, options.tools, {
         onUnknown: (message) => writeLine(errorOutput, message),
@@ -672,6 +679,8 @@ export async function runRepl(argv, io = {}) {
     } catch (error) {
       usageError(error?.message ?? String(error));
     }
+    // issue #261213-02 F1：白名单把 tool_search 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
+    warnLazyLoadDisabled({ toolsAllowlist: options.tools, surface, write: (message) => writeLine(errorOutput, message) });
   }
   const executeTool = wrapExecuteTool(
     // issue #1060（M3 评审 F2）：CLI/REPL 的「未知工具」是**抛** `未知工具：${name}`（不是库面 registry 的
@@ -716,7 +725,7 @@ export async function runRepl(argv, io = {}) {
   function replPromptToolSurface() {
     const all = [
       ...cliTools.tools,
-      ...skillTools.definitions,
+      ...skillDefinitions,
       ...(notesAssembler?.definitions ?? []),
     ];
     if (mcpProxy?.enabled) all.push(mcpProxy.schema);
@@ -812,19 +821,19 @@ export async function runRepl(argv, io = {}) {
       return;
     }
     if (command.command === "skills") {
-      if (skillTools.definitions.length === 0) {
+      if (skillDefinitions.length === 0) {
         writeLine(output, "当前未加载 skill 工具");
       } else {
         writeLine(output, "当前已加载 skill 工具：");
-        for (const tool of skillTools.definitions) {
+        for (const tool of skillDefinitions) {
           writeLine(output, `  - ${tool.name}`);
         }
       }
-      if (skillTools.errors.length === 0) {
+      if (skillSurface.errors.length === 0) {
         writeLine(output, "技能加载错误：无");
       } else {
         writeLine(output, "技能加载错误：");
-        for (const item of skillTools.errors) {
+        for (const item of skillSurface.errors) {
           writeLine(output, `  - ${item.skillId}：${item.error}`);
         }
       }
@@ -925,13 +934,8 @@ export async function runRepl(argv, io = {}) {
           : undefined,
         ({ content }) => buildCaptureStub({ content }, { noteTools: noteToolSurface(replPromptToolSurface()) }),
       );
-      const tools = [...cliTools.tools, ...skillTools.definitions];
-      if (mcpProxy?.enabled) {
-        tools.push(mcpProxy.schema);
-      }
-      const visibleTools = toolsAllowlistNames === undefined
-        ? tools
-        : tools.filter((tool) => toolsAllowlistNames.has(tool.name));
+      // issue #1097（M2）：工具面改走 **surface**（含 tool_search）并每轮重算，见下面 loopOptions 的
+      // `tools` 函数；以前手拼的 cliTools+skillTools+mcp 数组与 visibleTools 已下沉到 surface。
       const idle = createIdleTimeout(options.idleTimeout);
       const runController = new AbortController();
       activeRunController = runController;
@@ -999,7 +1003,12 @@ export async function runRepl(argv, io = {}) {
           semanticStateProvider: notesAssembler.semanticStateProvider,
         }),
         // issue #527：`tools` 是永久顶层面（第三站），与 provider / executeTool / store 同类。
-        tools: visibleTools,
+        // issue #1097（M2）：函数形态 ⇒ 每轮重算（tool_search 装载的 deferred 下轮生效）；白名单每轮重算上再套。
+        tools: () => (toolsAllowlistNames === undefined
+          ? surface.tools()
+          : surface.tools().filter((tool) => toolsAllowlistNames.has(tool.name))),
+        // issue #1097（M2）：目录段——每轮重算的 system 追加段（无 deferred 场景 ⇒ undefined）。
+        systemCatalog: () => renderSceneCatalog(surface.scenes()),
         // —————————— 配置面：引擎校值并解释的数据 ——————————
         config: {
           input: {

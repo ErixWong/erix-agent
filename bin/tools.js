@@ -35,6 +35,8 @@ import { createScene } from "../src/tools/scene.js";
 import { createSceneStore } from "../src/tools/scene-store.js";
 import { createSceneSurface } from "../src/tools/scene-surface.js";
 import { createToolLoadState } from "../src/tools/tool-load-state.js";
+import { createToolSearchTool } from "../src/tools/tool-search.js";
+import { renderSceneCatalog } from "../src/tools/scene-catalog.js";
 export { createSceneStore } from "../src/tools/scene-store.js";
 export { createSceneSurface } from "../src/tools/scene-surface.js";
 
@@ -715,22 +717,74 @@ export const CLI_TOOLS_SYSTEM_PROMPT = buildCliToolsSystemPrompt();
  * --tools 白名单过滤（chat/repl 共用）：对组合后的工具集做 allowlist。
  * 未知工具名 → onUnknown 警告（调用方写 stderr）并忽略；过滤后为空 → 抛错（调用方转 usageError）。
  */
-export function filterToolsByAllowlist(tools, allowlist, { onUnknown } = {}) {
+export function filterToolsByAllowlist(tools, allowlist, { onUnknown, knownCandidates } = {}) {
   if (allowlist === undefined || allowlist === null) return tools;
   const requested = String(allowlist)
     .split(",")
     .map((name) => name.trim())
     .filter((name) => name !== "");
-  const known = new Set((Array.isArray(tools) ? tools : []).map((tool) => tool?.name));
+  const list = Array.isArray(tools) ? tools : [];
+  // issue #261213-02 F1：「已知」全集默认是传进来的工具面；给了 `knownCandidates`（含 deferred 的
+  // 完整清单）时，未知判定与「过滤后为空」判定都改以它为准——deferred 工具首轮不在声明集里，
+  // 不能因此被当未知工具、也不能因此把配置判成空（这正是「只允许 deferred 工具被过滤成空」的病根）。
+  const fullList = knownCandidates === undefined || knownCandidates === null
+    ? list
+    : (Array.isArray(knownCandidates) ? knownCandidates : []);
+  const known = new Set(fullList.map((tool) => tool?.name));
   for (const name of requested) {
     if (!known.has(name)) onUnknown?.(`警告：--tools 中的工具名 "${name}" 不存在，已忽略`);
   }
-  const allowed = new Set(requested);
-  const filtered = (Array.isArray(tools) ? tools : []).filter((tool) => allowed.has(tool?.name));
-  if (filtered.length === 0) {
+  // 只要请求里有**任一个**名字确实存在（哪怕它这轮还没装载、首轮不在声明集），配置就有效；
+  // 全是未知名才判空报错。不传 knownCandidates 时 known 就是 tools ⇒ matched 空 ⟺ filtered 空，
+  // 与旧行为逐字等价（既有「过滤后为空 → usageError」用例不变）。
+  const matched = requested.filter((name) => known.has(name));
+  if (matched.length === 0) {
     throw new Error("--tools 过滤后没有可用工具，请检查工具名列表");
   }
-  return filtered;
+  const allowed = new Set(requested);
+  return list.filter((tool) => allowed.has(tool?.name));
+}
+
+/**
+ * 已装配 store 的**完整工具清单**（含 deferred 与 `tool_search`）：遍历 `selected` 里每个场景的
+ * `definitions`（createScene 保留全部定义，direct 与 deferred 都在里面）。给 `--tools` 白名单当
+ * 「已知全集」用（issue #261213-02 F1）：白名单要能认得 deferred 工具与 `tool_search`，而不是只认
+ * 首轮声明集——后者正是「只允许 deferred 工具被当未知/滤成空」的来源。
+ * @param {{ get?: (id: string) => { definitions?: any[] } | undefined }} store
+ * @param {string[]} selected
+ * @returns {any[]}
+ */
+export function collectAssembledToolDefinitions(store, selected) {
+  /** @type {any[]} */
+  const out = [];
+  if (!store || typeof store.get !== "function" || !Array.isArray(selected)) return out;
+  for (const id of selected) {
+    const scene = store.get(id);
+    if (scene && Array.isArray(scene.definitions)) out.push(...scene.definitions);
+  }
+  return out;
+}
+
+/** 懒加载被白名单掐掉时的告警原文（chat / repl 共用一份，两条边不各自漂）。 */
+export const LAZY_LOAD_DISABLED_WARNING = "懒加载已失效：--tools 未包含 tool_search";
+
+/**
+ * 白名单把 `tool_search` 滤掉、而目录段**非空**（还有未装载的 deferred 场景）⇒ stderr 明确告警，
+ * 不静默（issue #261213-02 F1）。三种情况不告警：没给白名单（tool_search 本来就在场）；白名单含
+ * `tool_search`（没掐它）；目录段为空（本就没有 deferred 可搜，懒加载无所谓失效）。
+ * @param {{ toolsAllowlist?: string | null, surface: { scenes?: () => any[] } | any[], write?: (message: string) => void }} args
+ * @returns {void}
+ */
+export function warnLazyLoadDisabled({ toolsAllowlist, surface, write = (message) => console.error(message) } = {}) {
+  if (toolsAllowlist === undefined || toolsAllowlist === null) return;
+  const requested = new Set(
+    String(toolsAllowlist).split(",").map((name) => name.trim()).filter((name) => name !== ""),
+  );
+  if (requested.has("tool_search")) return;
+  const scenes = typeof surface?.scenes === "function" ? surface.scenes() : surface;
+  const catalog = renderSceneCatalog(scenes);
+  if (catalog === undefined || catalog === "") return;
+  write(LAZY_LOAD_DISABLED_WARNING);
 }
 
 /**
@@ -1311,10 +1365,10 @@ export function createCliTools({
  * - `skillTools` / `notesAssembler`：本身就是 `createScene` 产出（id 分别为 "skills" / "notes"），直接 register。
  * - `mcpProxy`：`enabled` 时包成 id="mcp" 的一个工具场景。
  *
- * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null }} parts
+ * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, skillScenes?: any[], notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null, enableToolSearch?: boolean }} parts
  * @returns {{ store: any, surface: any, selected: string[], loadState: any }}
  */
-export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy } = {}) {
+export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAssembler, mcpProxy, enableToolSearch = false } = {}) {
   const store = createSceneStore();
   /** @type {string[]} */
   const selected = [];
@@ -1331,9 +1385,37 @@ export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpPro
   selected.push("cli");
 
   // skills / notes 已是 createScene 产出（带 id/summary），直接 register；selected 用其自带 id。
-  if (skillTools !== undefined && skillTools !== null) {
-    store.register(skillTools);
-    selected.push(skillTools.id);
+  // issue #1097（M3）：`skillScenes`（一技能一场景的数组，来自 buildSkillTools({perSkillScenes:true})）
+  // 优先于单个 `skillTools`；两者走同一 register 通道，selected 含每个技能 id ⇒ store 层无来源特判。
+  // issue #261213-02 F2：技能场景 id 来自技能目录名/skill.id（只要求非空），完全可能是 `cli` / `mcp` /
+  // `tool_search` / 另一个技能的 id——`store.register` 同 id 会抛 `TypeError` 直接打死整个 CLI 启动。
+  // 且技能先于 notes/mcp/tool_search 注册：若技能抢了 `notes` / `mcp` / `tool_search` 这些后续固定 id，
+  // 报错会落在后面的固定 register 上。所以先把「本轮会注册的内建固定 id」当保留名，技能撞到就跳过。
+  /** @type {Set<string>} */
+  const reservedSceneIds = new Set(["cli"]);
+  if (notesAssembler !== undefined && notesAssembler !== null) reservedSceneIds.add(notesAssembler.id);
+  if (mcpProxy && mcpProxy.enabled) reservedSceneIds.add("mcp");
+  if (enableToolSearch) reservedSceneIds.add("tool_search");
+  // 口径与「技能工具名冲突 ⇒ 整份技能跳过 + 告警」一致：冲突时**跳过该技能场景**并记一条 error
+  // （交给宿主逐条告警），不抛、不打死其余场景。
+  /** @type {string[]} */
+  const sceneIdConflicts = [];
+  if (Array.isArray(skillScenes)) {
+    for (const scene of skillScenes) {
+      if (reservedSceneIds.has(scene.id) || store.get(scene.id) !== undefined) {
+        sceneIdConflicts.push(scene.id);
+        continue;
+      }
+      store.register(scene);
+      selected.push(scene.id);
+    }
+  } else if (skillTools !== undefined && skillTools !== null) {
+    if (reservedSceneIds.has(skillTools.id) || store.get(skillTools.id) !== undefined) {
+      sceneIdConflicts.push(skillTools.id);
+    } else {
+      store.register(skillTools);
+      selected.push(skillTools.id);
+    }
   }
   if (notesAssembler !== undefined && notesAssembler !== null) {
     store.register(notesAssembler);
@@ -1348,8 +1430,30 @@ export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpPro
     selected.push("mcp");
   }
 
-  // CLI/REPL 当前不接 deferred 装载（没挂 tool_search）⇒ 装载状态为空，与手拼 parts 行为一致。
+  // issue #1097（M2）：装载状态先建。宿主显式开 `enableToolSearch` 时，把 `tool_search` 作为一个
+  // **场景**（`createToolSearchTool` 直接返回场景形状，无需适配器）register 进 store 并进 selected。
+  // 必须在 `createSceneSurface` **之前**：好让它进 `executors` 快照（`createCliExecuteTool` 据此判未知工具）。
+  // 它要 `surface.deferred()` ⇒ `let surface` + 闭包延迟解引用（getDeferred 在 execute 时才调）。
+  // 缺省 `enableToolSearch: false` ⇒ 不挂 tool_search，面与手拼 parts 逐字一致（1095 的 J1/J2/J4 不变）。
   const loadState = createToolLoadState();
-  const surface = createSceneSurface({ store, selected, loadState });
+  /** @type {any} */
+  let surface;
+  if (enableToolSearch) {
+    store.register(createToolSearchTool({
+      getDeferred: () => surface.deferred(),
+      getLoaded: () => loadState.loaded,
+      load: (/** @type {string[]} */ names) => loadState.load(names),
+    }));
+    selected.push("tool_search");
+  }
+  surface = createSceneSurface({ store, selected, loadState });
+  // issue #261213-02 F2：把上面跳过的场景 id 冲突并入 `surface.errors`（宿主对 toolSurface.errors 逐条
+  // `formatToolSurfaceError` 告警的既有通道），文案与重名冲突同形，不中止启动。
+  for (const id of sceneIdConflicts) {
+    surface.errors.push({
+      name: id,
+      error: "场景 id 冲突：技能场景与已注册场景同名，已整份跳过该技能",
+    });
+  }
   return { store, surface, selected, loadState };
 }

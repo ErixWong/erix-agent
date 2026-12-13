@@ -6066,7 +6066,11 @@ The surface is six functions:
 - `discoverSkills({ home, cwd, skillsDir, bundledDir })` — first-level skill
   directories as `[{ id, dir }]`, with a non-enumerable `errors` array attached;
 - `loadSkill(dir)` / `loadAllSkills(options)` — validate one skill directory /
-  everything that was discovered;
+  everything that was discovered; **Additive field (issue #261213-02 F6):** a skill that declares
+  `skill.description` gets an extra `description` string on the returned entry; a skill that omits
+  it has **no** `description` key at all (not `description: undefined`). This is purely additive —
+  the shape without a description (`{ skillId, entrypoint, tools }`) is byte-for-byte the historical
+  one, so hosts that ignore the field keep working unchanged.
 - `buildSkillTools({ home, cwd, skillsDir, bundledDir, excludeSkillIds, builtinNames })`
   — the assembled `{ definitions, executeTool, errors }` triple, `errors` also carrying
   everything that got skipped;

@@ -315,7 +315,9 @@ test("repl：--delegate 注册 delegate，且真的能派生子 run（与 chat �
         config: { model: "fake-model", maxOutputTokens: 1000 },
         providerFactory: () => provider,
         loop: async (loopOptions) => {
-          seen.tools = loopOptions.tools.map((tool) => tool.name);
+          // issue #1097（M2）：repl 的 `tools` 现在是每轮重算的函数 ⇒ 先调用再取名单。
+          seen.tools = (typeof loopOptions.tools === "function" ? loopOptions.tools() : loopOptions.tools)
+            .map((tool) => tool.name);
           // 走真执行端口（含 wrapExecuteTool 的结构化解包），父身份从 context.runId 自取。
           seen.delegate = await loopOptions.executeTool({
             name: "delegate",

@@ -264,9 +264,12 @@ export function createToolSearchTool(state) {
     };
   }
 
+  // issue #1097（M2）：直接返回**场景**形状（`createScene` 产出 `{ id, summary, definitions, executeTool }`）。
+  // 这使得宿主（CLI/REPL）能把 `tool_search` 直接 `store.register(...)` 而不需要任何适配器；
+  // 同时它仍是一个 `{ definitions, executeTool }` 的 part——`assembleToolSurface` 当匿名 part 拼它照旧能装。
   return createScene({
     id: "tool_search",
-    summary: "搜索并装载未声明的 deferred 工具",
+    summary: "搜索尚未声明给你的工具并装载（下一轮生效）",
     tools: [{ ...TOOL_SEARCH_DEFINITION, execute: (input) => searchAndLoad(input) }],
   });
 }

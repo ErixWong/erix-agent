@@ -102,6 +102,15 @@ function validateTools(tools) {
     if (tool.description !== undefined && typeof tool.description !== "string") {
       throw new Error(`技能 tools[${index}].description 必须是字符串`);
     }
+    // issue #261213-02 F4：`exposure` 若写了就只能是 "direct" / "deferred"。非法值（如 "lazy"）以前不在
+    // 这里拦，会先被 `exposureFieldFor` 的策略覆盖掉（auto 且工具数 >3、或策略 deferred ⇒ 改写成
+    // "deferred"），到不了 `createScene` 的校验 ⇒ 非法值被静默吞掉。与「非法值交给 createScene 抛错」
+    // 的注释也不符——所以在本处直接抛，该技能按既有口径整份跳过并记 error。
+    if (tool.exposure !== undefined && tool.exposure !== "direct" && tool.exposure !== "deferred") {
+      throw new Error(
+        `技能 tools[${index}].exposure 只认 "direct" / "deferred"，收到 ${JSON.stringify(tool.exposure)}`,
+      );
+    }
   }
   return tools;
 }
@@ -121,9 +130,12 @@ function validateDefinition(definition, root) {
   if (typeof skillId !== "string" || skillId.trim() === "") {
     throw new Error("技能 skill.id 必须是非空字符串");
   }
+  const description = typeof definition.skill.description === "string"
+    ? definition.skill.description
+    : undefined;
   const entrypoint = assertEntrypoint(root, definition.skill.entrypoint);
   const tools = validateTools(definition.tools);
-  return { skillId, entrypoint, tools };
+  return { skillId, entrypoint, tools, description };
 }
 
 async function importSkillModule(root, entrypoint = DEFAULT_ENTRYPOINT) {
@@ -238,11 +250,15 @@ export function discoverSkills({ home, cwd, skillsDir, bundledDir } = {}) {
 
 export async function loadSkill(dir) {
   const loaded = await loadSkillWithModule(dir);
-  return {
+  const result = {
     skillId: loaded.skillId,
     entrypoint: loaded.entrypoint,
     tools: loaded.tools,
   };
+  // issue #1097：description 只在**技能确实写了**时才进返回形状——缺省路径的形状必须与今天逐字相同
+  // （契约测试 deepEqual `loadSkill` 的返回，多一个 `description: undefined` 键就会红）。
+  if (loaded.description !== undefined) result.description = loaded.description;
+  return result;
 }
 
 export async function loadAllSkills({ home, cwd, skillsDir, bundledDir } = {}) {
@@ -253,12 +269,15 @@ export async function loadAllSkills({ home, cwd, skillsDir, bundledDir } = {}) {
   for (const candidate of discovered) {
     try {
       const loaded = await loadSkill(candidate.dir);
-      skills.push({
+      const entry = {
         skillId: loaded.skillId,
         entrypoint: loaded.entrypoint,
         tools: loaded.tools,
         dir: candidate.dir,
-      });
+      };
+      // 同 loadSkill：description 缺席时不留 `undefined` 键，保持既有形状逐字不变。
+      if (loaded.description !== undefined) entry.description = loaded.description;
+      skills.push(entry);
     } catch (error) {
       errors.push({
         skillId: candidate.id,
@@ -285,6 +304,40 @@ export function warnBuiltinToolConflicts(errors, { warn = (msg) => console.error
   warn(`提示：skill 工具与内置工具同名，已采用内置实现，skill 版本已忽略：${details}`);
 }
 
+/**
+ * 决定单个工具进场景时要写的 `exposure` 字段值（issue #1097）。
+ * 返回 `"deferred"` / `"direct"` ⇒ 写该字面量；返回 `undefined` ⇒ **不加** `exposure` 键（即 direct）。
+ * 优先级：技能 manifest 里该工具**显式写了合法 `exposure`** 时直接沿用（覆盖策略）；
+ * 否则按 `exposure` 策略：`"deferred"` ⇒ deferred；`"auto"` ⇒ 该技能工具数 > 3 用 deferred、
+ * ≤ 3 用 direct（不加键）；其余（含缺省 `"direct"`）⇒ 不加键。缺省不加键 ⇒ 缺省路径的 definitions 与
+ * 今天逐字一致（今天没有任何技能工具带 exposure 键）。
+ * @param {{ exposure?: unknown }} tool 技能 manifest 里的原始工具条目
+ * @param {"direct" | "deferred" | "auto"} policy buildSkillTools 的 exposure 策略
+ * @param {number} toolCount 该技能的工具数（`auto` 判据）
+ * @returns {"direct" | "deferred" | undefined}
+ */
+function exposureFieldFor(tool, policy, toolCount) {
+  // manifest 显式覆盖优先：只认合法值（非法值已在 validateTools 里拒绝、该技能整份跳过），
+  // 因此这里只需判两个合法字面量；不合法的情况不会走到这里。
+  if (tool.exposure === "direct" || tool.exposure === "deferred") return tool.exposure;
+  if (policy === "deferred") return "deferred";
+  if (policy === "auto") return toolCount > 3 ? "deferred" : undefined;
+  return undefined;
+}
+
+/**
+ * issue #1097：技能装配的两个返回形状。
+ *   · 缺省（`perSkillScenes` 不为真）：一个 `skills` 场景 —— `{ ...scene, errors }`，与今天逐字相同
+ *     （`exposure` 缺省 `"direct"` ⇒ 不加 exposure 键）。既有消费者与契约测试据此不变。
+ *   · `perSkillScenes: true`：一技能一场景 —— `{ scenes, conflicts, errors }`，每个技能一个
+ *     `createScene({ id: 技能 id, summary: 技能 description（缺则回落 id）, tools })`；工具是否 deferred
+ *     由 `exposure` 策略按工具数决定（`"auto"` = ≤3 direct、>3 deferred），单工具可在 manifest 显式覆盖。
+ * @param {{
+ *   home?: string, cwd?: string, skillsDir?: string, bundledDir?: string,
+ *   excludeSkillIds?: string[] | Set<string>, builtinNames?: string[] | Set<string>,
+ *   perSkillScenes?: boolean, exposure?: "direct" | "deferred" | "auto",
+ * }} [options]
+ */
 export async function buildSkillTools({
   home,
   cwd,
@@ -292,6 +345,8 @@ export async function buildSkillTools({
   bundledDir,
   excludeSkillIds = [],
   builtinNames = [],
+  perSkillScenes = false,
+  exposure = "direct",
 } = {}) {
   const loaded = await loadAllSkills({ home, cwd, skillsDir, bundledDir });
   const errors = [...loaded.errors];
@@ -301,9 +356,11 @@ export async function buildSkillTools({
       : Array.isArray(builtinNames) ? builtinNames : [],
   );
   const usedNames = new Set(builtinNameSet);
-  const schemas = [];
-  const executors = {};
   const excludedSkills = new Set(excludeSkillIds);
+  /** @type {Array<{ skillId: string, dir: string, description?: string, tools: any[], module: any }>} */
+  const accepted = [];
+  /** @type {Array<{ skillId: string, dir: string, error: string }>} */
+  const conflicts = [];
 
   for (const skill of loaded.skills) {
     if (excludedSkills.has(skill.skillId)) continue;
@@ -311,11 +368,13 @@ export async function buildSkillTools({
       .map((tool) => tool.name)
       .filter((name) => usedNames.has(name));
     if (conflictNames.length > 0) {
-      errors.push({
+      const record = {
         skillId: skill.skillId,
         dir: skill.dir,
         error: `工具名冲突：${conflictNames.join("、")}`,
-      });
+      };
+      errors.push(record);
+      conflicts.push(record);
       continue;
     }
 
@@ -342,23 +401,54 @@ export async function buildSkillTools({
       continue;
     }
 
-    for (const tool of skill.tools) {
-      usedNames.add(tool.name);
-      schemas.push(tool);
-      executors[tool.name] = (input, context) => skillModule[tool.name](input, context);
-    }
+    for (const tool of skill.tools) usedNames.add(tool.name);
+    accepted.push({
+      skillId: skill.skillId,
+      dir: skill.dir,
+      description: skill.description,
+      tools: skill.tools,
+      module: skillModule,
+    });
   }
 
-  const registry = createToolRegistry({ executors, schemas });
-  // issue #1093（M1）：技能面包成一个 `skills` 场景；每个工具的 execute 仍走 registry（保留输入校验，
-  // 行为与逐字一致），分发骨架交给 createScene。
+  // 把一个技能的「原始工具条目 + 模块」包成已绑定 execute 的场景工具条目：execute 走本技能自己的
+  // registry（保住输入校验，与今天逐字一致的口径），exposure 按策略决定（详见 exposureFieldFor）。
+  /** @param {{ tools: any[], module: any }} skillEntry */
+  function bindSkillTools(skillEntry) {
+    const toolCount = skillEntry.tools.length;
+    /** @type {Record<string, (input: any, context: any) => any>} */
+    const executors = {};
+    for (const tool of skillEntry.tools) {
+      executors[tool.name] = (input, context) => skillEntry.module[tool.name](input, context);
+    }
+    const registry = createToolRegistry({ executors, schemas: skillEntry.tools });
+    return skillEntry.tools.map((tool) => {
+      const execute = (input, context) => registry.executeTool(tool.name, input, context);
+      const field = exposureFieldFor(tool, exposure, toolCount);
+      // 用字面量写 deferred / direct 两条路径（`grep 'exposure: "deferred"'` 能命中的真实声明点）；
+      // 缺省 direct（auto 小技能）时 field === undefined ⇒ 不加键，与今天逐字一致。
+      if (field === "deferred") return { ...tool, exposure: "deferred", execute };
+      if (field === "direct") return { ...tool, exposure: "direct", execute };
+      return { ...tool, execute };
+    });
+  }
+
+  if (perSkillScenes) {
+    const scenes = accepted.map((skillEntry) => createScene({
+      id: skillEntry.skillId,
+      summary: skillEntry.description ?? skillEntry.skillId,
+      tools: bindSkillTools(skillEntry),
+    }));
+    return { scenes, conflicts, errors };
+  }
+
+  // 缺省：一个 `skills` 场景（与今天逐字一致——exposure 缺省 "direct" ⇒ bindSkillTools 不加 exposure 键）。
+  // execute 已在 bindSkillTools 里逐工具绑到本技能 registry（保住输入校验），createScene 直接分发这些 execute。
+  const flatTools = accepted.flatMap((skillEntry) => bindSkillTools(skillEntry));
   const scene = createScene({
     id: "skills",
     summary: "技能包提供的工具",
-    tools: schemas.map((tool) => ({
-      ...tool,
-      execute: (input, context) => registry.executeTool(tool.name, input, context),
-    })),
+    tools: flatTools,
   });
   return { ...scene, errors };
 }
