@@ -40,8 +40,11 @@ const PROMPT = `读当前目录的 data.txt（每行一个数字）。用工具�
 
 /** 一个技能：N 个 `${id}_*` 工具，描述里刻意混中文（真机场景就是这样）。 */
 function skillSource(id, description, tools) {
+  // issue #1103：`exposure:"auto"` 改为按 schema token 判定后，这些小诱饵技能（schema < 2,000 token）
+  // 会被判 direct ⇒ 每轮都声明、冒烟失效。所以这里给每个工具**显式**标 deferred（它们测的是懒加载机制）。
   const defs = tools.map(([name, text]) => `      { name: ${JSON.stringify(name)}, `
     + `description: ${JSON.stringify(text)}, `
+    + "exposure: 'deferred', "
     + "inputSchema: { type: 'object', properties: { values: { type: 'array', items: { type: 'number' } }, "
     + "text: { type: 'string' } }, required: [] } }").join(",\n");
   const execs = tools.map(([name]) => `export function ${name}(input = {}) { return ${JSON.stringify(name)} + ":ok"; }`).join("\n");
@@ -77,7 +80,7 @@ export function stats_median({ values }) { const a = [...nums({ values })].sort(
 export function stats_minmax({ values }) { const a = nums({ values }); return Math.min(...a) + ".." + Math.max(...a); }
 export function stats_histogram({ values }) { return String(nums({ values }).length); }
 export function getSkillDefinition() {
-  const one = (name, text) => ({ name, description: text, inputSchema: { type: "object", properties: { values: { type: "array", items: { type: "number" } } }, required: ["values"] } });
+  const one = (name, text) => ({ name, description: text, exposure: "deferred", inputSchema: { type: "object", properties: { values: { type: "array", items: { type: "number" } } }, required: ["values"] } });
   return {
     schema_version: 1,
     skill: { id: "stats", entrypoint: "skill.mjs", description: "数值统计（平均/标准差/中位数/极值/直方图）" },
@@ -96,7 +99,7 @@ export function text_wordcount({ text }) { return String(String(text).trim().spl
 export function text_upper({ text }) { return String(text).toUpperCase(); }
 export function text_reverse({ text }) { return [...String(text)].reverse().join(""); }
 export function getSkillDefinition() {
-  const one = (name, text) => ({ name, description: text, inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
+  const one = (name, text) => ({ name, description: text, exposure: "deferred", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } });
   return {
     schema_version: 1,
     skill: { id: "strings", entrypoint: "skill.mjs", description: "文本处理（slug/字数/大写/反转）" },
@@ -105,7 +108,7 @@ export function getSkillDefinition() {
 }
 `, "utf8");
 
-  // 诱饵：与任务无关，但同样是 deferred（会出现在目录段里）。
+  // 诱饵：与任务无关，但同样显式 deferred（会出现在目录段里；issue #1103 后小技能不再靠 auto 判 deferred）。
   const netDir = path.join(skills, "net");
   mkdirSync(netDir, { recursive: true });
   writeFileSync(path.join(netDir, "skill.mjs"), skillSource("net", "网络请求（本机未联网，仅占位）", [
