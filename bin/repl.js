@@ -630,14 +630,19 @@ export async function runRepl(argv, io = {}) {
   });
   // 用户级 notes skill 仍经 excludeSkillIds 排除：notes 装配统一走工厂（ERIX_NO_NOTES=1 时不装配工厂）。
   // todo 关闭时用户级 todo skill 同样经 excludeSkillIds 排除。
-  const skillTools = await buildSkillTools({
+  const skillSurface = await buildSkillTools({
     cwd,
     skillsDir: options.skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
     builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget"],
+    // issue #1097（M3）：一技能一场景 + 按工具数定 direct/deferred（≤3 direct、>3 deferred）。
+    perSkillScenes: true,
+    exposure: "auto",
   });
+  // 所有技能场景的展平定义（供白名单校验 / 提示词工具面 / `/skills` 报告）。
+  const skillDefinitions = skillSurface.scenes.flatMap((scene) => scene.definitions);
   // 同名 skill 工具冲突：内置实现优先，skill 版本被忽略，此处一次性告警（issue #65）。
-  warnBuiltinToolConflicts(skillTools.errors);
+  warnBuiltinToolConflicts(skillSurface.errors);
   const notesAssembler = notesDisabled || !notesStore
     ? undefined
     : createBuiltinNotesTools({ runId: options.session, notesDir, notesStore });
@@ -652,7 +657,7 @@ export async function runRepl(argv, io = {}) {
   // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
   // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
   // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
-  const { surface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy, enableToolSearch: true });
+  const { surface } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableToolSearch: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));
@@ -663,7 +668,7 @@ export async function runRepl(argv, io = {}) {
   if (options.tools !== undefined) {
     const allTools = [
       ...cliTools.tools,
-      ...skillTools.definitions,
+      ...skillDefinitions,
       ...(notesAssembler?.definitions ?? []),
     ];
     if (mcpProxy?.enabled) allTools.push(mcpProxy.schema);
@@ -718,7 +723,7 @@ export async function runRepl(argv, io = {}) {
   function replPromptToolSurface() {
     const all = [
       ...cliTools.tools,
-      ...skillTools.definitions,
+      ...skillDefinitions,
       ...(notesAssembler?.definitions ?? []),
     ];
     if (mcpProxy?.enabled) all.push(mcpProxy.schema);
@@ -814,19 +819,19 @@ export async function runRepl(argv, io = {}) {
       return;
     }
     if (command.command === "skills") {
-      if (skillTools.definitions.length === 0) {
+      if (skillDefinitions.length === 0) {
         writeLine(output, "当前未加载 skill 工具");
       } else {
         writeLine(output, "当前已加载 skill 工具：");
-        for (const tool of skillTools.definitions) {
+        for (const tool of skillDefinitions) {
           writeLine(output, `  - ${tool.name}`);
         }
       }
-      if (skillTools.errors.length === 0) {
+      if (skillSurface.errors.length === 0) {
         writeLine(output, "技能加载错误：无");
       } else {
         writeLine(output, "技能加载错误：");
-        for (const item of skillTools.errors) {
+        for (const item of skillSurface.errors) {
           writeLine(output, `  - ${item.skillId}：${item.error}`);
         }
       }

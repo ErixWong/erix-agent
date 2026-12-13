@@ -1312,10 +1312,10 @@ export function createCliTools({
  * - `skillTools` / `notesAssembler`：本身就是 `createScene` 产出（id 分别为 "skills" / "notes"），直接 register。
  * - `mcpProxy`：`enabled` 时包成 id="mcp" 的一个工具场景。
  *
- * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null, enableToolSearch?: boolean }} parts
+ * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, skillScenes?: any[], notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null, enableToolSearch?: boolean }} parts
  * @returns {{ store: any, surface: any, selected: string[], loadState: any }}
  */
-export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy, enableToolSearch = false } = {}) {
+export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAssembler, mcpProxy, enableToolSearch = false } = {}) {
   const store = createSceneStore();
   /** @type {string[]} */
   const selected = [];
@@ -1332,7 +1332,14 @@ export function assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpPro
   selected.push("cli");
 
   // skills / notes 已是 createScene 产出（带 id/summary），直接 register；selected 用其自带 id。
-  if (skillTools !== undefined && skillTools !== null) {
+  // issue #1097（M3）：`skillScenes`（一技能一场景的数组，来自 buildSkillTools({perSkillScenes:true})）
+  // 优先于单个 `skillTools`；两者走同一 register 通道，selected 含每个技能 id ⇒ store 层无来源特判。
+  if (Array.isArray(skillScenes)) {
+    for (const scene of skillScenes) {
+      store.register(scene);
+      selected.push(scene.id);
+    }
+  } else if (skillTools !== undefined && skillTools !== null) {
     store.register(skillTools);
     selected.push(skillTools.id);
   }

@@ -1249,14 +1249,17 @@ async function runChatWithNotes({
   // 用户级 notes skill 经 excludeSkillIds 排除：notes 装配统一走工厂，否则会出现两套同名 note_* 工具
   // （bundled notes skill 已于 v0.11.0 退役，见 issue #61）。
   // todo 关闭时用户级 todo skill 同样经 excludeSkillIds 排除（内置实现与 skill 不同名共存会双份）。
-  const skillTools = await buildSkillTools({
+  const skillSurface = await buildSkillTools({
     cwd,
     skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
     builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget"],
+    // issue #1097（M3）：一技能一场景 + 按工具数定 direct/deferred（≤3 direct、>3 deferred）。
+    perSkillScenes: true,
+    exposure: "auto",
   });
   // 同名 skill 工具冲突：内置实现优先，skill 版本被忽略，此处一次性告警（issue #65）。
-  warnBuiltinToolConflicts(skillTools.errors);
+  warnBuiltinToolConflicts(skillSurface.errors);
   // --no-notes / ERIX_NO_NOTES：不装配工厂（用户级 notes skill 仍经 excludeSkillIds 排除，对外行为等价）。
   const notesAssembler = notesDisabled || !notesStore
     ? undefined
@@ -1279,7 +1282,7 @@ async function runChatWithNotes({
   // store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致（golden 钉着）。
   // part 顺序 cli → skill → notes → mcp 在 `assembleCliScenes` 里以 selected 顺序保住，“先到者赢”
   // 不触发（名字天然不相交），注册面逐字不变。
-  const { surface: toolSurface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy, enableToolSearch: true });
+  const { surface: toolSurface } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableToolSearch: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）不能没人看：
   // 逐条 stderr 告警，不抛（装配器自已是“留痕而非静默”口径，不因一个坏 part 打死整场）。
   for (const issue of toolSurface.errors) {
