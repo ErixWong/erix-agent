@@ -15,7 +15,14 @@ import { createSceneToolsTool } from "../src/tools/scene-tools.js";
 import { createDelegateTool } from "../src/tools/delegation/tool.js";
 import { makeTmp } from "./helpers/tmp.js";
 
-/** 迁移前的 inputSchema（按工厂 → 工具名）——从 origin/main 生成，逐字钉死。 */
+/**
+ * 迁移前的 inputSchema（按工厂 → 工具名）——从 origin/main 生成，逐字钉死。
+ *
+ * **迁移之后有意改过的两处**（不是手抄漂移，改的时候要在这里记账）：
+ *   · `scene_tools`：本单之前不存在（原 `tool_search` 是关键词搜索），这条是「当前基线」；
+ *   · `notes.note_take.artifactRef`：原为 `{}`（任何类型都没声明，模型会自己发明形状），
+ *     issue #1099 收尾时补成 `{type:"object", description:…}`（写入侧读的是 `.archivePath`）。
+ */
 const BEFORE = JSON.parse(
   readFileSync(new URL("./fixtures/migrated-input-schemas-1093.json", import.meta.url), "utf8"),
 );

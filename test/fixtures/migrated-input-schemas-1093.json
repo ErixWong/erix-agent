@@ -115,7 +115,10 @@
           "type": "string",
           "maxLength": 120
         },
-        "artifactRef": {},
+        "artifactRef": {
+          "type": "object",
+          "description": "归档引用（形如 { archivePath, locator? }），与 content 至少给一个"
+        },
         "scope": {
           "type": "string",
           "enum": [

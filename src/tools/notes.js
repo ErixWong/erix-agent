@@ -488,7 +488,13 @@ const TOOL_DEFINITIONS = [
         content: { type: "string", maxLength: MAX_CONTENT_LENGTH },
         // issue #570：目录读 current.summary，工具面必须有写入口（≤120）。
         summary: { type: "string", maxLength: MAX_SUMMARY_LENGTH },
-        artifactRef: {},
+        // issue #1099 收尾：这里原来是 `{}`（任何类型都没声明）——与 `scene_tools.scene` 同类的坑：
+        // 模型拿到无形状的属性会自己发明形状。写入侧读的是 `.archivePath`（见 note_read 的 next 文案），
+        // 所以就是对象；内部字段由归档器决定，这里不收紧。
+        artifactRef: {
+          type: "object",
+          description: "归档引用（形如 { archivePath, locator? }），与 content 至少给一个",
+        },
         scope: { type: "string", enum: ["run"], default: "run" },
         tags: { type: "array", items: { type: "string" } },
         relevance: { type: "number", minimum: 0, maximum: 1 },
