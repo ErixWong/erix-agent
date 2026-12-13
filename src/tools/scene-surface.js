@@ -49,7 +49,7 @@ function extractLoaded(loadState) {
  *   selected?: string[],
  *   loadState?: { loaded?: any } | Set<string> | string[] | { has: (name: string) => boolean },
  * }} config
- * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined }}
+ * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
  */
 export function createSceneSurface({ store, selected = [], loadState } = {}) {
   if (!store || typeof store.resolve !== "function"
@@ -116,5 +116,16 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
     return executorSurface.executeTool(name, input, context);
   }
 
-  return { tools, executeTool, scenes, catalog };
+  return {
+    tools,
+    executeTool,
+    scenes,
+    catalog,
+    // 透传底层装配面的 `executors` / `errors`（与装载无关：执行器面恒全量、装配留痕只看名字冲突/缺
+    // executeTool/非法 name）。这让 `createSceneSurface` 成为 `assembleToolSurface` 返回的**超集**，
+    // 宿主（CLI/REPL）能直接把它交给 `createCliExecuteTool`（读 `executors` 判未知、抛口径）并逐条
+    // 告警 `errors`，而不必在 store 之外再拼一份装配面。
+    executors: executorSurface.executors,
+    errors: executorSurface.errors,
+  };
 }

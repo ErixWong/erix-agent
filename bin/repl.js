@@ -74,7 +74,7 @@ import {
   resolveDelegationDir,
 } from "./delegation.js";
 import {
-  assembleToolSurface,
+  assembleCliScenes,
   createCliExecuteTool,
   createCliTools,
   filterToolsByAllowlist,
@@ -646,15 +646,11 @@ export async function runRepl(argv, io = {}) {
   // issue #1060（M3）：repl 的工具执行分发改走唯一装配器（与 chat 同一处）。part 顺序 cli→skill→
   // notes→mcp；mcp 仅 enabled 时作为一个 part。内联的工具清单（allTools / replPromptToolSurface /
   // visibleTools）保持不变，只有 executeTool 改为 createCliExecuteTool(surface)（保留抛口径）。
-  const toolParts = [cliTools, skillTools];
-  if (notesAssembler !== undefined && notesAssembler !== null) toolParts.push(notesAssembler);
-  if (mcpProxy?.enabled) {
-    toolParts.push({
-      definitions: [mcpProxy.schema],
-      executeTool: async (name, input) => mcpProxy.execute(input),
-    });
-  }
-  const surface = assembleToolSurface({ parts: toolParts });
+  // issue #1095（M3）：工具面改走**场景分配层**（与 chat 同一处：`assembleCliScenes` 把四源包成场景后
+  // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
+  // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
+  // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
+  const { surface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));

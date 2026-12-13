@@ -71,7 +71,7 @@ import {
   warnBuiltinToolConflicts,
 } from "./skills.js";
 import {
-  assembleToolSurface,
+  assembleCliScenes,
   createCliExecuteTool,
   createCliTools,
   filterToolsByAllowlist,
@@ -1273,22 +1273,18 @@ async function runChatWithNotes({
   // issue #1060（M3）：工具面装配唯一入口。part 顺序与旧手拼函数的 definitions 顺序一致
   //（cli → skill → notes → mcp），因为名字天然不相交（skill 已按 builtinNames 去重），“先到者赢”
   // 不触发，于是注册面逐字不变（golden 钉着）。mcp 仅在 enabled 时作为一个 part。
-  const toolParts = [cliTools, skillTools];
-  if (notesAssembler !== undefined && notesAssembler !== null) toolParts.push(notesAssembler);
-  if (mcpProxy?.enabled) {
-    toolParts.push({
-      definitions: [mcpProxy.schema],
-      executeTool: async (name, input) => mcpProxy.execute(input),
-    });
-  }
-  const toolSurface = assembleToolSurface({ parts: toolParts });
+  // issue #1095（M3）：工具面改走**场景分配层**（`assembleCliScenes` 把四源包成场景后 register 进
+  // store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致（golden 钉着）。
+  // part 顺序 cli → skill → notes → mcp 在 `assembleCliScenes` 里以 selected 顺序保住，“先到者赢”
+  // 不触发（名字天然不相交），注册面逐字不变。
+  const { surface: toolSurface } = assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）不能没人看：
   // 逐条 stderr 告警，不抛（装配器自已是“留痕而非静默”口径，不因一个坏 part 打死整场）。
   for (const issue of toolSurface.errors) {
     console.error(formatToolSurfaceError(issue));
   }
   const combinedTools = {
-    tools: toolSurface.definitions,
+    tools: toolSurface.tools(),
     // issue #1060（M3 评审 F2）：CLI 的「未知工具」是**抛** `未知工具：${name}`（不是 registry 的返回
     // 文案）——与 `createCliTools` 共用 `createCliExecuteTool` 同一份实现，不再默默改成返回字符串。
     executeTool: createCliExecuteTool(toolSurface),
