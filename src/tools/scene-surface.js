@@ -60,7 +60,10 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
     throw new TypeError("createSceneSurface.selected 必须是数组（selected: [] 允许，表示一个场景都不给）");
   }
 
-  const { parts, missing } = store.resolve(selected);
+  // 构造期只做「配置错早失败」的校验：selected 里有未注册 id ⇒ 立刻 `TypeError`，不留到运行时才发现
+  // 工具不见。这里 resolve 出来的 parts 只用于透出 `executors` / `errors` 这一对与装载无关的 passthrough
+  // 快照（保持本面是 `assembleToolSurface` 返回的超集）；**声明集与执行面都不在这里快照**——见 `current()`。
+  const { parts: initialParts, missing } = store.resolve(selected);
   if (missing.length > 0) {
     throw new TypeError(
       `createSceneSurface：selected 里有未注册的场景 id：${missing.join(", ")}（先 register 再选）`,
@@ -68,28 +71,41 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
   }
   const loaded = extractLoaded(loadState);
 
-  // 执行面与装载无关：`assembleToolSurface` 的 executors / registry schema 面恒为全量（direct +
-  // deferred），装载只切换「进不进本轮声明集」。所以 executeTool 用一份构造期装配就够，不必每轮重建。
-  const executorSurface = assembleToolSurface({ parts });
+  // executors / errors 的 passthrough 快照：与装载无关（执行器面恒全量），与「每次重新解析」也无冲突——
+  // 宿主（CLI/REPL）构造时四源已全注册，这一份就是全量；要拿到「构造后新注册场景」的执行器请用
+  // `executeTool`（走 `current()`，见下）。这里保留快照只为兑现「返回是 assembleToolSurface 超集」的契约。
+  const executorSurface = assembleToolSurface({ parts: initialParts });
 
-  /** 每轮现算的装配（带当前 loaded）：声明集 / 场景清单 / 目录段都从这里来。 */
-  function assembleLive() {
+  /**
+   * **每次调用都重新解析**：`store.resolve(selected)` + `assembleToolSurface`。兑现文档承诺的「每轮重算」——
+   * 构造后 `store.register` 的新场景、或 `selected` 数组内容的变化，下一次调用立刻可见（不缓存、不失效：
+   * 装配是 Map 查表 + 小数组，成本可接受，加缓存反而会引入「什么时候失效」的坑）。运行期若 `resolve`
+   * 出现新的 `missing`（构造后选中了未注册的 id）⇒ `TypeError`，不静默少给。
+   * @returns {ReturnType<typeof assembleToolSurface>}
+   */
+  function current() {
+    const { parts, missing: liveMissing } = store.resolve(selected);
+    if (liveMissing.length > 0) {
+      throw new TypeError(
+        `createSceneSurface：selected 里有未注册的场景 id：${liveMissing.join(", ")}（构造后新增的选中 id 须先 register）`,
+      );
+    }
     return assembleToolSurface({ parts, loaded });
   }
 
-  /** @returns {any[]} 本轮声明集（direct + 已装载）。 */
+  /** @returns {any[]} 本轮声明集（direct + 已装载）；每次现算。 */
   function tools() {
-    return assembleLive().definitions;
+    return current().definitions;
   }
 
-  /** @returns {any[]} 当前未装载的 deferred 元数据（宿主接 `createToolSearchTool({ getDeferred })` 用它）。 */
+  /** @returns {any[]} 当前未装载的 deferred 元数据（宿主接 `createToolSearchTool({ getDeferred })` 用它）；每次现算。 */
   function deferred() {
-    return assembleLive().deferred;
+    return current().deferred;
   }
 
-  /** @returns {any[]} 目录段用的场景清单（每场景带 declared / deferred 当前名单）。 */
+  /** @returns {any[]} 目录段用的场景清单（每场景带 declared / deferred 当前名单）；每次现算。 */
   function scenes() {
-    return assembleLive().scenes;
+    return current().scenes;
   }
 
   /** @returns {string | undefined} `renderSceneCatalog(scenes())`；无可列场景 ⇒ undefined。 */
@@ -118,7 +134,8 @@ export function createSceneSurface({ store, selected = [], loadState } = {}) {
       input = positionalInput;
       context = positionalContext;
     }
-    return executorSurface.executeTool(name, input, context);
+    // 执行面也走「当次解析」：构造后新注册、且已被 selected 选中的场景，它的工具能立刻被 executeTool 跑到。
+    return current().executeTool(name, input, context);
   }
 
   return {

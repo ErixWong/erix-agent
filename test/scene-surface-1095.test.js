@@ -77,3 +77,53 @@ test("J5 catalog() 逐字等于 renderSceneCatalog(surface.scenes())", () => {
   const surface = createSceneSurface({ store, selected: ["fs"], loadState: createToolLoadState() });
   assert.equal(surface.catalog(), renderSceneCatalog(surface.scenes()));
 });
+
+// ---- issue #1095 F1：兑现「每次重新解析」（构造后 register / selected 变化立刻可见，不缓存）----
+
+test("F1-D1 构造后 register 新场景（selected 同引用含其 id）⇒ 下一次 tools() 有它的工具、executeTool 能跑它", async () => {
+  const store = createSceneStore();
+  store.register(createScene({
+    id: "a",
+    summary: "A 场景",
+    tools: [{ name: "toolA", description: "a", inputSchema: { type: "object" }, execute: () => "ranA" }],
+  }));
+  // selected 与下面 push 用的是同一个数组引用：构造时只含 "a"。
+  const selected = ["a"];
+  const surface = createSceneSurface({ store, selected, loadState: createToolLoadState() });
+  assert.deepEqual(surface.tools().map((t) => t.name), ["toolA"], "构造后首次：只有 a");
+
+  // 构造之后才注册的新场景，且 selected（同引用）含它的 id：下一次调用必须看得见。
+  store.register(createScene({
+    id: "b",
+    summary: "B 场景",
+    tools: [{ name: "toolB", description: "b", inputSchema: { type: "object" }, execute: () => "ranB" }],
+  }));
+  selected.push("b");
+
+  assert.deepEqual(surface.tools().map((t) => t.name), ["toolA", "toolB"], "register+selected 变化后下一次 tools() 含 toolB");
+  assert.equal(await surface.executeTool("toolB", {}, {}), "ranB", "新场景的工具当次 executeTool 能执行");
+});
+
+test("F1-D2 tools() 两次调用之间 loadState.load 变化 ⇒ 第二次结果不同（证明不是缓存）", () => {
+  const store = makeStore(); // fs: readFile(direct) + bigSearch(deferred)
+  const loadState = createToolLoadState();
+  const surface = createSceneSurface({ store, selected: ["fs"], loadState });
+
+  const first = surface.tools().map((t) => t.name);
+  assert.deepEqual(first, ["readFile"], "首次：只有 direct");
+
+  // 两次 tools() 调用之间装载一个 deferred 工具：第二次结果必须变（若被缓存就不会变）。
+  loadState.load(["bigSearch"]);
+  const second = surface.tools().map((t) => t.name);
+  assert.deepEqual(second, ["readFile", "bigSearch"], "装载后第二次调用必须含 bigSearch（非缓存）");
+  assert.notDeepEqual(second, first, "两次结果不同，证明确实每次重算");
+});
+
+test("F1-D3 运行期 selected 新增未注册 id ⇒ 当前调用抛 TypeError（不静默少给）", () => {
+  const store = createSceneStore();
+  store.register(createScene({ id: "a", summary: "A", tools: [{ name: "toolA", inputSchema: { type: "object" }, execute: () => "ranA" }] }));
+  const selected = ["a"];
+  const surface = createSceneSurface({ store, selected, loadState: createToolLoadState() });
+  selected.push("ghost"); // 构造后把未注册 id 加入 selected
+  assert.throws(() => surface.tools(), (err) => err instanceof TypeError && /ghost/u.test(err.message));
+});

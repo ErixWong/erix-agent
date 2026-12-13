@@ -34,11 +34,17 @@ const toolTurn = (/** @type {string} */ id, /** @type {string} */ name) => ({
 const ISOLATION_SELECTED = ["api_billing"];
 
 const API_BILLING_NAMES = ["queryInvoice", "issueRefund", "listPlans"];
-const FS_NAMES = ["readFile", "writeFile", "edit", "tree", "glob"];
+// F2：fs 里至少一个工具标 `exposure: "deferred"`（这里用 glob），让它在 selected 不含 fs 时
+// 既不进声明集、也不进 tool_search 的 deferred 索引；selected 含 fs 时它是 deferred、要靠 tool_search 装载。
+const FS_DIRECT_NAMES = ["readFile", "writeFile", "edit", "tree"];
+const FS_DEFERRED_NAME = "glob";
+const FS_NAMES = [...FS_DIRECT_NAMES, FS_DEFERRED_NAME];
 const NEVER = [...FS_NAMES, "sqlite_query"];
 
-function simpleTool(/** @type {string} */ name) {
-  return { name, description: `${name} 工具`, inputSchema: { type: "object" }, execute: () => `ran:${name}` };
+/** @param {string} name @param {"deferred"|undefined} [exposure] */
+function simpleTool(name, exposure) {
+  const base = { name, description: `${name} 工具`, inputSchema: { type: "object" }, execute: () => `ran:${name}` };
+  return exposure ? { ...base, exposure } : base;
 }
 
 function makeStore() {
@@ -46,12 +52,13 @@ function makeStore() {
   store.register(createScene({
     id: "api_billing",
     summary: "计费 API",
-    tools: API_BILLING_NAMES.map(simpleTool), // 3 个 direct 工具
+    tools: API_BILLING_NAMES.map((n) => simpleTool(n)), // 3 个 direct 工具
   }));
   store.register(createScene({
     id: "fs",
     summary: "文件读写",
-    tools: FS_NAMES.map(simpleTool),
+    // glob 是 deferred：selected 不含 fs 时它不进 deferred 索引；含 fs 时它是 deferred、被 tool_search 装载。
+    tools: [...FS_DIRECT_NAMES.map((n) => simpleTool(n)), simpleTool(FS_DEFERRED_NAME, "deferred")],
   }));
   return store;
 }
@@ -84,7 +91,7 @@ const namesIn = (/** @type {any} */ tools) => (Array.isArray(tools) ? tools.map(
 
 test("E1 selected=[api_billing] ⇒ 每一轮 request.tools 精确是那 3 个，不含 fs/sqlite_query，tool_search 索引也无 fs", async () => {
   // 一轮调一个 api_billing 工具，再收尾 ⇒ 两个请求，覆盖「每一轮」。
-  const { options, provider, surface } = runSceneRun(ISOLATION_SELECTED, [toolTurn("c1", "queryInvoice"), endTurn("终稿")]);
+  const { options, provider, surface, loadState } = runSceneRun(ISOLATION_SELECTED, [toolTurn("c1", "queryInvoice"), endTurn("终稿")]);
   const result = await runDirect(options);
   assert.equal(result.termination?.reason, "end_turn", "脚本必须正常收尾");
   assert.ok(provider.requests.length >= 2, "至少两轮，才能证『每一轮』");
@@ -98,30 +105,56 @@ test("E1 selected=[api_billing] ⇒ 每一轮 request.tools 精确是那 3 个�
     }
   }
 
-  // tool_search 的 deferred 索引来源（getDeferred）里也不许有 fs 的工具。
-  const search = createToolSearchTool({
-    getDeferred: () => surface.deferred(),
-    getLoaded: () => new Set(),
-    load: () => [],
-  });
-  assert.ok(search.definitions.some((/** @type {any} */ d) => d.name === "tool_search"), "tool_search 构造成功");
+  // F2：fs 未选中 ⇒ 它的 deferred 工具 glob 根本不在 deferred 索引里。
   const deferredNames = namesIn(surface.deferred());
   for (const forbidden of FS_NAMES) {
     assert.equal(deferredNames.includes(forbidden), false, `deferred 索引不得含 fs 工具 ${forbidden}`);
   }
+
+  // **真的调用** tool_search（不只造完就算）：接到当前 surface.deferred() + 真 loadState，执行一次。
+  const search = createToolSearchTool({
+    getDeferred: () => surface.deferred(),
+    getLoaded: () => loadState.loaded,
+    load: (/** @type {string[]} */ names) => loadState.load(names),
+  });
+  assert.ok(search.definitions.some((/** @type {any} */ d) => d.name === "tool_search"), "tool_search 构造成功");
+  const hit = await search.executeTool("tool_search", { query: FS_DEFERRED_NAME }, {});
+  const text = String(hit?.content ?? hit);
+  // 断言**返回文本**（不只 details）：未命中文案、且不把 glob 列进去。
+  assert.match(text, /No tool matched/u, `tool_search 应报未命中，实际：${text}`);
+  assert.equal(text.includes(FS_DEFERRED_NAME + " —"), false, `返回不得列出 glob 命中行：${text}`);
+  assert.deepEqual(hit?.details?.loaded ?? [], [], "未命中不得装载任何工具");
+  // loadState.loaded 也没被写进 glob（执行路径真走到了 load，但没东西可装）。
+  assert.equal(loadState.loaded.has(FS_DEFERRED_NAME), false, "loadState.loaded 不得含 glob");
 });
 
-test("E2 反面对照 selected=[api_billing,fs] ⇒ 文件工具出现（不是硬编码排除）", async () => {
-  const { options, provider } = runSceneRun(["api_billing", "fs"], [toolTurn("c1", "queryInvoice"), endTurn("终稿")]);
+test("E2 反面对照 selected=[api_billing,fs] ⇒ 文件工具出现（不是硬编码排除）、glob 靠 tool_search 装载", async () => {
+  const { options, provider, surface, loadState } = runSceneRun(["api_billing", "fs"], [toolTurn("c1", "queryInvoice"), endTurn("终稿")]);
   await runDirect(options);
   const names = namesIn(provider.requests[0].tools);
-  for (const fsTool of FS_NAMES) {
-    assert.ok(names.includes(fsTool), `selected 含 fs ⇒ 文件工具 ${fsTool} 必须出现在声明集`);
+  // 4 个 direct fs 工具出现（证明不是硬编码排除）；glob 是 deferred，首轮未装载 ⇒ 不在声明集。
+  for (const fsTool of FS_DIRECT_NAMES) {
+    assert.ok(names.includes(fsTool), `selected 含 fs ⇒ direct 文件工具 ${fsTool} 必须出现在声明集`);
   }
+  assert.equal(names.includes(FS_DEFERRED_NAME), false, "glob 是 deferred，首轮未装载 ⇒ 不在声明集");
   for (const apiTool of API_BILLING_NAMES) {
     assert.ok(names.includes(apiTool));
   }
-  assert.equal(names.length, 8, "3 个 api + 5 个 fs");
+  assert.equal(names.length, 7, "3 个 api + 4 个 fs direct（glob 未装载）");
+
+  // 反面对照：glob 现在在 deferred 索引里，tool_search 能搜到它并装载。
+  assert.ok(namesIn(surface.deferred()).includes(FS_DEFERRED_NAME), "fs 选中 ⇒ glob 进 deferred 索引");
+  const search = createToolSearchTool({
+    getDeferred: () => surface.deferred(),
+    getLoaded: () => loadState.loaded,
+    load: (/** @type {string[]} */ n) => loadState.load(n),
+  });
+  const hit = await search.executeTool("tool_search", { query: FS_DEFERRED_NAME }, {});
+  const text = String(hit?.content ?? hit);
+  assert.match(text, /Loaded 1 tool\(s\) matching/u, `tool_search 应命中 glob，实际：${text}`);
+  assert.ok(text.includes(FS_DEFERRED_NAME + " —"), `返回应列出 glob 命中行：${text}`);
+  assert.equal(loadState.loaded.has(FS_DEFERRED_NAME), true, "tool_search 已把 glob 写进 loadState.loaded");
+  assert.ok(namesIn(surface.tools()).includes(FS_DEFERRED_NAME), "装载后 tools() 出现 glob");
 });
 
 test("E3 api_billing 工具真被执行（executeTool 接得上，面不只是声明）", async () => {
