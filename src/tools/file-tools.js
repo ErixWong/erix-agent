@@ -1614,7 +1614,7 @@ export function classifySqlStatementKind(sql) {
  * @param {"legacy" | "unified"} [options.paramErrorMode] 参数错误通道（issue #375）：
  *   `"legacy"`（默认）= 四条旧通道逐字不变；`"unified"` = 改由 `paramError` 统一出口出词。
  *   两种模式**只换文案、不换控制流**（归一的仍归一、抛的仍抛），旧通道将在下一个 major 退役。
- * @returns {{ definitions: FileToolDefinition[], executeTool: FileToolExecuteTool, executors: FileToolExecutors }}
+ * @returns {{ id: string, summary: string, definitions: FileToolDefinition[], executeTool: FileToolExecuteTool, executors: FileToolExecutors }}
  */
 export function createFileTools(options = {}) {
   const {

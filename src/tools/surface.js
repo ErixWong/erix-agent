@@ -47,8 +47,8 @@ function createLoadedMatcher(loaded) {
 
 /**
  * 把若干工具 part 装配成一个可执行面。
- * @param {{ parts?: Array<{definitions?: any[], executeTool?: Function}>, loaded?: Set<string> | string[] | {has: (name: string) => boolean} }} [options]
- * @returns {{ definitions: any[], deferred: any[], executeTool: Function, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
+ * @param {{ parts?: Array<{ definitions?: any[], executeTool?: Function, id?: string, summary?: string }>, loaded?: Set<string> | string[] | {has: (name: string) => boolean} }} [options]
+ * @returns {{ definitions: any[], deferred: any[], executeTool: Function, executors: Record<string, Function>, errors: Array<{name: string, error: string}>, scenes: Array<{ id: string, summary: string, declared: string[], deferred: string[] }> }}
  */
 export function assembleToolSurface({ parts, loaded } = {}) {
   const partList = Array.isArray(parts) ? parts : [];

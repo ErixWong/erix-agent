@@ -52,6 +52,9 @@ export function createScene({ id, summary, tools } = {}) {
   /** @type {Map<string, (input: any, context: any) => any>} */
   const executors = new Map();
   const seen = new Set();
+  /** 工具名的声明顺序；裸 input 形态（单工具场景）靠它定位唯一工具。 */
+  /** @type {string[]} */
+  const toolNames = [];
 
   for (const tool of tools) {
     if (!tool || typeof tool !== "object" || Array.isArray(tool)) {
@@ -78,6 +81,7 @@ export function createScene({ id, summary, tools } = {}) {
       throw new Error(`场景 ${id} 内工具名重复：${name}`);
     }
     seen.add(name);
+    toolNames.push(name);
     // 逐字保留定义（含键顺序），只剥掉 execute——这是「golden 逐字不变」的根据。
     const { execute, ...definition } = tool;
     definitions.push(definition);
@@ -85,8 +89,13 @@ export function createScene({ id, summary, tools } = {}) {
   }
 
   /**
-   * 唯一分发处。位置形态 `(name, input, context)`（装配器用）；结构化形态 `({ id, name, input, context, signal })`
-   * （runToolLoop / 直连宿主用）：`id`→`context.toolUseId`、顶层 `signal`→`context.signal`（缺省不注入）。
+   * 唯一分发处。三种入口（与迁移前的 recall/recall-ask 逐字对齐，issue #1093 F2 找回裸 input）：
+   *   ① 结构化 `{ id, name, input, context, signal }`（runToolLoop / 直连宿主）：`id`→`context.toolUseId`、
+   *     顶层 `signal`→`context.signal`（缺省不注入）；
+   *   ② 位置形态 `(name, input, context)`（装配器唯一调用的形态，首参是工具名字符串）；
+   *   ③ 裸 input（既有直接传 input 对象的调用方，首参是非结构化对象/标量/undefined/null）：
+   *     场景**只有一个**工具时 ⇒ 无歧义地当成该工具的 `input`（`?? {}` 与 origin/main 口径一致），
+   *     `undefined`/`null` 首参落到 `input = {}`；场景有**多个**工具时不猜目标 ⇒ `TypeError`。
    * @param {any} firstArg
    * @param {any} [positionalInput]
    * @param {any} [positionalContext]
@@ -102,10 +111,20 @@ export function createScene({ id, summary, tools } = {}) {
       context = { ...(firstArg.context ?? {}) };
       if (firstArg.id !== undefined) context.toolUseId = firstArg.id;
       if (firstArg.signal !== undefined) context.signal = firstArg.signal;
-    } else {
+    } else if (typeof firstArg === "string") {
       name = firstArg;
       input = positionalInput;
       context = positionalContext;
+    } else {
+      // ③ 裸 input：只有单工具场景能无歧义归到唯一工具；多工具场景必须给工具名（不猜）。
+      if (toolNames.length !== 1) {
+        throw new TypeError(
+          `场景 ${id} 有 ${toolNames.length} 个工具，裸 input 调用无法确定目标工具：多工具场景必须给工具名`,
+        );
+      }
+      name = toolNames[0];
+      input = firstArg ?? {};
+      context = {};
     }
     const execute = executors.get(name);
     if (execute === undefined) {
