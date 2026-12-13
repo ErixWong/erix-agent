@@ -637,7 +637,8 @@ export async function runRepl(argv, io = {}) {
     skillsDir: options.skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
     builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "scene_tools"],
-    // issue #1097（M3）：一技能一场景 + 按工具数定 direct/deferred（≤3 direct、>3 deferred）。
+    // issue #1097（M3）：一技能一场景；issue #1103：`auto` 按**整份 schema 的 token**（>2,000 ⇒ deferred）
+    // 判 direct/deferred——工具个数不再参与判定。
     perSkillScenes: true,
     exposure: "auto",
   });

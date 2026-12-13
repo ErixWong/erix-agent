@@ -153,10 +153,10 @@ test("CLI fake-provider golden keeps model-visible prompt, stub, and notice stab
   await mkdir(demoSkillDir, { recursive: true });
   await writeFile(join(demoSkillDir, "skill.mjs"), `export function getSkillDefinition() {
   return { schema_version: 1, skill: { id: "demo", entrypoint: "skill.mjs", description: "演示场景" }, tools: [
-    { name: "demo_a", inputSchema: { type: "object" } },
-    { name: "demo_b", inputSchema: { type: "object" } },
-    { name: "demo_c", inputSchema: { type: "object" } },
-    { name: "demo_d", inputSchema: { type: "object" } }
+    { name: "demo_a", exposure: "deferred", inputSchema: { type: "object" } },
+    { name: "demo_b", exposure: "deferred", inputSchema: { type: "object" } },
+    { name: "demo_c", exposure: "deferred", inputSchema: { type: "object" } },
+    { name: "demo_d", exposure: "deferred", inputSchema: { type: "object" } }
   ] };
 }
 export function demo_a() { return "demo_a"; }
@@ -800,12 +800,12 @@ test("runChat rejects a --tools allowlist that filters out every tool", async ()
 
 // ———— issue #261213-02 F1：`--tools` 白名单与懒加载的接线 ————
 
-/** 在 skillsDir 下造一个 4 工具技能（auto 策略下整体 deferred，名字不碰内置）。 */
+/** 在 skillsDir 下造一个 4 工具技能（每工具显式 exposure:"deferred"，名字不碰内置；issue #1103 不再靠 auto 判 deferred）。 */
 async function writeFourToolSkill(skillsDir, id = "big") {
   const skillDir = join(skillsDir, id);
   await mkdir(skillDir, { recursive: true });
   const names = ["big_t1", "big_t2", "big_t3", "big_t4"];
-  const tools = names.map((n) => `{ name: ${JSON.stringify(n)}, inputSchema: { type: "object" } }`).join(", ");
+  const tools = names.map((n) => `{ name: ${JSON.stringify(n)}, exposure: "deferred", inputSchema: { type: "object" } }`).join(", ");
   const execs = names.map((n) => `export function ${n}() { return ${JSON.stringify("ran:" + n)}; }`).join("\n");
   await writeFile(join(skillDir, "skill.mjs"), `export function getSkillDefinition() {
   return { schema_version: 1, skill: { id: ${JSON.stringify(id)}, entrypoint: "skill.mjs", description: "4 工具 deferred 技能" }, tools: [${tools}] };

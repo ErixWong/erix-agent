@@ -496,6 +496,8 @@ A6 当时把 `tools` 退回等裁决、把 `wrapup` 退回待做；两条裁决�
   事实来源重算，于是合并结果等于 records 的完整集）。另外 `exposure` 不表示
   副作用类别：写工具集合与只读放行集合仍按名字判定，不从 exposure 推断。
 
+  **技能包 `exposure: "auto"` 策略（issue #1103）。** `buildSkillTools({ exposure: "auto" })` 逐个技能包决定其工具是否 deferred，判据是**整份 schema 的 token 开销**而非工具个数：它对技能包的工具算 `estimateToolDefinitionTokens(tools)`，只有当该估算超过 `AUTO_DEFER_TOKEN_THRESHOLD`（2,000，`src/skills/loader.js`）时才整包 deferred。这个阈值是「第 3 轮装载」的盈亏平衡点：装载一个 deferred 场景本身要多花 ≈ 6,000 input token（一次往返），所以只有 `T × 3 > 6,000` 即 `T > 2,000` 时才划算。小技能因此在 `"auto"` 下走 **direct**（`todo` ≈ 254 token、`getTime` ≈ 49）；要让小技能懒加载，宿主必须在 manifest 里给工具**显式**声明 `exposure: "deferred"`——`"auto"` 只兜真正很肥的场景。单工具自己的显式 `"direct"` / `"deferred"` 始终覆盖策略。
+
   **场景工厂 `createScene`（issue #1093，M1）。** 每个工具工厂现在都经由一个两层原语构建：
   `createScene({ id, summary, tools })`（`src/tools/scene.js`，`erix-agent/tools` 也转出它），返回
   `{ id, summary, definitions, executeTool }`。每个 `tools[]` 条目是一份完整定义（`name`、`description`、

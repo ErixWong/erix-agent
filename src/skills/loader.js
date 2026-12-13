@@ -24,8 +24,20 @@ import { pathToFileURL } from "node:url";
 
 import { createToolRegistry } from "../tools/registry.js";
 import { createScene } from "../tools/scene.js";
+import { estimateToolDefinitionTokens } from "../tokens.js";
 
 const DEFAULT_ENTRYPOINT = "skill.mjs";
+
+/**
+ * issue #1103：`exposure: "auto"` 的 token 阈值（取代 #1097 的「工具个数 > 3」判据）。
+ *
+ * 懒加载（第 k 轮经 `scene_tools` 装载）省下的是「未装载的那几轮每轮都带的 schema 开销」
+ * `T × (R − k)`，代价是装载本身多出的 `一次往返 ≈ 6,000 input token`（实测 5 轮 / 29,756）。
+ * 划算 ⇔ `T × k > 6,000`。取 `k = 3`（模型通常第 3 轮才轮到用某场景）⇒ `T > 2,000` 才值得 defer。
+ * 因此 `auto` 只对 schema > 2,000 token 的「肥场景」懒加载；小技能（todo 254、getTime 49）
+ * 默认 direct——要给小技能走懒加载必须在 manifest 里**显式**写 `exposure: "deferred"`。
+ */
+export const AUTO_DEFER_TOKEN_THRESHOLD = 2_000;
 
 function isDirectory(directory) {
   try {
@@ -103,9 +115,9 @@ function validateTools(tools) {
       throw new Error(`技能 tools[${index}].description 必须是字符串`);
     }
     // issue #261213-02 F4：`exposure` 若写了就只能是 "direct" / "deferred"。非法值（如 "lazy"）以前不在
-    // 这里拦，会先被 `exposureFieldFor` 的策略覆盖掉（auto 且工具数 >3、或策略 deferred ⇒ 改写成
-    // "deferred"），到不了 `createScene` 的校验 ⇒ 非法值被静默吞掉。与「非法值交给 createScene 抛错」
-    // 的注释也不符——所以在本处直接抛，该技能按既有口径整份跳过并记 error。
+    // 这里拦，会先被 `exposureFieldFor` 的策略覆盖掉（策略 deferred、或 auto 且 schema > 阈值 ⇒ 改写成
+    // "deferred"，issue #1103 起判据是 token 而非工具个数），到不了 `createScene` 的校验 ⇒ 非法值被静默
+    // 吞掉。与「非法值交给 createScene 抛错」的注释也不符——所以在本处直接抛，该技能按既有口径整份跳过。
     if (tool.exposure !== undefined && tool.exposure !== "direct" && tool.exposure !== "deferred") {
       throw new Error(
         `技能 tools[${index}].exposure 只认 "direct" / "deferred"，收到 ${JSON.stringify(tool.exposure)}`,
@@ -308,20 +320,22 @@ export function warnBuiltinToolConflicts(errors, { warn = (msg) => console.error
  * 决定单个工具进场景时要写的 `exposure` 字段值（issue #1097）。
  * 返回 `"deferred"` / `"direct"` ⇒ 写该字面量；返回 `undefined` ⇒ **不加** `exposure` 键（即 direct）。
  * 优先级：技能 manifest 里该工具**显式写了合法 `exposure`** 时直接沿用（覆盖策略）；
- * 否则按 `exposure` 策略：`"deferred"` ⇒ deferred；`"auto"` ⇒ 该技能工具数 > 3 用 deferred、
- * ≤ 3 用 direct（不加键）；其余（含缺省 `"direct"`）⇒ 不加键。缺省不加键 ⇒ 缺省路径的 definitions 与
+ * 否则按 `exposure` 策略：`"deferred"` ⇒ deferred；`"auto"` ⇒ 该技能整份 schema 的 token 估算
+ * `estimateToolDefinitionTokens(tools)` **> {@link AUTO_DEFER_TOKEN_THRESHOLD}（2,000）** 用 deferred、
+ * ≤ 阈值用 direct（不加键，issue #1103 把 #1097 的「工具个数 > 3」换成按成本的 token 判据）；
+ * 其余（含缺省 `"direct"`）⇒ 不加键。缺省不加键 ⇒ 缺省路径的 definitions 与
  * 今天逐字一致（今天没有任何技能工具带 exposure 键）。
  * @param {{ exposure?: unknown }} tool 技能 manifest 里的原始工具条目
  * @param {"direct" | "deferred" | "auto"} policy buildSkillTools 的 exposure 策略
- * @param {number} toolCount 该技能的工具数（`auto` 判据）
+ * @param {number} defTokens 该技能整份工具 schema 的 token 估算（`auto` 判据，issue #1103）
  * @returns {"direct" | "deferred" | undefined}
  */
-function exposureFieldFor(tool, policy, toolCount) {
+function exposureFieldFor(tool, policy, defTokens) {
   // manifest 显式覆盖优先：只认合法值（非法值已在 validateTools 里拒绝、该技能整份跳过），
   // 因此这里只需判两个合法字面量；不合法的情况不会走到这里。
   if (tool.exposure === "direct" || tool.exposure === "deferred") return tool.exposure;
   if (policy === "deferred") return "deferred";
-  if (policy === "auto") return toolCount > 3 ? "deferred" : undefined;
+  if (policy === "auto") return defTokens > AUTO_DEFER_TOKEN_THRESHOLD ? "deferred" : undefined;
   return undefined;
 }
 
@@ -331,7 +345,7 @@ function exposureFieldFor(tool, policy, toolCount) {
  *     （`exposure` 缺省 `"direct"` ⇒ 不加 exposure 键）。既有消费者与契约测试据此不变。
  *   · `perSkillScenes: true`：一技能一场景 —— `{ scenes, conflicts, errors }`，每个技能一个
  *     `createScene({ id: 技能 id, summary: 技能 description（缺则回落 id）, tools })`；工具是否 deferred
- *     由 `exposure` 策略按工具数决定（`"auto"` = ≤3 direct、>3 deferred），单工具可在 manifest 显式覆盖。
+ *     由 `exposure` 策略决定（`"auto"` = 整份 schema token > 2,000 ⇒ deferred，否则 direct），单工具可在 manifest 显式覆盖。
  * @param {{
  *   home?: string, cwd?: string, skillsDir?: string, bundledDir?: string,
  *   excludeSkillIds?: string[] | Set<string>, builtinNames?: string[] | Set<string>,
@@ -415,7 +429,9 @@ export async function buildSkillTools({
   // registry（保住输入校验，与今天逐字一致的口径），exposure 按策略决定（详见 exposureFieldFor）。
   /** @param {{ tools: any[], module: any }} skillEntry */
   function bindSkillTools(skillEntry) {
-    const toolCount = skillEntry.tools.length;
+    // issue #1103：`auto` 判据是整份 schema 的 token 估算，不是工具个数——一个技能算一次。
+    // **只在 auto 时算**：显式 direct/deferred 用不到这个数，没必要为它投影+序列化整份 schema。
+    const defTokens = exposure === "auto" ? estimateToolDefinitionTokens(skillEntry.tools) : 0;
     /** @type {Record<string, (input: any, context: any) => any>} */
     const executors = {};
     for (const tool of skillEntry.tools) {
@@ -424,7 +440,7 @@ export async function buildSkillTools({
     const registry = createToolRegistry({ executors, schemas: skillEntry.tools });
     return skillEntry.tools.map((tool) => {
       const execute = (input, context) => registry.executeTool(tool.name, input, context);
-      const field = exposureFieldFor(tool, exposure, toolCount);
+      const field = exposureFieldFor(tool, exposure, defTokens);
       // 用字面量写 deferred / direct 两条路径（`grep 'exposure: "deferred"'` 能命中的真实声明点）；
       // 缺省 direct（auto 小技能）时 field === undefined ⇒ 不加键，与今天逐字一致。
       if (field === "deferred") return { ...tool, exposure: "deferred", execute };
