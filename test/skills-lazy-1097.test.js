@@ -13,7 +13,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { buildSkillTools } from "../src/skills/loader.js";
-import { createToolSearchTool } from "../src/tools/tool-search.js";
+import { createSceneToolsTool } from "../src/tools/scene-tools.js";
 import { createSceneStore } from "../src/tools/scene-store.js";
 import { assembleToolSurface } from "../src/tools/surface.js";
 import { makeTmp } from "./helpers/tmp.js";
@@ -163,9 +163,9 @@ test("#1097-M1 manifest 单工具显式 exposure 覆盖策略", async () => {
   });
 });
 
-test("#1097-M2 createToolSearchTool 直接返回可 register 的场景（且仍可当匿名 part 装配）", () => {
-  const toolSearch = createToolSearchTool({
-    getDeferred: () => [],
+test("#1097-M2 createSceneToolsTool 直接返回可 register 的场景（且仍可当匿名 part 装配）", () => {
+  const toolSearch = createSceneToolsTool({
+    getDeferredByScene: () => new Map(),
     getLoaded: () => new Set(),
     load: () => {},
   });
@@ -175,36 +175,36 @@ test("#1097-M2 createToolSearchTool 直接返回可 register 的场景（且仍�
   assert.equal(typeof toolSearch.summary, "string");
   assert.ok(toolSearch.summary.length > 0, "summary 非空");
   assert.ok(Array.isArray(toolSearch.definitions) && toolSearch.definitions.length === 1);
-  assert.equal(toolSearch.definitions[0].name, "tool_search");
+  assert.equal(toolSearch.definitions[0].name, "scene_tools");
   assert.equal(typeof toolSearch.executeTool, "function");
 
   // 2) 直接 register 进 store 不抛（无需适配器）。
   const store = createSceneStore();
   store.register(toolSearch);
-  assert.equal(store.get("tool_search").id, "tool_search");
+  assert.equal(store.get("scene_tools").id, "scene_tools");
 
   // 3) assembleToolSurface 当匿名 part 拼它照旧能装配（向后兼容）。
   const assembled = assembleToolSurface({ parts: [toolSearch], loaded: [] });
-  assert.ok(assembled.definitions.some((/** @type {any} */ d) => d.name === "tool_search"));
+  assert.ok(assembled.definitions.some((/** @type {any} */ d) => d.name === "scene_tools"));
 });
 
-test("#1097-M2 缺省 assembleCliScenes 不挂 tool_search；enableToolSearch 才挂（且进 executors 快照）", async () => {
-  // 缺省形状不含 tool_search（1095 的 J1/J2/J4 依赖）；开启后 tool_search 进 tools() 与 executors。
+test("#1097-M2 缺省 assembleCliScenes 不挂 scene_tools；enableSceneTools 才挂（且进 executors 快照）", async () => {
+  // 缺省形状不含 scene_tools（1095 的 J1/J2/J4 依赖）；开启后 scene_tools 进 tools() 与 executors。
   const { createCliTools, assembleCliScenes } = await import("../bin/tools.js");
   const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
 
   const def = assembleCliScenes({ cliTools });
-  assert.equal(def.surface.tools().some((/** @type {any} */ t) => t.name === "tool_search"), false,
-    "缺省不挂 tool_search");
+  assert.equal(def.surface.tools().some((/** @type {any} */ t) => t.name === "scene_tools"), false,
+    "缺省不挂 scene_tools");
 
-  const on = assembleCliScenes({ cliTools, enableToolSearch: true });
-  assert.ok(on.surface.tools().some((/** @type {any} */ t) => t.name === "tool_search"),
-    "开启后 tools() 含 tool_search");
-  assert.ok(Object.hasOwn(on.surface.executors, "tool_search"),
-    "tool_search 进了 executors 快照（createCliExecuteTool 据此判未知工具）");
-  assert.equal(on.selected.includes("tool_search"), true);
-  // 首轮无 deferred ⇒ tool_search 搜索返回空（不抛）。
-  const res = await on.surface.executeTool("tool_search", { query: "todo" });
+  const on = assembleCliScenes({ cliTools, enableSceneTools: true });
+  assert.ok(on.surface.tools().some((/** @type {any} */ t) => t.name === "scene_tools"),
+    "开启后 tools() 含 scene_tools");
+  assert.ok(Object.hasOwn(on.surface.executors, "scene_tools"),
+    "scene_tools 进了 executors 快照（createCliExecuteTool 据此判未知工具）");
+  assert.equal(on.selected.includes("scene_tools"), true);
+  // 首轮无 deferred ⇒ “todo” 不在 deferredByScene 里 ⇒ scene_tools 报未知 id（不抛）。
+  const res = await on.surface.executeTool("scene_tools", { scene: "todo" });
   assert.equal(typeof res.content, "string");
 });
 

@@ -2130,7 +2130,7 @@ export async function runToolLoop(options) {
   // `previousDeclaredToolNames` 与启动结果同源，不基于两次可能不一致的解析）。前提见契约：resolver 纯且幂等。
   let toolSurfaceResolvedRound = 1;
   // issue #1091（M4）：**装载事实的账**。引擎只看得见「本轮声明集与上一轮的差」，不知道哪条是场景
-  // 自带的 direct、哪条是 `tool_search` 装载来的——所以记账口径是「进入声明集的增量」：
+  // 自带的 direct、哪条是 `scene_tools` 装载来的——所以记账口径是「进入声明集的增量」：
   //   · 逐轮增量（`added`/`removed`）写进**轮记录**（`record.toolSurface`）：这是事实来源，压缩之后仍在；
   //   · 累计集合写进 **run-state 快照**（`deterministic.loadedTools`）：直读用，不是事实来源。
   // 首轮**不记账**：那一批是场景自己声明的 direct 集（宿主每轮都会重新装配它们）。
@@ -6652,7 +6652,7 @@ export async function runToolLoop(options) {
       ...(response?.sentRequestParams === undefined
         ? {}
         : { sentRequestParams: response.sentRequestParams }),
-      // issue #1091（M4，纯加法）：**本轮声明集变了什么**（`added` = 进入声明集的工具名，含 `tool_search`
+      // issue #1091（M4，纯加法）：**本轮声明集变了什么**（`added` = 进入声明集的工具名，含 `scene_tools`
       // 装载的 deferred 工具；`removed` = 这轮不再声明的）。只在真的变了时出现（没变 ⇒ 整个键缺席，
       // 没有 deferred 工具的 run 的轮记录逐字不变）。轮号就是 `record.round`，不另存。
       // 这是「装载状态可重建」的**事实来源**：折叠只删正文与折叠通道里的行，轮记录里的这个键跟着

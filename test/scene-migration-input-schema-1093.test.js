@@ -11,7 +11,7 @@ import { createBuiltinRecallTools } from "../src/tools/recall.js";
 import { createRecallAskTool } from "../src/tools/recall-ask.js";
 import { createBuiltinNotesTools } from "../src/tools/notes.js";
 import { createFileTools } from "../src/tools/file-tools.js";
-import { createToolSearchTool } from "../src/tools/tool-search.js";
+import { createSceneToolsTool } from "../src/tools/scene-tools.js";
 import { createDelegateTool } from "../src/tools/delegation/tool.js";
 import { makeTmp } from "./helpers/tmp.js";
 
@@ -48,9 +48,9 @@ test("F7 迁移：createFileTools 的 inputSchema 逐字等于迁移前", async 
   assert.deepEqual(schemasByName(definitions), BEFORE.file_tools);
 });
 
-test("F7 迁移：createToolSearchTool 的 inputSchema 逐字等于迁移前", () => {
-  const { definitions } = createToolSearchTool({});
-  assert.deepEqual(schemasByName(definitions), BEFORE.tool_search);
+test("F7 契约：createSceneToolsTool 的 inputSchema 逐字等于当前基线", () => {
+  const { definitions } = createSceneToolsTool({});
+  assert.deepEqual(schemasByName(definitions), BEFORE.scene_tools);
 });
 
 test("F7 迁移：createDelegateTool 的 inputSchema 逐字等于迁移前", async () => {

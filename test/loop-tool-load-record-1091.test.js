@@ -19,7 +19,7 @@ import { createFakeProvider } from "./helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { assembleToolSurface } from "../src/tools/surface.js";
-import { createToolSearchTool, TOOL_SEARCH_DEFINITION } from "../src/tools/tool-search.js";
+import { createSceneToolsTool, SCENE_TOOLS_DEFINITION } from "../src/tools/scene-tools.js";
 import {
   createToolLoadState,
   rebuildLoadedToolNames,
@@ -53,8 +53,8 @@ function createHost({ providerScript, runId }) {
   const scene = createScenePart();
   const state = createToolLoadState();
   const deferredAll = scene.definitions.filter((tool) => tool.exposure === "deferred");
-  const search = createToolSearchTool({
-    getDeferred: () => deferredAll,
+  const search = createSceneToolsTool({
+    getDeferredByScene: () => new Map([["demo", deferredAll]]),
     getLoaded: () => state.loaded,
     load: (/** @type {string[]} */ names) => state.load(names),
   });
@@ -79,7 +79,7 @@ function createHost({ providerScript, runId }) {
 }
 
 const SCRIPT = [
-  toolTurn("c1", TOOL_SEARCH_DEFINITION.name, { query: "sql database" }),
+  toolTurn("c1", SCENE_TOOLS_DEFINITION.name, { scene: "demo" }),
   toolTurn("c2", "db_query", { sql: "select 1" }),
   toolTurn("c3", "work", { step: "一" }),
   endTurn("终稿"),
@@ -94,7 +94,7 @@ test("#1091-M4 装载那一轮的轮记录带 toolSurface.added；压缩过之�
   assert.equal(result.termination?.reason, "end_turn", "四轮脚本必须正常收尾");
   const records = await host.store.load(runId);
 
-  // T1：装载事实（增量 + 轮号）。tool_search 在第 1 轮执行 ⇒ db_query 从第 2 轮起进声明集。
+  // T1：装载事实（增量 + 轮号）。scene_tools 在第 1 轮执行 ⇒ db_query 从第 2 轮起进声明集。
   const loadRecord = records.find((record) => record?.[TOOL_SURFACE_RECORD_FIELD]?.added?.includes("db_query"));
   assert.ok(loadRecord, `必须有一条轮记录把 db_query 记成 added，实际：${JSON.stringify(records.map((r) => r?.toolSurface))}`);
   assert.equal(loadRecord.round, 2, "轮号就是 record.round：装载发生在第 2 轮的声明集里");

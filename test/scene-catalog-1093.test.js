@@ -49,9 +49,9 @@ test("超预算 ⇒ 长度 ≤ maxChars 且尾部有被裁场景的计数", () =
   const maxChars = 400;
   const out = renderSceneCatalog(scenes, { maxChars });
   assert.ok(out.length <= maxChars, `长度 ${out.length} 必须 ≤ ${maxChars}`);
-  const m = out.match(/\(\+(\d+) more scene\(s\); narrow with tool_search\)$/u);
+  const m = out.match(/\(\+(\d+) more scene\(s\); narrow with scene_tools\)$/u);
   assert.ok(m, `尾部必须带裁剪计数，实际结尾：${out.slice(-60)}`);
-  assert.ok(out.endsWith("more scene(s); narrow with tool_search)"));
+  assert.ok(out.endsWith("more scene(s); narrow with scene_tools)"));
   const omitted = Number(m[1]);
   assert.ok(omitted > 0 && omitted < 200);
   // 已列出的行数 + 被裁掉的场景数 = 总数。
