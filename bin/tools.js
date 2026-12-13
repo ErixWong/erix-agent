@@ -1389,16 +1389,31 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   // 优先于单个 `skillTools`；两者走同一 register 通道，selected 含每个技能 id ⇒ store 层无来源特判。
   // 技能场景 id 来自技能目录名 / `skill.id`（只要求非空），撞上 `cli` / `notes` / `mcp` /
   // `scene_tools` 或另一个技能是**宿主的配置错**——不静默跳过（跳过会让 `/skills` 与真实工具面
-  // 对不上，且带着残缺的技能面继续跑），直接让 `store.register` 抛 `TypeError` 点名那个 id。
+  // 对不上，且带着残缺的技能面继续跑），直接抛 `TypeError` 点名那个 id。
   // 与 `createFileTools`（已删选项）、`createScene`（坏形状）、`register`（同 id）同一口径：构造期 fail-loud。
-  if (Array.isArray(skillScenes)) {
-    for (const scene of skillScenes) {
-      store.register(scene);
-      selected.push(scene.id);
+  //
+  // 内建固定 id 要**先查**：`mcp` / `scene_tools` / `notes` 在本函数里是**技能之后**才注册的，
+  // 光靠 `store.register` 抛错会报到那个内建 id 上（`场景 id 重复：mcp`），让人去找 mcp 的配置
+  // 而不是自己那个叫 `mcp` 的技能目录。所以这里先撞一次，消息点名技能。
+  /** @type {Set<string>} */
+  const reservedSceneIds = new Set(["cli"]);
+  if (notesAssembler !== undefined && notesAssembler !== null) reservedSceneIds.add(notesAssembler.id);
+  if (mcpProxy && mcpProxy.enabled) reservedSceneIds.add("mcp");
+  if (enableSceneTools) reservedSceneIds.add("scene_tools");
+  /** @param {any} scene */
+  const registerSkillScene = (scene) => {
+    if (reservedSceneIds.has(scene.id)) {
+      throw new TypeError(
+        `技能场景 id 与内置场景冲突：${scene.id}（改掉那个技能目录名或 skill.id，内置 id 保留）`,
+      );
     }
+    store.register(scene);
+    selected.push(scene.id);
+  };
+  if (Array.isArray(skillScenes)) {
+    for (const scene of skillScenes) registerSkillScene(scene);
   } else if (skillTools !== undefined && skillTools !== null) {
-    store.register(skillTools);
-    selected.push(skillTools.id);
+    registerSkillScene(skillTools);
   }
   if (notesAssembler !== undefined && notesAssembler !== null) {
     store.register(notesAssembler);

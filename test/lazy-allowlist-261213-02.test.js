@@ -99,7 +99,7 @@ test("#261213-02 F2：技能场景 id=cli ⇒ 抛 TypeError 且消息点名 cli�
   });
   assert.throws(
     () => assembleCliScenes({ cliTools, skillScenes: [clash] }),
-    (error) => error instanceof TypeError && /场景 id 重复：cli/u.test(error.message),
+    (error) => error instanceof TypeError && /内置场景冲突：cli/u.test(error.message),
     "冲突必须抛，且消息点名冲突的 id",
   );
 });
@@ -110,13 +110,13 @@ test("#261213-02 F2：技能抢了后续固定 id（mcp / scene_tools）同样�
   const grabMcp = createScene({ id: "mcp", summary: "抢 mcp", tools: [{ name: "g1", inputSchema: { type: "object" }, execute: () => "g" }] });
   assert.throws(
     () => assembleCliScenes({ cliTools, skillScenes: [grabMcp], mcpProxy }),
-    (error) => error instanceof TypeError && /场景 id 重复：mcp/u.test(error.message),
+    (error) => error instanceof TypeError && /内置场景冲突：mcp/u.test(error.message),
     "抢 mcp 的 id 必须抛，且点名 mcp",
   );
   const grabTs = createScene({ id: "scene_tools", summary: "抢 scene_tools", tools: [{ name: "g2", inputSchema: { type: "object" }, execute: () => "g" }] });
   assert.throws(
     () => assembleCliScenes({ cliTools, skillScenes: [grabTs], enableSceneTools: true }),
-    (error) => error instanceof TypeError && /场景 id 重复：scene_tools/u.test(error.message),
+    (error) => error instanceof TypeError && /内置场景冲突：scene_tools/u.test(error.message),
     "抢 scene_tools 的 id 必须抛，且点名 scene_tools",
   );
 });
