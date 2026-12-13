@@ -257,6 +257,7 @@ const OPTION_WHITELIST = [
   // `test/loop-run-slice-498s3a14.test.js`.
   "todoStateProvider",
   "semanticStateProvider",
+  "systemCatalog",
   "modelConfig",
   // #498 S3 (`metadata` slice, segment A8): `modelMetadata` / `expert` / `requestId` / `toolContext`
   // left the allowlist — their canonical home is `config.metadata.*`. The copy tracks the source list

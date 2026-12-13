@@ -232,6 +232,9 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
   // `test/loop-run-slice-498s3a14.test.js`.
   "todoStateProvider",
   "semanticStateProvider",
+  // issue #1093（M4）：每轮重算的 system 追加段（目录段）。函数形态⇒不能进 data-only 的 config，
+  // 与 `todoStateProvider` / `semanticStateProvider` 同站（永久顶层）。
+  "systemCatalog",
   "modelConfig",
   // #498 S3 (`metadata` slice, segment A8): `modelMetadata` / `expert` / `requestId` / `toolContext`
   // used to sit here. Their canonical home is `config.metadata.*`

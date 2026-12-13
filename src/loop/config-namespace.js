@@ -433,6 +433,8 @@ export const TOP_LEVEL_SURFACE_OPTION_NAMES = Object.freeze([
   // `config.folding.context.session` (the fold-context shell's reserved key) — the same-value
   // argument above is about the container and says nothing about the payload.
   "session",
+  // issue #1093（M4）：每轮重算的 system 追加段（目录段）——函数形态、无嵌套家，第三站。
+  "systemCatalog",
 ]);
 
 /** 配置面的分组名（顺序即报错文案里的枚举顺序）。 */
