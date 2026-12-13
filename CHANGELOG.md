@@ -3,6 +3,78 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+### Breaking
+- **The deferred-loading tool is now `scene_tools`, keyed by scene id (issue #1099).** It used to be
+  `tool_search`, which ranked tool metadata by keyword — on a real run the model asked for
+  `standard deviation` in English, the description said `总体标准差` in Chinese, and **one of five tools
+  matched**: the run paid an extra round to re-search in Chinese. `createToolSearchTool`,
+  `TOOL_SEARCH_DEFINITION` and `searchDeferred` are gone; `createSceneToolsTool` and
+  `SCENE_TOOLS_DEFINITION` replace them, `scene_tools({ scene })` loads a whole scene by id, and a
+  miss lists the loadable ids instead of returning an empty list. Measured on the same task: 4 load
+  calls → 1, 7 rounds → 4, 47k → 23k input tokens.
+- **`exposure: "auto"` is judged by schema tokens, not by tool count (issue #1103).** The threshold is
+  `estimateToolDefinitionTokens(tools) > 2,000` (was "more than 3 tools"). One round costs ≈6,000
+  input tokens, so deferring a scene only pays when it is big or never used: `todo` (4 tools, 254
+  tokens) is now declared directly instead of costing an extra round to save 254. **A small skill that
+  wants lazy loading must say `exposure: "deferred"` in its manifest** — that path is unchanged.
+- **A skill whose scene id collides with a built-in scene now fails the run's assembly (issue #1105).**
+  It used to skip that skill and warn; the REPL's `/skills` then listed tools that were not registered,
+  and the process kept running with a silently incomplete surface. The error names the offending id.
+- **包根与 `erix-agent/tools` 的 `tool_search` 改名 `scene_tools`，按场景 id 装载（issue #1099）。** 旧实现按关键词
+  给工具元数据打分；真机上模型用英文查 `standard deviation`，描述是中文「总体标准差」，**五个工具只命中一个**，
+  白跑一轮改用中文重搜。`createToolSearchTool` / `TOOL_SEARCH_DEFINITION` / `searchDeferred` 已删除，
+  `createSceneToolsTool` / `SCENE_TOOLS_DEFINITION` 取代它们；`scene_tools({ scene })` 按 id 展开整个场景，
+  未命中时列出可装载的 id。同一个任务实测：装载调用 4 → 1、轮数 7 → 4、input 47k → 23k。
+- **`exposure: "auto"` 改按 schema token 判定，不再看工具个数（issue #1103）。** 阈值
+  `estimateToolDefinitionTokens(tools) > 2,000`（原来是「超过 3 个工具」）。一次往返 ≈6,000 input token，
+  所以只有「场景很大」或「根本不用」才值得 defer：`todo`（4 个工具、254 token）现在直接声明，不再为省 254
+  多付一轮。**小技能要走懒加载，必须在 manifest 里显式写 `exposure: "deferred"`**——这条路径没变。
+- **技能场景 id 撞上内置场景，现在会让装配失败（issue #1105）。** 原来会跳过该技能并告警；REPL 的 `/skills`
+  随后会列出根本没注册的工具，进程带着一份残缺的工具面继续跑。现在抛错并点名那个 id。
+
+### Added
+- **Scenes: one universal factory, one store, one surface (issues #1091, #1093, #1095).** `createScene({
+  id, summary, tools })` is the only name-dispatch point; `createSceneStore()` holds what a host has
+  registered (`register` / `list` / `get` / `resolve`, no load state, no persistence);
+  `createSceneSurface({ store, selected, loadState })` is the fixed composition of the two. A scene's
+  tools may be `exposure: "direct"` (declared now) or `"deferred"` (indexed, declared only after the
+  model asks). `assembleToolSurface` now also returns `scenes` (per-scene `declared` / `deferred`) and
+  `deferred`; `createSceneSurface` exposes `deferredByScene()`.
+- **A catalog section and a per-round tool surface (issues #1091, #1093).** `renderSceneCatalog(scenes)`
+  renders "these scenes still have undeclared tools" (4,096-character budget, whole lines dropped, never
+  a partial line); `runToolLoop({ systemCatalog })` appends it **after** the fixed system prompt and
+  recomputes it every round. `tools` may now be a **function** (`() => ToolSchema[]`), and
+  `toolDefinitionTokens` / the derived budget / the window hard limit are recomputed per round — before
+  this, a tool set that changed mid-run was measured once at start.
+- **`buildSkillTools({ perSkillScenes, exposure })` (issue #1097).** With `perSkillScenes: true` it
+  returns `{ scenes, errors }` — one scene per skill (`id` = the skill id), so a host can hand an agent
+  two skills instead of all of them. Not passing the option keeps the single `skills` scene, byte for byte.
+- **场景化：一个通用工厂、一个 store、一个面（issue #1091、#1093、#1095）。** `createScene({ id, summary,
+  tools })` 是全库唯一的按名分发处；`createSceneStore()` 持有宿主登记了什么（`register` / `list` / `get` /
+  `resolve`，不持装载状态、不持久化）；`createSceneSurface({ store, selected, loadState })` 是两者的固定组合。
+  场景里的工具可以是 `exposure: "direct"`（立即声明）或 `"deferred"`（只进索引，模型要了才声明）。
+  `assembleToolSurface` 现在同时产出 `scenes`（每场景的 `declared` / `deferred`）与 `deferred`；
+  `createSceneSurface` 暴露 `deferredByScene()`。
+- **目录段与每轮重算的工具面（issue #1091、#1093）。** `renderSceneCatalog(scenes)` 渲染「这些场景还有未声明的
+  工具」（4,096 字符预算，按整行裁，绝不半行）；`runToolLoop({ systemCatalog })` 把它追加在固定 system 之后并
+  **每轮重算**。`tools` 现在可以是**函数**（`() => ToolSchema[]`），`toolDefinitionTokens` / 派生预算 / 窗口硬上限
+  都改成每轮重算——在此之前，中途变过的工具面只在启动时量过一次。
+- **`buildSkillTools({ perSkillScenes, exposure })`（issue #1097）。** 传 `perSkillScenes: true` 时返回
+  `{ scenes, errors }`——一技能一场景（`id` = 技能 id），宿主因此可以只给 agent 两个技能而不是全部。不传则保持
+  单个 `skills` 场景，逐字不变。
+
+### Fixed
+- **`note_take`'s `artifactRef` had no declared type (issue #1101).** It was `{}`, so a model had to
+  invent the shape — the same failure the `scene_tools` schema hit on a real run. It is now
+  `anyOf: [object, string]` with a description, matching what the writer already accepted.
+- **A loaded deferred tool survives compaction (issue #1091).** Each load writes a per-round increment
+  into the round record and a set snapshot into the run state, so the tool surface after a fold is
+  rebuilt from the ledger rather than from memory.
+- **`note_take` 的 `artifactRef` 没声明类型（issue #1101）。** 原来是 `{}`，模型只能自己发明形状——与
+  `scene_tools` 在真机上踩的是同一类坑。现在是 `anyOf: [object, string]` 带描述，与写入侧一直接受的值对齐。
+- **已装载的 deferred 工具能跨压缩存活（issue #1091）。** 每次装载写一条逐轮增量进轮记录、一份集合快照进
+  run state，于是折叠之后工具面是从账本重建的，不是从内存里猜的。
+
 ## [0.37.0] - 2026-12-11
 
 ### Added
