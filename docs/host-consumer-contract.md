@@ -6455,7 +6455,7 @@ keeping `subagent` opt-in made the better path (7/10 vs 3/10 on semantic recall)
   taken as the answer.
 - **Only what was actually shown (line/span level, not round level — #1052 review ③):** every fragment
   handed back is tagged with `round_no` / `row_key` / `msg_seq` / `charRange`, and the engine records the
-  **shown spans** per line: a `grep` covers only its **hit span** (the ±40-character `excerpt` is context,
+  **shown spans** per line: a `grep` covers only its **hit span** (the ±80-character `excerpt` is context,
   not reading), a `slice` covers the **whole rendered line** `[0, body length]` (whatever the `sliceTokens`
   clamp cut away does not count). A ref whose `(round, row_key, msg_seq)` was never shown, or whose
   `charRange` does not sit **entirely inside one shown span**, is rejected with
