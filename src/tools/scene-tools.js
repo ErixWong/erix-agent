@@ -65,6 +65,8 @@ export const SCENE_TOOLS_DEFINITION = Object.freeze({
       scene: {
         description: "A scene id (string), or an array of scene ids, to load in full — e.g. \"stats\" or "
           + "[\"stats\", \"strings\"]. The loadable ids are listed in the scene catalog in the system prompt.",
+        // 真机实测（#1099 收尾）：没有 `type` 时模型会把数组序列化成字符串再传。
+        anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
       },
     },
     required: ["scene"],
@@ -77,7 +79,21 @@ export const SCENE_TOOLS_DEFINITION = Object.freeze({
  * @returns {string[]}
  */
 function normalizeIds(scene) {
-  const raw = Array.isArray(scene) ? scene : (typeof scene === "string" ? [scene] : []);
+  // 真机实测（#1099 收尾）：模型会把数组**序列化成字符串**再传（`'["stats", "strings"]'`），
+  // 于是它被当成一个不存在的场景 id，白烧两轮。这里容错一次：字符串看起来是 JSON 数组就解析。
+  let source = scene;
+  if (typeof source === "string") {
+    const trimmed = source.trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) source = parsed;
+      } catch {
+        // 不是合法 JSON：按原来的字符串处理（当作一个 id），由未知 id 分支报错。
+      }
+    }
+  }
+  const raw = Array.isArray(source) ? source : (typeof source === "string" ? [source] : []);
   /** @type {string[]} */
   const ids = [];
   const seen = new Set();

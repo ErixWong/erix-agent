@@ -148,3 +148,22 @@ test("没给可解析 scene：明确说要 scene 并列可用 id（不静默）"
   assert.match(res.content, /needs a `scene`/u);
   assert.match(res.content, /Loadable scene ids: stats/u);
 });
+
+// ── 真机收尾补测：模型把数组序列化成字符串 ────────────────────────────────────────────
+test("#1099 真机补测：schema 给了 type；字符串形态的 JSON 数组被容错解析", async () => {
+  const schema = SCENE_TOOLS_DEFINITION.inputSchema.properties.scene;
+  assert.ok(Array.isArray(schema.anyOf) && schema.anyOf.length === 2,
+    "scene 必须有明确的类型（string | string[]），否则模型会把数组序列化成字符串");
+  assert.deepEqual(schema.anyOf.map((/** @type {any} */ s) => s.type).sort(), ["array", "string"]);
+
+  const byScene = new Map([
+    ["stats", [def("stats_mean"), def("stats_stddev")]],
+    ["strings", [def("text_slugify")]],
+  ]);
+  const { tool, loaded } = host(byScene);
+  // 模型真的这样发过：'["stats", "strings"]'
+  const result = await tool.executeTool("scene_tools", { scene: '["stats", "strings"]' }, {});
+  assert.deepEqual([...loaded].sort(), ["stats_mean", "stats_stddev", "text_slugify"].sort(),
+    "序列化成字符串的数组必须被解析并按场景装载");
+  assert.deepEqual(result.details.unknown, []);
+});
