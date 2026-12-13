@@ -589,7 +589,7 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   **Shape (issue #1091, M1): an array, or a thunk `() => ToolSchema[]`.** `tools: [{ name, description,
   inputSchema, replay? }]` is the array form; `tools: () => [...]` is the function form, resolved **once
   per round, before that round's compaction decision and its request** — so a host may swap the declared
-  set mid-run (the deferred-tool flow: `tool_search` loads a tool during round N, and round N+1 is the
+  set mid-run (the deferred-tool flow: `scene_tools` loads a tool during round N, and round N+1 is the
   first request that carries it; several `tool_use` blocks inside one round still face the same
   declaration, which is a structural limit of the request shape, not a gap). Whatever set a round
   resolves is what that round's numbers are derived from: the tool-definition token estimate, the derived
@@ -610,9 +610,19 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   always covers **the whole catalog**, so a deferred tool the model happens to name still executes instead
   of coming back as an unknown tool. Loading state belongs to the host: `createToolLoadState()` hands out
   `{ loaded, load, isLoaded, names, rebuildFromRecords, rebuildFromRunState }`, and
-  `createToolSearchTool({ getDeferred, getLoaded, load })` is an opt-in `tool_search` part that marks what
-  it matches as loaded (term matching with name hits ranked first, `limit` default 8 / cap 20; when nothing
-  matches it says so and lists the searchable scene ids instead of returning silence). Persistence has two
+  `createSceneToolsTool({ getDeferredByScene, getLoaded, load })` (issue #1099) is an opt-in `scene_tools` part
+  that **expands a whole scene by id** — the scene catalog in the system prompt already carries every scene's
+  id + summary, so the id is the handle and the summary is the index (no term matching, no scoring, no recall).
+  Its five semantics: (1) **expand the entire scene**, not a subset; (2) an **unknown id is an explicit error**
+  that lists the loadable scene ids instead of returning silence; (3) a **per-load cap of 40 tools** — a single
+  scene larger than 40 is refused with “场景太大，请拆细”; (4) **idempotent** — already-loaded tools are not
+  counted twice and are reported under `already` in `details`; (5) **load and display are separate** — the
+  returned listing is capped at 8000 chars but the **load is always complete**, and when truncated it states
+  “已装载全部 N 个，这里只列出前 M 个”. It reads the grouping from
+  `createSceneSurface({ store, selected, loadState }).deferredByScene()`, which returns `Map<sceneId, definition[]>`
+  for every scene that has deferred tools (value = that scene's full deferred definitions), so `scene_tools`
+  can tell a fully-loaded scene (`already`) from a genuinely unknown id. Hiding fully-loaded scenes from the
+  catalog is a separate concern (the catalog recomputes per round); `deferredByScene` and the catalog are independent.. Persistence has two
   layers with different authority: the round record's `toolSurface` delta (`{ declared, added, removed }`,
   written **only when the declared set actually changed**) is the **fact source** —
   `rebuildLoadedToolNames(records)` reads it and it survives compaction — while `deterministic.loadedTools`
@@ -665,12 +675,12 @@ rulings have landed. The keys are pinned in `test/loop-input-keys-slice-498s3a6.
   already declared and is not listed), one line each — `- <id> — <summary>（N 个未声明工具）` where `N` is
   `scene.deferred.length`; an over-long summary is truncated in place. Total length is capped at `maxChars`
   (default **4096**); when it would exceed the cap the block is trimmed **whole-line** and ends with
-  `… (+N more scene(s); narrow with tool_search)`. With nothing to list it returns `undefined` (no empty
+  `… (+N more scene(s); narrow with scene_tools)`. With nothing to list it returns `undefined` (no empty
   section is injected). Injecting it is the host's call: pass `systemCatalog: () => string | undefined` to
   `runToolLoop` — a **top-level option** like `tools` (it is a function, so it cannot live in the data-only
   `config`). The engine calls it **once per round, alongside the tool-surface refresh**, and appends its text
   **after the fixed `config.input.system`** and before the wrap-up instruction, so the fixed prefix stays
-  byte-stable and the catalog is the only thing that moves between rounds: after `tool_search` loads a
+  byte-stable and the catalog is the only thing that moves between rounds: after `scene_tools` loads a
   scene's deferred tools, that scene's line drops out on the next round and those tools appear in that
   round's `tools`.
 
@@ -8106,8 +8116,8 @@ importing `erix-agent/tools` entirely — it builds its own `createScene(...)` a
 This is proven by an offline, scripted-provider e2e (`test/e2e-scene-store-api-only-1095.test.js`): with two
 scenes registered (`api_billing` = 3 `direct` tools, `fs` = `readFile`/`writeFile`/`edit`/`tree`/`glob`) and
 `selected: ["api_billing"]`, **every round's** `request.tools` is exactly those 3 names (length 3, no
-`readFile`/`writeFile`/`edit`/`tree`/`glob`/`sqlite_query`), and the `tool_search` deferred index (the source
-of `getDeferred`) contains no `fs` tool. The control case selects `["api_billing", "fs"]` and the file tools
+`readFile`/`writeFile`/`edit`/`tree`/`glob`/`sqlite_query`), and `deferredByScene()` (the source `scene_tools`
+reads) contains no `fs` scene. The control case selects `["api_billing", "fs"]` and the file tools
 appear — so exclusion is the store's allocation, not a hardcoded blacklist.
 
 **Freeze policy for `erix-agent/tools`.** The reference tool implementations behind the `erix-agent/tools`
