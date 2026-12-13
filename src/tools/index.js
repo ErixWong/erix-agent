@@ -3,6 +3,8 @@ export { createToolRegistry } from "./registry.js";
 export { createScene } from "./scene.js";
 // issue #1060（M2）：唯一的工具面装配器。导出供库内与宿主（经 bin/tools.js re-export）复用。
 export { assembleToolSurface } from "./surface.js";
+// issue #1093（M3）：目录段渲染（纯函数）：把 `scenes` 渲染成注入 system prompt 末尾的清单。
+export { renderSceneCatalog } from "./scene-catalog.js";
 // issue #1091（M3）：`tool_search`——deferred 工具的装载入口（opt-in：库不自己挂进任何工具面，
 // 由宿主自己往场景面上挂）。装载状态（`{ loaded, load }`）归宿主持有，库不猜 catalog。
 export { createToolSearchTool, TOOL_SEARCH_DEFINITION, compactSignature, searchDeferred } from "./tool-search.js";
