@@ -353,7 +353,18 @@
       "type": "object",
       "properties": {
         "scene": {
-          "description": "A scene id (string), or an array of scene ids, to load in full — e.g. \"stats\" or [\"stats\", \"strings\"]. The loadable ids are listed in the scene catalog in the system prompt."
+          "description": "A scene id (string), or an array of scene ids, to load in full — e.g. \"stats\" or [\"stats\", \"strings\"]. The loadable ids are listed in the scene catalog in the system prompt.",
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
         }
       },
       "required": [
