@@ -60,6 +60,8 @@ export function assembleToolSurface({ parts, loaded } = {}) {
   const executors = {};
   const errors = [];
   const seen = new Set();
+  /** issue #1093（M2）：带 `id` + `summary` 的 part 产出的场景清单（匿名 part 不进这里）。 */
+  const scenes = [];
   const isLoaded = createLoadedMatcher(loaded);
 
   for (const part of partList) {
@@ -73,6 +75,14 @@ export function assembleToolSurface({ parts, loaded } = {}) {
       )?.name ?? "(part)";
       errors.push({ name: firstName, error: "part 缺少 executeTool，整份跳过" });
       continue;
+    }
+    // issue #1093（M2）：**只有 `id` 与非空 `summary` 都在**的 part 才是一个「场景」；
+    // 否则是**匿名场景**：照常装配（定义/执行器照进面），但不进 `scenes`。
+    let sceneEntry;
+    if (typeof part.id === "string" && part.id !== ""
+      && typeof part.summary === "string" && part.summary !== "") {
+      sceneEntry = { id: part.id, summary: part.summary, declared: [], deferred: [] };
+      scenes.push(sceneEntry);
     }
     for (const definition of partDefinitions) {
       const name = definition?.name;
@@ -111,11 +121,17 @@ export function assembleToolSurface({ parts, loaded } = {}) {
         }
         definitions.push(definition);
       }
+      // issue #1093（M2）：同一个“已注册”定义同步记进场景清单。
+      // 「未声明」= 未装载的 deferred；direct 与已装载的 deferred 都算已声明。
+      if (sceneEntry !== undefined) {
+        const deferredUnloaded = definition.exposure === "deferred" && !isLoaded(name);
+        (deferredUnloaded ? sceneEntry.deferred : sceneEntry.declared).push(name);
+      }
     }
   }
 
   // registry 拿的是**全量 catalog**：被模型直点的 deferred 工具必须能跑（要同时有 schema 与 executor），
   // 没有 deferred 工具时 catalog 与 definitions 逐字相同 ⇒ 行为与今天无异。
   const registry = createToolRegistry({ executors, schemas: catalog });
-  return { definitions, deferred, executeTool: registry.executeTool, executors, errors };
+  return { definitions, deferred, executeTool: registry.executeTool, executors, errors, scenes };
 }
