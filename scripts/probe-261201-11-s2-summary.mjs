@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 工单 261201-11 / S2（长日志）三 rep 全丢「显式标注块」的**确定性离线查证**（不联网、零模型成本）。
 //
-// 真机现场（`/home/eric/projects/erix-runs/261201-fold-e2e-batch/results2.json`，只读）：
+// 真机现场（`~/projects/erix-runs/261201-fold-e2e-batch/results2.json`，只读）：
 //   full 3/3 答对，real 0/3；foldEvents = { foldedRounds: 29, tokensBefore: 89911, tokensAfter: 1333,
 //   layers: { foldLlm: 1, enforceSize: 1 } }，`partialRound: []`，fold 调用 12 发。
 //   real 三发的答案都是「摘要里没保留具体数值，原文在已归档轮次里」。

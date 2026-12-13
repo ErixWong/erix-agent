@@ -14,7 +14,7 @@
 
 - 项目：**erix-agent**（包名 `erix-llm-kit`，`package.json` 的 `name` 为 `erix-agent`），版本 `0.5.1`（package.json:3）。
   定位是「零依赖 Node ESM 无头 agent 运行时」：引擎（`src/`）只做循环/压缩/持久化，CLI（`bin/`）是验证器与调试外壳（package.json:4）。
-- 仓库根 `/home/eric/projects/erix-llm-kit`，本文基于 HEAD=`0c309e6`。ADR-015 的实现已落在 HEAD，但 ADR 正文
+- 仓库根 `~/projects/erix-llm-kit`，本文基于 HEAD=`0c309e6`。ADR-015 的实现已落在 HEAD，但 ADR 正文
   `docs/decisions/015-context-hygiene-unification.md` **不在 HEAD**，只在分支 `docs-260916-01-adr015-context-hygiene`（`git show` 可读）。文中引用它时已标注。
 - 工作树状态：`git status` 显示 `bin/{cli,repl,tools,final-guard}.js`、`src/loop/checkpoint-executor.js` 有**未提交**改动
   （ADR-015 Phase4「退役清理」进行中）。**本文全部行号以 HEAD 为准**；凡工作树行为与 HEAD 不同之处均标 `[工作树 Phase4]`，

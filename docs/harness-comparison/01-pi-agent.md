@@ -4,7 +4,7 @@
 ## 0. 版本与范围
 
 - 对象：`@earendil-works/pi-coding-agent`，包版本 `0.84.2`（包根 `package.json` 第 3 行）。形态是 TypeScript → `dist/*.js` 编译产物（可读），同目录 `docs/*.md` 为官方文档。
-- 包根：`/home/eric/.npm-global/lib/node_modules/@agegr/pi-web/node_modules/@earendil-works/pi-coding-agent`。**本文所有 `dist/...`、`docs/...`、`examples/...` 路径均相对该包根**；少量越界引用（`../pi-ai/...`）会显式标注为「包外依赖」。
+- 包根：`~/.npm-global/lib/node_modules/@agegr/pi-web/node_modules/@earendil-works/pi-coding-agent`。**本文所有 `dist/...`、`docs/...`、`examples/...` 路径均相对该包根**；少量越界引用（`../pi-ai/...`）会显式标注为「包外依赖」。
 - 范围：只分析 pi-coding-agent 自身。**不含**外层 web harness（`@agegr/pi-web`）与 `pi-ai` / `pi-agent-core` / `pi-tui` 的内部实现（越界处会点明）。
 - 读这份文档需要先知道的一个总纲：pi 的哲学是「小内核 + 扩展 / 技能 / 模板 / 包」（`docs/usage.md:298-302`），并且明确声明**不内置** MCP、子 agent、权限弹窗、plan mode、TODO、后台 bash（`docs/usage.md:304`）。这条声明解释了后面五个维度里大量「pi 没做，但留了钩子」的现象。
 - 证据强度：每条结论后给 `路径:行号`。查证不到的一律写「未找到 / 未确认」，不做推测填充；文档与实现不一致处会并列写出（见 §3 的 `retainedTail`）。

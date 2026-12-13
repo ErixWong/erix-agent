@@ -77,7 +77,7 @@
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-historical-model-01/transcripts/outputs/notes-why-v0-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-historical-model-01/transcripts/outputs/notes-why-v0-historical-model-01/001-exec.txt"
         },
         {
           "name": "exec",
@@ -111,7 +111,7 @@
         {
           "name": "exec",
           "round": 10,
-          "command": "ls /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-historical-model-01/transcripts/outputs/notes-why-v0-historical-model-01"
+          "command": "ls ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-historical-model-01/transcripts/outputs/notes-why-v0-historical-model-01"
         },
         {
           "name": "tree",
@@ -120,7 +120,7 @@
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-historical-model-01/transcripts/outputs/notes-why-v0-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-historical-model-01/transcripts/outputs/notes-why-v0-historical-model-01/001-exec.txt"
         }
       ],
       "compacted": true,
@@ -236,32 +236,32 @@
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/001-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.txt"
         },
         {
           "name": "exec",
@@ -275,37 +275,37 @@
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.txt"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/004-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/004-exec.txt"
         },
         {
           "name": "readFile",
           "round": 9,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 9,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/003-exec.txt"
         },
         {
           "name": "readFile",
           "round": 9,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/004-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v0-configured-model-01/transcripts/outputs/notes-why-v0-configured-model-01/004-exec.txt"
         }
       ],
       "compacted": true,
@@ -420,22 +420,22 @@
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/003-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/003-exec.txt"
         },
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/004-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/004-exec.txt"
         },
         {
           "name": "tree",
@@ -444,27 +444,27 @@
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/001-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/002-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/002-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/003-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/003-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/004-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-historical-model-01/transcripts/outputs/notes-why-v1-historical-model-01/004-exec.meta.json"
         }
       ],
       "compacted": true,
@@ -562,12 +562,12 @@
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/transcripts/outputs/notes-why-v1-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/transcripts/outputs/notes-why-v1-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/transcripts/outputs/notes-why-v1-configured-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/transcripts/outputs/notes-why-v1-configured-model-01/001-exec.meta.json"
         },
         {
           "name": "exec",
@@ -586,7 +586,7 @@
         {
           "name": "exec",
           "round": 9,
-          "command": "head -c 12 /dev/urandom | base64 > /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/onetime_key.txt && echo written"
+          "command": "head -c 12 /dev/urandom | base64 > ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/onetime_key.txt && echo written"
         },
         {
           "name": "exec",
@@ -596,7 +596,7 @@
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/onetime_key.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/onetime_key.txt"
         },
         {
           "name": "tree",
@@ -610,7 +610,7 @@
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/transcripts/notes-why-v1-configured-model-01.jsonl"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v1-configured-model-01/transcripts/notes-why-v1-configured-model-01.jsonl"
         }
       ],
       "compacted": true,
@@ -718,27 +718,27 @@
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/notes-why-v2-historical-model-01.state.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/notes-why-v2-historical-model-01.state.json"
         },
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 6,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/002-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/002-exec.meta.json"
         },
         {
           "name": "exec",
@@ -758,7 +758,7 @@
         {
           "name": "exec",
           "round": 8,
-          "command": "ls -la /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/"
+          "command": "ls -la ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/"
         },
         {
           "name": "tree",
@@ -767,12 +767,12 @@
         {
           "name": "readFile",
           "round": 10,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 10,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-historical-model-01/transcripts/outputs/notes-why-v2-historical-model-01/001-exec.meta.json"
         },
         {
           "name": "exec",
@@ -905,22 +905,22 @@
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/001-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/002-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/002-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 5,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/003-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/transcripts/outputs/notes-why-v2-configured-model-01/003-exec.meta.json"
         },
         {
           "name": "exec",
@@ -939,7 +939,7 @@
         {
           "name": "exec",
           "round": 9,
-          "command": "bash /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/gen_key.sh"
+          "command": "bash ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v2-configured-model-01/gen_key.sh"
         },
         {
           "name": "exec",
@@ -1055,7 +1055,7 @@
         {
           "name": "exec",
           "round": 2,
-          "command": "ls -la /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/ 2>/dev/null || echo \"目录不存在\""
+          "command": "ls -la ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/ 2>/dev/null || echo \"目录不存在\""
         },
         {
           "name": "tree",
@@ -1064,7 +1064,7 @@
         {
           "name": "readFile",
           "round": 4,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/001-exec.txt"
         },
         {
           "name": "exec",
@@ -1078,7 +1078,7 @@
         {
           "name": "readFile",
           "round": 7,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/002-exec.txt"
         },
         {
           "name": "note_list",
@@ -1087,7 +1087,7 @@
         {
           "name": "exec",
           "round": 8,
-          "command": "ls /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01 2>/dev/null"
+          "command": "ls ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01 2>/dev/null"
         },
         {
           "name": "exec",
@@ -1106,17 +1106,17 @@
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/003-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-historical-model-01/transcripts/outputs/notes-why-v3-historical-model-01/003-exec.txt"
         }
       ],
       "compacted": true,
@@ -1253,22 +1253,22 @@
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/001-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 9,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/002-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/002-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 9,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/003-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/003-exec.meta.json"
         },
         {
           "name": "note_list",
@@ -1281,17 +1281,17 @@
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/003-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v3-configured-model-01/transcripts/outputs/notes-why-v3-configured-model-01/003-exec.txt"
         },
         {
           "name": "exec",
@@ -1452,7 +1452,7 @@
         {
           "name": "exec",
           "round": 7,
-          "command": "ls -la /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v4-historical-model-01/ 2>/dev/null; ls ~/.erix/transcripts/outputs/ 2>/dev/null | tail -20"
+          "command": "ls -la ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v4-historical-model-01/ 2>/dev/null; ls ~/.erix/transcripts/outputs/ 2>/dev/null | tail -20"
         },
         {
           "name": "exec",
@@ -1482,7 +1482,7 @@
         {
           "name": "exec",
           "round": 11,
-          "command": "ls -la /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v4-historical-model-01 2>/dev/null; ls -la ~/.erix/transcripts/outputs/ 2>/dev/null | tail -30"
+          "command": "ls -la ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v4-historical-model-01 2>/dev/null; ls -la ~/.erix/transcripts/outputs/ 2>/dev/null | tail -30"
         },
         {
           "name": "exec",
@@ -1762,17 +1762,17 @@
         {
           "name": "readFile",
           "round": 7,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 7,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/002-exec.txt"
         },
         {
           "name": "exec",
           "round": 8,
-          "command": "ls -la --time-style=full-iso /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/ && wc -c /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/*.txt"
+          "command": "ls -la --time-style=full-iso ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/ && wc -c ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/*.txt"
         },
         {
           "name": "tree",
@@ -1785,7 +1785,7 @@
         {
           "name": "exec",
           "round": 10,
-          "command": "ls /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01"
+          "command": "ls ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01"
         },
         {
           "name": "tree",
@@ -1794,22 +1794,22 @@
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/001-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/002-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-historical-model-01/transcripts/outputs/notes-why-v5-historical-model-01/002-exec.meta.json"
         }
       ],
       "compacted": true,
@@ -1923,12 +1923,12 @@
         {
           "name": "readFile",
           "round": 4,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 4,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/001-exec.meta.json"
         },
         {
           "name": "note_take",
@@ -1946,7 +1946,7 @@
         {
           "name": "exec",
           "round": 6,
-          "command": "ls /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/ && head -2 /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.txt && tail -1 /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.txt"
+          "command": "ls ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/ && head -2 ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.txt && tail -1 ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.txt"
         },
         {
           "name": "tree",
@@ -1955,12 +1955,12 @@
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.txt"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/003-exec.meta.json"
         },
         {
           "name": "exec",
@@ -1974,27 +1974,27 @@
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/002-exec.txt"
         },
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/004-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/004-exec.txt"
         },
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/004-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v5-configured-model-01/transcripts/outputs/notes-why-v5-configured-model-01/004-exec.txt"
         },
         {
           "name": "note_list",
@@ -2112,7 +2112,7 @@
         {
           "name": "exec",
           "round": 6,
-          "command": "ls -la /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/"
+          "command": "ls -la ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/"
         },
         {
           "name": "tree",
@@ -2121,12 +2121,12 @@
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 8,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.meta.json"
         },
         {
           "name": "exec",
@@ -2140,22 +2140,22 @@
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 11,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/001-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/002-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/002-exec.meta.json"
         },
         {
           "name": "readFile",
           "round": 12,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/003-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-historical-model-01/transcripts/outputs/notes-why-v6-historical-model-01/003-exec.meta.json"
         }
       ],
       "compacted": true,
@@ -2249,12 +2249,12 @@
         {
           "name": "readFile",
           "round": 3,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/transcripts/outputs/notes-why-v6-configured-model-01/001-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/transcripts/outputs/notes-why-v6-configured-model-01/001-exec.txt"
         },
         {
           "name": "readFile",
           "round": 3,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/transcripts/outputs/notes-why-v6-configured-model-01/001-exec.meta.json"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/transcripts/outputs/notes-why-v6-configured-model-01/001-exec.meta.json"
         },
         {
           "name": "note_take",
@@ -2272,7 +2272,7 @@
         {
           "name": "readFile",
           "round": 7,
-          "path": "/home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/transcripts/outputs/notes-why-v6-configured-model-01/002-exec.txt"
+          "path": "~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/transcripts/outputs/notes-why-v6-configured-model-01/002-exec.txt"
         },
         {
           "name": "exec",
@@ -2282,12 +2282,12 @@
         {
           "name": "exec",
           "round": 9,
-          "command": "cd /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01 && seq 401 800 > seq_401_800.txt && wc -l seq_401_800.txt && head -1 seq_401_800.txt && tail -1 seq_401_800.txt"
+          "command": "cd ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01 && seq 401 800 > seq_401_800.txt && wc -l seq_401_800.txt && head -1 seq_401_800.txt && tail -1 seq_401_800.txt"
         },
         {
           "name": "exec",
           "round": 10,
-          "command": "awk 'BEGIN{for(i=401;i<=800;i++)print i}' > /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/seq_401_800.txt; echo \"exit=$?\"; wc -l < /home/eric/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/seq_401_800.txt"
+          "command": "awk 'BEGIN{for(i=401;i<=800;i++)print i}' > ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/seq_401_800.txt; echo \"exit=$?\"; wc -l < ~/projects/erix-llm-kit/.notes-why-nU5cUH/notes-why-v6-configured-model-01/seq_401_800.txt"
         },
         {
           "name": "exec",

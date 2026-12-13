@@ -29,7 +29,7 @@ json-file 形态示例：
 {
   "slots": {
     "default": { "protocol": "anthropic", "endpoint": "https://…", "model": "claude-…",
-                 "apiKeyFile": "/home/eric/.config/mcp/creds/llm.key",
+                 "apiKeyFile": "~/.config/mcp/creds/llm.key",
                  "contextWindowTokens": 200000, "maxOutputTokens": 8192 },
     "fold":    { "protocol": "openai", "endpoint": "https://…", "model": "qwen-flash",
                  "apiKeyEnv": "FOLD_API_KEY" }

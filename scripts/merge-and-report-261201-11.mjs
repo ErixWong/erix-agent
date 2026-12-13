@@ -5,20 +5,25 @@
 //   空回答格的 `termination` 检查（若仍是 max_tool_rounds_no_answer / max_tokens ⇒ 8192 仍不够）。
 //
 //   node scripts/merge-and-report-261201-11.mjs \
-//     --rerun /home/eric/projects/erix-runs/261201-e2e-rerun/results.json \
-//     --s1    /home/eric/projects/erix-runs/261201-e2e-s1/results-s1.json \
-//     --out-merged /home/eric/projects/erix-runs/261201-e2e-rerun/results-merged.json
+//     --rerun ~/projects/erix-runs/261201-e2e-rerun/results.json \
+//     --s1    ~/projects/erix-runs/261201-e2e-s1/results-s1.json \
+//     --out-merged ~/projects/erix-runs/261201-e2e-rerun/results-merged.json
 //
 // 主表（场景 × 组）用 scripts/analyze-fold-e2e-40reps.mjs 对 --out-merged 跑即可（口径一致）。
 import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
+
+// 缺省值按本机家目录拼，不写死绝对路径（`~` 在 Node 里不展开）。
+const RUNS = join(homedir(), "projects", "erix-runs");
 
 const { values: cli } = parseArgs({
   args: process.argv.slice(2),
   options: {
-    rerun: { type: "string", default: "/home/eric/projects/erix-runs/261201-e2e-rerun/results.json" },
-    s1: { type: "string", default: "/home/eric/projects/erix-runs/261201-e2e-s1/results-s1.json" },
-    "out-merged": { type: "string", default: "/home/eric/projects/erix-runs/261201-e2e-rerun/results-merged.json" },
+    rerun: { type: "string", default: join(RUNS, "261201-e2e-rerun", "results.json") },
+    s1: { type: "string", default: join(RUNS, "261201-e2e-s1", "results-s1.json") },
+    "out-merged": { type: "string", default: join(RUNS, "261201-e2e-rerun", "results-merged.json") },
   },
   strict: false,
 });

@@ -2,8 +2,8 @@
 // 必须出现在 `store.load()` 的原始记录里，且**恰有一条**（0 条 = 没入账，2 条 = 重复入账）。
 //
 // 探针实测（main `97bd957` + fake provider + 内置 store，零真实 LLM 调用，见
-// `/home/eric/persist-truth-sandbox/persistence-truth-probe-261020.mjs` 与
-// `/home/eric/persist-truth-sandbox/night326/baseline-probe-main-97bd957.txt`）：
+// `~/persist-truth-sandbox/persistence-truth-probe-261020.mjs` 与
+// `~/persist-truth-sandbox/night326/baseline-probe-main-97bd957.txt`）：
 //   - 正常轮里的 judge advisory：模型 1 / 返回 1 / journal 1  ⇒ **本来就对**，本文件只做「别改成 2」的守卫；
 //   - **强制收尾（forced final）产生的终稿 assistant 消息**：模型/返回 1 / journal 0；
 //   - **引擎注入的纯文本提示**（`meta.source === "judge-control"`：judge 评审意见 nudge、
