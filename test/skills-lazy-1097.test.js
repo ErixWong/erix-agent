@@ -87,6 +87,19 @@ test("#1097-M1 exposure:'auto'：1/4/7 个工具分别 direct / deferred / defer
   });
 });
 
+test("#1097-M1 F5 exposure:'auto' 精确边界：3 个工具 direct、4 个工具 deferred", async () => {
+  await withSkills(async ({ cwd, skillsRoot }) => {
+    await writeSkill(skillsRoot, "three", { description: "三个工具", count: 3 });
+    await writeSkill(skillsRoot, "four", { description: "四个工具", count: 4 });
+
+    const built = await buildSkillTools({ cwd, skillsDir: skillsRoot, perSkillScenes: true, exposure: "auto" });
+    const byId = new Map(built.scenes.map((/** @type {any} */ s) => [s.id, s]));
+    // 精确边界：≤3 ⇒ direct（不加 exposure 键）；>3 ⇒ deferred。3 与 4 是阈值的两侧。
+    assert.deepEqual(exposureOf(byId.get("three")), [undefined, undefined, undefined], "边界 3：≤3 应 direct（不加 exposure 键）");
+    assert.deepEqual(exposureOf(byId.get("four")), ["deferred", "deferred", "deferred", "deferred"], "边界 4：>3 应 deferred");
+  });
+});
+
 test("#1097-M1 perSkillScenes 缺省 ⇒ 形状与今天逐字相同（无 scenes 键、definitions 不混 exposure）", async () => {
   await withSkills(async ({ cwd, skillsRoot }) => {
     await writeSkill(skillsRoot, "one", { description: "小技能", count: 1 });

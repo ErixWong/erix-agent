@@ -102,6 +102,15 @@ function validateTools(tools) {
     if (tool.description !== undefined && typeof tool.description !== "string") {
       throw new Error(`技能 tools[${index}].description 必须是字符串`);
     }
+    // issue #261213-02 F4：`exposure` 若写了就只能是 "direct" / "deferred"。非法值（如 "lazy"）以前不在
+    // 这里拦，会先被 `exposureFieldFor` 的策略覆盖掉（auto 且工具数 >3、或策略 deferred ⇒ 改写成
+    // "deferred"），到不了 `createScene` 的校验 ⇒ 非法值被静默吞掉。与「非法值交给 createScene 抛错」
+    // 的注释也不符——所以在本处直接抛，该技能按既有口径整份跳过并记 error。
+    if (tool.exposure !== undefined && tool.exposure !== "direct" && tool.exposure !== "deferred") {
+      throw new Error(
+        `技能 tools[${index}].exposure 只认 "direct" / "deferred"，收到 ${JSON.stringify(tool.exposure)}`,
+      );
+    }
   }
   return tools;
 }
@@ -308,7 +317,8 @@ export function warnBuiltinToolConflicts(errors, { warn = (msg) => console.error
  * @returns {"direct" | "deferred" | undefined}
  */
 function exposureFieldFor(tool, policy, toolCount) {
-  // manifest 显式覆盖优先：只认合法值，非法值不当覆盖（交给 createScene 的校验去抛）。
+  // manifest 显式覆盖优先：只认合法值（非法值已在 validateTools 里拒绝、该技能整份跳过），
+  // 因此这里只需判两个合法字面量；不合法的情况不会走到这里。
   if (tool.exposure === "direct" || tool.exposure === "deferred") return tool.exposure;
   if (policy === "deferred") return "deferred";
   if (policy === "auto") return toolCount > 3 ? "deferred" : undefined;

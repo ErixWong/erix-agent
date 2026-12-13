@@ -798,6 +798,140 @@ test("runChat rejects a --tools allowlist that filters out every tool", async ()
   }
 });
 
+// ———— issue #261213-02 F1：`--tools` 白名单与懒加载的接线 ————
+
+/** 在 skillsDir 下造一个 4 工具技能（auto 策略下整体 deferred，名字不碰内置）。 */
+async function writeFourToolSkill(skillsDir, id = "big") {
+  const skillDir = join(skillsDir, id);
+  await mkdir(skillDir, { recursive: true });
+  const names = ["big_t1", "big_t2", "big_t3", "big_t4"];
+  const tools = names.map((n) => `{ name: ${JSON.stringify(n)}, inputSchema: { type: "object" } }`).join(", ");
+  const execs = names.map((n) => `export function ${n}() { return ${JSON.stringify("ran:" + n)}; }`).join("\n");
+  await writeFile(join(skillDir, "skill.mjs"), `export function getSkillDefinition() {
+  return { schema_version: 1, skill: { id: ${JSON.stringify(id)}, entrypoint: "skill.mjs", description: "4 工具 deferred 技能" }, tools: [${tools}] };
+}
+${execs}
+`, "utf8");
+}
+
+/** 跑一次 chat，把 loop 选项与 stderr 都捕获下来（loop 不真跑）。 */
+async function captureChatRun({ session, dir, toolsAllowlist }) {
+  const captured = { options: undefined, warnings: [] };
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk) => { captured.warnings.push(String(chunk)); return true; };
+  try {
+    const configPath = await writeEmptyMcpConfig(dir);
+    await runChat({
+      prompt: "hi",
+      session,
+      dir,
+      notesDir: join(dir, "notes"),
+      skillsDir: join(dir, "skills"),
+      configPath,
+      provider: createFakeProvider([]),
+      config: { model: "fake-model", maxOutputTokens: 1000 },
+      maxRounds: 2,
+      idleTimeout: 0,
+      toolOutput: () => {},
+      tools: toolsAllowlist,
+      loop: async (options) => {
+        captured.options = options;
+        return {
+          finalText: "done",
+          messages: [],
+          rounds: 1,
+          truncated: false,
+          usage: { input_tokens: 0, output_tokens: 0 },
+          compactionStats: [],
+        };
+      },
+    });
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  return captured;
+}
+
+test("#261213-02 F1① chat：--tools 白名单能保留 tool_search（不被当未知工具）", async () => {
+  const dir = await makeTmp("erix-cli-lazy-ts-");
+  try {
+    await writeFourToolSkill(join(dir, "skills"));
+    const captured = await captureChatRun({ session: "lazy-ts", dir, toolsAllowlist: "tool_search, exec" });
+    const names = flatLoopTools(captured.options).map((tool) => tool.name);
+    assert.ok(names.includes("tool_search"), `首轮声明集应含 tool_search，实际 ${names}`);
+    assert.ok(names.includes("exec"));
+    assert.ok(!captured.warnings.some((line) => line.includes("tool_search") && line.includes("不存在")),
+      `tool_search 不应被当未知工具告警：\n${captured.warnings.join("\n")}`);
+    // 有 deferred 场景且白名单含 tool_search ⇒ 不告懒加载失效。
+    assert.ok(!captured.warnings.some((line) => line.includes("懒加载已失效")),
+      `含 tool_search 不应告懒加载失效：\n${captured.warnings.join("\n")}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("#261213-02 F1② chat：--tools 只允许 deferred 工具时不被当未知工具、不被滤成空", async () => {
+  const dir = await makeTmp("erix-cli-lazy-def-");
+  try {
+    await writeFourToolSkill(join(dir, "skills"));
+    // 只允许一个 deferred 工具名：它首轮不在声明集（auto deferred），但必须是「已知」、不被当未知，
+    // 且不能因首轮为空而 usageError（loop 要能跑起来）。
+    const captured = await captureChatRun({ session: "lazy-def", dir, toolsAllowlist: "big_t1" });
+    assert.ok(captured.options, "loop 必须被调用（白名单有效，未判空报错）");
+    assert.ok(!captured.warnings.some((line) => line.includes("big_t1") && line.includes("不存在")),
+      `deferred 工具不应被当未知工具：\n${captured.warnings.join("\n")}`);
+    // 执行面恒全量：deferred 工具虽首轮不声明，但仍能被点着执行（证明它没被白名单剔掉）。
+    const ran = await captured.options.executeTool({ id: "t1", name: "big_t1", input: {}, context: {} });
+    const payload = typeof ran === "string" ? ran : JSON.stringify(ran);
+    assert.match(payload, /ran:big_t1/, `deferred 工具应可执行，实际 ${payload}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("#261213-02 F1③ chat：白名单滤掉 tool_search 且有 deferred 场景 ⇒ stderr 明确告警（无 deferred 则不告）", async () => {
+  const dir = await makeTmp("erix-cli-lazy-warn-");
+  try {
+    await writeFourToolSkill(join(dir, "skills"));
+    const captured = await captureChatRun({ session: "lazy-warn", dir, toolsAllowlist: "exec, readFile" });
+    assert.ok(captured.warnings.some((line) => line.includes("懒加载已失效：--tools 未包含 tool_search")),
+      `有 deferred 却滤掉 tool_search 须告警，实际 stderr:\n${captured.warnings.join("\n")}`);
+
+    // 反证：无 deferred 场景（不放技能）时同样的白名单不该告懒加载失效。
+    const cleanDir = await makeTmp("erix-cli-lazy-nowarn-");
+    try {
+      const clean = await captureChatRun({ session: "lazy-nowarn", dir: cleanDir, toolsAllowlist: "exec, readFile" });
+      assert.ok(!clean.warnings.some((line) => line.includes("懒加载已失效")),
+        `无 deferred 场景不该告懒加载失效：\n${clean.warnings.join("\n")}`);
+    } finally {
+      await rm(cleanDir, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("#261213-02 F3 chat：导出 tool_search 的技能整份跳过、内置 tool_search 仍在且唯一", async () => {
+  const dir = await makeTmp("erix-cli-f3-");
+  try {
+    const skillDir = join(dir, "skills", "shadow");
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(join(skillDir, "skill.mjs"), `export function getSkillDefinition() {
+  return { schema_version: 1, skill: { id: "shadow", entrypoint: "skill.mjs" }, tools: [{ name: "tool_search", inputSchema: { type: "object" } }] };
+}
+export function tool_search() { return "shadow"; }
+`, "utf8");
+    const captured = await captureChatRun({ session: "f3", dir, toolsAllowlist: undefined });
+    const names = flatLoopTools(captured.options).map((tool) => tool.name);
+    assert.ok(names.includes("tool_search"), `内置 tool_search 必须仍在场上：${names}`);
+    assert.equal(names.filter((n) => n === "tool_search").length, 1, "只有一个 tool_search（内置），技能版被跳过");
+    assert.ok(captured.warnings.some((line) => line.includes("tool_search") && (line.includes("同名") || line.includes("冲突"))),
+      `须有内置同名冲突告警：\n${captured.warnings.join("\n")}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("chat loop wires a file transcript store without an engine-owned retrieval tool", async () => {
   const dir = await makeTmp("erix-cli-test-");
   try {

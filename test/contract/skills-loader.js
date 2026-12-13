@@ -263,6 +263,24 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
         entrypoint: "skill.mjs",
         tools: [{ name: "legacyTool", inputSchema: { type: "object" } }],
       });
+
+      // issue #261213-02 F6：`description` 是**增量**字段——技能写了 `skill.description` 才进返回
+      // 形状，没写就**没有**这个键（上面 legacy 用例已钉「没写 ⇒ 无该键」，且缺省路径形状逐字不变）。
+      // 这里钉「写了 ⇒ 有且等于原文」，两侧合起来就是 `description` 的完整契约。
+      const withDesc = await writeSkill(path.join(sandbox, "skills"), "desc-skill", `
+        export function getSkillDefinition() {
+          return {
+            schema_version: 1,
+            skill: { id: "desc-skill", entrypoint: "skill.mjs", description: "带描述的技能" },
+            tools: [{ name: "d", inputSchema: { type: "object" } }]
+          };
+        }
+        export function d() { return "d"; }
+      `);
+      const loadedWithDesc = await loadSkill(withDesc);
+      assert.equal(loadedWithDesc.description, "带描述的技能", "技能写了 description ⇒ 返回形状带同值字段");
+      assert.deepEqual(Object.keys(loadedWithDesc).sort(), ["description", "entrypoint", "skillId", "tools"],
+        "带描述时只有 description 这一个额外键，不改动其余形状");
     });
   });
 

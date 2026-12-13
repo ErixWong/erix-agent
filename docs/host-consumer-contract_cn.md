@@ -4780,6 +4780,9 @@ SQLite 文件执行 SQL。它是**可写**工具——`CREATE TABLE` / `INSERT` 
 - `discoverSkills({ home, cwd, skillsDir, bundledDir })` — 一级技能目录 `[{ id, dir }]`，
   尾部挂一个不可枚举的 `errors` 数组；
 - `loadSkill(dir)` / `loadAllSkills(options)` — 校验单个技能目录 / 全部已发现的目录；
+  **增量字段（issue #261213-02 F6）：** 技能写了 `skill.description` 时，返回条目多一个 `description` 字符串；
+  技能没写时**根本没有** `description` 这个键（不是 `description: undefined`）。这是纯增量——不带描述的形状
+  （`{ skillId, entrypoint, tools }`）与历史形状逐字节相同，忽略该字段的宿主行为不变。
 - `buildSkillTools({ home, cwd, skillsDir, bundledDir, excludeSkillIds, builtinNames })` —
   装配出 `{ definitions, executeTool, errors }`，`errors` 同时带上所有被跳过的原因；
 - `warnBuiltinToolConflicts(errors, { warn })` — CLI 那条同名冲突的一次性告警。
