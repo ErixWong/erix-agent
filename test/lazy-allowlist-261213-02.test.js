@@ -192,7 +192,8 @@ export function ${id}_t() { return "${id}"; }
     await writeWithExposure("dirdirect", "direct");
     await writeWithExposure("defdeferred", "deferred");
 
-    // auto 策略（4 工具以下 direct；但 lazybad 只有 1 工具本应 direct）——非法值必须在装配前被拒。
+    // auto 策略（issue #1103：按整份 schema token 判据，小技能低于阈值 direct）——非法值必须在装配前被拒。
+    // 每个技能只 1 工具、schema 远低于阈值 ⇒ 本应 direct；本测试只关心非法 exposure 被拦，不依赖具体阈值。
     const auto = await buildSkillTools({ cwd: sandbox, skillsDir: skillsRoot, perSkillScenes: true, exposure: "auto" });
     assert.equal(auto.scenes.find((s) => s.id === "lazybad"), undefined, "exposure:lazy 的技能必须被整份跳过");
     assert.ok(auto.errors.some((e) => e.skillId === "lazybad" && /exposure 只认 "direct" \/ "deferred"/.test(e.error)),
