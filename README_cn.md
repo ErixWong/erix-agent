@@ -239,6 +239,9 @@ src/
     recall-ask.js                   模型可发起的回忆工具 `recall_ask`：缺省是子代理子循环，只有 `context.recallProtocol === "pointers"` 才走单发指针形态（issue #896）
     scene.js                        通用场景工厂：`{ id, summary, tools[{…, execute}] }` → `{ id, summary, definitions, executeTool }`，全库唯一的按名分发处（issue #1093）
     scene-catalog.js                纯函数渲染器：把装配器的 `scenes` 渲染成注入 system prompt 的目录段，只列还有未装载 deferred 工具的场景（issue #1093）
+    scene-store.js                  分配层：对场景做 `register` / `list` / `get` / `resolve`；不持装载状态、不持久化、不知道场景从哪来（issue #1095）
+    scene-surface.js                `store + selected + loadState` → 每轮重算的工具面（`tools()` / `deferredByScene()` / `scenes()` / `catalog()` / `executeTool`）；每次调用都重新 resolve store（issue #1095）
+    scene-tools.js                  `scene_tools` 工具：按 id 展开整个场景（不是搜出来的子集），40 个工具上界，装载完整而显示可截断（issue #1099）
     surface.js                      工具 part 的唯一装配点：把 `{ definitions, executeTool }` 拼成一个可执行面；同时产出 `scenes` 场景清单（每场景 `declared`/`deferred`）（issue #1060、#1093）
     delegation/                    派生（子 run）纯簿记（issue #617 P1a），外加有界的 transcript 尾读
                                    （issue #626 C1）：不 fork/spawn，opaque 字段原样过，进程存活由宿主注入谓词

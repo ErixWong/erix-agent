@@ -290,6 +290,9 @@ src/
     recall-ask.js                  Model-initiated recall tool `recall_ask`: sub-agent sub-loop by default, pointer form only under `context.recallProtocol === "pointers"` (issue #896)
     scene.js                       Universal scene factory: `{ id, summary, tools[{…, execute}] }` → `{ id, summary, definitions, executeTool }`, the only name-dispatch point (issue #1093)
     scene-catalog.js               Pure renderer: assembler `scenes` → system-prompt catalog block, listing scenes that still have unloaded deferred tools (issue #1093)
+    scene-store.js                 Allocation layer: `register` / `list` / `get` / `resolve` over scenes; no load state, no persistence, no knowledge of where a scene came from (issue #1095)
+    scene-surface.js               `store + selected + loadState` → the per-round tool surface (`tools()` / `deferredByScene()` / `scenes()` / `catalog()` / `executeTool`); resolves the store on every call (issue #1095)
+    scene-tools.js                 The `scene_tools` tool: loads a whole scene by id (never a searched subset), 40-tool ceiling, load-is-complete-display-may-truncate (issue #1099)
     surface.js                     The single tool-part assembly point: `{ definitions, executeTool }` parts into one executable surface; also emits the `scenes` manifest (per-scene `declared`/`deferred`) (issues #1060, #1093)
     delegation/                    Child-run bookkeeping (issue #617 P1a) plus the bounded transcript-tail
                                    read (issue #626 C1): no fork/spawn, opaque fields pass through,
