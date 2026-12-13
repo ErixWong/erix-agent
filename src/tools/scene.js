@@ -33,7 +33,7 @@ function isStructuredCall(firstArg) {
 
 /**
  * 造一个场景：校验工具条目 → 产出逐字保留的 `definitions` → 单一按名分发（位置 + 结构化两形态）。
- * @param {{ id: string, summary: string, tools: Array<Record<string, any>> }} config
+ * @param {{ id?: string, summary?: string, tools?: Array<Record<string, any>> }} [config] 校验在函数体内做（缺字段抛 TypeError），故这里收宽松形状。
  * @returns {{ id: string, summary: string, definitions: any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any> }}
  */
 export function createScene({ id, summary, tools } = {}) {
