@@ -167,3 +167,25 @@ test("#1099 真机补测：schema 给了 type；字符串形态的 JSON 数组�
     "序列化成字符串的数组必须被解析并按场景装载");
   assert.deepEqual(result.details.unknown, []);
 });
+
+// ── 评审二轮：精确命中优先 + header 有界 ────────────────────────────────────────────────
+test("#1099 二轮：字面 id 形如 JSON 数组时，精确命中优先（不被误解析）", async () => {
+  const byScene = new Map([
+    ['["x"]', [def("weird_a")]],
+    ["x", [def("normal_a")]],
+  ]);
+  const { tool, loaded } = host(byScene);
+  const result = await tool.executeTool("scene_tools", { scene: '["x"]' }, {});
+  assert.deepEqual([...loaded], ["weird_a"], "字面 id `[\"x\"]` 已注册 ⇒ 必须按它装载，不得解析成 [x]");
+  assert.deepEqual(result.details.unknown, []);
+});
+
+test("#1099 二轮：超长场景 id 不得把内容撑过 8000（header 也有界）", async () => {
+  // 30 个 300 字符的 id：无界 join 会让 header 自己就超 8000（9000+），有界则收成 `… (+N more)`。
+  const ids = Array.from({ length: 30 }, (_, i) => `s${String(i).padStart(2, "0")}${"x".repeat(297)}`);
+  const byScene = new Map(ids.map((id, i) => [id, [def(`t${i}`)]]));
+  const { tool } = host(byScene);
+  const ok = await tool.executeTool("scene_tools", { scene: ids }, {});
+  assert.ok(String(ok.content).length <= 8000, `内容必须有界，实际 ${String(ok.content).length}`);
+  assert.deepEqual(ok.details.loaded.length, 30, "装载仍是全量 30 个");
+});

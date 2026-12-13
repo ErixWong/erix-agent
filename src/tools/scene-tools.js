@@ -25,6 +25,8 @@ import { createScene } from "./scene.js";
 // 「单场景多大就该拆」的阈值，模型只需记一个数。显示总长上界 8000（语义 5），装载不受它约束。
 const TOTAL_LOAD_LIMIT = 40;
 const CONTENT_MAX_LENGTH = 8000;
+/** header 里场景 id 列表的字符预算（无界会让显示上限被撑破：`shownCount === 0` 时已无行可删）。 */
+const HEADER_IDS_MAX_LENGTH = 300;
 
 /**
  * 紧凑签名：必填字段名列表（+ 有可选字段时点一下数量），不带类型——给模型看的是「要填什么」。
@@ -78,13 +80,35 @@ export const SCENE_TOOLS_DEFINITION = Object.freeze({
  * @param {any} scene
  * @returns {string[]}
  */
-function normalizeIds(scene) {
+/**
+ * 场景 id 列表的**有界**渲染（与 `scene-catalog.js` 同一口径）：超出预算的尾部收成 `… (+N more)`。
+ * 无界会让 header 把 8000 字符的显示上限撑破——截断循环在 `shownCount === 0` 时已经无行可删。
+ * @param {readonly string[]} ids
+ * @param {number} budget
+ */
+function boundedIdList(/** @type {readonly string[]} */ ids, /** @type {number} */ budget) {
+  let text = "";
+  for (let index = 0; index < ids.length; index += 1) {
+    const next = text === "" ? ids[index] : `${text}, ${ids[index]}`;
+    const remaining = ids.length - index - 1;
+    const tail = remaining > 0 ? `, … (+${remaining} more)` : "";
+    if ((next + tail).length > budget) {
+      return text === "" ? `… (+${ids.length} more)` : `${text}, … (+${ids.length - index} more)`;
+    }
+    text = next;
+  }
+  return text;
+}
+
+function normalizeIds(scene, available) {
   // 真机实测（#1099 收尾）：模型会把数组**序列化成字符串**再传（`'["stats", "strings"]'`），
   // 于是它被当成一个不存在的场景 id，白烧两轮。这里容错一次：字符串看起来是 JSON 数组就解析。
+  // ⚠ 但**精确命中优先**：如果这个字符串本身就是一个已注册的场景 id（id 可以是任意非空单行字符串，
+  // 包括 `["x"]` 这种形状），就不解析——否则合法 id 会被误拆成数组。
   let source = scene;
   if (typeof source === "string") {
     const trimmed = source.trim();
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    if (!available.has(trimmed) && trimmed.startsWith("[") && trimmed.endsWith("]")) {
       try {
         const parsed = JSON.parse(trimmed);
         if (Array.isArray(parsed)) source = parsed;
@@ -150,7 +174,7 @@ export function createSceneToolsTool(state) {
     const map = sceneMap();
     const available = [...map.keys()];
     const availableList = available.length > 0 ? available.join(", ") : "(none registered with deferred tools)";
-    const ids = normalizeIds(input?.scene);
+    const ids = normalizeIds(input?.scene, new Set(available));
 
     // 没给可解析的 scene：明确说要 scene，并摆出可用 id（不静默）。
     if (ids.length === 0) {
@@ -214,7 +238,7 @@ export function createSceneToolsTool(state) {
     // **装载是完整的**：无论下面显示是否截断，新增的全部标为已装载（幂等：宿主 Set 不重复计数）。
     load(newNames);
 
-    const header = `Loaded ${newNames.length} tool(s) from scene(s): ${ids.join(", ")}`
+    const header = `Loaded ${newNames.length} tool(s) from scene(s): ${boundedIdList(ids, HEADER_IDS_MAX_LENGTH)}`
       + (alreadyNames.length > 0 ? ` (${alreadyNames.length} were already declared).` : ".")
       + " They are declared from the next round onward.";
 
