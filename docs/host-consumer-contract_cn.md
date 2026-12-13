@@ -6279,6 +6279,13 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 列表）。`createSceneStore` + `createSceneSurface` 把这个决定挪进一个宿主持有的 store，让宿主决定场景集合，
 而不是库的调用点决定。
 
+**场景 id 撞车是宿主的配置错，必须 fail-loud（issue #1105）。** 技能的 scene id 等于 `cli` / `notes` /
+`mcp` / `scene_tools`——或另一个技能的 id——原来会被**跳过**并告警。那不是该被吸收的运行时状况：REPL 的
+`/skills` 随后会列出根本没注册的工具，进程带着一份残缺的工具面继续跑。现在装配直接抛错并点名
+（`技能场景 id 与内置场景冲突：mcp（改掉那个技能目录名或 skill.id…）`）。它与**工具名**冲突（技能里有个工具叫
+`readFile`）**性质不同**：后者仍整份技能跳过 + 告警（#65）——那是「同一张面上谁实现赢」，这里是「登记册里
+同名两条」。
+
 **分配层 `createSceneStore()`**（`src/tools/scene-store.js`，由 `erix-agent/tools` 转出）。它**只管分配**：
 不持装载状态（`load` / `loaded` 在它里面一处都不出现——装载是宿主的事，归 `createToolLoadState`）、不持久化
 （没有文件格式、没有配置文件概念）、不认识工具来源（file / skills / notes / mcp / 宿主自己的场景在它眼里

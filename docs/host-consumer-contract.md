@@ -8067,6 +8067,15 @@ one round, and the inflight-side byte growth this retired is tracked as issue #7
 `bin/cli.js` / `bin/repl.js`). `createSceneStore` + `createSceneSurface` move that decision into a
 host-owned store, so a host decides the scene set instead of the library's call sites.
 
+**A colliding scene id is a host configuration error, and it fails loud (issue #1105).** A skill whose
+scene id equals `cli` / `notes` / `mcp` / `scene_tools` — or another skill's id — used to be **skipped**
+with a warning. That is not a runtime condition to absorb: the REPL's `/skills` then listed tools that
+were never registered, and the process kept running with a silently incomplete surface. Assembly now
+throws and names the offender (`技能场景 id 与内置场景冲突：mcp（改掉那个技能目录名或 skill.id…）`). This is
+deliberately **different** from a **tool-name** collision (a skill tool called `readFile`), which still
+skips the whole skill with a warning (#65): that one is about which implementation wins on one surface,
+this one is about two entries with the same id in a registry.
+
 **The allocation layer, `createSceneStore()`** (`src/tools/scene-store.js`, re-exported by
 `erix-agent/tools`). It **only allocates**: it holds no load state (`load` / `loaded` appear nowhere in
 it — loading is a host concern held by `createToolLoadState`), does not persist (there is no file format,
