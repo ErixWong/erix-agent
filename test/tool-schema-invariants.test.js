@@ -32,7 +32,7 @@ import { buildSkillTools } from "../src/skills/loader.js";
 import { makeTmp } from "./helpers/tmp.js";
 
 /** 造一个带工具的技能目录（fixture 技能的 inputSchema 也要过同一套形状判据）。 */
-async function writeSkill(root, id, count) {
+async function writeSkill(root, id, count, exposure) {
   const dir = join(root, id);
   await mkdir(dir, { recursive: true });
   const tools = [];
@@ -40,6 +40,7 @@ async function writeSkill(root, id, count) {
   for (let index = 1; index <= count; index += 1) {
     const name = `${id}_t${index}`;
     tools.push(`      { name: ${JSON.stringify(name)}, description: ${JSON.stringify(`${name} 的描述`)}, `
+      + (exposure === undefined ? "" : `exposure: ${JSON.stringify(exposure)}, `)
       + "inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }");
     execs.push(`export function ${name}() { return "ok"; }`);
   }
@@ -163,8 +164,9 @@ test("横切不变量：所有工厂产出的每个工具定义都过同一套 s
   const skillsRoot = join(tmp, "skills");
   await mkdir(skillsRoot, { recursive: true });
   await writeSkill(skillsRoot, "demo", 3);
-  // 4 个工具 ⇒ `auto` 下走 deferred：必须让 **deferred 元数据**也过同一套判据。
-  await writeSkill(skillsRoot, "demo4", 4);
+  // 显式 `deferred`：issue #1103 起 `auto` 按 token 判（这几个小 schema 不会过阈值），
+  // 所以想覆盖 **deferred 元数据**的形状就必须显式标——否则这个夹具会静默失去覆盖力。
+  await writeSkill(skillsRoot, "demo4", 4, "deferred");
 
   /** @type {Array<{ label: string, definitions: any[] }>} */
   const surfaces = [

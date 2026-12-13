@@ -115,9 +115,9 @@ function validateTools(tools) {
       throw new Error(`技能 tools[${index}].description 必须是字符串`);
     }
     // issue #261213-02 F4：`exposure` 若写了就只能是 "direct" / "deferred"。非法值（如 "lazy"）以前不在
-    // 这里拦，会先被 `exposureFieldFor` 的策略覆盖掉（auto 且工具数 >3、或策略 deferred ⇒ 改写成
-    // "deferred"），到不了 `createScene` 的校验 ⇒ 非法值被静默吞掉。与「非法值交给 createScene 抛错」
-    // 的注释也不符——所以在本处直接抛，该技能按既有口径整份跳过并记 error。
+    // 这里拦，会先被 `exposureFieldFor` 的策略覆盖掉（策略 deferred、或 auto 且 schema > 阈值 ⇒ 改写成
+    // "deferred"，issue #1103 起判据是 token 而非工具个数），到不了 `createScene` 的校验 ⇒ 非法值被静默
+    // 吞掉。与「非法值交给 createScene 抛错」的注释也不符——所以在本处直接抛，该技能按既有口径整份跳过。
     if (tool.exposure !== undefined && tool.exposure !== "direct" && tool.exposure !== "deferred") {
       throw new Error(
         `技能 tools[${index}].exposure 只认 "direct" / "deferred"，收到 ${JSON.stringify(tool.exposure)}`,
@@ -430,7 +430,8 @@ export async function buildSkillTools({
   /** @param {{ tools: any[], module: any }} skillEntry */
   function bindSkillTools(skillEntry) {
     // issue #1103：`auto` 判据是整份 schema 的 token 估算，不是工具个数——一个技能算一次。
-    const defTokens = estimateToolDefinitionTokens(skillEntry.tools);
+    // **只在 auto 时算**：显式 direct/deferred 用不到这个数，没必要为它投影+序列化整份 schema。
+    const defTokens = exposure === "auto" ? estimateToolDefinitionTokens(skillEntry.tools) : 0;
     /** @type {Record<string, (input: any, context: any) => any>} */
     const executors = {};
     for (const tool of skillEntry.tools) {

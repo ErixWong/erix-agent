@@ -49,7 +49,7 @@ test("#261213-02 F1 单元：不给 knownCandidates 时旧行为逐字不变（�
 
 test("#261213-02 F1 单元：collectAssembledToolDefinitions 出完整清单（含 deferred 与 scene_tools）", () => {
   const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
-  // 一个 4 工具的 deferred 技能场景（手工标 exposure:"deferred" 模拟 auto 结果）。
+  // 一个 deferred 技能场景（显式标 exposure:"deferred"——issue #1103 起 auto 按 token 判，不再按工具数）。
   const deferredSkill = createScene({
     id: "big",
     summary: "四工具 deferred",

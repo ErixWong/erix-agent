@@ -99,3 +99,68 @@ test("#1103 auto 判据是 token 不是个数：单工具肥 schema（1 工具 >
     );
   });
 });
+
+// ── 评审二轮：阈值边界要真的钉住「>」（等号算 direct）────────────────────────────────────
+test("#1103 auto 边界：按描述长度二分，翻转点两侧分别是「≤阈值 ⇒ direct」与「>阈值 ⇒ deferred」", async () => {
+  await withSkills(async ({ cwd, skillsRoot }) => {
+    // 估算器是启发式的，无法构造「恰好 2000」的 schema；改为**二分找翻转点**，
+    // 然后断言：翻转前那个的 token ≤ 阈值且是 direct，翻转后那个 > 阈值且是 deferred。
+    const exposureOf = async (id, descLen) => {
+      const dir = join(skillsRoot, id);
+      await mkdir(dir, { recursive: true });
+      const name = `${id}_t`;
+      await writeFile(join(dir, "skill.mjs"), `export function ${name}() { return "ok"; }
+export function getSkillDefinition() {
+  return { schema_version: 1, skill: { id: ${JSON.stringify(id)}, entrypoint: "skill.mjs" }, tools: [
+    { name: ${JSON.stringify(name)}, description: ${JSON.stringify("d".repeat(descLen))}, inputSchema: { type: "object" } }
+  ] };
+}
+`, "utf8");
+      const raw = [{ name, description: "d".repeat(descLen), inputSchema: { type: "object" } }];
+      const tokens = estimateToolDefinitionTokens(raw);
+      const built = await buildSkillTools({ cwd, skillsDir: skillsRoot, perSkillScenes: true, exposure: "auto" });
+      const scene = built.scenes.find((/** @type {any} */ s) => s.id === id);
+      return { tokens, exposure: scene.definitions[0].exposure };
+    };
+
+    // 先粗扫出翻转点所在区间：描述长度与 token 近似线性。
+    let low = 1;
+    let high = 20_000;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const probe = await exposureOf(`probe_${mid}`, mid);
+      if (probe.exposure === "deferred") high = mid;
+      else low = mid + 1;
+    }
+    const atOrBelow = await exposureOf("edge_below", Math.max(1, low - 1));
+    const above = await exposureOf("edge_above", low);
+    assert.ok(atOrBelow.tokens <= AUTO_DEFER_TOKEN_THRESHOLD,
+      `翻转点前一个必须 ≤ 阈值（实际 ${atOrBelow.tokens}）`);
+    assert.equal(atOrBelow.exposure, undefined, "≤ 阈值 ⇒ direct（不加 exposure 键）");
+    assert.ok(above.tokens > AUTO_DEFER_TOKEN_THRESHOLD,
+      `翻转点必须 > 阈值（实际 ${above.tokens}）`);
+    assert.equal(above.exposure, "deferred", "> 阈值 ⇒ deferred");
+  });
+});
+
+test("#1103 非 auto 策略不做 token 估算（装配期不为显式 direct/deferred 付投影成本）", async () => {
+  await withSkills(async ({ cwd, skillsRoot }) => {
+    // 一个肥 schema 的技能：显式 `direct` 时必须**保持 direct**（不因 token 大而翻成 deferred），
+    // 显式 `deferred` 时也必须保持 deferred——两条都证明策略优先于估算。
+    const dir = join(skillsRoot, "fixed");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "skill.mjs"), `export function fixed_t() { return "ok"; }
+export function getSkillDefinition() {
+  return { schema_version: 1, skill: { id: "fixed", entrypoint: "skill.mjs" }, tools: [
+    { name: "fixed_t", description: ${JSON.stringify("d".repeat(20_000))}, inputSchema: { type: "object" } }
+  ] };
+}
+`, "utf8");
+    const asDirect = await buildSkillTools({ cwd, skillsDir: skillsRoot, perSkillScenes: true, exposure: "direct" });
+    assert.equal(asDirect.scenes.find((/** @type {any} */ s) => s.id === "fixed").definitions[0].exposure, undefined,
+      "显式 direct ⇒ 不加 exposure 键（即使 schema 很肥）");
+    const asDeferred = await buildSkillTools({ cwd, skillsDir: skillsRoot, perSkillScenes: true, exposure: "deferred" });
+    assert.equal(asDeferred.scenes.find((/** @type {any} */ s) => s.id === "fixed").definitions[0].exposure, "deferred",
+      "显式 deferred ⇒ deferred");
+  });
+});
