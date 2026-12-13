@@ -8057,8 +8057,12 @@ it — loading is a host concern held by `createToolLoadState`), does not persis
 no config-file notion), and does not know tool origins (file / skills / notes / mcp / a host's own scene
 are identical to it — no per-origin special-casing). Methods:
 
-- `register(scene)` — `scene` must be a `createScene` output `{ id, summary, definitions, executeTool }`;
-  a missing field is a **`TypeError`** (fail-loud, same posture as `createScene`). Ids are unique across
+- `register(scene)` — `scene` must **conform to the structure** `{ id, summary, definitions, executeTool }`
+  (`id` a non-empty string, `summary` a non-empty string, `definitions` an array, `executeTool` a function);
+  a missing field is a **`TypeError`** (fail-loud, same posture as `createScene`). This is a **structural**
+  check, not an identity check: a hand-built object of the same shape is accepted too, and `createScene`'s
+  extra constraints (e.g. that the id contains no newline) are **not** re-validated here — pass a
+  `createScene` output when you want those guarantees. Ids are unique across
   scenes: registering the same id twice is a **`TypeError`**, never a silent overwrite.
 - `list()` → `[{ id, summary, toolCount, deferredCount }]`. `toolCount` / `deferredCount` are computed
   **fresh** from `definitions[].exposure` (a stored count would drift from the definitions; recomputing

@@ -6281,8 +6281,10 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 （没有文件格式、没有配置文件概念）、不认识工具来源（file / skills / notes / mcp / 宿主自己的场景在它眼里
 一模一样——没有来源特判）。方法：
 
-- `register(scene)`——`scene` 必须是 `createScene` 的产出 `{ id, summary, definitions, executeTool }`；缺任一
-  字段即 **`TypeError`**（fail-loud，与 `createScene` 同一口径）。id 跨场景唯一：同一 id 注册两次是
+- `register(scene)`——`scene` 必须**符合该结构** `{ id, summary, definitions, executeTool }`（`id` 非空字符串、
+  `summary` 非空字符串、`definitions` 数组、`executeTool` 函数）；缺任一字段即 **`TypeError`**（fail-loud，与
+  `createScene` 同一口径）。这是**结构**校验而非身份校验：手搓一个同形状对象也接受，`createScene` 的额外约束
+  （如 id 不含换行）**不在这里重验**——要那些保证就传 `createScene` 的产出。id 跨场景唯一：同一 id 注册两次是
   **`TypeError`**，绝不静默覆盖。
 - `list()` → `[{ id, summary, toolCount, deferredCount }]`。`toolCount` / `deferredCount` 从
   `definitions[].exposure` **现算**（存一份计数会和 definitions 漂移，现算不会）。

@@ -85,3 +85,23 @@ test("J3 register 拒收非场景形状（CLI 传进来的 skills/notes 必须�
   // 一个匿名 part（无 id/summary）不能被 register——这正是 CLI 必须先把 cliTools 包成场景的原因。
   assert.throws(() => store.register({ definitions: [{ name: "x", inputSchema: { type: "object" } }], executeTool: async () => {} }), TypeError);
 });
+
+test("J4 F4 四源顺序独立断言：assembleCliScenes 的 definitions 名序列 == 按 cli→skill→notes→mcp 手拼四源 definitions 名序列", () => {
+  const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
+  const skill = makeSkillScene();
+  const notes = makeNotesScene();
+  const mcp = makeMcpProxy();
+
+  const { surface } = assembleCliScenes({ cliTools, skillTools: skill, notesAssembler: notes, mcpProxy: mcp });
+  const viaStoreNames = surface.tools().map((t) => t.name);
+
+  // 手工那侧：直接取四个 part 的 definitions（**不经 store**），按 cli→skill→notes→mcp 手拼。
+  const manualNames = [
+    ...cliTools.definitions.map((d) => d.name),
+    ...skill.definitions.map((d) => d.name),
+    ...notes.definitions.map((d) => d.name),
+    ...(mcp.enabled ? [mcp.schema.name] : []),
+  ];
+
+  assert.deepEqual(viaStoreNames, manualNames, "store 装配的声明集名序列必须逐字等于手拼四源（锁定 cli→skill→notes→mcp 顺序）");
+});
