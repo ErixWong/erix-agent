@@ -215,7 +215,7 @@ src/
     event-tiers.js                 Retention tier of every `LoopEvent` / `onEvent` type and of the streaming-fragment names (`fact` / `stream` / `derived`) plus the host cleanup predicate (issue #743; the diagnostic error channel's records are outside this table; read-side only — no emission point moved)
     state-view.js                  Live-reference state view factory for the loop state (#246; two consumers wired — `runSnapshotContext`'s run-state fields and `providerContext`'s state fields; `messages` is still handwritten)
     round-run-state-inject.js      Pure merger of same-round run-state injection observations for the `round_end.runStateInject` additive key (issue #872; boolean channels are the union over a round, not the last injection)
-    summary-suppression.js        Drops a strategy-prepended summary from the message stream: the row table is the only history text (issue #1027)
+    summary-suppression.js        Drops a strategy-prepended summary from the message stream (when the suppression would empty the stream it rolls back and keeps the input): the row table is the only history text (issue #1027)
   normalization/
     parse-model-json.js            Model-output normalization: normalizeModelJson — L1 byte-preserving repair, gate on the original bytes, optional L2 LLM fallback (issue #406)
   providers/
