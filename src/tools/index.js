@@ -1,4 +1,6 @@
 export { createToolRegistry } from "./registry.js";
+// issue #1093（M1）：通用场景工厂（全库唯一的「按名分发」处）。
+export { createScene } from "./scene.js";
 // issue #1060（M2）：唯一的工具面装配器。导出供库内与宿主（经 bin/tools.js re-export）复用。
 export { assembleToolSurface } from "./surface.js";
 // issue #1091（M3）：`tool_search`——deferred 工具的装载入口（opt-in：库不自己挂进任何工具面，

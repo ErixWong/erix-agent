@@ -9,6 +9,7 @@ import {
   NotesStoreError,
 } from "../store/notes.js";
 import { createToolRegistry } from "./registry.js";
+import { createScene } from "./scene.js";
 
 export const MAX_CONTENT_LENGTH = 4000;
 /**
@@ -740,21 +741,9 @@ export function createBuiltinNotesTools(options = {}) {
     }
   };
 
-  // 结构化形态：兼容 runToolLoop/run-snapshot-executor 的调用约定
-  // executeTool({id, name, input, context, signal})；同时保留位置参数
-  // 视图 executeTool(name, input, context) 以兼容既有调用方。
-  const executeTool = async (firstArg, positionalInput, positionalContext) => {
-    const structured = firstArg
-      && typeof firstArg === "object"
-      && !Array.isArray(firstArg)
-      && typeof firstArg.name === "string";
-    const name = structured ? firstArg.name : firstArg;
-    const input = structured ? firstArg.input : positionalInput;
-    const context = structured
-      ? { ...(firstArg.context ?? {}), toolUseId: firstArg.id }
-      : positionalContext;
-    return executors(name, input, context);
-  };
+  // issue #1093（M1）：双形态 executeTool 适配器已删，分发收进 `createScene`（下方 return）。
+  // 结构化形态现由 createScene 统一接手（context.toolUseId / signal），内部仍经 `executors` 走 registry
+  // 的输入校验与 scopedToolInput（行为逐字不变）。
 
   // lifecycle 调用（complete/revoke 会写文件）同样绑定 reporter：
   // 宿主可经 lifecycle 输入的 reportPersistenceFailure 注入；
@@ -829,10 +818,18 @@ export function createBuiltinNotesTools(options = {}) {
     return rendered;
   };
 
+  const scene = createScene({
+    id: "notes",
+    summary: "记录与读回 run 作用域笔记",
+    tools: TOOL_DEFINITIONS.map((definition) => ({
+      ...definition,
+      execute: (input, context) => executors(definition.name, input, context),
+    })),
+  });
+
   return {
-    definitions: TOOL_DEFINITIONS,
+    ...scene,
     executors,
-    executeTool,
     resolveTools: registry.resolveTools,
     lifecycle,
     semanticStateProvider,

@@ -23,6 +23,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { createToolRegistry } from "../tools/registry.js";
+import { createScene } from "../tools/scene.js";
 
 const DEFAULT_ENTRYPOINT = "skill.mjs";
 
@@ -349,11 +350,15 @@ export async function buildSkillTools({
   }
 
   const registry = createToolRegistry({ executors, schemas });
-  return {
-    // issue #1060：统一工具 part 契约——技能面与其余工厂同名同形，字段叫 `definitions`（旧的
-    // `tools` 别名在 0.35.0 窗口直接改干净，不留兼容）。
-    definitions: schemas,
-    executeTool: registry.executeTool,
-    errors,
-  };
+  // issue #1093（M1）：技能面包成一个 `skills` 场景；每个工具的 execute 仍走 registry（保留输入校验，
+  // 行为与逐字一致），分发骨架交给 createScene。
+  const scene = createScene({
+    id: "skills",
+    summary: "技能包提供的工具",
+    tools: schemas.map((tool) => ({
+      ...tool,
+      execute: (input, context) => registry.executeTool(tool.name, input, context),
+    })),
+  });
+  return { ...scene, errors };
 }

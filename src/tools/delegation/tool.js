@@ -59,6 +59,7 @@ import { acquire, release } from "./capacity.js";
 import { TAIL_LIMIT_DEFAULT, TAIL_LIMIT_MAX, TAIL_TEXT_LIMIT_DEFAULT, tailChildTranscript } from "./tail.js";
 import { markCollected, notificationText, shouldNotify } from "./notify.js";
 import { ROSTER_LIVE_STATES, listRecords, readRecord, reconcile, writeRecord } from "./roster.js";
+import { createScene } from "../scene.js";
 
 /**
  * 终止原因 → 名册终态的映射表（issue #617 P1b，**库定义的词汇**）。
@@ -569,15 +570,11 @@ export function createDelegateTool(options) {
     return { ok: false, reason: "unknown_action", action: action ?? null };
   };
 
-  // issue #1060：统一工具 part 契约——对外只暴露 `{ definitions, executeTool(name, input, context) }`。
-  // 位置形态是装配器唯一调用的入口：`name` 恒等于本工具定义名（防御性校验，别的名字不静默吞），
-  // 校验后原样转给内部 `execute(input, context)`（旧的两参实现保留，行为逐字不变）。
-  const executeTool = async (name, input, context) => {
-    if (name !== undefined && name !== DELEGATE_DEFINITION.name) {
-      return `Unknown tool: ${name}`;
-    }
-    return execute(input, context);
-  };
-
-  return { definitions: [DELEGATE_DEFINITION], executeTool };
+  // issue #1093（M1）：分发骨架已收进 `createScene`（场景 id `delegate`，单一按名分发）。
+  // 旧的「未知名字返回 `Unknown tool: ${name}`」改为**抛错且带场景 id**（与全库其余场景一致）。
+  return createScene({
+    id: "delegate",
+    summary: "派生并管理子 agent run",
+    tools: [{ ...DELEGATE_DEFINITION, execute }],
+  });
 }

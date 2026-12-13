@@ -143,6 +143,9 @@ test("issue #1060：createDelegateTool 返回合法 part，未知 action 回 unk
   assert.deepEqual(unknown, { ok: false, reason: "unknown_action", action: "bogus" },
     "未知 action 必须回 unknown_action，而不是抛或静默成功");
 
-  // 位置形态的 name 校验（装配器只会传本工具的名字，别的名字不静默吞）。
-  assert.equal(await part.executeTool("not_delegate", { action: "list" }, {}), "Unknown tool: not_delegate");
+  // 位置形态的 name 分发（issue #1093：单一按名分发在 createScene）：非本场景的名字**抛错**且带场景 id。
+  await assert.rejects(
+    () => part.executeTool("not_delegate", { action: "list" }, {}),
+    /未知工具：not_delegate（场景 delegate）/u,
+  );
 });

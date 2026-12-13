@@ -17,7 +17,7 @@
 //   * 与内置工具同名 → 记一条「工具名冲突：…」错误并整体跳过该 skill（不静默覆盖内置）；
 //   * `buildSkillTools` 产出的 `definitions` 就是库的 `ToolSchema` 形态：直接被
 //     `createToolRegistry` 消费，因此 input 校验（type / required / 字段类型）必须真的生效，
-//     未知工具返回 `Unknown tool: <name>` 文本而不是抛。
+//     未知工具**抛错**且消息带场景 id（issue #1093：分发只留 createScene 一处）。
 //
 // 实现特有行为（CLI 终端回显、告警文案）由实现方自行补测，不进契约。
 // ⚠️ 隔离：每个用例注入临时 home/cwd/bundledDir（node:test + test/helpers/tmp.js 的 makeTmp），不得读写真实 ~/.erix。
@@ -214,7 +214,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
       assert.equal(typeof failure.error, "string");
       assert.match(failure.error, /entrypoint 逃逸技能目录/);
       // 被跳过的技能不得留下半个执行器。
-      assert.equal(await built.executeTool("neverRuns", {}), "Unknown tool: neverRuns");
+      await assert.rejects(() => built.executeTool("neverRuns", {}), /未知工具：neverRuns（场景 skills）/u);
     });
   });
 
@@ -299,7 +299,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
       assert.deepEqual(schema.inputSchema.required, ["value"]);
 
       // ToolSchema 生效的证据：input 校验真的由库的 registry 跑（缺 required / 类型不符），
-      // 未知工具返回文本结果而不是抛。
+      // 而未知工具名**抛错**且消息带场景 id（issue #1093）。
       assert.equal(await built.executeTool("echo", { value: "hi" }), "echo:hi");
       assert.match(
         await built.executeTool("echo", {}),
@@ -309,7 +309,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
         await built.executeTool("echo", { value: 7 }),
         /Tool echo field "value" must be of type string/,
       );
-      assert.equal(await built.executeTool("missing", {}), "Unknown tool: missing");
+      await assert.rejects(() => built.executeTool("missing", {}), /未知工具：missing（场景 skills）/u);
     });
   });
 
@@ -337,7 +337,7 @@ export function skillsLoaderContract(label, { discoverSkills, loadSkill, buildSk
       assert.equal(built.errors.length, 1);
       assert.match(built.errors[0].error, /^工具名冲突：readFile$/);
       assert.equal(built.errors[0].skillId, "conflict");
-      assert.equal(await built.executeTool("kept_tool", {}), "Unknown tool: kept_tool");
+      await assert.rejects(() => built.executeTool("kept_tool", {}), /未知工具：kept_tool（场景 skills）/u);
     });
   });
 
