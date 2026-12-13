@@ -150,7 +150,8 @@ executeTool({ id, name, input, context, signal })
   （`RUN_TOOL_LOOP_OPTION_NAMES`，`src/loop/option-normalization.js`），不另抄第二份，所以
   「接受面只有一个来源」（#496 / #502）这条规矩在覆盖通道上照样成立。拼错抛
   `unknown assembly port override option: "providr" (did you mean "provider"?)`——同一份白名单、
-  同一套编辑距离规则。
+  同一套编辑距离规则。（这个示例原本是 `maxRound` → `maxRounds`；`maxRounds` 在 0.28.0 离开了白名单，
+  而建议池**就是**白名单，所以示例换了。）
 - **容器**：`overrides.config` / `overrides.capabilities` 抛
   `assembly port override must not replace the "config" container: pass the specific sub-keys
   instead (e.g. config.run.maxRounds)`——整块替换一棵子树会把 #498 刚分立的两面重新搅混。
@@ -1972,7 +1973,7 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 **禁用「退役」这个单标签**，每格给两条互相独立的轴：
 
 - `write` 轴：`written`（照写）/ `written(conditional)`（条件成立才写那一格，条件写在权威源/交接条件列；这是**语言中立的轴值 token**，中英两份字面完全相同）/ `residue`（只写本轮起点之后的格子，之前的格子置 `null`）/ `stopped`（已停写）。
-- `read` 轴：`source`（恢复侧的第一顺位来源）/ `fallback(条件)`（只在写明的条件成立时补一次）/ `not-source`（恢复侧根本不读这一格）。
+- `read` 轴：`source`（恢复侧的第一顺位来源）/ `fallback(condition)`（只在写明的条件成立时补一次）/ `not-source`（恢复侧根本不读这一格）。
 
 `read` 轴的口径**只量恢复侧**（`src/loop/resume-manager.js` 里对快照对象那一层的属性读取），因为「引擎
 不读」与「没人碰这一格」不是一回事：`status` 与 `compactionStats` 引擎零读者，却各有测试把它们的形状当
@@ -2859,7 +2860,9 @@ assistant 回应，下一次 resume 会把它当待办交给模型重做。撤�
   `persistence_failed`（`makePersistenceFailure`，`src/loop/orchestrator.js`），携带
   `operation`、`phase`、`sideEffect`、`persistence`、`persistenceError`、`cause`、
   `errorCode` 与 `unpersisted`。`cause` 是底层错误对象（没有 store 失败明细时回退为持久化失败本身）；
-  `errorCode` 按 `termination.errorCode` 同一规则透传根因分类；`unpersisted` 是原始冻结数组。
+  `errorCode` 按 `termination.errorCode` 同一规则读取（`terminationErrorCodeForError`，`src/loop/termination.js`：取根因自己的
+`code`，取不到即 `"unknown"`）；`unpersisted` 是原始冻结数组（就是 `result.unpersisted` 那套 schema，自 issue #109
+起未变），所以 `err.unpersisted.length` 可用。
   `normalizeUnpersisted`（`src/run-state.js`）的 `{ count, items }` 投影属于
   `<runId>.state.json`（`deterministic.errors.unpersisted`），**不**写进错误对象。
 
@@ -4987,6 +4990,8 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 这个旋钮住在 `config.folding.context` 下，是**数据**（config 面）。原来同节并存**会话续接块**
 （`capabilities.hooks`）——这个分工正是本节的重点：哪些叶子属于初始化，看
 `CONFIG_LEAF_BINDING` (`src/loop/config-namespace.js`)。
+（那个会话续接块已退役，issues #568/#589/#598/#640：`config.folding.context.continuityMaxTokens` 与
+`capabilities.hooks.continuityProvider` 如今都是未知键。）
 
 **`config.folding.context.foldAtRatio`（issue #569）**——什么时候开始折叠。类型 `number`，合法区间 `(0, 1]`，
 默认 `1.0`。折叠判据的本地估算那一侧读 `estimatedTokens > budgetTokens * foldAtRatio`，所以默认值是恒等：
@@ -5031,7 +5036,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 
 - **grep 是主路，slice 是兜底。** 子模型先用题面能想到的抓手（实体名 / 错误码 / 日期 / 数字 / 中文关键词）`grep`；先读命中，不够就换 pattern 再 `grep`。**先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读**——这句是引擎不变式，**逐字**写在本契约（EN/CN）、子循环提示词、`slice` 工具描述、引擎挡回文案与测试里。引擎只要求「**至少 grep 过一次**」：命中过就算试过了 ⇒ `slice` 依旧可达（旧口径「grep 全部 `no_match` 才退 slice」在噪声归档里永不成立 ⇒ 兜底永不触发，是死路，#1052 复审②已统一）。一次 grep 都没做过就请求 `slice` ⇒ 被软提示挡回，**不计入工具调用**。
 - **JSON 鲁棒抽取：** 子模型可能在结构前先讲一段散文；引擎先剥围栏代码块、再扫第一个**平衡**的 `{...}`；仍解析不出才 `parse_failed`。散文**绝不**当答案。
-- **只能引用真的展示过的那一段（#1052 复审③：行级/区间级，不是轮号）：** 每个回喂的片段都带 `round_no` / `row_key` / `msg_seq` / `charRange` 标签，引擎按行记住**已展示区间**：`grep` 只覆盖**命中片段**（excerpt 只是旁的上下文，不算已读），`slice` 覆盖**整行** `[0, 正文长度]`（被 `sliceTokens` 夹断的部分不算）。ref 的 `(round, row_key, msg_seq)` 必须曾被展示，且它的 `charRange` 必须**完整落在某个已展示区间内**；否则拒收，`reason: "引用了未展示的片段"`，落进 `pointerRejections`（旧口径只记轮号 ⇒ 引用同一轮里没展示过的行/片段也能通过，而 sha256 仍能在原文上算中——那个粒度旁路已被堵）。活下来的 refs 由引擎在**账本原文**上重算 sha256，不命中即丢弃。
+- **只能引用真的展示过的那一段（#1052 复审③：行级/区间级，不是轮号）：** 每个回喂的片段都带 `round_no` / `row_key` / `msg_seq` / `charRange` 标签，引擎按行记住**已展示区间**：`grep` 只覆盖**命中片段**（命中点两侧各带一段上下文的 `excerpt` 只是旁证，不算已读），`slice` 覆盖**整行** `[0, 正文长度]`（被 `sliceTokens` 夹断的部分不算）。ref 的 `(round, row_key, msg_seq)` 必须曾被展示，且它的 `charRange` 必须**完整落在某个已展示区间内**；否则拒收，`reason: "引用了未展示的片段"`，落进 `pointerRejections`（旧口径只记轮号 ⇒ 引用同一轮里没展示过的行/片段也能通过，而 sha256 仍能在原文上算中——那个粒度旁路已被堵）。活下来的 refs 由引擎在**账本原文**上重算 sha256，不命中即丢弃。
 - **预算：** `recallSubagentMaxToolCalls`（工具调用数）与 `recallSubagentBudgetTokens`（累计输入 token）。用尽 ⇒ `status: "insufficient"`、`reason: "budget_exhausted"`，且 **`answer` 为空**。
 - **`recallTimeoutMs` 是「每次请求」的超时，不是总 deadline（#1052 复审⑤）：** 子代理可能发**多次** provider 请求（每个工具轮一次 + 终态答案一次），每一次都有自己的 `Promise.race` 定时器。因此单次 `recall_ask` 的总耗时上界 ≈ `(recallSubagentMaxToolCalls + 4) × recallTimeoutMs`（`runRecallSubagent` 的 `maxTurns` 就是 `maxToolCalls + 4`；预算先到则更早收账）。任意一次超时 ⇒ 整次调用 `status: "timeout"`（**不重试**）。**相对旧单发的成本与延迟**：旧路径是 1 次请求；子循环是 `1 + 工具调用数` 次（上限 `maxToolCalls + 1`）⇒ 延迟按轮数乘上去，`inputTokens` / `outputTokens` 是**多次求和**（信封全如实带出）；换来的是每次请求都装得进窗口（旧单发在 337k 归档上单次 253,953 input 直接 `context_window_exceeded`），且实测语义回忆 7/10 vs 3/10。宿主若既要保护延迟又要控制总额，应该调**小** `recallSubagentMaxToolCalls`（而不是把 `recallTimeoutMs` 当总预算）。
 - **累加器硬限长：** 跨轮携带的「已找到 / 还缺什么」笔记上限 2000 token，超了由引擎截断并记 `accTruncated: true`。
@@ -6114,7 +6119,7 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 
 | 套件 | 第二个参数 | factory 必须交回什么 |
 |---|---|---|
-| `transcriptStoreContract(label, createStore, options?)` | factory（+ 一个可选声明） | 一个干净的 `TranscriptStore`（必需层 `appendRound`/`load`；run snapshot、run-state、`loadRunStateStatus`、`loadRawRows` 与 issue #157 探针这些方法按**能力组**可选，issue #739 把这件事变成套件自己会咬：整组缺席 ⇒ 跳过且**逐格记账为跳过**，整组在场 ⇒ 每个守卫格都必须真的跑到断言（并计调用次数），只实现半组 = 契约违规——于是只实现 `appendRound`/`load` 的 store 能整套通过，而把某个内置可选实现删掉会红。`options.optionalCapabilities` = 本实现声明提供的能力组名（内置 memory/file 声明 run-snapshot、run-state、`loadRunStateStatus`、`loadRawRows`）；声明了却一格没跑 ⇒ 红。这个保证的两条边界也写在这（守卫自己证不了这两件）：它证明的是「那一格**跑到了**」与「该能力的方法**被调过**」，不证明那格的断言还有语义（恒真断言 + 错实现照样过）；而且套件**不会往你工厂返回的那个对象上写字段**——计数与「写失败」桩都落在套件自己造的壳上，所以 `Object.freeze(createYourStore())` 没问题） |
+| `transcriptStoreContract(label, createStore, options?)` | factory（+ 一个可选声明） | 一个干净的 `TranscriptStore`（必需层 `appendRound`/`load`；run snapshot、run-state、`loadRunStateStatus`、`loadRawRows` 与 issue #157 探针这些方法按**能力组**可选，issue #739 把这件事变成套件自己会咬：整组缺席 ⇒ 跳过且**逐格记账为跳过**，整组在场 ⇒ 每个守卫格都必须真的跑到断言（并计调用次数），只实现半组 = 契约违规——于是只实现 `appendRound`/`load` 的 store 能整套通过，而把某个内置可选实现删掉会红。`options.optionalCapabilities` = 本实现声明提供的能力组名（内置 memory/file 声明 run-snapshot、run-state、`loadRunStateStatus`、`loadRawRows`）；声明了却一格没跑 ⇒ 红。这个保证的两条边界也写在这（守卫自己证不了这两件）：它证明的是「那一格**跑到了**」与「该能力的方法**被调过**」，不证明那格的断言还有语义（一个恒真的 `assert.ok(true)` 配上错实现照样过）；而且套件**不会往你工厂返回的那个对象上写字段**——计数与「写失败」桩都落在套件自己造的壳上，所以 `Object.freeze(createYourStore())` 没问题） |
 | `notesStoreContract(label, createStore)` | factory | 一个干净的 `NotesStore`（write/read/list/complete/revoke/purge） |
 | `notesStoreCasContract(label, createStore)` | factory | 同一个 `NotesStore`，由比较-交换型宿主**额外**注册（issue #183）：并发那条断言容忍一方被拒，不再要求两写都落盘 |
 | `modelConfigProviderContract(label, setup, unknownSlot)` | async setup + **必填的形态声明** | `{ provider, slot, expect: { defaultModel, slotModel, materializedKey } }`；provider 需要一个 `default` 槽加上 `slot`，且 `slot` 的 key 要能经间接引用被物化。`unknownSlot` 声明 provider 是哪种形态（issue #518）：槽位图形态写 `{ mode: "throws", name, available }`（显式未知槽名必须抛，错误点名该名字并列出 `available`），单配置形态写 `{ mode: "single-config", name }`（只带一份配置、槽位名不选任何东西） |
@@ -6136,16 +6141,17 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 | `notes-store.js`（9 条） | 端口校验（`assertNotesStore`）、落盘前拒绝畸形记录、完整记录往返、作用域隔离与显式未命中、不安全作用域经规范存储与生命周期往返、`limit` 阈值（存量超过 200：给了 limit 就钳到恰好 200，非法 limit 抛错）、带 `expectedState`/`expectedUpdatedAt` guard 的 revoke 可观察消失，以及 issue #265 新增：空 `filters.state` 数组与非法 `filters.source` 必须拒、revoke 墓碑上 `revoked_at`/`revoke_reason` 可见、`purge` 的 `scanned` 是 scope 数且 `before` 只能缩小窗口 | 端口面与记录/guard 语义。issue #183 之后上游硬义务与宿主策略的分界已写死：端口只承诺「可观察消失」（墓碑**或**物理删除皆可）且不管记录过期，而一写者 last-write-wins 是文件适配器自己的事，已不在这里断言。#265 新增只断言 typedef 早已承诺的行为，但它们是发布面上的新断言：宿主适配器曾静默忽略其中任何一条，升级后就会冒新红 | 文件存储形状的错误文案（`/valid NoteRecord/`、`/parseable date/`、`/positive safe integer/`、`/filters\.state/`、`/filters\.source/`）、保留期/purge 时机 |
 | `notes-store.js` → `notesStoreCasContract`（1 条，可选；issue #183） | 并发同键写：至多一方失败，失败必须是抛错而不是静默丢弃，胜者必须是那条以完整形状可读的记录 | 只给比较-交换宿主跑，且是在 `notesStoreContract` 之外的**额外**一层 —— 这个子套件刻意比被移除的 last-write-wins 断言更弱，跑绿它对串行化写者一无所证 | 它顺便踩到的两个载荷内容（`left`/`right`），而不是任何冲突错误文案 |
 | `assembly-port.js`（5 条） | 端口能启动一个真实 loop 并跑完，`emit(type, payload)` 收到带 payload 的事件类型，显式的细粒度 `provider` 选项在**直连路线**上覆盖端口自带的 provider，`assemblyPortOptions(port, { provider })` 在**覆盖通道**上被启动期拒绝（issue #498），缺少 `chat`/`chatStream` 的 provider 在启动时被 `createAssemblyPort` 与 `runToolLoop` 双双拒绝 | 你的端口所必需的适配器与它的 `emit` 接收端 | 优先级规则（直连路线上显式选项胜过端口）、覆盖通道的冲突文案、启动校验的错误文案 |
-| `execute-tool.js`（7 条）+ `executeToolMigrationContract`（2 条） | 你的执行器恰好收到一个结构化执行对象，且每种规范返回形态（`string`、`{content, metadata, success}`、遗留的 `{data}`、返回的 `Error`、抛出的 `Error`）都变成文档规定的 `tool_result` | 调用形状与返回形状。迁移套件还额外证明：裸的位置参数 `(name, input)` 执行器是被**拒绝**的，不是被静默支持 | 这些断言是通过 `runToolLoop` 的 provider 请求观测到的，而不是通过某个公开结果字段 |
+| `execute-tool.js`（7 条）+ `execute-tool-migration-contract`（即 `executeToolMigrationContract`，2 条） | 你的执行器恰好收到一个结构化执行对象，且每种规范返回形态（`string`、`{content, metadata, success}`、遗留的 `{data}`、返回的 `Error`、抛出的 `Error`）都变成文档规定的 `tool_result` | 调用形状与返回形状。迁移套件还额外证明：裸的位置参数 `(name, input)` 执行器是被**拒绝**的，不是被静默支持 | 这些断言是通过 `runToolLoop` 的 provider 请求观测到的，而不是通过某个公开结果字段 |
 | `model-config-provider.js`（4 条） | `resolve()` → default 槽，`resolve(slot)` → 具名槽，`apiKey` 间接引用物化（ADR-001），以及按 provider 形态分别陈述的「未知槽名」答案（issue #518）：槽位图形态（static / json-file）必须**抛错**，错误点名该未知槽名并列出可用槽位，**不许回落 default**；单配置形态则任何槽名都返回同一份配置——这是形态差异，不是「未知槽名回落 default」 | 你的 provider 的槽位解析与 key 物化，外加它必填的未知槽形态声明 | 没有任何引擎侧内容：它从不加载引擎 |
 | `engine-api.js`（6 条） | 包入口把 `appendUserTurn` 与 `projectTranscriptForDisplay` 导出为函数，`parseReflectionDecision` 返回带 `via` 来源标记的对象（issue #305），`parseModelJson` 失败三态可分且失败结果不带 `value`（issue #307），`normalizeModelJson`（异步、带兜底）与同步 L0 的 `parseModelJson` 分工不混（issue #406），以及槽位→provider 的构造件 `loadModelSlot` + `createProviderForSlot`（issue #406 C-a）；`appendUserTurn` 还在一个最小 store stub 上完成一次预写（含 `dedupKey`/`roundKey` 形状，以及这次预写能喂给展示投影） | 无 —— 这是入口面的哨兵；上游某次 bump 重命名或删掉引擎 API 时它会变红 | 预写记录的确切形状（`round: 0`、`dedupKey`、`roundKey`、`ts`） |
 | `termination-payload.js`（4 条） | `failed` 终局携带 `termination.errorCode`（分类透传、`unknown` 回落），abort 抛错携带 `usage`/`rounds`/`finalText` 与 `termination.partial`，累计 usage 按轮归属，成功路径保持旧形状（不会凭空冒出 `errorCode`/`partial`/`usage`） | 不直接对应 —— 它是你宿主侧裁决表的回归网（issue #170 / #176 / #180） | 被打桩的 provider 脚本、`usage` 的「零值 vs 缺字段」规则 |
+| `tool-result-envelope.js`（28 条） | 引擎构造的每一个 `tool_result` 的字段归属，且是**对着 `TOOL_RESULT_CONTRACT` 本身**断言的：协议字段留在顶层，引擎事实只出现在 `erix` 下，宿主扩展只出现在 `metadata` 下（不再有宿主键被摊平到顶层，已退役的那些顶层名字也不许重现），六种执行器返回形态都带 `toolCallKey`/`round`/`durationMs`，拦截与中断重放**不带** `durationMs` 也不带 `round`，重放已完成的记录时原值返回（`durationMs` 不重算、执行器不再被调一次），stream 片段、`tool_use` 块、`tool_result` 与投影四处带的是同一个身份键，provider 自己的配对 id 从不被改写，以及 #284 之前写的记录在投影里省略 `toolCallKey`/`durationMs` 而不是凭空造出来 | 无——事实面归引擎，所以这是一只纯漂移哨兵（常量本身被裁掉时它也会红） | 它手写的那些 provider/judge 桩脚本与 run-snapshot 形状、`tc_` 这个键的格式，以及「循环不往 `onEvent` 转发 `tool_call` 事件」这条事实 |
 
 ### 宿主接线规则
 
 - 在你的自己的测试树里，用真实适配器，在每次引擎 bump 之后、发布验收之前，跑完所有宿主侧
   套件（transcript store、notes store、model config provider、execute tool、assembly port）。
-- 把入口级哨兵（`engineApiContract`、`terminationPayloadContract`）接一次即可；成本是两次
+- 把入口级哨兵（`engineApiContract`、`terminationPayloadContract`、`toolResultEnvelopeContract`）接一次即可；成本是三次
   注册，换来的是接住「上游重命名了我忘记 grep 的东西」这一类事故。
 - 宿主自己发明的行为留在宿主所有的测试里。如果某个随包套件与一条宿主需求冲突，提 issue
   反馈，而不是 fork 套件：fork 掉就丢掉了哨兵。
@@ -6302,7 +6308,7 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 - `resolve(ids)` → `{ parts, missing: string[] }`。缺的 id 进 `missing`、**不抛**；`parts` 保持传入 `ids` 的
   顺序，于是调用方能保住声明集顺序（`cli-golden.json` 依赖这一点）。
 
-**三条硬边界。**（1）同一 id 注册两次 → `TypeError`（不静默覆盖）。（2）`resolve` 缺 id → 进 `missing`、
+**三条硬边界。**（1）`register` 同一个 id 两次 → `TypeError`（不静默覆盖）。（2）`resolve` 缺 id → 进 `missing`、
 **不抛**；`createSceneSurface` 才是**要抛**的地方——它在装配前就知道清单不合法。（3）`selected: []` **允许**，
 且 `tools() === []`——空选择是「什么都不给」，不是「全都给」。
 
