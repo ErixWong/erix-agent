@@ -100,7 +100,7 @@
 
 ```bash
 node --test test/compact/fold-archive.test.js   # 本次发布的五条判据
-npm run check:release                           # 打包 + 契约套件 + tsc 宿主 + CLI 冒烟
+npm run check:release                           # 打包 + 契约套件 + tsc 宿主 + CLI 冒烟  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
 ```
 
 再拿一个真实会话对着你自己的上限核一遍：每条带 `foldedPayloadMeta` 的记录都必须满足 `bytes <= capBytes`，

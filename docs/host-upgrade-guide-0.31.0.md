@@ -76,7 +76,7 @@ notes tools stay, unchanged.
 `createAnthropicProvider` (`src/providers/anthropic.js`) is the only name in this bundle that a host
 repository really imports today. The recorded host fact is an import of this factory at module scope
 in `app_container/apps/worker/src/pi/erix-adapter.js`; re-check it with the host-side probe
-(`npm run check:host-consumers -- --hosts <host repo dirs>`), which is the half of this decision
+(`npm run check:host-consumers -- --hosts <host repo dirs>`), which is the half of this decision  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 this repository cannot see by itself.
 
 | Name | What it did | Migration clause | Entry | Definition |
@@ -145,7 +145,7 @@ not events, not payload keys.
 2. **Type-check against the published declarations** (`tsc --strict`). Every name in this bundle is
    absent from the generated declarations of 0.31.0, so an import that survived the migration is a
    compile error, not a runtime surprise.
-3. **Re-run the gates that own this page.** `npm run check:docs` reconciles the tables above,
-   `npm run check:exports:deprecated` reconciles the markers and the ledger, and `npm run
+3. **Re-run the gates that own this page.** `npm run check:docs` reconciles the tables above,  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
+   `npm run check:exports:deprecated` reconciles the markers and the ledger, and `npm run  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
    check:release` compares this page with the installed package's runtime export surface. If you add
    or drop a name in the bundle, all three move in the same commit.

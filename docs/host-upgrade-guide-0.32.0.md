@@ -20,7 +20,7 @@
 | wrote a store against the contract suite | optional third parameter declares what you implement (§3.3) |
 | do nothing at all | nothing breaks: every new capability is optional and degrades loudly |
 
-No exported name is removed or retired in this version. `npm run check:host-consumers` prints zero
+No exported name is removed or retired in this version. `npm run check:host-consumers` prints zero  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 removal candidates and zero host hits, so this release has no known import that stops resolving —
 **that is also why this guide has no name table**: the content below is behavior, not renames.
 

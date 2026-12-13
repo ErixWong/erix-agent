@@ -73,7 +73,7 @@
 
 `createAnthropicProvider`（`src/providers/anthropic.js`）是这个包里唯一一个今天真被宿主仓 import 的名字。记在案的
 宿主事实是：`app_container/apps/worker/src/pi/erix-adapter.js` 在模块顶层 import 了这个工厂；复核它的手段是宿主
-侧探针（`npm run check:host-consumers -- --hosts <宿主仓目录>`）——那正是本仓自己看不见的另一半。
+侧探针（`npm run check:host-consumers -- --hosts <宿主仓目录>`）——那正是本仓自己看不见的另一半。  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
 
 **勘误（issue #688）：0.30.0 里这个工厂其实**还在**——`erix-agent@0.30.0` 仍然导出它。它在 0.31.0 才被删
 （**见 0.31.0 升级指南**）。失败形状不是警告：包是 ESM，import 一个不存在的名字在**模块加载期**就失败。先升级、
@@ -271,5 +271,5 @@ system 消息归一化。那些是它自己的便利件；你若依赖过它们�
    `TypeError` 是你自己的载荷，不是网络。
 3. **对着随包声明做类型检查**（`tsc --strict`）。本包里每个名字都不在 0.31.0 的生成声明里（**见 0.31.0 升级
    指南**），所以迁移漏掉的 import 是编译错误，不是运行期惊喜。
-4. **重跑拥有这一页的那道门。** `npm run check:docs` 把上面两张表与现算候选集对账；`npm run
+4. **重跑拥有这一页的那道门。** `npm run check:docs` 把上面两张表与现算候选集对账；`npm run  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
    check:exports:deprecated` 对账标记本身。破坏包里加一个或删一个名字，两处必须在同一个提交里跟上。

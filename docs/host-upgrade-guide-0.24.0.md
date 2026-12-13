@@ -202,18 +202,18 @@ signal, you now get an actual error text — treat it as one.
 `ERR_MODULE_NOT_FOUND`. The tarball is otherwise unchanged in shape; `README` / `README_cn`'s `files` fence
 follows `package.json` verbatim.
 
-**7b. `npm run check:types -- --with-tools` baseline is 153** — `BASELINE_WITH_TOOLS` (`scripts/type-check-ratchet.mjs`);
+**7b. `npm run check:types -- --with-tools` baseline is 153** — `BASELINE_WITH_TOOLS` (`scripts/type-check-ratchet.mjs`);  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 the package-root entry is 117, and the union is `117 + 20 + 16` over 31 files. `src/tools/file-tools.js` is down to 20
 errors from 27 — the tree/marker narrowing and the read-side honesty work (the `editDiffTruncated` cause joining that
 union) knocked them out as a side effect; no error was suppressed to reach the number.
 
-**7c. `node scripts/docs-drift-check.mjs --self-test` is decoupled from this machine's local task archive**
+**7c. `node scripts/docs-drift-check.mjs --self-test` is decoupled from this machine's local task archive**  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 (`docs/tasks/`, untracked and never committed). Its tree-shape cases now run against a synthetic fixture
 instead of counting real local archives, so the same commit is green on a fresh clone / CI / a machine whose
 local archive (`docs/tasks/`, never committed) is empty. CI therefore runs it as a **blocking** step (the
 `continue-on-error` it used to carry is gone).
 
-**7d. The test-hygiene guard is blocking.** `npm run check:tests` now **fails** on any `mkdtemp` /
+**7d. The test-hygiene guard is blocking.** `npm run check:tests` now **fails** on any `mkdtemp` /  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 `mkdtempSync` call in `test/**` outside `test/helpers/tmp.js` (the shared helper is
 `makeTmp` (`test/helpers/tmp.js`)), instead of printing a hint. A per-line exemption exists
 (`test-hygiene-exempt: <reason>` on the call line or the line above, with a mandatory reason); the tree
@@ -280,7 +280,7 @@ The full table, the truncation markers, and the absence semantics live in the co
   out of band. A non-string value throws `TypeError: cwd must be a string`.
 
 **Verify it without spending a token.** `node scripts/final-guard-probe.mjs` (also
-`npm run check:final-guard-probe`) drives the whole surface with a scripted fake provider:
+`npm run check:final-guard-probe`) drives the whole surface with a scripted fake provider:  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 payload keys and per-key bytes, fake-completion → `revise` → remediation, retry exhaustion,
 guard throw, guard timeout, the rubber-stamp trap, and the overhead bound (30 rounds × 4 KB
 tool output: `messages` 257,618 B vs additive keys 2,242 B = **0.87%**, budget < 2%). Every
@@ -433,7 +433,7 @@ had already judged — and reading the same "not verified" for a run whose crite
 
 **If you never declared `deliverables`, nothing here applies to you.** No criteria means no
 machine verdict, so a guard `skip` still ends `skipped` and the CLI still exits **4** — that
-is the class the engine's own release smoke belongs to (`npm run check:release` runs a
+is the class the engine's own release smoke belongs to (`npm run check:release` runs a  <!-- deleted 261214: check:* gates removed (#961/#967/#968); use `npm test` -->
 `chat` without criteria and asserts exit **4**). This section is opt-in all the way down.
 
 **`machine_only` is not "the guard verified it".** It is the engine accepting the run **on
@@ -775,9 +775,9 @@ At the default `300` that cannot happen.
 
 ```bash
 npm test                       # 2,081 tests, 0 failing (2,072 passing + 9 skipped)
-npm run check:docs && npm run check:docs:strict
-npm run check:final-guard-probe # offline, zero model calls; asserts the finalGuard payload surface
-npm run check:release          # packs, installs into a throwaway project, runs the shipped contract suites
+npm run check:docs && npm run check:docs:strict  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
+npm run check:final-guard-probe # offline, zero model calls; asserts the finalGuard payload surface  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
+npm run check:release          # packs, installs into a throwaway project, runs the shipped contract suites  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
 ```
 
 Against your own host, thirteen questions are worth answering with a test before you upgrade:

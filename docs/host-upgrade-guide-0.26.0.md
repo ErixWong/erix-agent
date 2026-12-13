@@ -161,7 +161,7 @@ One attribution correction comes along with it (#465 B): the contract claimed a 
 ```bash
 node --test test/loop-on-fold-summary.test.js test/compact/folded-facts.test.js
 node --test test/loop-judge-done-forced-final.test.js test/loop-resume-summary-history.test.js
-npm run check:release
+npm run check:release  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
 ```
 
 Then look at one real session. Every round record that folded must satisfy `foldedFacts.bytes <=

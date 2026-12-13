@@ -174,16 +174,16 @@ marker 抹掉——它是「你看到的这段不是你要求的那个切片」�
 `../helpers/tmp.js`，缺了它宿主跑随包套件会得到 `ERR_MODULE_NOT_FOUND`。tarball 其余形状未变；
 `README` / `README_cn` 的 `files` 围栏照 `package.json` 逐字同步。
 
-**7b. `npm run check:types -- --with-tools` 的基线是 153** —— `BASELINE_WITH_TOOLS`（`scripts/type-check-ratchet.mjs`）；
+**7b. `npm run check:types -- --with-tools` 的基线是 153** —— `BASELINE_WITH_TOOLS`（`scripts/type-check-ratchet.mjs`）；  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
 包根入口是 117，并集是 `117 + 20 + 16` 个 / 31 文件。`src/tools/file-tools.js` 从 27 个降到 20 个——
 tree/marker 那一刀的窄化、以及读侧诚实性那一刀（`editDiffTruncated` 并入那个联合类型）顺带消掉的；
 **没有为了凑数压掉任何错**。
 
-**7c. `node scripts/docs-drift-check.mjs --self-test` 与本机 `docs/tasks/` 解耦。** 它的树形用例改跑**合成
+**7c. `node scripts/docs-drift-check.mjs --self-test` 与本机 `docs/tasks/` 解耦。** 它的树形用例改跑**合成  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
 夹具**，不再数本机真实档案，于是同一提交在全新 clone / CI / `docs/tasks/` 为空的机器上都是绿的。因此 CI
 把它转成**阻塞**步骤（此前的 `continue-on-error` 已摘掉）。
 
-**7d. 测试卫生守卫转阻塞。** `npm run check:tests` 现在对 `test/**` 里除 `test/helpers/tmp.js` 之外的任何
+**7d. 测试卫生守卫转阻塞。** `npm run check:tests` 现在对 `test/**` 里除 `test/helpers/tmp.js` 之外的任何  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
 `mkdtemp` / `mkdtempSync` 调用**失败**（共用助手是 `makeTmp`（`test/helpers/tmp.js`）），不再只打一行提示。存在**逐行**
 豁免机制（调用行或紧邻上一行写 `test-hygiene-exempt: <理由>`，理由必填）；当前树上**零豁免**。这是仓库
 卫生，永不在你的宿主里跑。
@@ -239,7 +239,7 @@ tree/marker 那一刀的窄化、以及读侧诚实性那一刀（`editDiffTrunc
 - **`cwd` 引擎从不解释。** 不 `chdir`、不校验存在性、不拼路径——它只是一条透传，让你的 guard 不必通过旁路
   才能知道工作目录。传非字符串会抛 `TypeError: cwd must be a string`。
 
-**不用花一个 token 就能验证。** `node scripts/final-guard-probe.mjs`（也可 `npm run check:final-guard-probe`）
+**不用花一个 token 就能验证。** `node scripts/final-guard-probe.mjs`（也可 `npm run check:final-guard-probe`）  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
 用脚本化的假 provider 驱动整个面：payload 键与逐键字节、假完成 → `revise` → 补救、重试耗尽、guard 抛错、
 guard 超时、橡皮章陷阱，以及开销上限（30 轮 × 4KB 工具输出：`messages` 257,618 B vs 加法键 2,242 B =
 **0.87%**，预算 < 2%）。每个场景都**断言**；语义一动，进程就以非零退出。
@@ -369,7 +369,7 @@ issue #391（宿主采用）改了三件事：
 
 **如果你从来没声明 `deliverables`，这一节与你无关。** 没有判据就没有机器结论，于是 guard `skip`
 仍然以 `skipped` 收尾、CLI 仍然退 **4**——引擎自己的发布冒烟就属于这一类
-（`npm run check:release` 跑的那次 `chat` 不带判据并断言退出 **4**）。这一节从头到尾都是 opt-in。
+（`npm run check:release` 跑的那次 `chat` 不带判据并断言退出 **4**）。这一节从头到尾都是 opt-in。  <!-- 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test` -->
 
 **`machine_only` 不是「guard 验过了」。** 它是引擎**用你自己的判据**验收了这次 run，而 guard 放弃了
 判断。聚合形式是 `metrics.deliverables_machine_only`（只在这一格出现）；`metrics.verified` 在这一格
@@ -646,9 +646,9 @@ CLI 退出码不动：静默的 `erix chat` 仍然退出 **1**。
 
 ```bash
 npm test                       # 2,081 tests，0 失败（2,072 通过 + 9 skipped）
-npm run check:docs && npm run check:docs:strict
-npm run check:final-guard-probe # 离线、零模型调用；断言 finalGuard 的载荷面
-npm run check:release          # 打包 → 装进一次性项目 → 跑随包契约套件
+npm run check:docs && npm run check:docs:strict  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
+npm run check:final-guard-probe # 离线、零模型调用；断言 finalGuard 的载荷面  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
+npm run check:release          # 打包 → 装进一次性项目 → 跑随包契约套件  # 已于 261214 删除：check:* 门禁随 #961/#967/#968 移除；今天用 `npm test`
 ```
 
 对你的宿主，升级前有十三个问题值得用测试回答：

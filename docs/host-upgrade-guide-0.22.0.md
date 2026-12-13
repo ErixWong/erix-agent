@@ -133,8 +133,8 @@ you.
 
 ```bash
 npm test                       # 1796 tests, 0 failing (node 22 and 24)
-npm run check:docs && npm run check:docs:strict
-npm run check:release          # packs, installs into a throwaway project, runs the shipped contract suites
+npm run check:docs && npm run check:docs:strict  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
+npm run check:release          # packs, installs into a throwaway project, runs the shipped contract suites  # deleted 261214: check:* gates removed (#961/#967/#968); use `npm test`
 ```
 
 Against your own store, three questions are worth answering with a test before you upgrade:
