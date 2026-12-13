@@ -1,8 +1,8 @@
 // @ts-check
 // issue #1097（M3）：技能场景接入 CLI store 后的端到端懒装载（离线脚本化 provider，零真实 LLM）。
 // 判据：
-//   · 首轮 request.tools **不含** todo_add（todo 技能 4 工具 → auto 全 deferred），且首轮 system
-//     含目录段 `- todo —`；
+//   · 首轮 request.tools **不含** todo_add（todo 技能每工具显式 `exposure:"deferred"` ⇒ 全 deferred），
+//     且首轮 system 含目录段 `- todo —`；
 //   · 脚本调 `scene_tools("todo")` 后，**次轮** request.tools 含 todo_add（装载下一轮生效）；
 //   · todo_add 能真的执行成功（结果回喂、循环正常收尾）。
 import assert from "node:assert/strict";
@@ -32,7 +32,7 @@ const namesIn = (/** @type {any} */ tools) => (Array.isArray(tools) ? tools.map(
 
 const TODO_TOOLS = ["todo_add", "todo_list", "todo_done", "todo_clear"];
 
-/** 造一个 id=todo、4 工具、有 description 的技能目录（auto 下应全 deferred）。 */
+/** 造一个 id=todo、4 工具、每工具显式 `exposure:"deferred"` 的技能目录（issue #1103：不再依赖 auto 阈值）。 */
 async function withTodoSkill(/** @type {(p:{cwd:string, skillsDir:string})=>Promise<any>} */ callback) {
   const sandbox = await makeTmp("erix-e2e-skill-1097-");
   const cwd = join(sandbox, "cwd");
@@ -41,7 +41,7 @@ async function withTodoSkill(/** @type {(p:{cwd:string, skillsDir:string})=>Prom
   await mkdir(skillsDir, { recursive: true });
   const dir = join(skillsDir, "todo");
   await mkdir(dir, { recursive: true });
-  const toolLits = TODO_TOOLS.map((n) => `{ name: ${JSON.stringify(n)}, inputSchema: { type: "object" } }`).join(", ");
+  const toolLits = TODO_TOOLS.map((n) => `{ name: ${JSON.stringify(n)}, exposure: "deferred", inputSchema: { type: "object" } }`).join(", ");
   const execs = TODO_TOOLS.map((n) => `export function ${n}() { return ${JSON.stringify("ran:" + n)}; }`).join("\n");
   await writeFile(join(dir, "skill.mjs"), `export function getSkillDefinition() {
   return { schema_version: 1, skill: { id: "todo", entrypoint: "skill.mjs", description: "待办清单" }, tools: [${toolLits}] };
@@ -57,12 +57,12 @@ ${execs}
 
 test("#1097-M3 e2e：首轮不含 todo_add + system 含 - todo —；scene_tools(todo) 后次轮含 todo_add 且执行成功", async () => {
   await withTodoSkill(async ({ cwd, skillsDir }) => {
-    // 用 M3 的产物本身造 deferred todo 场景（perSkillScenes + auto）。
+    // 用 M3 的产物本身造 deferred todo 场景（perSkillScenes + auto；todo 每工具显式 deferred ⇒ 覆盖 auto，与阈值无关）。
     const built = await buildSkillTools({ cwd, skillsDir, perSkillScenes: true, exposure: "auto" });
     const todoScene = built.scenes.find((/** @type {any} */ s) => s.id === "todo");
     assert.ok(todoScene, "应产出 id=todo 的技能场景");
     assert.deepEqual(todoScene.definitions.map((/** @type {any} */ d) => d.exposure), new Array(4).fill("deferred"),
-      "4 工具技能在 auto 下应全 deferred");
+      "每工具显式 deferred ⇒ 全 deferred（与 auto 阈值无关）");
 
     // 装配：cli（direct，本测试的 cli 面不含 todo）+ 技能场景 + scene_tools，selected 含全部技能 id。
     const store = createSceneStore();

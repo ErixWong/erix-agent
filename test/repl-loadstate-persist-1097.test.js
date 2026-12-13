@@ -21,7 +21,7 @@ import { PassThrough } from "node:stream";
 import { runRepl } from "../bin/repl.js";
 import { makeTmp } from "./helpers/tmp.js";
 
-/** 一个 4 工具的技能 ⇒ `exposure:"auto"` 下走 deferred。 */
+/** 一个 4 工具、每工具显式 `exposure:"deferred"` 的技能（issue #1103：不再依赖 auto 阈值）。 */
 async function writeSkill(root, id, count) {
   const dir = join(root, id);
   await mkdir(dir, { recursive: true });
@@ -30,7 +30,7 @@ async function writeSkill(root, id, count) {
   for (let index = 1; index <= count; index += 1) {
     const name = `${id}_t${index}`;
     tools.push(`      { name: ${JSON.stringify(name)}, description: ${JSON.stringify(`${name} 的描述`)}, `
-      + "inputSchema: { type: 'object', properties: {}, required: [] } }");
+      + "exposure: 'deferred', inputSchema: { type: 'object', properties: {}, required: [] } }");
     execs.push(`export function ${name}() { return "ok"; }`);
   }
   await writeFile(join(dir, "skill.mjs"), `export function getSkillDefinition() {
