@@ -4,7 +4,7 @@
 ## 0. 版本与范围
 
 - 对象：touwaka-mate，Node.js（ESM + Koa + Sequelize/MySQL）多角色「专家（expert）」agent 平台。版本 `0.4.0`（`package.json:3`），分析时 git HEAD 为 `bcf8ef8`。
-- 仓库根：`/home/eric/projects/touwaka`。**本文所有路径均相对该仓库根**；`data/skills/...` 为随仓库分发的内置技能目录，`apps/...` 为挂在宿主上的子应用，与本文无关。
+- 仓库根：`~/projects/touwaka`。**本文所有路径均相对该仓库根**；`data/skills/...` 为随仓库分发的内置技能目录，`apps/...` 为挂在宿主上的子应用，与本文无关。
 - 范围：只剖析「上下文构造 / 工具输出截断 / 记忆折叠与召回 / 技能与工具调用 / per-user 长期记忆」五个维度。多模态图片回收、前端渲染、文档平台（OCR、向量检索、审批流）只在直接影响上述维度时点出边界。
 - 宿主形态：一个进程内既跑 Koa API、又跑 AgentLoop、ToolManager、记住「专家→技能→工具」的注册表；技能代码跑在子进程（`lib/skill-runner.js`），MCP 与委派子 agent 跑在「驻留」（resident）进程里。
 - 三条并行的上下文策略，由专家配置 `expert.context_strategy` 选择，默认 `full`：`full`（近期消息 + 话题摘要 + 内心独白）、`simple`（更省 token）、`minimal`（用 Psyche 工作记忆替代原始消息流）。见 `lib/context-organizer/index.js:42-68`、`lib/context-manager.js:63-70`。

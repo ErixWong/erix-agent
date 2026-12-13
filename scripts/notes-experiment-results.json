@@ -3410,7 +3410,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913001553504822146uxHpklfb)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -3432,7 +3432,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 2026091300155434866858471VRbK77)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -3454,7 +3454,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913001555184622387lxWw44WI)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -3476,7 +3476,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 2026091300155626862903FybBupfw)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -3498,7 +3498,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913001556824073861LjKwDdrp)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -3520,7 +3520,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913001557614228457SdWx8YNV)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4027,7 +4027,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002021329663700WcvStQ75)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4049,7 +4049,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002022154281056g73ZTJRi)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4071,7 +4071,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002022950529461eNspsFYI)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4093,7 +4093,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002023706381916ycC6HhWw)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4345,7 +4345,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002246122041116gJ0WGeFh)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4367,7 +4367,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002246903161712wWiDXvBn)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4389,7 +4389,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002247677261640Zd23Dd3I)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -4411,7 +4411,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002248481272080I6FiY0vG)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -5095,7 +5095,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002746465497843qZhwtpsI)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -5117,7 +5117,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002747277146734DJ5pD4Ey)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -5139,7 +5139,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002748445055980pqP0R1G)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -5161,7 +5161,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002750819039489SzAvssxJ)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -5183,7 +5183,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002751621313126Crwal3ft)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             },
             {
@@ -5205,7 +5205,7 @@
               "finalText": "",
               "category": "failed",
               "answer": null,
-              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: 20260913002752459283193ev0VqcA2)\n",
+              "stderr": "错误：Model historical-model-2 is not supported for current token (request id: <redacted>)\n",
               "failed": true
             }
           ],
@@ -11421,7 +11421,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544231706034754XdPKgbS)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-15",
@@ -11481,7 +11481,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 2026091415442076134343HgDMl5Yt)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-15",
@@ -11534,7 +11534,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154415828888209cxvWqZLO)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-16",
@@ -11587,7 +11587,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544172158455246PSleP9z)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-16",
@@ -11640,7 +11640,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154418481247030Bc4yfbmd)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-16",
@@ -11693,7 +11693,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544197580961708c1psf2S)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-17",
@@ -11746,7 +11746,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 2026091415442098499791025Ian45R)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-17",
@@ -11799,7 +11799,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154421462940823M07pX5bh)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-17",
@@ -11852,7 +11852,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 2026091415442224577294216Kyk6T0)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-18",
@@ -11905,7 +11905,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154422757529657hPbBROCI)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-18",
@@ -11958,7 +11958,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154423559043099U2wBlZBQ)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-18",
@@ -12011,7 +12011,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154424128636285ZD3b8C5s)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-19",
@@ -12064,7 +12064,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154424441161986nrxDOb49)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-19",
@@ -12117,7 +12117,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154424805180102gNfH5mNp)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-19",
@@ -12170,7 +12170,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154425499294988clFEh72x)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-20",
@@ -12223,7 +12223,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154425731233358SJ92QNRS)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-20",
@@ -12276,7 +12276,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 2026091415442666969175CvXNW50N)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-20",
@@ -12329,7 +12329,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154426728456664FfoTB4Fv)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-21",
@@ -12382,7 +12382,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154427154674651myc9gxqe)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-21",
@@ -12435,7 +12435,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154428105899844VvrrODb)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-21",
@@ -12488,7 +12488,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544285728516vqJS0QGS)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-22",
@@ -12541,7 +12541,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154428375914558QM6Xuodh)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-22",
@@ -12594,7 +12594,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154429327597928Q4xygPh9)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-22",
@@ -12647,7 +12647,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154429408922932EItpWSFD)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-23",
@@ -12700,7 +12700,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154429675826966RAAIyGdX)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-23",
@@ -12753,7 +12753,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544306526635948OsuQ2QD)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-23",
@@ -12806,7 +12806,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154430935409091hET3hQWd)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-24",
@@ -12859,7 +12859,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154431373401476BEjRXsn)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-24",
@@ -12912,7 +12912,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154431969484576Z3lxMjjd)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-24",
@@ -12965,7 +12965,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154432267976565DTDVJfyC)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-25",
@@ -13018,7 +13018,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154432349722199T5xUnzKo)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-25",
@@ -13071,7 +13071,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154433278392867SELBzL6Z)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-25",
@@ -13124,7 +13124,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544337115651635jxR0ynV)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-26",
@@ -13177,7 +13177,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544342439047161SnVgalv)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-26",
@@ -13230,7 +13230,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154434581462331CxCjOGNs)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-26",
@@ -13283,7 +13283,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544349790522633MyBJzUt)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-27",
@@ -13336,7 +13336,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154435505345815jn3AKZDt)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-27",
@@ -13389,7 +13389,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154435895955209gqMpHpRD)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-27",
@@ -13442,7 +13442,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154436278956569c4u6mbTZ)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-28",
@@ -13495,7 +13495,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154436771650897dtJcBwHG)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-28",
@@ -13548,7 +13548,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154437254406685RPeJDc8G)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-28",
@@ -13601,7 +13601,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154437583541966KZBHFr3t)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-29",
@@ -13654,7 +13654,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154438131617137jjOHJ59F)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-29",
@@ -13707,7 +13707,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544388827279643vpGxOGw)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-29",
@@ -13760,7 +13760,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154439388895491Jiz53293)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "A-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-a-historical-model-30",
@@ -13813,7 +13813,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154440363320940WpsqI9eW)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "B-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-b-historical-model-30",
@@ -13866,7 +13866,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 20260914154440176809079ygyBwFQW)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         },
         {
           "id": "C-historical-model-notes-matrix-2026-09-14T07-20-44-998Z-c-historical-model-30",
@@ -13919,7 +13919,7 @@
           "finalText": "",
           "category": "no_answer",
           "answer": null,
-          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: 202609141544407564936812fWqToRG)\n"
+          "stderr": "错误：Provider API error: You've reached your monthly usage limit for this billing cycle. Your quota will be refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: https://www.historical-provider.com/membership/subscription?tab=quota (request id: <redacted>)\n"
         }
       ],
       "aggregate": [

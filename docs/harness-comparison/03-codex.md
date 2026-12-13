@@ -3,7 +3,7 @@
 > 快照档案（2026-09-17）：本文里的路径、数字与结论按**当时**为真；现状以 `docs/host-consumer-contract.md` 与 `CHANGELOG.md` 为准。
 ## 0. 版本与范围
 
-- 对象：OpenAI Codex CLI 的 Rust 实现 `codex-rs`（Cargo workspace，含 `core` / `prompts` / `skills` / `memories` / `ext` / `state` / `tools` / `context-fragments` 等 100+ 个 crate）。仓库根 `/home/eric/projects/github/codex`，HEAD=`800d183`（depth=1）。
+- 对象：OpenAI Codex CLI 的 Rust 实现 `codex-rs`（Cargo workspace，含 `core` / `prompts` / `skills` / `memories` / `ext` / `state` / `tools` / `context-fragments` 等 100+ 个 crate）。仓库根 `~/projects/github/codex`，HEAD=`800d183`（depth=1）。
 - 路径约定：下文 `路径:行号` 一律相对仓库根；主代码在 `codex-rs/` 下。
 - 阅读范围：`core/src/{session,context,context_manager,tools,prompts,compact*,agents_md*,skills,skills.rs,mcp*,exec,unified_exec}`、`context-fragments/`、`ext/{memories,skills,history-notes}/`、`memories/{read,write}/`、`state/`、`utils/{string,output-truncation}/`、`tools/`、`models-manager/models.json`、`features/src/lib.rs`。
 - **必须先记住的一条**：codex 同时存在「旧路径」和「新路径」，新路径大多被 feature flag 关着。`TokenBudget`、`ContextManagement`、`RolloutBudget`、`DeferredToolWorldState`、`CodeMode` 都是 `Stage::UnderDevelopment, default_enabled:false`（`codex-rs/features/src/lib.rs:1637`、`:1643`、`:1649`、`:1367`、`:1033`），`MemoryTool` 是 Stable 但同样默认关闭（`codex-rs/features/src/lib.rs:1123`）。所以默认运行的是「AGENTS.md + 环境上下文 + 摘要式压缩」；「新窗口 + history/notes 召回 + 文件式长期记忆」需要显式开启。

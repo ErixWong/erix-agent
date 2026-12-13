@@ -71,7 +71,7 @@ pi --extension ./examples/pi-extension/erix-run.ts
 
 1. **`ERIX_AGENT_LIB`** 指向本仓检出：目录（自动补 `src/index.js`）或直接指 `src/index.js`。
    ```bash
-   export ERIX_AGENT_LIB=/home/eric/projects/erix-llm-kit          # 或 .../erix-llm-kit/src/index.js
+   export ERIX_AGENT_LIB=~/projects/erix-llm-kit          # 或 .../erix-llm-kit/src/index.js
    ```
    指向的路径找不到 / 入口缺少必需导出时，报 `lib_missing` 并把「尝试过哪些来源、各自失败原因」
    写进错误消息（不崩 pi）。
@@ -916,8 +916,8 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
   "aborted": false,
   // ↓ #207 R4：决策事实
   "artifacts": {
-    "transcriptPath": "/home/eric/.erix/transcripts/erix-run-….jsonl",  // 未落盘 / 没写出这个文件 → null
-    "judgeLogPath": "/home/eric/.erix/transcripts/outputs/erix-run-…/judge.log",
+    "transcriptPath": "~/.erix/transcripts/erix-run-….jsonl",  // 未落盘 / 没写出这个文件 → null
+    "judgeLogPath": "~/.erix/transcripts/outputs/erix-run-…/judge.log",
   },
   "extensionCount": 0,                     // 本次真扩了几轮（从引擎 reflection.onReflection 数出来）
   "maxExtensions": 0,                      // 本次生效的扩轮上限：judge 没开就是 0；开着且未传参 = 引擎缺省 2
@@ -963,14 +963,14 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
     "model": "deepseek-flash", "configPath": "…", "cwd": "…",
     "libSource": "ERIX_AGENT_LIB=…", "strategy": "sliding-window",
     "runId": "…", "maxRounds": 8, "timeoutMs": 300000, "elapsedMs": 6276,
-    "sessionDir": "/home/eric/.erix/transcripts",   // 未落盘时 null
+    "sessionDir": "~/.erix/transcripts",   // 未落盘时 null
     // #207 R2：续跑坐标（顶层 resumable 是同一份事实的布尔投影）。handle 原样回传给 resume 参数即可。
     "resume": {
       "resumable": true,
-      "handle": "/home/eric/.erix/transcripts/erix-run-….jsonl",  // = transcriptPath；不可续跑时 null
+      "handle": "~/.erix/transcripts/erix-run-….jsonl",  // = transcriptPath；不可续跑时 null
       "handleKind": "transcript",
-      "runId": "erix-run-…", "sessionDir": "/home/eric/.erix/transcripts",
-      "transcriptPath": "/home/eric/.erix/transcripts/erix-run-….jsonl",
+      "runId": "erix-run-…", "sessionDir": "~/.erix/transcripts",
+      "transcriptPath": "~/.erix/transcripts/erix-run-….jsonl",
       "resumedFrom": null,                 // 本次是续跑时给 {handle, kind, runId, sessionDir, transcriptPath}
       "reason": "…"                        // **只在 resumable=false 时**：没落盘 / 落盘失败
     },

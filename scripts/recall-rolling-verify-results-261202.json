@@ -5,7 +5,7 @@
   "head": "f0f76c4f",
   "model": {
     "slot": "default",
-    "configPath": "/home/eric/.erix/config.json",
+    "configPath": "~/.erix/config.json",
     "model": "qwen3.8-flash-next",
     "endpoint": "https://api.ai.erix.vip/v1",
     "reasoningEffort": "low",

@@ -40,7 +40,7 @@ import { createTerminationManager } from "../src/loop/termination.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { runDirect } from "./helpers/run-direct.js";
 
-/** 宿主 `/home/eric/projects/erix-station/runner/lib/final-text-toolcall.js` 的那五条，
+/** 宿主 `~/projects/erix-station/runner/lib/final-text-toolcall.js` 的那五条，
  *  **顺序**也一并按它写：命中取第一条 ⇒ 顺序就是优先级。这里逐字抄一遍是为了让"两边漂移"
  *  在本文件红掉，而不是在宿主的判据里静默改变含义（U+FF5C 全角竖线尤其容易看漏）。 */
 const HOST_MARKERS = ["<｜｜DSML｜｜", "<tool_call", "<｜Function", "<invoke", "chatcmpl-tool-"];

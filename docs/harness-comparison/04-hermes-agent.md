@@ -4,7 +4,7 @@
 ## 0. 版本与范围
 
 - 对象：[`NousResearch/hermes-agent`](https://github.com/NousResearch/hermes-agent)（Python，CLI + Gateway + Desktop 多形态），本地 clone `HEAD=6005aa1`（`git log --oneline -1`）。
-- 仓库根：`/home/eric/projects/github/hermes-agent`。**本文所有 `agent/...`、`tools/...`、`website/docs/...` 路径均相对该仓库根**。
+- 仓库根：`~/projects/github/hermes-agent`。**本文所有 `agent/...`、`tools/...`、`website/docs/...` 路径均相对该仓库根**。
 - 代码规模参照：`agent/context_compressor.py` 5000 行、`agent/conversation_compression.py` 4104 行、`agent/prompt_builder.py` 1745 行、`agent/memory_manager.py` 836 行、`tools/tool_result_storage.py`（313 行）。
 - 范围：只看 **上下文构造 / 工具输出截断 / 压缩折叠与召回 / 技能与工具暴露 / 长期记忆** 五条链路。不含 gateway 平台适配、Kanban、MoA、desktop UI。
 - 证据约定：每条结论给 `相对路径:行号`。查不到的写「未找到 / 未确认」，不做推测填充。
