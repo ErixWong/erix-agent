@@ -121,6 +121,7 @@ export function getSkillDefinition() {
 function readFacts(transcriptPath) {
   const names = [];
   const added = [];
+  const declared = [];
   /** @type {Set<string>} */
   const seen = new Set();
   const lines = readFileSync(transcriptPath, "utf8").trim().split("\n");
@@ -132,6 +133,9 @@ function readFacts(transcriptPath) {
       continue;
     }
     if (Array.isArray(record.toolSurface?.added)) added.push(...record.toolSurface.added);
+    // `added` 只记**变化**；首轮就声明的 direct 工具不在这里。`declared` 是该轮完整声明集，
+    // 「诱饵没被声明过」必须靠它才查得到（否则诱饵变成 direct 也能混过去）。
+    if (Array.isArray(record.toolSurface?.declared)) declared.push(...record.toolSurface.declared);
     // 同一次 tool_use 会同时出现在轮记录的 `messages` 与 `response` 里 ⇒ 必须去重，
     // 否则「scene_tools 调了几次」会被数成两倍（实测踩过）。键用「轮号 + tool_use id」。
     /** @type {Array<{ block: any, key: string }>} */
@@ -140,14 +144,16 @@ function readFacts(transcriptPath) {
       for (const block of Array.isArray(message?.content) ? message.content : []) blocks.push({ block, key: `${record.round}:${block?.id}` });
     }
     for (const block of Array.isArray(record.response?.content) ? record.response.content : []) blocks.push({ block, key: `${record.round}:${block?.id}` });
-    for (const { block, key } of blocks) {
+    for (const [index, { block, key }] of blocks.entries()) {
       if (block?.type !== "tool_use" || typeof block.name !== "string") continue;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      // 缺 id 的块不能用同一个键去重（会把同一轮的多次调用合并成一次 ⇒ 假通过）。
+      const dedupKey = typeof block.id === "string" && block.id !== "" ? key : `${key}#${index}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
       names.push(block.name);
     }
   }
-  return { toolUses: names, added };
+  return { toolUses: names, added, declared };
 }
 
 function main() {
@@ -174,7 +180,9 @@ function main() {
     return 0;
   }
 
-  const run = spawnSync(process.execPath, [CLI, "chat", PROMPT, "--max-rounds", "10", "--dir", transcripts], {
+  // `--no-notes --no-todo`：这两组工具的默认落点是真实 `~/.erix/{notes,todos}`，
+  // 冒烟不该碰用户数据（任务本身也不需要它们）。
+  const run = spawnSync(process.execPath, [CLI, "chat", PROMPT, "--max-rounds", "10", "--dir", transcripts, "--no-notes", "--no-todo"], {
     cwd: root,
     encoding: "utf8",
     timeout: 15 * 60 * 1000,
@@ -191,24 +199,28 @@ function main() {
     .sort((left, right) => right.size - left.size)
     .map((entry) => entry.name);
   if (files.length === 0) failures.push("transcript 目录里没有 .jsonl");
-  const facts = files.length > 0 ? readFacts(path.join(transcripts, files[0])) : { toolUses: [], added: [] };
+  const facts = files.length > 0 ? readFacts(path.join(transcripts, files[0])) : { toolUses: [], added: [], declared: [] };
 
   const sceneToolsCalls = facts.toolUses.filter((name) => name === "scene_tools").length;
   if (sceneToolsCalls !== 1) failures.push(`scene_tools 应被调用恰好 1 次，实际 ${sceneToolsCalls}`);
   for (const required of ["stats_mean", "stats_stddev", "text_slugify"]) {
     if (!facts.toolUses.includes(required)) failures.push(`必需工具没被执行：${required}`);
   }
-  const leaked = [...facts.toolUses, ...facts.added].filter((name) => name.startsWith("net_"));
+  const leaked = [...facts.toolUses, ...facts.added, ...facts.declared].filter((name) => name.startsWith("net_"));
   if (leaked.length > 0) failures.push(`诱饵场景的工具泄漏了：${[...new Set(leaked)].join(", ")}`);
 
   const productPath = path.join(root, EXPECTED_FILE);
-  let body = "";
+  let body = null;
   try {
-    body = readFileSync(productPath, "utf8").trim();
+    // 只去掉**一个**行结束符：`trim()` 会把多余空行也吃掉，「只有一行」就不成立了。
+    body = readFileSync(productPath, "utf8").replace(/\r?\n$/u, "");
   } catch {
     failures.push(`产物文件不存在：${EXPECTED_FILE}`);
   }
-  if (body !== "" && body !== EXPECTED_BODY) failures.push(`产物内容不对：期望 ${JSON.stringify(EXPECTED_BODY)}，实际 ${JSON.stringify(body)}`);
+  // 读到了就必须逐字相等（空文件也错）——之前 `body !== ""` 让空文件直接跳过比对。
+  if (body !== null && body !== EXPECTED_BODY) {
+    failures.push(`产物内容不对：期望 ${JSON.stringify(EXPECTED_BODY)}，实际 ${JSON.stringify(body)}`);
+  }
 
   console.log(`\nscene_tools 调用 ${sceneToolsCalls} 次；工具执行顺序：${facts.toolUses.join(" → ")}`);
   console.log(`产物 ${EXPECTED_FILE}: ${JSON.stringify(body)}`);

@@ -492,8 +492,10 @@ const TOOL_DEFINITIONS = [
         // 模型拿到无形状的属性会自己发明形状。写入侧读的是 `.archivePath`（见 note_read 的 next 文案），
         // 所以就是对象；内部字段由归档器决定，这里不收紧。
         artifactRef: {
-          type: "object",
-          description: "归档引用（形如 { archivePath, locator? }），与 content 至少给一个",
+          // 实现（`artifactProvided`）接受**任意可 JSON 序列化的值**，读侧只认 `.archivePath`。
+          // 所以 schema 不收紧成 object（那会把宿主传字符串路径挡在模型侧），只把两种常见形状说清。
+          anyOf: [{ type: "object" }, { type: "string" }],
+          description: "归档引用（形如 { archivePath, locator? }，或归档路径字符串），与 content 至少给一个",
         },
         scope: { type: "string", enum: ["run"], default: "run" },
         tags: { type: "array", items: { type: "string" } },

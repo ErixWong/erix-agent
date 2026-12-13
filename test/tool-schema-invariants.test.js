@@ -56,6 +56,46 @@ ${execs.join("\n")}
 `, "utf8");
 }
 
+/** 递归找出 wire 投影里的函数（JSON.stringify 会静默丢掉它们，所以必须显式查）。 */
+function findFunctions(value, path, out = []) {
+  if (typeof value === "function") {
+    out.push(`${path}: wire 投影里不能有函数`);
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const [index, item] of value.entries()) findFunctions(item, `${path}[${index}]`, out);
+    return out;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) findFunctions(item, `${path}.${key}`, out);
+  }
+  return out;
+}
+
+/**
+ * 递归检查一个 schema 节点里的每个 property（顶层 + `items` / `additionalProperties` 里的嵌套对象）。
+ * 顶层判据之外，嵌套层同样要求「有 type 或组合子」——否则 `items: { properties: { x: {} } }` 会漏过去。
+ */
+function schemaViolations(schema, where, out, depth = 0) {
+  if (depth > 6 || schema === null || typeof schema !== "object") return out;
+  const properties = schema.properties;
+  if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+    for (const [key, property] of Object.entries(properties)) {
+      const typed = property !== null && typeof property === "object"
+        && (property.type !== undefined
+          || property.anyOf !== undefined
+          || property.oneOf !== undefined
+          || property.allOf !== undefined
+          || property.$ref !== undefined);
+      if (!typed) out.push(`${where}: 属性 \`${key}\` 既没有 type 也没有 anyOf/oneOf/allOf/$ref`);
+      schemaViolations(property, `${where}.${key}`, out, depth + 1);
+    }
+  }
+  schemaViolations(schema.items, `${where}[]`, out, depth + 1);
+  schemaViolations(schema.additionalProperties, `${where}{}`, out, depth + 1);
+  return out;
+}
+
 /** 收集一个定义的形状违规（返回字符串数组，空数组 = 合规）。 */
 function violationsOf(definition, label) {
   /** @type {string[]} */
@@ -78,18 +118,8 @@ function violationsOf(definition, label) {
   if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
     out.push(`${where}: inputSchema.properties 必须是对象`);
   } else {
-    for (const [key, property] of Object.entries(properties)) {
-      const typed = property !== null && typeof property === "object"
-        && (property.type !== undefined
-          || property.anyOf !== undefined
-          || property.oneOf !== undefined
-          || property.allOf !== undefined
-          || property.$ref !== undefined);
-      if (!typed) {
-        // ← 这条就是 issue #1099 真机上踩到的那个坑：没有 type 时模型自己发明形状。
-        out.push(`${where}: 属性 \`${key}\` 既没有 type 也没有 anyOf/oneOf/allOf/$ref`);
-      }
-    }
+    // ← 递归版包含这条：没有 type 时模型会自己发明形状（issue #1099 真机踩过）。
+    schemaViolations(schema, where, out);
   }
   if (schema.required !== undefined) {
     if (!Array.isArray(schema.required)) {
@@ -109,10 +139,21 @@ function violationsOf(definition, label) {
   if (definition.replay !== undefined && definition.replay !== "safe" && definition.replay !== "unsafe") {
     out.push(`${where}: replay 只认 safe/unsafe（实际 ${JSON.stringify(definition.replay)}）`);
   }
+  // 第七条：**模型可见的 wire 投影**里不能带函数。`JSON.stringify` 会静默丢掉函数值
+  // （技能场景的定义本身带 `execute`），所以只看投影、并显式查函数——不能靠 stringify 兜。
+  const wire = {
+    name: definition.name,
+    description: definition.description,
+    inputSchema: definition.inputSchema,
+    ...(definition.exposure === undefined ? {} : { exposure: definition.exposure }),
+    ...(definition.replay === undefined ? {} : { replay: definition.replay }),
+  };
+  const functionPaths = findFunctions(wire, where);
+  if (functionPaths.length > 0) out.push(...functionPaths);
   try {
-    JSON.stringify(definition);
+    JSON.stringify(wire);
   } catch (error) {
-    out.push(`${where}: 定义不能 JSON 序列化（${error?.message ?? String(error)}）`);
+    out.push(`${where}: wire 投影不能 JSON 序列化（${error?.message ?? String(error)}）`);
   }
   return out;
 }
@@ -122,6 +163,8 @@ test("横切不变量：所有工厂产出的每个工具定义都过同一套 s
   const skillsRoot = join(tmp, "skills");
   await mkdir(skillsRoot, { recursive: true });
   await writeSkill(skillsRoot, "demo", 3);
+  // 4 个工具 ⇒ `auto` 下走 deferred：必须让 **deferred 元数据**也过同一套判据。
+  await writeSkill(skillsRoot, "demo4", 4);
 
   /** @type {Array<{ label: string, definitions: any[] }>} */
   const surfaces = [
@@ -170,4 +213,34 @@ test("横切不变量：判据本身能抓到「属性没有 type」（防这个
   const found = violationsOf(bad, "self-check");
   assert.equal(found.length, 1, `应恰好报 1 条，实际：${JSON.stringify(found)}`);
   assert.match(found[0], /属性 `scene` 既没有 type 也没有 anyOf/u);
+});
+
+// ── 评审二轮：判据自身的边界（防「只查存在、不查形状」）──────────────────────────────
+test("横切不变量：嵌套 items 里的空属性也要被抓到（不能只扫顶层）", () => {
+  const bad = {
+    name: "x",
+    description: "d",
+    inputSchema: {
+      type: "object",
+      properties: { rows: { type: "array", items: { type: "object", properties: { cell: {} } } } },
+    },
+  };
+  const found = violationsOf(bad, "nested");
+  assert.equal(found.length, 1, `应恰好报 1 条，实际：${JSON.stringify(found)}`);
+  assert.match(found[0], /rows\[\]/u, `违规路径要点到嵌套层，实际：${found[0]}`);
+});
+
+test("横切不变量：wire 投影里带函数要被抓到（JSON.stringify 会静默丢掉函数）", () => {
+  const bad = {
+    name: "x",
+    description: "d",
+    inputSchema: { type: "object", properties: { a: { type: "string" } } },
+  };
+  const withFunction = { ...bad, execute: () => "ok" };
+  // execute 在定义上是允许的（场景工具带执行体），**wire 投影**里才不许出现 ⇒ 这里应当通过。
+  assert.deepEqual(violationsOf(withFunction, "with-exec"), []);
+  // 但 schema 里混进函数就必须报（那会进 prompt 的 wire 投影）。
+  const poisoned = { ...bad, inputSchema: { type: "object", properties: { a: { type: "string", default: () => 1 } } } };
+  const found = violationsOf(poisoned, "poisoned");
+  assert.ok(found.some((line) => /wire 投影里不能有函数/u.test(line)), `应报函数，实际：${JSON.stringify(found)}`);
 });
