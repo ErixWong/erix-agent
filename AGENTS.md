@@ -28,9 +28,8 @@
 
 ## 2. Where the code layout lives
 
-`README.md` → the "Module map" section is the tree. Nothing reconciles it any more (the gates that did are gone,
-issue #967), so it is maintained by hand: **keep it short, and add a new module in the same PR that creates it.**
-**Never copy that tree onto this page** — a hand-copied tree rots silently while still costing every turn.
+`README.md` → the "Module map" section is a **directory-level overview** (one line per area, not one line per file). Nothing reconciles it any more (the gates that did are gone, issue #967), so it is maintained by hand: **keep it short, and update it in the same PR that adds or removes an area.** What a single file does is in that file's own header comment — do not grow the map back into a file listing.
+**Never copy that map onto this page** — a hand-copied map rots silently while still costing every turn.
 
 - The one layout fact that *is* a rule: **mock MCP servers stay in `fixtures/`, never under `test/`** — `node --test`
   runs every file under `test/` and those servers hang it.
