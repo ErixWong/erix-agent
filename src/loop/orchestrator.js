@@ -21,10 +21,8 @@ import {
   payloadByteLength,
 } from "../compact/fold-archive.js";
 import {
-  countEstimateCharacters,
   estimateMessageTokens,
   estimateTokens,
-  estimateTokensFromCharacterCounts,
   estimateToolDefinitionTokens,
 } from "../tokens.js";
 import { groupIntoRounds } from "../messages/rounds.js";
@@ -119,7 +117,6 @@ import {
   isFileWritesBlind,
   makeTermination,
   terminationDetailForError,
-  terminationErrorCodeForError,
   terminationReasonForAction,
   withErrorCode,
   withTerminationPayload,
@@ -220,13 +217,21 @@ import {
 // 只在**调用时**求值，模块顶层只用到它导出的函数。
 import { assemblyPortPolicyConfigSeed } from "../assembly.js";
 import { stripNewlyAddedText } from "./summary-suppression.js";
+// issue #261215-04：三块模块级纯函数从本文件原样搬出（零行为变化，只改文件归属与可见性）：
+// governor 历史的估算与修剪、持久化失败的错误事实装配、两折轮次区间的并集合并。
+import { GOVERNOR_HISTORY_TOKEN_LIMIT, trimGovernorHistory } from "./governor-history.js";
+import {
+  copyErrorCarrier,
+  makePersistenceFailure,
+  persistenceErrorEvent,
+  persistenceInfoFor,
+} from "./run-error-helpers.js";
 
 export { parseReflectionDecision };
 
-/**
- * Governor 历史的估算上限（与 #172 A4 之前的内联 4000 同口径）。
- */
-export const GOVERNOR_HISTORY_TOKEN_LIMIT = 4000;
+// issue #261215-04：这两个名字的**实现**已在 `./governor-history.js`，导出面留在本模块
+// （`test/tokens-estimate-hotpath.test.js:10-14` 直接从 orchestrator 导入它们，不能断）。
+export { GOVERNOR_HISTORY_TOKEN_LIMIT, trimGovernorHistory };
 
 /**
  * issue #473：`judge` 判 `done:true` 但**该轮没有交付物正文**时，允许「把它降级成一次 nudge」的次数。
@@ -283,202 +288,6 @@ export const CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER = "context_window_exceed
  * （不属公开契约面）。
  */
 export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
-
-/**
- * 逐条目估算字符计数 + JSON 数组骨架，供 {@link trimGovernorHistory} 递减。
- *
- * @param {unknown[]} entries
- * @returns {{ perEntry: [number, number][], total: [number, number] }}
- */
-function governorHistoryCounts(entries) {
-  const perEntry = entries.map((entry) => countEstimateCharacters(
-    // 数组位上的 undefined / 函数在 JSON 里就是 null，逐条序列化必须同口径
-    JSON.stringify(entry) ?? "null",
-  ));
-  const total = [0, 0];
-  for (const [cjk, other] of perEntry) {
-    total[0] += cjk;
-    total[1] += other;
-  }
-  // JSON 数组骨架：两个方括号 + (n-1) 个逗号，全部非 CJK
-  total[1] += entries.length === 0 ? 2 : entries.length + 1;
-  return { perEntry, total };
-}
-
-/**
- * 从账本里减去第 index 条（即刚被弹出队头的那一条）与其分隔逗号。
- *
- * @param {{ perEntry: [number, number][], total: [number, number] }} history
- * @param {number} index
- */
-function dropGovernorHistoryEntry(history, index) {
-  const entry = history.perEntry[index];
-  if (entry === undefined) return;
-  history.total[0] -= entry[0];
-  // 条目自身 + 它带来的一个分隔逗号；弹到空数组时括号仍是 2 个（增量 0）
-  history.total[1] -= entry[1] + (history.perEntry.length - index - 1 === 0 ? 0 : 1);
-}
-
-/**
- * 修剪 governor 历史：估算总量超预算就从队头弹出，**至少保留 1 条**（语义不变）。
- *
- * #172 A4：旧实现（orchestrator.js:959-965）在 `while` 里每移出一个元素就对**剩余
- * 全量** `runningLog`/`l0Facts` 各跑一遍 JSON.stringify + estimateTokens，弹 k 条
- * 就付 O(k·n) 次全量扫描。现在改成逐条目只序列化/计数一次，总量按被移出条目递减。
- *
- * 口径逐位不变：`JSON.stringify([a,b]) === "[" + stringify(a) + "," + stringify(b) + "]"`，
- * 而 `estimateTokens` 的两个字符类计数对拼接可加（ceil 只在尾部做一次），骨架字符
- * （括号/逗号）全为非 CJK——所以下面的递减账本与旧实现的「每次全量重估」逐位相等。
- *
- * @param {{runningLog: unknown[], l0Facts: unknown[]}} state
- * @param {number} [tokenLimit=4000]
- * @returns {number} 被移出的条目数
- */
-export function trimGovernorHistory(state, tokenLimit = GOVERNOR_HISTORY_TOKEN_LIMIT) {
-  const runningLog = governorHistoryCounts(state.runningLog);
-  const l0Facts = governorHistoryCounts(state.l0Facts);
-  const historyTokens = (history) => estimateTokensFromCharacterCounts(history.total);
-  let dropped = 0;
-  while (runningLog.perEntry.length > dropped + 1
-    && historyTokens(runningLog) + historyTokens(l0Facts) > tokenLimit) {
-    dropGovernorHistoryEntry(runningLog, dropped);
-    dropGovernorHistoryEntry(l0Facts, dropped);
-    dropped += 1;
-  }
-  if (dropped > 0) {
-    // 等价于 shift() 调用 dropped 次，但只动一次数组
-    state.runningLog.splice(0, dropped);
-    state.l0Facts.splice(0, dropped);
-  }
-  return dropped;
-}
-
-function persistenceInfoFor(error) {
-  if (!error || typeof error !== "object") return undefined;
-  if (error.persistence && typeof error.persistence === "object") {
-    return error.persistence;
-  }
-  if (
-    typeof error.operation === "string"
-    && typeof error.phase === "string"
-    && typeof error.sideEffect === "string"
-  ) {
-    return {
-      operation: error.operation,
-      phase: error.phase,
-      sideEffect: error.sideEffect,
-    };
-  }
-  return undefined;
-}
-
-function persistenceErrorEvent({ port = "transcript", operation, phase, runId, parentRunId, sideEffect, error, fatal = true }) {
-  return {
-    type: "persistence_error",
-    port,
-    phase,
-    operation,
-    runId,
-    // issue #617（P0）：子 run 发起者关联镜像 runId 的面；宿主没给就整字段省略（不写 undefined）。
-    ...(parentRunId === undefined ? {} : { parentRunId }),
-    fatal,
-    sideEffect,
-    error: {
-      name: String(error?.name ?? "Error"),
-      message: String(error?.message ?? error),
-      stack: String(error?.stack ?? ""),
-    },
-    ts: new Date().toISOString(),
-  };
-}
-
-function makePersistenceFailure({ operation, phase, sideEffect, runId, error, event, errorLedger }) {
-  const failure = new KitError(
-    "persistence_failed",
-    `Persistence operation ${operation} failed during ${phase} (runId=${String(runId)}): ${String(error?.message ?? error)}`,
-    { retryable: false, cause: error },
-  );
-  failure.operation = operation;
-  failure.phase = phase;
-  failure.sideEffect = sideEffect;
-  failure.persistence = {
-    operation,
-    phase,
-    sideEffect,
-    event,
-  };
-  failure.persistenceError = event;
-  // `errorCode` 与 `termination.errorCode` 同一套口径（`terminationErrorCodeForError`：取根因自己的
-  // `code`，取不到即 `"unknown"`），`cause` 仍是底层错误对象（既有形状，不动）。
-  // 用 `Object.assign` 写入：`KitError` 的 JSDoc 没声明这个 additive 字段，直接赋值会让 `--checkJs`
-  // 棘轮多背一个 TS2339（#214 的「只减不增」）。
-  Object.assign(failure, { errorCode: terminationErrorCodeForError(error) });
-  // 账单可靠性（issue #109）：异常终止时 run 不会返回 result，账单必须随异常走，
-  // 否则 sink 失败留痕与未持久化事实一起丢失。
-  failure.unpersisted = errorLedger?.toUnpersisted?.() ?? [];
-  return failure;
-}
-
-/**
- * issue #661（审计 A3）：把「本 run 的终局事实」挂到**本次新建的载体**上，而不是就地改写来者错误。
- *
- * 为什么不能就地 `Object.assign`：宿主自定义策略可以**跨两次折叠复用同一个 Error 实例**（甚至跨
- * run 缓存它）。就地写 `unpersisted` 之后，第二次进到这里时 `unpersisted === undefined` 这个前置判断
- * 看到的是**上一次**留下的空数组 ⇒ 本 run 真有未落盘条目也挂不上去，账单串档（审计实测的形状）。
- * 「把前置判断删掉」不是修法——那只是让每次折叠都覆写同一个外来对象，宿主自己挂的东西照样被踩。
- *
- * 载体必须保住宿主可依赖的面：`instanceof KitError`（来者是 KitError 时）、`code` / `message` /
- * `details` / `termination` / `retryable` / `cause`，以及来者自己的其余属性。姿势是「同原型 +
- * 逐个搬 own 属性**描述符**」：`message` / `stack` / `cause` 在 Error 上是**非枚举**的 own 属性，
- * `Object.assign` 收不到，`getOwnPropertyDescriptors` 收得到 ⇒ 一份信息都不丢（`stack` 与来者同值，
- * 语义不变）。`cause` / `details` 是**引用**搬运，同一性也留着。
- *
- * @param {any} error 来者错误（**只读**：本函数不写它一个字段）
- * @param {Record<string, unknown>} additions 要挂到载体上的本次终局事实
- * @returns {any}
- */
-function copyErrorCarrier(error, additions) {
-  const carrier = Object.create(Object.getPrototypeOf(error));
-  const descriptors = Object.getOwnPropertyDescriptors(error);
-  // 本次要挂的字段以 `additions` 为准（来者若带同名字段，已在调用侧读过了）。
-  for (const key of Object.keys(additions)) delete descriptors[key];
-  for (const [key, descriptor] of Object.entries(descriptors)) {
-    // 来者可能被 `Object.freeze` 过：载体是本 run 自己的对象，`fail()` 还要往上写
-    // `termination` / `usage`，所以数据属性一律放开写权限（值与同一性不变）。
-    if ("value" in descriptor) descriptor.writable = true;
-    descriptor.configurable = true;
-    descriptors[key] = descriptor;
-  }
-  Object.defineProperties(carrier, descriptors);
-  Object.defineProperties(carrier, Object.getOwnPropertyDescriptors(additions));
-  return carrier;
-}
-
-/**
- * 缺陷 ③：把**策略那一折**与**预算兜底那一折**的轮次区间合并成一个。
- *
- * 区间形状是 `roundRangeForIndexes()` 的 `{from, to}`（与 `foldedRoundRange` / `buildFoldedFacts.roundRange`
- * 同一份形状，不是数组、也没有别的变体）；两边都可能缺 `from` / `to`（宿主策略可能只给一头）。
- * 语义与 `mergeFoldNavigationRecords` 一致：**并集**——`from` 取更小、`to` 取更大。
- *
- * 为什么不能「先来算谁的」：水位线（`runLoopState.foldedThrough`）只从这一个区间取，
- * 丢掉兜底那一折的 `to` 会让水位线**低估** ⇒ resume 后重放已折轮次。
- *
- * @param {{from?:number, to?:number}|undefined} first
- * @param {{from?:number, to?:number}|undefined} second
- * @returns {{from?:number, to?:number}|undefined}
- */
-function mergeFoldedRoundRanges(first, second) {
-  if (first === undefined) return second;
-  if (second === undefined) return first;
-  const froms = [first?.from, second?.from].filter((value) => Number.isSafeInteger(value));
-  const tos = [first?.to, second?.to].filter((value) => Number.isSafeInteger(value));
-  if (froms.length === 0 && tos.length === 0) return first;
-  return {
-    ...(froms.length === 0 ? {} : { from: Math.min(...froms) }),
-    ...(tos.length === 0 ? {} : { to: Math.max(...tos) }),
-  };
-}
 
 /**
  * The complete host-visible observer event surface (`runToolLoop({ onEvent })` and the assembly
