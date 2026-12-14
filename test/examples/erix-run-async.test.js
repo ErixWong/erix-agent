@@ -1432,7 +1432,7 @@ test("#276 R2⑤：刻意只给子集的两个视图要钉死，并在 README �
   // 而终局视图不是（本单选的是全覆盖，所以 syncOnlyFields 为空）。
   const readme = readFileSync(path.join(repoRoot, "examples", "pi-extension", "README.md"), "utf8");
   assert.match(readme, /syncOnlyFields/u, "README 要显式写 syncOnlyFields（哪些字段只在同步面有）");
-  assert.match(readme, /handleOf[^"]{0,400}刻意/u, "README 要写明 handleOf / list 是刻意子集");
+  assert.match(readme, /handleOf[^"]{0,400}(?:刻意|deliberate)/iu, "README 要写明 handleOf / list 是刻意子集（中英文任一表述都算）");
 
   job.release();
   await waitUntil(() => runtime.act({ action: "list" }).active === 0);

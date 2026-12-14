@@ -1102,11 +1102,51 @@ Cancellation/timeout **never lose usage**: the throwing path reads it back per #
 `error.rounds` / `error.finalText` (and `termination.usage` / `rounds` / `partial`), and the payload field
 shape is constant (never ran means zero values, not missing fields).
 
-## 内层工具集
-## 边界：不得依赖 `bin/`（已知缺口，本单只立规则）
-## 取消与超时
-## 返回结构
-### `details` 必须可 JSON 序列化（issue #237）
+## Return structure
+
+`content` is the text handed back to the model (final draft + one final-state summary line + one diagnostics line + one
+decision-fact line); `details` / `structuredContent` are the same structured payload:
+
+### `details` must be JSON-serialisable (issue #237)
+
+**Hard rule**: `AgentToolResult.details` (and `structuredContent` on the synchronous side) may only be **JSON-serialisable
+plain data**: plain object / array / string / number / boolean / `null`. No functions, no timer handles, no
+`AbortController`/`AbortSignal`, no unsettled promises, and no circular references. Why this is a hard rule rather than a style
+question: the host serialises `details` into the session record / forwards it to subscribers, and a single throw becomes
+`Converting circular structure to JSON` — in a real process that shows up as **burning one auto-retry round for nothing** (the
+machine-readable face is voided on the spot, while the unit tests were all green at the time). This rule is guaranteed by
+`erix-run-format.js` (assembled per `kind`, never handing `outcome` over as is) and pinned by
+`test/examples/erix-run-details.test.js` and `test/examples/erix-run-pi-load.test.js` (the real loader).
+
+The `details` shape of every `kind` (**pinned**; anything extra turns the test red):
+
+| Path | `details` |
+|---|---|
+| `async:true` dispatch | `{ kind: "started", handle }` |
+| `action:"status"` | `{ kind: "status", source, view }` (`source` = `memory` \| `disk`) |
+| `action:"result"` | `{ kind: "result", source, view }` |
+| `action:"list"` | `{ kind: "list", jobs, active }` |
+| `action:"cancel"` | `{ kind: "cancel", cancelled, view[, message] }` |
+| querying a run that does not exist | `{ kind: "unknown-run", runId, message }` (reports `isError`) |
+| a wrong `action` parameter | `{ kind: "error", code, message }` (reports `isError`) |
+| an internal exception in the extension | `{ crashed: true, error }` (reports `isError`) |
+| **synchronous final state** (the default path) | `details` === `structuredContent` === the final payload assembled by core (the one below) |
+
+`view` / `handle` / `jobs` are all **plain-data views** assembled by `jobView` / `handleOf` in `erix-run-jobs.js`; the live job
+objects (controller / timers / promises) **stay inside the jobs layer** and never enter the return value. **The three are not the
+same thing (#276)**: `view` is the **final view**, carrying every single field of the synchronous payload above
+(`syncOnlyFields` is empty, `diagnostics` included), while `handle` and the `jobs` rows are **deliberate subsets** (the reason is
+in the table of the "Asynchronous execution" section). Taking the existence of `handle`/`list` as the excuse "the asynchronous
+face was a subset all along" is exactly why #276 happened. `finalText` inside the view (#261) is **passed through verbatim and
+never truncated at the view layer** (single source of truth: 4000 characters is the display-layer rule of `erix-run-format.js`),
+and **only `result` packs it into the text** (`status` gives the machine-readable face only; polling need not re-read a whole
+report every time); not final yet / the payload did not carry it ⇒ `""` rather than a missing field (the same semantics as the
+zero-value shape of the four-piece set). Should upstream ever mix a live object back in, the `detailsForHost` guard **degrades**
+`details` to `{ kind, detailsDropped: true, dropReason: "$.view.controller: 非 plain 对象（AbortController）" }` instead of letting
+the host throw — rather hand over less data than crash the host; seeing `detailsDropped` means investigating it as a defect. The
+synchronous final payload below (`details` and `structuredContent` are **the same reference**). **This inventory is also the
+inventory of the asynchronous final view** (#276: `syncOnlyFields` is empty — `status` / `result` / `status.json` carry
+everything below verbatim in all three places, `diagnostics` included):
 ```jsonc
 {
   "ok": true,                              // termination 是 end_turn/judge_done
@@ -1185,16 +1225,345 @@ shape is constant (never ran means zero values, not missing fields).
   }
 }
 ```
-## 进度
-## 成本提示
-## 终稿核验 finalGuard（issue #314，默认关）
-### 证据面：存活窗口 ∪ 账本（issue #797）
-### 交付物判据的两种语义：布尔 vs 命名（issue #391）
-### 最坏开销与两个坑（为什么不能靠默认值）
-### 红线：其它面一律没动
-## 测试
+
+**`notesLifecycle` is the record that "wrap-up leaves a trace but never changes the outcome" (#266)**: at run end this layer
+calls the engine notes assembler's `lifecycle.onRunComplete` inside the shared wrap-up `finally` (it only performs
+`completeRun`: closing the `active` notes of this run's scope to `done`), so a run that was passed a `sessionDir` shows as closed
+out when you later look in `<sessionDir>/notes/run/<runId>/` (`note_list` lists `active` by default). **The four final states —
+success, throwing, `timeoutMs` elapsing, and `aborted` — all share this one closing path**; without a `sessionDir` an in-memory
+store is used and the closing still runs (it simply never lands on disk). When the hook throws or returns a non-empty `errors[]`,
+the final `ok` / `termination` / `usage` are **not changed by a single character**: each error is turned into
+`{operation, message}` and written only into this field (the same family as `observerErrors`), while the progress channel and the
+`[diagnostics]` line (`notesClosed=<completed count>/errors=<error count>`) each print one line — a failed wrap-up is not a failed
+task, and it never enters `finalText`. This layer **does not call `purge`**: that is a full sweep which ignores `scopeRef` and
+belongs to host policy (the port comment in `src/tools/notes.js` says the same).
+
+**`artifacts` prefers `null` over guessing a path**: a path is returned only when "a `sessionDir` was passed" and "the file is
+really on disk right now". Not persisted, failing during assembly, or `judge.log` never having written a single line (not even
+`run_outcome`) all give `null`; when the host injects its own `createStore`, this layer does not know where that writes and also
+gives `null`.
+
+**The semantics of `extensionCount` / `maxExtensions`**: the former is the number of times the engine **really executed an
+extension round** (the only reliable entry point is `reflection.onReflection`, which is called right next to
+`governorState.extensionCount += 1`), and the latter is the **effective ceiling**: judge gate closed = `0` (there is no quota at
+all), gate open and nothing passed = the engine default `2` (this 2 references the engine's default value; this layer **does not
+send it down** — pass nothing and the engine decides). **`resumable` is a fact, not a capability declaration** (#207 R2): there is
+exactly one criterion — **whether there is a resumable ledger on disk** (whether `artifacts.transcriptPath` is a real path right
+now). So it is computed on the spot by `resumeFactsOf` (in `examples/pi-extension/erix-run-core.js`), not a constant; when the run
+is not resumable, `diagnostics.resume.reason` spells out whether it "was never persisted" or "persistence failed".
+
+`termination.reason` is always **given by the engine** (`end_turn` / `judge_done` / `no_tool` / `stall` / `max_rounds_cap` /
+`continuation_exhausted` / `final_guard_unverified` / `aborted` / `failed` / `persistence_failed`); for the semantics and the
+recommended host handling see
+[`docs/host-consumer-contract.md` "Termination decision table"](../../docs/host-consumer-contract.md#termination-decision-table-issue-170).
+This layer invents no reason and never dresses an abort up as a success. On `failed`, read `termination.errorCode` before deciding
+to retry (#176: the engine only passes it through, and without a classification it is `unknown`).
+
+Non-`ok` final outcomes are returned with `isError: true` (visible to the model, while `structuredContent` is still there).
+
+## Progress
+
+The inner events (`round_start` / `tool_use` / `tool_result` / `round_end` / `compaction` / `model_metadata_missing` /
+`persistence_error` / `recovering` / `final_guard` / `run_outcome`) are compressed into one line by `formatLoopEvent` and sent
+through pi's `onUpdate` progress channel (150ms throttle, the window keeps the last 12 lines, with a forced flush at the end).
+Observers always protect themselves: a throw in the progress channel only counts into `diagnostics.observerErrors` and never
+strikes back at the inner run. In persisted mode two extra lines appear: `落盘：transcript=… judgeLog=…` ("persisted to disk") at
+startup, and `↻ 扩轮 n/N：round r → 上限 M` ("extension round n/N: round r → cap M") on every extension round.
+
+**Where the duration stretch in a progress line comes from** (issue #284 / #285 wrap-up, ticket 261015 T5): the `<n>ms` on a
+`tool_result` line reads **`event.toolResult.erix.durationMs`** (the engine namespace); the old top-level name `duration` serves
+only as a **one-generation fallback** when reading "old records / old events that never wrote `erix`" — the same rule as every
+other read path in the repository (`erix` first, top level only as the fallback for old records). Writing only
+`event.toolResult.duration` became a **silent defect** once T2 stopped writing the flattened top-level fields (no error thrown;
+that duration stretch simply disappears), and it is now pinned by `examples/pi-extension/erix-run-e2e.test.mjs` (whose
+**offline segment always runs**, while the real-machine segment with `ERIX_E2E_MODEL=1` takes evidence from a real progress line
+once more).
+
+⚠ **Deployment synchronisation duty**: this directory is the **source**; what the host actually loads is the **installed copy**
+in `~/.pi/agent/extensions/erix-run/` — changing here does not change there. Every change has to be synced over as
+`erix-run-core.js` / `erix-run-jobs.js` / `erix-run-format.js` / `index.ts` and reconciled with `md5`, then `/reload` inside pi
+(or restart pi). This repository keeps no on-disk trace of "which version is installed", so skipping this step turns nothing
+red. **The deployment itself is executed by the main agent and is not part of a change ticket** (a change ticket only touches
+`examples/`).
+
+**Asynchronous dispatch (`async:true`) has no `onUpdate` to refresh** (that tool call returned long ago): progress is instead
+cached by the job itself (cap 400 lines), and the retrieval entry point is `progressTail` (the last 10 lines) inside
+`action:"status"` / `action:"result"`.
+
+## Cost notes
+
+- **One `erix_run` = one complete multi-round run**: one main-model call per round, plus the governance/compaction auxiliary
+  calls. The smoke sample above (4 rounds, one line of code changed) measured ↑6003 / ↓396 tokens, 6.3s.
+- **The judge itself has a cost too**: with the judge on (`maxRounds ≥ 16`) every end_turn round adds one evaluation call, and the
+  tool-passthrough audit (intercept) also makes judge calls sampled by frequency. To hold down the cost of extension rounds use
+  `maxExtensions: 0` (never extend); to cap the total, pass `maxRoundsCap` / `extensionStep` as well (the hard round-count ceiling
+  after extension and the step size).
+- **`fold-llm` spends one extra main-model call per compaction** (the input is roughly the size of the folded rounds, see the
+  contract's "Compaction strategy selection"). After this extension removed the flat `strategy` option it **passes no strategy**,
+  which means the engine's built-in `fold-llm` runs (with the injected default summarizer); folding is not switched off by that —
+  to turn folding off you **withhold the budget**. The zero-LLM mechanical strategy (`sliding-window`) is taken over by the engine
+  only as a budget fallback "when the LLM folding still leaves the budget exceeded" (`degradeReason = "budget_fallback_mechanical"`).
+- **`maxRounds ≥ 16` turns the judge on automatically** (one evaluation per end_turn round + possible extension rounds);
+  `ERIX_NO_REFLECTION=1` turns it off. A run with it on can shape the extension rounds via `maxExtensions` / `maxRoundsCap` /
+  `extensionStep` (passed straight to the engine's `reflection:{…}`; **this layer does not change the engine defaults**: pass
+  nothing and not a single key is written); `maxExtensions: 0` means "not a single extension allowed". ⚠ These three parameters
+  **have no effect** in a run where the judge is off (they are withheld wholesale, `diagnostics.reflection.enabled:false` plus one
+  line "扩轮参数未生效" in the model text), and this issue does not take the liberty of switching the judge on for their sake (that
+  would spend extra model calls).
+- The wrap-up uses `completion.signals` (the Chinese completion-word list, the same one as in `bin/cli.js`) plus a
+  "首行写「任务已完成」" ("write '任务已完成' on the first line") instruction in the system prompt to close early; otherwise a plain-text
+  closing from the model burns its way to `no_tool` for nothing (by default it stops after 3 rounds without a tool).
+- `wrapup: false`: a conversational host does not receive the JSON envelope, and the final draft is the model's raw text.
+- **Final-draft verification `finalGuard` is off by default** ⇒ `verification.status` is permanently `skipped` — **`end_turn` is
+  not proof of delivery**; verification has to come from the `exec` the inner run performs itself (or the outer pi running the
+  tests once more). Only **after explicitly passing `finalGuard: true`** can it become `verified`, at the price of: at worst
+  **≤2 extra model round-trips** (sent back for a rewrite, the engine's `finalGuardMaxRetries` defaulting to 2) + **≤3 guard
+  waits** (this layer explicitly sends `finalGuardTimeoutMs=10000` rather than the engine's default 30000). For the four-section
+  format once enabled, the two traps and the cost accounting, see the section below "Final-draft verification finalGuard (issue
+  #314, off by default)" and the contract's "Host-side guard wiring and the deadline tail (issue #314)".
+- **Declaring deliverable criteria (`requireDeliverable` / `deliverablePaths`) adds another wait budget** (#391): the criteria are
+  checked **before every** guard call and share the same `finalGuardTimeoutMs` as the guard (the engine adds no new knob) ⇒ each
+  criterion adds one more such ceiling to every attempt. 1 criterion: `10000ms → 20000ms`, worst-case extra cost
+  `3 × 10s = 30s → 3 × 20s = 60s`; with N criteria it is `3 × (10s + N × 10s)` (this layer's hard-abort headroom is postponed by
+  exactly that number, and both `diagnostics.finalGuard.worstCaseExtraMs` and the final-view line print `交付物判据 N 条` ("N
+  deliverable criteria")).
+
+## Final-draft verification finalGuard (issue #314, off by default)
+
+In one sentence: **off by default ⇒ this extension claims no proof of delivery at all; and the `verified` you get after explicitly
+enabling it proves exactly one thing — the bases claimed in the final draft really did come from this run's tool returns**. It is
+not a stamp of "the task was done right" (the engine has no delivery-certification layer, see
+`docs/host-consumer-contract_cn.md` "终答核验").
+
+The predicate lives in `erix-run-final-guard.js`, layered exactly as the ticket says (**no extra hard gate self-added**):
+
+1. **Format / required sections (written into both the prompt and the guard)**: when enabled the system prompt gains a section
+   demanding slots, and the final draft must contain, in order, `## 取证边界` / `## 基点` / `## 结论` (each entry carrying a
+   `文件:行` file:line reference) / `## 未验证`; whichever section is missing is named by name in the revise text. With the default
+   off, the prompt is **unchanged by a single byte**.
+2. **Base traceability = the only hard gate**: claimed values are scraped out of "## 基点" (backtick-wrapped / bare SHA / version
+   numbers) and looked for verbatim in the `tool_result` text of **this** run's `messages` (hex is case-insensitive); **if it is not
+   in the survival window, this run's ledger is consulted too** (#797, see "The evidence face" below). Found in neither place ⇒
+   `revise`; no claimed value declared in the section (written as "none") ⇒ `revise`; retries exhausted ⇒ `unverified`
+   (`max_retries`; since #797 there is also one honest `not_in_ledger`). **No branch accepts** (fail closed). The assistant
+   reciting a value itself does not count as evidence (**only `tool_result` is looked at, and that does not loosen even with a new
+   evidence face**). ⚠ **Writing a command name in the base section ⇒ guaranteed rejection** (#787): anything inside backticks is
+   always treated as a claimed value, while the evidence face contains only the command's **output**, never the command string — so
+   "the command I based my evidence on" written into "## 基点" can never be found. Re-running changes nothing: what is missing is
+   not the evidence but the shape of that line. **Command names belong to `## 取证边界`**: that section only reports what was run
+   and takes no part in traceability. Both the base entry of the prompt and the revise text carry the same pair of positive and
+   negative examples, sharing one constant: `BASE_EXAMPLE_HINT`
+   (`examples/pi-extension/erix-run-final-guard.js`) — the positive example is a line "- <value>", the negative one quotes the
+   command name in backticks inside the base section.
+3. **Ratios / totals only remind**: `1:N`, percentages and "总计"-style claims go into `diagnostics.finalGuard.ratioFlags` and are
+   **never hard-rejected**.
+4. "At least one non-filesystem probe" is **not done** (a single `date` would fake it).
+
+### The evidence face: survival window ∪ ledger (issue #797)
+In one sentence: **`payload.messages` is exactly the copy that context compaction rewrites**. Making "can the literals claimed in the
+final draft be found verbatim in the `tool_result`s of `messages`" a hard gate amounts to punishing runs where "the evidence was gathered
+before folding": the value went into the ledger verbatim at the moment of `appendRound`, and once compaction took it out of the survival
+window the predicate could never see it again. One real-machine case (`/tmp/762/segment-09`, 68 rounds, 62 rounds folded into 57 layers):
+the value in "## 基点" is **verbatim in the ledger** in round 23's `tool_result`, yet all three attempts were judged "not findable verbatim
+in this run's tool results" ⇒ retries exhausted ⇒ `unverified / max_retries`. **The model did what the prompt asked; the predicate could not
+see it.**
+
+The evidence face is now **the survival window ∪ this run's ledger**, and something counts as missing only when neither side of the union
+has it:
+
+- **The ledger read lives in the host** (`readLedgerEvidence` in `erix-run-core.js`, which passes only the injected `store` port):
+  `store.loadRawRows` first (raw rows, every `tool_result` verbatim in the ledger) → otherwise fall back to `store.load` (folded rows) →
+  neither present means **there is no ledger**. The predicate layer still reads no disk (`buildLedgerEvidence` accepts pure data only), and
+  **this read path is built only when `finalGuard` is on** ⇒ the default-off payload and option surface gain not a single byte.
+- **No second set of criteria**: the hit test on ledger rows reuses the very same `isBaseTraceable` (still looks only at `tool_result`s);
+  when "the same value hits both before and after folding", the **latest** hit is taken.
+- **Folding facts are derived only from the ledger**: `foldRows` = the number of rows carrying `foldedRoundRange`, `foldCeiling` =
+  `max(foldedRoundRange.to)` (the last round compaction reached); no folded rows in the ledger ⇒ `foldCeiling` is **`null`** (compaction was
+  **not observed** this run, not "folded down to round 0").
+- **`diagnostics.finalGuard.evidence`** records per entry `source` (`"messages"` = already present in the survival window / `"ledger"` = only
+  in the ledger), `round` (the round number of the hit inside the ledger), and **`survivesLastCompaction`** (whether this value still lives
+  **after** the last compaction): hit round number > `foldCeiling` ⇒ `true`; ≤ ⇒ `false`; no compaction observed ⇒ **`null`** (neither `true`
+  nor `false`). This item exists only so humans can read "did the misjudgement happen before or after folding" and **takes no part in the
+  criteria**.
+- **An honest final state**: `verification.reason` is rewritten to `not_in_ledger` only when all four hold at once (the engine's original value
+  stays in `verification.engineReason`): ① the engine gave `unverified` + `max_retries`; ② the last attempt had a batch of literals found in
+  neither place (`notInLedgerBases` non-empty); ③ the ledger read was complete; ④ compaction was observed. **Only the single `reason` key is
+  touched**: `status` stays `unverified` (**no new status value and no new event type**), and `guardVerdict` / `metrics` are untouched; if any
+  one of the four fails, behaviour returns verbatim to today's `max_retries` (the criterion itself: `honestVerificationReason`).
+- **An incomplete ledger ⇒ no zero-hit conclusion may be drawn**: read failure / missing probe / row-limit truncation all merely set
+  `ledgerComplete` to `false` and let the final-view line write "ledger incomplete", while behaviour returns verbatim to today's
+  `max_retries` — **better to keep the old reason than to invent a new lie**.
+- **Two limits** (following the #386 discipline: the payload is bounded and **must not be silent**): the evidence face
+  `LEDGER_EVIDENCE_ROW_LIMIT = 4000` rows (there is exactly one order: **first keep the newest N raw rows** (`slice`), **then build the
+  evidence face from that batch** — the folding facts and the `truncated` marker are both computed in this step; exceeding the limit sets
+  `truncated` ⇒ ledger incomplete ⇒ no `not_in_ledger`); the diagnostics list `LEDGER_LITERAL_LIMIT = 20` entries (exceeding it sets
+  `literalsTruncated`, dropping only list entries, **never the verdict**).
+- **The sole producer of the metadata is `buildLedgerEvidence`** (R2 F1): whether the ledger came back from the `store` probe, or as an array
+  of rows from an injected read path, or as an already-"shaped evidence" object injected by the caller, the latter may contribute only **two
+  things** — its `rows` and its `source`; `ledgerComplete` / `truncated` / `foldCeiling` / `foldRows` are **always recomputed**. Otherwise a
+  caller passing `{rows: [], ledgerComplete: true}` could walk around the "incomplete ⇒ no conclusion" discipline above, and `rowLimit` would
+  be bypassed along with it (guards: P9 / H7). An error thrown by the injected function itself is swallowed by the read path into an incomplete
+  evidence with `source: "injected:error"` (R2 F2; the read path's claim of "never throws" is therefore true, guard: P10). Likewise, **a 0-row
+  ledger is not an evidence face either**: reading empty is still "read" (`source` and "ledger has 0 rows" are written out as they are), but
+  "0 hits across the whole ledger" cannot be derived from an empty ledger ⇒ `ledgerComplete` is `false`.
+- **The machine check for criterion ② is "is there still a hit after folding"**, not "in which round did it first appear" (R2 F4): in
+  `evidence.bases[]` both `round` and `lastRound` are the **last** hit's round number (backwards compatibility), and `survivesLastCompaction`
+  is exactly `lastRound > foldCeiling`; `firstRound` is **a diagnostic item, not a gate**, and when it differs from `lastRound` the final-view
+  line spells out "first hit round X (≤ water mark) / last hit round Y", so that people can see the self-echo risk of "only repeated hits
+  left". There are two reasons not to use "first occurrence round" as the gate: real-machine samples (`/tmp/762/segment-09`, the value present
+  at r23/r59/r61 and r67, water mark 62) would be misjudged as "no surviving evidence"; and it directly contradicts the issue's own negative
+  control (evidence before folding, final draft after folding ⇒ after the fix it must `accept`). Guards: P7 (the two differ), P8 (hits only
+  before folding ⇒ `survivesLastCompaction:false` but **still accept**).
+
+- **The injection surface (not a tool parameter)**: `deps.finalGuardLedger` default = on; `false` = turn off the ledger fallback (keep only
+  `ctx.messages`, i.e. the pre-fix semantics — the second half of the negative control is exactly that); a function = replace the default read
+  path (its return value is **always rebuilt**, see the item above). `deps.finalGuardLedgerRowLimit` supplies a small limit used to build the
+  "truncation ⇒ no conclusion" case.
+- **Known limitation (not solved in this issue)**: the predicate still has no **provenance chain** — that `tool_result` in the ledger holding
+  the literal may well be nothing but a `grep` of its own report (a self-echo counts as "traceable" too), and values fetched in earlier rounds
+  of a resumed run likewise count as "evidence of this run". Fixing provenance means changing the criteria and would shake the semantics
+  already pinned by #787 (`docs/host-consumer-contract_cn.md` "`verified` ≠ provenance chain"); separate issue.
+- **Both halves of the negative control are in the suite**: H1 (pre-seeded pre-folding evidence rows + the survival window does not contain the
+  value ⇒ `accept` ⇒ final `verified`) and H2 (**the same fixture** with only `deps.finalGuardLedger: false` added ⇒ red again as
+  `final_guard_unverified` + `unverified/max_retries`) ⇒ what is really being bitten is the evidence face, not somewhere else. R2 adds one more
+  negative control: H7 (the same fixture swaps the read path for a shaped evidence that **claims to be complete yet actually has 0 rows** ⇒
+  still `max_retries`, `not_in_ledger` not allowed). Case inventory: predicate-layer P1–P6 in `erix-run-final-guard.test.mjs`, host-layer H1–H6
+  in `test/examples/erix-run-core.test.js`.
+
+### Two semantics of the deliverable criterion: boolean vs named (issue #391)
+
+`requireDeliverable: true` and `deliverablePaths: [...]` are **not the coarse and fine setting of one criterion**; they answer two different
+questions, so both stay:
+
+| Parameter | The question it asks | Criterion | When the model declares nothing |
+|---|---|---|---|
+| `requireDeliverable: true` | "are **the things you said you would write** still on disk?" | `createDeliverableChecks()`: reads `fileWrites` (raw write paths) | **passes** (`every()` over an empty set is always true) |
+| `deliverablePaths: ["report.md"]` | "are **these files required by this task** on disk?" | `createNamedDeliverableChecks()`: reads the manifest declared by the host | **does not pass** (the criterion is independent of whatever the model said) |
+
+- **Why the boolean one is not enough (the original #391 symptom)**: `fileWrites` is the ledger of "write paths the model itself declared".
+  When the model called no tool at all and declared nothing it is an empty array, the criterion's `every()` over the empty set is always true ⇒
+  the final `verification.status = "verified"`. What it judges is **not lying**, not **doing the work**. "Must deliver `report.md`" can only come
+  from a named path: that is a host manifest, unrelated to the model's mouth.
+- **Why the named one also does not replace the boolean**: a named path requires the host to know in advance what must be delivered. In
+  exploratory tasks the host does not know the file names, yet "do not claim you wrote A and then leave A broken/missing" still has to be
+  checked ⇒ both can be given at once (give both and both are checked, the counts add up).
+- **There is exactly one copy of the criterion**: both factories live in `bin/final-guard.js` (`createDeliverableChecks` /
+  `createNamedDeliverableChecks`); the CLI and the extension reuse the same copy and nobody hand-copies a second one. **The host still cannot
+  shove in a custom `check` function** — passing functions across the extension boundary is unsafe (pi serialises `details` /
+  `structuredContent`, and the extension loading surface is not a data channel), so "naming" is the only kind of extension available here.
+- **`cwd` is the host's responsibility**: relative paths in the named criterion are resolved against the `facts.cwd` the criterion receives,
+  and the engine **does not fill it in, does not `chdir`, does not check that it exists**. A host that never wires it ⇒ the criterion gets
+  `undefined` ⇒ permanently `ok:false` (this is exactly the original #391 symptom; `docs/host-upgrade-guide-0.24.0.md` §9 has the recipe for the
+  dual case). Absolute paths need no `cwd`.
+- **Known limitation (the boolean one)**: `fileWrites` stores the **raw** paths the model gave. When the model writes relative paths and the
+  host's `cwd` differs from the process working directory, `existsSync(rawPath)` resolves against the process cwd ⇒ it can misjudge. If you
+  need "this path must be on disk", use the named criterion.
+
+### Worst-case cost and two traps (why the defaults are not enough)
+
+- **Cost**: at worst **≤2 extra model round-trips** + **≤3 guard waits** (each ≤ `finalGuardTimeoutMs`); when `requireDeliverable` was
+  declared, every attempt first runs the criteria, which consume the same `finalGuardTimeoutMs` ⇒ the ceiling doubles (1 criterion =
+  `3 × (10s + 10s) = 60s`, without a declared criterion still `3 × 10s = 30s`). The count, the accumulated wall clock and the revise rounds
+  are all in `diagnostics.finalGuard` (hung under the #313 tree, no new top-level field), and the final view adds a line
+  `finalGuard calls=… 累计等待=…ms … verification=…`; when disabled that line reads `finalGuard=disabled` and never claims a pass. The engine's
+  own `guardMetrics` stays in `verification.metrics`, each side carrying its own `source`, so host counts are never passed off as engine counts.
+- **Trap ① (the host strangles the verification itself)**: the engine checks the deadline only **at round boundaries** (`remainingMs` in
+  `orchestrator.js`); there is **no** deadline check between the stop decision and the guard. And this layer's `setTimeout` hard abort hangs on
+  `params.timeoutMs` (`runErixRun`). Relying on the engine default `3 × 30s` puts all guard waits **after** the host timer expires ⇒ **the
+  money is spent but `verified` is never obtained**. The fix: when enabled, **explicitly** send `finalGuardTimeoutMs=10000` and push the hard
+  abort back by `finalGuardWorstCaseMs(...)` — with no declared criterion `3 × 10000 = 30000ms`, with 1 declared criterion
+  `3 × (10000 + 10000) = 60000ms` (the run deadline sent to the engine is left alone; it is not used to paper over the overhead). Regression
+  case: run deadline 1s, predicate takes 1.2s ⇒ must still be `verified`.
+- **Trap ② (the predicate is asynchronous)**: the wrapper must `await` the predicate, otherwise the Promise is handed to the engine as a
+  decision ⇒ `invalid decision` ⇒ `verification.status` is `error` (actually hit in this issue, with a case pinning it).
+
+### The red line: no other surface was touched
+
+- The engine is unchanged by a single character: `src/loop/termination.js`, `src/loop/orchestrator.js` (`finalGuardMaxRetries` default 2,
+  `finalGuardTimeoutMs` default 30000, the three reasons in `FINAL_GUARD_NON_CONTINUABLE_REASONS`).
+- **#797 likewise leaves the engine untouched**: `src/` and `bin/` are zero bytes (the ledger read path and the `not_in_ledger` rewrite all
+  live in the host). The value set of `verification.status` is unchanged (`verified|skipped|unverified|error`), the event surface gains no new
+  type; there is only one added value `not_in_ledger` for `verification.reason` (in that case the engine's original value moves to
+  `verification.engineReason`), plus `evidence` / `notInLedgerBases` / `ledgerComplete` / `compactionObserved` / `ledgerSource` /
+  `ledgerReadError` appended under `diagnostics.finalGuard`. The asynchronous side `erix-run-jobs.js` projects `payload.verification` whole ⇒
+  automatically the same shape.
+- The default segment of the real-machine e2e still asserts `skipped`; only **one** new assertion is added: "explicitly enabled ⇒
+  `verification` is no longer `skipped`" (runs only with `ERIX_E2E_MODEL=1`).
+
+## Testing
 ```bash
 node --test test/examples/*.test.js                                   # 离线：core 单测 + 异步面 + details 形状 + pi 装载自证
 ERIX_PI_SMOKE=1 node --test test/examples/erix-run-core.smoke.test.js   # 真机冒烟（一次真调用）
 ```
-## 待主 agent `/reload` 实测的清单
+
+- **Asynchronous steer: delivery / rejection / ledger (issue #753 C2)**: `test/examples/erix-run-steer.test.js` pins every cell of the two
+  tables "Behaviour" and "Rejection surface" in the previous section: under a real `runToolLoop` the round boundary really is asked, the head
+  entry really enters the inner run's `messages`, several entries go one per round in FIFO order, and once the queue is empty it returns
+  `null`; **without steer ⇒ no hook is installed** (the key is not even present in `options.capabilities.hooks`, and the ledger rows and event
+  sequences of a run that "installed it but always returned `null`" and one that "never installed it" are verbatim identical); both the
+  `disk-only` and `settled` faces are rejected and `steerPending` does not change; `steerPending` and `diagnostics.steer` are the same shape
+  across all four faces `status`/`result`/`status.json`/the synchronous payload; and `bad_params` (missing `runId` / missing `message` / empty
+  string / whitespace only / non-string).
+- Smoke tests are skipped by default (`npm test` must stay offline and repeatable); only `ERIX_PI_SMOKE=1` hits the real relay, using the real
+  config in `~/.erix/config.json`, fixing a small injected bug inside a `mkdtemp` temporary directory, and asserting "`node check.js` prints OK
+  + the payload has the right shape + `model_metadata_missing` never appears"; it also runs one persisted `sessionDir` pass, asserting the paths
+  in `artifacts` really are on disk.
+- `erix-run-pi-load.test.js` skips the whole case when an installed `@earendil-works/pi-coding-agent` cannot be found; pointer variable:
+  `PI_CODING_AGENT_ROOT=<pi-coding-agent install directory>`.
+- `erix-run-async.test.js` (#234) is fully offline: the inner run goes through the injected `runJob` (or a fake lib + fake provider driving a
+  real `runToolLoop`), and `cwd` / `home` / `sessionDir` are all temporary directories — the real `~/.erix` is not touched (afterwards
+  `find ~/.erix -newermt '-25 minutes'` should be empty). The two watchdog cases use `timeoutMs = MIN_TIMEOUT_MS` (1s), so the whole file costs
+  about 2s more than a purely static one.
+- `erix-run-readchain.test.js` (**issue 261013**) is fully offline too (real `src/index.js` + real `bin/tools.js` + a temporary cwd): it pins
+  "the host layer does not truncate tool results" (`readFile`/`exec` results over 4,096 characters are verbatim equal to the tool's own output,
+  with a mid-string sentinel present), "the four `note_*` tools are on the inner tool surface and really executable", and "**when no
+  `sessionDir` is passed, the real `~/.erix` must not gain files**" (the home is only **read** for a before/after comparison), plus "the
+  continuation marker of `readFile` carries a file size in `formatSize` form". Negative-control entries: put the truncation back into
+  `executeTool` → the first two go red on the spot; tear out the registration in `createInnerNotesTools` → the three notes cases go red.
+- `erix-run-details.test.js` (**#237 R2**) is fully offline as well: it runs **every return path** of the shape layer (`erix-run-format.js`) —
+  `JSON.stringify(details)` does not throw, `content[0].text` is non-empty, `details` contains only plain data (judged by an **independently
+  implemented** scanner in `test/examples/plain-data.js`, not by re-reading the production guard), and the key set of every `kind` is pinned.
+  What it can kill: shove the live object `job` back into the return value (the exact form of the original #237 defect) and it goes red.
+  **#276 adds 2 more cases**: after the final view gained nested `diagnostics` / `verification`, the `status`/`result` paths must still be
+  machine-readable (must not trip into the `detailsDropped` degradation), and both the `details` of a failed final state and the **text face**
+  name `termination.errorCode` (the tool description tells the model to "read `termination.errorCode` / `diagnostics` first", and what the
+  model reads is the text).
+- The **#237 R4** four cases inside `erix-run-async.test.js` pin the tmp + rename atomic write of `status.json` (ordering, old content not
+  damaged, no `.tmp-` leftovers, errors reported through `statusWriteError` instead of thrown); the injection seams are
+  `writeStatusFile(input, deps)` and `createAsyncRuntime({deps})`.
+- `erix-run-resume.test.js` (**#207 R2**) is fully offline: real `runToolLoop` + fake provider + temporary directories (`makeTmp`), no network,
+  no touching `~/.erix`. What it can kill: remove `config.run.resume` from the assembly ⇒ the second run becomes a full re-run (the first run's
+  task / tool results are simply not in the context, and `rounds` recounts from 1) and goes red on the spot; change the "coordinates do not
+  hold" branch into "silently start a new run" ⇒ the `provider.requests.length === 0` assertion goes red.
+- Besides the loading self-proof, since #237 `erix-run-pi-load.test.js` also uses the **real `execute()`** to serialise the `details` of eight
+  paths once each: `started` / `status` / `cancel` / `result` / `list` / `unknown-run` / `error` / synchronous failure (the inner library points
+  at a non-existent path → the background run returns `lib_missing` immediately, no network, no model money spent).
+
+## Checklist still awaiting a real `/reload` test by the main agent
+
+1. **Visibility of `onUpdate`**: `onUpdate` is the documented progress channel (`AgentToolUpdateCallback`, the same usage as in
+   `examples/extensions/shutdown-command.ts`), but what it renders into inside the TUI, and whether it gets lost under RPC, `--mode json` /
+   print, needs one real look after `/reload` (print/json modes have no UI; the expectation is merely invisible, with no effect on the result).
+2. **Whether `structuredContent` is validated a second time**: `outputSchema` declares the final payload shape (`additionalProperties` not
+   tightened). If pi validates `structuredContent` strictly, `termination` carries three extra fields on the abort path — `usage` / `rounds` /
+   `partial` — and they would then have to be written into the schema.
+3. **The aggregation semantics of `usage`**: `AgentToolResult.usage` explicitly "does not count into the main LLM context", and the `cost`
+   field we can only fill with 0 (the relay keeps that accounting). This entry with `cost: 0` shows up in the pi session totals; whether that
+   matches expectations needs field confirmation.
+4. **`ctx.executeTool` reusing pi's built-in read/edit/write/bash**: this implementation **does not take** that road (the task brief requires
+   reusing this repository's `bin/tools.js` assembly functions). `ctx.executeTool` exists both in the local dist types and in
+   `docs/extensions.md`, but there is no example case for it; switching to reuse pi's built-in tools (one fewer set of file/shell
+   implementations) requires first field-testing that API's parameter and result shapes.
+5. **`exposure` / `defaultActive`**: currently the default `direct` plus "activating on registration". If it should not be declared to the model
+   by default (opened on demand via `pi.setActiveTools()`), the visible behaviour of `pi.getAllTools()` after `/reload` has to be confirmed.
+6. **(#234 → #237 already field-tested) Can the asynchronous notification after `agent_settled` really wake the parent session?** ✅ **Field-tested
+   (a real `pi --mode rpc` process)**. A real long-lived process + a real extension + a real model run: the first `agent_end` (settle) at
+   `T+013955ms` (at that moment the inner `status.json` is still `running/rounds=0`) → **at `T+025992ms` a new `agent_start` really starts
+   (12 037ms after settle)** → the second round calls `erix_run(action:"result", runId=…)` itself and retrieves the four-piece final state
+   (`T+027957ms`), while the inner `status.json` moves from `running` to `completed/rounds=4` at `T+030012ms`. The event stream is archived in
+   the same directory at `docs/tasks/active/261010-13-erix-run-async/e2e-wake-events.txt`; the timetable and this issue's review results are in
+   the "real-process rpc e2e" table above.
+   ⚠ **Boundary (stated plainly)**: what was verified is **rpc mode** (the event stream is directly readable); **the interactive TUI display
+   layer was not verified verbatim** — specifically how `customType: "erix-run-notify"` renders on screen (this extension registers no renderer,
+   so the expectation is that it shows as an ordinary message) and how steer queues inside the TUI. The wake itself ("can another round start")
+   is no longer a question mark; if the TUI really does differ in display, `action:"status"` / `action:"result"` remain usable entry points.
