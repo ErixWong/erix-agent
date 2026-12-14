@@ -117,7 +117,8 @@ pi 0.84.2 `-p`（deepseek-flash，n=3，erix-station 只读分析同任务）vs 
 - **成本**：erix 均值 **311k** vs pi **560k** → erix 低 **44%**（与 §7 首轮 -39% 一致）。pi 内部方差极大（p2 = p1/p3 的 3.1×，144 轮无硬上限）；erix 55–63 轮紧贴 64 轮上限，方差小
 - **质量（12 主题覆盖矩阵，关键词判定）**：erix 均值 6.7（11/5/4），pi 均值 5.0（6/5/4）；erix e1 命中 11/12 为全部 6 run 最高（唯一同时发现 debug 无 requireAdmin、XFF 可伪造、`generateAdminToken` 铸造管理员令牌三连安全链的 run）
 - **引证有效性**（文件存在 + 行号在范围内）：erix 95/95 = **100%**；pi 161/167 = 96.4%（6 处行号越界）
-- **人工对质源码**（3 条关键安全发现）：① `debug.routes.js` 仅挂 `authenticate()`、无 `requireAdmin`（对比 `expert.routes.js` 确有 requireAdmin）——**真**（erix e1、pi p3 命中）；② `validateInternalAccess` 采信客户端可控 `x-forwarded-for` 含 `127.0.0.1` 即放行——**真**（6/6 run 全覆盖）；③ `lib/mcp-tool-caller.js:95-137` `generateAdminToken()` 用 `JWT_SECRET` 现场签发 1 小时管理员 JWT 并下发给子进程技能——**真**（仅 erix e1 命中）
+- **人工对质源码**（3 条关键鉴权问题，**当时**均判为真）：① debug 路由缺 `requireAdmin`（erix e1、pi p3 命中）；② internal 通道的客户端地址判据可被请求头伪造（6/6 run 全覆盖）；③ MCP 调用链把管理员令牌下发给驻留技能进程（仅 erix e1 命中）。
+- **现状（2026-12-14 对 touwaka `master` 复核）**：① 已补 `requireAdmin`（5 条路由中 4 条，`/llm-payload` 仍未补）；② **已修**（touwaka Issue #1314，改为只认 `ctx.ip`）；③ **仍未修**。本档**不再复述**机制细节：touwaka 是公开仓库，读代码即可，本档的价值在「模型能不能发现真问题」而不在给出复现步骤。
 - **诚实标注**：n=3；主题判定为关键词口径（措辞不同者可能漏计）；质量无独立裁判（仅人工核验 3 条）；erix 受 64 轮上限约束而 pi 无（p2 的 144 轮正是成本失控来源）；两臂目标树相同（无 node_modules/.git），依赖分析均基于清单文件
 
 **⚠️ 工具剖面口径澄清（2026-09-21 补）**：上表「exec 100 / readFile 3」是按工具名计数，**不代表 erix 读得少**——erix 把「读文件片段 / 搜索 / 统计」都装进 `exec`（shell 逃生舱，一条命令还能串联多动作），pi 则主要走专用 `read` + `bash`。同口径拆解后两臂实际探索量级一致：
