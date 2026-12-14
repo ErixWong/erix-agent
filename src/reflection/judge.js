@@ -87,6 +87,9 @@ function summarizeArgument(name, input, { writeToolNames, writeToolPathKeys } = 
  */
 export const DEFAULT_WRITE_TOOL_NAMES = ["writeFile", "edit"];
 
+/** judge 请求的 system 句（默认值；`config.run.reflection.judgePrompt.system` 可覆盖）。 */
+export const DEFAULT_JUDGE_SYSTEM = "你是交付评审者，独立判断任务是否完成。只输出 JSON。自由文本字段的语言见用户消息里的「自由文本字段语言」规则。";
+
 /**
  * Extract a compact index from the messages added in a round.
  * Tool output is deliberately omitted because the full conversation is the
@@ -629,6 +632,10 @@ export function renderConversation(messages, { maxTokens = JUDGE_CONVERSATION_TO
  * `options`（issue #1119，纯加法、可缺）：第 9 个参数，目前只有一项 `outputLanguage`——
  * 控制自由文本字段（reason / evidence / directionReason / extendReason / plan）的书写语言；
  * 缺省或空串回退 `"task"`（跟随「任务目标」的语言），其他非空字符串按字面作为语言要求写进提示词。
+ *
+ * `options.prompt`（issue #1124，纯加法、可缺）：judge 语义提示词覆盖，支持 5 个键
+ * `system` / `intro` / `instruction` / `direction` / `appendix`（`system` 由 judge-runner 读，
+ * 不在这里用）；各键是非空字符串时逐字使用，否则回退默认。引擎自己拥有的段落不可覆盖。
  */
 export function buildJudgePrompt(
   taskBrief,
@@ -672,6 +679,19 @@ export function buildJudgePrompt(
   const languageRule = outputLanguage === "task"
     ? "自由文本字段语言：reason / evidence / directionReason / extendReason / plan 必须使用与「任务目标」相同的语言书写（任务目标是英文就写英文，不要一律用中文）。\n"
     : `自由文本字段语言：reason / evidence / directionReason / extendReason / plan 必须使用 ${outputLanguage} 书写。\n`;
+  // 语义提示词覆盖（issue #1124）：`config.run.reflection.judgePrompt` 的 5 个键，逐字使用。
+  // 空/非字符串一律回退默认（校验在 orchestrator.js 的选项段，这里不抛）。引擎自己拥有的
+  // 事实段（任务目标/轮数/预算/交付物机器事实与硬规则/语言规则/扩轮段/schema）不可覆盖。
+  const promptOverrides = options?.prompt !== null && typeof options?.prompt === "object" ? options.prompt : {};
+  const pickOverride = (key) => (typeof promptOverrides[key] === "string" && promptOverrides[key].trim() !== ""
+    ? promptOverrides[key]
+    : undefined);
+  const introText = pickOverride("intro")
+    ?? "【每轮 Judge】你是交付评审者，独立判断任务是否完成。不要执行工具，不要相信模型自报。";
+  const instructionOverride = pickOverride("instruction");
+  const directionText = pickOverride("direction")
+    ?? "额外判断方向（direction）：看时间线模型是否在合理推进（尝试新方法、接近验证、产物渐进），还是深陷单一实现细节反复调试。direction 只是提示，不影响 done。";
+  const appendixText = pickOverride("appendix") === undefined ? "" : `${pickOverride("appendix").trimEnd()}\n`;
   // ── issue #473：把「这段文本到底是不是被声明为交付物」作为**判据的输入**──────────────────────
   // 之前评审只看到一段文字，分不出它是交付物还是内部自述（渲染器标了标签，但**规则**没把标签
   // 变成判据）。现在把机器分类直接摆在前面：`text` 块数 / `reasoning` 块数，并给出绑定规则。
@@ -699,7 +719,7 @@ export function buildJudgePrompt(
       ? "- 被文本化的工具调用（上游把本应发出的工具调用写成了正文里的标记）**不是交付物，也不是失败**："
         + "它不能把 done 举成 true；本轮若只有它，done 必须为 false。\n"
       : "");
-  return `【每轮 Judge】你是交付评审者，独立判断任务是否完成。不要执行工具，不要相信模型自报。
+  return `${introText}
 
 任务目标：${Array.from(String(taskBrief ?? "")).slice(0, 2000).join("") || "（未提供）"}
 已运行轮数：${Number.isFinite(rounds) ? rounds : 0}
@@ -717,13 +737,13 @@ ${
 
 ${conversationText}
 
-判断是否已经满足原始任务目标。上面的时间线只是索引，完整对话记录才是原始依据；如果任务只在对话文本里交付（没有写文件），这属于正常交付，不能因为“没有写过文件”判 done=false；请依据对话中的实际交付内容判断。若方向错误、关键产物缺失或验证输出不符合目标，done 必须为 false。
+${instructionOverride ?? "判断是否已经满足原始任务目标。上面的时间线只是索引，完整对话记录才是原始依据；如果任务只在对话文本里交付（没有写文件），这属于正常交付，不能因为“没有写过文件”判 done=false；请依据对话中的实际交付内容判断。若方向错误、关键产物缺失或验证输出不符合目标，done 必须为 false。"}
 `
-      : "判断是否已经满足原始任务目标。若方向错误、关键产物缺失或验证输出不符合目标，done 必须为 false。\n"
+      : `${instructionOverride ?? "判断是否已经满足原始任务目标。若方向错误、关键产物缺失或验证输出不符合目标，done 必须为 false。"}\n`
   }
-额外判断方向（direction）：看时间线模型是否在合理推进（尝试新方法、接近验证、产物渐进），还是深陷单一实现细节反复调试。direction 只是提示，不影响 done。
+${directionText}
 ${deliverableRule}${extensionInstruction}
-${languageRule}只输出 JSON，不要输出其他文字：
+${appendixText}${languageRule}只输出 JSON，不要输出其他文字：
 ${decisionSchema}`;
 }
 

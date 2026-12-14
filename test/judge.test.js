@@ -2510,3 +2510,103 @@ test("parseJudgeDecision 与迁移前逐字对拍：已知形状 + 确定性随�
     );
   }
 });
+
+test("buildJudgePrompt 支持 judgePrompt 五键覆盖（intro/instruction/direction/appendix）", () => {
+  const prompt = buildJudgePrompt("task", 1, [], [], [], "", {}, undefined, {
+    prompt: { intro: "INTRO_X", instruction: "INSTR_X", direction: "DIR_X", appendix: "APPENDIX_X" },
+  });
+  assert.match(prompt, /INTRO_X/);
+  assert.match(prompt, /INSTR_X/);
+  assert.match(prompt, /DIR_X/);
+  assert.match(prompt, /APPENDIX_X/);
+  assert.ok(!prompt.includes("【每轮 Judge】"));
+  assert.ok(prompt.indexOf("APPENDIX_X") < prompt.indexOf("只输出 JSON"));
+});
+
+test("buildJudgePrompt 只覆盖 appendix 时默认首段/方向句/判定句仍在", () => {
+  const prompt = buildJudgePrompt("task", 1, [], [], [], "", {}, undefined, {
+    prompt: { appendix: "ONLY_APPENDIX" },
+  });
+  assert.match(prompt, /【每轮 Judge】/);
+  assert.match(prompt, /额外判断方向（direction）/);
+  assert.match(prompt, /判断是否已经满足原始任务目标/);
+  assert.match(prompt, /ONLY_APPENDIX/);
+});
+
+test("buildJudgePrompt 默认（不传 prompt）未被改坏", () => {
+  const prompt = buildJudgePrompt("task", 1, [], [], []);
+  assert.match(prompt, /【每轮 Judge】/);
+  assert.match(prompt, /额外判断方向（direction）/);
+  assert.match(prompt, /判断是否已经满足原始任务目标/);
+});
+
+test("runToolLoop 将 reflection.judgePrompt 的 system/appendix 透传给 judge 请求", async () => {
+  const provider = createFakeProvider([
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+  ]);
+  const judge = createFakeProvider([
+    judgeResponse({ done: true, confidence: 1, reason: "done", evidence: "done" }),
+  ]);
+  await runDirect({
+    provider,
+    initialUserMessage: "write one file",
+    executeTool: async () => "written",
+    maxRounds: 2,
+    completion: false,
+    reflection: {
+      enabled: true,
+      roundJudge: true,
+      judgePrompt: { system: "CUSTOM_JUDGE_SYSTEM_X", appendix: "APPENDIX_IN_REQUEST" },
+      judge: { provider: judge },
+    },
+  });
+  assert.equal(judge.requests[0].system, "CUSTOM_JUDGE_SYSTEM_X");
+  const prompt = judge.requests[0].messages[0].content[0].text;
+  assert.match(prompt, /APPENDIX_IN_REQUEST/);
+});
+
+test("reflection.judgePrompt 校验：非法值启动期抛 TypeError", async () => {
+  const base = () => ({
+    provider: createFakeProvider([
+      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+    ]),
+    initialUserMessage: "write one file",
+    executeTool: async () => "written",
+    maxRounds: 2,
+    completion: false,
+  });
+  for (const bad of ["x", []]) {
+    await assert.rejects(
+      () => runDirect({
+        ...base(),
+        reflection: { enabled: true, judgePrompt: bad, judge: { provider: createFakeProvider([]) } },
+      }),
+      (err) => err instanceof TypeError
+        && err.message.includes("reflection.judgePrompt must be a plain object"),
+    );
+  }
+  await assert.rejects(
+    () => runDirect({
+      ...base(),
+      reflection: {
+        enabled: true,
+        judgePrompt: { foo: "x" },
+        judge: { provider: createFakeProvider([]) },
+      },
+    }),
+    (err) => err instanceof TypeError
+      && err.message.includes("reflection.judgePrompt.foo is not accepted"),
+  );
+  await assert.rejects(
+    () => runDirect({
+      ...base(),
+      reflection: {
+        enabled: true,
+        judgePrompt: { intro: "" },
+        judge: { provider: createFakeProvider([]) },
+      },
+    }),
+    (err) => err instanceof TypeError
+      && err.message.includes("reflection.judgePrompt.intro must be a non-empty string"),
+  );
+});

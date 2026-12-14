@@ -3,6 +3,24 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+### Added
+- **`config.run.reflection.judgePrompt` (issue #1124).** An optional object with five optional string keys
+  (`system` / `intro` / `instruction` / `direction` / `appendix`), each used **verbatim** as a semantic sentence
+  of the judge prompt; when omitted the prompt is byte-for-byte identical to today's default. Only these five
+  sentences are overridable — the engine-owned segments (task goal, round count, budget, deliverable
+  machine-facts and hard rules, the language rule, the `nearLimit` extension block, the JSON schema) are not.
+  Validation is fail-loud at run start: `TypeError: reflection.judgePrompt must be a plain object` (non
+  plain-object), `TypeError: reflection.judgePrompt.<key> is not accepted (accepted: system, intro,
+  instruction, direction, appendix)` (unknown key), and
+  `TypeError: reflection.judgePrompt.<key> must be a non-empty string` (non-string or blank value).
+- **新增 `config.run.reflection.judgePrompt`（issue #1124）。** 可选对象，含 5 个可选字符串键
+  （`system` / `intro` / `instruction` / `direction` / `appendix`），每个**逐字**用作 judge 提示词的一句语义
+  提示词；不传时提示词与今天**逐字相同**。只有这 5 句可覆盖——引擎自己拥有的段落（任务目标、轮数、预算、
+  交付物机器事实与硬规则、语言规则、`nearLimit` 扩轮段、JSON schema）不可覆盖。校验在启动期 fail-loud：
+  非普通对象抛 `TypeError: reflection.judgePrompt must be a plain object`，未知键抛
+  `TypeError: reflection.judgePrompt.<key> is not accepted (accepted: system, intro, instruction, direction, appendix)`，
+  非字符串或空白键抛 `TypeError: reflection.judgePrompt.<key> must be a non-empty string`。
+
 ## [0.38.1] - 2026-12-14
 
 ### Added

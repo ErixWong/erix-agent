@@ -679,6 +679,7 @@ judgeIntervalRound
 judgeInterceptTimeoutMs
 judgeDoneAdvisory
 judgeOutputLanguage
+judgePrompt
 judgeFailureLimit
 extensionStep
 maxExtensions
@@ -717,6 +718,7 @@ The defaults used by the loop are:
   advisory produced but not yet flushed can be lost if a resume happens before
   the flush (see the advisory implementation in `src/reflection/`).
 - `judgeOutputLanguage` defaults to `task`: the judge's free-text fields (`reason`, `evidence`, `directionReason`, `extendReason`, `plan`) are written in the language of the task goal; any other non-empty string is used verbatim as the required language.
+- `judgePrompt` (issue #1124) is an optional object with five optional keys — `system`, `intro`, `instruction`, `direction`, `appendix` — each a non-empty string used **verbatim** as a semantic sentence of the judge prompt. When omitted, the judge prompt is byte-for-byte identical to today's default. Only these five sentences are overridable; the engine-owned segments (task goal, round count, budget, the deliverable machine-facts and hard rules, the language rule, the `nearLimit` extension block, and the JSON schema) are not. An unknown key or an invalid value throws a `TypeError` at startup (`reflection.judgePrompt must be a plain object`, `reflection.judgePrompt.<key> is not accepted …`, or `reflection.judgePrompt.<key> must be a non-empty string`).
 - At `nearLimit` (`budgetRounds >= floor(effectiveMaxRounds * 0.8)`), both
   end-turn judging and the next interception audit receive the current budget
   and extension count. The judge must additionally return `extend`,
