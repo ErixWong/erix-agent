@@ -1499,7 +1499,9 @@ test("transparent interception returns correction evidence without executing the
   assert.deepEqual(executed, [1, 2, 3, 4, 5]);
   const text = provider.requests.at(-1).messages.flatMap((m) => m.content ?? [])
     .filter((b) => b.type === "tool_result").map((b) => b.content).join("");
-  assert.match(text, /【审计拦截】方向可能偏/);
+  // issue #1127：本夹具的 task brief 是拉丁的 `"task"` ⇒ 缺省 `"auto"` 判成英文，
+  // 所以审计拦截那句钉英文那份字面（中文钉在 `test/control-text-1127.test.js` C 组）。
+  assert.match(text, /\[AUDIT INTERCEPT\] The direction may be off/u);
   assert.match(text, /写 microsim 而非 gates\.txt/);
 });
 
@@ -1575,7 +1577,8 @@ test("ERIX_JUDGE_INTERVAL overrides the intercept interval and invalid values fa
     const intercepted = overridden.provider.requests.at(-1).messages
       .flatMap((m) => m.content ?? []).filter((b) => b.type === "tool_result")
       .map((b) => b.content).join("");
-    assert.match(intercepted, /【审计拦截】方向可能偏/);
+    // issue #1127：夹具 brief `"task"`（拉丁）⇒ 拦截正文现在是英文。
+    assert.match(intercepted, /\[AUDIT INTERCEPT\] The direction may be off/u);
 
     // 非法值（非正整数）忽略 → 回退默认 10：6 次执行都不触发审计
     process.env.ERIX_JUDGE_INTERVAL = "abc";
@@ -1668,16 +1671,18 @@ test("transparent interception executes done tools marked off-track and appends 
 
   assert.deepEqual(executed, [1, 2]);
   // 方向提示为独立 user text 消息（不污染 tool_result 事实链）
+  // issue #1127：夹具 brief `"task"`（拉丁）⇒ 提示外壳现在是英文（`directionReason` 本身是
+  // judge 给的中文，逐字透传，不在本单翻译范围）。
   const toolResultBlock = result.transcript.flatMap((message) => message.content ?? [])
     .find((block) => block.tool_use_id === "second");
-  assert.doesNotMatch(toolResultBlock.content, /附方向提示/);
-  assert.doesNotMatch(toolResultBlock.content, /审计拦截/);
+  assert.doesNotMatch(toolResultBlock.content, /direction hint/u);
+  assert.doesNotMatch(toolResultBlock.content, /AUDIT INTERCEPT/u);
   const hintText = result.transcript
     .filter((message) => message.role === "user")
     .flatMap((message) => message.content ?? [])
     .filter((block) => block?.type === "text")
     .map((block) => block.text)
-    .find((text) => /附方向提示：连续反复调试同一实现细节/.test(text ?? ""));
+    .find((text) => /direction hint: 连续反复调试同一实现细节/u.test(text ?? ""));
   assert.ok(hintText, "应存在独立的方向提示 user 消息");
 });
 
@@ -1876,7 +1881,8 @@ test("transparent interception still blocks done:false calls marked off-track", 
   const auditText = result.transcript.flatMap((message) => message.content ?? [])
     .filter((block) => block?.type === "tool_result")
     .map((block) => String(block.content)).join("\n");
-  assert.match(auditText, /【审计拦截】方向可能偏/);
+  // issue #1127：夹具 brief `"task"`（拉丁）⇒ 拦截正文现在是英文。
+  assert.match(auditText, /\[AUDIT INTERCEPT\] The direction may be off/u);
   assert.deepEqual(events, [{
     model: "fake-model",
     kind: "intercept",
@@ -2306,7 +2312,8 @@ test("readonly tools pass through interception even when off-track, exec stays b
   assert.equal(readResult.erix?.executionStatus, undefined);
   const execResult = result.transcript.flatMap((message) => message.content ?? [])
     .find((block) => block.tool_use_id === "second");
-  assert.match(String(execResult.content), /【审计拦截】方向可能偏/u);
+  // issue #1127：夹具 brief 以拉丁为主 ⇒ 【审计拦截】那一句现在是英文那套字面。
+  assert.match(String(execResult.content), /\[AUDIT INTERCEPT\] The direction may be off/u);
   assert.equal(execResult.erix?.executionStatus, "intercepted");
   assert.equal(Object.hasOwn(execResult, "executionStatus"), false, "顶层旧键已退役");
 
@@ -2331,7 +2338,8 @@ test("readonly tools pass through interception even when off-track, exec stays b
   const hintText = result.transcript.flatMap((message) => message.content ?? [])
     .filter((block) => block?.type === "text")
     .map((block) => String(block.text)).join("\n");
-  assert.match(hintText, /方向提示/u);
+  // issue #1127：夹具 brief 以拉丁为主 ⇒ 方向提示的外壳现在是英文（`directionReason` 本身照旧透传）。
+  assert.match(hintText, /direction hint/u);
 });
 
 test("readonly pass-through also applies to uncertain direction", async () => {

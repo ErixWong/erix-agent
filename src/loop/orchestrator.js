@@ -102,6 +102,12 @@ import {
 import {
   resolveTaskBrief,
 } from "./task-brief.js";
+// issue #1127：引擎注入主模型的控制文案（6 类注入点）按任务语言取字面；旋钮是
+// `config.run.controlTextLanguage`（"auto" | "zh" | "en"，缺省 "auto" 按 task brief 判）。
+import {
+  controlText,
+  resolveControlTextLanguage,
+} from "./control-text.js";
 import {
   FILE_LEDGER_LIMIT,
   FINAL_GUARD_EXTENDABLE_REASONS,
@@ -618,6 +624,7 @@ function mergeFoldedRoundRanges(first, second) {
  *       partialPersistence?: false|{intervalMs: number, minBytes?: number}, persistence?: "none"|"required",
  *       outputHygiene?: false|{limit?: number}, // #229: writeToolNames / writeToolPathKeys / maxTokenContinuations are NOT here — engine-internal defaults, not host knobs.
  *       resume?: boolean, stream?: boolean, reflection?: object|false,
+ *       controlTextLanguage?: "auto"|"zh"|"en", // issue #1127: language of the control text the engine injects into the main model's context (nested-only, like every other `run` leaf — #530).
  *       runId?: string, cwd?: string, parentRunId?: string},
  *     tuning?: {maxTokens?: number, temperature?: number, topP?: number, cacheCapable?: boolean},
  *     timing?: {timeoutMs?: number, deadlineMs?: number,
@@ -855,6 +862,8 @@ export async function runToolLoop(options) {
     // 回给模型。`"execute"` 是显式回退，行为逐字等于 #409 之前。
     invalidArguments = "reject",
     partialPersistence = false,
+    // issue #1127：控制文案语言。`"auto"`（缺省）按 task brief 判，中文简报 ⇒ 文案与今天逐字相同。
+    controlTextLanguage = "auto",
     maxRounds = 8,
     cacheCapable = false,
     toolResultTtl,
@@ -2336,6 +2345,10 @@ export async function runToolLoop(options) {
     }
   }
   const judgeDoneAdvisoryEnabled = effectiveReflection?.judgeDoneAdvisory === true;
+  // issue #1127：引擎注入主模型的控制文案语言（"auto" 按 task brief 判；"zh"/"en" 显式指定）。
+  if (controlTextLanguage !== "auto" && controlTextLanguage !== "zh" && controlTextLanguage !== "en") {
+    throw new TypeError('controlTextLanguage must be "auto", "zh" or "en"');
+  }
   // `judgeInterceptCount` / `interceptJudgeDecision` 已迁入 `runLoopState`（issue #177 刀5 F-2）：
   // 前者初值是常量 `0`、后者无初值（`undefined`），两格都已在状态对象字面量里建行（`:831`/`:832`）；本处原本两行
   // `let` 删除后，四个访问器（`:1585`–`:1596` 与 `:2376`–`:2387`）与两处裸读写点全部改读格子，键名/形状一字未动。
@@ -2926,6 +2939,10 @@ export async function runToolLoop(options) {
     await fail(error);
   }
   const taskBrief = resolveTaskBrief({ task, context, messages: taskBriefSource });
+  // issue #1127：文案语言在 task brief 定下来那一刻才能定（"auto" 要读它）。本轮之下所有注入点
+  // （强制收尾 / 预算提示 / 审计拦截 / 两条评审意见 / 交付物补齐 / 两个提示文案）共用这一份。
+  const controlTextLang = resolveControlTextLanguage({ configured: controlTextLanguage, taskBrief });
+  const controlStrings = controlText(controlTextLang);
   const recentSignatures = [];
   const envStallMode = process.env.ERIX_STALL_MODE;
   // 默认 stallDetection 为 {window:4, mode:"consecutive"}（参数默认值，真实项目评估 §5.2：appear 误杀合法重读）。
@@ -4137,6 +4154,9 @@ export async function runToolLoop(options) {
     set currentTerminationReason(value) {
       runLoopState.currentTerminationReason = value;
     },
+    // issue #1127：强制收尾指令的字面（文案家在 `src/loop/control-text.js`）。
+    controlStrings,
+    controlTextLang,
   };
   const terminationManager = createTerminationManager(terminationContext);
   const {
@@ -4254,6 +4274,9 @@ export async function runToolLoop(options) {
     judgeInterceptTimeoutMs,
     judgeInterceptConversationTokens,
     judgeDoneAdvisoryEnabled,
+    // issue #1127：【审计拦截】/ `[预算]` / 两个提示文案的字面语言（文案家在 `control-text.js`）。
+    controlStrings,
+    controlTextLang,
     get messages() {
       return messages;
     },
@@ -5635,13 +5658,8 @@ export async function runToolLoop(options) {
       const failedCount = Number.isSafeInteger(guardDecision.deliverablesFailed)
         ? guardDecision.deliverablesFailed
         : failures.length;
-      const lead = reason === "judge_done"
-        ? "评审判「已完成」，但宿主声明的交付物判据没有通过"
-        : `停机原因是 ${reason}（预算/续写已到顶），但宿主声明的交付物判据没有通过`;
-      const text = `【交付物补齐】${lead}（失败 ${failedCount} 条）。`
-        + "落盘优先：先用写工具把已经算出来的结论写进交付物路径，再做一次只读核对；"
-        + "不要开启新的计算，也不要只在正文里声称已经做完。"
-        + (listed === "" ? "" : `\n${listed}`);
+      const lead = controlStrings.deliverableBackfillLead(reason);
+      const text = controlStrings.deliverableBackfill({ lead, failedCount, listed });
       const fromMaxRounds = governorState.effectiveMaxRounds;
       // 配额先记账再落地（与补跑桥同一条纪律：落地里有 await，抛错也不该抹掉「已领过」）。
       governorState.guardExtensionUsed = true;
@@ -6541,9 +6559,7 @@ export async function runToolLoop(options) {
       action = {
         kind: "nudge",
         reason: "judge",
-        text: `【Judge 评审意见】评审判「已完成」，但${judgeDoneGap.detail}。`
-          + "请给出真正完成该任务的交付正文（不要只写进度自述或下一步计划）；"
-          + "若确实无法完成，请明确声明不可恢复。",
+        text: controlStrings.judgeDoneGapNudge(judgeDoneGap.detail),
         continue: true,
       };
     } else if (judgeDecision?.done === true
@@ -6566,7 +6582,7 @@ export async function runToolLoop(options) {
       action = {
         kind: "nudge",
         reason: "judge",
-        text: `【Judge 评审意见】${reason}\n证据：${evidence}${directionHint}\n请根据评审意见继续完成任务。`,
+        text: controlStrings.judgeOpinionNudge(reason, evidence, directionHint),
         continue: true,
       };
     } else {

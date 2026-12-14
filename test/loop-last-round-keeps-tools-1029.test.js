@@ -213,7 +213,9 @@ test("#1029 T6 正文裸写标记的误伤：多花一收尾一发（已知代�
   assert.equal(instruction.role, "user");
   assert.equal(instruction.meta?.source, "judge-control");
   const instructionText = instruction.content.map((block) => block?.text ?? "").join("");
-  assert.match(instructionText, /原样保留它再补齐/u,
+  // issue #1127：夹具 brief 是拉丁的 `"task"` ⇒ 缺省 `"auto"` 判成英文，收尾指令现在是
+  // 英文那套字面（「原样保留它再补齐」的中文对应句钉在 `test/control-text-1127.test.js`）。
+  assert.match(instructionText, /keep it verbatim and complete it from there/u,
     "命中标记时收尾指令必须要求保留正文里已有的结论（重述答案，而不是覆盖答案）");
   assert.equal(result.finalText, restated, "交付的是收尾那一发的文本");
   assert.equal(result.rounds, 2, "误伤多花的是请求，不是轮预算");

@@ -1,5 +1,9 @@
 import { numberOr } from "./budget.js";
 import { parseModelJson } from "../text/parse-model-json.js";
+// issue #1127：两个提示文案的字面已搬进 `src/loop/control-text.js`（引擎控制文案的唯一之家）；
+// 本文件保留**同名导出与既有签名**（`src/index.js` 与既有测试照旧从这里 import），内部只负责
+// 把 `lang` 递下去。默认 `"zh"` 时输出与搬动前逐字相同。
+import { controlText } from "./control-text.js";
 
 export const WRAPUP_INSTRUCTION = `任务完成或需要给出结论时（不再调用工具），输出 JSON（不要输出其他文本）：
 {"done":true,"summary":"任务总结","output":"给用户的结果"}
@@ -21,10 +25,9 @@ export const DEFAULT_REFLECTION_MIN_ROUNDS = 16;
  */
 export const JUDGE_DONE_CONFIDENCE_THRESHOLD = 0.7;
 
-/** Truncation width for the `reason` inside a done-advisory (issue #322, first of two caps). */
-export const JUDGE_DONE_ADVISORY_REASON_LIMIT = 200;
-/** Cap for the whole done-advisory line (issue #322: one opinion must never push the context out). */
-export const JUDGE_DONE_ADVISORY_LIMIT = 400;
+/** Truncation width for the `reason` inside a done-advisory (issue #322, first of two caps).
+ * issue #1127：值家已搬进 `control-text.js`（文案在那里拼装），本行只 re-export，公开面不变。 */
+export { JUDGE_DONE_ADVISORY_REASON_LIMIT, JUDGE_DONE_ADVISORY_LIMIT } from "./control-text.js";
 
 /**
  * The **soft advisory** fed back to the main model when an interception audit says "goal achieved"
@@ -39,15 +42,11 @@ export const JUDGE_DONE_ADVISORY_LIMIT = 400;
  * `reason` is cut to `JUDGE_DONE_ADVISORY_REASON_LIMIT`, the whole line to `JUDGE_DONE_ADVISORY_LIMIT`.
  *
  * @param {unknown} reason the judge's own reason (optional; omitted when absent)
+ * @param {"zh" | "en"} [lang] issue #1127：控制文案语言（缺省 `"zh"` ⇒ 与今天逐字相同）
  * @returns {string}
  */
-export function judgeDoneAdvisoryText(reason) {
-  const detail = String(reason ?? "").trim().slice(0, JUDGE_DONE_ADVISORY_REASON_LIMIT);
-  const body = "评审认为本任务可能已达成原始目标——这是评审的主观判断，引擎未独立核验，"
-    + "请对照用户最初的要求自行确认；若确已满足，只需给出交付总结，不要新增工作；"
-    + "若仍有缺项，只补齐必要项后即可。"
-    + (detail ? `（评审理由：${detail}）` : "");
-  return `（附评审意见：${body}）`.slice(0, JUDGE_DONE_ADVISORY_LIMIT);
+export function judgeDoneAdvisoryText(reason, lang = "zh") {
+  return controlText(lang).judgeDoneAdvisory(reason);
 }
 
 export function isLikelyWelcomeResponse(text) {
@@ -56,9 +55,6 @@ export function isLikelyWelcomeResponse(text) {
     || /(?:看起来|好像|似乎)[\s\S]{0,40}(?:没有|未)[\s\S]{0,20}(?:输入|收到)[\s\S]{0,20}(?:具体)?(?:任务|task)/iu.test(value)
     || /请[\s\S]{0,10}(?:告诉|输入|描述)[\s\S]{0,10}(?:我)?[\s\S]{0,20}(?:做什么|任务|task)/iu.test(value);
 }
-
-/** Fallback body of the neutral `uncertain` hint when the judge gave no `directionReason` (issue #322). */
-const UNCERTAIN_HINT_FALLBACK = "评审未判定方向，也未判定已达成";
 
 /**
  * The engine's direction-hint text for an audit decision (issue #322).
@@ -75,19 +71,11 @@ const UNCERTAIN_HINT_FALLBACK = "评审未判定方向，也未判定已达成";
  * @param {unknown} direction
  * @param {unknown} directionReason
  * @param {boolean} [uncertainNeutral] emit the neutral `uncertain` wording (default off)
+ * @param {"zh" | "en"} [lang] issue #1127：控制文案语言（缺省 `"zh"` ⇒ 与今天逐字相同）
  * @returns {string}
  */
-export function directionHintText(direction, directionReason, uncertainNeutral = false) {
-  const reason = typeof directionReason === "string" && directionReason.trim()
-    ? directionReason.trim().slice(0, 200)
-    : "";
-  if (direction === "uncertain") {
-    return uncertainNeutral
-      ? `（附方向提示：${reason || UNCERTAIN_HINT_FALLBACK} —— 评审未判定当前路线偏离，无需为此换思路；按你的判断继续。）`
-      : "";
-  }
-  if (direction !== "off_track") return "";
-  return `（附方向提示：${reason || "当前路线可能偏"} —— 当前路线可能偏，可考虑换思路/方法）`;
+export function directionHintText(direction, directionReason, uncertainNeutral = false, lang = "zh") {
+  return controlText(lang).directionHint({ direction, directionReason, uncertainNeutral });
 }
 
 const REFLECTION_DECISION_KEYS = [

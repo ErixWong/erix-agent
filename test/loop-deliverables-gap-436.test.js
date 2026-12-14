@@ -206,17 +206,19 @@ test("#436 ② max_rounds_cap + 判据失败 + accept ⇒ 补齐轮；「落盘�
     .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
     .map((block) => block?.text ?? "")
     .join("\n");
-  const firstCarrying = provider.requests.findIndex(({ request }) => /【交付物补齐】/u.test(injected(request)));
+  // issue #1127：夹具 brief `"把答案写进 answer.txt"` 的拉丁字母（6）多于 CJK（5）
+  // ⇒ 缺省 `"auto"` 判成英文，【交付物补齐】现在是 `[DELIVERABLE BACKFILL]` 那套字面。
+  const firstCarrying = provider.requests.findIndex(({ request }) => /\[DELIVERABLE BACKFILL\]/u.test(injected(request)));
   assert.notEqual(firstCarrying, -1, "补齐指令根本没进任何请求 —— 模型无从知道要补什么");
   assert.equal(provider.requests[firstCarrying].round, gap[0].round + 1,
     `补齐指令必须出现在**被 nudge 那一轮**（第 ${gap[0].round + 1} 轮）的请求里，`
     + `实测在第 ${provider.requests[firstCarrying].round} 轮`);
-  assert.equal(provider.requests.slice(0, firstCarrying).some(({ request }) => /【交付物补齐】/u.test(injected(request))), false,
+  assert.equal(provider.requests.slice(0, firstCarrying).some(({ request }) => /\[DELIVERABLE BACKFILL\]/u.test(injected(request))), false,
     "nudge 之前就有请求带着补齐指令 ⇒ 事件与注入点对不上");
   const body = injected(provider.requests[firstCarrying].request);
-  assert.match(body, /落盘优先/u, "「落盘优先」这句指令没进被 nudge 那一轮的请求（工单 ② 的硬要求）");
+  assert.match(body, /Write to disk first/u, "「落盘优先」这句指令没进被 nudge 那一轮的请求（工单 ② 的硬要求；issue #1127 后本夹具取英文那套字面）");
   assert.match(body, /answer\.txt/u, "控制文本必须点名失败的判据，模型才知道该补什么");
-  assert.match(body, /写进交付物路径/u);
+  assert.match(body, /into the deliverable path/u);
 });
 
 test("#436 ② continuation_exhausted 走同一个闭包（两条出口都接上了，不是只接一条）", async () => {

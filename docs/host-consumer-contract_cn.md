@@ -234,7 +234,7 @@ executeTool({ id, name, input, context, signal })
 | 命名空间 | 旋钮 |
 | --- | --- |
 | `config.input` | `system`、`cacheStablePrefix`、`initialUserMessage`、`messages`（扁平 `initialMessages`）、`wrapup`——**没有一个是还能扁平写的**（本组自 A18 起收口）；**没有** `tools`（issue #527：它是永久顶层面，第三站） |
-| `config.run` | `maxRounds`、`stallDetection`、`completion`、`replayPolicy`、`invalidArguments`、`partialPersistence`、`persistence`、`outputHygiene`、`resume`、`stream`、`reflection`、`runId`、`cwd`、`parentRunId`（issue #617：自出生即 nested-only——从来没有过扁平孪生，扁平拼写当场被拒；引擎只把该值镜像到已带 `runId` 的 judge 记录 / `run_outcome` / 事件上，宿主没给就整字段省略） |
+| `config.run` | `maxRounds`、`stallDetection`、`completion`、`replayPolicy`、`invalidArguments`、`partialPersistence`、`persistence`、`outputHygiene`、`resume`、`stream`、`reflection`、`runId`、`cwd`、`parentRunId`（issue #617：自出生即 nested-only——从来没有过扁平孪生，扁平拼写当场被拒；引擎只把该值镜像到已带 `runId` 的 judge 记录 / `run_outcome` / 事件上，宿主没给就整字段省略）、`controlTextLanguage`（issue #1127：同样 nested-only，缺省 `"auto"`——它选引擎注入主模型上下文的 6 类自写控制文案用哪种语言（强制收尾、低预算提示、审计拦截、两条评审意见 nudge、交付物补齐，加上评审附带的 done 建议与方向提示）；`"auto"` 按 task brief 判（拉丁字母数严格多于 CJK 字数 ⇒ `en`，否则 `zh`），取 `auto`/`zh`/`en` 之外的值抛 `TypeError: controlTextLanguage must be "auto", "zh" or "en"`；缺省 + 中文简报下注入文本逐字不变） |
 | `config.tuning` | `maxTokens`、`temperature`、`topP`、`cacheCapable` |
 | `config.timing` | `timeoutMs`、`deadlineMs`、`retry` |
 | `config.folding` | `context`、`toolResultTtl`、`toolResultFoldMinTokens` |

@@ -213,6 +213,11 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
     // 不校验、不解析；宿主没给就整字段省略。Leaf count 当时 42 → 43（会话续接组退役后又回到 42，
     // 见文件头）。
     "parentRunId",
+    // issue #1127：控制文案语言。引擎往主模型上下文里注入的 6 类控制文本（强制收尾 / 预算提示 /
+    // 审计拦截 / 两条评审意见 nudge / 交付物补齐 / 两个评审提示）的字面家在
+    // `src/loop/control-text.js`，本叶子只决定取哪一套。`"auto"`（缺省）按 task brief 判语言，
+    // 中文简报下输出与旋钮存在之前逐字相同；它仍是 `run` 组的**扁平孪生**（两种写法都接受）。
+    "controlTextLanguage",
   ]),
   // 请求侧的取值：每一发模型调用都带上的采样参数与端点能力。
   tuning: Object.freeze([
@@ -720,6 +725,13 @@ export const CONFIG_LEAF_BINDING = Object.freeze({
   "run.cwd": "init",
   // issue #617（P0）：与 `run.runId` 同构——「这一次的身份是什么」属 call（逐调用可不同）。
   "run.parentRunId": "call",
+  // issue #1127：控制文案语言——**init**，不是 call。三个理由同方向：① 它与「采样参数 / 折叠与
+  // 收尾策略」同族（回答的是「这个 agent 拿哪种语言跟模型说话」，不是「这次发什么」）；
+  // ② #571 的硬不变量（`test/loop-create-agent-571.test.js` J3/J6）是「call 叶一律没有扁平拼写」，
+  //   而本叶是 `run` 组里登记的**扁平孪生**（两种写法都接受）——标成 call 就等于一个绕过
+  //   「扁平名 ⇒ agent.run」闸口的入口；③ 逐任务的语言差异本来就该由 `"auto"` + 那一次的
+  //   task brief 说（它逐调用可变），旋钮本身是 agent 的策略，不需要逐调用通道。
+  "run.controlTextLanguage": "init",
   // tuning —— 采样参数是「这个 agent 怎么说话」，不是「这次说什么」。
   "tuning.maxTokens": "init",
   "tuning.temperature": "init",

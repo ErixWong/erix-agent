@@ -23,6 +23,19 @@ import {
 // issue #746：逐条输出卫生桩（与聚合桩同一条句式）也不得无条件命令模型去查 `note_*`。
 // 证据从 `ctx.noteTools`（orchestrator 从宿主 `tools` 现推）+ `ctx.messages`（可见账本）来。
 import { noteRecallHint } from "./note-prompt-hint.js";
+// issue #1127：【审计拦截】与 `[预算]` 两句的字面家（引擎控制文案的唯一之家）。
+import { controlText } from "./control-text.js";
+
+/**
+ * issue #1127：本模块的控制文案集。`ctx.controlStrings` 由 orchestrator 按
+ * `config.run.controlTextLanguage` + task brief 选好语言后递进来；缺席时（外部直接构造
+ * 执行器的单测，或旧 ctx 形状）退到 `"zh"`——那是今天硬编码的那一套，逐字不变。
+ *
+ * @param {any} ctx
+ */
+function controlStringsFor(ctx) {
+  return ctx?.controlStrings ?? controlText("zh");
+}
 
 // 只读工具集合（issue #33 C）：拦截 judge 对这类工具放行——只读调用无外部副作用，
 // uncertain/off_track 时拦它净收益为负（实测 readFile 被拦后缺陷反而漏出）。
@@ -137,8 +150,10 @@ export function createRunSnapshotExecutor(ctx) {
   const budgetHintFor = () => {
     const remaining = ctx.governorState.effectiveMaxRounds - ctx.budgetRounds;
     if (remaining <= 2) ctx.lowBudgetPrompted = true;
+    // issue #1127：文案家 `src/loop/control-text.js`；`ctx.controlStrings` 由 orchestrator 按
+    // `config.run.controlTextLanguage` + task brief 选好。判据（`remaining <= 2`）与零/负数钳制不变。
     return remaining <= 2
-      ? `[预算] 本轮后仅剩 ${Math.max(0, remaining)} 轮；请立即给出结论，或明确声明不可恢复`
+      ? controlStringsFor(ctx).budgetHint(remaining)
       : "";
   };
 
@@ -435,7 +450,7 @@ export function createRunSnapshotExecutor(ctx) {
     if (decision === undefined || decision === null) return;
     if (decision.done !== true) return;
     if (!(decision.confidence >= JUDGE_DONE_CONFIDENCE_THRESHOLD)) return;
-    pendingJudgeDoneAdvisory.text = judgeDoneAdvisoryText(decision.reason);
+    pendingJudgeDoneAdvisory.text = judgeDoneAdvisoryText(decision.reason, ctx.controlTextLang ?? "zh");
   };
   const executeToolWithIntercept = async (
     block,
@@ -576,6 +591,7 @@ export function createRunSnapshotExecutor(ctx) {
           decision?.direction,
           decision?.directionReason,
           ctx.judgeDoneAdvisoryEnabled === true,
+          ctx.controlTextLang ?? "zh",
         );
         if (directionHint) pendingDirectionHints.push(directionHint);
         return toolResult;
@@ -590,9 +606,12 @@ export function createRunSnapshotExecutor(ctx) {
       decision.direction,
       decision.directionReason,
       ctx.judgeDoneAdvisoryEnabled === true,
+      ctx.controlTextLang ?? "zh",
     );
     if (directionHint) pendingDirectionHints.push(directionHint);
-    const interceptedContent = `【审计拦截】方向可能偏: ${reason}/${evidence}。原工具调用未执行，请重新评估方向后继续。`;
+    // issue #1127：拦截正文与预算提示同受 `config.run.controlTextLanguage` 管（文案家在
+    // `src/loop/control-text.js`）；`reason` / `evidence` 的兜底字面是 judge 侧的，不在本单范围。
+    const interceptedContent = controlStringsFor(ctx).auditIntercept(reason, evidence);
     const budgetHint = budgetHintFor();
     // 被拦截的调用**从未执行**：既不写 `erix.round` 也不写 `erix.durationMs`（工单 §5 存在性矩阵，
     // 「缺失 = unknown，不是 0」），也不写 `erix.success`（没跑过就没有成败可言）。
