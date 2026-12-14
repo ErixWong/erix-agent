@@ -683,7 +683,9 @@ export function buildJudgePrompt(
   // 空/非字符串一律回退默认（校验在 orchestrator.js 的选项段，这里不抛）。引擎自己拥有的
   // 事实段（任务目标/轮数/预算/交付物机器事实与硬规则/语言规则/扩轮段/schema）不可覆盖。
   const promptOverrides = options?.prompt !== null && typeof options?.prompt === "object" ? options.prompt : {};
-  const pickOverride = (key) => (typeof promptOverrides[key] === "string" && promptOverrides[key].trim() !== ""
+  const pickOverride = (key) => (Object.hasOwn(promptOverrides, key)
+    && typeof promptOverrides[key] === "string"
+    && promptOverrides[key].trim() !== ""
     ? promptOverrides[key]
     : undefined);
   const introText = pickOverride("intro")
@@ -691,7 +693,9 @@ export function buildJudgePrompt(
   const instructionOverride = pickOverride("instruction");
   const directionText = pickOverride("direction")
     ?? "额外判断方向（direction）：看时间线模型是否在合理推进（尝试新方法、接近验证、产物渐进），还是深陷单一实现细节反复调试。direction 只是提示，不影响 done。";
-  const appendixText = pickOverride("appendix") === undefined ? "" : `${pickOverride("appendix").trimEnd()}\n`;
+  // 逐字使用（评审 #1124 第 2 条）：不裁尾空白，只在后面固定补一个换行作段分隔。
+  const appendixRaw = pickOverride("appendix");
+  const appendixText = appendixRaw === undefined ? "" : `${appendixRaw}\n`;
   // ── issue #473：把「这段文本到底是不是被声明为交付物」作为**判据的输入**──────────────────────
   // 之前评审只看到一段文字，分不出它是交付物还是内部自述（渲染器标了标签，但**规则**没把标签
   // 变成判据）。现在把机器分类直接摆在前面：`text` 块数 / `reasoning` 块数，并给出绑定规则。

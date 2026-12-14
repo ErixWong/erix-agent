@@ -2610,3 +2610,55 @@ test("reflection.judgePrompt 校验：非法值启动期抛 TypeError", async ()
       && err.message.includes("reflection.judgePrompt.intro must be a non-empty string"),
   );
 });
+
+// issue #1124 评审补丁（第 3 条）：默认提示词**逐字**钉死——不传 options.prompt 时与改动前的完整输出
+// 逐字节相等（片段断言看不出多一个空格/换行，这里用整份字面比）。
+test("buildJudgePrompt 默认输出与改动前逐字节相同（golden）", () => {
+  const prompt = buildJudgePrompt(
+    "golden task",
+    3,
+    [{ round: 3, toolCalls: [{ name: "exec", arg: "npm test", status: "ok" }] }],
+    ["src/a.js"],
+    ["boom"],
+    "### user\ngolden task\n\n### assistant\n已修好",
+    { budgetRounds: 3, effectiveMaxRounds: 20, extensionCount: 0, maxExtensions: 2 },
+    {
+      roundDeliverable: {
+        deliverableBlocks: 1, deliverableChars: 10, reasoningBlocks: 1, reasoningChars: 20,
+        textualizedBlocks: 0,
+      },
+      roundStopReason: "end_turn",
+    },
+  );
+  assert.equal(prompt, GOLDEN_DEFAULT_PROMPT);
+});
+
+// issue #1124 评审补丁（第 2 条）：appendix 逐字使用（不裁尾空白），只在后面补一个换行作段分隔。
+test("judgePrompt.appendix 逐字使用，尾空白不裁", () => {
+  const prompt = buildJudgePrompt("task", 1, [], [], [], "", {}, undefined, {
+    prompt: { appendix: "RULE_A  \n\n" },
+  });
+  assert.ok(prompt.includes("RULE_A  \n\n\n"), "appendix 原样出现（尾空白不裁），后面只多一个换行");
+  assert.ok(prompt.indexOf("RULE_A  \n\n\n") < prompt.indexOf("只输出 JSON"), "appendix 落在「只输出 JSON」之前");
+});
+
+// issue #1124 评审补丁（第 1 条）：非普通对象（带原型链的）必须在启动期被拒。
+test("reflection.judgePrompt 拒绝非普通对象（原型链上的键不算）", async () => {
+  const inherited = Object.create({ system: "CUSTOM" });
+  await assert.rejects(
+    () => runDirect({
+      provider: createFakeProvider([
+        { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+      ]),
+      initialUserMessage: "write one file",
+      executeTool: async () => "written",
+      maxRounds: 2,
+      completion: false,
+      reflection: { enabled: true, judgePrompt: inherited, judge: { provider: createFakeProvider([]) } },
+    }),
+    (err) => err instanceof TypeError
+      && err.message.includes("reflection.judgePrompt must be a plain object"),
+  );
+});
+
+const GOLDEN_DEFAULT_PROMPT = "【每轮 Judge】你是交付评审者，独立判断任务是否完成。不要执行工具，不要相信模型自报。\n\n任务目标：golden task\n已运行轮数：3\n预算事实：当前预算轮 r=3/20；扩轮次数 0/2\n本轮交付物分类（引擎机器事实，与渲染器同一套分类）：assistant 正文块 1 个 / 10 字符；内部自述（reasoning）1 个 / 20 字符；本轮 stop_reason：end_turn。\n时间线（最新在前）：\nR3: exec npm test [ok]\n写过的文件：src/a.js\n最近验证输出：\n（详见完整对话记录）\n最近错误：\nboom\n完整对话记录（原始材料；模型自己写的文字是它的自述与计划，不是已核实的事实）：\n\n### user\ngolden task\n\n### assistant\n已修好\n\n判断是否已经满足原始任务目标。上面的时间线只是索引，完整对话记录才是原始依据；如果任务只在对话文本里交付（没有写文件），这属于正常交付，不能因为“没有写过文件”判 done=false；请依据对话中的实际交付内容判断。若方向错误、关键产物缺失或验证输出不符合目标，done 必须为 false。\n\n额外判断方向（direction）：看时间线模型是否在合理推进（尝试新方法、接近验证、产物渐进），还是深陷单一实现细节反复调试。direction 只是提示，不影响 done。\n交付物硬规则（与上面的机器分类绑定）：\n- assistant 正文块为 0 ⇒ 本轮**没有交付物**：内部自述按渲染器口径「内部自述，不可作为事实依据」，done 必须为 false。\n- 本轮正文若只是自述进度、自承缺项（承认还有东西没写/没做）、或声明还需要再跑一步，done 必须为 false。\n\n自由文本字段语言：reason / evidence / directionReason / extendReason / plan 必须使用与「任务目标」相同的语言书写（任务目标是英文就写英文，不要一律用中文）。\n只输出 JSON，不要输出其他文字：\n{\"done\":true|false,\"confidence\":0-1,\"reason\":\"一句话\",\"evidence\":\"支撑事实\",\"direction\":\"on_track|uncertain|off_track\",\"directionReason\":\"路线判断一句话（可选）\"}";

@@ -2284,7 +2284,11 @@ export async function runToolLoop(options) {
   // issue #1124：judge 语义提示词覆盖（5 个键，非空字符串，逐字使用）。未知键一律拒（fail-loud）。
   if (effectiveReflection?.judgePrompt !== undefined) {
     const judgePromptConfig = effectiveReflection.judgePrompt;
-    if (judgePromptConfig === null || typeof judgePromptConfig !== "object" || Array.isArray(judgePromptConfig)) {
+    const judgePromptProto = judgePromptConfig !== null && typeof judgePromptConfig === "object"
+      ? Object.getPrototypeOf(judgePromptConfig)
+      : undefined;
+    if (judgePromptConfig === null || typeof judgePromptConfig !== "object" || Array.isArray(judgePromptConfig)
+      || (judgePromptProto !== Object.prototype && judgePromptProto !== null)) {
       throw new TypeError("reflection.judgePrompt must be a plain object");
     }
     const judgePromptKeys = ["system", "intro", "instruction", "direction", "appendix"];

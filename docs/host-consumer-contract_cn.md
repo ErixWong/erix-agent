@@ -1308,7 +1308,7 @@ governor 自己的停机动作 `completion`（`src/reflection/governor.js`，`en
 `config.input.wrapup`），也不是能力。
 
 `judgePrompt`（issue #1124）是一个被 judge **读取**、不被调用的对象成员：它带 5 个可选字符串键——
-`system`、`intro`、`instruction`、`direction`、`appendix`——每个都逐字用作 judge 提示词的一句语义提示词，缺省时
+`system`、`intro`、`instruction`、`direction`、`appendix`——每个都逐字用作 judge 提示词的一句语义提示词（`appendix` 之后引擎固定补一个换行作段分隔），缺省时
 提示词与默认**逐字相同**。引擎自己拥有的段落（任务目标、轮数、预算、交付物机器事实与硬规则、语言规则、
 `nearLimit` 扩轮段、JSON schema）不可覆盖。校验在启动期 fail-loud：非普通对象抛
 `TypeError: reflection.judgePrompt must be a plain object`，未知键抛

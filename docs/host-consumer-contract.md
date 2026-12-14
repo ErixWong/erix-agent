@@ -1624,7 +1624,8 @@ knob, `config.input.wrapup`), and it is not a capability.
 
 `judgePrompt` (issue #1124) is a plain-object member the judge *reads* rather than calls: it carries five
 optional string keys — `system`, `intro`, `instruction`, `direction`, `appendix` — each used verbatim as a
-semantic sentence of the judge prompt, and when absent the prompt is byte-for-byte identical to the default.
+semantic sentence of the judge prompt (`appendix` is followed by one separator newline), and when absent the
+prompt is byte-for-byte identical to the default.
 The engine-owned segments (task goal, round count, budget, deliverable machine-facts and hard rules, the
 language rule, the `nearLimit` extension block, the JSON schema) are not overridable. Validation is fail-loud
 at run start: a non-plain-object value throws `TypeError: reflection.judgePrompt must be a plain object`, an
