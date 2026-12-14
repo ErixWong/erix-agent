@@ -3,6 +3,8 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-15
+
 ### Added
 - **`config.run.reflection.judgePrompt` (issue #1124).** An optional object with five optional string keys
   (`system` / `intro` / `instruction` / `direction` / `appendix`), each used **verbatim** as a semantic sentence
