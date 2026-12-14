@@ -472,6 +472,8 @@ The npm tarball is controlled by the `files` allowlist in `package.json`
   "docs/host-upgrade-guide-0.37.0_cn.md",
   "docs/host-upgrade-guide-0.38.0.md",
   "docs/host-upgrade-guide-0.38.0_cn.md",
+  "docs/host-upgrade-guide-0.39.0.md",
+  "docs/host-upgrade-guide-0.39.0_cn.md",
   "test/contract/assembly-port.js",
   "test/contract/engine-api.js",
   "test/contract/execute-tool.js",
