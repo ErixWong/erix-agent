@@ -1937,6 +1937,11 @@ export async function runToolLoop(options) {
     // 键 `context.summarizerBudgetMs`（两层语义刻意不合并）。
     // issue #1126：折叠摘要器的 system 句覆盖（缺省用 createProviderSummarizer 自己的 DEFAULT_SUMMARY_SYSTEM）。
     ...(context?.summarizerPrompt?.system === undefined ? {} : { system: context.summarizerPrompt.system }),
+    // issue #1126：guide 也装到实例级——拆轮路径（`split-round.js` 的 `summarizer({ messages })`）不传
+    // per-call guide，只吃实例级那份；`fold-llm` 的 per-call guide 仍优先（`perCallGuide ?? promptGuide`）。
+    ...(context?.summarizerPrompt?.promptGuide === undefined
+      ? {}
+      : { promptGuide: context.summarizerPrompt.promptGuide }),
     ...(context?.summarizerTimeoutMs === undefined
       ? {}
       : { summarizerTimeoutMs: context.summarizerTimeoutMs }),
