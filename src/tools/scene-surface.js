@@ -49,9 +49,9 @@ function extractLoaded(loadState) {
  *   selected?: string[],
  *   loadState?: { loaded?: any } | Set<string> | string[] | { has: (name: string) => boolean },
  * }} config
- * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined, deferred: () => any[], executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
+ * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined, deferred: () => any[], deferredByScene: () => Map<string, any[]>, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
  */
-export function createSceneSurface({ store, selected = [], loadState } = {}) {
+export function createSceneSurface({ store, selected = [], loadState } = /** @type {any} */ ({})) {
   if (!store || typeof store.resolve !== "function"
     || typeof store.get !== "function" || typeof store.list !== "function") {
     throw new TypeError("createSceneSurface 需要 store（createSceneStore 的产出，须有 register/list/get/resolve）");
