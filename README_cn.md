@@ -121,140 +121,30 @@ Agent 行为难以预测。统一 Headless Agent 的价值，就是让业务代�
 
 ## 模块地图
 
-公共入口是 `src/index.js`；当前完整源码树如下：
+公共入口是 `src/index.js`。源码按区域摆放——某个文件具体做什么，看它自己的文件头注释：
 
 ```text
 src/
-  index.js                         公共导出
-  assembly.js                      AssemblyPort 校验（宿主边界）
-  assembly-validators.js           端口/选项校验共享实现（内部模块）
-  run-state.js                     有界的确定性与语义运行状态
-  tokens.js                        保守的 token 估算
-  tool-fact.js                     工具事实契约面（单一构造器 + 字段归属常量）
-  project-instructions.js          项目约定发现：只读 <cwd>/AGENTS.md（不上溯父目录），有字节上限与截断标记（issue #716）
-  loop/                            # 编排核心
-    orchestrator.js                runToolLoop 主循环
-    option-normalization.js        runToolLoop 选项白名单、未知键建议与选项合并
-    config-namespace.js            `config` 命名空间 schema：别名 = schema 路径，能力键一律拒绝、
-                                   函数值 intake 即拒
-    capabilities-namespace.js      `capabilities` schema（hooks + checks + ports）：18 个宿主回调、两个形态多态
-                                   旋钮的函数形态、交付物判据与三个端口槽位的规范之家（issue #498 S4c）
-    provider-runner.js             provider 调用、重试与快照回滚
-    run-snapshot-executor.js       工具前后检查点与聚合闸门
-    judge-runner.js                轮内 judge 调用单元：请求组装、超时/中止接线、用量带出（issue #177 刀4）
-    recall-runner.js               单发回忆调用单元：只装指定折、每片算 sha256 指纹、用量只进 engine 桶（issue #896 C）
-    budget.js                      预算校验与状态克隆辅助函数
-    aggregate-budget.js            单轮聚合输出闸门
-    tool-result-ttl.js             旧工具结果的 request-view TTL 折叠
-    note-prompt-hint.js            归档/超限提示里那条取回指引的证据门（issue #746）
-    request-user-view.js           视图定稿处不变量：发给上游/写回的视图不得没有 user 轮（issue #292）
-    termination.js                 终态归类
-    final-text-shape.js            终稿形态判据：终稿正文是一段被文本化的工具调用（共享特征集，出口给宿主复用）（issue #862）
-    deliverables.js                宿主声明的交付物判据（finalGuard 之前的机器闸门）
-    exec-writes.js                 从 exec 的 command 里读写形态：计数面与能解析的目标（#711）
-    pending-tool-result.js         注入控制文本前结清尾部悬空 tool_use 的共享实现（issue #394）
-    resume-manager.js              断点恢复与 run-state 应用
-    resume-notice.js               恢复运行注入给模型的「这是复活赛」告示（issue #404）
-    error-ledger.js                重复错误记账
-    messages.js                    消息/block 辅助函数
-    reflection.js                  反思提示与决策解析
-    task-brief.js                  任务简报选取
-    abort.js                       中止信号辅助函数
-    block-helpers.js               block 访问辅助函数
-    judge-record.js                judge 记录关联字段（模型标识、run 级 outcome 汇总）
-    event-tiers.js                 `LoopEvent` / `onEvent` 每一个类型与那三个流式片段名的保留档位（`fact` / `stream` / `derived`；诊断错误通道那批记录不在表内）与宿主清理判据（issue #743；只读侧——一个发射点都没动）
-    state-view.js                  活引用状态视图工厂（按显式字段清单生成；#246 已接线两个消费者：runSnapshotContext 的 run-state 转发面、providerContext 的状态转发面；`messages` 仍手写）
-    round-run-state-inject.js      同轮 run-state 注入观测的纯合并器，供 `round_end.runStateInject` 加法键（issue #872；布尔通道是本轮的并集，不是最后一次）
-    summary-suppression.js        把策略自己塞进消息流的摘要正文抑制掉（若这次抑制会把消息流清空，整次回滚、保留原输入）：行表是请求里唯一的历史正文（issue #1027）
-  providers/
-    errors.js                       provider 错误与分类
-    http-shared.js                  两个 provider 共用的 HTTP 与注入 helper（header/extraBody 红线）
-    openai.js                       OpenAI-compatible provider 与流式处理
-    payload.js                      provider payload 与超时选项
-    timeout.js                      provider 超时处理
-  messages/
-    canonical.js                    规范消息/工具转换
-    openai-normalization.js         OpenAI-compatible 归一化原语
-    tool-arguments.js               工具引数解析：先 L0 再 L1 修复，修不出来给解析器原判词（issue #409）
-    rounds.js                       消息校验与轮次分组
-  compact/
-    budget.js                       上下文预算计算
-    pipeline.js                     压缩流水线声明
-    enforce-size.js                 字段大小限制
-    fold-llm.js                     LLM 辅助的折叠策略
-    fold-summary-journal.js         折叠摘要事实账本：指纹、复用备忘、事实回读
-    fold-statistical.js             统计折叠与导航记录
-    fold-archive.js                 轮记录折叠归档的写侧边界：会话级去重与字节上限（issue #460）
-    resume-fold-trim.js             折叠水位线的读侧：按水位线裁续跑正文并回填已入账摘要（issue #462）
-    provider-summarizer.js          用本 run provider 的 fold-llm 默认 summarizer
-    strategy-resolution.js          context.strategy 内置策略名解析
-    fold-fidelity.js                用户输入逐字引用与反向信号检测
-    helpers.js                      共享的折叠、保护、stub 与 hook 辅助函数
-    rolling-fold.js                 定长滚动改写：`rollingSummarize`（块 → 草稿循环）
-    split-round.js                  预算相的最后手段：把最新一轮的最后一次事务之前全部折掉，
-                                    仍超则按码点切片保留**尾部**
-    history-block.js                历史块身份前缀与渲染输入适配（多重集合那套辅助函数已随 #1027 退役）
-    history-render.js               行表渲染器：一折一行、老的归组、确定性、零 LLM（issue #1027）
-    render-input.js                 折叠账本行 → 行表渲染器输入的适配器（issue 261129-04，纯函数）
-  store/
-    file.js                         JSONL transcript、checkpoint 与状态存储
-    memory.js                        进程内 transcript、checkpoint 与状态存储
-    notes.js                        宿主侧 notes 存储
-    notes-memory.js                 进程内 NotesStore 适配器（共用 src/store/notes-port.js）
-    notes-port.js                   NotesStore 端口语义共享实现（内部模块）
-    append-user-turn.js             多轮续跑契约的预写 user 轮
-    message-rows.js                 读侧折叠：把 `kind:"message"` 行按轮拼回轮行（内部模块）
-    recovery-rows.js                快照独有格的 append-only 账本恢复行：行形状、事件键与读侧（内部模块）
-    transcript-dedup.js             写侧共用的追加判据：去重 payload 判据 + 轮号守卫（内部模块）
-    cancel-user-turn.js             撤回一条宿主预写的 user 轮：往同一本账本追加一行取消标记（issue #1006/#1013）
-    fold-record.js                  今天的 `foldedFacts` 形状 ⇄ ADR-022 九列折叠记录的纯函数适配（issue 261128-09）
-    folds.js                        `folds` 事实通道两侧 store 必须逐字一致的纯函数：`seq` 分配、排序、合并读身份键
-  config/
-    api-key.js                      API key 物化
-    env.js                          基于环境变量的模型配置
-    json-file.js                    基于 JSON 文件的模型配置
-    slot-provider.js                模型槽位 → provider 构造件：loadModelSlot / createProviderForSlot（issue #406）
-    static.js                       静态模型配置
-  normalization/
-    parse-model-json.js             模型输出归一化：normalizeModelJson——L1 保字节修复、闸门判原始字节、可选 L2 LLM 兜底（issue #406）
-  reflection/
-    governor.js                     确定性的轮次治理
-    judge.js                        objective timeline 与 judge prompt/response 解析
-    l0.js                           objective facts 与摘要解析
-    wrapup.js                       wrap-up 协议解析与规范化
-  skills/
-    loader.js                         技能包发现 / 校验 / 装配（issue #197）
-  text/
-    json-candidates.js              顶层平衡 JSON 对象扫描（wrapup 与 reflection 共用）
-    parse-model-json.js             统一的「模型文本抠 JSON」入口：三态失败、无 repair（issue #307）
-    repair-json.js                  L1 确定性修复规则：只动结构字符，绝不动值的字节（issue #409）
-    label.js                        note/findings label 归一化
-  tools/
-    file-tools.js                    文件工具规范实现：readFile/tree/edit/writeFile/glob/sqlite_query
-    index.js                        可选 tools 子路径导出
-    notes.js                        宿主侧 notes 工具
-    recall.js                       确定性账本召回工具（`recall_read`）：按轮号在账本里定位并逐字返回该轮消息（issue #896）
-    providers.js                    tool-provider adapter
-    registry.js                     工具 schema 与 executor registry
-    recall-ask.js                   模型可发起的回忆工具 `recall_ask`：缺省是子代理子循环，只有 `context.recallProtocol === "pointers"` 才走单发指针形态（issue #896）
-    scene.js                        通用场景工厂：`{ id, summary, tools[{…, execute}] }` → `{ id, summary, definitions, executeTool }`，全库唯一的按名分发处（issue #1093）
-    scene-catalog.js                纯函数渲染器：把装配器的 `scenes` 渲染成注入 system prompt 的目录段，只列还有未装载 deferred 工具的场景（issue #1093）
-    scene-store.js                  分配层：对场景做 `register` / `list` / `get` / `resolve`；不持装载状态、不持久化、不知道场景从哪来（issue #1095）
-    scene-surface.js                `store + selected + loadState` → 每轮重算的工具面（`tools()` / `deferredByScene()` / `scenes()` / `catalog()` / `executeTool`）；每次调用都重新 resolve store（issue #1095）
-    scene-tools.js                  `scene_tools` 工具：按 id 展开整个场景（不是搜出来的子集），40 个工具上界，装载完整而显示可截断（issue #1099）
-    surface.js                      工具 part 的唯一装配点：把 `{ definitions, executeTool }` 拼成一个可执行面；同时产出 `scenes` 场景清单（每场景 `declared`/`deferred`）（issue #1060、#1093）
-    delegation/                    派生（子 run）纯簿记（issue #617 P1a），外加有界的 transcript 尾读
-                                   （issue #626 C1）：不 fork/spawn，opaque 字段原样过，进程存活由宿主注入谓词
-      roster.js                     名册：22 项记录（#630 S1 加 resultText / resultTruncated /
-                                   errorMessage）、原子落盘、updatedAt 单调、陈旧重算
-      capacity.js                   并发配额租约：固定槽位池 + 一次独占创建（跨进程原子）、
-                                    崩溃槽回收、幂等归还
-      notify.js                     完成通知去重：按 (runId, endedAt) 二元组，固定前缀
-      tool.js                      派生工具工厂（P1b）：runChild 由宿主注入，终止→终态映射归库，
-                                   父身份取自执行上下文（不是模型入参）
-      tail.js                       `action="tail"`（C1）：子 run **现在**在干什么——有界的 transcript
-                                   尾读（缺省 8 行 / 上限 20 行 / 每行 300 字符），带工具名与参数摘要；
-                                   不做事件转发
+  index.js                 公共导出（包根）
+  assembly.js              AssemblyPort 校验（宿主边界）
+  run-state.js             有界确定性与语义 run state
+  tokens.js                保守 token 估算
+  tool-fact.js             tool-result 事实契约：唯一构造器 + owner 常量
+  project-instructions.js  项目指令发现：只读 <cwd>/AGENTS.md，有界
+  loop/                    编排核心：runToolLoop（orchestrator.js）、provider runner、judge/recall runner、
+                           终止分类、续跑、预算、tool-result TTL、事件分层
+  compact/                 上下文压缩：策略（fold-llm / fold-statistical）、折叠账本与归档、续跑裁剪、
+                           滚动改写、拆轮
+  store/                   transcript / run-state / recovery-row 存储（memory、file）、notes store、
+                           append-user-turn、cancel-user-turn、folds
+  providers/               OpenAI 兼容 provider、payload/timeout、错误分类
+  messages/                规范消息/工具转换、OpenAI 归一化、工具参数修复
+  reflection/              轮次治理（judge、governor、l0 facts、收尾协议）
+  config/                  模型配置提供器（env、json-file、slot、static）与 API key
+  tools/                   工具注册表、provider 适配器、出厂文件工具、notes/recall 工具、delegation/（子 run 记账）
+  text/                    模型 JSON 解析/修复与标签归一化
+  normalization/           normalizeModelJson（模型输出归一化基底）
+  skills/                  skill 包发现与加载器
 ```
 
 `src/index.js` 导出 provider、规范消息转换、token 与压缩辅助函数、transcript store、run-state 辅助函数、多轮预写辅助函数（`appendUserTurn`）、配置 provider、`runToolLoop` 以及 reflection 辅助函数，另有模型输出归一化底座（`normalizeModelJson`，issue #406——带确定性修复与可选 LLM 兜底的**异步**入口，**不**取代同步 L0 的 `parseModelJson`）与槽位 → provider 构造件（`loadModelSlot` / `createProviderForSlot`）。可选的 `erix-agent/tools` 子路径导出工具 registry 和 provider 辅助函数、文件与 notes 的规范工厂，

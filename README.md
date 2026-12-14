@@ -170,144 +170,31 @@ decisions; they are not runtime capabilities.
 
 ## Module map
 
-The public entry point is `src/index.js`; the complete current source tree is:
+The public entry point is `src/index.js`. The source is laid out by area — a file's own header comment says what it does:
 
 ```text
 src/
-  index.js                         Public exports
-  assembly.js                      AssemblyPort validation (host boundary)
-  assembly-validators.js           Shared port/option validators (internal)
-  run-state.js                     Bounded deterministic and semantic run state
-  tokens.js                        Conservative token estimation
-  tool-fact.js                     Tool-result fact contract: single builder + owner constant
-  project-instructions.js          Project instruction discovery: <cwd>/AGENTS.md only (no parent walk), bounded, truncated flag (issue #716)
-  loop/                            # orchestration core
-    orchestrator.js                runToolLoop main loop
-    option-normalization.js        runToolLoop option whitelist, unknown-key suggestion, merge
-    config-namespace.js            `config` namespace schema: alias = schema path, capability keys rejected,
-                                   function values refused at intake
-    capabilities-namespace.js      `capabilities` schema (hooks + checks + ports): the canonical home of the
-                                   18 host callbacks, the two polymorphic knobs' function form, the
-                                   deliverables checks and the three port slots (issue #498 S4c)
-    provider-runner.js             Provider call, retry, and snapshot rollback
-    run-snapshot-executor.js       Pre/post tool checkpoints and aggregate gate
-    judge-runner.js                Round-judge call unit: request assembly, timeout/abort wiring, usage export (issue #177 slice 4)
-    recall-runner.js               Single-shot recall call unit: designated folds only, sha256 evidence per slice, usage to the engine bucket (issue #896 C)
-    budget.js                      Budget validation and state cloning helpers
-    aggregate-budget.js            Per-round aggregate output gate
-    tool-result-ttl.js             Request-view TTL folding for old tool results
-    note-prompt-hint.js            Evidence gate for the retrieval hint in archived/over-limit notices (issue #746)
-    request-user-view.js           Request-view invariant: never send an upstream view without a user turn (issue #292)
-    termination.js                 Termination reason classification
-    final-text-shape.js            Final-text shape detector: a textualized tool call in the final text (shared marker set, exported for the host) (issue #862)
-    deliverables.js                Host-declared deliverable checks (machine gate before finalGuard)
-    exec-writes.js                 Exec write shapes in `command`: count face + parseable targets (#711)
-    pending-tool-result.js         Shared repair of a pending trailing tool_use before injecting control text (issue #394)
-    resume-manager.js              Resume restore and run-state application
-    resume-notice.js               The "this run was restored" notice injected into a resumed context (issue #404)
-    error-ledger.js                Repeated-error accounting
-    messages.js                    Message/block helpers
-    reflection.js                  Reflection prompts and decision parsing
-    task-brief.js                  Task brief selection
-    abort.js                       Abort-signal helpers
-    block-helpers.js               Block access helpers
-    judge-record.js                Judge record correlation (model identity, run outcome)
-    event-tiers.js                 Retention tier of every `LoopEvent` / `onEvent` type and of the streaming-fragment names (`fact` / `stream` / `derived`) plus the host cleanup predicate (issue #743; the diagnostic error channel's records are outside this table; read-side only — no emission point moved)
-    state-view.js                  Live-reference state view factory for the loop state (#246; two consumers wired — `runSnapshotContext`'s run-state fields and `providerContext`'s state fields; `messages` is still handwritten)
-    round-run-state-inject.js      Pure merger of same-round run-state injection observations for the `round_end.runStateInject` additive key (issue #872; boolean channels are the union over a round, not the last injection)
-    summary-suppression.js        Drops a strategy-prepended summary from the message stream (when the suppression would empty the stream it rolls back and keeps the input): the row table is the only history text (issue #1027)
-  normalization/
-    parse-model-json.js            Model-output normalization: normalizeModelJson — L1 byte-preserving repair, gate on the original bytes, optional L2 LLM fallback (issue #406)
-  providers/
-    errors.js                      Provider errors and classification
-    http-shared.js                 Shared HTTP/injection helpers (header + extraBody guards)
-    openai.js                      OpenAI-compatible provider and streaming
-    payload.js                     Provider payload and timeout options
-    timeout.js                     Provider timeout handling
-  messages/
-    canonical.js                   Canonical message/tool conversion
-    openai-normalization.js        OpenAI-compatible normalization primitives
-    tool-arguments.js              Tool-argument parsing: L0 then L1 repair, plus the parser's own verdict (issue #409)
-    rounds.js                      Message validation and round grouping
-  compact/
-    budget.js                      Context-budget calculation
-    pipeline.js                    Canonical compaction pipeline declaration
-    enforce-size.js                Field-size enforcement
-    fold-llm.js                    LLM-assisted folding strategy
-    fold-summary-journal.js          Fold-summary fact ledger: fingerprint, reuse memo, journal read-back
-    fold-statistical.js            Statistical folding and navigation records
-    fold-archive.js                Bounded, de-duplicated fold archive for round records (issue #460)
-    resume-fold-trim.js           Read-side fold watermark: trim resumed context and re-inject the journaled summary (issue #462)
-    provider-summarizer.js         Default fold-llm summarizer backed by the run provider
-    strategy-resolution.js         Built-in strategy name resolution for context.strategy
-    fold-fidelity.js               Verbatim user-input quotes and reverse-signal detection
-    helpers.js                     Shared folding, protection, stub, and hook helpers
-    rolling-fold.js                Fixed-length rolling rewrite: `rollingSummarize` (chunk → draft loop)
-    split-round.js                 Budget-phase last resort: fold everything before the newest round's
-                                   last transaction, then slice that transaction keeping the tail
-    history-block.js               History-block identity prefix plus render-input adaptation (the multiset helpers retired in #1027)
-    history-render.js              Row-table renderer: one row per fold, oldest grouped, deterministic, zero LLM (issue #1027)
-    render-input.js                Fold-ledger rows to row-table renderer input (issue 261129-04, pure)
-  store/
-    file.js                        JSONL transcript, checkpoint, and state store
-    memory.js                      In-process transcript, checkpoint, and state store
-    notes.js                       Host-side notes store
-    notes-memory.js                In-process NotesStore adapter (shares src/store/notes-port.js)
-    notes-port.js                  Shared NotesStore port semantics (internal)
-    append-user-turn.js            Pre-written user turn for the multi-turn resume contract
-    message-rows.js                Read-side folding of `kind:"message"` rows back into round rows (internal)
-    recovery-rows.js               Append-only ledger recovery rows for the snapshot-only cells (internal)
-    transcript-dedup.js            Shared write-side append rules: dedup payload fingerprint, round guard (internal)
-    cancel-user-turn.js            Retracts a host-pre-written user turn by appending a cancel-marker row to the same ledger (issue #1006/#1013)
-    fold-record.js                 Pure shape adapter between today's `foldedFacts` and ADR-022's nine-column fold record (issue 261128-09)
-    folds.js                       Shared `folds`-channel pure functions both stores must agree on: `seq` allocation, ordering, merge identity key
-  config/
-    api-key.js                     API-key materialization
-    env.js                         Environment-backed model configuration
-    json-file.js                   JSON-file model configuration
-    slot-provider.js               Model slot → provider constructors: loadModelSlot / createProviderForSlot (issue #406)
-    static.js                      Static model configuration
-  reflection/
-    governor.js                    Deterministic round governance
-    judge.js                       Objective timeline and judge prompt/response parsing
-    l0.js                          Objective facts and summary parsing
-    wrapup.js                      Wrap-up protocol parsing and normalization
-  skills/
-    loader.js                        Skill-package discovery, validation, assembly (issue #197)
-  text/
-    json-candidates.js               Top-level balanced JSON object scan (shared by wrapup and reflection)
-    parse-model-json.js              Unified model-JSON entry point: three-state failure, no repair (issue #307)
-    repair-json.js                  L1 deterministic repair rules: structure only, never a value's bytes (issue #409)
-    label.js                       Note/findings label normalization
-  tools/
-    file-tools.js                  Canonical file tools: readFile/tree/edit/writeFile/glob/sqlite_query
-    index.js                       Optional tools subpath exports
-    notes.js                       Host-side notes tools
-    recall.js                      Deterministic ledger recall tool (`recall_read`): locate a round in the
-                                   ledger and return its messages verbatim (issue #896)
-    providers.js                   Tool-provider adapters
-    registry.js                    Tool schemas and executor registry
-    recall-ask.js                  Model-initiated recall tool `recall_ask`: sub-agent sub-loop by default, pointer form only under `context.recallProtocol === "pointers"` (issue #896)
-    scene.js                       Universal scene factory: `{ id, summary, tools[{…, execute}] }` → `{ id, summary, definitions, executeTool }`, the only name-dispatch point (issue #1093)
-    scene-catalog.js               Pure renderer: assembler `scenes` → system-prompt catalog block, listing scenes that still have unloaded deferred tools (issue #1093)
-    scene-store.js                 Allocation layer: `register` / `list` / `get` / `resolve` over scenes; no load state, no persistence, no knowledge of where a scene came from (issue #1095)
-    scene-surface.js               `store + selected + loadState` → the per-round tool surface (`tools()` / `deferredByScene()` / `scenes()` / `catalog()` / `executeTool`); resolves the store on every call (issue #1095)
-    scene-tools.js                 The `scene_tools` tool: loads a whole scene by id (never a searched subset), 40-tool ceiling, load-is-complete-display-may-truncate (issue #1099)
-    surface.js                     The single tool-part assembly point: `{ definitions, executeTool }` parts into one executable surface; also emits the `scenes` manifest (per-scene `declared`/`deferred`) (issues #1060, #1093)
-    delegation/                    Child-run bookkeeping (issue #617 P1a) plus the bounded transcript-tail
-                                   read (issue #626 C1): no fork/spawn, opaque fields pass through,
-                                   liveness is a host-injected predicate
-      roster.js                    Roster: 22-field record (issue #630 S1 adds resultText /
-                                   resultTruncated / errorMessage), atomic write, updatedAt
-                                   monotonic, stale reconcile
-      capacity.js                  Concurrency quota leases: a fixed slot pool taken with one exclusive
-                                   create (cross-process atomic), crash-slot reclaim, idempotent release
-      notify.js                    Completion-notify dedup keyed on the (runId, endedAt) pair, fixed prefix
-      tool.js                      Delegate tool factory (P1b): runChild host-injected, termination→state
-                                   mapping owned by the library; parent identity never a tool argument
-      tail.js                      `action="tail"` (C1): what the child is doing right now — bounded read of
-                                   its transcript tail (default 8 rows / max 20 / 300 chars per row) with
-                                   the tool name and an args digest; no event forwarding
+  index.js                 Public exports (package root)
+  assembly.js              AssemblyPort validation (host boundary)
+  run-state.js             Bounded deterministic and semantic run state
+  tokens.js                Conservative token estimation
+  tool-fact.js             Tool-result fact contract: single builder + owner constant
+  project-instructions.js  Project instruction discovery: <cwd>/AGENTS.md only, bounded
+  loop/                    Orchestration core: runToolLoop (orchestrator.js), provider runner, judge/recall
+                           runners, termination, resume, budget, tool-result TTL, event tiers
+  compact/                 Context compaction: strategies (fold-llm / fold-statistical), fold ledger and
+                           archive, resume trim, rolling rewrite, split-round
+  store/                   Transcript / run-state / recovery-row stores (memory, file), notes store,
+                           append-user-turn, cancel-user-turn, folds
+  providers/               OpenAI-compatible provider, payload/timeout, error classification
+  messages/                Canonical message/tool conversion, OpenAI normalization, tool-argument repair
+  reflection/              Round governance (judge, governor, l0 facts, wrap-up protocol)
+  config/                  Model configuration providers (env, json-file, slot, static) and API keys
+  tools/                   Tool registry, provider adapters, canonical file tools, notes/recall tools,
+                           delegation/ (child-run bookkeeping)
+  text/                    Model-JSON parsing/repair and label normalization
+  normalization/           normalizeModelJson (model-output normalization substrate)
+  skills/                  Skill-package discovery and loader
 ```
 
 `src/index.js` exports the providers, canonical message conversions, token
