@@ -421,7 +421,7 @@ test("intercepted control results are neither counted nor archived", async (t) =
     });
     const records = await store.load("agg-intercept");
     const contents = toolResultContents(records.flatMap((record) => record.messages));
-    assert.match(String(contents.get("i2") ?? ""), /审计拦截/u, "i2 被拦截未执行");
+    assert.match(String(contents.get("i2") ?? ""), /AUDIT INTERCEPT/u, "i2 被拦截未执行");
     assert.equal(records.flatMap((record) => record.toolOutputs ?? []).length, 0);
     const interceptCost = estimateInlineCost(contents.get("i2"));
     assert.ok(interceptCost > 20, `intercept 文案自身有开销（${interceptCost} token）`);

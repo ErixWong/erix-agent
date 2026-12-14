@@ -650,6 +650,9 @@ const RETIRED_FLAT_VALUES = {
   // `RETIRED_FLAT_KEYS` = 「配置面叶子映射到的键里已不在白名单的那些」，与键是「退役」还是
   // 「从来没有」无关。展开相仍逐字写回 `effectiveOptions.parentRunId`（orchestrator 的解构读它）。
   parentRunId: "config-497-parent",
+  // issue #1127：`controlTextLanguage` 与 `parentRunId` 同形——出生即 nested-only（#530 之后配置面
+  // 在顶层清零），所以它进这张「退役键」取值表；展开相仍逐字写回 `effectiveOptions.controlTextLanguage`。
+  controlTextLanguage: "auto",
 };
 
 /** 扁平写法已退役的配置键（**派生**：配置面叶子映射到的顶层键里，已不在白名单的那些）。 */

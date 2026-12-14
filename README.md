@@ -584,6 +584,20 @@ optional `runState`, aggregate `usage`, and `compactionStats`.
   unreachable). `ERIX_STALL_MODE` overrides the mode unless the option is
   explicitly `false`; an object passed without `mode` falls back to `appear`
   (only the engine default is `consecutive`).
+- `config.run.controlTextLanguage` (issue #1127) defaults to `"auto"` and chooses the language of the
+  control text the engine injects into the **main model's** context — the six kinds of engine-authored
+  messages: the forced wrap-up instruction, the low-budget hint, the judge's audit-intercept block, the
+  two judge-opinion nudges, the deliverable backfill instruction, and the two advisory texts attached to
+  a judge decision (the done advisory and the direction hint). `"auto"` decides per run from the task
+  brief: strictly more Latin letters than CJK characters ⇒ `"en"`, otherwise `"zh"` (an empty brief is
+  `"zh"`); `"zh"` / `"en"` decide without looking at the brief. A value outside those three throws
+  `TypeError: controlTextLanguage must be "auto", "zh" or "en"`. Under the default with a Chinese brief
+  the injected text is byte-for-byte what it was before this knob existed, so existing transcripts and
+  assertions keep matching. Deliberately out of scope: the aggregate-budget stubs, the truncation
+  markers, `OMIT_UNRECORDED_CLAUSE`, the recovery notification, the note prompt hints and the
+  argument-repair hints — those stay Chinese. Like every other `run` leaf this one is nested-only (#530
+  retired the flat spellings), so writing `controlTextLanguage` at the top level is rejected naming
+  `config.run.controlTextLanguage`.
 - `resume` defaults to `false`, and it restores only when persistence is active:
   with no `store`, or `persistence: "none"`, `restoreResume` returns immediately
   and nothing is restored. With a `store` and `runId`, `resume: true` rebuilds the

@@ -42,6 +42,45 @@
   config.folding.context.summarizerPrompt.<key> is not accepted (accepted: system, promptGuide)`，非字符串或空白串抛
   `TypeError: config.folding.context.summarizerPrompt.<key> must be a non-empty string`。该键已收进
   `CONTEXT_OPTION_NAMES`，给对了值不会被判「未知 context 子键」（#493）。
+- **`config.run.controlTextLanguage` (issue #1127).** The six kinds of control text the engine writes
+  itself and injects into the **main model's** context — the forced wrap-up instruction, the low-budget
+  hint, the judge's audit-intercept block, the two judge-opinion nudges, the deliverable backfill
+  instruction (including its two `lead` variants), and the two advisory texts a judge decision attaches
+  (the done advisory and the direction hint) — now follow the task's language instead of being
+  hard-coded Chinese. All literals live in one new module, `src/loop/control-text.js`, exporting
+  `CONTROL_TEXT_LANGUAGES`, `detectControlTextLanguage`, `resolveControlTextLanguage`, `controlText(lang)`
+  (its builders: `forcedFinal`, `budgetHint`, `auditIntercept`, `judgeDoneGapNudge`, `judgeOpinionNudge`,
+  `deliverableBackfillLead`, `deliverableBackfill`, `judgeDoneAdvisory`, `directionHint`) plus
+  `JUDGE_DONE_ADVISORY_REASON_LIMIT` (200) / `JUDGE_DONE_ADVISORY_LIMIT` (400) /
+  `DIRECTION_HINT_REASON_LIMIT` (200), now maintained in exactly one place. The knob defaults to
+  `"auto"`, which decides per run from the task brief — strictly more Latin letters than CJK characters
+  ⇒ `"en"`, otherwise `"zh"` (an empty brief is `"zh"`); `"zh"` / `"en"` decide without looking at the
+  brief, and a value outside those three throws `TypeError: controlTextLanguage must be "auto", "zh" or
+  "en"` before a single model request is sent. `judgeDoneAdvisoryText` / `directionHintText` keep their
+  exports and existing call signatures (`src/index.js` and the existing tests are untouched) and gained
+  an optional trailing `lang = "zh"` parameter that delegates to `controlText(lang)`. The leaf is
+  nested-only like every other `run` leaf (#530 retired the flat spellings). **Purely additive and
+  byte-for-byte compatible on the default path: with `"auto"` (or nothing set) and a Chinese task brief,
+  every injected string is identical to what it was before this knob existed.** Out of scope on purpose:
+  the aggregate-budget stubs, truncation markers, `OMIT_UNRECORDED_CLAUSE`, the recovery notification,
+  the note prompt hints and the argument-repair hints stay Chinese, and judge-authored content
+  (`reason` / `evidence` / `directionReason`) is never translated.
+- **新增 `config.run.controlTextLanguage`（issue #1127）。** 引擎自写并注入**主模型**上下文的 6 类控制文案——
+  强制收尾指令、低预算提示、审计拦截正文、两条评审意见 nudge、交付物补齐指令（含它的两种 `lead`），以及评审
+  判定附带的两个提示文案（done 建议与方向提示）——不再硬编中文，而是跟随任务语言。所有字面集中在一个新模块
+  `src/loop/control-text.js`：导出 `CONTROL_TEXT_LANGUAGES`、`detectControlTextLanguage`、
+  `resolveControlTextLanguage`、`controlText(lang)`（它的构造函数：`forcedFinal` / `budgetHint` /
+  `auditIntercept` / `judgeDoneGapNudge` / `judgeOpinionNudge` / `deliverableBackfillLead` /
+  `deliverableBackfill` / `judgeDoneAdvisory` / `directionHint`）与 `JUDGE_DONE_ADVISORY_REASON_LIMIT`（200）/
+  `JUDGE_DONE_ADVISORY_LIMIT`（400）/ `DIRECTION_HINT_REASON_LIMIT`（200）——这三个宽度现在只在一个地方维护。
+  旋钮缺省 `"auto"`，逐 run 按 task brief 判：拉丁字母数严格多于 CJK 字数 ⇒ `"en"`，否则 `"zh"`（空简报 ⇒
+  `"zh"`）；`"zh"` / `"en"` 不看简报直接定，取这外的值在一发模型请求都没发之前抛
+  `TypeError: controlTextLanguage must be "auto", "zh" or "en"`。`judgeDoneAdvisoryText` /
+  `directionHintText` 的导出与既有调用签名不变（`src/index.js` 与既有测试一字未改），只多了一个可选的末尾
+  参数 `lang = "zh"`，内部委托 `controlText(lang)`。该叶子与 `run` 组其余叶子同形，是 nested-only（#530 已
+  退役扁平拼写）。**纯加法且缺省路径逐字兼容：`"auto"`（或不传）+ 中文简报下，每一句注入文本与本旋钮存在之前
+  逐字相同。** 有意不在本单范围：聚合预算桩、截断标记、`OMIT_UNRECORDED_CLAUSE`、恢复通知、note 提示与参数
+  修复提示照旧是中文；judge 自写的内容（`reason` / `evidence` / `directionReason`）永不翻译。
 
 ## [0.38.1] - 2026-12-14
 

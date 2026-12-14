@@ -8,6 +8,9 @@ import { cloneState } from "./budget.js";
 import { blocksFor, hasToolUse, textFromBlocks } from "./messages.js";
 // issue #862：终稿正文的「文本化工具调用」形态判据（纯函数，零状态）。
 import { textualizedToolCallField } from "./final-text-shape.js";
+// issue #1127：强制收尾指令的字面已搬进 `control-text.js`（引擎控制文案的唯一之家）；
+// 本模块只在 `ctx.controlStrings` 缺席时拿它退到 zh。
+import { controlText } from "./control-text.js";
 
 export const TRUNCATED_TERMINATION_REASONS = new Set([
   "max_rounds_cap",
@@ -661,16 +664,18 @@ export function createTerminationManager(ctx) {
     // （裸子串误伤：正文直接写了 `<invoke>` 之类）。这一句让收尾那一发保留它，而不是把答案换掉。
     // 复用同一个检测器，不写第二套判据：就是 hasFinalDraft 里那一刀的同一个函数。
     const textualizedDraft = textualizedToolCallField(ctx.finalText).finalTextShape !== undefined;
+    // issue #1127：这句是引擎自写的控制文本，字面家已搬进 `src/loop/control-text.js`（`ctx.controlStrings`
+    // 由 orchestrator 按 `config.run.controlTextLanguage` + task brief 选好语言后递进来）。
+    // 缺省中文 brief 下 `ctx.controlStrings` 就是 `controlText("zh")` ⇒ 文本与今天逐字相同；
+    // 没递（外部直接使 `createTerminationManager`，如单测）时退到 zh，与旧行为一致。
+    const controlStrings = ctx.controlStrings ?? controlText("zh");
     const instruction = {
       role: "user",
       // issue #323：强制收尾指令是引擎自写的控制文本，打 marker 防 judge 自读回（主模型仍可见）。
       meta: { source: "judge-control" },
       content: [{
         type: "text",
-        text: `【强制收尾】循环因 ${reason} 结束。禁止调用任何工具；请立即给出最终结论，或明确声明不可恢复。`
-          + (textualizedDraft
-            ? "上一轮正文里出现了工具调用标记（那是没发出去的调用，不是结论）；如果标记之外已经有结论，请原样保留它再补齐。"
-            : ""),
+        text: controlStrings.forcedFinal({ reason, textualizedDraft }),
       }],
     };
     // ── issue #394：注入**之前**先结清尾部悬空 `tool_use` ────────────────────────────────────

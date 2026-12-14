@@ -139,7 +139,9 @@ test("#435 ① judge_done + 判据失败 ⇒ 注入补齐指令再跑一轮；�
   const injected = provider.requests[1].messages.at(-1);
   assert.deepEqual(injected.meta, { source: "judge-control" });
   const body = injected.content.map((block) => block.text).join("");
-  assert.match(body, /【交付物补齐】/u);
+  // issue #1127：本夹具的 task brief 是 `"把答案写进 answer.txt"`——拉丁字母（`answer` = 6）
+  // 多于 CJK 字符（5）⇒ 缺省 `"auto"` 判成英文，所以补齐指令钉英文那份字面。
+  assert.match(body, /\[DELIVERABLE BACKFILL\]/u);
   assert.match(body, /answer\.txt/u);
 });
 

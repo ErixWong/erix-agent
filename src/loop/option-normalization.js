@@ -317,6 +317,10 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
   // 容器豁免路径就等于把「接受面 ≠ 白名单」那张第二张表请回来。代价是条数 66 → 67，
   // `test/loop-option-normalization.test.js` 的三处字面值与 A0 对账一并跟进。
   "capabilities",
+  // issue #1127：`controlTextLanguage`（引擎注入主模型的控制文案语言）**不在**这份名单里——它是
+  // `config.run.controlTextLanguage` 的嵌套 only 叶子，与 `run` 组其余叶子同形状（#530 之后配置面
+  // 在顶层清零：`test/loop-config-namespace-497.test.js` A3 钉住 `configPlane.length === 0`）。
+  // 写扁平名会被名称闸口拒，文案点名 `config.run.controlTextLanguage`。
 ];
 
 /** 白名单的查询视图（与 `RUN_TOOL_LOOP_OPTION_NAMES` 同源，勿另行维护）。 */

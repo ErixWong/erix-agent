@@ -72,7 +72,9 @@ test("#326-B1 强制收尾终稿：产生后 store.load() 里恰有一条（memo
   assert.equal(result.termination.reason, "max_rounds_cap");
   assert.equal(result.termination.forcedFinal, true);
   assert.equal(countIn(result.messages, marker), 1, "终稿必须出现在返回消息里（探针已实测，别改坏）");
-  assert.equal(countIn(provider.requests.at(-1).messages, "【强制收尾】"), 1,
+  // issue #1127：本文件的夹具 brief 是 `"local task"`（拉丁）⇒ 缺省 `"auto"` 判成英文，
+  // 强制收尾指令现在是 `[FORCED WRAP-UP]` 那套字面（计数口径不变：恰有一条）。
+  assert.equal(countIn(provider.requests.at(-1).messages, "[FORCED WRAP-UP]"), 1,
     "强制收尾指令必须进过主模型上下文（探针实测模型 1）");
 
   const records = await store.load("326-ff");
@@ -107,7 +109,7 @@ test("#326-B1 强制收尾指令（引擎注入的纯文本 judge-control）：j
   assert.equal(result.termination.forcedFinal, true);
 
   const records = await store.load("326-ff-instruction");
-  assert.equal(countIn(messagesOf(records), "【强制收尾】"), 1,
+  assert.equal(countIn(messagesOf(records), "[FORCED WRAP-UP]"), 1,
     "强制收尾指令是引擎注入的纯文本 judge-control 消息，必须在产生的那一刻入账");
   assert.deepEqual(duplicated(messagesOf(records)), [], "journal 不得出现重复行");
 });

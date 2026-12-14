@@ -657,6 +657,9 @@ const REPRESENTATIVE_CONFIG_VALUES = {
   // （#498 S3 A20 之后的形状：nested-only，无扁平孪生）。展开相仍逐字写回
   // `effectiveOptions.parentRunId`（orchestrator 的解构读侧不变）。
   parentRunId: "config-498-parent",
+  // issue #1127：控制文案语言（引擎注入主模型的 6 类控制文本取哪一套）。`"auto"` 是纯数据标量，
+  // 过 round-trip 与逐叶穷举；它同时有顶层扁平拼写（扁平孪生），所以两种写法必须展开等价。
+  controlTextLanguage: "auto",
   // tuning
   maxTokens: 512,
   temperature: 0.2,

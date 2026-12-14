@@ -1278,18 +1278,22 @@ test("#323 强制收尾指令对主模型可见、但不进 judge 输入（rende
   });
 
   assert.equal(result.termination.reason, "max_rounds_cap");
-  // 主模型侧仍可见：强制收尾那次真实模型请求里，最后一条 user 就是【强制收尾】指令原文。
+  // 主模型侧仍可见：强制收尾那次真实模型请求里，最后一条 user 就是强制收尾指令原文。
+  // issue #1127 改了那句话的**语言**：本格夹具的 task brief 是 `"cap this run"`（拉丁为主），
+  // `controlTextLanguage` 缺省 `"auto"` ⇒ 按 brief 判成英文。本格的判据是「指令对主模型可见、
+  // 但不进 judge 输入」，与语种无关，所以按新规则断英文那份字面（中文钉在
+  // `test/control-text-1127.test.js` 的 C 组与 `test/loop-persist-engine-text.test.js`）。
   const forcedRequest = provider.requests.at(-1);
   const instruction = forcedRequest.messages.at(-1);
-  assert.match(instruction.content[0].text, /【强制收尾】/);
+  assert.match(instruction.content[0].text, /\[FORCED WRAP-UP\]/u);
   assert.ok(
-    result.messages.some((message) => JSON.stringify(message).includes("【强制收尾】")),
+    result.messages.some((message) => JSON.stringify(message).includes("[FORCED WRAP-UP]")),
     "指令必须留在主消息链（主模型/宿主可见），只是不进 judge 输入",
   );
   // 真实 judge 输入口径（renderConversation 产物）不得出现该控制文本原文。
   const rendered = renderConversation(result.messages);
   assert.ok(
-    !rendered.includes("【强制收尾】"),
+    !rendered.includes("[FORCED WRAP-UP]"),
     "judge 输入不得含强制收尾指令（摘掉 meta.source marker 本断言必须变红）",
   );
   assert.equal(instruction.meta?.source, "judge-control");
