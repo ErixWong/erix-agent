@@ -341,6 +341,15 @@ test("H1 缺省（不传旋钮）+ 中文简报 ⇒ 注入文本与今天逐字�
 // 主 agent 复审补丁（issue #1127）：`l0.js` 的 `errorEvidenceText` 原来只剥中文预算提示，
 // 英文提示一上（"auto" + 英文 brief）同一错误的哈希就每轮不同 ⇒ `errorRepeat` 恒为 1、
 // governor 的「同一错误重复出现」nudge 静默不触发。两条语言都要剥。
+// 评审 #1127：判语言用 Unicode 脚本属性，带音标的拉丁字母与扩展区汉字都要数对。
+test("#1127 判语言覆盖非 ASCII 拉丁字母与扩展区汉字", async () => {
+  const { detectControlTextLanguage } = await import("../src/loop/control-text.js");
+  assert.equal(detectControlTextLanguage("éé你"), "en", "2 个拉丁（含 é）对 1 个汉字 ⇒ en");
+  assert.equal(detectControlTextLanguage("𠮷a"), "zh", "扩展区汉字 1 对拉丁 1（平局）⇒ zh");
+  assert.equal(detectControlTextLanguage("修好这个 bug"), "zh");
+  assert.equal(detectControlTextLanguage("Fix the bug in src/a.js"), "en");
+});
+
 test("#1127 英文预算提示也要从错误证据里剥掉（errorRepeat 仍能累加）", async () => {
   const { extractL0Facts } = await import("../src/reflection/l0.js");
   const { controlText } = await import("../src/loop/control-text.js");

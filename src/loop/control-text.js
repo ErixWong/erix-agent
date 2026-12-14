@@ -21,11 +21,13 @@ export const CONTROL_TEXT_LANGUAGES = ["auto", "zh", "en"];
 /** 显式指定这两档时直接采用，不再看 task brief。 */
 const EXPLICIT_LANGUAGES = ["zh", "en"];
 
-// 判语言的计数口径：CJK 字符数 vs 拉丁字母数。CJK 覆盖中日韩（含假名与谚文，扩展 A 区一起算），
-// 拉丁只数 ASCII 字母——代码路径 / 标识符（`src/a.js`）天然计入拉丁，这是有意的：
-// 一份「`Fix the bug in src/a.js`」的简报确实该拿英文文案。
-const CJK_PATTERN = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/gu;
-const LATIN_PATTERN = /[A-Za-z]/gu;
+// 判语言的计数口径：CJK 字符数 vs 拉丁字母数。两边都用 Unicode 脚本属性而不是手写码位区间
+// （评审 #1127：手写 `[A-Za-z]` 漏掉 `é` 这类带音标的拉丁字母、手写 BMP 区间漏掉扩展区汉字
+// `𠮷`，会让 `éé你` / `𠮷a` 判错语言）。假名 / 谚文仍按 CJK 计（它们也不是 Han，所以单列）。
+// 代码路径 / 标识符（`src/a.js`）天然计入拉丁，这是有意的：一份「`Fix the bug in src/a.js`」
+// 的简报确实该拿英文文案。
+const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const LATIN_PATTERN = /\p{Script=Latin}/gu;
 
 /**
  * 按 task brief 判控制文案语言。
