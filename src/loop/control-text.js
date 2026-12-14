@@ -97,7 +97,8 @@ function trimmedReason(reason, fallback) {
 }
 
 const ZH_CONTROL_TEXT = Object.freeze({
-  /** 原 `src/loop/termination.js` 的强制收尾指令（issue #323 / #467 / #475 / #1029）。 */
+  /** 原 `src/loop/termination.js` 的强制收尾指令（issue #323 / #467 / #475 / #1029）。
+   * @param {{reason?: unknown, textualizedDraft?: boolean}} [options] */
   forcedFinal({ reason, textualizedDraft = false } = {}) {
     return `【强制收尾】循环因 ${reason} 结束。禁止调用任何工具；请立即给出最终结论，或明确声明不可恢复。`
       + (textualizedDraft
@@ -144,7 +145,8 @@ const ZH_CONTROL_TEXT = Object.freeze({
       + (detail ? `（评审理由：${detail}）` : "");
     return `（附评审意见：${body}）`.slice(0, JUDGE_DONE_ADVISORY_LIMIT);
   },
-  /** 原 `src/loop/reflection.js#directionHintText`（issue #322 裁决 B：`uncertain` 默认空串）。 */
+  /** 原 `src/loop/reflection.js#directionHintText`（issue #322 裁决 B：`uncertain` 默认空串）。
+   * @param {{direction?: unknown, directionReason?: unknown, uncertainNeutral?: boolean}} [options] */
   directionHint({ direction, directionReason, uncertainNeutral = false } = {}) {
     if (direction === "uncertain") {
       return uncertainNeutral
@@ -157,6 +159,7 @@ const ZH_CONTROL_TEXT = Object.freeze({
 });
 
 const EN_CONTROL_TEXT = Object.freeze({
+  /** @param {{reason?: unknown, textualizedDraft?: boolean}} [options] */
   forcedFinal({ reason, textualizedDraft = false } = {}) {
     return `[FORCED WRAP-UP] The loop ended because of ${reason}. No tool may be called; give your final conclusion now, or state explicitly that the task is unrecoverable.`
       + (textualizedDraft
@@ -196,6 +199,7 @@ const EN_CONTROL_TEXT = Object.freeze({
       + (detail ? ` (judge reason: ${detail})` : "");
     return `(Judge opinion: ${body})`.slice(0, JUDGE_DONE_ADVISORY_LIMIT);
   },
+  /** @param {{direction?: unknown, directionReason?: unknown, uncertainNeutral?: boolean}} [options] */
   directionHint({ direction, directionReason, uncertainNeutral = false } = {}) {
     if (direction === "uncertain") {
       return uncertainNeutral
