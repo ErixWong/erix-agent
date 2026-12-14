@@ -548,7 +548,7 @@ values).
 **Multiple retries keep only the last one**: the diagnostic sentence is maintained by
 `erix-run-jobs.js`, and the way it is written is **body and full sentence stored separately** —
 `deliveryNoteText(job)` generates the body from the **structured facts** (`delivery` / `notifyError` /
-`notifyRetries` / `ownerSessionError`), and `deliveryNoteSentence(body)` only prepends
+`notifyRetries` / `ownerSessionError`), and `deliveryNoteSentence` only prepends
 `DELIVERY_NOTE_MARKER` in front of it. It is **recomputed** every time a delivery fact changes, so after
 the three retry tiers (together with each tier's refresh of the `已重试 N 次` counter) the text always holds
 exactly one paragraph, and it is the **last** root cause.
@@ -568,118 +568,140 @@ transient key that exists only once a tier has been scheduled).
 
 ### 4b. Steer at the turn boundary: `action:"steer"` (issue #753 C2)
 
-After dispatch you can **add one more sentence to that background run that is still running**:
-`erix_run(action:"steer", runId, message)`. It is the extension-side entry point of the engine-side C1
-turn-boundary slot (`capabilities.hooks.nextUserTurn`, see the section "Host steer at the turn boundary —
-`capabilities.hooks.nextUserTurn` (issue #753 C1)" in `docs/host-consumer-contract.md`).
+After dispatch, you can **add one more sentence to a background run that is still running**:
+`erix_run(action:"steer", runId, message)`. This is the extension-side entry point for the
+engine-side C1 turn-boundary slot (`capabilities.hooks.nextUserTurn`; see
+"Host steer at the turn boundary" in `docs/host-consumer-contract.md`).
+
+**This injects into the inner run, not the parent session.** One sentence to distinguish two things
+with similar names but different meanings:
+
+| | Name | Recipient | Mechanism |
+|---|---|---|---|
+| This section | `action:"steer"` (the `action` value of `erix_run`) | **Inner run** (`runToolLoop` in that background job) | Push into the job's in-memory inbox; the engine takes the head item at a round boundary and appends it as a real `role:"user"` turn |
+| [`erix-run-parent-wake.js`](erix-run-parent-wake.js) | `deliverAs:"steer"` (the `sendUserMessage` option in pi) | **Parent session** (the pi session that dispatched the job) | When the parent session is busy, queue the "time to wake up" sentence in its queue (the delivery path for completion notifications) |
+
+Other than the name, they have nothing in common: the recipient, timing and accounting
+are different.
+Confusing them would turn "change the inner run's approach" into "wake up the parent session."
 
 #### Behaviour (every item is testable)
 
-- **The injection point is the engine's turn boundary**: this layer does not interrupt the in-flight round
-  when injecting, and it does not splice into the model's context either — the payload lands on
-  `capabilities.hooks.nextUserTurn`, and the engine picks it up at the end of the current round and
-  appends it to the context as a user message at the start of the next round (`nextUserTurn` is a hook on
-  `capabilities`, the flat `nextUserTurn` is not allowed, the name gate rejects it outright).
-- **Only the `runId`'s own session**: the `runId` must be in this instance's job registry and be `queued` /
-  `running` (otherwise it is `rejected`, because it is not steerable). Delivery also checks
-  `ownerSessionId` first — the owner of this run is not the current session ⇒ `rejected:"not-owner"`, so B
-  steering A's run cannot inject a sentence into A's run (the same convention as `action:"cancel"` /
-  completion notifications).
-- **Cross-instance rejection**: the `runId` is in the registry but belongs to another extension instance
-  (two sessions in the same process / old and new instances after `/reload`) ⇒ `rejected:"not-owner"`, and
-  **the entry is not written into `steerLog`** (the steering facts of someone else's run do not belong in
-  this instance's account book).
-- **Queued while busy, takes effect on the next round**: steer is not lost while the run is executing a
-  round, and there is no "steer lost because it arrived at the wrong moment" (the slot holds only one
-  entry at a time; a second steer arriving before the boundary overwrites the earlier one — the engine
-  consumes it in `takeNextUserTurn()` at the boundary and **leaves no queue**).
-- **The run is still steerable after the watchdog fires**: the watchdog fires ⇒ the abort signal is pushed
-  into the inner run (the engine will wrap up at the next round boundary) and `timeout: true` is marked,
-  but the job is still `running` before the inner settles ⇒ steer is still accepted, and the model can
-  still hear back before wrap-up.
-- **The delivery window is not the abort window**: the watchdog no longer terminates the job when it
-  fires; `timeoutMs` only says "when to start pushing the signal", the job's final result waits for the
-  inner `runToolLoop` to settle on its own (the engine does not cut it off at a round boundary) ⇒ steer
-  usually arrives before wrap-up.
-- **Immediate returns**: `steerAccepted` / `steerRejected` land on the job (`job.steerAccepted` /
-  `job.steerRejected`, readable from `status.json`), and `diagnostics.steer` reports the outcome of this
-  action; the returned text spells out which boundary the sentence was handed to (`message` is not echoed
-  back).
+| Item | Fact | Where it lands |
+|---|---|---|
+| Enqueue | `message` is pushed into that job's **in-memory FIFO queue** | The `steer` branch of `act()` (`erix-run-jobs.js`) |
+| Consume | At each round boundary, only the **head item** is handed over; the rest wait for the next boundary. When the queue is empty, the hook returns `null` | `createSteerHook(job)` |
+| Shape in history | The consumed item enters the inner run's history as an **ordinary user turn** (a `kind:"message"` row with `seq`, not a `:control:` row), and is visible to resume | Engine C1 |
+| Queue length | `steerPending` is **always present** (`0` when there has been no steer, not a missing key); +1 on enqueue, -1 when taken | `jobView` ⇒ `action:"status"`/`"result"` and on-disk `status.json` (same shape on both surfaces) |
+| Injection accounting | `diagnostics.steer = {offered, injected, rejected, lastRound}` (the engine's accounting, passed through **unchanged** by this layer) | Same shape in the synchronous final payload and all three asynchronous surfaces; also in text (`steer=offered:…` / `steer：offered=…`) |
+| Progress as corroboration | Enqueue and consume each produce a progress line, but `progressTail` is only a window of the **last 10 lines** (see "Asynchronous dispatch" above): in a multi-round run, later tool output can push this line out (real upstream test: 7 rounds, `injected=1`, and the line is no longer in the final `progressTail`) ⇒ **do not use it as the account**. Use `steerPending` for the queue and `diagnostics.steer` for injection accounting | `job.progress` |
+| **Seam into the inner run** | `start()` puts the hook on the **second argument** to `runJob` (`steerHookDeps(job)` ⇒ `opts.nextUserTurn`), and `createAsyncRuntime`'s **default** `runJob` (used when none is injected, and also in production) must forward this key to `runErixRun`'s deps in the same shape as the other optional keys: one missing key silently disables the entire steer channel | The default wrapper in `erix-run-jobs.js`; guarded by the test in `test/examples/erix-run-steer.test.js` that does **not inject `runJob`** and runs the real `runToolLoop` through core's existing deps seam (see "Production seam" below) |
 
-#### The rejection surface: three ways nothing is received, none of them claiming it was delivered
+#### Rejection surface: three ways a steer cannot be received, none of them claiming delivery
 
-| `rejected` | Meaning | `ok` | `isError` | `error.code` | `status` | `httpStatus` |
-|---|---|---|---|---|---|---|
-| `no-message` | `message` missing / not a string / whitespace-only | `false` | `true` | `bad_params` | — | — |
-| `unknown-run` | the `runId` is not in this instance's registry (note: `action:"status"` can read it through the `status.json` fallback, steer cannot — steer must operate on the live process) | `false` | `true` | `unknown_run` | — | — |
-| `already-finished` | the job's state is `completed` / `failed` / `aborted` | `false` | `true` | `unknown_run` | — | — |
-| `not-owner` | the owner of this run is not the current session (or this `runId` belongs to another extension instance, in which case no entry is written) | `false` | `true` | `not_owner` | — | — |
+| Situation | Outcome | Reason |
+|---|---|---|
+| **Synchronous (non-`async`) run** | This channel is unavailable (as stated in the schema/description) | That tool call is blocking, so nothing can send it a steer concurrently; the gate is "install the hook only when there is an inbox," and the synchronous surface has no job |
+| Run only on disk (after process restart) | `steer_unavailable` / `reason:"disk-only"` | The inbox and inner run are both in memory; there is no queue to send to on disk (same rule as `cancel` for a run that exists only on disk). To continue, use `resume:<status.json path>` |
+| Run has ended (`completed`/`failed`/`aborted`) | `steer_unavailable` / `reason:"settled"` | An ended run has **no next round boundary**; the engine will never ask for `nextUserTurn` again |
 
-⚠ The three rejection kinds are **all red** (`ok:false` + `isError:true` + `error.code`): that is the same
-machine criterion as the other return surfaces, a rejection may not look like "delivered". But it does not
-write the job's `error` field (steer is an **auxiliary action**, one rejected steer must not change the
-run's own state).
+All three return immediately without changing the queue by one byte (`steerPending` is unchanged);
+when steering is unavailable, the tool result has `isError`. Invalid parameters (missing `runId` /
+missing `message` / `message` is empty or whitespace-only) also return immediately as `bad_params`;
+they do not become an error payload in the background (the same invalid parameters must not produce
+two different shapes on the synchronous and asynchronous paths).
 
 #### Zero behaviour change (why runs without steer are untouched)
 
-**The `nextUserTurn` hook is attached only when that job's `pendingSteers` slot has been touched**
-(`registerNextUserTurn(job, ...)` decides job by job); a run that never received a steer gets no extra key
-in its `runToolLoop` options, and its round cadence, round count and cost stay exactly as they were.
+- **Synchronous surface: no hook is installed.** `runErixRun` only writes
+  `capabilities.hooks.nextUserTurn` when `deps.nextUserTurn` is a function (the same constraint as
+  `finalGuard`'s "no regression on the default path"): without it, the assembled options do not gain
+  a single byte, and the final result has no `diagnostics.steer` key.
+- A background job is born with its hook (the engine captures it once at the `runToolLoop` entry
+  point; installing it later is too late). With no steer, it returns `null` every round ⇒ no line,
+  no event, and an account identical byte for byte to a run with no hook (the hard guarantee from
+  engine C1; the test in `test/examples/erix-run-steer.test.js` compares the account lines and event
+  sequence byte for byte).
+- **No new `bin/` dependency** (the "No `bin/` dependency" boundary still holds): the new capability
+  uses the existing public `capabilities.hooks.nextUserTurn` surface in `src/`; this layer adds no
+  `config.*` leaf and no timeout control (the hook is synchronous).
 
 #### The full account `steerLog`: put into the inbox ≠ consumed (issue #942)
 
-Steer's fields used to be **three counters + one transient boolean** (`steerCount` / `steerInjected` /
-`steerRejected` / `steerAccepted`), which could answer "how many were injected" but not "**which sentence,
-injected when, and consumed by the engine at which boundary**". And `steerInjected` was only incremented
-once `runToolLoop` returned — a steer that was injected late and never consumed by the engine counted as
-"injected" forever (put into the inbox is not consumed by the engine).
+`steerPending` is only a **current count**. After a successful enqueue, if the run reaches a
+terminal state before the next round boundary (natural `end_turn` / round limit reached / watchdog
+abort / cancellation), that sentence is **silently not injected**—the model has never read it, but
+the final surface would show only a bare `steerPending=1`, leaving the reader unable to tell "not
+enqueued" from "not consumed." So `jobView` and `status.json` also carry the **full account**
+`steerLog`:
 
-Now `job.steerLog` is an **append-only full account** (one entry per steer attempt, and the rejection
-surface writes it too), with three facts each pinned to a different moment:
+- **Shape**: `steerLog = [{ text, at, injected }]`, **always present**
+  (`[]` for a job that has never been steered, not a missing key), immediately after `steerPending`.
+  `text` is the original
+  sentence (not truncated), `at` is the enqueue time, and `injected` records whether the inner run
+  took it at a round boundary. `jobView` returns a **shallow copy** of each entry, so callers cannot
+  change the internal account.
+- **Accounting rule**: on enqueue via `action:"steer"`, append an entry with `injected:false` and
+  put the **same object** in both `steerInbox` and `steerLog`. When `createSteerHook` hands over the
+  head item, mark the **object returned by** `shift()` as `injected:true`—mark by
+  **object identity**, not by guessing that the first uninjected item in `steerLog` is the one taken
+  (in an old job, that
+  item is not necessarily the one actually returned by `Array.shift`; FIFO guessing could mark the
+  wrong one). Do not create a new entry. `steerInbox` is the **pending-consumption queue** (items
+  leave when consumed); `steerLog` is the **full account** (append-only)—do not keep a second count
+  for the same fact.
+- **Same-source invariant** (pinned in `test/examples/erix-run-steer.test.js`):
+  `steerPending === steerLog.filter(e => e.injected !== true).length` **always holds**. Two
+  diverging numbers are worse than one, so the test pins this equality at every step.
+- **One-time ledger reconstruction for old jobs reused across `/reload`**: the job registry lives on
+  `Symbol.for`, so after `/reload` old jobs in the same process are **reused**. An old job created
+  before the upgrade, with only a raw-string `steerInbox` and **no** `steerLog`, has its strings
+  reconstructed as ledger entries, **idempotently and once**, by `ensureSteerLedger` the first time
+  an inbox entry point is reached (enqueue via `action:"steer"` /
+  `createSteerHook` setup / `jobView`).
+  Reconstructed entries have an `at` value of `null` (a one-time cross-version reconstruction;
+  **unknown times are not fabricated**) and `injected:false`; the invariant above then holds for old
+  jobs too. An old on-disk `status.json` may
+  not have a `steerLog` key; the disk view normalizes it to `[]` (the old account is **incomplete**;
+  this does not claim that the invariant holds for it).
+- **How to tell "put into the inbox ≠ consumed"**: check `steerLog[i].injected`, **not** whether
+  there was an error (enqueue itself never returns an error). `injected:false` and no increase in
+  `diagnostics.steer.injected` ⇒ the model has not read that sentence. The success text from
+  `action:"steer"` and the final status line (when `steerPending>0`) both put this boundary into
+  plain language.
+- **Cost (body written to disk)**: putting `text` in `status.json` means the **user's original text
+  is written to disk**. It is under the caller-provided `sessionDir`, alongside the transcript—**no
+  new exposure surface** (same directory, same readers), but the content changes from "a count" to
+  "the user's words." For sensitive sessions using `erix_run`, treat `status.json` by the same
+  standard as a transcript that keeps the original text.
 
-| Field | When it is written | Source of truth |
-|---|---|---|
-| `acceptedAt` | the steer was accepted and put into the `pendingSteers` slot | host side: `steerJob` really put it in |
-| `injectedAt` | the **engine consumed it** (`nextUserTurn` really returned a message) | **the engine** — `notifySteerConsumed` is called by `runToolLoop` inside `takeNextUserTurn()` once it has taken the payload |
-| `consumedRound` | ditto | ditto, and it is the round number in effect when it was injected (`ctx.round`); `0` means "not consumed yet" |
+#### Production seam: default `runJob` must forward `nextUserTurn` key by key (#753 C2)
 
-`acceptedAt` together with `injectedAt === null` ⇒ "put into the inbox, not yet consumed by the engine";
-the two coexisting ⇒ it really went in. **Both `steerInjected` and `steerCount` are now derived from
-`steerLog`** (not a second set of counters; `steerInjected` counts entries whose `injectedAt` is non-empty,
-`steerCount` counts the whole table); the two transient keys `steerAccepted` / `steerRejected` are kept for
-compatibility but **can be derived from the full account** (the latter equals `steerLog` plus the entries
-rejected before they ever reached the job, which `diagnostics.steer` carries).
+The hook is not handed directly to the engine; it is a key on the **second argument** to `runJob`.
+There is an intermediate translation layer: when `createAsyncRuntime` is not given an injected
+`runJob`, it wraps `runErixRun` and translates `opts` into core deps.
+**This is the production path** (`erix-run.ts` creates the runtime with only
+`registry / sendRegistry / sessionHandles / notify`), and this layer originally forwarded only
+`runId` / `resumeTarget` / `signal` / `onProgress`—`nextUserTurn` was dropped in the wrapper.
+The failure is silent: `act({action:"steer"})` returns `steerPending:1`, with no error, no missing
+artifacts, and a final view still showing the queue, while the inner run was never asked (a real
+model endpoint test ended with `steerPending:1` and wrote `STEER-ACK: NONE` in its artifact).
 
-`injectedAt` / `consumedRound` have **one write only**: when `runToolLoop` returns, `settleJob` takes them
-as the engine's facts and fills them back into the matching entry (the slot's state has already been
-cleared by the engine by then, this is the only moment they can be read). If the job never reaches wrap-up
-(the process dies), they stay `null` — which is better than "counted as injected" (issue #942's defect is
-exactly that).
-
-The projection carries a **defensive copy** (`.map(entry => ({ ...entry }))`) so that mutating a returned
-entry from the outside does not dirty the internal account.
-
-#### The production seam: the default `runJob` must forward `nextUserTurn` key by key (the landing defect of #753 C2)
-
-`erix-run-core.js`'s `buildRunToolLoopOptions()` builds the options and hands them to the **default
-`runJob(deps)`**, which used to destructure only six keys and rebuild the call
-(`runToolLoop({ provider, model, messages, maxRounds, timeoutMs, store })`) — so when a test injects
-`runJob: runToolLoop` (the real signature), the injection seam is **straight through**, and a key the
-default `runJob` does not forward silently disappears in production while the tests stay green.
-
-That is exactly the production-side leak of #753 C2 (the main-agent review follow-up): after
-`buildRunToolLoopOptions` attached `nextUserTurn`, the default path dropped it ⇒ the steering hook **never
-reached the engine** in production.
-
-**The fix is not a patch on `nextUserTurn` alone**: the default `runJob` is changed to
-**`runToolLoop({ ...options, messages, onEvent })`** — `messages` is its own input parameter and `onEvent`
-is the event channel the asynchronous runtime attaches to that job, everything else is passed through
-verbatim by the caller; it must not be narrowed key by key again (forwarding one key too many is harmless,
-dropping one key too many is a silent defect). The same shape now covers **the entire option set** (12 keys
-including the `finalGuard` / `deliverables` / `nextUserTurn` capability surfaces, pinned by
-`buildRunToolLoopOptions`' keys minus `provider` / `store` / `metadata`), and it is covered by the
-"entire option set" case in `test/examples/erix-run-core.test.js`: inject a fake `runJob` and assert
-`received` ⊇ those keys.
+**Why existing tests did not catch it**: every case injected a fake `runJob` (pinning
+`start() → runJob`), while the cases running the real `runToolLoop` called `core.runErixRun`
+directly and **did not pass through this wrapper** ⇒ the production seam default `runJob` →
+`runErixRun` had zero coverage.
+There is only one effective guard: **do not inject `runJob`**; use only the existing offline seams
+in core (`loadLib` / `loadSlot` / `createProvider` / `createAssembly` / `createStore`) and assert
+the **facts** (`steerPending` goes from 1 back to 0, and the sentence really appears as a
+`role:"user"`
+turn in the request received by the fake provider), not merely that the hook was called.
+The reverse proof: remove that forwarding line ⇒ the `steerPending` assertion fails (the actual
+value is 1); restore it ⇒ pass, with the final `diagnostics.steer` reporting four numbers:
+`offered/injected/rejected/lastRound`. **Optional-key accounting**: `start()` passes five keys
+(`signal` / `onProgress` / `runId` / `resumeTarget` / `nextUserTurn`), `sync()` passes three
+(`signal` / `onProgress` / `runId: undefined`), and the default wrapper now forwards each one; only
+`nextUserTurn` was missing.
 
 ### 5. The `timeoutMs` timer belongs to the run level (not inside `execute()`)
 
@@ -1390,7 +1412,7 @@ has it:
   neither place (`notInLedgerBases` non-empty); ③ the ledger read was complete; ④ compaction was observed. **Only the single `reason` key is
   touched**: `status` stays `unverified` (**no new status value and no new event type**), and `guardVerdict` / `metrics` are untouched; if any
   one of the four fails, behaviour returns verbatim to today's `max_retries` (the criterion itself: `honestVerificationReason`).
-- **An incomplete ledger ⇒ no zero-hit conclusion may be drawn**: read failure / missing probe / row-limit truncation all merely set
+- **An incomplete ledger ⇒ no conclusion that there were 0 hits may be drawn**: read failure / missing probe / row-limit truncation all merely set
   `ledgerComplete` to `false` and let the final-view line write "ledger incomplete", while behaviour returns verbatim to today's
   `max_retries` — **better to keep the old reason than to invent a new lie**.
 - **Two limits** (following the #386 discipline: the payload is bounded and **must not be silent**): the evidence face
@@ -1456,7 +1478,8 @@ questions, so both stay:
   `undefined` ⇒ permanently `ok:false` (this is exactly the original #391 symptom; `docs/host-upgrade-guide-0.24.0.md` §9 has the recipe for the
   dual case). Absolute paths need no `cwd`.
 - **Known limitation (the boolean one)**: `fileWrites` stores the **raw** paths the model gave. When the model writes relative paths and the
-  host's `cwd` differs from the process working directory, `existsSync(rawPath)` resolves against the process cwd ⇒ it can misjudge. If you
+  host's `cwd` differs from the process working directory, `existsSync` resolves the original path against the process cwd ⇒ it can
+  misjudge. If you
   need "this path must be on disk", use the named criterion.
 
 ### Worst-case cost and two traps (why the defaults are not enough)
