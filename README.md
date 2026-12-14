@@ -1386,7 +1386,7 @@ whoever reads them:
   (`docs/host-consumer-contract.md` / `docs/host-consumer-contract_cn.md`), **every** `docs/host-upgrade-guide*.md`,
   plus the architecture pair (`docs/architecture.md` / `docs/architecture_cn.md`), the chart pair (`docs/charts.md` / `docs/charts_cn.md`),
   the requirements pair (`docs/requirements.md` / `docs/requirements_cn.md`), the `erix_run` README
-  (`examples/pi-extension/README.md`). That is the anchor face: a renamed file, a
+  (`examples/pi-extension/README.md`, plus its `ASYNC.md` / `FINAL-GUARD.md` split-offs). That is the anchor face: a renamed file, a
   moved symbol or a reference that no longer resolves is a bug, and nothing reports
   it for you.
   The `erix_run` README is Chinese only today.
