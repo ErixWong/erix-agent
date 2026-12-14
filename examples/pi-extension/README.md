@@ -117,7 +117,7 @@ After the release `ERIX_AGENT_LIB` can be omitted; before the release it is **re
 | `async` | | `false` | **#234: `true` = dispatching returns a handle immediately** (the main session is not blocked); the inner run keeps running in the background in the same process, and the final result comes back to this session through a notification. The default `false` = the existing synchronous semantics, unchanged verbatim. Handle shape: `{runId, status:"running", cwd, model, maxRounds, timeoutMs, sessionDir, statusPath, quiet}` |
 | `quiet` | | `false` | Only meaningful with `async:true`: a **successful completion does not wake** the parent session (only `status.json` is written); failure / abort still wake it. Use it when dispatching a batch of slices at once so the main session is not peppered with interruptions |
 | `action` | | — | `status` (current state + the final four fields) \| `result` (the complete final result: the four fields + `artifacts` + **the final body `finalText`**, #261) \| `list` (a summary table of the runs this process knows about) \| `cancel` (pushes the `signal` into the inner run, the final result is recorded as `aborted`). `status`/`result`/`cancel`/`steer` require `runId` (`list` does not) |
-| `message` | | — | Only meaningful with `action:"steer"`: the message to inject into **the inner run** (a non-empty string; missing it or whitespace-only ⇒ `bad_params` on the spot). See "Steering at the round boundary" (issue #753 C2) |
+| `message` | | — | Only meaningful with `action:"steer"`: the message to inject into **the inner run** (a non-empty string; missing it or whitespace-only ⇒ `bad_params` on the spot). See "Steer at the turn boundary" (issue #753 C2) |
 | `runId` | | — | The run id that `action` operates on (the `runId` in the handle returned by `async:true`) |
 | `resume` | | — | **#207 R2: continue running from an existing run's ledger** (not passed = start a brand-new run). The three coordinate forms only accept these three: ① the absolute path of a `status.json` (it carries `runId`/`sessionDir`/`cwd` ⇒ the least work); ② the absolute path of a transcript (the very value the final `diagnostics.resume.handle` gives); ③ a `runId` string (**must** be accompanied by `sessionDir`). ②③ carry no working directory ⇒ you must also pass `cwd` (① may omit it). A coordinate that does not hold always **errors explicitly** (`resume_not_found` / `bad_params`) and **never silently starts a new run**. See "Resume" below |
 
@@ -501,26 +501,441 @@ session. So that sentence describes only **the mechanism and the facts of that m
 for the session's existence (generation still goes through `deliveryNoteText`, without starting a second
 hard-coded copy).
 
-##### 摘句柄要有归属，owner 回来要补投（issue #800）
-### 4b. 轮边界转向：`action:"steer"`（issue #753 C2）
-#### 行为（逐条都是可测的）
-#### 拒绝面：三种收不到，全都不谎称已投递
-#### 零行为变化（为什么没 steer 的 run 不会被动到）
-#### 全量账 `steerLog`：投进收件箱 ≠ 被消费（issue #942）
-#### 生产接缝：默认 `runJob` 必须逐键转发 `nextUserTurn`（#753 C2 的落地缺陷）
-### 5. `timeoutMs` 定时器归 run 级（不在 `execute()` 里）
-### 5b. `session_shutdown` 按会话归属收口（issue #658）+ 定时器归属（issue #875 S2）
-### 5c. 续跑坐标也在 `status.json` 的**顶层**（issue #659 第 6 格）
-### 6. 限制（写死，不要猜）
-### 不阻塞实测（真扩展 + 真模型 + 真 relay）
-### 真进程 rpc e2e（#237 复核：唤醒仍生效 + `auto_retry` 已消失）
-## 续跑：resume（issue #207 R2）
-### 坐标：`resume` 只认这三种写法
-### 语义（四件必须知道的事）
-### 坐标不成立 ⇒ 明确报错（不静默起新 run）
-### 与异步作业账本的关系
-### 诚实边界（没覆盖的）
-## 模型配置
+##### Taking a handle away needs an owner, and when the owner comes back it must be re-delivered (issue #800)
+
+Three mechanisms; only together do they turn the scene above from "permanently silent" into "visible +
+self-healing":
+
+1. **Removing a key carries ownership** (`createSessionHandleRegistry().release(sessionId, handle)`): it
+   deletes only when that entry in the table **is** the caller's own handle. A mismatch ⇒ **keep it** (do
+   not wipe someone else's registration with `delete`) and count it.
+2. **Re-deliver once when the owner comes back** (`requeueOrphaned(ownerSessionId)`, called by
+   `session_start` after the handle has been re-registered): `orphaned` only means "the handle could not be
+   found at the moment of delivery", and it **does not fix itself** — `session_start` does not replay old
+   jobs. It now re-delivers exactly once the jobs under that owner whose `delivery === "orphaned"`
+   **or `delivery === "failed"`** (the latter was widened by issue #875 S2: the tier that could not be
+   delivered inside the `/reload` window used to have its timer cleared by `shutdown` in the old
+   implementation, and `failed` was not in this filter ⇒ nobody picked it up once the new session came
+   back) and that have **never been re-delivered**: it goes through the very same `notifyThenPersist`
+   chain (not one step of #659's dedup registry is skipped ⇒ **the same `runId` is never delivered
+   twice**), so `delivery` changes from `orphaned` / `failed` to `sent`, and `deliveryNote` is recomputed
+   as a whole sentence from the structured facts (`sent` gets no noise), not smeared on by hand.
+   Only once: if the re-delivery fails again it falls back to the bounded retry chain above, a second loop
+   is not started here (`orphanRecoveries` now counts the **combined** number of recovery attempts across
+   both `orphaned ∪ failed`; neither the field name nor the upper bound changed).
+3. **A late instance may not clear someone else's timers** (`shutdown(ownerSessionId, sessionHandle,
+   reason)`): if this owner in the table is now **someone else's** handle ⇒ the session is still alive, and
+   not one of those jobs' watchdog or delivery-retry timers is cleared (they are the only path those runs
+   have for writing a final result; the symptom of having them removed is that `status.json` stays at
+   `running` forever). When ownership does match, branch according to the "timer ownership" below: the
+   watchdog is not touched, `reload` removes nothing, anything else removes only the delivery retries.
+
+The counts of these three mechanisms are **always present** (`0` when nothing happened, not a missing key),
+and all three `jobView` sites expose them (`action:"status"` / `action:"result"` / `status.json` are one
+and the same projection):
+
+| Field | How to read it |
+|---|---|
+| `handleReleaseRefusals` | under this job's **owner session**, how many times a "remove handle" was blocked by the ownership check. What `0` and `N>0` separate is "the owner really left" versus "an old extension instance showed up late, but it did not wipe a live registration" |
+| `orphanRecoveries` / `orphanRecoveredAt` | how many times / when this job was **re-delivered** after being judged `orphaned` **or `failed`** (the latter since issue #875 S2). Holding at the same time as `delivery:"sent"` ⇒ this one was **recovered** (there really was a silent stretch in between), not "delivered on the first try" |
+| `shutdownTimerSkips` | how many times a late instance's `session_shutdown` tried to clear this job's timers and was blocked by ownership. It is the direct answer to "why is this job's watchdog still alive" |
+
+⚠ All three counts are facts **of one single moment**: they are copied off the real sources of truth (the
+handle registry / the runtime) only when `jobView` is generated, so a session that only reads
+`status.json` sees the values **from before the last write** (the same rule as `delivery`, not real-time
+values).
+
+**Multiple retries keep only the last one**: the diagnostic sentence is maintained by
+`erix-run-jobs.js`, and the way it is written is **body and full sentence stored separately** —
+`deliveryNoteText(job)` generates the body from the **structured facts** (`delivery` / `notifyError` /
+`notifyRetries` / `ownerSessionError`), and `deliveryNoteSentence(body)` only prepends
+`DELIVERY_NOTE_MARKER` in front of it. It is **recomputed** every time a delivery fact changes, so after
+the three retry tiers (together with each tier's refresh of the `已重试 N 次` counter) the text always holds
+exactly one paragraph, and it is the **last** root cause.
+
+⚠ This used to be "find the marker with `lastIndexOf("delivery:")` in the previous version of the text,
+cut off everything after it, then append the new value" — the body contains **external text**
+(`notifyError` is the error text handed over by the host / the delivery port, and `notifyErrorOf()` accepts
+any non-empty string), so as soon as that text contains `delivery:`, the boundary lands inside the body:
+each retry tier nests one more prefix and the tail is truncated tier by tier (three retry tiers pile up
+into a triple prefix, issue #670 cell 1). **The marker is not the boundary**: the boundary of a diagnostic
+may only come from structured fields.
+
+`jobView.deliveryNote` is in the same family as `delivery` and is **always present** (`null` when nothing
+was attempted / when the delivery succeeded, not a missing key), so a session that only reads
+`status.json` reads one and the same human sentence. `notifyRetryAt` is still not part of this (that is a
+transient key that exists only once a tier has been scheduled).
+
+### 4b. Steer at the turn boundary: `action:"steer"` (issue #753 C2)
+
+After dispatch you can **add one more sentence to that background run that is still running**:
+`erix_run(action:"steer", runId, message)`. It is the extension-side entry point of the engine-side C1
+turn-boundary slot (`capabilities.hooks.nextUserTurn`, see the section "Host steer at the turn boundary —
+`capabilities.hooks.nextUserTurn` (issue #753 C1)" in `docs/host-consumer-contract.md`).
+
+#### Behaviour (every item is testable)
+
+- **The injection point is the engine's turn boundary**: this layer does not interrupt the in-flight round
+  when injecting, and it does not splice into the model's context either — the payload lands on
+  `capabilities.hooks.nextUserTurn`, and the engine picks it up at the end of the current round and
+  appends it to the context as a user message at the start of the next round (`nextUserTurn` is a hook on
+  `capabilities`, the flat `nextUserTurn` is not allowed, the name gate rejects it outright).
+- **Only the `runId`'s own session**: the `runId` must be in this instance's job registry and be `queued` /
+  `running` (otherwise it is `rejected`, because it is not steerable). Delivery also checks
+  `ownerSessionId` first — the owner of this run is not the current session ⇒ `rejected:"not-owner"`, so B
+  steering A's run cannot inject a sentence into A's run (the same convention as `action:"cancel"` /
+  completion notifications).
+- **Cross-instance rejection**: the `runId` is in the registry but belongs to another extension instance
+  (two sessions in the same process / old and new instances after `/reload`) ⇒ `rejected:"not-owner"`, and
+  **the entry is not written into `steerLog`** (the steering facts of someone else's run do not belong in
+  this instance's account book).
+- **Queued while busy, takes effect on the next round**: steer is not lost while the run is executing a
+  round, and there is no "steer lost because it arrived at the wrong moment" (the slot holds only one
+  entry at a time; a second steer arriving before the boundary overwrites the earlier one — the engine
+  consumes it in `takeNextUserTurn()` at the boundary and **leaves no queue**).
+- **The run is still steerable after the watchdog fires**: the watchdog fires ⇒ the abort signal is pushed
+  into the inner run (the engine will wrap up at the next round boundary) and `timeout: true` is marked,
+  but the job is still `running` before the inner settles ⇒ steer is still accepted, and the model can
+  still hear back before wrap-up.
+- **The delivery window is not the abort window**: the watchdog no longer terminates the job when it
+  fires; `timeoutMs` only says "when to start pushing the signal", the job's final result waits for the
+  inner `runToolLoop` to settle on its own (the engine does not cut it off at a round boundary) ⇒ steer
+  usually arrives before wrap-up.
+- **Immediate returns**: `steerAccepted` / `steerRejected` land on the job (`job.steerAccepted` /
+  `job.steerRejected`, readable from `status.json`), and `diagnostics.steer` reports the outcome of this
+  action; the returned text spells out which boundary the sentence was handed to (`message` is not echoed
+  back).
+
+#### The rejection surface: three ways nothing is received, none of them claiming it was delivered
+
+| `rejected` | Meaning | `ok` | `isError` | `error.code` | `status` | `httpStatus` |
+|---|---|---|---|---|---|---|
+| `no-message` | `message` missing / not a string / whitespace-only | `false` | `true` | `bad_params` | — | — |
+| `unknown-run` | the `runId` is not in this instance's registry (note: `action:"status"` can read it through the `status.json` fallback, steer cannot — steer must operate on the live process) | `false` | `true` | `unknown_run` | — | — |
+| `already-finished` | the job's state is `completed` / `failed` / `aborted` | `false` | `true` | `unknown_run` | — | — |
+| `not-owner` | the owner of this run is not the current session (or this `runId` belongs to another extension instance, in which case no entry is written) | `false` | `true` | `not_owner` | — | — |
+
+⚠ The three rejection kinds are **all red** (`ok:false` + `isError:true` + `error.code`): that is the same
+machine criterion as the other return surfaces, a rejection may not look like "delivered". But it does not
+write the job's `error` field (steer is an **auxiliary action**, one rejected steer must not change the
+run's own state).
+
+#### Zero behaviour change (why runs without steer are untouched)
+
+**The `nextUserTurn` hook is attached only when that job's `pendingSteers` slot has been touched**
+(`registerNextUserTurn(job, ...)` decides job by job); a run that never received a steer gets no extra key
+in its `runToolLoop` options, and its round cadence, round count and cost stay exactly as they were.
+
+#### The full account `steerLog`: put into the inbox ≠ consumed (issue #942)
+
+Steer's fields used to be **three counters + one transient boolean** (`steerCount` / `steerInjected` /
+`steerRejected` / `steerAccepted`), which could answer "how many were injected" but not "**which sentence,
+injected when, and consumed by the engine at which boundary**". And `steerInjected` was only incremented
+once `runToolLoop` returned — a steer that was injected late and never consumed by the engine counted as
+"injected" forever (put into the inbox is not consumed by the engine).
+
+Now `job.steerLog` is an **append-only full account** (one entry per steer attempt, and the rejection
+surface writes it too), with three facts each pinned to a different moment:
+
+| Field | When it is written | Source of truth |
+|---|---|---|
+| `acceptedAt` | the steer was accepted and put into the `pendingSteers` slot | host side: `steerJob` really put it in |
+| `injectedAt` | the **engine consumed it** (`nextUserTurn` really returned a message) | **the engine** — `notifySteerConsumed` is called by `runToolLoop` inside `takeNextUserTurn()` once it has taken the payload |
+| `consumedRound` | ditto | ditto, and it is the round number in effect when it was injected (`ctx.round`); `0` means "not consumed yet" |
+
+`acceptedAt` together with `injectedAt === null` ⇒ "put into the inbox, not yet consumed by the engine";
+the two coexisting ⇒ it really went in. **Both `steerInjected` and `steerCount` are now derived from
+`steerLog`** (not a second set of counters; `steerInjected` counts entries whose `injectedAt` is non-empty,
+`steerCount` counts the whole table); the two transient keys `steerAccepted` / `steerRejected` are kept for
+compatibility but **can be derived from the full account** (the latter equals `steerLog` plus the entries
+rejected before they ever reached the job, which `diagnostics.steer` carries).
+
+`injectedAt` / `consumedRound` have **one write only**: when `runToolLoop` returns, `settleJob` takes them
+as the engine's facts and fills them back into the matching entry (the slot's state has already been
+cleared by the engine by then, this is the only moment they can be read). If the job never reaches wrap-up
+(the process dies), they stay `null` — which is better than "counted as injected" (issue #942's defect is
+exactly that).
+
+The projection carries a **defensive copy** (`.map(entry => ({ ...entry }))`) so that mutating a returned
+entry from the outside does not dirty the internal account.
+
+#### The production seam: the default `runJob` must forward `nextUserTurn` key by key (the landing defect of #753 C2)
+
+`erix-run-core.js`'s `buildRunToolLoopOptions()` builds the options and hands them to the **default
+`runJob(deps)`**, which used to destructure only six keys and rebuild the call
+(`runToolLoop({ provider, model, messages, maxRounds, timeoutMs, store })`) — so when a test injects
+`runJob: runToolLoop` (the real signature), the injection seam is **straight through**, and a key the
+default `runJob` does not forward silently disappears in production while the tests stay green.
+
+That is exactly the production-side leak of #753 C2 (the main-agent review follow-up): after
+`buildRunToolLoopOptions` attached `nextUserTurn`, the default path dropped it ⇒ the steering hook **never
+reached the engine** in production.
+
+**The fix is not a patch on `nextUserTurn` alone**: the default `runJob` is changed to
+**`runToolLoop({ ...options, messages, onEvent })`** — `messages` is its own input parameter and `onEvent`
+is the event channel the asynchronous runtime attaches to that job, everything else is passed through
+verbatim by the caller; it must not be narrowed key by key again (forwarding one key too many is harmless,
+dropping one key too many is a silent defect). The same shape now covers **the entire option set** (12 keys
+including the `finalGuard` / `deliverables` / `nextUserTurn` capability surfaces, pinned by
+`buildRunToolLoopOptions`' keys minus `provider` / `store` / `metadata`), and it is covered by the
+"entire option set" case in `test/examples/erix-run-core.test.js`: inject a fake `runJob` and assert
+`received` ⊇ those keys.
+
+### 5. The `timeoutMs` timer belongs to the run level (not inside `execute()`)
+
+After the asynchronous branch returns, the timer must still write the final result as `aborted` and persist
+it into `status.json` (otherwise the query side stays at `running` forever). Even if the inner run
+**ignores even the abort**, the watchdog pushes the on-disk state to `aborted` when it fires and sends one
+notification; when the inner run's real final result arrives afterwards it still **overwrites the persisted
+copy** (the four fields are the engine's call) but **does not deliver a second time**.
+
+### 5b. `session_shutdown` closed out by session ownership (issue #658) + timer ownership (issue #875 S2)
+
+`shutdown(ownerSessionId, sessionHandle, reason)` only touches jobs with `job.ownerSessionId === ownerSessionId`.
+
+⚠ **It no longer clears "every timer on this job's lifecycle" (changed by #875 S2)** — those two timers
+**belong to different owners**, and the clearing functions have been split into `clearJobWatchdog` /
+`clearNotifyRetry` (`clearJobTimers` is nothing but the union of the two, its semantics unchanged verbatim,
+and now only three sites still use it: `settle` / the watchdog firing / `action:"cancel"`):
+
+| Timer | Belongs to | Who may remove it |
+|---|---|---|
+| `job.watchdog` (the run-level watchdog) | **the run** | only `settle` / firing / `action:"cancel"`. `session_shutdown` **does not touch it regardless of `reason`**: the session may be gone while the run is still running, and removing it means no path ever writes a final result again ⇒ `status.json` stays at `running` forever; after the first cut of #875 this weighs even more (stuck at `running` ⇒ `isActive()` is always true ⇒ the session is never reclaimed) |
+| `job.notifyRetry` (delivery retries) | **the delivery** | `settle` / firing / `cancel` / `session_shutdown`. **But `reason === "reload"` does not remove it**: the session is still there, the new instance re-registers the handle under the same `sessionId`, and that tier can still be delivered when it fires; `quit` / `dispose` do remove it, after which `requeueOrphaned` (which now also takes `failed`) re-delivers on the next `session_start` |
+
+`reason` is `shutdown`'s **third parameter**, and `erix-run.ts` reads `reason` **before calling it** (the old
+implementation called `shutdown` first and read `reason` afterwards ⇒ even `reload` took the "clear
+everything" path, and that is half of the root cause of "`/reload` wiped the notification retries while the
+recovery loop only re-delivered `orphaned` ⇒ one `failed` job stayed permanently silent").
+
+Before the fix two traps were stacked: `shutdown()` hung off the **process-level runtime singleton** with a
+**`shutDown` latch that was never reset**, and it iterated `registry.list()` (**every job in the process**,
+regardless of session). So any session pressing `/new` · `/resume` · `/reload` · exit removed, in one shot,
+the timeout watchdogs of **every running run in the whole process** — those runs' real timeouts neither
+wrote `aborted` nor delivered, and `status.json` stayed at `running` permanently (a false fact).
+
+| Item | Treatment |
+|---|---|
+| the one-shot `shutDown` latch | **removed**. Clearing what your own session owns is idempotent anyway (the second time there is nothing to clear ⇒ returns `false`), no latch is needed to guard re-entry |
+| what the return value accounts for | "whether this call **really removed** a delivery retry". `reload` is always `false`; a running run (holding only the watchdog) is also `false` — `false` does not mean "this function did nothing", it means "there is no timer there that belongs to the session" |
+| jobs without an `ownerSessionId` (the `delivery:"no-owner"` family) | **they belong to no session ⇒ not touched** (an empty / missing owner passed in returns `false` straight away). Their timers are closed out only by their own `settle` / watchdog firing / `action:"cancel"` |
+| a run that is still running | **still not aborted** (a run in the same process is governed by the fact that the process is alive; wiping someone else's live work is not cleanup) |
+
+### 5c. Resume coordinates live at the **top level** of `status.json` too (issue #659 cell 6)
+
+`jobView` used to have only the top-level `resumable` (a boolean), the coordinates lived only inside
+`diagnostics.resume`. Another session reading only `status.json` had to dig them out of the nesting, or
+assemble `<sessionDir>/<runId>.jsonl` itself. Now the top level has `resume` too, in the same family as
+`delivery` (always present; before there is a final result it is `null` = "there is no coordinate fact yet",
+not "resume is impossible"), and its value is **sourced from the same place** as `resumable` (both come from
+core's `resumeFactsOf` persisted through `buildSuccessPayload` into `diagnostics.resume`), so it is
+impossible for one to say "resumable" while the other says "no coordinate".
+
+### 6. Limits (hard-coded, do not guess)
+
+- **The background run shares the process with the extension**: a pi process exit / an extension `/reload`
+  kills it (`status.json` only keeps the last known state, and **it does not resume automatically**). ⚠ This
+  is **not** what `pi-subagents` does: upstream `spawn`s an independent runner process for **every**
+  background run (in the upstream `pi-subagents` repository, `pi-subagents:src/runs/background/async-execution.js:4`
+  imports `spawn`, its `spawnRunner` is defined at that repository's `:385` and really called at `:484`,
+  with call sites at `:1255` / `:1800` — all four line numbers belong to that repository, this repository
+  has no such file; writing the path with the `pi-subagents:` prefix is precisely the declaration "this is
+  not a path of this repository", the convention is in `AGENTS.md`).
+  So "same process + no child process / IPC" is **this ticket's own choice**, not following upstream — the
+  reason and the price are in `docs/research/2026-10-13-pi-subagents-async-attribution.md` §6 (what used to
+  stand here, "`pi-subagents` does not spawn a child process per subtask either (the single `spawnSync` in
+  the whole repository is at `herdr-pi-bridge.js:1`)", was false, corrected by #269: upstream has about ten
+  `spawnSync` sites, but they are all git / ssh helper calls, unrelated to running subtasks).
+- **A background run does not resume itself**: a pi process exit / an extension `/reload` kills it, and only
+  the last known state stays on disk. But as long as `sessionDir` was given, `status.json` is on disk, and
+  afterwards you can continue from the ledger with `resume:<that status.json path>` (#207 R2, see
+  "Resume: resume" below) — a **manual** resume, not an automatic reconnection.
+- The in-memory registry **does not survive a process restart**; if you want it queryable across `/reload`
+  you must pass `sessionDir`.
+- **Timers belong to the run / the delivery, not to the session (issue #875 S2, the same rule as §5b
+  above)**: `session_shutdown` cannot touch the run-level watchdog — **the session is gone while the run is
+  still running (same process) ⇒ when it fires it still writes `aborted` and persists it**, `status.json` no
+  longer stays at `running`; the delivery retries are **kept wholesale** when `reason === "reload"` (once the
+  new instance re-registers the handle under the same `sessionId`, that tier can still deliver the final
+  result when it fires), the other reasons (`quit` / `dispose`) remove them, after which `requeueOrphaned`
+  re-delivers on the next `session_start` — that filter now **also takes `delivery:"failed"`** (the old
+  implementation only took `orphaned`, and the tier that cannot be delivered inside the `/reload` window is
+  recorded as exactly `failed` ⇒ neither side picks it up ⇒ permanent silence).
+- With `async:true`, the `signal` of the dispatching tool call itself is **not** attached to the background
+  run (it becomes invalid as soon as `execute()` returns); the cancellation channel of a background run is
+  `action:"cancel"`.
+- `executionMode: "sequential"` is unchanged: while a **synchronous** `erix_run` is running,
+  `action:"status"` queues behind it.
+- **pi-web reclaims sessions after idle, and a background run "does not count as running" from the session's
+  point of view (issue #875, three facts spelled out verbatim)**:
+  1. **The reclamation mechanism**: pi-web runs **N sessions in one Node process**, reclaims once it has been
+     idle for `PI_WEB_IDLE_TIMEOUT_MS` (default 10 minutes), the criterion being
+     `isRunning() || hasActiveProvider({sessionId, sessionFile})`. A background `erix_run` **does not count
+     as running** from the session's point of view (the dispatching tool call returned long ago), so not
+     declaring it means it is reclaimed for sure — the final notification can then only record
+     `delivery:"orphaned"`, and it waits until the user next opens the session (`session_start` →
+     `requeueOrphaned`) to be re-delivered once (measured on disk: late by 44 minutes / 867 minutes).
+  2. **This extension now declares liveness** (`erix-run-liveness.js` registers one provider with the host's
+     `globalThis[Symbol.for("@agegr/pi-web/session-liveness/v1")]`): while it still has `queued` / `running`
+     jobs under its name, **or** delivery retries that have not gone out (`job.notifyRetry`, the 5/10/30
+     second window), **or** a wake still owed to a round (`isPending()`), the host will not treat it as
+     idle-reclaimable; only when all three fail does it let go. The lease is created at `session_start` and
+     released at `session_shutdown` **regardless of reason** (including `reload`, which is deliberately
+     **opposite** to the handle table's "reload does not remove" rule, the reason is in the comment at
+     `erix-run.ts`). When the registry is absent (pi CLI / an older pi-web) the whole channel degrades to
+     today's behaviour, it does not throw and does not build its own table.
+  3. **Residual (not fixed by this cut)**: the `session_shutdown` event **does not carry a session id**, so
+     event-level ownership is impossible (the lease can only be bound to that one registration at the
+     factory, one notch weaker than the handle table's `sessionId` key); `exec` **does not consume the abort
+     signal**, so "the watchdog wrote `aborted`" ≠ "the underlying command has stopped" (see "Cancellation
+     and timeout" above) — declaring liveness only guarantees "the session is still alive and the
+     notification can be delivered", it will not resurrect an already dead host process.
+
+### Non-blocking measurement (real extension + real model + real relay)
+
+Load the modified `erix-run.ts` with pi's own extension loader (`dist/core/extensions/loader.js`) and call
+the real `execute()` (`ERIX_AGENT_LIB=/tmp/wt-234`, `sessionDir=/tmp/234-e2e`, `maxRounds 8`; **only
+`pi.sendMessage` / `pi.sendUserMessage` are stubs**, used to record the call time and the arguments):
+
+| Time | Event |
+|---|---|
+| `T+1004ms` `04:31:06.029Z` | `execute(async:true)` called |
+| `T+1009ms` `04:31:06.034Z` | **execute has already returned (a difference of 5ms)**, the handle is in hand |
+| `T+1060ms` | meanwhile one unrelated piece of work is completed (read package.json + `readdir src` + run `node` once), 51ms in total |
+| `T+1081ms … T+9086ms` | five `action:"status"` polls, all `running` (the inner run is running in the background) |
+| `T+9385ms` `04:31:14.410Z` | the completion notification arrives: `pi.sendMessage(…, {triggerTurn:false})` + `pi.sendUserMessage("erix_run updates above.", {deliverAs:"steer"})` |
+| `T+11088ms` | `action:"result"` returns the four fields: `end_turn` / `rounds=3` / `truncated=false` / `↑10992↓440`, both `artifacts` paths are on disk |
+
+In the same round: flip `isIdle()` to `false` and dispatch one more order → only
+`pi.sendMessage(…, {triggerTurn:true})` is seen, **no steer queued** (the busy branch); a third dispatch is
+cancelled with `action:"cancel"` 2.5s later → the final result is `{"reason":"aborted","partial":true}` and
+`status.json` moves to `aborted` at the same time. The total event count is 4 (the third completion
+notification lands inside the pending window → steer is not queued a second time; the late real final result
+is blocked by the dedup registry → no second delivery).
+
+⚠ **The honest boundary**: the table above was produced inside a script harness (real loader + real
+`execute()` + a real model run, but pi's transport layer is a stub). What it proves is "the extension really
+called `pi.sendMessage` / `pi.sendUserMessage` with the correct arguments", it **does not prove that the
+parent session was really woken**. Later a real pi process (`--mode rpc`) was run once; the answer to that
+question is item 6 below (measured).
+The busy branch and the pending window are still **verified at unit-stub level**.
+
+### Real-process rpc e2e (#237 recheck: wake still works + `auto_retry` is gone)
+
+The harness above stubbed pi's transport layer, so "whether it can really wake after settle" counted as
+unmeasured at the time. How it really runs: a real `pi --mode rpc` long-lived process + the real extension
+(the work tree's `examples/pi-extension/index.ts`) + a real model run, with the script and the event-stream
+archive in `docs/tasks/active/261010-13-erix-run-async/` (`e2e-wake.mjs` / `e2e-wake-events.txt`). The key
+timestamps of this round (after #237 was fixed):
+
+| Time | Event |
+|---|---|
+| `T+001218ms` | the outer `prompt` is accepted, `agent_start` (the first round) |
+| `T+007415ms` → `T+007427ms` | the first `erix_run` call is rejected by the schema (the model passed `action:""`, the enum does not accept an empty string), a Validation error returned on the spot |
+| `T+010210ms` → `T+010299ms` | the second call (with no `action` passed) **returned a handle after 89ms of tool execution** (the main session was not blocked by the 4-round inner run) |
+| `T+013955ms` | **the first round's `agent_end` (settle)**, at that moment the disk still says `running/rounds=0` |
+| `T+025992ms` | **`agent_start` (the second round = woken up)**, `12_037ms` after settle |
+| `T+027957ms` | the second round itself calls `erix_run(action:"result", runId=…)` to fetch the final result |
+| `T+030012ms` | the inner `status.json` moves from `running` to `completed/rounds=4` |
+| `T+034255ms` | the second round's `agent_end` (it read `termination=end_turn`) |
+
+Across the whole run the number of `auto_retry` events is **0** (the #234 version already had one
+`auto_retry_start` at `T+004759ms`, `errorMessage="Converting circular structure to JSON"`, occupying one
+`agent_start`/`agent_end` pair). That is the direct evidence that the `details` serializability problem is
+fixed.
+Boundaries: **the above was verified under `--mode rpc`** (no UI, the event stream can be read directly);
+**the interactive TUI presentation layer was not verified verbatim** (message rendering, the display effect
+of `customType:"erix-run-notify"`). Also: when running the work tree's extension add `--no-extensions` (it
+only turns off auto-discovery, an explicit `--extension` still takes effect), otherwise the installed copy is
+loaded too and two `erix_run` tools with the same name make pi exit immediately.
+
+## Resume: resume (issue #207 R2)
+
+In one sentence: **a run can continue from its own ledger instead of re-running the whole order.** The
+engine's resume entry point has always been `config.run.resume: true` + the original `runId` + a store
+holding the ledger (the read side is `restoreResume` (`src/loop/resume-manager.js`): it rebuilds the message
+history, round numbers, fold/TTL state and governance counters while **reading only the ledger**); what this
+layer adds (#207 R2) is "how the host hands those three things in", plus **an explicit error when the
+coordinate does not hold**.
+
+### Coordinates: `resume` accepts only these three spellings
+
+| Spelling | Example | What it carries on its own | Is `cwd` still needed |
+|---|---|---|---|
+| ① the absolute path of a `status.json` | `<sessionDir>/outputs/<runId>/status.json` | `runId` / `sessionDir` / `cwd` | no |
+| ② the absolute path of a transcript | `<sessionDir>/<runId>.jsonl` | `runId` (derived back from the file name) / `sessionDir` (the parent directory) | **yes** |
+| ③ a `runId` string | `erix-run-2026-…-a1b2c3` | only `runId` ⇒ `sessionDir` **must** be given as well | **yes** |
+
+The resume coordinate in the final surface is `diagnostics.resume`: `handle` is **the literal value you hand
+straight back to `resume`** (for a persisted run it is the absolute path of the transcript), and `runId` /
+`sessionDir` / `transcriptPath` are the machine-readable whole of the same fact. The `[facts]` line of the
+model-visible text prints it together with `cwd` (existing only on the machine-readable surface is the same
+as not giving it: the model reads text).
+
+### Semantics (four things you must know)
+
+1. **History is not reset**: `restoreResume` rebuilds the context from the ledger, so the first request of the
+   resumed run already contains the previous task / assistant body / tool results; round numbers keep
+   counting (`rounds` does not restart at 0), and usage no longer starts from zero.
+2. **A new task = one new user turn**: when `task` is passed it is written into the ledger with the engine's
+   public export `appendUserTurn` (`src/store/append-user-turn.js`, the same channel as the CLI's
+   `-c|--continue`); not passing `task` means "purely continuing" (no host turn is appended to the ledger).
+   `appendUserTurn`'s round derivation / dedup key / record shape are engine contract, this layer does not
+   hand-build a second copy.
+3. **The original `runId` and `sessionDir` are kept**: transcript / judge.log / status.json are all the same
+   files (wherever the coordinate says, that is where; a `sessionDir` the host passes separately does not
+   move the ledger). Explicitly supplying a different `deps.runId` is an identity conflict, `bad_params` on
+   the spot.
+4. **The ledger only grows, never shrinks**: a resume appends into the same `.jsonl`, it does not rewrite
+   existing rows.
+
+### A coordinate that does not hold ⇒ an explicit error (no silent new run)
+
+| Situation | `error.code` |
+|---|---|
+| the coordinate file does not exist / the ledger is 0 bytes | `resume_not_found` |
+| not a string / whitespace-only / relative path / not `.json`/`.jsonl` / a `runId` without `sessionDir` / `status.json` that is not valid JSON or lacks `runId` / a hashed transcript file name (`run-h-*` cannot be derived back to a runId) / a conflict with an explicit `runId` | `bad_params` |
+
+Both kinds are reported **at assembly time** (`stage: "assembly"`), through the same route as the other bad
+parameters: an `ok:false` final payload + `error.code`, and **not a single provider request is sent**.
+
+### The relationship to the asynchronous job ledger
+
+- **`status.json` is a resume coordinate**: the asynchronous run's final surface (`jobView`) projects
+  `diagnostics` as a whole block, **and also** projects a copy at the top level as `resume` (#659 cell 6, in
+  the same family as `delivery`), so that `status.json` on disk carries `diagnostics.resume.handle`, the
+  top-level `resume.handle`, plus its own `runId` / `sessionDir` / `cwd`. After `/reload` or a pi restart
+  (the background run has been killed), `resume:<statusPath>` continues the run directly.
+- **A resumed job keeps the original `runId`**: the job registry is keyed by the original runId, `statusPath`
+  is still the same file, and `action:"status"`/`"result"`/`"cancel"` still use that runId.
+- **Completion notifications are deduplicated by "dispatch turn"** (not by runId): a resume makes the same run
+  legitimately settle several times, and each dispatch delivers once; repeated settlement inside one and the
+  same job (watchdog + inner return, old closures after `/reload`) is still delivered only once (#654's
+  semantics unchanged).
+
+### Honest boundaries (what is not covered)
+
+- **This is not an automatic resume**: after a process exit / `/reload` nothing pulls the run back up by
+  itself, the host (or the model) has to send `resume` once more. This layer only provides the channel and
+  the coordinates.
+- **Replaying the crash scene is the engine's call**: the file store writes the transcript ledger
+  (`<runId>.jsonl`), the run-state (`<runId>.state.json`) and the recovery rows
+  (`<runId>.recovery.jsonl`), so when a run that was "killed halfway" is resumed, the engine's
+  `restoreResume` (`src/loop/resume-manager.js`) rebuilds the in-flight tools and the fold state from the
+  ledger + run-state + recovery rows (the run snapshot retired with 0.33.0, the engine no longer relies on
+  it). This layer **does not invent** any extra resume semantics, and does not guarantee that every resume
+  can pick the run back up — whether it can is the engine's criterion, not a switch of this layer.
+- **`cwd` is not remembered automatically** (the transcript / runId coordinates): the working directory of a
+  resume either comes from the host or from `status.json`; when neither has it, `bad_params` is reported and
+  names `cwd` (guessing a directory in order to keep running an old ledger is worse than an error).
+- **A pure in-memory run is not resumable**: without `sessionDir` / `transcript`, `resumable=false` and
+  `diagnostics.resume.reason` spells out "no persistence" (a failed persistence is a different wording).
+
+## Model configuration
+
+Reads `slots.default` from `~/.erix/config.json` (a different path can be set with `ERIX_CONFIG_PATH`; XDG:
+`$XDG_CONFIG_HOME/erix/config.json` takes priority, the same rule as `bin/config.js`):
+
 ```json
 {
   "slots": {
@@ -534,7 +949,33 @@ hard-coded copy).
   }
 }
 ```
-### 思考档（reasoning effort）：工具参数口子里没有，**配置槽位里一行就能设**（主 agent 2026-10-13 抓包实测）
+
+- The slot is read by **the library's own** `createJsonFileModelConfigProvider(...).resolve("default")`:
+  `apiKey` supports one of `apiKey` / `apiKeyEnv` / `apiKeyFile` (`resolveApiKey`), so the pre-release key
+  practices are still available.
+- The provider is built with `createOpenAIProvider` (the relay speaks the OpenAI protocol), the slot is
+  flattened in as a whole, `max_tokens` takes `maxTokens ?? maxOutputTokens`, and the provider's fixed
+  per-request / stream timeout is 300s (consistent with `bin/cli.js`).
+- `contextWindowTokens` + `maxOutputTokens` are handed to the engine **as a pair** through `modelMetadata`
+  (#182: no merging across candidates, if one is missing neither is given). **Both missing ⇒ compaction and
+  the aggregated output budget are off for the whole run**, and the return carries the engine's
+  `model_metadata_missing` detail in `diagnostics.modelMetadataMissing` (the assembly self-check assertion
+  point).
+- Missing `endpoint` / `model` / key ⇒ `config_invalid`; the file does not exist ⇒ `config_missing` (the
+  message carries the path).
+
+### The reasoning-effort tier: the tool-parameter surface has none, **one line in a configuration slot is enough** (measured by the main agent with a packet capture on 2026-10-13)
+
+This extension's **tool-parameter surface has no reasoning tier** (`erix-run.ts`'s parameter list does not
+contain `thinking` / `reasoning_effort`), but **any extra key in the configuration slot is passed all the way
+through into the request body** — all three places flatten, **there is no allowlist**:
+
+| Step | Location | Behaviour |
+|---|---|---|
+| reading the configuration file | `createJsonFileModelConfigProvider` (`src/config/json-file.js`) | `return apiKey === undefined ? { ...config } : { ...config, apiKey }` |
+| erix_run reads the slot | `loadModelSlot` (`examples/pi-extension/erix-run-core.js`) | `const resolved = { ...slot }` |
+| building the provider | `createProviderForSlot` (`examples/pi-extension/erix-run-core.js`) | `createOpenAIProvider({ ...slot, … })`, and `src/providers/openai.js` accepts `thinking` / `reasoning_effort` / `enable_thinking` / `thinking_format` by name |
+
 ```json
 {
   "slots": {
@@ -549,6 +990,118 @@ hard-coded copy).
   }
 }
 ```
+
+- **There are exactly four legal values**: `xhigh` / `medium` / `low` / `none` (each verified with a real
+  request). **Not writing it = server default = `xhigh`** (the relay's 400 text itself says
+  `Supported types are xhigh (default), medium, and low`).
+- **Getting it wrong is not a silent ignore, it is a hard failure of the whole order**: `high` / `minimal` /
+  `auto` are **rejected with 400**, and what is thrown is
+  `KitError code=invalid_request status=400 `**`retryable=false`** — because it is not retryable, the
+  `retry: { attempts: 2 }` this extension passes (`erix-run-core.js`, grep `attempts`) **never fires at
+  all**, and **the order dies in round 1**.
+- **The correspondence on the pi side** (the same relay, which explains why the two sides are comparable):
+  pi's `models.json` has `thinkingLevelMap: {"high":"xhigh","max":null,"xhigh":null}` — pi's high goes out as
+  `xhigh`, medium/low are passed through verbatim (the relay accepts those two). **So "pi's high" and "erix
+  setting nothing" are one and the same tier**, not two tiers.
+- **Cost reference** (the usage in pi-side session logs, two orders of the same size): `xhigh` averages
+  **671** reasoning tokens per request, the median single request **12.5s**; `medium` averages **294**,
+  median **8.9s**. **Whether to lower it is the host's choice, this extension does not decide for you.**
+
+## The inner tool set
+
+**Reuses the very same assembly function as this repository's CLI**, `createCliTools({ cwd, todo })` from
+`bin/tools.js` (the implementation is not copied). The system prompt also reuses
+`buildCliToolsSystemPrompt()`, then layers on "deliverables land on disk + the wrap-up writes only a short
+summary + the first line writes 「任务已完成」".
+
+**The tool inventory has exactly one source** (issue #312(b)): the inventory lines are generated by iterating
+the registration surface, the wording lives in `CLI_TOOL_PROMPT_PHRASES` exported by `bin/tools.js`, and this
+layer does not copy a second list. Therefore:
+
+- The fallback when the engine assembly is absent is no longer a hand-copied list but is generated by
+  iterating **the actually registered array** (`buildSystemPrompt({ tools })`, what the caller hands in is
+  the very array that goes to `runToolLoop`); if neither source is available ⇒ `ErixRunError`
+  `tool_list_unavailable`, and it does **not** degrade into a shorter list (the old fallback had left out
+  `searchText` and `edit`).
+- The `note_*` quartet is supplemented by one line this layer writes into the prompt (it reads
+  `本工具面另注册：…`) — the engine's inventory only knows the `bin/` registration surface, and its prose
+  mentions only three of them. There is also an assembly-time assertion,
+  `assertToolListMatchesRegistered`: every name the inventory mentions must really be in the `tools` array.
+
+- **`todo` is off by default**: the `todo_*` quartet writes its state into `~/.erix/todos/<cwd-hash>.json`.
+  erix_run is a nested execution, so being off by default avoids polluting the user's `~/.erix` and avoids
+  parallel runs trampling each other's ledger. To turn it on, pass `todo: true` at the core call site (the
+  tool layer does not open a parameter for it, so that the default shape carries no side effect).
+- **Tool results enter the model's view verbatim, this layer no longer truncates them** (issue 261013 R1,
+  **overturning the previous rule "head+tail truncation to 4096 characters for every tool"**): the size
+  guardrail was always in the engine's hands — `outputHygiene` (ADR-015: past the limit the **original text**
+  is archived into the round record's `toolOutputs`, the model only sees a stub + a pointer, and the content
+  can be fetched back at any time; when `contextWindowTokens` is given the single-result ceiling is
+  `min(100000, max(8192, window×15%))`, a 262144 window = 39,321 characters) + `aggregate-budget` (the
+  per-round total) + `exec`'s own `maxBuffer` hard cap. A host that truncates to 4KB downstream first
+  **hollows out all three layers wholesale** (the archiving branch never fired), and it destroys in place:
+  character-based head+tail cuts in the middle of a line, so `readFile`'s "whole lines + continue with
+  offset" contract fails on the spot (measured: requesting `offset=0,limit=200` returned lines 1-66 +
+  182-200, roughly 115 lines silently vanished in the middle, and the model spent 5 more rounds trying to
+  re-establish the evidence). The transcript defaults to `createMemoryTranscriptStore()`
+  (**pure memory, not persisted**), and only with `sessionDir` / `transcript:"file"` is it swapped for
+  `createFileTranscriptStore()` — see the next section.
+- `exec` brings its own timeout from `bin/tools.js` (`ERIX_EXEC_TIMEOUT_MS`, 120s for ordinary commands /
+  240s for install-and-compile kinds = the default idle 300s − 60s), and it **does not consume the abort
+  signal**: when erix_run is cancelled, an `exec` that is already running runs until its own timeout.
+- **The `note_*` quartet is wired in** (issue 261013 R2): `note_take` / `note_read` / `note_list` /
+  `note_forget` go through the engine's public export `createBuiltinNotesTools` (following `bin/cli.js`'s
+  usage, not a version this layer wrote itself). Why it had to be wired in: after R1 the engine's result-TTL
+  fold really does fire for the first time, and its warning text says 「请现在用 `note_take` 记录要点」 while
+  its placeholder says 「先用 `note_list` 查找，再用 `note_read` 读取」 — the tools that text names must really
+  be present. The location **follows `sessionDir`** (`<sessionDir>/notes/run/<runId>/`, the same root as
+  transcript / judge.log); without `sessionDir` it uses an **in-memory store** (this layer's own
+  `createMemoryNotesStore()`), **so the default does not pollute `~/.erix`** — the engine's
+  `resolveNotesDir()` defaults to `~/.erix/notes`, and using it directly would pollute the user directory
+  while parallel runs fought over one scope.
+- No skills, no MCP: a minimal built-in tool set, predictable behaviour.
+
+## Boundary: no dependency on `bin/` (a known gap, this ticket only sets the rule)
+
+**The status quo**: `exec` on the inner tool surface (and `buildCliToolsSystemPrompt`) **can only** come from
+`bin/tools.js` — the public exports of `src/tools/index.js` are the registry / file-tools / notes / skills
+loader plus a whole group of `delegation/*` (derived bookkeeping and `createDelegateTool` etc., 21 names in
+total, see `src/tools/index.js`), and `exec` is not among them, `grep 'name: "exec"' src/` is empty; while
+`bin/` is positioned in `AGENTS.md` §1 as "a verifier/debugger, not the product focus". So when a host wants
+the inner run to have a tool that can run commands, all it can do is `import <libRoot>/bin/tools.js` (that
+one hard-coded place in `erix-run-core.js`, which is also the source of the "built-in tool assembly not
+found" line inside the `lib_missing` error).
+
+**Why this is a gap**: `bin/` is not part of the contract surface (`docs/host-consumer-contract*.md` only
+promises the `src/` exports), so assembly function names / parameter names / result formats are not public
+surface and changing them is not a break; and `examples/**` gets copied by other hosts as a template, which
+amounts to passing on "code on the product path riding on verifier code".
+
+**Two ways out** (either one, **both need a ticket of their own**, this ticket did not touch the public
+exports):
+1. promote `exec` into the `src/tools/` public surface (additive / minor) — while also adding the
+   `test/contract/` contract and the Chinese/English contract documents;
+2. the host implements `exec` itself (`node:child_process` + its own timeout and buffer ceiling), and the
+   `erix_run` side only injects the tool assembly through `deps.createAssembly`, without importing `bin/`
+   any more.
+
+Until both of those land, **any new dependency on `bin/` must first extend the `src/` public surface** (the
+same rule was also written into `AGENTS.md` / `AGENTS_cn.md`).
+
+## Cancellation and timeout
+
+| Trigger | Behaviour | Return |
+|---|---|---|
+| pi cancels the tool call (user interrupt / `signal` abort) | `signal ?? ctx.signal` wired straight to the inner `AbortController` → the engine's `fail()` takes the abort branch | `aborted: true`, `termination.reason: "aborted"`, `termination.partial: true`; **no** `isError` (that is a human's decision) |
+| `timeoutMs` fires | records `timedOut`, then aborts the same controller | `timeout: true`, `aborted: true`, `termination.reason: "aborted"`; reports `isError` |
+| the engine's own deadline | `timeoutMs` is also handed to the engine as the run-level deadline, and the governance layer wraps up at round boundaries according to the remaining time | it may return normally before the hard abort (`max_rounds_cap` / `end_turn` etc.) |
+| **`action:"cancel"` (#234, the only cancellation channel for an asynchronous run)** | the job's own `AbortController` aborts → pushed into the inner `runToolLoop` through `deps.signal` (still the chain of the first row above) | `status:"aborted"` on the spot (without waiting for the inner run to wake up), the final result `termination.reason:"aborted"` + `partial:true`, `status.json` synchronised; one wake notification is sent |
+| **an asynchronous run's `timeoutMs` fires (#234)** | the timer is **held by the job** (not inside `execute()`); when it fires it writes `aborted` into `status.json` + sends a notification + aborts, so even if the inner run ignores the abort it can still be pushed to a final state | the query side shows `status:"aborted"`, `timeout:true`; the late real final result overwrites the persisted copy but is not delivered a second time |
+
+Cancellation/timeout **never lose usage**: the throwing path reads it back per #180 from `error.usage` /
+`error.rounds` / `error.finalText` (and `termination.usage` / `rounds` / `partial`), and the payload field
+shape is constant (never ran means zero values, not missing fields).
+
 ## 内层工具集
 ## 边界：不得依赖 `bin/`（已知缺口，本单只立规则）
 ## 取消与超时
