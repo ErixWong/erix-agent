@@ -2281,6 +2281,27 @@ export async function runToolLoop(options) {
       || effectiveReflection.judgeOutputLanguage.trim() === "")) {
     throw new TypeError("reflection.judgeOutputLanguage must be a non-empty string");
   }
+  // issue #1124：judge 语义提示词覆盖（5 个键，非空字符串，逐字使用）。未知键一律拒（fail-loud）。
+  if (effectiveReflection?.judgePrompt !== undefined) {
+    const judgePromptConfig = effectiveReflection.judgePrompt;
+    const judgePromptProto = judgePromptConfig !== null && typeof judgePromptConfig === "object"
+      ? Object.getPrototypeOf(judgePromptConfig)
+      : undefined;
+    if (judgePromptConfig === null || typeof judgePromptConfig !== "object" || Array.isArray(judgePromptConfig)
+      || (judgePromptProto !== Object.prototype && judgePromptProto !== null)) {
+      throw new TypeError("reflection.judgePrompt must be a plain object");
+    }
+    const judgePromptKeys = ["system", "intro", "instruction", "direction", "appendix"];
+    for (const key of Object.keys(judgePromptConfig)) {
+      if (!judgePromptKeys.includes(key)) {
+        throw new TypeError(`reflection.judgePrompt.${key} is not accepted (accepted: ${judgePromptKeys.join(", ")})`);
+      }
+      const value = judgePromptConfig[key];
+      if (typeof value !== "string" || value.trim() === "") {
+        throw new TypeError(`reflection.judgePrompt.${key} must be a non-empty string`);
+      }
+    }
+  }
   const judgeDoneAdvisoryEnabled = effectiveReflection?.judgeDoneAdvisory === true;
   // `judgeInterceptCount` / `interceptJudgeDecision` 已迁入 `runLoopState`（issue #177 刀5 F-2）：
   // 前者初值是常量 `0`、后者无初值（`undefined`），两格都已在状态对象字面量里建行（`:831`/`:832`）；本处原本两行

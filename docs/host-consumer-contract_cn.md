@@ -1296,7 +1296,7 @@ governor 自己的停机动作 `completion`（`src/reflection/governor.js`，`en
 
 | 成员 | 引擎会调用它吗 | 目的地 |
 | --- | --- | --- |
-| `enabled` / `roundJudge` / `judgeFailureLimit` / `judgeIntercept` / `judgeIntervalRound` / `judgeInterceptTimeoutMs` / `judgeDoneAdvisory` / `judgeOutputLanguage` / `wrapupNormalize` / `extensionStep` / `maxExtensions` / `maxRoundsCap` | **不会**——按布尔 / 数字 / 枚举 / 字符串**校值并读取** | `config.run.reflection.<member>`（数据半边；展开相把整个对象写回 `effectiveOptions.reflection`，引擎读侧一行未动） |
+| `enabled` / `roundJudge` / `judgeFailureLimit` / `judgeIntercept` / `judgeIntervalRound` / `judgeInterceptTimeoutMs` / `judgeDoneAdvisory` / `judgeOutputLanguage` / `judgePrompt` / `wrapupNormalize` / `extensionStep` / `maxExtensions` / `maxRoundsCap` | **不会**——按布尔 / 数字 / 枚举 / 字符串**校值并读取** | `config.run.reflection.<member>`（数据半边；展开相把整个对象写回 `effectiveOptions.reflection`，引擎读侧一行未动） |
 | `onReflection` | **会**——每次扩轮决策都投递（`effectiveReflection.onReflection`，解析为 `capabilityHooks.onReflection ?? effectiveReflection.onReflection`） | `capabilities.hooks.onReflection`（已登记的嵌套槽位 `["reflection", "onReflection"]`） |
 | `judge.provider` | **会**——judge-only 评估器被调用；它还喂 wrapup 的 LLM 归一化与上报的 `judgeModel` | `capabilities.ports.judgeProvider`（已登记的嵌套槽位 `["reflection", "judge", "provider"]`） |
 
@@ -1306,6 +1306,14 @@ governor 自己的停机动作 `completion`（`src/reflection/governor.js`，`en
 （`src/reflection/wrapup.js`）——一个模块导入，不是宿主提供的值。所以它是数据，家是
 `config.run.reflection.wrapupNormalize`；它**不是**顶层 `wrapup` 开关（那是另一个旋钮，
 `config.input.wrapup`），也不是能力。
+
+`judgePrompt`（issue #1124）是一个被 judge **读取**、不被调用的对象成员：它带 5 个可选字符串键——
+`system`、`intro`、`instruction`、`direction`、`appendix`——每个都逐字用作 judge 提示词的一句语义提示词（`appendix` 之后引擎固定补一个换行作段分隔），缺省时
+提示词与默认**逐字相同**。引擎自己拥有的段落（任务目标、轮数、预算、交付物机器事实与硬规则、语言规则、
+`nearLimit` 扩轮段、JSON schema）不可覆盖。校验在启动期 fail-loud：非普通对象抛
+`TypeError: reflection.judgePrompt must be a plain object`，未知键抛
+`TypeError: reflection.judgePrompt.<key> is not accepted (accepted: system, intro, instruction, direction, appendix)`，
+非字符串或空白键抛 `TypeError: reflection.judgePrompt.<key> must be a non-empty string`。
 
 `reflection` 的版本口径（issue #530）：
 

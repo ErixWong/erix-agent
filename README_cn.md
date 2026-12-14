@@ -492,6 +492,7 @@ judgeIntervalRound
 judgeInterceptTimeoutMs
 judgeDoneAdvisory
 judgeOutputLanguage
+judgePrompt
 judgeFailureLimit
 extensionStep
 maxExtensions
@@ -520,6 +521,7 @@ onReflection
   `TypeError: reflection.judgeDoneAdvisory must be a boolean`。尚未 flush 的 advisory 若在 flush 前
   发生 resume 可能丢失（advisory 实现见 `src/reflection/`；已知毛刺）。
 - `judgeOutputLanguage` 默认为 `task`：judge 的自由文本字段（`reason` / `evidence` / `directionReason` / `extendReason` / `plan`）使用与「任务目标」相同的语言书写；其他非空字符串按字面作为语言要求。
+- `judgePrompt`（issue #1124）是可选对象，含 5 个可选键——`system`、`intro`、`instruction`、`direction`、`appendix`——每个都是非空字符串、**逐字**用作 judge 提示词的一句语义提示词（`appendix` 之后引擎固定补一个换行作段分隔）。不传时 judge 提示词与今天**逐字相同**。只有这 5 句可覆盖；引擎自己拥有的段落（任务目标、轮数、预算、交付物机器事实与硬规则、语言规则、`nearLimit` 扩轮段、JSON schema）不可覆盖。未知键或非法值在启动期抛 `TypeError`（`reflection.judgePrompt must be a plain object`、`reflection.judgePrompt.<key> is not accepted …`、`reflection.judgePrompt.<key> must be a non-empty string`）。
 - 当进入 `nearLimit`（`budgetRounds >= floor(effectiveMaxRounds * 0.8)`）时，
   end-turn judge 和下一次工具拦截审计都会收到当前预算与扩轮次数。Judge 还必须返回
   `extend`、`extendReason` 和 `plan`；允许 `extend: true` 会增加有效预算，

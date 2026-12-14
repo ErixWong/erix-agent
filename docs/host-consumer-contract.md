@@ -1610,7 +1610,7 @@ two stations**, and each member goes where the criterion puts it:
 
 | member | called by the engine? | destination |
 | --- | --- | --- |
-| `enabled`, `roundJudge`, `judgeFailureLimit`, `judgeIntercept`, `judgeIntervalRound`, `judgeInterceptTimeoutMs`, `judgeDoneAdvisory`, `judgeOutputLanguage`, `wrapupNormalize`, `extensionStep`, `maxExtensions`, `maxRoundsCap` | **no** — tested / read as numbers, booleans, enums and strings | `config.run.reflection.<member>` (data half; the expansion phase writes the object back onto `effectiveOptions.reflection`, so no engine read side moved) |
+| `enabled`, `roundJudge`, `judgeFailureLimit`, `judgeIntercept`, `judgeIntervalRound`, `judgeInterceptTimeoutMs`, `judgeDoneAdvisory`, `judgeOutputLanguage`, `judgePrompt`, `wrapupNormalize`, `extensionStep`, `maxExtensions`, `maxRoundsCap` | **no** — tested / read as numbers, booleans, enums and strings | `config.run.reflection.<member>` (data half; the expansion phase writes the object back onto `effectiveOptions.reflection`, so no engine read side moved) |
 | `onReflection` | **yes** — invoked on every extension decision (`effectiveReflection.onReflection`, resolved as `capabilityHooks.onReflection ?? effectiveReflection.onReflection`) | `capabilities.hooks.onReflection` (registered nested slot `["reflection", "onReflection"]`) |
 | `judge.provider` | **yes** — the judge-only evaluator is called; it also feeds the wrap-up LLM normalizer and the reported `judgeModel` | `capabilities.ports.judgeProvider` (registered nested slot `["reflection", "judge", "provider"]`) |
 
@@ -1621,6 +1621,17 @@ normalizer. The engine never calls it, and the *normalizer itself* is `normalize
 (`src/reflection/wrapup.js`) — a module import, not a host-provided value. So it is data, and its home
 is `config.run.reflection.wrapupNormalize`. It is **not** the top-level `wrapup` switch (a different
 knob, `config.input.wrapup`), and it is not a capability.
+
+`judgePrompt` (issue #1124) is a plain-object member the judge *reads* rather than calls: it carries five
+optional string keys — `system`, `intro`, `instruction`, `direction`, `appendix` — each used verbatim as a
+semantic sentence of the judge prompt (`appendix` is followed by one separator newline), and when absent the
+prompt is byte-for-byte identical to the default.
+The engine-owned segments (task goal, round count, budget, deliverable machine-facts and hard rules, the
+language rule, the `nearLimit` extension block, the JSON schema) are not overridable. Validation is fail-loud
+at run start: a non-plain-object value throws `TypeError: reflection.judgePrompt must be a plain object`, an
+unknown key throws `TypeError: reflection.judgePrompt.<key> is not accepted (accepted: system, intro,
+instruction, direction, appendix)`, and a non-string or blank key throws
+`TypeError: reflection.judgePrompt.<key> must be a non-empty string`.
 
 Version policy for `reflection` (issue #530):
 
