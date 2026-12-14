@@ -20,6 +20,28 @@
   非普通对象抛 `TypeError: reflection.judgePrompt must be a plain object`，未知键抛
   `TypeError: reflection.judgePrompt.<key> is not accepted (accepted: system, intro, instruction, direction, appendix)`，
   非字符串或空白键抛 `TypeError: reflection.judgePrompt.<key> must be a non-empty string`。
+- **`config.folding.context.summarizerPrompt` (issue #1126).** An optional object with two optional keys —
+  `system` and `promptGuide` — each a non-empty string used **verbatim** as a sentence of the fold summarizer's
+  prompt: `system` replaces the summarizer request's `system` (default `DEFAULT_SUMMARY_SYSTEM` in
+  `src/compact/provider-summarizer.js`) and `promptGuide` replaces the guide that opens the summarizer request's
+  user text (default `createSummarizerPromptGuide(recoveryHint)` in `src/compact/fold-llm.js`, threaded into
+  `callSummarizerWithBound` as a new `promptGuideOverride` option through the same `optionValue` path as
+  `chunkedFold`). When both keys are omitted the summarizer request is byte-for-byte identical to today's.
+  Validation is fail-loud on both entry routes with identical wording: `TypeError: config.folding.context.summarizerPrompt
+  must be a plain object` (non plain object), `TypeError: config.folding.context.summarizerPrompt.<key> is not
+  accepted (accepted: system, promptGuide)` (unknown key), and `TypeError: config.folding.context.summarizerPrompt.<key>
+  must be a non-empty string` (non-string or blank). The key is listed in `CONTEXT_OPTION_NAMES` so a correct
+  value passes the unknown-sub-key gate (#493).
+- **新增 `config.folding.context.summarizerPrompt`（issue #1126）。** 可选对象，含 2 个可选键 `system` /
+  `promptGuide`，每个都是**逐字使用**的非空字符串：`system` 覆盖摘要请求的 `system`（缺省
+  `src/compact/provider-summarizer.js` 的 `DEFAULT_SUMMARY_SYSTEM`），`promptGuide` 覆盖摘要请求 user 正文开头那段
+  guide（缺省 `src/compact/fold-llm.js` 的 `createSummarizerPromptGuide(recoveryHint)`；新选项
+  `promptGuideOverride` 走与 `chunkedFold` 同一条 `optionValue` 取值路递到 `callSummarizerWithBound`）。两个键都不给
+  时摘要请求与今天**逐字相同**。校验两条路线同一句话、fail-loud：非纯对象抛 `TypeError:
+  config.folding.context.summarizerPrompt must be a plain object`，未知键抛 `TypeError:
+  config.folding.context.summarizerPrompt.<key> is not accepted (accepted: system, promptGuide)`，非字符串或空白串抛
+  `TypeError: config.folding.context.summarizerPrompt.<key> must be a non-empty string`。该键已收进
+  `CONTEXT_OPTION_NAMES`，给对了值不会被判「未知 context 子键」（#493）。
 
 ## [0.38.1] - 2026-12-14
 

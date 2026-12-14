@@ -6402,6 +6402,22 @@ a `TypeError` that names the key, from `validateContextFoldAtRatio` (`src/assemb
 also listed in `CONTEXT_OPTION_NAMES` (`src/assembly-validators.js`), because a whitelisted-but-unvalidated (or
 validated-but-unwhitelisted) sub-key is exactly the `#493` failure shape.
 
+**`config.folding.context.summarizerPrompt` (issue #1126)** — the fold summarizer's prompt sentences. An object
+with **two optional keys**, each a **non-empty string used verbatim**: `system` replaces the summarizer request's
+`system` (default `"你是对话历史压缩器。只输出摘要正文，不要调用工具，不要寒暄。"`, `DEFAULT_SUMMARY_SYSTEM` in
+`src/compact/provider-summarizer.js`) and `promptGuide` replaces the guide that opens the summarizer request's
+user text (default `createSummarizerPromptGuide(recoveryHint)`, `src/compact/fold-llm.js`; the chunked
+rolling-rewrite path appends its rewrite section *after* this guide, so an override holds there too). When
+**both keys are omitted** the summarizer request is byte-for-byte identical to today's — this leaf is pure
+addition. Validation follows the same `#493` / `#469` discipline (**only omission restores the default**) and
+throws `TypeError` with the same wording on both entry routes: `config.folding.context.summarizerPrompt must be
+a plain object` (non plain object — `"x"`, `[]`, `null`), `config.folding.context.summarizerPrompt.<key> is not
+accepted (accepted: system, promptGuide)` (unknown key), `config.folding.context.summarizerPrompt.<key> must be
+a non-empty string` (non-string or blank). The leaf is listed in `CONTEXT_OPTION_NAMES` so a correct value
+passes the unknown-sub-key gate; the value check lives in `validateFoldSummarizerCaps`
+(`src/assembly-validators.js`), and it is deliberately **not** in `FOLD_SUMMARIZER_CAP_NAMES` — that table is
+the positive-integer cap family cross-checked by `contextOptionNameSelfCheck()`.
+
 ## Recall sub-call knobs — `recallTimeoutMs` / `recallContextWindowTokens` (fix-261201-02)
 
 Both knobs live under `config.folding.context` and configure the **recall sub-call** (`recall_ask`’s provider call),

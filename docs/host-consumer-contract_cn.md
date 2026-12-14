@@ -5011,6 +5011,19 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 `CONTEXT_OPTION_NAMES` (`src/assembly-validators.js`) 里：进白名单却不校验（或校验了却没进白名单）正是 #493
 的故障形状。
 
+**`config.folding.context.summarizerPrompt`（issue #1126）**——折叠摘要器的提示词句。对象，含**两个可选键**，
+每个都是**逐字使用**的**非空字符串**：`system` 覆盖摘要请求的 `system`（缺省
+`"你是对话历史压缩器。只输出摘要正文，不要调用工具，不要寒暄。"`，即 `src/compact/provider-summarizer.js` 的
+`DEFAULT_SUMMARY_SYSTEM`），`promptGuide` 覆盖摘要请求 user 正文开头那段 guide（缺省
+`createSummarizerPromptGuide(recoveryHint)`，`src/compact/fold-llm.js`；分块滚动改写只在这段 guide **之后**接改写段，
+所以覆盖在分块路径同样生效）。**两个键都不给时**摘要请求与今天**逐字相同**——这一叶是纯加法。校值走同一条
+`#493` / `#469` 口径（**只有省略才恢复默认**），两条路线抛同一句 `TypeError`：非纯对象（`"x"`、`[]`、`null`）抛
+`config.folding.context.summarizerPrompt must be a plain object`，未知键抛
+`config.folding.context.summarizerPrompt.<key> is not accepted (accepted: system, promptGuide)`，非字符串或空白串抛
+`config.folding.context.summarizerPrompt.<key> must be a non-empty string`。该叶收在 `CONTEXT_OPTION_NAMES` 里，
+给对了值能过未知子键闸口；校值在 `validateFoldSummarizerCaps`（`src/assembly-validators.js`），且**刻意不**进
+`FOLD_SUMMARIZER_CAP_NAMES`——那张表是正整数上限族，由 `contextOptionNameSelfCheck()` 交叉核对。
+
 ## 回忆子调用旋钮——`recallTimeoutMs` / `recallContextWindowTokens`（fix-261201-02）
 
 两个旋钮都住在 `config.folding.context` 下，配置的是**回忆子调用**（`recall_ask` 的 provider 调用），

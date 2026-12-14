@@ -791,6 +791,17 @@ decide whether to consume the result.
   precedence
   in this order: explicit `task`, `context.task`, then the last user message
   in the entry transcript.
+- `context.summarizerPrompt` (issue #1126) overrides the fold summarizer's prompt sentences: an object with
+  two optional keys — `system` replaces the summarizer request's `system` (default
+  `"你是对话历史压缩器。只输出摘要正文，不要调用工具，不要寒暄。"`) and `promptGuide` replaces the guide that
+  opens the summarizer request's user text (default `createSummarizerPromptGuide(recoveryHint)` in
+  `src/compact/fold-llm.js`, which is where the built-in `fold-llm` builds it). Both values are non-empty
+  strings used **verbatim**, and when **both keys are omitted** the summarizer request is byte-for-byte
+  identical to today's. Invalid values throw `TypeError` on both entry routes with the same wording:
+  `config.folding.context.summarizerPrompt must be a plain object` (non plain object such as `"x"` or `[]`),
+  `config.folding.context.summarizerPrompt.<key> is not accepted (accepted: system, promptGuide)`
+  (unknown key), `config.folding.context.summarizerPrompt.<key> must be a non-empty string`
+  (non-string or blank value).
 - Compaction supports `summaryRole`, `recoveryHint`,
   `stripHistoricalImages`, `onBeforeFold`, `onAfterFold`, and `stubFor`.
   `protectedMessage` (and `compactionStats[].protectedDowngraded`) was
