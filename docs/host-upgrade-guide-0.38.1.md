@@ -1,14 +1,14 @@
-<!-- doc-version: 0.39.0 -->
-# Host upgrade guide: 0.39.0
-> Chinese version: [host-upgrade-guide-0.39.0_cn.md](host-upgrade-guide-0.39.0_cn.md).
+<!-- doc-version: 0.38.1 -->
+# Host upgrade guide: 0.38.1
+> Chinese version: [host-upgrade-guide-0.38.1_cn.md](host-upgrade-guide-0.38.1_cn.md).
 
-> Scope: the 0.39.0 version cut. **Nothing is removed, renamed or re-defaulted in the API.** One thing
+> Scope: the 0.38.1 version cut. **Nothing is removed, renamed or re-defaulted in the API.** One thing
 > changes in behaviour: the judge now writes its free-text fields in the language of the task goal
 > instead of always Chinese, and that language is configurable through one new config leaf.
 
 ## 1. Read this first
 
-| If you … | then in 0.39.0 |
+| If you … | then in 0.38.1 |
 |---|---|
 | run tasks that are not in Chinese | the judge's `reason` / `evidence` / `directionReason` / `extendReason` / `plan` come back in the task's language (§2.1) — no config needed |
 | want a fixed language regardless of the task | set `config.run.reflection.judgeOutputLanguage` to a non-empty string such as `"en"` (§2.2) |

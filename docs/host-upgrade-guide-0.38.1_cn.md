@@ -1,13 +1,13 @@
-<!-- doc-version: 0.39.0 -->
-# 宿主升级指南：0.39.0
-> English version: [host-upgrade-guide-0.39.0.md](host-upgrade-guide-0.39.0.md).
+<!-- doc-version: 0.38.1 -->
+# 宿主升级指南：0.38.1
+> English version: [host-upgrade-guide-0.38.1.md](host-upgrade-guide-0.38.1.md).
 
-> 范围：0.39.0 这次切版。**API 上没有删除、改名或改默认值。** 有一处行为变更：judge 的自由文本字段改为
+> 范围：0.38.1 这次切版。**API 上没有删除、改名或改默认值。** 有一处行为变更：judge 的自由文本字段改为
 > 按任务目标的语言书写，不再一律中文；而这个语言可以用一个新配置叶子指定。
 
 ## 1. 先看这张表
 
-| 如果你…… | 那么在 0.39.0 |
+| 如果你…… | 那么在 0.38.1 |
 |---|---|
 | 跑的不是中文任务 | judge 的 `reason` / `evidence` / `directionReason` / `extendReason` / `plan` 会按任务的语言回来（§2.1），不用配置 |
 | 想固定一种语言、不跟随任务 | 把 `config.run.reflection.judgeOutputLanguage` 设成非空字符串（如 `"en"`）（§2.2） |

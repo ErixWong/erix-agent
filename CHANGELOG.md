@@ -3,7 +3,7 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
-## [0.39.0] - 2026-12-14
+## [0.38.1] - 2026-12-14
 
 ### Added
 - **`config.run.reflection.judgeOutputLanguage` (issue #1119).** A non-empty string that sets the language of
