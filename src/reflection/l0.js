@@ -21,10 +21,18 @@ function hashError(text) {
 }
 
 function errorEvidenceText(content) {
-  return resultText(content).replace(
-    /\n\[预算\] 本轮后仅剩 \d+ 轮；请立即给出结论，或明确声明不可恢复$/u,
-    "",
-  );
+  // issue #1127：预算提示现在按任务语言有中/英两套字面（`src/loop/control-text.js` 的 `budgetHint`）。
+  // 两份都要剥掉：它只随剩余轮数变、不含错误事实，不剥的话同一错误每轮哈希不同 ⇒ `errorRepeat`
+  // 恒为 1，governor 的「同一错误重复出现」nudge 就再也不触发。
+  return resultText(content)
+    .replace(
+      /\n\[预算\] 本轮后仅剩 \d+ 轮；请立即给出结论，或明确声明不可恢复$/u,
+      "",
+    )
+    .replace(
+      /\n\[BUDGET\] Only \d+ round\(s\) left after this one; give your conclusion now, or state explicitly that the task is unrecoverable$/u,
+      "",
+    );
 }
 
 /**

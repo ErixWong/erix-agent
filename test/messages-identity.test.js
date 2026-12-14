@@ -353,7 +353,7 @@ test("D2 只读语境里改数组内容必须仍然生效（强制收尾经 gett
     // 强制收尾的指令与终稿都是经 `terminationContext.messages`（只有 getter）原地 push 进来的。
     const forcedInstruction = result.messages.filter((message) => (
       message.role === "user"
-      && String(message.content?.[0]?.text ?? "").includes("强制收尾")
+      && String(message.content?.[0]?.text ?? "").includes("[FORCED WRAP-UP]")
     ));
     assert.equal(forcedInstruction.length, 1, "只读访问器上的 push 没落到宿主可见数组里＝视图被拷贝或冻结了");
     assert.equal(result.messages.at(-1).role, "assistant");

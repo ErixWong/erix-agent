@@ -337,3 +337,25 @@ test("H1 缺省（不传旋钮）+ 中文简报 ⇒ 注入文本与今天逐字�
     "缺省 + 中文简报必须逐字不变（本单的验收判据）",
   );
 });
+
+// 主 agent 复审补丁（issue #1127）：`l0.js` 的 `errorEvidenceText` 原来只剥中文预算提示，
+// 英文提示一上（"auto" + 英文 brief）同一错误的哈希就每轮不同 ⇒ `errorRepeat` 恒为 1、
+// governor 的「同一错误重复出现」nudge 静默不触发。两条语言都要剥。
+test("#1127 英文预算提示也要从错误证据里剥掉（errorRepeat 仍能累加）", async () => {
+  const { extractL0Facts } = await import("../src/reflection/l0.js");
+  const { controlText } = await import("../src/loop/control-text.js");
+  const state = { seenErrors: new Map() };
+  const mk = (remaining) => [{
+    role: "user",
+    content: [{
+      type: "tool_result",
+      tool_use_id: "t1",
+      is_error: true,
+      content: `same failure\n${controlText("en").budgetHint(remaining)}`,
+    }],
+  }];
+  extractL0Facts(mk(2), state);
+  extractL0Facts(mk(1), state);
+  const third = extractL0Facts(mk(0), state);
+  assert.equal(third.errorRepeat, 3, "同一错误跨轮必须累加到 3（英文预算提示被剥掉）");
+});

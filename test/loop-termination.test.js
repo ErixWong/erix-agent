@@ -60,8 +60,8 @@ test("adds the low-budget hint only when two rounds or fewer remain", async () =
     completion: false,
     stallDetection: false,
   });
-  assert.doesNotMatch(JSON.stringify(provider.requests[0].messages), /预算/u);
-  assert.match(JSON.stringify(provider.requests[2].messages), /本轮后仅剩 2 轮/u);
+  assert.doesNotMatch(JSON.stringify(provider.requests[0].messages), /预算|\[BUDGET\]/u);
+  assert.match(JSON.stringify(provider.requests[2].messages), /Only 2 round\(s\) left after this one/u);
 });
 
 test("returns max_rounds_cap when the effective round limit is reached", async () => {
