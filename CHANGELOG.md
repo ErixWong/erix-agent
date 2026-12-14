@@ -3,6 +3,33 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-14
+
+### Added
+- **`config.run.reflection.judgeOutputLanguage` (issue #1119).** A non-empty string that sets the language of
+  the judge's free-text fields (`reason` / `evidence` / `directionReason` / `extendReason` / `plan`). The
+  default `"task"` follows the language of the task goal; any other value (`"en"`, `"English"`, …) is used
+  verbatim as the required language. A non-string or blank value throws
+  `TypeError: reflection.judgeOutputLanguage must be a non-empty string` at run start, the same shape as
+  `judgeDoneAdvisory`. `buildJudgePrompt` takes it as the 9th argument `options.outputLanguage` (the 8
+  earlier parameters are unchanged).
+- **新增 `config.run.reflection.judgeOutputLanguage`（issue #1119）。** 非空字符串，指定 judge 自由文本字段
+  （`reason` / `evidence` / `directionReason` / `extendReason` / `plan`）的书写语言。缺省 `"task"` 跟随
+  「任务目标」的语言；其他值（`"en"`、`"English"` …）按字面作为语言要求。非字符串或空白串在启动期抛
+  `TypeError: reflection.judgeOutputLanguage must be a non-empty string`，与 `judgeDoneAdvisory` 同形态。
+  `buildJudgePrompt` 以第 9 个参数 `options.outputLanguage` 接收（前 8 个参数不变）。
+
+### Changed
+- **The judge writes its free-text fields in the task's language instead of always Chinese (issue #1119).**
+  The prompt had no language instruction and was itself Chinese, so an English/Japanese task got Chinese
+  `reason` / `evidence` / `directionReason` / `extendReason` / `plan`. A rule line is now always present in
+  the prompt, and the judge request's `system` points at it. The engine-injected texts (`directionHintText`,
+  `judgeDoneAdvisoryText`, `WRAPUP_INSTRUCTION`) are still Chinese.
+- **judge 的自由文本字段改为跟随任务语言书写，不再一律中文（issue #1119）。** 提示词本身全中文且没有语言
+  指令，于是英文/日文任务拿到的是中文的 `reason` / `evidence` / `directionReason` / `extendReason` /
+  `plan`。现在提示词里固定带一条语言规则句，judge 请求的 `system` 也指向它。引擎自己注入的文案
+  （`directionHintText` / `judgeDoneAdvisoryText` / `WRAPUP_INSTRUCTION`）仍是中文。
+
 ## [0.38.0] - 2026-12-14
 
 ### Breaking
