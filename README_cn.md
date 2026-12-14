@@ -711,7 +711,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
   `docs/host-consumer-contract_cn.md`）、**全部** `docs/host-upgrade-guide*.md`、中英架构
   （`docs/architecture.md` / `docs/architecture_cn.md`）、中英图表（`docs/charts.md` / `docs/charts_cn.md`）、
   中英需求对照（`docs/requirements.md` / `docs/requirements_cn.md`）、`erix_run` 的 README
-  （`examples/pi-extension/README.md`）。这就是锚点面：文件改名、符号搬走、引用解析不到，都是 bug，
+  （`examples/pi-extension/README.md`，以及它拆出来的 `ASYNC.md` / `FINAL-GUARD.md`）。这就是锚点面：文件改名、符号搬走、引用解析不到，都是 bug，
   而且没有任何东西会替你报红。
   其中 `erix_run` 的 README 目前只有中文版。
 - **快照档案——「首部写的那一日为真」。** `docs/v0.0-contracts*.md` / `docs/v0.1-contracts*.md` /

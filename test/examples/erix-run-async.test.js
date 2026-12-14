@@ -663,8 +663,8 @@ test("#659 第3格：`sent` 的上界是「宿主接受了这次调用」—— 
   // README 现在中英两面成对（`README.md` 英文、`README_cn.md` 中文）：每个面按自己的语言断言同一条边界。
   const docFaces = [
     { relative: "examples/pi-extension/erix-run-jobs.js", phrase: /宿主接受了这次(投递)?调用/u, negated: /不是\*{0,2}「已送达」/u },
-    { relative: "examples/pi-extension/README_cn.md", phrase: /宿主接受了这次(投递)?调用/u, negated: /不是\*{0,2}「已送达」/u },
-    { relative: "examples/pi-extension/README.md", phrase: /host accepted this call/iu, negated: /not\*{0,2} "the message really entered the session"/iu },
+    { relative: "examples/pi-extension/ASYNC_cn.md", phrase: /宿主接受了这次(投递)?调用/u, negated: /不是\*{0,2}「已送达」/u },
+    { relative: "examples/pi-extension/ASYNC.md", phrase: /host accepted this call/iu, negated: /not\*{0,2} "the message really entered the session"/iu },
   ];
   for (const { relative, phrase, negated } of docFaces) {
     const text = readFileSync(path.join(repoRoot, relative), "utf8");
@@ -1436,9 +1436,9 @@ test("#276 R2⑤：刻意只给子集的两个视图要钉死，并在 README �
 
   // 而这两个子集不能反过来被当成「异步面本来就是子集」的借口：README 必须写明它们是子集、
   // 而终局视图不是（本单选的是全覆盖，所以 syncOnlyFields 为空）。
-  const readme = readFileSync(path.join(repoRoot, "examples", "pi-extension", "README.md"), "utf8");
-  assert.match(readme, /syncOnlyFields/u, "README 要显式写 syncOnlyFields（哪些字段只在同步面有）");
-  assert.match(readme, /handleOf[^"]{0,400}(?:刻意|deliberate)/iu, "README 要写明 handleOf / list 是刻意子集（中英文任一表述都算）");
+  const readme = readFileSync(path.join(repoRoot, "examples", "pi-extension", "ASYNC.md"), "utf8");
+  assert.match(readme, /syncOnlyFields/u, "ASYNC.md 要显式写 syncOnlyFields（哪些字段只在同步面有）");
+  assert.match(readme, /handleOf[^"]{0,400}(?:刻意|deliberate)/iu, "ASYNC.md 要写明 handleOf / list 是刻意子集（中英文任一表述都算）");
 
   job.release();
   await waitUntil(() => runtime.act({ action: "list" }).active === 0);
