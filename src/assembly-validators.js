@@ -205,6 +205,33 @@ export function validateFoldSummarizerCaps(context) {
       problems.push(`${key} must be a positive integer`);
     }
   }
+  // issue #1126：折叠摘要器提示词覆盖（`system` / `promptGuide` 两个可选非空字符串键，逐字使用）。
+  // 与上面那一族同一口径：**只有省略才退回默认**；非纯对象 / 未知键 / 空串都错（fail-loud），
+  // 但**合法的缺省值（两键都不给）不得报错**。文案与 `orchestrator.js` 直连路线那一段逐字相同
+  // （#496：两条路线必须给同一句话）。
+  const summarizerPrompt = context.summarizerPrompt;
+  if (summarizerPrompt !== undefined) {
+    const summarizerPromptProto = summarizerPrompt !== null && typeof summarizerPrompt === "object"
+      ? Object.getPrototypeOf(summarizerPrompt)
+      : undefined;
+    if (summarizerPrompt === null || typeof summarizerPrompt !== "object"
+      || Array.isArray(summarizerPrompt)
+      || (summarizerPromptProto !== Object.prototype && summarizerPromptProto !== null)) {
+      problems.push("config.folding.context.summarizerPrompt must be a plain object");
+    } else {
+      const summarizerPromptKeys = ["system", "promptGuide"];
+      for (const key of Object.keys(summarizerPrompt)) {
+        if (!summarizerPromptKeys.includes(key)) {
+          problems.push(`config.folding.context.summarizerPrompt.${key} is not accepted (accepted: ${summarizerPromptKeys.join(", ")})`);
+          continue;
+        }
+        const value = summarizerPrompt[key];
+        if (typeof value !== "string" || value.trim() === "") {
+          problems.push(`config.folding.context.summarizerPrompt.${key} must be a non-empty string`);
+        }
+      }
+    }
+  }
   return problems;
 }
 
@@ -380,6 +407,10 @@ export const CONTEXT_OPTION_NAMES = [
   "requestId",
   // issue #469：四个新旋钮（两层语义见 `validateFoldSummarizerCaps`）。
   "summarizerTimeoutMs",
+  // issue #1126：折叠摘要器提示词覆盖（两个可选非空字符串键 `system` / `promptGuide`，逐字使用；
+  // 缺省不传 ⇒ 摘要请求逐字不变）。白名单不收 ⇒ 宿主给对了值会被判「未知 context 子键」（#493 形状）；
+  // 校值在 `validateFoldSummarizerCaps`。
+  "summarizerPrompt",
   "summarizerBudgetMs",
   "maxSummarizerInputBytes",
   "maxPriorSummaryBytes",

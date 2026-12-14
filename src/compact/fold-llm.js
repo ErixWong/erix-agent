@@ -445,6 +445,9 @@ export function createFoldLlmStrategy({
           // 逐字退回今天的丢消息路径，供对拍）。`maxSummaryTokens` 是每轮输出预算的上界。
           maxSummaryTokens: summaryBudget,
           chunkedFold: optionValue(callOptions, options, "chunkedFold", true) !== false,
+          // issue #1126：guide 覆盖（与 `chunkedFold` 同一条「callOptions 优先、构造 options 兜底」的
+          // 取值路）。缺省 `undefined` ⇒ `callSummarizerWithBound` 用默认 guide，逐字等于今天。
+          promptGuideOverride: optionValue(callOptions, options, "promptGuideOverride", undefined),
           chunkCompressionRatio: optionValue(
             callOptions,
             options,
@@ -1068,8 +1071,12 @@ async function callSummarizerWithBound({
   maxSummaryTokens,
   chunkedFold = true,
   chunkCompressionRatio = DEFAULT_CHUNK_COMPRESSION_RATIO,
+  promptGuideOverride,
 }) {
-  const promptGuide = createSummarizerPromptGuide(recoveryHint);
+  // issue #1126：`promptGuideOverride` 来自 `config.folding.context.summarizerPrompt.promptGuide`，
+  // 逐字使用；缺省不传 ⇒ 与今天逐字相同。分块路径（下面的 `callSummarizerChunked`）拿到的就是这份
+  // 已解析的 `promptGuide`，`rollingRewriteGuide` 只往它后面接改写段 ⇒ 覆盖同样生效，分块逻辑不动。
+  const promptGuide = promptGuideOverride ?? createSummarizerPromptGuide(recoveryHint);
   // issue #1035 S1a：超上界 ⇒ **分块滚动改写**（一条不丢）。下面那段 `trimFoldedPayloadToLimits`
   // 是今天的路径（丢消息），只在「未超上界」或 `chunkedFold: false`（对拍开关）时走。
   if (chunkedFold === true

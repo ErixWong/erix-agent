@@ -1935,6 +1935,8 @@ export async function runToolLoop(options) {
     // 不传 = 逐字等于今天（`createProviderSummarizer` 自己的 30 s 默认）；非法值已在装配期
     // 被 `validateFoldSummarizerCaps` 拦下。注意它只管**单发**，整条步骤的死线是另一个
     // 键 `context.summarizerBudgetMs`（两层语义刻意不合并）。
+    // issue #1126：折叠摘要器的 system 句覆盖（缺省用 createProviderSummarizer 自己的 DEFAULT_SUMMARY_SYSTEM）。
+    ...(context?.summarizerPrompt?.system === undefined ? {} : { system: context.summarizerPrompt.system }),
     ...(context?.summarizerTimeoutMs === undefined
       ? {}
       : { summarizerTimeoutMs: context.summarizerTimeoutMs }),
@@ -2093,6 +2095,10 @@ export async function runToolLoop(options) {
           : { maxSummaryTokens: context.maxSummaryTokens }),
         // issue #1035 S1a：分块滚动改写的开关与压缩比。同一个教训（#331「没人读的旋钮」）：
         // 新旋钮必须在这里也有写入点，否则宿主无处声明「退回旧的丢消息路径对拍」。
+        // issue #1126：折叠摘要 guide 覆盖（缺省用 fold-llm 的 createSummarizerPromptGuide(recoveryHint)）。
+        ...(context?.summarizerPrompt?.promptGuide === undefined
+          ? {}
+          : { promptGuideOverride: context.summarizerPrompt.promptGuide }),
         ...(context?.chunkedFold === undefined
           ? {}
           : { chunkedFold: context.chunkedFold }),
@@ -2299,6 +2305,28 @@ export async function runToolLoop(options) {
       const value = judgePromptConfig[key];
       if (typeof value !== "string" || value.trim() === "") {
         throw new TypeError(`reflection.judgePrompt.${key} must be a non-empty string`);
+      }
+    }
+  }
+  // issue #1126：折叠摘要器提示词覆盖（2 个键，非空字符串，逐字使用）。未知键一律拒。
+  if (context?.summarizerPrompt !== undefined) {
+    const summarizerPromptConfig = context.summarizerPrompt;
+    const summarizerPromptProto = summarizerPromptConfig !== null && typeof summarizerPromptConfig === "object"
+      ? Object.getPrototypeOf(summarizerPromptConfig)
+      : undefined;
+    if (summarizerPromptConfig === null || typeof summarizerPromptConfig !== "object"
+      || Array.isArray(summarizerPromptConfig)
+      || (summarizerPromptProto !== Object.prototype && summarizerPromptProto !== null)) {
+      throw new TypeError("config.folding.context.summarizerPrompt must be a plain object");
+    }
+    const summarizerPromptKeys = ["system", "promptGuide"];
+    for (const key of Object.keys(summarizerPromptConfig)) {
+      if (!summarizerPromptKeys.includes(key)) {
+        throw new TypeError(`config.folding.context.summarizerPrompt.${key} is not accepted (accepted: ${summarizerPromptKeys.join(", ")})`);
+      }
+      const value = summarizerPromptConfig[key];
+      if (typeof value !== "string" || value.trim() === "") {
+        throw new TypeError(`config.folding.context.summarizerPrompt.${key} must be a non-empty string`);
       }
     }
   }
