@@ -718,79 +718,16 @@ format, base-point provenance as the only hard gate, the evidence surface (survi
 
 
 ## Testing
+
 ```bash
 node --test test/examples/*.test.js                                   # 离线：core 单测 + 异步面 + details 形状 + pi 装载自证
 ERIX_PI_SMOKE=1 node --test test/examples/erix-run-core.smoke.test.js   # 真机冒烟（一次真调用）
 ```
 
-- **Asynchronous steer: delivery / rejection / ledger (issue #753 C2)**: `test/examples/erix-run-steer.test.js` pins every cell of the two
-  tables "Behaviour" and "Rejection surface" in the previous section: under a real `runToolLoop` the round boundary really is asked, the head
-  entry really enters the inner run's `messages`, several entries go one per round in FIFO order, and once the queue is empty it returns
-  `null`; **without steer ⇒ no hook is installed** (the key is not even present in `options.capabilities.hooks`, and the ledger rows and event
-  sequences of a run that "installed it but always returned `null`" and one that "never installed it" are verbatim identical); both the
-  `disk-only` and `settled` faces are rejected and `steerPending` does not change; `steerPending` and `diagnostics.steer` are the same shape
-  across all four faces `status`/`result`/`status.json`/the synchronous payload; and `bad_params` (missing `runId` / missing `message` / empty
-  string / whitespace only / non-string).
-- Smoke tests are skipped by default (`npm test` must stay offline and repeatable); only `ERIX_PI_SMOKE=1` hits the real relay, using the real
-  config in `~/.erix/config.json`, fixing a small injected bug inside a `mkdtemp` temporary directory, and asserting "`node check.js` prints OK
-  + the payload has the right shape + `model_metadata_missing` never appears"; it also runs one persisted `sessionDir` pass, asserting the paths
-  in `artifacts` really are on disk.
-- `erix-run-pi-load.test.js` skips the whole case when an installed `@earendil-works/pi-coding-agent` cannot be found; pointer variable:
-  `PI_CODING_AGENT_ROOT=<pi-coding-agent install directory>`.
-- `erix-run-async.test.js` (#234) is fully offline: the inner run goes through the injected `runJob` (or a fake lib + fake provider driving a
-  real `runToolLoop`), and `cwd` / `home` / `sessionDir` are all temporary directories — the real `~/.erix` is not touched (afterwards
-  `find ~/.erix -newermt '-25 minutes'` should be empty). The two watchdog cases use `timeoutMs = MIN_TIMEOUT_MS` (1s), so the whole file costs
-  about 2s more than a purely static one.
-- `erix-run-readchain.test.js` (**issue 261013**) is fully offline too (real `src/index.js` + real `bin/tools.js` + a temporary cwd): it pins
-  "the host layer does not truncate tool results" (`readFile`/`exec` results over 4,096 characters are verbatim equal to the tool's own output,
-  with a mid-string sentinel present), "the four `note_*` tools are on the inner tool surface and really executable", and "**when no
-  `sessionDir` is passed, the real `~/.erix` must not gain files**" (the home is only **read** for a before/after comparison), plus "the
-  continuation marker of `readFile` carries a file size in `formatSize` form". Negative-control entries: put the truncation back into
-  `executeTool` → the first two go red on the spot; tear out the registration in `createInnerNotesTools` → the three notes cases go red.
-- `erix-run-details.test.js` (**#237 R2**) is fully offline as well: it runs **every return path** of the shape layer (`erix-run-format.js`) —
-  `JSON.stringify(details)` does not throw, `content[0].text` is non-empty, `details` contains only plain data (judged by an **independently
-  implemented** scanner in `test/examples/plain-data.js`, not by re-reading the production guard), and the key set of every `kind` is pinned.
-  What it can kill: shove the live object `job` back into the return value (the exact form of the original #237 defect) and it goes red.
-  **#276 adds 2 more cases**: after the final view gained nested `diagnostics` / `verification`, the `status`/`result` paths must still be
-  machine-readable (must not trip into the `detailsDropped` degradation), and both the `details` of a failed final state and the **text face**
-  name `termination.errorCode` (the tool description tells the model to "read `termination.errorCode` / `diagnostics` first", and what the
-  model reads is the text).
-- The **#237 R4** four cases inside `erix-run-async.test.js` pin the tmp + rename atomic write of `status.json` (ordering, old content not
-  damaged, no `.tmp-` leftovers, errors reported through `statusWriteError` instead of thrown); the injection seams are
-  `writeStatusFile(input, deps)` and `createAsyncRuntime({deps})`.
-- `erix-run-resume.test.js` (**#207 R2**) is fully offline: real `runToolLoop` + fake provider + temporary directories (`makeTmp`), no network,
-  no touching `~/.erix`. What it can kill: remove `config.run.resume` from the assembly ⇒ the second run becomes a full re-run (the first run's
-  task / tool results are simply not in the context, and `rounds` recounts from 1) and goes red on the spot; change the "coordinates do not
-  hold" branch into "silently start a new run" ⇒ the `provider.requests.length === 0` assertion goes red.
-- Besides the loading self-proof, since #237 `erix-run-pi-load.test.js` also uses the **real `execute()`** to serialise the `details` of eight
-  paths once each: `started` / `status` / `cancel` / `result` / `list` / `unknown-run` / `error` / synchronous failure (the inner library points
-  at a non-existent path → the background run returns `lib_missing` immediately, no network, no model money spent).
+Which test file pins which cell is listed in [docs/testing.md](../../docs/testing.md) §7.
 
-## Checklist still awaiting a real `/reload` test by the main agent
 
-1. **Visibility of `onUpdate`**: `onUpdate` is the documented progress channel (`AgentToolUpdateCallback`, the same usage as in
-   `examples/extensions/shutdown-command.ts`), but what it renders into inside the TUI, and whether it gets lost under RPC, `--mode json` /
-   print, needs one real look after `/reload` (print/json modes have no UI; the expectation is merely invisible, with no effect on the result).
-2. **Whether `structuredContent` is validated a second time**: `outputSchema` declares the final payload shape (`additionalProperties` not
-   tightened). If pi validates `structuredContent` strictly, `termination` carries three extra fields on the abort path — `usage` / `rounds` /
-   `partial` — and they would then have to be written into the schema.
-3. **The aggregation semantics of `usage`**: `AgentToolResult.usage` explicitly "does not count into the main LLM context", and the `cost`
-   field we can only fill with 0 (the relay keeps that accounting). This entry with `cost: 0` shows up in the pi session totals; whether that
-   matches expectations needs field confirmation.
-4. **`ctx.executeTool` reusing pi's built-in read/edit/write/bash**: this implementation **does not take** that road (the task brief requires
-   reusing this repository's `bin/tools.js` assembly functions). `ctx.executeTool` exists both in the local dist types and in
-   `docs/extensions.md`, but there is no example case for it; switching to reuse pi's built-in tools (one fewer set of file/shell
-   implementations) requires first field-testing that API's parameter and result shapes.
-5. **`exposure` / `defaultActive`**: currently the default `direct` plus "activating on registration". If it should not be declared to the model
-   by default (opened on demand via `pi.setActiveTools()`), the visible behaviour of `pi.getAllTools()` after `/reload` has to be confirmed.
-6. **(#234 → #237 already field-tested) Can the asynchronous notification after `agent_settled` really wake the parent session?** ✅ **Field-tested
-   (a real `pi --mode rpc` process)**. A real long-lived process + a real extension + a real model run: the first `agent_end` (settle) at
-   `T+013955ms` (at that moment the inner `status.json` is still `running/rounds=0`) → **at `T+025992ms` a new `agent_start` really starts
-   (12 037ms after settle)** → the second round calls `erix_run(action:"result", runId=…)` itself and retrieves the four-piece final state
-   (`T+027957ms`), while the inner `status.json` moves from `running` to `completed/rounds=4` at `T+030012ms`. The event stream is archived in
-   the same directory at `docs/tasks/active/261010-13-erix-run-async/e2e-wake-events.txt`; the timetable and this issue's review results are in
-   the "real-process rpc e2e" table above.
-   ⚠ **Boundary (stated plainly)**: what was verified is **rpc mode** (the event stream is directly readable); **the interactive TUI display
-   layer was not verified verbatim** — specifically how `customType: "erix-run-notify"` renders on screen (this extension registers no renderer,
-   so the expectation is that it shows as an ordinary message) and how steer queues inside the TUI. The wake itself ("can another round start")
-   is no longer a question mark; if the TUI really does differ in display, `action:"status"` / `action:"result"` remain usable entry points.
+## Still awaiting a real `/reload` test
+
+Five behaviours are not field-verified yet; they are tracked in issue #1134, not here.
+
