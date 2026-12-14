@@ -676,6 +676,7 @@ judgeIntercept
 judgeIntervalRound
 judgeInterceptTimeoutMs
 judgeDoneAdvisory
+judgeOutputLanguage
 judgeFailureLimit
 extensionStep
 maxExtensions
@@ -713,6 +714,7 @@ The defaults used by the loop are:
   `TypeError: reflection.judgeDoneAdvisory must be a boolean` at startup. An
   advisory produced but not yet flushed can be lost if a resume happens before
   the flush (see the advisory implementation in `src/reflection/`).
+- `judgeOutputLanguage` defaults to `task`: the judge's free-text fields (`reason`, `evidence`, `directionReason`, `extendReason`, `plan`) are written in the language of the task goal; any other non-empty string is used verbatim as the required language.
 - At `nearLimit` (`budgetRounds >= floor(effectiveMaxRounds * 0.8)`), both
   end-turn judging and the next interception audit receive the current budget
   and extension count. The judge must additionally return `extend`,

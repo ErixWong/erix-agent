@@ -55,6 +55,7 @@ export async function callRoundJudge(deps, round, currentL0, {
     .filter((text, index, values) => values.indexOf(text) === index)
     .slice(-5);
   const judge = effectiveReflection?.judge;
+  const judgeOutputLanguage = effectiveReflection?.judgeOutputLanguage;
   // #498 S4c: port first, then the legacy nested slot, then the run's main provider. `evaluator`
   // (the old alias of `judge.provider`) is retired — the semantic phase throws on it.
   const evaluator = judgeProviderPort ?? judge?.provider ?? provider;
@@ -62,7 +63,7 @@ export async function callRoundJudge(deps, round, currentL0, {
     governorState.effectiveMaxRounds * 0.8,
   );
   const request = {
-    system: "你是交付评审者，独立判断任务是否完成。只输出 JSON。",
+    system: "你是交付评审者，独立判断任务是否完成。只输出 JSON。自由文本字段的语言见用户消息里的「自由文本字段语言」规则。",
     messages: [{
       role: "user",
       content: [{
@@ -89,6 +90,7 @@ export async function callRoundJudge(deps, round, currentL0, {
           // 口径来自 `roundDeliverableFacts`（与渲染器同一个 `deliverableKindOfBlock`），
           // 本文件不重算、也不造第三套分类。
           roundFacts,
+          { outputLanguage: judgeOutputLanguage },
         ),
       }],
     }],

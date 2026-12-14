@@ -625,6 +625,10 @@ export function renderConversation(messages, { maxTokens = JUDGE_CONVERSATION_TO
  * `roundDeliverable`（`roundDeliverableFacts` 的产物）与 `roundStopReason`。给了它，
  * 提示词里就多一条「本轮交付物分类」与一条绑定规则（正文块 0 个 ⇒ done 必须为 false）；
  * 不给（`undefined`）则提示词与今天**逐字相同**——所以既有调用方与既有断言都不受影响。
+ *
+ * `options`（issue #1119，纯加法、可缺）：第 9 个参数，目前只有一项 `outputLanguage`——
+ * 控制自由文本字段（reason / evidence / directionReason / extendReason / plan）的书写语言；
+ * 缺省或空串回退 `"task"`（跟随「任务目标」的语言），其他非空字符串按字面作为语言要求写进提示词。
  */
 export function buildJudgePrompt(
   taskBrief,
@@ -635,6 +639,7 @@ export function buildJudgePrompt(
   conversationText = "",
   budget = {},
   facts = undefined,
+  options = {},
 ) {
   const entries = Array.isArray(timeline)
     ? timeline
@@ -659,6 +664,14 @@ export function buildJudgePrompt(
   const decisionSchema = nearLimit
     ? '{"done":true|false,"confidence":0-1,"reason":"一句话","evidence":"支撑事实","direction":"on_track|uncertain|off_track","directionReason":"路线判断一句话（可选）","extend":true|false,"extendReason":"扩轮判断依据","plan":"下一步具体动作"}'
     : '{"done":true|false,"confidence":0-1,"reason":"一句话","evidence":"支撑事实","direction":"on_track|uncertain|off_track","directionReason":"路线判断一句话（可选）"}';
+  // 自由文本字段的语言（issue #1119）：默认 "task" = 跟随「任务目标」的语言；其他非空字符串按字面
+  // 作为语言要求写进提示词。空/缺省一律回退 "task"（校验在 orchestrator.js 的选项段，这里不抛）。
+  const outputLanguage = typeof options?.outputLanguage === "string" && options.outputLanguage.trim() !== ""
+    ? options.outputLanguage.trim()
+    : "task";
+  const languageRule = outputLanguage === "task"
+    ? "自由文本字段语言：reason / evidence / directionReason / extendReason / plan 必须使用与「任务目标」相同的语言书写（任务目标是英文就写英文，不要一律用中文）。\n"
+    : `自由文本字段语言：reason / evidence / directionReason / extendReason / plan 必须使用 ${outputLanguage} 书写。\n`;
   // ── issue #473：把「这段文本到底是不是被声明为交付物」作为**判据的输入**──────────────────────
   // 之前评审只看到一段文字，分不出它是交付物还是内部自述（渲染器标了标签，但**规则**没把标签
   // 变成判据）。现在把机器分类直接摆在前面：`text` 块数 / `reasoning` 块数，并给出绑定规则。
@@ -710,7 +723,7 @@ ${conversationText}
   }
 额外判断方向（direction）：看时间线模型是否在合理推进（尝试新方法、接近验证、产物渐进），还是深陷单一实现细节反复调试。direction 只是提示，不影响 done。
 ${deliverableRule}${extensionInstruction}
-只输出 JSON，不要输出其他文字：
+${languageRule}只输出 JSON，不要输出其他文字：
 ${decisionSchema}`;
 }
 

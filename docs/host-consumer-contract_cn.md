@@ -1296,7 +1296,7 @@ governor 自己的停机动作 `completion`（`src/reflection/governor.js`，`en
 
 | 成员 | 引擎会调用它吗 | 目的地 |
 | --- | --- | --- |
-| `enabled` / `roundJudge` / `judgeFailureLimit` / `judgeIntercept` / `judgeIntervalRound` / `judgeInterceptTimeoutMs` / `judgeDoneAdvisory` / `wrapupNormalize` / `extensionStep` / `maxExtensions` / `maxRoundsCap` | **不会**——按布尔 / 数字 / 枚举**校值并读取** | `config.run.reflection.<member>`（数据半边；展开相把整个对象写回 `effectiveOptions.reflection`，引擎读侧一行未动） |
+| `enabled` / `roundJudge` / `judgeFailureLimit` / `judgeIntercept` / `judgeIntervalRound` / `judgeInterceptTimeoutMs` / `judgeDoneAdvisory` / `judgeOutputLanguage` / `wrapupNormalize` / `extensionStep` / `maxExtensions` / `maxRoundsCap` | **不会**——按布尔 / 数字 / 枚举 / 字符串**校值并读取** | `config.run.reflection.<member>`（数据半边；展开相把整个对象写回 `effectiveOptions.reflection`，引擎读侧一行未动） |
 | `onReflection` | **会**——每次扩轮决策都投递（`effectiveReflection.onReflection`，解析为 `capabilityHooks.onReflection ?? effectiveReflection.onReflection`） | `capabilities.hooks.onReflection`（已登记的嵌套槽位 `["reflection", "onReflection"]`） |
 | `judge.provider` | **会**——judge-only 评估器被调用；它还喂 wrapup 的 LLM 归一化与上报的 `judgeModel` | `capabilities.ports.judgeProvider`（已登记的嵌套槽位 `["reflection", "judge", "provider"]`） |
 

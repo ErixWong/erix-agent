@@ -2275,6 +2275,12 @@ export async function runToolLoop(options) {
     && typeof effectiveReflection.judgeDoneAdvisory !== "boolean") {
     throw new TypeError("reflection.judgeDoneAdvisory must be a boolean");
   }
+  // issue #1119：judge 自由文本字段的语言。缺省 "task" = 跟随任务目标语言；非空字符串按字面使用。
+  if (effectiveReflection?.judgeOutputLanguage !== undefined
+    && (typeof effectiveReflection.judgeOutputLanguage !== "string"
+      || effectiveReflection.judgeOutputLanguage.trim() === "")) {
+    throw new TypeError("reflection.judgeOutputLanguage must be a non-empty string");
+  }
   const judgeDoneAdvisoryEnabled = effectiveReflection?.judgeDoneAdvisory === true;
   // `judgeInterceptCount` / `interceptJudgeDecision` 已迁入 `runLoopState`（issue #177 刀5 F-2）：
   // 前者初值是常量 `0`、后者无初值（`undefined`），两格都已在状态对象字面量里建行（`:831`/`:832`）；本处原本两行
