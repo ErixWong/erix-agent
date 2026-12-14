@@ -611,68 +611,10 @@ node --test test/examples/*.test.js                                   # 离线�
 ERIX_PI_SMOKE=1 node --test test/examples/erix-run-core.smoke.test.js   # 真机冒烟（一次真调用）
 ```
 
-- **异步 steer 的投/拒/账（issue #753 C2）**：`test/examples/erix-run-steer.test.js` 钉住上节「行为」与
-  「拒绝面」两张表的每一格：真 `runToolLoop` 下轮边界真的被问、队首那条真的进内层 run 的 `messages`、
-  多条按 FIFO 每轮一条、队列空后回 `null`；**没 steer ⇒ 不装钩子**（`options.capabilities.hooks` 里连那个键
-  都没有，且「装了但始终回 `null`」与「从不装」两个 run 的账本行与事件序列逐字全等）；`disk-only` 与
-  `settled` 两面被拒且 `steerPending` 不变；`steerPending` 与 `diagnostics.steer` 在 `status`/`result`/
-  `status.json`/同步载荷四面同形；`bad_params`（缺 `runId` / 缺 `message` / 空串 / 只含空白 / 非字符串）。
-- 冒烟默认跳过（`npm test` 必须离线可重复）；`ERIX_PI_SMOKE=1` 才打真 relay，用 `~/.erix/config.json`
-  真配置、在 `mkdtemp` 的临时目录里修一个注入的小 bug，断言「`node check.js` 打印 OK + 载荷形状正确 +
-  `model_metadata_missing` 不出现」；它同时跑一次 `sessionDir` 落盘，断言 `artifacts` 里的路径真在盘上。
-- `erix-run-pi-load.test.js` 在找不到已安装的 `@earendil-works/pi-coding-agent` 时整条跳过；
-  指路变量：`PI_CODING_AGENT_ROOT=<pi-coding-agent 安装目录>`。
-- `erix-run-async.test.js`（#234）全离线：内层 run 走注入的 `runJob`（或假 lib + 假 provider 的真
-  `runToolLoop`），`cwd` / `home` / `sessionDir` 一律临时目录 —— 不碰真实 `~/.erix`（跑完
-  `find ~/.erix -newermt '-25 minutes'` 应为空）。看门狗那两条用 `timeoutMs = MIN_TIMEOUT_MS`（1s），
-  所是整个文件比纯静态用例多花约 2s。
-- `erix-run-readchain.test.js`（**issue 261013**）也全离线（真 `src/index.js` + 真 `bin/tools.js` + 临时 cwd）：
-  钉住「宿主层不截工具结果」（>4,096 字符的 `readFile`/`exec` 结果逐字等于工具原样输出、中段哨兵在场）、
-  「`note_*` 四件在内层工具面里且真可执行」、以及「**不传 `sessionDir` 时真实 `~/.erix` 不得多出文件**」
-  （只**读** home 做前后对比）与「`readFile` 的续读 marker 带 `formatSize` 形态的文件大小」。
-  反向证入口：把截断加回 `executeTool` → 前两条当场红；把 `createInnerNotesTools` 的注册拆掉 → notes 那三条红。
-- `erix-run-details.test.js`（**#237 R2**）也全离线：把形状层（`erix-run-format.js`）的**每一条返回路径**
-  跑一遍——`JSON.stringify(details)` 不抛、`content[0].text` 非空、`details` 只含 plain 数据（拿
-  `test/examples/plain-data.js` 里**独立实现**的扫描器判，不回读生产码的守卫）、每个 `kind` 的键集合钉死。
-  它能杀什么：把活对象 `job` 塞回返回值（即 #237 的原始缺陷形式）它就红。
-  **#276 另补 2 条**：终局视图加了嵌套的 `diagnostics` / `verification` 之后 `status`/`result` 两条路径仍须
-  机读（不触发 `detailsDropped` 退化），且失败终局的 `details` 与**文本面**都点名 `termination.errorCode`
-  （工具描述让模型「先读 `termination.errorCode` / `diagnostics`」，而模型读的是文本）。
-- `erix-run-async.test.js` 里的 **#237 R4** 四条钉 `status.json` 的 tmp + rename 原子写（顺序、
-  旧内容不被破坏、不留 `.tmp-` 残留、错误进 `statusWriteError` 而不抛）；注入缝是
-  `writeStatusFile(input, deps)` 与 `createAsyncRuntime({deps})`。
-- `erix-run-resume.test.js`（**#207 R2**）全离线：真 `runToolLoop` + 假 provider + 临时目录（`makeTmp`），
-  不触网、不碰 `~/.erix`。它能杀什么：把 `config.run.resume` 从装配里摘掉 ⇒ 第二次 run 变成整单重跑
-  （上下文里就没有第一次的 task / 工具结果，`rounds` 也从 1 重数）当场红；把坐标不成立的分支改成
-  「静默起新 run」⇒ `provider.requests.length === 0` 那条断言红。
-- `erix-run-pi-load.test.js` 除了装载自证，#237 之后还拿**真 `execute()`** 把 `started` / `status` /
-  `cancel` / `result` / `list` / `unknown-run` / `error` / 同步失败八条路径的 `details` 各序列化一次
-  （内层库指到不存在的路径 → 后台 run 秒回 `lib_missing`，不触网、不花模型钱）。
+每个用例文件钉住哪一格，逐条列在 [docs/testing_cn.md](../../docs/testing_cn.md) §7。
 
-## 待主 agent `/reload` 实测的清单
 
-1. **`onUpdate` 的可见性**：`onUpdate` 是文档化的进度通道（`AgentToolUpdateCallback`，
-   `examples/extensions/shutdown-command.ts` 同一用法），但 TUI 里渲染成什么样 / RPC 与 `--mode json`
-   / print 下会不会丢，需要真机 `/reload` 后看一次（print/json 模式无 UI，预期只是不可见、不影响结果）。
-2. **`structuredContent` 是否被二次校验**：`outputSchema` 声明了终局载荷形状（`additionalProperties`
-   未收紧）。若 pi 对 `structuredContent` 做严格校验，`termination` 在 abort 路径上会多带
-   `usage` / `rounds` / `partial` 三个字段，届时需要把它们写进 schema。
-3. **`usage` 归集口径**：`AgentToolResult.usage` 明确「不计入主 LLM 上下文」，且 `cost` 字段我们
-   只能填 0（relay 侧记账）。pi 会话总额统计里会出现 `cost: 0` 的这条，是否符合预期需实测确认。
-4. **`ctx.executeTool` 复用 pi 内置 read/edit/write/bash**：本实现**没走**这条路（任务书要求复用本仓
-   `bin/tools.js` 的装配函数）。`ctx.executeTool` 在本机 dist 类型与 `docs/extensions.md` 里都存在，
-   但示例里没有用例；若要改成复用 pi 内置工具（少一套文件/shell 实现），需要先实测该 API 的
-   参数与结果形状。
-5. **`exposure` / `defaultActive`**：当前是缺省 `direct` + 注册即激活。若希望它默认不声明给模型
-   （按需 `pi.setActiveTools()` 再开），要确认 `/reload` 后 `pi.getAllTools()` 的可见行为。
-6. **（#234 → #237 已实测）`agent_settled` 之后异步通知能不能真唤醒父会话**：✅ **已实测（`pi --mode rpc` 真进程）**。
-   真常驻进程 + 真扩展 + 真模型 run：第一轮 `agent_end`（settle）在 `T+013955ms`（此刻内层 `status.json` 仍是
-   `running/rounds=0`）→ **`T+025992ms` 真的又起了一轮 `agent_start`（距 settle 12 037ms）**→ 第二轮自己调
-   `erix_run(action:"result", runId=…)` 取回终局四件套（`T+027957ms`），内层 `status.json` 在 `T+030012ms`
-   从 `running` 走到 `completed/rounds=4`。事件流归档在同目录
-   `docs/tasks/active/261010-13-erix-run-async/e2e-wake-events.txt`，时刻表与本单复核结果见上面
-   「真进程 rpc e2e」那张表。
-   ⚠ **边界（写清）**：验的是 **rpc 模式**（事件流可直读）；**交互式 TUI 界面层未逐字验**——具体是
-   `customType: "erix-run-notify"` 在界面上渲染成什么样（本扩展没注册 renderer，预期按普通消息显示）与
-   steer 在 TUI 里的排队表现。唤醒本身（「能不能再起一轮」）已不再是问号；如果 TUI 里真有显示差异，
-   `action:"status"` / `action:"result"` 仍是可用入口。
+## 仍需真机 `/reload` 实测的
+
+有五条行为还没真机验过，记在 issue #1134，不在这里。
+
