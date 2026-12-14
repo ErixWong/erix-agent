@@ -385,6 +385,8 @@ OpenAI provider 与 `openAIResponseToCanonical` 用的是同一批辅助函数�
   "docs/host-upgrade-guide-0.36.0_cn.md",
   "docs/host-upgrade-guide-0.37.0.md",
   "docs/host-upgrade-guide-0.37.0_cn.md",
+  "docs/host-upgrade-guide-0.38.0.md",
+  "docs/host-upgrade-guide-0.38.0_cn.md",
   "test/contract/assembly-port.js",
   "test/contract/engine-api.js",
   "test/contract/execute-tool.js",
@@ -717,7 +719,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
 ## 状态与版本历史
 
 权威的版本口径是 [`package.json`](package.json) 的 `version` 字段，
-当前发布版本：**v0.37.0**（2026-12-11；**0.27.0 从未发布**，
+当前发布版本：**v0.38.0**（2026-12-14；**0.27.0 从未发布**，
 已发布线是 0.26.0 → 0.30.0）。
 完整且权威的历史见 [CHANGELOG.md](CHANGELOG.md)；下面条目只列出
 改变了宿主消费方式的发布。0.6.0 破坏窗口的迁移步骤见

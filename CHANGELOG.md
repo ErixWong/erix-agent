@@ -3,6 +3,8 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-14
+
 ### Breaking
 - **The deferred-loading tool is now `scene_tools`, keyed by scene id (issue #1099).** It used to be
   `tool_search`, which ranked tool metadata by keyword — on a real run the model asked for
