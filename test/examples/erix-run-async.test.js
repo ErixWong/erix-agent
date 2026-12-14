@@ -660,10 +660,16 @@ test("#659 第3格：`sent` 的上界是「宿主接受了这次调用」—— 
   assert.equal(wake.isPending(), false, "只有 agent_start 能结清欠账");
 
   // 文档面同一条边界（#659 第 3 格要求在代码注释与 README 里写准确，不许写成「已送达」）
-  for (const relative of ["examples/pi-extension/erix-run-jobs.js", "examples/pi-extension/README.md"]) {
+  // README 现在中英两面成对（`README.md` 英文、`README_cn.md` 中文）：每个面按自己的语言断言同一条边界。
+  const docFaces = [
+    { relative: "examples/pi-extension/erix-run-jobs.js", phrase: /宿主接受了这次(投递)?调用/u, negated: /不是\*{0,2}「已送达」/u },
+    { relative: "examples/pi-extension/README_cn.md", phrase: /宿主接受了这次(投递)?调用/u, negated: /不是\*{0,2}「已送达」/u },
+    { relative: "examples/pi-extension/README.md", phrase: /host accepted this call/iu, negated: /not\*{0,2} "the message really entered the session"/iu },
+  ];
+  for (const { relative, phrase, negated } of docFaces) {
     const text = readFileSync(path.join(repoRoot, relative), "utf8");
-    assert.match(text, /宿主接受了这次(投递)?调用/u, `${relative} 要写清 sent 的上界是「宿主接受了这次调用」`);
-    assert.match(text, /不是\*{0,2}「已送达」/u, `${relative} 必须显式否掉「已送达」这个读法`);
+    assert.match(text, phrase, `${relative} 要写清 sent 的上界是「宿主接受了这次调用」（该面自己的语言）`);
+    assert.match(text, negated, `${relative} 必须显式否掉「已送达」这个读法`);
   }
 });
 
