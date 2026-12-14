@@ -489,6 +489,7 @@ judgeIntercept
 judgeIntervalRound
 judgeInterceptTimeoutMs
 judgeDoneAdvisory
+judgeOutputLanguage
 judgeFailureLimit
 extensionStep
 maxExtensions
@@ -516,6 +517,7 @@ onReflection
   （不再把「方向未定」说成「当前路线可能偏，可考虑换思路」）。非布尔值会在启动期抛
   `TypeError: reflection.judgeDoneAdvisory must be a boolean`。尚未 flush 的 advisory 若在 flush 前
   发生 resume 可能丢失（advisory 实现见 `src/reflection/`；已知毛刺）。
+- `judgeOutputLanguage` 默认为 `task`：judge 的自由文本字段（`reason` / `evidence` / `directionReason` / `extendReason` / `plan`）使用与「任务目标」相同的语言书写；其他非空字符串按字面作为语言要求。
 - 当进入 `nearLimit`（`budgetRounds >= floor(effectiveMaxRounds * 0.8)`）时，
   end-turn judge 和下一次工具拦截审计都会收到当前预算与扩轮次数。Judge 还必须返回
   `extend`、`extendReason` 和 `plan`；允许 `extend: true` 会增加有效预算，

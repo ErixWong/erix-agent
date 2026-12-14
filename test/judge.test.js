@@ -168,6 +168,67 @@ test("buildJudgePrompt adds budget facts and extension fields only near the limi
   assert.match(near, /"plan"/);
 });
 
+// issue #1119：judge 自由文本字段的语言。默认跟随「任务目标」语言，可配为任意非空字符串。
+test("buildJudgePrompt 缺省提示自由文本字段跟随任务目标语言", () => {
+  const prompt = buildJudgePrompt("task", 1, [], [], []);
+  assert.match(prompt, /自由文本字段语言/);
+  assert.match(prompt, /必须使用与「任务目标」相同的语言书写/);
+});
+
+test("buildJudgePrompt options.outputLanguage 按字面作为语言要求", () => {
+  const prompt = buildJudgePrompt("task", 1, [], [], [], "", {}, undefined, { outputLanguage: "en" });
+  assert.match(prompt, /必须使用 en 书写/);
+  assert.doesNotMatch(prompt, /与「任务目标」相同的语言/);
+});
+
+test("buildJudgePrompt options.outputLanguage 空白回退为 task 句", () => {
+  const prompt = buildJudgePrompt("task", 1, [], [], [], "", {}, undefined, { outputLanguage: "  " });
+  assert.match(prompt, /必须使用与「任务目标」相同的语言书写/);
+});
+
+test("runToolLoop 将 reflection.judgeOutputLanguage 透传给 judge 提示词，空串拒为非空字符串", async () => {
+  const provider = createFakeProvider([
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+  ]);
+  const judge = createFakeProvider([
+    judgeResponse({ done: true, confidence: 1, reason: "done", evidence: "done" }),
+  ]);
+  await runDirect({
+    provider,
+    initialUserMessage: "write one file",
+    executeTool: async () => "written",
+    maxRounds: 2,
+    completion: false,
+    reflection: {
+      enabled: true,
+      roundJudge: true,
+      judgeOutputLanguage: "en",
+      judge: { provider: judge },
+    },
+  });
+  const prompt = judge.requests[0].messages[0].content[0].text;
+  assert.match(prompt, /必须使用 en 书写/);
+
+  await assert.rejects(
+    () => runDirect({
+      provider: createFakeProvider([
+        { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+      ]),
+      initialUserMessage: "write one file",
+      executeTool: async () => "written",
+      maxRounds: 2,
+      completion: false,
+      reflection: {
+        enabled: true,
+        judgeOutputLanguage: "",
+        judge: { provider: createFakeProvider([]) },
+      },
+    }),
+    (err) => err instanceof TypeError
+      && err.message.includes("reflection.judgeOutputLanguage must be a non-empty string"),
+  );
+});
+
 test("buildTimeline labels errors, interceptions, pending calls, and repeated parameters", () => {
   const messages = [
     {
@@ -840,7 +901,9 @@ test("explicit task briefs keep content beyond the legacy 500-code-point cap", a
 
   const prompt = judge.requests[0].messages[0].content[0].text;
   assert.match(prompt, /TAIL_MARKER_9F3C/);
-  assert.ok(prompt.length < 2000);
+  // issue #1119 给每条 judge 提示词多了一条固定长度的「自由文本字段语言」规则句（约 90 字），
+  // 故把界值从 2000 放宽到 2200：仍足以证明 taskBrief 有界、未被整段倾倒（本例 task 仅 896 字）。
+  assert.ok(prompt.length < 2200);
 });
 
 test("resumed judge briefs scan only the original round-zero seed messages", async () => {

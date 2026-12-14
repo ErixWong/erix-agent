@@ -1610,7 +1610,7 @@ two stations**, and each member goes where the criterion puts it:
 
 | member | called by the engine? | destination |
 | --- | --- | --- |
-| `enabled`, `roundJudge`, `judgeFailureLimit`, `judgeIntercept`, `judgeIntervalRound`, `judgeInterceptTimeoutMs`, `judgeDoneAdvisory`, `wrapupNormalize`, `extensionStep`, `maxExtensions`, `maxRoundsCap` | **no** — tested / read as numbers, booleans and enums | `config.run.reflection.<member>` (data half; the expansion phase writes the object back onto `effectiveOptions.reflection`, so no engine read side moved) |
+| `enabled`, `roundJudge`, `judgeFailureLimit`, `judgeIntercept`, `judgeIntervalRound`, `judgeInterceptTimeoutMs`, `judgeDoneAdvisory`, `judgeOutputLanguage`, `wrapupNormalize`, `extensionStep`, `maxExtensions`, `maxRoundsCap` | **no** — tested / read as numbers, booleans and enums | `config.run.reflection.<member>` (data half; the expansion phase writes the object back onto `effectiveOptions.reflection`, so no engine read side moved) |
 | `onReflection` | **yes** — invoked on every extension decision (`effectiveReflection.onReflection`, resolved as `capabilityHooks.onReflection ?? effectiveReflection.onReflection`) | `capabilities.hooks.onReflection` (registered nested slot `["reflection", "onReflection"]`) |
 | `judge.provider` | **yes** — the judge-only evaluator is called; it also feeds the wrap-up LLM normalizer and the reported `judgeModel` | `capabilities.ports.judgeProvider` (registered nested slot `["reflection", "judge", "provider"]`) |
 
