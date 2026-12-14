@@ -1,6 +1,7 @@
 # erix-agent 0.6.0 真实项目综合评估（touwaka × deepseek-flash）
 > 语言：中文（本文件只有中文版，没有英文对照）。
 
+> 快照档案（2026-09-18）：本文里的路径、数字与结论按**当时**为真；现状以 `CHANGELOG.md` 与 touwaka 自己的仓库为准。
 > 测试时间：2026-09-18 13:12 ~ 13:45（串行约 35 分钟）
 > 被测对象：`erix-agent@0.6.0`（npm 全局包），模型 `deepseek-flash`（relay `api.ai.erix.vip`，`~/.erix/config.json`：contextWindow 131072 / maxOutput 32768）
 > 目标项目：touwaka 快照（`~/projects/erix-eval-060/touwaka`，clone 自 `git.erix.vip/eric/touwaka`，**不碰真仓库、不 push**；找 bug 任务回退到 `bcf8ef8^ = a1eea68` 缺陷未修版本）
@@ -68,6 +69,7 @@
 
 - **产出**：`docs/analysis/message-flow.md`（281 行）：入口→中间件→controller→service→4 个落库点→事务/幂等/游标机制 + 9 条风险点。
 - **独立核验**（只读研究员对照真仓库 88d0786）：抽样 **46 条「文件:行号」证据全部相符（0 偏差）**；风险点 8/9 完全成立（R1 `request_id` 无唯一约束、R2 internal 通道 `topic_id` 硬编码 null、R3 `X-Forwarded-For` 绕过等均在代码复现）；R7「软删除」前提错误（实为物理 DELETE，`is_deleted` 是死列）+ §0 一处「/api/messages 无写入路由」与其自己 §1.5 矛盾。**编造率 0**（全仓 `Message.create` 恰 4 处，与报告口径完全一致）。
+  - **现状（2026-12-14 复核）**：其中 R3「客户端地址判据可被请求头伪造」已由 touwaka 修复（其 Issue #1314）；本行记的是 2026-09-18 的树。
 - **行为**：49 轮 / 1.62M input（本实验单 run 最高之一）；59 次工具调用中 11 次被 intercept judge 拦截（见 §4.1）。
 
 ### 2.3 R2 盲测找 bug ✅*（部分超预期 + 一个明确失误）
