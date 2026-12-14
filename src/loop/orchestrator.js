@@ -226,7 +226,6 @@ import {
   persistenceErrorEvent,
   persistenceInfoFor,
 } from "./run-error-helpers.js";
-import { mergeFoldedRoundRanges } from "../compact/fold-range.js";
 
 export { parseReflectionDecision };
 
