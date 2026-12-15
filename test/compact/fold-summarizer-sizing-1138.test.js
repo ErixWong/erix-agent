@@ -270,22 +270,78 @@ test("#1138-C3 端到端：策略层把 failFast 透传进 summarizer_failed.det
   let calls = 0;
   const slow = async () => {
     calls += 1;
-    await new Promise((resolve) => { setTimeout(resolve, 60); }); // 单发实测 60 ms
+    await new Promise((resolve) => { setTimeout(resolve, 700); }); // 单发实测 700 ms（远大于事件循环抖动，见下）
     return `DRAFT-${calls - 1}`;
   };
   const error = await createFoldLlmStrategy({ summarizer: slow, maxSummaryTokens: 1_400 })
     .compact(messages, {
       keepRounds: 0,
       maxSummarizerInputTokens: 200_000,
-      summarizerBudgetMs: 100, // 短于「剩余块数 × 单发实测 60ms」⇒ 注定付不起
+      // 余量拉大到不依赖墙钟抖动（#1139 复审 Nit）：单发 700 ms、死线 1200 ms ⇒ 首发不会误超死线
+      // （500 ms 余量，远超典型事件循环抖动），但「剩余块数 × 单发 700 ms」 ≫ 死线 ⇒ 首发后必判
+      // 付不起 ⇒ 确定性走 failFast（而非因抖动偶然撞成普通 timeout）。
+      summarizerBudgetMs: 1_200,
     })
     .then(() => assert.fail("必须失败"), (thrown) => thrown);
   assert.equal(error.code, "summarizer_failed");
   assert.equal(error.details.kind, "timeout");
   assert.equal(error.cause?.code, "summarizer_timeout");
   assert.equal(error.details.failFast, true, "failFast 必须活到宿主可见的终局错误上");
-  assert.equal(error.details.budgetMs, 100, "显式短死线仍是宿主配的，不被派生放大");
+  assert.equal(error.details.budgetMs, 1_200, "显式短死线仍是宿主配的，不被派生放大");
   assert.ok(calls <= 2, `提前收手后不许继续烧，实测 ${calls} 发`);
+});
+
+test("#1138-F 宿主自带 summarizer 伪造 details.failFast（无 detailsOwnedByEngine）⇒ 终局 summarizer_failed 不带 failFast（#1139 复审 Minor）", async () => {
+  const messages = makeRounds(20, 12_000); // 派生上界下 ≫ 1 块，确保走分块路径（才会经 callSummarizerChunked 的复制口）
+  const forged = async () => {
+    // 宿主自带的 summarizer：抛一条**普通**错，却自带 `details.failFast`，且**没有** `detailsOwnedByEngine`。
+    throw Object.assign(new Error("host summarizer boom"), { details: { failFast: true } });
+  };
+  const error = await createFoldLlmStrategy({ summarizer: forged, maxSummaryTokens: 1_400 })
+    .compact(messages, {
+      keepRounds: 0,
+      maxSummarizerInputTokens: 200_000,
+      summarizerBudgetMs: 300_000, // 足够大：失败只能来自 summarizer 抛错，不能来自死线
+    })
+    .then(() => assert.fail("summarizer 抛错必须失败"), (thrown) => thrown);
+  assert.equal(error.code, "summarizer_failed");
+  assert.equal(error.cause?.message, "host summarizer boom", "根因仍是宿主那一发");
+  assert.equal(
+    "failFast" in (error.details ?? {}),
+    false,
+    `details 无引擎归属标记 ⇒ 伪造的 failFast 不得透传：${JSON.stringify(error.details)}`,
+  );
+  // 反向对照（既有格子已覆盖，此处只点名）：引擎自己的 rollingFailFastTimeout 带 detailsOwnedByEngine
+  // ⇒ failFast 会活到终局（#1138-C3）；引擎 rollingTimeout 不带 failFast（#1138-E）。
+});
+
+test("#1138-G 最后一发无视 timeout、拖过整条死线才返回 ⇒ 普通 summarizer_timeout、details 无 failFast（#1139 复审 Minor）", async () => {
+  const { clock, now } = fakeClock();
+  let dispatched = 0;
+  const error = await rollingSummarize({
+    chunks: chunksOf(2),
+    outputBudget: 1_400,
+    deadlineMs: 10_000,
+    now,
+    invoke: async (request) => {
+      dispatched += 1;
+      // 第一发很快；第二发（**最后一发**）无视 `timeoutMs`、把死线耗完还倒贴才返回。
+      clock.value += dispatched === 1 ? 200 : 9_900;
+      return `D${request.index}`;
+    },
+  }).then(() => assert.fail("最后一发已越过死线，必须报错"), (thrown) => thrown);
+  assert.equal(error.code, "summarizer_timeout");
+  assert.equal(error.retryable, false);
+  assert.equal(dispatched, 2, "两发都跑完了：死线是在**最后一发**返回后才结账发现的");
+  assert.equal(error.details.chunkIndex, 2, "停在最后一块之后");
+  assert.equal(error.details.calls, 2);
+  assert.ok(error.details.remainingMs <= 0, `死线已用尽，实测剩 ${error.details.remainingMs}ms`);
+  assert.equal(
+    "failFast" in (error.details ?? {}),
+    false,
+    `最后一发拖过死线是「真跑到超时」而非提前收手：${JSON.stringify(error.details)}`,
+  );
+  assert.match(error.message, /已用尽/u, "文案必须是「已用尽」那条，不是「提前失败」那条");
 });
 
 // ─────────────── 格 D：1Mi 级 token 上界下的端到端缩比 ───────────────

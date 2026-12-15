@@ -932,9 +932,15 @@ function summarizerFailure(error, facts = {}) {
       ...(facts.budgetExhausted === true ? { budgetExhausted: true } : {}),
       // issue #1138：「剩余预算付不起剩余块数 ⇒ 提前收手」这个事实要活到终局错误上，
       // 否则宿主只看到一条 `kind: "timeout"`，分不清「跑到一半真超时」与「引擎算过账、
-      // 知道跑不完主动放弃」。两个源头都认：`rollingSummarize` 抛的那条把 `failFast` 放在它
-      // 自己的 `details` 上（走 `error.details.failFast`），测试/调用方也可以直接递 `facts.failFast`。
-      ...(facts.failFast === true || error?.details?.failFast === true ? { failFast: true } : {}),
+      // 知道跑不完主动放弃」。两个源头都认，但 `error.details` 这一路**要验归属**：
+      // `rollingSummarize` 抛的那条把 `failFast` 放在它自己的 `details` 上，只有打了
+      // `detailsOwnedByEngine === true` 的引擎错误才算数（PR #1139 复审 Minor：宿主自带
+      // summarizer 可以伪造 `details.failFast`）；测试/调用方也可以直接递 `facts.failFast`
+      // （这条走 `facts`、不经 `error.details`，无需归属标记）。
+      ...(facts.failFast === true
+        || (error?.detailsOwnedByEngine === true && error?.details?.failFast === true)
+        ? { failFast: true }
+        : {}),
       // issue #1074：预算事实，同样「有值才加键」。前两个是**整折**一侧（只要整折有死线就有，
       // `spentMs` 从死线建立算到失败，含超窗重试花掉的时间）；后三个是**单发**一侧，但**不是同一种
       // 事实**：`timeoutMs` / `instanceTimeoutMs` 只有内置摘要器戳得到（宿主自带 summarizer 不戳 ⇒
@@ -1404,7 +1410,11 @@ async function callSummarizerChunked({
       attempts: calls,
       // issue #1138：提前收手那一发（`rollingSummarize` 的 fail-fast）把标记带在自己的 details 上，
       // 这里显式复制进事实，让 `summarizer_failed` 的 `details.failFast` 不依赖底层错误的形状。
-      ...(error?.details?.failFast === true ? { failFast: true } : {}),
+      // PR #1139 复审 Minor：**只认引擎自己造的 details**——`detailsOwnedByEngine !== true` 的
+      // （如宿主自带 summarizer 抛的普通错）不许伪造 `failFast`，否则宿主能把普通失败伪装成提前收手。
+      ...(error?.detailsOwnedByEngine === true && error?.details?.failFast === true
+        ? { failFast: true }
+        : {}),
       ...summarizerBudgetFacts(error, {
         budgetMs: effectiveBudgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
       }),
