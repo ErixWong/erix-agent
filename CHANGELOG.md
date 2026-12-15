@@ -3,6 +3,31 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+## [0.38.3] - 2026-12-15
+
+### Fixed
+- **Fold summarizer sizing and deadline are derived from the window and the chunk count, and a doomed fold
+  fails fast (issue #1138, PRs #1139 #1140).** The default summarizer input byte cap was a flat 48 KiB — on a
+  1 Mi window a 674k-token fold became 49 sequential summarizer calls, and the flat whole-step deadline could
+  not pay for them (`summarizer_failed`, `kind: timeout`, no compaction applied, deterministic on retry). The
+  omitted `maxSummarizerInputBytes` default is now `max(49152, floor(tokenBound / 8) * 4)` where `tokenBound =
+  max(1024, floor(budgetTokens) - 2048)` (the derived byte cap is handed to the built-in `fold-llm` by the
+  orchestrator; `tokenBound` itself still goes only to the provider summarizer); an omitted
+  `summarizerBudgetMs` on the chunked path becomes `max(30000, chunkCount × 15000)` (non-chunked single-shot
+  stays 30000; an explicit value stays authoritative verbatim); `rollingSummarize` now fails fast with
+  `summarizer_timeout` when the remaining budget cannot pay for the remaining chunks at the observed per-call
+  latency, surfaced as `summarizer_failed.details.failFast: true`, and a late final call past the deadline is
+  reported as an ordinary timeout. `details.failFast` is only copied from engine-owned error details.
+- **折叠摘要器的尺寸与死线改为按窗口/块数派生，注定跑不完时提前收手（issue #1138，PR #1139 #1140）。** 缺省的
+  摘要器输入字节上限此前是扁平常量 48 KiB——1 Mi 窗口上一次 674k token 的折叠被切成 49 次顺序摘要调用，而
+  扁平整折死线付不起这些调用（`summarizer_failed`，`kind: timeout`，折叠不落地、重试必然复现）。未显式传的
+  `maxSummarizerInputBytes` 现在派生为 `max(49152, floor(tokenBound / 8) * 4)`，其中 `tokenBound =
+  max(1024, floor(budgetTokens) - 2048)`（派生字节上限由 orchestrator 交给内置 `fold-llm`；`tokenBound`
+  本身仍只给 provider summarizer）；分块路径未显式传的 `summarizerBudgetMs` 派生为 `max(30000, 块数 ×
+  15000)`（非分块单发仍 30000；显式值逐字权威）；`rollingSummarize` 按实测均速发现剩余预算付不起剩余块数时
+  以 `summarizer_timeout` 提前失败，终局记为 `summarizer_failed.details.failFast: true`，末发拖过死线则归因
+  普通超时；`details.failFast` 只从引擎自造的 details 透传。
+
 ## [0.38.2] - 2026-12-15
 
 ### Added

@@ -281,6 +281,8 @@ OpenAI provider 与 `openAIResponseToCanonical` 用的是同一批辅助函数�
   "docs/host-upgrade-guide-0.38.1_cn.md",
   "docs/host-upgrade-guide-0.38.2.md",
   "docs/host-upgrade-guide-0.38.2_cn.md",
+  "docs/host-upgrade-guide-0.38.3.md",
+  "docs/host-upgrade-guide-0.38.3_cn.md",
   "test/contract/assembly-port.js",
   "test/contract/engine-api.js",
   "test/contract/execute-tool.js",
