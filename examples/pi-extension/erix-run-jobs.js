@@ -1274,7 +1274,10 @@ export function createAsyncRuntime(options = {}) {
     //   内部（注册表 / 闭包）用；可机读面一律走 `handleOf` / `jobView` 的纯数据视图。
   };
 
-  /** 同步分支：行为与 #207 逐字一致（`async` 不传就走这里）。 */
+  /**
+   * 同步分支：行为与 #207 逐字一致。#1144 翻缺省后，只有**显式 `async:false`** 会从 `dispatch()` 走到这里；
+   * 另一条入口是 `start()` 在参数校验 / 续跑坐标失败时的**当场回落**（所以同一个坏参数在两条路上形状同形）。
+   */
   const sync = async (rawParams, { signal, onProgress } = {}) => {
     // 不在这里预解析：原始参数直接交给 runErixRun，让它按原样把 ErixRunError 归一成
     // ok:false + error.code 的载荷（#207 之前的行为逐字不变）。在这里预解析会把坏参数
@@ -1493,8 +1496,9 @@ export function createAsyncRuntime(options = {}) {
   function dispatch(params, opts = {}) {
     const action = textOf(params?.action).trim();
     if (action !== "") return Promise.resolve(act(params));
-    // 默认 false：不传 async 就是原有的同步语义（R1）。变异这里翻成默认异步，同步语义测试必须红。
-    if (params?.async === true) return Promise.resolve(start(params, opts));
-    return sync(params, opts);
+    // issue #1144：缺省翻成**异步**——不传 async 就派工即返回句柄；**显式 `async:false`** 才走等到底的同步语义。
+    // 判据必须是 `=== false` 而不是 `!== true`：写成 `!== true` ⇒ 显式同步那格红；写成 `=== true` ⇒ 异步默认那格红。
+    if (params?.async === false) return sync(params, opts);
+    return Promise.resolve(start(params, opts));
   }
 }

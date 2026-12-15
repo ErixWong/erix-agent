@@ -8,6 +8,8 @@
 六条机制**参考** `pi-subagents` 的 UX / 策略，实现由本扩展自己写（本扩展**不 import** 它，所以「逐行照搬」在本仓无法自证；
 逐条带上游行号的对照见 `docs/research/2026-10-13-pi-subagents-async-attribution.md`）。唯一一处**实质分歧**是进程模型（见下面「6. 限制」）。
 
+> **自 issue #1144 起这就是缺省行为**：不传 `async` 就是异步派工。要旧的阻塞语义就显式传 `async: false`，它的结果形状逐字不变。
+
 ### 1. 立即返回句柄
 
 ```jsonc
@@ -293,7 +295,7 @@
 
 | 情形 | 回报 | 理由文案 |
 |---|---|---|
-| **同步（非 `async`）的 run** | 没有这个通道（schema/描述里就写了） | 那次工具调用正阻塞着，没人能并发给它发 steer；闸门是「有收件箱才装钩子」，同步面连 job 都没有 |
+| **同步的 run（显式 `async:false`）** | 没有这个通道（schema/描述里就写了） | 那次工具调用正阻塞着，没人能并发给它发 steer；闸门是「有收件箱才装钩子」，同步面连 job 都没有。#1144 起不传 `async` 就是**异步**派工，所以这一行说的不是「省略参数」 |
 | 只在盘上的 run（进程重启后） | `steer_unavailable` / `reason:"disk-only"` | 收件箱与内层 run 都在内存里，盘上没有可投的队列（口径同 `cancel` 的「只存在于盘上」）；要接着跑用 `resume:<status.json 路径>` |
 | 已结束的 run（`completed`/`failed`/`aborted`） | `steer_unavailable` / `reason:"settled"` | 已结束的 run **没有下一个轮边界**，引擎再也不会问一次 `nextUserTurn` |
 

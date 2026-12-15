@@ -145,22 +145,92 @@ function fakeClock(start = 1_000_000) {
 }
 
 // ---------------------------------------------------------------------------
-// R1：async 参数（默认 false = 同步语义逐字不变）
+// R1（issue #1144 翻缺省）：不传 async 就是异步派工；显式 async:false 才是原有同步语义
 // ---------------------------------------------------------------------------
 
-test("#234 R1：不传 async / async:false 都走同步语义（返回的是完整终局载荷，不是句柄）", async () => {
+test("#234 R1 + #1144：不传 async / async:true 都是异步派工（回句柄，返回时内层 run 还没跑）", async () => {
+  for (const raw of [{ task: "t", cwd: repoRoot }, { task: "t", cwd: repoRoot, async: true }]) {
+    const sent = [];
+    const job = gatedJob();
+    const { runtime } = await makeRuntime({ job: job.job, sent });
+    const sessionDir = await tempDir("erix-run-async-dir-");
+
+    const startedAt = Date.now();
+    // 哨兵必须留，且**不能 unref**：少了这段 `Promise.race`（或把定时器 unref 掉），退化成分支时这一格
+    // **不是干净的红**——它挂在 `sync()` 里等一个永不放闸的 gated job，而循环上再没别的活句柄，
+    // 于是 node:test 报「Promise resolution is still pending but the event loop has already resolved」：
+    // 实测变异 `!== true` ⇒ `pass 0 / fail 0 / cancelled 73`，看不出坏在哪一格。
+    let hangTimer;
+    let outcome;
+    let returnedAt;
+    try {
+      // race 本体也在 try 里：`dispatch()` 意外 reject 时也要放闸（否则那一格吊到测试超时）。
+      outcome = await Promise.race([
+        runtime.dispatch(
+          { ...raw, sessionDir, maxRounds: 6, timeoutMs: core.MIN_TIMEOUT_MS },
+          {},
+        ),
+        new Promise((resolve) => { hangTimer = setTimeout(() => resolve("__sync_hang__"), 2_000); }),
+      ]);
+      returnedAt = Date.now();
+
+      assert.notEqual(outcome, "__sync_hang__", `${JSON.stringify(raw)} 不能落进同步分支等内层 run（#1144：缺省必须秒级回句柄）`);
+      assert.equal(outcome.kind, "started", `${JSON.stringify(raw)} 必须走异步分支（#1144：缺省即异步）`);
+      // 句柄形状与下方 `async:true` 那格逐字同形：翻缺省不许顺手改句柄字段面
+      assert.deepEqual(
+        Object.keys(outcome.handle).sort(),
+        ["cwd", "maxRounds", "model", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"],
+        "缺省路径交出的句柄字段面必须与显式 async:true 同形",
+      );
+      assert.equal(runtime.registry.get(outcome.handle.runId).status, "running", "缺省派工的 job 必须进了注册表");
+      assert.ok(returnedAt - startedAt < 1_000, `派工必须秒级返回，实测 ${returnedAt - startedAt}ms`);
+      assert.equal(job.settled, 0, "返回时内层 run 一个字节都还没跑完（这是本单的核心主张）");
+      assert.deepEqual(sent, [], "派工那一刻不发完成通知");
+    } finally {
+      // 红的时候也要放闸，否则内层 run 永远吊着（断言红 ≠ 可以不结算）
+      clearTimeout(hangTimer);
+      job.release();
+    }
+    await waitUntil(() => job.settled === 1, { label: "内层 run 结算" });
+  }
+});
+
+test("#1144：显式 async:false 才走同步语义（完整终局载荷、不进注册表、不发通知）", async () => {
   const sent = [];
   const { runtime } = await makeRuntime({ job: async () => ({ ...P_OK }), sent });
 
-  for (const raw of [{ task: "t", cwd: repoRoot }, { task: "t", cwd: repoRoot, async: false }]) {
-    const outcome = await runtime.dispatch(raw, {});
-    assert.equal(outcome.kind, "sync", `${JSON.stringify(raw)} 必须是同步分支`);
-    assert.equal(outcome.payload.ok, true);
-    assert.equal(outcome.payload.termination.reason, "end_turn");
-    // 同步面一个 job 也不进注册表（否则 async:false 也留下了状态）
-    assert.equal(runtime.registry.size, 0, "同步分支不落异步注册表");
-  }
+  const outcome = await runtime.dispatch({ task: "t", cwd: repoRoot, async: false }, {});
+  assert.equal(outcome.kind, "sync", "显式 async:false 必须是同步分支");
+  assert.equal(outcome.payload.ok, true);
+  assert.equal(outcome.payload.termination.reason, "end_turn");
+  // 同步面一个 job 也不进注册表（否则显式同步也留下了状态）
+  assert.equal(runtime.registry.size, 0, "同步分支不落异步注册表");
   assert.deepEqual(sent, [], "同步分支不发完成通知（它本来就是自己等回来的）");
+});
+
+test("#1144：显式 async:false 确实「等到底」——内层 run 没结算时这次调用不返回", async () => {
+  // 上面那一格的 job 立即 resolve，它只证了「交出的是终局载荷」，证不了**等**（那才是同步语义的全部内容）。
+  // 这一格用 gated job 钉住它：未放闸前 promise 不得结算；缺省若漂回异步，这里当场红（started 会立刻 settle）。
+  const sent = [];
+  const job = gatedJob();
+  const { runtime } = await makeRuntime({ job: job.job, sent });
+
+  let returned = false;
+  let settled = null;
+  const pending = runtime.dispatch({ task: "t", cwd: repoRoot, async: false }, {}).then((outcome) => {
+    returned = true;
+    settled = outcome;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(returned, false, "未放闸前不得返回（漂成异步就是在这里红）");
+  assert.equal(job.started, 1, "内层 run 已经开跑，只是还没终局");
+
+  job.release();
+  await pending;
+  assert.equal(settled.kind, "sync", "放闸后交出的必须是终局载荷，不是句柄");
+  assert.equal(settled.payload.termination.reason, "end_turn");
+  assert.equal(runtime.registry.size, 0, "同步分支不进注册表");
+  assert.deepEqual(sent, [], "同步分支不发完成通知");
 });
 
 test("#234 R1：async:true 立即返回句柄，且返回时内层 run 还没结束", async () => {

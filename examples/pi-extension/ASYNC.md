@@ -12,6 +12,8 @@ upstream line numbers, item by item, is in
 `docs/research/2026-10-13-pi-subagents-async-attribution.md`). The one and only point of **substantial
 divergence** is the process model (see "6. Limits" below).
 
+> **Since issue #1144 this is the default**: an omitted `async` already dispatches asynchronously. Pass `async: false` to get the old blocking behaviour, whose result shape is unchanged verbatim.
+
 ### 1. The handle is returned immediately
 
 ```jsonc
@@ -374,7 +376,7 @@ Confusing them would turn "change the inner run's approach" into "wake up the pa
 
 | Situation | Outcome | Reason |
 |---|---|---|
-| **Synchronous (non-`async`) run** | This channel is unavailable (as stated in the schema/description) | That tool call is blocking, so nothing can send it a steer concurrently; the gate is "install the hook only when there is an inbox," and the synchronous surface has no job |
+| **Synchronous run (explicit `async:false`)** | This channel is unavailable (as stated in the schema/description) | That tool call is blocking, so nothing can send it a steer concurrently; the gate is "install the hook only when there is an inbox," and the synchronous surface has no job. Since #1144 an omitted `async` is an **asynchronous** dispatch, so this row is not about omitting the parameter |
 | Run only on disk (after process restart) | `steer_unavailable` / `reason:"disk-only"` | The inbox and inner run are both in memory; there is no queue to send to on disk (same rule as `cancel` for a run that exists only on disk). To continue, use `resume:<status.json path>` |
 | Run has ended (`completed`/`failed`/`aborted`) | `steer_unavailable` / `reason:"settled"` | An ended run has **no next round boundary**; the engine will never ask for `nextUserTurn` again |
 
