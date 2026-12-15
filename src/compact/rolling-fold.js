@@ -477,6 +477,13 @@ function assertUsableDraft(draft, index) {
  * `deadlineAt - now()` 的**剩余时间**（不是每块各一份预算）；剩余 ≤ 0 或 `invoke` 自己
  * 报超时 ⇒ 抛 `KitError("summarizer_timeout")`。
  *
+ * issue #1138 新增第三种收手：每完成一发就按**实测平均单发耗时**结账，剩余预算
+ * `deadlineAt - now()` 小于「剩余块数 × 平均单发」⇒ 当场抛带 `details.failFast: true` 的
+ * `summarizer_timeout`，**不再派发下一发**（旧做法会把整条死线一块一块白烧完）。
+ * 结账时若剩余**已经** ≤ 0（某一发无视 `timeoutMs`、超时后才返回）走的仍是上面的普通
+ * `rollingTimeout`（details 不带 `failFast`）——`failFast` 只标「还有剩余时间、但按实测均速
+ * 付不起剩余块数」这一格。
+ *
  * @param {{
  *   chunks: Array<{index:number, messages:any[], bytes:number, tokens:number}>,
  *   outputBudget?: number,
@@ -511,6 +518,10 @@ export async function rollingSummarize(input = {}) {
   let rollingDraft = "";
   /** @type {Array<{index:number, maxTokens:number, timeoutMs?: number, outputTokens:number}>} */
   const calls = [];
+  // issue #1138：已完成的发数与**实测总耗时**（用来在发下一块之前算清「剩余预算还付不起
+  // 剩余块数」）。只从注入的 `now` 取值：测试里那是假时钟，多取/少取一次都会移动别人的读数。
+  let completedCalls = 0;
+  let observedTotalMs = 0;
   for (let index = 0; index < list.length; index += 1) {
     const left = deadlineAt === undefined ? undefined : deadlineAt - now();
     if (left !== undefined && left <= 0) {
@@ -530,6 +541,7 @@ export async function rollingSummarize(input = {}) {
       ...(left === undefined ? {} : { timeoutMs: Math.max(1, left) }),
       outputTokens: 0,
     });
+    const invokeStartedAtMs = now();
     const draft = assertUsableDraft(await invoke({
       index,
       isFirst,
@@ -540,8 +552,40 @@ export async function rollingSummarize(input = {}) {
       maxTokens,
       ...(left === undefined ? {} : { timeoutMs: Math.max(1, left) }),
     }), index);
+    const elapsedMs = Math.max(0, now() - invokeStartedAtMs);
     rollingDraft = draft;
     calls[calls.length - 1].outputTokens = estimateTokens(draft);
+    // issue #1138：**注定失败的折叠提前失败**。旧做法只在「剩余 ≤ 0」或「某一发自己超时」
+    // 才收手，于是整折死线被一块一块地白烧（真机：第 25 发只剩 4_565 ms 才炸，前面 24 发
+    // 白跑）。现在每完成一发就结账：按已观测的**平均**单发耗时算「剩下几块要多少」，
+    // 付不起就当场抛，不再派发下一发。`averageCallMs > 0` 是必要的：假时钟/瞬时实现下
+    // 实测 0 ms，无谓提前失败。
+    completedCalls += 1;
+    observedTotalMs += elapsedMs;
+    if (deadlineAt !== undefined && index + 1 < list.length) {
+      const remainingChunks = list.length - (index + 1);
+      const averageCallMs = observedTotalMs / completedCalls;
+      const remainingMs = deadlineAt - now();
+      const wouldNeedMs = remainingChunks * averageCallMs;
+      if (remainingMs <= 0) {
+        // 某一发**无视** `timeoutMs`（或不尊重 signal）、把整条死线耗完才返回 ⇒ 死线已经用尽。
+        // 这不是「算过账后主动放弃」，而是「真跑到超时」，归因必须是普通 `summarizer_timeout`
+        // （details **不带** `failFast`）——否则宿主会把「预算真的烧完了」读成「引擎提前收手」，
+        // 该加预算的场景被当成该改配置（PR #1139 复审 Minor）。
+        throw rollingTimeout(remainingMs, index + 1, completedCalls, deadlineMs);
+      }
+      if (averageCallMs > 0 && remainingMs < wouldNeedMs) {
+        throw rollingFailFastTimeout({
+          remainingMs,
+          chunkIndex: index + 1,
+          calls: completedCalls,
+          deadlineMs,
+          averageCallMs,
+          remainingChunks,
+          wouldNeedMs,
+        });
+      }
+    }
   }
   return { draft: rollingDraft, chunkCalls: calls.length, calls };
 }
@@ -556,6 +600,47 @@ function rollingTimeout(left, chunkIndex, calls, deadlineMs) {
   Object.assign(error, {
     detailsOwnedByEngine: true,
     details: { chunkIndex, calls, deadlineMs, remainingMs: left },
+  });
+  return error;
+}
+
+/**
+ * issue #1138：**剩余预算付不起剩余块数 ⇒ 提前失败**（fail-fast）。
+ *
+ * 与 `rollingTimeout` 的区别：那条是「已经用尽」，这条是「按实测均速算过账、注定用尽」。
+ * 同为 `summarizer_timeout` / `retryable: false`（经 `summarizerFailure` 归因成
+ * `summarizer_failed` + `kind: "timeout"`，#661 终局口径不变），但 `details.failFast` 把
+ * 「主动放弃」与「真跑到超时」分开，宿主能据此判断该抬预算而不是重跑同一个配置。
+ *
+ * @param {{ remainingMs:number, chunkIndex:number, calls:number, deadlineMs?: number,
+ *   averageCallMs:number, remainingChunks:number, wouldNeedMs:number }} input
+ * @returns {KitError}
+ */
+function rollingFailFastTimeout(input) {
+  const {
+    remainingMs, chunkIndex, calls, deadlineMs, averageCallMs, remainingChunks, wouldNeedMs,
+  } = input;
+  const observedCallMs = Math.round(averageCallMs);
+  const neededMs = Math.round(wouldNeedMs);
+  const error = new KitError(
+    "summarizer_timeout",
+    `滚动折叠提前失败：剩余预算付不起剩余块数（剩 ${remainingMs}ms，还剩 ${remainingChunks} 块，`
+      + `按已观测平均单发 ${observedCallMs}ms 需要 ${neededMs}ms；已调 ${calls} 次，不再派发下一发）`,
+    { retryable: false },
+  );
+  // issue #1081 复审：引擎自造的 details 打归属标记（与 `rollingTimeout` 同口径）。
+  Object.assign(error, {
+    detailsOwnedByEngine: true,
+    details: {
+      chunkIndex,
+      calls,
+      deadlineMs,
+      remainingMs,
+      observedCallMs,
+      remainingChunks,
+      wouldNeedMs: neededMs,
+      failFast: true,
+    },
   });
   return error;
 }

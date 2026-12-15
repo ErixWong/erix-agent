@@ -109,3 +109,26 @@ test("GREP_MAX_RESULTS_HARD_CAP stays 200 (shared cap for host-implemented searc
     /export const GREP_MAX_RESULTS_HARD_CAP = 200;/,
   ); // 真值（注释已被 codeOnly 剥掉，写进注释里的旧值骗不过这条）
 });
+
+// issue #1138（PR #1139 复审 Major②）：折叠摘要器的两个缺省上限从扁平常数改成**派生值**后，
+// 契约文档（EN + CN）必须同时写下派生口径，且文档里那几个数必须就是代码常量。
+test("fold summarizer derived defaults (issue #1138)", () => {
+  const FL = codeOnly(read("src/compact/fold-llm.js"));
+  // 文档原句（两边同改）：`49152` 只是下限，缺省按窗口派生。
+  assert.ok(EN.includes("`49152` is a **floor**"), "EN 缺省口径句缺失");
+  assert.ok(CN.includes("`49152` 是**下限**"), "CN 缺省口径句缺失");
+  assert.ok(EN.includes("max(49152, floor(tokenBound / 8) * 4)"), "EN 输入上限派生式缺失");
+  assert.ok(CN.includes("max(49152, floor(tokenBound / 8) * 4)"), "CN 输入上限派生式缺失");
+  // 整折死线：分块路径按块数派生，非分块单发保持 30 s。
+  assert.ok(EN.includes("max(30000, chunkCount × 15000)"), "EN 整折死线派生式缺失");
+  assert.ok(CN.includes("max(30000, 块数 × 15000)"), "CN 整折死线派生式缺失");
+  // #1074 那段预算账里必须交代 `details.failFast` 这个新事实。
+  assert.ok(EN.includes("`details.failFast`"), "EN failFast 事实句缺失");
+  assert.ok(CN.includes("`details.failFast`"), "CN failFast 事实句缺失");
+  // 代码真值：文档里那几个数就是这几个常量（48 KiB = 49152）。
+  assert.match(FL, /const DEFAULT_SUMMARIZER_INPUT_MAX_BYTES = 48 \* 1024;/);
+  assert.match(FL, /const DEFAULT_SUMMARIZER_CHUNK_DIVISOR = 8;/);
+  assert.match(FL, /const SUMMARIZER_BYTES_PER_TOKEN = 4;/);
+  assert.match(FL, /const DEFAULT_SUMMARIZER_BUDGET_MS = 30_000;/);
+  assert.match(FL, /const DEFAULT_SUMMARIZER_CALL_ALLOWANCE_MS = 15_000;/);
+});

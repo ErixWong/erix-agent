@@ -1,6 +1,6 @@
 import { KitError } from "../providers/errors.js";
 import { createProviderSummarizer, summarizerThinkingMode } from "../compact/provider-summarizer.js";
-import { DEFAULT_SUMMARY_MAX_TOKENS } from "../compact/fold-llm.js";
+import { DEFAULT_SUMMARY_MAX_TOKENS, derivedSummarizerInputMaxBytes } from "../compact/fold-llm.js";
 import { resolveCompactionStrategy } from "../compact/strategy-resolution.js";
 // issue #469（裁决 A）：resume 后的续写基底从账本播种，取源就复用 #462 的「按水位线挑覆盖事实」。
 import { pickCoveringFoldAlternative } from "../compact/resume-fold-trim.js";
@@ -1909,6 +1909,19 @@ export async function runToolLoop(options) {
         ...(context?.maxSummarizerInputBytes === undefined
           ? {}
           : { maxSummarizerInputBytes: context.maxSummarizerInputBytes }),
+        // issue #1138（PR #1139 复审返修）：宿主没配 `maxSummarizerInputBytes` 时，把「按 token 上界
+        // 派生的**字节**上限」交给内置 fold-llm——派生公式只在 `fold-llm.js` 一处（`derivedSummarizerInputMaxBytes`）。
+        // **不能**直传 token 上界：fold-llm 会拿它当分块 token 上界（`rollingChunkLimits`），小预算派生的
+        // 1024 token 会算出 maxChunkTokens≈768，一条原子事务（tool_use+tool_result）切不开 ⇒
+        // `fold_chunk_oversized` 抛死（回归现场 prompt-note-round2-746）。基线上 fold-llm 从没收到 token 上界，
+        // 走单发由 provider summarizer 自己裁；这里只喂派生**字节**上限，`exceedsInputBound`/`chunkFoldPayload`
+        // 的 `maxTokens` 恒 `undefined` ⇒ 逐字退回基线字节口径。与上面宿主显式值互斥（宿主配了就走显式、这里不给键），
+        // `fold-llm.js` 里 `explicit ?? derived` 语义不变；小预算 3000 ⇒ bound 1024 ⇒ max(49152, 512)=49152 B
+        // ⇒ 与基线逐字一致。`resolveCompactionStrategy` 把本对象**原样**展进 `createFoldLlmStrategy`（无键白名单），
+        // 所以这一键只给内置 fold-llm（对象形态自带策略不吃）。
+        ...(context?.maxSummarizerInputBytes === undefined && summarizerInputBoundTokens !== undefined
+          ? { maxSummarizerInputBytes: derivedSummarizerInputMaxBytes(summarizerInputBoundTokens) }
+          : {}),
         ...(context?.maxPriorSummaryBytes === undefined
           ? {}
           : { maxPriorSummaryBytes: context.maxPriorSummaryBytes }),
