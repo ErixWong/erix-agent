@@ -295,7 +295,7 @@
 
 | 情形 | 回报 | 理由文案 |
 |---|---|---|
-| **同步（非 `async`）的 run** | 没有这个通道（schema/描述里就写了） | 那次工具调用正阻塞着，没人能并发给它发 steer；闸门是「有收件箱才装钩子」，同步面连 job 都没有 |
+| **同步的 run（显式 `async:false`）** | 没有这个通道（schema/描述里就写了） | 那次工具调用正阻塞着，没人能并发给它发 steer；闸门是「有收件箱才装钩子」，同步面连 job 都没有。#1144 起不传 `async` 就是**异步**派工，所以这一行说的不是「省略参数」 |
 | 只在盘上的 run（进程重启后） | `steer_unavailable` / `reason:"disk-only"` | 收件箱与内层 run 都在内存里，盘上没有可投的队列（口径同 `cancel` 的「只存在于盘上」）；要接着跑用 `resume:<status.json 路径>` |
 | 已结束的 run（`completed`/`failed`/`aborted`） | `steer_unavailable` / `reason:"settled"` | 已结束的 run **没有下一个轮边界**，引擎再也不会问一次 `nextUserTurn` |
 

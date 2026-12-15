@@ -1274,7 +1274,10 @@ export function createAsyncRuntime(options = {}) {
     //   内部（注册表 / 闭包）用；可机读面一律走 `handleOf` / `jobView` 的纯数据视图。
   };
 
-  /** 同步分支：行为与 #207 逐字一致（`async` 不传就走这里）。 */
+  /**
+   * 同步分支：行为与 #207 逐字一致。#1144 翻缺省后，只有**显式 `async:false`** 会从 `dispatch()` 走到这里；
+   * 另一条入口是 `start()` 在参数校验 / 续跑坐标失败时的**当场回落**（所以同一个坏参数在两条路上形状同形）。
+   */
   const sync = async (rawParams, { signal, onProgress } = {}) => {
     // 不在这里预解析：原始参数直接交给 runErixRun，让它按原样把 ErixRunError 归一成
     // ok:false + error.code 的载荷（#207 之前的行为逐字不变）。在这里预解析会把坏参数
