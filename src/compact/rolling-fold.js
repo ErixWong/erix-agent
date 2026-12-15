@@ -5,21 +5,24 @@
 // 而摘要看起来是完整的（读者无法分辨「没发生」与「没喂进去」）。
 //
 // 本模块的做法：先按**事务**分组（一条含 `tool_use` 的消息 + 紧随其后、按 `tool_use_id` 配对的
-// 那些 `tool_result` 消息，copilot 复审 #1038 ①），再按**事务边界**装箱（绝不在消息内部切，半截
-// `tool_result` 是「看起来成功的错事实」，比报错更糟；也绝不把 `tool_use` 与它的 `tool_result` 分到
-// 两块，否则摘要器看到一次没有结果的调用），然后顺序滚动改写
-// `draft_i = rewrite(draft_{i-1} + chunk_i)`，最终 draft 即本折摘要。
+// 那些 `tool_result` 消息，copilot 复审 #1038 ①），再按**事务边界**装箱（缺省不在消息内部切，也
+// 绝不把 `tool_use` 与它的 `tool_result` 分到两块，否则摘要器看到一次没有结果的调用），然后顺序
+// 滚动改写 `draft_i = rewrite(draft_{i-1} + chunk_i)`，最终 draft 即本折摘要。
 // 一条消息都不丢，代价是多发摘要调用（记账字段 `chunkCalls`）。
 //
 // 超上界的事务怎么处置（`oversizedPolicy`）：
 //   · `"throw"`（默认）—— 明确抛 `fold_chunk_oversized`，绝不退回「悄悄丢」；
 //   · `"collect"` —— 只收进 `oversized` 列表，交给调用方决定（测试观测用）；
-//   · `"split"`（切片 S1b 已落地）—— 单条**纯文本**消息按码点再切（`Array.from`，
-//     UTF-16 代理对永不切开），每片带 `splitFrom` / `partRange`；**切不动**（多消息事务、
-//     单条 `tool_result` 正文本身超限、空正文）仍抛 `fold_chunk_oversized`。
-//     混合 `text`/`tool_use`/`tool_result` 的消息**不切**（切了要保证每片都留住工具块，
-//     那是更大的设计）；`partRange` 指的是**拼接后文本**的码点区间，切片会丢 block 结构——
-//     切片只喂摘要器，永不作为协议消息回放。
+//   · `"split"`（切片 S1b 已落地，issue #1149 扩充）—— 单条**纯文本**消息按码点再切
+//     （`Array.from`，UTF-16 代理对永不切开），每片带 `splitFrom` / `partRange`；**含
+//     `tool_result` 的消息**也可切（issue #1149）：每片仍是一个合法的 `tool_result` 块
+//     （`tool_use_id` / `is_error` 保留 + `partRange` 声明残缺），所以不会被摘要器当成完整结果；
+//     多消息事务切成「opener 原样 + 其余消息各自分片」。**切不动**（`tool_use` opener 自身超界、
+//     `image` 等不可文本化块、上界小到连一个码点都放不下、空正文）仍抛 `fold_chunk_oversized`，
+//     并逐项报出真实原因（`details.reason` / `details.items`）。
+//     混合 `text`/`tool_use` 的消息**不切**（`tool_use` 是原子块）；纯文本切的 `partRange` 指的是
+//     **拼接后文本**的码点区间、会丢 block 结构，`tool_result` 切的 `partRange` 是**那块正文**的
+//     码点区间；切片只喂摘要器，永不作为协议消息回放。
 // 仍**不做**的（S2 的事）：不动 `sliding-window` 兜底 / `safeTruncateMessages` 安全层 /
 // `degradeReason`，也不删任何既有判据。
 import {
@@ -79,10 +82,22 @@ function bytesOfMessage(message) {
   return 16 + Buffer.byteLength(String(body ?? ""), "utf8");
 }
 
-/** 稳定位置：`round` / `seq` 两种拼写都认（消息行 stamp 用 `round_no` / `msg_seq`）。 */
-function positionOf(message) {
-  const round = finiteNumber(message?.round ?? message?.round_no);
-  const seq = finiteNumber(message?.seq ?? message?.msg_seq);
+/**
+ * 稳定位置：`round` / `seq` 两种拼写都认（消息行 stamp 用 `round_no` / `msg_seq`）。
+ *
+ * issue #1149 诊断：连续运行（resume / 多轮）时**消息体上根本没有** `round` / `seq`——轮号活在
+ * 账本行与宿主的 `compactOptions.roundNumbers` 里，于是错误永远报成 `round=unknown seq=unknown`，
+ * 现场无法定位。这里加两个**可选回调**（`roundOf` / `seqOf`，经 `chunkFoldPayload` 的 limits
+ * 传入）作**后备**取值：消息体自带的 stamp 仍然优先，回调只在消息体没有时兜底。
+ * **绝不把轮号写回消息体**——消息体要过 `foldMessageFingerprint` / `store.appendRound` 序列化。
+ */
+function positionOf(message, { roundOf, seqOf } = {}) {
+  const round = finiteNumber(
+    message?.round ?? message?.round_no ?? roundOf?.(message),
+  );
+  const seq = finiteNumber(
+    message?.seq ?? message?.msg_seq ?? seqOf?.(message),
+  );
   return { round, seq };
 }
 
@@ -193,7 +208,11 @@ function payloadRows(list) {
  * 可切的充要条件：`content` 是字符串，或 `content` 是**全是 `text` block** 的数组。
  * 其余（含 `tool_use` / `tool_result` / `image` / `raw` 等非文本块）一律**原子**——
  * 半截 `tool_result` 是「看起来成功的错事实」（本模块开头的设计红线），绝不切；
- * 因此一条 `tool_result` 的正文本身超上界时**没有更小的可切单元**，只能明确失败（判据 3）。
+ * 因此一条 `tool_result` 的正文本身超上界时走**另一条**路：`splitToolResultMessageIntoPieces`
+ * （issue #1149）——它不展平成文本，而是逐块切片并**保留合法的 `tool_result` 块**。
+ *
+ * 备注：这行旧口径里的「只能明确失败（判据 3）」已被 issue #1149 推翻（那里一次并发读多个
+ * 大文件就能让整条 run 直接死掉），但**本函数自身的行为逐字不变**。
  *
  * @param {any} message
  * @returns {string | undefined} 可切 ⇒ 原文；不可切 ⇒ `undefined`
@@ -274,24 +293,233 @@ function splitTextMessageIntoPieces(message, { fits, transactionIndex, messageIn
 }
 
 /**
- * 试着把一个**超上界的事务**按 S1b 规则在内部再切（仅 `oversizedPolicy: "split"` 下调用）。
+ * 一个 `tool_result` 块的正文展平成文本（issue #1149）。
  *
- * - 多消息事务 ⇒ **不切**（`tool_use` 与配对的 `tool_result` 必须同块，按消息边界再切会把
- *   它们分开，违反本模块硬约束）⇒ 交回「切不动」。
- * - 单消息、且可按码点切（纯文本）⇒ 交给 `splitTextMessageIntoPieces`。
- * - 单消息、但含 `tool_use` / `tool_result` 等原子块 ⇒ 没有更小的可切单元 ⇒ 「切不动」。
+ * 只认与 `splittableTextOf` **同口径**的两种正文：`content` 是字符串，或 `content` 是**全是
+ * `text` block** 的数组。其余（`image` / 未知块 / 非字符串 `text`）⇒ `undefined`
+ * ＝不可文本化 ⇒ 整条消息不切（fail-closed）。
+ * 正文缺席（`{ type: "tool_result", tool_use_id }`）算**空正文**（返回 `""`），由「零片 =
+ * 切不动」的既有口径处理，绝不产出空片。
+ *
+ * @param {any} block
+ * @returns {string | undefined} 可文本化 ⇒ 正文；否则 `undefined`
+ */
+function toolResultBlockTextOf(block) {
+  if (!block || block.type !== "tool_result") return undefined;
+  const content = block.content;
+  if (content === undefined || content === null) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content) && content.length > 0) {
+    let text = "";
+    for (const inner of content) {
+      if (!inner || inner.type !== "text" || typeof inner.text !== "string") return undefined;
+      text += inner.text;
+    }
+    return text;
+  }
+  return undefined;
+}
+
+/**
+ * 这条消息可否按 `tool_result` 分片（issue #1149）。
+ *
+ * 充要条件：`content` 是**非空数组**，且**每一条都是**正文可文本化的 `tool_result` 块。
+ * 混进任何别的块（`tool_use` / `image` / 未知块、`tool_result` 里夹 `image`）⇒ `null`：
+ * 分片只搬 `tool_result` 的正文，**别的一概不搬**——宁可不切，也不能把原子块丢掉。
+ *
+ * @param {any} message
+ * @returns {{ blocks: any[], texts: string[] } | null}
+ */
+function textualizableToolResultBlocksOf(message) {
+  const content = message?.content;
+  if (!Array.isArray(content) || content.length === 0) return null;
+  /** @type {any[]} */
+  const blocks = [];
+  /** @type {string[]} */
+  const texts = [];
+  for (const block of content) {
+    if (!block || block.type !== "tool_result") return null;
+    const text = toolResultBlockTextOf(block);
+    if (text === undefined) return null;
+    blocks.push(block);
+    texts.push(text);
+  }
+  return { blocks, texts };
+}
+
+/**
+ * 把一条**含 `tool_result` 块**的消息按块、按码点切片（issue #1149 核心修复）。
+ *
+ * 为什么这里可以切（S1b 判据 3「半截 `tool_result` 是错事实」被推翻的理由）：
+ * S1b 不敢切是因为**展平成文本**后块结构一丢，摘要器就分不清「这条结果到底成没成」。
+ * 本函数每片都是一个**合法的** `tool_result` 块——`tool_use_id` 与 `is_error` 原样保留，
+ * 并带 `partRange` 显式声明「本片只是这条结果正文的 `from..to` 这一段」⇒ 残缺是**看得见**的，
+ * 不会被当成完整结果（配套的提示词见 `fold-llm.js#rollingRewriteGuide`）。
+ *
+ * 片形状：`{ role, content: [ { type: "tool_result", tool_use_id, ...(is_error 保留),
+ * content: <该片文本>, partRange: { from, to } } ] }`——**新建**对象，canonical 消息与其数组
+ * 逐字节不变（片是喂摘要器的临时消息，不进账本）。
+ *
+ * **真实测量**：每片的 `bytes` / `tokens` 用 `bytesOfMessage` / `estimateMessageTokens` 现算，
+ * 不按字符串长度估（块有 JSON 包装，正文里的引号 / 换行还要转义 ⇒ 字符串口径会低估）。
+ * 上界用**二分**找最大可放前缀（加码点只会让两个测量都变大 ⇒ `fits` 对前缀单调），片数不失控。
+ *
+ * 码点安全：`Array.from` 拆到完整码点，UTF-16 代理对永不切开。
+ * **连一个码点都放不下** ⇒ `null`（不产空片、不死循环）。
+ *
+ * `partRange` 的坐标系是**该块自己的正文**（每块从 0 起）：同一 `tool_use_id` 的各片按 `from`
+ * 排序拼回，逐码点等于那块原文。
+ *
+ * @param {any} message
+ * @param {{ fits: (bytes:number,tokens:number)=>boolean,
+ *   transactionIndex:number, messageIndex:number }} ctx
+ * @returns {Array<{messages:any[], bytes:number, tokens:number,
+ *   splitFrom:{transactionIndex:number,messageIndex:number},
+ *   partRange:{from:number,to:number}, toolUseId?: string, blockIndex:number}> | null}
+ */
+function splitToolResultMessageIntoPieces(message, { fits, transactionIndex, messageIndex }) {
+  const parts = textualizableToolResultBlocksOf(message);
+  if (parts === null) return null;
+  const { blocks, texts } = parts;
+  /** @type {Array<{messages:any[], bytes:number, tokens:number, splitFrom:any, partRange:any, blockIndex:number}>} */
+  const pieces = [];
+  for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
+    const block = blocks[blockIndex];
+    const codePoints = Array.from(texts[blockIndex]);
+    // 空正文块 ⇒ 零码点：它自己永远放得进一片，**不产空片**（同判据 7 的「零片」口径）。
+    if (codePoints.length === 0) continue;
+    /** 造一片的消息：新消息 + 新 `tool_result` 块，`partRange` 是本块正文的码点区间。 */
+    const pieceMessage = (from, to) => ({
+      ...message,
+      content: [{
+        type: "tool_result",
+        tool_use_id: block.tool_use_id,
+        ...(block.is_error === undefined ? {} : { is_error: block.is_error }),
+        content: codePoints.slice(from, to).join(""),
+        partRange: { from, to },
+      }],
+    });
+    /** 真实测量（不是字符串长度估算）。 */
+    const measure = (from, to) => {
+      const built = pieceMessage(from, to);
+      return { bytes: bytesOfMessage(built), tokens: estimateMessageTokens([built]) };
+    };
+    let cursor = 0;
+    while (cursor < codePoints.length) {
+      // 一个码点都放不下 ⇒ 整条消息无解（不是「这片小一点」，是根本没片）。
+      const single = measure(cursor, cursor + 1);
+      if (!fits(single.bytes, single.tokens)) return null;
+      // 二分最大可放 `end`：不变量 `fits(cursor, lo) === true`，答案落在 `[lo, hi]`。
+      let lo = cursor + 1;
+      let hi = codePoints.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const probe = measure(cursor, mid);
+        if (fits(probe.bytes, probe.tokens)) lo = mid;
+        else hi = mid - 1;
+      }
+      const measured = measure(cursor, lo);
+      pieces.push({
+        messages: [pieceMessage(cursor, lo)],
+        bytes: measured.bytes,
+        tokens: measured.tokens,
+        splitFrom: { transactionIndex, messageIndex },
+        partRange: { from: cursor, to: lo },
+        ...(typeof block.tool_use_id === "string" && block.tool_use_id !== ""
+          ? { toolUseId: block.tool_use_id }
+          : {}),
+        blockIndex,
+      });
+      cursor = lo;
+    }
+  }
+  // 全是空正文 ⇒ 零片 = 切不动（绝不把这条消息静默吞掉）。
+  return pieces.length > 0 ? pieces : null;
+}
+
+/** 超限项的原因 → 人读口径（issue #1149 诊断）。 */
+const OVERSIZED_REASON_TEXT = Object.freeze({
+  "multi-message-transaction": "多消息事务里有消息自身放不进一片（含 tool_use 的 opener 超界，或某个 tool_result 切不动）",
+  "non-text-block": "含不可文本化的块（tool_use / image / 未知块），没有更小的可切单元",
+  "atom-exceeds-bound": "单条消息连一个码点都放不下块上界（上界太小）",
+});
+
+/**
+ * 判一条超限事务**为什么**切不动（issue #1149：错误要说清真实原因，别笼统一句）。
+ *
+ * - `"multi-message-transaction"`：多消息事务里至少一条消息自身放不进一片。
+ * - `"atom-exceeds-bound"`：单条消息、正文可文本化（纯文本或可文本化的 `tool_result`），
+ *   但连一个码点都放不下。
+ * - `"non-text-block"`：单条消息且含不可文本化块（`tool_use` / `image` / 未知块）。
+ *
+ * @param {any[]} transaction
+ * @returns {"multi-message-transaction" | "non-text-block" | "atom-exceeds-bound"}
+ */
+function oversizedReasonFor(transaction) {
+  if (!Array.isArray(transaction) || transaction.length > 1) return "multi-message-transaction";
+  const message = transaction[0];
+  if (splittableTextOf(message) !== undefined) return "atom-exceeds-bound";
+  if (textualizableToolResultBlocksOf(message) !== null) return "atom-exceeds-bound";
+  return "non-text-block";
+}
+
+/**
+ * 试着把一个**超上界的事务**在内部再切（仅 `oversizedPolicy: "split"` 下调用）。
+ *
+ * - **单消息**事务（issue #1149）：先走 S1b 的纯文本切分；**切不动才**再试 `tool_result`
+ *   分片（`splitToolResultMessageIntoPieces`）。两条路都切不动 ⇒ `null`。
+ * - **多消息**事务（S1b 一律不切，#1149 起可切）：切成「**opener 原样** + 其余消息各自分片」
+ *   ——opener（含 `tool_use` 的那条）必须**自己**就放得进一片（`tool_use` 是原子块，永不切），
+ *   其余每条要么整条放得进一片（**原样**、同一对象），要么按 `tool_result` 分片。
+ *   **任何一条消息自身放不进一片 ⇒ 整个事务 `null`**（fail-closed：宁可判 oversized，也绝不
+ *   把 `tool_use` 或超界的原子块丢掉，也绝不把一次调用和它的结果拆到两块去）。
+ * - 片列表顺序 = 原顺序（opener 在前，其后按消息顺序展开各片）。
  *
  * @param {any[]} transaction
  * @param {{ fits: (bytes:number, tokens:number)=>boolean, transactionIndex:number }} ctx
  * @returns {any[] | null} 成功 ⇒ 片列表；切不动 ⇒ `null`（调用方据此进 `oversized`）
  */
 function trySplitTransaction(transaction, { fits, transactionIndex }) {
-  if (transaction.length !== 1) return null;
-  return splitTextMessageIntoPieces(transaction[0], {
-    fits,
-    transactionIndex,
-    messageIndex: 0,
-  });
+  if (transaction.length === 1) {
+    const message = transaction[0];
+    const textPieces = splitTextMessageIntoPieces(message, {
+      fits,
+      transactionIndex,
+      messageIndex: 0,
+    });
+    if (textPieces !== null) return textPieces;
+    return splitToolResultMessageIntoPieces(message, {
+      fits,
+      transactionIndex,
+      messageIndex: 0,
+    });
+  }
+  /** @type {any[]} */
+  const pieces = [];
+  for (let messageIndex = 0; messageIndex < transaction.length; messageIndex += 1) {
+    const message = transaction[messageIndex];
+    const bytes = bytesOfMessage(message);
+    const tokens = estimateMessageTokens([message]);
+    if (fits(bytes, tokens)) {
+      // 整条放得进一片 ⇒ **原样**进片（就是 canonical 那个对象本身，不复制、不改写）。
+      pieces.push({
+        messages: [message],
+        bytes,
+        tokens,
+        splitFrom: { transactionIndex, messageIndex },
+      });
+      continue;
+    }
+    const subPieces = splitToolResultMessageIntoPieces(message, {
+      fits,
+      transactionIndex,
+      messageIndex,
+    });
+    // 这条消息自己放不进一片 ⇒ 整个事务判 oversized（不许丢掉它继续切后面的）。
+    if (subPieces === null) return null;
+    pieces.push(...subPieces);
+  }
+  return pieces.length > 0 ? pieces : null;
 }
 
 /**
@@ -310,15 +538,22 @@ function trySplitTransaction(transaction, { fits, transactionIndex }) {
  *     错误上带发起消息的 `round` / `seq` / `tokens` / `bytes` 与实际生效的上界；
  *   · `"collect"`（S1a 旧名 `onOversized`）⇒ 只收进 `oversized` 返回，不抛；
  *   · `"split"`（新增）⇒ 在**事务内部**再切：单条纯文本消息按**码点边界**切（代理对永不切开），
- *     每片带 `splitFrom` / `partRange` 供追溯；**只有真的切不动**（多消息事务、或单条 `tool_result`
- *     正文本身超上界）才退回 `oversized` 并抛错——明确失败，绝不悄悄丢，也绝不无限细分。
+ *     含 `tool_result` 的消息按块分片（issue #1149，每片仍是合法 `tool_result` 块），每片带
+ *     `splitFrom` / `partRange` 供追溯；**只有真的切不动**（`tool_use` opener 自身超界、不可文本化
+ *     块、单条消息连一个码点都放不下）才退回 `oversized` 并抛错——明确失败，绝不悄悄丢，也绝不
+ *     无限细分。
  *
  *
  * @param {any[]} messages 待折 payload（逻辑消息，或带 `partOf` 的账本行）
  * @param {{ maxChunkBytes?: number, maxChunkTokens?: number,
  *   onOversized?: "throw" | "collect",
- *   oversizedPolicy?: "throw" | "split" | "collect" }} [limits]
+ *   oversizedPolicy?: "throw" | "split" | "collect",
+ *   roundOf?: (message:any)=>number|undefined,
+ *   seqOf?: (message:any)=>number|undefined }} [limits]
  *   `oversizedPolicy` 缺省时退回旧名 `onOversized`，再缺省退回 `"throw"`。
+ *   `roundOf` / `seqOf`（issue #1149）：消息体上没 `round` / `seq` 时的**非持久化**位置回调
+ *   （`fold-llm` 从 `compactOptions.roundNumbers` 造 `WeakMap` 递进来）——轮号只用于**报错**，
+ *   绝不写回消息体（消息体要过 `foldMessageFingerprint` / `store.appendRound` 序列化）。
  * @returns {{ chunks: Array<{index:number, messages:any[], bytes:number, tokens:number,
  *   splitFrom?: {transactionIndex:number, messageIndex:number},
  *   partRange?: {from:number, to:number}}>,
@@ -340,6 +575,11 @@ export function chunkFoldPayload(messages, limits = {}) {
   // （不走任何切片代码）；`"split"` 新增——超限事务在内部再切，切不动才失败。
   // 旧名 `onOversized` 仍生效，`oversizedPolicy` 优先。
   const policy = limits.oversizedPolicy ?? limits.onOversized ?? "throw";
+  // issue #1149：轮号回调（只读、不写回消息体）。`split-round.js` / 宿主没传时行为逐字不变。
+  const positionResolvers = {
+    roundOf: typeof limits.roundOf === "function" ? limits.roundOf : undefined,
+    seqOf: typeof limits.seqOf === "function" ? limits.seqOf : undefined,
+  };
 
   const logical = assembleLogicalMessages(payloadRows(list));
   const transactions = groupIntoTransactions(logical);
@@ -372,7 +612,7 @@ export function chunkFoldPayload(messages, limits = {}) {
       // 事务整体超块上界且切不动 ⇒ oversized（明确失败）。
       // 单消息事务沿用旧字段口径（transactionSize=1）；多消息事务报发起那条 `tool_use` 的位置。
       const opener = transaction[0];
-      const { round, seq } = positionOf(opener);
+      const { round, seq } = positionOf(opener, positionResolvers);
       oversized.push({
         message: opener,
         index: logical.indexOf(opener),
@@ -383,6 +623,8 @@ export function chunkFoldPayload(messages, limits = {}) {
         transactionSize: transaction.length,
         maxChunkBytes: byteBound,
         maxChunkTokens: tokenBound,
+        // issue #1149：记下**为什么**切不动，报错时直接报真实原因。
+        reason: oversizedReasonFor(transaction),
       });
       continue;
     }
@@ -402,12 +644,19 @@ export function chunkFoldPayload(messages, limits = {}) {
   if (oversized.length > 0 && policy !== "collect") {
     const first = oversized[0];
     const where = `round=${first.round ?? "unknown"} seq=${first.seq ?? "unknown"}`;
+    const reason = first.reason ?? "non-text-block";
+    // issue #1149：`split` 策略下不再说「本切片不切消息内部」（那时**已经切过**了），改成报
+    // **真实原因**；`"throw"` / 缺省路径的文案逐字保持 S1a/S1b 原样（判据 4 的对拍口径）。
+    const tail = policy === "split"
+      ? `共 ${oversized.length} 项；已试过切片仍切不动，原因=${reason}`
+        + `（${OVERSIZED_REASON_TEXT[reason] ?? reason}），逐项见 details.items`
+      : `共 ${oversized.length} 项；本切片不切消息内部，明确失败`;
     const error = new KitError(
       "fold_chunk_oversized",
       `滚动折叠：单条消息或事务超过块上界（${where}，tokens=${first.tokens}`
         + `${(first.transactionSize ?? 1) > 1 ? `、事务含 ${first.transactionSize} 条消息` : ""} >`
         + ` maxChunkTokens=${tokenBound ?? "n/a"}/maxChunkBytes=${byteBound ?? "n/a"}），`
-        + `共 ${oversized.length} 项；本切片不切消息内部，明确失败`,
+        + tail,
       { retryable: false },
     );
     Object.assign(error, {
@@ -424,6 +673,18 @@ export function chunkFoldPayload(messages, limits = {}) {
         oversized: oversized.length,
         maxChunkBytes: byteBound,
         maxChunkTokens: tokenBound,
+        // issue #1149：上面的字段一个不删、不改名；这里**新增**「真实原因」与**全部**超限项
+        // （每项 `round`/`seq`/`tokens`/`bytes`/`transactionSize`/`reason`），免得一长串超限项
+        // 只报第一条、现场猜不出到底卡在哪。
+        reason,
+        items: oversized.map((item) => ({
+          round: item.round,
+          seq: item.seq,
+          tokens: item.tokens,
+          bytes: item.bytes,
+          transactionSize: item.transactionSize ?? 1,
+          reason: item.reason ?? "non-text-block",
+        })),
       },
     });
     throw error;

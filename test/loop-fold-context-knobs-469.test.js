@@ -239,17 +239,31 @@ test("#469-B1 传了就真生效：maxSummarizerInputBytes 极小 ⇒ 按整轮�
     "默认 48 KB 下 6 KB/轮的输入不该被丢（否则这个断言是恒真的）",
   );
 
-  // S1a 对照组：同一旋钮走默认（分块）路径 ⇒ 不再「按整轮从最旧侧丢」，而是**明确失败**：
-  // 6 KB 的单条工具输出超过块上界（512 B 帽）且本切片不切消息内部 ⇒ `fold_chunk_oversized`。
-  // 宁停不谎：宁可这一折报错，也不交一份「看起来完整、其实缺了几轮」的摘要。
+  // issue #1149 改口：S1a 时代这条对照组钉的是「6 KB 的单条工具输出超过块上界（512 B 帽）
+  // 且本切片不切消息内部 ⇒ `fold_chunk_oversized` 炸死整条 run」。#1149 后 `tool_result`
+  // 可在事务**内部**按块分片（每片仍是合法的 `tool_result` 块，带 partRange），默认（分块）
+  // 路径因此不再报错，而是多发几发摘要调用把这条结果折完。
+  // 「宁停不谎」没有放松：真正切不动的形状（`tool_use` opener 自身超界 / image 块 / 上界小到
+  // 装不下一个码点）仍明确失败，见 test/compact/rolling-fold-toolresult-split-1149 判据 4。
   const loudProvider = createFakeProvider();
   const loud = await runFolding(loudProvider, { maxSummarizerInputBytes: 512, budgetTokens: 12000 }, {
     executeTool: bigToolOutput,
-  }).then(() => null, (error) => error);
-  assert.ok(loud !== null, "默认路径必须报错，而不是悄悄丢轮后跑完");
-  assert.equal(loud.code, "fold_chunk_oversized");
-  assert.equal(loud.termination?.reason, "failed");
-  assert.match(String(loud.message), /tokens=/u, "错误必须带那条消息的 tokens");
+  }).then((result) => result, (error) => error);
+  assert.equal(loud?.code, undefined,
+    `#1149：工具结果可分片 ⇒ 默认路径不该再抛（实测 ${JSON.stringify(loud?.code)}）`);
+  assert.notEqual(loud?.termination?.reason, "failed", "不该把整条 run 判死");
+  const loudStats = (loud?.compactionStats ?? []).filter((stat) => stat.foldSummary !== undefined);
+  assert.ok(loudStats.length > 0, "前提：这一折确实发生过");
+  assert.ok(
+    loudStats.every((stat) => Number(stat.foldSummary.droppedRounds ?? 0) === 0),
+    "分片顶替了「丢整轮」：默认路径不该留任何丢弃痕迹",
+  );
+  assert.ok(
+    loudStats.every((stat) => Number(stat.foldSummary.droppedRounds ?? 0) === 0
+      && stat.foldSummary.inputTruncated !== true),
+    `分片顶替了「丢整轮 / 砍输入」：默认路径不该留任何丢弃痕迹：${
+      JSON.stringify(loudStats.map((stat) => stat.foldSummary))}`,
+  );
 });
 
 test("#493 业务元数据键不再被打成 TypeError：toolContext/expert/user/session/requestId 与任意未知键都放行", () => {
