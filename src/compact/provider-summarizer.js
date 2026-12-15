@@ -23,7 +23,14 @@ function textOfContent(content) {
     }
     if (block.type === "tool_result") {
       const inner = textOfContent(block.content);
-      parts.push(`[tool_result] ${inner}`);
+      // issue #1149：切片可能只是某条工具结果的**一部分**（片上带 `partRange`）。这段码点区间
+      // 必须写进渲染标记——否则「我只是局部」这件事在发给摘要器的文本里**根本看不见**，
+      // 提示词那句「不要当成完整结果」就成了空话（摘要器会把半截结果读成完整事实）。
+      const range = block.partRange;
+      const partLabel = range && Number.isInteger(range.from) && Number.isInteger(range.to)
+        ? ` part ${range.from}-${range.to}`
+        : "";
+      parts.push(`[tool_result${partLabel}] ${inner}`);
       continue;
     }
     if (block.type === "image") {

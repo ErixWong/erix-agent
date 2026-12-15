@@ -26,6 +26,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createFoldLlmStrategy } from "../../src/compact/fold-llm.js";
+import { createProviderSummarizer } from "../../src/compact/provider-summarizer.js";
 import { chunkFoldPayload } from "../../src/compact/rolling-fold.js";
 import { estimateMessageTokens } from "../../src/tokens.js";
 
@@ -483,4 +484,46 @@ test("判据 6b：连续运行形状（消息无 round 字段）经 fold-llm 的
   // 非持久化：轮号没被写进任何消息体。
   assert.equal("round" in opener, false, "canonical 消息体不得多出 round 键");
   assert.equal("round" in result, false);
+});
+
+// ─────────── 判据 7：残缺对摘要器**真的可见**（否则提示词那句是空话）───────────
+
+test("判据 7：片上的 partRange 必须进摘要器输入（provider 序列化渲染成 [tool_result part from-to]）", async () => {
+  const body = bigText(12_000);
+  const opener = {
+    role: "assistant",
+    content: [{ type: "tool_use", id: "call-1", name: "readFile", input: {} }],
+  };
+  const result = {
+    role: "user",
+    content: [{ type: "tool_result", tool_use_id: "call-1", content: body }],
+  };
+  const { chunks } = chunkFoldPayload([opener, result], {
+    maxChunkTokens: 6_000,
+    oversizedPolicy: "split",
+  });
+  assert.ok(chunks.length >= 3, `夹具必须切成多片（实测 ${chunks.length}）`);
+
+  /** @type {any[]} */
+  const requests = [];
+  const summarizer = createProviderSummarizer({
+    chat: async (request) => {
+      requests.push(request);
+      return { content: [{ type: "text", text: "## 行动\n折了\n## 遗留\n无" }] };
+    },
+  });
+  await summarizer({ messages: chunks[1].messages, roundRange: { from: 1, to: 2 } });
+  const prompt = String(requests[0].messages[0].content);
+  const range = chunks[1].messages[0].content[0].partRange;
+  assert.match(
+    prompt,
+    new RegExp(`\\[tool_result part ${range.from}-${range.to}\\]`, "u"),
+    `残缺必须写进发给摘要器的文本（片段：${prompt.slice(0, 400)}）`,
+  );
+  // 反向锁：没 `partRange` 的普通结果渲染逐字照旧（没把标记抹到所有块上）。
+  const plain = { role: "user", content: [{ type: "tool_result", tool_use_id: "c9", content: "ok" }] };
+  await summarizer({ messages: [plain], roundRange: { from: 1, to: 2 } });
+  const plainPrompt = String(requests[1].messages[0].content);
+  assert.ok(plainPrompt.includes("[tool_result] ok"), `普通结果仍渲染成 [tool_result] ok：${plainPrompt.slice(-200)}`);
+  assert.equal(plainPrompt.includes("part "), false, "无 partRange 不得凭空多出 part 标记");
 });
