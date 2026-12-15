@@ -19,7 +19,7 @@ function governorHistoryCounts(entries) {
     // 数组位上的 undefined / 函数在 JSON 里就是 null，逐条序列化必须同口径
     JSON.stringify(entry) ?? "null",
   ));
-  const total = [0, 0];
+  const total = /** @type {[number, number]} */ ([0, 0]);
   for (const [cjk, other] of perEntry) {
     total[0] += cjk;
     total[1] += other;

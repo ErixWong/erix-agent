@@ -50,16 +50,19 @@ export function makePersistenceFailure({ operation, phase, sideEffect, runId, er
     `Persistence operation ${operation} failed during ${phase} (runId=${String(runId)}): ${String(error?.message ?? error)}`,
     { retryable: false, cause: error },
   );
-  failure.operation = operation;
+  // 下面这些字段都是 additive 挂到 `KitError` 上的：`KitError` 的 JSDoc 没声明它们，
+  // 直接赋值会让 `--checkJs` 棘轮多背 TS2339（#214 的「只减不增」），故与下方
+  // `errorCode` 同形改用 `Object.assign`（`phase` 已由 `KitError` 声明，仍直接赋值）。
+  Object.assign(failure, { operation });
   failure.phase = phase;
-  failure.sideEffect = sideEffect;
-  failure.persistence = {
+  Object.assign(failure, { sideEffect });
+  Object.assign(failure, { persistence: {
     operation,
     phase,
     sideEffect,
     event,
-  };
-  failure.persistenceError = event;
+  } });
+  Object.assign(failure, { persistenceError: event });
   // `errorCode` 与 `termination.errorCode` 同一套口径（`terminationErrorCodeForError`：取根因自己的
   // `code`，取不到即 `"unknown"`），`cause` 仍是底层错误对象（既有形状，不动）。
   // 用 `Object.assign` 写入：`KitError` 的 JSDoc 没声明这个 additive 字段，直接赋值会让 `--checkJs`
@@ -67,7 +70,7 @@ export function makePersistenceFailure({ operation, phase, sideEffect, runId, er
   Object.assign(failure, { errorCode: terminationErrorCodeForError(error) });
   // 账单可靠性（issue #109）：异常终止时 run 不会返回 result，账单必须随异常走，
   // 否则 sink 失败留痕与未持久化事实一起丢失。
-  failure.unpersisted = errorLedger?.toUnpersisted?.() ?? [];
+  Object.assign(failure, { unpersisted: errorLedger?.toUnpersisted?.() ?? [] });
   return failure;
 }
 
