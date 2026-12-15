@@ -480,6 +480,9 @@ function assertUsableDraft(draft, index) {
  * issue #1138 新增第三种收手：每完成一发就按**实测平均单发耗时**结账，剩余预算
  * `deadlineAt - now()` 小于「剩余块数 × 平均单发」⇒ 当场抛带 `details.failFast: true` 的
  * `summarizer_timeout`，**不再派发下一发**（旧做法会把整条死线一块一块白烧完）。
+ * 结账时若剩余**已经** ≤ 0（某一发无视 `timeoutMs`、超时后才返回）走的仍是上面的普通
+ * `rollingTimeout`（details 不带 `failFast`）——`failFast` 只标「还有剩余时间、但按实测均速
+ * 付不起剩余块数」这一格。
  *
  * @param {{
  *   chunks: Array<{index:number, messages:any[], bytes:number, tokens:number}>,
@@ -564,6 +567,13 @@ export async function rollingSummarize(input = {}) {
       const averageCallMs = observedTotalMs / completedCalls;
       const remainingMs = deadlineAt - now();
       const wouldNeedMs = remainingChunks * averageCallMs;
+      if (remainingMs <= 0) {
+        // 某一发**无视** `timeoutMs`（或不尊重 signal）、把整条死线耗完才返回 ⇒ 死线已经用尽。
+        // 这不是「算过账后主动放弃」，而是「真跑到超时」，归因必须是普通 `summarizer_timeout`
+        // （details **不带** `failFast`）——否则宿主会把「预算真的烧完了」读成「引擎提前收手」，
+        // 该加预算的场景被当成该改配置（PR #1139 复审 Minor）。
+        throw rollingTimeout(remainingMs, index + 1, completedCalls, deadlineMs);
+      }
       if (averageCallMs > 0 && remainingMs < wouldNeedMs) {
         throw rollingFailFastTimeout({
           remainingMs,

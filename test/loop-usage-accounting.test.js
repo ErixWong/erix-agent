@@ -344,7 +344,11 @@ test("#438 ⑥ 折叠摘要那一发（900/50）落在**当轮** `record.engineU
     executeTool: async () => `tool output ${"z".repeat(4000)}`,
     config: {
       input: { messages: initialMessages },
-      folding: { context: { budgetTokens, keepRounds: 0 } },
+      // issue #1138/PR #1139：本预算（≈1.5k token）派生出的摘要输入 token 上界落到 1024，
+      // 会把这一折的分块输入切开 ⇒ 一次折叠变成多发摘要调用，把「一轮一发摘要」的用量对拍
+      // 搅浑（本格钉的是**归属轮**，不是分块数）。显式 `chunkedFold: false` 退回单发折叠
+      // （逐字等于 #1138 接线前的形状），让断言继续只量「模型桶 vs 引擎桶」这一件事。
+      folding: { context: { budgetTokens, keepRounds: 0, chunkedFold: false } },
     },
   });
 

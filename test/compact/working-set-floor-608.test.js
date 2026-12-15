@@ -87,6 +87,10 @@ const runEngine = ({
   capabilities,
   workingSetRecentRounds,
   strategy,
+  // issue #1138/PR #1139：预算 3000 ⇒ 派生的摘要输入 token 上界落到 1024，真引擎默认开分块折叠
+  // 会把「批量取数的大结果」切成多发摘要调用，把只写了有限步的 fake provider 脚本耗尽。本文件的
+  // 判据钉的是**可折轮次选择**（工作集地板），与分块无关 ⇒ 需要看折叠的两格显式退回单发折叠。
+  chunkedFold,
   executeTool = async ({ input }) => paragraph(input?.index ?? 0),
 }) => runDirect({
   runId,
@@ -111,6 +115,7 @@ const runEngine = ({
         budgetTokens,
         keepRounds,
         ...(workingSetRecentRounds === undefined ? {} : { workingSetRecentRounds }),
+        ...(chunkedFold === undefined ? {} : { chunkedFold }),
       },
     },
     run: { completion: false },
@@ -198,6 +203,7 @@ test("#608-1d 真引擎（**显式开**地板）：批量取数 + 工作集 > �
     maxRounds: 12,
     // issue #612：地板已是 opt-in ⇒ 这一格必须**显式开**（只调开关写法，判据一个字没删）。
     workingSetRecentRounds: WORKING_SET_RECENT_ROUNDS,
+    chunkedFold: false,
     executeTool: async ({ input }) => (
       input.index <= 2 ? `tiny-${input.index}` : paragraph(input.index)
     ),
@@ -319,6 +325,7 @@ test("#612-1c 默认关的真引擎：工作集里的 tool_result 照旧被折�
     budgetTokens: 3000,
     keepRounds: 0,
     maxRounds: 12,
+    chunkedFold: false,
     executeTool: async ({ input }) => (
       input.index <= 2 ? `tiny-${input.index}` : paragraph(input.index)
     ),

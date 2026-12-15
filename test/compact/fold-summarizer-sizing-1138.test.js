@@ -290,6 +290,37 @@ test("#1138-C3 端到端：策略层把 failFast 透传进 summarizer_failed.det
 
 // ─────────────── 格 D：1Mi 级 token 上界下的端到端缩比 ───────────────
 
+test("#1138-E 某一发把整条死线耗完（remainingMs ≤ 0）⇒ 普通超时，**不得**误报 failFast", async () => {
+  const { clock, now } = fakeClock();
+  let dispatched = 0;
+  const error = await rollingSummarize({
+    chunks: chunksOf(3),
+    outputBudget: 1_400,
+    deadlineMs: 10_000,
+    now,
+    invoke: async (request) => {
+      dispatched += 1;
+      // 第一发很快，第二发**无视** `timeoutMs`、把剩下的整条死线全部耗完才返回。
+      clock.value += dispatched === 1 ? 200 : 9_800;
+      return `D${request.index}`;
+    },
+  }).then(() => assert.fail("死线已用尽，必须报错"), (thrown) => thrown);
+
+  assert.equal(error.code, "summarizer_timeout", "归因仍是超时");
+  assert.equal(error.retryable, false);
+  assert.equal(dispatched, 2, "第二发已经跑完，停在第 3 块门口");
+  assert.equal(
+    "failFast" in (error.details ?? {}),
+    false,
+    `死线真的烧完了就不是「主动收手」，details 不许带 failFast：${JSON.stringify(error.details)}`,
+  );
+  assert.equal(error.details.remainingMs, 0, "报出来的剩余时间就是 ≤ 0 那个读数");
+  assert.ok(error.details.remainingMs <= 0);
+  assert.equal(error.details.calls, 2);
+  assert.equal(error.details.chunkIndex, 2, "停在第 3 块（index 2）");
+  assert.match(error.message, /已用尽/u, "文案必须是「已用尽」那条，不是「提前失败」那条");
+});
+
 test("#1138-D 1Mi 级 token 上界 + 数百 KB 载荷 ⇒ 摘要请求是个位数（旧上限下是十几发）", async () => {
   const messages = makeRounds(60, 12_000); // ≈ 700 KB（缩比的 2 MB 级载荷）
   const total = payloadBytes(messages);

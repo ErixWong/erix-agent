@@ -1909,6 +1909,18 @@ export async function runToolLoop(options) {
         ...(context?.maxSummarizerInputBytes === undefined
           ? {}
           : { maxSummarizerInputBytes: context.maxSummarizerInputBytes }),
+        // issue #1138（PR #1139 复审 Major①）：派生的摘要输入 **token** 上界也必须进这一块。
+        // `fold-llm.js` 读的是 `optionValue(callOptions, options, "maxSummarizerInputTokens", undefined)`
+        // ⇒ 只把它交给上面 `createProviderSummarizer` 时，内置策略自己拿到的**恒是** `undefined`，
+        // `derivedSummarizerInputMaxBytes(undefined)` 落回扁平常量 48 KiB ⇒ 生产路径上缺省派生
+        // 根本没生效（真机 49 发的事故照旧）。这里补上之后：宿主没配 `maxSummarizerInputBytes`
+        // 才派生（`fold-llm.js` 里是 `explicit ?? derived`，显式值仍逐字权威），
+        // 无窗口配置 ⇒ `summarizerInputBoundTokens` 为 `undefined` ⇒ 不给键 ⇒ 逐字退回 48 KiB。
+        // 与旁边 `summarizerBudgetMs` 同形；`resolveCompactionStrategy` 把本对象**原样**展进
+        // `createFoldLlmStrategy`（无键白名单），所以这一键只给内置 fold-llm（对象形态自带策略不吃）。
+        ...(summarizerInputBoundTokens === undefined
+          ? {}
+          : { maxSummarizerInputTokens: summarizerInputBoundTokens }),
         ...(context?.maxPriorSummaryBytes === undefined
           ? {}
           : { maxPriorSummaryBytes: context.maxPriorSummaryBytes }),
