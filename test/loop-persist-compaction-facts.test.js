@@ -203,11 +203,7 @@ test("#326-C 复用不重算：折叠后中断，resume 不再调 summarizer，�
     // 告示自己落进折叠区间那一格另有专门的锚（`test/loop-resume-notice.test.js` 的
     // 「告示在同一轮被折进摘要」条）。
     // #498 S3 A9：`task` 的扁平写法已退役，并进**同一个** `config` 容器。
-    // issue #1138/PR #1139：预算 1200 ⇒ 派生的摘要输入 token 上界落到 1024，resume 重算的
-    // 那一折会被分块 ⇒ 一次重算变成多发摘要调用。本格钉的是「同一份折叠输入只重算一次」（
-    // 基底进键 miss 一次），不是分块数，故显式 `chunkedFold: false` 退回单发折叠，断言继续只数
-    // 「重算了几个折」（=1）。
-    config: { metadata: { task: "继续" }, folding: { context: { ...foldContext873, keepRounds: 1, chunkedFold: false } } },
+    config: { metadata: { task: "继续" }, folding: { context: { ...foldContext873, keepRounds: 1 } } },
   }));
 
   // issue #469 宿主裁决 A（实施条件 4）：续写基底**进复用键**。于是 resume 后第一次折叠的输入

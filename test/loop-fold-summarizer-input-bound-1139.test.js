@@ -176,3 +176,40 @@ test("#1139-① 反向锁：显式 maxSummarizerInputBytes 仍是宿主权威 �
     `显式 48 KiB 的发数必须多于派生上限所需的 ${derivedNeed} 块，实测 ${capped.calls} 发`,
   );
 });
+
+// #1139 复审**返修回归锁**（PR #1139 引入、prompt-note-round2-746 现场复现）：d0faf9f4 把
+// `maxSummarizerInputTokens`（小预算派生 = `max(1024, budget-2048)`）**直传**进内置 fold-llm，
+// fold-llm 拿它当**分块 token 上界** ⇒ `rollingChunkLimits` 算出 `maxChunkTokens = 1024 -
+// min(64+1400, 256) = 768`，一条切不开的原子事务（tool_use + tool_result，实测 1605~10118 token）
+// 超上界 ⇒ 抛 `fold_chunk_oversized` 把整个 run 炸死（小预算下首折必炸）。
+//
+// 修法是**只喂派生字节上限、不喂 token 上界**：fold-llm 拿不到 `maxSummarizerInputTokens` ⇒
+// `exceedsInputBound`/`chunkFoldPayload` 的 `maxTokens` 恒 `undefined` ⇒ 小预算下载荷（字节远小于
+// 派生上限 49_152 B）走**单发**、根本不进分块路径。本格钉这一反向事实：budgetTokens 3000 附近
+// 夹具必须**跑完不炸**、发生过折叠、且每折恰一发摘要调用（单发，没被切成块）。
+// 旧（坏）代码上同一夹具在首折即抛 `fold_chunk_oversized`（`runDirect` 直接 reject），故本格是回归锁。
+test("#1139-② 小预算反向锁：token 上界不再直传 fold-llm ⇒ 小预算首折单发不炸（回归 #1138 返修）", async () => {
+  const provider = createFakeProvider();
+  const result = await runFolding(provider, {
+    budgetTokens: 3_000,
+  });
+  // 修前：首折即抛 `fold_chunk_oversized`，`runDirect` reject ⇒ 走到这里就已是回归锁的一半。
+  assert.ok(result, "小预算折叠不得抛错（修前抛 fold_chunk_oversized）");
+  const stats = (result?.compactionStats ?? []).filter((stat) => stat.foldSummary !== undefined);
+  const facts = summarizerFacts(provider);
+  assert.ok(
+    stats.length > 0 && facts.calls > 0,
+    `夹具前提：小预算也必须真的触发过折叠，实测 ${JSON.stringify({ folds: stats.length, ...facts })}`,
+  );
+  // 单发：每折恰好一发摘要调用（载荷字节 < 派生上限 49_152 B ⇒ 不进分块，`maxChunkTokens` 无从算出）。
+  assert.equal(
+    facts.calls,
+    stats.length,
+    `每折必须单发（修前被切块或抛 oversized）：摘要 ${facts.calls} 发 vs 折叠 ${stats.length} 次`,
+  );
+  // 单发载荷必然远小于旧 48 KiB 缺省的块上界（小预算夹具本就小）。
+  assert.ok(
+    facts.maxChunkBytes > 0 && facts.maxChunkBytes <= OLD_INPUT_BYTES,
+    `单发载荷字节必须落在派生上限内，实测最大 ${facts.maxChunkBytes} B`,
+  );
+});

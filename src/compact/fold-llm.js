@@ -661,7 +661,7 @@ const MIN_RETRY_REMAINING_MS = 2_000;
  * @param {number|undefined} inputBoundTokens
  * @returns {number}
  */
-function derivedSummarizerInputMaxBytes(inputBoundTokens) {
+export function derivedSummarizerInputMaxBytes(inputBoundTokens) {
   const tokens = normalizedInputBound(inputBoundTokens);
   if (tokens === undefined) return DEFAULT_SUMMARIZER_INPUT_MAX_BYTES;
   return Math.max(

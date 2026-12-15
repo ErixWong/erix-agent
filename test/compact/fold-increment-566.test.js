@@ -121,10 +121,7 @@ async function runFoldLlmChain({
     maxRounds: 20,
     completion: false,
     reflection: false,
-    // issue #1138/PR #1139：本链预算 2400 ⇒ 派生的摘要输入 token 上界落到 1024，会把每一折
-    // 的分块输入切开（第 2 折的「累计体压着第 1 折摘要」这个续写形状会被分块改写打散）。
-    // 本文件钉的是「累计体 vs 增量」两份正文的关系，与分块无关 ⇒ 显式退回单发折叠。
-    config: { folding: { context: { budgetTokens, keepRounds: 0, chunkedFold: false, ...(maxSummaryTokens !== undefined ? { maxSummaryTokens } : {}) } } },
+    config: { folding: { context: { budgetTokens, keepRounds: 0, ...(maxSummaryTokens !== undefined ? { maxSummaryTokens } : {}) } } },
     store,
     runId,
     seed: `start ${"y".repeat(seedBytes)}`,
