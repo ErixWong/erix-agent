@@ -156,17 +156,31 @@ test("#234 R1 + #1144：不传 async / async:true 都是异步派工（回句柄
     const sessionDir = await tempDir("erix-run-async-dir-");
 
     const startedAt = Date.now();
-    const outcome = await runtime.dispatch(
-      { ...raw, sessionDir, maxRounds: 6, timeoutMs: core.MIN_TIMEOUT_MS },
-      {},
-    );
+    // 哨兵必须留，且**不能 unref**：少了这段 `Promise.race`（或把定时器 unref 掉），退化成分支时这一格
+    // **不是干净的红**——它挂在 `sync()` 里等一个永不放闸的 gated job，而循环上再没别的活句柄，
+    // 于是 node:test 报「Promise resolution is still pending but the event loop has already resolved」：
+    // 实测变异 `!== true` ⇒ `pass 0 / fail 0 / cancelled 73`，看不出坏在哪一格。
+    let hangTimer;
+    const outcome = await Promise.race([
+      runtime.dispatch(
+        { ...raw, sessionDir, maxRounds: 6, timeoutMs: core.MIN_TIMEOUT_MS },
+        {},
+      ),
+      new Promise((resolve) => { hangTimer = setTimeout(() => resolve("__sync_hang__"), 2_000); }),
+    ]);
+    clearTimeout(hangTimer);
     const returnedAt = Date.now();
 
-    assert.equal(outcome.kind, "started", `${JSON.stringify(raw)} 必须走异步分支（#1144：缺省即异步）`);
-    assert.ok(returnedAt - startedAt < 1_000, `派工必须秒级返回，实测 ${returnedAt - startedAt}ms`);
-    assert.equal(job.settled, 0, "返回时内层 run 一个字节都还没跑完（这是本单的核心主张）");
-    assert.deepEqual(sent, [], "派工那一刻不发完成通知");
-    job.release();
+    try {
+      assert.notEqual(outcome, "__sync_hang__", `${JSON.stringify(raw)} 不能落进同步分支等内层 run（#1144：缺省必须秒级回句柄）`);
+      assert.equal(outcome.kind, "started", `${JSON.stringify(raw)} 必须走异步分支（#1144：缺省即异步）`);
+      assert.ok(returnedAt - startedAt < 1_000, `派工必须秒级返回，实测 ${returnedAt - startedAt}ms`);
+      assert.equal(job.settled, 0, "返回时内层 run 一个字节都还没跑完（这是本单的核心主张）");
+      assert.deepEqual(sent, [], "派工那一刻不发完成通知");
+    } finally {
+      // 红的时候也要放闸，否则内层 run 永远吊着（断言红 ≠ 可以不结算）
+      job.release();
+    }
     await waitUntil(() => job.settled === 1, { label: "内层 run 结算" });
   }
 });
