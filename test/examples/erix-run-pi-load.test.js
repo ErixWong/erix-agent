@@ -105,7 +105,7 @@ test("pi 装载器能加载 erix-run.ts 并注册 erix_run（离线，不触网�
     assert.equal(schema.properties[key].description.length > 20, true, `${key} 要给模型看得见的说明`);
   }
   // #234：异步与查询参数面
-  assert.equal(schema.properties.async.type, "boolean", "async 必须是布尔（缺省 false = 同步语义）");
+  assert.equal(schema.properties.async.type, "boolean", "async 必须是布尔（#1144：缺省 true = 异步派工，显式 false 才同步）");
   assert.equal(schema.properties.quiet.type, "boolean");
   // issue #753 C2：`action` 加 `steer`（往**还活着的后台 run** 的内存收件箱投一句话），
   // `message` 是它的正文。enum 是这份 schema 的 golden，新增一个取值就要在这里登记一次。

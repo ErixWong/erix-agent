@@ -145,21 +145,42 @@ function fakeClock(start = 1_000_000) {
 }
 
 // ---------------------------------------------------------------------------
-// R1：async 参数（默认 false = 同步语义逐字不变）
+// R1（issue #1144 翻缺省）：不传 async 就是异步派工；显式 async:false 才是原有同步语义
 // ---------------------------------------------------------------------------
 
-test("#234 R1：不传 async / async:false 都走同步语义（返回的是完整终局载荷，不是句柄）", async () => {
+test("#234 R1 + #1144：不传 async / async:true 都是异步派工（回句柄，返回时内层 run 还没跑）", async () => {
+  for (const raw of [{ task: "t", cwd: repoRoot }, { task: "t", cwd: repoRoot, async: true }]) {
+    const sent = [];
+    const job = gatedJob();
+    const { runtime } = await makeRuntime({ job: job.job, sent });
+    const sessionDir = await tempDir("erix-run-async-dir-");
+
+    const startedAt = Date.now();
+    const outcome = await runtime.dispatch(
+      { ...raw, sessionDir, maxRounds: 6, timeoutMs: core.MIN_TIMEOUT_MS },
+      {},
+    );
+    const returnedAt = Date.now();
+
+    assert.equal(outcome.kind, "started", `${JSON.stringify(raw)} 必须走异步分支（#1144：缺省即异步）`);
+    assert.ok(returnedAt - startedAt < 1_000, `派工必须秒级返回，实测 ${returnedAt - startedAt}ms`);
+    assert.equal(job.settled, 0, "返回时内层 run 一个字节都还没跑完（这是本单的核心主张）");
+    assert.deepEqual(sent, [], "派工那一刻不发完成通知");
+    job.release();
+    await waitUntil(() => job.settled === 1, { label: "内层 run 结算" });
+  }
+});
+
+test("#1144：显式 async:false 才走同步语义（完整终局载荷、不进注册表、不发通知）", async () => {
   const sent = [];
   const { runtime } = await makeRuntime({ job: async () => ({ ...P_OK }), sent });
 
-  for (const raw of [{ task: "t", cwd: repoRoot }, { task: "t", cwd: repoRoot, async: false }]) {
-    const outcome = await runtime.dispatch(raw, {});
-    assert.equal(outcome.kind, "sync", `${JSON.stringify(raw)} 必须是同步分支`);
-    assert.equal(outcome.payload.ok, true);
-    assert.equal(outcome.payload.termination.reason, "end_turn");
-    // 同步面一个 job 也不进注册表（否则 async:false 也留下了状态）
-    assert.equal(runtime.registry.size, 0, "同步分支不落异步注册表");
-  }
+  const outcome = await runtime.dispatch({ task: "t", cwd: repoRoot, async: false }, {});
+  assert.equal(outcome.kind, "sync", "显式 async:false 必须是同步分支");
+  assert.equal(outcome.payload.ok, true);
+  assert.equal(outcome.payload.termination.reason, "end_turn");
+  // 同步面一个 job 也不进注册表（否则显式同步也留下了状态）
+  assert.equal(runtime.registry.size, 0, "同步分支不落异步注册表");
   assert.deepEqual(sent, [], "同步分支不发完成通知（它本来就是自己等回来的）");
 });
 
