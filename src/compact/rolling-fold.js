@@ -562,11 +562,15 @@ export async function rollingSummarize(input = {}) {
     // 实测 0 ms，无谓提前失败。
     completedCalls += 1;
     observedTotalMs += elapsedMs;
-    if (deadlineAt !== undefined && index + 1 < list.length) {
-      const remainingChunks = list.length - (index + 1);
-      const averageCallMs = observedTotalMs / completedCalls;
+    // issue #1139 复审补修（Minor）：结账**不再只挂在「还有下一块」上**——**最后一发**也要结账。
+    // 旧写法把整个死线检查包在 `if (deadlineAt !== undefined && index + 1 < list.length)` 里，让
+    // **最后一发绕过**死线检查：若最后一发**无视** `timeoutMs`（或不尊重 signal）、拖过整条死线才
+    // 返回，循环正常收尾、`rollingSummarize` 仍返回成功 ⇒ 整折硬死线对最后一发形同没生效。
+    // 修法：`remainingMs = deadlineAt - now()` 上提为「只要整折有死线就算」；`failFast` 那段仍留在
+    // `index + 1 < list.length` 里（最后一发已跑完，没有下一发可省，谈不上「提前收手」，也不该被
+    // 误标 failFast）。假时钟下 `now()` 是纯读，非末块每发仍恰好读一次，既有读数（判据 4a/4b）不受影响。
+    if (deadlineAt !== undefined) {
       const remainingMs = deadlineAt - now();
-      const wouldNeedMs = remainingChunks * averageCallMs;
       if (remainingMs <= 0) {
         // 某一发**无视** `timeoutMs`（或不尊重 signal）、把整条死线耗完才返回 ⇒ 死线已经用尽。
         // 这不是「算过账后主动放弃」，而是「真跑到超时」，归因必须是普通 `summarizer_timeout`
@@ -574,16 +578,21 @@ export async function rollingSummarize(input = {}) {
         // 该加预算的场景被当成该改配置（PR #1139 复审 Minor）。
         throw rollingTimeout(remainingMs, index + 1, completedCalls, deadlineMs);
       }
-      if (averageCallMs > 0 && remainingMs < wouldNeedMs) {
-        throw rollingFailFastTimeout({
-          remainingMs,
-          chunkIndex: index + 1,
-          calls: completedCalls,
-          deadlineMs,
-          averageCallMs,
-          remainingChunks,
-          wouldNeedMs,
-        });
+      if (index + 1 < list.length) {
+        const remainingChunks = list.length - (index + 1);
+        const averageCallMs = observedTotalMs / completedCalls;
+        const wouldNeedMs = remainingChunks * averageCallMs;
+        if (averageCallMs > 0 && remainingMs < wouldNeedMs) {
+          throw rollingFailFastTimeout({
+            remainingMs,
+            chunkIndex: index + 1,
+            calls: completedCalls,
+            deadlineMs,
+            averageCallMs,
+            remainingChunks,
+            wouldNeedMs,
+          });
+        }
       }
     }
   }
