@@ -210,7 +210,7 @@ export function formatAsyncResult(outcome) {
     const handle = outcome?.handle ?? {};
     details = { kind, handle };
     lines.push(
-      `已派工（async:true，主会话不阻塞）：runId=${handle.runId} status=${handle.status}`,
+      `已派工（异步派工＝缺省，主会话不阻塞；async:false 才是同步）：runId=${handle.runId} status=${handle.status}`,
       `cwd=${handle.cwd} model=${handle.model ?? "（配置槽位的模型）"} maxRounds=${handle.maxRounds}`
       + ` timeoutMs=${handle.timeoutMs} quiet=${handle.quiet}`,
       handle.sessionDir === null || handle.sessionDir === undefined

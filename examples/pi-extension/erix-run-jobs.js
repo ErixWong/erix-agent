@@ -1493,8 +1493,9 @@ export function createAsyncRuntime(options = {}) {
   function dispatch(params, opts = {}) {
     const action = textOf(params?.action).trim();
     if (action !== "") return Promise.resolve(act(params));
-    // 默认 false：不传 async 就是原有的同步语义（R1）。变异这里翻成默认异步，同步语义测试必须红。
-    if (params?.async === true) return Promise.resolve(start(params, opts));
-    return sync(params, opts);
+    // issue #1144：缺省翻成**异步**——不传 async 就派工即返回句柄；**显式 `async:false`** 才走等到底的同步语义。
+    // 判据必须是 `=== false` 而不是 `!== true`：写成 `!== true` ⇒ 显式同步那格红；写成 `=== true` ⇒ 异步默认那格红。
+    if (params?.async === false) return sync(params, opts);
+    return Promise.resolve(start(params, opts));
   }
 }

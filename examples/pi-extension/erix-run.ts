@@ -245,14 +245,15 @@ const parameters = Type.Object({
   // —— issue #234：异步执行面 ——
   async: Type.Optional(Type.Boolean({
     description:
-      "true = 派工即返回句柄 {runId,status,cwd,model,maxRounds,timeoutMs,sessionDir,statusPath}，主会话不阻塞；"
-      + "内层 run 在**同进程**后台跑，终局经通知回到本会话。缺省 false = 原有同步语义（等到底才返回）。"
-      + "⚠ pi 进程退出 / 扩展 /reload 会杀掉后台 run，且**不会自动续跑**；但只要带了 sessionDir，"
+      "**缺省 true（issue #1144）= 异步派工**：立即返回句柄 {runId,status,cwd,model,maxRounds,timeoutMs,sessionDir,statusPath}，"
+      + "主会话不阻塞，内层 run 在**同进程**后台跑，终局经通知回到本会话。"
+      + "**要等到底的旧同步语义必须显式传 false**（那次工具调用会阻塞，也没有 action:\"steer\" 通道）。"
+      + "⚠ 后台 run 与 pi 同进程：pi 进程退出 / 扩展 /reload 会杀掉它，且**不会自动续跑**；但只要带了 sessionDir，"
       + "status.json 就在盘上，之后可以用 resume:<那个 status.json 路径> 从账本接着跑（#207 R2）。",
   })),
   quiet: Type.Optional(Type.Boolean({
     description:
-      "只在 async:true 时有意义：成功的完成**不唤醒**父会话（只落 status.json），失败/中止仍然唤醒。"
+      "只在异步派工（缺省）时有意义：成功的完成**不唤醒**父会话（只落 status.json），失败/中止仍然唤醒。"
       + "一次派一批切片时用它免得把主会话打断成筛子。缺省 false。",
   })),
   action: Type.Optional(
@@ -262,12 +263,12 @@ const parameters = Type.Object({
         + "list=本进程已知 run 的摘要表；cancel=把 signal 打进内层 run、终局记成 aborted；"
         + "steer=往那个 run 的**内存收件箱**投一句话，它在下一个轮边界被内层 run 当成一条真的用户轮读进去（issue #753 C2，需 message）。"
         + "status/result/cancel/steer 要带 runId（list 不用）。"
-        + "⚠ steer 只投得进 **async:true 且还在跑** 的 run：同步 run 正阻塞着那次工具调用（没人能并发发 steer）；"
+        + "⚠ steer 只投得进**异步派工（缺省）且还在跑** 的 run：显式 `async:false` 的同步 run 正阻塞着那次工具调用（没人能并发发 steer）；"
         + "只在盘上的 run（进程重启后）与已结束的 run 都会被当场拒（steer_unavailable），不会谎称已投递。",
     }),
   ),
   runId: Type.Optional(Type.String({
-    description: 'action 要操作的 run id（就是 async:true 返回的句柄里的 runId）。',
+    description: 'action 要操作的 run id（就是异步派工（缺省）返回的句柄里的 runId）。',
   })),
   // —— issue #753 C2：轮边界转向的正文 ——
   message: Type.Optional(Type.String({
@@ -394,12 +395,12 @@ export const erixRunTool = defineTool({
     + "失败时读 termination.errorCode 再决定重试；verification.status 是引擎对最终答案的验证结论（只有 verified 可当已验证事实，end_turn 本身不是）；artifacts 给出过程产物（transcript / judge.log）的真路径，未落盘为 null。"
     + "resumable 是**事实**：那次 run 落了盘才是 true，此时 diagnostics.resume.handle 就是可续跑的坐标，"
     + "传 resume=<handle>（+ 原 cwd）就接着那份账本跑。"
-    + "async:true 时立即返回句柄 {runId,status,cwd,model,maxRounds,sessionDir,statusPath}（主会话不阻塞），"
+    + "**缺省异步**（issue #1144）：派工即返回句柄 {runId,status,cwd,model,maxRounds,sessionDir,statusPath}（主会话不阻塞），显式 async:false 才等到底；"
     + "之后用 action:\"status\"/\"result\"/\"list\"/\"cancel\" 查与控；完成时终局摘要会作为通知回到本会话。"
     + "派工之后还可以用 action:\"steer\" + message 往那个后台 run 投一句话（issue #753 C2）：它会在内层 run 的下一个轮边界"
     + "被追加成一条真的用户轮；一次只消费一条，其余排队（steerPending）。同步调用没有这个通道（那次工具调用正阻塞着）。"
     + "每次调用都是一次完整多轮 run，成本不低。",
-  promptSnippet: "把自包含的编码子任务交给内嵌 erix-agent 多轮执行（绝对 cwd；async:true 派工即返回）",
+  promptSnippet: "把自包含的编码子任务交给内嵌 erix-agent 多轮执行（绝对 cwd；缺省异步派工即返回句柄，async:false 才同步）",
   promptGuidelines: [
     "erix_run 的 cwd 必须是绝对路径，task 必须自包含（内层 run 看不到本次会话历史）。",
     "erix_run 每次调用都是一次完整多轮 run（多次模型调用）；只在任务确实需要多轮自主执行时用。",
@@ -407,15 +408,15 @@ export const erixRunTool = defineTool({
     "erix_run 的 verification.status 是引擎的验证结论（verified/skipped/unverified/error）：只有 verified 才可当已验证事实消费；缺 finalGuard 时恒为 skipped，end_turn 本身不是交付证明。",
     "要过期内审内层过程时传 sessionDir：返回的 artifacts.transcriptPath / artifacts.judgeLogPath 是真路径（null = 本次没落盘）。",
     "erix_run 的 resumable 是**事实而不是承诺**：传了 sessionDir / transcript（落了盘）且 transcript 真写出来了才是 true。为 true 时 diagnostics.resume.handle 就是续跑坐标，下一次调用传 resume=<handle>（+ 原 cwd）就**接着那份账本跑**（消息历史/轮号/用量都不重置；传了 task 就当成一条新的用户轮追加）；为 false 时 diagnostics.resume.reason 会说是哪一种没有（没落盘 / 落盘失败）。扩轮只在 maxRounds ≥ 16 开了 judge 后才会发生。",
-    "要「派工即返回、不阻塞主会话」就传 async:true 并带上 sessionDir，拿住返回的 runId；之后用 action:\"status\" 查进度、action:\"result\" 取终局四件套 + artifacts、action:\"cancel\" 取消（终局记成 aborted）。",
-    "async:true 的后台 run 与 pi 同进程：pi 退出或 /reload 会杀掉它，status.json 只留下最后一个已知状态（**不会自动续跑**）。要接着跑就传 resume:<那个 status.json 的绝对路径>（或 diagnostics.resume.handle + cwd）。一次派一批且不想被打断时传 quiet:true（成功的完成不唤醒你，失败/中止仍然唤醒）。",
+    "erix_run **缺省异步**（issue #1144）：派工即返回句柄，派工时务必带上 sessionDir（不带 = /reload 后无痕可查），拿住返回的 runId；之后用 action:\"status\" 查进度、action:\"result\" 取终局四件套 + artifacts、action:\"cancel\" 取消（终局记成 aborted）；确实要等到底才拿终局，就显式传 async:false。",
+    "异步派工（缺省）的后台 run 与 pi 同进程：pi 退出或 /reload 会杀掉它，status.json 只留下最后一个已知状态（**不会自动续跑**）。要接着跑就传 resume:<那个 status.json 的绝对路径>（或 diagnostics.resume.handle + cwd）。一次派一批且不想被打断时传 quiet:true（成功的完成不唤醒你，失败/中止仍然唤醒）。",
     "收到 [erix_run <runId>] 的完成通知后，用 action:\"result\" 取完整终局再决定下一步；别只凭通知里的一行摘要下结论。",
     // #276：异步终局视图（status/result/status.json）与同步返回同形（含 diagnostics），所以上面那条
     // 「ok:false 先读 termination.errorCode / diagnostics」在异步面同样成立——别拿「那是同步面的字段」当借口。
     "erix_run 的异步终局视图与同步返回同形（syncOnlyFields 为空）：action:\"status\"/\"result\" 与 <sessionDir>/outputs/<runId>/status.json 都带 diagnostics（含 notesLifecycle），/reload 后从盘上读也一样。",
     // issue #753 C2：steer 的两个常见误用（对着同步 run 发 steer / 把 steer 当成父会话的消息）写在描述里，
     // 这里只留一条可执行的指引：投不进就当场拒，别重试成习惯。
-    "要给 erix_run 的后台 run 补充信息用 action:\"steer\"（runId + message）：它注入的是**内层 run** 的下一个轮边界；只有 async:true 且还在跑的 run 收得到，同步 run / 只在盘上的 run / 已结束的 run 会被当场拒（steer_unavailable），此时改用 resume 或重跑，别反复重发。",
+    "要给 erix_run 的后台 run 补充信息用 action:\"steer\"（runId + message）：它注入的是**内层 run** 的下一个轮边界；只有异步派工（缺省）且还在跑的 run 收得到，显式 async:false 的同步 run / 只在盘上的 run / 已结束的 run 会被当场拒（steer_unavailable），此时改用 resume 或重跑，别反复重发。",
   ],
   parameters,
   outputSchema: payloadSchema,
@@ -458,7 +459,7 @@ export const erixRunTool = defineTool({
       outcome = await asyncRuntime().dispatch(params ?? {}, {
         // 取消语义：pi 的工具取消信号直连内层 run 的 AbortController；
         // 缺位时回退到当前 run 的 signal（ExtensionContext.signal）。
-        // ⚠ async:true 时这个 signal **不接**：它在本次工具调用结束时就失效了，
+        // ⚠ 异步派工（缺省）时这个 signal **不接**：它在本次工具调用结束时就失效了，
         //    后台 run 的取消通道是 action:"cancel"。
         signal: signal ?? ctx?.signal,
         sessionId: owner.sessionId,
