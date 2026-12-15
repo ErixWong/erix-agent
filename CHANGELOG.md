@@ -3,6 +3,10 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+### Changed
+- **`erix_run`'s `async` parameter now defaults to `true` — omitting it dispatches asynchronously (issue #1144).** An omitted `async` returns the handle `{runId, status, cwd, model, maxRounds, timeoutMs, sessionDir, statusPath, quiet}` right away and the inner run keeps running in the background of the same process, with the final result coming back to the session through a notification. The old "wait to the end" behaviour now requires an explicit `async: false`; that payload's fields and shape are unchanged verbatim, and it still blocks the tool call and has no `action:"steer"` channel. This is a **breaking change for callers**: a call that passed no `async` used to block and return the final payload, and now returns a handle instead. The library entry APIs (`runToolLoop` / `runErixRun`) are unchanged.
+- **`erix_run` 的 `async` 参数缺省翻成 `true`——不传就是异步派工（issue #1144）。** 不传 `async` 时立即返回句柄 `{runId, status, cwd, model, maxRounds, timeoutMs, sessionDir, statusPath, quiet}`，内层 run 在同进程后台继续跑，终局经通知回到本会话。要等到底的旧同步语义现在必须显式传 `async: false`；那份载荷的字段与形状逐字不变，且仍会阻塞那次工具调用、也没有 `action:"steer"` 通道。对调用方这是**破坏性变更**：以前不传 `async` 会阻塞并拿到终局载荷，现在拿到的是句柄。库的入口 API（`runToolLoop` / `runErixRun`）不变。
+
 ## [0.38.3] - 2026-12-15
 
 ### Fixed

@@ -12,6 +12,8 @@ upstream line numbers, item by item, is in
 `docs/research/2026-10-13-pi-subagents-async-attribution.md`). The one and only point of **substantial
 divergence** is the process model (see "6. Limits" below).
 
+> **Since issue #1144 this is the default**: an omitted `async` already dispatches asynchronously. Pass `async: false` to get the old blocking behaviour, whose result shape is unchanged verbatim.
+
 ### 1. The handle is returned immediately
 
 ```jsonc
