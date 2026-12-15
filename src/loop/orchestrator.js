@@ -1,3 +1,15 @@
+// ── 分区目录（文件内导航；用符号锚点，不写行号 —— 行号会烂，符号不会）──────────────────────────
+//   runToolLoop                    主入口：选项解构/校验 → 初始工具面 → 循环 → 终局
+//   resolveToolSurface             初始工具面解析（首轮快照）
+//   refreshToolSurfaceForRound     每轮重算：工具面 + 预算 + 窗口上限 + 折叠上下文（#1091 M1）
+//   derivedBudgetTokensFor / windowInputLimitFor / assertBudgetFitsWindow   预算与窗口派生
+//   compactBeforeRound             轮前压缩：策略选择、折叠账本、摘要复用、统计落账
+//   mainLoop                       主循环：provider → judge（callRoundJudge）→ 工具执行 → round_end
+//   fail / finish                  终局路径：错误载体、run_outcome、finalGuard 收尾
+//   createAgent                    公开包装层：初始化一次的配置 + 每次调用绑定
+//   模块级 helper 已外置：governor-history.js / run-error-helpers.js / compact/fold-range.js
+// ────────────────────────────────────────────────────────────────────────────────────────────
+
 import { KitError } from "../providers/errors.js";
 import { createProviderSummarizer, summarizerThinkingMode } from "../compact/provider-summarizer.js";
 import { DEFAULT_SUMMARY_MAX_TOKENS, derivedSummarizerInputMaxBytes } from "../compact/fold-llm.js";
