@@ -421,26 +421,32 @@ export function createFoldLlmStrategy({
             optionValue(callOptions, options, "maxPriorSummaryBytes", DEFAULT_PRIOR_SUMMARY_MAX_BYTES),
           ),
         );
+        // issue #1138：这两个旋钮必须能把「宿主**没配**」与「宿主配了 30 s / 48 KiB」分开——
+        //   · `summarizerBudgetMs`：没配 ⇒ 传 `undefined`，整折死线由 `callSummarizerChunked`
+        //     按块数派生（非分块单发路径仍是 30 s 逐字不变）；配了（如 station 的 300_000）
+        //     原样透传，宿主权威既不被放大也不被缩小。
+        //   · `maxSummarizerInputBytes`：没配 ⇒ 按同处传入的 token 上界缩放（下限仍是 48 KiB），
+        //     不再无视 `inputBoundTokens` 恒用扁平常量（真机 49 发摘要的来源）。
+        const summarizerInputBoundTokens = normalizedInputBound(
+          optionValue(callOptions, options, "maxSummarizerInputTokens", undefined),
+        );
+        const explicitSummarizerInputBoundBytes = normalizedLimit(
+          optionValue(callOptions, options, "maxSummarizerInputBytes", undefined),
+        );
+        const summarizerInputBoundBytes = explicitSummarizerInputBoundBytes
+          ?? derivedSummarizerInputMaxBytes(summarizerInputBoundTokens);
+        const summarizerBudgetMs = normalizedLimit(
+          optionValue(callOptions, options, "summarizerBudgetMs", undefined),
+        );
         const summarizerOutcome = await callSummarizerWithBound({
           summarizer,
           payload: foldedPayload,
           roundRange: range,
           recoveryHint,
           priorSummary: prior.text,
-          budgetMs: normalizedLimit(
-            optionValue(callOptions, options, "summarizerBudgetMs", DEFAULT_SUMMARIZER_BUDGET_MS),
-          ),
-          inputBoundBytes: normalizedLimit(
-            optionValue(
-              callOptions,
-              options,
-              "maxSummarizerInputBytes",
-              DEFAULT_SUMMARIZER_INPUT_MAX_BYTES,
-            ),
-          ),
-          inputBoundTokens: normalizedInputBound(
-            optionValue(callOptions, options, "maxSummarizerInputTokens", undefined),
-          ),
+          budgetMs: summarizerBudgetMs,
+          inputBoundBytes: summarizerInputBoundBytes,
+          inputBoundTokens: summarizerInputBoundTokens,
           // issue #1035 S1a：分块滚动改写的开关与压缩比（默认**开**；`chunkedFold: false`
           // 逐字退回今天的丢消息路径，供对拍）。`maxSummaryTokens` 是每轮输出预算的上界。
           maxSummaryTokens: summaryBudget,
@@ -612,14 +618,57 @@ const TRIM_NOTE_RESERVE_TOKENS = 48;
 const MIN_RETRY_INPUT_TOKENS = 256;
 // issue #469-③（宿主裁决 2026-10-26）：喂给摘要器的**窗口**用字节上限 48 KB，
 // 超了按**整轮**从旧到新截，绝不截断单轮中部——半条工具输出比没有更容易被误信。
+// issue #1138：这个 48 KB 自此只是**下限**，不再是恒定量——见下面两个常量与
+// `derivedSummarizerInputMaxBytes`。
 const DEFAULT_SUMMARIZER_INPUT_MAX_BYTES = 48 * 1024;
+/**
+ * issue #1138：缺省输入上限按「一次满预算折叠最多切成几块」派生时的**除数**。
+ *
+ * 依据（真机事故）：1 Mi 窗口模型（声明 1_048_576 token / maxOutput 262_144）首折要折
+ * 674_375 token = 2_090_804 字节，而扁平常量 48 KiB 把块上限压到 43_296 B ⇒ **49 发**顺序
+ * 摘要调用，单发实测 10–12 s ⇒ 无论宿主把整折死线配到多大都要烧穿。目标是「一次满预算
+ * 折叠切成**个位数**块」：8 是把这个口径写死成常数的除数（49 发 → 实测约 7 发）。
+ */
+const DEFAULT_SUMMARIZER_CHUNK_DIVISOR = 8;
+/** 字节 ↔ token 换算：与 `ROLLING_RESERVE_BYTES_PER_TOKEN` 同一把尺子，取宽的一侧（CJK 3 B/字）。 */
+const SUMMARIZER_BYTES_PER_TOKEN = 4;
 // 「上一份折叠摘要」是续写基底，单独计预算：24 KB，超了从**头部**截（保留最近部分），
 // 且截断事实必须留痕（否则「脉络断了」和「本来就没有」分不开）。
 const DEFAULT_PRIOR_SUMMARY_MAX_BYTES = 24 * 1024;
 // issue #469-②（宿主裁决）：整个摘要步骤（含超窗自愈那一发）共用一条 30 s 死线；
 // 剩余时间不足一个最小尝试窗口就不再重试——30 s 是硬上限，不是每次尝试的上限。
+// issue #1138：分块折叠**没配** `summarizerBudgetMs` 时这条 30 s 是**下限**（见
+// `DEFAULT_SUMMARIZER_CALL_ALLOWANCE_MS`）；非分块单发路径的缺省值 30_000 逐字不变。
 const DEFAULT_SUMMARIZER_BUDGET_MS = 30_000;
+/**
+ * issue #1138：未显式配置整折死线时，按**块数**派生的单发预留（毫秒）。
+ *
+ * 依据：真机实测单发摘要 10–12 s，15 s 留出余量。旧的扁平常量 30 s 在分块路径下等于
+ * 「只够两发」——第 3 发拿到剩余时间（可能是 4.5 s）必然超时，而超时是终局错误、水位线
+ * 不前进、重试必然复现（issue #1138 事故里第 25 发只剩 4_565 ms）。
+ */
+const DEFAULT_SUMMARIZER_CALL_ALLOWANCE_MS = 15_000;
 const MIN_RETRY_REMAINING_MS = 2_000;
+
+/**
+ * issue #1138：缺省摘要器输入字节上限 = `max(48 KiB, floor(inputBoundTokens / 8) * 4)`。
+ *
+ * 只在**宿主没传** `maxSummarizerInputBytes` 时启用；`inputBoundTokens` 是 orchestrator 按
+ * 窗口预算派生的摘要输入 token 上界（`budgetTokens - 2048`，1 Mi 窗口 = 679_526 ⇒ 派生
+ * 339_760 B ≈ 332 KiB，块上限 ≈ 334 KB，674k-token 载荷约 7 发而不是 49 发）。小窗口
+ * （如 budgetTokens=1500 ⇒ 1024 token ⇒ 派生 512）仍取 48 KiB 下限 ⇒ 既有默认值逐字不变。
+ *
+ * @param {number|undefined} inputBoundTokens
+ * @returns {number}
+ */
+function derivedSummarizerInputMaxBytes(inputBoundTokens) {
+  const tokens = normalizedInputBound(inputBoundTokens);
+  if (tokens === undefined) return DEFAULT_SUMMARIZER_INPUT_MAX_BYTES;
+  return Math.max(
+    DEFAULT_SUMMARIZER_INPUT_MAX_BYTES,
+    Math.floor(tokens / DEFAULT_SUMMARIZER_CHUNK_DIVISOR) * SUMMARIZER_BYTES_PER_TOKEN,
+  );
+}
 
 /**
  * issue #493：折叠摘要的输出预算默认值（`createFoldLlmStrategy` 的 `maxSummaryTokens` 默认，
@@ -881,6 +930,11 @@ function summarizerFailure(error, facts = {}) {
       ...(facts.droppedRounds > 0 ? { droppedRounds: facts.droppedRounds } : {}),
       ...(facts.attempts > 1 ? { attempts: facts.attempts } : {}),
       ...(facts.budgetExhausted === true ? { budgetExhausted: true } : {}),
+      // issue #1138：「剩余预算付不起剩余块数 ⇒ 提前收手」这个事实要活到终局错误上，
+      // 否则宿主只看到一条 `kind: "timeout"`，分不清「跑到一半真超时」与「引擎算过账、
+      // 知道跑不完主动放弃」。两个源头都认：`rollingSummarize` 抛的那条把 `failFast` 放在它
+      // 自己的 `details` 上（走 `error.details.failFast`），测试/调用方也可以直接递 `facts.failFast`。
+      ...(facts.failFast === true || error?.details?.failFast === true ? { failFast: true } : {}),
       // issue #1074：预算事实，同样「有值才加键」。前两个是**整折**一侧（只要整折有死线就有，
       // `spentMs` 从死线建立算到失败，含超窗重试花掉的时间）；后三个是**单发**一侧，但**不是同一种
       // 事实**：`timeoutMs` / `instanceTimeoutMs` 只有内置摘要器戳得到（宿主自带 summarizer 不戳 ⇒
@@ -1095,11 +1149,18 @@ async function callSummarizerWithBound({
       chunkCompressionRatio,
     });
   }
+  // issue #1138：走到这里就是**非分块单发**路径（payload 未超输入上界，或 `chunkedFold: false`
+  // 对拍开关），它的缺省死线仍是 #469 裁决的 30 s **逐字不变**：`compact()` 现在把「宿主没配」
+  // 递成 `undefined`，所以缺省值在这里补上（分块路径已在 `callSummarizerChunked` 里按块数派生，
+  // 不经过这一行）。
+  const singleShotBudgetMs = normalizedLimit(budgetMs) ?? DEFAULT_SUMMARIZER_BUDGET_MS;
   // issue #1074：`startedAt` 是整折死线的起点（`spentMs` 的零点）；`lastPerCallTimeoutMs` 记本
   // 函数**最后一次真正发出去**的 per-call 超时——摘要器没戳生效值时用它顶 `perCallTimeoutMs`。
   // 死线由同一个读数算出：两次 `Date.now()` 会让 `spentMs` 少算中间那段间隔。
   const startedAt = Date.now();
-  const deadlineAt = Number.isFinite(budgetMs) && budgetMs > 0 ? startedAt + budgetMs : undefined;
+  const deadlineAt = Number.isFinite(singleShotBudgetMs) && singleShotBudgetMs > 0
+    ? startedAt + singleShotBudgetMs
+    : undefined;
   let lastPerCallTimeoutMs;
   const remaining = () => (deadlineAt === undefined ? undefined : deadlineAt - Date.now());
   const invoke = (messages) => {
@@ -1117,7 +1178,7 @@ async function callSummarizerWithBound({
   const fail = (error, droppedMessages, extra = {}) => summarizerFailure(error, {
     droppedMessages,
     ...summarizerBudgetFacts(error, {
-      budgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
+      budgetMs: singleShotBudgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
     }),
     ...extra,
   });
@@ -1163,7 +1224,7 @@ async function callSummarizerWithBound({
         // issue #1074：重试那一发同样带整折死线与这一发的 per-call 事实（`spentMs` 因此
         // 含首发花掉的时间，不是只算重试那一发）。
         ...summarizerBudgetFacts(retryError, {
-          budgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
+          budgetMs: singleShotBudgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
         }),
       });
     }
@@ -1289,6 +1350,15 @@ async function callSummarizerChunked({
     oversizedPolicy: "split",
   });
   let calls = 0;
+  // issue #1138：宿主**没配** `summarizerBudgetMs` 时（`compact()` 在这种情形下传 `undefined`）
+  // 整折死线按**块数**派生：`max(30 s, 块数 × 15 s/发)`，下限仍是 #469 裁决的 30 s；显式值
+  // （如 station 的 300_000）原样用，既不被放大也不被缩小。非分块单发路径不经过这里，
+  // 缺省 30_000 逐字不变。
+  // 派生必须发生在 `startedAt` 之前且事实只读生效值：`error.details.budgetMs` / `spentMs` 报的
+  // 必须是**实际生效**的那条死线，不能报一个没生效的常量。
+  const effectiveBudgetMs = budgetMs === undefined
+    ? Math.max(DEFAULT_SUMMARIZER_BUDGET_MS, chunks.length * DEFAULT_SUMMARIZER_CALL_ALLOWANCE_MS)
+    : budgetMs;
   // issue #1074：与 `callSummarizerWithBound` 同一口径——整折死线起点 + 最后一次发出去的
   // per-call 超时（分块路径下每发的 `timeoutMs` 由 `rollingSummarize` 按剩余预算算下来）。
   // 放在分块之后：切块本身不是摘要时间，不许算进 `spentMs`。
@@ -1299,7 +1369,9 @@ async function callSummarizerChunked({
     rolling = await rollingSummarize({
       chunks,
       ...(outputBudget === undefined ? {} : { outputBudget }),
-      ...(budgetMs === undefined ? {} : { deadlineMs: budgetMs }),
+      ...(effectiveBudgetMs === undefined
+        ? {}
+        : { deadlineMs: effectiveBudgetMs }),
       ...(chunkCompressionRatio === undefined ? {} : { compressionRatio: chunkCompressionRatio }),
       ...(priorSummary === undefined ? {} : { priorSummary }),
       invoke: async ({ index, chunk, draft, priorSummary: seed, maxTokens, timeoutMs }) => {
@@ -1330,8 +1402,11 @@ async function callSummarizerChunked({
     if (error?.code === "fold_chunk_oversized") throw error;
     throw summarizerFailure(error, {
       attempts: calls,
+      // issue #1138：提前收手那一发（`rollingSummarize` 的 fail-fast）把标记带在自己的 details 上，
+      // 这里显式复制进事实，让 `summarizer_failed` 的 `details.failFast` 不依赖底层错误的形状。
+      ...(error?.details?.failFast === true ? { failFast: true } : {}),
       ...summarizerBudgetFacts(error, {
-        budgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
+        budgetMs: effectiveBudgetMs, startedAt, perCallFallback: lastPerCallTimeoutMs,
       }),
     });
   }
