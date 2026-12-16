@@ -155,6 +155,9 @@ export function createRecallAskTool(options = /** @type {any} */ ({})) {
       row_key: s.row_key,
       msg_seq: s.msg_seq,
       text: s.text,
+      // issue #1156 评审阻塞①：unit 边界透传给子代理的 grep——`text` 是 `join("")` 的合成串，
+      // 不带边界就会跨块命中（相邻块之间会合成原文里根本不存在的串）。
+      unitRanges: s.unitRanges,
     }));
 
     // 3b) issue #261202-08：subagent + grep 子循环（grep 主路 / slice 兜底）现在是**缺省**；
@@ -274,7 +277,7 @@ export function createRecallAskTool(options = /** @type {any} */ ({})) {
  * 检索 / 预算 / 累加器 / refs 验签全在 `runRecallSubagent`
  * （`recall-runner.js`），本函数只做三件事：① 从 context 取三个旋钮（只有省略才退默认）；
  * ② 把结果对象组装成信封 JSON；③ found 时把验过的 ref 经 `recordEvidence` 落账。正文不回主上下文。
- * @param {{ question: string, folds: Array<{round_no:number,row_key:string,msg_seq:number,text:string}>, context: any, provider: any, recordEvidence?: (entry: any) => void }} args
+ * @param {{ question: string, folds: Array<{round_no:number,row_key:string,msg_seq:number,text:string,unitRanges?:Array<[number,number]>}>, context: any, provider: any, recordEvidence?: (entry: any) => void }} args
  * @returns {Promise<string>}
  */
 async function runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence }) {

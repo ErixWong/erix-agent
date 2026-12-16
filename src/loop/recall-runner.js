@@ -479,6 +479,17 @@ export function evidenceRefForPointer(pointer, loadedLines) {
       reason: `指针范围越界：charRange [${start}, ${end}] 必须落在该行正文 [0, ${line.body.length}] 内且 end > start`,
     };
   }
+  // #1156 复审 A：行带 unit 边界时，`charRange` 必须整段落在**同一个 unit** 内——跨 unit 的区间是从
+  // `join("")` 合成串上切出来的，不是任何原始块的切片（sha256 能对上也不等于证据可追溯）。
+  // 行不带 `unitRanges`（pointers 协议的 lines、手造 folds）⇒ 保持原样。
+  const units = usableUnitRanges(line);
+  if (units !== null && !units.some(([a, b]) => start >= a && end <= b)) {
+    return {
+      ref: null,
+      reason: `指针范围跨了原文 unit 边界：charRange [${start}, ${end}] 必须整个落在同一个 unit 内`
+        + `（该行可用 unit：${units.length === 0 ? "无" : units.map(([a, b]) => `[${a},${b}]`).join(" ")}）`,
+    };
+  }
   const slice = line.body.slice(start, end);
   const bytes = Buffer.byteLength(slice, "utf8");
   if (bytes > RECALL_MAX_EVIDENCE_BYTES) {
@@ -824,10 +835,56 @@ export function extractJsonObject(rawText) {
 }
 
 /**
+ * 行上**可用**的 unit 区间（issue #1156 复审 D：把「缺字段」与「有但损坏」分开）。
+ * ・`unitRanges` **缺字段**（`undefined`：测试里手造的 folds，与 `buildRecallRequest` 给 pointers 协议的
+ *   lines）⇒ `null`：调用方退回整行口径（行为逐字不变）。
+ * ・是数组 ⇒ 返回过滤后的可用区间（非法项 / 空区间 / 越界项被剔除），**可能是空数组**：调用方必须按
+ *   unit 模式处理，空数组 ⇒ 什么都不匹配（fail-closed）。绝不能因为「全被剔除」就退回整行匹配——
+ *   那等于把跳块命中重新打开。
+ * ・显式 `null` / 其它非数组（脏数据）⇒ `[]`（fail-closed）：字段在场却拿不出可用边界，不该换来整行匹配。
+ * @param {{body:string, unitRanges?: any}} line
+ * @returns {Array<[number, number]>|null}
+ */
+function usableUnitRanges(line) {
+  const raw = line?.unitRanges;
+  if (raw === undefined) return null;
+  if (raw === null) return []; // 显式 null = 字段在场但损坏 ⇒ fail-closed（不是「缺字段」）
+  if (!Array.isArray(raw)) return [];
+  /** @type {Array<[number, number]>} */
+  const ok = [];
+  for (const r of raw) {
+    if (!Array.isArray(r) || r.length !== 2) continue;
+    const a = r[0];
+    const b = r[1];
+    if (!Number.isInteger(a) || !Number.isInteger(b)) continue;
+    if (a < 0 || b < a || typeof line.body !== "string" || b > line.body.length) continue;
+    if (b === a) continue; // 空 unit 不参与匹配
+    ok.push([a, b]);
+  }
+  return ok;
+}
+
+/**
+ * 片段是否在这行的**某一个 unit 内**逐字出现（#1156 复审 A：scanOnly 的 MAP 候选校验）。
+ * 整行 `includes` 会把 `join("")` 合成串里跨块拼出的串当正文（旧行为）。
+ * @param {{body:string, unitRanges?: any}} line @param {string} snippet
+ */
+function snippetWithinUnit(line, snippet) {
+  const units = usableUnitRanges(line);
+  if (units === null) return line.body.includes(snippet); // 无边界（手造 folds）⇒ 原口径
+  return units.some(([a, b]) => line.body.slice(a, b).includes(snippet));
+}
+
+/**
  * 子模型的 grep：在给定行（每行 `{round_no,row_key,msg_seq,body}`）的 `body` 上做确定性检索，
  * 命中回 `{round_no,row_key,msg_seq,charRange:[start,end],excerpt}`。charRange 就是命中在**原文 body**
  * 上的区间，模型照抄进 refs 后引擎在同一 body 上重算 sha256 必中。
- * @param {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} lines
+ * issue #1156 评审阻塞①：`body` 是 `messageTextUnits(message).join("")` 的**合成串**（无分隔），整行匹配
+ * 会跨块命中：text 块 `"alpha"` + `tool_use.input` `"beta"` ⇒ `"alphabeta"`，而那个串不在任何原始块里，
+ * excerpt / charRange / evidenceRef 却全都“验得过”⇒ 证据可追溯被击穿。故行带 `unitRanges`（每个原文
+ * unit 在 body 里的 `[start,end)`）时**逐 unit 匹配**，多个 unit 都命中则逐 unit 各报一条 hit（与 #1154
+ * `collectHits` 逐块报命中同口径）；不带（测试里手造的 folds）行为逐字不变。
+ * @param {Array<{round_no:number,row_key:string,msg_seq:number,body:string,unitRanges?:Array<[number,number]>}>} lines
  * @param {string} pattern
  * @returns {{ status: "found" | "no_match" | "empty" | "invalid", matchedBy: string, hits: any[] }}
  */
@@ -840,17 +897,40 @@ function grepFolds(lines, pattern) {
   /** @type {any[]} */
   const hits = [];
   for (const line of lines) {
-    const m = match(line.body);
-    if (!m.matched) continue;
-    const from = Math.max(0, m.start - 40);
-    const to = Math.min(line.body.length, m.end + 40);
-    hits.push({
-      round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq,
-      charRange: [m.start, m.end],
-      excerpt: line.body.slice(from, to),
-    });
+    // #1156 复审 D：`null` = 行根本没带 `unitRanges`（手造 folds）⇒ 整行匹配；数组（含空数组）⇒ 按 unit
+    // 匹配，可用区间为 0 时该行**不产命中**（fail-closed，绝不退回整行，否则跳块命中复活）。
+    const ranges = usableUnitRanges(line);
+    if (ranges === null) {
+      const m = match(line.body);
+      if (!m.matched) continue;
+      hits.push(hitInUnit(line, m.start, m.end, 0, line.body.length));
+      continue;
+    }
+    // 逐 unit 匹配：命中坐标换回 body 全局偏移；多个 unit 都命中 ⇒ 逐 unit 各报一条 hit（#1154 同口径）。
+    for (const [a, b] of ranges) {
+      const m = match(line.body.slice(a, b));
+      if (!m.matched) continue;
+      hits.push(hitInUnit(line, a + m.start, a + m.end, a, b));
+    }
   }
   return { status: hits.length > 0 ? "found" : "no_match", matchedBy, hits };
+}
+
+/**
+ * 在 `[lo,hi)` 这一个**可匹配区间**内围绕命中切 ±40 上下文（#1156：上下文**不得溢出该区间**，
+ * 否则 excerpt 又会掺进邻块文本）；整行匹配时区间就是 `[0, body.length]`。
+ * 坐标 `start`/`end` 是 body 的全局偏移（与 evidenceRef 同一坐标系）。
+ * @param {{round_no:number,row_key:string,msg_seq:number,body:string}} line
+ * @param {number} start @param {number} end @param {number} lo @param {number} hi
+ */
+function hitInUnit(line, start, end, lo, hi) {
+  const from = Math.max(lo, start - 40);
+  const to = Math.min(hi, end + 40);
+  return {
+    round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq,
+    charRange: [start, end],
+    excerpt: line.body.slice(from, to),
+  };
 }
 
 /**
@@ -860,7 +940,7 @@ function grepFolds(lines, pattern) {
  * @param {number} fromRound
  * @param {number} toRound
  * @param {number} sliceTokens
- * @returns {{ status: "found" | "empty", text: string, rounds: number[], truncated: boolean, shown: Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number]}> }}
+ * @returns {{ status: "found" | "empty", text: string, rounds: number[], truncated: boolean, shown: Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number],bodyLength:number,bodyStart:number}> }}
  *   `shown` 是 #1052 复审③的**已展示口径**：每行**真的出现在返回文本里**的那一段。
  *   未截断时就是标签里写的整行 `[0, body.length]`（与渲染口径逐字一致）；被 `sliceTokens`
  *   夹断时，截到一半的那行只记已展示的前缀，完全落在刀口之后的行**不记**。
@@ -877,7 +957,7 @@ function sliceFolds(lines, fromRound, toRound, sliceTokens) {
   const clipped = truncateToTokenBudget(blocks.join(SEP), sliceTokens);
   // `truncateToTokenBudget` 取的是**前缀**，所以每块在拼接串里的偏移可以确定性算出：
   // 已展示的 body 长度 = 刀口 - 本块起点 - 标签头长度（负数 = 完全没展示，不记）。
-  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number]}>} */
+  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number],bodyLength:number,bodyStart:number}>} */
   const shown = [];
   let offset = 0;
   for (let i = 0; i < picked.length; i += 1) {
@@ -888,6 +968,10 @@ function sliceFolds(lines, fromRound, toRound, sliceTokens) {
     if (bodyShown > 0) {
       shown.push({
         round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq, charRange: [0, bodyShown],
+        // #1156 评审阻塞②／复审 B：报出**行全长**与**正文在 `text` 里的起点**，调用方才能在**外层
+        // 截断之后**用真实偏移算可见前缀（不再靠 `indexOf` 在正文里找标签——正文里可能写着伪造标签）。
+        bodyLength: line.body.length,
+        bodyStart: offset + headerLen,
       });
     }
     offset += block.length + SEP.length;
@@ -931,6 +1015,9 @@ export async function runRecallExhaustive(deps, { question, folds, knobs }) {
   const lines = (Array.isArray(folds) ? folds : [])
     .map((/** @type {any} */ f) => ({
       round_no: f.round_no, row_key: f.row_key, msg_seq: f.msg_seq, body: archivedBody(f),
+      // #1156 复审 D：原样透传，**不要把空数组洗成 `undefined`**——「数组但空」是“有边界但全非法”
+      // 的信号，交给 grep 就必须 fail-closed（不产命中），洗成缺字段会让它退回整行匹配。
+      unitRanges: f.unitRanges === undefined ? undefined : f.unitRanges,
     }))
     .filter((/** @type {any} */ l) => typeof l.body === "string" && l.body.length > 0);
 
@@ -962,10 +1049,12 @@ export async function runRecallExhaustive(deps, { question, folds, knobs }) {
     elapsedMs: Date.now() - start, accTruncated: false,
     ...usageView(), ...o,
   });
-  const insufficient = (/** @type {string} */ reason) => finalize({
+  const insufficient = (/** @type {string} */ reason, /** @type {any} */ extra = {}) => finalize({
     status: "insufficient", reason, answer: "", answerUnbacked: true, uncertain: true,
     nextStep: SUB_NEXT_STEP[reason] ?? SUB_NEXT_STEP.model_insufficient,
     verifiedRefs: [], pointerRejections: [], refsDropped: 0,
+    // #1052 复审③：已算过的拒收必须随信封带出（否则模型只被告知「不够」，不知道为什么）。
+    ...extra,
     // 诊断：穷尽式失败时最需要知道的就是「切了几块、摘了几条、几块解析失败」。
     candidateCount: candidates.length, chunkCount: chunks.length, mapFailures,
   });
@@ -991,7 +1080,9 @@ export async function runRecallExhaustive(deps, { question, folds, knobs }) {
       const sn = typeof c?.snippet === "string" ? c.snippet : "";
       if (rn === undefined || sn === "") continue;
       const line = lines.find((l) => l.round_no === rn);
-      if (line === undefined || !line.body.includes(sn)) continue; // 只收**逐字**命中原文的
+      // #1156 复审 A：候选必须在**某一个原文 unit 内**逐字存在。整行 `includes` 会把 `join("")`
+      // 合成串里跨块拼出的串当正文收下来（而 REDUCE 的 refs 又按同一合成串回验 ⇒ “验得过”是假的）。
+      if (line === undefined || !snippetWithinUnit(line, sn)) continue; // 只收**逐字**命中原文的
       candidates.push({ round: rn, row_key: line.row_key, msg_seq: line.msg_seq, snippet: sn });
     }
   }
@@ -1027,7 +1118,9 @@ export async function runRecallExhaustive(deps, { question, folds, knobs }) {
   }
   const { refs: kept, rejected } = buildEvidenceForPointers(allowed, lines);
   for (const rj of rejected) reject.push(rj);
-  if (kept.length === 0) return insufficient("model_insufficient");
+  // #1156 复审 A：一条都没验过（例如 refs 都跨了 unit 边界）也要把逐项原因带出去，
+  // 否则调用方只看到「证据不足」，不知道该改哪里（与子循环同口径）。
+  if (kept.length === 0) return insufficient("model_insufficient", { pointerRejections: reject, refsDropped: reject.length });
   return finalize({
     status: "found", answer, answerUnbacked: false, uncertain: false,
     nextStep: SUB_NEXT_STEP.found, verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
@@ -1075,10 +1168,13 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
   if (knobs?.scanOnly === true) return runRecallExhaustive(deps, { question, folds, knobs });
 
   // 归一化行：body 取归档正文（与缺省 pointers 路径同一口径），行身份三分量原样带。
-  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} */
+  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,body:string,unitRanges?:Array<[number,number]>}>} */
   const lines = (Array.isArray(folds) ? folds : [])
     .map((/** @type {any} */ f) => ({
       round_no: f.round_no, row_key: f.row_key, msg_seq: f.msg_seq, body: archivedBody(f),
+      // #1156 评审阻塞①：unit 边界透传（由 `collectRoundMessagesInRange` 算出）⇒ `grepFolds` 能逐块匹配。
+      // #1156 复审 D：同上——保留「数组但空」这个信号（缺字段才退回整行匹配）。
+      unitRanges: f.unitRanges === undefined ? undefined : f.unitRanges,
     }))
     .filter((/** @type {any} */ l) => typeof l.body === "string" && l.body.length > 0);
 
@@ -1238,6 +1334,16 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
       // 有 tool_use ⇒ 把整条 assistant（含 tool_use 块）并入会话，逐个本地执行、结果以 tool_result 块追加，继续下一轮。
       /** @type {any[]} */
       const resultBlocks = [];
+      /**
+       * #1156 评审阻塞②：本轮的**候选**已展示区间——不在工具分支里直接 `markShown`：渲染文本随后还要
+       * 被外层截断（`RECALL_SUBAGENT_ACC_MAX_TOKENS * 2`）切掉一截，旧写法把被切掉、模型根本没看到的
+       * 命中也记进 shown ⇒ `wasShown` 放行并生成 ref，违背「指针只能引用实际展示过的内容」。故轮末
+       * 先算出 `lastResultText`（真的回给模型的可见文本），再按可见性登记。
+       * #1156 复审 B：可见性靠**真实偏移**判（每个候选记下它在 `rendered` 里的起止），不靠字符串搜索
+       * ——归档正文里可能恰好写着同样的 `round_no=… charRange=… 「…」` / slice 标签头。
+       * @type {Array<{kind:"grep"|"slice",round_no:number,row_key:string,msg_seq:number,start:number,end:number,blockSeq:number,inBlockOffset:number,renderLen?:number}>}
+       */
+      const pendingShown = [];
       for (const use of uses) {
         const input = use.input && typeof use.input === "object" ? use.input : {};
         if (typeof input.acc === "string" && input.acc.length > 0) {
@@ -1250,9 +1356,21 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
           const res = grepFolds(lines, input.pattern);
           // #1052 复审③：grep 只把**命中片段**展示给模型 ⇒ 已展示范围记到片段级（不是整行、不是整轮）。
-          for (const h of res.hits) markShown(h.round_no, h.row_key, h.msg_seq, h.charRange[0], h.charRange[1]);
-          resultBlocks.push(subToolResultBlock(id, `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}] `
-            + res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`).join("\n")));
+          // #1156 复审 B：候选带上自己的渲染行在 rendered 里的**偏移**（块序号 + 块内偏移 + 行长），
+          // 轮末按偏移判可见；第一行紧跟在 `[grep …] ` 前缀之后，后续行用 `\n` 连接。
+          const head = `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}] `;
+          const hitLines = res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`);
+          const blockSeq = resultBlocks.length;
+          resultBlocks.push(subToolResultBlock(id, head + hitLines.join("\n")));
+          let lineCursor = head.length;
+          res.hits.forEach((/** @type {any} */ h, /** @type {number} */ i) => {
+            pendingShown.push({
+              kind: "grep", round_no: h.round_no, row_key: h.row_key, msg_seq: h.msg_seq,
+              start: h.charRange[0], end: h.charRange[1],
+              blockSeq, inBlockOffset: lineCursor, renderLen: hitLines[i].length,
+            });
+            lineCursor += hitLines[i].length + 1;
+          });
           grepCalls += 1;
           toolCallCount += 1;
           continue;
@@ -1270,8 +1388,16 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           const res = sliceFolds(lines, from, to, knobs.sliceTokens);
           // #1052 复审③：slice 逐行渲染整行 ⇒ 已展示范围是**整行** `[0, body.length]`；
           // 被 `sliceTokens` 夹断的部分不在 `res.shown` 里 ⇒ 引用被刀口切掉的内容同样拒收。
-          for (const s of res.shown) markShown(s.round_no, s.row_key, s.msg_seq, s.charRange[0], s.charRange[1]);
-          resultBlocks.push(subToolResultBlock(id, `[slice rounds=${res.rounds.join(",")} → ${res.status}${res.truncated ? " (已截到 sliceTokens)" : ""}]\n${res.text}`));
+          // #1156 复审 B：外层还有一刀（`ACC_MAX*2`）可以比 `sliceTokens` 更紧 ⇒ 候选同样留到轮末，
+          // 并带上**正文在 rendered 里的偏移**（块起点 + 标题行 + 该行正文在 `res.text` 里的起点）。
+          const sliceBlockSeq = resultBlocks.length;
+          const sliceHead = `[slice rounds=${res.rounds.join(",")} → ${res.status}${res.truncated ? " (已截到 sliceTokens)" : ""}]\n`;
+          for (const s of res.shown) pendingShown.push({
+            kind: "slice", round_no: s.round_no, row_key: s.row_key, msg_seq: s.msg_seq,
+            start: s.charRange[0], end: s.charRange[1],
+            blockSeq: sliceBlockSeq, inBlockOffset: sliceHead.length + s.bodyStart,
+          });
+          resultBlocks.push(subToolResultBlock(id, `${sliceHead}${res.text}`));
           sliceCalls += 1;
           toolCallCount += 1;
           continue;
@@ -1285,6 +1411,35 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         .filter((/** @type {string} */ t) => t !== "")
         .join("\n");
       lastResultText = truncateToTokenBudget(rendered, RECALL_SUBAGENT_ACC_MAX_TOKENS * 2).text;
+      // #1156 复审 B：**按真实偏移**判可见——截断取的是前缀 ⇒ 候选可见 ⟺ 其偏移区间整段落在
+      // `lastResultText` 以内。每个块在 `rendered` 里的起点可以确定性重算（按序 `join("\n")`，
+      // 空 content 的块不参与拼接）。不再用 `includes` / `indexOf` 在文本里找候选——归档正文里
+      // 写着伪装的渲染行 / 伪装的 slice 标签头时，字符串搜索会把被切掉的候选误判成“展示过”。
+      /** @type {Map<number, number>} 块序号（`resultBlocks` 下标）→ 该块在 `rendered` 里的起点 */
+      const blockStarts = new Map();
+      let renderCursor = 0;
+      resultBlocks.forEach((/** @type {any} */ b, /** @type {number} */ bi) => {
+        const t = typeof b?.content === "string" ? b.content : "";
+        if (t === "") return;
+        blockStarts.set(bi, renderCursor);
+        renderCursor += t.length + 1; // join("\n") 的分隔符
+      });
+      const visibleLen = lastResultText.length;
+      for (const cand of pendingShown) {
+        const blockStart = blockStarts.get(cand.blockSeq);
+        if (blockStart === undefined) continue; // 该块是空正文 ⇒ 根本没进 rendered
+        const absStart = blockStart + cand.inBlockOffset;
+        if (cand.kind === "grep") {
+          // 整行渲染必须**整段**在可见前缀内；被切掉或只露半行 ⇒ 不记（宁少不假）。
+          if (absStart + (cand.renderLen ?? 0) <= visibleLen) {
+            markShown(cand.round_no, cand.row_key, cand.msg_seq, cand.start, cand.end);
+          }
+          continue;
+        }
+        // slice：可见前缀 = 可见长度 - 正文起点；只记那段前缀（与 `sliceFolds` 同一套前缀口径）。
+        const visible = Math.min(cand.end - cand.start, Math.max(0, visibleLen - absStart));
+        if (visible > 0) markShown(cand.round_no, cand.row_key, cand.msg_seq, cand.start, cand.start + visible);
+      }
       for (const b of resultBlocks) {
         const t = typeof b?.content === "string" ? b.content : "";
         const first = t.split("\n")[0] ?? "";

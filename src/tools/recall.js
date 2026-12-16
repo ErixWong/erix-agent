@@ -96,7 +96,12 @@ function evidenceRefShapeError(ref) {
  * 逐字模式省掉大 tool_result 后 hint 又教「改用 pattern 检索」= 死路。内层口径与外层一致：
  * `block.content` 是字符串 ⇒ 一个 unit；是 text 块数组 ⇒ **每个内层 text 块各一个 unit**（沿用「绝不
  * 跨块拼接」口径：拼接会让正则跨边界命中，返回原文里不存在的 excerpt，见 recall-pattern-896）。
- * 其余块（tool_use / image / 无 content 的 tool_result 等）仍 ⇒ 空数组，逐字不变。
+ * 其余块（image / 无 content 的 tool_result 等）仍 ⇒ 空数组，逐字不变。
+ * issue #1155：`tool_use` 块（`{type:"tool_use", id, name, input}`）的**入参**也要能搜——工具调用的
+ * `path` / `command` 等字面值常常是账本里唯一留下的线索。口径：**只搜 input，`name` 不单独产 unit**；
+ * `input` 是字符串 ⇒ 原样一个 unit；是对象（非 null，含数组）⇒ `JSON.stringify(input)` 一个 unit
+ * （确定性序列化，键序即写入序）；`input` 缺席 / null / 空串 ⇒ 不产 unit（末尾 `.filter(Boolean)`
+ * 也兜住空串，不让它参与匹配）。仍是**逐块独立 unit、不跨块拼接**：excerpt 永远只可能是某一块的切片。
  * @param {any} message
  * @returns {string[]}
  */
@@ -122,6 +127,21 @@ function messageTextUnits(message) {
                 return "";
               })
               .filter(Boolean);
+          }
+          return [];
+        }
+        // tool_use：只摊入参（`name` 不产 unit）。字符串原样；对象确定性序列化成一个 unit；
+        // 缺席 / null / 空串 ⇒ 不产 unit。循环引用等 stringify 异常按「取不到正文」处理，绝不抛。
+        if (block && block.type === "tool_use") {
+          const input = block.input;
+          if (typeof input === "string") return input === "" ? [] : [input];
+          if (input !== null && typeof input === "object") {
+            try {
+              const serialized = JSON.stringify(input);
+              return typeof serialized === "string" && serialized !== "" ? [serialized] : [];
+            } catch {
+              return [];
+            }
           }
           return [];
         }
@@ -706,7 +726,8 @@ export function createBuiltinRecallTools(options = {}) {
   }
 
   /**
-   * 在 `[fromRound, toRound]` 区间内收集命中（每条命中 = 某轮某条消息**某一个原文块**的首次匹配）。
+   * 在 `[fromRound, toRound]` 区间内收集命中（每条命中 = 某轮某条消息**某一个原文块**的首次匹配；
+   * 一条消息可含多个命中块 ⇒ 一条消息可贡献多条命中，issue #1154：不再只报第一个块）。
    * 轮内顺序：消息行按 seq 升序（seq 相同按落盘先后），其后接轮载体行——与逐字模式同口径。
    * ④（copilot #964）：逐块匹配、摘录只从一块里切——拼成整条正文会让正则跨 `"\n"` 拼接边界
    * 命中，返回的 excerpt 就不是任何原始块的切片（等于自己造了原文里没有的字符）。
@@ -753,13 +774,15 @@ export function createBuiltinRecallTools(options = {}) {
       if (entry === undefined) continue;
       entry.items.sort((a, b) => a.order - b.order);
       entry.items.forEach((/** @type {any} */ item, /** @type {number} */ messageIndex) => {
+        // issue #1154：逐块各报一条命中——一条逻辑消息（经 `partOf` 合并）可含多个 tool_result 块
+        // （一轮并发 4 个 readFile ⇒ 一条消息 4 个块），旧版 `break` 只报第一个块，后面的命中被吞。
+        // 现在每个命中的原文块各 push 一条 hit、excerpt 仍只从**自己那块**切（不跨块拼接），
+        // 段数 / 单段 / 总 token 三个硬顶与 `segmentsOmitted` 逻辑照旧在装配层生效。
         for (const unit of messageTextUnits(item.message)) {
           if (unit === "") continue;
           const m = matcher(unit);
           if (!m.matched) continue;
-          // 只记命中所在那一个块：excerpt 从这块里切，永远是原文块的切片。
           hits.push({ round, messageIndex, text: unit, start: m.start, end: m.end });
-          break;
         }
       });
     }
@@ -792,7 +815,8 @@ export function createBuiltinRecallTools(options = {}) {
  * @param {any[]} rows 账本行（store.load(runId) 的输出）
  * @param {number} fromRound 区间下界（含）
  * @param {number} toRound 区间上界（含）
- * @returns {Array<{round_no:number, row_key:string, msg_seq:number, text:string}>}
+ * @returns {Array<{round_no:number, row_key:string, msg_seq:number, text:string, unitRanges:Array<[number,number]>}>} `unitRanges[i]`
+ *   = 第 i 个原文 unit 在 `text` 里的 `[start,end)`（UTF-16 偏移）——grep 靠它在**单块内**匹配（#1156）。
  */
 export function collectRoundMessagesInRange(rows, fromRound, toRound) {
   const safeRows = Array.isArray(rows) ? rows : [];
@@ -805,7 +829,7 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
     }
   }
   rounds.sort((a, b) => a - b);
-  /** @type {Array<{round_no:number, row_key:string, msg_seq:number, text:string}>} */
+  /** @type {Array<{round_no:number, row_key:string, msg_seq:number, text:string, unitRanges:Array<[number,number]>}>} */
   const out = [];
   for (const round of rounds) {
     const numbered = safeRows
@@ -821,8 +845,21 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
       row.messages.forEach((/** @type {any} */ message, /** @type {number} */ index) => {
         const position = messageRowPosition(message, row, index);
         if (position === null) return; // 取不到稳定位置 ⇒ 这条消息不可寻址，不交出去
-        const text = messageTextUnits(message).join("");
-        out.push({ round_no: position.round_no, row_key: position.row_key, msg_seq: position.msg_seq, text });
+        const units = messageTextUnits(message);
+        const text = units.join("");
+        // issue #1156 评审阻塞①：同时报出**每个 unit 在 `text` 里的 UTF-16 区间**。`text` 本身与其坐标
+        // （evidenceRef 的 charRange / sha256）**逐字不变**——加这个只为了让下游 grep 能**在单块内**匹配：
+        // `join("")` 无分隔，相邻块会合成一个原文里不存在的串（text 块 `"alpha"` + `tool_use.input`
+        // `"beta"` ⇒ `"alphabeta"`），整行 grep 会跨块命中并回一个不属于任何原始块的 charRange。
+        // 区间由 `messageTextUnits` 各 unit 的长度累加得出（join 无分隔 ⇒ 累加恰好对上）。
+        /** @type {Array<[number, number]>} */
+        const unitRanges = [];
+        let unitCursor = 0;
+        for (const unit of units) {
+          unitRanges.push([unitCursor, unitCursor + unit.length]);
+          unitCursor += unit.length;
+        }
+        out.push({ round_no: position.round_no, row_key: position.row_key, msg_seq: position.msg_seq, text, unitRanges });
       });
     }
   }
