@@ -836,18 +836,19 @@ export function extractJsonObject(rawText) {
 
 /**
  * 行上**可用**的 unit 区间（issue #1156 复审 D：把「缺字段」与「有但损坏」分开）。
- * ・`unitRanges` 缺席 / 为 `null`（测试里手造的 folds，与 `buildRecallRequest` 给 pointers 协议的 lines）
- *   ⇒ `null`：调用方退回整行口径（行为逐字不变）。
+ * ・`unitRanges` **缺字段**（`undefined`：测试里手造的 folds，与 `buildRecallRequest` 给 pointers 协议的
+ *   lines）⇒ `null`：调用方退回整行口径（行为逐字不变）。
  * ・是数组 ⇒ 返回过滤后的可用区间（非法项 / 空区间 / 越界项被剔除），**可能是空数组**：调用方必须按
  *   unit 模式处理，空数组 ⇒ 什么都不匹配（fail-closed）。绝不能因为「全被剔除」就退回整行匹配——
  *   那等于把跳块命中重新打开。
- * ・存在但不是数组（脏数据）⇒ `[]`（fail-closed）：脏的边界不该换来整行匹配。
+ * ・显式 `null` / 其它非数组（脏数据）⇒ `[]`（fail-closed）：字段在场却拿不出可用边界，不该换来整行匹配。
  * @param {{body:string, unitRanges?: any}} line
  * @returns {Array<[number, number]>|null}
  */
 function usableUnitRanges(line) {
   const raw = line?.unitRanges;
-  if (raw === undefined || raw === null) return null;
+  if (raw === undefined) return null;
+  if (raw === null) return []; // 显式 null = 字段在场但损坏 ⇒ fail-closed（不是「缺字段」）
   if (!Array.isArray(raw)) return [];
   /** @type {Array<[number, number]>} */
   const ok = [];

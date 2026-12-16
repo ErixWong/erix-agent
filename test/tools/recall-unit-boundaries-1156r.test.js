@@ -187,6 +187,9 @@ test("#1156-复审A2 buildEvidenceForPointers：跨 unit 的 charRange 必须拒
   // 数组但可用区间为 0 ⇒ fail-closed：什么都不给。
   assert.equal(buildEvidenceForPointers([refTo("k1", 0, 3)], [{ ...lines[0], unitRanges: [] }]).refs.length, 0,
     "空 unit 列表必须什么都验不出（D 的 fail-closed）");
+  // 显式 null（字段在场但损坏）同样 fail-closed —— 不能当成「缺字段」退回整行匹配（复审 D 遗留）。
+  assert.equal(buildEvidenceForPointers([refTo("k1", 0, 3)], [{ ...lines[0], unitRanges: null }]).refs.length, 0,
+    "显式 null 必须 fail-closed（不是缺字段）");
 });
 
 // 变异自检：MAP 改回整行 includes ⇒ 候选被收、ref 也按合成串验过 ⇒ found ⇒ 本条红。
@@ -297,6 +300,9 @@ test("#1156-复审D1 unitRanges 为空数组 / 全非法 / 脏值 ⇒ 该行不�
     "非法项被剔除后剩 0 个可用区间 ⇒ 同样不产命中");
   assert.equal(await grepStatus(foldWithUnits("oops"), "alphabeta"), "no_match",
     "存在但不是数组 ⇒ fail-closed");
+  // 显式 null：字段在场但损坏 ⇒ fail-closed（不能当成「缺字段」退回整行匹配，复审 D 遗留）。
+  assert.equal(await grepStatus(foldWithUnits(null), "alphabeta"), "no_match",
+    "显式 null 必须 fail-closed（不是缺字段）");
 });
 
 // 变异自检：给缺字段的行也走 fail-closed ⇒ 整行匹配丢了 ⇒ 本条红。
