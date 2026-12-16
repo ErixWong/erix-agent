@@ -4,6 +4,14 @@ import { estimateTokens } from "../tokens.js";
 
 const DEFAULT_SUMMARY_SYSTEM = "你是对话历史压缩器。只输出摘要正文，不要调用工具，不要寒暄。";
 
+/**
+ * id 类标签（issue #1149 评审阻塞 2）：只有非空字符串才写，没事实就不写键（别让
+ * `id=undefined` 这类噪声进摘要器提示词）。
+ */
+function idLabel(id) {
+  return typeof id === "string" && id !== "" ? ` id=${id}` : "";
+}
+
 function textOfContent(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -18,7 +26,9 @@ function textOfContent(content) {
       continue;
     }
     if (block.type === "tool_use") {
-      parts.push(`[tool_use ${String(block.name ?? "?")}] ${stringifyInput(block.input)}`);
+      // issue #1149 评审阻塞 2：摘要器必须能把一条 `tool_result` 与它的 `tool_use` **配上对**。
+      // 分片之后 opener 与各片常常分属不同 chunk，文本里没有 id 就配不了（只能猜）。
+      parts.push(`[tool_use ${String(block.name ?? "?")}${idLabel(block.id)}] ${stringifyInput(block.input)}`);
       continue;
     }
     if (block.type === "tool_result") {
@@ -26,11 +36,12 @@ function textOfContent(content) {
       // issue #1149：切片可能只是某条工具结果的**一部分**（片上带 `partRange`）。这段码点区间
       // 必须写进渲染标记——否则「我只是局部」这件事在发给摘要器的文本里**根本看不见**，
       // 提示词那句「不要当成完整结果」就成了空话（摘要器会把半截结果读成完整事实）。
+      // 同一个渲染里还要带 `tool_use_id`（阻塞 2）：多片共用同一个 id 才能归并成一条结果。
       const range = block.partRange;
       const partLabel = range && Number.isInteger(range.from) && Number.isInteger(range.to)
         ? ` part ${range.from}-${range.to}`
         : "";
-      parts.push(`[tool_result${partLabel}] ${inner}`);
+      parts.push(`[tool_result${idLabel(block.tool_use_id)}${partLabel}] ${inner}`);
       continue;
     }
     if (block.type === "image") {

@@ -32,8 +32,9 @@ test("serializeFoldedMessages renders roles, round range, tool calls, and result
   assert.match(text, /【被折叠的轮次】第 3 轮 - 第 7 轮/u);
   assert.match(text, /\[user\]\nwrite the report/u);
   assert.match(text, /plan first/u);
-  assert.match(text, /\[tool_use writeFile\] \{"path":"a\.md"\}/u);
-  assert.match(text, /\[tool_result\] written/u);
+  // issue #1149 评审阻塞 2：渲染必须带上 id，否则摘要器无法把 `tool_result` 与它的 `tool_use` 配对。
+  assert.match(text, /\[tool_use writeFile id=t1\] \{"path":"a\.md"\}/u);
+  assert.match(text, /\[tool_result id=t1\] written/u);
   assert.match(text, /\[image\]/u);
   assert.match(text, /（空）/u);
   assert.match(serializeFoldedMessages([], undefined), /【被折叠的轮次】（未知）/u);

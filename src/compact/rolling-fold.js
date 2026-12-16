@@ -298,8 +298,9 @@ function splitTextMessageIntoPieces(message, { fits, transactionIndex, messageIn
  * 只认与 `splittableTextOf` **同口径**的两种正文：`content` 是字符串，或 `content` 是**全是
  * `text` block** 的数组。其余（`image` / 未知块 / 非字符串 `text`）⇒ `undefined`
  * ＝不可文本化 ⇒ 整条消息不切（fail-closed）。
- * 正文缺席（`{ type: "tool_result", tool_use_id }`）算**空正文**（返回 `""`），由「零片 =
- * 切不动」的既有口径处理，绝不产出空片。
+ * 正文缺席（`{ type: "tool_result", tool_use_id }`）算**空正文**（返回 `""`）：它不是被丢掉的内容，
+ * 而是由 `splitToolResultMessageIntoPieces` 单独成一**片**（`partRange {from:0,to:0}`，`tool_use_id`
+ * / `is_error` 照旧保留）—— issue #1149 评审阻塞 1：静默省略就是丢内容。
  *
  * @param {any} block
  * @returns {string | undefined} 可文本化 ⇒ 正文；否则 `undefined`
@@ -310,12 +311,16 @@ function toolResultBlockTextOf(block) {
   if (content === undefined || content === null) return "";
   if (typeof content === "string") return content;
   if (Array.isArray(content) && content.length > 0) {
-    let text = "";
+    const texts = [];
     for (const inner of content) {
       if (!inner || inner.type !== "text" || typeof inner.text !== "string") return undefined;
-      text += inner.text;
+      // issue #1149 评审阻塞 3：分隔符必须与摘要器侧的渲染（`provider-summarizer.js#textOfContent`）
+      // **同一口径**——那边对同一个数组是「非空文本用 `\n` 连接」。折叠侧原先是无分隔直连，两边
+      // 不一致 ⇒ `partRange` 的坐标与摘要器**实际看到的正文**错位，“片拼回去 == 模型读过的
+      // 那段”只对折叠侧自己成立（多 text block 的工具结果正好碰到这条）。
+      if (inner.text !== "") texts.push(inner.text);
     }
-    return text;
+    return texts.join("\n");
   }
   return undefined;
 }
@@ -386,8 +391,6 @@ function splitToolResultMessageIntoPieces(message, { fits, transactionIndex, mes
   for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
     const block = blocks[blockIndex];
     const codePoints = Array.from(texts[blockIndex]);
-    // 空正文块 ⇒ 零码点：它自己永远放得进一片，**不产空片**（同判据 7 的「零片」口径）。
-    if (codePoints.length === 0) continue;
     /** 造一片的消息：新消息 + 新 `tool_result` 块，`partRange` 是本块正文的码点区间。 */
     const pieceMessage = (from, to) => ({
       ...message,
@@ -404,6 +407,28 @@ function splitToolResultMessageIntoPieces(message, { fits, transactionIndex, mes
       const built = pieceMessage(from, to);
       return { bytes: bytesOfMessage(built), tokens: estimateMessageTokens([built]) };
     };
+    if (codePoints.length === 0) {
+      // issue #1149 评审阻塞 1：空正文的 `tool_result` **不许静默省略**。「空块 + 大块」同处一条
+      // 消息是合法形状（工具没产出）：原先直接 `continue` 会让那个 `tool_use_id`（与 `is_error`）
+      // 在片序列里**凭空消失** —— 不报错、也不进 `oversized`，只默默少一块，而
+      // `trySplitTransaction` 已经把这条消息判成「切开了」（配对关系被改写）。
+      // 口径：空块**单独成一片**（正文空串、`partRange {from:0,to:0}`）并用**真实测量**判它自己
+      // `fits`；连空块都放不进一片 ⇒ 整条消息返回 `null`（fail-closed，不静默丢）。
+      const measured = measure(0, 0);
+      if (!fits(measured.bytes, measured.tokens)) return null;
+      pieces.push({
+        messages: [pieceMessage(0, 0)],
+        bytes: measured.bytes,
+        tokens: measured.tokens,
+        splitFrom: { transactionIndex, messageIndex },
+        partRange: { from: 0, to: 0 },
+        ...(typeof block.tool_use_id === "string" && block.tool_use_id !== ""
+          ? { toolUseId: block.tool_use_id }
+          : {}),
+        blockIndex,
+      });
+      continue;
+    }
     let cursor = 0;
     while (cursor < codePoints.length) {
       // 一个码点都放不下 ⇒ 整条消息无解（不是「这片小一点」，是根本没片）。
@@ -433,7 +458,7 @@ function splitToolResultMessageIntoPieces(message, { fits, transactionIndex, mes
       cursor = lo;
     }
   }
-  // 全是空正文 ⇒ 零片 = 切不动（绝不把这条消息静默吞掉）。
+  // 全是空正文 ⇒ 每块各成一空片（#1149 阻塞 1：空块也要保留 id / is_error）；一块都造不出才 `null`。
   return pieces.length > 0 ? pieces : null;
 }
 

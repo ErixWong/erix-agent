@@ -465,6 +465,19 @@ test("判据 6b：连续运行形状（消息无 round 字段）经 fold-llm 的
   }
   // 轮号映射：轮下标 → 1000+下标（与 `roundRangeForIndexes` 同一套口径）。
   const roundNumbers = Array.from({ length: 20 }, (_, i) => 1_000 + i);
+  // **先**量出这条 opener 落在第几轮：不传 `roundNumbers` 时 fold-llm 退回
+  // `roundOffset + index + 1`（`roundOffset` 缺省 0）⇒ 报回来的轮号减 1 就是轮下标。
+  // 有了下标才能断言**确切**轮号（只断言「落在取值集合里」偏一位也过得去）。
+  const baseline = await createFoldLlmStrategy({ summarizer })
+    .compact(messages, { keepRounds: 0, maxSummarizerInputTokens: 8_000 })
+    .then(() => assert.fail("基线也必须明确失败"), (thrown) => thrown);
+  assert.equal(baseline.code, "fold_chunk_oversized");
+  assert.ok(
+    Number.isSafeInteger(baseline.details.round),
+    `退回口径必须报出轮下标+1（实测 ${JSON.stringify(baseline.details.round)}）`,
+  );
+  const openerRoundIndex = baseline.details.round - 1;
+
   const error = await strategy.compact(messages, {
     keepRounds: 0,
     maxSummarizerInputTokens: 8_000,
@@ -472,14 +485,16 @@ test("判据 6b：连续运行形状（消息无 round 字段）经 fold-llm 的
   }).then(() => assert.fail("必须明确失败"), (thrown) => thrown);
 
   assert.equal(error.code, "fold_chunk_oversized");
-  assert.ok(
-    Number.isSafeInteger(error.details.round) && error.details.round >= 1_000
-      && error.details.round < 1_020,
-    `details.round 必须是 roundNumbers 里的精确轮号（实测 ${JSON.stringify(error.details.round)}）`,
+  assert.equal(
+    error.details.round,
+    roundNumbers[openerRoundIndex],
+    `details.round 必须是 opener 所在轮的**确切**轮号（轮下标 ${openerRoundIndex} ⇒ 期望 `
+      + `${roundNumbers[openerRoundIndex]}，实测 ${JSON.stringify(error.details.round)}）`,
   );
-  assert.ok(
-    roundNumbers.includes(error.details.round),
-    `details.round 必须落在映射值集合里（实测 ${error.details.round}）`,
+  assert.equal(
+    error.details.items[0].round,
+    roundNumbers[openerRoundIndex],
+    "逐项列表里的轮号必须是同一个确切值",
   );
   // 非持久化：轮号没被写进任何消息体。
   assert.equal("round" in opener, false, "canonical 消息体不得多出 round 键");
@@ -488,7 +503,7 @@ test("判据 6b：连续运行形状（消息无 round 字段）经 fold-llm 的
 
 // ─────────── 判据 7：残缺对摘要器**真的可见**（否则提示词那句是空话）───────────
 
-test("判据 7：片上的 partRange 必须进摘要器输入（provider 序列化渲染成 [tool_result part from-to]）", async () => {
+test("判据 7：片上的 partRange 与 tool_use_id 必须进摘要器输入（渲染成 [tool_result id=… part from-to]）", async () => {
   const body = bigText(12_000);
   const opener = {
     role: "assistant",
@@ -517,13 +532,152 @@ test("判据 7：片上的 partRange 必须进摘要器输入（provider 序列�
   const range = chunks[1].messages[0].content[0].partRange;
   assert.match(
     prompt,
-    new RegExp(`\\[tool_result part ${range.from}-${range.to}\\]`, "u"),
-    `残缺必须写进发给摘要器的文本（片段：${prompt.slice(0, 400)}）`,
+    new RegExp(`\\[tool_result id=call-1 part ${range.from}-${range.to}\\]`, "u"),
+    `残缺与 id 必须写进发给摘要器的文本（片段：${prompt.slice(0, 400)}）`,
   );
-  // 反向锁：没 `partRange` 的普通结果渲染逐字照旧（没把标记抹到所有块上）。
+  // 阻塞 2：opener 那一块里也必须看得到 `tool_use` 的 id，否则摘要器无法把片与调用配对。
+  await summarizer({ messages: chunks[0].messages, roundRange: { from: 1, to: 2 } });
+  assert.ok(
+    String(requests[1].messages[0].content).includes("[tool_use readFile id=call-1]"),
+    `opener 渲染必须带 id（片段：${String(requests[1].messages[0].content).slice(0, 400)}）`,
+  );
+  // 反向锁：没 `partRange` 的普通结果不多出 part 标记（但 id 照带）。
   const plain = { role: "user", content: [{ type: "tool_result", tool_use_id: "c9", content: "ok" }] };
   await summarizer({ messages: [plain], roundRange: { from: 1, to: 2 } });
-  const plainPrompt = String(requests[1].messages[0].content);
-  assert.ok(plainPrompt.includes("[tool_result] ok"), `普通结果仍渲染成 [tool_result] ok：${plainPrompt.slice(-200)}`);
+  const plainPrompt = String(requests[2].messages[0].content);
+  assert.ok(plainPrompt.includes("[tool_result id=c9] ok"), `普通结果渲染：${plainPrompt.slice(-200)}`);
   assert.equal(plainPrompt.includes("part "), false, "无 partRange 不得凭空多出 part 标记");
+  // id 缺席（手写消息）⇒ 不写 `id=undefined` 这类噪声。
+  await summarizer({ messages: [{ role: "user", content: [{ type: "tool_result", content: "x" }] }], roundRange: undefined });
+  const noId = String(requests[3].messages[0].content);
+  assert.ok(noId.includes("[tool_result] x"), `无 id 就不写 id 键：${noId.slice(-200)}`);
+  assert.equal(noId.includes("id=undefined"), false);
+});
+
+// ─────────── 判据 8（评审阻塞 1）：空正文块不许静默丢 ───────────
+
+test("判据 8：一条消息里「空正文 tool_result + 超大 tool_result」⇒ 空块不静默丢（id/is_error 保留）", () => {
+  const body = bigText(20_000);
+  const result = {
+    role: "user",
+    content: [
+      { type: "tool_result", tool_use_id: "call-empty", is_error: true, content: "" },
+      { type: "tool_result", tool_use_id: "call-big", content: body },
+      { type: "tool_result", tool_use_id: "call-absent", is_error: false },
+    ],
+  };
+  const snapshot = JSON.stringify(result);
+  assert.ok(estimateMessageTokens([result]) > 8_000, "夹具必须真的超上界");
+
+  const { chunks, oversized } = chunkFoldPayload([result], {
+    maxChunkTokens: 8_000,
+    oversizedPolicy: "split",
+  });
+  assert.deepEqual(oversized, [], "切得动 ⇒ 不该进 oversized");
+  const byId = toolResultPieces(chunks);
+  assert.deepEqual(
+    [...byId.keys()],
+    ["call-empty", "call-big", "call-absent"],
+    "评审阻塞 1：三个 id 一个都不许静默消失（顺序也必须保持）",
+  );
+
+  const empties = byId.get("call-empty");
+  assert.equal(empties.length, 1, "空块成**一**片（不拆、不丢）");
+  assert.equal(empties[0].block.content, "", "空片正文是空串");
+  assert.deepEqual(empties[0].block.partRange, { from: 0, to: 0 }, "空片的 partRange 是 {0,0}");
+  assert.equal(empties[0].block.is_error, true, "空片的 is_error 必须保留");
+  assert.equal(byId.get("call-absent")[0].block.is_error, false, "正文缺席也算空块：is_error:false 保留");
+  assert.ok(byId.get("call-absent")[0].block.content === "", "正文缺席也成一空片");
+  assert.equal(byId.get("call-big")[0].block.is_error, undefined, "原本没 is_error ⇒ 不凭空加");
+  assertReassembles(byId.get("call-big"), body, "判据 8 的 call-big");
+  // 空片也是合法片：自己满足上界（真实测量），不拉低整块。
+  chunks.forEach((chunk, i) => {
+    assert.ok(
+      chunk.tokens <= 8_000 && chunk.bytes > 0,
+      `第 ${i} 片必须满尺（实测 bytes=${chunk.bytes} tokens=${chunk.tokens}）`,
+    );
+  });
+  assert.equal(JSON.stringify(result), snapshot, "canonical 逐字节不变");
+});
+
+// ─────────── 判据 9（非阻塞建议）：混入非文本块 ⇒ 仍拒 ───────────
+
+test("判据 9：tool_result 里混入 image / 未知块 ⇒ 整条消息不切，原因 non-text-block", () => {
+  const big = bigText(20_000);
+  const cases = [
+    ["并列一个 image 块", [
+      { type: "tool_result", tool_use_id: "c1", content: big },
+      { type: "image", source: { data: "zzz" } },
+    ]],
+    ["tool_result 正文里嵌套 image", [
+      { type: "tool_result", tool_use_id: "c1", content: [
+        { type: "text", text: big },
+        { type: "image", source: { data: "zzz" } },
+      ] },
+    ]],
+    ["并列一个未知块", [
+      { type: "tool_result", tool_use_id: "c1", content: big },
+      { type: "mystery_block", foo: 1 },
+    ]],
+  ];
+  for (const [label, content] of cases) {
+    const message = { role: "user", content };
+    let error;
+    try {
+      chunkFoldPayload([message], { maxChunkTokens: 8_000, oversizedPolicy: "split" });
+      assert.fail(`${label} ⇒ 必须明确失败（不能只搬能搬的那块）`);
+    } catch (thrown) {
+      error = thrown;
+    }
+    assert.equal(error.code, "fold_chunk_oversized", label);
+    assert.equal(error.details.reason, "non-text-block", `${label}：原因必须是 non-text-block`);
+  }
+});
+
+// ─────────── 判据 10（评审阻塞 3）：多 text block 的坐标与渲染同口径 ───────────
+
+test("判据 10：tool_result 正文是多个 text block ⇒ partRange 拼回的文本 == 摘要器实际看到的正文", async () => {
+  const first = "第一段：读到 3 个文件\n第二个文件较大";
+  const third = `第三段：${bigText(20_000)}`;
+  const result = {
+    role: "user",
+    content: [{
+      type: "tool_result",
+      tool_use_id: "call-multi",
+      content: [
+        { type: "text", text: first },
+        { type: "text", text: "" },
+        { type: "text", text: third },
+      ],
+    }],
+  };
+  const { chunks, oversized } = chunkFoldPayload([result], {
+    maxChunkTokens: 6_000,
+    oversizedPolicy: "split",
+  });
+  assert.deepEqual(oversized, []);
+  const pieces = toolResultPieces(chunks).get("call-multi");
+  assert.ok(pieces.length >= 4, `必须切成多片（实测 ${pieces.length}）`);
+  // 口径：非空 text 用 `\n` 连（空 text block 与摘要器侧一致地丢弃）。
+  const expected = [first, third].join("\n");
+  assertReassembles(pieces, expected, "判据 10");
+
+  // 拿**真实渲染**对账（而不是再算一遍）：摘要器看到的那段正文必须与坐标系同一段。
+  /** @type {any[]} */
+  const requests = [];
+  const summarizer = createProviderSummarizer({
+    chat: async (request) => {
+      requests.push(request);
+      return { content: [{ type: "text", text: "## 行动\n折了\n## 遗留\n无" }] };
+    },
+  });
+  await summarizer({ messages: [result], roundRange: { from: 1, to: 2 } });
+  const prompt = String(requests[0].messages[0].content);
+  const marker = "[tool_result id=call-multi] ";
+  assert.ok(prompt.includes(marker), `渲染必须带上这条结果的 id：${prompt.slice(0, 300)}`);
+  assert.equal(
+    prompt.slice(prompt.indexOf(marker) + marker.length),
+    expected,
+    "摘要器看到的正文必须与 partRange 坐标系是**同一段**（阻塞 3：两侧分隔符必须同口径）",
+  );
 });
