@@ -91,6 +91,12 @@ function evidenceRefShapeError(ref) {
  * 从一条消息里取出**逐块**的原文数组（copilot #964 ④：绝不拼接）。
  * 拼成整条正文再 grep 会让正则跨拼接边界命中，返回的 excerpt 就成了「原文里没有的切片」。
  * string content ⇒ 单元素；块数组 ⇒ 每个 text 块一项（string 块直接用其原文，不改写）；其余 ⇒ 空数组。
+ * issue #1152：`tool_result` 块的正文也要取出来——被折叠的工具结果恰恰都装在这里，旧版把整个
+ * `tool_result` 丢弃 ⇒ grep（collectHits）与 slice（collectRoundMessagesInRange / recall_ask）恒看不到，
+ * 逐字模式省掉大 tool_result 后 hint 又教「改用 pattern 检索」= 死路。内层口径与外层一致：
+ * `block.content` 是字符串 ⇒ 一个 unit；是 text 块数组 ⇒ **每个内层 text 块各一个 unit**（沿用「绝不
+ * 跨块拼接」口径：拼接会让正则跨边界命中，返回原文里不存在的 excerpt，见 recall-pattern-896）。
+ * 其余块（tool_use / image / 无 content 的 tool_result 等）仍 ⇒ 空数组，逐字不变。
  * @param {any} message
  * @returns {string[]}
  */
@@ -101,10 +107,25 @@ function messageTextUnits(message) {
   if (typeof content === "string") return [content];
   if (Array.isArray(content)) {
     return content
-      .map((/** @type {any} */ block) => {
-        if (typeof block === "string") return block;
-        if (block && block.type === "text" && typeof block.text === "string") return block.text;
-        return "";
+      .flatMap((/** @type {any} */ block) => {
+        if (typeof block === "string") return [block];
+        if (block && block.type === "text" && typeof block.text === "string") return [block.text];
+        // tool_result：把内层正文逐个摊成 unit（不拼接），与外层 text 块同一口径。
+        if (block && block.type === "tool_result") {
+          const inner = block.content;
+          if (typeof inner === "string") return [inner];
+          if (Array.isArray(inner)) {
+            return inner
+              .map((/** @type {any} */ b) => {
+                if (typeof b === "string") return b;
+                if (b && b.type === "text" && typeof b.text === "string") return b.text;
+                return "";
+              })
+              .filter(Boolean);
+          }
+          return [];
+        }
+        return [];
       })
       .filter(Boolean);
   }
