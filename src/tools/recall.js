@@ -815,7 +815,8 @@ export function createBuiltinRecallTools(options = {}) {
  * @param {any[]} rows 账本行（store.load(runId) 的输出）
  * @param {number} fromRound 区间下界（含）
  * @param {number} toRound 区间上界（含）
- * @returns {Array<{round_no:number, row_key:string, msg_seq:number, text:string}>}
+ * @returns {Array<{round_no:number, row_key:string, msg_seq:number, text:string, unitRanges:Array<[number,number]>}>} `unitRanges[i]`
+ *   = 第 i 个原文 unit 在 `text` 里的 `[start,end)`（UTF-16 偏移）——grep 靠它在**单块内**匹配（#1156）。
  */
 export function collectRoundMessagesInRange(rows, fromRound, toRound) {
   const safeRows = Array.isArray(rows) ? rows : [];
@@ -828,7 +829,7 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
     }
   }
   rounds.sort((a, b) => a - b);
-  /** @type {Array<{round_no:number, row_key:string, msg_seq:number, text:string}>} */
+  /** @type {Array<{round_no:number, row_key:string, msg_seq:number, text:string, unitRanges:Array<[number,number]>}>} */
   const out = [];
   for (const round of rounds) {
     const numbered = safeRows
@@ -844,8 +845,21 @@ export function collectRoundMessagesInRange(rows, fromRound, toRound) {
       row.messages.forEach((/** @type {any} */ message, /** @type {number} */ index) => {
         const position = messageRowPosition(message, row, index);
         if (position === null) return; // 取不到稳定位置 ⇒ 这条消息不可寻址，不交出去
-        const text = messageTextUnits(message).join("");
-        out.push({ round_no: position.round_no, row_key: position.row_key, msg_seq: position.msg_seq, text });
+        const units = messageTextUnits(message);
+        const text = units.join("");
+        // issue #1156 评审阻塞①：同时报出**每个 unit 在 `text` 里的 UTF-16 区间**。`text` 本身与其坐标
+        // （evidenceRef 的 charRange / sha256）**逐字不变**——加这个只为了让下游 grep 能**在单块内**匹配：
+        // `join("")` 无分隔，相邻块会合成一个原文里不存在的串（text 块 `"alpha"` + `tool_use.input`
+        // `"beta"` ⇒ `"alphabeta"`），整行 grep 会跨块命中并回一个不属于任何原始块的 charRange。
+        // 区间由 `messageTextUnits` 各 unit 的长度累加得出（join 无分隔 ⇒ 累加恰好对上）。
+        /** @type {Array<[number, number]>} */
+        const unitRanges = [];
+        let unitCursor = 0;
+        for (const unit of units) {
+          unitRanges.push([unitCursor, unitCursor + unit.length]);
+          unitCursor += unit.length;
+        }
+        out.push({ round_no: position.round_no, row_key: position.row_key, msg_seq: position.msg_seq, text, unitRanges });
       });
     }
   }

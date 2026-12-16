@@ -827,7 +827,12 @@ export function extractJsonObject(rawText) {
  * 子模型的 grep：在给定行（每行 `{round_no,row_key,msg_seq,body}`）的 `body` 上做确定性检索，
  * 命中回 `{round_no,row_key,msg_seq,charRange:[start,end],excerpt}`。charRange 就是命中在**原文 body**
  * 上的区间，模型照抄进 refs 后引擎在同一 body 上重算 sha256 必中。
- * @param {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} lines
+ * issue #1156 评审阻塞①：`body` 是 `messageTextUnits(message).join("")` 的**合成串**（无分隔），整行匹配
+ * 会跨块命中：text 块 `"alpha"` + `tool_use.input` `"beta"` ⇒ `"alphabeta"`，而那个串不在任何原始块里，
+ * excerpt / charRange / evidenceRef 却全都“验得过”⇒ 证据可追溯被击穿。故行带 `unitRanges`（每个原文
+ * unit 在 body 里的 `[start,end)`）时**逐 unit 匹配**，多个 unit 都命中则逐 unit 各报一条 hit（与 #1154
+ * `collectHits` 逐块报命中同口径）；不带（测试里手造的 folds）行为逐字不变。
+ * @param {Array<{round_no:number,row_key:string,msg_seq:number,body:string,unitRanges?:Array<[number,number]>}>} lines
  * @param {string} pattern
  * @returns {{ status: "found" | "no_match" | "empty" | "invalid", matchedBy: string, hits: any[] }}
  */
@@ -839,18 +844,56 @@ function grepFolds(lines, pattern) {
   const { matchedBy, match } = compileSubMatcher(pattern);
   /** @type {any[]} */
   const hits = [];
+  /** 行上可用的 unit 边界：非法项（不是两个整数、空区间、超出 body）全丢 ⇒ `null` = 退回整行匹配。 */
+  const usableRanges = (/** @type {any} */ line) => {
+    if (!Array.isArray(line.unitRanges)) return null;
+    /** @type {Array<[number, number]>} */
+    const ok = [];
+    for (const r of line.unitRanges) {
+      if (!Array.isArray(r) || r.length !== 2) continue;
+      const a = r[0];
+      const b = r[1];
+      if (!Number.isInteger(a) || !Number.isInteger(b)) continue;
+      if (a < 0 || b < a || b > line.body.length) continue;
+      if (b === a) continue; // 空 unit 不参与匹配
+      ok.push([a, b]);
+    }
+    return ok.length > 0 ? ok : null;
+  };
   for (const line of lines) {
-    const m = match(line.body);
-    if (!m.matched) continue;
-    const from = Math.max(0, m.start - 40);
-    const to = Math.min(line.body.length, m.end + 40);
-    hits.push({
-      round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq,
-      charRange: [m.start, m.end],
-      excerpt: line.body.slice(from, to),
-    });
+    const ranges = usableRanges(line);
+    if (ranges === null) {
+      // 行不带 unit 边界（测试里手造的 folds）⇒ 整行匹配，行为逐字不变。
+      const m = match(line.body);
+      if (!m.matched) continue;
+      hits.push(hitInUnit(line, m.start, m.end, 0, line.body.length));
+      continue;
+    }
+    // 逐 unit 匹配：命中坐标换回 body 全局偏移；多个 unit 都命中 ⇒ 逐 unit 各报一条 hit（#1154 同口径）。
+    for (const [a, b] of ranges) {
+      const m = match(line.body.slice(a, b));
+      if (!m.matched) continue;
+      hits.push(hitInUnit(line, a + m.start, a + m.end, a, b));
+    }
   }
   return { status: hits.length > 0 ? "found" : "no_match", matchedBy, hits };
+}
+
+/**
+ * 在 `[lo,hi)` 这一个**可匹配区间**内围绕命中切 ±40 上下文（#1156：上下文**不得溢出该区间**，
+ * 否则 excerpt 又会掺进邻块文本）；整行匹配时区间就是 `[0, body.length]`。
+ * 坐标 `start`/`end` 是 body 的全局偏移（与 evidenceRef 同一坐标系）。
+ * @param {{round_no:number,row_key:string,msg_seq:number,body:string}} line
+ * @param {number} start @param {number} end @param {number} lo @param {number} hi
+ */
+function hitInUnit(line, start, end, lo, hi) {
+  const from = Math.max(lo, start - 40);
+  const to = Math.min(hi, end + 40);
+  return {
+    round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq,
+    charRange: [start, end],
+    excerpt: line.body.slice(from, to),
+  };
 }
 
 /**
@@ -877,7 +920,7 @@ function sliceFolds(lines, fromRound, toRound, sliceTokens) {
   const clipped = truncateToTokenBudget(blocks.join(SEP), sliceTokens);
   // `truncateToTokenBudget` 取的是**前缀**，所以每块在拼接串里的偏移可以确定性算出：
   // 已展示的 body 长度 = 刀口 - 本块起点 - 标签头长度（负数 = 完全没展示，不记）。
-  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number]}>} */
+  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,charRange:[number,number],bodyLength:number}>} */
   const shown = [];
   let offset = 0;
   for (let i = 0; i < picked.length; i += 1) {
@@ -888,6 +931,8 @@ function sliceFolds(lines, fromRound, toRound, sliceTokens) {
     if (bodyShown > 0) {
       shown.push({
         round_no: line.round_no, row_key: line.row_key, msg_seq: line.msg_seq, charRange: [0, bodyShown],
+        // #1156 评审阻塞②：带上行全长，调用方才能在**外层截断之后**用渲染标签定位、重算可见前缀。
+        bodyLength: line.body.length,
       });
     }
     offset += block.length + SEP.length;
@@ -931,6 +976,7 @@ export async function runRecallExhaustive(deps, { question, folds, knobs }) {
   const lines = (Array.isArray(folds) ? folds : [])
     .map((/** @type {any} */ f) => ({
       round_no: f.round_no, row_key: f.row_key, msg_seq: f.msg_seq, body: archivedBody(f),
+      unitRanges: Array.isArray(f.unitRanges) && f.unitRanges.length > 0 ? f.unitRanges : undefined,
     }))
     .filter((/** @type {any} */ l) => typeof l.body === "string" && l.body.length > 0);
 
@@ -1075,10 +1121,12 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
   if (knobs?.scanOnly === true) return runRecallExhaustive(deps, { question, folds, knobs });
 
   // 归一化行：body 取归档正文（与缺省 pointers 路径同一口径），行身份三分量原样带。
-  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,body:string}>} */
+  /** @type {Array<{round_no:number,row_key:string,msg_seq:number,body:string,unitRanges?:Array<[number,number]>}>} */
   const lines = (Array.isArray(folds) ? folds : [])
     .map((/** @type {any} */ f) => ({
       round_no: f.round_no, row_key: f.row_key, msg_seq: f.msg_seq, body: archivedBody(f),
+      // #1156 评审阻塞①：unit 边界透传（由 `collectRoundMessagesInRange` 算出）⇒ `grepFolds` 能逐块匹配。
+      unitRanges: Array.isArray(f.unitRanges) && f.unitRanges.length > 0 ? f.unitRanges : undefined,
     }))
     .filter((/** @type {any} */ l) => typeof l.body === "string" && l.body.length > 0);
 
@@ -1238,6 +1286,14 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
       // 有 tool_use ⇒ 把整条 assistant（含 tool_use 块）并入会话，逐个本地执行、结果以 tool_result 块追加，继续下一轮。
       /** @type {any[]} */
       const resultBlocks = [];
+      /**
+       * #1156 评审阻塞②：本轮的**候选**已展示区间——不在工具分支里直接 `markShown`：渲染文本随后还要
+       * 被外层截断（`RECALL_SUBAGENT_ACC_MAX_TOKENS * 2`）切掉一截，旧写法把被切掉、模型根本没看到的
+       * 命中也记进 shown ⇒ `wasShown` 放行并生成 ref，违背「指针只能引用实际展示过的内容」。故轮末
+       * 先算出 `lastResultText`（真的回给模型的可见文本），再按可见性登记。
+       * @type {Array<{kind:"grep"|"slice",round_no:number,row_key:string,msg_seq:number,start:number,end:number,renderedLine?:string,bodyLength?:number}>}
+       */
+      const pendingShown = [];
       for (const use of uses) {
         const input = use.input && typeof use.input === "object" ? use.input : {};
         if (typeof input.acc === "string" && input.acc.length > 0) {
@@ -1250,9 +1306,14 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
           const res = grepFolds(lines, input.pattern);
           // #1052 复审③：grep 只把**命中片段**展示给模型 ⇒ 已展示范围记到片段级（不是整行、不是整轮）。
-          for (const h of res.hits) markShown(h.round_no, h.row_key, h.msg_seq, h.charRange[0], h.charRange[1]);
+          // #1156：这里只登记候选（带它自己的渲染行），真正记 shown 在轮末截断之后。
+          const hitLines = res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`);
           resultBlocks.push(subToolResultBlock(id, `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}] `
-            + res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`).join("\n")));
+            + hitLines.join("\n")));
+          res.hits.forEach((/** @type {any} */ h, /** @type {number} */ i) => pendingShown.push({
+            kind: "grep", round_no: h.round_no, row_key: h.row_key, msg_seq: h.msg_seq,
+            start: h.charRange[0], end: h.charRange[1], renderedLine: hitLines[i],
+          }));
           grepCalls += 1;
           toolCallCount += 1;
           continue;
@@ -1270,7 +1331,12 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           const res = sliceFolds(lines, from, to, knobs.sliceTokens);
           // #1052 复审③：slice 逐行渲染整行 ⇒ 已展示范围是**整行** `[0, body.length]`；
           // 被 `sliceTokens` 夹断的部分不在 `res.shown` 里 ⇒ 引用被刀口切掉的内容同样拒收。
-          for (const s of res.shown) markShown(s.round_no, s.row_key, s.msg_seq, s.charRange[0], s.charRange[1]);
+          // #1156：外层还有一刀（`ACC_MAX*2`）可以比 `sliceTokens` 更紧 ⇒ 候选同样留到轮末，按
+          // `lastResultText` 里真的剩下的前缀再记。
+          for (const s of res.shown) pendingShown.push({
+            kind: "slice", round_no: s.round_no, row_key: s.row_key, msg_seq: s.msg_seq,
+            start: s.charRange[0], end: s.charRange[1], bodyLength: s.bodyLength,
+          });
           resultBlocks.push(subToolResultBlock(id, `[slice rounds=${res.rounds.join(",")} → ${res.status}${res.truncated ? " (已截到 sliceTokens)" : ""}]\n${res.text}`));
           sliceCalls += 1;
           toolCallCount += 1;
@@ -1285,6 +1351,24 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         .filter((/** @type {string} */ t) => t !== "")
         .join("\n");
       lastResultText = truncateToTokenBudget(rendered, RECALL_SUBAGENT_ACC_MAX_TOKENS * 2).text;
+      // #1156 评审阻塞②：**先有可见文本，再按可见性登记 shown**。
+      // ・grep：该命中的**整行渲染逐字**出现在可见文本里才算展示过；被切掉或只露半行 ⇒ 不记（宁少不假）。
+      // ・slice：用该行在渲染里的标签头定位；标签头完整可见 ⇒ 记它之后真的还在文本里的那段前缀
+      //   （与 `sliceFolds` 同一套「前缀截断可确定性算偏移」口径，只是刀口换成外层这道）。
+      for (const cand of pendingShown) {
+        if (cand.kind === "grep") {
+          if (typeof cand.renderedLine === "string" && cand.renderedLine !== ""
+            && lastResultText.includes(cand.renderedLine)) {
+            markShown(cand.round_no, cand.row_key, cand.msg_seq, cand.start, cand.end);
+          }
+          continue;
+        }
+        const header = `[round_no=${cand.round_no} row_key=${cand.row_key} msg_seq=${cand.msg_seq} charRange=[0,${cand.bodyLength}]]\n`;
+        const at = lastResultText.indexOf(header);
+        if (at < 0) continue; // 标签头本身都被切了 ⇒ 该行内容没展示
+        const visible = Math.min(cand.end, lastResultText.length - at - header.length);
+        if (visible > 0) markShown(cand.round_no, cand.row_key, cand.msg_seq, cand.start, cand.start + visible);
+      }
       for (const b of resultBlocks) {
         const t = typeof b?.content === "string" ? b.content : "";
         const first = t.split("\n")[0] ?? "";
