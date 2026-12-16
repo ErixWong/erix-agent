@@ -213,12 +213,24 @@ test("判据 3a：单条 40k tok 的消息、块上界 8k ⇒ 抛 fold_chunk_ove
 
 test("判据 3b：策略层遇到切不动的超大事务⇒明确失败，且摘要器一次都没调（不是 summarizer_failed）", async () => {
   // S1b 适配：策略层现在用 `oversizedPolicy: "split"`，单条**纯文本**超大消息会被**切**开（不再
-  // 失败）——那一格改由新文件 rolling-fold-split-261201-03 的「策略层切分」判据覆盖。本格保留
-  // S1a 原意（无解⇒策略层明确失败且不调摘要器），所以把夹具换成**切不动的原子事务**：
-  // `tool_use` + 一条正文本身 40k 的 `tool_result`（多消息事务拆不开，split 下也不切 ⇒ 唯一真正无解的情形）。
+  // 失败）——那一格改由新文件 rolling-fold-split-261201-03 的「策略层切分」判据覆盖。
+  // issue #1149 适配：S1b 那句「多消息事务一律不切」已被推翻——正文超界的 `tool_result` 现在
+  // **可切**（每片仍是合法的 `tool_result` 块，带 partRange），所以旧那条夹具不再是「无解」。
+  // 真正无解的形状是 **opener 自己**就超上界（`tool_use` 是原子块，永不切）：本格改钉这一种，
+  // S1a 的原意不变（无解 ⇒ 策略层明确失败且摘要器一次都不调）。
   const huge = [
-    { role: "assistant", content: [{ type: "tool_use", id: "call-huge", name: "x", input: {} }], round: 11, seq: 0 },
-    { role: "user", content: [{ type: "tool_result", tool_use_id: "call-huge", content: `HUGE ${filler(120_000)}` }] },
+    {
+      role: "assistant",
+      content: [{
+        type: "tool_use",
+        id: "call-huge",
+        name: "x",
+        input: { blob: `HUGE ${filler(200_000)}` },
+      }],
+      round: 11,
+      seq: 0,
+    },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "call-huge", content: "小结果" }] },
   ];
   const { summarizer, requests } = makeSummarizer();
   const strategy = createFoldLlmStrategy({ summarizer });
@@ -239,6 +251,10 @@ test("判据 3b：策略层遇到切不动的超大事务⇒明确失败，且�
   assert.equal(error.details.round, 11);
   assert.equal(error.details.tokens > 8_000, true);
   assert.equal(requests.length, 0, "结构前提不成立 ⇒ 摘要器根本不该被调用");
+  // issue #1149：错误要报**真实原因**（而不是笼统一句「本切片不切消息内部」）。
+  assert.equal(error.details.reason, "multi-message-transaction",
+    `多消息事务里 opener 自身超界 ⇒ 原因必须是 multi-message-transaction（实测 ${error.details.reason}）`);
+  assert.ok(!/本切片不切消息内部/u.test(error.message), "split 路径的文案不再说「不切消息内部」");
 });
 
 // ────────────────────── 判据 4：总 deadline 共享 ──────────────────────

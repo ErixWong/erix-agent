@@ -438,9 +438,21 @@ export function createFoldLlmStrategy({
         const summarizerBudgetMs = normalizedLimit(
           optionValue(callOptions, options, "summarizerBudgetMs", undefined),
         );
+        // issue #1149 诊断：连续运行（resume / 多轮）时消息体上没有 `round`，超界错误就永远报
+        // `round=unknown`。轮号只活在 `settings.roundNumbers` / `roundOffset` 里，这里造一份
+        // **WeakMap**（消息对象 → 轮号）随调用传下去，**只用于报错**：绝不往消息体上写轮号，
+        // 否则就是改 canonical（`foldMessageFingerprint` 指纹会变、账本多出一个键）。
+        const messageRoundNumbers = buildMessageRoundNumbers({
+          folded,
+          foldedIndexes,
+          foldedPayload,
+          roundNumbers: settings.roundNumbers,
+          roundOffset: settings.roundOffset,
+        });
         const summarizerOutcome = await callSummarizerWithBound({
           summarizer,
           payload: foldedPayload,
+          messageRoundNumbers,
           roundRange: range,
           recoveryHint,
           priorSummary: prior.text,
@@ -1119,6 +1131,51 @@ export function parseSummarizerMeta(summary) {
   };
 }
 
+/**
+ * 造「消息对象 → 轮号」的 **WeakMap**（issue #1149 诊断，**非持久化**）。
+ *
+ * 为什么要它：`positionOf` 只能读消息体上的 `round` / `round_no`，而连续运行（resume / 多轮）
+ * 递交给折叠的消息体上**根本没有这两个键**（轮号活在账本行与 `compactOptions.roundNumbers` 里）
+ * ⇒ `fold_chunk_oversized` 永远报 `round=unknown seq=unknown`，现场无法定位。
+ *
+ * 为什么是 WeakMap 而不是往消息上写 `round`：消息体要过 `foldMessageFingerprint` 与
+ * `store.appendRound` 的序列化，写一个键就是**改 canonical**（指纹变、账本多键）；这里只在
+ * **报错取值**时查一下，随调用生命周期自生自灭。
+ *
+ * 轮号推导与 `roundRangeForIndexes` / `foldedRoundNumbers` **共用同一套**口径：
+ * `roundNumbers[index]` 优先，否则 `roundOffset + index + 1`。对齐靠位置：
+ * `foldedPayload` 就是 `cloneFoldPayload(folded.flatMap(r => r.messages))`（1:1，
+ * `stripHistoricalImages` 也只逐条改写不增删），所以第 k 条 payload 消息属于第几个轮可数出来。
+ *
+ * @param {{ folded: any[], foldedIndexes: number[], foldedPayload: any[],
+ *   roundNumbers?: number[], roundOffset?: number }} input
+ * @returns {WeakMap<object, number>}
+ */
+function buildMessageRoundNumbers(input = {}) {
+  /** @type {WeakMap<object, number>} */
+  const map = new WeakMap();
+  const folded = Array.isArray(input.folded) ? input.folded : [];
+  const foldedIndexes = Array.isArray(input.foldedIndexes) ? input.foldedIndexes : [];
+  const payload = Array.isArray(input.foldedPayload) ? input.foldedPayload : [];
+  const roundOffset = Number.isSafeInteger(input.roundOffset) ? input.roundOffset : 0;
+  let cursor = 0;
+  for (let roundIndex = 0; roundIndex < folded.length; roundIndex += 1) {
+    const index = foldedIndexes[roundIndex] ?? roundIndex;
+    // 与 `foldedRoundNumbers` 逐字同口径（无 `roundNumbers` 时退化为 `roundOffset+index+1`）。
+    const roundNumber = Number.isSafeInteger(input.roundNumbers?.[index])
+      ? input.roundNumbers[index]
+      : roundOffset + index + 1;
+    const messages = Array.isArray(folded[roundIndex]?.messages)
+      ? folded[roundIndex].messages
+      : [];
+    for (let k = 0; k < messages.length; k += 1, cursor += 1) {
+      const message = payload[cursor];
+      if (message !== null && typeof message === "object") map.set(message, roundNumber);
+    }
+  }
+  return map;
+}
+
 async function callSummarizerWithBound({
   summarizer,
   payload,
@@ -1132,6 +1189,7 @@ async function callSummarizerWithBound({
   chunkedFold = true,
   chunkCompressionRatio = DEFAULT_CHUNK_COMPRESSION_RATIO,
   promptGuideOverride,
+  messageRoundNumbers = undefined,
 }) {
   // issue #1126：`promptGuideOverride` 来自 `config.folding.context.summarizerPrompt.promptGuide`，
   // 逐字使用；缺省不传 ⇒ 与今天逐字相同。分块路径（下面的 `callSummarizerChunked`）拿到的就是这份
@@ -1153,6 +1211,8 @@ async function callSummarizerWithBound({
       inputBoundTokens,
       maxSummaryTokens,
       chunkCompressionRatio,
+      // issue #1149：轮号映射只给分块路径报错用（非持久化，不写回消息体）。
+      messageRoundNumbers,
     });
   }
   // issue #1138：走到这里就是**非分块单发**路径（payload 未超输入上界，或 `chunkedFold: false`
@@ -1311,7 +1371,9 @@ function rollingRewriteGuide({ promptGuide, index, total, outputTokens }) {
     : "把「上一版摘要草稿」与本块新内容**合并改写成一份完整摘要**（是改写、不是追加："
       + "允许推翻旧结论、丢弃与决策无关的噪声；禁止把草稿原样抄一遍再接一段）。";
   return `${promptGuide}\n\n【分块滚动改写 · 第 ${index + 1}/${total} 块】全部待折内容被切成 ${total} 块，`
-    + `${task}输出总长上限 ${outputTokens} token。`;
+    + `${task}某条工具结果可能被切成多片送进来（多片共用同一个 tool_use_id，片上带 partRange `
+      + "标明自己是正文的哪一段）：那只是一条结果的**一部分**，不要当成完整结果，也不要推测被切掉的部分。"
+    + `输出总长上限 ${outputTokens} token。`;
 }
 
 /**
@@ -1340,6 +1402,7 @@ async function callSummarizerChunked({
   inputBoundTokens,
   maxSummaryTokens,
   chunkCompressionRatio,
+  messageRoundNumbers = undefined,
 }) {
   const outputBudget = Number.isFinite(maxSummaryTokens) && maxSummaryTokens > 0
     ? Math.floor(maxSummaryTokens)
@@ -1354,6 +1417,12 @@ async function callSummarizerChunked({
       outputBudget,
     }),
     oversizedPolicy: "split",
+    // issue #1149：消息体上没有 `round` 时（连续运行 / resume），拿这份 **WeakMap** 兜底，
+    // 让 `fold_chunk_oversized` 报真轮号而不是 `round=unknown`。只读、**绝不写回消息体**
+    //（消息体要过 `foldMessageFingerprint` / `store.appendRound` 序列化）。
+    ...(messageRoundNumbers instanceof WeakMap
+      ? { roundOf: (message) => messageRoundNumbers.get(message) }
+      : {}),
   });
   let calls = 0;
   // issue #1138：宿主**没配** `summarizerBudgetMs` 时（`compact()` 在这种情形下传 `undefined`）

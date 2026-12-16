@@ -8,7 +8,8 @@
 // 判据（离线，零真实 LLM / 零真实 ~/.erix）：
 //   1  单条 40k 消息、上界 8k ⇒ 切成 ≥ 5 片，每片 tokens ≤ 上界，partRange 首尾相接、拼接逐字等于原文
 //   2  码点安全：纯 emoji（代理对）长文本 ⇒ 拼回逐字相等，每片无孤立代理、Buffer 往返、JSON 往返
-//   3  事务切不动才失败：单条 tool_result 正文 40k、上界 8k ⇒ 仍抛 fold_chunk_oversized（钉「不许无限细分」）
+//   3  切不动才失败：单条 `tool_result` 正文 40k、上界 8k ⇒ #1149 后**切成多片**（每片仍是
+//      合法 `tool_result` 块）；真正不可切的形状（image / 上界太小）仍抛（钉「不许无限细分」）
 //   4  oversizedPolicy:"throw" 行为不变：与 S1a（无选项默认）抛出的 message / details 逐字相同（回归闸）
 //   5  切片仍按顺序喂摘要器：rollingSummarize 收到有序片序列，draft 逐片累积
 //   ④  fold-llm `chunkedFold:true` ⇒ 改用 split：超大文本被切开、不再抛，chunkCalls = 实际调用次数、一条不丢
@@ -136,29 +137,78 @@ test("判据 2：纯 emoji（代理对）长文本切片 ⇒ 拼回逐字相等�
   assert.equal(bytesSum, Buffer.byteLength(text, "utf8"), "所有片 UTF-8 字节和 == 原文（无丢/无重）");
 });
 
-// ───────────────────── 判据 3：切不动才失败 ─────────────────────
+// ───────────────── 判据 3：切不动才失败（#1149 改口）─────────────────
 
-test("判据 3：单条 tool_result 正文 40k、上界 8k ⇒ split 下仍抛 fold_chunk_oversized（钉「不许无限细分」）", () => {
+// issue #1149：本格原来钉的是「单条 `tool_result` 正文超上界 ⇒ split 下也抛」（当时认为
+//  `tool_result` 是原子最小单元）。那一口径会把真实现场直接判死：一轮里并发读了几个大文件 ⇒
+// 事务超界且切不动 ⇒ `fold_chunk_oversized` ⇒ 摘要器一次没调、整条 run `termination.reason
+// = "failed"`。#1149 后 `tool_result` 可按块分片（每片仍是**合法的** `tool_result` 块，
+// `tool_use_id` / `is_error` 保留 + `partRange` 声明残缺），所以「不许无限细分」的钉子改由
+// **真正不可切**的形状钉住（下面那条 image 夹具）。
+test("判据 3：单条 tool_result 正文 40k、上界 8k ⇒ split 下切成多片（#1149，不再判死整条 run）", () => {
   const body = bigText(40_000);
-  // 单条 tool_result 消息（没有 tool_use opener ⇒ 自成一事务）；tool_result 正文是原子最小单元。
+  // 单条 tool_result 消息（没有 tool_use opener ⇒ 自成一事务）。
   const tr = { role: "user", content: [{ type: "tool_result", tool_use_id: "call-1", content: body }] };
   assert.ok(estimateMessageTokens([tr]) > 8_000, "夹具必须真的超上界");
+  const snapshot = JSON.stringify(tr);
 
+  const { chunks, oversized } = chunkFoldPayload([tr], {
+    maxChunkTokens: 8_000,
+    oversizedPolicy: "split",
+  });
+  assert.deepEqual(oversized, [], "切得动 ⇒ 不该再进 oversized");
+  assert.ok(chunks.length >= 5, `必须切成多片（实测 ${chunks.length}）`);
+
+  // 每片都是合法块、非空（反向锁：空片 / 死循环 ⇒ 这里红）、上界达标，且拼回逐字等于原文。
+  const codePoints = Array.from(body);
+  let cursor = 0;
+  let reassembled = "";
+  chunks.forEach((chunk, i) => {
+    const block = chunk.messages[0].content[0];
+    assert.equal(block.type, "tool_result", `第 ${i} 片必须是 tool_result 块`);
+    assert.equal(block.tool_use_id, "call-1", `第 ${i} 片必须留住 tool_use_id`);
+    assert.ok(block.content.length > 0, `第 ${i} 片不许是空片（变异：把切不动当可切即红）`);
+    assert.ok(chunk.tokens <= 8_000 && chunk.bytes > 0, `第 ${i} 片必须 ≤ 上界`);
+    assert.equal(chunk.partRange.from, cursor, `第 ${i} 片 from 必须接上一片 to`);
+    assert.equal(block.content, codePoints.slice(chunk.partRange.from, chunk.partRange.to).join(""),
+      `第 ${i} 片内容必须与 partRange 逐码点一致`);
+    cursor = chunk.partRange.to;
+    reassembled += block.content;
+  });
+  assert.equal(cursor, codePoints.length, "partRange 必须覆盖整条正文");
+  assert.equal(reassembled, body, "拼回逐码点等于原文");
+  assert.equal(JSON.stringify(tr), snapshot, "canonical 消息逐字节不变");
+
+  // collect 模式下仍进 oversized（不走任何切片代码 ⇒ 与 S1a 逐字一致）。
+  const collected = chunkFoldPayload([tr], { maxChunkTokens: 8_000, oversizedPolicy: "collect" });
+  assert.equal(collected.oversized.length, 1, "tool_result 正文超上界 ⇒ 算一项 oversized");
+  assert.equal(collected.oversized[0].transactionSize, 1);
+});
+
+test("判据 3b：真正不可切的形状在 split 下仍抛 fold_chunk_oversized（钉「不许无限细分」）", () => {
+  // 只有 `image` 块：无正文可展平 ⇒ 没有更小的可切单元 ⇒ 明确失败（不静默丢、也不无限细分）。
+  const image = { role: "user", content: [{ type: "image", source: { data: "z".repeat(60_000) } }] };
   let error;
   try {
-    const result = chunkFoldPayload([tr], { maxChunkTokens: 8_000, oversizedPolicy: "split" });
-    // 反向锁：绝不允许切出一堆空片或原地打转——若没抛，必须是真的产出了合法片
-    assert.ok(result.chunks.length > 0 && result.chunks.every((c) => c.messages[0].content.length > 0),
-      "切不动却产出了空片 ⇒ 死循环/空片（变异：把切不动当可切即红）");
-    assert.fail("单条 tool_result 正文超上界 ⇒ 必须明确失败，不许无限细分");
+    chunkFoldPayload([image], { maxChunkBytes: 20_000, oversizedPolicy: "split" });
+    assert.fail("image 块不可文本化 ⇒ 必须明确失败");
   } catch (thrown) {
     error = thrown;
   }
   assert.equal(error.code, "fold_chunk_oversized");
-  // collect 模式下同样进 oversized（不抛），证明「切不动」被正确识别为原子单元而非可切片。
-  const collected = chunkFoldPayload([tr], { maxChunkTokens: 8_000, oversizedPolicy: "collect" });
-  assert.equal(collected.oversized.length, 1, "tool_result 正文超上界 ⇒ 算一项 oversized");
-  assert.equal(collected.oversized[0].transactionSize, 1);
+  assert.equal(error.details.reason, "non-text-block", "错误必须报真实原因");
+  // 上界小到连一个码点都放不下 ⇒ 也是明确失败（不是空片、不是死循环）。
+  assert.throws(
+    () => chunkFoldPayload(
+      [{ role: "user", content: [{ type: "tool_result", tool_use_id: "c", content: bigText(1_000) }] }],
+      { maxChunkBytes: 10, oversizedPolicy: "split" },
+    ),
+    (thrown) => {
+      assert.equal(/** @type {any} */ (thrown)?.code, "fold_chunk_oversized");
+      assert.equal(/** @type {any} */ (thrown)?.details?.reason, "atom-exceeds-bound");
+      return true;
+    },
+  );
 });
 
 // ───────────────────── 判据 4：throw 逐字不变（回归闸） ─────────────────────
