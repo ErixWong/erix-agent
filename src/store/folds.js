@@ -190,6 +190,9 @@ export function foldRecordsToFacts(rows) {
         ...(Number.isSafeInteger(facts.rounds) ? { rounds: facts.rounds } : {}),
       };
     }
+    // issue #1159：「遗留」小节首行（可选列；无事实不写键）。
+    const rowLegacy = typeof row.legacy === "string" && row.legacy.trim() !== "" ? row.legacy : undefined;
+    if (rowLegacy !== undefined) facts.legacy = rowLegacy;
     results.push(facts);
   }
   return results;

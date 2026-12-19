@@ -535,6 +535,8 @@ export function createFoldLlmStrategy({
           ...(summarizerMeta.description !== undefined
             ? { description: summarizerMeta.description }
             : { descriptionMissing: summarizerMeta.descriptionMissing }),
+          // issue #1159：`## 遗留` 节首行（行表 `遗留：…` 行的来源）。无事实不写键。
+          ...(summarizerMeta.legacy !== undefined ? { legacy: summarizerMeta.legacy } : {}),
           ...(summarizerMeta.descriptionTruncated ? { descriptionTruncated: true } : {}),
           // 白板（第一刀）：照 title/description 的**加法**口径。`board` 在场 = 本折要整块覆盖的
           // 新板（含显式清空的空串）；`boardRejected` = 拒收原因（旧板由上层保持）；`boardMissing`
@@ -990,6 +992,8 @@ function summarizerFailure(error, facts = {}) {
 // 缺失/空/占位「无」都算**没拿到**（不静默：返回一个可读的 `*Missing` 原因），
 // 绝不用正文首行顶上冒充（那正是今天 `## 阶段` 的来源）。
 const SUMMARIZER_TITLE_MAX_CHARS = 60;
+/** issue #1159：`## 遗留` 节首行（行表里那行 `遗留：…` 的来源）；一行短句，按字符夹断。 */
+const SUMMARIZER_LEGACY_MAX_CHARS = 200;
 /** issue #897：description 配额从 200 字符改为 500 token（向量化单元）；title 保持 60 字符不变。 */
 export const SUMMARIZER_DESCRIPTION_MAX_TOKENS = 500;
 const SUMMARIZER_TITLE_LINE = /^标题：(.*)$/m;
@@ -1116,8 +1120,19 @@ export function parseSummarizerMeta(summary) {
     descTruncated = descResult.truncated;
   }
 
+  // issue #1159：`## 遗留` 节的首个非空行 —— 行表 `遗留：…` 行的唯一来源。
+  // 为空或等于「本折无具体事务」⇒ 没拿到（不带该键，与 `extractLegacy` 的判据一致）。
+  const legacyMatch = /^## 遗留[ \t]*\r?\n([\s\S]*?)(?=\r?\n## |\r?\n白板|$)/m.exec(body);
+  const legacyFirst = legacyMatch
+    ? legacyMatch[1].split(/\r?\n/).map((line) => line.trim()).find((line) => line !== "")
+    : undefined;
+  const legacy = legacyFirst !== undefined && legacyFirst !== "本折无具体事务"
+    ? clampMetaChars(legacyFirst, SUMMARIZER_LEGACY_MAX_CHARS)
+    : undefined;
+
   return {
     body,
+    ...(legacy !== undefined ? { legacy } : {}),
     ...(rawTitle !== undefined
       ? { title: clampMetaChars(rawTitle, SUMMARIZER_TITLE_MAX_CHARS) }
       : { titleMissing: titleMatch ? "empty-or-placeholder" : "no-line" }),

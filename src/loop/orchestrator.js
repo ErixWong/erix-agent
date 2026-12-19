@@ -4763,6 +4763,9 @@ export async function runToolLoop(options) {
               ?? strategyFoldSummary?.text,
             ...(strategyFoldSummary?.title !== undefined
               ? { title: strategyFoldSummary.title } : {}),
+            // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。
+            ...(typeof strategyFoldSummary?.legacy === "string" && strategyFoldSummary.legacy !== ""
+              ? { legacy: strategyFoldSummary.legacy } : {}),
             createdAt: new Date().toISOString(),
           }, currentFoldIndex),
         ];
@@ -5077,6 +5080,10 @@ export async function runToolLoop(options) {
           : {}),
         ...(strategyFoldSummary?.descriptionTruncated === true
           ? { descriptionTruncated: true }
+          : {}),
+        // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。
+        ...(typeof strategyFoldSummary?.legacy === "string" && strategyFoldSummary.legacy !== ""
+          ? { legacy: strategyFoldSummary.legacy }
           : {}),
         // issue #567：折叠的契约身份（两个纯加法键，与轮记录那份同源：同一个对象、同一个值）。
         foldId: foldedFingerprint,
