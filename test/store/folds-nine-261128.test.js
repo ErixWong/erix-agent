@@ -20,9 +20,9 @@ import { tmpdir } from "node:os";
 test("判据1: FOLD_RECORD_COLUMNS 恰好是九列+幂等键+区间两列的十二项", () => {
   const expected = [
     "runId", "seq", "foldId", "cutRound", "cutMsgSeq", "fromRound", "rounds",
-    "title", "description", "tokensBefore", "tokensAfter", "createdAt",
+    "title", "description", "tokensBefore", "tokensAfter", "createdAt", "legacy",
   ];
-  assert.equal(FOLD_RECORD_COLUMNS.size, 12);
+  assert.equal(FOLD_RECORD_COLUMNS.size, 13);
   for (const col of expected) {
     assert.ok(FOLD_RECORD_COLUMNS.has(col), `缺少列: ${col}`);
   }

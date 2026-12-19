@@ -736,7 +736,7 @@ export function buildFoldedFacts(input = {}) {
   const degradeReason = typeof input.degradeReason === "string" ? input.degradeReason : "";
   // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。与 title 一样是**短句**，按字符夹断。
   const legacyRaw = typeof input.legacy === "string" ? input.legacy.trim() : "";
-  const legacy = legacyRaw === "" ? "" : legacyRaw.slice(0, 200);
+  const legacy = legacyRaw === "" ? "" : Array.from(legacyRaw).slice(0, 200).join("");
   const toolCalls = foldedFactsToolCalls(text);
   // issue #566：**本折自己那份**替代物（合并前那一份，不是累计体）。
   // 独立预算（与父键同一个 `maxBytes`，但**不**从父键的预算里扣）：它是一条独立记录，

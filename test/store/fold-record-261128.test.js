@@ -48,6 +48,7 @@ function realFacts(override = {}) {
     source: "llm",
     strategy: "fold-llm",
     descriptionTruncated: true,
+    legacy: "未验证 250000 这个边界",
     ...override,
   });
 }
@@ -67,11 +68,11 @@ test("261128-09 判据1: 输入是 buildFoldedFacts 真跑出的对象（单次 
   assert.equal("summary" in dropped, false, "summaryDropped 与 summary 结构性互斥");
   assert.equal(fallback.titleFallback, true, "语义折没拿到模型 title ⇒ 首行兜底要可检测");
 
-  assert.equal(Object.keys(semantic).length, 19, "单次调用的最大键数（互斥掉一个）");
+  assert.equal(Object.keys(semantic).length, 20, "单次调用的最大键数（互斥掉一个）");
   const union = new Set([...Object.keys(semantic), ...Object.keys(dropped), ...Object.keys(fallback)]);
   // FOLD_RECORD_COLUMNS 现在是九列持久化形状（10 项），不再是 buildFoldedFacts 的键并集（21 项）。
   // buildFoldedFacts 是引擎边界的旧形状；新列集合是存储形状。
-  assert.equal(FOLD_RECORD_COLUMNS.size, 12, "九列 + 幂等键 + 区间两列（fromRound/rounds）= 12 项");
+  assert.equal(FOLD_RECORD_COLUMNS.size, 13, "九列 + 幂等键 + 区间两列 + legacy = 13 项");
   // buildFoldedFacts 产出的键并集（旧形状）应多于新列集合
   assert.ok(union.size > FOLD_RECORD_COLUMNS.size, "旧形状键并集应多于九列存储形状");
   // 验证 toFoldRecord 产出是 FOLD_RECORD_COLUMNS 的子集
@@ -92,7 +93,7 @@ test("261128-09 判据2: toFoldRecord 的结果键集合恰好是九列里拿得
   });
   assert.deepEqual(
     Object.keys(record).sort(),
-    ["createdAt", "cutMsgSeq", "cutRound", "description", "foldId", "runId", "seq", "title", "tokensAfter", "tokensBefore"],
+    ["createdAt", "cutMsgSeq", "cutRound", "description", "foldId", "legacy", "runId", "seq", "title", "tokensAfter", "tokensBefore"],
   );
   assert.equal(record.foldId, "fold-261128");
   assert.equal(record.seq, 3);
@@ -184,7 +185,7 @@ test("261128-09 判据6b: fromFoldRecords 的键集合恰好 = 契约面里能�
   );
   assert.deepEqual(
     Object.keys(back).sort(),
-    ["bytes", "foldId", "from", "rounds", "seq", "source", "strategy", "text", "title", "to"],
+    ["bytes", "foldId", "from", "legacy", "rounds", "seq", "source", "strategy", "text", "title", "to"],
   );
   assert.equal(back.bytes, Buffer.byteLength(/** @type {string} */ (back.text), "utf8"));
   // ① 来源/策略不给 ⇒ 缺席，不猜（写死就是给统计折贴 LLM 标签）。

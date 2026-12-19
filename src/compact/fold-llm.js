@@ -1047,7 +1047,8 @@ function decideBoard({ board, boardMissing, previousBoard }) {
  * @returns {{ body: string,
  *   title?: string, titleMissing?: "no-line" | "empty-or-placeholder",
  *   description?: string, descriptionMissing?: "no-line" | "empty-or-placeholder",
- *   descriptionTruncated?: true }}
+ *   descriptionTruncated?: true,
+ *   legacy?: string }}
  */
 export function parseSummarizerMeta(summary) {
   // 白板是**整份输出的最后一段**（261128 第二版，copilot 复审 P2）：旧版把白板夹在 `描述：`
@@ -1099,11 +1100,18 @@ export function parseSummarizerMeta(summary) {
   }
 
   // issue #1159：`## 遗留` 节的首个非空行 —— 行表 `遗留：…` 行的唯一来源。
+  // 按行扫描而不是一条正则：空 `## 遗留` 紧邻 `## 关键词` 时正则的前瞻会吃掉下一节标题。
   // 为空或等于「本折无具体事务」⇒ 没拿到（不带该键，与 `extractLegacy` 的判据一致）。
-  const legacyMatch = /^## 遗留[ \t]*\r?\n([\s\S]*?)(?=\r?\n## |\r?\n白板|$)/m.exec(body);
-  const legacyFirst = legacyMatch
-    ? legacyMatch[1].split(/\r?\n/).map((line) => line.trim()).find((line) => line !== "")
-    : undefined;
+  const legacyHeading = /^## 遗留[ \t]*\r?$/m.exec(body);
+  let legacyFirst;
+  if (legacyHeading !== null) {
+    const afterHeading = body
+      .slice(legacyHeading.index + legacyHeading[0].length)
+      .replace(/^\r?\n/, "");
+    const nextHeading = /^(?:## |白板：)/m.exec(afterHeading);
+    const section = nextHeading === null ? afterHeading : afterHeading.slice(0, nextHeading.index);
+    legacyFirst = section.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== "");
+  }
   const legacy = legacyFirst !== undefined && legacyFirst !== "本折无具体事务"
     ? clampMetaChars(legacyFirst, SUMMARIZER_LEGACY_MAX_CHARS)
     : undefined;
