@@ -16,8 +16,8 @@ import {
 import { fromFoldRecords } from "./fold-record.js";
 
 /**
- * ADR-022 §1.3 folds 记录的列集合（九列 + 幂等键，共十项）。
- * 这张表是**表驱动断言**的判据（测试判据 1：恰好是这十项，多一个少一个都红）。
+ * ADR-022 §1.3 folds 记录的列集合（九列 + 幂等键 + 区间两列 + issue #1159 的可选 `legacy`）。
+ * 这张表是**表驱动断言**的判据（测试判据 1：恰好是这十三项，多一个少一个都红）。
  *
  * @type {ReadonlySet<string>}
  */
@@ -28,6 +28,8 @@ export const FOLD_RECORD_COLUMNS = new Set([
   // 而只按「上一折切点 + 1」推会把第 7 轮误报成已折。`rounds` 同理：它不总等于区间长度。
   "fromRound", "rounds",
   "title", "description", "tokensBefore", "tokensAfter", "createdAt",
+  // issue #1159：「遗留」小节首行（可选列，无事实不写键）。
+  "legacy",
 ]);
 
 /**
@@ -190,6 +192,9 @@ export function foldRecordsToFacts(rows) {
         ...(Number.isSafeInteger(facts.rounds) ? { rounds: facts.rounds } : {}),
       };
     }
+    // issue #1159：「遗留」小节首行（可选列；无事实不写键）。
+    const rowLegacy = typeof row.legacy === "string" && row.legacy.trim() !== "" ? row.legacy : undefined;
+    if (rowLegacy !== undefined) facts.legacy = rowLegacy;
     results.push(facts);
   }
   return results;

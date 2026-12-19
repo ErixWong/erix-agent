@@ -33,6 +33,7 @@
  *   `input.rounds`，统计折的真实计数可能不同）⇒ 单独存，不靠算术推
  * @property {number} [cutMsgSeq] `cut_msg_seq`：同上
  * @property {string} [title] `title`：**模型写的**短标题；`NULL` = 模型没给（不许用正文首行顶替）
+ * @property {string} [legacy] `legacy`：「遗留」小节首行（issue #1159，可选；模型写了才有）
  * @property {string} description `description`：not null，拿不到即 `TypeError`
  * @property {number} [tokensBefore] `tokens_before`：入参给才有（今天没有这个值）
  * @property {number} [tokensAfter] `tokens_after`：同上
@@ -139,6 +140,8 @@ export function toFoldRecord(foldedFacts, extras = {}) {
   const modelTitle = facts.origin === "semantic" && facts.titleFallback !== true
     ? textColumn(facts.title)
     : undefined;
+  // issue #1159：「遗留」小节首行（可选列；无事实不写键）。
+  const legacy = textColumn(facts.legacy);
 
   return {
     ...(runId === undefined ? {} : { runId }),
@@ -149,6 +152,7 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     ...(fromRound === undefined ? {} : { fromRound }),
     ...(rounds === undefined ? {} : { rounds }),
     ...(modelTitle === undefined ? {} : { title: modelTitle }),
+    ...(legacy === undefined ? {} : { legacy }),
     description,
     ...(tokensBefore === undefined ? {} : { tokensBefore }),
     ...(tokensAfter === undefined ? {} : { tokensAfter }),
@@ -207,6 +211,8 @@ export function fromFoldRecords(records, extras = {}) {
     ?? (to !== undefined && from !== undefined && to >= from ? to - from + 1 : undefined);
   const foldId = textColumn(last.record.foldId);
   const seq = intColumn(last.record.seq, 1);
+  // issue #1159：「遗留」小节首行（可选；九列里没有也不猜）。
+  const legacy = textColumn(last.record.legacy);
 
   // `source` / `strategy` **必须由调用方给**：九列里没有来源，而引擎今天仍支持显式
   // `fold-statistical`（`src/compact/fold-statistical.js`），写死 `"llm"` / `"fold-llm"` 会把统计折
@@ -220,6 +226,7 @@ export function fromFoldRecords(records, extras = {}) {
     // 它不在宿主契约那个对象里（`:6962` 列的是 `{ text, source, strategy, from, to, rounds, bytes,
     // truncated?, degradeReason?, foldId, seq }`），所以不影响宿主面。
     ...(textColumn(last.record.title) === undefined ? {} : { title: textColumn(last.record.title) }),
+    ...(legacy === undefined ? {} : { legacy }),
     ...(source === undefined ? {} : { source }),
     ...(strategy === undefined ? {} : { strategy }),
     ...(from === undefined ? {} : { from }),

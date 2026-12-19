@@ -5,7 +5,6 @@ import { estimateMessageTokens, estimateTokens } from "../tokens.js";
 import { terminationErrorCodeForError } from "../loop/termination.js";
 import { KitError } from "../providers/errors.js";
 import { enforceSize } from "./enforce-size.js";
-import { buildFoldFidelitySection } from "./fold-fidelity.js";
 import {
   buildFoldNavigationRecord,
   summarizeFoldedPayload,
@@ -66,17 +65,6 @@ export const SUMMARIZER_PROMPT_GUIDE = createSummarizerPromptGuide();
 function withRecoveryHint(summary, recoveryHint) {
   if (summary.includes(recoveryHint)) return summary;
   return `${summary}\n## 恢复提示\n${recoveryHint}`;
-}
-
-// 机械保真层（逐字引用 / 反向信号）在尺寸截断**之前**追加（issue #873 修复①）：
-// 整份摘要（模型正文 + 恢复提示 + 这一层）随后一起过 `enforceSummarySize(summaryBudget)`，
-// 所以声明给选择器的 `summaryOverheadTokens: summaryBudget` 是**真上界**——旧顺序在夹断之后
-// 追加，保真层削不掉且让最终摘要**大于**声明值，选择器会过早停折、落点高于 0.65×预算。
-// 没有抽到任何内容时不输出空小节。
-function appendFoldFidelity(summary, foldedPayload) {
-  const fidelity = buildFoldFidelitySection(foldedPayload);
-  if (fidelity === undefined) return summary;
-  return summary.trim() === "" ? fidelity : `${summary}\n\n${fidelity}`;
 }
 
 /**
@@ -161,14 +149,9 @@ function priorityForHeading(heading) {
   if (heading.includes("遗留")) return 0;
   if (heading.includes("恢复提示")) return 0;
   if (heading.includes("关键词")) return 1;
-  // `## 行动` 是模型写的事实正文（剪了就没了），保真层是机械可重抽的（原文还在归档里）⇒
-  // 行动排在保真层**之前**被保。两档之间不再有「已验证项 / 已改文件」这两个更低的档：它们已并入
-  // `## 行动`。
+  // `## 行动` 是模型写的事实正文（剪了就没了）⇒ 排在关键词之后被保。
+  // 两档之间不再有「已验证项 / 已改文件」这两个更低的档：它们已并入 `## 行动`。
   if (heading.includes("行动")) return 2;
-  // issue #873 修复① 的配套：机械保真层节（用户逐字引用）现在**在**摘要预算内，
-  // 它必须排在合同节**之后**被剪，否则 #469-C ①「默认预算装得下全部合同节」会破防。
-  // （锚点索引那一档随 issue #261127-19 删除。）
-  if (heading.includes("用户最新未解决输入")) return 5;
   return 4;
 }
 
@@ -474,7 +457,7 @@ export function createFoldLlmStrategy({
           ),
         });
         // issue #897：先把模型给的两行元信息（title/description）从摘要正文里摘出来，
-        // 下面的 withRecoveryHint / enforceSummarySize / appendFoldFidelity 吃的是**剥掉那两行后**的正文。
+        // 下面的 withRecoveryHint / enforceSummarySize 吃的是**剥掉那两行后**的正文。
         const summarizerMeta = parseSummarizerMeta(summarizerOutcome.summary);
         const summary = summarizerMeta.body;
         // 白板：上一版现状由引擎从 run state 递下来（`callOptions.board`）；decideBoard 照
@@ -499,16 +482,11 @@ export function createFoldLlmStrategy({
           stubs: foldedStubs,
           ...(navigationRecord === undefined ? {} : { navigationRecord }),
         });
-        // issue #873（copilot 拦下的第 ① 条）：**保真层先拼、尺寸后管**。最终进消息的摘要
-        //（模型正文 + 恢复提示 + 机械保真层）整体受同一个 `summaryBudget` 约束 ⇒ 本函数上面
-        // 传给 `selectFoldedRounds` 的 `summaryOverheadTokens: summaryBudget` 是真上界。
-        // 旧顺序（先 `enforceSummarySize` 后 `appendFoldFidelity`）让实际进消息的摘要大于声明值
-        // ⇒ 选择器过早停折，落点高于 `0.65 × budgetTokens`。
+        // issue #873（copilot 拦下的第 ① 条）：最终进消息的摘要（模型正文 + 恢复提示）
+        // 整体受同一个 `summaryBudget` 约束 ⇒ 本函数上面传给 `selectFoldedRounds` 的
+        // `summaryOverheadTokens: summaryBudget` 是真上界。
         const compactedSummary = enforceSummarySize(
-          appendFoldFidelity(
-            withRecoveryHint(summary, recoveryHint),
-            foldedPayload,
-          ),
+          withRecoveryHint(summary, recoveryHint),
           summaryBudget,
           settings.onLayer,
         );
@@ -535,6 +513,8 @@ export function createFoldLlmStrategy({
           ...(summarizerMeta.description !== undefined
             ? { description: summarizerMeta.description }
             : { descriptionMissing: summarizerMeta.descriptionMissing }),
+          // issue #1159：`## 遗留` 节首行（行表 `遗留：…` 行的来源）。无事实不写键。
+          ...(summarizerMeta.legacy !== undefined ? { legacy: summarizerMeta.legacy } : {}),
           ...(summarizerMeta.descriptionTruncated ? { descriptionTruncated: true } : {}),
           // 白板（第一刀）：照 title/description 的**加法**口径。`board` 在场 = 本折要整块覆盖的
           // 新板（含显式清空的空串）；`boardRejected` = 拒收原因（旧板由上层保持）；`boardMissing`
@@ -990,6 +970,8 @@ function summarizerFailure(error, facts = {}) {
 // 缺失/空/占位「无」都算**没拿到**（不静默：返回一个可读的 `*Missing` 原因），
 // 绝不用正文首行顶上冒充（那正是今天 `## 阶段` 的来源）。
 const SUMMARIZER_TITLE_MAX_CHARS = 60;
+/** issue #1159：`## 遗留` 节首行（行表里那行 `遗留：…` 的来源）；一行短句，按字符夹断。 */
+const SUMMARIZER_LEGACY_MAX_CHARS = 200;
 /** issue #897：description 配额从 200 字符改为 500 token（向量化单元）；title 保持 60 字符不变。 */
 export const SUMMARIZER_DESCRIPTION_MAX_TOKENS = 500;
 const SUMMARIZER_TITLE_LINE = /^标题：(.*)$/m;
@@ -1065,7 +1047,8 @@ function decideBoard({ board, boardMissing, previousBoard }) {
  * @returns {{ body: string,
  *   title?: string, titleMissing?: "no-line" | "empty-or-placeholder",
  *   description?: string, descriptionMissing?: "no-line" | "empty-or-placeholder",
- *   descriptionTruncated?: true }}
+ *   descriptionTruncated?: true,
+ *   legacy?: string }}
  */
 export function parseSummarizerMeta(summary) {
   // 白板是**整份输出的最后一段**（261128 第二版，copilot 复审 P2）：旧版把白板夹在 `描述：`
@@ -1116,8 +1099,26 @@ export function parseSummarizerMeta(summary) {
     descTruncated = descResult.truncated;
   }
 
+  // issue #1159：`## 遗留` 节的首个非空行 —— 行表 `遗留：…` 行的唯一来源。
+  // 按行扫描而不是一条正则：空 `## 遗留` 紧邻 `## 关键词` 时正则的前瞻会吃掉下一节标题。
+  // 为空或等于「本折无具体事务」⇒ 没拿到（不带该键，与 `extractLegacy` 的判据一致）。
+  const legacyHeading = /^## 遗留[ \t]*\r?$/m.exec(body);
+  let legacyFirst;
+  if (legacyHeading !== null) {
+    const afterHeading = body
+      .slice(legacyHeading.index + legacyHeading[0].length)
+      .replace(/^\r?\n/, "");
+    const nextHeading = /^(?:## |白板：)/m.exec(afterHeading);
+    const section = nextHeading === null ? afterHeading : afterHeading.slice(0, nextHeading.index);
+    legacyFirst = section.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== "");
+  }
+  const legacy = legacyFirst !== undefined && legacyFirst !== "本折无具体事务"
+    ? clampMetaChars(legacyFirst, SUMMARIZER_LEGACY_MAX_CHARS)
+    : undefined;
+
   return {
     body,
+    ...(legacy !== undefined ? { legacy } : {}),
     ...(rawTitle !== undefined
       ? { title: clampMetaChars(rawTitle, SUMMARIZER_TITLE_MAX_CHARS) }
       : { titleMissing: titleMatch ? "empty-or-placeholder" : "no-line" }),

@@ -19,6 +19,7 @@ import { estimateTokens } from "../tokens.js";
  * @property {number} toRound 本折结束轮
  * @property {string} [title] 模型给的短标题
  * @property {string} [description] 本折日志正文（从中提取 ## 遗留）
+ * @property {string} [legacy] `## 遗留` 节首行（issue #1159；优先于从 description 提取）
  * @property {string} [createdAt] ISO 时间戳（可选）
  */
 
@@ -109,7 +110,9 @@ function rowLine(fold) {
   // ——`#566-5` 的哨兵断言正是拦这个（实测：现算会让 `HOST_INCREMENT_SENTINEL` 出现在请求里）。
   // 正确落点在**写入点**（`toFoldRecord` 决定 `title` 列写不写），不是渲染时猜。
   if (fold.title) line += `  ${fold.title}`;
-  const legacy = extractLegacy(fold.description);
+  const legacy = typeof fold.legacy === "string" && fold.legacy.trim() !== ""
+    ? fold.legacy.trim()
+    : extractLegacy(fold.description);
   if (legacy !== null) {
     line += `\n              遗留：${legacy}`;
   }

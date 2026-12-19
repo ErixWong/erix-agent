@@ -9,6 +9,7 @@
  * @property {number} toRound
  * @property {string} [description]
  * @property {string} [title]
+ * @property {string} [legacy]
  * @property {string} [createdAt]
  */
 
@@ -72,6 +73,12 @@ export function renderInputFromFoldRecords(rows) {
     const title = row.title;
     if (typeof title === "string" && title.trim() !== "") {
       entry.title = title;
+    }
+
+    // legacy（issue #1159：`## 遗留` 节首行，行表 `遗留：…` 行的来源）
+    const legacy = row.legacy;
+    if (typeof legacy === "string" && legacy.trim() !== "") {
+      entry.legacy = legacy;
     }
 
     // createdAt

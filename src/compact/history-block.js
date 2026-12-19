@@ -78,12 +78,17 @@ export function foldRowToRenderInput(row = {}, index = 0) {
   const createdAt = typeof row.createdAt === "string" && row.createdAt !== ""
     ? row.createdAt
     : undefined;
+  // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。
+  const legacy = typeof row.legacy === "string" && row.legacy.trim() !== ""
+    ? row.legacy
+    : undefined;
   return {
     seq,
     ...(fromRound === undefined ? {} : { fromRound }),
     ...(toRound === undefined ? {} : { toRound }),
     ...(description === undefined || description === "" ? {} : { description }),
     ...(title === undefined || title === "" ? {} : { title }),
+    ...(legacy === undefined ? {} : { legacy }),
     ...(createdAt === undefined ? {} : { createdAt }),
   };
 }

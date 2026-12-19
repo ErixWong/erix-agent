@@ -27,7 +27,7 @@ import { renderHistoryLayers, CANNOT_FIT_NOTE, GROUP_GAP_SUFFIX } from "../../sr
 const BOARD = "白板：约束甲\n待办：乙";
 
 /** 造一折（行表版）。 */
-function makeFold(i, { title = null, description = null, createdAt = null, fromRound = null, toRound = null } = {}) {
+function makeFold(i, { title = null, description = null, legacy = null, createdAt = null, fromRound = null, toRound = null } = {}) {
   const fold = {
     seq: i,
     fromRound: fromRound ?? (2 * i - 1),
@@ -35,6 +35,7 @@ function makeFold(i, { title = null, description = null, createdAt = null, fromR
   };
   if (title !== null) fold.title = title;
   if (description !== null) fold.description = description;
+  if (legacy !== null) fold.legacy = legacy;
   if (createdAt !== null) fold.createdAt = createdAt;
   return fold;
 }
@@ -69,6 +70,17 @@ test("判据1 基本形状：3 折带 createdAt/title/遗留 ⇒ 逐字对得上
   assert.equal(lines[2], "              遗留：没验证 250000 这个边界");
   assert.equal(lines[3], "#3  03:21  第 5–6 轮  跑 20 轮对照");
   assert.equal(lines[4], "              遗留：A 组全被上游拒，未查原因");
+});
+
+// ── 判据 15（issue #1159）：`legacy` 字段在场 ⇒ 渲染遗留行（优先于 description 提取） ──
+test("判据18 fold.legacy 在场 ⇒ 渲染 遗留：…（不再依赖 description 里有没有 ## 遗留）", () => {
+  const folds = [
+    makeFold(1, { title: "T1", description: "描述一行，不含小节", legacy: "未验证 250000 这个边界" }),
+    makeFold(2, { title: "T2", description: descWithLegacy(2, "从 description 抽的") }),
+  ];
+  const { text } = renderHistoryLayers({ folds, contextWindowTokens: 200000 });
+  assert.ok(text.includes("遗留：未验证 250000 这个边界"), "fold.legacy 必须渲染成遗留行");
+  assert.ok(text.includes("遗留：从 description 抽的"), "legacy 缺席时仍回退 description 提取");
 });
 
 // ── 判据 2：无 createdAt / 无 title ──

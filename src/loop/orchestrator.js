@@ -4763,6 +4763,9 @@ export async function runToolLoop(options) {
               ?? strategyFoldSummary?.text,
             ...(strategyFoldSummary?.title !== undefined
               ? { title: strategyFoldSummary.title } : {}),
+            // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。
+            ...(typeof strategyFoldSummary?.legacy === "string" && strategyFoldSummary.legacy !== ""
+              ? { legacy: strategyFoldSummary.legacy } : {}),
             createdAt: new Date().toISOString(),
           }, currentFoldIndex),
         ];
@@ -5078,6 +5081,10 @@ export async function runToolLoop(options) {
         ...(strategyFoldSummary?.descriptionTruncated === true
           ? { descriptionTruncated: true }
           : {}),
+        // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。
+        ...(typeof strategyFoldSummary?.legacy === "string" && strategyFoldSummary.legacy !== ""
+          ? { legacy: strategyFoldSummary.legacy }
+          : {}),
         // issue #567：折叠的契约身份（两个纯加法键，与轮记录那份同源：同一个对象、同一个值）。
         foldId: foldedFingerprint,
         ...(foldSeq === undefined ? {} : { seq: foldSeq }),
@@ -5240,7 +5247,7 @@ export async function runToolLoop(options) {
     return {
       folded: compacted,
       // issue #460：轮记录里那份是**有界差分**；`foldedPayload` 局部量（全量原文）继续喂给
-      // 指纹 / fidelity / 宿主折叠钩子这些内存侧消费者，语义一字未动。
+      // 指纹 / 宿主折叠钩子这些内存侧消费者，语义一字未动。
       foldedPayload: compacted ? foldedArchive?.payload : undefined,
       foldedPayloadMeta: compacted ? foldedArchive?.meta : undefined,
       foldedRoundRange,
