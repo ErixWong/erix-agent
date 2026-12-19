@@ -23,13 +23,13 @@ import { runDirect } from "../helpers/run-direct.js";
 const SUMMARY_ANCHOR = "整理成可继续工作的日志";
 const LEGACY_LINE = "未验证 250000 这个边界";
 
-function summaryWithLegacy() {
+function summaryWithLegacy(legacyLine = LEGACY_LINE) {
   return `标题：接通遗留行
 描述：把 ## 遗留 接到行表
 ## 行动
 改了 src/compact/history-render.js。
 ## 遗留
-${LEGACY_LINE}
+${legacyLine}
 ## 关键词
 1159 legacy
 
@@ -39,13 +39,13 @@ ${LEGACY_LINE}
 }
 
 /** fake provider：主循环用工具轮撑上下文；识别摘要请求（含 promptGuide 首句）返回带 `## 遗留` 的摘要。 */
-function makeProvider(requests) {
+function makeProvider(requests, legacyLine = LEGACY_LINE) {
   let turns = 0;
   const chat = async (request) => {
     requests.push(request);
     const haystack = JSON.stringify(request?.messages ?? "");
     if (haystack.includes(SUMMARY_ANCHOR)) {
-      return { content: [{ type: "text", text: summaryWithLegacy() }], stopReason: "end_turn" };
+      return { content: [{ type: "text", text: summaryWithLegacy(legacyLine) }], stopReason: "end_turn" };
     }
     if (turns < 7) {
       turns += 1;
@@ -231,10 +231,13 @@ test("#1159 resume 续跑：旧折的 legacy 从账本/通道回放，新请求�
     seed: `start ${"y".repeat(600)}`,
   });
 
-  // 第二次 run：resume 同一 runId，再跑几轮（可能再折一次）。
+  // 第二次 run：resume 同一 runId，再跑几轮。新折故意用**不同**的遗留文案，
+  // 这样「旧折的 legacy 在 resume 后仍从账本/通道回放」才是可判的（同一个文案会被新折顶掉，
+  // 单靠 `some(...)` 会假绿——第二轮复审 nit 1）。
+  const NEW_LEGACY = "新折遗留 B";
   const requests = [];
   await runDirect({
-    provider: makeProvider(requests),
+    provider: makeProvider(requests, NEW_LEGACY),
     executeTool: async () => `tool output ${"w".repeat(400)}`,
     maxRounds: 8,
     completion: false,
@@ -250,8 +253,14 @@ test("#1159 resume 续跑：旧折的 legacy 从账本/通道回放，新请求�
     .map((request) => JSON.stringify(request?.messages ?? ""))
     .filter((text) => text.includes("【历史层·v1】"));
   assert.ok(withHistory.length >= 1, "前置：resume 后的请求必须带历史层块");
+  // 判据：resume 后**第一条**带历史层的请求（新折还没发生）就已经带旧折的遗留行。
   assert.ok(
-    withHistory.some((text) => text.includes(`遗留：${LEGACY_LINE}`)),
-    `resume 后的历史层块必须仍带旧折的遗留行；实测片段：${withHistory[0].slice(0, 500)}`,
+    withHistory[0].includes(`遗留：${LEGACY_LINE}`),
+    `resume 后的首条历史层块必须带旧折的遗留行；实测片段：${withHistory[0].slice(0, 500)}`,
   );
+  // 新折若发生（它有不同文案），两条遗留行都在同一块里。
+  const both = withHistory.find((text) => text.includes(`遗留：${NEW_LEGACY}`));
+  if (both !== undefined) {
+    assert.ok(both.includes(`遗留：${LEGACY_LINE}`), "新折发生后旧折的遗留行仍须在块里（不互相覆盖）");
+  }
 });

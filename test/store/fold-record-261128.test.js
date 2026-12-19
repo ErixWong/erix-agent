@@ -53,7 +53,7 @@ function realFacts(override = {}) {
   });
 }
 
-test("261128-09 判据1: 输入是 buildFoldedFacts 真跑出的对象（单次 19 键，三个真实变体的并集 = FOLD_RECORD_COLUMNS 的 21 个键名）", () => {
+test("261128-09 判据1: 输入是 buildFoldedFacts 真跑出的对象（单次 20 键，三个真实变体的并集 > FOLD_RECORD_COLUMNS 的 13 项）", () => {
   const semantic = /** @type {Record<string, unknown>} */ (realFacts());
   // summary 太大 ⇒ summaryCandidate 非空但装不下 ⇒ `summaryDropped` 出现、`summary` 缺席。
   const dropped = /** @type {Record<string, unknown>} */ (
@@ -70,7 +70,7 @@ test("261128-09 判据1: 输入是 buildFoldedFacts 真跑出的对象（单次 
 
   assert.equal(Object.keys(semantic).length, 20, "单次调用的最大键数（互斥掉一个）");
   const union = new Set([...Object.keys(semantic), ...Object.keys(dropped), ...Object.keys(fallback)]);
-  // FOLD_RECORD_COLUMNS 现在是九列持久化形状（10 项），不再是 buildFoldedFacts 的键并集（21 项）。
+  // FOLD_RECORD_COLUMNS 现在是九列持久化形状（13 项，含 issue #1159 的 legacy），不再是 buildFoldedFacts 的键并集。
   // buildFoldedFacts 是引擎边界的旧形状；新列集合是存储形状。
   assert.equal(FOLD_RECORD_COLUMNS.size, 13, "九列 + 幂等键 + 区间两列 + legacy = 13 项");
   // buildFoldedFacts 产出的键并集（旧形状）应多于新列集合

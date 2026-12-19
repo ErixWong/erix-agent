@@ -73,7 +73,7 @@ test("判据1 基本形状：3 折带 createdAt/title/遗留 ⇒ 逐字对得上
 });
 
 // ── 判据 15（issue #1159）：`legacy` 字段在场 ⇒ 渲染遗留行（优先于 description 提取） ──
-test("判据17 fold.legacy 在场 ⇒ 渲染 遗留：…（不再依赖 description 里有没有 ## 遗留）", () => {
+test("判据18 fold.legacy 在场 ⇒ 渲染 遗留：…（不再依赖 description 里有没有 ## 遗留）", () => {
   const folds = [
     makeFold(1, { title: "T1", description: "描述一行，不含小节", legacy: "未验证 250000 这个边界" }),
     makeFold(2, { title: "T2", description: descWithLegacy(2, "从 description 抽的") }),
