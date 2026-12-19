@@ -5,7 +5,6 @@ import { estimateMessageTokens, estimateTokens } from "../tokens.js";
 import { terminationErrorCodeForError } from "../loop/termination.js";
 import { KitError } from "../providers/errors.js";
 import { enforceSize } from "./enforce-size.js";
-import { buildFoldFidelitySection } from "./fold-fidelity.js";
 import {
   buildFoldNavigationRecord,
   summarizeFoldedPayload,
@@ -66,17 +65,6 @@ export const SUMMARIZER_PROMPT_GUIDE = createSummarizerPromptGuide();
 function withRecoveryHint(summary, recoveryHint) {
   if (summary.includes(recoveryHint)) return summary;
   return `${summary}\n## 恢复提示\n${recoveryHint}`;
-}
-
-// 机械保真层（逐字引用 / 反向信号）在尺寸截断**之前**追加（issue #873 修复①）：
-// 整份摘要（模型正文 + 恢复提示 + 这一层）随后一起过 `enforceSummarySize(summaryBudget)`，
-// 所以声明给选择器的 `summaryOverheadTokens: summaryBudget` 是**真上界**——旧顺序在夹断之后
-// 追加，保真层削不掉且让最终摘要**大于**声明值，选择器会过早停折、落点高于 0.65×预算。
-// 没有抽到任何内容时不输出空小节。
-function appendFoldFidelity(summary, foldedPayload) {
-  const fidelity = buildFoldFidelitySection(foldedPayload);
-  if (fidelity === undefined) return summary;
-  return summary.trim() === "" ? fidelity : `${summary}\n\n${fidelity}`;
 }
 
 /**
@@ -161,14 +149,9 @@ function priorityForHeading(heading) {
   if (heading.includes("遗留")) return 0;
   if (heading.includes("恢复提示")) return 0;
   if (heading.includes("关键词")) return 1;
-  // `## 行动` 是模型写的事实正文（剪了就没了），保真层是机械可重抽的（原文还在归档里）⇒
-  // 行动排在保真层**之前**被保。两档之间不再有「已验证项 / 已改文件」这两个更低的档：它们已并入
-  // `## 行动`。
+  // `## 行动` 是模型写的事实正文（剪了就没了）⇒ 排在关键词之后被保。
+  // 两档之间不再有「已验证项 / 已改文件」这两个更低的档：它们已并入 `## 行动`。
   if (heading.includes("行动")) return 2;
-  // issue #873 修复① 的配套：机械保真层节（用户逐字引用）现在**在**摘要预算内，
-  // 它必须排在合同节**之后**被剪，否则 #469-C ①「默认预算装得下全部合同节」会破防。
-  // （锚点索引那一档随 issue #261127-19 删除。）
-  if (heading.includes("用户最新未解决输入")) return 5;
   return 4;
 }
 
@@ -474,7 +457,7 @@ export function createFoldLlmStrategy({
           ),
         });
         // issue #897：先把模型给的两行元信息（title/description）从摘要正文里摘出来，
-        // 下面的 withRecoveryHint / enforceSummarySize / appendFoldFidelity 吃的是**剥掉那两行后**的正文。
+        // 下面的 withRecoveryHint / enforceSummarySize 吃的是**剥掉那两行后**的正文。
         const summarizerMeta = parseSummarizerMeta(summarizerOutcome.summary);
         const summary = summarizerMeta.body;
         // 白板：上一版现状由引擎从 run state 递下来（`callOptions.board`）；decideBoard 照
@@ -499,16 +482,11 @@ export function createFoldLlmStrategy({
           stubs: foldedStubs,
           ...(navigationRecord === undefined ? {} : { navigationRecord }),
         });
-        // issue #873（copilot 拦下的第 ① 条）：**保真层先拼、尺寸后管**。最终进消息的摘要
-        //（模型正文 + 恢复提示 + 机械保真层）整体受同一个 `summaryBudget` 约束 ⇒ 本函数上面
-        // 传给 `selectFoldedRounds` 的 `summaryOverheadTokens: summaryBudget` 是真上界。
-        // 旧顺序（先 `enforceSummarySize` 后 `appendFoldFidelity`）让实际进消息的摘要大于声明值
-        // ⇒ 选择器过早停折，落点高于 `0.65 × budgetTokens`。
+        // issue #873（copilot 拦下的第 ① 条）：最终进消息的摘要（模型正文 + 恢复提示）
+        // 整体受同一个 `summaryBudget` 约束 ⇒ 本函数上面传给 `selectFoldedRounds` 的
+        // `summaryOverheadTokens: summaryBudget` 是真上界。
         const compactedSummary = enforceSummarySize(
-          appendFoldFidelity(
-            withRecoveryHint(summary, recoveryHint),
-            foldedPayload,
-          ),
+          withRecoveryHint(summary, recoveryHint),
           summaryBudget,
           settings.onLayer,
         );

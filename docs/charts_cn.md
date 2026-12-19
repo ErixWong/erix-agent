@@ -87,7 +87,6 @@ flowchart TB
         SW["sliding-window.js<br/>整轮滑窗"]
         FS["fold-statistical.js<br/>确定性折叠 + 导航记录"]
         FL["fold-llm.js<br/>LLM 摘要 + enforce-size"]
-        ANC["anchors.js / fold-fidelity.js<br/>机械保真层（零 LLM）"]
         ES["enforce-size.js<br/>确定性裁剪兜底"]
         PIPE["pipeline.js<br/>六层注册表 + fallback chain<br/>+ 逐层统计（声明）"]
     end
@@ -137,8 +136,6 @@ flowchart TB
     CB --> SW
     CB --> FS
     CB --> FL
-    FS --> ANC
-    FL --> ANC
     CB --> ES
     ORC --> PIPE
     ORC --> GOV
@@ -269,8 +266,7 @@ flowchart TD
     A["compactBeforeRound：<br/>策略主动触发或预算超限?"] --> B{"需要整轮链?"}
     B -- 否 --> CC{"config.tuning.cacheCapable 且<br/>未显式指定 config.folding.toolResultTtl?"}
     B -- 是 --> C["②/③/④ 选择一个整轮策略<br/>sliding-window / fold-statistical / fold-llm"]
-    C --> D["⑤ 机械保真层<br/>anchors / fold-fidelity"]
-    D --> F{"本地估算或 API 投影仍超预算?"}
+    C --> F{"本地估算或 API 投影仍超预算?"}
     F -- 否 --> CC
     F -- 是 --> G["② sliding-window 零保留兜底"]
     G --> H{"仍超预算?"}
@@ -304,8 +300,8 @@ flowchart TD
 | `ttl` | 每次 provider attempt；配置允许且结果估算 token 达到 `minTokens`：`currentRound - erixRound >= ttl` 时折为句柄，`age === ttl - 1` 时只追加预警。错误结果、`note_`/`todo_`、缺少轮号的旧结果保守不折。其 `triggered` 只统计实际折叠的 `tool_result` 数量，不统计仅预警的请求 | 单个 `tool_result` | 仅请求视图中的 `【已折叠·TTL】`句柄，含工具/入参片段、估算 token、读取轮、取回提示；可附 `导航` digest 与 JSON `骨架`。临界前一轮只追加 TTL 预警。`ctx.messages`、round archive 保留全文 |
 | `slidingWindow` | 预算超限且没有选定整轮策略（包括已配置策略但其 `shouldCompact()` 返回 false），或选定策略完成后本地估算/API 输入投影仍超限；兜底使用 `keepRounds: 0` | 整轮（assistant + 配对 `tool_result`） | 保留 head/受保护轮与近期轮；被折轮原文进入 `foldedPayload`，可把 `stubFor` 结果追加到 head，并生成有界 `navigationRecord` |
 | `foldStatistical` | `config.folding.context.strategy` 主动要求压缩且策略名为 `fold-statistical` | 整轮 | 带折叠轮范围、工具足迹、存根、恢复提示、导航记录的确定性摘要；`foldedPayload` 与摘要分离保存 |
-| `foldLlm` | `config.folding.context.strategy` 主动要求压缩且策略名为 `fold-llm` | 整轮 | 注入的 summarizer 生成摘要；摘要先过 `enforceSize`，失败时是**终局错误**（`summarizer_failed`，issue #661），不再降级统计摘要；随后可追加机械保真段；原文仍在 `foldedPayload` |
-| `anchors` | 整轮折叠实际产生 anchors 或 fold-fidelity 段落；`anchors: false` 只关闭锚点索引，`fold-llm` 的用户引文/反向信号仍可能触发 | 被折整轮中的可识别原文片段 | `anchors.js` 从 tool-result 与真实 user 文本机械抽取路径、SHA、issue、URL、错误行（最多 20 条/1200 字符）；`fold-llm` 另外由 `fold-fidelity.js` 逐字引用最新未解决 user 输入（最多 800 字符）并标出撤销信号。零 LLM，不承担档案导航 |
+| `foldLlm` | `config.folding.context.strategy` 主动要求压缩且策略名为 `fold-llm` | 整轮 | 注入的 summarizer 生成摘要；摘要先过 `enforceSize`，失败时是**终局错误**（`summarizer_failed`，issue #661），不再降级统计摘要；原文仍在 `foldedPayload` |
+| `anchors` | 整轮折叠实际产生 anchors 段落；`anchors: false` 关闭锚点索引 | 被折整轮中的可识别原文片段 | `anchors.js` 从 tool-result 与真实 user 文本机械抽取路径、SHA、issue、URL、错误行（最多 20 条/1200 字符）。零 LLM，不承担档案导航 |
 | `enforceSize` | fold-llm 的摘要尺寸强制，或所有策略/滑窗之后仍超预算的最终安全截断 | 字段/消息（最终兜底也会按完整轮移除） | 低优先级字段替换为 `[已修剪]`，移除图片、清空 tool input，必要时降级受保护消息；`protectedDowngraded` 记录降级，单条受保护消息仍放不下则抛 `invalid_budget` |
 
 ### 一轮请求的精确时序
@@ -316,7 +312,7 @@ flowchart TD
    没有选定整轮策略（包括已配置策略但其钩子返回假）时，超预算使用
    `sliding-window`。
 2. 选定策略折叠完整轮次；system head、第一条真实 user 消息和配置的受保护轮
-   正常路径不折。整轮折叠先生成摘要/存根/保真产物，并计算新的 token 估算。
+   正常路径不折。整轮折叠先生成摘要/存根产物，并计算新的 token 估算。
 3. 结果仍超过预算时才执行 `sliding-window(keepRounds: 0)`；仍超过时执行
    `safeTruncateMessages`，其中 `enforce-size.js` 是字段级确定性安全截断器。
 4. 消息回写 `ctx.messages` 后刷新 run-state；随后 provider-runner 才按本轮 TTL
@@ -356,7 +352,7 @@ flowchart TD
 
   `triggered` 是该层实际产出/执行的次数；对 `ttl` 特别表示实际折叠的单个
   `tool_result` 数量，仅预警不计数。`tokensSaved` 是该层前后估算 token 的
-  非负节省量（保真层不以增加的 token 冒充节省）。这些统计是有界保留而非无限
+  非负节省量。这些统计是有界保留而非无限
   历史：`normalizeCompactionStats` 保留最近 32 条；run-state 序列化超出大小
   上限时再缩至最近 8 条。每条统计同时挂在返回结果、当前 run-state、
   round archive 与 `onEvent({ type: "compaction" })` 事件上，便于
@@ -437,7 +433,7 @@ flowchart TB
 | 模型 I/O | OpenAI 兼容 provider、超时分类、重试、规范消息转换 | 端点/模型/密钥配置（`modelConfig.resolve(slot)`）、配额与回退策略 |
 | 工具 | `executeTool` 唯一执行入口、入参校验、结果归一 | 工具实现、权限策略、哪些操作需人工确认 |
 | 安全 | 不执行任何策略（ADR-009）；executor 注册表代码持有，数据无法扩权 | 本地=信任域；沙箱/容器隔离由宿主做 |
-| 上下文 | 预算、折叠、保真层、兜底截断 | 预算参数（contextWindow/maxOutputTokens）、策略选择 |
+| 上下文 | 预算、折叠、兜底截断 | 预算参数（contextWindow/maxOutputTokens）、策略选择 |
 | 治理 | judge 建议、拦截、纠偏、governor 续停裁决 | 最终决策权与人工介入通道 |
 | 档案 | TranscriptStore 协议 + 内存/文件参考实现 | 存储后端（DB/对象存储）、留存、审计流程 |
 | 编排 | —（刻意不做） | 队列、仲裁、重试调度、收割、多角色（ADR-012） |
@@ -461,4 +457,4 @@ flowchart TB
 | 模型配额、降级到备用模型，谁管？ | 宿主。引擎纪律（AGENTS.md §8）：模型名从不硬编码、不可用时**立即失败**、绝不静默回退——用户换模型通常是成本/配额原因，静默切回是背叛。 |
 | compaction 会不会把上下文剪到任务做不完？ | 可能，所以配套：governor 检测“失忆应答”（模型说任务已完成但无工具足迹）并注入恢复提示，模型经 note_list/note_read 取回已记录要点；fold-statistical 留下确定性导航记录；引擎承认压缩有损，把“找回”做成 note-first 一等能力而不是假装无损。 |
 | 安全模型一句话？ | 引擎不执行安全策略（ADR-009）。本地运行 = 授予本地信任域；嵌入/沙箱部署由宿主隔离。CLI 工具故意允许任意路径与 shell、无 allowlist、无确认提示——"要不要拦"是宿主策略，不在库里藏半个策略。 |
-| 这份文档与 architecture.md 什么关系？ | `architecture.md` 是**接口契约**（逐字段、逐选项的规范）；本文是**架构图 + 设计动机**。两者互补；源码布局以本文图 2 为准（`src/loop/` 已目录化，新增 anchors/fold-fidelity/aggregate-budget 等模块）。 |
+| 这份文档与 architecture.md 什么关系？ | `architecture.md` 是**接口契约**（逐字段、逐选项的规范）；本文是**架构图 + 设计动机**。两者互补；源码布局以本文图 2 为准（`src/loop/` 已目录化，新增 aggregate-budget 等模块）。 |

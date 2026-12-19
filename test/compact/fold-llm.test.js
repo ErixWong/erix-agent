@@ -55,30 +55,6 @@ test("does not call the summarizer when every round is retained", async () => {
   assert.deepEqual(result.messages, messages);
 });
 
-function anchorConversation() {
-  return [
-    { role: "user", content: "initial request" },
-    {
-      role: "assistant",
-      content: [{ type: "tool_use", id: "t1", name: "exec", input: { command: "git log -1" } }],
-    },
-    {
-      role: "user",
-      content: [{
-        type: "tool_result",
-        tool_use_id: "t1",
-        content: "1ed3f35 fix src/compact/fold-llm.js:120 (#32) "
-          + "https://git.erix.vip/eric/erix-llm-kit/commit/1ed3f35",
-      }],
-    },
-    { role: "assistant", content: [{ type: "text", text: "folded phase" }] },
-    { role: "user", content: "取消旧方案，改做锚点索引" },
-    { role: "assistant", content: [{ type: "text", text: "ok" }] },
-    { role: "user", content: "final request" },
-    { role: "assistant", content: [{ type: "text", text: "final answer" }] },
-  ];
-}
-
 test("constructor parameter errors stay fail-loud (summarizer must be a function)", () => {
   assert.throws(() => createFoldLlmStrategy({ summarizer: "not-a-function" }), {
     name: "TypeError",

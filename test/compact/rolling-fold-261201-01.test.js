@@ -400,6 +400,8 @@ test("判据 6b：策略层每发的 maxTokens 随块大小变，且不超过 ma
 // ─────────────── 判据 7：旧路径可对拍 ───────────────
 
 // 基线常量：`PARITY_FIXTURE` 这一输入在 **HEAD `14abca93`** 的 `fold-llm.js` 上跑出来的指纹。
+// ⚠ `foldSummarySha256x16` 在 issue #1160 重新采过：删掉机械保真层（fold-fidelity.js）之后
+// `foldSummary.text` 不再拼「## 用户最新未解决输入」那一段，其余字段一字未动。
 // 采法（可重跑）：`git show 14abca93:src/compact/fold-llm.js > src/compact/fold-llm-baseline-tmp.js`，
 // 与改造后的实现（`chunkedFold: false`）跑**同一 fixture + 同一假摘要器 + 同一 callOptions**，
 // 比 `result` 整体——采下来时 `JSON.stringify(旧) === JSON.stringify(新)` 为 `true`。
@@ -407,7 +409,7 @@ test("判据 6b：策略层每发的 maxTokens 随块大小变，且不超过 ma
 // 不是手写的：判据 7 因此能挡住「旧路径顺手改了一点」。
 const BASELINE_OLD_PATH = {
   messagesSha256x16: "164c05fadd2fa2b4",
-  foldSummarySha256x16: "aacbafdb77b3eb8f",
+  foldSummarySha256x16: "6f43089bf9bab726",
   tokensBefore: 7_272,
   tokensAfter: 2_424,
   droppedMessages: 5,

@@ -87,7 +87,6 @@ flowchart TB
         SW["sliding-window.js<br/>whole-round sliding window"]
         FS["fold-statistical.js<br/>deterministic folding + navigation record"]
         FL["fold-llm.js<br/>LLM summary + enforce-size"]
-        ANC["anchors.js / fold-fidelity.js<br/>mechanical fidelity layer (zero LLM)"]
         ES["enforce-size.js<br/>deterministic pruning fallback"]
         PIPE["pipeline.js<br/>six-layer registry + fallback chain<br/>+ per-layer stats (declaration)"]
     end
@@ -137,8 +136,6 @@ flowchart TB
     CB --> SW
     CB --> FS
     CB --> FL
-    FS --> ANC
-    FL --> ANC
     CB --> ES
     ORC --> PIPE
     ORC --> GOV
@@ -270,8 +267,7 @@ flowchart TD
     A["compactBeforeRound:<br/>strategy or budget trigger?"] --> B{"whole-round chain?"}
     B -- no --> CC{"config.tuning.cacheCapable &&<br/>no explicit config.folding.toolResultTtl?"}
     B -- yes --> C["②/③/④ choose one whole-round strategy<br/>sliding-window / fold-statistical / fold-llm"]
-    C --> D["⑤ mechanical fidelity<br/>anchors / fold-fidelity"]
-    D --> F{"local estimate or API projection still over budget?"}
+    C --> F{"local estimate or API projection still over budget?"}
     F -- no --> CC
     F -- yes --> G["② sliding-window zero-keep fallback"]
     G --> H{"still over budget?"}
@@ -302,8 +298,8 @@ selected strategies, not two consecutive folds.
 | `ttl` | Every provider attempt when enabled and the estimated result reaches `minTokens`: `currentRound - erixRound >= ttl` folds it to a handle, while `age === ttl - 1` only adds a warning. Error results, `note_`/`todo_`, and old results without a round marker are conservatively retained. Its `triggered` metric counts actual folded `tool_result` blocks, not warning-only views | One `tool_result` | A request-only `【已折叠·TTL】` handle with tool/input snippet, estimated tokens, read round, and retrieval hint; optional `导航` digest and JSON `骨架`. The prior round gets a warning. `ctx.messages` and the archive retain the full result |
 | `slidingWindow` | A budget overflow with no selected whole-round strategy (including a configured strategy whose `shouldCompact()` returns false), or a local/API projection that remains over budget after the selected strategy; the fallback uses `keepRounds: 0` | Whole rounds (assistant plus paired `tool_result`) | Keeps the head/protected and recent rounds; original folded rounds become `foldedPayload`, optional `stubFor` output is put in the head, and a bounded `navigationRecord` is produced |
 | `foldStatistical` | `config.folding.context.strategy` requests compaction and its strategy name is `fold-statistical` | Whole rounds | A deterministic summary containing folded range, tool footprint, stubs, recovery hint, and navigation record; `foldedPayload` remains separate |
-| `foldLlm` | `config.folding.context.strategy` requests compaction and its strategy name is `fold-llm` | Whole rounds | An injected summarizer produces the summary; the summary first passes `enforceSize`, a summarizer failure is a terminal error (`summarizer_failed`, issue #661) instead of a statistical-summary degrade, and a mechanical fidelity block may follow; the original remains in `foldedPayload` |
-| `anchors` | A whole-round fold actually emits an anchors or fold-fidelity section; `anchors: false` only disables the anchor index, while `fold-llm` user quotes/reverse-signal warnings may still trigger | Recognizable source fragments in folded rounds | `anchors.js` mechanically extracts paths, SHAs, issues, URLs, and error lines from tool results and real user text (≤20 entries/1200 chars). `fold-llm` additionally uses `fold-fidelity.js` for a verbatim latest unresolved user input (≤800 chars) and reverse-signal warnings. Zero LLM; it is not the archive navigation index |
+| `foldLlm` | `config.folding.context.strategy` requests compaction and its strategy name is `fold-llm` | Whole rounds | An injected summarizer produces the summary; the summary first passes `enforceSize`, a summarizer failure is a terminal error (`summarizer_failed`, issue #661) instead of a statistical-summary degrade; the original remains in `foldedPayload` |
+| `anchors` | A whole-round fold actually emits an anchors section; `anchors: false` disables the anchor index | Recognizable source fragments in folded rounds | `anchors.js` mechanically extracts paths, SHAs, issues, URLs, and error lines from tool results and real user text (≤20 entries/1200 chars). Zero LLM; it is not the archive navigation index |
 | `enforceSize` | Summary-size enforcement inside fold-llm, or final safety truncation after all strategy/window steps still exceed the budget | Fields/messages (the final fallback also removes complete rounds) | Low-priority fields become `[已修剪]`; images are removed, tool inputs are cleared, and protected messages may be downgraded as a last resort. `protectedDowngraded` records that downgrade; one protected message that cannot fit raises `invalid_budget` |
 
 ### Exact per-request sequence
@@ -316,7 +312,7 @@ selected strategies, not two consecutive folds.
    over-budget request uses `sliding-window`.
 2. The selected strategy folds complete rounds; the system head, first real user
    message, and configured protected rounds remain on the normal path. It creates
-   summaries/stubs/fidelity products and recomputes the token estimate.
+   summaries/stubs products and recomputes the token estimate.
 3. If the result is still over budget, the loop runs `sliding-window(keepRounds: 0)`;
    if it is still over budget, `safeTruncateMessages` runs the deterministic field-level
    safety fallback from `enforce-size.js`.
@@ -362,8 +358,7 @@ contracts:
   ```
 
   `triggered` counts actual applications/products; `tokensSaved` is the non-negative
-  estimated token reduction across that layer (the fidelity layer does not claim
-  savings when it adds text). For `ttl`, `triggered` is the number of actual folded
+  estimated token reduction across that layer. For `ttl`, `triggered` is the number of actual folded
   single results; warning-only attempts do not create a TTL stat. These statistics
   are bounded rather than an infinite history: `normalizeCompactionStats` retains
   the most recent 32 entries, and run-state serialization reduces them to the most
@@ -446,7 +441,7 @@ flowchart TB
 | Model I/O | OpenAI-compatible provider, timeout classification, retries, canonical message conversion | endpoint/model/key configuration (`modelConfig.resolve(slot)`), quota and fallback policy |
 | Tools | `executeTool` as the single execution entry, input validation, result normalization | tool implementations, permission policy, which operations need human confirmation |
 | Security | enforces no policy (ADR-009); executor registry is code-owned — data cannot extend capability | local = trust domain; sandbox/container isolation done by the host |
-| Context | budget, folding, fidelity layer, safe truncation fallback | budget parameters (contextWindow/maxOutputTokens), strategy selection |
+| Context | budget, folding, safe truncation fallback | budget parameters (contextWindow/maxOutputTokens), strategy selection |
 | Governance | judge advice, interception, correction, governor continue/stop verdicts | final decision authority and human-escalation channel |
 | Archive | TranscriptStore protocol + memory/file reference implementations | storage backend (DB/object storage), retention, audit process |
 | Orchestration | — (deliberately out of scope) | queues, arbitration, retry scheduling, reapers, multi-role (ADR-012) |
@@ -470,4 +465,4 @@ flowchart TB
 | Who owns model quota and fallback to a backup model? | The host. Engine discipline (AGENTS.md §8): model names are never hardcoded; an unavailable model **fails immediately**; silent fallback never happens — users switch models for cost/quota reasons, and silently switching back is a betrayal. |
 | Can compaction trim context to the point the task can't finish? | Possibly — hence the mitigations: the governor detects "amnesia responses" (model claims done with no tool footprint) and injects a recovery prompt; the model retrieves noted facts via note_list/note_read; fold-statistical leaves a deterministic navigation record. The engine admits compression is lossy and makes "recovery" a first-class note-first capability instead of pretending losslessness. |
 | The security model in one sentence? | The engine enforces no security policy (ADR-009). Local execution = granting the local trust domain; embedded/sandboxed deployments are isolated by the host. The CLI tools intentionally allow arbitrary paths and shell, with no allowlist and no confirmation prompt — "whether to block" is host policy, not half a policy hidden in the library. |
-| How does this document relate to architecture.md? | `architecture.md` is the **interface contract** (field-by-field, option-by-option specification); this document is **architecture charts + design rationale**. They complement each other. For the source layout, chart 2 here is authoritative (`src/loop/` has become a directory; anchors/fold-fidelity/aggregate-budget and other newer modules are included). |
+| How does this document relate to architecture.md? | `architecture.md` is the **interface contract** (field-by-field, option-by-option specification); this document is **architecture charts + design rationale**. They complement each other. For the source layout, chart 2 here is authoritative (`src/loop/` has become a directory; aggregate-budget and other newer modules are included). |

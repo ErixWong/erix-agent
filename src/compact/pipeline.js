@@ -58,7 +58,7 @@ export const COMPACTION_PIPELINE = Object.freeze([
     phase: "budget",
     granularity: "whole-round",
     trigger: "configured fold-llm strategy requests compaction",
-    output: "LLM summary bounded by enforce-size, fidelity block, and foldedPayload",
+    output: "LLM summary bounded by enforce-size and foldedPayload",
     strategyNames: ["fold-llm"],
   }),
   layer({
