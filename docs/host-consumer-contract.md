@@ -2266,17 +2266,20 @@ re-request both live in `callProvider` (`src/loop/provider-runner.js`).
   `retry: { attempts: … }`; the **library** default stays `false`, so copying
   CLI behaviour into a host is how this number gets misattributed.
 - `partialPersistence` is durability, not retry: it commits the partial text of
-  a dying attempt (`onPartialAttemptEnd({ retrying: true })`,
-  `roundEventDeltas` at `src/loop/orchestrator.js`) and adds no attempt of its own.
-- **Side effect worth asserting in your own tests:** with `retryAttempts > 0`
-  the streamed observer callbacks are queued per attempt by `queueEvent`
-  (`src/loop/provider-runner.js`) and flushed by `dispatchAttemptEvent`
-  (`src/loop/provider-runner.js`) only once that attempt succeeds, so
-  `onDelta`/`onReasoningDelta`/`onToolCall`/`onUsage` arrive in one burst at
-  attempt end instead of incrementally. With `retry: false` (or
-  `attempts: 0`) `queueEvent` dispatches them immediately, so they arrive as
-  they are produced. Enabling retry therefore changes
-  your rendering cadence; that is upstream behaviour, not a host bug.
+  a dying attempt (`onPartialAttemptEnd({ retrying: true })` at
+  `src/loop/orchestrator.js`, where `retrying` is currently ignored — it only
+  clears the timer and waits for the in-flight write to finish; `roundEventDeltas`)
+  and adds no attempt of its own.
+- **Streaming observers are live regardless of retry:** streaming observers
+  (`onDelta`, `onReasoningDelta`, `onToolCall`) always fire incrementally
+  regardless of retry; on a `recovering` event the host MUST discard the
+  current attempt's uncommitted text, reasoning, and pending tool-call drafts
+  (do not clear on `attempt: 1`, which also fires for max_tokens continuations),
+  while `onUsage` and the `usage` event still emit only once an attempt succeeds.
+  `queueEvent` (`src/loop/provider-runner.js`) dispatches `delta` /
+  `reasoning_delta` / `tool_call` immediately and keeps only `usage` queued per
+  attempt (flushed by `dispatchAttemptEvent` at
+  `src/loop/provider-runner.js` once that attempt succeeds).
 
 ### Host-assertable observation points
 

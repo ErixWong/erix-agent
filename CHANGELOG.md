@@ -3,6 +3,10 @@
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
 ## [Unreleased]
 
+### Changed
+- **Streaming observers now fire live even when retry is enabled; `usage` still emits only on success (issue #1169, breaking for hosts with retry).** With `retryAttempts > 0`, `queueEvent` (`src/loop/provider-runner.js`) used to buffer `onDelta` / `onReasoningDelta` / `onToolCall` / `onUsage` per attempt and flush them only after the attempt succeeded. `delta` / `reasoning_delta` / `tool_call` are now dispatched immediately on every attempt (same cadence as `retry: false`), so a host that renders them MUST discard the current attempt's uncommitted text, reasoning and pending tool-call drafts on a `recovering` event (do not clear on `attempt: 1`, which also fires for `max_tokens` continuations). `usage` keeps the queued path (replayed after a successful attempt) because live dispatch would leak a failed attempt's usage through the fact-tier `usage` event. The CLI's `--stream` mode prints a `[retrying attempt a/maxAttempts]` separator on stderr for `recovering`. See `docs/host-upgrade-guide-0.39.0.md`.
+- **流式观察者永远实时派发，`usage` 仍只在成功后发出（issue #1169，对配了重试的宿主是破坏性变更）。** `retryAttempts > 0` 时，`queueEvent`（`src/loop/provider-runner.js`）此前把 `onDelta` / `onReasoningDelta` / `onToolCall` / `onUsage` 按尝试缓冲，只在尝试成功后回放。现在 `delta` / `reasoning_delta` / `tool_call` 每次尝试都即时派发（与 `retry: false` 节奏一致），因此渲染它们的宿主必须在 `recovering` 事件时清空本次尝试尚未定型的正文、推理及流式工具卡片草稿（切勿在 `attempt: 1` 时清空——`max_tokens` 续写同轮也会重发它）。`usage` 保留排队路径（成功尝试后回放），因为实时派发会经由 fact 档 `usage` 事件泄漏失败尝试的 usage。CLI 的 `--stream` 模式会为 `recovering` 在 stderr 打一行 `[retrying attempt a/maxAttempts]`。见 `docs/host-upgrade-guide-0.39.0_cn.md`。
+
 ## [0.38.4] - 2026-12-18
 
 ### Changed

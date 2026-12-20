@@ -1828,14 +1828,16 @@ await provider.chat({ messages });
   `retry: { attempts: … }` 传下；**库**默认仍是 `false`，所以「把 CLI 行为抄进宿主」正是
   这个数字被误归因的方式。
 - `partialPersistence` 是持久性而非重试：它提交一个将死尝试的部分文本
-  （`onPartialAttemptEnd({ retrying: true })`，`roundEventDeltas`，`src/loop/orchestrator.js`），
+  （`onPartialAttemptEnd({ retrying: true })`，`src/loop/orchestrator.js` 里 `retrying`
+  目前被忽略——只清定时器、等在途写完；`roundEventDeltas`），
   不额外增加任何尝试。
-- **值得在你自己的测试里断言的一个副作用：**当 `retryAttempts > 0` 时，流式观察者回调会
-  由 `queueEvent`（`src/loop/provider-runner.js`）按尝试排队，只在该尝试成功后才由
-  `dispatchAttemptEvent`（`src/loop/provider-runner.js`）派发，于是
-  `onDelta`/`onReasoningDelta`/`onToolCall`/`onUsage` 是在尝试末尾一次到达而非逐段到达。
-  `retry: false`（或 `attempts: 0`）时 `queueEvent` 直接派发，它们逐段到达。
-  因此启用重试会改变你的渲染节奏；这是上游行为，不是宿主 bug。
+- **流式观察者永远实时：**无论是否启用重试，流式观察者（`onDelta`、`onReasoningDelta`、
+  `onToolCall`）一律实时逐段触发；收到 `recovering` 事件时宿主必须清空本次尝试尚未定型的
+  正文、推理及流式工具卡片草稿（切勿在 `attempt: 1` 时清空，max_tokens 续写同轮也会重发它），
+  而 `onUsage` 与 `usage` 事件仍仅在尝试成功后派发。
+  `queueEvent`（`src/loop/provider-runner.js`）即时派发 `delta` / `reasoning_delta` /
+  `tool_call`，只把 `usage` 按尝试排队（成功后由 `dispatchAttemptEvent`，
+  `src/loop/provider-runner.js` 回放）。
 
 ### 宿主可断言的观测点
 
