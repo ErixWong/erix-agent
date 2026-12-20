@@ -398,7 +398,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  * "the additive table is a subset of the union" does not imply "the emitters are a subset".
  *
  * @typedef {object} LoopEvent
- * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"compaction_strategy_fallback"|"board_rejected"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
+ * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"max_tokens_tool_use_dropped"|"compaction_strategy_fallback"|"board_rejected"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
  * @property {number} [round]
  * @property {string[]} [fields] issue #261127-17（additive）：`resume_input_dropped` 专用——这次续跑
  *   被丢掉的调用方输入字段名（`initialUserMessage` / `initialMessages`）。续跑只认账本，这些字段本来
@@ -417,6 +417,12 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  * @property {object} [usage] Provider usage reported after a successful call.
  * @property {object} [toolUse] Completed canonical tool_use block.
  * @property {object} [toolResult] Canonical tool_result block.
+ * @property {number} [maxTokens] issue #1192（additive）：`max_tokens_tool_use_dropped` 专用——这一发请求
+ *   实际的单次输出上限（run 的 `maxTokens`，缺省时退到模型元数据的 `maxOutputTokens`）；推不出这个数时
+ *   **不写该键**（不写假值）。其余事件不写该键。
+ * @property {{id?: string, name?: string, toolCallKey?: string}[]} [droppedToolCalls] issue #1192（additive）：
+ *   `max_tokens_tool_use_dropped` 专用——本轮被丢弃的 `tool_use` 块（`id` / `name` / **流式阶段已绑**的
+ *   `toolCallKey`，`peek` 口径、不分配；没绑过时那一个子键缺席，块本身照旧在列）。其余事件不写该键。
  * @property {string} [runId] Run identity on host-facing diagnostics.
  * @property {string} [marker] issue #862（additive）：`final_text_textualized_tool_call`
  *   专用——命中的那一条特征**原文**（逐字取自 `DEFAULT_TOOLCALL_MARKERS`，不做任何
@@ -1019,10 +1025,17 @@ export async function runToolLoop(options) {
   // 已初始化不改变可观察行为；其余声明（含 `emitEvent` 在 `notifyModelMetadataMissing` 下方
   // 这个次序）一行没动。
   // 【C resume 尾队列】`resumePendingTools` / `resumeTailMessages` 与 `resumeTranscriptStart`。
-  /** @type {{ rounds: number, foldedThrough: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundOutputTokens: { round: number, outputTokens: number }[] }} */
+  /** @type {{ rounds: number, foldedThrough: number, maxTokensToolUseStreak: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundOutputTokens: { round: number, outputTokens: number }[] }} */
   const runLoopState = {
     rounds: 0,
     foldedThrough: 0,
+    // issue #1192（新格）：**跨轮**连续「`max_tokens` 截断且响应里已带 `tool_use`」的次数。
+    // 与轮内那个局部计数 `tokenContinuationCount` 是两回事：本格跟的是「连续几轮都只能把本轮
+    // 作废」，本轮丢弃 +1、下一轮正常（`tool_use` / `end_turn` / 纯文本续写补完）清零；连续
+    // `continuationLimit` 次 ⇒ `continuationExhausted` ⇒ 既有 `continuation_exhausted` 终局。
+    // **跨 resume 不延续（有意）**：resume 是宿主显式续跑，计数按本次执行重新起算（持久化它是
+    // run-state 形状改动，本单不做）。
+    maxTokensToolUseStreak: 0,
     modelMetadataNoticeSent: false,
     runOutcomeEmitted: false,
     toolExecutedThisRound: false,
@@ -1627,6 +1640,21 @@ export async function runToolLoop(options) {
     provider,
     context,
   });
+  // issue #1192：这一发请求**实际**的单次输出上限——`maxTokens`（run 显式给的值）缺省时退到模型
+  // 元数据的 `maxTokens` / `maxOutputTokens`（与 `src/providers/openai.js` 的 `req.maxTokens ??
+  // defaults.maxTokens ?? defaults.maxOutputTokens` 同一口径：provider 返回对象两格都暴露，只配
+  // `maxTokens` 的宿主也算得出真实数值）。只用于把上限的**真实数值**写进 nudge 文案与事件载荷
+  // （模型要知道上限才知道该拆多小）；推不出来时那个键缺席，不硬编码一个数。
+  // 评审 nit：`modelMetadataFor` 只按 `contextWindowTokens` / `maxOutputTokens` / `budgetTokens`
+  // 选候选（`src/loop/budget.js:58-62`）⇒ 只配 `maxTokens` 的 provider 压根不会被选成 `metadata`。
+  // 所以最后一格直接读 provider 自己（provider 返回对象两格都暴露，见 `src/providers/openai.js`）。
+  const effectiveMaxTokens = Number.isFinite(maxTokens)
+    ? maxTokens
+    : (Number.isFinite(metadata?.maxTokens)
+      ? metadata.maxTokens
+      : (Number.isFinite(metadata?.maxOutputTokens)
+        ? metadata.maxOutputTokens
+        : (Number.isFinite(provider?.maxTokens) ? provider.maxTokens : undefined)));
   // ADR-015：截断阈值按窗口缩放——宿主提供 contextWindowTokens 时取 15% 窗口（夹在 8k–100k），
   // 否则维持 4096（未接模型元数据的宿主行为不变）。显式 outputHygiene.limit 优先级最高。
   const outputHygieneExplicitLimit = outputHygiene && outputHygiene !== false
@@ -5883,9 +5911,14 @@ export async function runToolLoop(options) {
     let response = providerResult.response;
     let content = blocksFor(response?.content);
 
+    // issue #1192 评审：`roundAssistantMessage` 是「本轮当前那条 assistant 消息」的引用。续写循环里
+    // 若发现尾部已经不是 assistant（`compactBeforeRound` 把 `messages` 整体替换过），那一发会**另建
+    // 并 push 一条**新的（见下面的续写分支）——丢弃分支必须弹**那一条**，否则悬空 `tool_use` 留在
+    // 内存历史里，下一轮 `invalid_messages`，事件/账本与内存也不一致。
     const assistantMessage = { role: "assistant", content };
     messages.push(assistantMessage);
     messageRounds.set(assistantMessage, round);
+    let roundAssistantMessage = assistantMessage;
     // 工单 261021 写侧：正文的入账点在下面「本轮正文定型之后」（L1 标记剥离 / 续写合并都已完成，
     // 但仍在工具执行**之前**）——append-only 行没有更新，写早了就把处理前的正文当成档案正文。
     addUsage(response, providerResult.estimatedTokens);
@@ -5895,7 +5928,12 @@ export async function runToolLoop(options) {
     runLoopState.roundStopReason = response?.stopReason;
 
     let tokenContinuationCount = 0;
+    // issue #1192：**纯文本截断才续写**。响应里已经带了 `tool_use`（参数 JSON 被 `max_tokens` 切半）
+    // 时，续写请求的尾部就是 `assistant[tool_calls]` 后面没有 `tool` 消息——上游直接 400
+    // `An assistant message with 'tool_calls' must be followed by tool messages ...`，整个 run 打死。
+    // 所以这一格不进续写循环，交给循环后的「这一轮作废」处理（见下方 `maxTokensToolUseDropped`）。
     while (response?.stopReason === "max_tokens"
+      && !hasToolUse(content)
       && tokenContinuationCount < continuationLimit) {
       // reasoning 模型单次响应常因推理过长触发 max_tokens 截断；
       // 若 messages 已超预算，先压缩再补全，避免截断循环耗尽预算（Issue #11）
@@ -5955,9 +5993,12 @@ export async function runToolLoop(options) {
         content = appendAssistantContent(content, continuation);
       } else {
         content = appendAssistantContent(content, continuation);
-        const assistantMessage = { role: "assistant", content };
-        messages.push(assistantMessage);
-        messageRounds.set(assistantMessage, round);
+        // 压缩替换过 `messages` ⇒ 尾部不再是本轮那条 assistant，只能另起一条；同步更新「本轮当前
+        // assistant」引用：丢弃分支要弹的是它（外层 `assistantMessage` 已被压缩换掉，身份比较必然失败）。
+        const continuationAssistantMessage = { role: "assistant", content };
+        messages.push(continuationAssistantMessage);
+        messageRounds.set(continuationAssistantMessage, round);
+        roundAssistantMessage = continuationAssistantMessage;
       }
       addUsage(response, providerResult.estimatedTokens);
       if (!providerResult.usageEmitted && response?.usage !== undefined) {
@@ -5965,8 +6006,53 @@ export async function runToolLoop(options) {
       }
       runLoopState.roundStopReason = response?.stopReason;
     }
-    const continuationExhausted = response?.stopReason === "max_tokens"
-      && tokenContinuationCount >= continuationLimit;
+    // ── issue #1192：`max_tokens` 截断且响应里已带 `tool_use` ⇒ **这一轮作废** ──────────────────
+    // 拍板口径（真机长任务暴露的 400）：**不抢救**、**不合成 `tool_result`**、**不保留半截
+    // `tool_calls`**：整条 assistant 消息从 `messages` 弹出（`messageRounds` 里的伴随条目一并清）、
+    // **不写它的消息行**（账本里不留这条 ⇒ resume 重建出来的历史与内存一致），只告诉模型
+    // 「为什么失败 + 下次怎么做」（走既有的 `nudge` 通道，不手写裸 user 消息）。
+    //
+    // 为什么整条丢而不是只剥 `tool_use`：被截断的那份参数 JSON 已经作废，剩下的半截正文也是
+    // 「一气写完」被切断的一截——留着它只会让模型以为那一半已经交差了。
+    const droppedToolUses = response?.stopReason === "max_tokens"
+      ? blocksFor(content)
+        .filter((block) => block?.type === "tool_use")
+        .map((block) => {
+          // `toolCallKey` 只取**流式已绑**的那一个（`tool-fact.js` 的 `peek` 口径，不分配）：
+          // 宿主流式阶段已经为它建了 `tool_call` 卡片，这条事实事件是它收口那张卡片的唯一凭据。
+          const key = toolCallKeys.peek(block);
+          return {
+            ...(typeof block?.id === "string" && block.id !== "" ? { id: block.id } : {}),
+            ...(typeof block?.name === "string" && block.name !== "" ? { name: block.name } : {}),
+            ...(key === undefined ? {} : { toolCallKey: key }),
+          };
+        })
+      : [];
+    const maxTokensToolUseDropped = droppedToolUses.length > 0;
+    // 跨轮连续计数：本轮丢弃 +1，**下一轮正常就清零**（不是轮内那个 `tokenContinuationCount`）。
+    if (maxTokensToolUseDropped) runLoopState.maxTokensToolUseStreak += 1;
+    else runLoopState.maxTokensToolUseStreak = 0;
+    if (maxTokensToolUseDropped) {
+      // 弹的是「本轮当前 assistant」——可能是续写循环里新建的那一条：只有它恰在 `messages` 末尾
+      // 才 pop；若它已不在 `messages` 里（被压缩替换掉了），只删 `messageRounds` 里的伴随条目，
+      // 别误弹别人的消息。
+      if (messages.at(-1) === roundAssistantMessage) {
+        messages.pop();
+      }
+      messageRounds.delete(roundAssistantMessage);
+      content = [];
+      emitEvent({
+        type: "max_tokens_tool_use_dropped",
+        ...(runId === undefined ? {} : { runId }),
+        ...(parentRunId === undefined ? {} : { parentRunId }),
+        round,
+        ...(effectiveMaxTokens === undefined ? {} : { maxTokens: effectiveMaxTokens }),
+        droppedToolCalls: droppedToolUses,
+      });
+    }
+    const continuationExhausted = (response?.stopReason === "max_tokens"
+      && tokenContinuationCount >= continuationLimit)
+      || runLoopState.maxTokensToolUseStreak >= continuationLimit;
     lastAssistantContent = content;
     const responseText = textFromBlocks(content);
     // OpenAI 规范：finish_reason=stop 是模型自然停止的唯一标识。
@@ -5989,7 +6075,9 @@ export async function runToolLoop(options) {
         : block
     ));
     const assistant = messages.at(-1);
-    if (assistant?.role === "assistant") assistant.content = content;
+    // 作废轮（#1192）已经把那条 assistant 弹出了：这里**不许**再去改 `messages.at(-1)` 的正文，
+    // 否则改的是上一轮的 assistant（或别的角色），把别人的正文抹掉。
+    if (!maxTokensToolUseDropped && assistant?.role === "assistant") assistant.content = content;
     // 工单 261021 写侧·写入点 1：**本轮 assistant 正文一成型就入账**（此刻 L1 标记已剥离、续写已
     // 合并，而工具还没执行 ⇒ 「工具执行期崩溃 ⇒ 本轮 assistant 正文全丢」那个窗口关掉了）。
     // 先把本轮 tool_use 的 `toolCallKey` 按工具循环里同一口径认领好（`claimToolCallKey` 自带
@@ -5999,10 +6087,13 @@ export async function runToolLoop(options) {
       const claimedKey = acceptedToolCallKey(block, toolResultsById.get(block.id));
       if (claimedKey !== null) ensureToolCallKeyOnBlock(block, claimedKey);
     }
-    await appendMessageRowToTranscript(
-      assistant?.role === "assistant" ? assistant : { role: "assistant", content },
-      round,
-    );
+    // 作废轮（#1192）不写消息行：那条 assistant 已经从 `messages` 弹出，账本里也不该留它。
+    if (!maxTokensToolUseDropped) {
+      await appendMessageRowToTranscript(
+        assistant?.role === "assistant" ? assistant : { role: "assistant", content },
+        round,
+      );
+    }
     runLoopState.finalText = textFromBlocks(content);
     if (wrapupJson !== null) {
       runLoopState.finalText = wrapupJson.output || wrapupJson.summary;
@@ -6390,7 +6481,29 @@ export async function runToolLoop(options) {
     }
 
     let action;
-    if (judgeDoneGap !== null) {
+    if (maxTokensToolUseDropped) {
+      // issue #1192：本轮作废的处置**优先于**其他裁决（judge / 治理层）——形状已经不合法，先把
+      // 「为什么失败 + 下次怎么做」告诉模型。连续撞限（`continuationLimit`）⇒ 走既有
+      // `continuation_exhausted` 终局（`termination.js#terminationReasonForAction` 见到
+      // `continuationExhausted` 就返回它；`extendAfterGuard` / `deliverableGapAfterStop` 那两条桥照旧接通）。
+      action = continuationExhausted
+        ? { kind: "stop", value: "cap", truncated: true }
+        : {
+            kind: "nudge",
+            reason: "maxTokensToolUse",
+            text: controlStrings.maxTokensToolUseDropped({
+              names: [...new Set(droppedToolUses
+                .map((block) => block.name)
+                .filter((name) => typeof name === "string" && name !== ""))].join(", "),
+              count: droppedToolUses.length,
+              ...(effectiveMaxTokens === undefined ? {} : { maxTokens: effectiveMaxTokens }),
+            }),
+            // 评审核实：不设它就会被 `decideRoundAction` 判成 `no_tool` / `end_turn` 提前停机
+            // （`src/reflection/governor.js` 的 `noToolStreak` 那一支）。
+            resetNoToolStreak: true,
+            continue: true,
+          };
+    } else if (judgeDoneGap !== null) {
       // 配额在**落地那一刻**记账（与 guard 补跑桥同一条纪律）：万一下面抛错，「已经领过」这个
       // 事实不该被抹掉，否则重跑会再领一份。
       governorState.judgeDoneGapNudges += 1;

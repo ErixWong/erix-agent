@@ -110,6 +110,12 @@ export const EVENT_TIERS = Object.freeze({
   tool_replay_decision_required: EVENT_TIER_FACT,
   compaction: EVENT_TIER_FACT,
   compaction_deferred: EVENT_TIER_FACT,
+  // issue #1192（新格）：`max_tokens` 截断且响应里已带 `tool_use` ⇒ **这一轮作废**（整条 assistant
+  // 从 `messages` 弹出、不写消息行，改为一条 nudge 告诉模型拆小批次重发）。
+  // 为什么是 `fact` 而不是 `derived`：本条事件是「那一轮被丢了、丢了哪几个 `tool_use`（带流式
+  // 阶段的 `toolCallKey`）、当时的 `maxTokens` 是多少」的**唯一** durable 副本——账本里根本
+  // 没有那轮的消息行（作废轮的写点被跳过了），事后无法从持久历史反推。
+  max_tokens_tool_use_dropped: EVENT_TIER_FACT,
   // issue #261127-12：诊断名字形态删了，但 `compaction_strategy_fallback` 作为**契约已发布的事件类型**
   // 仍在分级表里（契约文档中英两份仍列它）；引擎现在只在「自己退回机械 `sliding-window`
   // 兑底」那一支真发它（见 orchestrator 折叠入口）——契约不变、发射点收窄。

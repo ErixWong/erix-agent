@@ -209,7 +209,32 @@ function replyWithTruncatedToolCall(id) {
 }
 
 /** 跑模型时统一带的旗标：把轮数与反思压到最小，别把 judge 的额外调用混进请求计数。 */
+/**
+ * issue #1192 之后仍然会造出「尾部悬空 `assistant[tool_use]`」的那条路：`finish_reason:"stop"`
+ * （⇒ canonical `stopReason:"end_turn"`）但 `tool_calls` 还在（非标准边界）⇒ 不进工具执行分支
+ * ⇒ 尾部停在 `assistant[tool_use]`。原来的截断帧（`finish_reason:"length"` + `tool_calls`）现在
+ * 整轮作废、不进续写循环（`!hasToolUse(content)`）⇒ 造不出悬空尾部了。
+ */
+function replyWithEndTurnToolCall(id) {
+  return jsonResponse({
+    choices: [{
+      message: {
+        role: "assistant",
+        content: null,
+        tool_calls: [{
+          id,
+          type: "function",
+          function: { name: "readFile", arguments: "{\"path\":\"/etc/hostname\"}" },
+        }],
+      },
+      finish_reason: "stop",
+    }],
+  });
+}
+
 const MINIMAL_CHAT_FLAGS = ["--max-rounds", "3", "--reflection", "off"];
+/** 同一套旗标但只给 1 个预算轮：悬空尾部那格靠 `max_rounds_cap` 的强制收尾撞上结清路径。 */
+const ONE_ROUND_CHAT_FLAGS = ["--max-rounds", "1", "--reflection", "off"];
 
 function listJsonl(dir) {
   try {
@@ -440,22 +465,23 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   // tool_result」，**终稿丢失**（第 5 次请求根本没发出去，实测上游只收到 4 发）。
   // 修后：收尾注入前先结清 ⇒ 终稿正常产出、verification 仍是 `skipped / no_final_guard`
   // ⇒ `exitCodeForVerification` 给 **4**（与不带 guard 的成功 run 同一档），5 发全发。
-  it("#394 默认关 + 截断的工具调用轮：退出码 1 → 4，收尾那一次请求真的发出去，结清结果落在 transcript 里", async (t) => {
+  // ⚠ issue #1192：截断帧（`finish_reason:"length"` + `tool_calls`）现在整轮作废、不再产生悬空尾部
+  // ⇒ 本格改用另一条仍能造出悬空尾部、且不让续写循环插手的帧：`finish_reason:"stop"` + `tool_calls`
+  // + 1 个预算轮（`max_rounds_cap` 那一发强制收尾就撞上结清路径）。本格钉的还是同一件事：
+  // 退出码 4（不是 1）、终稿产出、结清行入账。
+  it("#394 默认关 + 尾部悬空工具调用轮：退出码 1 → 4，收尾那一次请求真的发出去，结清结果落在 transcript 里", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
-        replyWithTruncatedToolCall("call_t1"),
-        replyWithTruncatedToolCall("call_t2"),
-        replyWithTruncatedToolCall("call_t3"),
-        replyWithTruncatedToolCall("call_t4"),
+        replyWithEndTurnToolCall("call_t1"),
         replyWithText("收尾 T4-FORCED-FINAL-394"),
       ],
     });
-    const result = await sandbox.run(["chat", "做点事", ...MINIMAL_CHAT_FLAGS]);
+    const result = await sandbox.run(["chat", "做点事", ...ONE_ROUND_CHAT_FLAGS]);
 
-    // `maxTokenContinuations` 没有 CLI 旗标（默认 3）⇒ 1 次首发 + 3 次续写 + 1 次强制收尾。
-    assert.ok(await sandbox.upstream.waitForRequests(5, 5_000),
-      `收尾那一次请求必须真的发出去（修前只发 4 发就崩了），实测 ${sandbox.upstream.requestCount}`);
-    assert.equal(sandbox.upstream.requestCount, 5);
+    // 1 个预算轮 + 1 发强制收尾（#1192 之后这格不再靠续写那几发凑请求数）。
+    assert.ok(await sandbox.upstream.waitForRequests(2, 5_000),
+      `收尾那一次请求必须真的发出去（修前它根本没发），实测 ${sandbox.upstream.requestCount}`);
+    assert.equal(sandbox.upstream.requestCount, 2);
 
     // **退出码的实际数值**：修前 1（failed），修后 4（skipped / no_final_guard）。
     assert.equal(result.code, EXIT_NOT_VERIFIED,

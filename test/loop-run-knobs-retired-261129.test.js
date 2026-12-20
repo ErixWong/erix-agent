@@ -183,9 +183,10 @@ test("B2 默认路径键仍生效：`file_path` 这个键仍被认成写目标�
 });
 
 test("B3 默认 maxTokenContinuations 仍是 3：四个 max_tokens ⇒ 恰 3 次续写（5 发请求，不传任何配置）", async () => {
-  // 夹具同 test/loop-forced-final-pending-tool-use.test.js R1-3：截断轮带一个悬空 tool_use。
+  // 夹具同 test/loop-forced-final-pending-tool-use.test.js R1-3：#1192 之后续写循环只在**纯文本**
+  // 截断时进入（带 `tool_use` 的截断轮整轮作废、不进续写），所以用纯文本截断的帧量预算。
   const truncated = (id) => ({
-    content: [{ type: "tool_use", id, name: "noop", input: {} }],
+    content: [{ type: "text", text: `截断${id}` }],
     stopReason: "max_tokens",
   });
   const provider = createFakeProvider([
@@ -215,8 +216,8 @@ test("B4 反面对照：同一个夹具里一发就 end_turn ⇒ 不进续写循
     maxRounds: 3,
     executeTool: async () => "ok",
   });
-  // 一发截断 + 预算 3 ⇒ 还能续写，于是第二发就正常收尾（终局不是 exhausted）。
+  // 一发截断（带 `tool_use` ⇒ #1192 整轮作废 + nudge）⇒ 第二发就正常收尾（终局不是 exhausted）。
   assert.equal(result.termination.reason, "end_turn",
     `预算为 3 时一发截断不该判用尽，实得 ${JSON.stringify(result.termination)}`);
-  assert.equal(provider.requests.length, 2, "只有首发 + 一次续写后的正常收尾");
+  assert.equal(provider.requests.length, 2, "首发（作废轮）+ nudge 之后的下一发正常收尾");
 });

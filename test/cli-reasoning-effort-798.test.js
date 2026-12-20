@@ -424,6 +424,7 @@ test("#798 防漂移：被钉表的 provider 成员全部可见，函数成员�
     "chatStream",
     "contextWindowTokens",
     "maxOutputTokens",
+    "maxTokens",
     "model",
     "model_type",
     "protocol",

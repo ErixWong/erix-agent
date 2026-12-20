@@ -27,6 +27,9 @@
 //   A. 校验器原判词（`invalid_messages` 的原文）——它是复现证据，也是「不能把这份形状交给折叠」的理由；
 //   B. 修后：同一夹具不再以 `invalid_messages` 终止，终局形状与**不压缩的基线逐字相同**（推迟是惰性的）；
 //   C. 推迟**可见**：`compaction_deferred` 事件带 `runId` / `round` / `reason` / `detail`；
+//      ⚠ **issue #1192 之后这条已换形状**：续写循环只在**纯文本**截断时进入（`!hasToolUse(content)`），
+//      而截断带 `tool_use` 的形状现在整轮作废（`max_tokens_tool_use_dropped`）⇒ 推迟那一支不再被走到。
+//      本文件 C 格已改成钉新事实；推迟的防御分支与 `pendingTailToolUses` 的单元面保留不动。
 //   D. 闸门**只认形状**：截断响应里没有 `tool_use` 时，续写轮里的压缩照旧执行（不是把这条路关掉）；
 //   E. 推迟**不是取消**：续写补齐工具调用 ⇒ 工具真的执行，下一轮的压缩真的折叠（`compacted: true`）。
 //
@@ -55,6 +58,7 @@ const shapeOf = (messages) => messages.map((message) => `${message.role}[${Array
   : "text"}]`).join(" | ");
 
 const deferredEvents = (events) => events.filter((event) => event.type === "compaction_deferred");
+const droppedEvents = (events) => events.filter((event) => event.type === "max_tokens_tool_use_dropped");
 const compactionEvents = (events) => events.filter((event) => event.type === "compaction");
 
 // ── A. 复现证据：校验器对这份形状的原判词（一字不改地钉住） ───────────────────────────────────
@@ -97,10 +101,12 @@ test("#588 B 续写轮 + 尾部悬空 tool_use 撞上压缩 ⇒ run 正常收尾
     `终局必须是 end_turn，实得 ${JSON.stringify(result.termination)}`);
   assert.equal(result.finalText, "done");
   // 续写那一发请求**真的发出去了**：崩溃点在「压缩」而不是「续写」，请求数就是证据。
-  assert.equal(provider.requests.length, 2, "1 次首发 + 1 次续写（推迟的压缩没有把这一发吃掉）");
-  // 终局形状：截断轮的 `tool_use` 仍在（它与「不压缩」的基线一致，本单不改这条既有形状）。
-  assert.equal(pendingTrailingToolUses(result.messages).length, 1,
-    "这条 tool_use 的处置不归本单：它照旧留在尾部（既有的 end_turn + tool_use 形状）");
+  assert.equal(provider.requests.length, 2,
+    "1 次首发 + 1 次下一轮请求（#1192 之后不是续写那一发，而是作废轮之后 nudge 引发的下一轮）");
+  // 终局形状（issue #1192 改了这条）：截断轮的 `tool_use` **不再留在尾部**——那一轮整个作废
+  // （assistant 消息从 `messages` 弹出），否则它就是一发「尾部悬空 `tool_calls`」的非法请求。
+  assert.equal(pendingTrailingToolUses(result.messages).length, 0,
+    "作废轮不得在 `messages` 里留下悬空 `tool_use`（#1192：不抢救、不合成 `tool_result`）");
 });
 
 test("#588 B2 对拍：同一 script 关掉压缩 ⇒ 终局、终稿、消息形状逐字相同（推迟是惰性的）", async () => {
@@ -124,8 +130,12 @@ test("#588 B2 对拍：同一 script 关掉压缩 ⇒ 终局、终稿、消息�
   assert.equal(budgeted.requests, baseline.requests, "请求数必须相同");
 });
 
-// ── C. 推迟必须可见（不许静默跳过） ─────────────────────────────────────────────────────────
-test("#588 C 推迟动作进诊断：compaction_deferred 带 runId / round / reason / detail", async () => {
+// ── C. 推迟必须可见（不许静默跳过）—— issue #1192 之后这条形状根本走不到推迟那一支 ───────────
+// 为什么：续写循环现在只在**纯文本**截断时进入（`while (… && !hasToolUse(content))`），而推迟那一段
+// 正是续写循环**里面**只有「尾部悬空 `tool_use`」才会走的格 ⇒ 截断带 `tool_use` 的形状改走「整轮作废」。
+// 推迟那条防御分支**不删**（纯函数级的 `pendingTailToolUses` 仍由本文件与 #548 的单元面钉着），
+// 本格只把「这个形状的出口」改成新事实：`max_tokens_tool_use_dropped`。
+test("#588 C 这条形状现在的出口是作废轮事件：max_tokens_tool_use_dropped 带 runId / round / 被丢弃块（推迟不再被走到）", async () => {
   const events = [];
   const provider = createFakeProvider([truncatedToolUse(), textTurn("done")]);
   await runDirect({
@@ -139,14 +149,16 @@ test("#588 C 推迟动作进诊断：compaction_deferred 带 runId / round / rea
     capabilities: { hooks: { onEvent: (event) => events.push(event) } },
     executeTool: async () => "ok",
   });
-  const deferred = deferredEvents(events);
-  assert.equal(deferred.length, 1, `这一轮只该推迟一次，实测 ${deferred.length}`);
-  assert.equal(deferred[0].runId, "s588-c", "诊断必须带 runId（宿主并行多 run 时可归因）");
-  assert.equal(deferred[0].round, 1, "推迟发生在第 1 轮的续写循环里");
-  assert.equal(deferred[0].reason, "pending_tool_use", "reason 必须点名形状（宿主可据此聚合）");
-  assert.ok(
-    typeof deferred[0].detail === "string" && deferred[0].detail.includes("tool_use"),
-    "detail 必须说清「为什么这一发没压」",
+  assert.equal(deferredEvents(events).length, 0,
+    "#1192 之后这条形状不再走到「推迟压缩」（防御分支保留，但形状已经不经过它）");
+  const dropped = droppedEvents(events);
+  assert.equal(dropped.length, 1, `作废轮事件必须恰好一条，实测 ${dropped.length}`);
+  assert.equal(dropped[0].runId, "s588-c", "诊断必须带 runId（宿主并行多 run 时可归因）");
+  assert.equal(dropped[0].round, 1, "作废发生在第 1 轮");
+  assert.deepEqual(
+    dropped[0].droppedToolCalls.map((block) => `${block.id}:${block.name}`),
+    ["t1:noop"],
+    "载荷必须点名被丢弃的块（id / name：宿主靠它收口流式 `tool_call` 卡片）",
   );
 });
 
