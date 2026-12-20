@@ -188,7 +188,8 @@ test("isolates streaming observer failures while flushing a retried attempt", as
 
   assert.equal(result.finalText, "done");
   assert.equal(calls, 2);
-  assert.deepEqual(reported, ["queued observer failed"]);
+  // issue #1169：流式 delta 现在两次尝试都实时派发，因此观察者抛错被隔离两次（run 不受影响）。
+  assert.deepEqual(reported, ["queued observer failed", "queued observer failed"]);
 });
 
 test("keeps streaming functional when observer error reporting is not configured", async () => {
@@ -227,8 +228,9 @@ test("keeps streaming functional when observer error reporting is not configured
   }
 });
 
-test("holds deltas until the successful attempt when retry is enabled", async () => {
+test("streams deltas live even when retry is enabled", async () => {
   const order = [];
+  const events = [];
   let calls = 0;
   const provider = {
     async chatStream(request) {
@@ -254,7 +256,10 @@ test("holds deltas until the successful attempt when retry is enabled", async ()
     executeTool: async () => "unused",
     stream: true,
     capabilities: {
-      hooks: { onDelta: (chunk) => order.push(`onDelta:${chunk}`) },
+      hooks: {
+        onDelta: (chunk) => order.push(`onDelta:${chunk}`),
+        onEvent: (event) => events.push(event),
+      },
       ports: { sleepImpl: async () => {} },
     },
     config: { timing: { retry: { attempts: 1, backoffBaseMs: 0 } } },
@@ -262,11 +267,13 @@ test("holds deltas until the successful attempt when retry is enabled", async ()
 
   assert.deepEqual(order, [
     "chatStream:start:1",
+    "onDelta:失败",
     "chatStream:return:1",
     "chatStream:start:2",
-    "chatStream:return:2",
     "onDelta:成功",
+    "chatStream:return:2",
   ]);
+  assert.ok(events.some((event) => event.type === "recovering"));
 });
 
 test("streams tool-loop responses while executing tools normally", async () => {

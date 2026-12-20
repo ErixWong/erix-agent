@@ -1368,6 +1368,16 @@ async function runChatWithNotes({
     judgeLogPath,
     touchIdle: () => idle?.touch(),
   });
+  // issue #1169：`--stream` 时给 recovering 打一行重试分隔提示（流式观察者现在实时派发，
+  // 失败尝试的碎片会先到达宿主，这里用一行 stderr 分隔它们与下一次尝试）。
+  const streamOnEvent = stream
+    ? (event) => {
+      if (event?.type === "recovering") {
+        process.stderr.write(`\n[retrying attempt ${event.attempt}/${event.maxAttempts}]\n`);
+      }
+      onEvent(event);
+    }
+    : onEvent;
   const onJudge = appendJudgeLogRecord;
 
   // issue #716：装配收进 `bin/system-prompt.js`（与 `erix repl` 同一份实现）。差别只有两处：
@@ -1543,7 +1553,7 @@ async function runChatWithNotes({
           console.log(`[round ${info.round}]${info.folded ? "（含折叠）" : ""}`);
         },
         onJudge,
-        onEvent,
+        onEvent: streamOnEvent,
       },
       ...(deliverableCriteria.length === 0
         ? {}

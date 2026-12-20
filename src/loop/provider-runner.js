@@ -196,12 +196,15 @@ export async function callProvider(ctx, {
         reportObserverError(error, { channel: observerChannel, round, type: event.type });
       }
     };
+    // issue #1169：流式观察者（delta / reasoning_delta / tool_call）永远实时派发，不再按重试缓冲——
+    // 只有 `usage` 保持成功路径派发：`dispatchAttemptEvent` 会连带 `emitEvent({ type: "usage" })`
+    // （fact 档事件），实时派发会把失败尝试上报的 usage 泄漏出去。
     const queueEvent = (event, callback, observerChannel) => {
-      if (ctx.retryAttempts === 0) {
-        dispatchAttemptEvent(event, callback, observerChannel);
+      if (event.type === "usage" && ctx.retryAttempts > 0) {
+        attemptEvents.push({ event, callback, observerChannel });
         return;
       }
-      attemptEvents.push({ event, callback, observerChannel });
+      dispatchAttemptEvent(event, callback, observerChannel);
     };
     try {
       // issue #926：旧 `markStablePrefix` 缓存打标已随 Anthropic 协议退役（OpenAI 前缀缓存自动），
