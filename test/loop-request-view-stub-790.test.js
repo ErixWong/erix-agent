@@ -523,7 +523,6 @@ test("T8 反向证：把这一层去掉（直接吃 ctx.messages）⇒ 同一份
     awaitWithAbort: (promise) => promise,
     waitForRetry: async () => {},
     estimateMessageTokens: () => 1,
-    roundEventDeltas: [],
     finalText: "",
     usage: { input_tokens: 0, output_tokens: 0 },
     latestApiInputTokens: undefined,

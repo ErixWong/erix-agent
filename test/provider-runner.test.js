@@ -28,7 +28,6 @@ function makeContext({ system = "stable system", messages } = {}) {
       awaitWithAbort: (promise) => promise,
       waitForRetry: async () => {},
       estimateMessageTokens: () => 1,
-      roundEventDeltas: [],
       finalText: "",
       usage: { input_tokens: 0, output_tokens: 0 },
       latestApiInputTokens: undefined,

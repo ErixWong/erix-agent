@@ -157,7 +157,6 @@ export async function callProvider(ctx, {
     }
     const snapshot = {
       messages: cloneState(ctx.messages),
-      eventDeltas: [...ctx.roundEventDeltas],
       finalText: ctx.finalText,
       usage: { ...ctx.usage },
       latestApiInputTokens: ctx.latestApiInputTokens,
@@ -185,9 +184,6 @@ export async function callProvider(ctx, {
       if (event.type === "usage") {
         const emitEvent = ctx.emitEvent;
         emitEvent({ type: "usage", round, usage: event.usage });
-      }
-      if (event.type !== "usage" || attemptUsage !== undefined) {
-        ctx.roundEventDeltas.push(event);
       }
       try {
         callback();
@@ -320,7 +316,6 @@ export async function callProvider(ctx, {
         throw error;
       }
       ctx.messages = cloneState(snapshot.messages);
-      ctx.roundEventDeltas = [...snapshot.eventDeltas];
       ctx.finalText = snapshot.finalText;
       ctx.usage.input_tokens = snapshot.usage.input_tokens;
       ctx.usage.output_tokens = snapshot.usage.output_tokens;
