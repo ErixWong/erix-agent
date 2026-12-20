@@ -270,7 +270,7 @@ export function createBuiltinRecallTools(options = {}) {
       + "（账本始终保留每轮正文；不做改写，摘录是原文切片）。"
       + "给 round ⇒ 取回该轮整段原始消息；给 pattern（可配 fromRound / toRound 收窄）⇒ grep 式检索："
       + "默认子串，pattern 含正则元字符时按正则（非法回落子串）；给 evidenceRef ⇒ 按指纹切片逐字回验。"
-      + "round 与 pattern 至少给一个（都没给 ⇒ status: invalid）；round 是账本轮号（1 起）。"
+      + "round 与 pattern 至少给一个（都没给 ⇒ status: invalid；给了 evidenceRef 时除外）；round 是账本轮号（1 起）。"
       + "返回 status：found / no_match / empty / unrecoverable / truncated；"
       + "截断时不静默，带 truncated:true 与省略量。",
     inputSchema: {
