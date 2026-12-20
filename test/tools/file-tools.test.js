@@ -1,6 +1,6 @@
 // src/tools/file-tools.js 的实现侧测试（issue #184）
 // 契约面走通用套件 fileToolsContract；这里只补「库自己的口径」：
-// 默认无边界（ADR-009 牢笼归宿主）、env 三件套、无 signal 不让出、大文件有界读不回退成整文件读、
+// 默认无边界（ADR-009 牢笼归宿主）、env 三件套（走 readFile 工具面）、无 signal 不让出、大文件有界读不回退成整文件读、
 // rg/grep 默认正则与真实命令同口径（#184 追加轮 A，含 schema 描述真值）。
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -13,7 +13,6 @@ import { makeTmp } from "../helpers/tmp.js";
 
 import {
   createFileTools,
-  resolveFileReadMaxBytes,
   formatSize,
   toolMarker,
   FILE_READ_MAX_BYTES_DEFAULT,
@@ -60,21 +59,43 @@ test("allowRead/allowWrite 已删除（#1051）：宿主仍传就在构造期抛
   );
 });
 
-test("ERIX_FILE_READ_MAX_BYTES 三件套：合法生效、非法回退、默认值钳进 [1KiB, 4MiB]", () => {
+test("ERIX_FILE_READ_MAX_BYTES 三件套（#1181：旧解析入口已删，行为改从 readFile 工具面走）：合法生效、越界/非法回退并报一句", async () => {
   const previous = process.env.ERIX_FILE_READ_MAX_BYTES;
   try {
-    delete process.env.ERIX_FILE_READ_MAX_BYTES;
-    assert.equal(resolveFileReadMaxBytes(), FILE_READ_MAX_BYTES_DEFAULT);
-    process.env.ERIX_FILE_READ_MAX_BYTES = "8192";
-    assert.equal(resolveFileReadMaxBytes(), 8_192);
-    process.env.ERIX_FILE_READ_MAX_BYTES = "not-a-number";
-    assert.equal(resolveFileReadMaxBytes(), FILE_READ_MAX_BYTES_DEFAULT);
-    process.env.ERIX_FILE_READ_MAX_BYTES = "512";        // 低于下限 → 回退默认
-    assert.equal(resolveFileReadMaxBytes(), FILE_READ_MAX_BYTES_DEFAULT);
-    process.env.ERIX_FILE_READ_MAX_BYTES = "99999999";   // 高于上限 → 回退默认
-    assert.equal(resolveFileReadMaxBytes(), FILE_READ_MAX_BYTES_DEFAULT);
-    process.env.ERIX_FILE_READ_MAX_BYTES = "4194304";    // 恰好等于上限 → 生效
-    assert.equal(resolveFileReadMaxBytes(), 4 * 1024 * 1024);
+    await withDirectory(async (cwd) => {
+      // 多行正文：确保探到的是「本次返回达到字节上限」路径，不是单行超宽那条。
+      await writeFile(
+        join(cwd, "rows.txt"),
+        `${Array.from({ length: 200 }, (_, index) => `row-${index} yyyyyyyyyyyyyyyyyyyy`).join("\n")}\n`,
+        "utf8",
+      );
+      const { executeTool } = createFileTools({ cwd });
+
+      delete process.env.ERIX_FILE_READ_MAX_BYTES;
+      const defaulted = String(await executeTool("readFile", { path: "rows.txt" }));
+      assert.doesNotMatch(defaulted, /参数校正/u, "没设 env 就不该报参数校正");
+      assert.match(defaulted, /^1: row-0 y+$/mu);
+
+      process.env.ERIX_FILE_READ_MAX_BYTES = "99999999"; // 高于 4MiB 上限 ⇒ 回退默认 262144 + 报一句
+      const clamped = String(await executeTool("readFile", { path: "rows.txt" }));
+      assert.match(clamped, /^1: row-0 y+$/mu);
+      assert.match(
+        clamped,
+        /\[参数校正：max_bytes=99999999 超出允许区间，已钳到 262144；下一步：重传 readFile 并传整数 max_bytes\]/u,
+      );
+
+      process.env.ERIX_FILE_READ_MAX_BYTES = "not-a-number"; // 非法值 ⇒ 回退默认 262144 + 报一句
+      const invalid = String(await executeTool("readFile", { path: "rows.txt" }));
+      assert.match(
+        invalid,
+        /\[参数校正：max_bytes="not-a-number" 不是可用整数，已按 262144 处理；下一步：重传 readFile 并传整数 max_bytes\]/u,
+      );
+
+      process.env.ERIX_FILE_READ_MAX_BYTES = "1024"; // 下限 1KiB 恰好生效 ⇒ 撞字节上限并给续读
+      const capped = String(await executeTool("readFile", { path: "rows.txt" }));
+      assert.doesNotMatch(capped, /参数校正/u, "1024 在 [1KiB, 4MiB] 内，不该报参数校正");
+      assert.match(capped, /\[本次返回已达 max_bytes=1KB 上限/u);
+    });
   } finally {
     if (previous === undefined) delete process.env.ERIX_FILE_READ_MAX_BYTES;
     else process.env.ERIX_FILE_READ_MAX_BYTES = previous;
