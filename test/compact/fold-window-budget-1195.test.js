@@ -250,8 +250,9 @@ function boardWithExactTokens(target) {
 test("判据9 issue #1200 / #1202：256k 窗口（1310）下 885 / 794 token 与真机 1,049 token 的白板必须收下，1311 拒收", () => {
   const budget = boardBudgetTokensForWindow(262144);
   assert.equal(budget, 1310, "前置：256k 派生的白板上限必须是 1310");
-  // 真机 heavy4/heavy5（885 / 794，旧口径 786 下被拒收）与 heavy7（1,049，0.4% 口径 1048 下差 1 token 被拒收）。
-  for (const target of [885, 794, 1049]) {
+  // 真机 heavy4/heavy5（885 / 794，旧口径 786 下被拒收）与 heavy7（1,049，0.4% 口径 1048 下差 1 token 被拒收）；
+  // 1310 = 上界等值点，必须收下（把闭区间上界钉死，防 `>` 误写成 `>=`）。
+  for (const target of [885, 794, 1049, 1310]) {
     const board = boardWithExactTokens(target);
     assert.equal(estimateTokens(board), target, `前置：夹具必须恰好 ${target} token`);
     const decided = decideBoard({ board, previousBoard: "", boardMaxTokens: budget });
