@@ -11,6 +11,13 @@
   深度机制**，现行形状是 `context.keepRatio`（默认 `0.5`）——保留的原始轮最多占 `keepRatio × B`，
   `keepRounds` 退为「宿主显式给了才生效」的 legacy 旋钮。正文按记录原则**保持原样**，不改写历史；
   机制细节以 `docs/host-consumer-contract.md` 与 `src/compact/helpers.js` 为准。
+- **状态更新（2026-12-20，不重写正文）**：§1.4 的 `description` 列口径已漂移。本文写的是
+  「`description` = 模型写的**三节**（行动 / 遗留 / 关键词），约 400 token」；#897 起的实现是
+  `description` 列 = 模型写的**描述行**（`foldedFacts.summary`，没有就退回 `increment.text`，见
+  `src/store/fold-record.js` 的 `toFoldRecord`），三节正文只在累计的 `foldedFacts.text` 里；
+  「遗留」小节首行另开 `legacy` 键（#1159），行表的 `遗留：…` 行优先读它（没有才回退从
+  `description` 抽）。摘录的解析见 `src/compact/fold-llm.js` 的 `parseSummarizerMeta`。正文按记录
+  原则保持原样；口径以 `src/store/fold-record.js` 与 `docs/host-consumer-contract.md` 为准。
 - 关联：ADR-018（notes）、#566（累计体 vs 增量）、#567（折叠身份）、#601（折叠记录）、
   #738（喂出去的那串字节）、#769 / #827（恢复行）、#897 / #898（折叠必须由 LLM 完成）、#971（落地单）
 
