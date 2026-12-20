@@ -1,5 +1,5 @@
 // @ts-check
-// issue #1195（里程碑 2）：折叠上下文预算的**窗口派生单点**——白板 0.4%（夹在 300–4000）与
+// issue #1195（里程碑 2）：折叠上下文预算的**窗口派生单点**——白板 0.5%（夹在 300–4000）与
 // 摘要器输出上限（= max(1400, 白板上限 + 700)）都在这里算，三处使用点同源：
 //   · `src/run-state.js`（`createDeterministicRunState` / `applyBoardUpdate` 的白板长度闸）；
 //   · `src/compact/fold-llm.js`（`decideBoard` 的拒收闸 / 提示词里的 `≤N token` / 摘要输出默认上限）；
@@ -21,8 +21,9 @@ export const DEFAULT_BOARD_BUDGET_TOKENS = 1500;
 /**
  * 白板预算占窗口的比例（issue #1195：与历史层的 4% 同族，白板更小——它是常驻的「现状」块）。
  * issue #1200：0.3% → 0.4%——真机 heavy4/heavy5 复验，786 上限（256k）两次拒收真实白板 885 / 794 token。
+ * issue #1202：0.4% → 0.5%——真机 heavy7 复验，1,048 上限（256k）拒收了 1,049 token 的白板（差 1 token）。
  */
-export const BOARD_BUDGET_RATIO = 0.004;
+export const BOARD_BUDGET_RATIO = 0.005;
 /** 白板预算下界（小窗口也不许把白板压到写不下一条约束）。 */
 export const BOARD_BUDGET_MIN_TOKENS = 300;
 /** 白板预算上界（大窗口也不许把白板堆成一本账）。 */
@@ -60,8 +61,8 @@ export function normalizeBoardBudget(value, fallback = DEFAULT_BOARD_BUDGET_TOKE
 }
 
 /**
- * 白板预算 = `clamp(floor(窗口 × 0.4%), 300, 4000)`。
- * 256k → 1048、128k → 524、512k → 2097、1M → 4000（被上界夹住）。
+ * 白板预算 = `clamp(floor(窗口 × 0.5%), 300, 4000)`。
+ * 256k → 1310、128k → 655、512k → 2621、1M → 4000（被上界夹住）。
  * 窗口非正 / 非法 ⇒ 退回 {@link DEFAULT_BOARD_BUDGET_TOKENS}（旧默认常量）。
  *
  * @param {number | undefined} contextWindowTokens
@@ -94,8 +95,8 @@ export function summaryMaxTokensForBoardBudget(boardBudgetTokens, floor) {
 }
 
 /**
- * 摘要器输出上限（按窗口）：`max(floor, clamp(floor(窗口 × 0.4%), 300, 4000) + 700)`。
- * 256k → 1748、128k → 1400（被 floor 兜住）、512k → 2797、1M → 4700。
+ * 摘要器输出上限（按窗口）：`max(floor, clamp(floor(窗口 × 0.5%), 300, 4000) + 700)`。
+ * 256k → 2010、128k → 1400（被 floor 兜住）、512k → 3321、1M → 4700。
  * 窗口非正 / 非法 ⇒ 退回 `floor`（旧默认 1400，**不放大**）。
  *
  * @param {number | undefined} contextWindowTokens
