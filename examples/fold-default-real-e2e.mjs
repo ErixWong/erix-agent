@@ -29,8 +29,8 @@
 // 结论：那是**在断言模型行为**（「10 段都做完」「按序推进」），而这道题正好踩在「模型会忘事」的
 // 边界上——门禁不该建在一个不稳定现象上。改成「历史由测试预置、真模型只跑最后一轮」之后：
 // **折叠必然发生**（历史是我们造的）、**run 只花一次主请求 + 一次摘要请求**（~1 分钟）、
-// **模型行为方差与判据无关**（判据全落在引擎不变量上：块在不在、语义分节在不在、摘要器被调了几次、
-// 机械锚点保没保住被折轮次的 TOK 标记、失败路是不是终局错误）。
+// **模型行为方差与判据无关**（判据全落在引擎不变量上：块在不在、详细日志行在不在、
+// 摘要器被调了几次、失败路是不是终局错误）。
 //
 // 预置历史走的是**文档化的输入通道** `config.input.messages`（= 顶层 `initialMessages`，
 // `src/loop/config-namespace.js#CONFIG_LEAF_ALIASES` 里唯一那条别名）：它正是「这次要发什么」，
@@ -51,14 +51,19 @@
 // ---------------------------------------------------------------------------
 // 断言各自防什么（issue #619 判据表逐条落地；**测模型的那些已按裁决删掉**）
 //
-//   ① 折叠块出现，且含 `## 行动` 或 `## 关键词` —— 语义层真的在（#611 第六节没丢）。
+//   ① 折叠块出现，且是**语义层**（`DETAILED_LINE_RE`：带正文的详细日志行 `第 a–b 轮 · <title>：<desc>`
+//      或 `第 a–b 轮：<desc>`，见 `src/compact/history-render.js#detailedLine`）—— 语义层真的在。
+//      ⚠ issue #1174 把折叠块换成了历史层渲染（`【历史层·v1】`），旧裸摘要的 `## 行动` / `## 关键词`
+//      Markdown 分节已不在块里，所以改钉详细日志行（`标题：`/`描述：` 只可能来自摘要器，#1177）。
+//      同条还钉两件硬事实：块里**不含**机械摘要字样（`MECHANICAL_SUMMARY_MARK`，反向证语义层在），
+//      且 `compactionStats` 里真有一条 `strategyName === "fold-llm"` 并带 `foldSummary`（摘要器真被调）。
 //   ② **摘要器请求数 ≥ 1**（包装 provider 计数，按 `SUMMARIZER_PROMPT_GUIDE` 首行认）—— 防
 //      「跑成了统计摘要」蒙过关：统计摘要也产块、块里也有锚点节，只看块形状分不出语义与机械。
 //      （#661 起失败不再降级，所以这一条的反向证只有第 ④ 条：显式统计策略那臂计数必须是 0。）
 //   ③ 折叠块里 **被折轮次的 TOK 标记逐字保留** —— 机械保真层没被语义层挤掉，这是「语义 + 机械
 //      两者都做」的回归守卫。**不要求**没被折的轮次（它们还在上下文里，不该出现在块里）。
-//   ④ 显式 `strategy: "fold-statistical"` 的第二跑 ⇒ **摘要器 0 次**、块里是统计摘要标记 ——
-//      反向证，证明第 ② 条测的是真的（不是「计数永远 ≥1」）。
+//   ④ 显式统计策略（`createFoldStatisticalStrategy()` 对象形态）的第二跑 ⇒ **摘要器 0 次**、
+//      块里**有**机械摘要字样（`MECHANICAL_SUMMARY_MARK`）—— 反向证，证明第 ①② 条测的是真的。
 //   ⑤ 失败路：摘要器超时配成 1ms（`folding.context.summarizerTimeoutMs`，`createProviderSummarizer`
 //      的旋钮）⇒ **终局 `summarizer_failed`**（`details.kind === "timeout"`）、run 以 `failed` 收尾、
 //      且块里**没有**降级标记 —— 失败路用自己的旋钮构造，不等模型抽风。issue #661 改前这一格断的是
@@ -89,7 +94,7 @@ import { SUMMARIZER_PROMPT_GUIDE } from "../src/compact/fold-llm.js";
 import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 import { estimateMessageTokens } from "../src/tokens.js";
-import { assertGateNotRetired, formatSkip, printableEndpoint, resolveRealUpstream } from "./e2e-real-gate.mjs";
+import { assertGateNotRetired, formatSkip, GAP_CODES, printableEndpoint, resolveRealUpstream } from "./e2e-real-gate.mjs";
 
 /**
  * 摘要器提示词指南的**首行**：包装 provider 靠它把「摘要器那一发」与「主循环那一发」分开。
@@ -135,8 +140,9 @@ const BUDGET_TOKENS = 5_000;
 /** 真模型只需要跑 1 轮（降级路也一样）；8 是「模型非要调两次工具」的余量，不是让它跑长跑。 */
 const MAX_ROUNDS = 8;
 
-// 长任务默认会开 judge（>=16 轮）；本文件只要折叠，把反思整条关掉（显式 config 与 env 各写一遍）。
-process.env.ERIX_NO_REFLECTION = "1";
+// 长任务默认会开 judge（>=16 轮）；本文件只要折叠，把反思整条关掉：**只**走显式
+// `config.run.reflection: false`（评审 nit 1：不再写 `process.env.ERIX_NO_REFLECTION`，那是往
+// 共享的测试进程里塞状态，跑完不还原就污染同进程的其它用例）。
 
 // ---------------------------------------------------------------------------
 // 预置历史（内容每段不同 ⇒ 锚点/摘要都不可能靠模板猜出来）
@@ -198,6 +204,17 @@ const TOOLS = [{
 }];
 
 /**
+ * 历史 assistant 消息里的思考块（**短**：判据 ④ 的构造只要超 1.15× 预算，别把 token 撑破）。
+ *
+ * 为什么必须有：真模型的 thinking 模式（如 `deepseek-flash`）要求历史 assistant 消息回传
+ * `reasoning_content`（canonical 形态就是 content 里的 `{ type: "reasoning", text }` 块，见
+ * `src/messages/canonical.js` 的序列化）。夹具里历史 assistant 不带这一块，真机直接
+ * `invalid_request: The reasoning_content in the thinking mode must be passed back to the API.`
+ * —— 与折叠改动无关（基线一样红），纯夹具缺口。
+ */
+const HISTORY_REASONING = "（历史轮次的思考记录）先取原文再翻译。";
+
+/**
  * 造一份「已经跑到第 SEGMENTS 段」的历史：每段 = 工具轮（assistant `tool_use` + user `tool_result`）
  * + 译文轮（assistant 正文）。轮数因此是 `2 × SEGMENTS`，**远多于** `keepRounds` 默认 6 ⇒ 开圈必折。
  *
@@ -210,6 +227,7 @@ function buildHistory(markers) {
     messages.push({
       role: "assistant",
       content: [
+        { type: "reasoning", text: HISTORY_REASONING },
         { type: "text", text: `取第 ${index} 段。` },
         { type: "tool_use", id: `hist-${index}`, name: "getParagraph", input: { index: String(index) } },
       ],
@@ -221,6 +239,9 @@ function buildHistory(markers) {
     messages.push({
       role: "assistant",
       content: [{
+        type: "reasoning",
+        text: HISTORY_REASONING,
+      }, {
         type: "text",
         text: `${index}|Paragraph ${index} is about ${THEMES[(index - 1) % THEMES.length][0]}. ${markers.get(index)}`,
       }],
@@ -238,12 +259,15 @@ const blocksOf = (message) => (Array.isArray(message?.content) ? message.content
 /**
  * 从「真发出去的那一发请求」里取出历史层块正文。
  *
- * 观测面为什么是**请求体**、不是 `onAfterFold` 的快照
- *（issue #1012/#1027 之后的真实形状，本工单实测）：
- *   · `prependSummary` 早就不在了（#1027）——摘要**不再**被塞进第一条真实 user 消息的 `content[0]`，
- *     于是旧版 `foldBlockOf(afterFold.messages)` 永远取不到块（它只看 `content[0]`，那还是原始提示词）；
- *   · 历史层块改由 orchestrator 在折叠**之后**插成一条 `role=user` 的消息（`【历史层·v1】` 前缀），
- *     而 `onAfterFold` 拿到的 `messages` 是插入**之前**的那份快照 ⇒ 那里本来就没有块。
+ * 观测面为什么是**请求体**、不是 `onAfterFold` 的快照（issue #1012/#1027/#1174 之后的真实形状）：
+ *   · 旧形态 `prependSummary` 早就不在了（#1027）——摘要**不再**被塞进第一条真实 user 消息的
+ *     `content[0]`，于是旧版 `foldBlockOf(afterFold.messages)` 永远取不到块（它只看 `content[0]`，
+ *     那还是原始提示词）；
+ *   · 历史层块（`【历史层·v1】`，见 `src/compact/history-block.js#HISTORY_BLOCK_PREFIX`）由
+ *     orchestrator 在折叠**之后**渲染并插成一条 `role=user` 的消息，而 `onAfterFold` 拿到的
+ *     `messages` 是插入**之前**的那份快照 ⇒ 那里本来就没有块；
+ *   · run-state 块会被插在它**前面**的同一个 `content[]` 里（`src/run-state.js#upsertRunStateInMessages`）
+ *     ⇒ **按前缀认块，不认下标**（扫全量消息的正文块）。
  * 模型真正收到的那一块只在请求体里，所以这里从 `request.messages` 里找前缀块（并剥掉前缀，
  * 返回的就是行表正文）。
  *
@@ -300,7 +324,7 @@ async function runArm({ runId, gate, strategy, summarizerTimeoutMs }) {
     maxOutputTokens: gate.slot.maxOutputTokens,
   });
   const counts = { summarizer: 0, main: 0 };
-  /** 主循环请求里真正发出去的历史层块（最后一次为准；没折叠 ⇒ 空）。 */
+  /** 主循环请求里真正发出去的历史层块（从请求视图按前缀认，最后一次为准；没折叠 ⇒ 空）。 */
   const historyBlocks = [];
   const provider = {
     ...inner,
@@ -317,7 +341,6 @@ async function runArm({ runId, gate, strategy, summarizerTimeoutMs }) {
 
   /** 折叠后快照（块原文 + 被折区间）。 */
   const afterFold = [];
-  const beforeFold = [];
 
   const executeTool = async ({ name, input }) => {
     if (name !== "getParagraph") return `unknown tool: ${name}`;
@@ -356,7 +379,6 @@ async function runArm({ runId, gate, strategy, summarizerTimeoutMs }) {
       capabilities: {
         ...(typeof strategy === "object" ? { ports: { strategy } } : {}),
         hooks: {
-          onBeforeFold: ({ messages }) => { beforeFold.push(messages); },
           onAfterFold: ({ messages, foldedRoundRange }) => { afterFold.push({ messages, foldedRoundRange }); },
         },
       },
@@ -400,7 +422,6 @@ async function runArm({ runId, gate, strategy, summarizerTimeoutMs }) {
     block: historyBlocks.length === 0 ? undefined : historyBlocks.at(-1),
     foldedRoundRange: afterFold.length === 0 ? undefined : afterFold.at(-1).foldedRoundRange,
     folds: afterFold.length,
-    beforeFoldRounds: beforeFold.length,
   };
 }
 
@@ -421,14 +442,22 @@ function reportArm(label, arm, strategyName) {
   console.log(`[619] ${label} 模型终稿=${JSON.stringify(String(result?.finalText ?? "").slice(0, 200))}`);
 }
 
-/** 真模型端点闸门：关着 ⇒ `t.skip` 分类原因（与其余真机脚本同形，`npm test` 必须离线可重复）。 */
+/** 真模型端点闸门：关着 ⇒ `t.skip` 分类原因（与其余真机脚本同形，`npm test` 必须离线可重复）。
+ *
+ * 评审 nit 4：skip 的**只有**「闸门默认关闭」（`GAP_CODES.GATE_MISSING`）；其余 `!gate.ok`
+ * （配置缺失 / 不可解析 / 端点不可达 / 凭据空…）是「闸门开着但机器坏了」⇒ **判红**。
+ */
 async function gateOrSkip(t) {
   const gate = await resolveRealUpstream({ probeTimeoutMs: 8_000 });
   if (!gate.ok) {
     // 旧名 `ERIX_E2E_REAL` 已退役 ⇒ 必须红，不许落到下面那条无条件 skip（#817）。
     assertGateNotRetired(gate);
-    t.skip(`真模型端点不可用/闸门关：${formatSkip(gate)}`);
-    return undefined;
+    if (gate.code === GAP_CODES.GATE_MISSING) {
+      t.skip(`真模型端点门禁默认关闭：${formatSkip(gate)}（跑法：ERIX_E2E_MODEL=1 node --test examples/fold-default-real-e2e.mjs）`);
+      return undefined;
+    }
+    // 闸门开着但配置/端点不可用：「没跑成」不是「通过」。
+    assert.fail(`闸门开着（ERIX_E2E_MODEL=1）但真模型端点不可用 ⇒ 本用例没跑成，不许报绿：${formatSkip(gate)}`);
   }
   console.log(`[619] 闸门开：model=${gate.model} endpoint=${printableEndpoint(gate.endpoint)}`
     + `｜折叠策略=引擎内置 fold-llm（不写策略即此）`);
@@ -477,6 +506,21 @@ test("断言集自身的不变量：摘要器分类 / 折叠块定位 / 机械�
     "只有前缀没有正文时不许当成摘要块",
   );
   assert.equal(historyBlockOfRequest(undefined), undefined, "请求缺字段不许抛");
+  // ②-b issue #1027/#1174：run-state 块可能插在历史层块**前面**的同一个 content[] 里
+  //     ⇒ 必须按前缀认块（不认下标）。
+  assert.equal(
+    historyBlockOfRequest({
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "[run state deterministic v1]\n…\n[/run state]" },
+          { type: "text", text: `${HISTORY_BLOCK_PREFIX}\n第 1–7 轮 · 标题：描述` },
+        ],
+      }],
+    }),
+    "第 1–7 轮 · 标题：描述",
+    "run-state 块在历史块前面时也必须按前缀认出历史块（不认下标）",
+  );
 
   // ③ **已退役（issue #261127-19）**：这一条原来钉的是「机械锚点节逐字保住被折轮次的 TOK 标记」。
   //    锚点索引整套删掉之后，那个机制不存在了 —— 被折轮次的逐字取回改由 `recall_read` 负责
@@ -518,7 +562,7 @@ test("断言集自身的不变量：摘要器分类 / 折叠块定位 / 机械�
 // 判据 ①②③：默认臂（不写策略 ⇒ 引擎内置 fold-llm，注入默认 summarizer）
 // ---------------------------------------------------------------------------
 
-test("真模型端点 e2e（默认策略臂）：默认 fold-llm ⇒ 块在 + 语义分节 + 摘要器请求 ≥1 + 被折轮次标记逐字保留", {
+test("真模型端点 e2e（默认策略臂）：默认 fold-llm ⇒ 块在（详细日志行、非机械摘要）+ compactionStats 有 foldSummary + 摘要器请求 ≥1", {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const gate = await gateOrSkip(t);
@@ -530,11 +574,11 @@ test("真模型端点 e2e（默认策略臂）：默认 fold-llm ⇒ 块在 + �
   reportArm("默认臂", arm, "引擎内置 fold-llm（缺省）");
 
   // 判据 ① 折叠块出现，且是**模型写的语义摘要**（而不是机械统计摘要）：
-  //    行表自 #1027 起一行一行嘛，旧版的 `## 行动/遗留/关键词` 分节标题不再出现在消息流里。
-  //    ①-a **带正文的详细日志行在场**（语义描述层）：行形态两种（`src/compact/history-render.js` 的
-  //      `detailedLine`）：`第 a–b 轮 · <title>：<desc>`（有 title）与 `第 a–b 轮：<desc>`（无 title，
-  //      **「轮」后无空格**）。正则要求 `：` 之后紧跟非空白字符 ⇒ 标题行（`第 a–b 轮 · <title>`）与
-  //      分组/塌缩行（`第 a–b 轮 · 共 n 折`）都不满足它（它们根本没有 `：`），所以这条不是恒真。
+  //    行表自 #1027 起不写 `## 行动/遗留/关键词` 分节了，旧版分节标题不再出现在消息流里。
+  //    ①-a **带正文的详细日志行在场**（语义描述层，`DETAILED_LINE_RE`）：行形态两种
+  //      （`src/compact/history-render.js` 的 `detailedLine`）：`第 a–b 轮 · <title>：<desc>`（有 title）
+  //      与 `第 a–b 轮：<desc>`（无 title，**「轮」后无空格**）。正则要求 `：` 之后紧跟非空白字符
+  //      ⇒ 标题行（`第 a–b 轮 · <title>`）与分组/塌缩行（`第 a–b 轮 · 共 n 折`）都不满足它，不是恒真。
   //    ①-b **语义层真的被跑过**：`compactionStats` 里必须真有一条 `strategyName === "fold-llm"` 且带
   //      `foldSummary`（摘要器那一发的结果状态；`fold-statistical` 那臂根本不调摘要器、没有 `foldSummary`）。
   //      只钉行表会被标题/分组行蒙过去，这一条钉的是「模型摘要器真被调且回了」，比块形状硬。
@@ -566,7 +610,7 @@ test("真模型端点 e2e（默认策略臂）：默认 fold-llm ⇒ 块在 + �
   const realTranscript = join(process.env.HOME ?? homedir(), ".erix", "transcripts", "fold-default-real-619.jsonl");
   assert.equal(existsSync(realTranscript), false, `真实 ~/.erix/transcripts 下出现了本次 run 的账本：${realTranscript}`);
 
-  console.log(`[619] PASS ① 语义分节在场 ② 摘要器请求=${arm.counts.summarizer}`
+  console.log(`[619] PASS ① 详细日志行在场（非机械摘要）+ fold-llm 记 foldSummary ② 摘要器请求=${arm.counts.summarizer}`
     + ` ③ 已退役（锚点索引随 #261127-19 删除）`
     + `｜被折区间=${JSON.stringify(arm.foldedRoundRange)}`);
 });
@@ -598,7 +642,7 @@ test("真模型端点 e2e（统计臂反向证）：显式 fold-statistical ⇒ 
   assert.equal(arm.block.includes(MECHANICAL_SUMMARY_MARK), true,
     `统计臂的块里没有统计摘要字样（${MECHANICAL_SUMMARY_MARK}）——统计策略没产块？块原文：${arm.block.slice(0, 400)}`);
   // `FOLD_SUMMARY_MARKER`（`【上下文折叠·v1·erix-9f6e2c】`）是统计摘要的**文本首行前缀**，#1027 改行表后
-  // 它被盖在 `description` 里、不再是块首（块首固定是 `【历史层·v1】`），所以上面钉的是渲染后的统计字样。
+  // 它被盖在 `description` 里、不再是块首（块首固定是 `【历史层·v1】`），所以上面钉的是渲染后的机械摘要字样。
   assert.equal(arm.counts.summarizer, 0,
     `显式 fold-statistical 竟然调了摘要器 ${arm.counts.summarizer} 次 ⇒ 判据 ② 的计数口径不可信`);
   // copilot 验收 nit：原来这条只过滤「不是 fold-statistical 的」，空数组也能过 ⇒ 不能正面证明
@@ -613,7 +657,7 @@ test("真模型端点 e2e（统计臂反向证）：显式 fold-statistical ⇒ 
     `统计臂里混进了别的策略：${JSON.stringify(arm.stats)}`,
   );
 
-  console.log(`[619] PASS ④ 统计臂：统计块在（标记在场）+ 摘要器 0 次 + 折叠 ${arm.folds} 次全走 fold-statistical`);
+  console.log(`[619] PASS ④ 统计臂：统计块在（机械摘要字样在场）+ 摘要器 0 次 + 折叠 ${arm.folds} 次全走 fold-statistical`);
 });
 
 // ---------------------------------------------------------------------------
