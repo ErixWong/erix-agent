@@ -970,11 +970,17 @@ function summarizerFailure(error, facts = {}) {
 const SUMMARIZER_TITLE_MAX_CHARS = 60;
 /** issue #897：description 配额从 200 字符改为 500 token（向量化单元）；title 保持 60 字符不变。 */
 export const SUMMARIZER_DESCRIPTION_MAX_TOKENS = 500;
-const SUMMARIZER_TITLE_LINE = /^标题：(.*)$/m;
-const SUMMARIZER_DESC_LINE = /^描述：(.*)$/m;
+// issue #1177：元信息行兼容半角冒号与粗体前缀（`**标题**：` / `**描述**：`），
+// 且 `描述：` 按段落解析（从该行起扫到下一个顶层锚点），不再只抓一行。
+const SUMMARIZER_META_FIELD_LINE = /^\*{0,2}(标题|描述)\*{0,2}[：:]\*{0,2}(.*)$/;
+// issue #1177 评审返修：描述续行的**终止锚点**——行首 `## `、`白板：`/`白板:`、`标题：`/`描述：`
+//（半角冒号 / 粗体前缀变体一并认）；空行由单独判空处理。
+const SUMMARIZER_META_ANCHOR_LINE = /^(?:## |\*{0,2}(?:标题|描述|白板)\*{0,2}[：:])/;
+// 元信息扫描的停止锚点：只有 `## ` 与白板（`标题：`/`描述：` 本身是要找的字段行，不能停）。
+const SUMMARIZER_META_SCAN_STOP_LINE = /^(?:## |\*{0,2}白板\*{0,2}[：:])/;
 /** 白板是一整块文本（`runs.board`），上限与摘要预算同一把尺子（`estimateTokens`）；超了拒收（§3.7）。 */
 export const SUMMARIZER_BOARD_MAX_TOKENS = 1500;
-const SUMMARIZER_BOARD_LINE = /^白板：(.*)$/m;
+const SUMMARIZER_BOARD_LINE = /^\*{0,2}白板\*{0,2}[：:]\*{0,2}(.*)$/m;
 
 /** @param {string} value @param {number} maxChars @returns {string} */
 function clampMetaChars(value, maxChars) {
@@ -1048,21 +1054,86 @@ export function decideBoard({ board, boardMissing, previousBoard }) {
  *   descriptionTruncated?: true }}
  */
 export function parseSummarizerMeta(summary) {
-  // 白板是**整份输出的最后一段**（261128 第二版，copilot 复审 P2）：旧版把白板夹在 `描述：`
-  // 与正文之间，而正文起点是「第一个 `## 行动`/`## 遗留`/…」——白板内部若出现这些标题（模型
-  // 完全可能这么写），白板会被从中间切断，剩下的半块还会漏进摘要正文。移到末尾之后，正文与
-  // 白板的分界就是**白板行本身**：白板 = 从 `白板：` 到结尾，正文 = 从第一个 `##` 到白板行之前。
-  const boardStart = SUMMARIZER_BOARD_LINE.exec(summary);
-  const bodyRegionEnd = boardStart ? boardStart.index : summary.length;
-  const headingMatch = /^## .*(?:\r?\n|$)/m.exec(summary.slice(0, bodyRegionEnd));
-  const bodyStart = headingMatch ? headingMatch.index : bodyRegionEnd;
-  const metaRegion = summary.slice(0, bodyStart);
+  // 白板是**整份输出的最后一段**（261128 第二版，copilot 复审 P2），正文与白板的边界是白板行
+  // 本身；但白板锚点（issue #1177 评审返修）只在**描述区之后**才找——先按行扫描元信息，
+  // 描述续行有自己的终止规则（空行 / `## ` / `白板：` / `标题：` / `描述：`），不能让描述
+  // 段落里行首的 `白板:` 提前把描述切断，也不能让描述吞掉其后的 preamble 正文。
+  const rawLines = summary.split("\n");
+  const bareLines = rawLines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  /** @type {number[]} */ const lineOffsets = [];
+  let runningOffset = 0;
+  for (const line of rawLines) {
+    lineOffsets.push(runningOffset);
+    runningOffset += line.length + 1;
+  }
 
-  const titleMatch = SUMMARIZER_TITLE_LINE.exec(metaRegion);
-  const descMatch = SUMMARIZER_DESC_LINE.exec(metaRegion);
+  // 第一步：定位标题/描述两行。扫描止于第一个顶层锚点（`## ` 或白板行）——标题/描述只在
+  // 它们之前有意义，白板内部与正文里的同名字样不算元信息。
+  /** @type {number} */ let titleIdx = -1;
+  /** @type {number} */ let descIdx = -1;
+  /** @type {string} */ let titleRaw = "";
+  /** @type {string} */ let descFirstLineRaw = "";
+  let metaScanEnd = bareLines.length;
+  for (let i = 0; i < bareLines.length; i += 1) {
+    const bare = bareLines[i];
+    if (SUMMARIZER_META_SCAN_STOP_LINE.test(bare)) {
+      metaScanEnd = i;
+      break;
+    }
+    const field = SUMMARIZER_META_FIELD_LINE.exec(bare);
+    if (!field) continue;
+    if (field[1] === "标题" && titleIdx === -1) {
+      titleIdx = i;
+      titleRaw = field[2];
+    } else if (field[1] === "描述" && descIdx === -1) {
+      descIdx = i;
+      descFirstLineRaw = field[2];
+    }
+  }
 
-  const rawTitle = titleMatch ? normalizeMetaValue(titleMatch[1]) : undefined;
-  const rawDesc = descMatch ? normalizeMetaValue(descMatch[1]) : undefined;
+  // 第二步：描述续行终止规则（issue #1177 评审返修）：只吃紧跟在 `描述：` 行后、连续非空
+  // 且不是锚点的行；遇到空行 / `## ` / `白板：` / `标题：` / `描述：` 即止。未被消费的
+  // preamble 文本保持旧行为——留在 body，不剥掉。
+  let descEndIdx = descIdx === -1 ? -1 : metaScanEnd;
+  if (descIdx !== -1) {
+    for (let i = descIdx + 1; i < metaScanEnd; i += 1) {
+      const bare = bareLines[i];
+      if (bare.trim() === "" || SUMMARIZER_META_ANCHOR_LINE.test(bare)) {
+        descEndIdx = i;
+        break;
+      }
+    }
+  }
+  const descRawText = descIdx === -1
+    ? ""
+    : [descFirstLineRaw, ...rawLines.slice(descIdx + 1, descEndIdx)].join("\n");
+
+  const rawTitle = titleIdx === -1 ? undefined : normalizeMetaValue(titleRaw);
+  const rawDesc = descIdx === -1 ? undefined : normalizeMetaValue(descRawText);
+
+  // 第三步：白板锚点从描述区终止处之后开始找（无描述时从头找）。
+  const boardSearchStart = descIdx === -1 ? 0 : descEndIdx;
+  let boardLineIdx = -1;
+  for (let i = boardSearchStart; i < bareLines.length; i += 1) {
+    if (SUMMARIZER_BOARD_LINE.test(bareLines[i])) {
+      boardLineIdx = i;
+      break;
+    }
+  }
+  const boardStart = boardLineIdx === -1 ? null : SUMMARIZER_BOARD_LINE.exec(bareLines[boardLineIdx]);
+  const boardValueStart = boardStart
+    ? lineOffsets[boardLineIdx] + (boardStart[0].length - boardStart[1].length)
+    : summary.length;
+  const bodyRegionEnd = boardLineIdx === -1 ? summary.length : lineOffsets[boardLineIdx];
+  let headingIdx = -1;
+  for (let i = 0; i < (boardLineIdx === -1 ? bareLines.length : boardLineIdx); i += 1) {
+    if (/^## /.test(bareLines[i])) {
+      headingIdx = i;
+      break;
+    }
+  }
+  const bodyStart = headingIdx === -1 ? bodyRegionEnd : lineOffsets[headingIdx];
+  const metaLines = summary.slice(0, bodyStart).split("\n");
 
   // 白板：从 `白板：` 前缀之后一直取到**结尾**（它是最后一段），逐字保留（只裁两端空白）。
   // 显式清空标记「（空）」⇒ value:""（允许覆盖非空旧板）；空/占位「无」⇒ 没拿到。
@@ -1071,7 +1142,7 @@ export function parseSummarizerMeta(summary) {
   if (!boardStart) {
     boardResult = { missing: "no-line" };
   } else {
-    const afterPrefix = summary.slice(boardStart.index + "白板：".length).trim();
+    const afterPrefix = summary.slice(boardValueStart).trim();
     if (afterPrefix === "" || afterPrefix === "无") {
       boardResult = { missing: "empty-or-placeholder" };
     } else if (afterPrefix === "（空）") {
@@ -1081,11 +1152,14 @@ export function parseSummarizerMeta(summary) {
     }
   }
 
-  // body：元信息区（剥掉两行前缀，通常为空）+ 正文小节，**止于白板行之前**。
-  // 白板在末尾 ⇒ 它不会被拼进正文（判据 7），白板内部写什么都切不到正文。
-  const preamble = metaRegion
-    .replace(/^标题：.*\r?\n?/m, "")
-    .replace(/^描述：.*\r?\n?/m, "");
+  // body：元信息区（剥掉已消费的标题/描述行，含多行描述段落）+ 其余 preamble + 正文小节，
+  // **止于白板行之前**。白板在末尾 ⇒ 它不会被拼进正文（判据 7）。
+  const consumed = new Set();
+  if (titleIdx !== -1) consumed.add(titleIdx);
+  if (descIdx !== -1) {
+    for (let i = descIdx; i < descEndIdx; i += 1) consumed.add(i);
+  }
+  const preamble = metaLines.filter((_, i) => !consumed.has(i)).join("\n");
   const body = `${preamble}${summary.slice(bodyStart, bodyRegionEnd)}`;
 
   // description 按 token 夹断（issue #897：向量化单元），超了写 descriptionTruncated 标记。
@@ -1100,10 +1174,10 @@ export function parseSummarizerMeta(summary) {
     body,
     ...(rawTitle !== undefined
       ? { title: clampMetaChars(rawTitle, SUMMARIZER_TITLE_MAX_CHARS) }
-      : { titleMissing: titleMatch ? "empty-or-placeholder" : "no-line" }),
+      : { titleMissing: titleIdx !== -1 ? "empty-or-placeholder" : "no-line" }),
     ...(rawDesc !== undefined
       ? { description: descResult.text }
-      : { descriptionMissing: descMatch ? "empty-or-placeholder" : "no-line" }),
+      : { descriptionMissing: descIdx !== -1 ? "empty-or-placeholder" : "no-line" }),
     ...(descTruncated ? { descriptionTruncated: true } : {}),
     ...("value" in boardResult
       ? { board: boardResult.value }
