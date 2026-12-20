@@ -30,6 +30,50 @@ Rule 1 above is kept verbatim; this note only defines the term it left ambiguous
 
 The corresponding scope entry lives in `docs/requirements.md` §2 "Non-goals (never do)".
 
+## Upgrade Guide Exemption List (issue #1068)
+
+Every host-facing version **after** the upgrade-guide institution starts ships a `docs/host-upgrade-guide-<version>.md` (paired or not per the next section). Eight older versions ship none and are **exempt — not to be backfilled**, because they predate the institution and backfilling would only forge a second copy of history that can drift:
+
+| Version | Status |
+| --- | --- |
+| 0.4.0 | exempt — no guide, not backfilled |
+| 0.5.0 | exempt — no guide, not backfilled |
+| 0.5.1 | exempt — no guide, not backfilled |
+| 0.7.0 | exempt — no guide, not backfilled |
+| 0.8.0 | exempt — no guide, not backfilled |
+| 0.9.0 | exempt — no guide, not backfilled |
+| 0.11.0 | exempt — no guide, not backfilled |
+| 0.13.0 | exempt — no guide, not backfilled |
+
+Checked against the tree (`ls docs/host-upgrade-guide-*.md`): the guides present are `0.3.x`, `0.6.0`, `0.12.0` and `0.14.0`…`0.39.0`; the eight versions above are exactly the gap. The list is **closed, not a precedent** — a new version without a guide is a defect, never an exemption.
+
+## Which Documents Must Be Bilingual (issue #1067)
+
+One question decides whether a document owes an EN/CN pair: **is it a live contract a reader acts on today?** Live contracts pair; dated history does not (it is never rewritten, so a translation would only fossilise a second copy of a snapshot).
+
+| Class | Files | Pair required? |
+| --- | --- | --- |
+| **Live contract** | `docs/host-consumer-contract.md` (+`_cn`), `README.md` (+`_cn`), `AGENTS.md` (+`_cn`), `docs/maintenance-policy.md` (+`_cn`), a new version's `docs/host-upgrade-guide-<version>.md` | **Yes** — same PR, EN first (issue #164) |
+| **Historical record** | `docs/decisions/` (old ADRs), `docs/design/`, `docs/delivery/`, `docs/research/` | **No** — exempt |
+
+Notes:
+
+- `docs/delivery/` is named by `AGENTS.md` as a history location; the directory does not exist in the tree today, and this rule covers it by name the moment it does.
+- An old ADR that already has a `_cn` twin (`001`–`013`, `021`) keeps it. The exemption means "no new translation is owed", never "delete the existing twin".
+- Guides older than `0.18.0` (`0.3.x`, `0.6.0`, `0.12.0`, `0.14.0`–`0.17.0`) have no `_cn` twin and owe none — they are a record of what shipped, not a live contract. From `0.18.0` on the guides pair, and a new guide follows that.
+
+## Stability Tiers and the 1.0 Exit Condition (issue #1066)
+
+What a host may lean on, in three tiers. Each row only puts an existing statement from the contract or `AGENTS.md` in one place; it creates no new promise.
+
+| Tier | What it covers | Promise |
+| --- | --- | --- |
+| **Stable** | Public exports (`src/index.js`, the `./tools` barrel, `./contract-tests` — the three entries of `package.json` `exports`); the options / events / storage shapes named in the contract | Semver: a breaking change only in a major (while 0.x: only in a minor, with a host upgrade guide) |
+| **Experimental** | Faces the contract marks Experimental — the marker literals (`[已跳过 …]`, `[另有 N 条未列出 …]`, `[共 N 行…；下一步：…]`, `（无命中）`) under issue #188's three-tier classification | May change in any minor release; branch on the structured result / `metadata`, never on marker text |
+| **Internal** | `bin/` (a validator/debugger, not a contract surface — `AGENTS.md` §1), `src/` modules that are not exported (no deep path is mapped in `package.json` `exports`), test fixtures | No promise; may change or disappear in any release |
+
+**1.0 exit condition.** 1.0 is not a calendar event; it is reached when the three tiers stop moving: (1) the Stable surface has taken no breaking change across the 0.x tail (if it still needs one, the version stays 0.x and ships its upgrade guide); (2) nothing on the public export surface is still marked Experimental — or the contract explicitly keeps a marker Experimental at 1.0 under the same "may change in any minor" line; (3) the quarterly stop-loss below has not fired.
+
 ## Quarterly Review (Stop-Loss Threshold)
 
 If, for 6-12 consecutive months, `app_container` remains the only consumer and no new headless use case is initiated
