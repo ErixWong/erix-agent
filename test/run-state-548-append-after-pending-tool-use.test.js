@@ -285,14 +285,19 @@ for (const stream of [false, true]) {
     // ③ 注入没有被整体关掉：非悬空尾部的请求（首轮）照旧拿到 run-state 块。
     assert.equal(provider.views[0].hasRunState, true,
       `首轮尾部是 user 轮，run-state 注入必须照旧生效，实际 ${JSON.stringify(provider.views[0])}`);
-    // ④ 悬空尾部的续写请求：跳过注入、尾巴仍是那条悬空 assistant（不是被摘掉后补 user）。
+    // ④ 悬空尾部那一格**已经不存在了**（issue #1192）：截断带 `tool_use` 的轮现在整轮作废、
+    // 不进续写循环 ⇒ 一次「尾部是 assistant 且带 `tool_use`」的请求都不该存在（那正是上游 400 的形状）。
+    // #548 的「尾部悬空 ⇒ 跳过追加」防御不动（单元面 U1-U4 照旧钉着），但集成面上已经没有请求会走到它。
     const danglingTailViews = provider.views.filter((view) => view.tailRole === "assistant");
-    assert.ok(danglingTailViews.length >= 2,
-      `前提：续写循环必须真的产生多次「尾部是 assistant」的请求，实际 ${JSON.stringify(provider.views)}`);
-    for (const view of danglingTailViews) {
-      assert.ok(view.tailTypes.includes("tool_use"),
-        `续写请求的尾巴必须仍是那条悬空的 tool_use（跳过追加，不摘尾巴），实际 ${JSON.stringify(view)}`);
-      assert.equal(view.hasRunState, false, `悬空尾部这一格必须真的跳过注入，实际 ${JSON.stringify(view)}`);
-    }
+    assert.deepEqual(
+      danglingTailViews,
+      [],
+      `#1192 之后不该再有任何「尾部是 assistant」的请求（悬空 tool_use 不得出网），实际 ${JSON.stringify(danglingTailViews)}`,
+    );
+    // 作废轮之后的那几发请求尾部是 nudge 的 user 文本（跳过追加的 run-state 注入、而不是 send 悬空尾部）。
+    assert.ok(
+      provider.views.filter((view) => view.tailRole === "user").length >= 2,
+      `前提：作废轮之后必须还有多轮请求（尾部是 user），实际 ${JSON.stringify(provider.views)}`,
+    );
   });
 }

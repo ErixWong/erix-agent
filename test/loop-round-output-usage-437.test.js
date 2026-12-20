@@ -31,6 +31,15 @@ function toolStep(round, outputTokens, inputTokens = outputTokens + 1) {
   };
 }
 
+/** 纯文本截断（#1192 之后进入续写循环的**唯一**形状）：两发都进 roundUsage，累加到同一条。 */
+function truncatedTextStep(outputTokens, inputTokens = outputTokens + 1) {
+  return {
+    content: [{ type: "text", text: `片段${String(outputTokens)}` }],
+    stopReason: "max_tokens",
+    usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+  };
+}
+
 function finalStep(outputTokens, inputTokens = 30) {
   return {
     content: [{ type: "text", text: "done" }],
@@ -110,7 +119,8 @@ test("#437 同一轮续写（max_tokens 两发成功响应）⇒ 只有一条、
     runId: "round-output-437-continuation",
     maxRounds: 5,
     steps: [
-      { ...toolStep(1, 44, 40), stopReason: "max_tokens" },
+      // #1192：`max_tokens` + `tool_use` 不再进续写循环（那一轮整轮作废）⇒ 续写那一发用**纯文本**截断。
+      truncatedTextStep(44, 40),
       toolStep(2, 55, 50),
       finalStep(300, 30),
     ],

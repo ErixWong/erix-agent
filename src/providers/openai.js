@@ -832,5 +832,9 @@ export function createOpenAIProvider({
     ...(thinking_format === undefined ? {} : { thinking_format }),
     ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
     ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+    // issue #1192 评审：`buildPayload` 还会用 `defaults.maxTokens`（`req.maxTokens ?? defaults.maxTokens ??
+    // defaults.maxOutputTokens`），只配它时此前宿主拿不到这一格 ⇒ `effectiveMaxTokens` 推不出真实
+    // 上限。纯加法暴露，不影响既有键。
+    ...(maxTokens === undefined ? {} : { maxTokens }),
   };
 }

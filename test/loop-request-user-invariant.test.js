@@ -267,16 +267,18 @@ test("T6 #292-R1 尾部带 pending tool_use 的合法视图必须原样放行（
   assert.equal(isUserTurnGuardAction(stats.action), false);
 });
 
-test("T7 #292-R1 max_tokens 续写的第二个请求必须还是「1 条 user 轮 + 尾部 pending tool_use」", async () => {
+test("T7 #292-R1 max_tokens 续写的第二个请求必须还是「1 条 user 轮 + 尾部 assistant」", async () => {
   // 场景照 test/loop-v020.test.js 的「allows a truncated tool response to request its continuation」，
   // 但那条只断言请求次数与终稿文本，没看第二个请求的 messages，所以 R1 的形状漂移没被拦住。
+  // ⚠ issue #1192 改了这条夹具：`max_tokens` + `tool_use` 不再进续写循环（那一轮整轮作废）⇒
+  // 续写那一条形状必须是**纯文本**截断。本格钉的仍然是「守卫不许摘尾部、也不许复制一条 user 轮」。
   const requests = [];
   const provider = {
     async chat(request) {
       requests.push(structuredClone(request.messages));
       if (requests.length === 1) {
         return {
-          content: [{ type: "tool_use", id: "call-1", name: "work", input: {} }],
+          content: [{ type: "text", text: "我先写一段" }],
           stopReason: "max_tokens",
         };
       }
@@ -292,7 +294,8 @@ test("T7 #292-R1 max_tokens 续写的第二个请求必须还是「1 条 user �
   });
 
   assert.equal(requests.length, 2);
-  assert.equal(result.finalText, "continued");
+  // #1192 之后这一格是**纯文本**截断续写 ⇒ 两段正文接进同一条 assistant（不再是悬空 tool_use 的续写）。
+  assert.equal(result.finalText, "我先写一段continued");
 
   const second = requests[1];
   assert.equal(
@@ -302,9 +305,9 @@ test("T7 #292-R1 max_tokens 续写的第二个请求必须还是「1 条 user �
   );
   assert.equal(
     second.at(-1)?.role === "assistant"
-      && second.at(-1).content.some((block) => block?.type === "tool_use" && block.id === "call-1"),
+      && second.at(-1).content.some((block) => block?.type === "text" && block.text === "我先写一段"),
     true,
-    "续写请求的尾部必须还是那条 partial 的 assistant tool_use（守卫不许摘尾巴再补一条复制的 user 轮）",
+    "续写请求的尾部必须还是那条半截正文的 assistant（守卫不许摘尾巴再补一条复制的 user 轮）",
   );
   assert.deepEqual(
     second.map((message) => message.role),

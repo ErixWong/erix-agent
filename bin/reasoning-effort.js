@@ -95,6 +95,9 @@ export const PROVIDER_MEMBER_SURFACE = Object.freeze([
   "thinking_format",
   "contextWindowTokens",
   "maxOutputTokens",
+  // issue #1192（评审 nit）：provider 的 `maxTokens` 是 loop 推 `effectiveMaxTokens` 的最后一格回退
+  // （`req.maxTokens ?? defaults.maxTokens ?? defaults.maxOutputTokens` 同一口径）⇒ 被取走的成员，登记。
+  "maxTokens",
 ]);
 
 /** 需要注入请求级覆盖的方法（只有它们带 `req`，其余成员是数据，透传即可）。 */

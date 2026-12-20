@@ -123,6 +123,18 @@ const ZH_CONTROL_TEXT = Object.freeze({
   judgeOpinionNudge(reason, evidence, directionHint) {
     return `【Judge 评审意见】${reason}\n证据：${evidence}${directionHint}\n请根据评审意见继续完成任务。`;
   },
+  /** issue #1192：`max_tokens` 截断且响应里已带 `tool_use` ⇒ 这一轮作废，告诉模型为什么失败 +
+   *  下次怎么做（`maxTokens` 是这一发请求的**实际**上限，由调用点从 run 的解析值传入，不硬编码）。
+   * @param {{names?: string, count?: number, maxTokens?: number}} [options] */
+  maxTokensToolUseDropped({ names = "", count = 0, maxTokens } = {}) {
+    const limit = typeof maxTokens === "number" && Number.isFinite(maxTokens)
+      ? `max_tokens=${maxTokens}`
+      : "max_tokens";
+    return `【本轮作废】上一轮响应被 ${limit} 截断时已经带上了工具调用（${count} 个：${names}）`
+      + "——这些调用**没有执行**，本轮已输出的内容也不保留。"
+      + `单次输出达到 ${limit}（这就是硬上限），所以超长内容写不完。`
+      + `请拆小批次重新调用：每次输出控制在约 ${limit} 的 1/4 以内，先写骨架，再分段 edit/append。`;
+  },
   /** 交付物补齐的 lead 句（原 `src/loop/orchestrator.js` 停机原因分叉，issue #435 / #436）。 */
   deliverableBackfillLead(reason) {
     return reason === "judge_done"
@@ -179,6 +191,16 @@ const EN_CONTROL_TEXT = Object.freeze({
   },
   judgeOpinionNudge(reason, evidence, directionHint) {
     return `[JUDGE OPINION] ${reason}\nEvidence: ${evidence}${directionHint}\nContinue the task following the review opinion.`;
+  },
+  /** issue #1192：见 zh 版同名字段。 @param {{names?: string, count?: number, maxTokens?: number}} [options] */
+  maxTokensToolUseDropped({ names = "", count = 0, maxTokens } = {}) {
+    const limit = typeof maxTokens === "number" && Number.isFinite(maxTokens)
+      ? `max_tokens=${maxTokens}`
+      : "max_tokens";
+    return `[ROUND DISCARDED] The previous response hit ${limit} while it already carried tool call(s) (${count}: ${names}) `
+      + "— none of those calls were executed, and nothing produced this round is kept. "
+      + `A single response is capped at ${limit}, so the long content did not fit. `
+      + `Split the work into smaller batches and call again: keep each response to about 1/4 of ${limit}, write a skeleton first, then edit/append in chunks.`;
   },
   deliverableBackfillLead(reason) {
     return reason === "judge_done"

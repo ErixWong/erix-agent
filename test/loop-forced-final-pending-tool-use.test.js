@@ -18,6 +18,15 @@
 //   2 / 5、尾部 `pendingTrailingToolUses === 0`、`finalText === "收尾"`。它们今天绿着才有意义——
 //   红了就说明收尾注入前又没人问过尾部（结清动作被拿掉/被绕过）。第 4-5 格是两条反证，一字未动：
 //   关掉强制收尾 ⇒ 尾部仍悬空；尾部本来就已结清 ⇒ 收尾照旧注入。
+// ⚠ **issue #1192 之后本文件的截断夹具换了形状**：`stopReason:"max_tokens"` + `tool_use` 不再进续写
+//   循环，而是**整轮作废**（assistant 弹出 + nudge），所以那条形状再也不会有「尾部悬空 `tool_use`」。
+//   本文件的三格因此改成用 #1192 之后**唯一**能走到 `continuation_exhausted` 的两条路：
+//   · ① 连续 3 次作废轮（默认 `continuationLimit`）⇒ `continuation_exhausted`；
+//   · ② 纯文本 `max_tokens` 续写用尽（1 首发 + 3 续写）⇒ `continuation_exhausted`。
+//   两条都不再制造悬空尾部，但它们钉的**不变量**一字未改：`continuation_exhausted` + 默认关 finalGuard
+//   ⇒ 强制收尾那一发真的发、`forcedFinal: true`、终稿真的落到 `result.finalText` 里、请求数钉死。
+//   「尾部悬空 `tool_use` 注入前必先结清」那条路径仍然有发射点（`end_turn` + `tool_use` 那条非标准边界），
+//   行为面由 `test/loop-pending-tool-result.test.js` R5-1 / R5-2 钉着。
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -59,20 +68,18 @@ const assertSettledForcedFinal = (result, expectedRequests, provider) => {
   assert.equal(pendingTrailingToolUses(result.messages).length, 0,
     "收尾注入前尾部已结清：结清之后再没有悬空 tool_use");
   assert.equal(provider.requests.length, expectedRequests,
-    `请求数必须是 ${expectedRequests}（1 次首发${expectedRequests === 5 ? " + 3 次续写" : ""} + 1 次强制收尾）`);
+    `请求数必须是 ${expectedRequests}（#1192 之后：要么 3 轮作废 / 要么 1 首发 + 3 次纯文本续写，再加 1 发强制收尾）`);
 };
 
-// ── 1（默认预算的最小形状）：四个截断响应 —— #229 之后「立刻用尽」只能靠引擎内部默认 3 ──
-// 形状来源：`maxTokenContinuations` 曾经是宿主旋钮（`maxTokenContinuations: 0` ⇒ 首发即判定用尽、
-// provider 只被叫 **1 次**）。**#229 退役了 `config.run.maxTokenContinuations` 这个叶子** ⇒ 「预算为 0」
-// 这个前提消失，最小用尽形状变成 1 首发 + 3 续写 = 4 发截断。本格钉的不变量一字未动：默认关
-// finalGuard 时 `continuation_exhausted` + 悬空尾部仍是「先结清再注入收尾」，终稿落进结果。
-test("#394 R1-1 默认关（不传 finalGuard / finalGuardExtend）：continuation_exhausted + 尾部悬空 tool_use ⇒ 结清后正常收尾（5 次请求）", async () => {
+/** #1192 之后「截断带 `tool_use`」= 作废轮（不进续写循环、整条 assistant 弹出 + nudge）。 */
+const droppedRound = (id) => truncatedToolUse(id);
+
+// ── 1（默认预算的最小形状）：三轮作废 ⇒ `continuation_exhausted` ──
+test("#394 R1-1 默认关（不传 finalGuard / finalGuardExtend）：三轮作废轮 ⇒ continuation_exhausted + 强制收尾（4 发请求）", async () => {
   const provider = createFakeProvider([
-    truncatedToolUse("t1"),
-    truncatedText("续写一"),
-    truncatedText("续写二"),
-    truncatedText("续写三"),
+    droppedRound("t1"),
+    droppedRound("t2"),
+    droppedRound("t3"),
     text("收尾"),
   ]);
   const result = await runDirect({
@@ -81,21 +88,18 @@ test("#394 R1-1 默认关（不传 finalGuard / finalGuardExtend）：continuati
     maxRounds: 3,
     executeTool: async () => "ok",
   });
-  assertSettledForcedFinal(result, 5, provider);
+  // 3 轮（默认 continuationLimit）+ 1 发强制收尾 = 4 发（#1192 之后不再是「1 + 3 续写 + 1」）。
+  assertSettledForcedFinal(result, 4, provider);
 });
 
 // ── 2（真实形状）：截断的响应里同时有正文与半截工具调用 ────────────────────────────────────
-// 真上游最常见的截断形态就是「先说了一句 + 工具参数被截断」（OpenAI `finish_reason:"length"` 带
-// `tool_calls`；Anthropic `stop_reason:"max_tokens"` 带 `tool_use`）。正文的存在不影响结论：
-// `hasFinalDraft()` 要求 `roundStopReason === "end_turn"`，截断轮永远进不去，收尾照样注入。
-test("#394 R1-2 截断轮带正文 + 悬空 tool_use ⇒ 同样结清后收尾（正文不构成终稿，收尾仍会注入）", async () => {
+// 真上游最常见的截断形态就是「先说了一句 + 工具参数被截断」，而 issue #1192 拍的板是**不抢救**：
+// 这一轮整条作废，所以那句话也不留在历史里（整条 assistant 弹出）。本格钉的就是这条新语义。
+test("#394 R1-2 截断轮带正文 + 半截 tool_use ⇒ 整轮作废（半截正文也不留），三轮后强制收尾", async () => {
   const provider = createFakeProvider([
     truncatedToolUse("t1", { text: "我先看一眼目录结构，然后" }),
-    // #229 退役了续写预算叶子 ⇒ 用引擎内部默认 3 凑到用尽（下面三发纯正文续写，
-    // 接进同一条 assistant，尾部仍然只有 t1 一条悬空 tool_use）。
-    truncatedText("续写一"),
-    truncatedText("续写二"),
-    truncatedText("续写三"),
+    truncatedToolUse("t2", { text: "再接一段" }),
+    truncatedToolUse("t3", { text: "还差一点" }),
     text("收尾"),
   ]);
   const result = await runDirect({
@@ -104,26 +108,25 @@ test("#394 R1-2 截断轮带正文 + 悬空 tool_use ⇒ 同样结清后收尾�
     maxRounds: 3,
     executeTool: async () => "ok",
   });
-  assertSettledForcedFinal(result, 5, provider);
-  // 截断轮那句正文还在历史里（它没被吞掉，只是不构成终稿）。
-  assert.ok(
+  assertSettledForcedFinal(result, 4, provider);
+  // 截断轮那句正文**不**留在历史里（#1192：本轮作废、已输出内容不保留）。
+  assert.equal(
     result.messages.some((message) => Array.isArray(message.content)
       && message.content.some((block) => block?.type === "text"
         && block.text === "我先看一眼目录结构，然后")),
-    "截断轮已经吐出来的正文必须留在历史里",
+    false,
+    "#1192：作废轮已输出的正文不保留（整条 assistant 弹出）",
   );
 });
 
-// ── 3（默认续写预算）：`maxTokenContinuations` 用默认 3 ⇒ 续写全截断后同样落在悬空尾部 ─────────
-// 续写是把新块**追加进同一条 assistant**（`appendAssistantContent`），所以三轮续写之后尾部仍是
-// 一条 `assistant[tool_use]`，仍然没有任何 `tool_result`（工具执行分支的门是
-// `response.stopReason === "tool_use"`，截断轮进不去）。
-test("#394 R1-3 默认续写预算（3）全截断 ⇒ 同样结清后收尾（5 次请求：1 + 3 续写 + 1 收尾）", async () => {
+// ── 3（默认续写预算）：**纯文本**截断 ×4 ⇒ 1 首发 + 3 续写 = 4 发，第 4 发用尽 ─────────────
+// 这是 #1192 之后仅剩的「续写预算用尽」形状（纯文本截断的行为一字未改）。用尽 ⇒ 强制收尾那一发。
+test("#394 R1-3 默认续写预算（3）纯文本全截断 ⇒ 用尽后强制收尾（5 次请求：1 + 3 续写 + 1 收尾）", async () => {
   const provider = createFakeProvider([
-    truncatedToolUse("t1"),
-    truncatedToolUse("t2"),
-    truncatedToolUse("t3"),
-    truncatedToolUse("t4"),
+    truncatedText("截断一"),
+    truncatedText("截断二"),
+    truncatedText("截断三"),
+    truncatedText("截断四"),
     text("收尾"),
   ]);
   const result = await runDirect({
@@ -135,16 +138,13 @@ test("#394 R1-3 默认续写预算（3）全截断 ⇒ 同样结清后收尾（5
   assertSettledForcedFinal(result, 5, provider);
 });
 
-// ── 4（反证 A）：同一个脚本，只把强制收尾关掉 ⇒ 不抛，终局是 continuation_exhausted ─────────────
-// 这条是「谁才是触发器」的判据：悬空尾部**本身**不抛（`runToolLoop` 正常返回），抛的是收尾注入。
-// 它同时钉住 reason 真的是 `continuation_exhausted`（不是 max_rounds_cap / stall）。
-test("#394 R1-4 反证：同形状 + ERIX_NO_FORCED_FINAL=1 ⇒ 不注入 ⇒ 正常返回 continuation_exhausted，尾部仍悬空", async () => {
-  // #229 退役了续写预算叶子 ⇒ 同形状的「立刻用尽」现在只能走默认 3（四个截断响应）。
+// ── 4（反证 A）：同一个脚本，只把强制收尾关掉 ⇒ 不注入，终局仍是 continuation_exhausted ────────
+test("#394 R1-4 反证：同形状 + ERIX_NO_FORCED_FINAL=1 ⇒ 不注入 ⇒ 正常返回 continuation_exhausted，尾部不悬空", async () => {
   const provider = createFakeProvider([
-    truncatedToolUse("t1"),
-    truncatedText("续写一"),
-    truncatedText("续写二"),
-    truncatedText("续写三"),
+    truncatedText("截断一"),
+    truncatedText("截断二"),
+    truncatedText("截断三"),
+    truncatedText("截断四"),
     text("收尾"),
   ]);
   const previous = process.env.ERIX_NO_FORCED_FINAL;
@@ -163,8 +163,8 @@ test("#394 R1-4 反证：同形状 + ERIX_NO_FORCED_FINAL=1 ⇒ 不注入 ⇒ �
   }
   assert.equal(result.termination.reason, "continuation_exhausted");
   assert.equal(result.termination.forcedFinal, undefined, "关掉之后不该有强制收尾");
-  assert.equal(pendingTrailingToolUses(result.messages).length, 1,
-    "尾部确实是悬空 tool_use：与第 1 格唯一的差别就是「有没有注入收尾指令」");
+  assert.equal(pendingTrailingToolUses(result.messages).length, 0,
+    "#1192 之后这条形状造不出悬空尾部（续写只在纯文本截断时进入）；与第 3 格唯一的差别就是「有没有注入收尾指令」");
 });
 
 // ── 5（反证 B）：尾部已结清（`stopReason:"tool_use"` ⇒ 工具真跑过 ⇒ 有 tool_result）⇒ 不抛 ──────

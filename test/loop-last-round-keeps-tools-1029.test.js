@@ -23,6 +23,8 @@
 //   T5 续写那一发：最后一个预算轮被 `max_tokens` 截断后续写，**续写请求本身**也带着工具面
 //      —— 这一格钉的是「只在 `allowPendingToolUse` 续写那一处把工具面撤回去」这个缺口
 //         （那一处如果加回 `omitTools`，T1–T4 全绿，只有本格红）。
+//      ⚠ issue #1192：截断帧改成**纯文本**（带 `tool_use` 的截断帧现在整轮作废、不进续写循环，
+//      那一发根本不会存在）；本格钉的仍是「续写请求也带工具面」，只是尾巴不再是悬空 `tool_use`。
 //   T6 误伤路径：正文**裸写**工具调用标记（子串命中的已知误伤面）⇒ 确实会多花一收尾一发（
 //      已知且接受的代价），但那一发的指令里带「保留已有结论」那句 ⇒ 它重述答案而不是覆盖答案。
 //
@@ -54,9 +56,11 @@ const toolRound = (id, command = "ls") => ({
   stopReason: "tool_use",
 });
 const textRound = (value) => ({ content: [{ type: "text", text: value }], stopReason: "end_turn" });
-/** 截断轮（`stopReason: "max_tokens"` + 半截正文 + 半截工具调用）：真上游最常见的截断形状。 */
+/** 截断轮（`stopReason: "max_tokens"` + 半截正文，**没有** `tool_use`）：续写循环进得去的那种形状。
+ *  issue #1192 之后带 `tool_use` 的截断帧不再进续写循环（那一轮整轮作废），所以本文件要看
+ *  「续写那一发也带工具面」就必须用**纯文本**截断的帧。 */
 const truncatedRound = (value) => ({
-  content: [{ type: "text", text: value }, { type: "tool_use", id: "c-half", name: "exec", input: {} }],
+  content: [{ type: "text", text: value }],
   stopReason: "max_tokens",
 });
 
@@ -180,8 +184,8 @@ test("#1029 T5 最后一个预算轮的续写那一发同样带工具面（只�
   assert.equal(tail.role, "assistant", "续写请求的尾部是待续写的 assistant（不是 tool_result / 收尾指令）");
   assert.ok(tail.content.some((block) => block?.type === "text" && block.text === HALF),
     "续写请求把主请求那半截正文带了回去（确认它是同一个轮的续写）");
-  assert.ok(tail.content.some((block) => block?.type === "tool_use"),
-    "尾部仍是悬空的 `tool_use`：续写档（`allowPendingToolUse`）容忍的形状");
+  assert.ok(!tail.content.some((block) => block?.type === "tool_use"),
+    "#1192：续写只在纯文本截断时发生 ⇒ 尾部不得是悬空 `tool_use`（那正是上游 400 的形状）");
 
   assert.ok(Array.isArray(toolNamesOf(roundTwoMain)) && toolNamesOf(roundTwoMain).length > 0,
     "最后一个预算轮的主请求带工具面");

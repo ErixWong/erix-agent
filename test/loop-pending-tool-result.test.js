@@ -175,17 +175,21 @@ const rowsCarrying = (records, needle) => records.filter((record) => (
   JSON.stringify(record.messages ?? []).includes(needle)
 ));
 
-/** #394 的最小形状 + 一个真 store：强制收尾那一路结清，然后当场入账。 */
-async function forcedFinalWithPendingTail(store, runId) {
+/** 一个真 store + 一条**仍然可达**的「尾部悬空 tool_use」形状：
+ *  `stopReason:"end_turn"` 但 content 带 `tool_use`（非标准边界，不进工具执行 ⇒ 尾部悬空），
+ *  再由 `finalGuard` 判 `revise` ⇒ 那一条续跑消息就是下一个注入点 ⇒ 结清动作在注入前跑。
+ *  ⚠ issue #1192：**只有「`max_tokens` 截断 + `tool_use`」这条形状不可达了**（现在整轮作废：不进续写
+ *  循环、尾部不再悬空）；`end_turn + tool_use` 仍然能造出悬空尾部 ⇒ 下面这条路径依旧可达
+ *  （`forced-final` 结清那一条的入账回调也仍在，`cli-process` 测试仍断言 `:control:forced-final-tool-result`
+ *  入账）。行为面改由这条同源路径（同一个共享结清实现、同一个入账口）钉。 */
+async function settledPendingTail(store, runId) {
   const provider = createFakeProvider([
-    { content: [{ type: "tool_use", id: "t1", name: "noop", input: {} }], stopReason: "max_tokens" },
-    // #229 退役了 `config.run.maxTokenContinuations` ⇒ 预算用引擎内部默认 3：三条纯正文续写
-    // （接进同一条 assistant，不会新添悬空 tool_use）凑成用尽，尾部仍然只有 `t1` 悬空。
-    { content: [{ type: "text", text: "续写一" }], stopReason: "max_tokens" },
-    { content: [{ type: "text", text: "续写二" }], stopReason: "max_tokens" },
-    { content: [{ type: "text", text: "续写三" }], stopReason: "max_tokens" },
+    endTurnWithToolUse("t1"),
     textTurn("收尾"),
+    textTurn("再收尾"),
+    textTurn("还没收"),
   ]);
+  let guardCalls = 0;
   const result = await runDirect({
     provider,
     initialUserMessage: "做点事",
@@ -193,37 +197,53 @@ async function forcedFinalWithPendingTail(store, runId) {
     executeTool: async () => "ok",
     store,
     runId,
+    capabilities: {
+      hooks: {
+        finalGuard: async () => {
+          guardCalls += 1;
+          return guardCalls === 1
+            ? { action: "revise", message: "请补做缺失的一步" }
+            : { action: "accept" };
+        },
+      },
+    },
   });
   return { result, provider };
 }
 
-test("#394 R5-2 入账形状：结清产生的 tool_result 落在 `:control:forced-final-tool-result` 行，且全档只有一条", async () => {
+test("#394 R5-2 入账形状：结清产生的 tool_result 落在 `:control:guard-revise-tool-result` 行，且全档只有一条", async () => {
   const store = createMemoryTranscriptStore();
   const runId = "394-pending-tail-row";
-  const { result } = await forcedFinalWithPendingTail(store, runId);
-  assert.deepEqual(result.termination, { reason: "continuation_exhausted", forcedFinal: true });
+  const { result } = await settledPendingTail(store, runId);
+  assert.notEqual(result.termination.reason, "failed",
+    `结清路径必须真的走完（修前这里是 failed / invalid_messages），实得 ${JSON.stringify(result.termination)}`);
+  assert.equal(result.verification.metrics.revised, 1, "前提：guard 真的判过一次 revise（那一支就是注入点）");
 
   const records = await store.load(runId);
   const carriers = rowsCarrying(records, NO_EVIDENCE_TOOL_RESULT_TEXT);
   assert.equal(carriers.length, 1,
     `带那条结清正文的行必须**恰好** 1 行（0 = 没入账，2 = 双喂；实测 ${JSON.stringify(records.map((record) => record.dedupKey))}）`);
   // `:control:` 行（不带 `seq` 的引擎控制行），**不是** `kind:"message"` 消息行：消息行会被
-  // `foldMessageRows` 折回轮载体行，恢复时插到强制收尾那两条控制消息之前，把配对重新打散。
+  // `foldMessageRows` 折回轮载体行，恢复时插到控制消息之前，把配对重新打散。
   assert.equal(carriers[0].kind, undefined, "结清行不许是 kind:\"message\" 消息行");
   assert.match(String(carriers[0].dedupKey),
-    new RegExp(`^${runId}:engine:round:\\d+:control:forced-final-tool-result$`, "u"),
-    "结清行必须是本轮 `:control:forced-final-tool-result` 行");
-  // 双喂的**具体形态**是「同一条结果两行」：`forceFinalAndJournal` 的切片必须把它排除掉。
+    new RegExp(`^${runId}:engine:round:\\d+:control:guard-revise-tool-result$`, "u"),
+    "结清行必须是本轮 `:control:<slot>` 引擎控制行（slot 逐字取自发射处）");
+  // 双喂的**具体形态**是「同一条结果两行」：journal 的切片必须把它排除掉。
   assert.deepEqual(toolResultIds(messagesOf(records)), ["t1"],
     `全档只能有一条指向 t1 的 tool_result，实测 ${JSON.stringify(toolResultIds(messagesOf(records)))}`);
+  // 强制收尾那一路的入账口仍在（issue #1192 之后它造不出悬空尾部，但回调与行名一字未动）。
+  assert.match(codeOf("src/loop/orchestrator.js"),
+    /appendEngineMessagesToTranscript\(message, roundNumber, "forced-final-tool-result"\)/u,
+    "强制收尾那一路的结清入账口（:control:forced-final-tool-result）必须还在");
 });
 
 test("#394 R5-2 load() 顺序（file store 真落盘）：tool_use 之后紧跟的就是那条结清结果，整份历史仍合法", async () => {
   const dir = await makeTmp("erix-394-pending-tail-");
   const store = createFileTranscriptStore({ dir });
   const runId = "394-pending-tail-file";
-  const { result } = await forcedFinalWithPendingTail(store, runId);
-  assert.equal(result.termination.forcedFinal, true);
+  const { result } = await settledPendingTail(store, runId);
+  assert.notEqual(result.termination.reason, "failed");
 
   const folded = messagesOf(await store.load(runId));
   // 这一条才是「resume 不会复发」的判据：`load()` 折回来的顺序必须让 `validateMessages` 通过。
@@ -234,6 +254,7 @@ test("#394 R5-2 load() 顺序（file store 真落盘）：tool_use 之后紧跟�
   assert.deepEqual(toolResultIds([folded[at + 1]]), ["t1"],
     "折回来之后紧跟 tool_use 的必须仍是那条结清结果（顺序被打散 = resume 时以同一句 invalid_messages 崩）");
 });
+
 
 // ── R5-3 结构判据：两个注入点共用同一实现（R1 那条 grep 判据的测试化）────────────────────
 test("#394 R5-3 结构判据：结清动作只有一份实现，且两个注入点都调它", () => {
