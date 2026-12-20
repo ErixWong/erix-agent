@@ -85,7 +85,8 @@ test("#1177-7 描述段落止于白板锚点（半角 `白板:` 也认）", () =
   const meta = parseSummarizerMeta(input);
   assert.equal(meta.description, "描述第一行\n描述第二行");
   assert.ok(meta.board !== undefined && meta.board.includes("白板内容"), "白板应正常解析");
-  assert.ok(!meta.body.includes("描述第一行"), "body 不应残留描述");
+  // issue #1195：一份 `## ` 小节都没有 ⇒ body 退到描述文本（不再要求 body 为空）。
+  assert.equal(meta.body, "描述第一行\n描述第二行", "无小节的摘要 body 退到描述");
 });
 
 test("#1177-8 空描述仍判 empty-or-placeholder", () => {
@@ -127,7 +128,8 @@ test("#1177-10 描述续行里出现行首 `白板：`：描述止于该行，�
     "描述应止于行首白板锚点");
   assert.ok(meta.board !== undefined && meta.board.includes("板内容"),
     "白板应正常解析（从终止行开始）");
-  assert.ok(!meta.body.includes("描述第一行。"), "body 不应残留描述");
+  // issue #1195：没有 `## ` 小节 ⇒ body 退到描述文本（可读替代物）。
+  assert.equal(meta.body, "描述第一行。\n描述第二行。", "无小节的摘要 body 退到描述");
 });
 
 test("#1177-11 多行描述超 500 token 被夹断：descriptionTruncated: true 且 ≤ 500 token", () => {

@@ -5,7 +5,7 @@
 // 关键性质（§3.1「不重写」）：同一批 folds + 同一个预算 ⇒ 同一输出（确定性）。
 // 每折日志行只在渲染时现拼，旧折的内容永不被改写或再摘要。
 //
-// 三档预算（§3.2 / §3.3）：B = floor(窗口 × 2.5%)；详细日志 60%、遥远的回忆 30%、分组行余额。
+// 三档预算（§3.2 / §3.3）：B = min(floor(窗口 × 4%), 32000)；详细日志 60%、遥远的回忆 30%、分组行余额。
 // §3.1「越近越详细」+ §3.2「从最新一折往回：①60%B 给 description ②30%B 给 title ③剩下给分组行」
 // 读作**一次往回走、切成三段互不重叠**：每个折至多进一层。
 //
@@ -37,6 +37,11 @@
 // ①落地之后这条不再有争议：任何没进 detailed/title 的折都由组行兜住。
 
 import { estimateTokens } from "../tokens.js";
+// issue #1195：白板预算的派生单点与旧默认常量都在叶子模块 `src/board-budget.js`（`run-state.js`
+// 也要引它，所以不能只住在 `src/compact/*`）。`DEFAULT_BOARD_BUDGET_TOKENS` 从本文件转出，兼容者不变。
+import { DEFAULT_BOARD_BUDGET_TOKENS } from "../board-budget.js";
+
+export { DEFAULT_BOARD_BUDGET_TOKENS, boardBudgetTokensForWindow } from "../board-budget.js";
 
 /**
  * @typedef {Object} HistoryFold
@@ -53,7 +58,7 @@ import { estimateTokens } from "../tokens.js";
  * @property {string} [board] runs.board 整块；上限由调用方控制，本函数不裁
  * @property {number} contextWindowTokens 用于算 B
  * @property {number} [budgetTokens] issue #1012（预算口径统一）：调用方给的**上限**，通常是插入点的
- *   剩余预算（`budgetTokens − tokensBeforeSummary`）。给了 ⇒ `B = min(floor(窗口 × 2.5%), 该值)`，
+ *   剩余预算（`budgetTokens − tokensBeforeSummary`）。给了 ⇒ `B = min(floor(窗口 × 4%), 该值)`，
  *   **非正数视为 0**（不是「回退窗口口径」：回退会把装不下的块照样渲染出来）。不给 ⇒ 逐字保持
  *   今天的窗口口径。
  * @property {number} [boardBudgetTokens] 默认 1500，**只用于报告**（layers.board.budgetTokens），不裁 board
@@ -73,9 +78,6 @@ import { estimateTokens } from "../tokens.js";
  * @property {boolean} cannotFit 连一条分组行都装不下
  */
 
-/** 白板预算默认值（§3.3：固定 1500 token，不随窗口缩放）。 */
-export const DEFAULT_BOARD_BUDGET_TOKENS = 1500;
-
 /** cannotFit 时顶替历史层的说明行（§3.5：不许静默零历史）。 */
 export const CANNOT_FIT_NOTE = "（历史层：预算装不下任何记录）";
 
@@ -84,10 +86,23 @@ export const GROUP_GAP_SUFFIX = "（不连续）";
 
 const GROUP_SIZE = 10;
 
-/** issue #1012：窗口比例是历史层预算的**上界**（不是唯一口径）——小窗口按比例，大窗口被绝对上界夹住。 */
-const WINDOW_RATIO = 0.025;
-/** issue #1012：历史层绝对上界，不随窗口缩放——与白板（§3.3 固定 1500）同一档常驻文本，共用同一个绝对上界。 */
-const ABSOLUTE_MAX_TOKENS = 1500;
+/**
+ * issue #1195：窗口比例是历史层预算的**上界**（不是唯一口径）——小窗口按比例，大窗口被绝对上界夹住。
+ * 4%：256k → 10,485；128k → 5,242；512k → 20,971（`Math.floor` 实值；旧 2.5% 会让 256k 窗口
+ * 的历史层只有 6,553，折叠越多越装不下摘要，等于把折叠的收益还给上下文）。
+ */
+const WINDOW_RATIO = 0.04;
+/**
+ * issue #1195：历史层绝对上界，从 1500 提到 32000——它**只挡极端大窗口**（1M → 41,943 被夹到 32000），
+ * 不再是「小窗口中途就封顶」的那道墙。常驻文本的护栏交给插入点剩余预算（`budgetTokens` 收窄）。
+ */
+const ABSOLUTE_MAX_TOKENS = 32000;
+/**
+ * 拿不到窗口（非正 / 非安全整数）时的兜底：**旧行为的 1500**（PR #1197 复审 N7）。绝对不能
+ * 退到 `ABSOLUTE_MAX_TOKENS`（32000）——那是把无窗口兜底放大 21 倍，小窗口/无窗口的老调用方
+ * 会突然多拿 3 万字的历史层。
+ */
+const FALLBACK_WINDOW_BUDGET_TOKENS = 1500;
 
 /**
  * 一行的代价 = 行文本 + 结尾换行的 token 估算。
@@ -200,14 +215,15 @@ export function renderHistoryLayers(input) {
     : undefined;
   // 窗口不是正安全整数 ⇒ **不能**让它算出 `NaN`（`Math.min(NaN, 1500)` 仍是 `NaN`，
   // 下游所有 `tokens <= budget` 判定恒假 ⇒ 标题层会失去预算约束）。渲染器的契约要求
-  // `contextWindowTokens` 必填，但纯函数不该靠调用方守约：拿不到就退到绝对上界。
+  // `contextWindowTokens` 必填，但纯函数不该靠调用方守约：拿不到就退到旧行为兜底 1500
+  //（PR #1197 复审 N7：不能退 `ABSOLUTE_MAX_TOKENS`，那是把兜底放大 21 倍）。
   const windowBudgetTokens = Number.isSafeInteger(input.contextWindowTokens)
     && /** @type {number} */ (input.contextWindowTokens) > 0
     ? Math.min(
       Math.floor(/** @type {number} */ (input.contextWindowTokens) * WINDOW_RATIO),
       ABSOLUTE_MAX_TOKENS,
     )
-    : ABSOLUTE_MAX_TOKENS;
+    : FALLBACK_WINDOW_BUDGET_TOKENS;
   const budgetTokens = capTokens === undefined
     ? windowBudgetTokens
     : Math.min(windowBudgetTokens, capTokens);

@@ -26,38 +26,61 @@ import {
   chunkFoldPayload,
   rollingSummarize,
   DEFAULT_CHUNK_COMPRESSION_RATIO,
+  ROLLING_OUTPUT_ABSOLUTE_MAX_TOKENS,
   ROLLING_REQUEST_RESERVE_TOKENS,
   ROLLING_RESERVE_BYTES_PER_TOKEN,
 } from "./rolling-fold.js";
 
-export function createSummarizerPromptGuide(recoveryHint) {
+import {
+  DEFAULT_BOARD_BUDGET_TOKENS,
+  normalizeBoardBudget,
+  summaryMaxTokensForBoardBudget,
+} from "../board-budget.js";
+
+export function createSummarizerPromptGuide(recoveryHint, { boardMaxTokens } = {}) {
   const hint = resolveRecoveryHint(recoveryHint);
-  return `请把被折叠轮次整理成可继续工作的日志。在第一个 \`##\` 小节**之前**，先单独输出三行元信息，
+  // issue #1195：白板上限按窗口派生，由调用链递下来；没给 / 非法 ⇒ 退回旧常量 1500（与
+  // `decideBoard` 的拒收闸同一把尺子，提示词与闸门不许说两个数）。
+  const boardLimit = normalizedBoardMaxTokens(boardMaxTokens);
+  return `请把被折叠轮次整理成可继续工作的日志。**只输出三行元信息 + 最后一段白板**，不要另起 \`##\` 小节（引擎不解析小节：多写的小节只会占描述与白板的预算，写了也不会被当成结构）。
 每行以固定前缀开头、各占一行、冒号后紧跟内容（不要加空格之外的额外符号、不要写成标题或列表）：
 标题：<一句话标题，不超过 60 个字符>
 描述：<自解释段落，不超过 500 token（本引擎按 estimateTokens 口径计）。要求：
   • 必须自解释：不出现「上面」「刚才」「该文件」「前面提到的」这类依赖上下文的指代；写清项目名 / 文件路径 / 判据 / 具体动作。
+  • 必须包含三样：① 改动要点（实际做了什么、结果如何；改到哪些文件就在句子里点出文件名——**不列清单**，Git 才是文件清单的权威）；② **验证结论**（跑了什么测试 / 检查、结论是什么）；③ **2–4 个原文里出现过的字面词**（文件名 / 工具名 / 报错原文 / 标识符）——它们同时是后续检索原文的检索面，**用原文里的字面词**，不要改写成同义词。
   • 不要用 Markdown 表格语法（| 浪费字符且渲染归宿主）。
   • 只列真实存在的动作，不许推测、不许补充原文没有的东西。>
 标题与描述这两行必须写实际内容，不要写「无」或其它占位符；确实无法概括时宁可留空（只写前缀）也不要填「无」。
-之后严格使用以下分节：
-## 行动
-实际做了什么、结果如何。**验证结论写在这里**（跑了什么测试 / 检查、结论是什么），不另开一节。
-改到哪些文件就在句子里点出文件名（**不列清单**——Git 才是文件清单的权威）。
-## 遗留
-只列出尚未完成的动作，并明确写出"已完成项禁止重做"。若这一折只是讨论/设想/没有可执行事务，写「本折无具体事务」，不要编造待办。
-## 关键词
-列出后续检索原文所需的项目、文件、工具、错误和未结事项关键词。**用原文里的字面词**（文件名、工具名、报错原文、标识符），不要改写成同义词。
 
 最后一段是白板（**必须是整份输出的最后一段**，引擎按它把正文与白板切开）：
-白板：<本 run 现状的一整块文本，≤1500 token（本引擎按 estimateTokens 口径计）。规则：
+白板：<本 run 现状的一整块文本，≤${boardLimit} token（本引擎按 estimateTokens 口径计）。规则：
   • 整块替换：这一行交回的是下一版白板的**整块全文**（不是增量指令）——把要保留的旧条目连同新条目重写成完整一块；引擎只校验长度然后整块覆盖，没有「某条被上限挡掉」这回事，装不下是你要取舍的活。
+  • 未完成项写进 \`## 待办\`：只列尚未完成的动作，并明确写出「已完成项禁止重做」；做完的立刻从待办里退场（白板是现在时，不是账本）。若这一折只是讨论 / 设想 / 没有可执行事务，\`## 待办\` 写「本折无具体事务」，不要编造待办。
   • 推荐结构（约定，不是 schema，引擎不解析条目）：## 约束 / ## 待办 / ## 教训 / ## 事实 / ## 当前阶段。
   • 没东西可写就留空：整行只写「白板：」前缀、后面什么都不写（不要写「无」）；要显式清空整块白板，则整块只写一行「（空）」。
 
 恢复提示：${hint}
 
 历史工具结果留痕规则：如果被折轮次包含恢复工具结果，记录工具名称、调用轮次、查询词和结论，且所有内容必须来自原文。`;
+}
+
+/**
+ * 白板是一整块文本（`runs.board`），上限与摘要预算同一把尺子（`estimateTokens`）；超了拒收（§3.7）。
+ * issue #1195：这是旧默认常量，只当「拿不到窗口」时的兜底；真实闸门改为按窗口派生
+ * （`decideBoard({ boardMaxTokens })`）。本常量提到文件头部，因为 `SUMMARIZER_PROMPT_GUIDE`（上方）
+ * 在模块求值时就调用 `createSummarizerPromptGuide()`，读到它时不能还在 TDZ 里。
+ */
+export const SUMMARIZER_BOARD_MAX_TOKENS = DEFAULT_BOARD_BUDGET_TOKENS;
+
+/**
+ * 归一白板上限：合法正数 ⇒ `clamp(floor, 300, 4000)`（与 `run-state.js` 同一把夹子，
+ * `board-budget.js#normalizeBoardBudget`）；没给 / 非法 ⇒ 旧常量 {@link SUMMARIZER_BOARD_MAX_TOKENS}。
+ * issue #1195（PR #1197 复审 N5）：归一与兜底常量都变成单点，两处闸门不再各写一份。
+ * @param {unknown} value
+ * @returns {number}
+ */
+function normalizedBoardMaxTokens(value) {
+  return normalizeBoardBudget(value, SUMMARIZER_BOARD_MAX_TOKENS);
 }
 
 export const SUMMARIZER_PROMPT_GUIDE = createSummarizerPromptGuide();
@@ -158,6 +181,13 @@ function priorityForHeading(heading) {
 function sectionsFromSummary(summary) {
   const headings = [...summary.matchAll(/^## .*(?:\r?\n|$)/gm)];
   if (headings.length === 0) return null;
+  // issue #1195（PR #1197 复审 B2）：三节裁掉后，合规摘要**没有任何内容小节**，唯一的 `## ` 抬头是
+  // `withRecoveryHint` 追加的 `## 恢复提示`。走分节裁剪时正文（描述）只能当 `phase-preamble` 落到
+  // 最低档 priority 4 ⇒ 预算一紧第一刀就把整段描述换成 `[已修剪]`（宿主显式 `maxSummaryTokens: 300`
+  // + 描述 ~400 token 就能复现）。口径：**没有内容小节 ⇒ 退回整体截断**（走
+  // `truncateWholeSummary`：按预算保前缀 + `[摘要已整体截断]` 标记），不走分节优先级；
+  // 带内容小节的旧形状逐字不变。
+  if (headings.every((heading) => heading[0].includes("恢复提示"))) return null;
 
   const fields = [];
   const firstHeading = headings[0].index;
@@ -271,6 +301,7 @@ function enforceSummarySize(summary, maxSummaryTokens, onLayer) {
  *   summarizer: (input: {messages: object[], roundRange: {from:number, to:number}}) => Promise<string>|string,
  *   maxSummaryTokens?: number,
  *   maxSummarizerInputTokens?: number,
+ *   boardMaxTokens?: number,
  *   summaryRole?: "user"|"system",
  *   recoveryHint?: string,
  *   stripHistoricalImages?: boolean,
@@ -285,13 +316,21 @@ function enforceSummarySize(summary, maxSummaryTokens, onLayer) {
  */
 export function createFoldLlmStrategy({
   summarizer,
-  maxSummaryTokens = DEFAULT_SUMMARY_MAX_TOKENS,
+  maxSummaryTokens,
+  // issue #1195：白板上限（窗口派生，由调用链递下来）。它同时定两件事：
+  //   ① `decideBoard` 的拒收闸（白板 > 上限 ⇒ 拒收）；② 提示词里的 `≤N token`。
+  // 它不直接给到调用时，就用 `options.boardMaxTokens` 兜底；两边都没给 ⇒ 旧常量 1500。
+  boardMaxTokens,
   ...options
 } = {}) {
   if (typeof summarizer !== "function") {
     throw new TypeError("fold-llm summarizer must be a function");
   }
-  const summaryBudget = normalizedSummaryTokens(maxSummaryTokens);
+  // issue #1195：默认摘要输出上限联动，max(1400, 白板上限 + 700)；
+  // 宿主显式传 `maxSummaryTokens`（构造参数 / 调用参数）时那个值逐字权威，不被放大。
+  const summaryBudget = normalizedSummaryTokens(
+    maxSummaryTokens ?? defaultSummaryMaxTokensForBoard(boardMaxTokens),
+  );
   // issue #469-③：本实例**上一次真喂进上下文**的折叠摘要（#661 起只可能是 LLM 摘要——
   // 失败那一折会抛，走不到这里），下一次折叠把它当续写基底；宿主 / resume 可用
   // `previousSummary` 覆盖。
@@ -432,6 +471,10 @@ export function createFoldLlmStrategy({
           roundNumbers: settings.roundNumbers,
           roundOffset: settings.roundOffset,
         });
+        // issue #1195：白板上限（窗口派生）——提示词里的 `≤N token` 与 `decideBoard` 的拒收闸共用它。
+        const boardTokenLimit = normalizedBoardMaxTokens(
+          optionValue(callOptions, options, "boardMaxTokens", boardMaxTokens),
+        );
         const summarizerOutcome = await callSummarizerWithBound({
           summarizer,
           payload: foldedPayload,
@@ -449,6 +492,8 @@ export function createFoldLlmStrategy({
           // issue #1126：guide 覆盖（与 `chunkedFold` 同一条「callOptions 优先、构造 options 兜底」的
           // 取值路）。缺省 `undefined` ⇒ `callSummarizerWithBound` 用默认 guide，逐字等于今天。
           promptGuideOverride: optionValue(callOptions, options, "promptGuideOverride", undefined),
+          // issue #1195：默认 guide 的白板上限跟着窗口派生。
+          boardMaxTokens: boardTokenLimit,
           chunkCompressionRatio: optionValue(
             callOptions,
             options,
@@ -467,6 +512,8 @@ export function createFoldLlmStrategy({
           board: summarizerMeta.board,
           boardMissing: summarizerMeta.boardMissing,
           previousBoard: typeof boardOption === "string" ? boardOption : "",
+          // issue #1195：拒收闸的上限与提示词、持久化层（`applyBoardUpdate`）同一个数。
+          boardMaxTokens: boardTokenLimit,
         });
         const droppedInputMessages = summarizerOutcome.droppedMessages;
         // issue #566：本折的机械替代物总是算（零 LLM）。
@@ -666,6 +713,20 @@ export function derivedSummarizerInputMaxBytes(inputBoundTokens) {
  * `maxTokens` 必须与这个预算**取小对齐**，否则模型按大预算写满再被剪回来，白烧 token。
  */
 export const DEFAULT_SUMMARY_MAX_TOKENS = 1_400;
+/**
+ * issue #1195：默认摘要输出上限 = `max(1400, 白板上限 + 700)`（白板是整份输出的最后一段，
+ * 输出预算小于「白板 + 描述 + 标题 + 余量」就会写满再被剪回）。
+ * `boardMaxTokens` 没给 ⇒ 逐字退回 {@link DEFAULT_SUMMARY_MAX_TOKENS}（不放大）。
+ * 宿主显式传了 `maxSummaryTokens` ⇒ 那个值逐字权威，不走这里。
+ */
+export function defaultSummaryMaxTokensForBoard(boardMaxTokens) {
+  return summaryMaxTokensForBoardBudget(
+    typeof boardMaxTokens === "number" && Number.isFinite(boardMaxTokens) && boardMaxTokens > 0
+      ? Math.floor(boardMaxTokens)
+      : undefined,
+    DEFAULT_SUMMARY_MAX_TOKENS,
+  );
+}
 
 /**
  * issue #469（宿主裁决 A）：续写基底的**取源链**——显式调用参数 > 策略构造参数 > in-run 闭包 >
@@ -978,8 +1039,7 @@ const SUMMARIZER_META_FIELD_LINE = /^\*{0,2}(标题|描述)\*{0,2}[：:]\*{0,2}(
 const SUMMARIZER_META_ANCHOR_LINE = /^(?:## |\*{0,2}(?:标题|描述|白板)\*{0,2}[：:])/;
 // 元信息扫描的停止锚点：只有 `## ` 与白板（`标题：`/`描述：` 本身是要找的字段行，不能停）。
 const SUMMARIZER_META_SCAN_STOP_LINE = /^(?:## |\*{0,2}白板\*{0,2}[：:])/;
-/** 白板是一整块文本（`runs.board`），上限与摘要预算同一把尺子（`estimateTokens`）；超了拒收（§3.7）。 */
-export const SUMMARIZER_BOARD_MAX_TOKENS = 1500;
+// `SUMMARIZER_BOARD_MAX_TOKENS` 已提到文件头部（`SUMMARIZER_PROMPT_GUIDE` 求值时要读它）。
 const SUMMARIZER_BOARD_LINE = /^\*{0,2}白板\*{0,2}[：:]\*{0,2}(.*)$/m;
 
 /** @param {string} value @param {number} maxChars @returns {string} */
@@ -1022,19 +1082,20 @@ function normalizeMetaValue(raw) {
 
 /**
  * 判定白板本折的落地值（§3.7 失败语义，写死不静默）：
- *   · 给了且超 1500 token ⇒ 拒收（`over-limit`），不交回新板（白板由上层保持旧值）。
+ *   · 给了且超上限 ⇒ 拒收（`over-limit`），不交回新板（白板由上层保持旧值）。
+ *     issue #1195：上限按窗口派生，由调用链用 `boardMaxTokens` 递下来；没给 / 非法 ⇒ 退回旧常量 1500。
  *   · 给了（含显式清空的空串）且未超限 ⇒ 交回 `board`（整块覆盖）。
  *   · 没给但旧板非空⇒ 拒收（`empty-over-nonempty`）：一次解析失误不能抹掉全部现状。
  *   · 没给且旧板空 ⇒ 不变（`boardMissing` 原样带上，与「有病」区分）。
  *
- * @param {{ board?: string, boardMissing?: string, previousBoard: string }} input
+ * @param {{ board?: string, boardMissing?: string, previousBoard: string, boardMaxTokens?: number }} input
  * @returns {{ board?: string, boardMissing?: string, boardRejected?: "over-limit" | "empty-over-nonempty" }}
  */
 // issue #1167：拆轮那一折（`splitRoundForBudget`）也走同一个白板判定 ⇒ orchestrator 直接复用这里，
 // 而不是在调用方再抄一份相同的规则。
-export function decideBoard({ board, boardMissing, previousBoard }) {
+export function decideBoard({ board, boardMissing, previousBoard, boardMaxTokens }) {
   if (board !== undefined) {
-    if (board !== "" && estimateTokens(board) > SUMMARIZER_BOARD_MAX_TOKENS) {
+    if (board !== "" && estimateTokens(board) > normalizedBoardMaxTokens(boardMaxTokens)) {
       return { boardRejected: "over-limit" };
     }
     return { board };
@@ -1160,14 +1221,27 @@ export function parseSummarizerMeta(summary) {
     for (let i = descIdx; i < descEndIdx; i += 1) consumed.add(i);
   }
   const preamble = metaLines.filter((_, i) => !consumed.has(i)).join("\n");
-  const body = `${preamble}${summary.slice(bodyStart, bodyRegionEnd)}`;
+  let body = `${preamble}${summary.slice(bodyStart, bodyRegionEnd)}`;
 
   // description 按 token 夹断（issue #897：向量化单元），超了写 descriptionTruncated 标记。
+  // （提到 `body` 之前：下面无小节摘要的退路要用它夹过后的文本。）
   let descResult;
   let descTruncated = false;
   if (rawDesc !== undefined) {
     descResult = clampMetaTokens(rawDesc, SUMMARIZER_DESCRIPTION_MAX_TOKENS);
     descTruncated = descResult.truncated;
+  }
+
+  // issue #1195（里程碑 3）：提示词已不再要求 `## 行动 / ## 遗留 / ## 关键词` 三节，模型交回的
+  // 摘要可能**一个小节都没有**（只有 标题/描述 + 末尾白板）——逐字剥掉元信息与白板后 `body` 是空串，
+  // 于是 `buildFoldedFacts({ text: "" })` 返回 undefined、`foldedFacts.text` / `onFoldSummary.text` /
+  // resume 全都没有可读替代物。口径：**有小节（任一 `## ` 行）时逐字保持旧行为**；一个小节都没有
+  // 时，`body` 就退到 `描述` 的文本（trim 后非空才退）。
+  // PR #1197 复审 N6：不再要求「剥完必须为空」——模型在 `标题：` 前多写一行引导语时 preamble 非空，
+  // 旧条件会把整段描述丢掉、body 只剩那行引导语。无小节时描述就是正文（引导语本来也不是内容）。
+  if (headingIdx === -1
+    && typeof descResult?.text === "string" && descResult.text.trim() !== "") {
+    body = descResult.text.trim();
   }
 
   return {
@@ -1243,12 +1317,14 @@ async function callSummarizerWithBound({
   chunkedFold = true,
   chunkCompressionRatio = DEFAULT_CHUNK_COMPRESSION_RATIO,
   promptGuideOverride,
+  boardMaxTokens = undefined,
   messageRoundNumbers = undefined,
 }) {
   // issue #1126：`promptGuideOverride` 来自 `config.folding.context.summarizerPrompt.promptGuide`，
   // 逐字使用；缺省不传 ⇒ 与今天逐字相同。分块路径（下面的 `callSummarizerChunked`）拿到的就是这份
   // 已解析的 `promptGuide`，`rollingRewriteGuide` 只往它后面接改写段 ⇒ 覆盖同样生效，分块逻辑不动。
-  const promptGuide = promptGuideOverride ?? createSummarizerPromptGuide(recoveryHint);
+  // issue #1195：默认 guide 的白板上限跟着窗口派生（`boardMaxTokens`），提示词与闸门同一个数。
+  const promptGuide = promptGuideOverride ?? createSummarizerPromptGuide(recoveryHint, { boardMaxTokens });
   // issue #1035 S1a：超上界 ⇒ **分块滚动改写**（一条不丢）。下面那段 `trimFoldedPayloadToLimits`
   // 是今天的路径（丢消息），只在「未超上界」或 `chunkedFold: false`（对拍开关）时走。
   if (chunkedFold === true
@@ -1498,6 +1574,13 @@ async function callSummarizerChunked({
     rolling = await rollingSummarize({
       chunks,
       ...(outputBudget === undefined ? {} : { outputBudget }),
+      // issue #1195（PR #1197 复审 B3）：分块滚动路径的**硬上界**（`ROLLING_OUTPUT_ABSOLUTE_MAX_TOKENS`
+      // = 1500）没跟窗口联动 ⇒ 512k（摘要 2272 / 白板 1572）与 1M（摘要 3845）下每块输出仍被 1500 封顶，
+      // `rollingRewriteGuide` 里的「输出总长上限 1500 token」也与提示词的白板上限矛盾。硬上界不该比
+      // 本次摘要预算本身还小 ⇒ 取 `max(1500, outputBudget)`；没给预算时不传（旧默认 1500）。
+      ...(outputBudget === undefined
+        ? {}
+        : { absoluteMaxOutputTokens: Math.max(ROLLING_OUTPUT_ABSOLUTE_MAX_TOKENS, outputBudget) }),
       ...(effectiveBudgetMs === undefined
         ? {}
         : { deadlineMs: effectiveBudgetMs }),

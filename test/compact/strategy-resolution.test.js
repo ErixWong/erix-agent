@@ -59,7 +59,9 @@ test("the built-in fold-llm default consumes foldLlmOptions (engine summarizer)"
   assert.match(result.foldSummary?.text ?? "", /injected/u);
   assert.deepEqual(seen[0].roundRange, { from: 1, to: 1 });
   assert.ok(Array.isArray(seen[0].messages));
-  assert.match(seen[0].promptGuide, /## 关键词/u);
+  // issue #1195：`## 关键词` 已退役（三节全裁）—— 提示词现在只有 标题/描述/白板；
+  // 判据改成钉「默认 guide 真的发下去了」（白板段仍然在）。
+  assert.match(seen[0].promptGuide, /白板：/u);
 });
 
 test("the built-in default forwards context-level factory options", async () => {

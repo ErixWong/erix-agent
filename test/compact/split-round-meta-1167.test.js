@@ -453,11 +453,18 @@ function historyBlocksOf(mainRequests) {
   return out;
 }
 
-test("评审 nit（空白 body）：纯元信息摘要的纯空白 body 按 trim 回退机械摘要，不绕过回退", async () => {
+test("评审 nit（空白 body）：纯元信息摘要的空白 body 按 trim 回退（issue #1195 起优先退到描述）", async () => {
+  // issue #1195（里程碑 3）：无 `## ` 小节且 body 空白时，解析器把 `body` 退到 `描述` 文本
+  // ⇒ 元信息-only 摘要也能交出可读替代物（不再落到调用方那层机械摘要回退）。
   const parsed = parseSummarizerMeta(["标题：t", "描述：d", "   \n  "].join("\n"));
-  assert.equal(parsed.body.trim(), "",
-    `纯空白 body 由解析器保留，但 trim 后为空；实测 ${JSON.stringify(parsed.body)}`);
-  assert.equal(buildFoldedFacts({ text: parsed.body, source: "llm" }), undefined,
+  assert.equal(parsed.body, "d",
+    `无小节摘要的 body 退到描述；实测 ${JSON.stringify(parsed.body)}`);
+  // 连描述都没有可退时，body 仍是空白 ⇒ buildFoldedFacts 返回 undefined（回退必须发生在调用方，
+  // 否则绕过回退——这条旧判据仍然成立，只是夹具改成「无描述」）。
+  const noDesc = parseSummarizerMeta(["标题：t", "   \n  "].join("\n"));
+  assert.equal(noDesc.body.trim(), "",
+    `无描述可退时 body 仍是空白；实测 ${JSON.stringify(noDesc.body)}`);
+  assert.equal(buildFoldedFacts({ text: noDesc.body, source: "llm" }), undefined,
     "buildFoldedFacts 对纯空白正文返回 undefined（回退必须发生在调用方，否则绕过回退）");
 
   const runId = "1176-whitespace-body-fallback";
@@ -471,7 +478,7 @@ test("评审 nit（空白 body）：纯元信息摘要的纯空白 body 按 trim
   for (const value of facts) {
     assert.equal(typeof value.text, "string");
     assert.ok(value.text.trim() !== "",
-      `纯空白摘要正文必须回退到机械替代物，不得产出空白 text；实测 ${JSON.stringify(value.text)}`);
+      `空白摘要正文必须回退（issue #1195 起退到描述），不得产出空白 text；实测 ${JSON.stringify(value.text)}`);
   }
   assert.ok((result?.compactionStats ?? []).length >= 1, "前置：折叠真的发生过");
 });
