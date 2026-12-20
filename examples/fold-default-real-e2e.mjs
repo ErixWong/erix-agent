@@ -86,7 +86,7 @@ import { test } from "node:test";
 
 import { createOpenAIProvider, runToolLoop } from "../src/index.js";
 import { SUMMARIZER_PROMPT_GUIDE } from "../src/compact/fold-llm.js";
-import { FOLD_SUMMARY_MARKER } from "../src/compact/fold-statistical.js";
+import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 import { estimateMessageTokens } from "../src/tokens.js";
 import { assertGateNotRetired, formatSkip, printableEndpoint, resolveRealUpstream } from "./e2e-real-gate.mjs";
@@ -103,6 +103,24 @@ const GUIDE_FIRST_LINE = SUMMARIZER_PROMPT_GUIDE.split("\n")[0];
  * 反向锁自己也要有正向对照（见下面离线自检 ⑤），否则「不许出现」可能只是因为正则永远匹配不上。
  */
 const DEGRADE_PATTERN = /\[fold-llm 摘要失败，已降级为统计摘要（原因: .+）\]/u;
+
+// 机械统计摘要的**渲染后字样**（`summarizeFoldedPayload` 的「工具调用清单（机械摘要，…）」）。
+// 两个臂用它互为正反：默认臂不许出现它（否则语义摘要没在）、统计臂必须出现它（否则统计策略没产块）。
+const MECHANICAL_SUMMARY_MARK = "机械摘要，不代表执行成功";
+
+/**
+ * 历史层**详细日志行**（语义描述层）的正面判据（issue #1189 nit 1/2）。
+ *
+ * 行形态两种（`src/compact/history-render.js` 的 `detailedLine`）：
+ *   · `第 a–b 轮 · <title>：<desc>`（有 title）；
+ *   · `第 a–b 轮：<desc>`（无 title，**「轮」后无空格**）。
+ * 旧版 `/^第 \d+–\d+ 轮 [·：]/` 要求「轮」后有空格 ⇒ 把无标题形态漏掉了。
+ *
+ * `：` 之后必须**紧跟非空白字符**（`\S`）⇒ 标题行（`第 a–b 轮 · <title>`）与分组/塌缩行
+ * （`第 a–b 轮 · 共 n 折`）都不满足它（它们根本没有 `：`），所以这条不是恒真；离线自检 ⑥ 把
+ * 正反两向都钉住。
+ */
+const DETAILED_LINE_RE = /^第 \d+–\d+ 轮(?: · [^：\n]+)?：\S/mu;
 
 /** 预置历史的段数（每段 = 2 轮：工具轮 + 译文轮 ⇒ 20 轮 ≫ `keepRounds` 默认 6）。 */
 const SEGMENTS = 10;
@@ -217,35 +235,36 @@ function buildHistory(markers) {
 
 const blocksOf = (message) => (Array.isArray(message?.content) ? message.content : []);
 
-/** 真实 user 消息（`tool_result` 载体不算）——折叠摘要被 `prependSummary` 塞进它的 `content[0]`。 */
-function isRealUser(message) {
-  if (message?.role !== "user") return false;
-  const blocks = blocksOf(message);
-  return typeof message.content === "string"
-    || blocks.length === 0
-    || blocks.some((block) => block?.type !== "tool_result");
-}
-
 /**
- * 从「折叠后的消息流」里取出折叠块原文。
+ * 从「真发出去的那一发请求」里取出历史层块正文。
  *
- * `prependSummary` 把摘要插进第一条真实 user 消息的 `content[0]`，原文退到 `content[1..]`
- * ⇒ `texts[0]` 就是**当前上下文里那一块**。三种「没有块」必须能分开：
- *   · 没折叠 ⇒ content 还是字符串 / `texts[0]` 就是原始提示词 ⇒ 返回 `undefined`；
- *   · 折了但摘要为空 ⇒ 也返回 `undefined`（不许把原文当成摘要块）。
+ * 观测面为什么是**请求体**、不是 `onAfterFold` 的快照
+ *（issue #1012/#1027 之后的真实形状，本工单实测）：
+ *   · `prependSummary` 早就不在了（#1027）——摘要**不再**被塞进第一条真实 user 消息的 `content[0]`，
+ *     于是旧版 `foldBlockOf(afterFold.messages)` 永远取不到块（它只看 `content[0]`，那还是原始提示词）；
+ *   · 历史层块改由 orchestrator 在折叠**之后**插成一条 `role=user` 的消息（`【历史层·v1】` 前缀），
+ *     而 `onAfterFold` 拿到的 `messages` 是插入**之前**的那份快照 ⇒ 那里本来就没有块。
+ * 模型真正收到的那一块只在请求体里，所以这里从 `request.messages` 里找前缀块（并剥掉前缀，
+ * 返回的就是行表正文）。
  *
- * @param {object[]} messages
- * @param {string} originalText 原始提示词（用来排除「content[0] 还是它」的情形）
+ * 三种「没有块」必须能分开：
+ *   · 没折叠 ⇒ 请求里根本没有前缀块 ⇒ 返回 `undefined`；
+ *   · 块只有前缀没有正文 ⇒ 也返回 `undefined`（不许把空壳当摘要块）；
+ *   · `messages` 不是数组 / 请求缺字段 ⇒ `undefined`（不抛）。
+ *
+ * @param {{ messages?: object[] }|undefined} request
  * @returns {string|undefined}
  */
-function foldBlockOf(messages, originalText) {
-  const user = (Array.isArray(messages) ? messages : []).find(isRealUser);
-  const texts = blocksOf(user)
-    .filter((block) => block?.type === "text")
-    .map((block) => String(block.text ?? ""));
-  const first = texts[0];
-  if (first === undefined || first.trim() === "" || first === originalText) return undefined;
-  return first;
+function historyBlockOfRequest(request) {
+  for (const message of Array.isArray(request?.messages) ? request.messages : []) {
+    for (const block of blocksOf(message)) {
+      if (typeof block?.text !== "string" || !block.text.startsWith(HISTORY_BLOCK_PREFIX)) continue;
+      const body = block.text.slice(HISTORY_BLOCK_PREFIX.length).trim();
+      if (body === "") return undefined;
+      return body;
+    }
+  }
+  return undefined;
 }
 
 /** 请求是不是「摘要器那一发」（按指南首行认，不按 `tools` 是否为空猜）。 */
@@ -269,21 +288,29 @@ async function runArm({ runId, gate, strategy, summarizerTimeoutMs }) {
     markers.set(index, `TOK-${index}-${randomBytes(4).toString("hex")}`);
   }
   const history = buildHistory(markers);
-  const originalText = headPrompt();
 
+  // provider 与真实 CLI 同形：把闸门解析出来的**整个槽位**摊进来（`examples/delegate-real-e2e.test.mjs`
+  // 同一口径）。槽位里不只有 endpoint/apiKey/model/窗口，还有思考选项（`reasoning_effort` /
+  // `thinking` / `enable_thinking` / `thinking_format`）——真实 CLI 会把它们摊给 provider；
+  // 只传四个键会让 `isReasoningProvider` 判假，issue #1189 的 `reasoning_content` 兜底当场
+  // 不触发（真机因此多了一发 invalid_request）。
   const inner = createOpenAIProvider({
-    endpoint: gate.endpoint,
-    apiKey: gate.apiKey,
-    model: gate.slot.model,
+    ...gate.slot,
     contextWindowTokens: gate.slot.contextWindowTokens,
     maxOutputTokens: gate.slot.maxOutputTokens,
   });
   const counts = { summarizer: 0, main: 0 };
+  /** 主循环请求里真正发出去的历史层块（最后一次为准；没折叠 ⇒ 空）。 */
+  const historyBlocks = [];
   const provider = {
     ...inner,
     chat: (request) => {
       if (isSummarizerRequest(request)) counts.summarizer += 1;
-      else counts.main += 1;
+      else {
+        counts.main += 1;
+        const block = historyBlockOfRequest(request);
+        if (block !== undefined) historyBlocks.push(block);
+      }
       return inner.chat(request);
     },
   };
@@ -369,7 +396,8 @@ async function runArm({ runId, gate, strategy, summarizerTimeoutMs }) {
     stats,
     historyTokens: estimateMessageTokens(history),
     elapsedMs: Date.now() - startedAt,
-    block: afterFold.length === 0 ? undefined : foldBlockOf(afterFold.at(-1).messages, originalText),
+    // 块取自**真发出去的主循环请求**（最后一次为准）：`onAfterFold` 的快照里没有它（#1012/#1027）。
+    block: historyBlocks.length === 0 ? undefined : historyBlocks.at(-1),
     foldedRoundRange: afterFold.length === 0 ? undefined : afterFold.at(-1).foldedRoundRange,
     folds: afterFold.length,
     beforeFoldRounds: beforeFold.length,
@@ -429,16 +457,26 @@ test("断言集自身的不变量：摘要器分类 / 折叠块定位 / 机械�
   assert.equal(isSummarizerRequest({ messages: [{ role: "user", content: original }] }), false,
     "主循环请求不许被算成摘要器（否则判据 ② 恒真）");
 
-  // ② 折叠块定位：`prependSummary` 的形状（摘要进 content[0]、原文退到后面）要能取出摘要；
-  //    没折叠（content 是字符串 / content[0] 还是原文）必须返回 undefined——否则「没折」会被读成「折了」。
-  const foldedMessages = [{
-    role: "user",
-    content: [{ type: "text", text: "## 阶段\n取了第 3 段" }, { type: "text", text: original }],
-  }];
-  assert.equal(foldBlockOf(foldedMessages, original), "## 阶段\n取了第 3 段", "折叠块必须取 content[0]");
-  assert.equal(foldBlockOf([{ role: "user", content: original }], original), undefined, "没折叠时必须返回 undefined");
-  assert.equal(foldBlockOf([{ role: "user", content: [{ type: "text", text: original }] }], original), undefined,
-    "content[0] 还是原始提示词时不许当成折叠块");
+  // ② 历史层块定位（观测面 = 真发出去的请求）：前缀块能取出正文；没折叠 / 空壳 / 缺字段
+  //    必须返回 undefined——否则「没折」会被读成「折了」，失败臂的反向锁恒假。
+  assert.equal(
+    historyBlockOfRequest({
+      messages: [
+        { role: "user", content: [{ type: "text", text: original }] },
+        { role: "user", content: [{ type: "text", text: `${HISTORY_BLOCK_PREFIX}\n第 1–6 轮：取了第 3 段` }] },
+      ],
+    }),
+    "第 1–6 轮：取了第 3 段",
+    "历史层块必须从前缀块里取正文（并剥掉前缀）",
+  );
+  assert.equal(historyBlockOfRequest({ messages: [{ role: "user", content: original }] }), undefined,
+    "没折叠（无前缀块）时必须返回 undefined");
+  assert.equal(
+    historyBlockOfRequest({ messages: [{ role: "user", content: [{ type: "text", text: HISTORY_BLOCK_PREFIX }] }] }),
+    undefined,
+    "只有前缀没有正文时不许当成摘要块",
+  );
+  assert.equal(historyBlockOfRequest(undefined), undefined, "请求缺字段不许抛");
 
   // ③ **已退役（issue #261127-19）**：这一条原来钉的是「机械锚点节逐字保住被折轮次的 TOK 标记」。
   //    锚点索引整套删掉之后，那个机制不存在了 —— 被折轮次的逐字取回改由 `recall_read` 负责
@@ -459,6 +497,21 @@ test("断言集自身的不变量：摘要器分类 / 折叠块定位 / 机械�
     "DEGRADE_PATTERN 认不出 #661 删掉的那条标记 ⇒ 失败臂的反向锁是恒真的");
   assert.equal(DEGRADE_PATTERN.test("## 阶段\n取了第 3 段"), false,
     "DEGRADE_PATTERN 匹配正常摘要 ⇒ 失败臂的反向锁会假红");
+
+  // ⑥ 历史层详细日志行的判据（issue #1189 nit 1/2）：**两种形态都要认**（无标题形态「轮」后没空格），
+  //    且必须**拒绝**只有标题 / 只有分组 / 冒号后空正文的行 —— 否则默认臂那条正面断言会被它们蒙过去。
+  assert.equal(DETAILED_LINE_RE.test("第 1–6 轮 · 发布清单：发布了 3 个包"), true,
+    "带标题的详细日志行必须被认出");
+  assert.equal(DETAILED_LINE_RE.test("第 1–6 轮：取了第 3 段"), true,
+    "无标题的详细日志行（第 a–b 轮：<desc>，轮后无空格）必须被认出（nit 1）");
+  assert.equal(DETAILED_LINE_RE.test("第 1–6 轮 · 发布清单"), false,
+    "只有标题没有正文的行不许被当成详细日志行（否则判据 ①-a 恒真）");
+  assert.equal(DETAILED_LINE_RE.test("第 1–6 轮 · 共 3 折"), false,
+    "分组行不许被当成详细日志行");
+  assert.equal(DETAILED_LINE_RE.test("第 1–6 轮 · 共 3 折（预算不足，未展开）"), false,
+    "塌缩行不许被当成详细日志行");
+  assert.equal(DETAILED_LINE_RE.test("第 1–6 轮："), false,
+    "`：` 之后没有正文的行不许被当成详细日志行");
 });
 
 // ---------------------------------------------------------------------------
@@ -476,12 +529,28 @@ test("真模型端点 e2e（默认策略臂）：默认 fold-llm ⇒ 块在 + �
   const arm = await runArm({ runId: "fold-default-real-619", gate });
   reportArm("默认臂", arm, "引擎内置 fold-llm（缺省）");
 
-  // 判据 ① 折叠块出现，且含语义分节（`## 行动` / `## 遗留` / `## 关键词`）。
+  // 判据 ① 折叠块出现，且是**模型写的语义摘要**（而不是机械统计摘要）：
+  //    行表自 #1027 起一行一行嘛，旧版的 `## 行动/遗留/关键词` 分节标题不再出现在消息流里。
+  //    ①-a **带正文的详细日志行在场**（语义描述层）：行形态两种（`src/compact/history-render.js` 的
+  //      `detailedLine`）：`第 a–b 轮 · <title>：<desc>`（有 title）与 `第 a–b 轮：<desc>`（无 title，
+  //      **「轮」后无空格**）。正则要求 `：` 之后紧跟非空白字符 ⇒ 标题行（`第 a–b 轮 · <title>`）与
+  //      分组/塌缩行（`第 a–b 轮 · 共 n 折`）都不满足它（它们根本没有 `：`），所以这条不是恒真。
+  //    ①-b **语义层真的被跑过**：`compactionStats` 里必须真有一条 `strategyName === "fold-llm"` 且带
+  //      `foldSummary`（摘要器那一发的结果状态；`fold-statistical` 那臂根本不调摘要器、没有 `foldSummary`）。
+  //      只钉行表会被标题/分组行蒙过去，这一条钉的是「模型摘要器真被调且回了」，比块形状硬。
+  //    反向：块里不允许出现统计策略那份机械摘要字样（两份得能分开，否则各臂的反向证白做）。
   assertBlockPresent(arm, "默认臂");
   console.log("=== 默认臂折叠块原文 ===");
   console.log(arm.block);
-  assert.equal(/^## (行动|遗留|关键词)/mu.test(arm.block), true,
-    `折叠块里没有语义分节（## 行动 / ## 关键词）——语义层没在？块原文：${arm.block.slice(0, 600)}`);
+  assert.ok(DETAILED_LINE_RE.test(arm.block),
+    `折叠块里没有带正文的详细日志行（第 a–b 轮 [· <title>]：<desc>）——语义描述层没在？块原文：${arm.block.slice(0, 600)}`);
+  assert.equal(arm.block.includes(MECHANICAL_SUMMARY_MARK), false,
+    `默认臂的块里出现了统计策略那份机械摘要（${MECHANICAL_SUMMARY_MARK}）——语义层没在？块原文：${arm.block.slice(0, 600)}`);
+  const rawStats = Array.isArray(arm.result?.compactionStats) ? arm.result.compactionStats : [];
+  assert.ok(rawStats.some((stat) => stat.strategyName === "fold-llm"),
+    `默认臂 compactionStats 里必须真有一条 strategyName="fold-llm"（缺省策略没跑成 fold-llm？）：${JSON.stringify(arm.stats)}`);
+  assert.ok(rawStats.some((stat) => stat.foldSummary !== undefined),
+    `默认臂 compactionStats 里没有 foldSummary ⇒ 摘要器那一发的结果状态没落账（摘要器没被调？）：${JSON.stringify(arm.stats)}`);
 
   // 判据 ② 摘要器请求数 ≥ 1：防「降级成统计摘要」蒙过关（降级也产块，块里也有锚点节）。
   assert.ok(arm.counts.summarizer >= 1,
@@ -526,8 +595,10 @@ test("真模型端点 e2e（统计臂反向证）：显式 fold-statistical ⇒ 
   assertBlockPresent(arm, "统计臂");
   console.log("=== 统计臂折叠块原文 ===");
   console.log(arm.block);
-  assert.equal(arm.block.includes(FOLD_SUMMARY_MARKER), true,
-    `统计臂的块里没有统计摘要标记：${arm.block.slice(0, 400)}`);
+  assert.equal(arm.block.includes(MECHANICAL_SUMMARY_MARK), true,
+    `统计臂的块里没有统计摘要字样（${MECHANICAL_SUMMARY_MARK}）——统计策略没产块？块原文：${arm.block.slice(0, 400)}`);
+  // `FOLD_SUMMARY_MARKER`（`【上下文折叠·v1·erix-9f6e2c】`）是统计摘要的**文本首行前缀**，#1027 改行表后
+  // 它被盖在 `description` 里、不再是块首（块首固定是 `【历史层·v1】`），所以上面钉的是渲染后的统计字样。
   assert.equal(arm.counts.summarizer, 0,
     `显式 fold-statistical 竟然调了摘要器 ${arm.counts.summarizer} 次 ⇒ 判据 ② 的计数口径不可信`);
   // copilot 验收 nit：原来这条只过滤「不是 fold-statistical 的」，空数组也能过 ⇒ 不能正面证明
