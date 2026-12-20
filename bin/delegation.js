@@ -308,7 +308,15 @@ export function createCliDelegation({
     const bridge = async (name, input, context) => {
       if (notesToolNames.has(name)) return childNotes.executors(name, input, context);
       const recallScene = recallSceneByToolName.get(name);
-      if (recallScene !== undefined) return recallScene.executeTool(name, input, context);
+      if (recallScene !== undefined) {
+        // issue #1194 三轮 nit1：与父侧 `assembleToolSurface` / registry 的顶层对象校验同口径——
+        // 父侧对非对象入参回 `Tool <name> input must be of type object`；子 bridge 直接调
+        // `scene.executeTool` 会把非对象原样透给工具（口径不一致）。这里补齐同一句文案。
+        if (input === null || typeof input !== "object" || Array.isArray(input)) {
+          return `Tool ${name} input must be of type object`;
+        }
+        return recallScene.executeTool(name, input, context);
+      }
       return childCliTools.executeTool(name, input, context);
     };
     const echoTool = wrapExecuteTool(bridge, {

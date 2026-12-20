@@ -638,10 +638,10 @@ test("⑤ 装配顺序：真实 recall 工厂 + skillScenes ⇒ cli → skill �
  * `recall_ask`、第 3 步终稿；回忆子代理请求第 1 次回 `grep {pattern: "."}`（pattern 不含标记串）、
  * 第 2 次回 insufficient —— 这样两个通道都必须从**子 run 自己的账本**里读到标记串。
  */
-function makeChildRecallProvider(marker) {
+function makeChildRecallProvider(marker, { childSteps: steps } = {}) {
   const childRequests = [];
   const recallRequests = [];
-  const childSteps = [
+  const childSteps = steps ?? [
     {
       content: [{ type: "tool_use", id: "rr-1", name: "recall_read", input: { round: 3 } }],
       stopReason: "tool_use",
@@ -688,17 +688,26 @@ function makeChildRecallProvider(marker) {
   };
 }
 
-test("⑦ delegate 子 run 工具面含 recall_read/recall_ask，且两者读的都是子 run 自己的账本", async () => {
+test("⑦ delegate 子 run 工具面含 recall_read/recall_ask，且两者读的都是子 run 自己的账本（账本隔离）", async () => {
   const root = await makeTmp("erix-recall-delegate-");
   const delegationDir = join(root, "delegation");
   const childRunId = "child-recall-1194";
+  const parentRunId = "parent-recall-1194";
   const marker = "CHILD_LEDGER_MARKER_1194_UNIQUE";
+  const parentMarker = "PARENT_LEDGER_MARKER_1194_UNIQUE";
   // 预先把唯一标记写进**子 run 的** transcript 账本（子 run 的 store 目录 = 名册目录/transcripts）。
   const childStore = createFileTranscriptStore({ dir: join(delegationDir, "transcripts") });
   await childStore.appendRound(childRunId, {
     round: 3,
     roundKey: `${childRunId}:round:3`,
     messages: [{ role: "user", content: [{ type: "text", text: marker }] }],
+  });
+  // 账本隔离（三轮 nit2-①）：同一个 store 目录下预埋**父 run** 的账本（不同 marker）——
+  // 子 run 读错 runId（读了 parentRunId）⇒ 请求体里会出现 parentMarker、丢了 child marker。
+  await childStore.appendRound(parentRunId, {
+    round: 3,
+    roundKey: `${parentRunId}:round:3`,
+    messages: [{ role: "user", content: [{ type: "text", text: parentMarker }] }],
   });
 
   const provider = makeChildRecallProvider(marker);
@@ -717,6 +726,7 @@ test("⑦ delegate 子 run 工具面含 recall_read/recall_ask，且两者读的
   const result = await delegation.runChild({
     task: "回忆子账本",
     runId: childRunId,
+    parentRunId,
     model: "fake-model",
     signal: new AbortController().signal,
   });
@@ -741,7 +751,160 @@ test("⑦ delegate 子 run 工具面含 recall_read/recall_ask，且两者读的
   assert.ok(JSON.stringify(provider.recallRequests.at(-1)?.messages ?? []).includes(marker),
     `子 run 的 recall_ask 必须读到子账本标记串 ${marker}`);
 
-  // ④ 两个方向都读的是**子**账本：同一路径在父用 store 读不到（父没有该 runId 的记录）。
+  // ④ 账本隔离：父 run 的 marker 不得出现在子 run 的任何请求体（recall_read 与 recall_ask 两条通道）。
+  assert.ok(!JSON.stringify(provider.childRequests).includes(parentMarker),
+    `子 run 的请求体不得出现父账本 marker ${parentMarker}（readLedgerRows 必须只读子 runId）`);
+  assert.ok(!JSON.stringify(provider.recallRequests).includes(parentMarker),
+    `子 run 的回忆子代理请求体不得出现父账本 marker ${parentMarker}`);
+  assert.deepEqual((await childStore.load(parentRunId)).length > 0, true, "父账本确实预埋在同一个 store 下");
+
+  // ⑤ 两个方向都读的是**子**账本：同一路径在父用 store 读不到（父没有该 runId 的记录）。
   const parentWrong = await createFileTranscriptStore({ dir: root }).load(childRunId);
   assert.deepEqual(parentWrong, [], "该标记串只落在子 run 的账本目录下");
+});
+
+// ⑦-② 子侧 allowlist 半面（三轮 nit2-②）
+
+/** 建一个只供 allowlist 用例用的子 run 环境：同样预埋子账本 marker。 */
+async function seedChildLedger(dir, childRunId, marker) {
+  const store = createFileTranscriptStore({ dir: join(dir, "delegation", "transcripts") });
+  await store.appendRound(childRunId, {
+    round: 3,
+    roundKey: `${childRunId}:round:3`,
+    messages: [{ role: "user", content: [{ type: "text", text: marker }] }],
+  });
+  return store;
+}
+
+test("⑦-② delegate 子 run allowlist=recall_read：子面不含 recall_ask 且不接 recallProvider 端口", async () => {
+  const root = await makeTmp("erix-recall-delegate-allow-read-");
+  const delegationDir = join(root, "delegation");
+  const childRunId = "child-recall-allow-read";
+  const marker = "CHILD_ALLOW_READ_MARKER_1194";
+  await seedChildLedger(root, childRunId, marker);
+  // 子模型第 2 步故意试调不在面上的 recall_ask（若端口被错接了就会回 insufficient 而不是 unavailable）。
+  const provider = makeChildRecallProvider(marker, {
+    childSteps: [
+      {
+        content: [{ type: "tool_use", id: "rr-1", name: "recall_read", input: { round: 3 } }],
+        stopReason: "tool_use",
+      },
+      {
+        content: [{ type: "tool_use", id: "ra-1", name: "recall_ask", input: { question: "q", fromRound: 3, toRound: 3 } }],
+        stopReason: "tool_use",
+      },
+      { content: [{ type: "text", text: "子终稿 done" }], stopReason: "end_turn" },
+    ],
+  });
+  const delegation = createCliDelegation({
+    buildProvider: () => provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    cwd: root,
+    todo: false,
+    notesDir: join(root, "notes"),
+    rosterDir: delegationDir,
+    maxRounds: 6,
+    toolAllowlist: "recall_read",
+    notify: () => {},
+    childToolOutput: () => {},
+  });
+  await delegation.runChild({
+    task: "回忆子账本",
+    runId: childRunId,
+    model: "fake-model",
+    signal: new AbortController().signal,
+  });
+  const toolNames = provider.childRequests[0].toolNames;
+  assert.deepEqual([...toolNames].sort(), ["recall_read"], "子工具面只剩白名单里的 recall_read（不含 recall_ask）");
+  assert.equal(provider.recallRequests.length, 0,
+    "allowlist 只有 recall_read ⇒ 不该接 recallProvider 端口（一次回忆子代理请求都不该发）");
+  const finalChildText = JSON.stringify(provider.childRequests.at(-1)?.request ?? {});
+  assert.ok(finalChildText.includes("unavailable"),
+    `即使模型点了不在面上的 recall_ask，端口未接 ⇒ 必须回 unavailable：${finalChildText.slice(-400)}`);
+  assert.ok(finalChildText.includes(marker), "子 run 的 recall_read 仍能读回子账本 marker");
+});
+
+test("⑦-② delegate 子 run allowlist=recall_ask：子面只剩 recall_ask、接端口且真跑通（不回 unavailable）", async () => {
+  const root = await makeTmp("erix-recall-delegate-allow-ask-");
+  const delegationDir = join(root, "delegation");
+  const childRunId = "child-recall-allow-ask";
+  const marker = "CHILD_ALLOW_ASK_MARKER_1194";
+  const store = await seedChildLedger(root, childRunId, marker);
+  const provider = makeChildRecallProvider(marker, {
+    childSteps: [
+      {
+        content: [{ type: "tool_use", id: "ra-1", name: "recall_ask", input: { question: "q", fromRound: 3, toRound: 3 } }],
+        stopReason: "tool_use",
+      },
+      { content: [{ type: "text", text: "子终稿 done" }], stopReason: "end_turn" },
+    ],
+  });
+  const delegation = createCliDelegation({
+    buildProvider: () => provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    cwd: root,
+    todo: false,
+    notesDir: join(root, "notes"),
+    rosterDir: delegationDir,
+    maxRounds: 6,
+    toolAllowlist: "recall_ask",
+    notify: () => {},
+    childToolOutput: () => {},
+  });
+  const result = await delegation.runChild({
+    task: "回忆子账本",
+    runId: childRunId,
+    model: "fake-model",
+    signal: new AbortController().signal,
+  });
+  assert.match(String(result.text), /子终稿/u);
+  assert.deepEqual([...provider.childRequests[0].toolNames].sort(), ["recall_ask"],
+    "子工具面只剩白名单里的 recall_ask（不含 recall_read）");
+  assert.ok(provider.recallRequests.length >= 2, "allowlist 含 recall_ask ⇒ 端口已接（回忆请求真发出）");
+  assert.ok(JSON.stringify(provider.recallRequests.at(-1)?.messages ?? []).includes(marker),
+    "子 run 的 recall_ask 必须读到子账本 marker");
+  const ledgerText = JSON.stringify(await store.load(childRunId));
+  assert.equal(ledgerText.includes("unavailable"), false, `allowlist=recall_ask 不得回 unavailable：${ledgerText.slice(0, 400)}`);
+  assert.ok(ledgerText.includes("insufficient"), "信封 status=insufficient 落进子 run 工具结果");
+});
+
+// ⑦-③ 子 run 回忆工具的非对象入参校验（三轮 nit1）
+
+test("⑦-③ delegate 子 run 调 recall_read(arguments: \"null\")：回与父侧同文案的对象类型错误、不抛不崩", async () => {
+  const root = await makeTmp("erix-recall-delegate-null-input-");
+  const delegationDir = join(root, "delegation");
+  const childRunId = "child-recall-null-input";
+  const marker = "CHILD_NULL_INPUT_MARKER_1194";
+  await seedChildLedger(root, childRunId, marker);
+  const provider = makeChildRecallProvider(marker, {
+    childSteps: [
+      {
+        content: [{ type: "tool_use", id: "rr-null", name: "recall_read", input: null }],
+        stopReason: "tool_use",
+      },
+      { content: [{ type: "text", text: "子终稿 done" }], stopReason: "end_turn" },
+    ],
+  });
+  const delegation = createCliDelegation({
+    buildProvider: () => provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    cwd: root,
+    todo: false,
+    notesDir: join(root, "notes"),
+    rosterDir: delegationDir,
+    maxRounds: 6,
+    notify: () => {},
+    childToolOutput: () => {},
+  });
+  const result = await delegation.runChild({
+    task: "null 入参",
+    runId: childRunId,
+    model: "fake-model",
+    signal: new AbortController().signal,
+  });
+  assert.match(String(result.text), /子终稿/u, `子 run 不应因 null 入参而失败：${JSON.stringify(result)}`);
+  assert.ok(provider.childRequests.length >= 2, "工具回串后应继续调模型");
+  const secondChildRequest = JSON.stringify(provider.childRequests.at(-1)?.request ?? {});
+  assert.ok(secondChildRequest.includes("Tool recall_read input must be of type object"),
+    `null 入参应回与父侧同文案的类型错误字符串：${secondChildRequest.slice(-500)}`);
 });
