@@ -43,6 +43,51 @@ async function readResponseBody(response) {
   return "";
 }
 
+// issue #1189：thinking 模式的模型把历史里的 `reasoning_content` 当**必经回传字段**——缺字段的历史
+// assistant 消息会被上游硬拒（`The reasoning_content in the thinking mode must be passed back to
+// the API. (invalid_request)`）。`src/messages/canonical.js` 只在消息真有 reasoning 块时才写这个
+// 字段，于是两个真实触发面都会缺：① 非 thinking 模型跑过的账本切到 thinking 模型续跑；② 宿主经
+// `config.input.messages` 注入的纯文本历史（`examples/fold-default-real-e2e.mjs`）。
+//
+// 口径（2026-12-20 实测，直打 `~/.erix/config.json` 的 slot endpoint，model=deepseek-flash，
+// 带/不带 `tools`、assistant 消息有无 `reasoning_content` 逐一探测）：
+
+// | 探测 | HTTP |
+// | --- | --- |
+// | 无 `tools`，assistant 不带 `reasoning_content` | 200 |
+// | 无 `tools`，assistant 带 `reasoning_content: " "` | 200 |
+// | **带 `tools`**，assistant 不带 `reasoning_content` | **400** `The reasoning_content in the thinking mode must be passed back to the API` |
+// | **带 `tools`**，assistant 带 `reasoning_content: ""` | **400**（同一条错） |
+// | **带 `tools`**，assistant 带 `reasoning_content: " "` / `"x"` / `"思考"` | 200 |
+// | 带 `tools`，**只有部分** assistant 带 `reasoning_content`（另一条缺） | 400 |
+// | 带 `tools`，**所有** assistant 都带非空 `reasoning_content` | 200 |
+
+// ⇒ 三条实测结论：
+// ① **`tools` 是触发条件**——请求里有非空 `tools` 数组时，**每一条**历史 assistant 消息都必须带
+//    非空 `reasoning_content`；`tools` 缺席时上游根本不看这个字段（200），不必补。
+// ② **空串不行**——`reasoning_content: ""` 与「键缺席」同样 400，所以占位符必须是**非空**字符串
+//    （实测 `" "` 与 `"x"`/`"思考"` 同效，取最短的单个空格，中性且不伪造思考内容）。
+// ③ **所有 assistant 都要有**——漏一条（哪怕其余都在场）照样 400，所以是逐条消息补，不是挑一条补。
+//
+// 兜底范围收得最紧：
+// - **只在 thinking 已开启的 provider 上**补（判据复用 `isReasoningProvider`，不另抄一份白名单，
+//   也不看模型名）——非 thinking 路径的 wire 形状逐字不变；
+// - **只在 `payload.tools` 是非空数组时**补（`tools` 是上面实测出来的触发条件）——无 `tools` 的
+//   请求（摘要器那一发、纯文本续跑）一个字段都不加，wire 形状与 canonical 输出逐字一致；
+// - **只在键缺席时**补（`hasOwn` 判定）——有 reasoning 的路径照旧是 canonical 拼出的文本，逐字不变；
+// - **只碰 assistant 消息**，且只加这一个键：content / tool_calls / raw_blocks 原样，user / system /
+//   tool 消息一个字段都不加。
+const FALLBACK_REASONING_CONTENT = " ";
+
+function appendReasoningContentFallback(messages, enabled) {
+  if (enabled !== true || !Array.isArray(messages)) return;
+  for (const message of messages) {
+    if (message?.role !== "assistant") continue;
+    if (hasOwn(message, "reasoning_content")) continue;
+    message.reasoning_content = FALLBACK_REASONING_CONTENT;
+  }
+}
+
 function buildPayload(req = {}, stream = false, model, defaults = {}) {
   const payload = {
     model,
@@ -65,6 +110,38 @@ function buildPayload(req = {}, stream = false, model, defaults = {}) {
   return payload;
 }
 
+/**
+ * 对**最终请求体**（已过 `applyExtraBody`）决定要不要补 `reasoning_content` 占位。
+ *
+ * 判据复用 `isReasoningProvider`（不另抄一份选项白名单，也不看模型名），吃的是**已解析的 payload**
+ * （`req` 覆盖槽位默认之后的值，且已叠加 `applyExtraBody` 的宿主注入）叠加构造期的模型自述
+ * （`model_type` / `supports_reasoning` / `thinking_format`）——与「这次请求真的开着思考吗」同源。
+ *
+ * 必须在 `applyExtraBody` **之后**调用（issue #1189 评审阻塞项）：`thinking` / `reasoning_effort` 不在
+ * `CORE_PAYLOAD_KEYS` 里，宿主传 `extraBody: { thinking: false }` 时关闭标志只在最终请求体里可见；
+ * 在它之前判定就会「显式关闭却补了占位」。
+ *
+ * `isReasoningProvider` 对构造期自述（`supports_reasoning: true` / `model_type: "reasoning"`）是一条
+ * **无条件 OR** ⇒ 它压不过「本次请求显式关掉 thinking」，所以**先判显式关闭**（只看最终请求体，不看
+ * identity）。触发条件是**三条同时成立**：显式没关 thinking **且** `isReasoningProvider` 判真 **且**
+ * 这次请求带非空 `tools` 数组——2026-12-20 实测，只有带 `tools` 的上游才要求历史 assistant 回传
+ * `reasoning_content`，无 `tools` 时 200。
+ *
+ * @param {any} payload 已应用 `extraBody` 的最终请求体（原地补键）
+ * @param {Record<string, unknown>} [thinkingIdentity] 构造期自述（`model_type` / `supports_reasoning` / `thinking_format`）
+ * @returns {any} 同一个 payload
+ */
+function applyReasoningContentFallback(payload, thinkingIdentity = {}) {
+  if (payload === null || typeof payload !== "object") return payload;
+  appendReasoningContentFallback(
+    payload.messages,
+    !isThinkingExplicitlyDisabled(payload)
+      && isReasoningProvider({ ...payload, ...thinkingIdentity })
+      && Array.isArray(payload.tools) && payload.tools.length > 0,
+  );
+  return payload;
+}
+
 function canonicalUsageToOpenAI(usage) {
   if (usage === null || typeof usage !== "object") return undefined;
   const result = {};
@@ -74,6 +151,45 @@ function canonicalUsageToOpenAI(usage) {
     result.prompt_tokens_details = { cached_tokens: usage.cacheRead };
   }
   return Object.keys(result).length === 0 ? undefined : result;
+}
+
+/**
+ * 「本次请求**显式关掉** thinking」的判据（issue #1189 评审阻塞项）。
+ *
+ * 只看**已解析的 payload**（`req` 覆盖槽位默认之后、`applyProviderPayloadOptions` 的 GLM `none→low`
+ * 翻译之后的值——那才是真发出去的值），**不看**构造期 identity：`supports_reasoning === true` 在
+ * `isReasoningProvider` 里是无条件 OR，模型自述说「我是思考模型」压不过「这次请求显式关掉」。
+ *
+ * 覆盖 payload 里所有合法的「关」形状：
+ * - 标量开关：`thinking === false` / `reasoning === false` / `enable_thinking === false`；
+ * - `reasoning_effort === "none"`（引擎自己的「不思考」口径：judge、归一化、折叠摘要那一发都用它。
+ *   GLM 的 `none→low` 翻译已在 `applyProviderPayloadOptions` 里做完 ⇒ 被翻成 `low` 的 GLM 请求
+ *   在这里**不**算显式关闭，与真发出去的值同口径）；
+ * - 对象形态：`thinking` / `reasoning` 是对象且 `type === "disabled"`（Anthropic 口径）或
+ *   `enabled === false`；
+ * - chat-template 形态（vLLM / Qwen）：`chat_template_kwargs.thinking === false` 或
+ *   `chat_template_kwargs.enable_thinking === false`（issue #469-① 的 `FOLD_THINKING_OFF_FIELDS`
+ *   就是这三个键一起发）。
+ *
+ * @param {any} payload 已解析并已做 provider 翻译的请求体
+ * @returns {boolean} 显式关闭 thinking 时为 true
+ */
+function isThinkingExplicitlyDisabled(payload) {
+  if (payload === null || typeof payload !== "object") return false;
+  if (payload.thinking === false || payload.reasoning === false || payload.enable_thinking === false) {
+    return true;
+  }
+  if (payload.reasoning_effort === "none") return true;
+  for (const key of ["thinking", "reasoning"]) {
+    const value = payload[key];
+    if (value === null || typeof value !== "object") continue;
+    if (value.type === "disabled" || value.enabled === false) return true;
+  }
+  const template = payload.chat_template_kwargs;
+  if (template !== null && typeof template === "object") {
+    if (template.thinking === false || template.enable_thinking === false) return true;
+  }
+  return false;
 }
 
 function isReasoningProvider({
@@ -307,9 +423,19 @@ export function createOpenAIProvider({
     ...(warn === undefined ? {} : { warn }),
   });
 
+  // 构造期自述（叠到最终请求体上作为 OR 增量）：只留**在场**的键，免得 `undefined` 把宿主
+  // `extraBody` 注入的同名字段盖掉（`thinking_format` 也参与 `isReasoningProvider` 判定）。
+  const thinkingIdentity = Object.fromEntries(
+    Object.entries({ model_type, supports_reasoning, thinking_format })
+      .filter(([, value]) => value !== undefined),
+  );
+
   async function chat(req) {
-    const payload = injection.applyExtraBody(
-      buildPayload(req, false, selectedModel, payloadDefaults),
+    const payload = applyReasoningContentFallback(
+      injection.applyExtraBody(
+        buildPayload(req, false, selectedModel, payloadDefaults),
+      ),
+      thinkingIdentity,
     );
     // issue #785 P1 ②：把「宿主给的值」与「最终写进 body 的值」分开记一笔，随响应交给轮记录。
     const sentRequestParams = observeSentReasoningParams({
@@ -452,8 +578,11 @@ export function createOpenAIProvider({
 
   async function chatStream(req = {}) {
     const { signal } = req;
-    const payload = injection.applyExtraBody(
-      buildPayload(req, true, selectedModel, payloadDefaults),
+    const payload = applyReasoningContentFallback(
+      injection.applyExtraBody(
+        buildPayload(req, true, selectedModel, payloadDefaults),
+      ),
+      thinkingIdentity,
     );
     // issue #785 P1 ②：同 `chat()`，流式路径也要留痕（真上游那条 200 静默吞的探针走的正是流式）。
     const sentRequestParams = observeSentReasoningParams({
