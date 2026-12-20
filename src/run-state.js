@@ -610,6 +610,7 @@ function normalizeLoadedTools(value) {
  *   contextWindowRecoveryUsed?: boolean,
  *   storeFoldsChannelAbsent?: boolean,
  *   storeFoldsChannelWriteFailed?: boolean,
+ *   roundOutputTokens?: { round: number, outputTokens: number }[],
  *   boardEvents?: any,
  *   boardMaxTokens?: number,
  * }} [options]
