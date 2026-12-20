@@ -16,10 +16,9 @@
 
 import { createHash } from "node:crypto";
 
-// 单一真值的保留期常量住在 src/store/notes.js（那里过去是 check:docs（该闸已删）的「notes 统一
-// 保留期」默认值锚点所在文件，scripts/** 在本单改动面外）；本模块只拥有读取与
-// 应用它的语义。运行时循环无害：retentionMs() 只在调用期访问该绑定。
-import { DEFAULT_RETENTION_MS } from "./notes.js";
+// 单一真值的保留期常量住在本模块（issue #1180：从 src/store/notes.js 下沉到这里，那里重导出）；
+// 本模块同时拥有读取（retentionMs）与应用它的语义，不再回头 import notes.js。
+export const DEFAULT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const HASHED_ID_PREFIX = "run-h-";
 const HASHED_ID_PATTERN = /^run-h-[0-9a-f]{24}$/u;

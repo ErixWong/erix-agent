@@ -78,8 +78,8 @@
  * L1 全败**且候选非空**才发请求——候选为空（空输入 / 纯空白）时一次请求都不发：没有原文可交给
  * 模型，发出去只是白烧一次（每次调用最多 1 个请求、无重试，见契约的成本一节）。请求**恒定**带
  * `reasoning_effort`（`thinking:"none"` ⇒
- * `NORMALIZATION_REASONING_EFFORT`；`thinking:"inherit"` ⇒ 不发该字段），取值引用
- * `src/reflection/wrapup.js` 的常量而**不是**字面量。L2 的产物**仍过同一道 `validate` 闸门**：
+ * `NORMALIZATION_REASONING_EFFORT`；`thinking:"inherit"` ⇒ 不发该字段），常量定义在本文件
+ * （issue #1180：`src/reflection/wrapup.js` 只是重导出），**不是**字面量。L2 的产物**仍过同一道 `validate` 闸门**：
  * 不过就是 `shape_mismatch`，不许静默接受。
  *
  * ## 第四档：`truncated`（issue #637）
@@ -105,7 +105,6 @@
 
 import { createProviderForSlot } from "../config/slot-provider.js";
 import { exampleToolArguments } from "../messages/tool-arguments.js";
-import { NORMALIZATION_REASONING_EFFORT } from "../reflection/wrapup.js";
 import { jsonCandidates } from "../text/json-candidates.js";
 import {
   DEFAULT_REPAIR_RULE_IDS,
@@ -113,6 +112,23 @@ import {
   parseJsonWithRepair,
   repairJsonText,
 } from "../text/repair-json.js";
+
+/**
+ * 归一化请求的「不思考」取值——**唯一字面量**（issue #419 ① 后半段）。
+ *
+ * 为什么要有这个常量：引擎里「只输出一段文本、不该思考」的调用共用同一个字面量——
+ *   · 归一化：`normalizeModelJson` 的 `buildL2Request`（本文件），
+ *     它的两个调用方（引擎内联的收尾归一化与公开入口 `normalizeWrapupWithLlm`）都走这一处；
+ *   · 折叠摘要：`src/compact/provider-summarizer.js`。
+ * 本常量是那条语义的唯一出处：两处都引用它而**不是**字面量。
+ *
+ * issue #1180：定义搬到这里（`src/reflection/wrapup.js` 只重导出），断开
+ * wrapup.js ↔ parse-model-json.js 的 ESM 循环依赖。
+ *
+ * **故意不导出到 `src/index.js`**：这是内部实现细节，不是对外契约（对外签名/选项/返回值一字未改）。
+ * 也不加进 `RUN_TOOL_LOOP_OPTION_NAMES`——它不是选项，是语义。
+ */
+export const NORMALIZATION_REASONING_EFFORT = "none";
 
 /** 引擎自带规则的 id 全集（顺序与 `REPAIR_RULES` 一致）。 */
 const ENGINE_RULE_IDS = Object.freeze(REPAIR_RULES.map((rule) => rule.id));
@@ -541,8 +557,8 @@ function buildL2Request({ text, schema, thinking, maxTokens, signal, failure }) 
     system: "你是输出协议归一化器，只输出有效 JSON。",
     messages: [{ role: "user", content: [{ type: "text", text: lines.join("\n") }] }],
   };
-  // issue #419 ① / #406 §3：归一化只输出一段 JSON ⇒ **恒定不思考**。取值引用
-  // `src/reflection/wrapup.js` 的 `NORMALIZATION_REASONING_EFFORT`（唯一字面量），不在这里再写一遍。
+  // issue #419 ① / #406 §3：归一化只输出一段 JSON ⇒ **恒定不思考**。`NORMALIZATION_REASONING_EFFORT`
+  // 定义在本文件（issue #1180：`src/reflection/wrapup.js` 只是重导出），不在这里再写一遍字面量。
   if (thinking !== THINKING_INHERIT) request.reasoning_effort = NORMALIZATION_REASONING_EFFORT;
   if (maxTokens !== undefined) request.maxTokens = maxTokens;
   if (signal !== undefined) request.signal = signal;

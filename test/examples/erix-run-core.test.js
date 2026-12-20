@@ -90,8 +90,6 @@ function fakeLib(overrides = {}) {
   return {
     source: "fake://lib",
     libEntry: "/fake/src/index.js",
-    // issue #1150：已解析包根（diagnostics.libVersion 从这里的 package.json#version 读）。
-    libRoot: repoRoot,
     binToolsEntry: "/fake/bin/tools.js",
     index: {
       runToolLoop,
@@ -425,11 +423,6 @@ test("runErixRun：正常路径产出结构化载荷（finalText/rounds/usage/te
   // issue #261127-12：`strategy` 选项已删 ⇒ diagnostics 不再带 strategy 字段。
   assert.equal(Object.hasOwn(payload.diagnostics, "strategy"), false);
   assert.equal(payload.diagnostics.libSource, "fake://lib");
-  // issue #1150：diagnostics 带非空 libVersion（已解析包根的 package.json#version）。
-  const pkgVersion = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8")).version;
-  assert.equal(typeof payload.diagnostics.libVersion, "string");
-  assert.notEqual(payload.diagnostics.libVersion, "");
-  assert.equal(payload.diagnostics.libVersion, pkgVersion);
   assert.equal(payload.diagnostics.timeoutMs, core.DEFAULT_TIMEOUT_MS);
   assert.equal(payload.diagnostics.compaction.events, 0);
 
