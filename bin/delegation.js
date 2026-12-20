@@ -280,6 +280,10 @@ export function createCliDelegation({
      * 边界：若 allowlist 把子工具集滤到空（如父只开 `delegate`），`filterToolsByAllowlist`
      * 会按它既有的语义抛错 ⇒ 子 run 落 `failed` 并在 `errorMessage` 里点名原因；
      * 这是诚实的：子拿不到任何工具时不该装作能干活。
+     * issue #1194 评审 N6（有意局限，不修）：本工具集**不含** `recall_read` / `recall_ask`（也不含
+     * `mcp` / `scene_tools`）——子 run 没有父账本读口（`readLedgerRows` 是父 run 作用域的），把回忆工具
+     * 下传子 run 只会得到恒 `unavailable` / 读错账；与 mcp/scene_tools 同构。代价：父 `--tools` 点名它们
+     * 下传子 run 时，`filterToolsByAllowlist` 会把它们当未知工具名告诉子（`onUnknownTool`），不静默。
      */
     const childToolUniverse = [...childCliTools.tools, ...childNotes.definitions]
       .filter((tool) => tool.name !== "delegate");

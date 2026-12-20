@@ -1,11 +1,16 @@
 // @ts-check
-// issue #1194：CLI（`erix chat` / `erix repl`）默认工具面必须挂 `recall_read` / `recall_ask`——
-// 折叠了要能回忆。本文件钉住五条判据：
-//   ① chat 与 repl 的默认工具面都含 recall_read 与 recall_ask；
-//   ② 两个都在最终工具面上时 `capabilities.ports.recallProvider` 接到主 provider（缺一不接）；
-//   ③ `--tools recall_read,recall_ask` 白名单认得这两个名字（不被当未知工具）；
-//   ④ 技能场景 id 撞 `recall` / `recall_ask` 会抛（内置 id 保留，不静默覆盖）；
-//   ⑤ 端口真接上后 `recall_ask` 调用不再回 unavailable（端口可用性断言）。
+// issue #1194 + 评审返修（PR #1196）：CLI（`erix chat` / `erix repl`）默认工具面挂
+// `recall_read` / `recall_ask`。本文件钉住以下判据：
+//   B1 真装配：chat 与 repl 的 `executeTool({ name: "recall_read" })` 从**磁盘账本**读回唯一标记串
+//      （`readLedgerRows` 指错 runId 必红）；`recall_ask` 经真 `runToolLoop` 装配（capabilities.ports
+//      由引擎自己展平进工具上下文，不手工塞 context），端口可用不回 `unavailable`；
+//   B2 chatStream-only provider：chat/repl 都能过 `capabilities` 校验，`recallProvider` 适配成函数端口；
+//   ① 默认工具面含 recall_read / recall_ask（在 B1 用例里一并断言）；
+//   ② 两个都在最终工具面时 `capabilities.ports.recallProvider` 接主 provider（或 B2 的适配函数）；
+//   ③ `--tools` 白名单认得这两个名字，且只留其中一个（任一半面）都不接端口；
+//   ④ 技能场景 id 撞 `recall` / `recall_ask` 抛 TypeError（N4：只在给了 recallScenes 时才保留）；
+//   ⑤ 装配顺序：cli → skill → notes → recall → recall_ask → mcp（真实 recall 工厂 + skillScenes）；
+//   ⑥ N4：`recallScenes` 非数组抛 TypeError；不传 recallScenes 的旧调用方不被抢 id。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -15,6 +20,12 @@ import { PassThrough } from "node:stream";
 import { runChat } from "../bin/cli.js";
 import { runRepl } from "../bin/repl.js";
 import { assembleCliScenes, createCliTools } from "../bin/tools.js";
+import {
+  createBuiltinRecallTools,
+  createFileTranscriptStore,
+  createRecallAskTool,
+  runToolLoop,
+} from "../src/index.js";
 import { createScene } from "../src/tools/scene.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
@@ -48,13 +59,73 @@ function captureLoop(onCapture) {
   };
 }
 
-test("① chat 默认工具面含 recall_read / recall_ask，② 并接上 recallProvider 端口", async () => {
-  const dir = await makeTmp("erix-recall-chat-");
+/** 取 wrapExecuteTool 的结果文本（`{ data }` 或裸字符串）。 */
+function resultText(raw) {
+  return typeof raw === "object" && raw !== null && "data" in raw ? raw.data : raw;
+}
+
+/** 往磁盘账本写一条轮载体行（`round` + `messages`，recall 读侧口径）。 */
+async function seedLedgerRound(dir, runId, round, marker) {
+  const store = createFileTranscriptStore({ dir });
+  await store.appendRound(runId, {
+    round,
+    roundKey: `${runId}:round:${round}`,
+    messages: [{ role: "user", content: [{ type: "text", text: marker }] }],
+  });
+  return store;
+}
+
+/**
+ * 回忆感知的假 provider：主对话走脚本（第 1 步发起 recall_ask、第 2 步终稿），
+ * recall_ask 内部的 subagent 请求（带 grep/slice 工具声明）回一条 insufficient 决策——
+ * 只要真端口被用上，就必然出现 ≥1 次这种请求且工具结果不是 `unavailable`。
+ */
+function makeRecallAwareProvider() {
+  const recallRequests = [];
+  const mainSteps = [
+    {
+      content: [{ type: "tool_use", id: "ask-1", name: "recall_ask", input: { question: "q", fromRound: 2, toRound: 2 } }],
+      stopReason: "tool_use",
+    },
+    { content: [{ type: "text", text: "任务已完成 done" }], stopReason: "end_turn" },
+  ];
+  let index = 0;
+  const provider = {
+    protocol: "fake",
+    model: "fake-model",
+    recallRequests,
+    async chat(request) {
+      const isRecall = Array.isArray(request?.tools)
+        && request.tools.some((tool) => (tool?.name ?? tool?.function?.name) === "grep");
+      if (isRecall) {
+        recallRequests.push(request);
+        return {
+          content: [{ type: "text", text: JSON.stringify({ answer: "", refs: [], sufficient: false }) }],
+          stopReason: "end_turn",
+        };
+      }
+      const step = mainSteps[Math.min(index, mainSteps.length - 1)];
+      index += 1;
+      return step;
+    },
+    async chatStream(request) {
+      return this.chat(request);
+    },
+  };
+  return provider;
+}
+
+// ─────────────────────────── B1：chat / repl 真读账本 ───────────────────────────
+
+test("B1 chat：真装配 executeTool 调 recall_read 读回磁盘账本唯一标记（readLedgerRows 指错 runId 必红）", async () => {
+  const dir = await makeTmp("erix-recall-b1-chat-");
+  const runId = "recall-b1-chat";
+  const marker = "RECALL_CHAT_MARKER_1194_UNIQUE";
   const provider = createFakeProvider([]);
   let captured;
   await runChat({
     prompt: "hi",
-    session: "recall-chat",
+    session: runId,
     dir,
     notesDir: join(dir, "notes"),
     skillsDir: join(dir, "skills"),
@@ -71,15 +142,25 @@ test("① chat 默认工具面含 recall_read / recall_ask，② 并接上 recal
   const names = surfaceNames(captured);
   assert.ok(names.includes("recall_read"), `chat 默认面必须含 recall_read，实际：${names.join(",")}`);
   assert.ok(names.includes("recall_ask"), `chat 默认面必须含 recall_ask，实际：${names.join(",")}`);
-  assert.equal(
-    captured.capabilities?.ports?.recallProvider,
-    provider,
-    "两个回忆工具都在面上 ⇒ recallProvider 端口必须就是主 provider",
-  );
+
+  // 真往盘上落一条 run 的账本行（`round` + `messages` 载体行），再经 CLI 真装配的 executeTool 调 recall_read。
+  await seedLedgerRound(dir, runId, 7, marker);
+  const raw = await captured.executeTool({
+    id: "recall-read-1",
+    name: "recall_read",
+    input: { round: 7 },
+    context: {},
+  });
+  const parsed = JSON.parse(String(resultText(raw)));
+  assert.equal(parsed.status, "found", `recall_read 必须从磁盘账本读回第 7 轮：${String(resultText(raw))}`);
+  assert.ok(JSON.stringify(parsed).includes(marker),
+    `返回必须含唯一标记串 ${marker}（readLedgerRows 用错 runId 时 store.load 空 ⇒ 必红）`);
 });
 
-test("① repl 默认工具面含 recall_read / recall_ask，② 并接上 recallProvider 端口", async () => {
-  const dir = await makeTmp("erix-recall-repl-");
+test("B1 repl：真装配 executeTool 调 recall_read 读回磁盘账本唯一标记", async () => {
+  const dir = await makeTmp("erix-recall-b1-repl-");
+  const runId = "recall-b1-repl";
+  const marker = "RECALL_REPL_MARKER_1194_UNIQUE";
   const provider = createFakeProvider([]);
   const input = new PassThrough();
   input.isTTY = true;
@@ -88,7 +169,7 @@ test("① repl 默认工具面含 recall_read / recall_ask，② 并接上 recal
   let captured;
 
   const run = runRepl(
-    ["--session", "recall-repl", "--dir", dir, "--config", await writeEmptyMcpConfig(dir)],
+    ["--session", runId, "--dir", dir, "--config", await writeEmptyMcpConfig(dir)],
     {
       input,
       output,
@@ -108,25 +189,110 @@ test("① repl 默认工具面含 recall_read / recall_ask，② 并接上 recal
   const names = surfaceNames(captured);
   assert.ok(names.includes("recall_read"), `repl 默认面必须含 recall_read，实际：${names.join(",")}`);
   assert.ok(names.includes("recall_ask"), `repl 默认面必须含 recall_ask，实际：${names.join(",")}`);
-  assert.equal(
-    captured.capabilities?.ports?.recallProvider,
-    provider,
-    "两个回忆工具都在面上 ⇒ recallProvider 端口必须就是主 provider",
-  );
+
+  await seedLedgerRound(dir, runId, 8, marker);
+  const raw = await captured.executeTool({
+    id: "recall-read-1",
+    name: "recall_read",
+    input: { round: 8 },
+    context: {},
+  });
+  const parsed = JSON.parse(String(resultText(raw)));
+  assert.equal(parsed.status, "found", `repl 的 recall_read 必须从磁盘账本读回第 8 轮：${String(resultText(raw))}`);
+  assert.ok(JSON.stringify(parsed).includes(marker),
+    `返回必须含唯一标记串 ${marker}（readLedgerRows 用错 session 时必红）`);
 });
 
-test("③ chat：--tools recall_read,recall_ask 认得这两个名字（不告未知工具）且仍接端口", async () => {
-  const dir = await makeTmp("erix-recall-chat-allow-");
-  const provider = createFakeProvider([]);
-  let captured;
-  /** @type {string[]} */
-  const errors = [];
-  const originalError = console.error;
-  console.error = (line) => { errors.push(String(line)); };
-  try {
+test("B1 recall_ask 走真装配：真 runToolLoop 展平 capabilities.ports.recallProvider（chat 与 repl 都不回 unavailable）", async () => {
+  // chat
+  {
+    const dir = await makeTmp("erix-recall-b1-ask-chat-");
+    const runId = "recall-b1-ask-chat";
+    const provider = makeRecallAwareProvider();
+    let captured;
     await runChat({
       prompt: "hi",
-      session: "recall-chat-allow",
+      session: runId,
+      dir,
+      notesDir: join(dir, "notes"),
+      skillsDir: join(dir, "skills"),
+      configPath: await writeEmptyMcpConfig(dir),
+      provider,
+      config: { model: "fake-model", maxOutputTokens: 1000 },
+      maxRounds: 4,
+      idleTimeout: 0,
+      toolOutput: () => {},
+      loop: captureLoop((options) => { captured = options; }),
+    });
+    const store = await seedLedgerRound(dir, runId, 2, "ASK_CHAT_MARKER_1194");
+    // 真跑引擎：capabilities.ports.recallProvider 由引擎自己展平进工具上下文（不手工塞 context）。
+    await runToolLoop(captured);
+    assert.ok(provider.recallRequests.length >= 1,
+      "recall_ask 必须真经端口发出回忆请求（端口没接上 ⇒ 工具直接回 unavailable、一次 provider 都不调）");
+    const ledgerText = JSON.stringify(await store.load(runId));
+    assert.equal(ledgerText.includes("unavailable"), false, `工具结果不得是 unavailable：${ledgerText.slice(0, 400)}`);
+    assert.ok(ledgerText.includes("insufficient"), "回忆子代理决定 insufficient ⇒ 信封 status=insufficient 落进工具结果");
+  }
+  // repl
+  {
+    const dir = await makeTmp("erix-recall-b1-ask-repl-");
+    const runId = "recall-b1-ask-repl";
+    const provider = makeRecallAwareProvider();
+    const input = new PassThrough();
+    input.isTTY = true;
+    const output = new PassThrough();
+    const errorOutput = new PassThrough();
+    let captured;
+    const run = runRepl(
+      ["--session", runId, "--dir", dir, "--config", await writeEmptyMcpConfig(dir)],
+      {
+        input,
+        output,
+        errorOutput,
+        sessionDir: dir,
+        home: dir,
+        notesDir: join(dir, "notes"),
+        config: { model: "fake-model", maxOutputTokens: 1000 },
+        providerFactory: () => provider,
+        loop: captureLoop((options) => { captured = options; }),
+      },
+    );
+    input.end("hi\n/exit\n");
+    await run;
+    const store = await seedLedgerRound(dir, runId, 2, "ASK_REPL_MARKER_1194");
+    await runToolLoop(captured);
+    assert.ok(provider.recallRequests.length >= 1, "repl 侧 recall_ask 也必须真经端口发出回忆请求");
+    const ledgerText = JSON.stringify(await store.load(runId));
+    assert.equal(ledgerText.includes("unavailable"), false, `repl 工具结果不得是 unavailable：${ledgerText.slice(0, 400)}`);
+    assert.ok(ledgerText.includes("insufficient"), "repl 回忆信封 status=insufficient 落进工具结果");
+  }
+});
+
+// ─────────────────── B2：chatStream-only provider 不被端口校验打死 ───────────────────
+
+/** 只有 chatStream 的 provider（复刻旧 SIGINT 假 provider / 真实 streaming-only 宿主）。 */
+function makeChatStreamOnlyProvider(text = "任务已完成 done") {
+  const calls = [];
+  return {
+    protocol: "fake",
+    model: "fake-model",
+    calls,
+    async chatStream(request) {
+      calls.push(request);
+      return { content: [{ type: "text", text }], stopReason: "end_turn" };
+    },
+  };
+}
+
+test("B2 chat：chatStream-only provider 能过 capabilities 校验；recallProvider 适配成调 chatStream 的函数", async () => {
+  // ① 端口适配：截获 options 断言 recallProvider 是函数，调它真的走 chatStream 且带 onDelta 桩。
+  {
+    const dir = await makeTmp("erix-recall-b2-chat-port-");
+    const provider = makeChatStreamOnlyProvider();
+    let captured;
+    await runChat({
+      prompt: "hi",
+      session: "recall-b2-chat-port",
       dir,
       notesDir: join(dir, "notes"),
       skillsDir: join(dir, "skills"),
@@ -136,118 +302,200 @@ test("③ chat：--tools recall_read,recall_ask 认得这两个名字（不告�
       maxRounds: 2,
       idleTimeout: 0,
       toolOutput: () => {},
-      tools: "recall_read,recall_ask",
       loop: captureLoop((options) => { captured = options; }),
     });
-  } finally {
-    console.error = originalError;
+    const port = captured.capabilities?.ports?.recallProvider;
+    assert.equal(typeof port, "function", "chatStream-only provider ⇒ recallProvider 必须适配成函数端口");
+    const before = provider.calls.length;
+    await port({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "x" }] }] });
+    assert.equal(provider.calls.length, before + 1, "调该端口必须真走 provider.chatStream");
+    assert.equal(typeof provider.calls.at(-1)?.onDelta, "function", "适配请求必须带 onDelta 桩");
   }
-
-  assert.deepEqual(
-    errors.filter((line) => /未知工具/u.test(line)),
-    [],
-    `白名单不该把回忆工具当未知名：${errors.join(" | ")}`,
-  );
-  const names = surfaceNames(captured);
-  assert.deepEqual([...names].sort(), ["recall_ask", "recall_read"], "白名单过滤后只剩这两个");
-  assert.equal(captured.capabilities?.ports?.recallProvider, provider, "两个都在 ⇒ 端口照接");
-
-  // 反证：只放行 recall_read（半个回忆面）⇒ 不接端口（两个都在才算挂上）。
-  const dirHalf = await makeTmp("erix-recall-chat-half-");
-  let capturedHalf;
-  await runChat({
-    prompt: "hi",
-    session: "recall-chat-half",
-    dir: dirHalf,
-    notesDir: join(dirHalf, "notes"),
-    skillsDir: join(dirHalf, "skills"),
-    configPath: await writeEmptyMcpConfig(dirHalf),
-    provider,
-    config: { model: "fake-model", maxOutputTokens: 1000 },
-    maxRounds: 2,
-    idleTimeout: 0,
-    toolOutput: () => {},
-    tools: "recall_read",
-    loop: captureLoop((options) => { capturedHalf = options; }),
-  });
-  assert.deepEqual(surfaceNames(capturedHalf), ["recall_read"], "白名单只留 recall_read");
-  assert.equal(
-    Object.hasOwn(capturedHalf.capabilities ?? {}, "ports"),
-    false,
-    "只有 recall_read（缺 recall_ask）⇒ 不接端口",
-  );
-});
-
-test("③ repl：--tools recall_read,recall_ask 认得这两个名字，只留一个时不接端口", async () => {
-  const dir = await makeTmp("erix-recall-repl-allow-");
-  const provider = createFakeProvider([]);
-  const input = new PassThrough();
-  input.isTTY = true;
-  const output = new PassThrough();
-  const errorOutput = new PassThrough();
-  let captured;
-
-  const run = runRepl(
-    [
-      "--session", "recall-repl-allow",
-      "--dir", dir,
-      "--tools", "recall_read,recall_ask",
-      "--config", await writeEmptyMcpConfig(dir),
-    ],
-    {
-      input,
-      output,
-      errorOutput,
-      sessionDir: dir,
-      home: dir,
+  // ② 真跑引擎：不再在第 1 轮前抛 capabilities.ports.recallProvider 校验错。
+  {
+    const dir = await makeTmp("erix-recall-b2-chat-run-");
+    const provider = makeChatStreamOnlyProvider();
+    const result = await runChat({
+      prompt: "hi",
+      session: "recall-b2-chat-run",
+      dir,
       notesDir: join(dir, "notes"),
+      skillsDir: join(dir, "skills"),
+      configPath: await writeEmptyMcpConfig(dir),
+      provider,
       config: { model: "fake-model", maxOutputTokens: 1000 },
-      providerFactory: () => provider,
-      loop: captureLoop((options) => { captured = options; }),
-    },
-  );
-  input.end("hi\n/exit\n");
-  await run;
-  assert.doesNotMatch(String(errorOutput.read()), /未知工具/u, "白名单不该把回忆工具当未知名");
-  assert.deepEqual([...surfaceNames(captured)].sort(), ["recall_ask", "recall_read"]);
-
-  // 反证：只放行 recall_read（半个回忆面）⇒ 不接端口（两个都在才算挂上）。
-  const dir2 = await makeTmp("erix-recall-repl-half-");
-  const input2 = new PassThrough();
-  input2.isTTY = true;
-  const output2 = new PassThrough();
-  const errorOutput2 = new PassThrough();
-  let capturedHalf;
-  const run2 = runRepl(
-    [
-      "--session", "recall-repl-half",
-      "--dir", dir2,
-      "--tools", "recall_read",
-      "--config", await writeEmptyMcpConfig(dir2),
-    ],
-    {
-      input: input2,
-      output: output2,
-      errorOutput: errorOutput2,
-      sessionDir: dir2,
-      home: dir2,
-      notesDir: join(dir2, "notes"),
-      config: { model: "fake-model", maxOutputTokens: 1000 },
-      providerFactory: () => provider,
-      loop: captureLoop((options) => { capturedHalf = options; }),
-    },
-  );
-  input2.end("hi\n/exit\n");
-  await run2;
-  assert.deepEqual(surfaceNames(capturedHalf), ["recall_read"], "白名单只留 recall_read");
-  assert.equal(
-    Object.hasOwn(capturedHalf.capabilities ?? {}, "ports"),
-    false,
-    "只有 recall_read（缺 recall_ask）⇒ 不接端口",
-  );
+      maxRounds: 2,
+      idleTimeout: 0,
+      toolOutput: () => {},
+    });
+    assert.ok(provider.calls.length >= 1, "chat 必须真的经 chatStream 跑完一轮");
+    assert.match(String(result.finalText), /任务已完成/u);
+  }
 });
 
-test("④ 技能场景 id 撞 recall / recall_ask 抛 TypeError（内置 id 保留）", async () => {
+test("B2 repl：chatStream-only provider 能过 capabilities 校验；recallProvider 适配成调 chatStream 的函数", async () => {
+  // ① 端口适配
+  {
+    const dir = await makeTmp("erix-recall-b2-repl-port-");
+    const provider = makeChatStreamOnlyProvider();
+    const input = new PassThrough();
+    input.isTTY = true;
+    const output = new PassThrough();
+    const errorOutput = new PassThrough();
+    let captured;
+    const run = runRepl(
+      ["--session", "recall-b2-repl-port", "--dir", dir, "--config", await writeEmptyMcpConfig(dir)],
+      {
+        input,
+        output,
+        errorOutput,
+        sessionDir: dir,
+        home: dir,
+        notesDir: join(dir, "notes"),
+        config: { model: "fake-model", maxOutputTokens: 1000 },
+        providerFactory: () => provider,
+        loop: captureLoop((options) => { captured = options; }),
+      },
+    );
+    input.end("hi\n/exit\n");
+    await run;
+    const port = captured.capabilities?.ports?.recallProvider;
+    assert.equal(typeof port, "function", "repl chatStream-only ⇒ recallProvider 必须适配成函数端口");
+    const before = provider.calls.length;
+    await port({ system: "s", messages: [] });
+    assert.equal(provider.calls.length, before + 1, "调该端口必须真走 provider.chatStream");
+    assert.equal(typeof provider.calls.at(-1)?.onDelta, "function", "适配请求必须带 onDelta 桩");
+  }
+  // ② 真跑引擎（repl 恒 stream:true）：能跑回 /exit 不抛校验错。
+  {
+    const dir = await makeTmp("erix-recall-b2-repl-run-");
+    const provider = makeChatStreamOnlyProvider();
+    const input = new PassThrough();
+    input.isTTY = true;
+    const output = new PassThrough();
+    const errorOutput = new PassThrough();
+    const run = runRepl(
+      ["--session", "recall-b2-repl-run", "--dir", dir, "--config", await writeEmptyMcpConfig(dir)],
+      {
+        input,
+        output,
+        errorOutput,
+        sessionDir: dir,
+        home: dir,
+        notesDir: join(dir, "notes"),
+        config: { model: "fake-model", maxOutputTokens: 1000 },
+        providerFactory: () => provider,
+      },
+    );
+    input.end("hi\n/exit\n");
+    await run;
+    assert.ok(provider.calls.length >= 1, "repl 必须真的经 chatStream 跑完一轮");
+    assert.doesNotMatch(String(errorOutput.read()), /recallProvider must be a function/u,
+      "不许再抛 capabilities.ports.recallProvider 校验错");
+  }
+});
+
+// ─────────────────────────── ③ 白名单与端口接线 ───────────────────────────
+
+test("③ chat：--tools 只留一个回忆工具（任一方向）都不接端口；两个都在接端口且不告未知工具", async () => {
+  const provider = createFakeProvider([]);
+  for (const [toolsAllow, expectRecallMounted] of [
+    ["recall_read,recall_ask", true],
+    ["recall_read", false],
+    ["recall_ask", false],
+  ]) {
+    const dir = await makeTmp("erix-recall-chat-allow-");
+    let captured;
+    const errors = [];
+    const originalError = console.error;
+    console.error = (line) => { errors.push(String(line)); };
+    try {
+      await runChat({
+        prompt: "hi",
+        session: "recall-chat-allow",
+        dir,
+        notesDir: join(dir, "notes"),
+        skillsDir: join(dir, "skills"),
+        configPath: await writeEmptyMcpConfig(dir),
+        provider,
+        config: { model: "fake-model", maxOutputTokens: 1000 },
+        maxRounds: 2,
+        idleTimeout: 0,
+        toolOutput: () => {},
+        tools: toolsAllow,
+        loop: captureLoop((options) => { captured = options; }),
+      });
+    } finally {
+      console.error = originalError;
+    }
+    assert.deepEqual(
+      errors.filter((line) => /未知工具/u.test(line)),
+      [],
+      `--tools ${toolsAllow} 不该把回忆工具当未知名：${errors.join(" | ")}`,
+    );
+    assert.deepEqual(
+      [...surfaceNames(captured)].sort(),
+      toolsAllow.split(",").sort(),
+      `白名单过滤后只剩 ${toolsAllow}`,
+    );
+    if (expectRecallMounted) {
+      assert.equal(captured.capabilities?.ports?.recallProvider, provider,
+        "两个回忆工具都在 ⇒ recallProvider 端口必须就是主 provider（有 chat）");
+    } else {
+      assert.equal(Object.hasOwn(captured.capabilities ?? {}, "ports"), false,
+        `只留 ${toolsAllow}（半个回忆面）⇒ 不接端口`);
+    }
+  }
+});
+
+test("③ repl：--tools 两个都在接端口；只留 recall_ask 不接端口；不告未知工具", async () => {
+  const provider = createFakeProvider([]);
+  for (const [toolsAllow, expectRecallMounted] of [
+    ["recall_read,recall_ask", true],
+    ["recall_ask", false],
+  ]) {
+    const dir = await makeTmp("erix-recall-repl-allow-");
+    const input = new PassThrough();
+    input.isTTY = true;
+    const output = new PassThrough();
+    const errorOutput = new PassThrough();
+    let captured;
+    const run = runRepl(
+      [
+        "--session", "recall-repl-allow",
+        "--dir", dir,
+        "--tools", toolsAllow,
+        "--config", await writeEmptyMcpConfig(dir),
+      ],
+      {
+        input,
+        output,
+        errorOutput,
+        sessionDir: dir,
+        home: dir,
+        notesDir: join(dir, "notes"),
+        config: { model: "fake-model", maxOutputTokens: 1000 },
+        providerFactory: () => provider,
+        loop: captureLoop((options) => { captured = options; }),
+      },
+    );
+    input.end("hi\n/exit\n");
+    await run;
+    assert.doesNotMatch(String(errorOutput.read()), /未知工具/u, `--tools ${toolsAllow} 不该告未知工具`);
+    assert.deepEqual([...surfaceNames(captured)].sort(), toolsAllow.split(",").sort());
+    if (expectRecallMounted) {
+      assert.equal(captured.capabilities?.ports?.recallProvider, provider,
+        "repl：两个回忆工具都在 ⇒ recallProvider 端口必须就是主 provider");
+    } else {
+      assert.equal(Object.hasOwn(captured.capabilities ?? {}, "ports"), false,
+        "repl：只留 recall_ask（半个回忆面）⇒ 不接端口");
+    }
+  }
+});
+
+// ─────────────────────────── ④ 场景 id 保留与装配顺序（N4） ───────────────────────────
+
+test("④ 技能场景 id 撞 recall / recall_ask 抛 TypeError；不传 recallScenes 时旧调用方不被抢 id（N4）", async () => {
   const dir = await makeTmp("erix-recall-clash-");
   const cliTools = createCliTools({ cwd: dir });
   for (const id of ["recall", "recall_ask"]) {
@@ -257,90 +505,60 @@ test("④ 技能场景 id 撞 recall / recall_ask 抛 TypeError（内置 id 保�
       tools: [{ name: `grab_${id}`, inputSchema: { type: "object" }, execute: () => "g" }],
     });
     assert.throws(
-      () => assembleCliScenes({ cliTools, skillScenes: [clash] }),
+      () => assembleCliScenes({
+        cliTools,
+        skillScenes: [clash],
+        recallScenes: [createBuiltinRecallTools({ readLedgerRows: () => [] })],
+      }),
       (error) => error instanceof TypeError && new RegExp(`内置场景冲突：${id}`, "u").test(error.message),
       `技能场景 id 撞 ${id} 必须抛，且点名那个 id`,
     );
+    // N4：不传 recallScenes 的旧调用方逐字不变——同名的技能场景 id 不该被抢走。
+    const ok = assembleCliScenes({ cliTools, skillScenes: [clash] });
+    assert.ok(ok.selected.includes(id), `不传 recallScenes 时技能场景 id=${id} 仍可用`);
   }
+  // N4：recallScenes 非数组（非 null/undefined）⇒ fail-loud TypeError。
+  assert.throws(
+    () => assembleCliScenes({ cliTools, recallScenes: /** @type {any} */ ({}) }),
+    (error) => error instanceof TypeError && /recallScenes 必须是场景数组/u.test(error.message),
+  );
 });
 
-test("④ 装配顺序：cli → notes → recall → mcp（recall 场景夹在 notes 与 mcp 之间）", async () => {
+test("⑤ 装配顺序：真实 recall 工厂 + skillScenes ⇒ cli → skill → notes → recall → recall_ask → mcp", async () => {
   const dir = await makeTmp("erix-recall-order-");
   const cliTools = createCliTools({ cwd: dir });
+  const skill = createScene({
+    id: "skill-demo",
+    summary: "demo skill",
+    tools: [{ name: "demo_tool", inputSchema: { type: "object" }, execute: () => "s" }],
+  });
   const notes = createScene({
     id: "notes",
     summary: "notes",
     tools: [{ name: "note_take", inputSchema: { type: "object" }, execute: () => "n" }],
   });
-  const recall = createScene({
-    id: "recall",
-    summary: "recall",
-    tools: [{ name: "recall_read", inputSchema: { type: "object" }, execute: () => "r" }],
-  });
-  const recallAsk = createScene({
-    id: "recall_ask",
-    summary: "recall_ask",
-    tools: [{ name: "recall_ask", inputSchema: { type: "object" }, execute: () => "a" }],
-  });
+  const recall = createBuiltinRecallTools({ readLedgerRows: () => [] });
+  const recallAsk = createRecallAskTool({ readLedgerRows: () => [] });
   const mcpProxy = {
     enabled: true,
     schema: { name: "mcp", inputSchema: { type: "object" }, execute: () => "m" },
     execute: () => "m",
   };
-  const { selected } = assembleCliScenes({
+  const { surface, selected } = assembleCliScenes({
     cliTools,
+    skillScenes: [skill],
     notesAssembler: notes,
     recallScenes: [recall, recallAsk],
     mcpProxy,
   });
-  assert.deepEqual(selected, ["cli", "notes", "recall", "recall_ask", "mcp"]);
-});
-
-test("⑤ recall_ask 真经工具面调用时端口可用（端口接上 ⇒ 不回 unavailable）", async () => {
-  const dir = await makeTmp("erix-recall-ask-");
-  const calls = [];
-  const provider = {
-    protocol: "fake",
-    model: "fake-model",
-    async chat(request) {
-      calls.push(request);
-      return {
-        content: [{ type: "text", text: JSON.stringify({ answer: "ok", pointers: [], uncertain: false }) }],
-        stopReason: "end_turn",
-      };
-    },
-    async chatStream(request) {
-      return this.chat(request);
-    },
-  };
-  let captured;
-  await runChat({
-    prompt: "hi",
-    session: "recall-ask-run",
-    dir,
-    notesDir: join(dir, "notes"),
-    skillsDir: join(dir, "skills"),
-    configPath: await writeEmptyMcpConfig(dir),
-    provider,
-    config: { model: "fake-model", maxOutputTokens: 1000 },
-    maxRounds: 2,
-    idleTimeout: 0,
-    toolOutput: () => {},
-    loop: captureLoop((options) => { captured = options; }),
-  });
-
-  // 引擎口径：capabilities.ports.recallProvider 展进工具上下文 context.recallProvider。
-  const raw = await captured.executeTool({
-    id: "ask-1",
-    name: "recall_ask",
-    input: { question: "有什么", fromRound: 1, toRound: 1 },
-    context: {
-      recallProvider: captured.capabilities.ports.recallProvider,
-      recallProtocol: "pointers",
-    },
-  });
-  const text = typeof raw === "object" && raw !== null && "data" in raw ? raw.data : raw;
-  const envelope = JSON.parse(String(text));
-  assert.notEqual(envelope.status, "unavailable", `端口已接上，不许回 unavailable：${String(text)}`);
-  assert.equal(calls.length, 1, "recall_ask 必须真经端口发了一次回忆请求");
+  assert.deepEqual(selected, ["cli", "skill-demo", "notes", "recall", "recall_ask", "mcp"]);
+  const names = surface.tools().map((tool) => tool.name);
+  const indexOf = (name) => names.indexOf(name);
+  assert.ok(indexOf("demo_tool") >= 0 && indexOf("note_take") >= 0
+    && indexOf("recall_read") >= 0 && indexOf("recall_ask") >= 0 && indexOf("mcp") >= 0,
+    `最终 definitions 名序列必须含这些工具，实际：${names.join(",")}`);
+  assert.ok(indexOf("demo_tool") < indexOf("note_take"), "skill 在 notes 之前");
+  assert.ok(indexOf("note_take") < indexOf("recall_read"), "notes 在 recall 之前");
+  assert.ok(indexOf("recall_read") < indexOf("recall_ask"), "recall_read 在 recall_ask 之前");
+  assert.ok(indexOf("recall_ask") < indexOf("mcp"), "recall_ask 在 mcp 之前");
 });

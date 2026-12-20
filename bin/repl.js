@@ -127,7 +127,9 @@ const REPL_HELP_TEXT = `REPL 用法：
   --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
                       回忆工具名：recall_read、recall_ask
   --delegate            注册 delegate 工具（派生一个同进程子 run；**默认关闭**，issue #617）。
-                      子 run 的工具集**不含 delegate**（v1 不递归派生），transcript 落在名册目录下
+                      子 run 的工具集**不含 delegate**（v1 不递归派生），也**不含 recall_read /
+                      recall_ask / mcp / scene_tools**（子 run 没有父账本读口，与 mcp/scene_tools
+                      同构的有意局限，issue #1194），transcript 落在名册目录下
                       （不追加进父会话文件）；名册目录缺省 ~/.erix/delegation/
   --delegate-max-children <n>  并发子 run 配额（默认：2）
   --delegate-timeout-ms <n>  单个子 run 的时间预算毫秒（默认：600000）
@@ -747,6 +749,9 @@ export async function runRepl(argv, io = {}) {
       ...cliTools.tools,
       ...skillDefinitions,
       ...(notesAssembler?.definitions ?? []),
+      // issue #1194 评审 N5：回忆场景的 definitions 也进这份提示词工具面（与 bin/cli.js 的
+      // `tools: () => filter(...)` 同源）；否则 `--tools recall_read` 时提示词面与真面不一致。
+      ...recallScenes.flatMap((scene) => scene.definitions ?? []),
     ];
     if (mcpProxy?.enabled) all.push(mcpProxy.schema);
     return toolsAllowlistNames === undefined
@@ -922,6 +927,13 @@ export async function runRepl(argv, io = {}) {
         timeoutMs: config.timeout ?? 300_000,
         maxTokens: config.maxOutputTokens,
       }), cliEffort);
+      // issue #1194 评审 B2：repl 恒 `stream:true`，主 provider 常常是 chatStream-only；
+      // `capabilities.ports.recallProvider` 只收「函数 / 带 chat 的对象」⇒ 派生出适配端口。
+      const recallProviderPort = typeof (/** @type {any} */ (provider))?.chat === "function"
+        ? provider
+        : (typeof (/** @type {any} */ (provider))?.chatStream === "function"
+          ? (request) => (/** @type {any} */ (provider)).chatStream({ ...request, onDelta: () => {} })
+          : undefined);
       // issue #798：逐轮一份（本行的分解）与会话累计一份（`/tokens` 的分解），同一个收集器类。
       const turnReasoning = createReasoningEffortStats();
       const roundMessages = [
@@ -1089,9 +1101,11 @@ export async function runRepl(argv, io = {}) {
           ...(deliverableCriteria.length === 0
             ? {}
             : { checks: { deliverables: deliverableCriteria } }),
-          // issue #1194：最终工具面（过 --tools 白名单后）同时含 recall_read 与 recall_ask 才接
-          // recallProvider（不接 ⇒ recall_ask 恒 unavailable，不降级）。
-          ...(recallMountedOnSurface() ? { ports: { recallProvider: provider } } : {}),
+          // issue #1194：最终工具面（过 --tools 白名单后）同时含 recall_read 与 recall_ask，且主
+          // provider 能派生回忆端口时才接 recallProvider（不接 ⇒ recall_ask 恒 unavailable）。
+          ...(recallMountedOnSurface() && recallProviderPort !== undefined
+            ? { ports: { recallProvider: recallProviderPort } }
+            : {}),
         },
       };
 

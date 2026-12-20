@@ -1372,6 +1372,11 @@ export function createCliTools({
  * @returns {{ store: any, surface: any, selected: string[], loadState: any }}
  */
 export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAssembler, recallScenes, mcpProxy, enableSceneTools = false } = {}) {
+  // issue #1194 评审 N4：`recallScenes` 要么省略/null/数组；其它形状直接 fail-loud（不静默吞）。
+  if (recallScenes !== undefined && recallScenes !== null && !Array.isArray(recallScenes)) {
+    throw new TypeError("assembleCliScenes: recallScenes 必须是场景数组（或省略）");
+  }
+  const recallSceneList = Array.isArray(recallScenes) ? recallScenes : [];
   const store = createSceneStore();
   /** @type {string[]} */
   const selected = [];
@@ -1400,9 +1405,12 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   // 而不是自己那个叫 `mcp` 的技能目录。所以这里先撞一次，消息点名技能。
   /** @type {Set<string>} */
   const reservedSceneIds = new Set(["cli"]);
-  // issue #1194：回忆场景的固定 id 同样保留（技能场景撞名直接抛，不发静默覆盖）。
-  reservedSceneIds.add("recall");
-  reservedSceneIds.add("recall_ask");
+  // issue #1194 评审 N4：回忆场景的固定 id 只在 `recallScenes` 真给了（数组且非空）时才保留——
+  // 不传 `recallScenes` 的旧调用方行为逐字不变。
+  if (recallSceneList.length > 0) {
+    reservedSceneIds.add("recall");
+    reservedSceneIds.add("recall_ask");
+  }
   if (notesAssembler !== undefined && notesAssembler !== null) reservedSceneIds.add(notesAssembler.id);
   if (mcpProxy && mcpProxy.enabled) reservedSceneIds.add("mcp");
   if (enableSceneTools) reservedSceneIds.add("scene_tools");
@@ -1427,11 +1435,9 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   }
   // issue #1194：回忆场景（recall_read / recall_ask）排在 notes 之后、mcp 之前。
   // 已是 `createScene` 产出（带 id/summary），直接 register + selected。
-  if (Array.isArray(recallScenes)) {
-    for (const scene of recallScenes) {
-      store.register(scene);
-      selected.push(scene.id);
-    }
+  for (const scene of recallSceneList) {
+    store.register(scene);
+    selected.push(scene.id);
   }
   if (mcpProxy && mcpProxy.enabled) {
     store.register(createScene({
