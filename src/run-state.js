@@ -21,10 +21,26 @@ export const RUN_STATE_MAX_FIELD_CHARS = 120;
 /** `last=` 一格的字符上界（issue #608）：与 `tools=` 一格同量级，~10 token 的成本承诺。 */
 export const RUN_STATE_MAX_LAST_TOOL_CHARS = 60;
 /**
- * 白板（`runs.board`）的 token 上限：与折叠摘要预算同一把尺子（`estimateTokens`）。
+ * 白板（`runs.board`）的 token 上限**旧默认常量**：与折叠摘要预算同一把尺子（`estimateTokens`）。
+ * issue #1195：窗口已知时改按窗口派生（{@link boardMaxTokensFor}），这个常量只剩下「拿不到窗口」
+ * 与老调用方/老单测的兜底（缺省值逐字还是 1500）。
  * 超了 ⇒ 拒收新板（不静默截断）；旧板非空时的空板覆盖同样拒收（§3.7）。
  */
 export const RUN_STATE_BOARD_MAX_TOKENS = 1500;
+
+/**
+ * 本层的白板 token 上限：调用方（`orchestrator`）把窗口派生的上限递下来（issue #1195，
+ * `boardBudgetTokensForWindow(contextWindowTokens)`）；没给 / 非法 ⇒ 逐字退回旧常量
+ * {@link RUN_STATE_BOARD_MAX_TOKENS}（老调用方与老单测的形状不变）。
+ *
+ * @param {unknown} boardMaxTokens
+ * @returns {number}
+ */
+function boardMaxTokensFor(boardMaxTokens) {
+  return typeof boardMaxTokens === "number" && Number.isFinite(boardMaxTokens) && boardMaxTokens > 0
+    ? Math.floor(boardMaxTokens)
+    : RUN_STATE_BOARD_MAX_TOKENS;
+}
 /** 白板注入进上下文的**独立**预算上限（与会话状态块的 `MAX_RENDERED_CHARS` 分开算）。 */
 export const RUN_STATE_BOARD_MAX_RENDER_CHARS = 6000;
 const BOARD_MARKER = "[白板 runs.board｜本 run 现状・整块]";
@@ -594,7 +610,8 @@ function normalizeLoadedTools(value) {
  *   contextWindowRecoveryUsed?: boolean,
  *   storeFoldsChannelAbsent?: boolean,
  *   storeFoldsChannelWriteFailed?: boolean,
- *   roundOutputTokens?: { round: number, outputTokens: number }[],
+ *   boardEvents?: any,
+ *   boardMaxTokens?: number,
  * }} [options]
  */
 export function createDeterministicRunState({
@@ -629,6 +646,8 @@ export function createDeterministicRunState({
   // 唯一落盘面。
   storeFoldsChannelAbsent = false,
   storeFoldsChannelWriteFailed = false,
+  // issue #1195：白板 token 上限（窗口派生）。不给 / 非法 ⇒ 退回旧常量 1500。
+  boardMaxTokens,
   // 白板（第一刀）：`board` = 本 run 现状整块（已经过 `applyBoardUpdate` 定值，未再变）；
   // `boardEvents` = 拒收审计（`board_rejected` 事件列表）。两者缺席 ⇒ 不写键（旧 run 逐字不变）。
   board,
@@ -689,7 +708,7 @@ export function createDeterministicRunState({
       // ⇒ 键缺席 = 无板）。防御性再过一次上限：>1500 token 的板不写（宁可当没板，
       // 也不静默塑进上下文）。
       ...(typeof board === "string" && board !== ""
-        && estimateTokens(board) <= RUN_STATE_BOARD_MAX_TOKENS
+        && estimateTokens(board) <= boardMaxTokensFor(boardMaxTokens)
         ? { board }
         : {}),
       ...(Array.isArray(boardEvents) && boardEvents.length > 0
@@ -765,10 +784,11 @@ export function withSemanticRunState(state, semantic) {
  * 没给（`board === undefined`）⇒ 保持旧值、不记事件（一个没提，一个有病）。
  *
  * @param {any} state 当前 run state（读 `deterministic.board` 作旧值）
- * @param {{ board?: string, boardMissing?: string, boardRejected?: string }} [patch]
+ * @param {{ board?: string, boardMissing?: string, boardRejected?: string, boardMaxTokens?: number }} [patch]
+ *   `boardMaxTokens`（issue #1195）：窗口派生的白板上限；不给 / 非法 ⇒ 退回旧常量 1500
  * @returns {{ board: string, rejected?: "over-limit" | "empty-over-nonempty", event?: { type: string, detail: string } }}
  */
-export function applyBoardUpdate(state, { board, boardRejected } = {}) {
+export function applyBoardUpdate(state, { board, boardRejected, boardMaxTokens } = {}) {
   const prev = typeof state?.deterministic?.board === "string" ? state.deterministic.board : "";
   if (boardRejected === "over-limit" || boardRejected === "empty-over-nonempty") {
     return { board: prev, rejected: boardRejected, event: { type: "board_rejected", detail: boardRejected } };
@@ -776,7 +796,7 @@ export function applyBoardUpdate(state, { board, boardRejected } = {}) {
   if (board === undefined) return { board: prev };
   // 显式清空（`（空）` 标记解析成空串）⇒ 允许清空，哪怕旧板非空。
   if (board === "") return { board: "" };
-  if (estimateTokens(board) > RUN_STATE_BOARD_MAX_TOKENS) {
+  if (estimateTokens(board) > boardMaxTokensFor(boardMaxTokens)) {
     return { board: prev, rejected: "over-limit", event: { type: "board_rejected", detail: "over-limit" } };
   }
   return { board };

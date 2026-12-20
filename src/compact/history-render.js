@@ -37,6 +37,11 @@
 // ①落地之后这条不再有争议：任何没进 detailed/title 的折都由组行兜住。
 
 import { estimateTokens } from "../tokens.js";
+// issue #1195：白板预算的派生单点与旧默认常量都在叶子模块 `src/board-budget.js`（`run-state.js`
+// 也要引它，所以不能只住在 `src/compact/*`）。`DEFAULT_BOARD_BUDGET_TOKENS` 从本文件转出，兼容者不变。
+import { DEFAULT_BOARD_BUDGET_TOKENS } from "../board-budget.js";
+
+export { DEFAULT_BOARD_BUDGET_TOKENS, boardBudgetTokensForWindow } from "../board-budget.js";
 
 /**
  * @typedef {Object} HistoryFold
@@ -72,9 +77,6 @@ import { estimateTokens } from "../tokens.js";
  * @property {undefined | "no_description_fit" | "grouped_only"} degradeReason
  * @property {boolean} cannotFit 连一条分组行都装不下
  */
-
-/** 白板预算默认值（§3.3：固定 1500 token，不随窗口缩放）。 */
-export const DEFAULT_BOARD_BUDGET_TOKENS = 1500;
 
 /** cannotFit 时顶替历史层的说明行（§3.5：不许静默零历史）。 */
 export const CANNOT_FIT_NOTE = "（历史层：预算装不下任何记录）";

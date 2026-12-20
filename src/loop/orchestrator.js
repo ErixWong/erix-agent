@@ -219,6 +219,8 @@ import {
 } from "../compact/history-block.js";
 import { renderInputFromFoldRecords } from "../compact/render-input.js";
 import { CANNOT_FIT_NOTE, renderHistoryLayers } from "../compact/history-render.js";
+// issue #1195：白板预算（0.3%）与摘要输出上限（`max(1400, 白板上限 + 700)`）的窗口派生单点。
+import { boardBudgetTokensForWindow, summaryMaxTokensForWindow } from "../board-budget.js";
 import { createRunSnapshotExecutor } from "./run-snapshot-executor.js";
 import { callRoundJudge as callRoundJudgeImpl } from "./judge-runner.js";
 import { makeStateView } from "./state-view.js";
@@ -1664,6 +1666,13 @@ export async function runToolLoop(options) {
     && metadata.contextWindowTokens > 0
     ? metadata.contextWindowTokens
     : undefined;
+  // issue #1195：白板预算按窗口派生（`clamp(floor(窗口 × 0.3%), 300, 4000)`，单点在 `src/board-budget.js`）。
+  // 窗口缺席 ⇒ `undefined`（下游三处各自退回旧常量 1500 / 1400 兜底，与改前逐字一致）。
+  // 三处使用点（run-state 白板闸门、摘要器 `decideBoard` + 提示词里的 `≤N token`、摘要输出上限）全读这
+  // 一个变量 ⇒ 同源，不会出现「提示词说 786、闸门卡 1500」。
+  const boardMaxTokens = outputHygieneWindowTokens === undefined
+    ? undefined
+    : boardBudgetTokensForWindow(outputHygieneWindowTokens);
   const outputHygieneLimit = outputHygieneExplicitLimit ?? (outputHygieneWindowTokens === undefined
     ? 4096
     : Math.min(100000, Math.max(8192, Math.floor(outputHygieneWindowTokens * 0.15))));
@@ -1762,9 +1771,12 @@ export async function runToolLoop(options) {
   // issue #493（下游 fde-station 实测）：摘要那一发的 `maxTokens` 以前**原样继承 run 的**
   // （实测 32768），与摘要预算 `maxSummaryTokens`（默认 1400）完全脱钩 ⇒ 模型按 32k 写满、
   // 再被 1400 剪回，白烧 token。这里**取小对齐**：`min(run 的 maxTokens, context.maxSummaryTokens)`。
+  // issue #1195：宿主没显式传 `context.maxSummaryTokens` 时，默认值不再写死 1400，而是
+  // `max(1400, 白板上限 + 700)`（白板是整份输出的最后一段）；宿主的显式值逐字权威，不被放大。
   const summaryMaxTokens = Math.min(
     maxTokens === undefined ? Number.POSITIVE_INFINITY : maxTokens,
-    context?.maxSummaryTokens ?? DEFAULT_SUMMARY_MAX_TOKENS,
+    context?.maxSummaryTokens
+      ?? summaryMaxTokensForWindow(outputHygieneWindowTokens, DEFAULT_SUMMARY_MAX_TOKENS),
   );
   const compactionSummarizer = createProviderSummarizer({
     chat: async (request) => {
@@ -1929,6 +1941,9 @@ export async function runToolLoop(options) {
       // `optionValue()` 是「callOptions 优先、构造 options 兜底」，所以这里透传即生效。
       foldLlmOptions: {
         summarizer: reusableCompactionSummarizer,
+        // issue #1195：白板上限（窗口派生）——决定允许的白板大小、提示词里的 `≤N token`，
+        // 并联动默认摘要输出上限（`max(1400, 白板上限 + 700)`）。窗口缺席 ⇒ 不给键 ⇒ 旧常量兜底。
+        ...(boardMaxTokens === undefined ? {} : { boardMaxTokens }),
         // issue #469（宿主裁决 A）：**账本播种**。resume 出来的 run 第一次折叠的续写基底
         // = 「按水位线覆盖当上下文的那份折叠摘要」。取源走 `pickCoveringFoldAlternative`
         // （不只 `foldedSummary` 事实行，`foldedFacts` 策略替代物也算；嵌套 `foldedRoundRange.{from,to}`
@@ -3763,6 +3778,8 @@ export async function runToolLoop(options) {
       // 白板（第一刀）：本 run 现状整块 + 拒收审计随 run-state 落盘（每轮整块注入、resume 可读回）。
       board: runLoopState.board,
       boardEvents: runLoopState.boardEvents,
+      // issue #1195：白板闸门的权重跟着窗口派生（与 fold-llm 的 decideBoard 同一个数）。
+      ...(boardMaxTokens === undefined ? {} : { boardMaxTokens }),
       // issue #437 观测面：逐轮输出账随 run-state 落盘（可事后从 state.json 查每轮输出）。
       roundOutputTokens: runLoopState.roundOutputTokens,
       // issue #1091（M4）：已装载集快照（名字集，**不是** `toolStats` 那张计数表）。
@@ -4490,6 +4507,8 @@ export async function runToolLoop(options) {
           {
             board: strategyFoldSummary.board,
             boardRejected: strategyFoldSummary.boardRejected,
+            // issue #1195：持久化层的闸门与摘要器的 `decideBoard` 同一个上限。
+            ...(boardMaxTokens === undefined ? {} : { boardMaxTokens }),
           },
         );
         runLoopState.board = boardUpdate.board;
@@ -4625,6 +4644,8 @@ export async function runToolLoop(options) {
               board: splitMeta.board,
               boardMissing: splitMeta.boardMissing,
               previousBoard: runLoopState.board,
+              // issue #1195：拆轮这条路径与策略折、持久化层同口径。
+              ...(boardMaxTokens === undefined ? {} : { boardMaxTokens }),
             });
             // issue #1167：拆轮摘要的标题/描述两行、白板段以前整个被丢在这里
             // （`splitRoundForBudget` 只交回裸文本，调用方没解析）⇒ `foldedFacts` 没有 `title`、
@@ -4641,6 +4662,7 @@ export async function runToolLoop(options) {
                 {
                   board: splitBoardDecision.board,
                   boardRejected: splitBoardDecision.boardRejected,
+                  ...(boardMaxTokens === undefined ? {} : { boardMaxTokens }),
                 },
               );
               runLoopState.board = boardUpdate.board;
