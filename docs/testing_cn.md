@@ -127,7 +127,6 @@ test/
 │   ├── memory.test.js
 │   └── v020-rc.test.js
 └── tools/
-    ├── providers.test.js
     └── registry.test.js
 ```
 
@@ -167,7 +166,7 @@ test/
 | Resume 与 run state | `test/loop-resume.test.js`、`test/run-state.test.js` | 恢复时不重放付费 provider 调用或已执行工具、部分工具结果、折叠 checkpoint、有界 run state（agent 层凭据脱敏已退役，#55）、schema 可用性、幂等替换和持久化的工具事实 |
 | Store 与压缩 | `test/store/file.test.js`、`test/store/v020-rc.test.js`、`test/compact/fold-llm.test.js`、`test/compact/v020-rc.test.js`、`test/tool-result-ttl.test.js` | JSONL append/load、畸形尾部和崩溃安全处理、原子 state 写入、去重、注入的 LLM summarizer、尺寸执法、受保护轮次、全局轮次偏移、image 清理、request-view TTL 折叠、warning round、navigation digest 和 JSON skeleton |
 | 配置 | `test/config/json-file.test.js`、`test/config.test.js` | JSON-file slot、API-key materialization、default-slot 回退、CLI 配置路径、环境覆盖、context-window 解析和压缩上下文构建 |
-| 工具 | `test/tools/providers.test.js`、`test/tools/registry.test.js`、`test/tools.test.js` | tool-provider 组合、note 工具与折叠 payload、schema 交集和输入校验、CLI 工具执行、`grep`、归档和输出限制 |
+| 工具 | `test/tools/registry.test.js`、`test/tools.test.js` | note 工具与折叠 payload、schema 交集和输入校验、CLI 工具执行、`grep`、归档和输出限制 |
 | CLI、REPL、MCP 与 skills | `test/cli.test.js`、`test/repl.test.js`、`test/mcp.test.js`、`test/skills.test.js`、`test/codewrite.test.js` | CLI/repl 参数和 session 处理、MCP stdio 与 HTTP fixtures、工具发现/调用/错误、skill 发现/加载/冲突，以及 CLI 写代码工具 |
 
 仓库还有一个场景级测试 `test/integration/memento-scenario.test.js`。它跨 loop、tools、compaction 和 memory store，测试折叠、折叠 stub 原样保留（agent 层凭据过滤已退役，#55）、归档指针、重复折叠以及 note-first 恢复。

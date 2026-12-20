@@ -41,7 +41,7 @@ export const TOOL_RESULT_CONTRACT = deepFreeze({
   protocol: {
     required: ["type", "tool_use_id", "content"],
     conditional: {
-      is_error: "仅在结果为错误/中断时存在；Anthropic wire 字段（src/messages/anthropic.js 会发），引擎写",
+      is_error: "仅在结果为错误/中断时存在；Anthropic wire 字段（历史上由已删的 src/messages/anthropic.js 发），引擎写",
     },
   },
   engine: {

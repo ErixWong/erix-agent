@@ -127,7 +127,6 @@ test/
 │   ├── memory.test.js
 │   └── v020-rc.test.js
 └── tools/
-    ├── providers.test.js
     └── registry.test.js
 ```
 
@@ -167,7 +166,7 @@ The migration acceptance criterion remains external to this repository: after `a
 | Resume and run state | `test/loop-resume.test.js`, `test/run-state.test.js` | Resuming without replaying paid provider calls or executed tools, partial tool results, folded checkpoints, bounded run state (agent-side credential redaction retired, #55), schema availability, idempotent replacement, and persisted tool facts |
 | Stores and compaction | `test/store/file.test.js`, `test/store/v020-rc.test.js`, `test/compact/fold-llm.test.js`, `test/compact/v020-rc.test.js`, `test/tool-result-ttl.test.js` | JSONL append/load, malformed-tail and crash-safe handling, atomic state writes, deduplication, injected LLM summarizers, size enforcement, protected rounds, global round offsets, image cleanup, request-view TTL folding, warning rounds, navigation digests, and JSON skeletons |
 | Configuration | `test/config/json-file.test.js`, `test/config.test.js` | JSON-file slots, API-key materialization, default-slot fallback, CLI config paths, environment overrides, context-window parsing, and compaction-context construction |
-| Tools | `test/tools/providers.test.js`, `test/tools/registry.test.js`, `test/tools.test.js` | Tool-provider composition, note tools and folded payloads, schema intersection and input validation, CLI tool execution, `grep`, archiving, and output limits |
+| Tools | `test/tools/registry.test.js`, `test/tools.test.js` | Note tools and folded payloads, schema intersection and input validation, CLI tool execution, `grep`, archiving, and output limits |
 | CLI, REPL, MCP, and skills | `test/cli.test.js`, `test/repl.test.js`, `test/mcp.test.js`, `test/skills.test.js`, `test/codewrite.test.js` | CLI/repl argument and session handling, MCP stdio and HTTP fixtures, tool discovery/calls/errors, skill discovery/loading/conflicts, and the CLI code-writing tools |
 
 The repository also has a scenario-level test in `test/integration/memento-scenario.test.js`. It exercises folding, verbatim folded stubs (agent-side credential filtering retired, #55), archive pointers, repeated folds, and note-first recovery across the loop, tools, compaction, and memory store.

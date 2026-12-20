@@ -145,7 +145,8 @@ transcript 每 run 一个 JSONL：`~/.erix/transcripts/<safeRunId>.jsonl`，另�
 **工具注册与暴露：全量注入，无延迟加载、无工具搜索（本地工具）。** 宿主把 `tools: definitions[]` 与 `executeTool`
 一起交给循环（src/loop/orchestrator.js:388-391），当轮请求直接带全量 schema（src/loop/provider-runner.js:61）。
 `createToolRegistry` 做名字派发 + `inputSchema` 校验（缺字段/类型不符给人类可读字符串而非抛错，src/tools/registry.js:136-145），
-并支持 tool provider 按 `sel.set` 选集合：static / JSON 文件 / composite 三种（src/tools/providers.js:30-147）。
+并接受宿主自建的 duck-typed tool provider（`{ listTools(sel) }`，按 `sel.set` 选集合；`static` / JSON 文件 / composite
+三种工厂已在 0.31 退役，`src/tools/providers.js` 亦已于 #1163 删除）。
 provider 与代码 schema 合并是**求交而非覆盖**：`maxLength` 取更小值、overlay 不能放宽必填
 （src/tools/registry.js:64-105，注释直接写「Loosening overlays are ignored: the code schema remains the security floor」）。
 
