@@ -1363,12 +1363,20 @@ export function createCliTools({
  *   逐字保留（`createScene` 只剥 execute），每个工具的 `execute` 转交给 `cliTools.executeTool`——保住
  *   `lastToolMetadata` 记账与“未知工具”抛口径（两层都在 `createCliExecuteTool` 里）。
  * - `skillTools` / `notesAssembler`：本身就是 `createScene` 产出（id 分别为 "skills" / "notes"），直接 register。
+ * - `recallScenes`（issue #1194）：数组，来自 `createBuiltinRecallTools` / `createRecallAskTool`
+ *   的 `createScene` 产出（id 分别为 "recall" / "recall_ask"）；排在 notes 之后、mcp 之前，
+ *   保住既有 cli → skill → notes → recall → mcp 的顺序。
  * - `mcpProxy`：`enabled` 时包成 id="mcp" 的一个工具场景。
  *
- * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, skillScenes?: any[], notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null, enableSceneTools?: boolean }} parts
+ * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, skillScenes?: any[], notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, recallScenes?: any[], mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null, enableSceneTools?: boolean }} parts
  * @returns {{ store: any, surface: any, selected: string[], loadState: any }}
  */
-export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAssembler, mcpProxy, enableSceneTools = false } = {}) {
+export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAssembler, recallScenes, mcpProxy, enableSceneTools = false } = {}) {
+  // issue #1194 评审 N4：`recallScenes` 要么省略/null/数组；其它形状直接 fail-loud（不静默吞）。
+  if (recallScenes !== undefined && recallScenes !== null && !Array.isArray(recallScenes)) {
+    throw new TypeError("assembleCliScenes: recallScenes 必须是场景数组（或省略）");
+  }
+  const recallSceneList = Array.isArray(recallScenes) ? recallScenes : [];
   const store = createSceneStore();
   /** @type {string[]} */
   const selected = [];
@@ -1397,6 +1405,11 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   // 而不是自己那个叫 `mcp` 的技能目录。所以这里先撞一次，消息点名技能。
   /** @type {Set<string>} */
   const reservedSceneIds = new Set(["cli"]);
+  // issue #1194 评审 N4（二轮）：按 `recallScenes` 里**实际的 scene.id** 登记保留位——
+  // 单场景传入时不该抢另一个固定 id；不传 `recallScenes` 的旧调用方行为逐字不变。
+  for (const scene of recallSceneList) {
+    if (typeof scene?.id === "string" && scene.id.length > 0) reservedSceneIds.add(scene.id);
+  }
   if (notesAssembler !== undefined && notesAssembler !== null) reservedSceneIds.add(notesAssembler.id);
   if (mcpProxy && mcpProxy.enabled) reservedSceneIds.add("mcp");
   if (enableSceneTools) reservedSceneIds.add("scene_tools");
@@ -1418,6 +1431,12 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   if (notesAssembler !== undefined && notesAssembler !== null) {
     store.register(notesAssembler);
     selected.push(notesAssembler.id);
+  }
+  // issue #1194：回忆场景（recall_read / recall_ask）排在 notes 之后、mcp 之前。
+  // 已是 `createScene` 产出（带 id/summary），直接 register + selected。
+  for (const scene of recallSceneList) {
+    store.register(scene);
+    selected.push(scene.id);
   }
   if (mcpProxy && mcpProxy.enabled) {
     store.register(createScene({

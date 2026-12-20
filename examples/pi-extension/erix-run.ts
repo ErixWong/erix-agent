@@ -106,8 +106,9 @@ const parameters = Type.Object({
       description: "覆盖 ~/.erix/config.json slots.default 里的 model 名（endpoint/apiKey 仍走该槽位）。",
     }),
   ),
-  // erix-agent 0.35.0：`recall_read` / `recall_ask` **都不进默认工具面**，必须宿主显式挂载
-  // （CLI 一处都没挂），本扩展就是那个挂载点。只认真布尔：`"true"` / `1` 归 bad_params。
+  // erix-agent 0.35.0：`recall_read` / `recall_ask` **不进引擎默认工具面**，必须宿主显式挂载；
+  // issue #1194 起 CLI（chat/repl 与其 --delegate 子 run）已挂，本扩展仅是为内层 erix 再显式挂一次。
+  // 只认真布尔：`"true"` / `1` 归 bad_params。
   recall: Type.Optional(
     Type.Boolean({
       description:

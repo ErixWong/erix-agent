@@ -15,7 +15,9 @@ import {
   appendUserTurn,
   cancelUserTurn,
   createBuiltinNotesTools,
+  createBuiltinRecallTools,
   createOpenAIProvider,
+  createRecallAskTool,
   resolveNotesDir,
   runToolLoop,
 } from "../src/index.js";
@@ -122,9 +124,12 @@ const REPL_HELP_TEXT = `REPL 用法：
                       非空、且整份不等于占位符（TBD / TODO / FIXME / <placeholder>，忽略 markdown
                       装饰与句末标点）。它不声称「内容对不对」；含但不等于占位符必须通过。
                       同样必须与 --final-guard 同用，判据合计 ≤ 20 条
-  --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP）；未知名字警告并忽略，过滤后为空则报错
+  --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
+                      回忆工具名：recall_read、recall_ask
   --delegate            注册 delegate 工具（派生一个同进程子 run；**默认关闭**，issue #617）。
-                      子 run 的工具集**不含 delegate**（v1 不递归派生），transcript 落在名册目录下
+                      子 run 的工具集**不含 delegate**（v1 不递归派生），也不含 mcp / scene_tools，
+                      但**挂 recall_read / recall_ask**（子 run 有自己的 runId 与账本，issue #1194），
+                      transcript 落在名册目录下
                       （不追加进父会话文件）；名册目录缺省 ~/.erix/delegation/
   --delegate-max-children <n>  并发子 run 配额（默认：2）
   --delegate-timeout-ms <n>  单个子 run 的时间预算毫秒（默认：600000）
@@ -636,7 +641,7 @@ export async function runRepl(argv, io = {}) {
     cwd,
     skillsDir: options.skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
-    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "scene_tools"],
+    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "recall_read", "recall_ask", "scene_tools"],
     // issue #1097（M3）：一技能一场景；issue #1103：`auto` 按**整份 schema 的 token**（>2,000 ⇒ deferred）
     // 判 direct/deferred——工具个数不再参与判定。
     perSkillScenes: true,
@@ -660,7 +665,14 @@ export async function runRepl(argv, io = {}) {
   // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
   // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
   // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
-  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableSceneTools: true });
+  // issue #1194：回忆工具（recall_read / recall_ask）挂进 REPL 默认工具面（与 chat 同口径）。
+  // 账本读口 = `() => store.load(options.session)`（runner 的 runId 就是 session）。
+  const readLedgerRows = () => store.load(options.session);
+  const recallScenes = [
+    createBuiltinRecallTools({ readLedgerRows }),
+    createRecallAskTool({ readLedgerRows }),
+  ];
+  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, recallScenes, mcpProxy, enableSceneTools: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));
@@ -683,6 +695,16 @@ export async function runRepl(argv, io = {}) {
     // issue #261213-02 F1：白名单把 scene_tools 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
     warnLazyLoadDisabled({ toolsAllowlist: options.tools, surface, write: (message) => writeLine(errorOutput, message) });
   }
+  // issue #1194（二轮用户拍板）：端口接线看**本轮最终工具面**（surface.tools() 经过 --tools 白名单后）：
+  // 只要最终面上有 `recall_ask` 就接 `recallProvider`（`--tools recall_ask` 不该恒 unavailable）；
+  // 只留 `recall_read` 不需要端口（不接）。
+  const recallAskMountedOnSurface = () => {
+    const names = new Set((toolsAllowlistNames === undefined
+      ? surface.tools()
+      : surface.tools().filter((tool) => toolsAllowlistNames.has(tool.name)))
+      .map((tool) => tool.name));
+    return names.has("recall_ask");
+  };
   const executeTool = wrapExecuteTool(
     // issue #1060（M3 评审 F2）：CLI/REPL 的「未知工具」是**抛** `未知工具：${name}`（不是库面 registry 的
     // 返回文案）——与 `createCliTools` 共用 `createCliExecuteTool` 同一份实现。
@@ -728,6 +750,9 @@ export async function runRepl(argv, io = {}) {
       ...cliTools.tools,
       ...skillDefinitions,
       ...(notesAssembler?.definitions ?? []),
+      // issue #1194 评审 N5：回忆场景的 definitions 也进这份提示词工具面（与 bin/cli.js 的
+      // `tools: () => filter(...)` 同源）；否则 `--tools recall_read` 时提示词面与真面不一致。
+      ...recallScenes.flatMap((scene) => scene.definitions ?? []),
     ];
     if (mcpProxy?.enabled) all.push(mcpProxy.schema);
     return toolsAllowlistNames === undefined
@@ -903,6 +928,13 @@ export async function runRepl(argv, io = {}) {
         timeoutMs: config.timeout ?? 300_000,
         maxTokens: config.maxOutputTokens,
       }), cliEffort);
+      // issue #1194 评审 B2：repl 恒 `stream:true`，主 provider 常常是 chatStream-only；
+      // `capabilities.ports.recallProvider` 只收「函数 / 带 chat 的对象」⇒ 派生出适配端口。
+      const recallProviderPort = typeof (/** @type {any} */ (provider))?.chat === "function"
+        ? provider
+        : (typeof (/** @type {any} */ (provider))?.chatStream === "function"
+          ? (request) => (/** @type {any} */ (provider)).chatStream({ ...request, onDelta: () => {} })
+          : undefined);
       // issue #798：逐轮一份（本行的分解）与会话累计一份（`/tokens` 的分解），同一个收集器类。
       const turnReasoning = createReasoningEffortStats();
       const roundMessages = [
@@ -1070,6 +1102,11 @@ export async function runRepl(argv, io = {}) {
           ...(deliverableCriteria.length === 0
             ? {}
             : { checks: { deliverables: deliverableCriteria } }),
+          // issue #1194：最终工具面（过 --tools 白名单后）含 recall_ask，且主 provider 能派生
+          // 回忆端口时就接 recallProvider（不接 ⇒ recall_ask 恒 unavailable）。
+          ...(recallAskMountedOnSurface() && recallProviderPort !== undefined
+            ? { ports: { recallProvider: recallProviderPort } }
+            : {}),
         },
       };
 

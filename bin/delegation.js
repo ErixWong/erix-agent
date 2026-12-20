@@ -46,6 +46,8 @@ import path from "node:path";
 
 import {
   createBuiltinNotesTools,
+  createBuiltinRecallTools,
+  createRecallAskTool,
   runToolLoop,
 } from "../src/index.js";
 import { createDelegateTool } from "../src/tools/index.js";
@@ -270,6 +272,13 @@ export function createCliDelegation({
       notesDir: assembly.notesDir,
       notesStore: assembly.notesStore,
     });
+    // issue #1194（二轮用户拍板）：子 run 也有自己的 runId 与自己的账本（`assembly.store`）⇒
+    // 同样挂回忆工具，读口口径 = `() => assembly.store.load(runId)`（只读子 run 自己的账本）。
+    const readLedgerRows = () => assembly.store.load(runId);
+    const recallScenes = [
+      createBuiltinRecallTools({ readLedgerRows }),
+      createRecallAskTool({ readLedgerRows }),
+    ];
     /**
      * 子工具面（issue #630 S1，C）：**子的权限只能等于或小于父**。
      * 父的 `--tools` 白名单以前只裁父自己的面，子 run 无条件拿全量（含 `exec`）——
@@ -280,17 +289,36 @@ export function createCliDelegation({
      * 边界：若 allowlist 把子工具集滤到空（如父只开 `delegate`），`filterToolsByAllowlist`
      * 会按它既有的语义抛错 ⇒ 子 run 落 `failed` 并在 `errorMessage` 里点名原因；
      * 这是诚实的：子拿不到任何工具时不该装作能干活。
+     * issue #1194（二轮用户拍板）：子工具集**含 `recall_read` / `recall_ask`**（读子 run 自己的账本）。
+     * 仍不含 `mcp` / `scene_tools`（子 run 无父 MCP 代理 / 场景目录）。
      */
-    const childToolUniverse = [...childCliTools.tools, ...childNotes.definitions]
-      .filter((tool) => tool.name !== "delegate");
+    const childToolUniverse = [
+      ...childCliTools.tools,
+      ...childNotes.definitions,
+      ...recallScenes.flatMap((scene) => scene.definitions),
+    ].filter((tool) => tool.name !== "delegate");
     const childTools = filterToolsByAllowlist(childToolUniverse, toolAllowlist, { onUnknown: onUnknownTool });
     const childToolNames = childTools.map((tool) => tool.name);
     const notesToolNames = new Set(childNotes.definitions.map((tool) => tool.name));
-    const bridge = async (name, input, context) => (
-      notesToolNames.has(name)
-        ? childNotes.executors(name, input, context)
-        : childCliTools.executeTool(name, input, context)
-    );
+    /** @type {Map<string, any>} 回忆工具名 → 所属场景（供 bridge 按名分发） */
+    const recallSceneByToolName = new Map();
+    for (const scene of recallScenes) {
+      for (const definition of scene.definitions) recallSceneByToolName.set(definition.name, scene);
+    }
+    const bridge = async (name, input, context) => {
+      if (notesToolNames.has(name)) return childNotes.executors(name, input, context);
+      const recallScene = recallSceneByToolName.get(name);
+      if (recallScene !== undefined) {
+        // issue #1194 三轮 nit1：与父侧 `assembleToolSurface` / registry 的顶层对象校验同口径——
+        // 父侧对非对象入参回 `Tool <name> input must be of type object`；子 bridge 直接调
+        // `scene.executeTool` 会把非对象原样透给工具（口径不一致）。这里补齐同一句文案。
+        if (input === null || typeof input !== "object" || Array.isArray(input)) {
+          return `Tool ${name} input must be of type object`;
+        }
+        return recallScene.executeTool(name, input, context);
+      }
+      return childCliTools.executeTool(name, input, context);
+    };
     const echoTool = wrapExecuteTool(bridge, {
       // 子 run 的工具回显走 stderr 并带前缀：它不该混进父 run 的 stdout 终稿。
       output: (line) => childToolOutput(`[${runId}] ${line}`),
@@ -355,8 +383,17 @@ export function createCliDelegation({
     const budgetMs = Number.isFinite(deadlineMs) && deadlineMs > 0 ? deadlineMs : deadlineDefault;
 
     try {
+      // issue #1194：子 run 的 provider 提成局部变量，按与 CLI 同口径派生回忆端口：
+      // `.chat` ⇒ 直接用 provider；仅 `.chatStream` ⇒ 包成函数端口；两者都无 ⇒ 不接。
+      const provider = buildProvider(model);
+      const recallProviderPort = typeof (/** @type {any} */ (provider))?.chat === "function"
+        ? provider
+        : (typeof (/** @type {any} */ (provider))?.chatStream === "function"
+          ? (request) => (/** @type {any} */ (provider)).chatStream({ ...request, onDelta: () => {} })
+          : undefined);
+      const recallAskMounted = childToolNames.includes("recall_ask");
       const result = await runToolLoop({
-        provider: buildProvider(model),
+        provider,
         store: assembly.store,
         diagnostics: assembly.diagnostics,
         executeTool: echoTool,
@@ -391,6 +428,10 @@ export function createCliDelegation({
           hooks: {
             ...(compactionHooks ?? {}),
           },
+          // issue #1194：子工具面含 `recall_ask` 且能派生端口 ⇒ 接上（否则 recall_ask 恒 unavailable）。
+          ...(recallAskMounted && recallProviderPort !== undefined
+            ? { ports: { recallProvider: recallProviderPort } }
+            : {}),
         },
       });
       return {
