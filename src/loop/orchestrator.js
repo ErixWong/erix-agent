@@ -281,12 +281,17 @@ export { GOVERNOR_HISTORY_TOKEN_LIMIT, trimGovernorHistory };
  *   · `title` / `description`：策略那折已有非空值就留策略的，没有才用拆轮的；拿到值就把对应的
  *     `*Missing` 摘掉（「拿到了」推翻了先前的「没拿到」）。
  *   · `descriptionTruncated`：拆轮有（`true`）就带上（无事实不写键）。
+ *   · 白板三态（issue #1176(b)）：`board` / `boardMissing` / `boardRejected` 互斥，与策略折同一口径。
+ *     拆轮决策有 `board` 或 `boardRejected` 就覆盖策略那折的同族键（并清掉另两个）；只有
+ *     `boardMissing`（「这一折没提白板」）时不抹掉 base 已有的 `board`/`boardRejected`，
+ *     `base` 本来也没有事实才落 `boardMissing` 键。「无事实不写键」⇒ 决策三键全缺席时一个键都不动。
  *
  * @param {Record<string, any> | undefined} base 策略那折的 foldSummary（可能不存在）
  * @param {ReturnType<typeof parseSummarizerMeta>} meta 拆轮摘要解析出的 meta
+ * @param {{ board?: string, boardMissing?: string, boardRejected?: string }} [boardDecision] 拆轮白板决策
  * @returns {Record<string, any>}
  */
-function mergeSplitRoundMeta(base, meta) {
+function mergeSplitRoundMeta(base, meta, boardDecision = {}) {
   const merged = { ...(base ?? {}) };
   const nonEmpty = (value) => (typeof value === "string" && value !== "" ? value : undefined);
   const title = nonEmpty(merged.title) ?? nonEmpty(meta.title);
@@ -309,6 +314,19 @@ function mergeSplitRoundMeta(base, meta) {
   if (baseDescription === undefined && nonEmpty(meta.description) !== undefined
     && meta.descriptionTruncated === true) {
     merged.descriptionTruncated = true;
+  }
+  if (boardDecision.board !== undefined) {
+    delete merged.boardMissing;
+    delete merged.boardRejected;
+    merged.board = boardDecision.board;
+  } else if (boardDecision.boardRejected !== undefined) {
+    delete merged.board;
+    delete merged.boardMissing;
+    merged.boardRejected = boardDecision.boardRejected;
+  } else if (boardDecision.boardMissing !== undefined
+    && merged.board === undefined
+    && merged.boardRejected === undefined) {
+    merged.boardMissing = boardDecision.boardMissing;
   }
   return merged;
 }
@@ -1413,6 +1431,10 @@ export async function runToolLoop(options) {
         // 所以这里复用 `store_folds_channel_absent` 这一族，靠 `code` 区分「没实现」与「这次写不成」。
         type: "store_folds_channel_absent",
         code: "store_folds_channel_write_failed",
+        // issue #1178(b)：与同族 `store_folds_channel_absent` 事件同口径补 `runId` / `parentRunId`
+        // （`parentRunId` 缺席就不写键，保持「无事实不写键」）。
+        runId,
+        ...(parentRunId === undefined ? {} : { parentRunId }),
         method: "appendFold",
         detail: "appendFold failed closed (could not seed folds.seq from the round ledger); "
           + "the fold was written into the round record only for this round",
@@ -4522,18 +4544,52 @@ export async function runToolLoop(options) {
           compacted = true;
           tokensAfter = splitResult.tokensAfter;
           if (typeof splitResult.foldedSummaryText === "string"
-            && splitResult.foldedSummaryText !== "") {
-            strategyFoldSummary = strategyFoldSummary === undefined
-              ? { text: splitResult.foldedSummaryText, source: "strategy", strategy: typeof strategy?.name === "string" ? strategy.name : "unknown" }
-              : { ...strategyFoldSummary, text: strategyFoldSummary.text + "\n\n" + splitResult.foldedSummaryText };
-            // issue #1167：拆轮摘要的标题/描述两行、白板段以前整个被丢在这里
-            // （`splitRoundForBudget` 只交回裸文本，调用方没解析）⇒ `foldedFacts` 没有 `title`、
-            // `summary` 缺席、白板停在上一次注入的旧值。这里按策略那折的
-            // 同一口径补齐：先并 meta，再落白板决策。
-            // ⚠ 顺序：必须在下面的 `buildFoldedFacts` / `refreshRunState` 之前生效（本分支在
-            // 策略折与它那次白板更新之后、渲染与落账之前）。
+            && splitResult.foldedSummaryText.trim() !== "") {
+            // issue #1176(a)：拆轮交回的是摘要器**原文**（含 `标题：` / `描述：` / `白板：` 整段）。
+            // 策略折路径喂给 `text` 的是 `parseSummarizerMeta().body`；拆轮这一支以前直接拼原文
+            // ⇒ `foldedFacts.text` 把元信息行与白板混进了正文。这里先解析，拼 `text` 只用 body。
+            // ⚠ 顺序：`strategyFoldSummary` 的 `text` 赋值必须在 `parseSummarizerMeta` 之后。
             const splitMeta = parseSummarizerMeta(splitResult.foldedSummaryText);
-            strategyFoldSummary = mergeSplitRoundMeta(strategyFoldSummary, splitMeta);
+            // 评审 nit（空白 body）：纯元信息摘要的 body 可能不是 `""` 而是**纯空白**——按 trim 后
+            // 是否为空定性（与 `buildFoldedFacts` 的 `text.trim()` 同一把尺子），否则纯空白会被当成
+            // 非空候选拼进去，最后被 `buildFoldedFacts` trim 掉 ⇒ 连机械回退也一并绕过。
+            const splitBody = splitMeta.body.trim() === "" ? "" : splitMeta.body;
+            // issue #1176(c)：拆轮那一发**恒**由 `compactionSummarizer`（LLM 摘要器）写成——
+            // `splitRoundForBudget` 只在 `rollingSummarize` 成功后才交出 `foldedSummaryText` ⇒
+            // `source` 记既有词汇里的 `"llm"`（`ORIGIN_BY_SOURCE` 映射到 `semantic`）。
+            // 改前：`strategyFoldSummary` 缺席时记 `"strategy"`（⇒ `mechanical`）⇒
+            // `buildFoldedFacts` 只在 `origin === "semantic"` 时写 `summary`，模型写的 description
+            // 被静默丢掉；策略那折原本给的是机械文本（`source: "strategy"`）而拆轮这发是 LLM 时，
+            // 合并后的正文主体来自 LLM 摘要器 ⇒ 同样改记 `"llm"`。
+            const priorFoldText = typeof strategyFoldSummary?.text === "string"
+              ? strategyFoldSummary.text
+              : "";
+            const priorFoldIncrement = typeof strategyFoldSummary?.increment === "string"
+              ? strategyFoldSummary.increment
+              : "";
+            strategyFoldSummary = {
+              ...(strategyFoldSummary ?? {}),
+              text: splitBody === ""
+                ? (strategyFoldSummary === undefined ? "" : strategyFoldSummary.text)
+                : (priorFoldText.trim() === ""
+                  ? splitBody
+                  : `${priorFoldText}\n\n${splitBody}`),
+              // 评审 nit（拆轮增量镜像）：当策略那一折已经带了 `increment`（`fold-llm` 交的是
+              // 本折机械替代物）时，拆轮这一折的 LLM 正文必须追进 `increment`——否则读侧
+              // `incrementText` 永远优先旧 `increment`，拆轮正文只进了 `text`；语义行没有
+              // description 时历史层回退到 `increment`（`history-block` 的 `renderDescriptionFallback`）
+              // ⇒ 拆轮正文压根不出现。策略没给 `increment` 时本来就走 `text` 退路（已含拆轮正文），
+              // 不改口径（既有对拍逐字不变）。
+              ...(splitBody === "" || priorFoldIncrement.trim() === ""
+                ? {}
+                : {
+                  increment: `${priorFoldIncrement}\n\n${splitBody}`,
+                  incrementOrigin: "semantic",
+                }),
+              source: "llm",
+              strategy: strategyFoldSummary?.strategy
+                ?? (typeof strategy?.name === "string" ? strategy.name : "unknown"),
+            };
             // 白板（第一刀）：与策略折路径（见上面 `decideBoard`/`applyBoardUpdate` 那段）同口径——
             // `boardRejected` ⇒ 保留旧板 + 记一条 `board_rejected` 事件；`board`（含显式清空的空串）
             // ⇒ 整块覆盖；没提 ⇒ 不动不记。
@@ -4542,6 +4598,14 @@ export async function runToolLoop(options) {
               boardMissing: splitMeta.boardMissing,
               previousBoard: runLoopState.board,
             });
+            // issue #1167：拆轮摘要的标题/描述两行、白板段以前整个被丢在这里
+            // （`splitRoundForBudget` 只交回裸文本，调用方没解析）⇒ `foldedFacts` 没有 `title`、
+            // `summary` 缺席、白板停在上一次注入的旧值。这里按策略那折的
+            // 同一口径补齐：先并 meta（issue #1176(b)：白板三态一并并进 `strategyFoldSummary`，
+            // 好让 `compactionStats[].foldSummary` 也反映拆轮的值），再落白板决策。
+            // ⚠ 顺序：必须在下面的 `buildFoldedFacts` / `refreshRunState` 之前生效（本分支在
+            // 策略折与它那次白板更新之后、渲染与落账之前）。
+            strategyFoldSummary = mergeSplitRoundMeta(strategyFoldSummary, splitMeta, splitBoardDecision);
             if (splitBoardDecision.board !== undefined
               || splitBoardDecision.boardRejected !== undefined) {
               const boardUpdate = applyBoardUpdate(
@@ -4969,7 +5033,9 @@ export async function runToolLoop(options) {
           recoveryHint: compactionContext.recoveryHint,
         })
         : "");
-      const factsText = factsTextFromSummary !== undefined && factsTextFromSummary !== ""
+      // 评审 nit（空白 body）：按 **trim 后**是否为空决定回退——纯空白摘要正文若当成非空候选，
+      // `buildFoldedFacts` 再 trim 会返回 `undefined`，机械回退被整个绕过（既无摘要也无替代物）。
+      const factsText = factsTextFromSummary !== undefined && factsTextFromSummary.trim() !== ""
         ? factsTextFromSummary
         : computeFactsFallbackText();
       // issue #566：**本折增量**（append-only 记录，只进账本，不进模型上下文）。
@@ -4991,9 +5057,9 @@ export async function runToolLoop(options) {
       // 几条不在这份素材里（#898 起改道 `safetyRemovedPayload`，只喂归档与 `foldId`），所以增量正文
       // 结构上盖不过自己声明的那段区间——旧版靠快照 + 一份专门判据钉这件事，现在是数据形状本身。
       const incrementText = typeof strategyFoldSummary?.increment === "string"
-        && strategyFoldSummary.increment !== ""
+        && strategyFoldSummary.increment.trim() !== ""
         ? strategyFoldSummary.increment
-        : (typeof strategyFoldSummary?.text === "string" && strategyFoldSummary.text !== ""
+        : (typeof strategyFoldSummary?.text === "string" && strategyFoldSummary.text.trim() !== ""
           ? strategyFoldSummary.text
           : computeFactsFallbackText());
       // issue #567：**给这次折叠一个 run 内单调的 `seq`**（`foldId` 就是上面那个指纹）。
@@ -6584,7 +6650,8 @@ export async function runToolLoop(options) {
                 && compaction.foldedFacts?.seq !== undefined
                 && persistedNineCol.seq !== compaction.foldedFacts.seq) {
                 await reportHostPersistenceFailure({
-                  port: "notes",
+                  // issue #1178(a)：`appendFold` 是 TranscriptStore 的方法（与 `saveRunState` 失败同口径）。
+                  port: "transcript",
                   operation: "appendFold",
                   phase: "folds_seq_divergence",
                   error: new Error(
