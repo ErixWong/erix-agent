@@ -280,13 +280,21 @@ function snapshotSlot(file, index) {
  * 谓词优先：宿主给了谓词且租约记了 pid ⇒ 只有谓词明确说死才收（`pid-dead`）；
  * 否则退回年龄兜底（`stale`）。谓词返回非布尔值一律按「活着」处理（保守）。
  *
+ * issue #1179 I-08：谓词抛错一律按「保留租约」处理（`null`）——与 `roster.reconcile` 同口径
+ * （谓词抛错 ⇒ 无法证明持有者已死 ⇒ 不动它，fail-safe 绝不误收活租约）。
+ *
  * @param {Lease} holder
  * @param {{ isProcessAlive?: (pid: number) => boolean, maxAgeMs: number, now: number }} ctx
  * @returns {"pid-dead" | "stale" | null}
  */
 function reclaimReason(holder, { isProcessAlive, maxAgeMs, now }) {
   if (typeof isProcessAlive === "function" && typeof holder.pid === "number") {
-    return isProcessAlive(holder.pid) === false ? "pid-dead" : null;
+    try {
+      return isProcessAlive(holder.pid) === false ? "pid-dead" : null;
+    } catch {
+      // 谓词抛错 ⇒ 无法证明那个进程是死的 ⇒ 保守保留租约（不落进年龄兜底）。
+      return null;
+    }
   }
   return now - holder.acquiredAt > maxAgeMs ? "stale" : null;
 }
