@@ -1213,8 +1213,8 @@ export async function runToolLoop(options) {
     interceptJudgeDecision: undefined,
     // 【G provider 面（issue #246 第 1 步）】`usage` / `latestApiInputTokens` / `latestApiEstimatedTokens`
     //   / `finalText` / `declaredFindings` / `roundStopReason` 六格原本是
-    //   `runToolLoop` 里的闭包 `const`/`let`，由 `providerContext` 上六对手写 get/set（`usage` 是
-    //   一枚只读 getter）转发给 `src/loop/provider-runner.js`。本刀把**存储**搬进本状态对象，
+    //   `runToolLoop` 里的闭包 `const`/`let`，由 `providerContext` 上五对手写 get/set 加
+    //   一枚只读 getter（`usage`）转发给 `src/loop/provider-runner.js`。本刀把**存储**搬进本状态对象，
     //   转发面改由 `makeStateView()` 按显式字段清单生成（接线点见 `providerContext` 字面量之后）。
     //   初值逐字原搬：`usage` 是 `{ input_tokens: 0, output_tokens: 0 }`，**对象身份**是契约——
     //   provider-runner 用 `ctx.usage.input_tokens = …` 原地累加它，每次新建对象就是行为变化；
