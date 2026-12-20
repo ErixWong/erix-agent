@@ -6,7 +6,7 @@
  * 的 `catch {}` 把**解析器原话整句丢掉**，返回 `{_truncatedArguments, _raw}` 假对象；参数变成假对象
  * 之后**工具照样被执行**，模型看到的错误是「缺 path 参数」这种**二次错误**，而不是「第 37 个字符少
  * 个引号」；宿主也分不出「模型写坏了 JSON」和「工具真的失败了」。Anthropic 侧的孪生逻辑
- * （`src/messages/anthropic.js` 的 `parsedInput`）另写了一遍同款假对象。
+ * （已删的 `src/messages/anthropic.js` 的 `parsedInput`）当年另写了一遍同款假对象。
  *
  * 本模块把三件事收成一处（L0 严格层 `parseModelJson` 一字未动，那是另一条线）：
  *   1. 先 L0（原文 `JSON.parse`），再 L1 确定性修复（`src/text/repair-json.js`，规则表默认开）；
