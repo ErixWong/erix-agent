@@ -24,13 +24,17 @@ function conversation() {
 test("publishes note-first recovery guidance requirements", () => {
   // issue #1195（里程碑 3）：`## 行动` / `## 遗留` / `## 关键词` 三节已裁——摘要器只输出
   // `标题：` / `描述：` / `白板：`。原本属于三节的硬要求各自改了家：
-  //   · 「验证结论」与「用原文里的字面词」→ 进 `描述：` 的必含三样；
+  //   · 「验证结论」与「2–4 个原文里出现过的字面词」→ 进 `描述：` 的必含四样（#1198 起）；
   //   · 「已完成项禁止重做」+ 未完成项 → 进白板 `## 待办`。
   // 逐节判据见 test/compact/fold-summary-sections-261128.test.js。
   assert.doesNotMatch(SUMMARIZER_PROMPT_GUIDE, /## 行动/);
   assert.doesNotMatch(SUMMARIZER_PROMPT_GUIDE, /## 遗留/);
   assert.doesNotMatch(SUMMARIZER_PROMPT_GUIDE, /## 关键词/);
   assert.match(SUMMARIZER_PROMPT_GUIDE, /已完成项禁止重做/);
+  // issue #1198：白板推荐结构去掉 `## 事实`，并禁止把细节抄进白板。
+  assert.equal(SUMMARIZER_PROMPT_GUIDE.includes("## 事实"), false);
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /不要把细节抄进白板/);
+  assert.equal(SUMMARIZER_PROMPT_GUIDE.includes("在第一个 `##` 小节之前"), false);
   assert.match(SUMMARIZER_PROMPT_GUIDE, /验证结论/);
   assert.match(SUMMARIZER_PROMPT_GUIDE, /标题：</);
   assert.match(SUMMARIZER_PROMPT_GUIDE, /描述：</);

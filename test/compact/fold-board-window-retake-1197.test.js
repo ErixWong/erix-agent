@@ -2,7 +2,7 @@
 // issue #1195（PR #1197 复审返修）：B1–B4 + N5 / N6 / N7 的行为面。
 //
 // 每条都是「修之前会红、修之后绿」的真行为格（不是源码字面断言）：
-//   B1 拆轮路径的实例级 promptGuide 跟着窗口派生（128k ⇒ `≤393 token`，不是静态的 1500）；
+//   B1 拆轮路径的实例级 promptGuide 跟着窗口派生（128k ⇒ `不超过 393 token`，不是静态的 1500）；
 //   B2 没有内容小节的摘要（当前默认形状）超预算 ⇒ 整体截断（保前缀），不塌成 `[已修剪]`；
 //   B3 分块滚动路径的硬上界跟摘要预算联动（512k 摘要 2272 ⇒ 单块输出 > 1500 的上限仍可达）；
 //   B4 `renderRunStateBoard` / `renderRunState` 的字符上限跟窗口派生的白板上限同源（大窗口不静默截尾）；
@@ -253,7 +253,7 @@ async function seedRounds(store, runId) {
   }
 }
 
-test("B1 拆轮路径的实例级 promptGuide 跟窗口派生（128k ⇒ ≤393 token）", async () => {
+test("B1 拆轮路径的实例级 promptGuide 跟窗口派生（128k ⇒ 不超过 393 token）", async () => {
   const store = createMemoryTranscriptStore();
   const runId = "split-guide-window-1195";
   await seedRounds(store, runId);
@@ -310,9 +310,9 @@ test("B1 拆轮路径的实例级 promptGuide 跟窗口派生（128k ⇒ ≤393 
   const splitCalls = summarizerCalls.filter((call) => call.split);
   assert.ok(splitCalls.length >= 1,
     `前置：必须走到拆轮那一发；实测摘要器调用 ${summarizerCalls.length} 发`);
-  assert.match(splitCalls[0].text, /≤393 token/u,
+  assert.match(splitCalls[0].text, /不超过 393 token/u,
     "拆轮路径吃的是实例级 guide，必须带窗口派生的白板上限（128k ⇒ 393）");
-  assert.ok(!splitCalls[0].text.includes("≤1500 token"),
+  assert.ok(!splitCalls[0].text.includes("不超过 1500 token"),
     "拆轮路径不许再吃静态 guide 里的 1500（B1 的病）");
 });
 

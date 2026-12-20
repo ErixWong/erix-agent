@@ -24,7 +24,7 @@ import { FOLDED_FACTS_RECORD_FIELD } from "../../src/compact/fold-summary-journa
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { runDirect } from "../helpers/run-direct.js";
 
-const SUMMARY_ANCHOR = "整理成可继续工作的日志"; // 出厂 promptGuide 首句，摘要请求独有，对话正文不含。
+const SUMMARY_ANCHOR = "整理成一份可继续工作的日志"; // 出厂 promptGuide 首句，摘要请求独有，对话正文不含。
 const TITLE = "修复折叠落账的标题与描述";
 const DESC = "让摘要器产出标题与描述，解析后优先落进账本";
 // 200 字符上限内取满中文（每字符 3 字节 ≈ 600 字节），配合收小的 maxFoldedFactsBytes 触发挤掉。

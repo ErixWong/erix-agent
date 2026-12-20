@@ -1,7 +1,7 @@
 // @ts-check
 // 白板（runs.board）第一刀：折叠时一次调用产出的第三件——「新白板全文」。
 // 形状稿 §3.7 / §3.8。判据（8 格，全内存，零真实 LLM）：
-//   1. 提示词：出现 `白板：` 行，且写清「整块替换」「≤1500 token」「没东西可写就留空」三条；
+//   1. 提示词：出现 `白板：` 行，且写清「整块替换」「不超过 1500 token」「没东西可写」三条；
 //   2. 解析：给了 ⇒ foldSummary.board 逐字等于模型那块；没给 ⇒ boardMissing:"no-line" 且不失败；
 //   3. 超限拒收：>1500 token ⇒ 旧板不变 + boardRejected:"over-limit" + 一条 board_rejected 事件；
 //   4. 空板拒收：旧板非空 + 模型给空板 ⇒ 旧板不变 + boardRejected:"empty-over-nonempty"；
@@ -75,8 +75,8 @@ test("判据1 提示词有 `白板：` 行且写清三条", async () => {
   const { SUMMARIZER_PROMPT_GUIDE } = await import("../../src/compact/fold-llm.js");
   assert.match(SUMMARIZER_PROMPT_GUIDE, /白板：/, "提示词必须有 `白板：` 这一行");
   assert.match(SUMMARIZER_PROMPT_GUIDE, /整块替换/, "必须写清「整块替换」");
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /≤1500 token/, "必须写清「≤1500 token」");
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /没东西可写就留空/, "必须写清「没东西可写就留空」");
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /不超过 1500 token/, "必须写清「不超过 1500 token」");
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /没东西可写/, "必须写清「没东西可写」的口径");
 });
 
 // —— 判据 2：解析 ————————————————————————————————————————————
@@ -167,7 +167,7 @@ test("判据8 deterministic.board 往返：写进去、过 JSON、validateRunSta
 });
 
 // —— 判据 6：白板进 provider 请求（e2e，跑一轮）———————————————
-const SUMMARY_ANCHOR = "整理成可继续工作的日志";
+const SUMMARY_ANCHOR = "整理成一份可继续工作的日志";
 const E2E_BOARD = "当前阶段：注入验证RUN6";
 
 function makeProvider(summarizeReply, { toolTurns = 8, seen } = {}) {
