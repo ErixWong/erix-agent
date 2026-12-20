@@ -1,20 +1,38 @@
 > 英文版：[host-consumer-contract.md](host-consumer-contract.md)。
 
 
-## 折叠后的历史块形状（issue #1027，refactor-261201-07）
+## 折叠后的历史块形状（issue #1027，refactor-261201-07；issue #1174 已恢复到设计稿）
 
-**面向宿主的行为变化**。折叠之后引擎往模型上下文里注入的是**历史行表**（块以
-`【历史层·v1】` 字面开头作为身份）。一折一行：`#seq  HH:MM  第 a–b 轮  title`（+
-可选 `遗留：…`）；折数多了，最老的若干折并成一行 `第 1–30 轮 · 共 10 折`。块里**不再**
-包含：工具清单、TTL 句柄提示、恢复提示、`description` 正文、三档预算梯度（60/30/10）、
-塌缩行、`no_description_fit` 降级阶梯。恢复提示只属于**当前上下文**，不进这块。
+**面向宿主的行为变化**。折叠之后引擎往模型上下文里注入的是
+`docs/design/2026-11-27-context-and-fold-shape.md` §3.1–3.5 的**四层梯度**历史块
+（块以 `【历史层·v1】` 字面开头作为身份）：
 
-**没有窗口元数据**的宿主此前收到的是策略的机械整块（引擎不接管）。从此变化起，他们与
-有元数据的宿主一样收到行表——窗口缺席走 ABSOLUTE_MAX_TOKENS 兑底，但**形状**仍是行表。
-多重集合差四件套（`stripHistorySummaryBlocks` / `removeStrategySummaryBlocks` /
-`addedTextBlockCounts` / `multisetOfTextBlocks`）退役；策略侧文本不再从消息流里被刮掉。
-`HISTORY_BLOCK_PREFIX` 本身**保留**（resume 注入靠它认身份）。机械摘要文本与 LLM 原文
-仍在账本里：`record.foldedSummary.text` 现在是行表，`record.foldedSummary.summary` 是摘要器原文。
+- **详细日志**（历史预算的 60%）：`第 a–b 轮 · <title>：<description>`；最新一折在前，
+  一折一行，每一行**整条装**（装不下就降档，绝不夹断）；无 title 的折渲染 `第 a–b 轮：<description>`。
+- **遥远的回忆**（30%）：更老那一折只给 title 的行 `第 a–b 轮 · <title>`。
+- **分组行**（余额）：`第 a–b 轮 · 共 n 折`，组内区间有缺口时追 `（不连续）`。
+- **白板**（`runs.board`）在调用方传了 `board` 时才在最前：`renderHistoryLayers` 的 `board`
+  参数只留给**不用 run-state 的宿主**。引擎接线传 `board: undefined`，所以白板在模型上下文里只
+  出现一次——由 run-state 块（`src/run-state.js` 的 `renderRunState`，标记
+  `[白板 runs.board｜本 run 现状・整块]`）携带，每轮整块替换。恢复提示只属于**当前上下文**，
+  不进这块。
+
+**§3.2 的单条上限**是**上游前提**，由摘要器侧兑现：`description` 由摘要器按 500 token 夹断，
+`title` 由摘要器提示词限制在 ≤ 60 字符（其解析器也按 60 字符夹断）——没有单独的 20 token 限制。
+渲染器只卡每一层的总预算，从不按 token 校验、也不截断单行（装不下就按 §3.5 逐档降级），
+所以一条超长行是摘要器的缺陷，不是渲染器会修的东西。
+
+连一条分组行都装不下时走 §3.5 降级阶梯：先是一条塌缩行
+`第 a–b 轮 · 共 n 折（预算不足，未展开）`，再装不下才是 `CANNOT_FIT_NOTE`
+（`（历史层：预算装不下任何记录）`）。一折都不会静默丢：每个折恰好出现一次。
+**已删（issue #1174）**：`foldedFacts` 上的 `legacy` 键（issue #1159）与行表的 `遗留：…` 行。
+
+**没有窗口元数据**的宿主同样收到这块（窗口缺席走 ABSOLUTE_MAX_TOKENS 兑底，但**形状**是同一套
+梯度；旧版那道窗口闸门已不在）。多重集合差四件套（`stripHistorySummaryBlocks` /
+`removeStrategySummaryBlocks` / `addedTextBlockCounts` / `multisetOfTextBlocks`）仍退役；
+策略侧文本仍不再从消息流里被刮掉。`HISTORY_BLOCK_PREFIX` 本身**保留**（resume 注入靠它认身份）。
+机械摘要文本与 LLM 原文仍在账本里：`record.foldedSummary.text` 是渲染出来的那块，
+`record.foldedSummary.summary` 是摘要器原文。
 
 # 宿主消费者契约
 
@@ -5751,7 +5769,7 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
 | `textPreview` | 展示 | 有界的 assistant 文本预览。可安全渲染；投影仅在 `response` 缺失（旧记录）时用它兜底。 |
 | `summary` | 展示 | 每轮的 `{ action, note }` 摘要（或 `"missing"`）。可安全渲染，通常作单行轮次注解。它**不是**折叠摘要。 |
 | `folded` / `foldedRoundRange` | 展示 | 标记早期上下文被折叠的轮次及被折叠的 round 区间。可安全渲染为“此段已折叠”横幅。 |
-| `foldedFacts` | 展示 / 取证（有界） | 被折掉的**早期历史**的机械替代物：`src/compact/fold-summary-journal.js` 的 `buildFoldedFacts()` 返回值 `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq, legacy? }`，按 `FOLDED_FACTS_MAX_BYTES` 夹断。**`legacy`（issue #1159）：** 摘要器写的 `## 遗留` 节首个非空行（≤200 字符）——`【历史层·v1】` 行表里 `遗留：…` 那一行渲染的就是它；模型没写或写 `本折无具体事务` 时缺席。`foldId` / `seq` 是折叠身份（issue #567：本次折叠输入的稳定身份 + run 作用域序号）——在它之前写的行上没有这两个键。**`partialRound`（issue #261201-07、拆轮）——只折了一部分的那一轮：** 拆轮把它的前半折进了摘要，尾部仍然活在 `messages` 里；它单列一个键分开表达——既**不**计入 `rounds`，也**不**扩 `from`/`to`，也**不**推进 `foldedThrough` 水位线；没有被部分折的轮时不写此键。纯加法：`summary` 仍是**本轮自身**摘要，不被它覆盖；`source` 交代文本出自策略还是摘要器。**`bytes` 是正文尺寸、不是省下的量（issue #657）：** 它计的是替代物正文自身的字节数，从来不是这一折释放了多少上下文；#657 起 `fold-llm` 成功路径不再把任务正文算进去，所以把这一格读成「本折释放了多少上下文」的宿主，读到的是一个跨版本变了含义的量。resume 侧 `planFoldedHistoryTrim` 会拿它当替代物，按水位线把正文从重建的上下文里摘掉，并在 `summarySource` 里如实标 `strategy`（模型未必见过这份文本）——issue #470。 |
+| `foldedFacts` | 展示 / 取证（有界） | 被折掉的**早期历史**的机械替代物：`src/compact/fold-summary-journal.js` 的 `buildFoldedFacts()` 返回值 `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq }`，按 `FOLDED_FACTS_MAX_BYTES` 夹断。`foldId` / `seq` 是折叠身份（issue #567：本次折叠输入的稳定身份 + run 作用域序号）——在它之前写的行上没有这两个键。**`partialRound`（issue #261201-07、拆轮）——只折了一部分的那一轮：** 拆轮把它的前半折进了摘要，尾部仍然活在 `messages` 里；它单列一个键分开表达——既**不**计入 `rounds`，也**不**扩 `from`/`to`，也**不**推进 `foldedThrough` 水位线；没有被部分折的轮时不写此键。纯加法：`summary` 仍是**本轮自身**摘要，不被它覆盖；`source` 交代文本出自策略还是摘要器。**`bytes` 是正文尺寸、不是省下的量（issue #657）：** 它计的是替代物正文自身的字节数，从来不是这一折释放了多少上下文；#657 起 `fold-llm` 成功路径不再把任务正文算进去，所以把这一格读成「本折释放了多少上下文」的宿主，读到的是一个跨版本变了含义的量。resume 侧 `planFoldedHistoryTrim` 会拿它当替代物，按水位线把正文从重建的上下文里摘掉，并在 `summarySource` 里如实标 `strategy`（模型未必见过这份文本）——issue #470。 |
 | `foldedPayload` | 展示（有界） | 被折叠移除的原始消息，**仅含本轮新折走的那部分**：引擎会对着本会话已归档的内容去重，并把归档夹到一个字节预算（默认 262144 字节，`context.maxFoldedPayloadBytes` > 环境变量 `ERIX_FOLD_ARCHIVE_MAX_BYTES` > 默认值，`0` = 只留指针）——issue #460。它仍然是归档而不是展示文本：**不要**倒进聊天视图。投影只报 `meta.foldedPayloadMessages`（计数）。 |
 > **resume 会按折叠水位线裁正文（#462）。** 恢复时引擎从轮行推导水位线（`foldedRoundRange.to`），把水位线及以下的那些轮从重建的上下文里摘掉，再把一份**覆盖到水位线**的折叠替代物接回头部。可当替代物的有两个键：模型本来就在看的 `record.foldedSummary`（事实行，区间嵌套在 `foldedRoundRange.{from,to}`），以及 #470 之后同样可用的 `record.foldedFacts`（轮记录键，区间是**平铺**的 `{from,to}`，见上表）——后者让**不调 LLM 摘要器**的宿主策略（`sliding-window` 预算兜底；机械的 `fold-statistical` 已在 issue #261130-02 从公开面退役）续跑时不再从第 1 轮重折；用它回填时 `summarySource` 如实标 `strategy`（模型未必见过这份文本）。于是宿主在续跑后看到的重放正文会变少——账本本身不改写，被摘掉的正文各自那一行都还在。**两个键都挑不出覆盖水位线的事实**时（升版前的老账本，或折走来自预算兜底那条既无摘要也无替代物的路径），续跑上下文与今天逐字一致，所有正文保持可见。规划与回填在 `src/compact/resume-fold-trim.js` 的 `planFoldedHistoryTrim` / `injectFoldSummaryIntoHead`，两个键的形状差异（嵌套 vs 平铺）由 `pickCoveringFoldAlternative` 显式适配。**注意 #470 之后「预算兜底折走」不再等于「逐字一致」**：那条路现在也带 `foldedFacts` 替代物，水位线以下的正文同样会被裁掉。
 

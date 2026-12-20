@@ -254,14 +254,12 @@ export { GOVERNOR_HISTORY_TOKEN_LIMIT, trimGovernorHistory };
  * issue #1167：把**拆轮那一折**解析出的摘要元信息并进本折的 `strategyFoldSummary`。
  *
  * 拆轮用的摘要器就是 `compactionSummarizer`（与策略那折同一份 `SUMMARIZER_PROMPT_GUIDE`）
- * ⇒ 模型输出里照样有标题/描述两行、遗留小节、白板段。不并进来，`foldedFacts` 就退回
- * 首行派生（title 带 `标题：` 前缀 + `titleFallback`）、`summary` 缺席（行表 description 退回机械
- * 文本）、行表没有 `遗留：` 行。
+ * ⇒ 模型输出里照样有标题/描述两行、遗留小节、白板段。不并进来，`foldedFacts` 就没有
+ * `title`（issue #1174：首行派生已删，模型没给就没标题）、`summary` 缺席。
  *
  * 口径（只做加法，不覆盖策略那折已有的事实）：
  *   · `title` / `description`：策略那折已有非空值就留策略的，没有才用拆轮的；拿到值就把对应的
  *     `*Missing` 摘掉（「拿到了」推翻了先前的「没拿到」）。
- *   · `legacy`：取最新非空 —— 拆轮有就用拆轮的（它折的是更靠后的轮次），否则保留策略的。
  *   · `descriptionTruncated`：拆轮有（`true`）就带上（无事实不写键）。
  *
  * @param {Record<string, any> | undefined} base 策略那折的 foldSummary（可能不存在）
@@ -286,7 +284,6 @@ function mergeSplitRoundMeta(base, meta) {
   } else if (merged.descriptionMissing === undefined && meta.descriptionMissing !== undefined) {
     merged.descriptionMissing = meta.descriptionMissing;
   }
-  if (nonEmpty(meta.legacy) !== undefined) merged.legacy = meta.legacy;
   // 只在**采用了拆轮那份 description** 时才带它的截断标记：策略那折的描述没被截断时，
   // 给它挂上 `descriptionTruncated` 就是说谎（评审 nit）。
   if (baseDescription === undefined && nonEmpty(meta.description) !== undefined
@@ -4669,9 +4666,9 @@ export async function runToolLoop(options) {
             strategyFoldSummary = strategyFoldSummary === undefined
               ? { text: splitResult.foldedSummaryText, source: "strategy", strategy: typeof strategy?.name === "string" ? strategy.name : "unknown" }
               : { ...strategyFoldSummary, text: strategyFoldSummary.text + "\n\n" + splitResult.foldedSummaryText };
-            // issue #1167：拆轮摘要的标题/描述两行、遗留小节与白板段以前整个被丢在这里
-            // （`splitRoundForBudget` 只交回裸文本，调用方没解析）⇒ `foldedFacts` 退回首行派生、
-            // `summary` 缺席、行表没有 `遗留：` 行、白板停在上一次注入的旧值。这里按策略那折的
+            // issue #1167：拆轮摘要的标题/描述两行、白板段以前整个被丢在这里
+            // （`splitRoundForBudget` 只交回裸文本，调用方没解析）⇒ `foldedFacts` 没有 `title`、
+            // `summary` 缺席、白板停在上一次注入的旧值。这里按策略那折的
             // 同一口径补齐：先并 meta，再落白板决策。
             // ⚠ 顺序：必须在下面的 `buildFoldedFacts` / `refreshRunState` 之前生效（本分支在
             // 策略折与它那次白板更新之后、渲染与落账之前）。
@@ -4838,14 +4835,12 @@ export async function runToolLoop(options) {
             ...(Number.isSafeInteger(foldedRoundRange?.from)
               ? { fromRound: foldedRoundRange.from } : {}),
             ...(Number.isSafeInteger(foldedRoundRange?.to) ? { toRound: foldedRoundRange.to } : {}),
+            // issue #1174：描述层只渲染**模型可见的那份正文**（模型写的 description，没有摘要时
+            // 退回策略的 `text`）。`increment` 是只进账本的增量（#566-5 哨兵：它进请求就是泄漏）。
             description: strategyFoldSummary?.description
-              ?? strategyFoldSummary?.increment
               ?? strategyFoldSummary?.text,
             ...(strategyFoldSummary?.title !== undefined
               ? { title: strategyFoldSummary.title } : {}),
-            // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。
-            ...(typeof strategyFoldSummary?.legacy === "string" && strategyFoldSummary.legacy !== ""
-              ? { legacy: strategyFoldSummary.legacy } : {}),
             createdAt: new Date().toISOString(),
           }, currentFoldIndex),
         ];
@@ -4883,9 +4878,10 @@ export async function runToolLoop(options) {
         const remainingBudgetTokens = budgetTokens === undefined
           ? undefined
           : budgetTokens - tokensBeforeSummary;
+        // 设计稿 §3.1 注：白板由引擎经 `renderRunState`（`src/run-state.js`，带 `BOARD_MARKER`）
+        // 渲染进 run-state 块、每轮整块替换 ⇒ 引擎接线**不传** `board`，否则白板会在上下文里出现两次。
         const rendered = renderHistoryLayers({
           folds: renderFolds,
-          board: runLoopState.board,
           ...(historyWindowTokens !== undefined
             ? { contextWindowTokens: historyWindowTokens } : {}),
           ...(remainingBudgetTokens === undefined
@@ -5150,7 +5146,7 @@ export async function runToolLoop(options) {
       pendingFoldedFacts = buildFoldedFacts({
         text: factsText,
         // issue #897：把摘要器解析出的模型 title/description 传下去（两个纯加法键）。
-        // title 缺省时不传 ⇒ 落账层自己退回「正文首行」并标 titleFallback；
+        // title 缺省时不传 ⇒ 落账层不写 `title` 键（issue #1174：不再用正文首行派生）；
         // description 传进既有的 `input.summary` 读取点（不新建读取点、不改其语义）。
         ...(typeof strategyFoldSummary?.title === "string" && strategyFoldSummary.title !== ""
           ? { title: strategyFoldSummary.title }
@@ -5160,10 +5156,6 @@ export async function runToolLoop(options) {
           : {}),
         ...(strategyFoldSummary?.descriptionTruncated === true
           ? { descriptionTruncated: true }
-          : {}),
-        // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。
-        ...(typeof strategyFoldSummary?.legacy === "string" && strategyFoldSummary.legacy !== ""
-          ? { legacy: strategyFoldSummary.legacy }
           : {}),
         // issue #567：折叠的契约身份（两个纯加法键，与轮记录那份同源：同一个对象、同一个值）。
         foldId: foldedFingerprint,

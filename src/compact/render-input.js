@@ -1,6 +1,8 @@
 // @ts-check
-// issue 261129-04：折叠账本行 → 行表渲染器输入的适配器。
+// issue 261129-04 / issue #1174：折叠账本行 → 四层梯度历史渲染器（`renderHistoryLayers`）输入的适配器。
 // 纯函数，不修改输入。
+
+import { hasModelTitle } from "./history-block.js";
 
 /**
  * @typedef {Object} RenderFold
@@ -9,7 +11,6 @@
  * @property {number} toRound
  * @property {string} [description]
  * @property {string} [title]
- * @property {string} [legacy]
  * @property {string} [createdAt]
  */
 
@@ -63,22 +64,19 @@ export function renderInputFromFoldRecords(rows) {
     /** @type {RenderFold} */
     const entry = { seq: /** @type {number} */ (seq), fromRound: /** @type {number} */ (fromRound), toRound: /** @type {number} */ (toRound) };
 
-    // description 可选（行表只提取 ## 遗留；没有 description 就只渲染标题行）
+    // description 可选（行表已退役——issue #1174：本适配器只做「账本行 → 渲染器输入」的字段归一，
+    // 不解析任何小节；没有 description 的折只能进 title 层或组行）
     const description = row.description;
     if (typeof description === "string" && description.trim() !== "") {
       entry.description = description;
     }
 
-    // title
-    const title = row.title;
+    // title（issue #1174 / 设计稿 §3.4 硬前提 1）：`titleFallback === true`（语义折的首行派生）
+    // 或 `origin` 在场且非 `semantic`（机械/宿主折的首行派生）都不是模型写的标题 ⇒ 当作没有 title。
+    // 口径单一来源：`hasModelTitle`（`src/compact/history-block.js`）。
+    const title = hasModelTitle(row) ? row.title : undefined;
     if (typeof title === "string" && title.trim() !== "") {
       entry.title = title;
-    }
-
-    // legacy（issue #1159：`## 遗留` 节首行，行表 `遗留：…` 行的来源）
-    const legacy = row.legacy;
-    if (typeof legacy === "string" && legacy.trim() !== "") {
-      entry.legacy = legacy;
     }
 
     // createdAt

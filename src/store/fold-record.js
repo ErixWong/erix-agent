@@ -33,7 +33,6 @@
  *   `input.rounds`，统计折的真实计数可能不同）⇒ 单独存，不靠算术推
  * @property {number} [cutMsgSeq] `cut_msg_seq`：同上
  * @property {string} [title] `title`：**模型写的**短标题；`NULL` = 模型没给（不许用正文首行顶替）
- * @property {string} [legacy] `legacy`：「遗留」小节首行（issue #1159，可选；模型写了才有）
  * @property {string} description `description`：not null，拿不到即 `TypeError`
  * @property {number} [tokensBefore] `tokens_before`：入参给才有（今天没有这个值）
  * @property {number} [tokensAfter] `tokens_after`：同上
@@ -90,13 +89,13 @@ function intColumn(value, min = 0) {
  *   同一身份不是两个）。两者都没有 ⇒ `TypeError`——它是幂等键，重投去重全靠它。
  * - `description`：`summary ?? text`（`summary` 是摘要器写的三节正文，正是这一列；`text` 是今天
  *   累计正文，也是它的来源）。都没有 ⇒ `TypeError`（not null 列）。
- * - `title`：**只有** `origin === "semantic"` 且 `titleFallback !== true` 才带。`titleFallback === true`
- *   意味着这个 title 是 `buildFoldedFacts` 从**正文首行**派生的兜底（`src/compact/fold-summary-journal.js:691`），
- *   存下它会被当成模型标题 ⇒ 必须缺席（= `NULL`），而不是空串。
+ * - `title`：有非空 `facts.title` 就带（issue #1174：title 现在**只有模型写的才有**；
+ *   旧行为是 `origin === "semantic"` 且 `titleFallback !== true` 才带，而首行派生已整个删除）。
+ *   缺席 = `NULL` = 模型没给标题（这个折做不了「遥远的回忆」），不是空串。
  * - `cutRound` / `cutMsgSeq` / `tokensBefore` / `tokensAfter` / `runId` / `createdAt`：`foldedFacts` 里
  *   **结构性没有**，只认入参；拿不到就缺席。
- * - 其余 15 个键（`bytes` / `truncated` / `bytesBefore` / `degradeReason` / `origin` / `source` /
- *   `strategy` / `toolCalls` / `increment` / `from` / `to` / `rounds` / `titleFallback` /
+ * - 其余 14 个键（`bytes` / `truncated` / `bytesBefore` / `degradeReason` / `origin` / `source` /
+ *   `strategy` / `toolCalls` / `increment` / `from` / `to` / `rounds` /
  *   `summaryDropped` / `descriptionTruncated`）**一个都不带**进结果（退役表）。
  *
  * @param {Record<string, unknown>} foldedFacts `buildFoldedFacts()` 的返回值
@@ -136,12 +135,8 @@ export function toFoldRecord(foldedFacts, extras = {}) {
   const tokensAfter = intColumn(extras.tokensAfter);
   const createdAt = textColumn(extras.createdAt) ?? textColumn(facts.createdAt);
 
-  // 语义折 + 模型真的给了标题 ⇒ 才是 `title` 列。机械折 / 宿主折的 title 一律是首行派生物。
-  const modelTitle = facts.origin === "semantic" && facts.titleFallback !== true
-    ? textColumn(facts.title)
-    : undefined;
-  // issue #1159：「遗留」小节首行（可选列；无事实不写键）。
-  const legacy = textColumn(facts.legacy);
+  // issue #1174：`title` 现在只有模型写的才有 ⇒ 有非空值就带（不再看 `origin` / `titleFallback`）。
+  const modelTitle = textColumn(facts.title);
 
   return {
     ...(runId === undefined ? {} : { runId }),
@@ -152,7 +147,6 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     ...(fromRound === undefined ? {} : { fromRound }),
     ...(rounds === undefined ? {} : { rounds }),
     ...(modelTitle === undefined ? {} : { title: modelTitle }),
-    ...(legacy === undefined ? {} : { legacy }),
     description,
     ...(tokensBefore === undefined ? {} : { tokensBefore }),
     ...(tokensAfter === undefined ? {} : { tokensAfter }),
@@ -211,8 +205,6 @@ export function fromFoldRecords(records, extras = {}) {
     ?? (to !== undefined && from !== undefined && to >= from ? to - from + 1 : undefined);
   const foldId = textColumn(last.record.foldId);
   const seq = intColumn(last.record.seq, 1);
-  // issue #1159：「遗留」小节首行（可选；九列里没有也不猜）。
-  const legacy = textColumn(last.record.legacy);
 
   // `source` / `strategy` **必须由调用方给**：九列里没有来源，而引擎今天仍支持显式
   // `fold-statistical`（`src/compact/fold-statistical.js`），写死 `"llm"` / `"fold-llm"` 会把统计折
@@ -226,7 +218,6 @@ export function fromFoldRecords(records, extras = {}) {
     // 它不在宿主契约那个对象里（`:6962` 列的是 `{ text, source, strategy, from, to, rounds, bytes,
     // truncated?, degradeReason?, foldId, seq }`），所以不影响宿主面。
     ...(textColumn(last.record.title) === undefined ? {} : { title: textColumn(last.record.title) }),
-    ...(legacy === undefined ? {} : { legacy }),
     ...(source === undefined ? {} : { source }),
     ...(strategy === undefined ? {} : { strategy }),
     ...(from === undefined ? {} : { from }),

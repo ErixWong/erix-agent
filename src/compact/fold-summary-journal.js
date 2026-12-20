@@ -482,8 +482,8 @@ function clampFactsText(raw, budget) {
  * `title` 的字符上界（issue #565）。
  *
  * 为什么是**字符**而不是字节：它是给宿主渲染一行索引用的展示字段，字符数才是「一行放得下」的口径。
- * 它没有自己的字节预算 —— 见 `buildFoldedFacts` 里「title 取自 text 的首行（剥掉引擎 marker 后）」那段：
- * title 的字节**本来就花在 text 的预算里**，所以这里不需要第二个旋钮。
+ * 它没有自己的字节预算 —— `title` 只在**模型给了**才写（issue #1174：首行派生已删，模型没给就不写
+ * `title` 键），字节不参与 `text` 的预算，所以这里不需要第二个旋钮。
  */
 export const FOLDED_FACTS_TITLE_MAX_CHARS = 60;
 
@@ -533,42 +533,14 @@ function resolveFactsOrigin(input) {
 }
 
 /**
- * `title` = 正文的**首行**，**先剥掉引擎自己的 marker 前缀**，再夹到
- * `FOLDED_FACTS_TITLE_MAX_CHARS` 字符（不加省略号）。
+ * 模型给的 title 夹到 `FOLDED_FACTS_TITLE_MAX_CHARS` 字符（不加省略号）。
  *
- * 为什么必须剥（issue #565 修补）：`title` 的**唯一用途**是宿主渲染一行索引 —— 本方案的整个动机就是
- * 「宿主不要正则解析中文」。`FOLD_SUMMARY_MARKER` 是**版本化内部标识**（带版本号与哈希），
- * 而且机械摘要的首行是「marker + 区间行 + 足迹行」（`formatFoldSummary` 里 `lines.slice(0, 2).join("")`，
- * 两行之间没有换行），于是它一口占掉 60 字符预算的三分之一、还把内部标识漏进宿主 UI。
- * 让宿主自己去剥 marker，等于把「解析引擎内部字面量」这件事又塞回宿主 —— 那正是本方案要消灭的东西。
- * 剥的时候**只用常量**（`FOLD_SUMMARY_MARKER`），不写字面量：marker 换代时这里跟着换代。
+ * issue #1174（设计稿 §3.4 硬前提 1）：`title` 必须是**模型写的短标题**，或者没有——
+ * 「用正文首行顶替」已整个删除（`foldedFactsTitle` 退役）：首行不是标题，一顶替就再也分不出
+ * 「模型没给」与「模型给了个烂标题」。模型没给 ⇒ 返回对象**不带 `title` 键**。
  *
- * 为什么仍然**不加省略号**：剥掉 marker 之后 `title` 不再是 `text` 的**字面前缀**，但它仍是 `raw`
- * 头部的一个**连续子串**，而 `text` 保留的是 `raw` 的前缀 ⇒ 「夹断后 title 仍存活」依旧**按构造成立**
- * （判据断言因此是 `text.includes(title)`，不是 `startsWith`）。加省略号会把末尾字符换掉，
- * 那条结构性就退化成「看起来像」。
- *
- * 剥完为空时**退回未剥版本**（例如宿主文本的首行只有 marker）：空 `title` 会让宿主那行索引变成空白，
- * 而「非空」是这条契约的底线 —— 宁可漏一个内部标识，也不给宿主一个空字符串。
- *
- * @param {string} text
- * @returns {string}
+ * @param {string} value @returns {string}
  */
-function foldedFactsTitle(text) {
-  const firstLine = String(text ?? "").split("\n", 1)[0].trim();
-  const stripped = firstLine.startsWith(FOLD_SUMMARY_MARKER)
-    ? firstLine.slice(FOLD_SUMMARY_MARKER.length).trim()
-    : firstLine;
-  // 剥完为空（首行只有 marker）⇒ 退回未剥版本：不许产出空串（空 title = 宿主那行索引变空白）。
-  const chosen = stripped === "" ? firstLine : stripped;
-  const characters = Array.from(chosen);
-  return characters.length <= FOLDED_FACTS_TITLE_MAX_CHARS
-    ? chosen
-    : characters.slice(0, FOLDED_FACTS_TITLE_MAX_CHARS).join("");
-}
-
-// issue #897：模型给的 title 走同一个上限夹断（与 `foldedFactsTitle` 同口径，不另定一个）。
-/** @param {string} value @returns {string} */
 function clampFactsTitleChars(value) {
   const characters = Array.from(value);
   return characters.length <= FOLDED_FACTS_TITLE_MAX_CHARS
@@ -611,16 +583,11 @@ function foldedFactsToolCalls(text) {
  * 给宿主补可判断的结构化键（`title` / `origin` / 可选 `summary` / 可选 `toolCalls`）。
  *
  * #565 的三条形状决定（PR 描述里同样写明）：
- *   ① **`title` 走「取自 `text` 的首行」这条路**（工单给的合法做法 a），不是「独立成键 + 预算预留」（b）。
- *      于是 `title` 的字节本来就花在 `text` 的 `maxBytes` 里：**不新开预算**，也就不存在「独立成键却
- *      不受预算约束」那种隐形预算。前缀夹断削的是尾部 ⇒ `title` 在夹断后按构造仍在（它是 `raw` 头部的
- *      一个连续子串，而 `text` 保留的是 `raw` 的前缀 ⇒ `text.includes(title)`；首行里那段引擎 marker 被
- *      剥掉后它不再是**字面前缀**，但「仍在」这条件是结构性的，不是「看起来像」）。
- *      前提是预算装得下这一行：默认 2048 恒成立（`title` ≤ 60 字符）；`maxBytes` 小到装不下一行时属
- *      退化预算，此时 `title` 仍如实给出原文首行，但「`text` 里仍有它」这一条在那里不成立——判据 3
- *      的断言（>2048 字节夹断后 title 仍在）正是钉在默认预算上的。
- *      （不选 b 的第二个理由：b 会让 `bytes` 从「正文字节数」变成「正文 + title 总量」，那是既有键的
- *      语义变更；本单要求既有键逐字不变，既有用例也钉着 `bytes === bytesOf(text)`。）
+ *   ① **`title` 只认模型给的标题**（issue #1174 / 设计稿 §3.4 硬前提 1）：模型没给就不写 `title` 键
+ *      （旧的「取自 `text` 的首行、剥掉引擎 marker」派生 + `titleFallback` 已整个删除）；模型给了就按
+ *      `FOLDED_FACTS_TITLE_MAX_CHARS` 字符夹断。
+ *      于是 `title` 不占 `text` 的 `maxBytes` 预算：它是独立于 `text` 的字段，不存在「独立成键却不受
+ *      预算约束」的问题（字符上界就是它的上界）。
  *   ② `summary` 是**可选**键，且只有 `origin === "semantic"` 才允许出现；它与 `text` **共用同一个
  *      `maxBytes` 预算**（整份放不下就不写这个可选键：不截断、不越界、不另立预算）。机械路径给了也
  *      丢弃——机械产物不许冒充语义。
@@ -631,7 +598,8 @@ function foldedFactsToolCalls(text) {
  *   · `text` 仍是「截至本折的累计替代物」（宿主横幅/契约依赖它）——本函数一个字都没改它的含义；
  *   · `incrementText` 是**本折自己那份**（合并前的那一份，由调用方从策略的真实产物取，不从累计文本反推）；
  *   · 它用自己的 `maxBytes` 预算（**不**从父键的预算里扣），因为它的价值恰恰是「父键被夹断时它仍然完整」；
- *   · 它同样带 `title`/`origin`/`from`/`to`/`rounds`/`bytes`（口径与 #565 逐条相同，用同一个 `title` 派生器），
+ *   · 它带 `origin`/`from`/`to`/`rounds`/`bytes`（口径与 #565 逐条相同），但**不再派生 `title`**
+ *     （issue #1174：首行派生标题已整个删除，模型给的 `title` 只落在父键上），
  *     于是「第 k 折的增量」不需要 diff 两份累计快照就能独立读出来。
  *   · 空增量（没给 / 全是空白）⇒ **不写该键**（与 A2「不写占位字面量」同口径）。
  *
@@ -655,21 +623,20 @@ function foldedFactsToolCalls(text) {
  *   incrementText?: unknown,
  *   incrementOrigin?: unknown,
  *   descriptionTruncated?: unknown,
- *   legacy?: unknown,
  *   foldId?: unknown,
  *   seq?: unknown,
  *   maxBytes?: number,
  * }} [input]
  * @returns {{
- *   text: string, title: string, origin: "mechanical"|"semantic"|"host",
+ *   text: string, title?: string, origin: "mechanical"|"semantic"|"host",
  *   foldId?: string, seq?: number,
  *   increment?: {
- *     text: string, title: string, origin: "mechanical"|"semantic"|"host",
+ *     text: string, origin: "mechanical"|"semantic"|"host",
  *     from?: number, to?: number, rounds?: number, partialRound?: number, bytes: number,
  *     truncated?: boolean, bytesBefore?: number,
  *   },
  *   summary?: string, toolCalls?: { name: string, argsSummary: string }[],
- *   titleFallback?: boolean, summaryDropped?: boolean, legacy?: string,
+ *   summaryDropped?: boolean,
  *   source: string, strategy: string, bytes: number,
  *   from?: number, to?: number, rounds?: number, partialRound?: number,
  *   truncated?: boolean, bytesBefore?: number,
@@ -684,14 +651,10 @@ export function buildFoldedFacts(input = {}) {
     : FOLDED_FACTS_MAX_BYTES;
   const bytesOf = (value) => foldedFactsEncoder.encode(value).length;
   const origin = resolveFactsOrigin(input);
-  // `title` 从**原始正文**取（不是从夹断后的结果取）：这样「首行」是**输入的性质**，不是夹断的副产物。
-  // 夹断只削尾部 ⇒ 首行（剥掉引擎 marker 后）按构造还在 ⇒ `title` 结构性存活，不靠运气、也不需要第二份预算。
-  // issue #897：title 优先用模型给的（`input.title`，同一上限夹断）；模型没给才退回上面的首行派生
-  //（今天的行为，正是 `## 阶段` 的来源）。`titleFallback` 只在语义折且没拿到模型 title 时出现，
-  // 让「退回首行」在落账形状上可检测（不静默）。
+  // `title` 只认**模型写的**（issue #1174 / 设计稿 §3.4 硬前提 1）：模型没给就不写 `title` 键
+  // （旧行为是拿正文首行派生 + `titleFallback: true`，两者都已删除）。
   const modelTitle = typeof input.title === "string" ? input.title.trim() : "";
-  const title = modelTitle !== "" ? clampFactsTitleChars(modelTitle) : foldedFactsTitle(raw);
-  const titleFallback = origin === "semantic" && modelTitle === "";
+  const title = modelTitle === "" ? undefined : clampFactsTitleChars(modelTitle);
   // issue #897：description 单独子配额：**先占**（已在 `parseSummarizerMeta` 里按 500 token 夹断，
   // 实际不超过 ~1,500 字节），正文拿 `maxBytes − description 字节`。4096 预算下这个 gate 事实上永远通过，
   // 保留作为安全网（机械路径给的 summary 在这里被丢掉，它不许冒充语义）。
@@ -734,9 +697,6 @@ export function buildFoldedFacts(input = {}) {
     ? /** @type {number} */ (input.seq)
     : undefined;
   const degradeReason = typeof input.degradeReason === "string" ? input.degradeReason : "";
-  // issue #1159：「遗留」小节首行（行表 `遗留：…` 行的来源）。与 title 一样是**短句**，按字符夹断。
-  const legacyRaw = typeof input.legacy === "string" ? input.legacy.trim() : "";
-  const legacy = legacyRaw === "" ? "" : Array.from(legacyRaw).slice(0, 200).join("");
   const toolCalls = foldedFactsToolCalls(text);
   // issue #566：**本折自己那份**替代物（合并前那一份，不是累计体）。
   // 独立预算（与父键同一个 `maxBytes`，但**不**从父键的预算里扣）：它是一条独立记录，
@@ -754,8 +714,7 @@ export function buildFoldedFacts(input = {}) {
     ? undefined
     : {
       text: incrementClamped.text,
-      // 与 #565 同口径：title 从**原始正文**取（夹断只削尾部 ⇒ 首行按构造仍在），剥掉引擎 marker。
-      title: foldedFactsTitle(incrementRaw),
+      // 本折增量不再派生 title（issue #1174：首行派生标题已整个删除）。
       origin: incrementOrigin,
       ...(from !== undefined ? { from } : {}),
       ...(to !== undefined ? { to } : {}),
@@ -768,16 +727,13 @@ export function buildFoldedFacts(input = {}) {
     };
   return {
     text,
-    // issue #565：给宿主的三键（纯加法）。`title` 取自 `text` 的首行（剥掉引擎 marker）⇒ 夹断削尾也削不掉它；
-    // `origin` 必填（判据不是注释）；`toolCalls` 与 `text` 的清单节同源（同一份 `text` + 同一个解析器）。
-    title,
-    ...(titleFallback ? { titleFallback: true } : {}),
+    // issue #565：给宿主的 `origin`（判据不是注释）；`toolCalls` 与 `text` 的清单节同源
+    //（同一份 `text` + 同一个解析器）。`title` 只在模型给了时才有（issue #1174）。
+    ...(title === undefined ? {} : { title }),
     origin,
     ...(increment === undefined ? {} : { [FOLDED_FACTS_INCREMENT_KEY]: increment }),
     ...(summary !== "" ? { summary } : {}),
     ...(summaryDropped ? { summaryDropped: true } : {}),
-    // issue #1159：「遗留」小节首行（无事实不写键）。
-    ...(legacy !== "" ? { legacy } : {}),
     // issue #897：description 被 token 配额夹断的标记（由调用方从 `parseSummarizerMeta` 透传）。
     ...(input.descriptionTruncated === true ? { descriptionTruncated: true } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),

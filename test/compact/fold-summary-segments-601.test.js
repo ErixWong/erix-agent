@@ -2,7 +2,8 @@
 //
 // 已退役的格（旧判据测的是「块内折叠记录的多层梯度」与旧块格式：stub、清单、逐折分段行）：
 //   #601-1 / -2 / -3 / -4 / -6 —— 信息去哪了：账本仍保留（`foldedFacts`），行表渲染器按 seq 逐行
-//   输出，不再有多层梯度，也没有「块内分段」这个东西。
+//   输出；issue #1174 已恢复设计稿的四层梯度历史渲染（详细日志 / 遥远的回忆 / 分组行 / 白板），
+//   但「块内分段」这个东西不存在。
 //
 // 本文件保留**一格**：`#601-5` 跨折事实保留。issue #1027 一度把它整格删掉，但分段摘要**仍作为
 // 折叠事实在账本里**（每折一条 `foldedFacts`），事实没有消失、只是换了载体 ⇒ 删断言等于放弃
@@ -11,9 +12,9 @@
 // 判据（为什么这样指才测到东西）：
 //   · 哨兵 `ALPHA-601-FIRST` 只出现在**第 1 折**的工具结果里 ⇒ 只有「第 1 折的那条账本记录」带着它；
 //     账本里丢了这段事实（写账时漏了正文 / 增量），本格必须红；
-//   · 同时坐实**表里没有它**：行表一行只写 seq/时间/轮次/（语义折的）title 与 `## 遗留`，
-//     机械折的增量正文不许漏进请求（与 `#566-5` 同一口径），所以「事实到账本、表只到寻址」是
-//     当前的分工，不是事实丢失。
+//   · 同时坐实**请求里没有它**：历史层块只渲染每折的 `title` 与 `description`（设计稿 §3.1），
+//     机械折的增量正文（`increment.text`）不进请求（与 `#566-5` 同一口径），所以「事实到账本、
+//     请求只用到寻址与自解释正文」是当前的分工，不是事实丢失。
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -106,23 +107,26 @@ test("#601-5 跨折事实保留（重指账本）：第 1 折的独特字面量�
   );
 
   // ② 账本 → 渲染输入的这条通道也在：`foldRowToRenderInput` 把账本正文当 `description` 递下去
-  //    （行表用它提 `## 遗留`，宿主按 description 检索事实同样靠它）。
+  //    （设计稿 §3.1 的详细日志 = title + description，宿主按 description 检索事实同样靠它）。
   const renderRow = foldRowToRenderInput(firstRecord, 0);
   assert.ok(
     String(renderRow.description).includes("ALPHA-601-FIRST"),
     `渲染输入行的 description 必须来自账本正文：\n${JSON.stringify(renderRow)}`,
   );
 
-  // ③ 分工的另一半：行表**不**把这份增量正文写进请求（机械折的正文漏进上下文是 #566-5 拦的事）。
+  // ③ 分工的另一半（issue #1174 回到设计稿 §3.1–3.3 的四层梯度）：详细日志层渲染 `title + description`
+  //    ⇒ 账本正文（含那一折的事实）就出现在请求里，三条都进详细日志层（不是 #1159 行表那种只渲染寻址）。
+  //    注意：这里被渲染的是 `description`（本折正文），**不是** host 显式报的 `increment`（只进账本的那份，
+  //    漏进请求是 #566-5 拦的事）。
   const table = renderHistoryLayers({
     folds: ledger.map((record, index) => foldRowToRenderInput(record, index)),
     contextWindowTokens: 200000,
   });
   assert.ok(
-    !table.text.includes("ALPHA-601-FIRST"),
-    `行表只写寻址（seq/轮次/遗留），事实留在账本：\n${table.text}`,
+    table.text.includes("ALPHA-601-FIRST"),
+    `详细日志层渲染 description（含第 1 折的事实）：\n${table.text}`,
   );
-  assert.equal(table.layers.rows.entries, 3, `三折必须三行都不丢：\n${table.text}`);
+  assert.equal(table.layers.detailed.entries, 3, `三折必须都进详细日志层：\n${table.text}`);
 
   // ④ 从**真实 store** 读回落盘的 `folds` 行（复审④：不再只断本地数组）。引擎落账走
   //    `toFoldRecord` → `store.appendFold` ⇒ 这里用 `store.loadFolds` 把同一批九列行读回来：

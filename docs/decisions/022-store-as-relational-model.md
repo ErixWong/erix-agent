@@ -49,7 +49,7 @@
 > | `bytes` / `bytesBefore` / `truncated` | `tokens_before` / `tokens_after`（只留预算尺子） | `bytes` / `truncated` 是**契约键**（`:6962` 逐字列出），导出值；`bytesBefore` 零读者零契约 |
 > | `degradeReason` | 不降级：解析不出就是折叠失败 | **契约键**（可选），导出值 |
 > | `fingerprint` | 并入 `fold_id`（同一身份） | 契约里由 `foldId` 承担 |
-> | `titleFallback` | `title IS NULL` 就是「模型没给」 | 零读者零契约 |
+> | `titleFallback` | 已删（issue #1174：首行派生标题已整个删除）——`title IS NULL` 就是「模型没给」 | 零读者零契约 |
 > | `descriptionTruncated` | 今天零读者零契约（`src/` 只有转发链，契约零提及） | 零读者零契约 |
 > | `from` / `to` / `rounds` | `cut_round` + 上一折切点（`seq-1`）推出区间 | **契约键**（`:6962` 列出 `from`/`to`/`rounds`），导出值 |
 > | `increment` | 就是这一行本身（一折一行，没有"增量"这回事） | 契约未单列 |
@@ -134,7 +134,7 @@
 | `rounds_count` | int | `rounds`（本折吃掉的轮数） |
 | `text` | text | `text`（累计替代物正文，≤4096 字节） |
 | `title` | text | `title` |
-| `title_fallback` | bool | `titleFallback`（语义折但模型没给标题） |
+| （已删） | — | `title_fallback` 没有过：这个键随首行派生标题一起退役（issue #1174）；`title IS NULL` 就是「模型没给」 |
 | `origin` | text | `origin`：`semantic` / `mechanical` / `host`（**三个值都允许**，不是只有两个） |
 | `source` | text | `source`（默认 `strategy`）——与 `origin` **语义不同**，不许合并 |
 | `strategy` | text | `strategy`（默认 `unknown`） |

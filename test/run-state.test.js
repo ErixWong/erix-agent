@@ -20,6 +20,7 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
+import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
 
 test("run state carries the persistence bill so a mid-run crash does not lose it (issue #109 修正 4)", () => {
   const state = createDeterministicRunState({
@@ -384,6 +385,97 @@ test("run state replacement is idempotent across repeated folds", () => {
   assert.match(text, /run=replace v=2 r=7\/8/u);
   assert.doesNotMatch(text, /run=replace v=1/u);
   assert.deepEqual(twice, once);
+});
+
+// issue #1174（设计稿 §3.1）：#1032 起折叠块的前缀是 `【历史层·v1】`，不再是 `【上下文折叠】`；
+// 锚点认不得它 ⇒ run-state 块（含白板）根本插不进 messages（#1167 实测计数 0）。
+test("run state anchors on the history block 【历史层·v1】 without breaking its prefix identity", () => {
+  const rendered = renderRunState(createDeterministicRunState({
+    runId: "anchor",
+    stateVersion: 2,
+    rounds: 3,
+    maxRounds: 8,
+  }));
+  const historyBlockText = `${HISTORY_BLOCK_PREFIX}\n第 1–3 轮 · 旧折标题：旧折正文`;
+  const original = [{
+    role: "user",
+    content: [{ type: "text", text: historyBlockText }],
+  }];
+
+  const once = upsertRunStateInMessages(original, rendered);
+  assert.notEqual(once, original, "找不到既有 run-state 块时必须把块插进去（不是空转）");
+  const blocks = once[0].content;
+  assert.equal(blocks.length, 2,
+    `历史块那条 user 消息里应前置一个独立正文块（不拼进历史块），实测 ${JSON.stringify(blocks)}`);
+  assert.equal(blocks[0].text, rendered, "前置块就是 run-state 块正文");
+  assert.equal(blocks[1].text, historyBlockText, "历史块必须逐字不动");
+  assert.equal(blocks[1].text.startsWith(HISTORY_BLOCK_PREFIX), true,
+    "历史块的身份（startsWith(HISTORY_BLOCK_PREFIX)）不许被破坏——下一折的剥块靠它");
+  assert.equal(
+    once.map((message) => JSON.stringify(message)).join("\n").split("[run state deterministic v1]").length - 1,
+    1,
+    "run-state 块只能有一份",
+  );
+  // 幂等：再 upsert 一次走的是「已有 run-state 块」的替换分支，不堆叠、也不再插块。
+  // （替换分支会按 `\n${rendered}\n` 包一层 ⇒ 首轮替换后多两个换行，之后逐字固定。）
+  const twice = upsertRunStateInMessages(once, rendered);
+  assert.equal(twice[0].content.length, 2, "不得再插第二个 run-state 块");
+  assert.equal(twice[0].content[1].text, historyBlockText, "历史块仍然逐字不动");
+  assert.equal(
+    twice[0].content.map((block) => block.text).join("\n").split("[run state deterministic v1]").length - 1,
+    1,
+    "run-state 块只能有一份",
+  );
+  assert.deepEqual(upsertRunStateInMessages(twice, rendered), twice, "替换分支已收敛（逐字固定）");
+});
+
+// issue #1174：`summaryRole: "system"` 时历史块是 system 消息 ⇒ upsert 必须同样能锚定/替换
+// system 消息里的 run-state 块（只放开 user/system，不得放宽到 assistant/tool）。
+test("run state upsert accepts role=system (anchor + replace) but never assistant/tool", () => {
+  const rendered = renderRunState(createDeterministicRunState({
+    runId: "sys-anchor",
+    stateVersion: 1,
+    rounds: 2,
+    maxRounds: 8,
+  }));
+  const historyBlockText = `${HISTORY_BLOCK_PREFIX}\n第 1–2 轮 · T：D`;
+  const original = [
+    { role: "system", content: [{ type: "text", text: historyBlockText }] },
+    { role: "assistant", content: [{ type: "text", text: `${HISTORY_BLOCK_PREFIX}\nassistant 里的块不算锚` }] },
+    { role: "tool", content: `${HISTORY_BLOCK_PREFIX}\n工具里的块不算锚` },
+  ];
+
+  const once = upsertRunStateInMessages(original, rendered);
+  assert.notEqual(once, original, "system 消息里的历史块必须能被锚定");
+  const systemBlocks = once[0].content;
+  assert.equal(systemBlocks.length, 2, `system 消息应前置一个独立正文块，实测 ${JSON.stringify(systemBlocks)}`);
+  assert.equal(systemBlocks[0].text, rendered);
+  assert.equal(systemBlocks[1].text, historyBlockText, "历史块逐字不动");
+  assert.equal(once[1].content.length, 1, "assistant 消息不得被动");
+  assert.equal(once[2].content, original[2].content, "tool 消息不得被动");
+
+  // 替换分支：system 消息里已有 run-state 块 ⇒ 整块替换，不堆叠。
+  const next = renderRunState(createDeterministicRunState({
+    runId: "sys-anchor",
+    stateVersion: 2,
+    rounds: 3,
+    maxRounds: 8,
+  }));
+  const replaced = upsertRunStateInMessages(once, next);
+  assert.equal(replaced[0].content.length, 2, "替换分支不得再插块");
+  assert.equal(replaced[0].content[0].text, `\n${next}\n`, "system 消息里的旧 run-state 块被整块替换");
+  assert.match(replaced[0].content[0].text, /run=sys-anchor v=2 r=3\/8/u);
+  assert.deepEqual(upsertRunStateInMessages(replaced, next), replaced, "替换后收敛（幂等）");
+});
+
+// 字面量镜像的一致性：`src/run-state.js` 是底层模块（不许反向依赖 `src/compact/*`）⇒ 两侧各持一份，
+// 由本格钉住二者逐字相等（历史块前缀改名就红）。
+test("run-state history anchor literal equals HISTORY_BLOCK_PREFIX", () => {
+  const rendered = renderRunState(createDeterministicRunState({ runId: "anchor-eq", stateVersion: 1, rounds: 1, maxRounds: 4 }));
+  const messages = [{ role: "user", content: [{ type: "text", text: `${HISTORY_BLOCK_PREFIX}\n第 1–2 轮 · T：D` }] }];
+  const out = upsertRunStateInMessages(messages, rendered);
+  assert.notEqual(out, messages,
+    `upsert 必须认得 ${HISTORY_BLOCK_PREFIX} 这个锚点（两侧字面量漂移就会变成空转）`);
 });
 
 test("run state request view appends without modifying persistent messages", () => {

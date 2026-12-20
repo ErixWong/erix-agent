@@ -26,7 +26,7 @@ import { stripNewlyAddedText } from "../src/loop/summary-suppression.js";
 import { FOLDED_FACTS_RECORD_FIELD } from "../src/compact/fold-summary-journal.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { runDirect } from "./helpers/run-direct.js";
-import { createFakeProvider } from "./helpers/fake-provider.js";
+import { createFakeProvider, withSummarizerReply } from "./helpers/fake-provider.js";
 
 const TOOLS = [{
   name: "echo",
@@ -67,7 +67,8 @@ async function runFold(input) {
   } = input;
   const runId = `signals-1032-${Math.random().toString(36).slice(2, 10)}`;
   const store = createMemoryTranscriptStore();
-  const provider = createFakeProvider(toolScript(rounds));
+  // issue #1174 夹具：预算紧到触发拆轮摘要器时，摘要请求不消耗主对话脚本。
+  const provider = withSummarizerReply(createFakeProvider(toolScript(rounds)));
   const observerErrors = [];
   const result = await runDirect({
     seed: "开始任务 TASKBRIEF_1032",
@@ -131,7 +132,7 @@ function singleHistoryBlock(request) {
   return hits.length === 1 ? hits[0] : undefined;
 }
 
-/** 块里的行表行 seq（`#<seq>  …` 那种行）。 */
+/** 块里的行表行 seq（`#<seq>  …` 那种行）。issue #1174 起梯度渲染不写 seq 行，此函数仅留给旧断言的迁移对照。 */
 function rowSeqsOfBlock(block) {
   return [...String(block).matchAll(/^#(\d+)\b/gmu)].map((m) => Number(m[1]));
 }
@@ -151,15 +152,20 @@ function historyEvents(observerErrors, reason) {
 test("#1032-2.3 折缺 foldedRoundRange ⇒ 报 fold_row_skipped 事件，且它不在行表里", async () => {
   const inner = createFoldStatisticalStrategy({ keepRounds: 1 });
   let folds = 0;
+  /** 第 2 折（被跳过那一折）的自述签名（区间行）：它若进了渲染块就能被看见。 */
+  let skippedSignature = null;
   const hostStrategy = {
     name: "host-drops-range-on-second-fold",
     shouldCompact: (/** @type {any} */ m, /** @type {any} */ b) => inner.shouldCompact(m, b),
     compact: async (/** @type {any} */ messages, /** @type {any} */ options) => {
       const result = await inner.compact(messages, options);
       if (result?.compacted) folds += 1;
-      // 第 2 折**故意**不带轮次范围（宿主策略完全可以这么返回）⇒ 今天这一折进不了表。
+      // 第 2 折**故意**不带轮次范围（宿主策略完全可以这么返回）⇒ 今天这一折进不了渲染输入。
       if (result?.compacted && folds === 2) {
         const { foldedRoundRange, ...rest } = result;
+        // issue #1174：块里不再有 `#seq` 行可解析（梯度渲染不写 seq），改用这一折正文里的区间行当签名。
+        const match = /早期第 \d+–\d+ 轮/u.exec(String(result?.foldSummary?.text ?? ""));
+        skippedSignature = match === null ? null : match[0];
         return rest;
       }
       return result;
@@ -197,31 +203,34 @@ test("#1032-2.3 折缺 foldedRoundRange ⇒ 报 fold_row_skipped 事件，且它
     `原因必须逐条交出去，实测：${JSON.stringify(skippedReasons)}`,
   );
 
-  // ② 表里确实没有它：被跳过的 seq 不在行表行里，而表本身还在（其他折的行在）。
+  // ② 块里确实没有它：被跳过那一折的自述区间行不在历史块里，而块本身还在（其他折在）。
   const block = singleHistoryBlock(lastMainRequest(provider));
   assert.ok(typeof block === "string", `必须恰好一块历史块，实测：${JSON.stringify(textBlocksOfRequest(lastMainRequest(provider)))}`);
-  const tableSeqs = rowSeqsOfBlock(block);
-  assert.ok(tableSeqs.length >= 1, `表里必须还有别的折（不是整块没了）：\n${block}`);
-  for (const seq of skippedSeqs) {
-    assert.ok(
-      !tableSeqs.includes(seq),
-      `被跳过的 seq=${seq} 不许出现在行表里：\n${block}`,
-    );
-  }
-  // 账本折数 > 表里的行数 ⇒ 「在账本里但不在表里」这件事被坐实（缺的就是被跳过那一折）。
+  assert.ok(skippedSignature !== null,
+    `前置：被跳过那一折的正文里必须能取出区间签名（否则本格测不到「它不在块里」）`);
   assert.ok(
-    tableSeqs.length < ledgerFolds,
-    `表里的行数（${tableSeqs.length}）必须少于账本折数（${ledgerFolds}），否则「表里没有它」没被证明：\n${block}`,
+    !block.includes(skippedSignature),
+    `被跳过那一折（${skippedSignature}）不许出现在历史块里：\n${block}`,
+  );
+  // 块里必须还有别的折（不是整块没了）：至少一行「第 a–b 轮」。
+  assert.ok(/第 \d+–\d+ 轮/u.test(block), `块里必须还有别的折（不是整块没了）：\n${block}`);
+  // 账本折数 > 被跳过的折数 ⇒ 「在账本里但不在渲染里」这件事被坐实（缺的就是被跳过那一折）。
+  assert.ok(
+    uniqueSkippedSeqs.length < ledgerFolds,
+    `被跳过的折数（${uniqueSkippedSeqs.length}）必须少于账本折数（${ledgerFolds}），否则「不在块里」没被证明：\n${block}`,
   );
 
   // ③ 复审④：上一段只解析了显式 `#seq` 行 ⇒ 没证明被跳过的折**没被组行覆盖**。直接构造“夹在
   //    两个有效折中间、缺范围”的那一折，小预算把它挤进组行：它的轮次（4–6）既不出现在任何一行里，
   //    也不被任何有效折的区间覆盖；组行因为它的洞必须带 `（不连续）`。
+  // issue #1174（回到设计稿 §3.1–3.3 的四层梯度）：详细日志用的是 description，所以把合成折的
+  // description 调大（> 0.6B ⇒ 详细/标题两档都装不下），预算调到 300（分组余额 30 ≥ 一条组行 18 tok）。
+  const bigDescription = (/** @type {string} */ s) => `${s} ${"x".repeat(1200)}`;
   const sandwichRows = [
-    { seq: 1, fromRound: 1, toRound: 3, description: "fold1" },
-    { seq: 2, description: "missing-range（夹在中间、缺轮次范围）" },
-    { seq: 3, fromRound: 7, toRound: 9, description: "fold3" },
-    { seq: 4, fromRound: 10, toRound: 12, description: "fold4" },
+    { seq: 1, fromRound: 1, toRound: 3, description: bigDescription("fold1") },
+    { seq: 2, description: bigDescription("missing-range（夹在中间、缺轮次范围）") },
+    { seq: 3, fromRound: 7, toRound: 9, description: bigDescription("fold3") },
+    { seq: 4, fromRound: 10, toRound: 12, description: bigDescription("fold4") },
   ];
   const { folds: sandwichFolds, skipped: sandwichSkipped } = renderInputFromFoldRecords(sandwichRows);
   // 缺范围那一折被剔除：skipped 里带 seq=2，且它不在 folds 里。
@@ -239,7 +248,7 @@ test("#1032-2.3 折缺 foldedRoundRange ⇒ 报 fold_row_skipped 事件，且它
   const sandwichTable = renderHistoryLayers({
     folds: sandwichFolds,
     contextWindowTokens: 200000,
-    budgetTokens: 20,
+    budgetTokens: 300,
   });
   assert.ok(sandwichTable.layers.grouped.entries >= 1,
     `前置：必须形成组行（才能测组行覆盖）：\n${sandwichTable.text}`);

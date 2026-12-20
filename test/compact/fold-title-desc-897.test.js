@@ -12,8 +12,8 @@
 //   2. description 落账：`foldedFacts.summary` 等于 fake 给的 description；
 //   3. 装不下时可检测：description 大到 2048（此处收小到 maxFoldedFactsBytes）装不下
 //      ⇒ `summary` 键缺席**且** `summaryDropped` 在场，并与「模型没给 description」的落账形状可区分；
-//   4. 解析失败不冒充：fake 返回没有那两行的摘要 ⇒ title 退回正文首行（今天的 `## 行动`），
-//      且 `titleFallback` 在场（能看出这一折没拿到模型 title）。
+//   4. 解析失败不冒充：fake 返回没有那两行的摘要 ⇒ **没有 `title` 键**（issue #1174：
+//      首行派生已整个删除；旧行为是 title = 首行 + `titleFallback: true`）。
 //
 // ⚠ 每格都先在未改树上红（见终稿）；每格至少一条断言钉住「退回旧派生 / 旧落账」会翻红。
 
@@ -131,7 +131,7 @@ test("#897-1 语义折的 title 是模型给的纯 title，不再是小节标题
     assert.notEqual(facts.title, "## 行动",
       "title 不得是小节标题壳（这正是本单要消灭的病根）");
     assert.equal(Object.hasOwn(facts, "titleFallback"), false,
-      "拿到了模型 title ⇒ 不应出现 titleFallback 标记");
+      "拿到了模型 title ⇒ 不应出现 titleFallback 标记（该键已退役）");
   }
 });
 
@@ -181,17 +181,16 @@ test("#897-3 description 装得下 vs 被挤掉：落账形状可区分（summar
     "「被挤掉」与「模型没写」必须在落账形状上可区分（deepStrictEqual 不等）");
 });
 
-test("#897-4 解析失败（没有那两行）不冒充：title 退回正文首行(## 行动) 且能看出没拿到模型 title", async () => {
+test("#897-4 解析失败（没有那两行）不冒充：没有 `title` 键，绝不拿正文首行顶替", async () => {
   const rows = await foldOnce({ runId: "897-4", summarizeReply: summaryWithoutMeta() });
   const semantic = rows.filter((facts) => facts.origin === "semantic");
   assert.ok(semantic.length >= 1, "前置：必须有语义折");
   for (const facts of semantic) {
-    // 退回今天的行为：title = 正文首行（模型正文首行是 `## 行动`）。
-    // 261128-05：节名从 `## 阶段` 换成 `## 行动`，这条判据钉的是「退回**正文首行**」这件事本身。
-    assert.equal(facts.title, "## 行动",
-      `没拿到模型 title 时 title 退回正文首行（今天的 ## 行动），实测 ${JSON.stringify(facts.title)}`);
-    // 且能看出这一折没拿到模型 title —— 未改树上无 titleFallback 键 ⇒ 此断言红。
-    assert.equal(facts.titleFallback, true,
-      "退回首行必须可检测：titleFallback 在场（不许静默冒充模型 title）");
+    // issue #1174（设计稿 §3.4 硬前提 1）：模型没给标题 ⇒ 落账形状上就没有 `title`；
+    // 首行派生（旧行为，`title` = `## 行动` + `titleFallback: true`）已整个删除。
+    assert.equal(Object.hasOwn(facts, "title"), false,
+      `没拿到模型 title 时不许有 title 键（不许拿正文首行顶替），实测 ${JSON.stringify(facts.title)}`);
+    assert.equal(Object.hasOwn(facts, "titleFallback"), false,
+      "titleFallback 键已退役（模型没给 = 没有 title，不需要额外的退回首行标记）");
   }
 });

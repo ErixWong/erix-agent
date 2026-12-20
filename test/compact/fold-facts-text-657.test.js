@@ -164,13 +164,13 @@ test("#657-7 同一折的 `increment` 逐字不变（仍是机械替代物），
   assert.equal(increment.text.includes("LLM_SUMMARY_1"), false,
     "增量里不许出现摘要器的产物（那是父键的写者，不是增量的）");
   assert.notEqual(increment.text, facts.text, "增量与累计体是两个写者、两份正文");
-  // `title` 形状不变（#565 口径）：字符串、取自正文首行、剥掉引擎 marker 前缀、≤ 60 字符。
-  assert.equal(typeof facts.title, "string");
-  assert.ok(Array.from(facts.title).length <= 60, `title 仍受 60 字符上界（实测 ${Array.from(facts.title).length}）`);
-  assert.equal(increment.text.includes(increment.title), true,
-    "`title` 仍是正文首行的连续子串（#565 的「夹断后 title 仍存活」就靠这条）");
-  assert.equal(increment.title.startsWith("早期第 1–"), true,
-    `title 仍剥掉引擎 marker 前缀（实测 ${JSON.stringify(increment.title)}）`);
+  // issue #1174：`title` 只认**模型写的**（首行派生已整个删除）——这一格摘要器没给 `标题：`
+  // ⇒ 父键与增量都没有 `title` 键（不许拿正文首行顶替）。
+  // 反之：模型真要给了 title（`标题：` 行），它仍然夹到 60 字符上界内（#565 的同一个尺子）。
+  assert.equal(Object.hasOwn(facts, "title"), false,
+    `模型没给 title ⇒ 没有 title 键（不许首行派生），实测 ${JSON.stringify(facts.title)}`);
+  assert.equal(Object.hasOwn(increment, "title"), false,
+    `增量也不派生 title，实测 ${JSON.stringify(increment.title)}`);
   assert.equal(facts.origin, "semantic", "父键的 origin 仍是 semantic（摘要器写的）");
 });
 

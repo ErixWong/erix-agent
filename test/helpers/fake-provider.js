@@ -81,4 +81,40 @@ export class FakeProvider {
   }
 }
 
+/** 摘要器（`createProviderSummarizer` 的默认 system）。 */
+const SUMMARIZER_SYSTEM = "你是对话历史压缩器。只输出摘要正文，不要调用工具，不要寒暄。";
+
+/**
+ * issue #1174 夹具：拆轮摘要器（`compactionSummarizer`）与主对话走**同一条** provider 通道。
+ *
+ * 预算紧到触发 `splitRoundForBudget` 时，摘要请求也会调 `chat`，于是它把 fake 脚本里的下一步
+ * （脚本是按位置一一对应主对话的）吃掉 ⇒ 主对话再也拿不到自己的响应，最后报
+ * `Fake provider script exhausted`。这里给摘要请求一条固定回复、**不消耗脚本**（也不记进
+ * `provider.requests`：那本来就是主对话的请求日志），脚本仍只对应主对话。
+ *
+ * @param {{ chat: Function, chatStream?: Function, requests: object[] }} provider
+ * @param {string} [text] 摘要器回复正文
+ * @returns {object}
+ */
+export function withSummarizerReply(provider, text = "## 行动\n拆轮摘要：早期轮已折叠。") {
+  return {
+    ...provider,
+    requests: provider.requests,
+    received: provider.requests,
+    calls: provider.requests,
+    async chat(request) {
+      if (request?.system === SUMMARIZER_SYSTEM) {
+        return { content: [{ type: "text", text }], stopReason: "end_turn" };
+      }
+      return provider.chat(request);
+    },
+    async chatStream(request) {
+      if (request?.system === SUMMARIZER_SYSTEM) {
+        return { content: [{ type: "text", text }], stopReason: "end_turn" };
+      }
+      return provider.chat(request);
+    },
+  };
+}
+
 export default createFakeProvider;

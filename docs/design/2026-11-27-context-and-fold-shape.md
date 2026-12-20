@@ -15,9 +15,12 @@
   「`description` = 模型写的**三节**（行动 / 遗留 / 关键词），约 400 token」；#897 起的实现是
   `description` 列 = 模型写的**描述行**（`foldedFacts.summary`，没有就退回 `increment.text`，见
   `src/store/fold-record.js` 的 `toFoldRecord`），三节正文只在累计的 `foldedFacts.text` 里；
-  「遗留」小节首行另开 `legacy` 键（#1159），行表的 `遗留：…` 行优先读它（没有才回退从
-  `description` 抽）。摘录的解析见 `src/compact/fold-llm.js` 的 `parseSummarizerMeta`。正文按记录
-  原则保持原样；口径以 `src/store/fold-record.js` 与 `docs/host-consumer-contract.md` 为准。
+  摘录的解析见 `src/compact/fold-llm.js` 的 `parseSummarizerMeta`。另：#1174 起实现已回到本文
+  §3.1–3.5（四层梯度：详细日志 `title + description` / 遥远的回忆 `title` / 分组行），#1159 的
+  行表与 `legacy` 键已删；§3.2 的「title 每条 ≤20 token」是**软预算假设**（摘要器提示词实际按
+  ≤60 字符限制、解析器也按 60 字符夹断，渲染器不单独按 token 校验单行——口径见
+  `docs/host-consumer-contract.md` 的 History block shape 段）。正文按记录原则保持原样；口径以
+  `src/store/fold-record.js` 与 `docs/host-consumer-contract.md` 为准。
 - 关联：ADR-018（notes）、#566（累计体 vs 增量）、#567（折叠身份）、#601（折叠记录）、
   #738（喂出去的那串字节）、#769 / #827（恢复行）、#897 / #898（折叠必须由 LLM 完成）、#971（落地单）
 

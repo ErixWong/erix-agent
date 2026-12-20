@@ -492,7 +492,23 @@ const compactsOnce = async ({
  * 折叠定稿正文 = 折叠真正生效那一发的请求 messages。认两个信号（都不靠文字形状猜）：
  *   1. 第一次带上历史块的请求（块只在定稿那一刻插进去）；预算太紧不插块时退回 2。
  *   2. 第一次「比上一发短」的请求：每轮只多 2 条，只有折叠会让长度不升反降。
+ *
+ * issue #1174：那份请求里还带着 **run-state 块**（`[run state deterministic v1]`）——它不是折叠
+ * 定稿的一部分，而是 `refreshRunState({ inject: true })` 在 compaction 定稿**之后**整块前置/替换的
+ * （每轮重写、跟折叠无关，`tokensAfter` 也就没算它）。所以重算前把块剔掉，只量折叠那份。
  */
+function stripRunStateBlocks(messages) {
+  const marker = "[run state deterministic v1]";
+  return messages.map((message) => {
+    if (!Array.isArray(message?.content)) return message;
+    const content = message.content.filter((block) => !(
+      block?.type === "text" && typeof block.text === "string" && block.text.startsWith(marker)
+    ));
+    if (content.length === message.content.length) return message;
+    return { ...message, content };
+  });
+}
+
 function finalizedMessages(provider) {
   const lists = provider.requests
     .map((request) => (Array.isArray(request?.messages) ? request.messages : null))
@@ -504,11 +520,11 @@ function finalizedMessages(provider) {
     return content.some((block) => (block?.type === "text"
       && typeof block.text === "string" && block.text.startsWith(HISTORY_BLOCK_PREFIX)));
   }));
-  if (withBlock !== undefined) return withBlock;
+  if (withBlock !== undefined) return stripRunStateBlocks(withBlock);
   for (let index = 1; index < lists.length; index += 1) {
-    if (lists[index].length < lists[index - 1].length) return lists[index];
+    if (lists[index].length < lists[index - 1].length) return stripRunStateBlocks(lists[index]);
   }
-  return lists.at(-1);
+  return stripRunStateBlocks(lists.at(-1));
 }
 
 test("#172 A2：tokensBefore 复用轮首估算后，仍与压缩前全量独立重算逐位相同", async () => {
