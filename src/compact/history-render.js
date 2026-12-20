@@ -5,7 +5,7 @@
 // 关键性质（§3.1「不重写」）：同一批 folds + 同一个预算 ⇒ 同一输出（确定性）。
 // 每折日志行只在渲染时现拼，旧折的内容永不被改写或再摘要。
 //
-// 三档预算（§3.2 / §3.3）：B = floor(窗口 × 2.5%)；详细日志 60%、遥远的回忆 30%、分组行余额。
+// 三档预算（§3.2 / §3.3）：B = min(floor(窗口 × 4%), 32000)；详细日志 60%、遥远的回忆 30%、分组行余额。
 // §3.1「越近越详细」+ §3.2「从最新一折往回：①60%B 给 description ②30%B 给 title ③剩下给分组行」
 // 读作**一次往回走、切成三段互不重叠**：每个折至多进一层。
 //
@@ -53,7 +53,7 @@ import { estimateTokens } from "../tokens.js";
  * @property {string} [board] runs.board 整块；上限由调用方控制，本函数不裁
  * @property {number} contextWindowTokens 用于算 B
  * @property {number} [budgetTokens] issue #1012（预算口径统一）：调用方给的**上限**，通常是插入点的
- *   剩余预算（`budgetTokens − tokensBeforeSummary`）。给了 ⇒ `B = min(floor(窗口 × 2.5%), 该值)`，
+ *   剩余预算（`budgetTokens − tokensBeforeSummary`）。给了 ⇒ `B = min(floor(窗口 × 4%), 该值)`，
  *   **非正数视为 0**（不是「回退窗口口径」：回退会把装不下的块照样渲染出来）。不给 ⇒ 逐字保持
  *   今天的窗口口径。
  * @property {number} [boardBudgetTokens] 默认 1500，**只用于报告**（layers.board.budgetTokens），不裁 board
@@ -84,10 +84,17 @@ export const GROUP_GAP_SUFFIX = "（不连续）";
 
 const GROUP_SIZE = 10;
 
-/** issue #1012：窗口比例是历史层预算的**上界**（不是唯一口径）——小窗口按比例，大窗口被绝对上界夹住。 */
-const WINDOW_RATIO = 0.025;
-/** issue #1012：历史层绝对上界，不随窗口缩放——与白板（§3.3 固定 1500）同一档常驻文本，共用同一个绝对上界。 */
-const ABSOLUTE_MAX_TOKENS = 1500;
+/**
+ * issue #1195：窗口比例是历史层预算的**上界**（不是唯一口径）——小窗口按比例，大窗口被绝对上界夹住。
+ * 4%：256k → 10,486；128k → 5,243；512k → 20,972（旧 2.5% 会让 256k 窗口的历史层只有 6,553，
+ * 折叠越多越装不下摘要，等于把折叠的收益还给上下文）。
+ */
+const WINDOW_RATIO = 0.04;
+/**
+ * issue #1195：历史层绝对上界，从 1500 提到 32000——它**只挡极端大窗口**（1M → 41,943 被夹到 32000），
+ * 不再是「小窗口中途就封顶」的那道墙。常驻文本的护栏交给插入点剩余预算（`budgetTokens` 收窄）。
+ */
+const ABSOLUTE_MAX_TOKENS = 32000;
 
 /**
  * 一行的代价 = 行文本 + 结尾换行的 token 估算。
