@@ -194,7 +194,7 @@ async function runFoldWithWindow256k({ context = {}, board = SMALL_BOARD } = {})
   return seenSummarizerRequests;
 }
 
-test("判据7 接线（e2e）：256k 窗口下提示词是 ≤786 token、摘要 maxTokens 是 1486；宿主显式 maxSummaryTokens 逐字权威", async () => {
+test("判据7 接线（e2e）：256k 窗口下提示词是「不超过 786 token」、摘要 maxTokens 是 1486；宿主显式 maxSummaryTokens 逐字权威", async () => {
   // (a) 宿主没配 maxSummaryTokens ⇒ 默认值联动上去（786 + 700 = 1486）。
   const seen = await runFoldWithWindow256k();
   assert.ok(seen.length > 0, "前置：这一跑必须真的触发过折叠摘要");
