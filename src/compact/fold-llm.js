@@ -1571,7 +1571,7 @@ async function callSummarizerChunked({
       chunks,
       ...(outputBudget === undefined ? {} : { outputBudget }),
       // issue #1195（PR #1197 复审 B3）：分块滚动路径的**硬上界**（`ROLLING_OUTPUT_ABSOLUTE_MAX_TOKENS`
-      // = 1500）没跟窗口联动 ⇒ 512k（摘要 2272 / 白板 1572）与 1M（摘要 3845）下每块输出仍被 1500 封顶，
+      // = 1500）没跟窗口联动 ⇒ 512k（摘要 2797 / 白板 2097）与 1M（摘要 4700）下每块输出仍被 1500 封顶，
       // `rollingRewriteGuide` 里的「输出总长上限 1500 token」也与提示词的白板上限矛盾。硬上界不该比
       // 本次摘要预算本身还小 ⇒ 取 `max(1500, outputBudget)`；没给预算时不传（旧默认 1500）。
       ...(outputBudget === undefined

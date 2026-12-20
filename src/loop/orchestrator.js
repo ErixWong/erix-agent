@@ -220,7 +220,7 @@ import {
 } from "../compact/history-block.js";
 import { renderInputFromFoldRecords } from "../compact/render-input.js";
 import { CANNOT_FIT_NOTE, renderHistoryLayers } from "../compact/history-render.js";
-// issue #1195：白板预算（0.3%）与摘要输出上限（`max(1400, 白板上限 + 700)`）的窗口派生单点。
+// issue #1195：白板预算（0.4%，issue #1200 由 0.3% 上调）与摘要输出上限（`max(1400, 白板上限 + 700)`）的窗口派生单点。
 import { boardBudgetTokensForWindow, normalizeBoardBudget, summaryMaxTokensForWindow } from "../board-budget.js";
 import { createRunSnapshotExecutor } from "./run-snapshot-executor.js";
 import { callRoundJudge as callRoundJudgeImpl } from "./judge-runner.js";
@@ -1668,10 +1668,10 @@ export async function runToolLoop(options) {
     && metadata.contextWindowTokens > 0
     ? metadata.contextWindowTokens
     : undefined;
-  // issue #1195：白板预算按窗口派生（`clamp(floor(窗口 × 0.3%), 300, 4000)`，单点在 `src/board-budget.js`）。
+  // issue #1195：白板预算按窗口派生（`clamp(floor(窗口 × 0.4%), 300, 4000)`，单点在 `src/board-budget.js`）。
   // 窗口缺席 ⇒ `undefined`（下游三处各自退回旧常量 1500 / 1400 兜底，与改前逐字一致）。
   // 三处使用点（run-state 白板闸门、摘要器 `decideBoard` + 提示词里的 `≤N token`、摘要输出上限）全读这
-  // 一个变量 ⇒ 同源，不会出现「提示词说 786、闸门卡 1500」。
+  // 一个变量 ⇒ 同源，不会出现「提示词说 1048、闸门卡 1500」。
   const boardMaxTokens = outputHygieneWindowTokens === undefined
     ? undefined
     : boardBudgetTokensForWindow(outputHygieneWindowTokens);
@@ -1820,8 +1820,8 @@ export async function runToolLoop(options) {
     // per-call guide，只吃实例级那份；`fold-llm` 的 per-call guide 仍优先（`perCallGuide ?? promptGuide`）。
     // issue #1195（PR #1197 复审 B1）：缺省时实例级 guide 也得是**窗口派生**那份——否则拆轮路径吃的是
     // 静态 `SUMMARIZER_PROMPT_GUIDE`（里面写死 `不超过 1500 token`），而拆轮的白板闸 `decideBoard` 用的
-    // 是窗口派生的 `boardMaxTokens`（128k=393 / 256k=786 / 512k=1572）⇒ 模型按提示词合法写 400–1400
-    // token 的白板会被拒收；512k/1M 下提示词又没随窗口放大。宿主的显式 `promptGuide` 仍逐字权威；
+    // 是窗口派生的 `boardMaxTokens`（128k=524 / 256k=1048 / 512k=2097）⇒ 模型按提示词合法写 525–1400
+    // token 的白板（128k 下超 524）会被拒收；512k/1M 下提示词又没随窗口放大。宿主的显式 `promptGuide` 仍逐字权威；
     // 没窗口（`boardMaxTokens === undefined`）⇒ 不传，保持旧默认（静态 guide 里的 1500）。
     ...(context?.summarizerPrompt?.promptGuide !== undefined
       ? { promptGuide: context.summarizerPrompt.promptGuide }
@@ -2918,7 +2918,7 @@ export async function runToolLoop(options) {
   }
 
   // issue #1195（PR #1197 复审 N5）：**跳窗口 resume 的缩窗拒收**。旧会话在宽窗口落的板
-  // （比如 512k 下写了 1000 token）在窄窗口（256k，闸 786）resume 时超了当前窗口的预算：
+  // （比如 512k 下写了 1500 token）在窄窗口（256k，闸 1048）resume 时超了当前窗口的预算：
   // `createDeterministicRunState` 那句防御性过滤会静默不写 `board` 键，而内存里的
   // `runLoopState.board` 还是旧值 ⇒ 内存与落盘分裂、且宿主看不到原因。口径：**拒收就是拒收，
   // 但必须响亮** —— 内存与落盘一致地清空旧板，并记一条 `board_rejected`（`detail: "over-limit"`）
