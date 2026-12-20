@@ -5074,6 +5074,18 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 - **用量字段（全如实记）：** `grepCalls`、`sliceCalls`、`recallCalls`、`inputTokens`、`outputTokens`、`elapsedMs`、`refsDropped`、`accTruncated`、`usageIncomplete`。**失败调用拿不到 usage ⇒ 记 `inputTokens: null` / `outputTokens: null` + `usageIncomplete: true`**，**绝不**记 `0`。
 - **契约必须陈述的三句事实（`found` 的 `nextStep` 也重复）：** `found` 不表示答案正确；`answerUnbacked: false` 不表示 ref 支持结论（只表示 ≥1 条 ref 可逐字回账本）；引擎对答案**不做语义校验**。
 
+### 从两个回忆工具的 description 里挪出来的细节（issue #1162）
+
+`recall_read` 与 `recall_ask` 被 `erix_run` **默认挂载** ⇒ 两段工具 `description` 是**每一轮请求**都在付的固定开销。自 #1162 起，两段 description 只留**何时调用 / 参数含义 / 返回什么**（`inputSchema` 的字段说明逐字不动，`recall_read` 的 `evidenceRef` 字段说明仍写着行主键口径）；原本内联在 description 里的规则逐条落**在本契约里**——模型可见的字串不得是某条规则的唯一住处：
+
+- **`recall_read` 逐字模式（`round`）。** 返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致。逐字模式**有顶**；一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片。此时返回带 `truncated: true`、`messagesOmitted`（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）与 `totalBytes`，加一句收窄指引（用 pattern 检索该轮，或用 `fromRound` / `toRound` 收窄）；没超顶时不出现 `truncated` 键。
+- **`recall_read` grep 模式（`pattern`）。** 命中的归档夹断过时报 `segmentsOmitted`（而不是 `messagesOmitted` / `totalBytes`）；截断**从不静默**。`pattern` 回显截到 200 字符并带 `patternTruncated`。pattern 含正则元字符时按正则匹配，**正则非法自动回落子串**而不是抛。
+- **`recall_read` 入参。** `round` 与 `pattern` **至少给一个**；两个都没给 ⇒ `status: "invalid"`（schema 里 `round` 刻意不 `required`，#896 §3-B，否则只给 pattern 的合规调用方根本调不通）。`scope` 仅支持 `"run"`；`evidenceRef` 优先级高于 `round` / `pattern`。
+- **`recall_ask` 指针格式（旧单发指针协议与子循环产出的 refs 同一口径）：** `{ round, row_key, msg_seq, charRange: [start, end] }`；行身份照抄工具结果里的 `round_no` + `row_key` + `msg_seq` + `charRange` 标签。`charRange` 必须落在**真的展示过**的区间里，且那段 ≤ **2048** UTF-8 字节才可回验——超出则被拒收，落进 `pointerRejections`，`reason` 是「指针范围超过可回验上限」。
+- **`evidenceRefs[]` 按指针区间生成。** 引擎拿**每个指针的 `charRange`** 在**账本原文**上切一段，`sha256` / `bytes` / `charRange` 全按这段算；**至多给 5 条** refs，而 `evidenceCount` 是本次生成的 ref 总数（落账一条不少）——这条「至多 5 条」的上限只属**旧的单发 `pointers` 协议**（`config.folding.context.recallProtocol: "pointers"`）；缺省的 subagent 路径把每条已验证的 ref 原样返回（`evidenceRefs.length === evidenceCount`）。被作废的指针——行身份没命中已装入的行（被预算丢弃、或幻觉行身份）、`charRange` 越出已展示区间（`引用了未展示的片段`）、超出该行正文、或切片超 2048 字节上限——都不生成 ref，逐项原因在 `pointerRejections` 里给出。所以 `recall_read({ evidenceRef })` 逐字回验的就是**指针所指的那段**（不是该行的前缀）。
+- **`answerUnbacked` 是单向的——反过来不成立。** `answerUnbacked: true` 是**引擎算的事实**（不是模型自评）：没有任何一个指针能生成合法 ref——`pointers` 为空，或指针全被作废。`answerUnbacked: false` 只表示**至少一个**指针已被引擎按区间在原文上切出可逐字回验的切片，**不证明答案内容被那段原文支持**（引擎读不懂答案）。`uncertain` 才是模型自评的把握，与 `answerUnbacked` 相互独立。要判断内容对不对，拿 `evidenceRefs` 去 `recall_read({ evidenceRef })` 逐字回账本。
+- **`unavailable`。** `recallProvider` 端口未提供 ⇒ `status: "unavailable"`；引擎**不降级**到主 provider、**一条 provider 都不调**（与 `recall-runner` 同纪律：端口缺失即不可用，永无兜底）。
+
 ## 轮边界的主机转向——`capabilities.hooks.nextUserTurn`（issue #753 C1）
 
 - **槽位。** `capabilities.hooks.nextUserTurn` 是一个**同步**函数，调用形式为

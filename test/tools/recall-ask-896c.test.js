@@ -11,6 +11,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { createRecallAskTool } from "../../src/tools/recall-ask.js";
 import { buildRecallRequest } from "../../src/loop/recall-runner.js";
@@ -580,9 +581,20 @@ test("#261127-16-3 指针命中切片区 ⇒ answerUnbacked=false，且 refs 就
   // 会被读成「已核实」（copilot 复审点出来的）。
   const desc = createRecallAskTool({ readLedgerRows }).definitions[0].description;
   // fix-261201-03：口径从「轮号交集」换成「至少一个指针按区间切出了可回验切片」——单向性必须照写。
-  assert.match(desc, /反过来不成立/, "描述必须写明 false 只是「有可回验切片」，不是「已核实」");
-  assert.match(desc, /不证明答案内容被那段原文支持/, "描述必须写明 false 不证明内容被支持");
-  assert.match(desc, /按指针区间生成|按指针的 charRange/, "描述必须写明 ref 是按指针区间生成的（不再是按行预生成前缀）");
+  // issue #1162：描述瘦身之后，模型可见面只留「found / answerUnbacked:false 不等于已核实」这句；
+  // 被挪走的三口径（反过来不成立 / 不证明内容被支持 / ref 按指针区间生成）逐字落在契约文档里。
+  // 判据一条不删：描述必须说单向性，三口径必须在 EN + CN 契约文档里（同一处、语义一致）。
+  assert.match(desc, /不等于答案已被核实|不等于答案已经核实/, "描述必须写明 false / found 不是「已核实」");
+  assert.doesNotMatch(desc, /pointerRejections|2048/,
+    "#1162：实现细节（pointerRejections / 2048 字节上限）不得再写回模型可见的 description");
+  const docEn = readFileSync(new URL("../../docs/host-consumer-contract.md", import.meta.url), "utf8");
+  const docCn = readFileSync(new URL("../../docs/host-consumer-contract_cn.md", import.meta.url), "utf8");
+  assert.match(docEn, /the converse does not hold/u, "EN 契约必须写明 false 只是「有可回验切片」，不是「已核实」");
+  assert.match(docCn, /反过来不成立/u, "CN 契约必须写明 false 只是「有可回验切片」，不是「已核实」");
+  assert.match(docEn, /does \*\*not\*\* prove the answer content is supported/u, "EN 契约必须写明 false 不证明内容被支持");
+  assert.match(docCn, /不证明答案内容被那段原文支持/u, "CN 契约必须写明 false 不证明内容被支持");
+  assert.match(docEn, /slices each pointer's `charRange` out of the/u, "EN 契约必须写明 ref 是按指针区间生成的");
+  assert.match(docCn, /拿\*\*每个指针的 `charRange`\*\*.*在\*\*账本原文\*\*上切一段/u, "CN 契约必须写明 ref 是按指针区间生成的");
   // 地址口径是行主键（#261127-15）：`round` 已不在 ref 上，改看 `round_no`。
   assert.deepEqual(out.evidenceRefs.map((/** @type {any} */ r) => r.round_no), [3, 7]);
   assert.equal(out.uncertain, true, "自评仍原样透传（与 answerUnbacked 相互独立）");

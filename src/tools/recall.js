@@ -262,8 +262,17 @@ export function createBuiltinRecallTools(options = {}) {
 
   const TOOL_DEFINITION = {
     name: "recall_read",
+    // issue #1162：描述瘦身——只留「何时用 / 参数 / 返回」。被删掉的实现细节（逐字模式按整条逻辑消息
+    // 截断与 `messagesOmitted` / `totalBytes`、grep 模式的 `segmentsOmitted`、`partOf` 分片口径、
+    // `scope` 只有 run 等）逐条落在 `docs/host-consumer-contract.md` / `_cn.md`（EN/CN 同步）。
     description:
-      "从账本逐字取回历史（不做任何改写、摘录是原文切片）。两种模式：① 给 round ⇒ 取回该轮整段原始消息（返回项是**逻辑消息**：同一 `partOf` 的分片已拼回一条，与账本折叠结果一致；**逐字模式有顶**：一轮装不下时按**整条逻辑消息**粒度截断——一条要么整条进、要么整条不进，绝不切半条也不只给半组分片；返回带 truncated:true / messagesOmitted（**省略的逻辑消息条数**，不是物理行数：同一 `partOf` 的分片算一条）/ totalBytes 与一句收窄指引——用 pattern 检索该轮、或用 fromRound/toRound 收窄；没超顶时不出现 truncated 键）；② 给 pattern ⇒ 在 fromRound..toRound（含端点）里做 grep 式确定性回忆——默认子串匹配，pattern 含正则元字符时按正则匹配（正则非法自动回落子串）。when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用——无论是否已折，账本始终保留每轮正文；round 是账本记录的轮号（1 起）不是下标；round 与 pattern 至少给一个（两个都没给 ⇒ status=invalid）；scope 仅支持 run。返回 status：found 有命中/正文；no_match 区间内逐字搜过确实没有；empty 账本里一条正文都没有（没折过也没跑过）；unrecoverable 有轮行但正文没存；truncated 命中的归档夹断过、可能只是残片（比 no_match 更保守）。截断时带 truncated:true（grep 模式报 segmentsOmitted，逐字模式按**逻辑消息**报 messagesOmitted 与 totalBytes），不静默截",
+      "when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用"
+      + "（账本始终保留每轮正文；不做改写，摘录是原文切片）。"
+      + "给 round ⇒ 取回该轮整段原始消息；给 pattern（可配 fromRound / toRound 收窄）⇒ grep 式检索："
+      + "默认子串，pattern 含正则元字符时按正则（非法回落子串）；给 evidenceRef ⇒ 按指纹切片逐字回验。"
+      + "round 与 pattern 至少给一个（都没给 ⇒ status: invalid；给了 evidenceRef 时除外）；round 是账本轮号（1 起）。"
+      + "返回 status：found / no_match / empty / unrecoverable / truncated；"
+      + "截断时不静默，带 truncated:true 与省略量。",
     inputSchema: {
       type: "object",
       properties: {
