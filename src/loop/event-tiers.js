@@ -211,7 +211,7 @@ export const HOST_SIDE_EVENT_TYPE_NAMES = Object.freeze({
   assistant_delta: Object.freeze({
     standsFor: "delta",
     channel: "onDelta",
-    why: "宿主把 assistant 正文的逐字碎片存成 `assistant_delta`；引擎发的名字是 `delta`（`src/loop/provider-runner.js` 的 `queueEvent`、`src/providers/openai.js`、`src/messages/anthropic.js`）",
+    why: "宿主把 assistant 正文的逐字碎片存成 `assistant_delta`；引擎发的名字是 `delta`（`src/loop/provider-runner.js` 的 `queueEvent`、`src/providers/openai.js`；历史上的 `src/messages/anthropic.js` 已随 #926 删除）",
   }),
   tool_call_delta: Object.freeze({
     standsFor: "tool_call",

@@ -92,7 +92,7 @@
 |---|---|---|
 | FR-5.1 | 定义标准工具 schema；由适配器负责协议序列化；执行保留在宿主 | **已交付。** `ToolSchema` 使用 `inputSchema`；`canonicalToolsToOpenAI` 为 provider 序列化它，而 `executeTool` 仍是循环注入的执行边界。 |
 | FR-5.2 | 提供可选的 `erix-agent/tools` 子路径，其中包含工具注册表和工具 provider | **已交付。** `package.json` 将 `./tools` 导出到 `src/tools/index.js`，后者导出工具注册表（以及文件工具、notes、技能 loader 与 `delegation/*` 那一组）。这些功能均为可选，不会自动安装为循环工具；不再包含路径牢笼或文件工具助手。 |
-| FR-5.3 | 让工具定义可插拔（`static` / `json-file` / `composite`，DB 在消费方项目中）；让执行器注册表归代码所有，并在不匹配时 fail closed | **注册表已交付；可插拔 provider 工厂已退役。** `src/tools/registry.js` 将执行器保存在代码所有的 map 中，校验输入，合并 provider schema 覆盖项，并在 provider 指定不可用执行器时抛出 `tool_unknown_executor`。三个 provider 工厂（`static` / `json-file` / `composite`）随 0.31 bundle 退役：`ToolProvider` 现在是一个由宿主自建的 duck-typed `{ listTools(sel) }` 对象（见 `docs/architecture.md` §3.6）。`src/tools/providers.js` 文件仍在树里，但已不在发布面上——`src/tools/index.js` 与包根都不重新导出它（只有 `test/tools/providers.test.js` 导入它），所以宿主不得依赖它。未包含 DB provider。 |
+| FR-5.3 | 让工具定义可插拔（`static` / `json-file` / `composite`，DB 在消费方项目中）；让执行器注册表归代码所有，并在不匹配时 fail closed | **注册表已交付；可插拔 provider 工厂已退役。** `src/tools/registry.js` 将执行器保存在代码所有的 map 中，校验输入，合并 provider schema 覆盖项，并在 provider 指定不可用执行器时抛出 `tool_unknown_executor`。三个 provider 工厂（`static` / `json-file` / `composite`）随 0.31 bundle 退役：`ToolProvider` 现在是一个由宿主自建的 duck-typed `{ listTools(sel) }` 对象（见 `docs/architecture.md` §3.6）。`src/tools/providers.js` 已在 #1163 删除——它早已不在发布面上（`src/tools/index.js` 与包根从未重新导出它），所以宿主不得依赖它。未包含 DB provider。 |
 
 ## 4. 分期与实现状态
 

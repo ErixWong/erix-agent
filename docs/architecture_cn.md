@@ -78,7 +78,8 @@ CLI 可以在工具执行周围加入自己的产出归档行为。这属于库�
  * @property {(req: object) => Promise<ChatResponse>} chat
  * @property {(req: object) => Promise<ChatResponse>} chatStream
  * @property {string} model
- * @property {"openai"|"anthropic"} protocol
+ * @property {"openai"} protocol —— 树内工厂只发 `"openai"`；其它值（如 `"anthropic"`）
+ *   来自宿主自带的 provider，或属历史（#926）
  */
 
 createOpenAIProvider({

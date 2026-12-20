@@ -8,8 +8,8 @@
 
 ## 1. What this repository is
 
-- **A self-developed headless coding agent**: a zero-dependency LLM runtime (dual-protocol streaming + tool loop +
-  compaction + checkpoint + resume) that runs unattended inside a host (fde-workshop / touwaka).
+- **A self-developed headless coding agent**: a zero-dependency LLM runtime (OpenAI-compatible streaming — the only in-tree
+  adapter, hosts may bring their own provider — + tool loop + compaction + checkpoint + resume) that runs unattended inside a host (fde-workshop / touwaka).
   pi = interactive (human in the loop), erix = headless (host-scheduled): complementary, not competing.
 - **The boundary is one task lifecycle** — `runToolLoop` with `executeTool` injected by the host. Multi-role
   arbitration, retry scheduling and orchestration are the host's job and are not absorbed into the library.

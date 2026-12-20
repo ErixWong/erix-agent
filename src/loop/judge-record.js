@@ -28,7 +28,7 @@ function usableName(value) {
 /**
  * 从一个「模型身份载体」（provider 实例、modelConfig 槽位、metadata 对象、裸模型名字符串）
  * 里取出实际模型标识。键顺序 `model` → `model_name`，与 provider 构造侧
- * `model ?? model_name`（src/providers/openai.js:154、anthropic.js:334）同口径。
+ * `model ?? model_name`（`src/providers/openai.js`）同口径。
  * 宿主自定义对象的 getter 抛错时按「探不到」处理——观测面绝不因日志字段而抛。
  * @param {unknown} source
  * @returns {string | undefined}

@@ -7,7 +7,7 @@
 
 ## 1. 这个项目是什么
 
-- **自研的 headless 编码 agent**：零依赖 LLM 运行时（双协议流式 + 工具循环 + 折叠 + 断点 + 续跑），用来在宿主里
+- **自研的 headless 编码 agent**：零依赖 LLM 运行时（OpenAI 兼容流式——树里唯一的适配器，宿主可自带 provider——+ 工具循环 + 折叠 + 断点 + 续跑），用来在宿主里
   无人值守地跑（fde-workshop / touwaka）。pi = 交互式（人在环里），erix = headless（宿主调度）：互补，不是竞争。
 - **边界就是一个任务生命周期**——`runToolLoop`，`executeTool` 由宿主注入。多角色仲裁、重试调度、编排是宿主的活，
   库不吸收。

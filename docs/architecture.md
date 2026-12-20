@@ -92,7 +92,8 @@ The package exports separate provider factories. There is no
  * @property {(req: object) => Promise<ChatResponse>} chat
  * @property {(req: object) => Promise<ChatResponse>} chatStream
  * @property {string} model
- * @property {"openai"|"anthropic"} protocol
+ * @property {"openai"} protocol — the in-tree factory only emits `"openai"`; any other
+ *   value (e.g. `"anthropic"`) comes from a host-supplied provider or is historical (#926)
  */
 
 createOpenAIProvider({
