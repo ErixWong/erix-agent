@@ -140,7 +140,8 @@ test("an unconfigured run folds via the built-in fold-llm with the run provider 
 
   // 2) its input carries the guide, the round range and the folded content itself
   const prompt = summaryRequest.messages[0].content;
-  assert.match(prompt, /## 关键词/u);
+  // issue #1195：`## 关键词` 已退役（三节全裁）—— guide 现在只有 标题/描述/白板。
+  assert.match(prompt, /白板：/u);
   assert.match(prompt, /【被折叠的轮次】第 1 轮 - 第 1 轮/u);
   assert.match(prompt, /tool output for work-1/u);
   assert.match(prompt, /\[assistant\]/u);

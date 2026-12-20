@@ -22,13 +22,19 @@ function conversation() {
 // 信息去哪了：LLM 摘要进账本 foldedFacts，由行表渲染器消费。
 
 test("publishes note-first recovery guidance requirements", () => {
-  // issue #261127-18（六节 → 四节）：`## 阶段` / `## 已改文件` / `## 已验证项` 合成 `## 行动`，
-  // `## 下一步` → `## 遗留`，`## 主题词面包屑` → `## 关键词`。逐节判据见
-  // test/compact/fold-summary-lessons-611.test.js（那里还钉着「旧节名一个不剩」）。
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /## 行动/);
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /## 遗留/);
+  // issue #1195（里程碑 3）：`## 行动` / `## 遗留` / `## 关键词` 三节已裁——摘要器只输出
+  // `标题：` / `描述：` / `白板：`。原本属于三节的硬要求各自改了家：
+  //   · 「验证结论」与「用原文里的字面词」→ 进 `描述：` 的必含三样；
+  //   · 「已完成项禁止重做」+ 未完成项 → 进白板 `## 待办`。
+  // 逐节判据见 test/compact/fold-summary-sections-261128.test.js。
+  assert.doesNotMatch(SUMMARIZER_PROMPT_GUIDE, /## 行动/);
+  assert.doesNotMatch(SUMMARIZER_PROMPT_GUIDE, /## 遗留/);
+  assert.doesNotMatch(SUMMARIZER_PROMPT_GUIDE, /## 关键词/);
   assert.match(SUMMARIZER_PROMPT_GUIDE, /已完成项禁止重做/);
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /## 关键词/);
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /验证结论/);
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /标题：</);
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /描述：</);
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /白板：</);
   // issue #261128-05：`## 教训与坑` 已删除 —— 「踩过的坑」住白板（`runs.board` 的 `## 教训`），
   // 白板是现在时、摘要日志是过去时，两边都写就是同一件事说两遍（docs/design/2026-11-27-context-and-fold-shape.md §3.8）。
   // 逐节判据见 test/compact/fold-summary-sections-261128.test.js。

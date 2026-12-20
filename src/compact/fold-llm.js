@@ -39,26 +39,20 @@ export function createSummarizerPromptGuide(recoveryHint, { boardMaxTokens } = {
   // issue #1195：白板上限按窗口派生，由调用链递下来；没给 / 非法 ⇒ 退回旧常量 1500（与
   // `decideBoard` 的拒收闸同一把尺子，提示词与闸门不许说两个数）。
   const boardLimit = normalizedBoardMaxTokens(boardMaxTokens);
-  return `请把被折叠轮次整理成可继续工作的日志。在第一个 \`##\` 小节**之前**，先单独输出三行元信息，
+  return `请把被折叠轮次整理成可继续工作的日志。**只输出三行元信息 + 最后一段白板**，不要另起 \`##\` 小节（引擎不解析小节：多写的小节只会占描述与白板的预算，写了也不会被当成结构）。
 每行以固定前缀开头、各占一行、冒号后紧跟内容（不要加空格之外的额外符号、不要写成标题或列表）：
 标题：<一句话标题，不超过 60 个字符>
 描述：<自解释段落，不超过 500 token（本引擎按 estimateTokens 口径计）。要求：
   • 必须自解释：不出现「上面」「刚才」「该文件」「前面提到的」这类依赖上下文的指代；写清项目名 / 文件路径 / 判据 / 具体动作。
+  • 必须包含三样：① 改动要点（实际做了什么、结果如何；改到哪些文件就在句子里点出文件名——**不列清单**，Git 才是文件清单的权威）；② **验证结论**（跑了什么测试 / 检查、结论是什么）；③ **2–4 个原文里出现过的字面词**（文件名 / 工具名 / 报错原文 / 标识符）——它们同时是后续检索原文的检索面，**用原文里的字面词**，不要改写成同义词。
   • 不要用 Markdown 表格语法（| 浪费字符且渲染归宿主）。
   • 只列真实存在的动作，不许推测、不许补充原文没有的东西。>
 标题与描述这两行必须写实际内容，不要写「无」或其它占位符；确实无法概括时宁可留空（只写前缀）也不要填「无」。
-之后严格使用以下分节：
-## 行动
-实际做了什么、结果如何。**验证结论写在这里**（跑了什么测试 / 检查、结论是什么），不另开一节。
-改到哪些文件就在句子里点出文件名（**不列清单**——Git 才是文件清单的权威）。
-## 遗留
-只列出尚未完成的动作，并明确写出"已完成项禁止重做"。若这一折只是讨论/设想/没有可执行事务，写「本折无具体事务」，不要编造待办。
-## 关键词
-列出后续检索原文所需的项目、文件、工具、错误和未结事项关键词。**用原文里的字面词**（文件名、工具名、报错原文、标识符），不要改写成同义词。
 
 最后一段是白板（**必须是整份输出的最后一段**，引擎按它把正文与白板切开）：
 白板：<本 run 现状的一整块文本，≤${boardLimit} token（本引擎按 estimateTokens 口径计）。规则：
   • 整块替换：这一行交回的是下一版白板的**整块全文**（不是增量指令）——把要保留的旧条目连同新条目重写成完整一块；引擎只校验长度然后整块覆盖，没有「某条被上限挡掉」这回事，装不下是你要取舍的活。
+  • 未完成项写进 \`## 待办\`：只列尚未完成的动作，并明确写出「已完成项禁止重做」；做完的立刻从待办里退场（白板是现在时，不是账本）。若这一折只是讨论 / 设想 / 没有可执行事务，\`## 待办\` 写「本折无具体事务」，不要编造待办。
   • 推荐结构（约定，不是 schema，引擎不解析条目）：## 约束 / ## 待办 / ## 教训 / ## 事实 / ## 当前阶段。
   • 没东西可写就留空：整行只写「白板：」前缀、后面什么都不写（不要写「无」）；要显式清空整块白板，则整块只写一行「（空）」。
 
@@ -1217,14 +1211,25 @@ export function parseSummarizerMeta(summary) {
     for (let i = descIdx; i < descEndIdx; i += 1) consumed.add(i);
   }
   const preamble = metaLines.filter((_, i) => !consumed.has(i)).join("\n");
-  const body = `${preamble}${summary.slice(bodyStart, bodyRegionEnd)}`;
+  let body = `${preamble}${summary.slice(bodyStart, bodyRegionEnd)}`;
 
   // description 按 token 夹断（issue #897：向量化单元），超了写 descriptionTruncated 标记。
+  // （提到 `body` 之前：下面无小节摘要的退路要用它夹过后的文本。）
   let descResult;
   let descTruncated = false;
   if (rawDesc !== undefined) {
     descResult = clampMetaTokens(rawDesc, SUMMARIZER_DESCRIPTION_MAX_TOKENS);
     descTruncated = descResult.truncated;
+  }
+
+  // issue #1195（里程碑 3）：提示词已不再要求 `## 行动 / ## 遗留 / ## 关键词` 三节，模型交回的
+  // 摘要可能**一个小节都没有**（只有 标题/描述 + 末尾白板）——逐字剥掉元信息与白板后 `body` 是空串，
+  // 于是 `buildFoldedFacts({ text: "" })` 返回 undefined、`foldedFacts.text` / `onFoldSummary.text` /
+  // resume 全都没有可读替代物。口径：**有小节（任一 `## ` 行）时逐字保持旧行为**；一个小节都没有、
+  // 且剩下确实为空时，`body` 退到 `描述` 的文本（trim 后非空才退，空则不退）。
+  if (headingIdx === -1 && body.trim() === ""
+    && typeof descResult?.text === "string" && descResult.text.trim() !== "") {
+    body = descResult.text.trim();
   }
 
   return {
