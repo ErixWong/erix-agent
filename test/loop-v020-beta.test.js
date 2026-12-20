@@ -113,6 +113,57 @@ test("keeps a failed attempt's usage off every host channel", async () => {
   assert.deepEqual(result.usage, { input_tokens: 2, output_tokens: 1 });
 });
 
+test("streams tool-call fragments live across attempts and keeps toolCallKey isolated per attempt", async () => {
+  const fragments = [];
+  const records = [];
+  let calls = 0;
+  const provider = {
+    async chatStream(request) {
+      calls += 1;
+      if (calls === 1) {
+        request.onToolCall?.({ id: "call-1", name: "work", input: {} });
+        const error = new Error("connection reset");
+        error.retryable = true;
+        throw error;
+      }
+      if (calls === 2) {
+        request.onToolCall?.({ id: "call-1", name: "work", input: {} });
+        return {
+          content: [{ type: "tool_use", id: "call-1", name: "work", input: {} }],
+          stopReason: "tool_use",
+        };
+      }
+      return { content: [{ type: "text", text: "done" }], stopReason: "end_turn" };
+    },
+  };
+
+  await runDirect({
+    provider,
+    initialUserMessage: "hello",
+    executeTool: async () => "unused",
+    stream: true,
+    completion: false,
+    capabilities: {
+      hooks: {
+        onToolCall: (fragment) => fragments.push(fragment),
+        onRound: async (record) => records.push(record),
+      },
+      ports: { sleepImpl: async () => {} },
+    },
+    config: { timing: { retry: { attempts: 1, backoffBaseMs: 0 } } },
+  });
+
+  // issue #1169：tool_call 碎片与 delta 同口径——失败尝试的也实时到达宿主。
+  assert.equal(fragments.length, 2, "两次尝试的流式工具片段都要到达宿主");
+  assert.match(fragments[0].toolCallKey, /^tc_[0-9a-f]{12}$/u);
+  assert.match(fragments[1].toolCallKey, /^tc_[0-9a-f]{12}$/u);
+  assert.notEqual(fragments[0].toolCallKey, fragments[1].toolCallKey,
+    "失败的 attempt 与新 attempt 不共用身份键（宿主按 recovering 清掉旧卡片）");
+  const block = records[0].response.content.find((entry) => entry.type === "tool_use");
+  assert.equal(block.erix.toolCallKey, fragments[1].toolCallKey,
+    "成功 attempt 的片段键与 tool_use 块同值（同一个 key 走完片段→块）");
+});
+
 test("aborting during retry backoff stops without starting another provider attempt", async () => {
   const controller = new AbortController();
   let calls = 0;

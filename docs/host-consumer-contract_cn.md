@@ -1834,7 +1834,8 @@ await provider.chat({ messages });
 - **流式观察者永远实时：**无论是否启用重试，流式观察者（`onDelta`、`onReasoningDelta`、
   `onToolCall`）一律实时逐段触发；收到 `recovering` 事件时宿主必须清空本次尝试尚未定型的
   正文、推理及流式工具卡片草稿（切勿在 `attempt: 1` 时清空，max_tokens 续写同轮也会重发它），
-  而 `onUsage` 与 `usage` 事件仍仅在尝试成功后派发。
+  而启用重试时 `onUsage` 与 `usage` 事件仍仅在尝试成功后派发（未启用重试时上报即派发，
+  之后失败也不撤回）。
   `queueEvent`（`src/loop/provider-runner.js`）即时派发 `delta` / `reasoning_delta` /
   `tool_call`，只把 `usage` 按尝试排队（成功后由 `dispatchAttemptEvent`，
   `src/loop/provider-runner.js` 回放）。

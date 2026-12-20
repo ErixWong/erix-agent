@@ -497,6 +497,20 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.equal(result.code, EXIT_NOT_VERIFIED);
   });
 
+  it("--stream + 重试：recovering 在 stderr 打一行分隔提示，正文照常流到 stdout", async (t) => {
+    const sandbox = await makeSandbox(t, {
+      script: [
+        jsonResponse({ error: { message: "rate limited" } }, { status: 429 }),
+        sseResponse({ frames: sseOpenAI(openAITextChunks(["重试后片段", " 任务已完成"])) }),
+      ],
+    });
+    const result = await sandbox.run(["chat", "流式重试", "--stream", ...MINIMAL_CHAT_FLAGS]);
+    assert.equal(sandbox.upstream.requestCount, 2, "429 之后必须重发一次");
+    assert.match(result.stderr, /\[retrying attempt 2\/3\]/u,
+      `stderr=${JSON.stringify(result.stderr.slice(-400))}`);
+    assert.match(result.stdout, /重试后片段/u);
+  });
+
   it("--final-guard + 工具调用 + findings：退出 0，且工具真的在磁盘上留了痕", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [

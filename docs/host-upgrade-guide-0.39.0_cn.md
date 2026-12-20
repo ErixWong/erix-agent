@@ -11,7 +11,9 @@
 |---|---|
 | `stream: true` **并且**配了重试（`retry: { attempts: n }` / `ERIX_RETRY_ATTEMPTS`） | `onDelta` / `onReasoningDelta` / `onToolCall` 现在**每次尝试都实时逐段触发**，包括注定失败的尝试——不再缓冲到成功尝试末尾一次回放 |
 | 在这种宿主里渲染流式正文 / 推理 / 工具卡片 | 收到 `recovering` 事件时必须清空本次尝试尚未定型的正文、推理及流式工具卡片草稿（**切勿**在 `attempt: 1` 时清空——`max_tokens` 续写同轮也会重发它）。CLI 在 stream 模式下会在 stderr 打一行 `[retrying attempt a/maxAttempts]` 分隔 |
-| 在这种宿主里断言 usage | 不变：`onUsage` 与 `usage` 事件仍仅在尝试成功后派发（失败尝试上报的 usage 绝不泄漏） |
+| 在这种宿主里断言 usage | 不变：配了重试时 `onUsage` 与 `usage` 事件仍仅在尝试成功后派发（失败尝试上报的 usage 绝不泄漏）；未配重试时上报即派发 |
+
+| 管道消费 CLI 的 `--stream` 输出 | 失败尝试的流式碎片已经写进 **stdout**；`[retrying attempt a/maxAttempts]` 分隔行写在 **stderr**（所以只读 stdout 的管道会看到两次尝试的碎片，`2>&1` 合并的流还会多一行分隔） |
 
 ## 2. 改了什么
 

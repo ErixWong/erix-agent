@@ -11,7 +11,9 @@
 |---|---|
 | host `stream: true` **and** configure retry (`retry: { attempts: n }` / `ERIX_RETRY_ATTEMPTS`) | `onDelta` / `onReasoningDelta` / `onToolCall` now fire **incrementally** on every attempt, including attempts that will fail — no longer buffered and flushed in one burst after the successful attempt |
 | render streamed text / reasoning / tool-call cards in such a host | on a `recovering` event you MUST discard the current attempt's uncommitted text, reasoning and pending streaming tool-call drafts (do **not** clear on `attempt: 1` — that event also fires for `max_tokens` continuations in the same round). The CLI does this in stream mode by printing a `[retrying attempt a/maxAttempts]` separator on stderr |
-| assert usage in such a host | unchanged: `onUsage` and the `usage` event still emit only once an attempt succeeds (a failed attempt's reported usage is never leaked) |
+| assert usage in such a host | unchanged: with retry configured, `onUsage` and the `usage` event still emit only once an attempt succeeds (a failed attempt's reported usage is never leaked). Without retry they fire as reported |
+
+| pipe the CLI's `--stream` output | the failed attempt's streamed fragments are already written to **stdout**; the `[retrying attempt a/maxAttempts]` separator goes to **stderr** (a stdout-only pipe therefore sees the fragments of both attempts; a merged `2>&1` stream also sees the separator) |
 
 ## 2. What changes
 

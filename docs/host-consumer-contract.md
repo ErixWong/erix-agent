@@ -2275,7 +2275,9 @@ re-request both live in `callProvider` (`src/loop/provider-runner.js`).
   regardless of retry; on a `recovering` event the host MUST discard the
   current attempt's uncommitted text, reasoning, and pending tool-call drafts
   (do not clear on `attempt: 1`, which also fires for max_tokens continuations),
-  while `onUsage` and the `usage` event still emit only once an attempt succeeds.
+  while with retry enabled `onUsage` and the `usage` event still emit only once an
+  attempt succeeds (with retry disabled they fire as reported, and a later
+  failure does not retract them).
   `queueEvent` (`src/loop/provider-runner.js`) dispatches `delta` /
   `reasoning_delta` / `tool_call` immediately and keeps only `usage` queued per
   attempt (flushed by `dispatchAttemptEvent` at
