@@ -157,8 +157,9 @@ test("#566-0 加不加 increment，父键逐字节相同（`text` 仍是累计�
     "增量是纯加法：父键（含 text/bytes/title/origin/toolCalls）必须逐字节不变");
   assert.ok(increment !== undefined, "给了增量文本就必须有 increment 键");
   // 形状：与工单建议的形状一致（多一个 bytesBefore 只在真夹断时出现）。
+  // issue #1174：`increment.title`（首行派生）已删 ⇒ 不再有这个键。
   assert.deepEqual(Object.keys(increment).sort(),
-    ["bytes", "from", "origin", "rounds", "text", "title", "to"]);
+    ["bytes", "from", "origin", "rounds", "text", "to"]);
   assert.equal(increment.from, 1);
   assert.equal(increment.to, 9);
   assert.equal(increment.rounds, 9);
@@ -176,9 +177,9 @@ test("#566-0 加不加 increment，父键逐字节相同（`text` 仍是累计�
   assert.ok(incrementOf(huge).bytesBefore > FOLDED_FACTS_MAX_BYTES,
     "夹断了就要留痕：原始字节数可核对");
   assert.match(incrementOf(huge).text, /\[替代物已按字节上限夹断\]/u);
-  assert.equal(incrementOf(huge).title.startsWith("头"), true,
-    `title 从原始正文取（夹断只削尾部 ⇒ 首行按构造仍在），实测 ${JSON.stringify(incrementOf(huge).title)}`);
-  assert.ok(Array.from(incrementOf(huge).title).length <= 60, "title 仍受 #565 的 60 字符上界约束");
+  // issue #1174：增量不再派生 title（首行派生标题已整个删除）⇒ 夹断前后都没有 `title` 键。
+  assert.equal(Object.hasOwn(incrementOf(huge), "title"), false,
+    `增量不得带 title，实测 ${JSON.stringify(incrementOf(huge).title)}`);
 });
 
 // ---- 判据 1：不可变 ------------------------------------------------------------
@@ -367,8 +368,9 @@ test("#566-2 不需要 diff 两份累计快照，就能拿到第 k 折的 from/t
       `第 ${index + 1} 折的增量必须自带 rounds（实测 ${JSON.stringify(increment.rounds)}）`);
     assert.equal(typeof increment.text, "string");
     assert.ok(increment.text !== "", "增量正文不得为空");
-    assert.equal(typeof increment.title, "string");
-    assert.ok(increment.title !== "", "title 必填且非空（宿主渲染一行索引要用）");
+    // issue #1174：增量不再派生 title（首行派生已整个删除）。
+    assert.equal(Object.hasOwn(increment, "title"), false,
+      `增量不得带 title（不是模型写的），实测 ${JSON.stringify(increment.title)}`);
     assert.equal(increment.bytes, bytesOf(increment.text));
     assert.equal(increment.origin, "mechanical", "本折增量是机械替代物 ⇒ 自报 mechanical（#565 的同一把尺子）");
     // 「可独立读取」的可测面：每条增量都能**单独**回答「我折的是哪一段」——它自带的

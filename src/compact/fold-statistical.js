@@ -480,9 +480,9 @@ function parseFoldSummary(text) {
 /**
  * 账本里的 title（issue #603 判据 3 的第二候选）：父键 `title` 优先，其次本折增量的同名键。
  *
- * 两者都是 #565 那条「正文首行剥 marker」派生器的产物（`foldedFactsTitle`）；父键描述的是
- * 本折正文（`text`），增量描述的是本折自己那份（`increment.text`）——一折一条账本记录时两者
- * 通常逐字相同，但父键缺失（旧记录 / 宿主自写）时增量那份仍然是有效的退路。
+ * issue #1174：新写的账本行**不再派生 title**（只认模型写的，模型没给就没这个键）⇒ 新行这里往往
+ * 都取不到，自然退到下一档（`segment.summaryText` 的首句）。旧账本/宿主自写的行里两份 title 仍可读
+ *（旧记录是「正文首行剥 marker」的产物）。
  *
  * @param {object} record
  * @param {object|undefined} increment

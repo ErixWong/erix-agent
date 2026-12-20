@@ -1,15 +1,18 @@
 // @ts-check
-// issue #1167：拆轮路径（`splitRoundForBudget`）的摘要 meta（标题/描述/遗留）与白板被丢掉。
+// issue #1167：拆轮路径（`splitRoundForBudget`）的摘要 meta（标题/描述）与白板被丢掉。
 //
 // 病根：拆轮用的摘要器就是 `compactionSummarizer`（与策略那折同一份 `SUMMARIZER_PROMPT_GUIDE`），
 // 模型照样写了 `标题：` / `描述：` / `## 遗留` / `白板：`；但 `splitRoundForBudget` 只交回裸文本
 // `foldedSummaryText`，orchestrator 把它直接拼进 `strategyFoldSummary.text` —— 既不解析 meta，
-// 也不落白板决策。于是 `foldedFacts.title` 退回首行派生（`titleFallback`）、`summary` 缺席、
-// `legacy` 缺席、`runLoopState.board` 还是策略那一折的旧板。
+// 也不落白板决策。于是 `foldedFacts.title` 缺席（issue #1174：首行派生已删，模型没给就没有）、
+// `summary` 缺席、`runLoopState.board` 还是策略那一折的旧板。（issue #1174：`legacy` 键已删，不再断言它。）
 //
 // 本格钉端到端：夹具真的走到拆轮那一发（策略 fold-llm 先折走 1–12 轮，超长第 13 轮由拆轮折走），
 // 拆轮那发的摘要带 `标题：拆轮标题` / `描述：拆轮描述` / `## 遗留` / `白板：新白板` ⇒
 // 它们必须真的落进 `foldedFacts` 与下一发请求。
+// issue #1174（设计稿 §3.1 注）：白板由引擎经 `renderRunState` 渲染进 **run-state 块**（每轮整块
+// 替换），`renderHistoryLayers` 的 `board` 只为不用 run-state 的宿主留着 ⇒ 引擎接线不传 board；
+// 所以新白板在请求里**只出现一次**，而且**不在**历史层块里。
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -19,11 +22,14 @@ import {
   createMemoryTranscriptStore,
   runToolLoop,
 } from "../../src/index.js";
+import { HISTORY_BLOCK_PREFIX } from "../../src/compact/history-block.js";
 
-const STRATEGY_LEGACY = "策略遗留";
+// 与 `src/run-state.js` 的白板/状态标记逐字对齐（run-state 侧那两个常量不导出）。
+const BOARD_MARKER = "[白板 runs.board｜本 run 现状・整块]";
+const STATE_MARKER = "[run state deterministic v1]";
+
 const SPLIT_TITLE = "拆轮标题";
 const SPLIT_DESC = "拆轮描述";
-const SPLIT_LEGACY = "拆轮遗留";
 const SPLIT_BOARD = "新白板";
 const STRATEGY_BOARD = "旧白板";
 
@@ -49,7 +55,7 @@ function strategySummary() {
     "## 行动",
     "例行巡检轮次已归档。",
     "## 遗留",
-    STRATEGY_LEGACY,
+    "策略遗留",
     "## 关键词",
     "1167 strategy",
     "",
@@ -67,7 +73,7 @@ function splitSummary() {
     "## 行动",
     "超长工具输出已折进摘要。",
     "## 遗留",
-    SPLIT_LEGACY,
+    "拆轮遗留",
     "## 关键词",
     "1167 split",
     "",
@@ -137,7 +143,7 @@ function contentText(content) {
 }
 
 /** 跑一次 S4 形夹具：返回主循环请求、摘要器调用清单与账本行。 */
-async function runFixture(runId) {
+async function runFixture(runId, extraContext = {}) {
   const store = createMemoryTranscriptStore();
   await seedStore(store, runId);
   const mainRequests = [];
@@ -181,6 +187,7 @@ async function runFixture(runId) {
           maxSummaryTokens: 2000,
           summarizerTimeoutMs: 60_000,
           summarizerBudgetMs: 300_000,
+          ...extraContext,
         },
         toolResultTtl: 8,
       },
@@ -201,7 +208,7 @@ function collectFoldedFacts(rows) {
   return out;
 }
 
-test("#1167 拆轮摘要的标题/描述/遗留进 foldedFacts（策略那折没给的由拆轮的补上）", async () => {
+test("#1167 拆轮摘要的标题/描述进 foldedFacts（策略那折没给的由拆轮的补上）", async () => {
   const runId = "1167-split-round-meta";
   const { summarizerCalls, ledgerRows } = await runFixture(runId);
 
@@ -220,14 +227,11 @@ test("#1167 拆轮摘要的标题/描述/遗留进 foldedFacts（策略那折没
     // 断言 1：标题来自拆轮摘要（策略那折压根没给 `标题：` 行）⇒ 不带前缀、不退回首行派生。
     assert.equal(value.title, SPLIT_TITLE,
       `foldedFacts.title 必须等于拆轮摘要的标题，实测 ${JSON.stringify(value.title)}`);
-    assert.equal(value.titleFallback, undefined,
-      "foldedFacts.titleFallback 不许出现（标题是模型给的，不是首行派生）");
+    assert.equal(Object.hasOwn(value, "titleFallback"), false,
+      "foldedFacts.titleFallback 键已退役（标题是模型给的，首行派生也删了）");
     // 断言 2：描述来自拆轮摘要 —— 它同时就是九列的 description。
     assert.equal(value.summary, SPLIT_DESC,
       `foldedFacts.summary 必须等于拆轮摘要的描述，实测 ${JSON.stringify(value.summary)}`);
-    // 断言 3：`## 遗留` 首行取最新非空 ⇒ 拆轮的盖过策略那折的。
-    assert.equal(value.legacy, SPLIT_LEGACY,
-      `foldedFacts.legacy 必须等于拆轮的遗留首行，实测 ${JSON.stringify(value.legacy)}`);
   }
 });
 
@@ -245,13 +249,95 @@ test("#1167 拆轮摘要的白板进 runLoopState.board ⇒ 下一发请求带�
   assert.equal(typeof runStateBoard, "string", `前置：loadRunState 必须读到 board，实测 ${JSON.stringify(runState)}`);
   assert.ok(runStateBoard.includes(SPLIT_BOARD),
     `runState.board 必须含拆轮摘要给的新白板，实测 ${JSON.stringify(runStateBoard)}`);
-  // 断言 4b：模型下一发请求里真的看见了新白板（历史层块的 `白板` 一节来自 runLoopState.board）。
-  const withBlock = mainRequests
-    .map((request) => `${request.system ?? ""}\n`
-      + (request.messages ?? []).map((message) => contentText(message?.content)).join("\n"))
-    .filter((text) => text.includes("【历史层·v1】"));
-  assert.ok(withBlock.length >= 1, "前置：必须有请求带着历史层块（否则判据是空断言）");
-  const hit = withBlock.find((text) => text.includes(SPLIT_BOARD));
-  assert.ok(hit !== undefined,
-    `历史层块里必须出现拆轮摘要给的新白板「${SPLIT_BOARD}」；实测片段：${withBlock[0].slice(0, 800)}`);
+  // 断言 4b：模型下一发请求里真的看见了新白板 —— 而且**只出现一次**、且**不在**历史层块里。
+  // 白板由 run-state 块（`renderRunState`，带 `BOARD_MARKER`）带进上下文（设计稿 §3.1 注）；
+  // 历史层块的 `board` 一格在引擎接线里不传（否则白板会出现两次）。
+  const textsOfRequest = (request) => {
+    const out = [];
+    for (const message of request.messages ?? []) {
+      if (typeof message?.content === "string") out.push(message.content);
+      else if (Array.isArray(message?.content)) {
+        for (const block of message.content) {
+          if (typeof block?.text === "string") out.push(block.text);
+        }
+      }
+    }
+    return out;
+  };
+  const countOf = (/** @type {string} */ text, /** @type {string} */ needle) =>
+    text.split(needle).length - 1;
+  const withHistory = mainRequests.filter((request) => textsOfRequest(request)
+    .some((text) => text.startsWith(HISTORY_BLOCK_PREFIX)));
+  assert.ok(withHistory.length >= 1, "前置：必须有请求带着历史层块（否则判据是空断言）");
+  for (const request of withHistory) {
+    const blocks = textsOfRequest(request);
+    const all = blocks.join("\n");
+    assert.equal(countOf(all, STATE_MARKER), 1,
+      `请求里 ${STATE_MARKER} 必须恰好 1 次（run-state 块在场且只有一份）；实测 ${countOf(all, STATE_MARKER)}`);
+    assert.equal(countOf(all, BOARD_MARKER), 1,
+      `请求里 ${BOARD_MARKER} 必须恰好 1 次（白板只渲染一次）；实测 ${countOf(all, BOARD_MARKER)}`);
+    assert.equal(countOf(all, SPLIT_BOARD), 1,
+      `白板正文「${SPLIT_BOARD}」必须恰好出现 1 次；实测 ${countOf(all, SPLIT_BOARD)}`);
+    assert.ok(all.includes(SPLIT_BOARD),
+      `请求里必须出现拆轮摘要给的新白板「${SPLIT_BOARD}」；实测片段：${all.slice(0, 800)}`);
+    assert.equal(blocks.filter((text) => text.startsWith(HISTORY_BLOCK_PREFIX))
+      .some((text) => text.includes(SPLIT_BOARD)), false,
+    `历史层块里不许再出现白板「${SPLIT_BOARD}」（引擎接线不传 board）`);
+  }
+});
+
+test("#1174 summaryRole=system：run-state/白板块仍能锚进 system 历史块消息", async () => {
+  const runId = "1167-split-round-system-role";
+  const { mainRequests } = await runFixture(runId, { summaryRole: "system" });
+  const textsOfRequest = (request) => {
+    const out = [];
+    for (const message of request.messages ?? []) {
+      if (typeof message?.content === "string") out.push(message.content);
+      else if (Array.isArray(message?.content)) {
+        for (const block of message.content) {
+          if (typeof block?.text === "string") out.push(block.text);
+        }
+      }
+    }
+    return out;
+  };
+  const countOf = (/** @type {string} */ text, /** @type {string} */ needle) =>
+    text.split(needle).length - 1;
+  const withHistory = mainRequests.filter((request) => textsOfRequest(request)
+    .some((text) => text.startsWith(HISTORY_BLOCK_PREFIX)));
+  assert.ok(withHistory.length >= 1, "前置：必须有请求带着历史层块（否则判据是空断言）");
+  for (const request of withHistory) {
+    const blocks = textsOfRequest(request);
+    const all = blocks.join("\n");
+    assert.equal(countOf(all, STATE_MARKER), 1,
+      `system-role 下请求里 ${STATE_MARKER} 必须恰好 1 次；实测 ${countOf(all, STATE_MARKER)}`);
+    assert.equal(countOf(all, BOARD_MARKER), 1,
+      `system-role 下请求里 ${BOARD_MARKER} 必须恰好 1 次；实测 ${countOf(all, BOARD_MARKER)}`);
+    assert.equal(countOf(all, SPLIT_BOARD), 1,
+      `system-role 下白板正文「${SPLIT_BOARD}」必须恰好出现 1 次；实测 ${countOf(all, SPLIT_BOARD)}`);
+    // 历史块确实落在 system 消息里，且历史块本体（startsWith 前缀的那个正文块）不含白板。
+    const historyBlocks = (request.messages ?? [])
+      .filter((message) => message?.role === "system")
+      .flatMap((message) => (Array.isArray(message.content)
+        ? message.content
+        : [{ text: message.content }]))
+      .map((block) => block?.text)
+      .filter((text) => typeof text === "string" && text.startsWith(HISTORY_BLOCK_PREFIX));
+    assert.ok(historyBlocks.length >= 1,
+      "前置：summaryRole=system 时历史块必须在 system 消息里");
+    assert.equal(historyBlocks.some((text) => text.includes(SPLIT_BOARD)), false,
+      `system 历史块里不许含白板「${SPLIT_BOARD}」`);
+    // 评审 nit：run-state/白板块必须和历史块在**同一条** system 消息里（而不是分居两条消息）。
+    const carrierMessage = (request.messages ?? []).find((message) => message?.role === "system"
+      && (Array.isArray(message.content) ? message.content : [{ text: message.content }])
+        .some((block) => typeof block?.text === "string" && block.text.startsWith(HISTORY_BLOCK_PREFIX)));
+    assert.ok(carrierMessage !== undefined, "前置：必须找到承载历史块的 system 消息");
+    const carrierBlocks = (Array.isArray(carrierMessage.content)
+      ? carrierMessage.content
+      : [{ text: carrierMessage.content }]).map((block) => String(block?.text ?? ""));
+    assert.ok(carrierBlocks.some((text) => text.includes(STATE_MARKER)),
+      "run-state 块必须和 system 历史块同处一条消息");
+    assert.ok(carrierBlocks.some((text) => text.includes(BOARD_MARKER)),
+      "白板块必须和 system 历史块同处一条消息");
+  }
 });

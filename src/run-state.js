@@ -31,6 +31,23 @@ const BOARD_MARKER = "[白板 runs.board｜本 run 现状・整块]";
 const DETERMINISTIC_MARKER = "[run state deterministic v1]";
 const SEMANTIC_MARKER = "[run state semantic derived]";
 const END_MARKER = "[/run state]";
+/**
+ * 历史块前缀（`src/compact/history-block.js` 的 `HISTORY_BLOCK_PREFIX` 的**字面量镜像**）。
+ *
+ * issue #1174：`upsertRunStateInMessages` 找不到既有 run-state 块时，把块前置进历史块那条消息
+ *（与 #1032 之前插进 `【上下文折叠】` 消息同口径；该消息的 role 可能是 `user` 也可能是
+ *`system`——`summaryRole: "system"` 时历史块就插在 system 消息里）—— 本模块是底层模块，不许反向依赖 `src/compact/*`，
+ * 也不把这条接线约定散给每个调用方（可选锚点参数）⇒ 选字面量常量，两边逐字相等由
+ * `test/run-state.test.js` 的一致性断言钉住（漂移即红）。
+ */
+const HISTORY_BLOCK_ANCHOR = "【历史层·v1】";
+
+/** 一段正文是不是 run-state 块该挂上去的锚（折叠/摘要块、历史块、或已经带 run-state 块的容器）。 */
+function isRunStateAnchorText(/** @type {string} */ text) {
+  return text.includes(HISTORY_BLOCK_ANCHOR)
+    || text.includes("上下文折叠")
+    || text.includes("[本 run 状态]");
+}
 
 function boundedText(value, maxChars) {
   const text = String(value ?? "").replaceAll(/\s+/gu, " ").trim();
@@ -864,6 +881,15 @@ function runStateBlockPattern() {
   );
 }
 
+/**
+ * run-state 块只挂在「宿主/引擎对话内容」的两种角色上（`user` 与 `system`）：
+ * `summaryRole: "system"` 时历史块是 system 消息，run-state/白板块也必须能锚进去；
+ * 绝不放宽到 `assistant`/`tool`。
+ */
+function isRunStateCarrierRole(/** @type {unknown} */ role) {
+  return role === "user" || role === "system";
+}
+
 function blocksForMessage(message) {
   if (typeof message?.content === "string") {
     return [{ type: "text", text: message.content }];
@@ -880,7 +906,7 @@ export function upsertRunStateInMessages(messages, rendered) {
     return messages;
   }
   const updated = messages.map((message) => {
-    if (!message || message.role !== "user") return message;
+    if (!message || !isRunStateCarrierRole(message.role)) return message;
     const content = typeof message.content === "string"
       ? [{ type: "text", text: message.content }]
       : Array.isArray(message.content) ? message.content : [];
@@ -901,11 +927,9 @@ export function upsertRunStateInMessages(messages, rendered) {
   if (updated.some((message, index) => message !== messages[index])) return updated;
 
   const index = updated.findLastIndex((message) => (
-    message?.role === "user"
+    isRunStateCarrierRole(message?.role)
       && blocksForMessage(message).some((block) => (
-        block?.type === "text"
-        && (String(block.text ?? "").includes("上下文折叠")
-          || String(block.text ?? "").includes("[本 run 状态]"))
+        block?.type === "text" && isRunStateAnchorText(String(block.text ?? ""))
       ))
   ));
   if (index < 0) return updated;
@@ -914,20 +938,27 @@ export function upsertRunStateInMessages(messages, rendered) {
     ? [{ type: "text", text: message.content }]
     : Array.isArray(message.content) ? message.content : [];
   const stateBlockIndex = content.findIndex((block) => (
-    block?.type === "text"
-      && (String(block.text ?? "").includes("上下文折叠")
-        || String(block.text ?? "").includes("[本 run 状态]"))
+    block?.type === "text" && isRunStateAnchorText(String(block.text ?? ""))
   ));
   if (stateBlockIndex < 0) return updated;
   const stateBlock = content[stateBlockIndex];
+  const anchorText = String(stateBlock.text ?? "");
   const nextContent = content.slice();
-  nextContent[stateBlockIndex] = {
-    ...stateBlock,
-    text: `${rendered}\n${stateBlock.text}`,
-  };
+  if (anchorText.startsWith(HISTORY_BLOCK_ANCHOR)) {
+    // 历史块的身份就是 `startsWith(HISTORY_BLOCK_PREFIX)`（下一折的剥块、宿主所有权判定都读它）：
+    // 把 run-state 文本拼进同一块会让历史块失去身份 ⇒ 前置**一个新的正文块**，历史块逐字不动。
+    nextContent.splice(stateBlockIndex, 0, { type: "text", text: rendered });
+  } else {
+    nextContent[stateBlockIndex] = {
+      ...stateBlock,
+      text: `${rendered}\n${stateBlock.text}`,
+    };
+  }
   updated[index] = {
     ...message,
-    content: typeof message.content === "string" ? nextContent[0].text : nextContent,
+    content: typeof message.content === "string" && nextContent.length === 1
+      ? String(nextContent[0]?.text ?? "")
+      : nextContent,
   };
   return updated;
 }

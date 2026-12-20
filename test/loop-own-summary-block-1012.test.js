@@ -19,7 +19,7 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { restoreResume } from "../src/loop/resume-manager.js";
 import { buildFoldedFacts, FOLDED_FACTS_RECORD_FIELD } from "../src/compact/fold-summary-journal.js";
 import { runDirect } from "./helpers/run-direct.js";
-import { createFakeProvider } from "./helpers/fake-provider.js";
+import { createFakeProvider, withSummarizerReply } from "./helpers/fake-provider.js";
 
 const TOOLS = [{
   name: "echo",
@@ -67,7 +67,8 @@ async function runFold(input) {
   } = input;
   const runId = `own-1012-${Math.random().toString(36).slice(2, 10)}`;
   const store = createMemoryTranscriptStore();
-  const provider = createFakeProvider(toolScript(rounds));
+  // issue #1174 夹具：预算紧到触发拆轮摘要器时，摘要请求不消耗主对话脚本。
+  const provider = withSummarizerReply(createFakeProvider(toolScript(rounds)));
   const observerErrors = [];
   const result = await runDirect({
     seed: "开始任务 TASKBRIEF_1012",

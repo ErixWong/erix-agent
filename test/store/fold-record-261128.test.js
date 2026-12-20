@@ -1,8 +1,8 @@
 // issue 261128-09（切片 1）：`src/store/fold-record.js` 的形状互转判据（离线、零真实 LLM）。
 //
 // 判据的**数据来源**是 `buildFoldedFacts()` 真跑出来的对象，不是手搓的字面量——手搓一份「我以为的
-// 形状」只会钉住我自己的想象（`titleFallback` 什么时候出现、`truncated` 和 `bytesBefore` 是不是同现、
-// `toolCalls` 从哪来，都由实现说了算）。这里用 `src/store/folds.js#FOLD_RECORD_COLUMNS` 当**键名全集**
+// 形状」只会钉住我自己的想象（`truncated` 和 `bytesBefore` 是不是同现、`toolCalls` 从哪来，
+// 都由实现说了算）。这里用 `src/store/folds.js#FOLD_RECORD_COLUMNS` 当**键名全集**
 // 的参照，把「真实对象到底覆盖了多少键」也钉住：真实输入覆盖得越少，判据 2 的「恰好」就越弱。
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -26,8 +26,8 @@ const LONG_TEXT = [
 /**
  * `buildFoldedFacts` 的**最大**真实输入：每个可选键的触发条件都满足。
  * 注意 `summary` 与 `summaryDropped` **结构性互斥**（`summaryDropped` 的定义就是
- * 「给了 summary 但共用预算装不下」⇒ `summary === ""`），所以单次调用拿不到全部 21 个键名；
- * 21 是**键名并集**（也是 `FOLD_RECORD_COLUMNS` 的大小），下面用三个真实变体把它验出来。
+ * 「给了 summary 但共用预算装不下」⇒ `summary === ""`），所以单次调用拿不到全部 20 个键名；
+ * 20 是**键名并集**（也是 `FOLD_RECORD_COLUMNS` 的参照），下面用两个真实变体把它验出来。
  *
  * @param {Record<string, unknown>} [override]
  */
@@ -48,31 +48,31 @@ function realFacts(override = {}) {
     source: "llm",
     strategy: "fold-llm",
     descriptionTruncated: true,
-    legacy: "未验证 250000 这个边界",
     ...override,
   });
 }
 
-test("261128-09 判据1: 输入是 buildFoldedFacts 真跑出的对象（单次 20 键，三个真实变体的并集 > FOLD_RECORD_COLUMNS 的 13 项）", () => {
+test("261128-09 判据1: 输入是 buildFoldedFacts 真跑出的对象（单次 19 键，两个真实变体的并集 > FOLD_RECORD_COLUMNS 的 12 项）", () => {
   const semantic = /** @type {Record<string, unknown>} */ (realFacts());
   // summary 太大 ⇒ summaryCandidate 非空但装不下 ⇒ `summaryDropped` 出现、`summary` 缺席。
   const dropped = /** @type {Record<string, unknown>} */ (
     realFacts({ summary: "挤".repeat(4000) })
   );
-  // 语义折但不给模型 title ⇒ 退回正文首行，`titleFallback: true` 出现。
+  // 语义折但不给模型 title ⇒ **没有 `title` 键**（issue #1174：首行派生已整个删除；`titleFallback` 也删了）。
   const fallback = /** @type {Record<string, unknown>} */ (realFacts({ title: undefined }));
 
-  assert.ok(semantic && dropped && fallback, "三个变体都必须真的产出对象");
-  assert.equal(semantic.titleFallback, undefined, "给了模型 title ⇒ 不该有 titleFallback");
+  assert.ok(semantic && dropped && fallback, "两个变体都必须真的产出对象");
+  assert.equal("titleFallback" in semantic, false, "titleFallback 键已退役（不再有首行兜底标记）");
   assert.equal(dropped.summaryDropped, true);
   assert.equal("summary" in dropped, false, "summaryDropped 与 summary 结构性互斥");
-  assert.equal(fallback.titleFallback, true, "语义折没拿到模型 title ⇒ 首行兜底要可检测");
+  assert.equal("title" in fallback, false, "语义折没拿到模型 title ⇒ 没有 title 键（不许首行派生）");
+  assert.equal("titleFallback" in fallback, false, "titleFallback 键已退役");
 
-  assert.equal(Object.keys(semantic).length, 20, "单次调用的最大键数（互斥掉一个）");
+  assert.equal(Object.keys(semantic).length, 19, "单次调用的最大键数（互斥掉一个）");
   const union = new Set([...Object.keys(semantic), ...Object.keys(dropped), ...Object.keys(fallback)]);
-  // FOLD_RECORD_COLUMNS 现在是九列持久化形状（13 项，含 issue #1159 的 legacy），不再是 buildFoldedFacts 的键并集。
+  // FOLD_RECORD_COLUMNS 现在是九列持久化形状（12 项），不再是 buildFoldedFacts 的键并集。
   // buildFoldedFacts 是引擎边界的旧形状；新列集合是存储形状。
-  assert.equal(FOLD_RECORD_COLUMNS.size, 13, "九列 + 幂等键 + 区间两列 + legacy = 13 项");
+  assert.equal(FOLD_RECORD_COLUMNS.size, 12, "九列 + 幂等键 + 区间两列 = 12 项");
   // buildFoldedFacts 产出的键并集（旧形状）应多于新列集合
   assert.ok(union.size > FOLD_RECORD_COLUMNS.size, "旧形状键并集应多于九列存储形状");
   // 验证 toFoldRecord 产出是 FOLD_RECORD_COLUMNS 的子集
@@ -93,7 +93,7 @@ test("261128-09 判据2: toFoldRecord 的结果键集合恰好是九列里拿得
   });
   assert.deepEqual(
     Object.keys(record).sort(),
-    ["createdAt", "cutMsgSeq", "cutRound", "description", "foldId", "legacy", "runId", "seq", "title", "tokensAfter", "tokensBefore"],
+    ["createdAt", "cutMsgSeq", "cutRound", "description", "foldId", "runId", "seq", "title", "tokensAfter", "tokensBefore"],
   );
   assert.equal(record.foldId, "fold-261128");
   assert.equal(record.seq, 3);
@@ -113,19 +113,25 @@ test("261128-09 判据2b: fingerprint 单独在场也能当 fold_id（ADR：fing
   assert.equal(toFoldRecord(facts).foldId, "fp-261128");
 });
 
-test("261128-09 判据3: titleFallback === true ⇒ 结果里没有 title 键（不是 title: \"\"）", () => {
+test("261128-09 判据3: 模型没给 title ⇒ 既有对象没有 title 键，九列也不带 title", () => {
   const facts = /** @type {Record<string, unknown>} */ (realFacts({ title: undefined }));
-  assert.equal(facts.titleFallback, true, "前提：真实对象确实带了首行兜底标记");
+  assert.equal("title" in facts, false, "前提：真实对象确实没有 title 键（不再首行派生）");
   const record = toFoldRecord(facts, { cutRound: 5, cutMsgSeq: 9 });
-  assert.equal("title" in record, false, "派生标题不许冒充模型标题存进 title 列（NULL 才是「模型没给」）");
+  assert.equal("title" in record, false, "没给就是 NULL（不带 title 列），不是空串");
   assert.notEqual(record.title, "");
 });
 
-test("261128-09 判据3b: 非语义折（mechanical / host）的 title 也不进结果", () => {
+test("261128-09 判据3b: 非语义折（mechanical / host）没给 title ⇒ 同样没有 title 键 / 列", () => {
+  for (const origin of ["mechanical", "host"]) {
+    const facts = /** @type {Record<string, unknown>} */ (realFacts({ origin, title: undefined }));
+    assert.equal(facts.origin, origin, "前提：真实对象带上了该 origin");
+    assert.equal("title" in facts, false, `${origin} 折不派生 title（首行派生已删）`);
+    assert.equal("title" in toFoldRecord(facts), false, `${origin} 折也没带 title 列`);
+  }
+  // 反向：模型真的给了 title ⇒ 九列就带（issue #1174 起 `toFoldRecord` 不再看 origin）。
   for (const origin of ["mechanical", "host"]) {
     const facts = /** @type {Record<string, unknown>} */ (realFacts({ origin }));
-    assert.equal(facts.origin, origin, "前提：真实对象带上了该 origin");
-    assert.equal("title" in toFoldRecord(facts), false, `${origin} 折的 title 是首行派生物`);
+    assert.equal(toFoldRecord(facts).title, "模型给的短标题", `${origin} 折的模型 title 要落账`);
   }
 });
 
@@ -185,7 +191,7 @@ test("261128-09 判据6b: fromFoldRecords 的键集合恰好 = 契约面里能�
   );
   assert.deepEqual(
     Object.keys(back).sort(),
-    ["bytes", "foldId", "from", "legacy", "rounds", "seq", "source", "strategy", "text", "title", "to"],
+    ["bytes", "foldId", "from", "rounds", "seq", "source", "strategy", "text", "title", "to"],
   );
   assert.equal(back.bytes, Buffer.byteLength(/** @type {string} */ (back.text), "utf8"));
   // ① 来源/策略不给 ⇒ 缺席，不猜（写死就是给统计折贴 LLM 标签）。
@@ -207,24 +213,23 @@ test("261128-09 判据6b: fromFoldRecords 的键集合恰好 = 契约面里能�
   assert.equal("to" in noPrev, false, "本折切点也只能由调用方给");
 });
 
-test("261128-09 判据7: 15 个退役键一个都不在 toFoldRecord 的结果里（表驱动）", () => {
+test("261128-09 判据7: 14 个退役键一个都不在 toFoldRecord 的结果里（表驱动）", () => {
   const retired = [
     "bytes", "truncated", "bytesBefore", "degradeReason", "origin", "source", "strategy",
-    "toolCalls", "increment", "from", "to", "rounds", "titleFallback", "summaryDropped",
+    "toolCalls", "increment", "from", "to", "rounds", "summaryDropped",
     "descriptionTruncated",
   ];
-  assert.equal(retired.length, 15);
-  // 需要**三份**真实对象：`titleFallback` 要「没给模型 title」，`summaryDropped` 要「给了 summary
-  // 但装不下」——两者与「给了模型 title 且 summary 装得下」结构性互斥，单份凑不齐 15 个。
+  assert.equal(retired.length, 14);
+  // 需要**两份**真实对象：`summaryDropped` 要「给了 summary 但装不下」——与「给了 summary 且装得下」
+  // 结构性互斥，单份凑不齐 14 个。
   const variants = {
     "语义折且模型给了标题": /** @type {Record<string, unknown>} */ (realFacts()),
-    "语义折但退回首行标题": /** @type {Record<string, unknown>} */ (realFacts({ title: undefined })),
     "语义折但 description 装不下": /** @type {Record<string, unknown>} */ (
       realFacts({ summary: "挤".repeat(4000) })
     ),
   };
   for (const [name, facts] of Object.entries(variants)) {
-    // 前提：15 个退役键在**变体并集**里确实在场——否则「结果里没有」只是因为输入里没有，判据是空的。
+    // 前提：两个退役键在**变体并集**里确实在场——否则「结果里没有」只是因为输入里没有，判据是空的。
     const record = toFoldRecord(facts, { cutRound: 5, cutMsgSeq: 9, tokensBefore: 1, tokensAfter: 2 });
     for (const key of retired) {
       assert.equal(key in record, false, `${name}：${key} 已退役为列，不许漏进九列结果`);
@@ -237,7 +242,7 @@ test("261128-09 判据7: 15 个退役键一个都不在 toFoldRecord 的结果�
   assert.deepEqual(
     [...covered].sort(),
     [...retired].sort(),
-    "三个真实变体的并集必须覆盖全部 15 个退役键（含 truncated / bytesBefore / toolCalls…）",
+    "两个真实变体的并集必须覆盖全部 14 个退役键（含 truncated / bytesBefore / toolCalls…）",
   );
 });
 
@@ -246,7 +251,7 @@ test("261128-09 判据8: 拿不到的列一律缺席 —— 不用 0 / -1 / \"\"
     buildFoldedFacts({ text: "只有一行正文", summary: "本折正文", origin: "semantic" })
   );
   assert.ok(minimal);
-  assert.equal(minimal.titleFallback, true);
+  assert.equal("title" in minimal, false, "模型没给 title ⇒ 没有 title 键（issue #1174）");
   assert.equal("bytes" in minimal, true, "前提：输入里确实有 bytes 这把序列化尺子");
   // 真实最小对象不带 foldId / fingerprint（引擎的 foldId 由调用方给），这里补一个 fingerprint 才过幂等键闸门。
   const withFp = /** @type {Record<string, unknown>} */ ({ ...minimal, fingerprint: "fp-min" });

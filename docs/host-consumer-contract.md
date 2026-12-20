@@ -16,28 +16,47 @@ steps are in
 [host-upgrade-guide-0.16.0.md](host-upgrade-guide-0.16.0.md).
 
 Assembly-derived options: the port's `session.id` and `session.initialMessages` reach the option tree as the config leaves `config.run.runId` and `config.input.messages` — never as the retired flat names `runId` / `initialMessages`, which the name gate now rejects on the **merged** representation as well, so the engine cannot emit a spelling a host would be refused for writing (#544). Values and the read side are unchanged; derived leaves only fill holes, so a leaf the host set in `policy.config` still wins, and a call-level `config` still overrides that tree wholesale.
-## History block shape after compaction (issue #1027, refactor-261201-07)
+## History block shape after compaction (issue #1027, refactor-261201-07; restored by issue #1174)
 
-Behavior change for hosts. After a fold, the engine injects a **history row table**
-into the model context (the block is identified by the literal prefix
-`【历史层·v1】`). One fold = one line (`#seq  HH:MM  第 a–b 轮  title` + optional
-`遗留：…`); when there are many folds, the oldest are grouped into one line
-(`第 1–30 轮 · 共 10 折`). The block **no longer** contains: tool inventory, TTL
-handle hints, recovery hints, `description` body, the three-tier budget ladder
-(60/30/10), collapse lines, or the `no_description_fit` degrade ladder. Recovery
-hints live in the **current context** only, never inside this block.
+Behavior change for hosts. After a fold, the engine injects the **four-tier gradient
+history block** from `docs/design/2026-11-27-context-and-fold-shape.md` §3.1–3.5 into the
+model context (the block is identified by the literal prefix `【历史层·v1】`):
 
-Hosts **without** window metadata previously received the strategy's raw
-mechanical block (the engine did not take over). From this change onward they
-receive the same row table as hosts with metadata — when the window is absent,
-the absolute-max fallback applies, but the **shape** is the row table. The
-multi-set diff helpers (`stripHistorySummaryBlocks`,
-`removeStrategySummaryBlocks`, `addedTextBlockCounts`, `multisetOfTextBlocks`)
-are retired; strategy-side text is no longer scraped out of the message stream.
-`HISTORY_BLOCK_PREFIX` itself is **kept** (resume injection identifies the block
-by this prefix). The mechanical summary text and the LLM's verbatim summary
-remain in the journal: `record.foldedSummary.text` now holds the row table, and
-`record.foldedSummary.summary` holds the summarizer's original output.
+- **Detailed log** (60% of the history budget): `第 a–b 轮 · <title>：<description>`;
+  newest folds first, one fold per line, each line atomic (fits whole or degrades — never
+  truncated); a fold without a title renders `第 a–b 轮：<description>`.
+- **Distant memory** (30%): title-only lines `第 a–b 轮 · <title>` for older folds.
+- **Grouped lines** (the remainder): `第 a–b 轮 · 共 n 折`, with `（不连续）` appended when
+  the fold ranges inside a group leave a gap.
+- **Board** (`runs.board`) first, when the caller passes `board`: the `board` parameter of
+  `renderHistoryLayers` is only for hosts that do not use the run-state block. The engine wiring
+  passes `board: undefined`, so the board reaches the model context exactly once — via the
+  run-state block (`renderRunState` in `src/run-state.js`, marker
+  `[白板 runs.board｜本 run 现状・整块]`), which is replaced whole every round. The recovery hints
+  stay in the **current context** only and never enter this block.
+
+The **per-item caps of §3.2** are an **upstream premise** enforced on the summarizer side:
+`description` is clamped by the summarizer at 500 tokens, and `title` is limited to ≤ 60
+characters by the summarizer prompt (and clamped to 60 characters by its parser) — there is no
+separate 20-token check. The renderer only budgets each tier as a whole and never validates,
+clamps or truncates an individual line on a token basis (it degrades tier by tier per §3.5
+instead), so a single oversized line is a summarizer defect, not something the renderer repairs.
+
+When not even one grouped line fits, the block degrades on the §3.5 ladder: first one
+collapse line `第 a–b 轮 · 共 n 折（预算不足，未展开）`, and finally `CANNOT_FIT_NOTE`
+(`（历史层：预算装不下任何记录）`). A fold is never silently dropped: every fold appears
+exactly once. **Removed (issue #1174):** the `legacy` key on `foldedFacts` (issue #1159)
+and the row table's `遗留：…` line.
+
+Hosts **without** window metadata also receive the block (with the window absent the
+absolute-max fallback applies, but the **shape** is the same gradient; the old window gate
+is gone). The multi-set diff helpers (`stripHistorySummaryBlocks`,
+`removeStrategySummaryBlocks`, `addedTextBlockCounts`, `multisetOfTextBlocks`) are retired;
+strategy-side text is no longer scraped out of the message stream. `HISTORY_BLOCK_PREFIX`
+itself is **kept** (resume injection identifies the block by this prefix). The mechanical
+summary text and the LLM's verbatim summary remain in the journal: `record.foldedSummary.text`
+holds the rendered block, and `record.foldedSummary.summary` holds the summarizer's original
+output.
 
 
 ## `runToolLoop` options
@@ -7414,7 +7433,7 @@ records must remain unchanged.
 | `textPreview` | display | Bounded assistant text preview. Safe to render; the projection uses it only as a fallback when `response` is absent (legacy records). |
 | `summary` | display | Per-round `{ action, note }` summary (or `"missing"`). Safe to render, typically as a one-line round caption. It is **not** the fold summary. |
 | `folded` / `foldedRoundRange` | display | Marks a round whose earlier context was folded, and the folded round range. Safe to render as a "this span is collapsed" banner. |
-| `foldedFacts` | display / forensics (bounded) | The mechanical stand-in for the **folded early history**: the return value of `buildFoldedFacts()` in `src/compact/fold-summary-journal.js`, `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq, legacy? }`, clamped to `FOLDED_FACTS_MAX_BYTES`. **`legacy` (issue #1159):** the first non-empty line of the `## 遗留` section the summarizer wrote (≤200 chars) — it is what the `遗留：…` line in the `【历史层·v1】` row table renders; absent when the model wrote none or wrote `本折无具体事务`. `foldId` / `seq` are the fold identity (issue #567: stable identity of this fold's input, plus the run-scoped ordinal) — absent on rows written before it. Purely additive: `summary` stays *this round's own* summary and is never overwritten by it, and `source` says whether the text came from the strategy or from the summarizer. **`bytes` is a body size, not a saving (issue #657):** it counts the bytes of the stand-in body itself, never how much context the fold released; since #657 the `fold-llm` success path no longer counts the original task text in it, so a host that read this figure as "how much context this fold freed" is reading a quantity whose meaning changed across versions. **`partialRound` (issue #261201-07, split-round):** the round that was folded **only in part** — split-round folded its head into the summary while its tail is still live in `messages`. It is reported as its own separate key: it is **not** counted in `rounds`, does **not** widen `from`/`to`, and does **not** advance the `foldedThrough` watermark. Absent when no round was partially folded. On resume, `planFoldedHistoryTrim` may use it as the stand-in to drop bodies below the watermark, and reports `strategy` in `summarySource` (the model may never have seen this text) — issue #470. |
+| `foldedFacts` | display / forensics (bounded) | The mechanical stand-in for the **folded early history**: the return value of `buildFoldedFacts()` in `src/compact/fold-summary-journal.js`, `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq }`, clamped to `FOLDED_FACTS_MAX_BYTES`. `foldId` / `seq` are the fold identity (issue #567: stable identity of this fold's input, plus the run-scoped ordinal) — absent on rows written before it. Purely additive: `summary` stays *this round's own* summary and is never overwritten by it, and `source` says whether the text came from the strategy or from the summarizer. **`bytes` is a body size, not a saving (issue #657):** it counts the bytes of the stand-in body itself, never how much context the fold released; since #657 the `fold-llm` success path no longer counts the original task text in it, so a host that read this figure as "how much context this fold freed" is reading a quantity whose meaning changed across versions. **`partialRound` (issue #261201-07, split-round):** the round that was folded **only in part** — split-round folded its head into the summary while its tail is still live in `messages`. It is reported as its own separate key: it is **not** counted in `rounds`, does **not** widen `from`/`to`, and does **not** advance the `foldedThrough` watermark. Absent when no round was partially folded. On resume, `planFoldedHistoryTrim` may use it as the stand-in to drop bodies below the watermark, and reports `strategy` in `summarySource` (the model may never have seen this text) — issue #470. |
 | `foldedPayload` | display (bounded) | The raw messages removed by folding **in this round only**: the engine de-duplicates against what the session already archived and clamps the archive to a byte budget (default 262144 bytes, `context.maxFoldedPayloadBytes` > env `ERIX_FOLD_ARCHIVE_MAX_BYTES` > default, `0` = pointers only) — issue #460. It is still an archive, not display text: do **not** dump it into the chat view. The projection reports only `meta.foldedPayloadMessages` (a count). |
 > **Resume trims folded history (issue #462).** On resume the engine derives the fold watermark from round records (`foldedRoundRange.to`) and drops the rounds at or below it from the rebuilt context, then re-injects the fold summary the model was already shown (`record.foldedSummary`, planned by `planFoldedHistoryTrim` / `injectFoldSummaryIntoHead` in `src/compact/resume-fold-trim.js`). Hosts therefore see fewer round bodies replayed after a resume — the ledger is never rewritten, all dropped bodies keep their own rows. When **neither** key yields a fact that covers the watermark (transcripts written before these versions, or a fold whose text never reached either key), the resume context stays exactly as before and every body remains visible. Note the two keys carry **different interval shapes** — `foldedSummary` nests `foldedRoundRange.{from,to}` while `foldedFacts` is flat `{from,to}` — and the planner adapts to both (`pickCoveringFoldAlternative`). Since issue #470 a fold made by the built-in fallback strategy *does* carry a `foldedFacts` stand-in, so it is no longer byte-for-byte identical to pre-#462 behaviour: its bodies below the watermark are trimmed too.
 

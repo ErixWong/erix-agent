@@ -15,14 +15,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-// ========== 判据 1：FOLD_RECORD_COLUMNS 恰好十三项（九列 + 幂等键 + 区间两列 + legacy） ==========
+// ========== 判据 1：FOLD_RECORD_COLUMNS 恰好十二项（九列 + 幂等键 + 区间两列） ==========
 
-test("判据1: FOLD_RECORD_COLUMNS 恰好是九列+幂等键+区间两列的十三项", () => {
+test("判据1: FOLD_RECORD_COLUMNS 恰好是九列+幂等键+区间两列的十二项", () => {
   const expected = [
     "runId", "seq", "foldId", "cutRound", "cutMsgSeq", "fromRound", "rounds",
-    "title", "description", "tokensBefore", "tokensAfter", "createdAt", "legacy",
+    "title", "description", "tokensBefore", "tokensAfter", "createdAt",
   ];
-  assert.equal(FOLD_RECORD_COLUMNS.size, 13);
+  assert.equal(FOLD_RECORD_COLUMNS.size, 12);
   for (const col of expected) {
     assert.ok(FOLD_RECORD_COLUMNS.has(col), `缺少列: ${col}`);
   }
@@ -37,7 +37,7 @@ test("判据2: appendFold 九列行后 loadFolds 读回没有 text/increment/byt
   const store = createMemoryTranscriptStore();
   const runId = "run-9col-2";
   const nineCol = toFoldRecord(
-    { foldId: "f1", summary: "desc one", origin: "semantic", title: "T1", titleFallback: false },
+    { foldId: "f1", summary: "desc one", origin: "semantic", title: "T1" },
     { cutRound: 5, tokensBefore: 1000, tokensAfter: 500, runId },
   );
   await store.appendFold(runId, nineCol);
