@@ -47,7 +47,7 @@ function boardMaxTokensFor(boardMaxTokens) {
  * 白板注入进上下文的**独立**字符上限（与会话状态块的 `MAX_RENDERED_CHARS` 分开算）。
  *
  * issue #1195（PR #1197 复审 B4）：它只是「拿不到窗口时」的兼容底线——大窗口下白板上限被窗口
- * 派得比 1500 token 大（1M 窗口 `boardMaxTokens = 3145`，上界 4000），而 6000 ASCII 字符只有约
+ * 派得比 1500 token 大（1M 窗口 `boardMaxTokens = 4000`，上界夹住），而 6000 ASCII 字符只有约
  * 1972 token ⇒ 已过三道闸的合规白板会在每轮注入时被静默截尾。所以字符上限跟 token 上限同源
  * 派生：`max(6000, 白板上限 × 4)`（4 = 每 token 最多 ~3 字符的宽裕上界）。
  * 无窗口调用时（白板上限退 1500）逐字还是 6000。

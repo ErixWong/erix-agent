@@ -2,9 +2,9 @@
 // issue #1195（PR #1197 复审返修）：B1–B4 + N5 / N6 / N7 的行为面。
 //
 // 每条都是「修之前会红、修之后绿」的真行为格（不是源码字面断言）：
-//   B1 拆轮路径的实例级 promptGuide 跟着窗口派生（128k ⇒ `不超过 393 token`，不是静态的 1500）；
+//   B1 拆轮路径的实例级 promptGuide 跟着窗口派生（128k ⇒ `不超过 524 token`，不是静态的 1500）；
 //   B2 没有内容小节的摘要（当前默认形状）超预算 ⇒ 整体截断（保前缀），不塌成 `[已修剪]`；
-//   B3 分块滚动路径的硬上界跟摘要预算联动（512k 摘要 2272 ⇒ 单块输出 > 1500 的上限仍可达）；
+//   B3 分块滚动路径的硬上界跟摘要预算联动（512k 摘要 2797 ⇒ 单块输出 > 1500 的上限仍可达）；
 //   B4 `renderRunStateBoard` / `renderRunState` 的字符上限跟窗口派生的白板上限同源（大窗口不静默截尾）；
 //   N5 跨窗口 resume 的缩窗拒收：内存与落盘一致地清空旧板 + 一条 `board_rejected`（detail `over-limit`）；
 //   N6 无小节 + preamble 非空时 body 仍退到 `描述：`；
@@ -26,23 +26,23 @@ import { createFoldLlmStrategy, parseSummarizerMeta } from "../../src/compact/fo
 
 // ───────────────────────── B4：render 字符上限同源 ─────────────────────────
 
-/** 9000 ASCII 字符 ≈ 2958 token：落在 1M 窗口派生的白板上限 3145 之下，但远超老的 6000 字符上限。 */
+/** 9000 ASCII 字符 ≈ 2958 token：落在 1M 窗口派生的白板上限 4000 之下，但远超老的 6000 字符上限。 */
 const WIDE_BOARD = `## 约束\n${"x".repeat(9000)}\n尾巴MARK`;
 
 test("B4 renderRunStateBoard 的字符上限跟窗口派生的白板上限同源（大窗口不静默截尾）", () => {
   const state = { deterministic: { board: WIDE_BOARD } };
-  assert.ok(estimateTokens(WIDE_BOARD) <= 3145, "前置：这块板在 1M 窗口的 3145 token 上限之内");
+  assert.ok(estimateTokens(WIDE_BOARD) <= 4000, "前置：这块板在 1M 窗口的 4000 token 上限之内");
 
   // 不给窗口（老调用方）⇒ 逐字还是 6000 字符上限：尾巴被截掉，旧形状不变。
   const legacy = renderRunStateBoard(state);
   assert.ok(!legacy.includes("尾巴MARK"), "无窗口调用时必须逐字保持旧的 6000 字符上限");
 
-  // 1M 窗口（boardMaxTokens = 3145 ⇒ 字符上限 12580）⇒ 整块过关，尾巴必须在。
-  const wide = renderRunStateBoard(state, { boardMaxTokens: 3145 });
+  // 1M 窗口（boardMaxTokens = 4000 ⇒ 字符上限 16000）⇒ 整块过关，尾巴必须在。
+  const wide = renderRunStateBoard(state, { boardMaxTokens: 4000 });
   assert.ok(wide.includes("尾巴MARK"), `大窗口下合规模板不许被字符上限截尾：${wide.slice(-40)}`);
 
   // renderRunState 透传 options（引擎真正走的那个入口）。
-  const rendered = renderRunState(state, { boardMaxTokens: 3145 });
+  const rendered = renderRunState(state, { boardMaxTokens: 4000 });
   assert.ok(rendered.includes("尾巴MARK"), "renderRunState 必须把 options 透到白板块");
 });
 
@@ -108,11 +108,11 @@ test("N7 renderHistoryLayers 拿不到窗口时退回 1500（不是 32000）", (
 
 // ───────────────────────── B3：分块滚动的硬上界联动 ─────────────────────────
 
-test("B3 分块滚动路径的硬上界跟摘要预算联动（512k ⇒ 2272，不再被 1500 封顶）", async () => {
-  // 512k 窗口的默认摘要输出上限 = max(1400, 1572 + 700) = 2272。
-  const summaryBudget = 2272;
+test("B3 分块滚动路径的硬上界跟摘要预算联动（512k ⇒ 2797，不再被 1500 封顶）", async () => {
+  // 512k 窗口的默认摘要输出上限 = max(1400, 2097 + 700) = 2797。
+  const summaryBudget = 2797;
   // 分块滚动：`chunkCompressionRatio: 4` 让单块输出预算 = 块 token / 4（足以越过旧的 1500 硬上界）；
-  // `maxSummarizerInputBytes: 45_000` 把块压到 ~15k token ⇒ 单块 /4 > 2272（夹到 2272）且仍要分块。
+  // `maxSummarizerInputBytes: 45_000` 把块压到 ~15k token ⇒ 单块 /4 > 2797（夹到 2797）且仍要分块。
   const bigLine = "y".repeat(6000);
   const conversation = [{ role: "user", content: `初始任务${bigLine}` }];
   for (let round = 0; round < 6; round += 1) {
@@ -136,13 +136,13 @@ test("B3 分块滚动路径的硬上界跟摘要预算联动（512k ⇒ 2272，�
   assert.ok(observed.every((value) => value <= summaryBudget),
     `单块输出预算不得超过摘要预算本身：${JSON.stringify(observed)}`);
   assert.equal(Math.max(...observed) > 1500, true,
-    `硬上界必须跟预算联动（512k ⇒ 2272），不许被 1500 封顶：实测 ${JSON.stringify(observed)}`);
+    `硬上界必须跟预算联动（512k ⇒ 2797），不许被 1500 封顶：实测 ${JSON.stringify(observed)}`);
 });
 
 // ───────────────────────── N5：跨窗口 resume 的缩窗拒收 ─────────────────────────
 
-/** 约 1000 token 的板（超 256k 派生的 786、在 512k 派生的 1572 之内）。 */
-const WIDE_RESUMED_BOARD = "## 约束\n" + "约束".repeat(240);
+/** 约 1213 token 的板（超 256k 派生的 1048、在 512k 派生的 2097 之内）。 */
+const WIDE_RESUMED_BOARD = "## 约束\n" + "约束".repeat(350);
 
 /** @param {string} text */
 function fakeProvider(text) {
@@ -166,7 +166,7 @@ test("N5 跨窗口 resume 的白板超当前窗口预算 ⇒ 内存与落盘一�
     ...saved,
     deterministic: { ...saved.deterministic, board: WIDE_RESUMED_BOARD },
   });
-  assert.ok(estimateTokens(WIDE_RESUMED_BOARD) > 786, "前置：这块板超 256k 窗口的 786 上限");
+  assert.ok(estimateTokens(WIDE_RESUMED_BOARD) > 1048, "前置：这块板超 256k 窗口的 1048 上限");
 
   /** @type {any[]} */
   const events = [];
@@ -179,7 +179,7 @@ test("N5 跨窗口 resume 的白板超当前窗口预算 ⇒ 内存与落盘一�
     config: {
       input: { wrapup: false },
       run: { resume: true, runId },
-      // 窄窗口：256k ⇒ boardMaxTokens = 786 < 这块板的 1000 token。
+      // 窄窗口：256k ⇒ boardMaxTokens = 1048 < 这块板的 ~1213 token。
       metadata: { modelMetadata: { contextWindowTokens: 262144, maxOutputTokens: 4096 } },
     },
   });
@@ -253,7 +253,7 @@ async function seedRounds(store, runId) {
   }
 }
 
-test("B1 拆轮路径的实例级 promptGuide 跟窗口派生（128k ⇒ 不超过 393 token）", async () => {
+test("B1 拆轮路径的实例级 promptGuide 跟窗口派生（128k ⇒ 不超过 524 token）", async () => {
   const store = createMemoryTranscriptStore();
   const runId = "split-guide-window-1195";
   await seedRounds(store, runId);
@@ -310,8 +310,8 @@ test("B1 拆轮路径的实例级 promptGuide 跟窗口派生（128k ⇒ 不超�
   const splitCalls = summarizerCalls.filter((call) => call.split);
   assert.ok(splitCalls.length >= 1,
     `前置：必须走到拆轮那一发；实测摘要器调用 ${summarizerCalls.length} 发`);
-  assert.match(splitCalls[0].text, /不超过 393 token/u,
-    "拆轮路径吃的是实例级 guide，必须带窗口派生的白板上限（128k ⇒ 393）");
+  assert.match(splitCalls[0].text, /不超过 524 token/u,
+    "拆轮路径吃的是实例级 guide，必须带窗口派生的白板上限（128k ⇒ 524）");
   assert.ok(!splitCalls[0].text.includes("不超过 1500 token"),
     "拆轮路径不许再吃静态 guide 里的 1500（B1 的病）");
 });
