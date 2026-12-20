@@ -344,7 +344,7 @@ msg_seq=3  tool       [tool_result(tu_3)]
 
 | 代码里的字段 | 被什么取代 |
 |---|---|
-| `toolCalls: [{name, argsSummary}]`（每折的工具足迹） | `description` 的 `## 行动`——模型写的比机械足迹有用 |
+| `toolCalls: [{name, argsSummary}]`（每折的工具足迹） | `description`（§1.6 / §3.6 的摘要形状：改动要点写进描述，issue #1195 起 `## 行动` 一节已裁）——模型写的比机械足迹有用 |
 | `bytes` / `bytesBefore` / `truncated` | `tokens_before` / `tokens_after`——序列化尺子 vs 预算尺子，只留后者 |
 | `degradeReason` | 不降级：解析不出就是折叠失败 |
 | `fingerprint` | 折叠身份改用主键 `(run_id, seq)` |

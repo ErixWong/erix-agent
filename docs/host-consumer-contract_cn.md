@@ -5521,7 +5521,7 @@ T1 承诺的双写期到一个 minor 为止，本刀就是结束它的那一刀�
 | `compaction_deferred` | `fact` | 不可删 | 压缩被拖延了 —— 没有任何 durable 处记下这次拖延。 |
 | `max_tokens_tool_use_dropped` | `fact` | 不可删 | 一轮被 `max_tokens` 截断且带 `tool_use` 的响应连整轮一起被丢弃——账本里没有那一轮的消息行，所以「丢了哪几个调用、它们的 `toolCallKey`、当时的 `maxTokens`」只有这条事件记得。 |
 | `compaction_strategy_fallback` | `fact` | 不可删 | **名字保留、发射点已删（issue 261201-07）。** 它是已发布的契约名，所以仍留在分级表里；但曾经发它的机械预算兜底已删除，run 不再发它。折完仍装不下改由拆轮（`splitRoundForBudget`）处理；拆轮也装不下就让它自己失败（`context_window_exceeded`）。 |
-| `board_rejected` | `fact` | 不可删 | 新白板被拒收（超窗口派生的白板上限 `clamp(floor(窗口 × 0.3%), 300, 4000)` token，没有窗口配置时退回 `1500`（issue #1195） / 空板覆盖非空板）、白板保持旧值 —— 「这一折的白板被丢了、不是静默截断」的唯一记录。 |
+| `board_rejected` | `fact` | 不可删 | 新白板被拒收（超窗口派生的白板上限 `clamp(floor(窗口 × 0.3%), 300, 4000)` token，没有窗口配置时退回 `1500`（issue #1195） / 空板覆盖非空板）、白板保持旧值 —— 「这一折的白板被丢了、不是静默截断」的唯一记录。一个特例：续跑时上下文窗口比上次小（同一个 run 中途不再改窗口），这条拒收带 `round: 0`，且语义是**清空**旧板而不是保持（盘上那块板已不合当前窗口的预算；落盘的 run state 里 `board` 键缺席，`board_rejected` 记录就是原因）。 |
 | `final_guard` | `fact` | 不可删 | 本 run 的核验结论（见核验那节；`guard_error` / `unverified_error` 的 run 恰恰是宿主会重审的那批）。 |
 | `final_guard_extend` | `fact` | 不可删 | 扩轮请求与它的结果。 |
 | `forced_final` | `fact` | 不可删 | 收尾阶段强迫交卷，它是终止故事的一部分。 |

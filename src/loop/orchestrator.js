@@ -221,7 +221,7 @@ import {
 import { renderInputFromFoldRecords } from "../compact/render-input.js";
 import { CANNOT_FIT_NOTE, renderHistoryLayers } from "../compact/history-render.js";
 // issue #1195：白板预算（0.3%）与摘要输出上限（`max(1400, 白板上限 + 700)`）的窗口派生单点。
-import { boardBudgetTokensForWindow, summaryMaxTokensForWindow } from "../board-budget.js";
+import { boardBudgetTokensForWindow, normalizeBoardBudget, summaryMaxTokensForWindow } from "../board-budget.js";
 import { createRunSnapshotExecutor } from "./run-snapshot-executor.js";
 import { callRoundJudge as callRoundJudgeImpl } from "./judge-runner.js";
 import { makeStateView } from "./state-view.js";
@@ -2924,13 +2924,26 @@ export async function runToolLoop(options) {
   // 但必须响亮** —— 内存与落盘一致地清空旧板，并记一条 `board_rejected`（`detail: "over-limit"`）
   // 说明它在缩窗后被挡掉；窗口够宽时逐字不动（没 resume / 无板的 run 根本进不了这个分支）。
   // 放在 `emitEvent` 之后是刻意的（同上）；也早于首次 `refreshRunState()`（否则那一发会用旧板落盘）。
-  if (boardMaxTokens !== undefined && runLoopState.board !== ""
-    && estimateTokens(runLoopState.board) > boardMaxTokens) {
+  // PR #1197 二轮 nit 1：守卫**不再按 `boardMaxTokens !== undefined` 跳过无窗口情况**——下游
+  // `createDeterministicRunState` 拿不到窗口时用兜底 1500 卡，这里跳过就会变成「盘上 1500 没写、
+  // 内存里还留着 4000 token 的旧板」的分裂。两边读同一个 `normalizeBoardBudget`。
+  // PR #1197 二轮 nit 2：`restoreResume` 克隆出的 `currentRunState` 快照也要同步（删掉旧 `board`、
+  // 补上这条 `boardEvents`）——首轮还没走到 `refreshRunState()` 就进 `fail()` 的话，那一发会把
+  // 带旧板、缺 `board_rejected` 的快照重存落盘。
+  if (runLoopState.board !== ""
+    && estimateTokens(runLoopState.board) > normalizeBoardBudget(boardMaxTokens)) {
     runLoopState.board = "";
     // 事件对象先建成常量再 push：`boardEvents.push({ type: ... })` 这种写法会被
     // `test/event-tier-coverage-743.test.js` 的 T11 当成未登记的发射原语（它按 `被调名({ type:` 扫）。
     const boardRejectedEvent = { type: "board_rejected", detail: "over-limit", round: 0 };
     runLoopState.boardEvents.push(boardRejectedEvent);
+    const snapshot = runLoopState.currentRunState?.deterministic;
+    if (snapshot !== undefined && typeof snapshot === "object") {
+      delete snapshot.board;
+      snapshot.boardEvents = Array.isArray(snapshot.boardEvents)
+        ? [...snapshot.boardEvents, boardRejectedEvent]
+        : [boardRejectedEvent];
+    }
     emitEvent({ type: "board_rejected", detail: "over-limit", round: 0 });
   }
 

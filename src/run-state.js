@@ -841,6 +841,15 @@ export function renderRunStateBoard(state, { boardMaxTokens } = {}) {
  */
 const RUN_STATE_BOARD_CHARS_PER_TOKEN = 4;
 
+/**
+ * 渲染完整 run-state 块（确定性头 + semantic + 白板，`END_MARKER` 封尾）。
+ *
+ * @param {any} state
+ * @param {{ boardMaxTokens?: number }} [options]
+ *   `boardMaxTokens`（issue #1195，PR #1197 复审 B4）：窗口派生的白板上限，透传给
+ *   {@link renderRunStateBoard} 定字符上限；不给 / 非法 ⇒ 退回旧常量 1500（字符上限 6000）。
+ * @returns {string}
+ */
 export function renderRunState(state, options = {}) {
   const deterministic = state?.deterministic ?? {};
   const budget = deterministic.budget ?? {};

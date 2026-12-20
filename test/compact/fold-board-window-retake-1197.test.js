@@ -315,3 +315,80 @@ test("B1 拆轮路径的实例级 promptGuide 跟窗口派生（128k ⇒ ≤393 
   assert.ok(!splitCalls[0].text.includes("≤1500 token"),
     "拆轮路径不许再吃静态 guide 里的 1500（B1 的病）");
 });
+
+// ───────────────────────── 二轮 nit 1/2：无窗口续跑 & fail() 快照 ─────────────────────────
+
+/** 约 2400 token 的板：落在兜底 1500 之上、窗口派生的 4000 上界之内（宽窗口合规、无窗口超限）。 */
+const HUGE_RESUMED_BOARD = `## 约束\n${"约束".repeat(700)}`;
+
+/**
+ * 首跑落盘一块 `(1500, 4000]` token 的板，再按给定 config 续跑。
+ * @param {string} runId
+ * @param {{ metadata?: any, provider?: any, onEvent?: (event: any) => void }} [extra]
+ */
+async function resumeWithHugeBoard(runId, { metadata, provider, onEvent } = {}) {
+  const store = createMemoryTranscriptStore();
+  await runDirect({
+    provider: fakeProvider("第一跑"),
+    executeTool: async () => "unused",
+    maxRounds: 1,
+    config: { input: { wrapup: false } },
+    store,
+    runId,
+  });
+  const saved = await store.loadRunState(runId);
+  await store.saveRunState(runId, {
+    ...saved,
+    deterministic: { ...saved.deterministic, board: HUGE_RESUMED_BOARD },
+  });
+  const resumed = await runDirect({
+    provider: provider ?? fakeProvider("续跑"),
+    executeTool: async () => "unused",
+    maxRounds: 1,
+    store,
+    ...(onEvent === undefined ? {} : { onEvent }),
+    config: {
+      input: { wrapup: false },
+      run: { resume: true, runId },
+      // 关键：**不传** contextWindowTokens ⇒ boardMaxTokens === undefined（兜底 1500）。
+      ...(metadata === undefined ? {} : { metadata }),
+    },
+  }).then((result) => ({ result, error: undefined }), (error) => ({ result: undefined, error }));
+  return { store, resumed };
+}
+
+test("二轮 nit1 无窗口（窄于落盘窗口）续跑同样过闸：超兜底 1500 的旧板被拒收", async () => {
+  assert.ok(estimateTokens(HUGE_RESUMED_BOARD) > 1500 && estimateTokens(HUGE_RESUMED_BOARD) <= 4000,
+    "前置：这块板在 1500 之上、4000 之下");
+  /** @type {any[]} */
+  const events = [];
+  const runId = "board-resume-nowindow-nit1";
+  const { store, resumed } = await resumeWithHugeBoard(runId, { onEvent: (e) => events.push(e) });
+  assert.equal(resumed.error, undefined, "这一跑应当正常结束（不是靠抛错兜住的）");
+  const rejected = events.filter((event) => event?.type === "board_rejected");
+  assert.ok(rejected.length >= 1, "无窗口续跑同样要发 board_rejected（不许跳过无窗口情况）");
+  assert.equal(rejected[0].detail, "over-limit");
+  const after = await store.loadRunState(runId);
+  assert.equal(after.deterministic.board, undefined, "拒收后落盘不许还留着这块板");
+});
+
+test("二轮 nit2 拒收后立刻 fail()：重存落盘的快照里 board 缺席且 boardEvents 带那条拒收", async () => {
+  const runId = "board-resume-fail-nit2";
+  const throwingProvider = {
+    protocol: "fake",
+    model: "fake-model",
+    async chat() { throw new Error("provider 炸了"); },
+    async chatStream() { throw new Error("provider 炸了"); },
+  };
+  const { store, resumed } = await resumeWithHugeBoard(runId, { provider: throwingProvider });
+  assert.notEqual(resumed.error, undefined, "前置：这一跑必须真的进 fail()");
+
+  const after = await store.loadRunState(runId);
+  assert.equal(after.deterministic.board, undefined,
+    "fail() 重存的快照里不许带旧 board（内存清了、快照没清是 nit2 的病）");
+  const rejected = (after.deterministic.boardEvents ?? [])
+    .filter((event) => event?.type === "board_rejected");
+  assert.ok(rejected.length >= 1, "fail() 重存的快照里必须已有那条 board_rejected");
+  assert.equal(rejected[rejected.length - 1].detail, "over-limit");
+  assert.equal(rejected[rejected.length - 1].round, 0, "缩窗续跑拒收的事件轮号是 0");
+});
