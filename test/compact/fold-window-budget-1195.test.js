@@ -101,16 +101,18 @@ test("判据4 decideBoard 按 boardMaxTokens 闸（不给 ⇒ 旧常量 1500）"
   assert.equal(decideBoard({ board: SMALL_BOARD, previousBoard: "", boardMaxTokens: 786 }).board, SMALL_BOARD);
 });
 
-test("判据5 提示词里的 `≤N token` 跟着 boardMaxTokens 走；静态导出仍是 1500 兜底", () => {
+test("判据5 提示词里的 `不超过 N token` 跟着 boardMaxTokens 走（128k/256k/512k）；静态导出仍是 1500 兜底", () => {
   const dynamic = createSummarizerPromptGuide(undefined, { boardMaxTokens: 786 });
-  assert.match(dynamic, /≤786 token/);
-  assert.ok(!dynamic.includes("≤1500 token"), "给了上限就不许再写 1500");
+  assert.match(dynamic, /不超过 786 token/);
+  assert.ok(!dynamic.includes("不超过 1500 token"), "给了上限就不许再写 1500");
   const wide = createSummarizerPromptGuide(undefined, { boardMaxTokens: 1572 });
-  assert.match(wide, /≤1572 token/);
+  assert.match(wide, /不超过 1572 token/);
+  // 128k 派生的 393（issue #1195 判据：三档窗口各断言一次）。
+  assert.match(createSummarizerPromptGuide(undefined, { boardMaxTokens: 393 }), /不超过 393 token/);
   // 没给 / 非法 ⇒ 退回旧常量 1500（与 decideBoard 的兜底同一个数）。
-  assert.match(createSummarizerPromptGuide(), /≤1500 token/);
-  assert.match(createSummarizerPromptGuide(undefined, { boardMaxTokens: 0 }), /≤1500 token/);
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /≤1500 token/);
+  assert.match(createSummarizerPromptGuide(), /不超过 1500 token/);
+  assert.match(createSummarizerPromptGuide(undefined, { boardMaxTokens: 0 }), /不超过 1500 token/);
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /不超过 1500 token/);
 });
 
 test("判据6 run-state 两道闸跟着 boardMaxTokens 走（不给 ⇒ 1500）", () => {
@@ -134,7 +136,7 @@ test("判据6 run-state 两道闸跟着 boardMaxTokens 走（不给 ⇒ 1500）"
 });
 
 // —— 判据 7：编排层接线（e2e，零真实 LLM）—————————————————————————————————
-const SUMMARY_ANCHOR = "整理成可继续工作的日志";
+const SUMMARY_ANCHOR = "整理成一份可继续工作的日志";
 
 /** 折叠摘要的回答：三行元信息 + 一段正文 + 末尾白板。 */
 function summaryReply(board) {
@@ -192,11 +194,11 @@ async function runFoldWithWindow256k({ context = {}, board = SMALL_BOARD } = {})
   return seenSummarizerRequests;
 }
 
-test("判据7 接线（e2e）：256k 窗口下提示词是 ≤786 token、摘要 maxTokens 是 1486；宿主显式 maxSummaryTokens 逐字权威", async () => {
+test("判据7 接线（e2e）：256k 窗口下提示词是「不超过 786 token」、摘要 maxTokens 是 1486；宿主显式 maxSummaryTokens 逐字权威", async () => {
   // (a) 宿主没配 maxSummaryTokens ⇒ 默认值联动上去（786 + 700 = 1486）。
   const seen = await runFoldWithWindow256k();
   assert.ok(seen.length > 0, "前置：这一跑必须真的触发过折叠摘要");
-  assert.match(seen[0].text, /≤786 token/, "提示词里的白板上限必须来自窗口派生（256k ⇒ 786）");
+  assert.match(seen[0].text, /不超过 786 token/, "提示词里的白板上限必须来自窗口派生（256k ⇒ 786）");
   assert.equal(seen[0].maxTokens, 1486, "摘要那一发的 maxTokens 必须 = max(1400, 786 + 700)");
 
   // (b) 宿主显式 `context.maxSummaryTokens: 900` ⇒ 逐字权威，不被放大。

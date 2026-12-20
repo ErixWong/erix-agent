@@ -30,6 +30,7 @@ const RETIRED_SECTION_TITLES = [
   "## 行动", // #1195：三节全裁（改动要点 + 验证结论进 `描述：`）
   "## 遗留", // #1195：未完成项进白板 `## 待办`
   "## 关键词", // #1195：检索面词进 `描述：`（2–4 个原文里的字面词）
+  "## 事实", // #1198：白板推荐结构去掉 `## 事实`（细节不抄进白板）
 ];
 
 // 还活着的三段元信息（不是 `## ` 小节，是引擎真正解析的三行/一段）。
@@ -72,14 +73,24 @@ test("#261128-05-3 三节里的硬要求搬了家、没丢", () => {
     "「已完成项禁止重做」必须恰出现一次（白板 `## 待办` 规则里）");
   assert.match(SUMMARIZER_PROMPT_GUIDE, /## 待办/,
     "未完成项要写进白板的 `## 待办`");
-  // 「用原文里的字面词」：原本是 `## 关键词` 的检索面，现在住 `描述：` 的必含三样。
-  assert.ok(SUMMARIZER_PROMPT_GUIDE.includes("**用原文里的字面词**"),
-    "`描述：` 必须要求用原文里的字面词");
+  // 「用原文里的字面词」：原本是 `## 关键词` 的检索面，现在住 `描述：` 的必含四样。
   assert.match(SUMMARIZER_PROMPT_GUIDE, /2–4 个原文里出现过的字面词/,
     "检索面词从整节降级成 2–4 个字面词（写进 `描述：`）");
-  // 验证结论：原本在 `## 行动`，现在也是 `描述：` 的必含三样之一。
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /\*\*验证结论\*\*/,
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /检索原文的线索/,
+    "字面词必须说明是之后检索原文的线索");
+  // 验证结论：原本在 `## 行动`，现在也是 `描述：` 的必含四样之一。
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /验证结论/,
     "验证结论必须写进 `描述：`");
+  // issue #1198：白板不许抄细节（真机白板超限的根因是 `## 事实` 抄了文件计数/常量表/类名列表）。
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /不要把细节抄进白板/,
+    "必须明确禁止把细节抄进白板");
+  assert.equal(SUMMARIZER_PROMPT_GUIDE.includes("## 事实"), false,
+    "白板推荐结构不得再有 `## 事实`（细节属于描述、笔记或原文）");
+  // issue #1198：过时的矛盾旧句一个不剩。
+  for (const stale of ["在第一个 `##` 小节之前", "严格使用以下分节", "三行元信息"]) {
+    assert.equal(SUMMARIZER_PROMPT_GUIDE.includes(stale), false,
+      `过时旧句必须消失：${stale}`);
+  }
 });
 
 test("#261128-05-4 退役节名只在白名单消费者里出现（别处不许再抄一份节表）", () => {
@@ -131,6 +142,6 @@ test("#261128-05-5 位置纪律：白板是最后一段，恢复提示在最后�
   const after = guide.slice(recoveryAt);
   assert.equal(after.includes("## "), false,
     `「恢复提示：」之后不许再有节标题，实测 ${JSON.stringify(after.slice(0, 80))}`);
-  assert.match(after, /^恢复提示：[^\n]*\n\n历史工具结果留痕规则：[^\n]*\n?$/u,
+  assert.match(after, /^恢复提示：[^\n]*\n\n历史工具结果留痕：[^\n]*\n?$/u,
     `「恢复提示：」之后必须只有「提示一行 + 空行 + 保真层留痕规则一行」，实测 ${JSON.stringify(after)}`);
 });

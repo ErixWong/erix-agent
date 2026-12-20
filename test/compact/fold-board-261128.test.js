@@ -1,7 +1,7 @@
 // @ts-check
 // 白板（runs.board）第一刀：折叠时一次调用产出的第三件——「新白板全文」。
 // 形状稿 §3.7 / §3.8。判据（8 格，全内存，零真实 LLM）：
-//   1. 提示词：出现 `白板：` 行，且写清「整块替换」「≤1500 token」「没东西可写就留空」三条；
+//   1. 提示词：出现 `白板：` 行，且写清「整块替换」「不超过 1500 token」「没东西可写」三条；
 //   2. 解析：给了 ⇒ foldSummary.board 逐字等于模型那块；没给 ⇒ boardMissing:"no-line" 且不失败；
 //   3. 超限拒收：>1500 token ⇒ 旧板不变 + boardRejected:"over-limit" + 一条 board_rejected 事件；
 //   4. 空板拒收：旧板非空 + 模型给空板 ⇒ 旧板不变 + boardRejected:"empty-over-nonempty"；
@@ -75,8 +75,11 @@ test("判据1 提示词有 `白板：` 行且写清三条", async () => {
   const { SUMMARIZER_PROMPT_GUIDE } = await import("../../src/compact/fold-llm.js");
   assert.match(SUMMARIZER_PROMPT_GUIDE, /白板：/, "提示词必须有 `白板：` 这一行");
   assert.match(SUMMARIZER_PROMPT_GUIDE, /整块替换/, "必须写清「整块替换」");
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /≤1500 token/, "必须写清「≤1500 token」");
-  assert.match(SUMMARIZER_PROMPT_GUIDE, /没东西可写就留空/, "必须写清「没东西可写就留空」");
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /不超过 1500 token/, "必须写清「不超过 1500 token」");
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /没东西可写：整行只写「白板：」前缀、后面留空/,
+    "必须写清「没东西可写」的口径（留空前缀）");
+  assert.match(SUMMARIZER_PROMPT_GUIDE, /整块只写一行「白板：（空）」/,
+    "显式清空必须带 `白板：` 前缀（裸写 `（空）` 解析器不认，会落 no-line 保留旧板）");
 });
 
 // —— 判据 2：解析 ————————————————————————————————————————————
@@ -130,7 +133,7 @@ test("判据4 空板拒收：旧板非空 + 模型给空板 ⇒ boardRejected:em
 });
 
 // —— 判据 5：显式清空可行 ————————————————————————————————————
-// 选的标记：整块只写一行「（空）」——它是「白板：」前缀后的唯一非空内容，模型明确表达「要清空」，
+// 选的标记：整块只写一行「白板：（空）」——它先命中 `白板：` 行、内容是「（空）」，模型明确表达「要清空」，
 // 与「整行留空」（= 没东西可写、保留旧板）语义不同；引擎把它解析成空串，允许覆盖非空旧板。
 test("判据5 显式清空可行：模型给「（空）」⇒ 允许把非空旧板清成空", async () => {
   const cleared = await foldOnce(summaryWithBoard("（空）"), "旧板内容");
@@ -167,7 +170,7 @@ test("判据8 deterministic.board 往返：写进去、过 JSON、validateRunSta
 });
 
 // —— 判据 6：白板进 provider 请求（e2e，跑一轮）———————————————
-const SUMMARY_ANCHOR = "整理成可继续工作的日志";
+const SUMMARY_ANCHOR = "整理成一份可继续工作的日志";
 const E2E_BOARD = "当前阶段：注入验证RUN6";
 
 function makeProvider(summarizeReply, { toolTurns = 8, seen } = {}) {
