@@ -21,7 +21,6 @@ import {
   listRecords,
   readRecord,
   reconcile,
-  removeRecord,
   writeRecord,
 } from "../src/tools/delegation/roster.js";
 import { makeTmp } from "./helpers/tmp.js";
@@ -38,9 +37,8 @@ test("roster: 封闭 7 态与活态面", () => {
   assert.deepEqual(ROSTER_LIVE_STATES, ["queued", "running"]);
 });
 
-test("roster: 原子写——写一条 + 读回等值", async (t) => {
+test("roster: 原子写——写一条 + 读回等值", async () => {
   const dir = await makeTmp("delegation-roster-617-");
-  t.after(() => removeRecord(dir, "r1"));
   const record = { ...liveRecord("r1"), parentRunId: "p1", cwd: "/x", model: "m", createdAt: NOW - 100 };
   const written = writeRecord(dir, record);
   assert.deepEqual(readRecord(dir, "r1"), written);
@@ -52,9 +50,8 @@ test("roster: 原子写——写一条 + 读回等值", async (t) => {
   assert.equal(readdirSync(dir).filter((f) => f.includes(".tmp-")).length, 0);
 });
 
-test("roster: updatedAt 时钟回拨不倒退（单调水位）", async (t) => {
+test("roster: updatedAt 时钟回拨不倒退（单调水位）", async () => {
   const dir = await makeTmp("delegation-roster-617-");
-  t.after(() => removeRecord(dir, "r1"));
   writeRecord(dir, liveRecord("r1", 5_000));
   // 回拨时钟：用更低的 updatedAt 再写一次。
   const written = writeRecord(dir, { ...liveRecord("r1", 1_000), state: "completed" });
@@ -165,9 +162,8 @@ test("roster: 终态记录（completed 等）永不参与重算", async () => {
   assert.equal(readRecord(dir, "done").state, "completed");
 });
 
-test("roster: 不给的字段在落盘 JSON 里不存在该键", async (t) => {
+test("roster: 不给的字段在落盘 JSON 里不存在该键", async () => {
   const dir = await makeTmp("delegation-roster-617-");
-  t.after(() => removeRecord(dir, "sparse"));
   writeRecord(dir, { runId: "sparse", state: "running", updatedAt: NOW });
   const onDisk = JSON.parse(readFileSync(join(dir, "sparse.json"), "utf8"));
   const OPTIONAL = [
@@ -197,10 +193,3 @@ test("roster: 写入校验——state 不在封闭 7 值内当场拒", async () 
   assert.equal(listRecords(dir).records.length, 0, "被拒的写不落盘");
 });
 
-test("roster: removeRecord 幂等", async () => {
-  const dir = await makeTmp("delegation-roster-617-");
-  writeRecord(dir, liveRecord("r1"));
-  assert.equal(removeRecord(dir, "r1"), true);
-  assert.equal(removeRecord(dir, "r1"), false, "再删一次算成功且如实报没删");
-  assert.equal(readRecord(dir, "r1"), null);
-});

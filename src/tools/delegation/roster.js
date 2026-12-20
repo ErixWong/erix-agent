@@ -44,7 +44,7 @@
  * 「不给的字段不写」沿用 P0（#617）的纪律：undefined / 空串占位一律不落盘。
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
@@ -274,22 +274,6 @@ export function listRecords(rosterDir) {
     records.push(read.record);
   }
   return { records, corrupt };
-}
-
-/**
- * 删一条名册记录（终态归档由宿主决定何时删；库只提供幂等的删除原语）。
- * @param {string} rosterDir
- * @param {string} runId
- * @returns {boolean} 是否真删了文件
- * @deprecated issue #429: removed in 0.31 — no in-tree replacement; `reconcile`
- *   只改状态、不删文件，宿主自建归档逻辑前不要依赖本原语。
- */
-export function removeRecord(rosterDir, runId) {
-  assertSafeRunId(runId);
-  const file = join(rosterDir, `${runId}.json`);
-  if (!existsSync(file)) return false;
-  rmSync(file);
-  return true;
 }
 
 /**
