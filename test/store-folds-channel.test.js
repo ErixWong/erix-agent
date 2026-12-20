@@ -201,22 +201,31 @@ function foldingStrategy() {
   };
 }
 
-async function runFolding(store, events) {
+async function runFolding(store, events, extra = {}) {
+  const { capabilities: extraCapabilities, parentRunId, ...rest } = extra;
   const provider = createFakeProvider([
     ...Array.from({ length: 5 }, (_, index) => toolStep(index + 1)),
     { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
   ]);
   return runDirect({
-    capabilities: { ports: { strategy: foldingStrategy() }, hooks: { onEvent: (event) => events.push(event) } },
+    capabilities: {
+      ports: { strategy: foldingStrategy() },
+      hooks: { onEvent: (event) => events.push(event) },
+      ...(extraCapabilities ?? {}),
+    },
     provider,
     seed: "start",
     executeTool: async ({ input }) => `ok:${String(input?.text ?? "")}`,
     maxRounds: 8,
     store,
+    ...rest,
     config: {
       input: {},
       folding: { context: { budgetTokens: 1_000_000, keepRounds: 1 } },
-      run: { completion: false },
+      run: {
+        completion: false,
+        ...(parentRunId === undefined ? {} : { parentRunId }),
+      },
     },
   });
 }
@@ -470,6 +479,66 @@ test("判据15：轮记录读不动 ⇒ appendFold 抛 FOLD_SEED_UNAVAILABLE，�
     assert.equal(rows.length, 1, `不许新增行（实得 ${JSON.stringify(rows.map((r) => r.seq))}）`);
   } finally {
     // makeTmp 的目录由 helpers/tmp.js 负责（与其它用例同口径）
+  }
+});
+
+// ── 判据17（issue #1178(a)）：`folds_seq_divergence` 上报走 transcript 端口（不是 notes）──────────
+test("#1178(a) folds_seq_divergence 上报 port === transcript", async () => {
+  const base = createMemoryTranscriptStore();
+  // 通道分配到的 seq 与轮记录/载荷不一致：把返回行的 seq 抬 100 制造分歧。
+  const store = {
+    ...base,
+    async appendFold(runId, record) {
+      const row = await base.appendFold(runId, record);
+      return { ...row, seq: Number(row?.seq ?? 0) + 100 };
+    },
+  };
+  const events = [];
+  const persistence = [];
+  await runFolding(store, events, {
+    runId: "run-1178a",
+    diagnostics: { error: (event) => persistence.push(event) },
+  });
+  const divergences = persistence.filter((event) => event?.phase === "folds_seq_divergence");
+  assert.ok(divergences.length >= 1,
+    `前置：必须真的报出 folds_seq_divergence；实测 ${JSON.stringify(persistence.map((e) => e?.phase))}`);
+  for (const event of divergences) {
+    assert.equal(event.port, "transcript",
+      `folds_seq_divergence 的 port 必须是 transcript（appendFold 是 TranscriptStore 的方法），实测 ${JSON.stringify(event.port)}`);
+    assert.equal(event.operation, "appendFold");
+  }
+});
+
+// ── 判据18（issue #1178(b)）：写失败事件载荷补 runId / parentRunId（有才写）──────────────────
+test("#1178(b) store_folds_channel_write_failed 事件含 runId（parentRunId 缺席不写键）", async () => {
+  for (const extra of [
+    { runId: "run-1178b", parentRunId: "parent-1178b" },
+    { runId: "run-1178b-solo" },
+  ]) {
+    const base = createMemoryTranscriptStore();
+    const store = {
+      ...base,
+      async appendFold() {
+        const error = new Error("seed unavailable");
+        // @ts-ignore 测试桩：模拟 fail-closed 的 CODED 错误
+        error.code = "FOLD_SEED_UNAVAILABLE";
+        throw error;
+      },
+    };
+    const events = [];
+    await runFolding(store, events, extra);
+    const diagnostics = events.filter((event) => event?.type === "store_folds_channel_absent"
+      && event?.code === "store_folds_channel_write_failed");
+    assert.equal(diagnostics.length, 1,
+      `写失败诊断只发一次；实测 ${diagnostics.length}（全部事件 ${JSON.stringify(events.map((e) => e?.type))}）`);
+    assert.equal(diagnostics[0].runId, extra.runId,
+      `事件必须带 runId=${extra.runId}，实测 ${JSON.stringify(diagnostics[0].runId)}`);
+    if (extra.parentRunId === undefined) {
+      assert.equal(Object.hasOwn(diagnostics[0], "parentRunId"), false,
+        `parentRunId 缺席就不写键，实测 ${JSON.stringify(diagnostics[0].parentRunId)}`);
+    } else {
+      assert.equal(diagnostics[0].parentRunId, extra.parentRunId);
+    }
   }
 });
 

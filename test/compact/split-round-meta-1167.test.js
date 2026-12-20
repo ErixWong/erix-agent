@@ -23,6 +23,10 @@ import {
   runToolLoop,
 } from "../../src/index.js";
 import { HISTORY_BLOCK_PREFIX } from "../../src/compact/history-block.js";
+import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
+import { parseSummarizerMeta } from "../../src/compact/fold-llm.js";
+import { buildFoldedFacts } from "../../src/compact/fold-summary-journal.js";
+import { createCompactionStat, normalizeCompactionStats } from "../../src/compact/pipeline.js";
 
 // 与 `src/run-state.js` 的白板/状态标记逐字对齐（run-state 侧那两个常量不导出）。
 const BOARD_MARKER = "[白板 runs.board｜本 run 现状・整块]";
@@ -65,13 +69,15 @@ function strategySummary() {
   ].join("\n");
 }
 
+const SPLIT_BODY_MARKER = "超长工具输出已折进摘要";
+
 /** 拆轮那发的摘要：标题/描述/遗留/白板全带。 */
 function splitSummary() {
   return [
     `标题：${SPLIT_TITLE}`,
     `描述：${SPLIT_DESC}`,
     "## 行动",
-    "超长工具输出已折进摘要。",
+    `${SPLIT_BODY_MARKER}。`,
     "## 遗留",
     "拆轮遗留",
     "## 关键词",
@@ -80,6 +86,29 @@ function splitSummary() {
     "白板：",
     "## 约束",
     SPLIT_BOARD,
+  ].join("\n");
+}
+
+/** 拆轮那发的摘要：故意不带 `描述：` 行（历史行只能靠 `increment` 退路取本折正文）。 */
+function splitSummaryNoDescription() {
+  return [
+    `标题：${SPLIT_TITLE}`,
+    "## 行动",
+    `${SPLIT_BODY_MARKER}。`,
+    "## 遗留",
+    "拆轮遗留",
+    "## 关键词",
+    "1167 split",
+  ].join("\n");
+}
+
+/** 纯元信息 + 纯空白 body（评审 nit：body 为 `"   \\n  "` 的情形）。 */
+function whitespaceBodyMetaOnly() {
+  return [
+    `标题：${SPLIT_TITLE}`,
+    `描述：${SPLIT_DESC}`,
+    "   ",
+    "  ",
   ].join("\n");
 }
 
@@ -143,7 +172,7 @@ function contentText(content) {
 }
 
 /** 跑一次 S4 形夹具：返回主循环请求、摘要器调用清单与账本行。 */
-async function runFixture(runId, extraContext = {}) {
+async function runFixture(runId, extraContext = {}, extraOptions = {}, summaryTexts = {}) {
   const store = createMemoryTranscriptStore();
   await seedStore(store, runId);
   const mainRequests = [];
@@ -156,8 +185,11 @@ async function runFixture(runId, extraContext = {}) {
       if (isSummarizerRequest(request)) {
         const split = isSplitSummarizerCall(request);
         summarizerCalls.push({ split, system: String(request?.system ?? "") });
+        const text = split
+          ? (summaryTexts.split ?? splitSummary())
+          : (summaryTexts.strategy ?? strategySummary());
         return {
-          content: [{ type: "text", text: split ? splitSummary() : strategySummary() }],
+          content: [{ type: "text", text }],
           stopReason: "end_turn",
         };
       }
@@ -174,6 +206,7 @@ async function runFixture(runId, extraContext = {}) {
     store,
     tools: [],
     executeTool: async () => JSON.stringify({ status: "no_tool" }),
+    ...extraOptions,
     config: {
       tuning: { maxTokens: 1024 },
       metadata: { toolContext: {} },
@@ -286,6 +319,66 @@ test("#1167 拆轮摘要的白板进 runLoopState.board ⇒ 下一发请求带�
   }
 });
 
+test("#1176(a)/#1176(b) 拆轮摘要的元信息/白板行不进 foldedFacts.text；compactionStats[].foldSummary 白板反映拆轮值", async () => {
+  const runId = "1176-split-text-and-stats";
+  const { result, summarizerCalls, ledgerRows } = await runFixture(runId);
+
+  assert.ok(summarizerCalls.some((call) => call.split),
+    `前置：必须有拆轮那一发的摘要调用；实测 ${JSON.stringify(summarizerCalls)}`);
+
+  const facts = collectFoldedFacts(ledgerRows)
+    .filter((value) => typeof value?.text === "string"
+      && value.text.includes("超长工具输出已折进摘要"));
+  assert.ok(facts.length >= 1, "前置：账本里必须有拆轮那一折的 foldedFacts");
+  for (const value of facts) {
+    for (const forbidden of ["标题：", "描述：", "白板："]) {
+      assert.equal(value.text.includes(forbidden), false,
+        `foldedFacts.text 不得含元信息/白板行「${forbidden}」；实测 ${JSON.stringify(value.text)}`);
+    }
+    assert.equal(value.summary, SPLIT_DESC,
+      `foldedFacts.summary 必须等于拆轮描述，实测 ${JSON.stringify(value.summary)}`);
+  }
+
+  const stats = (result?.compactionStats ?? [])
+    .filter((stat) => stat?.foldSummary !== undefined);
+  assert.ok(stats.length >= 1, `前置：compactionStats 里必须有 foldSummary，实测 ${JSON.stringify(result?.compactionStats)}`);
+  const foldSummary = stats[stats.length - 1].foldSummary;
+  assert.equal(typeof foldSummary.board, "string",
+    `compactionStats[].foldSummary.board 必须在场，实测 ${JSON.stringify(foldSummary)}`);
+  assert.ok(foldSummary.board.includes(SPLIT_BOARD),
+    `compactionStats[].foldSummary.board 必须反映拆轮的新白板「${SPLIT_BOARD}」，实测 ${JSON.stringify(foldSummary.board)}`);
+  assert.equal(foldSummary.board.includes(STRATEGY_BOARD), false,
+    `compactionStats[].foldSummary.board 不得再停策略那折的旧白板「${STRATEGY_BOARD}」，实测 ${JSON.stringify(foldSummary.board)}`);
+  assert.equal(Object.hasOwn(foldSummary, "boardRejected"), false,
+    "三态互斥：board 在场时不许同时带 boardRejected");
+  assert.equal(Object.hasOwn(foldSummary, "boardMissing"), false,
+    "三态互斥：board 在场时不许同时带 boardMissing");
+});
+
+test("#1176(c) 机械策略 + 拆轮：source 记 llm ⇒ foldedFacts.summary 非空（描述不被静默丢）", async () => {
+  const runId = "1176-mechanical-strategy-split";
+  const { summarizerCalls, ledgerRows } = await runFixture(runId, {}, {
+    capabilities: { ports: { strategy: createFoldStatisticalStrategy() } },
+  });
+
+  assert.ok(summarizerCalls.length >= 1, "前置：拆轮那一发真的调了 LLM 摘要器");
+  assert.ok(summarizerCalls.every((call) => call.split),
+    "前置：策略折是零 LLM 机械策略 ⇒ 只有拆轮那一发走 LLM 摘要器");
+
+  const facts = collectFoldedFacts(ledgerRows)
+    .filter((value) => typeof value?.text === "string"
+      && value.text.includes("超长工具输出已折进摘要"));
+  assert.ok(facts.length >= 1, "前置：账本里必须有拆轮那一折的 foldedFacts");
+  for (const value of facts) {
+    assert.equal(value.source, "llm", `source 必须记 llm，实测 ${JSON.stringify(value.source)}`);
+    assert.equal(value.origin, "semantic", `origin 必须映射到 semantic，实测 ${JSON.stringify(value.origin)}`);
+    assert.equal(typeof value.summary, "string", `foldedFacts.summary 必须存在，实测 ${JSON.stringify(value.summary)}`);
+    assert.ok(value.summary.length > 0, `foldedFacts.summary 必须非空，实测 ${JSON.stringify(value.summary)}`);
+    assert.equal(value.summary, SPLIT_DESC, `foldedFacts.summary 必须等于拆轮描述，实测 ${JSON.stringify(value.summary)}`);
+    assert.equal(value.text.includes("标题："), false, `foldedFacts.text 不得含标题行；实测 ${JSON.stringify(value.text)}`);
+  }
+});
+
 test("#1174 summaryRole=system：run-state/白板块仍能锚进 system 历史块消息", async () => {
   const runId = "1167-split-round-system-role";
   const { mainRequests } = await runFixture(runId, { summaryRole: "system" });
@@ -340,4 +433,132 @@ test("#1174 summaryRole=system：run-state/白板块仍能锚进 system 历史�
     assert.ok(carrierBlocks.some((text) => text.includes(BOARD_MARKER)),
       "白板块必须和 system 历史块同处一条消息");
   }
+});
+
+/** 收集主循环请求里所有历史层块正文。 */
+function historyBlocksOf(mainRequests) {
+  const out = [];
+  for (const request of mainRequests) {
+    for (const message of request.messages ?? []) {
+      const blocks = typeof message?.content === "string"
+        ? [message.content]
+        : (Array.isArray(message?.content)
+          ? message.content.map((block) => (typeof block?.text === "string" ? block.text : ""))
+          : []);
+      for (const text of blocks) {
+        if (text.startsWith(HISTORY_BLOCK_PREFIX)) out.push(text);
+      }
+    }
+  }
+  return out;
+}
+
+test("评审 nit（空白 body）：纯元信息摘要的纯空白 body 按 trim 回退机械摘要，不绕过回退", async () => {
+  const parsed = parseSummarizerMeta(["标题：t", "描述：d", "   \n  "].join("\n"));
+  assert.equal(parsed.body.trim(), "",
+    `纯空白 body 由解析器保留，但 trim 后为空；实测 ${JSON.stringify(parsed.body)}`);
+  assert.equal(buildFoldedFacts({ text: parsed.body, source: "llm" }), undefined,
+    "buildFoldedFacts 对纯空白正文返回 undefined（回退必须发生在调用方，否则绕过回退）");
+
+  const runId = "1176-whitespace-body-fallback";
+  const { ledgerRows, result } = await runFixture(runId, {}, {}, {
+    strategy: whitespaceBodyMetaOnly(),
+    split: whitespaceBodyMetaOnly(),
+  });
+  const facts = collectFoldedFacts(ledgerRows);
+  assert.ok(facts.length >= 1,
+    `前置：必须有 foldedFacts；实测 ${JSON.stringify(ledgerRows.map((row) => Object.keys(row)))}`);
+  for (const value of facts) {
+    assert.equal(typeof value.text, "string");
+    assert.ok(value.text.trim() !== "",
+      `纯空白摘要正文必须回退到机械替代物，不得产出空白 text；实测 ${JSON.stringify(value.text)}`);
+  }
+  assert.ok((result?.compactionStats ?? []).length >= 1, "前置：折叠真的发生过");
+});
+
+test("评审 nit（增量镜像）：拆轮摘要正文进 increment，无 description 时出现在历史层渲染结果里", async () => {
+  const runId = "1178-split-body-in-history";
+  const { mainRequests, summarizerCalls, ledgerRows } = await runFixture(runId, {}, {}, {
+    split: splitSummaryNoDescription(),
+  });
+  assert.ok(summarizerCalls.some((call) => call.split), "前置：必须走到拆轮那一发");
+
+  const facts = collectFoldedFacts(ledgerRows)
+    .filter((value) => typeof value?.text === "string" && value.text.includes(SPLIT_BODY_MARKER));
+  assert.ok(facts.length >= 1, "前置：账本里必须有拆轮那一折的 foldedFacts");
+  for (const value of facts) {
+    assert.equal(Object.hasOwn(value, "summary"), false,
+      `本夹具不带描述行 ⇒ 不得凭空有 summary；实测 ${JSON.stringify(value.summary)}`);
+    const incrementText = value.increment?.text ?? "";
+    assert.ok(incrementText.includes(SPLIT_BODY_MARKER),
+      `拆轮摘要正文必须进 increment；实测 ${JSON.stringify(value.increment)}`);
+    assert.equal(value.increment?.origin, "semantic",
+      `拆轮 LLM 正文的 increment origin 必须是 semantic；实测 ${JSON.stringify(value.increment)}`);
+  }
+
+  const blocks = historyBlocksOf(mainRequests);
+  assert.ok(blocks.length >= 1, "前置：必须有请求带着历史层块（否则判据是空断言）");
+  assert.ok(blocks.some((text) => text.includes(SPLIT_BODY_MARKER)),
+    `拆轮摘要正文必须出现在历史层渲染结果里；实测 ${JSON.stringify(blocks).slice(0, 800)}`);
+});
+
+test("评审 nit（合并断言）：boardMissing 不抹旧板 / boardRejected 覆盖旧板，state 重建保留三态", async () => {
+  // ① 拆轮没提白板（boardMissing="no-line"）：不得抹掉策略那折已有的 board。
+  const missingRunId = "1178-split-board-missing";
+  const missing = await runFixture(missingRunId, {}, {}, {
+    split: ["## 行动", "拆轮摘要正文（无白板段）。"].join("\n"),
+  });
+  assert.ok(missing.summarizerCalls.some((call) => call.split), "前置：必须走到拆轮那一发");
+  const missingFoldSummary = (missing.result?.compactionStats ?? [])
+    .filter((stat) => stat?.foldSummary !== undefined)
+    .at(-1)?.foldSummary;
+  assert.equal(typeof missingFoldSummary?.board, "string",
+    `boardMissing 不抹旧板：foldSummary.board 必须在场；实测 ${JSON.stringify(missingFoldSummary)}`);
+  assert.ok(missingFoldSummary.board.includes(STRATEGY_BOARD),
+    `foldSummary.board 必须仍是策略那折的白板；实测 ${JSON.stringify(missingFoldSummary.board)}`);
+  assert.equal(Object.hasOwn(missingFoldSummary, "boardMissing"), false,
+    "board 在场时不得同时带 boardMissing（三态互斥）");
+  assert.equal(Object.hasOwn(missingFoldSummary, "boardRejected"), false,
+    "board 在场时不得同时带 boardRejected（三态互斥）");
+
+  // ② 拆轮给「白板：无」（旧板非空 ⇒ boardRejected）：覆盖策略那折的 board。
+  const rejectedRunId = "1178-split-board-rejected";
+  const rejected = await runFixture(rejectedRunId, {}, {}, {
+    split: ["## 行动", "拆轮摘要正文（白板为空）。", "", "白板：", "无"].join("\n"),
+  });
+  assert.ok(rejected.summarizerCalls.some((call) => call.split), "前置：必须走到拆轮那一发");
+  const rejectedFoldSummary = (rejected.result?.compactionStats ?? [])
+    .filter((stat) => stat?.foldSummary !== undefined)
+    .at(-1)?.foldSummary;
+  assert.equal(rejectedFoldSummary?.boardRejected, "empty-over-nonempty",
+    `boardRejected 必须反映拆轮的空板拒收；实测 ${JSON.stringify(rejectedFoldSummary)}`);
+  assert.equal(Object.hasOwn(rejectedFoldSummary ?? {}, "board"), false,
+    "boardRejected 在场时不得同时带 board");
+  assert.equal(Object.hasOwn(rejectedFoldSummary ?? {}, "boardMissing"), false,
+    "boardRejected 在场时不得同时带 boardMissing");
+  const rejectedState = await rejected.store.loadRunState(rejectedRunId);
+  const rejectedRunBoard = rejectedState?.deterministic?.board ?? rejectedState?.board;
+  assert.equal(typeof rejectedRunBoard, "string", "前置：loadRunState 必须读到 board");
+  assert.ok(rejectedRunBoard.includes(STRATEGY_BOARD),
+    `boardRejected ⇒ 旧板由上层保持；实测 ${JSON.stringify(rejectedRunBoard)}`);
+
+  // ③ 统计 state 重建（normalizeCompactionStats → createCompactionStat）三态不丢。
+  const rebuilt = normalizeCompactionStats(rejected.result.compactionStats)
+    .filter((stat) => stat?.foldSummary !== undefined);
+  const rebuiltBoardRejected = rebuilt.at(-1)?.foldSummary;
+  assert.equal(rebuiltBoardRejected?.boardRejected, "empty-over-nonempty",
+    `state 重建后 boardRejected 不得丢；实测 ${JSON.stringify(rebuiltBoardRejected)}`);
+  const rebuiltMissing = normalizeCompactionStats(missing.result.compactionStats)
+    .filter((stat) => stat?.foldSummary !== undefined)
+    .at(-1)?.foldSummary;
+  assert.ok(rebuiltMissing?.board?.includes(STRATEGY_BOARD),
+    `state 重建后 board 不得丢；实测 ${JSON.stringify(rebuiltMissing)}`);
+  // boardMissing 单独过重建：直接构造一条带 boardMissing 的统计投影。
+  const directMissing = normalizeCompactionStats([
+    createCompactionStat({ compacted: true, foldSummary: { boardMissing: "no-line" } }),
+  ])[0]?.foldSummary;
+  assert.equal(directMissing?.boardMissing, "no-line",
+    `state 重建后 boardMissing 不得丢；实测 ${JSON.stringify(directMissing)}`);
+  assert.equal(Object.hasOwn(directMissing ?? {}, "board"), false);
+  assert.equal(Object.hasOwn(directMissing ?? {}, "boardRejected"), false);
 });

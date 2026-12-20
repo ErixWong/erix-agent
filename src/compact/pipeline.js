@@ -175,6 +175,9 @@ export function observeCompactionLayer(
  *     droppedRounds?: number,
  *     attempts?: number,
  *     budgetExhausted?: boolean,
+ *     board?: string,
+ *     boardMissing?: string,
+ *     boardRejected?: string,
  *   },
  *   foldArchive?: { droppedMessages: number, droppedBytes: number, capBytes?: number, dedupedMessages?: number }
  * }}
@@ -277,6 +280,16 @@ export function createCompactionStat({
         ? { outputTokens: foldSummary.outputTokens }
         : {}),
       ...(foldSummary.reused === true ? { reused: true } : {}),
+      // issue #1176(b)：白板三态（互斥，与 `fold-llm#decideBoard` 同口径）——此前未投影，
+      // `compactionStats[].foldSummary` 看不见本折的白板决策（策略折与拆轮都一样）。
+      // `board` 含显式清空的空串 ⇒ 只判类型不判非空；三态只写在场的那一个。
+      ...(typeof foldSummary.board === "string"
+        ? { board: foldSummary.board }
+        : typeof foldSummary.boardRejected === "string" && foldSummary.boardRejected !== ""
+          ? { boardRejected: foldSummary.boardRejected }
+          : typeof foldSummary.boardMissing === "string" && foldSummary.boardMissing !== ""
+            ? { boardMissing: foldSummary.boardMissing }
+            : {}),
       // issue #469-③（宿主裁决 2026-10-26）：续写基底被截过要说，
       // 否则「脉络断了」与「本来就没有上一份」在账上分不开。
       ...(foldSummary.priorSummaryTruncated === true ? { priorSummaryTruncated: true } : {}),
