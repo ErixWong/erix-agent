@@ -187,7 +187,7 @@ async function runFixture(runId) {
     },
   });
   const ledgerRows = await store.load(runId);
-  return { result, mainRequests, summarizerCalls, ledgerRows };
+  return { result, mainRequests, summarizerCalls, ledgerRows, store };
 }
 
 /** 账本里的 foldedFacts（可能直接挂行上，也可能挂 increment）。 */
@@ -233,17 +233,18 @@ test("#1167 拆轮摘要的标题/描述/遗留进 foldedFacts（策略那折没
 
 test("#1167 拆轮摘要的白板进 runLoopState.board ⇒ 下一发请求带着新白板", async () => {
   const runId = "1167-split-round-board";
-  const { mainRequests, summarizerCalls, result } = await runFixture(runId);
+  const { mainRequests, summarizerCalls, store } = await runFixture(runId);
 
   assert.ok(summarizerCalls.some((call) => call.split),
     `前置：必须有拆轮那一发的摘要调用；实测 ${JSON.stringify(summarizerCalls)}`);
 
-  // 断言 4a：能直接读到 run 终态的白板就钉它（拆轮那发的 `白板：` 整块覆盖策略那折的旧板）。
-  const runStateBoard = result?.runState?.deterministic?.board ?? result?.runState?.board;
-  if (typeof runStateBoard === "string" && runStateBoard !== "") {
-    assert.ok(runStateBoard.includes(SPLIT_BOARD),
-      `runState.board 必须含拆轮摘要给的新白板，实测 ${JSON.stringify(runStateBoard)}`);
-  }
+  // 断言 4a：拆轮那发的 `白板：` 整块覆盖策略那折的旧板 —— 从 store 读回落盘的 run state
+  // （`result.runState` 恒为 undefined，读它是空断言）。
+  const runState = await store.loadRunState(runId);
+  const runStateBoard = runState?.deterministic?.board ?? runState?.board;
+  assert.equal(typeof runStateBoard, "string", `前置：loadRunState 必须读到 board，实测 ${JSON.stringify(runState)}`);
+  assert.ok(runStateBoard.includes(SPLIT_BOARD),
+    `runState.board 必须含拆轮摘要给的新白板，实测 ${JSON.stringify(runStateBoard)}`);
   // 断言 4b：模型下一发请求里真的看见了新白板（历史层块的 `白板` 一节来自 runLoopState.board）。
   const withBlock = mainRequests
     .map((request) => `${request.system ?? ""}\n`

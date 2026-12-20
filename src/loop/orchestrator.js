@@ -278,7 +278,8 @@ function mergeSplitRoundMeta(base, meta) {
   } else if (merged.titleMissing === undefined && meta.titleMissing !== undefined) {
     merged.titleMissing = meta.titleMissing;
   }
-  const description = nonEmpty(merged.description) ?? nonEmpty(meta.description);
+  const baseDescription = nonEmpty(merged.description);
+  const description = baseDescription ?? nonEmpty(meta.description);
   if (description !== undefined) {
     merged.description = description;
     delete merged.descriptionMissing;
@@ -286,7 +287,12 @@ function mergeSplitRoundMeta(base, meta) {
     merged.descriptionMissing = meta.descriptionMissing;
   }
   if (nonEmpty(meta.legacy) !== undefined) merged.legacy = meta.legacy;
-  if (meta.descriptionTruncated === true) merged.descriptionTruncated = true;
+  // 只在**采用了拆轮那份 description** 时才带它的截断标记：策略那折的描述没被截断时，
+  // 给它挂上 `descriptionTruncated` 就是说谎（评审 nit）。
+  if (baseDescription === undefined && nonEmpty(meta.description) !== undefined
+    && meta.descriptionTruncated === true) {
+    merged.descriptionTruncated = true;
+  }
   return merged;
 }
 
