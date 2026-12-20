@@ -1405,11 +1405,10 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   // 而不是自己那个叫 `mcp` 的技能目录。所以这里先撞一次，消息点名技能。
   /** @type {Set<string>} */
   const reservedSceneIds = new Set(["cli"]);
-  // issue #1194 评审 N4：回忆场景的固定 id 只在 `recallScenes` 真给了（数组且非空）时才保留——
-  // 不传 `recallScenes` 的旧调用方行为逐字不变。
-  if (recallSceneList.length > 0) {
-    reservedSceneIds.add("recall");
-    reservedSceneIds.add("recall_ask");
+  // issue #1194 评审 N4（二轮）：按 `recallScenes` 里**实际的 scene.id** 登记保留位——
+  // 单场景传入时不该抢另一个固定 id；不传 `recallScenes` 的旧调用方行为逐字不变。
+  for (const scene of recallSceneList) {
+    if (typeof scene?.id === "string" && scene.id.length > 0) reservedSceneIds.add(scene.id);
   }
   if (notesAssembler !== undefined && notesAssembler !== null) reservedSceneIds.add(notesAssembler.id);
   if (mcpProxy && mcpProxy.enabled) reservedSceneIds.add("mcp");

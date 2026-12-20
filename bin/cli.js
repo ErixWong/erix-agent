@@ -172,8 +172,8 @@ const HELP_TEXT = `用法：
                       它是一个可运行的示例与验证器，不是 CLI 的新默认能力：子 run 是嵌套的真
                       runToolLoop（v1 不做子进程/守护进程），工具集**不含 delegate**（不递归派生），
                       transcript 落在名册目录下（不追加进父会话文件）。
-                      子 run 工具集也**不含 recall_read / recall_ask / mcp / scene_tools**（子 run 没有
-                      父账本读口，与 mcp/scene_tools 同构的有意局限，issue #1194）。
+                      子 run 工具集也**不含 mcp / scene_tools**（子 run 无父 MCP 代理/场景目录）；
+                      但**挂 recall_read / recall_ask**：子 run 有自己的 runId 与自己的账本（issue #1194）。
   --delegate-max-children <n>  并发子 run 配额（默认：2）。到顶时 run 返回结构化失败并点名持有者，
                       不排队、不自旋
   --delegate-timeout-ms <n>  单个子 run 的时间预算毫秒（默认：600000），透传成子 run 的死线
@@ -1330,10 +1330,11 @@ async function runChatWithNotes({
   }
   // issue #261213-02 F1：白名单把 scene_tools 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
   warnLazyLoadDisabled({ toolsAllowlist, surface: toolSurface, write: (message) => console.error(message) });
-  // issue #1194：端口接线看**最终工具面**（过了 --tools 白名单后的名称集合），
-  // 两个回忆工具都在才接 `recallProvider`（口径与 pi-extension 一致）。
+  // issue #1194（二轮用户拍板）：端口接线看**最终工具面**（过了 --tools 白名单后的名称集合）——
+  // 只要 `recall_ask` 在最终面上就接 `recallProvider`（`--tools recall_ask` 不该恒 unavailable）；
+  // 只留 `recall_read` 不需要端口（不接）。
   const finalToolNames = new Set((tools.tools ?? []).map((tool) => tool.name));
-  const recallMounted = finalToolNames.has("recall_read") && finalToolNames.has("recall_ask");
+  const recallAskMounted = finalToolNames.has("recall_ask");
   // issue #1194 评审 B2：`capabilities.ports.recallProvider` 校验只认「函数 / 带 chat 的对象」，
   // 而引擎顶层 provider 支持 chatStream-only（orchestrator 摘要就用 `provider.chat ?? chatStream` 兜底）。
   // 故派生一个端口：有 chat 直接用 provider；只有 chatStream 就适配成函数端口；两者都无 ⇒ undefined（不接）。
@@ -1584,15 +1585,14 @@ async function runChatWithNotes({
       ...(deliverableCriteria.length === 0
         ? {}
         : { checks: { deliverables: deliverableCriteria } }),
-      // issue #1194：只有最终工具面**同时**含 recall_read 与 recall_ask，且主 provider 能派生
-      // 回忆端口（chat 或 chatStream，见 B2 适配）时才接 `recallProvider`
-      // （不接 ⇒ recall_ask 恒 unavailable，不降级）。口径与 pi-extension 一致。
-      ...((judgeProvider === undefined && !(recallMounted && recallProviderPort !== undefined))
+      // issue #1194：最终工具面含 `recall_ask`，且主 provider 能派生回忆端口（chat 或 chatStream，
+      // 见 B2 适配）时就接 `recallProvider`（不接 ⇒ recall_ask 恒 unavailable，不降级）。
+      ...((judgeProvider === undefined && !(recallAskMounted && recallProviderPort !== undefined))
         ? {}
         : {
           ports: {
             ...(judgeProvider === undefined ? {} : { judgeProvider }),
-            ...(recallMounted && recallProviderPort !== undefined ? { recallProvider: recallProviderPort } : {}),
+            ...(recallAskMounted && recallProviderPort !== undefined ? { recallProvider: recallProviderPort } : {}),
           },
         }),
     },

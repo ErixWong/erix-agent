@@ -127,9 +127,9 @@ const REPL_HELP_TEXT = `REPL 用法：
   --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
                       回忆工具名：recall_read、recall_ask
   --delegate            注册 delegate 工具（派生一个同进程子 run；**默认关闭**，issue #617）。
-                      子 run 的工具集**不含 delegate**（v1 不递归派生），也**不含 recall_read /
-                      recall_ask / mcp / scene_tools**（子 run 没有父账本读口，与 mcp/scene_tools
-                      同构的有意局限，issue #1194），transcript 落在名册目录下
+                      子 run 的工具集**不含 delegate**（v1 不递归派生），也不含 mcp / scene_tools，
+                      但**挂 recall_read / recall_ask**（子 run 有自己的 runId 与账本，issue #1194），
+                      transcript 落在名册目录下
                       （不追加进父会话文件）；名册目录缺省 ~/.erix/delegation/
   --delegate-max-children <n>  并发子 run 配额（默认：2）
   --delegate-timeout-ms <n>  单个子 run 的时间预算毫秒（默认：600000）
@@ -695,14 +695,15 @@ export async function runRepl(argv, io = {}) {
     // issue #261213-02 F1：白名单把 scene_tools 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
     warnLazyLoadDisabled({ toolsAllowlist: options.tools, surface, write: (message) => writeLine(errorOutput, message) });
   }
-  // issue #1194：端口接线看**本轮最终工具面**（surface.tools() 经过 --tools 白名单后）：
-  // recall_read 与 recall_ask 都在才接 `recallProvider`（口径与 chat / pi-extension 一致）。
-  const recallMountedOnSurface = () => {
+  // issue #1194（二轮用户拍板）：端口接线看**本轮最终工具面**（surface.tools() 经过 --tools 白名单后）：
+  // 只要最终面上有 `recall_ask` 就接 `recallProvider`（`--tools recall_ask` 不该恒 unavailable）；
+  // 只留 `recall_read` 不需要端口（不接）。
+  const recallAskMountedOnSurface = () => {
     const names = new Set((toolsAllowlistNames === undefined
       ? surface.tools()
       : surface.tools().filter((tool) => toolsAllowlistNames.has(tool.name)))
       .map((tool) => tool.name));
-    return names.has("recall_read") && names.has("recall_ask");
+    return names.has("recall_ask");
   };
   const executeTool = wrapExecuteTool(
     // issue #1060（M3 评审 F2）：CLI/REPL 的「未知工具」是**抛** `未知工具：${name}`（不是库面 registry 的
@@ -1101,9 +1102,9 @@ export async function runRepl(argv, io = {}) {
           ...(deliverableCriteria.length === 0
             ? {}
             : { checks: { deliverables: deliverableCriteria } }),
-          // issue #1194：最终工具面（过 --tools 白名单后）同时含 recall_read 与 recall_ask，且主
-          // provider 能派生回忆端口时才接 recallProvider（不接 ⇒ recall_ask 恒 unavailable）。
-          ...(recallMountedOnSurface() && recallProviderPort !== undefined
+          // issue #1194：最终工具面（过 --tools 白名单后）含 recall_ask，且主 provider 能派生
+          // 回忆端口时就接 recallProvider（不接 ⇒ recall_ask 恒 unavailable）。
+          ...(recallAskMountedOnSurface() && recallProviderPort !== undefined
             ? { ports: { recallProvider: recallProviderPort } }
             : {}),
         },
