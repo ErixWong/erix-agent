@@ -88,8 +88,8 @@ const GROUP_SIZE = 10;
 
 /**
  * issue #1195：窗口比例是历史层预算的**上界**（不是唯一口径）——小窗口按比例，大窗口被绝对上界夹住。
- * 4%：256k → 10,486；128k → 5,243；512k → 20,972（旧 2.5% 会让 256k 窗口的历史层只有 6,553，
- * 折叠越多越装不下摘要，等于把折叠的收益还给上下文）。
+ * 4%：256k → 10,485；128k → 5,242；512k → 20,971（`Math.floor` 实值；旧 2.5% 会让 256k 窗口
+ * 的历史层只有 6,553，折叠越多越装不下摘要，等于把折叠的收益还给上下文）。
  */
 const WINDOW_RATIO = 0.04;
 /**
@@ -97,6 +97,12 @@ const WINDOW_RATIO = 0.04;
  * 不再是「小窗口中途就封顶」的那道墙。常驻文本的护栏交给插入点剩余预算（`budgetTokens` 收窄）。
  */
 const ABSOLUTE_MAX_TOKENS = 32000;
+/**
+ * 拿不到窗口（非正 / 非安全整数）时的兜底：**旧行为的 1500**（PR #1197 复审 N7）。绝对不能
+ * 退到 `ABSOLUTE_MAX_TOKENS`（32000）——那是把无窗口兜底放大 21 倍，小窗口/无窗口的老调用方
+ * 会突然多拿 3 万字的历史层。
+ */
+const FALLBACK_WINDOW_BUDGET_TOKENS = 1500;
 
 /**
  * 一行的代价 = 行文本 + 结尾换行的 token 估算。
@@ -209,14 +215,15 @@ export function renderHistoryLayers(input) {
     : undefined;
   // 窗口不是正安全整数 ⇒ **不能**让它算出 `NaN`（`Math.min(NaN, 1500)` 仍是 `NaN`，
   // 下游所有 `tokens <= budget` 判定恒假 ⇒ 标题层会失去预算约束）。渲染器的契约要求
-  // `contextWindowTokens` 必填，但纯函数不该靠调用方守约：拿不到就退到绝对上界。
+  // `contextWindowTokens` 必填，但纯函数不该靠调用方守约：拿不到就退到旧行为兜底 1500
+  //（PR #1197 复审 N7：不能退 `ABSOLUTE_MAX_TOKENS`，那是把兜底放大 21 倍）。
   const windowBudgetTokens = Number.isSafeInteger(input.contextWindowTokens)
     && /** @type {number} */ (input.contextWindowTokens) > 0
     ? Math.min(
       Math.floor(/** @type {number} */ (input.contextWindowTokens) * WINDOW_RATIO),
       ABSOLUTE_MAX_TOKENS,
     )
-    : ABSOLUTE_MAX_TOKENS;
+    : FALLBACK_WINDOW_BUDGET_TOKENS;
   const budgetTokens = capTokens === undefined
     ? windowBudgetTokens
     : Math.min(windowBudgetTokens, capTokens);

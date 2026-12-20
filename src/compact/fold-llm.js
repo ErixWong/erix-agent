@@ -26,11 +26,14 @@ import {
   chunkFoldPayload,
   rollingSummarize,
   DEFAULT_CHUNK_COMPRESSION_RATIO,
+  ROLLING_OUTPUT_ABSOLUTE_MAX_TOKENS,
   ROLLING_REQUEST_RESERVE_TOKENS,
   ROLLING_RESERVE_BYTES_PER_TOKEN,
 } from "./rolling-fold.js";
 
 import {
+  DEFAULT_BOARD_BUDGET_TOKENS,
+  normalizeBoardBudget,
   summaryMaxTokensForBoardBudget,
 } from "../board-budget.js";
 
@@ -67,17 +70,17 @@ export function createSummarizerPromptGuide(recoveryHint, { boardMaxTokens } = {
  * （`decideBoard({ boardMaxTokens })`）。本常量提到文件头部，因为 `SUMMARIZER_PROMPT_GUIDE`（上方）
  * 在模块求值时就调用 `createSummarizerPromptGuide()`，读到它时不能还在 TDZ 里。
  */
-export const SUMMARIZER_BOARD_MAX_TOKENS = 1500;
+export const SUMMARIZER_BOARD_MAX_TOKENS = DEFAULT_BOARD_BUDGET_TOKENS;
 
 /**
- * 归一白板上限：合法正数 ⇒ floor；没给 / 非法 ⇒ 旧常量 {@link SUMMARIZER_BOARD_MAX_TOKENS}。
+ * 归一白板上限：合法正数 ⇒ `clamp(floor, 300, 4000)`（与 `run-state.js` 同一把夹子，
+ * `board-budget.js#normalizeBoardBudget`）；没给 / 非法 ⇒ 旧常量 {@link SUMMARIZER_BOARD_MAX_TOKENS}。
+ * issue #1195（PR #1197 复审 N5）：归一与兜底常量都变成单点，两处闸门不再各写一份。
  * @param {unknown} value
  * @returns {number}
  */
 function normalizedBoardMaxTokens(value) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : SUMMARIZER_BOARD_MAX_TOKENS;
+  return normalizeBoardBudget(value, SUMMARIZER_BOARD_MAX_TOKENS);
 }
 
 export const SUMMARIZER_PROMPT_GUIDE = createSummarizerPromptGuide();
@@ -178,6 +181,13 @@ function priorityForHeading(heading) {
 function sectionsFromSummary(summary) {
   const headings = [...summary.matchAll(/^## .*(?:\r?\n|$)/gm)];
   if (headings.length === 0) return null;
+  // issue #1195（PR #1197 复审 B2）：三节裁掉后，合规摘要**没有任何内容小节**，唯一的 `## ` 抬头是
+  // `withRecoveryHint` 追加的 `## 恢复提示`。走分节裁剪时正文（描述）只能当 `phase-preamble` 落到
+  // 最低档 priority 4 ⇒ 预算一紧第一刀就把整段描述换成 `[已修剪]`（宿主显式 `maxSummaryTokens: 300`
+  // + 描述 ~400 token 就能复现）。口径：**没有内容小节 ⇒ 退回整体截断**（走
+  // `truncateWholeSummary`：按预算保前缀 + `[摘要已整体截断]` 标记），不走分节优先级；
+  // 带内容小节的旧形状逐字不变。
+  if (headings.every((heading) => heading[0].includes("恢复提示"))) return null;
 
   const fields = [];
   const firstHeading = headings[0].index;
@@ -1225,9 +1235,11 @@ export function parseSummarizerMeta(summary) {
   // issue #1195（里程碑 3）：提示词已不再要求 `## 行动 / ## 遗留 / ## 关键词` 三节，模型交回的
   // 摘要可能**一个小节都没有**（只有 标题/描述 + 末尾白板）——逐字剥掉元信息与白板后 `body` 是空串，
   // 于是 `buildFoldedFacts({ text: "" })` 返回 undefined、`foldedFacts.text` / `onFoldSummary.text` /
-  // resume 全都没有可读替代物。口径：**有小节（任一 `## ` 行）时逐字保持旧行为**；一个小节都没有、
-  // 且剩下确实为空时，`body` 退到 `描述` 的文本（trim 后非空才退，空则不退）。
-  if (headingIdx === -1 && body.trim() === ""
+  // resume 全都没有可读替代物。口径：**有小节（任一 `## ` 行）时逐字保持旧行为**；一个小节都没有
+  // 时，`body` 就退到 `描述` 的文本（trim 后非空才退）。
+  // PR #1197 复审 N6：不再要求「剥完必须为空」——模型在 `标题：` 前多写一行引导语时 preamble 非空，
+  // 旧条件会把整段描述丢掉、body 只剩那行引导语。无小节时描述就是正文（引导语本来也不是内容）。
+  if (headingIdx === -1
     && typeof descResult?.text === "string" && descResult.text.trim() !== "") {
     body = descResult.text.trim();
   }
@@ -1562,6 +1574,13 @@ async function callSummarizerChunked({
     rolling = await rollingSummarize({
       chunks,
       ...(outputBudget === undefined ? {} : { outputBudget }),
+      // issue #1195（PR #1197 复审 B3）：分块滚动路径的**硬上界**（`ROLLING_OUTPUT_ABSOLUTE_MAX_TOKENS`
+      // = 1500）没跟窗口联动 ⇒ 512k（摘要 2272 / 白板 1572）与 1M（摘要 3845）下每块输出仍被 1500 封顶，
+      // `rollingRewriteGuide` 里的「输出总长上限 1500 token」也与提示词的白板上限矛盾。硬上界不该比
+      // 本次摘要预算本身还小 ⇒ 取 `max(1500, outputBudget)`；没给预算时不传（旧默认 1500）。
+      ...(outputBudget === undefined
+        ? {}
+        : { absoluteMaxOutputTokens: Math.max(ROLLING_OUTPUT_ABSOLUTE_MAX_TOKENS, outputBudget) }),
       ...(effectiveBudgetMs === undefined
         ? {}
         : { deadlineMs: effectiveBudgetMs }),

@@ -37,6 +37,26 @@ function isUsableWindow(value) {
 }
 
 /**
+ * 归一白板上限：合法正数 ⇒ `clamp(floor(value), 300, 4000)`（与 {@link boardBudgetTokensForWindow}
+ * 同一把夹子）；没给 / 非法 ⇒ `fallback`（缺省 {@link DEFAULT_BOARD_BUDGET_TOKENS} = 1500）。
+ *
+ * issue #1195（PR #1197 复审 N5）：`run-state.js` 的「白板上限」归一与 `fold-llm.js` 的
+ * `normalizedBoardMaxTokens` 原本各写一份，谁都不夹逼、还各自硬编码一个 1500 ⇒ 直接传进来的
+ * 越界值（比如 50000）在两个闸门里不同源，兜底常量也有两处会漂移。现在两处都调这一个函数。
+ *
+ * @param {unknown} value
+ * @param {number} [fallback]
+ * @returns {number}
+ */
+export function normalizeBoardBudget(value, fallback = DEFAULT_BOARD_BUDGET_TOKENS) {
+  if (!isUsableWindow(value)) return fallback;
+  return Math.min(
+    BOARD_BUDGET_MAX_TOKENS,
+    Math.max(BOARD_BUDGET_MIN_TOKENS, Math.floor(/** @type {number} */ (value))),
+  );
+}
+
+/**
  * 白板预算 = `clamp(floor(窗口 × 0.3%), 300, 4000)`。
  * 256k → 786、128k → 393、512k → 1572。
  * 窗口非正 / 非法 ⇒ 退回 {@link DEFAULT_BOARD_BUDGET_TOKENS}（旧默认常量）。

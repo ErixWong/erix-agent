@@ -781,8 +781,8 @@ max_tokens 续写）全落在**本轮轮记录写入之前**，而历史轮都�
 那件事的反面。引擎对「装不下」的既有兜底是**显式劣化收尾** `budget_below_working_set`（发事件 + 定稿 +
 以该理由收尾）：停在哪、为什么停，账本上有名字——比静默挡住折叠诚实。推迟则两头都不占：不撒谎，也不永久。
 
-"白板有没有对应条目"**不做闸**（无法机械判定）——改为折叠 prompt 强制产出"本折遗留事项"清单，
-写进 `description` 的 `## 遗留`。
+"白板有没有对应条目"**不做闸**（无法机械判定）——改为折叠 prompt 强制产出"本折遗留事项"清单：`## 遗留`
+一节在 issue #1195（里程碑 3）已裁，未完成项现在写进**白板的 `## 待办`**（整块覆盖写，做完即退场）。
 
 **状态**：本条**已落地为「推迟」**，不是待办——见 `src/loop/orchestrator.js` 的 `compaction_deferred` /
 `reason: "pending_tool_use"` 分支，与 `src/loop/pending-tool-result.js` 的 `answerPendingTailToolUses`；

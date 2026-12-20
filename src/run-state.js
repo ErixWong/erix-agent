@@ -8,6 +8,9 @@ import {
 import { pendingTailToolUses } from "./loop/pending-tool-result.js";
 // 白板长度上限用与摘要预算同一把尺子（issue：不许自己写字符数换算）。
 import { estimateTokens } from "./tokens.js";
+// issue #1195：白板预算的旧默认常量与归一（夹逼到 [300, 4000]）单点在叶子模块；
+// `fold-llm.js` 的 `normalizedBoardMaxTokens` 与本文件共用同一个函数（PR #1197 复审 N5）。
+import { DEFAULT_BOARD_BUDGET_TOKENS, normalizeBoardBudget } from "./board-budget.js";
 
 const MAX_RENDERED_CHARS = 1600;
 // 序列化超限时的第二道压缩把 compactionStats 再切成最后 8 条（体积约束），窗口账要跟着改口。
@@ -23,25 +26,32 @@ export const RUN_STATE_MAX_LAST_TOOL_CHARS = 60;
 /**
  * 白板（`runs.board`）的 token 上限**旧默认常量**：与折叠摘要预算同一把尺子（`estimateTokens`）。
  * issue #1195：窗口已知时改按窗口派生（{@link boardMaxTokensFor}），这个常量只剩下「拿不到窗口」
- * 与老调用方/老单测的兜底（缺省值逐字还是 1500）。
+ * 与老调用方/老单测的兜底（缺省值逐字还是 1500；数值单点在 `board-budget.js`，这里只留导出名）。
  * 超了 ⇒ 拒收新板（不静默截断）；旧板非空时的空板覆盖同样拒收（§3.7）。
  */
-export const RUN_STATE_BOARD_MAX_TOKENS = 1500;
+export const RUN_STATE_BOARD_MAX_TOKENS = DEFAULT_BOARD_BUDGET_TOKENS;
 
 /**
  * 本层的白板 token 上限：调用方（`orchestrator`）把窗口派生的上限递下来（issue #1195，
  * `boardBudgetTokensForWindow(contextWindowTokens)`）；没给 / 非法 ⇒ 逐字退回旧常量
  * {@link RUN_STATE_BOARD_MAX_TOKENS}（老调用方与老单测的形状不变）。
+ * 归一（含 `[300, 4000]` 夹逼）走 `board-budget.js#normalizeBoardBudget`，与 `fold-llm#decideBoard` 同源。
  *
  * @param {unknown} boardMaxTokens
  * @returns {number}
  */
 function boardMaxTokensFor(boardMaxTokens) {
-  return typeof boardMaxTokens === "number" && Number.isFinite(boardMaxTokens) && boardMaxTokens > 0
-    ? Math.floor(boardMaxTokens)
-    : RUN_STATE_BOARD_MAX_TOKENS;
+  return normalizeBoardBudget(boardMaxTokens, RUN_STATE_BOARD_MAX_TOKENS);
 }
-/** 白板注入进上下文的**独立**预算上限（与会话状态块的 `MAX_RENDERED_CHARS` 分开算）。 */
+/**
+ * 白板注入进上下文的**独立**字符上限（与会话状态块的 `MAX_RENDERED_CHARS` 分开算）。
+ *
+ * issue #1195（PR #1197 复审 B4）：它只是「拿不到窗口时」的兼容底线——大窗口下白板上限被窗口
+ * 派得比 1500 token 大（1M 窗口 `boardMaxTokens = 3145`，上界 4000），而 6000 ASCII 字符只有约
+ * 1972 token ⇒ 已过三道闸的合规白板会在每轮注入时被静默截尾。所以字符上限跟 token 上限同源
+ * 派生：`max(6000, 白板上限 × 4)`（4 = 每 token 最多 ~3 字符的宽裕上界）。
+ * 无窗口调用时（白板上限退 1500）逐字还是 6000。
+ */
 export const RUN_STATE_BOARD_MAX_RENDER_CHARS = 6000;
 const BOARD_MARKER = "[白板 runs.board｜本 run 现状・整块]";
 const DETERMINISTIC_MARKER = "[run state deterministic v1]";
@@ -806,18 +816,32 @@ export function applyBoardUpdate(state, { board, boardRejected, boardMaxTokens }
 /**
  * 把白板渲染成**独立一段**（每轮整块注入进上下文）。与会话状态块分开算预算；
  * 无板（空 / 从未有）⇒ 空串（不注空段）。长度用 `estimateTokens` 同一把尺子卡的，
- * 渲染时再按字符上限兼一下（双保险，实际白板本应 ≤ {@link RUN_STATE_BOARD_MAX_TOKENS}）。
+ * 渲染时再按字符上限兼一下（双保险；字符上限也跟 token 上限同源派生，见
+ * {@link RUN_STATE_BOARD_MAX_RENDER_CHARS}）。
  *
  * @param {any} state
+ * @param {{ boardMaxTokens?: number }} [options]
+ *   `boardMaxTokens`（issue #1195，PR #1197 复审 B4）：窗口派生的白板上限；不给 / 非法 ⇒
+ *   退回旧常量 1500（字符上限逐字还是 6000）。
  * @returns {string}
  */
-export function renderRunStateBoard(state) {
+export function renderRunStateBoard(state, { boardMaxTokens } = {}) {
   const board = state?.deterministic?.board;
   if (typeof board !== "string" || board === "") return "";
-  return `${BOARD_MARKER}\n${boundedMultilineText(board, RUN_STATE_BOARD_MAX_RENDER_CHARS)}`;
+  const charLimit = Math.max(
+    RUN_STATE_BOARD_MAX_RENDER_CHARS,
+    boardMaxTokensFor(boardMaxTokens) * RUN_STATE_BOARD_CHARS_PER_TOKEN,
+  );
+  return `${BOARD_MARKER}\n${boundedMultilineText(board, charLimit)}`;
 }
 
-export function renderRunState(state) {
+/**
+ * 字符预算与 token 预算的换算因子（PR #1197 复审 B4）：`estimateTokens` 对 ASCII 是 ~3 字符
+ * 一个 token，取 4 是宽裕上界——保证字符上限永远不会比 token 上限先卡住合规白板。
+ */
+const RUN_STATE_BOARD_CHARS_PER_TOKEN = 4;
+
+export function renderRunState(state, options = {}) {
   const deterministic = state?.deterministic ?? {};
   const budget = deterministic.budget ?? {};
   const fold = deterministic.fold ?? {};
@@ -888,7 +912,7 @@ export function renderRunState(state) {
   // 白板整块注入：走**独立**预算（不挤占确定性块的 1600 字符），且刻意留在
   // DETERMINISTIC_MARKER..END_MARKER 这一段之内 ⇒ `upsertRunStateInMessages` 每轮整块替换它，
   // 不会在持久消息里堆叠出多份白板。
-  const boardBlock = renderRunStateBoard(state);
+  const boardBlock = renderRunStateBoard(state, options);
   const core = renderLines(lines, MAX_RENDERED_CHARS - END_MARKER.length - 1);
   const withBoard = boardBlock === "" ? core : `${core}\n${boardBlock}`;
   return `${withBoard}\n${END_MARKER}`;

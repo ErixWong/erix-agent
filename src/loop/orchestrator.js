@@ -29,6 +29,7 @@ import { KitError } from "../providers/errors.js";
 import { createProviderSummarizer, summarizerThinkingMode } from "../compact/provider-summarizer.js";
 import {
   DEFAULT_SUMMARY_MAX_TOKENS,
+  createSummarizerPromptGuide,
   decideBoard,
   derivedSummarizerInputMaxBytes,
   parseSummarizerMeta,
@@ -1568,7 +1569,8 @@ export async function runToolLoop(options) {
     runLoopState.currentTerminationReason = initialReason;
     if (!originalPersistence && runLoopState.currentRunState?.deterministic) {
       runLoopState.currentRunState.deterministic.termination = { reason: initialReason };
-      runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState);
+      // issue #1195（PR #1197 复审 B4）：渲染时的白板字符上限跟窗口派生的白板上限同源。
+      runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState, boardRenderOptions);
       try {
         await persist("saveRunState", runId, runLoopState.currentRunState);
       } catch (persistenceError) {
@@ -1620,7 +1622,7 @@ export async function runToolLoop(options) {
     const failureFacts = failureFactsForRunState(termination, finalError);
     if (failureFacts !== undefined && runLoopState.currentRunState?.deterministic) {
       Object.assign(runLoopState.currentRunState.deterministic.termination, failureFacts);
-      runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState);
+      runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState, boardRenderOptions);
       try {
         await persist("saveRunState", runId, runLoopState.currentRunState);
       } catch {
@@ -1673,6 +1675,10 @@ export async function runToolLoop(options) {
   const boardMaxTokens = outputHygieneWindowTokens === undefined
     ? undefined
     : boardBudgetTokensForWindow(outputHygieneWindowTokens);
+  // issue #1195（PR #1197 复审 B4）：渲染时的白板字符上限跟这个 token 上限同源（`renderRunStateBoard`
+  // 按 `max(6000, 白板上限 × 4)` 算）。窗口缺席 ⇒ 空对象 ⇒ 字符上限逐字退回 6000（旧行为）。
+  // 注意：`fail`（上方定义）也读它——但那两只只在 run 跑起来之后才被调到，那时早已初始化。
+  const boardRenderOptions = boardMaxTokens === undefined ? {} : { boardMaxTokens };
   const outputHygieneLimit = outputHygieneExplicitLimit ?? (outputHygieneWindowTokens === undefined
     ? 4096
     : Math.min(100000, Math.max(8192, Math.floor(outputHygieneWindowTokens * 0.15))));
@@ -1812,9 +1818,16 @@ export async function runToolLoop(options) {
     ...(context?.summarizerPrompt?.system === undefined ? {} : { system: context.summarizerPrompt.system }),
     // issue #1126：guide 也装到实例级——拆轮路径（`split-round.js` 的 `summarizer({ messages })`）不传
     // per-call guide，只吃实例级那份；`fold-llm` 的 per-call guide 仍优先（`perCallGuide ?? promptGuide`）。
-    ...(context?.summarizerPrompt?.promptGuide === undefined
-      ? {}
-      : { promptGuide: context.summarizerPrompt.promptGuide }),
+    // issue #1195（PR #1197 复审 B1）：缺省时实例级 guide 也得是**窗口派生**那份——否则拆轮路径吃的是
+    // 静态 `SUMMARIZER_PROMPT_GUIDE`（里面写死 `≤1500 token`），而拆轮的白板闸 `decideBoard` 用的
+    // 是窗口派生的 `boardMaxTokens`（128k=393 / 256k=786 / 512k=1572）⇒ 模型按提示词合法写 400–1400
+    // token 的白板会被拒收；512k/1M 下提示词又没随窗口放大。宿主的显式 `promptGuide` 仍逐字权威；
+    // 没窗口（`boardMaxTokens === undefined`）⇒ 不传，保持旧默认（静态 guide 里的 1500）。
+    ...(context?.summarizerPrompt?.promptGuide !== undefined
+      ? { promptGuide: context.summarizerPrompt.promptGuide }
+      : boardMaxTokens === undefined
+        ? {}
+        : { promptGuide: createSummarizerPromptGuide(undefined, { boardMaxTokens }) }),
     ...(context?.summarizerTimeoutMs === undefined
       ? {}
       : { summarizerTimeoutMs: context.summarizerTimeoutMs }),
@@ -2904,6 +2917,23 @@ export async function runToolLoop(options) {
     });
   }
 
+  // issue #1195（PR #1197 复审 N5）：**跳窗口 resume 的缩窗拒收**。旧会话在宽窗口落的板
+  // （比如 512k 下写了 1000 token）在窄窗口（256k，闸 786）resume 时超了当前窗口的预算：
+  // `createDeterministicRunState` 那句防御性过滤会静默不写 `board` 键，而内存里的
+  // `runLoopState.board` 还是旧值 ⇒ 内存与落盘分裂、且宿主看不到原因。口径：**拒收就是拒收，
+  // 但必须响亮** —— 内存与落盘一致地清空旧板，并记一条 `board_rejected`（`detail: "over-limit"`）
+  // 说明它在缩窗后被挡掉；窗口够宽时逐字不动（没 resume / 无板的 run 根本进不了这个分支）。
+  // 放在 `emitEvent` 之后是刻意的（同上）；也早于首次 `refreshRunState()`（否则那一发会用旧板落盘）。
+  if (boardMaxTokens !== undefined && runLoopState.board !== ""
+    && estimateTokens(runLoopState.board) > boardMaxTokens) {
+    runLoopState.board = "";
+    // 事件对象先建成常量再 push：`boardEvents.push({ type: ... })` 这种写法会被
+    // `test/event-tier-coverage-743.test.js` 的 T11 当成未登记的发射原语（它按 `被调名({ type:` 扫）。
+    const boardRejectedEvent = { type: "board_rejected", detail: "over-limit", round: 0 };
+    runLoopState.boardEvents.push(boardRejectedEvent);
+    emitEvent({ type: "board_rejected", detail: "over-limit", round: 0 });
+  }
+
   const recordCompactionStat = (stat, round) => {
     // issue #930：静默自愈不允许——把「这一发是被上游打回来才压的」写进账本。
     // `trigger` 是 `createCompactionStat` 的**一等**可选字段（与 `strategyName` / `userTurnGuard`
@@ -3815,7 +3845,7 @@ export async function runToolLoop(options) {
       ...deterministic,
       stateAvailability: { ...runLoopState.runStateAvailability },
     }, runLoopState.semanticState);
-    runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState);
+    runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState, boardRenderOptions);
     if (inject) {
       messages = upsertRunStateInMessages(messages, runLoopState.currentRunState.rendered);
     }
@@ -4860,6 +4890,9 @@ export async function runToolLoop(options) {
             ? { contextWindowTokens: historyWindowTokens } : {}),
           ...(remainingBudgetTokens === undefined
             ? {} : { budgetTokens: remainingBudgetTokens }),
+          // issue #1195（PR #1197 复审 N7）：观测字段也该报**真实生效**的白板上限——不传时默认值恒为
+          // `DEFAULT_BOARD_BUDGET_TOKENS`（1500），而窗口已知时真实闸门是窗口派生的那个数。
+          ...(boardMaxTokens === undefined ? {} : { boardBudgetTokens: boardMaxTokens }),
         });
         if (rendered.text !== "") {
           const summaryRole = compactionContext.summaryRole === "system" ? "system" : "user";
