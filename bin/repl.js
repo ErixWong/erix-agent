@@ -15,7 +15,9 @@ import {
   appendUserTurn,
   cancelUserTurn,
   createBuiltinNotesTools,
+  createBuiltinRecallTools,
   createOpenAIProvider,
+  createRecallAskTool,
   resolveNotesDir,
   runToolLoop,
 } from "../src/index.js";
@@ -122,7 +124,8 @@ const REPL_HELP_TEXT = `REPL 用法：
                       非空、且整份不等于占位符（TBD / TODO / FIXME / <placeholder>，忽略 markdown
                       装饰与句末标点）。它不声称「内容对不对」；含但不等于占位符必须通过。
                       同样必须与 --final-guard 同用，判据合计 ≤ 20 条
-  --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP）；未知名字警告并忽略，过滤后为空则报错
+  --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
+                      回忆工具名：recall_read、recall_ask
   --delegate            注册 delegate 工具（派生一个同进程子 run；**默认关闭**，issue #617）。
                       子 run 的工具集**不含 delegate**（v1 不递归派生），transcript 落在名册目录下
                       （不追加进父会话文件）；名册目录缺省 ~/.erix/delegation/
@@ -636,7 +639,7 @@ export async function runRepl(argv, io = {}) {
     cwd,
     skillsDir: options.skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
-    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "scene_tools"],
+    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "recall_read", "recall_ask", "scene_tools"],
     // issue #1097（M3）：一技能一场景；issue #1103：`auto` 按**整份 schema 的 token**（>2,000 ⇒ deferred）
     // 判 direct/deferred——工具个数不再参与判定。
     perSkillScenes: true,
@@ -660,7 +663,14 @@ export async function runRepl(argv, io = {}) {
   // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
   // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
   // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
-  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableSceneTools: true });
+  // issue #1194：回忆工具（recall_read / recall_ask）挂进 REPL 默认工具面（与 chat 同口径）。
+  // 账本读口 = `() => store.load(options.session)`（runner 的 runId 就是 session）。
+  const readLedgerRows = () => store.load(options.session);
+  const recallScenes = [
+    createBuiltinRecallTools({ readLedgerRows }),
+    createRecallAskTool({ readLedgerRows }),
+  ];
+  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, recallScenes, mcpProxy, enableSceneTools: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));
@@ -683,6 +693,15 @@ export async function runRepl(argv, io = {}) {
     // issue #261213-02 F1：白名单把 scene_tools 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
     warnLazyLoadDisabled({ toolsAllowlist: options.tools, surface, write: (message) => writeLine(errorOutput, message) });
   }
+  // issue #1194：端口接线看**本轮最终工具面**（surface.tools() 经过 --tools 白名单后）：
+  // recall_read 与 recall_ask 都在才接 `recallProvider`（口径与 chat / pi-extension 一致）。
+  const recallMountedOnSurface = () => {
+    const names = new Set((toolsAllowlistNames === undefined
+      ? surface.tools()
+      : surface.tools().filter((tool) => toolsAllowlistNames.has(tool.name)))
+      .map((tool) => tool.name));
+    return names.has("recall_read") && names.has("recall_ask");
+  };
   const executeTool = wrapExecuteTool(
     // issue #1060（M3 评审 F2）：CLI/REPL 的「未知工具」是**抛** `未知工具：${name}`（不是库面 registry 的
     // 返回文案）——与 `createCliTools` 共用 `createCliExecuteTool` 同一份实现。
@@ -1070,6 +1089,9 @@ export async function runRepl(argv, io = {}) {
           ...(deliverableCriteria.length === 0
             ? {}
             : { checks: { deliverables: deliverableCriteria } }),
+          // issue #1194：最终工具面（过 --tools 白名单后）同时含 recall_read 与 recall_ask 才接
+          // recallProvider（不接 ⇒ recall_ask 恒 unavailable，不降级）。
+          ...(recallMountedOnSurface() ? { ports: { recallProvider: provider } } : {}),
         },
       };
 

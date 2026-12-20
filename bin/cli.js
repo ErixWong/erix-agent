@@ -9,8 +9,10 @@ import {
   DEFAULT_REFLECTION_MIN_ROUNDS,
   appendUserTurn,
   createBuiltinNotesTools,
+  createBuiltinRecallTools,
   createFileTranscriptStore,
   createOpenAIProvider,
+  createRecallAskTool,
   resolveNotesDir,
   runToolLoop,
 } from "../src/index.js";
@@ -180,7 +182,8 @@ const HELP_TEXT = `用法：
                       退避是指数的（1s、2s、4s…夹在 30s 内），另有次数硬上限 8 次（issue #433）
   --judge-log <path>   将 round/intercept judge 决策追加写入 JSONL（默认：<归档目录>/judge.log）
   --error-log <path>   将持久化错误事件追加写入 JSONL（默认仅 stderr；也可用 ERIX_ERROR_LOG）
-  --tools <名1,名2>    工具白名单：只保留列表内的工具（内置+skill+MCP）；未知名字警告并忽略，过滤后为空则报错
+  --tools <名1,名2>    工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
+                      回忆工具名：recall_read、recall_ask
   折叠（压缩）恒由 LLM 完成（fold-llm）：每次压缩会多一次主力模型调用（输入为被折叠的老轮次），
                       其 usage 已计入本次 run 总账；摘要器失败（含默认 30s 上限的超时）是**终局错误**
                       summarizer_failed：run 以 failed 结束、退出码 5。已无 --compaction 旗标——
@@ -1255,7 +1258,7 @@ async function runChatWithNotes({
     cwd,
     skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
-    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "scene_tools"],
+    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "recall_read", "recall_ask", "scene_tools"],
     // issue #1097（M3）：一技能一场景；issue #1103：`auto` 按**整份 schema 的 token**（>2,000 ⇒ deferred）
     // 判 direct/deferred——工具个数不再参与判定。
     perSkillScenes: true,
@@ -1285,7 +1288,15 @@ async function runChatWithNotes({
   // store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致（golden 钉着）。
   // part 顺序 cli → skill → notes → mcp 在 `assembleCliScenes` 里以 selected 顺序保住，“先到者赢”
   // 不触发（名字天然不相交），注册面逐字不变。
-  const { store: toolStore, surface: toolSurface, selected: toolSelected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, mcpProxy, enableSceneTools: true });
+  // issue #1194：回忆工具（recall_read / recall_ask）挂进 CLI 默认工具面——折叠了要能回忆。
+  // 账本读口口径 = `() => store.load(runId)`（与 pi-extension 一致）；两个都是 createScene 产出，
+  // 交给 assembleCliScenes 排在 notes 之后、mcp 之前。
+  const readLedgerRows = () => store.load(runId);
+  const recallScenes = [
+    createBuiltinRecallTools({ readLedgerRows }),
+    createRecallAskTool({ readLedgerRows }),
+  ];
+  const { store: toolStore, surface: toolSurface, selected: toolSelected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, recallScenes, mcpProxy, enableSceneTools: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）不能没人看：
   // 逐条 stderr 告警，不抛（装配器自已是“留痕而非静默”口径，不因一个坏 part 打死整场）。
   for (const issue of toolSurface.errors) {
@@ -1316,6 +1327,10 @@ async function runChatWithNotes({
   }
   // issue #261213-02 F1：白名单把 scene_tools 滤掉、而目录段非空（还有未装载 deferred）⇒ stderr 告警。
   warnLazyLoadDisabled({ toolsAllowlist, surface: toolSurface, write: (message) => console.error(message) });
+  // issue #1194：端口接线看**最终工具面**（过了 --tools 白名单后的名称集合），
+  // 两个回忆工具都在才接 `recallProvider`（口径与 pi-extension 一致）。
+  const finalToolNames = new Set((tools.tools ?? []).map((tool) => tool.name));
+  const recallMounted = finalToolNames.has("recall_read") && finalToolNames.has("recall_ask");
   // issue #682：恢复提示的开关与预算同源（旗标 > 配置叶子 > 窗口派生 > 关闭），
   // 不再自己拼 `compactBudget !== undefined || config.contextWindowTokens` 那半套次序。
   const compactionBudgetEnabled = resolveCompactionBudget(config, compactBudget).budgetTokens !== undefined;
@@ -1558,7 +1573,16 @@ async function runChatWithNotes({
       ...(deliverableCriteria.length === 0
         ? {}
         : { checks: { deliverables: deliverableCriteria } }),
-      ...(judgeProvider === undefined ? {} : { ports: { judgeProvider } }),
+      // issue #1194：只有最终工具面**同时**含 recall_read 与 recall_ask 才接 recallProvider 端口
+      // （不接 ⇒ recall_ask 恒 unavailable，不降级）。口径与 pi-extension 一致。
+      ...((judgeProvider === undefined && !recallMounted)
+        ? {}
+        : {
+          ports: {
+            ...(judgeProvider === undefined ? {} : { judgeProvider }),
+            ...(recallMounted ? { recallProvider: provider } : {}),
+          },
+        }),
     },
   };
 

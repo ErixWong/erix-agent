@@ -410,6 +410,11 @@ test("runRepl aborts the active loop on SIGINT and keeps readline open", async (
   const provider = {
     protocol: "fake",
     model: "fake-model",
+    // issue #1194：CLI 默认挂 recall_read/recall_ask，端口接线把主 provider 交给
+    // `capabilities.ports.recallProvider`（端口形状要求带 chat）；本假装备以 chatStream 为主。
+    async chat() {
+      return new Promise(() => {});
+    },
     async chatStream(request) {
       startedResolve(request.signal);
       return new Promise((_resolve, reject) => {

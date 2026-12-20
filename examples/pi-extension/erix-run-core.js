@@ -1312,7 +1312,7 @@ export function createInnerTools({
   sessionDir,
   notesStore,
   notes = true,
-  // 0.35.0：`recall_read` / `recall_ask` **都不进默认工具面**，必须宿主显式挂载（CLI 一处都没挂）。
+  // 0.35.0：`recall_read` / `recall_ask` **都不进默认工具面**，必须宿主显式挂载（issue #1194 起 CLI 已挂）。
   // `readLedgerRows` 是账本只读访问器（= `store.load(runId)`），由 `runErixRun` 晚绑定注入。
   recall = true,
   readLedgerRows,
