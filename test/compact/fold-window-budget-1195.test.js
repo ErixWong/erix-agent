@@ -74,6 +74,8 @@ test("判据3 摘要器输出上限联动：max(1400, 白板上限 + 700)", () =
   assert.equal(summaryMaxTokensForWindow(256 * 1024, 1400), 1748); // 1048 + 700
   assert.equal(summaryMaxTokensForWindow(128 * 1024, 1400), 1400); // 524 + 700 = 1224 ⇒ 被 floor 1400 兜住
   assert.equal(summaryMaxTokensForWindow(512 * 1024, 1400), 2797); // 2097 + 700
+  // 1M：白板上限被 clamp 4000 夹住 ⇒ 4000 + 700 = 4700（与 board-budget.js JSDoc 对齐）。
+  assert.equal(summaryMaxTokensForWindow(1024 * 1024, 1400), 4700);
   // 窗口缺席 ⇒ 逐字退回 floor（不放大）。
   assert.equal(summaryMaxTokensForWindow(undefined, 1400), 1400);
   assert.equal(summaryMaxTokensForWindow(0, 1400), 1400);
@@ -235,7 +237,8 @@ test("判据8 策略级：boardMaxTokens 同时定默认输出预算与白板闸
  * @returns {string}
  */
 function boardWithExactTokens(target) {
-  for (let cjk = Math.floor(target / 1.725) + 8; cjk > 0; cjk -= 1) {
+  // 每次拼入「约束」两个字 = 3.45 token（estimateTokens 口径），故起点按 3.45 折算。
+  for (let cjk = Math.floor(target / 3.45) + 8; cjk > 0; cjk -= 1) {
     for (let pad = 0; pad < 40; pad += 1) {
       const candidate = `## 约束\n${"约束".repeat(cjk)}${"x".repeat(pad)}`;
       if (estimateTokens(candidate) === target) return candidate;

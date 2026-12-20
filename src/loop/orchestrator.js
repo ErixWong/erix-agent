@@ -1820,8 +1820,8 @@ export async function runToolLoop(options) {
     // per-call guide，只吃实例级那份；`fold-llm` 的 per-call guide 仍优先（`perCallGuide ?? promptGuide`）。
     // issue #1195（PR #1197 复审 B1）：缺省时实例级 guide 也得是**窗口派生**那份——否则拆轮路径吃的是
     // 静态 `SUMMARIZER_PROMPT_GUIDE`（里面写死 `不超过 1500 token`），而拆轮的白板闸 `decideBoard` 用的
-    // 是窗口派生的 `boardMaxTokens`（128k=524 / 256k=1048 / 512k=2097）⇒ 模型按提示词合法写 400–1400
-    // token 的白板会被拒收；512k/1M 下提示词又没随窗口放大。宿主的显式 `promptGuide` 仍逐字权威；
+    // 是窗口派生的 `boardMaxTokens`（128k=524 / 256k=1048 / 512k=2097）⇒ 模型按提示词合法写 525–1400
+    // token 的白板（128k 下超 524）会被拒收；512k/1M 下提示词又没随窗口放大。宿主的显式 `promptGuide` 仍逐字权威；
     // 没窗口（`boardMaxTokens === undefined`）⇒ 不传，保持旧默认（静态 guide 里的 1500）。
     ...(context?.summarizerPrompt?.promptGuide !== undefined
       ? { promptGuide: context.summarizerPrompt.promptGuide }
