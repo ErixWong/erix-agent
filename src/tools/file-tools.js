@@ -119,6 +119,18 @@ function parseIntEnv(raw, defaultValue, { min, max }) {
   return value;
 }
 
+/**
+ * readFile 单次返回字节上限：`ERIX_FILE_READ_MAX_BYTES` 可覆盖，钳到 [1KiB, 4MiB]。
+ * @deprecated issue #429: removed in 0.31 — no in-tree replacement; the limit is
+ *   在 `createFileTools` 内部解析，宿主不需要（也没有）单独的解析入口。
+ */
+export function resolveFileReadMaxBytes(raw = process.env.ERIX_FILE_READ_MAX_BYTES) {
+  return parseIntEnv(raw, FILE_READ_MAX_BYTES_DEFAULT, {
+    min: FILE_READ_MAX_BYTES_MIN,
+    max: FILE_READ_MAX_BYTES_CEILING,
+  });
+}
+
 function normalizeNonNegativeInteger(value, fallback) {
   if (!Number.isFinite(value)) return fallback;
   return Math.max(0, Math.floor(value));

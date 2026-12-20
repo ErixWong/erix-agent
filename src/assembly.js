@@ -11,8 +11,9 @@ import {
 } from "./loop/config-namespace.js";
 // issue #498 第 1 条：调用期覆盖的**键名闭集**不另抄一份——`overrides` 的值最终就是喂给
 // `runToolLoop` 的选项，而「runToolLoop 接受哪些选项」的唯一来源是 `RUN_TOOL_LOOP_OPTION_NAMES`
-// （#496 / #502 立的规矩：接受面 = 白名单，不许有第二张表）。两个符号都只在函数体里用，
-// 所以 `assembly.js ↔ loop/option-normalization.js` 这条环在 ESM 下没有 TDZ 问题。
+// （#496 / #502 立的规矩：接受面 = 白名单，不许有第二张表）。issue #1180：这些选项名单/校验符号
+// 已搬到叶子模块 `./loop/option-names.js`（`option-normalization.js` 转发导出）⇒ 本文件与
+// `loop/option-normalization.js` 之间不再有环。
 // #544 adds the **merged-representation** name gate here: it is the same allowlist, applied one
 // phase later, so it belongs next to the phase-① gate it mirrors (and this module is where the
 // names the gate has to judge are actually produced).
@@ -21,7 +22,7 @@ import {
   assertRunToolLoopOptionNames,
   levenshteinDistance,
   optionSuggestion,
-} from "./loop/option-normalization.js";
+} from "./loop/option-names.js";
 import {
   MODEL_CONFIG_RESOLVER_HINT,
   assertSemanticOptionValues,

@@ -897,24 +897,6 @@ export function packageRootFromEntry(moduleUrl) {
 }
 
 /**
- * 从已解析的包根读 `package.json#version`（issue #1150）。
- * 读不到 / 不是非空字符串 ⇒ `undefined`（不猜、不抛），diagnostics 里如实报 `null`。
- *
- * @param {string|undefined} libRoot
- * @returns {string|undefined}
- */
-export function readLibVersion(libRoot) {
-  if (typeof libRoot !== "string" || libRoot === "") return undefined;
-  try {
-    const parsed = JSON.parse(readFileSync(path.join(libRoot, "package.json"), "utf8"));
-    const version = typeof parsed?.version === "string" ? parsed.version.trim() : "";
-    return version === "" ? undefined : version;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * 装载 erix-agent（runToolLoop / provider 工厂 / 配置提供者 / 内存 store）
  * 与 bin/tools.js 的内置工具装配。
  *
@@ -2716,8 +2698,6 @@ function buildDiagnostics(input, source, isFailure = false) {
     configPath: context.configPath,
     cwd: context.cwd,
     libSource: context.libSource,
-    // issue #1150：已解析包根的 package.json#version（读不到就 null，键恒在）。
-    libVersion: context.libVersion ?? null,
     runId: context.runId,
     maxRounds: context.maxRounds,
     timeoutMs: context.timeoutMs,
@@ -2818,7 +2798,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
   // 后者只为「没进循环 ⇒ 一个事件也没收」时把计数渲染成 unknown，而不是假称 0。
   const noteToolCalls = createNoteCallTally();
   let eventStreamObserved = false;
-  /** @type {{model?:string, configPath?:string, cwd?:string, libSource?:string, libVersion?:string, runId?:string, maxRounds?:number, timeoutMs?:number, elapsedMs?:number, metadataMissing?:object}} */
+  /** @type {{model?:string, configPath?:string, cwd?:string, libSource?:string, runId?:string, maxRounds?:number, timeoutMs?:number, elapsedMs?:number, metadataMissing?:object}} */
   const context = { cwd: textOf(rawParams?.cwd) };
 
   const recordObserverError = (error, info = {}) => {
@@ -2968,9 +2948,6 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       : await loadErixAgent({ env, home });
     const libIndex = lib?.index ?? lib;
     context.libSource = lib.source ?? lib.libEntry;
-    // issue #1150：版本从**已解析包根**的 package.json 读（libRoot 缺时用入口反推）。
-    const resolvedLibRoot = lib.libRoot ?? packageRootFromEntry(lib.libEntry);
-    context.libVersion = readLibVersion(resolvedLibRoot);
 
     // #391 R5/R1：声明了任何一条交付物判据时才去拿判据本体。装载面缺这一份就**当场报错**
     // （`lib_missing`），不静默降级成「没有判据」——那正是 #391 要杀的静默空转。
@@ -3117,7 +3094,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       + (resumeTarget === undefined
         ? ""
         : ` resume=on（runId=${resumeTarget.runId} handle=${resumeTarget.handle}）`)
-      + `（lib: ${context.libSource}${context.libVersion === undefined ? "" : ` @${context.libVersion}`}）`,
+      + `（lib: ${context.libSource}）`,
     );
     if (params.sessionDir !== undefined) {
       progress(`落盘：transcript=${runPersistence.transcriptPath} judgeLog=${runPersistence.judgeLogPath}`);
