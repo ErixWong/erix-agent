@@ -2268,7 +2268,7 @@ re-request both live in `callProvider` (`src/loop/provider-runner.js`).
 - `partialPersistence` is durability, not retry: it commits the partial text of
   a dying attempt (`onPartialAttemptEnd({ retrying: true })` at
   `src/loop/orchestrator.js`, where `retrying` is currently ignored — it only
-  clears the timer and waits for the in-flight write to finish; `roundEventDeltas`)
+  clears the timer and waits for the in-flight write to finish)
   and adds no attempt of its own.
 - **Streaming observers are live regardless of retry:** streaming observers
   (`onDelta`, `onReasoningDelta`, `onToolCall`) always fire incrementally

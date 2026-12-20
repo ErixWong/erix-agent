@@ -1829,7 +1829,7 @@ await provider.chat({ messages });
   这个数字被误归因的方式。
 - `partialPersistence` 是持久性而非重试：它提交一个将死尝试的部分文本
   （`onPartialAttemptEnd({ retrying: true })`，`src/loop/orchestrator.js` 里 `retrying`
-  目前被忽略——只清定时器、等在途写完；`roundEventDeltas`），
+  目前被忽略——只清定时器、等在途写完），
   不额外增加任何尝试。
 - **流式观察者永远实时：**无论是否启用重试，流式观察者（`onDelta`、`onReasoningDelta`、
   `onToolCall`）一律实时逐段触发；收到 `recovering` 事件时宿主必须清空本次尝试尚未定型的

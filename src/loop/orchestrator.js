@@ -1029,7 +1029,7 @@ export async function runToolLoop(options) {
   // 已初始化不改变可观察行为；其余声明（含 `emitEvent` 在 `notifyModelMetadataMissing` 下方
   // 这个次序）一行没动。
   // 【C resume 尾队列】`resumePendingTools` / `resumeTailMessages` 与 `resumeTranscriptStart`。
-  /** @type {{ rounds: number, foldedThrough: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundEventDeltas: any[], roundOutputTokens: { round: number, outputTokens: number }[] }} */
+  /** @type {{ rounds: number, foldedThrough: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundOutputTokens: { round: number, outputTokens: number }[] }} */
   const runLoopState = {
     rounds: 0,
     foldedThrough: 0,
@@ -1212,25 +1212,24 @@ export async function runToolLoop(options) {
     judgeInterceptCount: 0,
     interceptJudgeDecision: undefined,
     // 【G provider 面（issue #246 第 1 步）】`usage` / `latestApiInputTokens` / `latestApiEstimatedTokens`
-    //   / `finalText` / `declaredFindings` / `roundStopReason` / `roundEventDeltas` 七格原本是
-    //   `runToolLoop` 里的闭包 `const`/`let`，由 `providerContext` 上七对手写 get/set（`usage` 是
-    //   一枚只读 getter）转发给 `src/loop/provider-runner.js`。本刀把**存储**搬进本状态对象，
+    //   / `finalText` / `declaredFindings` / `roundStopReason` 六格原本是
+    //   `runToolLoop` 里的闭包 `const`/`let`，由 `providerContext` 上五对手写 get/set 加
+    //   一枚只读 getter（`usage`）转发给 `src/loop/provider-runner.js`。本刀把**存储**搬进本状态对象，
     //   转发面改由 `makeStateView()` 按显式字段清单生成（接线点见 `providerContext` 字面量之后）。
     //   初值逐字原搬：`usage` 是 `{ input_tokens: 0, output_tokens: 0 }`，**对象身份**是契约——
     //   provider-runner 用 `ctx.usage.input_tokens = …` 原地累加它，每次新建对象就是行为变化；
-    //   `finalText` 是 `""`；其余五格原 `let X;` / `let X = []` 的初值就是 `undefined` / `[]`，
+    //   `finalText` 是 `""`；其余四格原 `let X;` 的初值就是 `undefined`，
     //   显式写出来（不拿 `null` 假冒「未发生」）。
-    //   TDZ：七个符号的原声明点就是它们在文件里的**首次出现**（逐符号 `grep` 数过：之前的命中
+    //   TDZ：六个符号的原声明点就是它们在文件里的**首次出现**（逐符号 `grep` 数过：之前的命中
     //   只有 JSDoc 与 `fail()` 的默认桩字面量，都不是对该符号的读取），故提先初始化不改变任何
     //   可观察时点读到的值；`fail()` 早退路径读的是 `readLoopPayload` 的可变槽位（默认桩仍是
-    //   `{ usage: 0, rounds: 0, finalText: "" }`），与这七格无关。
+    //   `{ usage: 0, rounds: 0, finalText: "" }`），与这六格无关。
     usage: { input_tokens: 0, output_tokens: 0 },
     latestApiInputTokens: undefined,
     latestApiEstimatedTokens: undefined,
     finalText: "",
     declaredFindings: undefined,
     roundStopReason: undefined,
-    roundEventDeltas: [],
     // issue #437 观测面（纯加法，不改任何行为）：**逐轮输出账**，每元素 `{ round, outputTokens }`，
     // 每轮收尾追加一条、同一轮重试/续写累加到同一条，只留最后 32 条（与 compactionStats 同窗口口径）。
     // 此前逐轮输出只活在闭包 `roundUsage`（每轮清零）与轮记录 `record.usage` 里——**不进 run state**，
@@ -2936,8 +2935,8 @@ export async function runToolLoop(options) {
   // `hadToolUse` 已迁入 `runLoopState`（刀5-B）：初值仍在本行原来声明处现算（求值点/副作用不变），
   // 之前没有任何语句读它，所以只是把存储位置换成状态对象的一格。
   runLoopState.hadToolUse = hasToolUseInMessages(messages);
-  // `roundStopReason` / `roundEventDeltas` 已迁入上方 `runLoopState`（issue #246 第 1 步，
-  // 初值 `undefined` / `[]`）；两者的唯一跳文件读侧是 `providerContext`（本刀改由视图转发）。
+  // `roundStopReason` 已迁入上方 `runLoopState`（issue #246 第 1 步，
+  // 初值 `undefined`）；它的唯一跳文件读侧是 `providerContext`（本刀改由视图转发）。
 
   const emitEvent = (event) => {
     // issue #173 PR-B：onEvent 抛错从「杀 run」改为「记一笔、继续跑」，与流式观察者同构。
@@ -3314,7 +3313,7 @@ export async function runToolLoop(options) {
   };
   // issue #246 第 1 步（正文 §4 step 1 点名的那一条）：`providerContext` 的**状态转发面**改由
   // `makeStateView()` 按这份**显式字段清单**生成——清单 = 本 ctx 能碰的 provider 面状态白名单。
-  // 原来这里是六对手写 get/set（`roundEventDeltas` / `finalText` / `declaredFindings` /
+  // 原来这里是五对手写 get/set（`finalText` / `declaredFindings` /
   // `latestApiInputTokens` / `latestApiEstimatedTokens` / `roundStopReason`）加一枚只读 getter
   // （`usage`）；语义逐字相同：活引用、可写（`usage` 仍只读：ESM 严格模式下对它整体赋值抛
   // `TypeError`，而它的**内容**必须可改——provider-runner 用 `ctx.usage.input_tokens = …` 原地
@@ -3324,11 +3323,10 @@ export async function runToolLoop(options) {
   //
   // ⚠ 挂回 ctx 一律走 `getOwnPropertyDescriptors`（搬**描述符**：get/set 闭包原样搬过去 ⇒ 仍是活引用）；
   // `Object.assign` / `{ ...view }` 会**调用** getter 把值快照下来。本 ctx 上两种姿势**无可观察差别**
-  // （探针实测：值快照挂法下五场景 JSON 逐字节不变——provider-runner 对这七格只做「写回原值」），
+  // （探针实测：值快照挂法下五场景 JSON 逐字节不变——provider-runner 对这六格只做「写回原值」），
   // 但姿势仍与第一刀保持一致：后面的消费者（`terminationContext` / `restoreResume`）里读-改-写承重。
   Object.defineProperties(providerContext, Object.getOwnPropertyDescriptors(
     makeStateView(runLoopState, [
-      "roundEventDeltas",
       "finalText",
       "declaredFindings",
       { key: "usage", getOnly: true },
@@ -5855,7 +5853,6 @@ export async function runToolLoop(options) {
     refreshToolSurfaceForRound(round);
     runLoopState.toolExecutedThisRound = false;
     runLoopState.interceptJudgeDecision = undefined;
-    runLoopState.roundEventDeltas = [];
     runLoopState.roundStopReason = undefined;
     // issue #872：本轮注入观测格圈顶复位（与 `roundStopReason` 同族同点）——复位后若本轮
     // 注入决策没写它，`round_end` 就没有 `runStateInject` 键（缺席 = 没注入）。

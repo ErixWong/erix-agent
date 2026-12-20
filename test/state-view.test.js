@@ -106,11 +106,11 @@ test("state-view 接线姿势：视图描述符搬到既有 ctx 上仍是活引�
 
 // 第 1 步（`providerContext`）新增：**接线侧的字段清单本身就是白名单**，所以它自己要有一条判据。
 // 为什么必须是静态读源码：`providerContext` 是 `runToolLoop` 的闭包局部变量，行为测试够不到它。
-// 而本刀那七格里只有 `roundEventDeltas`（`[...ctx.roundEventDeltas]`）与 `usage`
-//（`ctx.usage.input_tokens`）的缺失会当场崩；另外五格（`finalText` / `declaredFindings` /
+// 而本刀那六格里只剩 `usage`（`ctx.usage.input_tokens`）的缺失会当场崩；
+// 另外五格（`finalText` / `declaredFindings` /
 // `roundStopReason` / `latestApi*`）在 `provider-runner` 里只被「写回原值」，漏一项**静默无声**
 // ——探针实测：把这五格任一条从清单里拿掉，run 的 JSON 逐字节不变。所以「漏一项」的确定性靠这一格。
-test("state-view 接线侧的字段清单：providerContext 的七格是显式白名单（漏一项 / 多一项都红）", () => {
+test("state-view 接线侧的字段清单：providerContext 的六格是显式白名单（漏一项 / 多一项都红）", () => {
   const source = readFileSync(new URL("../src/loop/orchestrator.js", import.meta.url), "utf8");
   const block = /Object\.defineProperties\(providerContext, Object\.getOwnPropertyDescriptors\(\n {4}makeStateView\(runLoopState, \[\n([\s\S]*?)\n {4}\]\),\n {2}\)\);/u
     .exec(source);
@@ -120,7 +120,6 @@ test("state-view 接线侧的字段清单：providerContext 的七格是显式�
   );
   const keys = [...block[1].matchAll(/"([A-Za-z]+)"/gu)].map((match) => match[1]);
   assert.deepEqual(keys, [
-    "roundEventDeltas",
     "finalText",
     "declaredFindings",
     "usage",
