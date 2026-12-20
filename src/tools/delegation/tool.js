@@ -172,6 +172,9 @@ function requireChildRunId(input) {
  *   （CLI 的 `--delegate-timeout-ms` 缺省 10 分钟），否则会误收还在干活的租约。
  * @param {(text: string) => void} [options.notifyParent] 后台子 run 完成时的父唤醒（收到
  *   `notificationText` 一行式文本）；`(runId, endedAt)` 已被父 result 自取过则不再唤醒。
+ * @param {(error: unknown) => void} [options.onNotifyError] 宿主 `notifyParent` 抛错时的上报口
+ *   （issue #1179 I-09）：异常被隔离，不改变名册终态与租约释放；缺省打到 stderr。
+ *   它自己抛错也会被吃掉——终态已经在调用它之前落盘。
  * @param {(runId: string) => string} [options.transcriptPathFor] 宿主旋钮（issue #626 C1）：
  *   「子 run 的 transcript 落在哪个文件」。与 `runChild` 同一类边界——**布局归宿主，库不猜路径**。
  *   给了它，库在**创建名册记录的那一次原子写**里就把 `transcriptPath` 填上（父立刻 `tail` 也读得到，
@@ -201,8 +204,8 @@ export function createDelegateTool(options) {
     throw new TypeError("delegate: options 必须是对象");
   }
   const {
-    runChild, rosterDir, leaseDir, maxConcurrent, notifyParent, transcriptPathFor, cwdFor, clock,
-    isProcessAlive, leaseMaxAgeMs,
+    runChild, rosterDir, leaseDir, maxConcurrent, notifyParent, onNotifyError, transcriptPathFor,
+    cwdFor, clock, isProcessAlive, leaseMaxAgeMs,
   } = options;
   if (typeof runChild !== "function") {
     throw new TypeError("delegate: runChild 必须由宿主注入（库不 fork / 不 spawn / 不 import child_process）");
@@ -232,6 +235,15 @@ export function createDelegateTool(options) {
   }
   const resolvedClock = typeof clock === "function" ? clock : () => Date.now();
   const notify = typeof notifyParent === "function" ? notifyParent : undefined;
+  const reportNotifyError = typeof onNotifyError === "function"
+    ? onNotifyError
+    : (error) => {
+      try {
+        console.error(`[delegation] notifyParent 抛错：${error?.message ?? String(error)}`);
+      } catch {
+        // 日志口自己坏了也不许影响收尾。
+      }
+    };
 
   /** 本进程持有的后台子 run：runId → { controller, pending }。cancel 只认这里登记过的。 */
   /** @type {Map<string, { controller: AbortController, pending: Promise<void> }>} */
@@ -306,7 +318,17 @@ export function createDelegateTool(options) {
     // 只还自己的槽（槽内 runId 不一致就不动，issue #630 S3）。
     release(resolvedLeaseDir, { runId, maxConcurrent: resolvedMax });
     if (background && notify !== undefined && shouldNotify(record, { collected })) {
-      notify(notificationText(record));
+      // issue #1179 I-09：宿主回调异常隔离——失败只记日志/事件，不改变已落盘的终态、
+      // 也不让后台路径把它静默吞掉（此前它被 `.catch(() => {})` 吃掉，连痕迹都没有）。
+      try {
+        notify(notificationText(record));
+      } catch (error) {
+        try {
+          reportNotifyError(error);
+        } catch {
+          // 上报口自己抛错同样隔离。
+        }
+      }
     }
     return record;
   };

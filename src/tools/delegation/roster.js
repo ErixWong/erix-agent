@@ -350,13 +350,15 @@ export function reconcile(rosterDir, { ownedRunIds = [], isProcessAlive, now }) 
       if (pid !== undefined) {
         /** 谓词抛错 ⇒ 按「无法证明活着」处理（fail-safe：不许据此判死）。 */
         let alive = false;
+        let predicateThrew = false;
         let predicateError;
         try {
           alive = isProcessAlive(pid) === true;
         } catch (error) {
+          predicateThrew = true;
           predicateError = error;
         }
-        if (predicateError !== undefined) {
+        if (predicateThrew) {
           unverified.push({
             runId: record.runId,
             pid,
