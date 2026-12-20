@@ -1028,7 +1028,9 @@ function normalizeMetaValue(raw) {
  * @param {{ board?: string, boardMissing?: string, previousBoard: string }} input
  * @returns {{ board?: string, boardMissing?: string, boardRejected?: "over-limit" | "empty-over-nonempty" }}
  */
-function decideBoard({ board, boardMissing, previousBoard }) {
+// issue #1167：拆轮那一折（`splitRoundForBudget`）也走同一个白板判定 ⇒ orchestrator 直接复用这里，
+// 而不是在调用方再抄一份相同的规则。
+export function decideBoard({ board, boardMissing, previousBoard }) {
   if (board !== undefined) {
     if (board !== "" && estimateTokens(board) > SUMMARIZER_BOARD_MAX_TOKENS) {
       return { boardRejected: "over-limit" };

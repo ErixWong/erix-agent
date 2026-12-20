@@ -12,7 +12,12 @@
 
 import { KitError } from "../providers/errors.js";
 import { createProviderSummarizer, summarizerThinkingMode } from "../compact/provider-summarizer.js";
-import { DEFAULT_SUMMARY_MAX_TOKENS, derivedSummarizerInputMaxBytes } from "../compact/fold-llm.js";
+import {
+  DEFAULT_SUMMARY_MAX_TOKENS,
+  decideBoard,
+  derivedSummarizerInputMaxBytes,
+  parseSummarizerMeta,
+} from "../compact/fold-llm.js";
 import { resolveCompactionStrategy } from "../compact/strategy-resolution.js";
 // issue #469（裁决 A）：resume 后的续写基底从账本播种，取源就复用 #462 的「按水位线挑覆盖事实」。
 import { pickCoveringFoldAlternative } from "../compact/resume-fold-trim.js";
@@ -244,6 +249,52 @@ export { parseReflectionDecision };
 // issue #261215-04：这两个名字的**实现**已在 `./governor-history.js`，导出面留在本模块
 // （`test/tokens-estimate-hotpath.test.js:10-14` 直接从 orchestrator 导入它们，不能断）。
 export { GOVERNOR_HISTORY_TOKEN_LIMIT, trimGovernorHistory };
+
+/**
+ * issue #1167：把**拆轮那一折**解析出的摘要元信息并进本折的 `strategyFoldSummary`。
+ *
+ * 拆轮用的摘要器就是 `compactionSummarizer`（与策略那折同一份 `SUMMARIZER_PROMPT_GUIDE`）
+ * ⇒ 模型输出里照样有标题/描述两行、遗留小节、白板段。不并进来，`foldedFacts` 就退回
+ * 首行派生（title 带 `标题：` 前缀 + `titleFallback`）、`summary` 缺席（行表 description 退回机械
+ * 文本）、行表没有 `遗留：` 行。
+ *
+ * 口径（只做加法，不覆盖策略那折已有的事实）：
+ *   · `title` / `description`：策略那折已有非空值就留策略的，没有才用拆轮的；拿到值就把对应的
+ *     `*Missing` 摘掉（「拿到了」推翻了先前的「没拿到」）。
+ *   · `legacy`：取最新非空 —— 拆轮有就用拆轮的（它折的是更靠后的轮次），否则保留策略的。
+ *   · `descriptionTruncated`：拆轮有（`true`）就带上（无事实不写键）。
+ *
+ * @param {Record<string, any> | undefined} base 策略那折的 foldSummary（可能不存在）
+ * @param {ReturnType<typeof parseSummarizerMeta>} meta 拆轮摘要解析出的 meta
+ * @returns {Record<string, any>}
+ */
+function mergeSplitRoundMeta(base, meta) {
+  const merged = { ...(base ?? {}) };
+  const nonEmpty = (value) => (typeof value === "string" && value !== "" ? value : undefined);
+  const title = nonEmpty(merged.title) ?? nonEmpty(meta.title);
+  if (title !== undefined) {
+    merged.title = title;
+    delete merged.titleMissing;
+  } else if (merged.titleMissing === undefined && meta.titleMissing !== undefined) {
+    merged.titleMissing = meta.titleMissing;
+  }
+  const baseDescription = nonEmpty(merged.description);
+  const description = baseDescription ?? nonEmpty(meta.description);
+  if (description !== undefined) {
+    merged.description = description;
+    delete merged.descriptionMissing;
+  } else if (merged.descriptionMissing === undefined && meta.descriptionMissing !== undefined) {
+    merged.descriptionMissing = meta.descriptionMissing;
+  }
+  if (nonEmpty(meta.legacy) !== undefined) merged.legacy = meta.legacy;
+  // 只在**采用了拆轮那份 description** 时才带它的截断标记：策略那折的描述没被截断时，
+  // 给它挂上 `descriptionTruncated` 就是说谎（评审 nit）。
+  if (baseDescription === undefined && nonEmpty(meta.description) !== undefined
+    && meta.descriptionTruncated === true) {
+    merged.descriptionTruncated = true;
+  }
+  return merged;
+}
 
 /**
  * issue #473：`judge` 判 `done:true` 但**该轮没有交付物正文**时，允许「把它降级成一次 nudge」的次数。
@@ -4620,6 +4671,37 @@ export async function runToolLoop(options) {
             strategyFoldSummary = strategyFoldSummary === undefined
               ? { text: splitResult.foldedSummaryText, source: "strategy", strategy: typeof strategy?.name === "string" ? strategy.name : "unknown" }
               : { ...strategyFoldSummary, text: strategyFoldSummary.text + "\n\n" + splitResult.foldedSummaryText };
+            // issue #1167：拆轮摘要的标题/描述两行、遗留小节与白板段以前整个被丢在这里
+            // （`splitRoundForBudget` 只交回裸文本，调用方没解析）⇒ `foldedFacts` 退回首行派生、
+            // `summary` 缺席、行表没有 `遗留：` 行、白板停在上一次注入的旧值。这里按策略那折的
+            // 同一口径补齐：先并 meta，再落白板决策。
+            // ⚠ 顺序：必须在下面的 `buildFoldedFacts` / `refreshRunState` 之前生效（本分支在
+            // 策略折与它那次白板更新之后、渲染与落账之前）。
+            const splitMeta = parseSummarizerMeta(splitResult.foldedSummaryText);
+            strategyFoldSummary = mergeSplitRoundMeta(strategyFoldSummary, splitMeta);
+            // 白板（第一刀）：与策略折路径（见上面 `decideBoard`/`applyBoardUpdate` 那段）同口径——
+            // `boardRejected` ⇒ 保留旧板 + 记一条 `board_rejected` 事件；`board`（含显式清空的空串）
+            // ⇒ 整块覆盖；没提 ⇒ 不动不记。
+            const splitBoardDecision = decideBoard({
+              board: splitMeta.board,
+              boardMissing: splitMeta.boardMissing,
+              previousBoard: runLoopState.board,
+            });
+            if (splitBoardDecision.board !== undefined
+              || splitBoardDecision.boardRejected !== undefined) {
+              const boardUpdate = applyBoardUpdate(
+                { deterministic: { board: runLoopState.board } },
+                {
+                  board: splitBoardDecision.board,
+                  boardRejected: splitBoardDecision.boardRejected,
+                },
+              );
+              runLoopState.board = boardUpdate.board;
+              if (boardUpdate.event !== undefined) {
+                runLoopState.boardEvents.push({ ...boardUpdate.event, round });
+                emitEvent({ type: "board_rejected", detail: boardUpdate.event.detail, round });
+              }
+            }
           }
         }
       }
