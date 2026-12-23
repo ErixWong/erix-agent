@@ -345,15 +345,40 @@ test("判据6 工具额度用尽 ⇒ budget_exhausted 且 answer 空", async () 
   const { provider } = makeSubProvider({
     turns: () => ({ tool: "grep", pattern: "MARK1" }), // 永远要 grep，永不终态
   });
-  const env = await runSub(ledger, provider, { recallSubagentMaxToolCalls: 2 }, { question: "MARK1", fromRound: 1, toRound: 2 });
+  const env = await runSub(ledger, provider, { recallSubagentMaxToolCalls: 2, recallTools: ["recall_read"] }, { question: "MARK1", fromRound: 1, toRound: 2 });
   assert.equal(env.status, "insufficient");
   assert.equal(env.reason, "budget_exhausted");
   assert.equal(env.answer, "");
   assert.equal(env.grepCalls, 2, `额度=2 就只该执行 2 次 grep：${env.grepCalls}`);
   // issue #1205：撞额度不能是死胡同——信封要给出 `recall_read` 这条不需子模型额度的退路（与
-  // `parse_failed` / `model_insufficient` 同口径）。变异：删掉 `SUB_NEXT_STEP.budget_exhausted` 末尾那半句 ⇒ 本条红。
+  // `parse_failed` / `model_insufficient` 同口径）。本条走**有 `recall_read`** 的面（contextExtra 传
+  // `recallTools: ["recall_read"]`）。变异：把 `selectSubNextStep` 的 `recallReadAvailable` 判反 / 删掉
+  // `SUB_NEXT_STEP.budget_exhausted` 末尾那半句 ⇒ 本条红。
   assert.ok(String(env.nextStep).includes("recall_read({pattern})"),
-    `budget_exhausted 的 nextStep 必须给出 recall_read 退路，实际：${env.nextStep}`);
+    `有 recall_read 面时 budget_exhausted 的 nextStep 必须给出 recall_read 退路，实际：${env.nextStep}`);
+});
+
+// —— 判据 6-反（issue #1205）：面上**没有** recall_read（缺席 / [] / 只有 recall_ask）⇒ nextStep 一个字也不提它 ——
+// 变异自检：把 `selectSubNextStep` 的缺省当成可用（把 `=== true` 改成真值判断），或删掉
+// `SUB_NEXT_STEP_NO_RECALL` 退回 `SUB_NEXT_STEP` ⇒ 下面三条 `includes` 断言全红。
+test("判据6-反 无 recall_read 面 ⇒ budget_exhausted 的 nextStep 不含 recall_read", async () => {
+  const cases = [
+    { name: "无 recallTools", extra: {} },
+    { name: "空 recallTools", extra: { recallTools: [] } },
+    { name: "只有 recall_ask", extra: { recallTools: ["recall_ask"] } },
+  ];
+  for (const c of cases) {
+    const ledger = makeLedger(2);
+    const { provider } = makeSubProvider({ turns: () => ({ tool: "grep", pattern: "MARK1" }) });
+    const env = await runSub(ledger, provider, { recallSubagentMaxToolCalls: 2, ...c.extra }, { question: "MARK1", fromRound: 1, toRound: 2 });
+    assert.equal(env.status, "insufficient", c.name);
+    assert.equal(env.reason, "budget_exhausted", c.name);
+    assert.ok(!String(env.nextStep).includes("recall_read"),
+      `【${c.name}】nextStep 不得提 recall_read，实际：${env.nextStep}`);
+    // 可执行指引仍要保留（只是不能提那条不存在的路）。
+    assert.ok(String(env.nextStep).includes("提高") || String(env.nextStep).includes("缩小"),
+      `【${c.name}】budget_exhausted 仍要给可执行退路：${env.nextStep}`);
+  }
 });
 
 // —— 判据 7：累加器超长 ⇒ 截断 + accTruncated:true ——

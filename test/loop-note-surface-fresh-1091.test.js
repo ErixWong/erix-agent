@@ -124,3 +124,53 @@ test("#1205 recallToolSurface 随声明集每轮重算（去掉 recall_read 后�
   // 同批重算：同一格里的笔记族仍与声明集同源（只是旁验，主口径在 #1091-F1 那一条）。
   assert.deepEqual(surface.noteToolSurface, ["note_take"]);
 });
+
+// —— issue #1205：`orchestrator.baseToolContext` 的 `recallTools` getter 真的接到了 `recall_ask` 拿得到的
+// **工具执行上下文**（而非只到 `toolSurface` 那一格）。口径同 #1091-F1：第 N 轮声明集去掉 `recall_read` 后，
+// 第 N+1 轮起工具 `call.context.recallTools` 不再含它（否则是烘了启动快照 / getter 根本没接）。
+// 变异自检：删掉 `baseToolContext` 里的 `get recallTools()` ⇒ `call.context.recallTools` 恒为 undefined ⇒ 首条「首轮含」红；
+// 或把它烘成启动快照（非 getter）⇒ 第 3 轮仍含 recall_read ⇒ 反向断言红。
+test("#1205 baseToolContext.recallTools getter 接到工具执行上下文（随声明集每轮重算，非启动快照）", async () => {
+  let observedRound = 0;
+  const toolsResolver = () => {
+    observedRound += 1;
+    const surface = [probeDef];
+    if (observedRound <= 2) surface.push(recallReadDef); // 第 1、2 轮含 recall_read，第 3 轮起去掉
+    return surface;
+  };
+  /** @type {Array<{ round: unknown, recallTools: string[] | undefined }>}
+   */
+  const seen = [];
+  const provider = createFakeProvider([
+    toolTurn("c1", "probe", {}),
+    toolTurn("c2", "probe", {}),
+    toolTurn("c3", "probe", {}),
+    endTurn("done"),
+  ]);
+  const result = await runDirect({
+    provider,
+    tools: toolsResolver,
+    executeTool: async (/** @type {any} */ call) => {
+      const rt = call?.context?.recallTools;
+      seen.push({ round: call?.context?.round, recallTools: Array.isArray(rt) ? [...rt] : undefined });
+      return `probe:${call?.context?.round}`;
+    },
+    config: {
+      run: { maxRounds: 6, completion: false, reflection: false, stallDetection: false },
+      input: { initialUserMessage: "go" },
+      metadata: { modelMetadata: { contextWindowTokens: 32000, maxOutputTokens: 1024 } },
+    },
+  });
+  assert.equal(result.termination?.reason, "end_turn", "脚本四发必须跑完");
+  assert.ok(seen.length >= 3, `需要至少 3 次工具调用观测，实际 ${seen.length}`);
+  // 早期轮：getter 现取当前 recall 面 ⇒ 含 recall_read。
+  assert.ok(seen[0].recallTools?.includes("recall_read"),
+    `首轮 context.recallTools 必须含 recall_read，实际：${JSON.stringify(seen[0])}`);
+  // 去掉后：必须不再含（否则 getter 烘了启动快照 / 根本没接到工具执行上下文）。
+  const late = seen.find((s) => Number(s.round) >= 3);
+  assert.ok(late, `必须有第 3 轮及以后的工具调用观测：${JSON.stringify(seen)}`);
+  assert.ok(!late.recallTools?.includes("recall_read"),
+    `去掉 recall_read 后 context.recallTools 必须不含它（非启动快照），实际第${late.round}轮：${JSON.stringify(late.recallTools)}`);
+  // 反向钉住「陈旧」：若烘的是启动快照，每次观测的 recallTools 会恒含 recall_read。
+  assert.notDeepEqual(seen[0].recallTools, late.recallTools, "context.recallTools 必须随轮变化（不是启动快照）");
+});

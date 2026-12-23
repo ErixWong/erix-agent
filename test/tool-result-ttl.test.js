@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { estimateTokens } from "../src/tokens.js";
+import { collectTtlFoldStubs } from "../src/compact/helpers.js";
 import {
   TOOL_RESULT_FOLD_MIN_TOKENS_DEFAULT,
   TOOL_RESULT_TTL_DEFAULT,
@@ -621,4 +622,39 @@ test("#1205 recallToolNamesOnSurface 只认白名单确定名（不猜前缀、�
   );
   assert.deepEqual(recallToolNamesOnSurface(undefined), [], "工具面缺席 ⇒ 空集（未知不是「有」）");
   assert.deepEqual(recallToolNamesOnSurface([]), []);
+});
+
+// —— issue #1205（阻塞项 2）：200 字符 stub 截断边界的回归——真实形态的 readFile 大结果被 TTL 折叠后，
+// 折叠句柄行（`collectTtlFoldStubs` 从折叠视图里收）必须**完整带出** `recall_read({pattern` 召回指引、
+// 不被 `FOLD_STUB_CHAR_LIMIT`（200）截掉。这是预存在行为（真机长路径下首行可能 >200 被截）的回归钉；
+// **不改** `helpers.js` 的截断逻辑、不改 `FOLD_STUB_CHAR_LIMIT`。
+test("#1205 折叠 stub 在 200 字符限内完整带出 recall_read 召回指引", () => {
+  // 真实形态的 readFile 大结果（逐行文件体，估算 ≥ 10k token）；path 用 controller/channel.go、limit 880。
+  const line = "controller line content with some words to tokenize 0123456789\n";
+  let body = "";
+  while (body.length < 60_000) body += line;
+  assert.ok(estimateTokens(body) >= 10_000, `夹具必须 ≥ 10k token，实际：${estimateTokens(body)}`);
+
+  const messages = conversation({
+    resultContent: body,
+    toolName: "readFile",
+    input: { path: "controller/channel.go", offset: 0, limit: 880 },
+    noteWrite: true,
+  });
+  // `recallTools: ["recall_read"]` + `noteTools: NOTE_TOOLS`（带笔记证据）⇒ 占位符首行同时挂笔记指引与召回指引。
+  const view = fold(messages, { currentRound: 20, ttl: 2, recallTools: ["recall_read"] });
+  const stubs = collectTtlFoldStubs(view);
+
+  // ① 有且仅有一条 `【已折叠·TTL】…`（只有那一个 readFile 大结果会被折，笔记结果不折）。
+  assert.equal(stubs.length, 1, `应只有一条 TTL 句柄，实得 ${stubs.length}：${JSON.stringify(stubs)}`);
+  assert.ok(stubs[0].startsWith("【已折叠·TTL】"), `首行形态不对：${stubs[0]}`);
+  const stub = stubs[0];
+  // ② 召回指引没被 200 截掉：stub 含 `recall_read({pattern`。
+  //    变异自检：把 `RECALL_READ_HINT` 加长到超过 200（首行被截 ⇒ 这句掉出 200 外），
+  //    或删掉召回指引 ⇒ 本条红。
+  assert.ok(stub.includes("recall_read({pattern"),
+    `stub 必须在 200 截断内完整带出 recall_read 召回指引，实际：${stub}`);
+  // ③ 该行长度 ≤ 200（按码点计，与 `collectTtlFoldStubs` 的 `Array.from(...).slice(0, 200)` 同口径）。
+  //    变异自检：加长召回指引使首行超 200 ⇒ 这条与上一条一同红（截断后长度仍 ≤ 200 但不再含指引）。
+  assert.ok([...stub].length <= 200, `stub 行长度必须 ≤ 200，实际：${[...stub].length}`);
 });
