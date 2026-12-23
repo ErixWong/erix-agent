@@ -83,6 +83,29 @@ export function noteToolNamesOnSurface(tools) {
 }
 
 /**
+ * issue #1205：recall 召回这条路**相关**的工具名（不做前缀猜测，只认这两个确定名，同 note 族口径）。
+ * 但构成占位符指引的**只有 `recall_read`**：`recall_ask` 还额外依赖 `recallProvider` 端口（CLI 装配见
+ * `bin/cli.js` 的 `recallAskMounted`：只留 `recall_read` 不接端口，只留 `recall_ask` 才会接），
+ * 端口缺席时它只会回 `unavailable`，而且它自己有工具调用/预算上限（默认 6 次 / 32000 tokens），
+ * 生产里模型正是撞在那个上限上——把路指到那儿等于再指一次死路。
+ */
+export const RECALL_TOOL_NAMES = Object.freeze(["recall_read", "recall_ask"]);
+
+/**
+ * 从宿主给的 `tools` 里挑出 recall 工具名（与 `noteToolNamesOnSurface` 同形：只认确定名，不猜前缀）。
+ * @param {Array<{ name?: unknown }> | undefined} [tools] 宿主 supplied 的工具面
+ * @returns {string[]} 命中的 recall 工具名（去重）
+ */
+export function recallToolNamesOnSurface(tools) {
+  const found = new Set();
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    const name = typeof tool?.name === "string" ? tool.name : "";
+    if (RECALL_TOOL_NAMES.includes(name)) found.add(name);
+  }
+  return [...found];
+}
+
+/**
  * tool_result 正文：字符串与 `[{type:"text",text}]` 两种形状都收；拿不到就是空串。
  * @param {LedgerMessageView | undefined} [block] tool_result 块（或任意带 `content` 的块）
  * @returns {string}
@@ -251,6 +274,29 @@ export function unverifiedRecallClause(reason) {
 export const OMIT_UNRECORDED_CLAUSE = "未记录且无法确定性重算时请省略，不要猜测";
 
 const NOTE_RECALL_HINT = "后续需要时先用 note_list 查找，再用 note_read 读取；未记录且无法确定性重算时请省略，不要猜测";
+
+/**
+ * issue #1205：账本侧全文**一直在**（TTL 只改发往 provider 的请求视图，不改 `ctx.messages`），
+ * 而 `recall_read` 的 `messageTextUnits` 已含 tool_result 正文（`src/tools/recall.js`）——所以「账本仍有全文、
+ * 可 recall_read 检索」是**可核实的事实**，不是广告。旧占位符只指 `note_*` 与「重读源文件」，256k 档长任务里
+ * 模型因此重读源文件 41 次、或去调 `recall_ask` 撞它自己的额度上限。
+ * 短语压到最短：它进的是占位符**首行**，而首行要过 `FOLD_STUB_LINE_PATTERN` 的单行匹配与总量上限。
+ */
+const RECALL_READ_HINT = '账本仍有全文：recall_read({pattern, fromRound, toRound}) 检索';
+
+/**
+ * recall 召回指引（issue #1205）：**只有 `recallTools` 里确有 `recall_read` 才给**。
+ * 缺席 = 工具面未知（与 `noteTools` 同口径）⇒ 一个字也不提，不伪报有一条能走的路；
+ * 只有 `recall_ask` 在面上同样不算（理由见 `RECALL_TOOL_NAMES`）。
+ *
+ * @param {string[] | undefined} [recallTools] 本 run 工具面上的 recall 工具名
+ * @returns {string | undefined} 指引整句；不在面上时 undefined
+ */
+function recallReadHintFor(recallTools) {
+  return Array.isArray(recallTools) && recallTools.includes("recall_read")
+    ? RECALL_READ_HINT
+    : undefined;
+}
 
 /**
  * 无证据时的取回指引：能给出一条**可直接执行**的重读命令就给（生产里模型本来就在跑 cat/grep/sed），
@@ -491,14 +537,18 @@ function jsonSkeleton(content) {
 
 /**
  * @param {{ recall?: { available?: boolean, reason?: string } | undefined,
- *   retrievalCommand?: string | undefined }} spec
+ *   retrievalCommand?: string | undefined,
+ *   recallReadHint?: string | undefined }} spec `recallReadHint` 是 issue #1205 的 recall 指引（不在面上时为 undefined）
  * @returns {string}
  */
-function defaultRetrievalHint({ recall, retrievalCommand }) {
+function defaultRetrievalHint({ recall, retrievalCommand, recallReadHint }) {
+  // issue #1205：两条分支都要挂 recall 指引——「有笔记」不排斥「账本也有全文」，「没笔记」更是。
+  // 后缀在两条分支**之外**算：`recallReadHint` 缺席时拼出来与改动前逐字相同（既有断言不受扰）。
+  const recallSuffix = recallReadHint === undefined ? "" : `；${recallReadHint}`;
   // issue #741：断言前先问证据。`recall.available` 为假时**一句笔记都不提**，
   // 并把「没有可复原的记录」连同原因明说 —— 而不是指一条可能不存在的 note_* 路。
-  if (recall?.available !== true) return unverifiedRetrievalHint(retrievalCommand, recall?.reason);
-  return NOTE_RECALL_HINT;
+  if (recall?.available !== true) return `${unverifiedRetrievalHint(retrievalCommand, recall?.reason)}${recallSuffix}`;
+  return `${NOTE_RECALL_HINT}${recallSuffix}`;
 }
 
 function shouldNeverFold(block, toolName) {
@@ -535,6 +585,9 @@ function readRoundMarker(block) {
  * @param {string[]} [options.noteTools] 本 run 工具面上的笔记工具名（宿主 `tools` 里 `note_*` 那几个）。
  *   **缺席即未知**：issue #741 之后缺省不再是「有笔记」而是「没证据」⇒ 占位符走显式未知口径。
  *   账本证据（本函数拿到的 `messages`）始终会扫，调用方想关掉只能不传 `noteTools`。
+ * @param {string[]} [options.recallTools] 本 run 工具面上的 recall 工具名（宿主 `tools` 里 `recall_*` 那几个，
+ *   issue #1205）。**缺席即未知**（语义同 `noteTools`）⇒ 占位符里一个 `recall_read` / `recall_ask` 字样都不出现；
+ *   只有含 `recall_read` 时才加那句「账本仍有全文」的召回指引（只有 `recall_ask` 不算）。
  * @param {{foldedCount?: number, warnedCount?: number, tokensBefore?: number, tokensAfter?: number, degradations?: object[]}} [options.stats]
  *   可选的可变统计出参；只报告实际折叠/预警，不改变请求视图语义。
  *   `degradations`（issue #326 wo-C，additive，**只在真的折叠时出现**）：逐条降级事实，供引擎入账「这条工具结果被降级成了什么」
@@ -548,6 +601,7 @@ export function foldToolResultsForRequest(messages, {
   minTokens = TOOL_RESULT_FOLD_MIN_TOKENS_DEFAULT,
   retrievalHint,
   noteTools,
+  recallTools,
   stats,
 } = {}) {
   const report = stats !== null && typeof stats === "object" && !Array.isArray(stats)
@@ -565,6 +619,8 @@ export function foldToolResultsForRequest(messages, {
   }
   // issue #741：一次算定笔记可用性（同一份视图里每个占位符共用同一个判定）。
   const noteRecall = resolveNoteRecall({ noteTools, messages });
+  // issue #1205：一次算定 recall 指引（同一份视图里每个占位符共用同一个判定，与 `noteRecall` 同构）。
+  const recallReadHint = recallReadHintFor(recallTools);
   const warningLine = noteRecall.available ? TTL_WARNING_LINE : TTL_WARNING_LINE_NO_NOTES;
   // ttl=0 / minTokens<=0 = 关闭，no-op（保持引用不变，调用方零成本）。
   if (ttl <= 0 || minTokens <= 0) return messages;
@@ -633,6 +689,7 @@ export function foldToolResultsForRequest(messages, {
           round: createdRound,
           recall: noteRecall,
           retrievalCommand,
+          recallReadHint,
         });
       const contentSummary = buildFoldPlaceholder({
         inputSummary,

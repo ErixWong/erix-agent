@@ -12,6 +12,7 @@ import test from "node:test";
 import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
+import { createToolSurface } from "../src/loop/tool-surface.js";
 
 const toolTurn = (/** @type {string} */ id, /** @type {string} */ name, /** @type {any} */ input) => ({
   content: [{ type: "tool_use", id, name, input }],
@@ -81,4 +82,45 @@ test("#1091-F1 第 N 轮去掉 note_take 后，后续轮的工具执行/折叠�
     `去掉后 noteTools 必须不含 note_take（否则就是陈旧的启动快照），实际最后一轮：${JSON.stringify(captures.at(-1).noteTools)}`);
   // 反向钉住「陈旧」：若读的是启动快照，每次折叠捕获的 noteTools 会一模一样恒含 note_take。
   assert.notDeepEqual(captures[0].noteTools, captures.at(-1).noteTools, "noteTools 必须随轮变化（不是启动快照）");
+});
+
+// —— issue #1205：`recallToolSurface` 与 `noteToolSurface` 同批派生（同 #1091-F1 口径）——
+// 这里直接单测 `createToolSurface`：观测口就是那一格本身（`toolResultFold` getter 读的就是它）。
+// 变异自检：删掉 `deriveFrom` 里 `state.recallToolSurface = recallToolNamesOnSurface(declared)` 那一行
+// ⇒ 它恒为启动快照（第 3 轮仍含 recall_read）⇒ 下面「第 3 轮不含」变红。
+const recallReadDef = {
+  name: "recall_read", scene: "s", description: "Read the ledger", exposure: "direct", replay: "safe",
+  inputSchema: { type: "object", properties: {}, required: [] },
+};
+const recallAskDef = {
+  name: "recall_ask", scene: "s", description: "Ask the ledger", exposure: "direct", replay: "safe",
+  inputSchema: { type: "object", properties: {}, required: [] },
+};
+
+test("#1205 recallToolSurface 随声明集每轮重算（去掉 recall_read 后不再含它，recall_ask 仍在）", () => {
+  // resolver 每轮被 `refreshForRound` 调一次；#1091-F6 后启动那次就是首轮 ⇒ 调用序号 == 当前轮号。
+  let observedRound = 0;
+  const toolsResolver = () => {
+    observedRound += 1;
+    const surface = [probeDef, noteTakeDef, recallAskDef];
+    if (observedRound <= 2) surface.push(recallReadDef); // 第 1、2 轮含 recall_read，第 3 轮起去掉
+    return surface;
+  };
+
+  const surface = createToolSurface({ tools: toolsResolver, metadata: () => ({}) });
+  // 启动快照 = 首轮那一份（F6）：首轮 `refreshForRound(1)` 直接复用，不再调 resolver。
+  assert.deepEqual([...surface.recallToolSurface].sort(), ["recall_ask", "recall_read"],
+    `首轮必须含两个 recall 工具，实际：${JSON.stringify(surface.recallToolSurface)}`);
+  assert.equal(observedRound, 1, "首轮不得重复解析（F6 同轮去重）");
+  assert.equal(surface.refreshForRound(1), false, "同轮刷新必须返回 false");
+
+  surface.refreshForRound(2);
+  assert.ok(surface.recallToolSurface.includes("recall_read"),
+    `第 2 轮仍声明了 recall_read，必须含：${JSON.stringify(surface.recallToolSurface)}`);
+
+  surface.refreshForRound(3);
+  assert.deepEqual(surface.recallToolSurface, ["recall_ask"],
+    `第 3 轮去掉 recall_read 后必须只剩 recall_ask（否则是陈旧的启动快照），实际：${JSON.stringify(surface.recallToolSurface)}`);
+  // 同批重算：同一格里的笔记族仍与声明集同源（只是旁验，主口径在 #1091-F1 那一条）。
+  assert.deepEqual(surface.noteToolSurface, ["note_take"]);
 });

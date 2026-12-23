@@ -350,6 +350,10 @@ test("判据6 工具额度用尽 ⇒ budget_exhausted 且 answer 空", async () 
   assert.equal(env.reason, "budget_exhausted");
   assert.equal(env.answer, "");
   assert.equal(env.grepCalls, 2, `额度=2 就只该执行 2 次 grep：${env.grepCalls}`);
+  // issue #1205：撞额度不能是死胡同——信封要给出 `recall_read` 这条不需子模型额度的退路（与
+  // `parse_failed` / `model_insufficient` 同口径）。变异：删掉 `SUB_NEXT_STEP.budget_exhausted` 末尾那半句 ⇒ 本条红。
+  assert.ok(String(env.nextStep).includes("recall_read({pattern})"),
+    `budget_exhausted 的 nextStep 必须给出 recall_read 退路，实际：${env.nextStep}`);
 });
 
 // —— 判据 7：累加器超长 ⇒ 截断 + accTruncated:true ——

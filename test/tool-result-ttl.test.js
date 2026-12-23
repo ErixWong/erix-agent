@@ -6,6 +6,7 @@ import {
   TOOL_RESULT_TTL_DEFAULT,
   extractContentDigest,
   foldToolResultsForRequest,
+  recallToolNamesOnSurface,
 } from "../src/loop/tool-result-ttl.js";
 
 const BIG = "x".repeat(20_000); // ~6600 估算 tokens，高于默认 4000 门槛
@@ -531,4 +532,93 @@ test("占位符：digest 与 JSON 骨架同时存在时两行都保留", () => {
   assert.equal(jsonLines.length, 2);
   assert.match(jsonLines[1], /骨架: success=true · 共3条/);
   assert.ok(!jsonLines[1].startsWith("导航:"));
+});
+
+// —— issue #1205：条件式 recall 指路 ——
+// 病根：256k 档长任务里占位符只指 `note_*` 与「重读源文件」，不告诉模型「账本里仍有全文、可用
+// `recall_read` 检索回来」（TTL 只改请求视图，不改 `ctx.messages`），于是模型重读源文件 41 次、
+// 或去调 `recall_ask` 撞它自己的额度上限。
+// 每条判据配的变异自检：把 `recallReadHintFor` 改成恒返指引（无条件提）/ 恒返 undefined（不提）
+// ⇒ 对应的格子变红。
+
+const RECALL_TOOLS = ["recall_read", "recall_ask"];
+
+/** 首行必顶这个开头（`src/compact/helpers.js` 的 `FOLD_STUB_LINE_PATTERN` 整行匹配它）。 */
+function assertSingleHeaderLine(/** @type {string} */ content) {
+  const firstLine = content.split("\n")[0];
+  assert.match(firstLine, /^【已折叠·TTL】/);
+  return firstLine;
+}
+
+test("#1205 工具面有 recall_read ⇒ 有笔记证据分支的占位符含 recall_read 指引（在首行内）", () => {
+  const messages = conversation(); // 夹具默认带笔记证据：走 `NOTE_RECALL_HINT` 那条分支
+  const view = fold(messages, { currentRound: 3, ttl: 2, recallTools: RECALL_TOOLS });
+  const content = resultBlock(view).content;
+  const firstLine = assertSingleHeaderLine(content);
+  assert.match(content, /先用 note_list 查找，再用 note_read 读取/, "笔记指引不能被顶掉");
+  assert.ok(firstLine.includes("recall_read({pattern"),
+    `recall 指引必须顶在首行内（否则整行匹配的折叠句柄摘要会丢掉它）：${content}`);
+  assert.match(content, /账本仍有全文/);
+  assert.ok(content.length <= 600, `占位符总量超上限：${content.length}`);
+});
+
+test("#1205 无笔记证据分支（noteTools 缺失 / 账本无笔记）+ recall_read 在面 ⇒ recall 指引与重读/取回行共存", () => {
+  // ① 有可确定性重算的路径（readFile 白名单）⇒ 除了「取回」行还要有 recall 指引。
+  const withCommand = foldToolResultsForRequest(
+    conversation({ toolName: "readFile" }),
+    { currentRound: 3, ttl: 2, noteTools: [], recallTools: ["recall_read"] },
+  );
+  const commandContent = resultBlock(withCommand).content;
+  const commandFirstLine = assertSingleHeaderLine(commandContent);
+  assert.match(commandContent, /需要原文请执行下方「取回」行那一条命令/);
+  assert.match(commandContent, /^取回: sed -n '1,100p' 'src\/a\.js'$/m);
+  assert.ok(commandFirstLine.includes("recall_read({pattern"),
+    `无笔记分支也要提 recall 退路：${commandContent}`);
+
+  // ② 拼不出命令（非白名单工具）⇒ 退回「重读源文件」，同样要带 recall 指引。
+  const plain = foldToolResultsForRequest(
+    conversation({ noteWrite: false }),
+    { currentRound: 3, ttl: 2, noteTools: ["note_take", "note_list", "note_read"] },
+  );
+  assert.ok(!resultBlock(plain).content.includes("recall_read"), "不传 recallTools ⇒ 一个字也不提");
+  const withRecall = foldToolResultsForRequest(
+    conversation({ noteWrite: false }),
+    { currentRound: 3, ttl: 2, noteTools: ["note_take", "note_list", "note_read"], recallTools: ["recall_read"] },
+  );
+  const recallContent = resultBlock(withRecall).content;
+  assert.match(recallContent, /需要原文请重读源文件/);
+  assert.ok(assertSingleHeaderLine(recallContent).includes("recall_read({pattern"),
+    `重读行与 recall 指引要同时在场：${recallContent}`);
+});
+
+test("#1205 工具面没有 recall_read ⇒ 占位符不出现 recall_read / recall_ask 字样", () => {
+  const messages = conversation();
+  const baseline = resultBlock(fold(messages, { currentRound: 3, ttl: 2 })).content; // 不传 recallTools（既有夹具）
+  assert.ok(!baseline.includes("recall_read") && !baseline.includes("recall_ask"),
+    `不传 recallTools ⇒ 现有输出不得掺进 recall 字样：${baseline}`);
+  // 只有 `recall_ask` 不算（它还依赖 `recallProvider` 端口，指过去可能是死路）。
+  const onlyAsk = resultBlock(fold(messages, { currentRound: 3, ttl: 2, recallTools: ["recall_ask"] })).content;
+  assert.equal(onlyAsk, baseline, `只有 recall_ask 在面 ⇒ 占位符逐字不变：${onlyAsk}`);
+  // 空数组 = 面上真的没 recall 工具（与「工具面未知」同口径：都不提）。
+  assert.equal(
+    resultBlock(fold(messages, { currentRound: 3, ttl: 2, recallTools: [] })).content,
+    baseline,
+  );
+  // 不传与显式传 undefined 逐字等价（不改变既有入参缺省行为）。
+  assert.equal(
+    resultBlock(fold(messages, { currentRound: 3, ttl: 2, recallTools: undefined })).content,
+    baseline,
+  );
+});
+
+test("#1205 recallToolNamesOnSurface 只认白名单确定名（不猜前缀、去重）", () => {
+  assert.deepEqual(
+    [...recallToolNamesOnSurface([
+      { name: "recall_read" }, { name: "recall_ask" }, { name: "recall_read" },
+      { name: "note_read" }, { name: "recall_read_x" }, { name: "my_recall_read" }, { name: 1 },
+    ])].sort(),
+    ["recall_ask", "recall_read"],
+  );
+  assert.deepEqual(recallToolNamesOnSurface(undefined), [], "工具面缺席 ⇒ 空集（未知不是「有」）");
+  assert.deepEqual(recallToolNamesOnSurface([]), []);
 });

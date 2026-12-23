@@ -1143,7 +1143,7 @@ export const RECALL_REDUCE_SYSTEM_PROMPT =
 
 const SUB_NEXT_STEP = {
   found: "found 只表示引擎给出了答案（**不**表示答案正确）；answerUnbacked=false 只表示≥一条 ref 可逐字回账本，**不**表示 ref 支持该结论；引擎不做语义校验。可核对入口：recall_read({evidenceRef}) 逐字回账本、recall_read({pattern}) 检索。",
-  budget_exhausted: "子循环已达工具调用 / 预算上限仍未判定充分；可缩小 fromRound/toRound，或提高 recallSubagentMaxToolCalls / recallSubagentBudgetTokens 后重试。",
+  budget_exhausted: "子循环已达工具调用 / 预算上限仍未判定充分；可缩小 fromRound/toRound，或提高 recallSubagentMaxToolCalls / recallSubagentBudgetTokens 后重试，或用 recall_read({pattern}) 自行检索。",
   parse_failed: "子模型某一轮未能产出可解析的 JSON 结构，引擎未采用其中任何文本（绝不把散文当答案）；可重试，或用 recall_read({pattern}) 自行检索。",
   model_insufficient: "子模型判定证据不足（sufficient=false 或给不出可回验的证据）；可缩小 fromRound/toRound，或用 recall_read({pattern}) 自行检索。",
 };

@@ -3284,6 +3284,8 @@ export async function runToolLoop(options) {
         minTokens: toolResultFoldMinTokens,
         // issue #741：笔记可用性的工具面证据。缺席即未知 ⇒ 占位符走显式未知口径。
         noteTools: toolSurface.noteToolSurface,
+        // issue #1205：recall 召回指引的工具面证据；与 `noteTools` 同源（`deriveFrom` 每轮与声明集同批重算）。
+        recallTools: toolSurface.recallToolSurface,
       };
     },
     get messages() {

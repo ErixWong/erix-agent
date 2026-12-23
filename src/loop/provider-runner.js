@@ -85,6 +85,8 @@ export async function callProvider(ctx, {
         minTokens: foldConfig.minTokens,
         // issue #741：工具面证据转给占位符生成处（缺席 ⇒ 显式未知口径，不伪报「有笔记」）。
         noteTools: foldConfig.noteTools,
+        // issue #1205：recall 工具面同样只转不判（缺席 ⇒ 占位符不提 recall）。
+        recallTools: foldConfig.recallTools,
         stats: ttlStats,
       });
     // issue #926：旧 Anthropic 缓存断点机制（`markTailCacheBoundary`）已退役——OpenAI 前缀缓存自动。
