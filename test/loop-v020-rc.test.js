@@ -72,6 +72,8 @@ test("structured executeTool receives context and returns tool metadata", async 
       session: "session-1",
       requestId: "request-1",
       round: 1,
+      // issue #1205：`recall_ask` 据此决定退路文案提不提 `recall_read`（本格没有声明 recall 工具 ⇒ 空数组）。
+      recallTools: [],
       reportPersistenceFailure: undefined,
     },
   );
