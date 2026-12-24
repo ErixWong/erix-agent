@@ -725,13 +725,20 @@ export function fileToolsContract(label, { createFileTools }) {
     assert.match(readFileTool.description, /0-based/u, "offset 的基必须写清（结果里的行号是 1-based）");
     assert.match(readFileTool.description, /default 200/u, "limit 默认值必须写进描述");
     assert.match(readFileTool.description, /262144/u, "单次字节上限默认值必须写进描述");
-    assert.match(readFileTool.description, /one call/iu, "一次调用即返回上限的口径（#1210 B：措辞改为「One call returns at most …」）");
+    // #1210 评审 1：额度只能算在「返回文本窗口」上，末尾估值 token 行在额度之外追加（实现先按字节限行、再追加估值行；
+    //   契约文档也明说总返回可因这一行超过 max_bytes）。旧措辞「One call returns at most …」会被读成整段返回受 max_bytes 约束。
+    assert.match(readFileTool.description, /returned text window is capped at `max_bytes` UTF-8 bytes \(default 262144 = 256KB\)/iu,
+      "字节额度必须写成只卡返回文本窗口（不是整个返回）（#1210 评审 1）；262144=256KB 的默认值也不许改");
+    assert.match(readFileTool.description, /token-estimate line is appended beyond/iu,
+      "必须点明末尾估值 token 行在 max_bytes 额度之外追加（#1210 评审 1，与契约文档「总返回可因这一行超过 max_bytes」一致）");
     // #1210 B：描述已压缩。长度上限 + 关键语义字面 + 被删长句不许回流，三件都要咬（不是空断言）。
-    //   长度上限取 900：旧文案 2,188 字符，压回原文立刻红；新文案 ~700，留 ~200 余量给后续微调。
-    assert.ok([...readFileTool.description].length <= 900,
-      `readFile 描述被压回过长（当前 ${[...readFileTool.description].length} 字符 > 900）：#1210 B 要求压到约 500-700，旧文案是 2,188`);
-    for (const needle of ["max_estimated_tokens", "smaller wins", "exact `offset` to continue from",
-      "heuristic estimated token count", "not a real tokenizer"]) {
+    //   长度上限取 800：旧文案 2,188 字符，压回原文立刻红；#1210 评审 1-3 把「One call returns at most / instead of bytes /
+    //   Every result」等不精确措辞改正后，新文 760 字符、留 ~40 余量（评审原按旧文 701 估的 ~100 余量已被这些必要改正吃掉）。
+    assert.ok([...readFileTool.description].length <= 800,
+      `readFile 描述被压回过长（当前 ${[...readFileTool.description].length} 字符 > 800）：#1210 要求压到 800 以内，旧文案是 2,188`);
+    for (const needle of ["max_estimated_tokens", "additionally cap the read by estimated tokens", "smaller wins",
+      "exact `offset` to continue from", "heuristic estimated token count", "not a real tokenizer",
+      "`offset=200` continues after line 200", "excludes that line's own length", "Every successful file read"]) {
       assert.ok(readFileTool.description.includes(needle),
         `压缩后的 readFile 描述丢了关键语义字面「${needle}」（0-based / 1-based / default 200 / 262144 / bytes per line 由上面与本文件另一处钉着）`);
     }
@@ -746,8 +753,10 @@ export function fileToolsContract(label, { createFileTools }) {
     // 逐次复测台账在 git 历史里）；而区间对宿主也没意义（平均行长一变就失效）。
     // 所以这里只卡结构：要给出「÷ 平均行字节数」的口径。至于「由谁钉住」，#628 换了口径（旧描述不再给仓内实测的
     // 行容量，那它也就不再「声明给出的数是测出来的」）：
-    //   · 描述必须自报 token 数的出处是**估算器推导**、且自报是**启发式估值**（下面三条，就在本文件）；
-    //   · token 区间由 `test/tools/file-tools.test.js` 的**守卫 2** 拿 `estimateTokens()` 现算双向对账；
+    //   · 描述必须自报是**启发式估值、不是真实 tokenizer**（下面这一条断言，就在本文件）；#1210 B 起不再自报
+    //     「出处=估算器推导」与折算率——这套口径移入守卫 2；
+    //   · 估算器的 ASCII↔纯汉字跨度 ≥1.5× 不变量由 `test/tools/file-tools.test.js` 的**守卫 2** 直接断言
+    //     `estimateTokens()`（不依赖描述）；
     //   · 描述里不许出现仓内实测数字（守卫 1：数字白名单 + 禁用形状 + 旧句原文反向证）。
     // 历史部分照旧：#271 当年钉的是 83 个写死路径，#275 收窄成 fewest/densest/median/most/self 五个角色锚点
     // + 与盘上**单向包含**（不再与全树清单 `deepEqual`，也不再把本仓文件总数写回描述）——那五个锚点已由 #628 删除。
@@ -764,7 +773,7 @@ export function fileToolsContract(label, { createFileTools }) {
     const measuredLineClaims = positiveMeasuredLineClaims(readFileTool.description);
     assert.deepEqual(measuredLineClaims, [],
       "描述里又出现了「从本仓某些文件**实测**出来的行容量」这种**正向声称**（issue #628 的整条裁决：本仓不是"
-        + "宿主那棵树，这种数随任何一次无关改动过期）。要给容量就给换算式 + 由估算器推出的 token 区间；"
+        + "宿主那棵树，这种数随任何一次无关改动过期）。要给容量就给换算口径（`bytes per line`），不给仓内实测的绝对区间；"
         + "**否定句**（「这里没给实测数」/「不是从本仓量的」）不算声称，见 positiveMeasuredLineClaims 的注释："
         + measuredLineClaims.map((sentence) => sentence.slice(0, 80)).join(" // "));
     // ①′ 白名单自己也不许是死条目、也不许被当逃生门（否则「逐字放过」就是新的永真松处）：

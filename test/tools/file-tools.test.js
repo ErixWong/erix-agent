@@ -402,8 +402,10 @@ test("中英契约文档引用的 readMoreLines marker 字面与源码产出同�
 //
 // 现在这三格钉的是什么：
 //   守卫 1 描述里不许再出现**任何**仓内实测数字（数字白名单 + 禁用形状，两面都是「不在名单里就红」）；
-//   守卫 2 描述里的 token 区间必须等于 `estimateTokens()` **现算**出来的区间（双向：偏大偏小都红）；
-//   守卫 3 机制事实必须在场（`max_bytes` 默认值、预算按字节、换算式、`offset`/`limit` 语义、marker）。
+//   守卫 2 模型可见描述不再携带由估算器推出的 token 区间/折算率（#1210 B）；#267 的 ASCII↔纯汉字
+//          ≥1.5× 不变量改为**直接**断言 `estimateTokens()`（不依赖描述文本）；
+//   守卫 3 机制事实必须在场（`max_bytes` 只卡**返回文本窗口**与「按每行字节数」换算口径、末尾估值行在额度
+//          之外追加、`offset`/`limit` 语义、token 第二道闸**额外**再卡且取更小者、截断续读 `offset`、成功的读取末尾估算 token 行）。
 // 一字未动的是**行为**判据：下面 `#506` 的分片续读四条不变量（不超字节 / 无 U+FFFD / 续读不重不漏 /
 // 超宽行有显式出口）与它的反向证；字节上限与 offset/limit 语义另由 `test/contract/file-tools.js` 钉着。
 // ---------------------------------------------------------------------------
@@ -590,9 +592,10 @@ test("readFile 描述不再携带估算器推出的折算率/ token 区间（#12
   // 不变量本体：纯汉字估出的 token 至少是 ASCII 的 1.5×（#267：典型值不是上限，跨度必须真实）。
   assert.ok(cjk.tokens >= ascii.tokens * 1.5,
     `估算器对纯汉字的估值只剩 ${(cjk.tokens / ascii.tokens).toFixed(2)}\u00d7（ASCII 下界），远低于 1.5\u00d7：估算器改了，这条不变量的口径要重谈`);
-  // 反向证：若「估」出纯汉字只比 ASCII 多 20%（<1.5×），这条必须咬（否则比率判据是死的）。
-  assert.ok(ascii.tokens * 1.2 < cjk.tokens,
-    `反向证失效：把纯汉字估值缩到 ASCII 的 1.2\u00d7（${ascii.tokens}）仍不小于现算值，判据可能恒真`);
+  // 这条 ≥1.5× 断言本身就是**活**判据（量的是现算值、不是描述里的字符串）：一旦有人把 `src/tokens.js` 的
+  //   CJK 权重压平到接近 ASCII，`cjk.tokens / ascii.tokens` 掉到 1.5 以下就当场红 ⇒ 不需要另设「反向证」样本。
+  //   （旧版那条 `ascii.tokens * 1.2 < cjk.tokens` 只是把阈值调低重测一遍，比主断言 1.5× 更弱、证不出能咬，
+  //   #1210 评审 4 删除。）
   console.log("#1210 B token extremes (estimator, no longer in description):", JSON.stringify({
     capBytes: FILE_READ_MAX_BYTES_DEFAULT,
     ascii: { bytes: ascii.bytes, tokens: ascii.tokens, bytesPerToken: Number(ascii.bytesPerToken.toFixed(4)) },
@@ -602,8 +605,10 @@ test("readFile 描述不再携带估算器推出的折算率/ token 区间（#12
 
 test("readFile 描述只给机制事实：字节上限 / offset 与 limit 语义 / token 第二道闸 / 续读 offset / 估算 token 行（#628+#1210 B 守卫 3）", () => {
   const description = readFileDescription();
-  assert.match(description, /at most `max_bytes` UTF-8 bytes \(default 262144 = 256KB\)/u,
-    "字节硬上限与默认值必须在场：262144 过去同时是 `scripts/docs-drift-check.mjs`（已删）的真值锚点，**不许改值**");
+  assert.match(description, /returned text window is capped at `max_bytes` UTF-8 bytes \(default 262144 = 256KB\)/u,
+    "字节额度只能算在**返回文本窗口**上（#1210 评审 1：不是整个返回）；默认值 262144 过去同时是 `scripts/docs-drift-check.mjs`（已删）的真值锚点，**不许改值**");
+  assert.match(description, /token-estimate line is appended beyond/iu,
+    "必须点明末尾估值 token 行在 max_bytes 额度**之外**追加（#1210 评审 1：实现先按字节限行、再追加估值行，契约文档也明说总返回可因此超过 max_bytes）");
   assert.match(description, /bytes per line/u,
     "行数容量要给**换算口径**：能读多少行取决于平均行字节数（#271：给口径而不是给一个会过期的区间）");
   assert.match(description, /`offset` is a 0-based line index/u,
@@ -612,12 +617,16 @@ test("readFile 描述只给机制事实：字节上限 / offset 与 limit 语义
     "必须写明结果行号是 1-based（模型据此把展示的行号换算成 offset）");
   assert.match(description, /`limit` is a line count, default 200/u,
     "`limit` 必须是**行数**、默认 200（同上）");
-  assert.match(description, /Pass `max_estimated_tokens`[\s\S]*the smaller wins/u,
-    "token 第二道闸必须在场：`max_estimated_tokens` 按估算 token 设上限、两道闸取更小者（#867）");
+  assert.match(description, /Pass `max_estimated_tokens` to additionally cap the read by estimated tokens[\s\S]*the smaller wins/u,
+    "token 第二道闸是**额外**再卡一遍（#1210 评审 2：实现是字节读取后再按 token 后置裁剪，不是「改成 token 而非字节」），且两道闸取更小者（#867）");
   assert.match(description, /the exact `offset` to continue from/u,
     "续读指引必须在场：被上限截住时给出可续读的行偏移（#506/#609 那条「静默截断」的病就靠它闭环）");
-  assert.match(description, /heuristic estimated token count[\s\S]*not a real tokenizer/u,
-    "必须自报每次结果末尾的 token 数是启发式估值、不是真实 tokenizer（#628/#867）");
+  assert.match(description, /`offset=200` continues after line 200/u,
+    "必须给 `offset`↔结果行号的换算示例（#1210 评审 5：`offset=200` 续在第 200 行之后）");
+  assert.match(description, /Every successful file read ends with a heuristic estimated token count[\s\S]*not a real tokenizer/u,
+    "必须自报**成功的文件读取**末尾的 token 数是启发式估值、不是真实 tokenizer（#628/#867；#1210 评审 3：目录等参数错误结果不追加该行，故限定「成功的文件读取」）");
+  assert.match(description, /excludes that line's own length/u,
+    "必须写明估值 token 行**不含该行自身长度**（#1210 评审 5 / #867：否则模型会以为估值里已含这一行、重复扣一次预算）");
   // #1210 B：被移出模型可见描述的两条旧行为指导，其形状不许回来。
   assert.doesNotMatch(description, /far more than a single `limit`/u,
     "「字节上限远大于一次 `limit`」那条行为指导已按 #1210 B 移出，不该再回到描述");

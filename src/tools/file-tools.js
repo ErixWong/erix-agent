@@ -1213,20 +1213,21 @@ export const FILE_TOOL_DEFINITIONS = [
     //   2,324 → **2,340** 行 ⇒ 均行 57.2737 → **57.8453** ⇒ 容量 **4,577 → 4,531**（下面那句 `own source fits`
     //   同位数跟着刷；**判据一个没动**：±2% / ±1% 常量、`measureReadLineCapacity`、83 条写死样本、
     //   `assertTierTight` 全部一字未动——本刷只是复测 + 同步声称；让中位不随样本成员漂移的结构性修法是 #628）。
-    // issue #1210 B（2026-12-24）：模型可见描述压缩到约 600 字符——只留可操作的机制事实
-    //   （offset/limit 语义、max_bytes 字节额度与换算口径、token 第二道闸取更小者、截断给续读 offset、
-    //   末尾启发式估算 token 行、按预算定一次读多少）。已移出的政策句（#628 那两句「No line capacity… /
-    //   Token budget…」）与估算器折算率/区间换算不再进模型可见文案，口径记录留在
+    // issue #1210 B + 评审补修（2026-12-24）：模型可见描述压缩到 800 字符以内——只留可操作的机制事实
+    //   （offset/limit 语义、**返回文本窗口**的 max_bytes 字节额度与换算口径、末尾估值 token 行在额度之外追加、
+    //   token 第二道闸**额外**再卡一遍、两道闸取更小者、截断给续读 offset、**成功的文件读取**末尾带启发式估算
+    //   token 行（目录等参数错误结果不追加）、按预算定一次读多少）。已移出的政策句（#628 那两句「No line
+    //   capacity… / Token budget…」）与估算器折算率/区间换算不再进模型可见文案，口径记录留在
     //   `test/contract/file-tools.js`（MEASURED_POLICY_SENTENCES）与 docs/host-consumer-contract.md。
     description: "Read a text file by line range. "
       + "`offset` is a 0-based line index (result line numbers are 1-based; `offset=200` continues after line 200); default 0. "
       + "`limit` is a line count, default 200. "
-      + "One call returns at most `max_bytes` UTF-8 bytes (default 262144 = 256KB); lines that fit depend on bytes per "
-      + "line (CJK is heavier). "
-      + "Pass `max_estimated_tokens` to cap by estimated tokens instead of bytes; both caps apply and the smaller wins. "
-      + "When a cap stops the read, the result gives the exact `offset` to continue from. "
-      + "Every result ends with a heuristic estimated token count (not a real tokenizer; excludes that line's own length). "
-      + "Size reads to your context budget rather than assuming a fixed line count.",
+      + "The returned text window is capped at `max_bytes` UTF-8 bytes (default 262144 = 256KB); a trailing "
+      + "token-estimate line is appended beyond it. Lines that fit depend on bytes per line (CJK is heavier). "
+      + "Pass `max_estimated_tokens` to additionally cap the read by estimated tokens; both caps apply and the smaller wins. "
+      + "When truncated, the result gives the exact `offset` to continue from. "
+      + "Every successful file read ends with a heuristic estimated token count (not a real tokenizer; excludes that line's own length). "
+      + "Size reads to your context budget, not a fixed line count.",
     inputSchema: {
       type: "object",
       properties: {
