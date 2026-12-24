@@ -229,7 +229,7 @@ const MEASURED_THEN_LINES = /measured[\s\S]{0,240}?\bline(?:s)?\b/iu;
 const NUMBER_THEN_LINES = /\b\d[\d,]*\s+(?:lines?|rows?)\b/iu;
 /**
  * 描述里**仅有的**两句「提到 `measured` 却不是声称实测数」的政策句（#628 的裁决本身，逐字取自现文；
- * 与 `READ_DESC_NEGATED_MEASURE_SENTENCES` 里标「现在就在描述里」的两条是同样的文字，两处必须同步）。
+ * 与 `READ_DESC_NEGATED_MEASURE_SENTENCES` 里标「#1210 B：已移出模型可见描述」的两条是同样的文字，两处必须同步）。
  *
  * 为什么要一张**显式逐字白名单**，而不是让 `NEGATION_MAX_DISTANCE` 继续承重：
  *   - 政策句 1 的 `No … measured` 距离**恰好** 40 ⇒ 上限是照它校准的，一个词的余量都没有；
@@ -392,10 +392,10 @@ const READ_DESC_MEASURED_LINE_LEGACIES = [
 ];
 
 /**
- * 提到 `measured` 却**不是在声称实测数**的否定句（两面都在用：前两条现在就在描述里，它们是 #628
+ * 提到 `measured` 却**不是在声称实测数**的否定句（两面都在用：前两条已按 #1210 B 移出模型可见描述，它们是 #628
  * 政策的一部分；第三条是 #628 之前描述里的否定句，同样不许误判）。反向证的②一面：一条都不许被
  * `positiveMeasuredLineClaims` 抓成正向声称（否则「排除否定句」只是把永真换成了永假）。
- * 前两条还带一条现文对账：它们必须逐字在场——反向证的样本自己也会过期（描述里删了它，那条反向证就悄悄失效）。
+ * 前两条带一条 #1210 B 对账：它们已移出模型可见描述（断言「已不在描述里」）——反向证的样本自己也会过期（被重新塞回描述，那条对账当场红）。
  *
  * ⚠ 入面条件（本轮收紧）：尾巴里**写着行数**的句子不算否定句——否定可以否定「有没有测」，否定不了
  *   一个写在句里的行数。旧版那条「政策句 1 + 尾巴 `86,000 lines`」原先当「已知松处」钉在这里，
@@ -403,12 +403,12 @@ const READ_DESC_MEASURED_LINE_LEGACIES = [
  */
 const READ_DESC_NEGATED_MEASURE_SENTENCES = [
   ["No line capacity is quoted here as a number measured from this repo: this codebase is not your tree, "
-    + "and any such figure goes stale the moment someone edits an unrelated file.", "现在就在描述里"],
+    + "and any such figure goes stale the moment someone edits an unrelated file.", "#1210 B：已移出模型可见描述"],
   ["Token budget, derived from the engine's own estimator (~3.5 characters per token for non-CJK, ~1.5 for "
     + "CJK, \u00d71.15 margin) rather than measured from any file here: tokens \u2248 bytes \u00f7 3.04 for ASCII source "
     + "and \u2248 bytes \u00f7 1.74 for text that is nothing but Chinese characters \u2014 so a call that fills the whole "
     + "256KB cap costs ~86,000 tokens of ASCII up to ~151,000 tokens of pure Chinese characters, and a call "
-    + "that fills a tenth of the cap costs a tenth of that.", "现在就在描述里"],
+    + "that fills a tenth of the cap costs a tenth of that.", "#1210 B：已移出模型可见描述"],
   ["Nothing outside this repo was measured, so for CJK-heavy code elsewhere fold the formula rather than "
     + "reusing these numbers.", "#628 之前的描述里（历史形态）"],
   // ⚠ 上面三条在**形状**面上本来就丌会命中（它们里面 `measured` 之后没有 line/lines）——只拿它们做反向证，
@@ -725,24 +725,20 @@ export function fileToolsContract(label, { createFileTools }) {
     assert.match(readFileTool.description, /0-based/u, "offset 的基必须写清（结果里的行号是 1-based）");
     assert.match(readFileTool.description, /default 200/u, "limit 默认值必须写进描述");
     assert.match(readFileTool.description, /262144/u, "单次字节上限默认值必须写进描述");
-    assert.match(readFileTool.description, /one call/iu, "「一次要够」的口径必须在场");
-    // issue #267：额度事实不许只给一个数。旧描述写「~2,500 tokens」，而 2,500 正是实测**中位数**：
-    // 密注释 / 宽行 / 中文的窗口实测能到 4,539（尾巴 1.8×）。只报典型值就是让模型拿中位数当上限。
-    // ⚠ 本单新增的是**结构**要求（必须给散布），宿主不必复刻那份测量，但它的描述也得给得出两档。
-    //   现在这两档由谁钉：#628 删掉了「三个写死文件当场复测 token 三档」那套样本，
-    //   数字改由 `estimateTokens()` 的公式推出，`test/tools/file-tools.test.js` 的**守卫 2** 现算双向对账。
-    // 取「从 Token budget 那一句起到描述末尾」而不是「到第一个句号」：后者会在宿主自己写的
-    // 「e.g.」上提前截断→没数字→假红；向前扫到结尾只会**多**数几个数（宁可松，不可假红）。
-    const budgetTail = readFileTool.description.match(/Token budget[\s\S]*/u)?.[0] ?? "";
-    assert.ok(budgetTail, "描述必须仍有一段在讲默认窗口（200 行）的 token 额度");
-    const figures = [...budgetTail.matchAll(/~([\d][\d,]*)/gu)]
-      .map((match) => Number(match[1].replace(/,/g, "")))
-      .filter((value) => value >= 100); // 滤掉估算器常数（~3.5 / ~1.5 字符每 token）
-    assert.ok(figures.length >= 2,
-      `token 额度必须至少给两档（#267 当时是「典型 + 尾巴」，#628 之后是「ASCII 下界 + 纯汉字上界」两个极端），`
-        + `只给一个数就是拿典型值冒充上限：${budgetTail.slice(0, 200)}`);
-    assert.ok(Math.max(...figures) >= Math.min(...figures) * 1.5,
-      `两档之间必须体现真实散布（高档 ≥1.5× 低档；#267 的结论，#628 把它留在估算器的跨度里）：${figures.join(" / ")}`);
+    assert.match(readFileTool.description, /one call/iu, "一次调用即返回上限的口径（#1210 B：措辞改为「One call returns at most …」）");
+    // #1210 B：描述已压缩。长度上限 + 关键语义字面 + 被删长句不许回流，三件都要咬（不是空断言）。
+    //   长度上限取 900：旧文案 2,188 字符，压回原文立刻红；新文案 ~700，留 ~200 余量给后续微调。
+    assert.ok([...readFileTool.description].length <= 900,
+      `readFile 描述被压回过长（当前 ${[...readFileTool.description].length} 字符 > 900）：#1210 B 要求压到约 500-700，旧文案是 2,188`);
+    for (const needle of ["max_estimated_tokens", "smaller wins", "exact `offset` to continue from",
+      "heuristic estimated token count", "not a real tokenizer"]) {
+      assert.ok(readFileTool.description.includes(needle),
+        `压缩后的 readFile 描述丢了关键语义字面「${needle}」（0-based / 1-based / default 200 / 262144 / bytes per line 由上面与本文件另一处钉着）`);
+    }
+    for (const gone of [/\bin one call\b/iu, /far more than a single `limit`/iu, /\bToken budget\b/iu]) {
+      assert.doesNotMatch(readFileTool.description, gone,
+        `已按 #1210 B 移出模型可见描述的旧长句形状又回来了：${gone}`);
+    }
     // issue #271：`max_bytes` 的行数换算必须给**换算式**而不是一个行数区间。旧文案「~3,000-6,000 lines」没人复测过，
     // 按本仓 83 个真实 `.js` 折算实测量级是千行而非百行（2026-10-13 首次复测：floor 4,387 / 中位 7,290 / 最多 9,772，
     // 旧上限 6,000 低估 1.63×、连实测中位数都没盖住；2026-10-21 复测后同一口径是 4,286 / 7,243 / 9,772，
@@ -759,13 +755,12 @@ export function fileToolsContract(label, { createFileTools }) {
       "字节额度要给换算口径：行数 = max_bytes ÷ 平均行字节数（issue #271：给公式而不是区间）");
     // ⚠ issue #628：这里原来钉的是 `assert.match(readFileTool.description, /measured/iu,
     //   "给出的行数容量必须声明是实测的")`，它在 #628 之后**变成了永真**——描述里根本不再给行容量，
-    //   而剩下的两处 `measured` 都是**否定句**（「这里没给从本仓量出来的数」/「不是从本仓量的」），
-    //   否定句把它满足掉了。判据必须验它说的那件事，不是验那个词：换下面三条，每条都能单独咬（反向证在最后）。
-    assert.match(readFileTool.description, /derived from the engine['\u2019]s own estimator/iu,
-      "token 数的出处必须自报是**引擎估算器推导**（issue #628）：这些数不是从本仓文件量出来的，"
-        + "而是 `src/tokens.js` 那套估算常数推出来的；出处写错或写没，模型就会把推出来的区间当实测区间用");
-    assert.match(readFileTool.description, /heuristic estimate, not a real tokenizer/iu,
-      "必须自报这是**启发式估值**（issue #628）：不写这句，模型会把「~86,000」当成精确 token 数来排预算");
+    //   而剩下的两处 `measured` 都是**否定句**，否定句把它满足掉了。判据必须验它说的那件事，不是验那个词。
+    //   #1210 B：模型可见描述连「出处=引擎估算器推导」的自报句与折算率也移出了——那套口径由
+    //   `test/tools/file-tools.test.js` 的守卫 2 直接断言 `estimateTokens`（不依赖描述）；这里只保留
+    //   「自报是启发式估值、不是真实 tokenizer」这一条模型排预算真正需要的声明。
+    assert.match(readFileTool.description, /not a real tokenizer/iu,
+      "必须自报 token 数是**启发式估值、不是真实 tokenizer**（#628/#867）：不写这句，模型会把估值当精确 token 数来排预算");
     const measuredLineClaims = positiveMeasuredLineClaims(readFileTool.description);
     assert.deepEqual(measuredLineClaims, [],
       "描述里又出现了「从本仓某些文件**实测**出来的行容量」这种**正向声称**（issue #628 的整条裁决：本仓不是"
@@ -773,8 +768,8 @@ export function fileToolsContract(label, { createFileTools }) {
         + "**否定句**（「这里没给实测数」/「不是从本仓量的」）不算声称，见 positiveMeasuredLineClaims 的注释："
         + measuredLineClaims.map((sentence) => sentence.slice(0, 80)).join(" // "));
     // ①′ 白名单自己也不许是死条目、也不许被当逃生门（否则「逐字放过」就是新的永真松处）：
-    //    · 每一条必须**逐字**仍在描述里（走与判据同一条切句流水线 + 同一个归一键）——现文删了它，
-    //      那条放过就成了没人认领的松处（白名单悄悄过期）；
+    //    · #1210 B 起，这些政策句已移出模型可见描述（留在本测试/契约文档作口径记录）。下面走与判据同一条
+    //      切句流水线 + 同一个归一键，但方向反过来：**已不在描述里**才成立——谁把政策句塞回模型可见文案，这条立刻红；
     //    · 每一条自己都不许踩 `measured … lines` 形状，也不许在 `measured` **之后**写「数字 + 行」
     //      （白名单先于硬规则生效 ⇒ 不钳这一条，往白名单里加一句带行数的政策就能重新钻过 `NUMBER_THEN_LINES`）；
     //    · 清单不许被清空（清空后下面那个循环就是空循环）。「变体不算命中」那一面由
@@ -785,8 +780,8 @@ export function fileToolsContract(label, { createFileTools }) {
     assert.ok(MEASURED_POLICY_SENTENCES.length >= 2,
       "白名单被清空了（①′ 退化成空循环，「逐字放过」无人验）");
     for (const policy of MEASURED_POLICY_SENTENCES) {
-      assert.ok(describedSentenceKeys.has(measuredSentenceKey(policy)),
-        `白名单里的政策句已不在描述里（它会悄悄过期，逐字放过退化成没人认领的松处）：${policy.slice(0, 70)}…`);
+      assert.ok(!describedSentenceKeys.has(measuredSentenceKey(policy)),
+        `这条政策句已按 #1210 B 移出模型可见描述（作口径记录留本测试）；它重新出现在描述里 ⇒ 谁又把它塞回模型可见文案：${policy.slice(0, 70)}…`);
       assert.ok(!MEASURED_THEN_LINES.test(policy),
         `白名单里塞进了一句「measured … lines」的正向声称（白名单只收留逐字命中的政策句，不是消音的逃生门）：${policy.slice(0, 70)}…`);
       // 白名单是第 ① 步、硬规则是第 ② 步 ⇒ 白名单里那句政策如果 `measured` 之后写了行数，它就会靠白名单
@@ -806,9 +801,9 @@ export function fileToolsContract(label, { createFileTools }) {
     for (const [negated, provenance] of READ_DESC_NEGATED_MEASURE_SENTENCES) {
       assert.equal(positiveMeasuredLineClaims(`Anchor sentence. ${negated}`).length, 0,
         `一句否定句（${provenance}）被判成了正向声称（判据在假红方向上坏了）：${negated.slice(0, 70)}…`);
-      if (provenance === "现在就在描述里") {
-        assert.ok(readFileTool.description.includes(negated),
-          `反向证②的样本已不在描述里（它会悄悄过期，负向对照变成空跑）：${negated.slice(0, 70)}…`);
+      if (provenance === "#1210 B：已移出模型可见描述") {
+        assert.ok(!readFileTool.description.includes(negated),
+          `这条政策句已按 #1210 B 移出模型可见描述、留在本测试作口径记录；它重新出现在描述里 ⇒ 谁又把它塞回模型可见文案：${negated.slice(0, 70)}…`);
       }
     }
     // ①′′ 硬规则（`NUMBER_THEN_LINES`，与否定无关）自己也不许是死判据：至少一条正向样本必须**同时**

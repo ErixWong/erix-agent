@@ -1213,35 +1213,20 @@ export const FILE_TOOL_DEFINITIONS = [
     //   2,324 → **2,340** 行 ⇒ 均行 57.2737 → **57.8453** ⇒ 容量 **4,577 → 4,531**（下面那句 `own source fits`
     //   同位数跟着刷；**判据一个没动**：±2% / ±1% 常量、`measureReadLineCapacity`、83 条写死样本、
     //   `assertTierTight` 全部一字未动——本刷只是复测 + 同步声称；让中位不随样本成员漂移的结构性修法是 #628）。
+    // issue #1210 B（2026-12-24）：模型可见描述压缩到约 600 字符——只留可操作的机制事实
+    //   （offset/limit 语义、max_bytes 字节额度与换算口径、token 第二道闸取更小者、截断给续读 offset、
+    //   末尾启发式估算 token 行、按预算定一次读多少）。已移出的政策句（#628 那两句「No line capacity… /
+    //   Token budget…」）与估算器折算率/区间换算不再进模型可见文案，口径记录留在
+    //   `test/contract/file-tools.js`（MEASURED_POLICY_SENTENCES）与 docs/host-consumer-contract.md。
     description: "Read a text file by line range. "
-      + "`offset` is a **0-based** line index (the line numbers printed in the result are 1-based, so `offset=200` "
-      + "continues after line 200); default 0. "
-      + "`limit` is a **line count**, default 200. "
-      + "One call returns at most `max_bytes` UTF-8 bytes (default 262144 = 256KB) \u2014 the budget is counted in BYTES, "
-      + "so how many lines fit is `max_bytes ÷ average bytes per line`: divide the file's byte size by its line count "
-      + "(e.g. `wc -c` ÷ `wc -l`) and fold that for the file in hand, instead of assuming a line count. "
-      + "No line capacity is quoted here as a number measured from this repo: this codebase is not your tree, and "
-      + "any such figure goes stale the moment someone edits an unrelated file. Wide lines cut the count "
-      + "proportionally and CJK cuts hardest (3 UTF-8 bytes per character). "
-      + "Token budget, derived from the engine's own estimator (~3.5 characters per token for non-CJK, ~1.5 for "
-      + "CJK, \u00d71.15 margin) rather than measured from any file here: tokens \u2248 bytes ÷ 3.04 for ASCII source and "
-      + "\u2248 bytes ÷ 1.74 for text that is nothing but Chinese characters \u2014 so a call that fills the whole 256KB cap "
-      + "costs ~86,000 tokens of ASCII up to ~151,000 tokens of pure Chinese characters, and a call that fills a "
-      + "tenth of the cap costs a tenth of that. It is a heuristic estimate, not a real tokenizer. "
-      + "Either way the byte cap is far more than a single `limit` will ask for, so it is rarely what stops you. "
-      + "Estimate the budget first and ask for it **in one call** \u2014 when unsure take more (e.g. `limit=1000`) "
-      + "rather than conservatively paging 200 lines at a time. Whatever is withheld is reported by a marker that "
-      + "carries the exact `offset` to continue from. "
-      // issue #867：返回末尾多一行**估值** token 数，模型得知道它在那里、以及它是什么口径。
-      // 只提机制（位置 + 估值身份 + 不含自己），不提任何仓内实测数字（#628 那一整类刚删掉）。
-      + "Every result ends with one final line carrying an **estimated** token count for the text above it \u2014 the "
-      + "same engine heuristic, not a real tokenizer, and the figure deliberately excludes that line's own length, "
-      + "so read it as what this call roughly cost you, never as a completeness claim. "
-      // issue #867 里程碑 2：可选的 token 上限。只说机制（两个闸取更小者、停下给续读 offset），
-      // 不写任何仓内实测数字（#628 那一类不许回来）。
-      + "Pass `max_estimated_tokens` to cap this call by estimated tokens instead of bytes: both caps stay in force and "
-      + "the smaller one wins, and when the token cap is what stopped the read the result names it and gives the `offset` "
-      + "to continue from.",
+      + "`offset` is a 0-based line index (result line numbers are 1-based; `offset=200` continues after line 200); default 0. "
+      + "`limit` is a line count, default 200. "
+      + "One call returns at most `max_bytes` UTF-8 bytes (default 262144 = 256KB); lines that fit depend on bytes per "
+      + "line (CJK is heavier). "
+      + "Pass `max_estimated_tokens` to cap by estimated tokens instead of bytes; both caps apply and the smaller wins. "
+      + "When a cap stops the read, the result gives the exact `offset` to continue from. "
+      + "Every result ends with a heuristic estimated token count (not a real tokenizer; excludes that line's own length). "
+      + "Size reads to your context budget rather than assuming a fixed line count.",
     inputSchema: {
       type: "object",
       properties: {
