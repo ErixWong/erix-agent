@@ -266,12 +266,17 @@ export function createBuiltinRecallTools(options = {}) {
     // 截断与 `messagesOmitted` / `totalBytes`、grep 模式的 `segmentsOmitted`、`partOf` 分片口径、
     // `scope` 只有 run 等）逐条落在 `docs/host-consumer-contract.md` / `_cn.md`（EN/CN 同步）。
     description:
-      "when-to-use：需要取回某轮落盘的原始消息、或在被折叠的历史里按字面/正则定位片段时调用"
+      "when-to-use：首选回忆入口——确定性、逐字回账本、不花模型钱的回忆手段，优先于 recall_ask"
       + "（账本始终保留每轮正文；不做改写，摘录是原文切片）。"
       + "给 round ⇒ 取回该轮整段原始消息；给 pattern（可配 fromRound / toRound 收窄）⇒ grep 式检索："
       + "默认子串，pattern 含正则元字符时按正则（非法回落子串）；给 evidenceRef ⇒ 按指纹切片逐字回验。"
       + "round 与 pattern 至少给一个（都没给 ⇒ status: invalid；给了 evidenceRef 时除外）；round 是账本轮号（1 起）。"
-      + "返回 status：found / no_match / empty / unrecoverable / truncated；"
+      + "pattern 打捞策略：先猜高辨识度字面（函数名、路径、行号、错误文案等），不命中就换 pattern 或收窄"
+      + " fromRound / toRound 多次尝试，不要只试一次就放弃。注意 pattern 也会搜到本轮自己的 tool_use 入参"
+      + "与本报告文本，宽 pattern 会自匹配（例如只搜 `文件名:行号`），优先加高辨识度上下文或收窄轮区间规避。"
+      + "round 模式受 1500 token 顶约束：超限按连续前缀保留整条逻辑消息，返回 truncated:true 并带"
+      + " messagesOmitted / totalBytes；大结果改用 pattern 分段取。"
+      + "返回 status：found / no_match / empty / not_folded / invalid / error / stale / unrecoverable / truncated；"
       + "截断时不静默，带 truncated:true 与省略量。",
     inputSchema: {
       type: "object",
@@ -284,7 +289,7 @@ export function createBuiltinRecallTools(options = {}) {
         // issue #896 §3-C：第三种模式——按引擎落下的指纹切片逐字取回并验影子。
         evidenceRef: {
           type: "object",
-          description: "引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需",
+          description: "引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + row_key + msg_seq 三者合起来才是一条正文的稳定地址（row_key 是行身份：同一轮可有多条带正文的行，只靠 msg_seq 会撞号；msg_seq 是本轮内的消息位置，折进载体也不变）；三者定位都必需",
           properties: {
             round_no: { type: "integer", minimum: 1, description: "定位必需的轮号（1 起）" },
             // copilot 复审（PR #981 终验）：schema 少写 `row_key` 而运行时强制它 ⇒ 合规调用方按 schema
@@ -300,6 +305,7 @@ export function createBuiltinRecallTools(options = {}) {
             sha256: { type: "string", minLength: 1 },
             bytes: { type: "integer", minimum: 0 },
           },
+          required: ["round_no", "row_key", "msg_seq", "charRange", "sha256"],
           additionalProperties: true,
         },
       },

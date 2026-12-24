@@ -45,6 +45,35 @@ export function recallToolsContract(label, getEntry) {
     assert.equal(tool.inputSchema.additionalProperties, false);
   });
 
+  // issue #1210 A（P1-2 / P1-3 / P3-slice）：evidenceRef schema 与运行时强制字段对齐；
+  // description 补齐「首选回忆入口」口径与 status 全集。
+  test(`${label} · evidenceRef.required 逐字等于运行时强制字段`, () => {
+    const { definitions } = createBuiltinRecallTools({ readLedgerRows: () => [] });
+    const ev = definitions[0].inputSchema.properties.evidenceRef;
+    assert.deepEqual(
+      ev.required,
+      ["round_no", "row_key", "msg_seq", "charRange", "sha256"],
+      "evidenceRef.required 必须与 evidenceRefShapeError 运行时强制字段逐字一致（bytes 保持可选）",
+    );
+    // schema 层可判：五个必填字段都在 properties 里声明。
+    for (const k of ["round_no", "row_key", "msg_seq", "charRange", "sha256"]) {
+      assert.ok(ev.properties[k], `evidenceRef.properties 必须声明必填字段 ${k}`);
+    }
+    // 父级描述必须把 row_key 一并列为定位必需（旧文案只说 round_no + msg_seq）。
+    assert.match(ev.description, /round_no[\s\S]*row_key[\s\S]*msg_seq/, "evidenceRef 描述必须列出三者定位必需");
+  });
+
+  test(`${label} · description 含「首选回忆入口」+「换 pattern」语义与 status 全集`, () => {
+    const { definitions } = createBuiltinRecallTools({ readLedgerRows: () => [] });
+    const desc = definitions[0].description;
+    assert.match(desc, /首选回忆入口/, "description 必须写明首选回忆入口");
+    assert.match(desc, /换 pattern/, "description 必须教换 pattern 多次尝试");
+    for (const s of ["found", "no_match", "empty", "not_folded", "invalid", "error", "stale", "unrecoverable", "truncated"]) {
+      assert.ok(desc.includes(s), `description 的 status 列表必须含 ${s}`);
+    }
+    assert.match(desc, /1500 token/, "description 必须写 round 模式 1500 token 顶约束");
+  });
+
   test(`${label} · 账本直读：取回逐字相等；无该轮 ⇒ not_folded 且无 messages`, async () => {
     // 手搓两轮的行：round 2 = 一条消息行（崩溃轮，无载体），round 3 = 一条轮载体行。
     const userMsg = { role: "user", content: "RECALL_MSGROW_R2_" + "u".repeat(24) };

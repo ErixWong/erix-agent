@@ -70,7 +70,10 @@ const RECALL_ASK_DEFINITION = {
   // `pointerRejections` / `answerUnbacked` 口径、`charRange` ≤ 2048 字节上限、用量字段等）逐条落在
   // `docs/host-consumer-contract.md` / `_cn.md` 里（EN/CN 同步）。
   description:
-    "when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。引擎把指定轮区间的**账本原文**交给一个"
+    "低优先级/最后手段：若工具面上有 recall_read，仅当它多次换 pattern 仍无法定位时再用本工具。"
+    + "它会启动回忆子代理读全文，较慢且有工具调用/预算上限，可能返回 insufficient / budget_exhausted；"
+    + "不要作为首选回忆入口。"
+    + "when-to-use：需要「回忆」某段已折叠历史里写过什么时调用。引擎把指定轮区间的**账本原文**交给一个"
     + "回忆子代理，它自己多轮 grep/slice 找证据，只回答案与可回验证据（推理不回主上下文）。"
     + "question 是要回忆的问题；fromRound / toRound 是轮区间（含端点，轮号 1 起）。"
     + "返回 status：found（答案 + evidenceRefs）/ insufficient（没找到或预算用尽，带 reason）"

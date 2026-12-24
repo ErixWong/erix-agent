@@ -178,7 +178,8 @@ export const RECALL_SUBAGENT_TOOLS = [
     name: "slice",
     description:
       "兜底工具：按轮区间 [fromRound, toRound]（含端点）顺序读回正文，每片段带行身份标签与 charRange=[0,正文长度]。"
-      + "先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读；还没 `grep` 过一次就调它会被引擎挡回。",
+      + "先用 `grep` 至少试一次；确实没抓手（或命中不足以回答）时可以改用 `slice` 顺序读；还没 `grep` 过一次就调它会被引擎挡回。"
+      + "整段结果会截到 sliceTokens token（截断时带截断标记）；超长时改用更窄轮区间或 grep。",
     inputSchema: {
       type: "object",
       properties: {

@@ -869,3 +869,13 @@ test("fix-261201-03-判据6 通知列表有上限：前 8 行仍给行身份，�
     `超出上限的必须写「另有 N 行」（30 − 8 = 22），实得：${built.notice.slice(0, 200)}`,
   );
 });
+
+// issue #1210 A（P1-3）：recall_ask description 必须标注低优先级/最后手段，避免被当首选回忆入口。
+test("recall_ask description 标注低优先级/最后手段/预算上限，不当首选", () => {
+  const { definitions } = createRecallAskTool({ readLedgerRows: () => [] });
+  const desc = definitions[0].description;
+  assert.match(desc, /低优先级/, "必须标注低优先级");
+  assert.match(desc, /最后手段/, "必须标注最后手段");
+  assert.match(desc, /预算上限/, "必须提到有预算上限");
+  assert.match(desc, /不要作为首选回忆入口/, "必须写明不要作为首选回忆入口");
+});
