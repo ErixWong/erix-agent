@@ -4953,6 +4953,11 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 带在 TTL 降级记录上。其余带 `path` 入参的工具（比如 MCP 搜索工具的 `limit` 数是命中条数
 而不是行数）拿到的只是那句没有命令的退路，而不是一条指向别处的命令。run snapshot 保留完整工具结果文本。note、todo、错误和显式保护的
 结果不会折叠。
+**条件式 recall 提示（issue #1205）：**当 `recall_read` 在工具面上时，占位符首行还会带一句召回指引——
+`账本仍有全文：recall_read({pattern, fromRound, toRound}) 检索`——并控制在 200 字符 stub 上限
+（`FOLD_STUB_CHAR_LIMIT`）内；`recall_read` 不在面上（或工具面未知）时，占位符一个字也不提
+`recall_read` / `recall_ask`。只有 `recall_ask` 不算：它还要 `recallProvider` 端口且有自身额度上限。
+宿主自定义的 `retrievalHint` 整句覆盖默认提示，引擎不追加。
 
 ## 重复命令与副作用（ADR-016）
 
@@ -5076,7 +5081,8 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 它们**不在** `FOLD_SUMMARIZER_CAP_NAMES` 里：那张表是摘要器专属，回忆旋钮是被 `recall_ask` 消费的独立族，
 `contextOptionNameSelfCheck()`（交叉核对那张表与白名单）不受影响。
 
-接线（#1052 复审①）：`src/loop/orchestrator.js` 的 `baseToolContext` 按条件展开注入**七个键**（同 `recallProvider` 那一行的写法）：`recallProvider`、`recallTimeoutMs`、`recallContextWindowTokens`、`recallProtocol`、`recallSubagentMaxToolCalls`、`recallSubagentBudgetTokens`、`recallSliceTokens`。值为 `undefined` 就**不注入该键**。宿主经 `config.folding.context` 给值；不给则 `recall-ask.js` 的 `Number.isFinite` / `posKnob` 兜底走内部默认（无超时 / 全文 / 上表缺省值）。
+接线（#1052 复审①）：`src/loop/orchestrator.js` 的 `baseToolContext` 按条件展开注入**七个键**（同 `recallProvider` 那一行的写法）：`recallProvider`、`recallTimeoutMs`、`recallContextWindowTokens`、`recallProtocol`、`recallSubagentMaxToolCalls`、`recallSubagentBudgetTokens`、`recallSliceTokens`。值为 `undefined` 就**不注入该键**。
+另有一个键**不是**宿主配置面、故不在 `CONTEXT_OPTION_NAMES` 里：`recallTools` 是 `baseToolContext` 上的引擎派生 getter，返回 `toolSurface.recallToolSurface`（每轮随声明集重算）。`recall_ask` 读它决定 `nextStep` 可不可以提 `recall_read`——在 `--tools recall_ask` 只留 `recall_ask` 的面上，`recall_read` 那半句会被去掉（issue #1205）。宿主经 `config.folding.context` 给值；不给则 `recall-ask.js` 的 `Number.isFinite` / `posKnob` 兜底走内部默认（无超时 / 全文 / 上表缺省值）。
 **刻意不透传 `recallScanOnly`**：它是 261202-13 的**测量开关**（穷尽式扫描实验，实测 3/10 且贵 ~40 倍），也不在 `CONTEXT_OPTION_NAMES` 里——只给探针直接经 context 注入用，不许宿主在配置面上误开。接线有**行为级**判据兜住（`test/loop/recall-wiring-261202.test.js` 的 `#1052-①` 四格：删掉任一接线行该格就红）。
 
 这两个旋钮配置的是**子调用**（`recallProvider` 端口），它的窗口可以与主模型的 `budgetTokens` / `contextWindowTokens` 完全不同——不要混用。
