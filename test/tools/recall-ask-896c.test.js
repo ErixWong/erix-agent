@@ -528,7 +528,8 @@ test("#261127-13-4 nextStep 两态：uncertain false/true 各钉一句字面，�
     return JSON.parse(await executeTool({
       name: "recall_ask",
       input: { question: "q", fromRound: 1, toRound: 3 },
-      context: { recallProvider: recall.provider, recallProtocol: "pointers" },
+      // issue #1205：本格的 NEXT_CALM / NEXT_ASK 两句字面是「**有** `recall_read`」面的变体 ⇒ context 需带 recallTools。
+      context: { recallProvider: recall.provider, recallProtocol: "pointers", recallTools: ["recall_read"] },
     }));
   };
   const calm = await ask(false);
@@ -543,6 +544,33 @@ test("#261127-13-4 nextStep 两态：uncertain false/true 各钉一句字面，�
   // 守卫本身要能咬住——否则上面那条断言是空的（用一个已知违规的串自证）。
   assert.ok(!isNonDirective("直接用它就好。"), "守卫必须能咬住「替模型背书」");
   assert.ok(!isNonDirective("需要逐字核对时用 recall_read。"), "守卫必须能咬住「指令式措辞」");
+});
+
+// —— 格 15-反（issue #1205）：同一调用**不给** recallTools（或只给 ["recall_ask"]）⇒ nextStep 一个字也不提 recall_read ——
+// 变异自检：把 recall-ask.js 里 `recallReadAvailable` 的判定写反（缺省当可用）⇒ 下面 `includes` 断言全红。
+test("#1205 nextStep 无 recall_read 面 ⇒ 一个字也不提它，且仍满足 isNonDirective", async () => {
+  const { readLedgerRows } = makeWideLedger(3);
+  const askNoRead = async (/** @type {boolean} */ uncertain, /** @type {any} */ recallTools) => {
+    const recall = makeRecallProvider({ answer: "A", pointers: [], uncertain });
+    const { executeTool } = createRecallAskTool({ readLedgerRows });
+    return JSON.parse(await executeTool({
+      name: "recall_ask",
+      input: { question: "q", fromRound: 1, toRound: 3 },
+      context: {
+        recallProvider: recall.provider,
+        recallProtocol: "pointers",
+        ...(recallTools === undefined ? {} : { recallTools }),
+      },
+    }));
+  };
+  for (const tools of [undefined, ["recall_ask"]]) {
+    for (const uncertain of [false, true]) {
+      const out = await askNoRead(uncertain, tools);
+      assert.ok(!String(out.nextStep).includes("recall_read"),
+        `无 recall_read 面（recallTools=${JSON.stringify(tools)}, uncertain=${uncertain}）nextStep 不得提 recall_read：${out.nextStep}`);
+      assert.ok(isNonDirective(out.nextStep), `无 recall_read 变体仍须是事实陈述：${out.nextStep}`);
+    }
+  }
 });
 
 // ─── 格 17（#261127-16 防幻觉）：answerUnbacked 是引擎算的，不是模型自评 ──────

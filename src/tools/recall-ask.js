@@ -128,6 +128,10 @@ export function createRecallAskTool(options = /** @type {any} */ ({})) {
     // 1) 端口从**工具上下文**取（orchestrator 注入）。缺 ⇒ unavailable：不读账本、不调任何 provider、
     //    不降级到主 provider（复审①的核心：端口没有主 provider 兜底）。
     const provider = context?.recallProvider;
+    // issue #1205：`recall_read` 在不在工具面上决定退路文案——缺席 / 未知 ⇒ 一个字也不提
+    // （与 TTL 折叠占位符 #1205 同一证据门）。`recallTools` 由 orchestrator 每轮随声明集注入（见 baseToolContext），
+    // 工具面上没有 `recall_read` 时提到它 = 指一条不存在的路。
+    const recallReadAvailable = Array.isArray(context?.recallTools) && context.recallTools.includes("recall_read");
 
     // 2) 入参校验：question 非空串、轮区间为 ≥1 正整数且 fromRound ≤ toRound。
     const question = input?.question;
@@ -176,7 +180,7 @@ export function createRecallAskTool(options = /** @type {any} */ ({})) {
     //     新路径」= opt-in，会让更好的新路径（实测 7/10 vs 3/10）在生产里不可达。故翻成缺省 subagent，
     //     显式 pointers 才是旧路径。模型改不了这个（不在 inputSchema）。
     if (context?.recallProtocol !== "pointers") {
-      return await runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence });
+      return await runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence, recallReadAvailable });
     }
 
     // 4) 单发回忆调用：端口、用量、abort、超时全部**每次调用**经 deps 传入（缺省走安全默认）。
@@ -246,11 +250,17 @@ export function createRecallAskTool(options = /** @type {any} */ ({})) {
     // 所以这里不许写「直接用它」「这就是事实」这类替模型背书的话（copilot 复审点出来的）。
     // 两句都只**陈述事实**，不命令、不替模型背书：引擎不校验答案内容，`uncertain` 是**模型自评**；
     // 所以这里只报「自评值是什么」+「可核对的入口有哪些」，不写「直接用它」「应当去核」。
-    const nextStep = uncertain
-      ? "uncertain=true 是模型自评（引擎不校验答案内容）；可核对的入口："
-        + "recall_read({pattern}) 在账本上检索、recall_read({evidenceRef}) 逐字回账本。"
-      : "uncertain=false 是模型自评（引擎不校验答案内容）；可核对的入口："
-        + "recall_read({evidenceRef}) 逐字回账本、recall_read({pattern}) 在账本上检索。";
+    // issue #1205：`recall_read` 不在工具面 ⇒ 退路文案一个字也不提它（缺席/未知 ⇒ 不提，与
+    // TTL 占位符同一门）；两句仍是纯事实陈述（陈述「自评值是什么」），不含「你必须…」也不替模型背书。
+    const nextStep = !recallReadAvailable
+      ? (uncertain
+          ? "uncertain=true 是模型自评（引擎不校验答案内容）。"
+          : "uncertain=false 是模型自评（引擎不校验答案内容）。")
+      : uncertain
+        ? "uncertain=true 是模型自评（引擎不校验答案内容）；可核对的入口："
+          + "recall_read({pattern}) 在账本上检索、recall_read({evidenceRef}) 逐字回账本。"
+        : "uncertain=false 是模型自评（引擎不校验答案内容）；可核对的入口："
+          + "recall_read({evidenceRef}) 逐字回账本、recall_read({pattern}) 在账本上检索。";
 
     // 键顺序就是模型读到的顺序（#261127-13）：`answer` 紧跟 `status` 第一眼看到，
     // `evidenceRefs` / `evidenceCount` 沉底——答案不被埋在一片指纹底下。
@@ -286,10 +296,10 @@ export function createRecallAskTool(options = /** @type {any} */ ({})) {
  * 检索 / 预算 / 累加器 / refs 验签全在 `runRecallSubagent`
  * （`recall-runner.js`），本函数只做三件事：① 从 context 取三个旋钮（只有省略才退默认）；
  * ② 把结果对象组装成信封 JSON；③ found 时把验过的 ref 经 `recordEvidence` 落账。正文不回主上下文。
- * @param {{ question: string, folds: Array<{round_no:number,row_key:string,msg_seq:number,text:string,unitRanges?:Array<[number,number]>}>, context: any, provider: any, recordEvidence?: (entry: any) => void }} args
+ * @param {{ question: string, folds: Array<{round_no:number,row_key:string,msg_seq:number,text:string,unitRanges?:Array<[number,number]>}>, context: any, provider: any, recordEvidence?: (entry: any) => void, recallReadAvailable?: boolean }} args
  * @returns {Promise<string>}
  */
-async function runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence }) {
+async function runRecallSubagentEnvelope({ question, folds, context, provider, recordEvidence, recallReadAvailable }) {
   const knobs = {
     maxToolCalls: posKnob(context?.recallSubagentMaxToolCalls, DEFAULT_SUBAGENT_KNOBS.recallSubagentMaxToolCalls),
     budgetTokens: posKnob(context?.recallSubagentBudgetTokens, DEFAULT_SUBAGENT_KNOBS.recallSubagentBudgetTokens),
@@ -299,6 +309,9 @@ async function runRecallSubagentEnvelope({ question, folds, context, provider, r
     // 实测 3/10、比 subagent+grep 贵 ~40 倍（30万+ token vs ~7k），**不接进产品缺省**；
     // 保留它只是为了给「穷尽读也答不好、且贵得离谱」留可复现证据。仅 context 显式传 true 才生效。
     scanOnly: context?.recallScanOnly === true,
+    // issue #1205：`recall_read` 在不在工具面 ⇒ 透传给 `runRecallSubagent` 选 `nextStep` 退路文案；
+    // 只有显式 `=== true` 才提，缺省 / 非真值（未知）按缺席处理 ⇒ 不提。
+    recallReadAvailable: recallReadAvailable === true,
   };
   const deps = {
     recallProviderPort: provider,

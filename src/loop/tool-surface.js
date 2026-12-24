@@ -3,7 +3,7 @@
 // 本模块持有 `runToolLoop` 里「**每轮重算的工具面派生状态**」这一簇 —— 它们同源、同批重算，唯一写点是
 // `createToolSurface(...).refreshForRound(round)`：
 //   `declaredTools`（本轮声明集）/ `providerTools`（出网集，剥掉 `replay`）/ `noteToolSurface`（笔记族）/
-//   `toolDefinitionTokens` / `windowInputLimitTokens`（窗口硬上限的派生数）/ `toolSchemaByName`（判词示例）/
+//   `recallToolSurface`（recall 族，issue #1205）/ `toolDefinitionTokens` / `windowInputLimitTokens`（窗口硬上限的派生数）/ `toolSchemaByName`（判词示例）/
 //   `roundToolSurfaceDelta`（本轮装载增量，进轮记录）+ 幂等基线（`resolvedRound` /
 //   `previousDeclaredToolNames` / `loadedToolNames`）。
 // 边界（为什么另外三格**不**在这份里）：`budgetTokens` / `aggregateBudgetTokens` / `mainSystem` 的读点都在
@@ -15,7 +15,7 @@
 import { KitError } from "../providers/errors.js";
 import { computeBudget } from "../compact/budget.js";
 import { estimateToolDefinitionTokens } from "../tokens.js";
-import { noteToolNamesOnSurface } from "./tool-result-ttl.js";
+import { noteToolNamesOnSurface, recallToolNamesOnSurface } from "./tool-result-ttl.js";
 
 /**
  * `replay` 声明只允许两档（#1032/#1043 的重放档）。错型一律 fail-loud：它是宿主的安全决策，猜错的代价是
@@ -252,6 +252,7 @@ export function replayForToolUseIn({ toolUse, resumePendingTools, declaredTools 
  *   declaredTools: any[],
  *   providerTools: any[],
  *   noteToolSurface: string[],
+ *   recallToolSurface: string[],
  *   toolSchemaByName: Map<string, any>,
  *   toolDefinitionTokens: number,
  *   readonly windowInputLimitTokens: number|undefined,
@@ -283,6 +284,9 @@ export function createToolSurface({ tools, metadata }) {
     // 可变，启动快照会在「第 N 轮去掉 note_take」后让三个读点拿到旧集合。三个读点（工具执行上下文
     // getter、`toolResultFold` getter、`compactBeforeRound` 内的 `compactOptions`）都在调用时读当前值。
     noteToolSurface: /** @type {string[]} */ ([]),
+    // issue #1205：与 `noteToolSurface` 完全同构、同批重算的 recall 族派生格（只用来决定 TTL 占位符要不要
+    // 提「账本仍有全文，可 recall_read 检索」，不参与任何机制判定）。同样不能是启动快照。
+    recallToolSurface: /** @type {string[]} */ ([]),
     toolSchemaByName: /** @type {Map<string, any>} */ (new Map()),
     toolDefinitionTokens: 0,
     // issue #1091（M4）：**装载事实的账**。引擎只看得见「本轮声明集与上一轮的差」，不知道哪条是场景
@@ -316,6 +320,7 @@ export function createToolSurface({ tools, metadata }) {
     deriveFrom(declared) {
       state.declaredTools = declared;
       state.noteToolSurface = noteToolNamesOnSurface(declared);
+      state.recallToolSurface = recallToolNamesOnSurface(declared);
       state.providerTools = stripReplayDeclarations(declared);
       state.toolSchemaByName = buildToolSchemaIndex(declared);
       state.toolDefinitionTokens = estimateToolDefinitionTokens(declared);

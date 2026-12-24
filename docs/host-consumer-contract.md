@@ -6336,6 +6336,12 @@ argument (an MCP search tool's `limit` counts hits, not lines) gets that
 sentence-free fallback instead of a command that would point elsewhere. The transcript
 retains the full tool-result text. Note, todo, error, and explicitly protected
 results are not folded.
+**Conditional recall hint (issue #1205):** when `recall_read` is on the tool surface, the
+placeholder header also carries one recall line — `账本仍有全文：recall_read({pattern, fromRound, toRound}) 检索` —
+kept inside the 200-character stub limit (`FOLD_STUB_CHAR_LIMIT`); when `recall_read` is absent, or the
+surface is unknown, the placeholder mentions neither `recall_read` nor `recall_ask`. `recall_ask` alone
+does not count: it additionally needs the `recallProvider` port and has its own budget caps. A
+host-supplied `retrievalHint` replaces the whole hint text and is never amended by the engine.
 
 ## Repeated commands and side effects (ADR-016)
 
@@ -6492,6 +6498,10 @@ Wiring (#1052 review ①): `baseToolContext` in `src/loop/orchestrator.js` condi
 into the tool context (same conditional-spread pattern as `recallProvider`): `recallProvider`,
 `recallTimeoutMs`, `recallContextWindowTokens`, `recallProtocol`, `recallSubagentMaxToolCalls`,
 `recallSubagentBudgetTokens`, `recallSliceTokens`. A value of `undefined` means **the key is not injected**.
+One more key is **not** host config and is therefore not in `CONTEXT_OPTION_NAMES`: `recallTools` is an
+engine-derived getter on `baseToolContext` returning `toolSurface.recallToolSurface` (recomputed every round
+with the declared tool set). `recall_ask` reads it to decide whether its `nextStep` may mention
+`recall_read` — on a `--tools recall_ask`-only surface the `recall_read` clauses are dropped (issue #1205).
 The host supplies the values through `config.folding.context`; if not supplied, `recall-ask.js` falls through
 its `Number.isFinite` / `posKnob` guards to its own internal defaults (no timeout / full text / the table
 above). **`recallScanOnly` is deliberately not injected**: it is the 261202-13 *measurement* switch

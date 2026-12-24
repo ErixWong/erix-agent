@@ -2085,6 +2085,13 @@ export async function runToolLoop(options) {
     ...(context?.recallSubagentMaxToolCalls === undefined ? {} : { recallSubagentMaxToolCalls: context.recallSubagentMaxToolCalls }),
     ...(context?.recallSubagentBudgetTokens === undefined ? {} : { recallSubagentBudgetTokens: context.recallSubagentBudgetTokens }),
     ...(context?.recallSliceTokens === undefined ? {} : { recallSliceTokens: context.recallSliceTokens }),
+    // issue #1205：recall 工具面（与 toolResultFold 的 `recallTools` 同源—3288行 `recallTools: toolSurface.recallToolSurface`，
+    // 每轮随声明集重算）。必须是 getter（不能烘启动快照）：工具执行处（run-snapshot-executor.js）以
+    // `{ ...ctx.baseToolContext, round }` 展开 ⇒ 每次调用现取。`recall_ask` 据此决定退路文案提不提 `recall_read`；
+    // 缺席/未知 ⇒ 一个字也不提（CLI/REPL 可 `--tools recall_ask` 只留 recall_ask、没有 recall_read）。
+    get recallTools() {
+      return toolSurface.recallToolSurface;
+    },
   };
   const toolSignal = signal ?? new AbortController().signal;
   // reflection 未显式配置时，长任务（>=16 轮）默认开启基础 judge——无头宿主零配置获得保护
@@ -3284,6 +3291,8 @@ export async function runToolLoop(options) {
         minTokens: toolResultFoldMinTokens,
         // issue #741：笔记可用性的工具面证据。缺席即未知 ⇒ 占位符走显式未知口径。
         noteTools: toolSurface.noteToolSurface,
+        // issue #1205：recall 召回指引的工具面证据；与 `noteTools` 同源（`deriveFrom` 每轮与声明集同批重算）。
+        recallTools: toolSurface.recallToolSurface,
       };
     },
     get messages() {

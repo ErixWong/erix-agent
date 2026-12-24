@@ -1051,7 +1051,7 @@ export async function runRecallExhaustive(deps, { question, folds, knobs }) {
   });
   const insufficient = (/** @type {string} */ reason, /** @type {any} */ extra = {}) => finalize({
     status: "insufficient", reason, answer: "", answerUnbacked: true, uncertain: true,
-    nextStep: SUB_NEXT_STEP[reason] ?? SUB_NEXT_STEP.model_insufficient,
+    nextStep: selectSubNextStep(reason, knobs.recallReadAvailable),
     verifiedRefs: [], pointerRejections: [], refsDropped: 0,
     // #1052 复审③：已算过的拒收必须随信封带出（否则模型只被告知「不够」，不知道为什么）。
     ...extra,
@@ -1123,7 +1123,7 @@ export async function runRecallExhaustive(deps, { question, folds, knobs }) {
   if (kept.length === 0) return insufficient("model_insufficient", { pointerRejections: reject, refsDropped: reject.length });
   return finalize({
     status: "found", answer, answerUnbacked: false, uncertain: false,
-    nextStep: SUB_NEXT_STEP.found, verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
+    nextStep: selectSubNextStep("found", knobs.recallReadAvailable), verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
     candidateCount: candidates.length, chunkCount: chunks.length, mapFailures,
   });
 }
@@ -1143,10 +1143,33 @@ export const RECALL_REDUCE_SYSTEM_PROMPT =
 
 const SUB_NEXT_STEP = {
   found: "found 只表示引擎给出了答案（**不**表示答案正确）；answerUnbacked=false 只表示≥一条 ref 可逐字回账本，**不**表示 ref 支持该结论；引擎不做语义校验。可核对入口：recall_read({evidenceRef}) 逐字回账本、recall_read({pattern}) 检索。",
-  budget_exhausted: "子循环已达工具调用 / 预算上限仍未判定充分；可缩小 fromRound/toRound，或提高 recallSubagentMaxToolCalls / recallSubagentBudgetTokens 后重试。",
+  budget_exhausted: "子循环已达工具调用 / 预算上限仍未判定充分；可缩小 fromRound/toRound，或提高 recallSubagentMaxToolCalls / recallSubagentBudgetTokens 后重试，或用 recall_read({pattern}) 自行检索。",
   parse_failed: "子模型某一轮未能产出可解析的 JSON 结构，引擎未采用其中任何文本（绝不把散文当答案）；可重试，或用 recall_read({pattern}) 自行检索。",
   model_insufficient: "子模型判定证据不足（sufficient=false 或给不出可回验的证据）；可缩小 fromRound/toRound，或用 recall_read({pattern}) 自行检索。",
 };
+
+// issue #1205：工具面上**没有** `recall_read` 时（CLI/REPL `--tools recall_ask` 只留 recall_ask、没有 recall_read）的
+// 变体：把 `recall_read(...)` 那半句去掉，其余可执行指引原样保留（budget_exhausted 仍给「缩小轮区间 / 提高额度后重试」，
+// parse_failed 仍给「可重试」）。与 TTL 折叠占位符 #1205 同一证据门：缺席 / 未知 ⇒ 一个字也不提。
+const SUB_NEXT_STEP_NO_RECALL = {
+  found: "found 只表示引擎给出了答案（**不**表示答案正确）；answerUnbacked=false 只表示≥一条 ref 可逐字回账本，**不**表示 ref 支持该结论；引擎不做语义校验。",
+  budget_exhausted: "子循环已达工具调用 / 预算上限仍未判定充分；可缩小 fromRound/toRound，或提高 recallSubagentMaxToolCalls / recallSubagentBudgetTokens 后重试。",
+  parse_failed: "子模型某一轮未能产出可解析的 JSON 结构，引擎未采用其中任何文本（绝不把散文当答案）；可重试。",
+  model_insufficient: "子模型判定证据不足（sufficient=false 或给不出可回验的证据）；可缩小 fromRound/toRound。",
+};
+
+/**
+ * issue #1205：按 recall 工具面选 `nextStep` 退路文案。`recallReadAvailable === true`
+ * （`recall_read` 真的在这个工具面上）才用含 `recall_read(...)` 的 `SUB_NEXT_STEP`；缺席 / 未知（非 `true`）
+ * ⇒ 用不含 `recall_read` 的 `SUB_NEXT_STEP_NO_RECALL`（指一条不存在的路比不给退路更糟）。`reason` 不在表里退 `model_insufficient`。
+ * @param {string} reason `found` | `budget_exhausted` | `parse_failed` | `model_insufficient`
+ * @param {unknown} recallReadAvailable 仅 `=== true` 视为可用；其余（缺省 / 非真值）按缺席处理 ⇒ 不提 `recall_read`
+ * @returns {string}
+ */
+function selectSubNextStep(reason, recallReadAvailable) {
+  const table = recallReadAvailable === true ? SUB_NEXT_STEP : SUB_NEXT_STEP_NO_RECALL;
+  return table[/** @type {keyof typeof SUB_NEXT_STEP} */ (reason)] ?? table.model_insufficient;
+}
 
 /**
  * issue #261202-08（subagent + grep）：**子循环**。子模型只有两个工具——`grep`（主路）与 `slice`（兜底）；
@@ -1269,7 +1292,7 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
   });
   const insufficient = (/** @type {string} */ reason, /** @type {any} */ extra = {}) => finalize({
     status: "insufficient", reason, answer: "", answerUnbacked: true, uncertain: true,
-    nextStep: SUB_NEXT_STEP[reason] ?? SUB_NEXT_STEP.model_insufficient,
+    nextStep: selectSubNextStep(reason, knobs.recallReadAvailable),
     verifiedRefs: [], pointerRejections: [], refsDropped: 0,
     // #1052 复审③：终态已经算过的拒收（含「引用了未展示的片段」）必须随信封带出——
     // 否则模型只被告知「不够」，不知道为什么，也改不了（契约承诺拒收逐项带原因）。
@@ -1325,7 +1348,7 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           // 够且 refs 验过 ⇒ 立即停，不再读。
           return finalize({
             status: "found", answer: decision.answer, answerUnbacked: false, uncertain: false,
-            nextStep: SUB_NEXT_STEP.found, verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
+            nextStep: selectSubNextStep("found", knobs.recallReadAvailable), verifiedRefs: kept, pointerRejections: reject, refsDropped: 0,
           });
         }
         return insufficient("model_insufficient", { pointerRejections: reject, refsDropped: reject.length });
