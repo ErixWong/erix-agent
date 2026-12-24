@@ -45,7 +45,7 @@ Every host-facing version **after** the upgrade-guide institution starts ships a
 | 0.11.0 | exempt — no guide, not backfilled |
 | 0.13.0 | exempt — no guide, not backfilled |
 
-Checked against the tree (`ls docs/host-upgrade-guide-*.md`): the guides present are `0.3.x`, `0.6.0`, `0.12.0` and `0.14.0`…`0.39.0`; the eight versions above are exactly the gap. The list is **closed, not a precedent** — a new version without a guide is a defect, never an exemption.
+Checked against the tree (`ls docs/host-upgrade-guide-*.md`): the guides present are `0.3.x`, `0.6.0`, `0.12.0` and `0.14.0`…`0.39.1`; the eight versions above are exactly the gap. The list is **closed, not a precedent** — a new version without a guide is a defect, never an exemption.
 
 ## Which Documents Must Be Bilingual (issue #1067)
 
