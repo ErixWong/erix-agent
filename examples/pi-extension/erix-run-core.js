@@ -1392,8 +1392,8 @@ export const HOST_REGISTERED_TOOL_PHRASES = {
   // 本单**不做**的两件事（别顺手做）：不接 `createRecallAskTool` 的 `recordEvidence`
   // （0.35 里 `record.recallEvidence` 的生产写回路径本来就不存在，要做得另开一条 append 通道；
   // v1 只保证 `evidenceRefs` 在工具结果里可回验）；不新增配置面、不引入第二个模型。
-  recall_read: "recall_read 从账本逐字取回某轮历史，或按字面/正则在被折叠的历史里检索片段",
-  recall_ask: "recall_ask 让回忆子代理在指定轮区间里找证据（多轮 grep/slice；只回答案与可回验证据）",
+  recall_read: "recall_read 从账本逐字取回某轮历史，或按字面/正则在被折叠的历史里检索片段（首选回忆入口）",
+  recall_ask: "recall_ask 让回忆子代理在指定轮区间里找证据（多轮 grep/slice；只回答案与可回验证据；低优先级/最后手段）",
 };
 
 /** 从实际注册数组取名字（顺序即注册顺序；没有名字就交回空数组，由调用方决定怎么硬失败）。 */
@@ -1480,11 +1480,15 @@ export function buildSystemPrompt({ lib, cwd, todo = false, tools, finalDraft = 
     ? lib.binTools.createCliTools({ cwd, todo }).tools
     : undefined);
   const hostNames = registeredToolNames(registered);
+  // issue #1210 A：从真注册面现推 recallRead（与宿主已有「本工具面另注册」行同口径：拿不到注册面
+  // 就不表态 = 缺省 true）。宿主已有自己的「本工具面另注册」行（下方 supplement），所以只传
+  // recallRead、不重复传 mountedNames（否则会出现两行补充）。
+  const recallRead = hostNames.length > 0 ? hostNames.includes("recall_read") : true;
   // 引擎清单只认 bin/ 的注册面；宿主自己拼的 note_* 靠本层补一行（R3 选 (i)），
   // 否则 note_forget 连名字都不会到模型眼前。
   const extras = hostNames.filter((name) => HOST_REGISTERED_TOOL_PHRASES[name] !== undefined);
   const base = typeof lib?.binTools?.buildCliToolsSystemPrompt === "function"
-    ? lib.binTools.buildCliToolsSystemPrompt({ todo })
+    ? lib.binTools.buildCliToolsSystemPrompt({ todo, recallRead })
     : buildToolListLine({ tools: registered, phrases: resolveToolPhrases(lib) });
   const hostGenerated = typeof lib?.binTools?.buildCliToolsSystemPrompt !== "function";
   const supplement = extras.length === 0

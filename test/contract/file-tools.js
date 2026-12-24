@@ -533,7 +533,17 @@ export function fileToolsContract(label, { createFileTools }) {
     assert.match(edit.description, /ORIGINAL file/u);
     assert.match(edit.description, /must match exactly once/u);
     assert.match(edit.description, /never thrown/u);
-    assert.match(edit.description, /BOM and CRLF are preserved/u);
+    // issue #1210：旧文案「mixed line endings are matched verbatim」与实现矛盾（实现把含 CRLF 的文件
+    // 整体归一 LF 匹配、写回统一 CRLF，不逐行保留）——必须逐字消失，换成实现真做的口径。
+    assert.doesNotMatch(edit.description, /mixed line endings are matched verbatim/u);
+    assert.match(edit.description, /Line endings and BOM/u);
+    // issue #1210 评审④（minor）：实现只归一 CRLF（在 LF 空间匹配、写回还原 CRLF），裸 CR 原样保留；
+    // 旧文案「written back uniformly as CRLF」对含裸 CR 的混合文件不成立，必须收窄成实现真话。
+    assert.match(edit.description, /written back with CRLF restored/u);
+    assert.match(edit.description, /lone CR characters are left as-is/u);
+    assert.match(edit.description, /a lone CR is neither matched away nor converted/u);
+    assert.doesNotMatch(edit.description, /written back uniformly as CRLF/u);
+    assert.match(edit.description, /a BOM is kept/u);
   });
 
   test(`${label}: executeTool 两种调用形态都可用`, async () => {

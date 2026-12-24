@@ -1278,8 +1278,8 @@ export const FILE_TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string" },
-        depth: { type: "integer" },
+        path: { type: "string", description: "Directory path to list; relative paths resolve against the tool root/cwd. Default `.`." },
+        depth: { type: "integer", description: "Maximum directory depth to expand; default 3. When the depth cap is hit a marker with the remaining directory count is appended (pass a larger depth to see more)." },
         include_vendor: { type: "boolean", description: "Default false: skip node_modules/dist/build/target/vendor." },
         include_hidden: { type: "boolean", description: "Default false: skip dot-directories such as .git." },
       },
@@ -1295,8 +1295,10 @@ export const FILE_TOOL_DEFINITIONS = [
       + "wrong character in oldText is an error result rather than a silent near miss. Every oldText is matched against "
       + "the ORIGINAL file content, not against the result of earlier edits, and must match exactly once: 0 matches and "
       + "2+ matches are both error results that name the edit and say what to do next (re-read the file / add context so "
-      + "the match is unique). Matched ranges must not overlap. BOM and CRLF are preserved: a uniformly CRLF file is "
-      + "matched in LF space and written back as CRLF, a BOM is kept, and mixed line endings are matched verbatim. "
+      + "the match is unique). Matched ranges must not overlap. Line endings and BOM: a file that contains any CRLF "
+      + "is matched in LF space and written back with CRLF restored; lone CR characters are left as-is "
+      + "(only CRLF is normalized — a lone CR is neither matched away nor converted). Mixed CRLF/LF line "
+      + "endings are NOT preserved line by line — the whole CRLF file takes the CRLF form on write-back; a BOM is kept. "
       + "Every failure is returned as an error result, never thrown. "
       + "The result is a short unified diff with 3 context lines plus the first changed line, so the change can be "
       + "verified without re-reading the file; the diff is capped and says so when it is capped.",
@@ -1324,7 +1326,9 @@ export const FILE_TOOL_DEFINITIONS = [
   },
   {
     name: "writeFile",
-    description: "Write UTF-8 text to any path.",
+    description: "Write UTF-8 text to any path: relative paths resolve against the tool root/cwd, parent "
+      + "directories are created automatically (mkdir -p), an existing file is overwritten, and the number of bytes "
+      + "written is returned.",
     inputSchema: {
       type: "object",
       properties: {

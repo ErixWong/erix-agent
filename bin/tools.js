@@ -402,7 +402,9 @@ function normalizeSchema(schema) {
 const schemas = [
   {
     name: "exec",
-    description: "Execute any shell command and return its output.",
+    description: "Run a shell command non-interactively in the tool root's cwd, with a timeout and a 1 MiB output "
+      + "cap (maxBuffer); errors are returned as text rather than thrown. A command ending in `&` takes the background "
+      + "detached branch and returns immediately with a `服务已启动（PID …）` line instead of the command output.",
     inputSchema: {
       type: "object",
       properties: { command: { type: "string" } },
@@ -522,10 +524,10 @@ export const CLI_TOOL_PROMPT_PHRASES = {
     phrase: "edit 对已存在的文件做精确文本替换（edits 是 [{oldText, newText}]，"
       + "oldText 要与原文逐字符相等且恰好命中 1 次，0 次或多处都是错误结果并告知下一步；不做模糊兜底；返回短 diff）",
   },
-  writeFile: { group: "base", phrase: "writeFile 写入 UTF-8 文本" },
+  writeFile: { group: "base", phrase: "writeFile 写入 UTF-8 文本（相对路径按工具根 cwd 解析、自动建父目录、覆盖已有、返回写入字节数）" },
   glob: { group: "base", phrase: "glob 按 glob 模式找文件路径（fs.globSync；默认排除 node_modules/dist/build/target/vendor/.git 与点目录、不读 .gitignore）" },
   sqlite_query: { group: "base", phrase: "sqlite_query 对一个 SQLite 文件跑一条 SQL（node:sqlite；可写，读返回行、写返回 changes）" },
-  exec: { group: "base", phrase: "exec 执行 shell 命令并返回输出" },
+  exec: { group: "base", phrase: "exec 执行 shell 命令并返回输出（非交互、工具根 cwd、有超时、输出上限 1 MiB；`&` 结尾走后台 detached 立即返回「服务已启动（PID …）」）" },
   todo_add: { group: "todo", phrase: "todo_add 添加待办任务" },
   todo_list: { group: "todo", phrase: "todo_list 列出待办" },
   todo_done: { group: "todo", phrase: "todo_done 标记完成" },
@@ -547,6 +549,30 @@ export const CLI_TOOL_PROMPT_PHRASES = {
 // sqlite_query，短语表也必须同关（否则双向核对会把这条报成陈旧手抄）。两侧共用
 // `defaultSqliteAvailable()` 这一个谓词 ⇒ 任何运行时上两边同开同关。
 if (!defaultSqliteAvailable()) delete CLI_TOOL_PROMPT_PHRASES.sqlite_query;
+
+// issue #1210 A（P1-1）：默认挂在工具面上、但**不在** CLI 注册面（`CLI_TOOL_NAMES_FULL`）里的工具
+// 的提示词短语表——`buildCliToolsSystemPrompt({ mountedNames })` 用它把「本工具面另注册」行里的
+// 名字译成短语。`recall_read` / `recall_ask` 文案与里程碑 1（工具自身 description）口径一致：
+// recall_read 是首选回忆入口，recall_ask 标低优先级/最后手段。key 必须是真实工具名。
+export const MOUNTED_TOOL_PROMPT_PHRASES = {
+  note_take: "note_take 记下后面还要用的具体值/决定",
+  note_read: "note_read 按 key 读回笔记",
+  note_list: "note_list 列出已记笔记的 key",
+  note_forget: "note_forget 撤销一条笔记",
+  recall_read: "recall_read 从账本逐字取回某轮历史，或按字面/正则在被折叠的历史里检索片段（首选回忆入口）",
+  recall_ask: "recall_ask 让回忆子代理在指定轮区间里找证据（多轮 grep/slice；只回答案与可回验证据；低优先级/最后手段）",
+  scene_tools: "scene_tools 按 scene id 载入整组场景工具（下一轮起生效）",
+};
+
+// 「本工具面另注册」行：只输出传入名字 ∩ 短语表交集（按传入顺序），交集为空 ⇒ 不输出该行。
+function buildCliToolsMountedLine(mountedNames) {
+  const parts = [];
+  for (const name of mountedNames) {
+    const phrase = MOUNTED_TOOL_PROMPT_PHRASES[name];
+    if (typeof phrase === "string" && phrase !== "") parts.push(phrase);
+  }
+  return parts.length === 0 ? "" : `\n本工具面另注册：${parts.join("、")}。`;
+}
 
 /**
  * 注册面的单一来源（issue #312(b) R2）：`createCliTools` 的 `tools` 与提示词清单行都从这里来，
@@ -684,6 +710,30 @@ export const CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES =
 export const CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NO_NOTES =
   "- 具体数值必须来自当前工具返回，不得编造";
 
+// issue #1210 A（P1-1）：`recall_read` 在工具面上时的「你的处境」变体与数值来源 bullet。
+// recallRead=false 时逐字沿用上面既有常量（golden 不动）；=true 时在锥点句后追加一句 recall_read 指引。
+// 锥点句与既有常量里的那一句逐字相同（用 replace 插入 ⇒ 锚点对不上时会报错式地不生效，而非静默错插）。
+const CLI_TOOLS_RECALL_READ_GUIDE =
+  "笔记没记过、但曾出现在本会话或工具结果里的原文细节，用 recall_read({pattern, fromRound, toRound}) 在账本里检索："
+  + "先猜高辨识度字面（函数名、路径、行号、错误文案等），不命中就换 pattern 或收窄轮区间，不要猜。"
+  + "确实要最新内容时再重读源文件，并在可见输出说明理由。";
+const CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES_WITH_RECALL =
+  CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES.replace(
+    "需要早期细节而想不起来时，先 note_list 再 note_read，不要猜。",
+    "需要早期细节而想不起来时，先 note_list 再 note_read，不要猜。\n" + CLI_TOOLS_RECALL_READ_GUIDE);
+// issue #1210 评审②（minor）：无笔记面不再用 replace 拼锥点句——那样会先说「请重读源文件」、
+// 后接的指引又说「确实要最新内容时再重读源文件」，对历史原文的优先序自相矛盾。这是一份
+// **专用**处境段：没笔记时，早期细节想不起来 → 若曾出现在会话/工具结果里先 recall_read 检索；
+// 确实要最新文件内容时再重读源文件。
+const CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NO_NOTES_WITH_RECALL = `本场没装配笔记工具，要留住后面还要用的具体值/决定，就写进交付物或可见输出；
+需要早期细节而想不起来时，若那段原文曾出现在本会话或工具结果里，先用 recall_read({pattern, fromRound, toRound}) 在账本里检索：先猜高辨识度字面（函数名、路径、行号、错误文案等），不命中就换 pattern 或收窄轮区间，不要猜；确实要最新文件内容时再重读源文件（或改用只读方式复核），不要凭记忆。
+${RERUN_VALUE_DRIFT_CLAUSE}；不要为了补全输出而重跑有副作用的命令。
+`;
+export const CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL =
+  "- 具体数值必须来自当前工具返回（含 recall_read）或 note_read，不得编造";
+export const CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NO_NOTES_WITH_RECALL =
+  "- 具体数值必须来自当前工具返回（含 recall_read），不得编造";
+
 // todo 段②：工具纪律行首条 bullet 的 todo 分句（接在基础段「先规划并逐步执行」之后）
 const CLI_TOOLS_SYSTEM_PROMPT_TODO_DISCIPLINE =
   "；长任务用 todo_add 记录进度、todo_done 标记完成，随时 todo_list 核对剩余项";
@@ -814,6 +864,8 @@ export function buildCliToolsSystemPrompt({
   phrases = CLI_TOOL_PROMPT_PHRASES,
   fullNames,
   notes = true,
+  recallRead = true,
+  mountedNames = undefined,
 } = {}) {
   // ADR-015：ResourceStore 退出模型视野——所有宿主形态同一份提示词，不提 opaque 工件/路径。
   // issue #69：todo=false 时拼接无 todo 段的基础提示（--no-todo / ERIX_NO_TODO）。
@@ -828,15 +880,28 @@ export function buildCliToolsSystemPrompt({
   assertPromptPhraseTableMatches(effectiveNames, { phrases, fullNames: effectiveFull });
   const list = buildCliToolsToolListLine(effectiveNames, { phrases, fullNames: effectiveFull });
   const hasNotes = notes !== false;
+  const hasRecall = recallRead !== false;
+  // issue #1210 A：默认挂载但不在注册面里的工具名 ⇒ 清单行后追加一行「本工具面另注册」。缺省不输出。
+  const mountedLine = Array.isArray(mountedNames) ? buildCliToolsMountedLine(mountedNames) : "";
+  // issue #1210 A：recall_read 在面上时在锥点句后多一句 recall_read 指引；不在时逐字沿用既有常量。
+  // （外层三元 = recall、内层三元 = notes，保留 `hasNotes ? CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES`
+  // 这个子串不变，它是 `test/prompt-note-coverage-746.test.js` G2 的「处境段接了 notes 分支」可检证据。）
+  const situationBlock = hasRecall
+    ? (hasNotes ? CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES_WITH_RECALL : CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NO_NOTES_WITH_RECALL)
+    : (hasNotes ? CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES : CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NO_NOTES);
+  const sourceBullet = hasRecall
+    ? (hasNotes ? CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL : CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NO_NOTES_WITH_RECALL)
+    : (hasNotes ? CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES : CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NO_NOTES);
   return list
+    + mountedLine
     + CLI_TOOLS_SYSTEM_PROMPT_VENDOR
     + "。"
     + CLI_TOOLS_SYSTEM_PROMPT_BASE_MIDDLE_HEAD
-    + (hasNotes ? CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES : CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NO_NOTES)
+    + situationBlock
     + CLI_TOOLS_SYSTEM_PROMPT_BASE_MIDDLE_TAIL
     + (todoEnabled ? CLI_TOOLS_SYSTEM_PROMPT_TODO_DISCIPLINE : "")
     + CLI_TOOLS_SYSTEM_PROMPT_BASE_TAIL_HEAD
-    + (hasNotes ? CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES : CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NO_NOTES)
+    + sourceBullet
     + "\n"
     + CLI_TOOLS_SYSTEM_PROMPT_BASE_TAIL_REST;
 }

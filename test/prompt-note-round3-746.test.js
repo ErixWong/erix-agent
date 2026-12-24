@@ -18,7 +18,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { buildChildSystemPrompt, createCliDelegation } from "../bin/delegation.js";
-import { CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES } from "../bin/tools.js";
+import { CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL } from "../bin/tools.js";
 import { notesOnToolNames } from "../bin/system-prompt.js";
 import { NOTE_RECALL_CLAUSE } from "../src/loop/note-prompt-hint.js";
 import { readRecord } from "../src/tools/delegation/roster.js";
@@ -80,9 +80,14 @@ test("必修①b：`toolNames` 里点名整族笔记 ⇒ 同一条路推回 note
   for (const name of NOTE_FAMILY) {
     assert.equal(line.includes(name), false, `清单行不许列 ${name}（它们在处境段里说）：${line}`);
   }
-  // 整族**缺一角**（只有 note_take）⇒ 全有或全无的口径仍然判「无笔记面」。
+  // 整族**缺一角**（只有 note_take）⇒ 全有或全无的口径仍然判「无笔记面」（处境段）。
   const partial = buildChildSystemPrompt({ cwd: "/tmp/x", todo: false, toolNames: ["readFile", "note_take"] });
-  assert.equal(/note_/u.test(partial), false, "整族缺一角不算有笔记面（口径在 src 的 hasNoteToolSurface）");
+  // issue #1210：缺一角 ⇒ 处境段走「无笔记面」那一份（note-first 指引被压 + 给重读退路）；
+  // 名单里真挂了 note_take ⇒ 「本工具面另注册」行仍会诚实列出它。所以这里钉处境段而非「全文无 note_」。
+  assert.equal(/立刻 note_take/u.test(partial), false, "整族缺一角 ⇒ 处境段无 note-first 指引（口径在 src 的 hasNoteToolSurface）");
+  assert.equal(/先 note_list 再 note_read/u.test(partial), false, "整族缺一角 ⇒ 处境段无 note-first 那句");
+  assert.match(partial, /重读源文件/u, "整族缺一角 ⇒ 处境段走「无笔记面」那一份（有重读退路）");
+  assert.match(partial, /本工具面另注册：[^\n]*note_take/u, "面里真挂了 note_take ⇒ 补充行诚实列出它");
 });
 
 test("必修①c：缺省路径逐字节不变（不传 toolNames / notes ⇒ 缺省装配面「有整族」）", () => {
@@ -91,7 +96,8 @@ test("必修①c：缺省路径逐字节不变（不传 toolNames / notes ⇒ �
   assert.match(golden, /先 note_list 再 note_read/u);
   // 261126-45：这份 golden 钉的是「缺省装配面有笔记 ⇒ 那条 bullet 指名 note_read」这件事，
   // 不是那串字——文案的家在 `bin/tools.js`，手抄进测试就变成改文案要同步两处。
-  assert.ok(golden.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES));
+  // issue #1210：缺省面现默认挂着 recall_read ⇒ bullet 用（含 recall_read）变体（仍指名 note_read）。
+  assert.ok(golden.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL));
   // `notes: true` 显式给一遍，必须与缺省逐字节相同（「不表态」与「表态有」在这一位同值）。
   assert.equal(golden, buildChildSystemPrompt({ cwd: "/tmp/x", notes: true }));
   // `notes: false` 仍然是一条**显式覆盖**：即使名单里点名整族，它也压过推导。
@@ -102,7 +108,12 @@ test("必修①c：缺省路径逐字节不变（不传 toolNames / notes ⇒ �
     notes: false,
     archiveDir: "/tmp/erix-746-r3-archive",
   });
-  assert.equal(/note_/u.test(overridden), false, `notes:false 必须压过 toolNames 推导（现文：${overridden.slice(0, 400)}）`);
+  // issue #1210：`notes:false` 压过的是**处境段的 note-first 指引**（那段不许命令去调笔记工具）；
+  // 名单里真挂了 note_* ⇒ 「本工具面另注册」行仍会诚实列出它们（它们是**实际挂载**的工具，
+  // 不是指引）。所以这里不再笼统断「全文无 note_」，而是钉住「指引被压 + 给了重读退路」。
+  assert.equal(/立刻 note_take/u.test(overridden), false, `notes:false 必须压过 note-first 指引（现文：${overridden.slice(0, 400)}）`);
+  assert.equal(/先 note_list 再 note_read/u.test(overridden), false, "notes:false 时处境段不许出现 note-first 指引那句");
+  assert.match(overridden, /重读源文件/u, "notes:false 必须给「重读源文件」这条真退路");
 });
 
 test("必修①d：「按真装配面给名单」与「不给名单走缺省」必须逐字节同一句（一份事实，两种给法）", async () => {
@@ -110,20 +121,56 @@ test("必修①d：「按真装配面给名单」与「不给名单走缺省」�
   // 这一格同时是 golden 的守卫：它红了就说明「为了修窄名单而改了缺省那一份」。
   // 名单不手抄：直接拿子 run 用的那一个装配函数（`createCliTools`）现取。
   const { createCliTools } = await import("../bin/tools.js");
+  const { createBuiltinNotesTools } = await import("../src/tools/notes.js");
+  const { createBuiltinRecallTools } = await import("../src/tools/recall.js");
+  const { createRecallAskTool } = await import("../src/tools/recall-ask.js");
   const surfaceNames = createCliTools({ cwd: "/tmp/erix-746-r3-surface", todo: true, delegate: false })
     .tools
     .map((tool) => tool.name);
+  // issue #1210（#1194）：真实子装配面 = createCliTools + 笔记工厂 definitions + recall 工厂 definitions，
+  // 顺序也按它们（`buildChildSystemPrompt` 缺省补充行就按这个顺序）。不手抄：名字与顺序都从工厂现取。
+  const noteNames = (await createBuiltinNotesTools({ notesDir: "/tmp/erix-746-r3-notes" })).definitions.map((d) => d.name);
+  const recallNames = [
+    ...createBuiltinRecallTools({ readLedgerRows: () => [] }).definitions.map((d) => d.name),
+    ...createRecallAskTool({ readLedgerRows: () => [] }).definitions.map((d) => d.name),
+  ];
   assert.ok(surfaceNames.includes("exec") && surfaceNames.includes("todo_add"), `现取的名单不对：${surfaceNames}`);
+  assert.ok(recallNames.includes("recall_read") && recallNames.includes("recall_ask"), `recall 名单不对：${recallNames}`);
   const asNames = buildChildSystemPrompt({
     cwd: "/tmp/x",
     todo: true,
-    toolNames: [...surfaceNames, ...NOTE_FAMILY],
+    toolNames: [...surfaceNames, ...noteNames, ...recallNames],
   });
   assert.equal(
     asNames,
     buildChildSystemPrompt({ cwd: "/tmp/x", todo: true }),
     "递进真名单 ⇒ 缺省那份提示词一字不许动（golden）",
   );
+});
+
+test("必修①g：子的 recall_read 指引与「本工具面另注册」行随子面事实走（issue #1210 泄漏补平）", () => {
+  // 缺省子装配面确实挂 recall_read/recall_ask（#1194）⇒ 缺省含指引 + 补充行列全。
+  const surface = buildChildSystemPrompt({ cwd: "/tmp/x" });
+  assert.match(surface, /本工具面另注册：[^\n]*/u, "缺省子面必有「本工具面另注册」行");
+  const defLine = surface.match(/本工具面另注册：[^\n]*/u)?.[0] ?? "";
+  for (const name of ["note_take", "note_read", "note_list", "note_forget", "recall_read", "recall_ask"]) {
+    assert.ok(defLine.includes(name), `缺省补充行应列出 ${name}：${defLine}`);
+  }
+  assert.match(surface, /recall_read\(\{pattern, fromRound, toRound\}\)/u, "缺省含 recall_read 指引");
+
+  // 父白名单把子面收窄到不含 recall_read ⇒ 一个 recall_read 字样都不许出现（含补充行）。
+  const narrowed = buildChildSystemPrompt({ cwd: "/tmp/x", toolNames: ["readFile", "exec"] });
+  assert.equal(
+    (narrowed.match(/recall_read/gu) ?? []).length,
+    0,
+    `子面无 recall_read ⇒ 提示词一个 recall_read 都不出现（含补充行）：${narrowed.slice(0, 400)}`,
+  );
+
+  // 子面有 recall_read ⇒ 含指引 + 补充行里列 recall_read。
+  const withRecall = buildChildSystemPrompt({ cwd: "/tmp/x", toolNames: ["readFile", "recall_read"] });
+  assert.match(withRecall, /recall_read\(\{pattern, fromRound, toRound\}\)/u, "子面有 recall_read ⇒ 含指引");
+  const wrLine = withRecall.match(/本工具面另注册：[^\n]*/u)?.[0] ?? "";
+  assert.ok(wrLine.includes("recall_read"), `补充行应含 recall_read：${wrLine}`);
 });
 
 test("必修①e：`notesOnToolNames` 与 `notesOnToolSurface` 是同一把尺（名字侧不许自造口径）", () => {

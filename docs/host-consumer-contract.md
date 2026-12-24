@@ -5820,6 +5820,10 @@ Defaults a host must know about, because they change what the model sees
   wording `node_modules/.git 等 N 个目录` plus an unconditional
   `include_vendor=true, include_hidden=true` hint made the model conclude its
   parameter had been ignored and abandon the tool for `shell grep`);
+- **`tree`'s `depth` defaults to `3`.** When the depth cap is hit the result appends a
+  `treeDepthCap` marker carrying the number of directories left unexpanded (`remaining`)
+  together with the `depth` that was applied; pass a larger `depth` to see deeper (the
+  per-call entry-count cap has its own `treeEntryCap` marker, also carrying `remaining`);
 - **`tree`'s root label is replayable** (issue #215). The first line is `./`
   whenever the target resolves to the working-directory root — `path` omitted,
   `.`, `./`, the empty string, the absolute root path or a `..`-relative spelling
@@ -6577,8 +6581,10 @@ keeping `subagent` opt-in made the better path (7/10 vs 3/10 on semantic recall)
 
 `recall_read` and `recall_ask` are mounted by `erix_run` **by default**, so their tool `description` strings are
 paid for on **every** request. Since #1162 both descriptions state only **when to call / what the parameters
-mean / what comes back** (the `inputSchema` field descriptions are unchanged, and `recall_read`'s `evidenceRef`
-field description still carries the row-primary-key caliber). Everything that used to be inlined in those two
+mean / what comes back**, and states that `recall_read` is the **primary** deterministic, verbatim, free recall
+entry while `recall_ask` is a **low-priority last resort** to reach for only after `recall_read`'s `pattern` has been
+retried without a hit; `recall_read`'s `evidenceRef` field description still carries the row-primary-key caliber
+(all three of `round_no` + `row_key` + `msg_seq` are required). Everything that used to be inlined in those two
 descriptions is contractual **here** instead — the model-facing string must not be the only home of a rule:
 
 - **`recall_read`, verbatim mode (`round`).** Returned items are **logical messages**: shards that share a
@@ -6596,6 +6602,10 @@ descriptions is contractual **here** instead — the model-facing string must no
   `status: "invalid"` (`round` is deliberately not `required` in the schema, #896 §3-B, otherwise a
   pattern-only caller could not call at all). `scope` only supports `"run"`; `evidenceRef` takes priority over
   `round` / `pattern`.
+- **`recall_read` `evidenceRef` schema `required`.** The schema declares `required: [round_no, row_key, msg_seq,
+  charRange, sha256]`, mirroring exactly the fields `evidenceRefShapeError` enforces at runtime (`bytes` stays
+  optional) — a schema-valid caller can no longer omit a field the runtime would reject. All three line-identity
+  fields (`round_no` + `row_key` + `msg_seq`) are required, not just `round_no` + `msg_seq`.
 - **`recall_ask` pointer format (legacy single-shot protocol and the sub-loop's refs alike):**
   `{ round, row_key, msg_seq, charRange: [start, end] }`, with the line identity copied verbatim from the
   `round_no` + `row_key` + `msg_seq` + `charRange` tags the tool result showed. `charRange` must sit inside a

@@ -31,7 +31,7 @@
         },
         "evidenceRef": {
           "type": "object",
-          "description": "引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + msg_seq 合起来是本轮内稳定的消息地址（消息行取行上 seq、轮载体行取该行自己 messages 的下标，折进载体也不变）；两者定位必需",
+          "description": "引擎落进 record.recallEvidence 的切片指纹；给了它就进 evidence 模式（优先级高于 round/pattern）。定位口径是**行主键**：round_no + row_key + msg_seq 三者合起来才是一条正文的稳定地址（row_key 是行身份：同一轮可有多条带正文的行，只靠 msg_seq 会撞号；msg_seq 是本轮内的消息位置，折进载体也不变）；三者定位都必需",
           "properties": {
             "round_no": {
               "type": "integer",
@@ -66,6 +66,13 @@
               "minimum": 0
             }
           },
+          "required": [
+            "round_no",
+            "row_key",
+            "msg_seq",
+            "charRange",
+            "sha256"
+          ],
           "additionalProperties": true
         }
       },
@@ -248,10 +255,12 @@
       "type": "object",
       "properties": {
         "path": {
-          "type": "string"
+          "type": "string",
+          "description": "Directory path to list; relative paths resolve against the tool root/cwd. Default `.`."
         },
         "depth": {
-          "type": "integer"
+          "type": "integer",
+          "description": "Maximum directory depth to expand; default 3. When the depth cap is hit a marker with the remaining directory count is appended (pass a larger depth to see more)."
         },
         "include_vendor": {
           "type": "boolean",
