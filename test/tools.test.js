@@ -59,7 +59,9 @@ test("buildCliToolsSystemPrompt({ todo: false }) removes all todo mentions (issu
   assert.doesNotMatch(disabled, /todo/i);
   // 基础段自身完整：工具清单行句号收尾、规划 bullet 保留、notes 纪律不受影响
   // （#184：工具清单行后面插了一句 vendor 默认 + 开关名）
-  assert.match(disabled, /执行 shell 命令并返回输出。\n目录类工具/u);
+  // 基础段自身完整：工具清单行以 exec 短语 + 句号收尾、紧跟 vendor 默认行（issue #1210：
+  // exec 短语变长了，改从短语表取原文做锚点，不再把文案手抄进测试）。
+  assert.ok(disabled.includes(`${CLI_TOOL_PROMPT_PHRASES.exec.phrase}。\n目录类工具`));
   assert.match(disabled, /include_vendor=true、include_hidden=true。\n\n\[你的处境\]/u);
   assert.ok(disabled.includes(`${CLI_TOOLS_SYSTEM_PROMPT_PLAN_BULLET}\n`));
   assert.match(disabled, /note_take/u);

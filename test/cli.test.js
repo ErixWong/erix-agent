@@ -27,7 +27,7 @@ import { runToolLoop } from "../src/loop/orchestrator.js";
 import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
-import { RERUN_VALUE_DRIFT_CLAUSE, CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES } from "../bin/tools.js";
+import { RERUN_VALUE_DRIFT_CLAUSE, CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL } from "../bin/tools.js";
 
 // issue #81：runChat 的 MCP 代理默认解析 ~/.erix/mcp.json（可能配了真实远端 server），
 // 每个用例必须注入空配置，彻底与真实 home 隔离。
@@ -126,7 +126,8 @@ test("CLI prompt constrains provenance of one-shot values", () => {
   // ADR-016：重跑风险降为提示语一行（不再提幂等分类）
   assert.ok(CLI_TOOLS_SYSTEM_PROMPT.includes(RERUN_VALUE_DRIFT_CLAUSE));
   assert.match(CLI_TOOLS_SYSTEM_PROMPT, /后续需要精确值时先 note_take 记下/u);
-  assert.ok(CLI_TOOLS_SYSTEM_PROMPT.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES));
+  assert.ok(CLI_TOOLS_SYSTEM_PROMPT.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL),
+    "缺省面挂 recall_read ⇒ bullet 用（含 recall_read）变体");
   assert.match(CLI_TOOLS_SYSTEM_PROMPT, /不要主动读取密钥、凭据或 \.env/u);
 });
 

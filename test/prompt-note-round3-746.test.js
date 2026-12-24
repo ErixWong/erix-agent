@@ -18,7 +18,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { buildChildSystemPrompt, createCliDelegation } from "../bin/delegation.js";
-import { CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES } from "../bin/tools.js";
+import { CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL } from "../bin/tools.js";
 import { notesOnToolNames } from "../bin/system-prompt.js";
 import { NOTE_RECALL_CLAUSE } from "../src/loop/note-prompt-hint.js";
 import { readRecord } from "../src/tools/delegation/roster.js";
@@ -91,7 +91,8 @@ test("必修①c：缺省路径逐字节不变（不传 toolNames / notes ⇒ �
   assert.match(golden, /先 note_list 再 note_read/u);
   // 261126-45：这份 golden 钉的是「缺省装配面有笔记 ⇒ 那条 bullet 指名 note_read」这件事，
   // 不是那串字——文案的家在 `bin/tools.js`，手抄进测试就变成改文案要同步两处。
-  assert.ok(golden.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES));
+  // issue #1210：缺省面现默认挂着 recall_read ⇒ bullet 用（含 recall_read）变体（仍指名 note_read）。
+  assert.ok(golden.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL));
   // `notes: true` 显式给一遍，必须与缺省逐字节相同（「不表态」与「表态有」在这一位同值）。
   assert.equal(golden, buildChildSystemPrompt({ cwd: "/tmp/x", notes: true }));
   // `notes: false` 仍然是一条**显式覆盖**：即使名单里点名整族，它也压过推导。

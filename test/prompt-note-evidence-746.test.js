@@ -33,6 +33,7 @@ import { NOTE_RECALL_REASONS, noteToolNamesOnSurface } from "../src/loop/tool-re
 import { decideRoundAction } from "../src/reflection/governor.js";
 import { buildArchiveNotice, buildCliToolsSystemPrompt,
   CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES,
+  CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL,
   CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NO_NOTES,
 } from "../bin/tools.js";
 import { buildCliSystemPrompt, notesOnToolSurface } from "../bin/system-prompt.js";
@@ -211,7 +212,9 @@ test("S3 memory-loss 提醒：措辞改条件式，不命令调工具、不声�
 // ────────────────── B1：`bin/` 的系统提示与归档提示（三处） ──────────────────
 
 test("B1 CLI 系统提示：`--no-notes` 面 ⇒ 三处一个 note_* 都不出现，且给了重读退路", () => {
-  const prompt = buildCliToolsSystemPrompt({ notes: false });
+  // issue #1210：这里测的是「笔记面关」那一轴 ⇒ 固定 recallRead:false，才能逐字钉住无笔记面的
+  // 那份 bullet（recallRead 缺省 true 会让 bullet 换成（含 recall_read）变体，与 #746 的逐字钉不同轴）。
+  const prompt = buildCliToolsSystemPrompt({ notes: false, recallRead: false });
   assert.equal(/note_/u.test(prompt), false, `notes:false 时提示词里不许有任何 note_*（现文：${prompt}）`);
   assert.match(prompt, /重读源文件/u, "没有笔记工具时必须给「重读源文件」这条真路");
   // 事实面（上下文会折叠 / 会真的忘）不许被顺手删掉——那是它整段的存在理由。
@@ -224,13 +227,25 @@ test("B1 CLI 系统提示：`--no-notes` 面 ⇒ 三处一个 note_* 都不出�
     "无笔记面的那份 bullet 本身不许指名 note_read");
 });
 
-test("B1 缺省（有笔记工具面）逐字节不变 ⇒ 这条改动不是拿默认路径改措辞", () => {
+test("B1 缺省（有笔记工具面）：笔记指引逐字沿用 ⇒ 这条改动不是拿默认路径改措辞", () => {
   assert.equal(buildCliToolsSystemPrompt(), buildCliToolsSystemPrompt({ notes: true }));
-  const d = buildCliToolsSystemPrompt();
+  // issue #1210：缺省面现挂 recall_read ⇒ plain 那份 bullet 不再出现在缺省输出里。为了继续逐字钉
+  // 「有笔记面无 recall」那份 bullet（#746 的保证），这里显式取 recallRead:false 的那一份。
+  const d = buildCliToolsSystemPrompt({ recallRead: false });
   assert.match(d, /立刻 note_take/u);
   assert.match(d, /先 note_list 再 note_read/u);
   // 261126-45：同样钉常量（有笔记面那一份），不再手抄文案。
   assert.ok(d.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES));
+});
+
+// issue #1210 A：缺省面现默认挂着 recall_read ⇒ bullet 换成（含 recall_read）变体（与上面
+// 「notes-arg 缺席 === notes:true」的 #746 保证同处：两者都是同一缺省面，只是 #1210 故意给
+// 缺省面加了 recall_read 指引）。
+test("#1210 缺省（挂 recall_read）的数值 bullet 用（含 recall_read）变体", () => {
+  const d = buildCliToolsSystemPrompt();
+  assert.ok(d.includes(CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL),
+    "缺省面含 recall_read ⇒ bullet 用（含 recall_read）或 note_read 变体");
+  assert.match(d, /recall_read\(\{pattern, fromRound, toRound\}\)/u, "缺省面含 recall_read 检索指引");
 });
 
 test("B1 归档提示：`notes:false` 不提笔记，缺省逐字不变", () => {

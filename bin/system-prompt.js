@@ -49,7 +49,7 @@ import {
 // 允许的那一侧）：`bin/` 可以 import `src/`，`src/` 永远不许反过来 import `bin/`。
 import { hasNoteToolSurface } from "../src/loop/note-prompt-hint.js";
 import { noteToolNamesOnSurface } from "../src/loop/tool-result-ttl.js";
-import { buildArchiveNotice, buildCliToolsSystemPrompt } from "./tools.js";
+import { buildArchiveNotice, buildCliToolsSystemPrompt, MOUNTED_TOOL_PROMPT_PHRASES, CLI_TOOL_NAMES_FULL } from "./tools.js";
 
 /**
  * 从**装配后的真工具面**现推「笔记工具面在不在」（issue #746 B1/B2/B3 的证据入口）。
@@ -247,7 +247,18 @@ export function buildCliSystemPrompt({
 } = {}) {
   // issue #746：`tools` 在场 ⇒ 笔记指引跟着真工具面走；缺席 ⇒ 不表态（缺省「有」）。
   const notes = Array.isArray(tools) ? notesOnToolSurface(tools) : true;
-  let systemPrompt = `你是 erix 编码助手，工作目录 ${cwd}。${buildCliToolsSystemPrompt({ todo, delegate, notes })}`;
+  // issue #1210 A：`recall_read` 指引同口径——`tools` 在场就从真工具面现推（与 notes 同口径：没给
+  // tools 就不表态 = 缺省有）。`mountedNames` = 真工具面里不在 CLI 注册面（`CLI_TOOL_NAMES_FULL`）
+  // 且命中短语表的名字（mcp 不在短语表 ⇒ 不进清单补充行，它有 `MCP_PROXY_NOTICE` 段落）。
+  const recallRead = Array.isArray(tools) ? tools.some((t) => t?.name === "recall_read") : true;
+  const mountedNames = Array.isArray(tools)
+    ? tools
+        .map((t) => t?.name)
+        .filter((name) => typeof name === "string"
+          && !CLI_TOOL_NAMES_FULL.includes(name)
+          && MOUNTED_TOOL_PROMPT_PHRASES[name] !== undefined)
+    : undefined;
+  let systemPrompt = `你是 erix 编码助手，工作目录 ${cwd}。${buildCliToolsSystemPrompt({ todo, delegate, notes, recallRead, mountedNames })}`;
   systemPrompt += buildArchiveNotice(archiveDir, { notes });
   if (mcpEnabled) systemPrompt += MCP_PROXY_NOTICE;
   if (planDirective) systemPrompt += PLAN_DIRECTIVE;
