@@ -834,7 +834,7 @@ export function createMcpProxyTool({ mcpConfigPath, cwd = process.cwd(), home = 
       description:
         "访问 MCP 服务器工具（外部能力，具体 server 与工具以实际配置为准）。\n" +
         "action 语义（重要）：\n" +
-        "- call：真正执行工具，需 server+tool+args\n" +
+        "- call：真正执行工具；tool 必填，server 可单独给或用 mcp_<server>_<tool> 形式编码在 tool 名里，args 可选（缺省 {}）\n" +
         "- list：列出全部可用 server 的工具清单\n" +
         "- search：在已连接的 MCP 工具清单里按关键词查找工具名/描述（元数据搜索，不是互联网搜索）\n" +
         "- status：各 server 连接状态\n" +

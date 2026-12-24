@@ -4564,6 +4564,9 @@ shim 自身的 `getSkillDefinition` 导出（`erix-agent/tools` 子路径的
   `include_vendor=true` 的那次调用不会再被劝一遍（issue #222：旧文案写死
   `node_modules/.git 等 N 个目录` 并无条件劝 `include_vendor=true, include_hidden=true`，
   模型据此判定参数被忽略，弃用工具去跑 `shell grep`）；
+- **`tree` 的 `depth` 缺省为 `3`。** 到顶时结果会附一条 `treeDepthCap` marker，带上未展开的
+  目录数（`remaining`）与本次实际生效的 `depth`；想看更深层就传更大的 `depth`（单次条数上限
+  另有 `treeEntryCap` marker，同样带 `remaining`）；
 - **`tree` 的根标签可回放**（issue #215）。只要目标解析到工作目录根，首行就是 `./`——
   `path` 缺省、`.`、`./`、空串、绝对根路径、用 `..` 绕回来的写法，都给同一行首行与同一份
   条目，所以把首行当 `path` 传回去一定成功。此前除了字面 `.` 之外的写法都退成工作目录的

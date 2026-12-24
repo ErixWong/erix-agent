@@ -1296,8 +1296,9 @@ export const FILE_TOOL_DEFINITIONS = [
       + "the ORIGINAL file content, not against the result of earlier edits, and must match exactly once: 0 matches and "
       + "2+ matches are both error results that name the edit and say what to do next (re-read the file / add context so "
       + "the match is unique). Matched ranges must not overlap. Line endings and BOM: a file that contains any CRLF "
-      + "is normalized to LF for matching and written back uniformly as CRLF (mixed line endings are NOT preserved line "
-      + "by line — the whole file takes the CRLF form on write-back); a BOM is kept. "
+      + "is matched in LF space and written back with CRLF restored; lone CR characters are left as-is "
+      + "(only CRLF is normalized — a lone CR is neither matched away nor converted). Mixed CRLF/LF line "
+      + "endings are NOT preserved line by line — the whole CRLF file takes the CRLF form on write-back; a BOM is kept. "
       + "Every failure is returned as an error result, never thrown. "
       + "The result is a short unified diff with 3 context lines plus the first changed line, so the change can be "
       + "verified without re-reading the file; the diff is capped and says so when it is capped.",

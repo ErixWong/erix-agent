@@ -14,10 +14,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 // 仓内消费者：从**包入口**静态引这个名字（opt-in 工具，仓内不自动挂载，故本套件即其消费者）。
 import { createBuiltinRecallTools } from "../../src/index.js";
+// 测试夹具专用：用引擎同一把尺（行主键折行）现推一条可寻址条目，避免手抄 row_key/msg_seq 算法。
+import { collectRoundMessagesInRange } from "../../src/tools/recall.js";
 
 /**
  * @param {string} label 套件标签（宿主用自己的实现名）
@@ -61,6 +64,38 @@ export function recallToolsContract(label, getEntry) {
     }
     // 父级描述必须把 row_key 一并列为定位必需（旧文案只说 round_no + msg_seq）。
     assert.match(ev.description, /round_no[\s\S]*row_key[\s\S]*msg_seq/, "evidenceRef 描述必须列出三者定位必需");
+  });
+
+  // issue #1210 评审⑥（minor）：上一格只比对了 schema 的 required 数组；这里补**运行时形状**：
+  //   · 省略可选的 `bytes` ⇒ 形状校验仍过，且账本能定位时直接 found（不因缺 bytes 判 invalid）；
+  //   · 逐个缺 5 个必填字段之一 ⇒ 运行时 `status:"invalid"`（形状校验层，不靠内容）。
+  test(`${label} · evidenceRef 运行时：省略 bytes 仍过形状并 found；逐个缺必填 ⇒ invalid`, async () => {
+    const body = "lead EVIDENCE_ROWKEY_R4_" + "q".repeat(16) + " tail";
+    // 需带 roundKey（行身份），裸行不产出可寻址条目（探针实测）。
+    const rows = [{ round: 4, roundKey: "rk-evidence", messages: [{ role: "user", content: body }] }];
+    const [entry] = collectRoundMessagesInRange(rows, 4, 4);
+    assert.ok(entry, "夹具必须产出一条可寻址条目（否则下面无法造合法 ref）");
+    const text = entry.text;
+    const sha256 = createHash("sha256").update(text, "utf8").digest("hex");
+    // 合法 ref：用引擎同一把尺产出的 row_key/msg_seq，**故意省略 bytes**。
+    const baseRef = {
+      round_no: entry.round_no,
+      row_key: entry.row_key,
+      msg_seq: entry.msg_seq,
+      charRange: [0, text.length],
+      sha256,
+    };
+    const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => rows });
+    const ok = JSON.parse(await executeTool({ name: "recall_read", input: { evidenceRef: baseRef } }));
+    assert.equal(ok.status, "found", `省略 bytes 必须过形状并 found：${JSON.stringify(ok)}`);
+    assert.equal(ok.text, text, "found 必须逐字回原文");
+    // 逐个缺 5 个必填字段之一 ⇒ invalid（bytes 不在其中：缺它不 invalid）。
+    for (const key of ["round_no", "row_key", "msg_seq", "charRange", "sha256"]) {
+      const broken = { ...baseRef };
+      delete broken[key];
+      const r = JSON.parse(await executeTool({ name: "recall_read", input: { evidenceRef: broken } }));
+      assert.equal(r.status, "invalid", `缺必填 ${key} 必须 invalid：${JSON.stringify(r)}`);
+    }
   });
 
   test(`${label} · description 含「首选回忆入口」+「换 pattern」语义与 status 全集`, () => {

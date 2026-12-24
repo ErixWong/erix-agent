@@ -721,10 +721,14 @@ const CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES_WITH_RECALL =
   CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NOTES.replace(
     "需要早期细节而想不起来时，先 note_list 再 note_read，不要猜。",
     "需要早期细节而想不起来时，先 note_list 再 note_read，不要猜。\n" + CLI_TOOLS_RECALL_READ_GUIDE);
-const CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NO_NOTES_WITH_RECALL =
-  CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NO_NOTES.replace(
-    "需要早期细节而想不起来时，请重读源文件（或改用只读方式复核），不要凭记忆，也不要猜。",
-    "需要早期细节而想不起来时，请重读源文件（或改用只读方式复核），不要凭记忆，也不要猜。\n" + CLI_TOOLS_RECALL_READ_GUIDE);
+// issue #1210 评审②（minor）：无笔记面不再用 replace 拼锥点句——那样会先说「请重读源文件」、
+// 后接的指引又说「确实要最新内容时再重读源文件」，对历史原文的优先序自相矛盾。这是一份
+// **专用**处境段：没笔记时，早期细节想不起来 → 若曾出现在会话/工具结果里先 recall_read 检索；
+// 确实要最新文件内容时再重读源文件。
+const CLI_TOOLS_SYSTEM_PROMPT_SITUATION_NO_NOTES_WITH_RECALL = `本场没装配笔记工具，要留住后面还要用的具体值/决定，就写进交付物或可见输出；
+需要早期细节而想不起来时，若那段原文曾出现在本会话或工具结果里，先用 recall_read({pattern, fromRound, toRound}) 在账本里检索：先猜高辨识度字面（函数名、路径、行号、错误文案等），不命中就换 pattern 或收窄轮区间，不要猜；确实要最新文件内容时再重读源文件（或改用只读方式复核），不要凭记忆。
+${RERUN_VALUE_DRIFT_CLAUSE}；不要为了补全输出而重跑有副作用的命令。
+`;
 export const CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NOTES_WITH_RECALL =
   "- 具体数值必须来自当前工具返回（含 recall_read）或 note_read，不得编造";
 export const CLI_TOOLS_SYSTEM_PROMPT_SOURCE_BULLET_NO_NOTES_WITH_RECALL =

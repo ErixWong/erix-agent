@@ -77,3 +77,31 @@ test("#1210 buildCliSystemPrompt 从 tools 现推 recallRead / mountedNames", ()
   const defaultSurface = buildCliSystemPrompt({ cwd, agents: false });
   assert.match(defaultSurface.systemPrompt, /recall_read\(\{pattern, fromRound, toRound\}\)/u);
 });
+
+test("#1210 评审① MCP 通告按真工具面门控（--tools 滤掉 mcp 就不再说它可用）", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "erix-1210-mcp-"));
+  // mcpEnabled:true 但 tools 在场且不含 mcp ⇒ 一个「MCP 代理工具」都不出现。
+  const filteredOut = buildCliSystemPrompt({ cwd, agents: false, mcpEnabled: true, tools: [{ name: "readFile" }] });
+  assert.equal(
+    (filteredOut.systemPrompt.match(/MCP 代理工具/gu) ?? []).length,
+    0,
+    "tools 在场且不含 mcp ⇒ 不得再说 MCP 可用",
+  );
+  // tools 含 mcp ⇒ 含通告且含新增的 action=status。
+  const withMcp = buildCliSystemPrompt({ cwd, agents: false, mcpEnabled: true, tools: [{ name: "mcp" }] });
+  assert.match(withMcp.systemPrompt, /MCP 代理工具/u, "tools 含 mcp ⇒ 含通告");
+  assert.match(withMcp.systemPrompt, /action=status/u, "通告含 action=status");
+  // tools 缺席 ⇒ 不表态 = 沿用 mcpEnabled:true（保持既有行为，project-instructions 测试钉这一点）。
+  const noTools = buildCliSystemPrompt({ cwd, agents: false, mcpEnabled: true });
+  assert.match(noTools.systemPrompt, /MCP 代理工具/u, "无 tools ⇒ 回退 mcpEnabled");
+});
+
+test("#1210 评审② 无笔记+有 recall_read 用专用处境段（不再两条重读指引矛盾）", () => {
+  const noNotes = buildCliToolsSystemPrompt({ notes: false, recallRead: true });
+  // 新口径：历史原文先 recall_read 检索；确实要最新文件内容才重读源文件。
+  assert.match(noNotes, /先用 recall_read\(\{pattern, fromRound, toRound\}\) 在账本里检索/u, "无笔记面要教先 recall_read 检索");
+  assert.match(noNotes, /确实要最新文件内容时再重读源文件/u, "重读只在确实要最新内容时");
+  // 旧的矛盾追加句（notes 版指引尾巴）不该出现在无笔记专用段里。
+  assert.doesNotMatch(noNotes, /确实要最新内容时再重读源文件，并在可见输出说明理由/u, "无笔记段不许是 replace 拼出的矛盾追加句");
+  assert.doesNotMatch(noNotes, /需要早期细节而想不起来时，请重读源文件（或改用只读方式复核），不要凭记忆，也不要猜。\n/u, "旧的独立「请重读源文件」句已被专用段取代");
+});

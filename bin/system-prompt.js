@@ -260,7 +260,10 @@ export function buildCliSystemPrompt({
     : undefined;
   let systemPrompt = `你是 erix 编码助手，工作目录 ${cwd}。${buildCliToolsSystemPrompt({ todo, delegate, notes, recallRead, mountedNames })}`;
   systemPrompt += buildArchiveNotice(archiveDir, { notes });
-  if (mcpEnabled) systemPrompt += MCP_PROXY_NOTICE;
+  // issue #1210 评审①（major）：`tools` 在场 ⇒ MCP 通告跟**真工具面**走（`--tools` 把 mcp
+  // 滤掉时不得再说它可用）；缺席 ⇒ 不表态 = 沿用 `mcpEnabled`（与 notes/recallRead 同口径）。
+  const mcpOnSurface = Array.isArray(tools) ? tools.some((t) => t?.name === "mcp") : mcpEnabled;
+  if (mcpOnSurface) systemPrompt += MCP_PROXY_NOTICE;
   if (planDirective) systemPrompt += PLAN_DIRECTIVE;
 
   const discovery = agents === false ? null : discoverProjectInstructions({ cwd, maxBytes });

@@ -5820,6 +5820,10 @@ Defaults a host must know about, because they change what the model sees
   wording `node_modules/.git 等 N 个目录` plus an unconditional
   `include_vendor=true, include_hidden=true` hint made the model conclude its
   parameter had been ignored and abandon the tool for `shell grep`);
+- **`tree`'s `depth` defaults to `3`.** When the depth cap is hit the result appends a
+  `treeDepthCap` marker carrying the number of directories left unexpanded (`remaining`)
+  together with the `depth` that was applied; pass a larger `depth` to see deeper (the
+  per-call entry-count cap has its own `treeEntryCap` marker, also carrying `remaining`);
 - **`tree`'s root label is replayable** (issue #215). The first line is `./`
   whenever the target resolves to the working-directory root — `path` omitted,
   `.`, `./`, the empty string, the absolute root path or a `..`-relative spelling

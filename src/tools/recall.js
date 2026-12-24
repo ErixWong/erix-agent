@@ -274,8 +274,9 @@ export function createBuiltinRecallTools(options = {}) {
       + "pattern 打捞策略：先猜高辨识度字面（函数名、路径、行号、错误文案等），不命中就换 pattern 或收窄"
       + " fromRound / toRound 多次尝试，不要只试一次就放弃。注意 pattern 也会搜到本轮自己的 tool_use 入参"
       + "与本报告文本，宽 pattern 会自匹配（例如只搜 `文件名:行号`），优先加高辨识度上下文或收窄轮区间规避。"
-      + "round 模式受 1500 token 顶约束：超限按连续前缀保留整条逻辑消息，返回 truncated:true 并带"
-      + " messagesOmitted / totalBytes；大结果改用 pattern 分段取。"
+      + "round 模式受 1500 token 顶约束（量的是序列化回包 `estimateTokens(JSON.stringify(messages))` 的估算 token）："
+      + "超限按连续前缀保留整条逻辑消息，返回 truncated:true 并带 messagesOmitted / totalBytes / hint"
+      + "（这些报告字段另计，不在 1500 顶内）；大结果改用 pattern 分段取。"
       + "返回 status：found / no_match / empty / not_folded / invalid / error / stale / unrecoverable / truncated；"
       + "截断时不静默，带 truncated:true 与省略量。",
     inputSchema: {
