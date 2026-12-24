@@ -1303,7 +1303,7 @@ current contract. And a path that points into **another** repository is written 
 ## Status and version history
 
 The authoritative version is the `version` field of
-[`package.json`](package.json). Current release: **v0.39.0** (2026-12-21). The complete,
+[`package.json`](package.json). Current release: **v0.39.1** (2026-12-24). The complete,
 authoritative history is [CHANGELOG.md](CHANGELOG.md); the bullets below list
 only the releases that changed how a host consumes the runtime. The 0.6.0
 migration steps remain in
