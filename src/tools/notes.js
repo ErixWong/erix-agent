@@ -480,7 +480,7 @@ export async function completeRun(input = {}) {
 const TOOL_DEFINITIONS = [
   {
     name: "note_take",
-    description: "记录 run 作用域的事实、具体值或 artifact 引用；旧 current 会保留为已作废的 superseded。when-to-use：产生后续还要用的关键事实、一次性值或决策时调用；上下文被折叠时先 note_list，再 note_read key=...；不要遍历归档目录凭记忆补值",
+    description: "记录 run 作用域的事实、具体值或 artifact 引用；旧 current 会保留为已作废的 superseded。when-to-use：产生后续还要用的关键事实、一次性值或决策时调用；key 保持稳定可复用，content 写具体值而不是大段原文。笔记只是摘要——没记过的原文细节若工具面上有 recall_read，可回账本检索。",
     inputSchema: {
       type: "object",
       properties: {
@@ -509,7 +509,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "note_read",
-    description: "按精确 key 读取 current，并返回已作废的 superseded 与 folded。when-to-use：上下文被折叠时先 note_list，再 note_read key=...；不要遍历归档目录凭记忆补值",
+    description: "按精确 key 读取 current，并返回已作废的 superseded 与 folded。when-to-use：上下文被折叠时先 note_list，再 note_read key=...；不要遍历归档目录凭记忆补值。笔记是摘要——没记过的原文细节若工具面上有 recall_read，可用它回账本逐字检索。",
     inputSchema: {
       type: "object",
       properties: {
@@ -522,7 +522,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "note_list",
-    description: "列出 run 作用域笔记的 key、标签和 current 元数据（全部 active 记录，不返回完整内容）。when-to-use：上下文被折叠时先 note_list，再 note_read key=...；结果过多时用 tag 过滤；不要遍历归档目录凭记忆补值",
+    description: "列出 run 作用域笔记的 key、标签和 current 元数据（全部 active 记录，不返回完整内容）。when-to-use：上下文被折叠时先 note_list，再 note_read key=...；结果过多时用 tag 过滤；不要遍历归档目录凭记忆补值。",
     inputSchema: {
       type: "object",
       properties: {
@@ -535,7 +535,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "note_forget",
-    description: "撤销一个 run 作用域笔记并保留墓碑。when-to-use：值已失效或必须明确撤销时调用；上下文被折叠时先 note_list，再 note_read key=...；不要遍历归档目录凭记忆补值",
+    description: "撤销一个 run 作用域笔记并保留墓碑。when-to-use：值已失效或写错、必须明确撤销时调用；撤销后历史 current 与 superseded 均不可作为当前值。",
     inputSchema: {
       type: "object",
       properties: {

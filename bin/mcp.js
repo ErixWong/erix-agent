@@ -832,13 +832,13 @@ export function createMcpProxyTool({ mcpConfigPath, cwd = process.cwd(), home = 
     schema: {
       name: "mcp",
       description:
-        "访问 MCP 服务器工具（外部能力，如 unifuncs 联网搜索、playwright 浏览器等）。\n" +
+        "访问 MCP 服务器工具（外部能力，具体 server 与工具以实际配置为准）。\n" +
         "action 语义（重要）：\n" +
-        "- call：真正执行工具，需 server+tool+args。例：联网搜索网页用 {action:'call', server:'unifuncs', tool:'web-search', args:{query:'...'}}\n" +
+        "- call：真正执行工具，需 server+tool+args\n" +
         "- list：列出全部可用 server 的工具清单\n" +
         "- search：在已连接的 MCP 工具清单里按关键词查找工具名/描述（元数据搜索，不是互联网搜索）\n" +
         "- status：各 server 连接状态\n" +
-        "需要联网搜索/读网页时，直接用 call 调 unifuncs 的 web-search/web-reader；不要用 search（那是查工具清单的）。",
+        "需要某项外部能力时，先按 list / search 的实际结果选择已配置的 server 与工具，再照上面的 action 调用。",
       inputSchema: {
         type: "object",
         properties: {

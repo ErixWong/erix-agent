@@ -95,7 +95,7 @@ export function noteToolSurface(tools) {
 /** MCP 代理工具的说明段（chat / repl 共用，逐字节保持 0.31.0 的文案）。 */
 const MCP_PROXY_NOTICE = `
 
-MCP 代理工具 mcp 可用：action=list 列出所有 MCP 工具；action=search query=关键词 查找工具；action=call server=... tool=... args=... 调用工具。`;
+MCP 代理工具 mcp 可用：action=list 列出所有 MCP 工具；action=search query=关键词 查找工具；action=call server=... tool=... args=... 调用工具；action=status 查看各 server 连接状态。`;
 
 /** 截断声明的段落头（注入正文里的那个标记；测试认它，改文案时别动这个形状）。 */
 const TRUNCATED_MARKER = "[项目约定已截断]";

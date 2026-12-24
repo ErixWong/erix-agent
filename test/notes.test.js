@@ -137,15 +137,35 @@ test("notes tool descriptions explain current and superseded recovery usage", ()
     createBuiltinNotesTools({ runId: "description-run" })
       .definitions.map((tool) => [tool.name, tool.description]),
   );
+  // 四个描述都保留 when-to-use 作为通用锚点（issue #1210：不再四句抄同一行）。
   for (const description of Object.values(tools)) {
     assert.match(description, /when-to-use/u);
-    assert.match(description, /上下文被折叠/u);
-    assert.match(description, /先 note_list，再 note_read key=/u);
-    assert.match(description, /不要遍历归档目录/u);
   }
+  // note_take：写时机 + 旧 current 保留为 superseded；不再抄「上下文被折叠时先 note_list」那行。
+  assert.match(tools.note_take, /后续还要用/u);
+  assert.match(tools.note_take, /superseded/u);
+  assert.doesNotMatch(tools.note_take, /先 note_list，再 note_read/u);
+  // note_read：读 current/superseded/folded + 折叠时的 note_list→note_read 路线 + 不遍历归档。
   assert.match(tools.note_read, /current/u);
   assert.match(tools.note_read, /superseded/u);
   assert.match(tools.note_read, /folded/u);
+  assert.match(tools.note_read, /上下文被折叠/u);
+  assert.match(tools.note_read, /先 note_list，再 note_read key=/u);
+  assert.match(tools.note_read, /不要遍历归档目录/u);
+  // note_list：列 key/tags/元数据 + 折叠路线 + tag 过滤。
+  assert.match(tools.note_list, /key/u);
+  assert.match(tools.note_list, /tag/u);
+  assert.match(tools.note_list, /上下文被折叠/u);
+  assert.match(tools.note_list, /先 note_list，再 note_read key=/u);
+  // note_forget：撤销 + 墓碑；不再抄折叠路线那行。
+  assert.match(tools.note_forget, /撤销/u);
+  assert.match(tools.note_forget, /墓碑/u);
+  assert.doesNotMatch(tools.note_forget, /先 note_list，再 note_read/u);
+  // 笔记是摘要、原文细节靠 recall_read 回捐：至少一个描述带条件句的 recall_read 交叉引用。
+  assert.ok(
+    Object.values(tools).some((d) => /recall_read/.test(d) && /若工具面上有/.test(d)),
+    "notes 文案需用条件句提到 recall_read 回捐未记原文",
+  );
 });
 
 test("note list exposes keys and tags but never content", async () => {

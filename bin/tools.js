@@ -402,7 +402,9 @@ function normalizeSchema(schema) {
 const schemas = [
   {
     name: "exec",
-    description: "Execute any shell command and return its output.",
+    description: "Run a shell command non-interactively in the tool root's cwd, with a timeout and a 1 MiB output "
+      + "cap (maxBuffer); errors are returned as text rather than thrown. A command ending in `&` takes the background "
+      + "detached branch and returns immediately with a `服务已启动（PID …）` line instead of the command output.",
     inputSchema: {
       type: "object",
       properties: { command: { type: "string" } },
@@ -522,10 +524,10 @@ export const CLI_TOOL_PROMPT_PHRASES = {
     phrase: "edit 对已存在的文件做精确文本替换（edits 是 [{oldText, newText}]，"
       + "oldText 要与原文逐字符相等且恰好命中 1 次，0 次或多处都是错误结果并告知下一步；不做模糊兜底；返回短 diff）",
   },
-  writeFile: { group: "base", phrase: "writeFile 写入 UTF-8 文本" },
+  writeFile: { group: "base", phrase: "writeFile 写入 UTF-8 文本（相对路径按工具根 cwd 解析、自动建父目录、覆盖已有、返回写入字节数）" },
   glob: { group: "base", phrase: "glob 按 glob 模式找文件路径（fs.globSync；默认排除 node_modules/dist/build/target/vendor/.git 与点目录、不读 .gitignore）" },
   sqlite_query: { group: "base", phrase: "sqlite_query 对一个 SQLite 文件跑一条 SQL（node:sqlite；可写，读返回行、写返回 changes）" },
-  exec: { group: "base", phrase: "exec 执行 shell 命令并返回输出" },
+  exec: { group: "base", phrase: "exec 执行 shell 命令并返回输出（非交互、工具根 cwd、有超时、输出上限 1 MiB；`&` 结尾走后台 detached 立即返回「服务已启动（PID …）」）" },
   todo_add: { group: "todo", phrase: "todo_add 添加待办任务" },
   todo_list: { group: "todo", phrase: "todo_list 列出待办" },
   todo_done: { group: "todo", phrase: "todo_done 标记完成" },
