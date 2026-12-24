@@ -1179,7 +1179,7 @@ function selectSubNextStep(reason, recallReadAvailable) {
  *
  * 返回一个结果对象（由 recall-ask 组装成信封 JSON）；**正文不回主上下文**（只回 answer + refs + 计数）。
  * @param {{ recallProviderPort: any, signal?: any, addUsage: Function, awaitWithAbort: Function, timeoutMs?: number }} deps
- * @param {{ question: string, folds: any[], knobs: { maxToolCalls: number, budgetTokens: number, sliceTokens: number, scanOnly?: boolean } }} input
+ * @param {{ question: string, folds: any[], knobs: { maxToolCalls: number, budgetTokens: number, sliceTokens: number, scanOnly?: boolean, recallReadAvailable?: boolean } }} input
  * @returns {Promise<any>}
  */
 export async function runRecallSubagent(deps, { question, folds, knobs }) {
