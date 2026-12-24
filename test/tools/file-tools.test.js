@@ -402,8 +402,10 @@ test("中英契约文档引用的 readMoreLines marker 字面与源码产出同�
 //
 // 现在这三格钉的是什么：
 //   守卫 1 描述里不许再出现**任何**仓内实测数字（数字白名单 + 禁用形状，两面都是「不在名单里就红」）；
-//   守卫 2 描述里的 token 区间必须等于 `estimateTokens()` **现算**出来的区间（双向：偏大偏小都红）；
-//   守卫 3 机制事实必须在场（`max_bytes` 默认值、预算按字节、换算式、`offset`/`limit` 语义、marker）。
+//   守卫 2 模型可见描述不再携带由估算器推出的 token 区间/折算率（#1210 B）；#267 的 ASCII↔纯汉字
+//          ≥1.5× 不变量改为**直接**断言 `estimateTokens()`（不依赖描述文本）；
+//   守卫 3 机制事实必须在场（`max_bytes` 只卡**返回文本窗口**与「按每行字节数」换算口径、末尾估值行在额度
+//          之外追加、`offset`/`limit` 语义、token 第二道闸**额外**再卡且取更小者、截断续读 `offset`、成功的读取末尾估算 token 行）。
 // 一字未动的是**行为**判据：下面 `#506` 的分片续读四条不变量（不超字节 / 无 U+FFFD / 续读不重不漏 /
 // 超宽行有显式出口）与它的反向证；字节上限与 offset/limit 语义另由 `test/contract/file-tools.js` 钉着。
 // ---------------------------------------------------------------------------
@@ -417,7 +419,8 @@ function readFileDescription() {
 
 /**
  * 描述里**允许**出现的数字，逐个注明出处。允许的理由只有一个：它是**机制事实**
- * （默认值 / 单位 / 估算器常数 / 由估算器公式推出的量），不是「从本仓某些文件测出来的数」。
+ * （默认值 / 单位），不是「从本仓某些文件测出来的数」，也不是由估算器推出的 token 区间
+ * （#1210 B 已把估算器常数与 token 区间从模型可见描述里移出，故这里不再给它们挂号）。
  * 白名单是守卫 1 的 catch-all：任何没在这里挂号的数字都红，包括那些还没进
  * `READ_DESC_MEASURED_FIGURES` 的新统计量——不必每漂移一次就来补一条禁用项。
  */
@@ -428,15 +431,6 @@ const READ_DESC_ALLOWED_FIGURES = new Map([
   ["8", "`UTF-8` 这个名字里的 8（编码名，不是测量值）"],
   ["262144", "`max_bytes` 默认字节数——`scripts/docs-drift-check.mjs`（已删）过去拿它当真值锚点，**不许改值**"],
   ["256", "同一个默认值的可读写法 `256KB`（同一个事实的第二种拼写）"],
-  ["3", "「一个 CJK 字符 3 个 UTF-8 字节」（UTF-8 编码事实）"],
-  ["3.5", "估算器常数 `charsPerToken = 3.5`（`src/tokens.js`）"],
-  ["1.5", "估算器常数 `cjkTokensPerChar = 1.5`（`src/tokens.js`）"],
-  ["1.15", "估算器常数 `margin = 1.15`（`src/tokens.js`，是余量系数，不是「误差 ≤ 15%」的保证）"],
-  ["3.04", "ASCII 的字节 / token 折算率：由 `estimateTokens` 现算（守卫 2 双向对账）"],
-  ["1.74", "纯汉字的字节 / token 折算率：同上"],
-  ["86000", "一次读满 256 KiB 的 ASCII token 下界：由 `estimateTokens` 现算（守卫 2 对账）"],
-  ["151000", "一次读满 256 KiB 的纯汉字 token 上界：同上"],
-  ["1000", "`limit=1000` 那个「一次要够」的示例参数"],
 ]);
 
 /**
@@ -567,87 +561,77 @@ const READ_CAP_TOKEN_EXTREMES = (() => {
   };
 })();
 
-/** 双向对账：偏大与偏小都红（容差是「允许四舍五入」，不是「允许漂移」）。 */
-function assertCloseFigure(claim, computed, tolerance, label) {
-  const drift = Math.abs(claim - computed) / computed;
-  assert.ok(drift <= tolerance,
-    `${label}：描述写 ${claim}，现算 ${computed.toFixed(2)}，偏 ${(drift * 100).toFixed(2)}% > 容差 ${(tolerance * 100).toFixed(0)}%`);
-  return drift;
-}
-
-test("readFile 描述的 token 区间 == 估算器现算的区间（#628 守卫 2：估算器改了而文案没跟就红，双向）", () => {
+test("readFile 描述不再携带估算器推出的折算率/ token 区间（#1210 B）；#267 的 ASCII↔纯汉字跨度 ≥1.5× 改为直接断言估算器", () => {
   const description = readFileDescription();
-  const divisors = description.match(
-    /tokens \u2248 bytes \u00f7 ([\d.]+) for ASCII source and \u2248 bytes \u00f7 ([\d.]+) for text that is nothing but Chinese characters/u,
-  );
-  assert.ok(divisors, "描述不再按「\u2248 bytes \u00f7 N（ASCII）/ \u2248 bytes \u00f7 N（纯汉字）」给折算率 "
-    + "\u2192 本测试的解析面失效（同步本测试，不许让断言静默变成永真）");
-  const bounds = description.match(
-    /costs ~([\d,]+) tokens of ASCII up to ~([\d,]+) tokens of pure Chinese characters/u,
-  );
-  assert.ok(bounds, "描述不再按「~N tokens（ASCII）… ~M tokens（纯汉字）」给一次读满 256 KiB 的区间 "
-    + "\u2192 解析面失效（同上）");
-  const [asciiDivisorClaim, cjkDivisorClaim] = divisors.slice(1).map(Number);
-  const [lowClaim, highClaim] = bounds.slice(1).map((value) => Number(value.replace(/,/gu, "")));
+  // #1210 B：模型可见描述里不再出现由估算器推出的 token 区间与折算率——`tokens ≈ bytes ÷ 3.04 / 1.74`、
+  //   `~86,000 / ~151,000 tokens`、`Token budget` 段等。口径移入本测试与契约文档；谁把它们塞回模型可见
+  //   文案，本条当场红（每条都咬得住，不是空断言）。
+  for (const [shape, why] of [
+    [/\u2248\s*bytes\s*\u00f7/u, "「≈ bytes ÷ N」这类折算式（#1210 B 已从描述移出）"],
+    [/bytes\s*\u00f7\s*[\d.]+/u, "「bytes ÷ 3.04 / bytes ÷ 1.74」的折算率形状（含 3.04/1.74 在内）"],
+    [/~\s*86,?000\b/u, "~86,000 tokens 这类由估算器推出的 ASCII 下界"],
+    [/~\s*151,?000\b/u, "~151,000 tokens 这类由估算器推出的纯汉字上界"],
+    [/\bToken budget\b/iu, "旧的「Token budget」额度段"],
+  ]) {
+    assert.doesNotMatch(description, shape, `${why}：形状又回到模型可见描述里了`);
+  }
+
+  // #267 那条不变量不再由描述承载，改为对 `estimateTokens` 的直接断言（不依赖描述文本）：
+  //   同样读满 256 KiB 上限时，纯汉字样本估出的 token 至少是 ASCII 的 1.5×（估算器把 CJK 估得更贵）。
+  // 样本前提：汉字必须真是 3 字节/字，否则「纯汉字」样本的定义本身失效。
+  assert.equal(Buffer.byteLength("中", "utf8"), 3,
+    "「中」不再是 3 个 UTF-8 字节：纯汉字样本的定义要重谈");
   const ascii = READ_CAP_TOKEN_EXTREMES.ascii;
   const cjk = READ_CAP_TOKEN_EXTREMES.cjk;
-  // 0) 样本前提：汉字必须真是 3 字节/字（否则「字节 ÷ 折算率」这套算式与描述那句话一起失效）。
-  assert.equal(Buffer.byteLength("\u4e2d", "utf8"), 3,
-    "「\u4e2d」不再是 3 个 UTF-8 字节：描述里「3 UTF-8 bytes per character」与下面的换算都要重谈");
+  assert.ok(ascii.tokens >= 1 && Number.isFinite(ascii.tokens) && ascii.bytesPerToken > 0,
+    `ASCII 现算端自爆：${JSON.stringify(ascii)}`);
+  assert.ok(cjk.tokens >= 1 && Number.isFinite(cjk.tokens) && cjk.bytesPerToken > 0,
+    `纯汉字现算端自爆：${JSON.stringify(cjk)}`);
   assert.ok(cjk.bytes >= FILE_READ_MAX_BYTES_DEFAULT - 4,
-    `纯汉字样本只有 ${cjk.bytes} 字节，离 256 KiB 太远（取整逻辑坏了）`);
-  // 1) 两个折算率必须等于 `estimateTokens` 现算的「字节 / token」（实测口径：ASCII 3.0434、纯汉字 1.7391）。
-  assertCloseFigure(asciiDivisorClaim, ascii.bytesPerToken, 0.05, "ASCII 的字节 / token 折算率");
-  assertCloseFigure(cjkDivisorClaim, cjk.bytesPerToken, 0.05, "纯汉字的字节 / token 折算率");
-  // 2) 区间上下界必须等于现算的「256 KiB 换算成 token」（ASCII 86,134 / 纯汉字 150,733；双向）。
-  assertCloseFigure(lowClaim, ascii.tokens, 0.02, "一次读满 256 KiB 的 ASCII token 下界");
-  assertCloseFigure(highClaim, cjk.tokens, 0.02, "一次读满 256 KiB 的纯汉字 token 上界");
-  // 3) 文案自己那套算式必须自洽——模型真会拿它算：256 KiB ÷ 它给的折算率 ≈ 它给的区间。
-  assertCloseFigure(lowClaim, Math.round(FILE_READ_MAX_BYTES_DEFAULT / asciiDivisorClaim), 0.02,
-    "描述内部自洽（下界 vs 它自己给的 ASCII 折算率）");
-  assertCloseFigure(highClaim, Math.round(FILE_READ_MAX_BYTES_DEFAULT / cjkDivisorClaim), 0.02,
-    "描述内部自洽（上界 vs 它自己给的纯汉字折算率）");
-  // 4) #267 的结论留在**公式**里：ASCII → 纯汉字这段跨度必须 ≥1.5×（典型值不是上限）。
-  assert.ok(highClaim >= lowClaim * 1.5,
-    `描述的区间跨度只剩 ${(highClaim / lowClaim).toFixed(2)}\u00d7：#267 修的正是「拿典型值冒充上限」`);
+    `纯汉字样本只有 ${cjk.bytes} 字节，离 ${FILE_READ_MAX_BYTES_DEFAULT} 字节的上限太远（样本构造坏了）`);
+  // 不变量本体：纯汉字估出的 token 至少是 ASCII 的 1.5×（#267：典型值不是上限，跨度必须真实）。
   assert.ok(cjk.tokens >= ascii.tokens * 1.5,
-    `估算器给的跨度只剩 ${(cjk.tokens / ascii.tokens).toFixed(2)}\u00d7：估算器改了，描述的区间口径要重谈`);
-  // 5) 反向证：把上界改偏 ±5% 都必须红（正向对照同时在场，否则「恒抛」也会骗过这三条）。
-  assert.doesNotThrow(() => assertCloseFigure(highClaim, cjk.tokens, 0.02, "正向对照"),
-    "正向对照就红：说明解析出的上界与现算值本来就不一致（判据在红，不是反向证在红）");
-  assert.throws(() => assertCloseFigure(Math.round(highClaim * 1.05), cjk.tokens, 0.02, "反向证：偏大 5%"),
-    /偏 /u, "上界偏大 5% 没被判红：容差被放宽了，还是估算器改了而文案没跟？");
-  assert.throws(() => assertCloseFigure(Math.round(highClaim * 0.95), cjk.tokens, 0.02, "反向证：偏小 5%"),
-    /偏 /u, "上界偏小 5% 没被判红：双向对账退成了单向（只许低估），描述可以随便往小里写");
-  console.log("#628 token range (estimator-derived, not measured):", JSON.stringify({
+    `估算器对纯汉字的估值只剩 ${(cjk.tokens / ascii.tokens).toFixed(2)}\u00d7（ASCII 下界），远低于 1.5\u00d7：估算器改了，这条不变量的口径要重谈`);
+  // 这条 ≥1.5× 断言本身就是**活**判据（量的是现算值、不是描述里的字符串）：一旦有人把 `src/tokens.js` 的
+  //   CJK 权重压平到接近 ASCII，`cjk.tokens / ascii.tokens` 掉到 1.5 以下就当场红 ⇒ 不需要另设「反向证」样本。
+  //   （旧版那条 `ascii.tokens * 1.2 < cjk.tokens` 只是把阈值调低重测一遍，比主断言 1.5× 更弱、证不出能咬，
+  //   #1210 评审 4 删除。）
+  console.log("#1210 B token extremes (estimator, no longer in description):", JSON.stringify({
     capBytes: FILE_READ_MAX_BYTES_DEFAULT,
     ascii: { bytes: ascii.bytes, tokens: ascii.tokens, bytesPerToken: Number(ascii.bytesPerToken.toFixed(4)) },
     cjk: { bytes: cjk.bytes, tokens: cjk.tokens, bytesPerToken: Number(cjk.bytesPerToken.toFixed(4)) },
-    claimed: { low: lowClaim, high: highClaim, asciiDivisor: asciiDivisorClaim, cjkDivisor: cjkDivisorClaim },
   }));
 });
 
-test("readFile 描述只给机制事实：字节上限 / 换算式 / offset 与 limit 语义 / marker 续读（#628 守卫 3）", () => {
+test("readFile 描述只给机制事实：字节上限 / offset 与 limit 语义 / token 第二道闸 / 续读 offset / 估算 token 行（#628+#1210 B 守卫 3）", () => {
   const description = readFileDescription();
-  assert.match(description, /at most `max_bytes` UTF-8 bytes \(default 262144 = 256KB\)/u,
-    "字节硬上限与默认值必须在场：262144 过去同时是 `scripts/docs-drift-check.mjs`（已删）的真值锚点，**不许改值**");
-  assert.match(description, /the budget is counted in BYTES/u,
-    "必须写明预算按 **UTF-8 字节** 计（#628 明确排除「把字节上限换成 token 上限」：字节是确定边界，估算值不是）");
-  assert.match(description, /max_bytes \u00f7 average bytes per line/u,
-    "行数容量要给**换算式**（#271 的期望修法：给公式，而不是给一个会过期的区间）");
-  assert.match(description, /`wc -c` \u00f7 `wc -l`/u,
-    "换算式要给宿主**在自己的树上**能现算的口径");
-  assert.match(description, /`offset` is a \*\*0-based\*\* line index/u,
-    "`offset` 必须是 **0-based 行号**（行是寻址单位，不许换成 token）");
-  assert.match(description, /`limit` is a \*\*line count\*\*, default 200/u,
+  assert.match(description, /returned text window is capped at `max_bytes` UTF-8 bytes \(default 262144 = 256KB\)/u,
+    "字节额度只能算在**返回文本窗口**上（#1210 评审 1：不是整个返回）；默认值 262144 过去同时是 `scripts/docs-drift-check.mjs`（已删）的真值锚点，**不许改值**");
+  assert.match(description, /token-estimate line is appended beyond/iu,
+    "必须点明末尾估值 token 行在 max_bytes 额度**之外**追加（#1210 评审 1：实现先按字节限行、再追加估值行，契约文档也明说总返回可因此超过 max_bytes）");
+  assert.match(description, /bytes per line/u,
+    "行数容量要给**换算口径**：能读多少行取决于平均行字节数（#271：给口径而不是给一个会过期的区间）");
+  assert.match(description, /`offset` is a 0-based line index/u,
+    "`offset` 必须是 0-based 行号（行是寻址单位，不许换成 token）");
+  assert.match(description, /result line numbers are 1-based/u,
+    "必须写明结果行号是 1-based（模型据此把展示的行号换算成 offset）");
+  assert.match(description, /`limit` is a line count, default 200/u,
     "`limit` 必须是**行数**、默认 200（同上）");
-  assert.match(description, /a marker that carries the exact `offset` to continue from/u,
-    "续读指引必须在场：marker 给出可续读的行偏移（#506/#609 那条「静默截断」的病就靠它闭环）");
-  assert.match(description, /far more than a single `limit` will ask for/u,
-    "「字节上限远大于一次 `limit` 会要的量」这条行为指导必须在场（#264/#271 共同要治的保守分批）");
-  assert.match(description, /in one call/u, "「一次要够」的口径必须在场（#264 的反向病：保守分批）");
-  assert.match(description, /heuristic estimate, not a real tokenizer/u,
-    "token 区间必须自报是**引擎启发式估值**：它是推出来的，不是真实 tokenizer，也不是实测（#628）");
+  assert.match(description, /Pass `max_estimated_tokens` to additionally cap the read by estimated tokens[\s\S]*the smaller wins/u,
+    "token 第二道闸是**额外**再卡一遍（#1210 评审 2：实现是字节读取后再按 token 后置裁剪，不是「改成 token 而非字节」），且两道闸取更小者（#867）");
+  assert.match(description, /the exact `offset` to continue from/u,
+    "续读指引必须在场：被上限截住时给出可续读的行偏移（#506/#609 那条「静默截断」的病就靠它闭环）");
+  assert.match(description, /`offset=200` continues after line 200/u,
+    "必须给 `offset`↔结果行号的换算示例（#1210 评审 5：`offset=200` 续在第 200 行之后）");
+  assert.match(description, /Every successful file read ends with a heuristic estimated token count[\s\S]*not a real tokenizer/u,
+    "必须自报**成功的文件读取**末尾的 token 数是启发式估值、不是真实 tokenizer（#628/#867；#1210 评审 3：目录等参数错误结果不追加该行，故限定「成功的文件读取」）");
+  assert.match(description, /excludes that line's own length/u,
+    "必须写明估值 token 行**不含该行自身长度**（#1210 评审 5 / #867：否则模型会以为估值里已含这一行、重复扣一次预算）");
+  // #1210 B：被移出模型可见描述的两条旧行为指导，其形状不许回来。
+  assert.doesNotMatch(description, /far more than a single `limit`/u,
+    "「字节上限远大于一次 `limit`」那条行为指导已按 #1210 B 移出，不该再回到描述");
+  assert.doesNotMatch(description, /in one call/u,
+    "「一次要够」的口径已按 #1210 B 移出（与系统提示「大文件分段读取」冲突），不该再回到描述");
   assert.doesNotMatch(description, /~3,000-6,000/u,
     "未复测的旧区间 `~3,000-6,000 lines` 又回来了（#271 要修的正是它）");
 });
@@ -990,8 +974,8 @@ test("估值行永远存在且是最后一行（#867 反向证落点：实现里
 
     // 模型得知道有这个数：描述里必须提一句（#867，不提任何仓内实测数字）。
     const description = readFileDescription();
-    assert.match(description, /ends with one final line carrying an \*\*estimated\*\* token count/u,
-      "描述不再告诉模型「返回末尾有一行估值 token 数」⇒ 模型会把这一行当成工具报错或正文");
+    assert.match(description, /ends with a heuristic estimated token count/u,
+      "描述不再告诉模型「返回末尾有一行估值 token 数」⇒ 模型会把这一行当成工具报错或正文（#1210 B 同步措辞）");
     assert.match(description, /not a real tokenizer/u, "估值行自己必须被声明为**不是**真实 tokenizer");
   });
 });
