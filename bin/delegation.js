@@ -66,6 +66,7 @@ import {
   buildCliToolsSystemPrompt,
   CLI_TOOL_NAMES_FULL,
   CLI_TOOL_PROMPT_PHRASES,
+  MOUNTED_TOOL_PROMPT_PHRASES,
   createCliTools,
   filterToolsByAllowlist,
   wrapExecuteTool,
@@ -149,6 +150,22 @@ export function buildChildSystemPrompt({ cwd, todo = true, archiveDir, toolNames
   const hasNotes = notes !== undefined
     ? notes !== false
     : (surfaceNames === undefined ? true : notesOnToolNames(surfaceNames));
+  // issue #1210（P1-1 泄漏补平）：`recallRead` 必须跟子的**真工具面**走，否则父 `--tools` 白名单
+  // 把子面收窄到不含 `recall_read` 时，子提示词仍会说「用 recall_read」——正是本单要治的
+  // 「提示词说有、工具面没有」。名单在场就从它现推；缺席才落回缺省子装配面的「有」
+  //（缺省子面确实挂 recall_read/recall_ask，见下方 childToolUniverse 与 issue #1194）。
+  const hasRecall = surfaceNames === undefined
+    ? true
+    : surfaceNames.includes("recall_read");
+  // 子的「本工具面另注册」行：名单在场 ⇒ 直接传子面名字（build 会与 MOUNTED_TOOL_PROMPT_PHRASES
+  // 取交集）；缺席 ⇒ 传缺省子装配面里**命中短语表**的那些（整族 note_* + recall_read/recall_ask，
+  // 按 hasNotes/hasRecall 两个事实拼）。
+  const mountedNames = surfaceNames !== undefined
+    ? surfaceNames
+    : [
+      ...(hasNotes ? ["note_take", "note_read", "note_list", "note_forget"] : []),
+      ...(hasRecall ? ["recall_read", "recall_ask"] : []),
+    ].filter((name) => MOUNTED_TOOL_PROMPT_PHRASES[name] !== undefined);
   // ⚠ 清单行只列**有清单文案**的那些名字：`note_*` 从来不在 CLI 注册面里（它们由笔记工厂装配，
   // 父侧清单行同样不列它们），把它们塞进 `names` 会让 `assertPromptPhraseTableMatches` 当场抛
   // 「注册面上的工具没有清单文案」——白名单里点名了笔记工具的子 run 会直接 `failed`。
@@ -160,6 +177,8 @@ export function buildChildSystemPrompt({ cwd, todo = true, archiveDir, toolNames
       todo,
       delegate: false,
       notes: hasNotes,
+      recallRead: hasRecall,
+      mountedNames,
       // `names` 收窄清单行时 `fullNames` 必须显式给全量注册面：短语表是静态表，
       // 拿收窄后的名单当「陈旧」基准会把没被选中的工具短语误报成手抄残留。
       ...(listNames === undefined ? {} : { names: listNames, fullNames: CLI_TOOL_NAMES_FULL }),

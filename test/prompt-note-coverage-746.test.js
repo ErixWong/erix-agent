@@ -344,7 +344,10 @@ test("G4 唯一豁免：只读工具白名单那句是能力陈述（#195），�
     ["bin/system-prompt.js", 0],
     // 子 run 提示词的本体（第 3 轮）：处境段 / 清单行 / 归档提示全部走 `bin/tools.js` 的那两份
     // 文案，本文件自己**零**个 `note_*` 字面——多一个就是有人在子侧又硬写了一条取回指引。
-    ["bin/delegation.js", 0],
+    // issue #1210：0 → 4。这四处 = `buildChildSystemPrompt` 缺省分支里给「本工具面另注册」行的
+    // 缺省挂载名单数组 `["note_take","note_read","note_list","note_forget"]`——它们是**实际挂载工具
+    // 的名字**（与父侧清单行短语同类），不是一条 note-first 取回指引；指引本体一条没多动。
+    ["bin/delegation.js", 4],
     ["bin/final-guard.js", 0],
     // B3 本文件里**零**个 `note_*` 字面：后缀整句都从 `src/` 的派生器取（口径漂不了）。
     ["bin/final-guard-support.js", 0],
