@@ -40,7 +40,6 @@ import {
   DEFAULT_MAX_ROUNDS,
   DEFAULT_TIMEOUT_MS,
   DELIVERABLE_PATHS_LIMIT,
-  ENGINE_DEFAULT_MAX_EXTENSIONS,
   MAX_EXTENSION_STEP,
   MAX_MAX_EXTENSIONS,
   MAX_MAX_ROUNDS_CAP,
@@ -224,7 +223,8 @@ const parameters = Type.Object({
       maximum: MAX_MAX_EXTENSIONS,
       description:
         `扩轮上限，直传引擎 reflection.maxExtensions。只在 judge 开启时生效（maxRounds ≥ 16，且未设 ERIX_NO_REFLECTION=1）；`
-        + `**0 是有效值，意思是「关掉扩轮」**；不传则用引擎缺省 ${ENGINE_DEFAULT_MAX_EXTENSIONS}。`,
+        + `**0 是有效值，意思是「关掉扩轮」**；不传则用引擎缺省（issue #1219 起为**派生值**，不是固定数）：`
+        + `min(max(1, ceil(3*maxRounds/extensionStep)), maxRoundsCap 真能容纳的次数)，详见 examples/pi-extension/README.md。`,
     }),
   ),
   maxRoundsCap: Type.Optional(

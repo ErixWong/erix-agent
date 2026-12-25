@@ -1047,7 +1047,11 @@ test("#207 R1：三个扩轮参数直传引擎 reflection（含 maxExtensions:0�
   );
   assert.deepEqual(Object.keys(at(captured.options, "config.run.reflection")).sort(), ["enabled"]);
   assert.equal(at(captured.options, "config.run.reflection.maxExtensions"), undefined, "未传不得替引擎填默认值");
-  assert.equal(untouched.maxExtensions, core.ENGINE_DEFAULT_MAX_EXTENSIONS, "返回面报的是生效上限（引擎缺省 2）");
+  assert.equal(
+    untouched.maxExtensions,
+    6,
+    "返回面报的是生效上限（引擎缺省派生值：maxRounds 20 ⇒ step 10、cap 256 ⇒ 6）",
+  );
 
   // 闸门关着（maxRounds < 16）→ 三个参数整体不下发，但 diagnostics/模型文本里要说清「没生效」
   const gated = await core.runErixRun(
@@ -1122,7 +1126,8 @@ test("#322 judgeDoneAdvisory 没传时：params 与交给 runToolLoop 的 option
   assert.equal(Object.hasOwn(at(captured.options, "config.run.reflection"), "judgeDoneAdvisory"), false);
   // diagnostics 同步不出现（现有断言的逐字不变是这里的真护栏）
   assert.deepEqual(untouched.diagnostics.reflection, {
-    enabled: true, requested: {}, maxExtensions: core.ENGINE_DEFAULT_MAX_EXTENSIONS,
+    // maxRounds 20 未传扩轮参数 ⇒ 引擎缺省派生值 6（钉字面值，不回读本层公式函数）
+    enabled: true, requested: {}, maxExtensions: 6,
   });
 
   // judge 闸门关着时也一样：reflection 整块是 false，不会多出一个没人读的键
@@ -1380,10 +1385,18 @@ test("formatPayloadForModel / toPiUsage：交回模型的文本与 pi 用量形�
 // 等于没测（反向证见 WORK-REPORT-234.md）。
 // ---------------------------------------------------------------------------
 
-test("#234 R0：judge 开着但没传 maxExtensions 时生效上限 = 引擎缺省 2（钉字面值 + 与引擎 prompt 对账）", async () => {
-  assert.equal(core.ENGINE_DEFAULT_MAX_EXTENSIONS, 2, "引擎缺省被改就得重新核对 src/loop/orchestrator.js 的 reflectionMaxExtensions");
+test("#234 R0（#1219 后口径）：judge 开着但没传 maxExtensions 时生效上限 = 引擎缺省派生值（钉字面值 + 与引擎 prompt 对账）", async () => {
+  // issue #1219：引擎缺省不再是固定 2，而是按起始预算派生。这里钉两个**字面派生结果**，
+  // 宿主层公式（deriveEngineDefaultMaxExtensions）漂了就得重新核对
+  // src/loop/orchestrator.js 的 reflectionMaxExtensions。
+  assert.equal(core.deriveEngineDefaultMaxExtensions({ maxRounds: 20 }), 6, "maxRounds 20 ⇒ min(ceil(60/10)=6, ceil((256-20)/10)=24) = 6");
+  assert.equal(
+    core.deriveEngineDefaultMaxExtensions({ maxRounds: 16, extensionStep: 2, maxRoundsCap: 18 }),
+    1,
+    "cap 真装不下就夹到 cap 能容纳的次数：min(ceil(48/2)=24, ceil((18-16)/2)=1) = 1",
+  );
 
-  // (a) 装配层：闸门开着、三个扩轮参数一个不传 → 生效上限是字面 2，且**不往下发**（不覆盖引擎默认）
+  // (a) 装配层：闸门开着、三个扩轮参数一个不传 → 生效上限是字面 6（派生），且**不往下发**（不覆盖引擎默认）
   const captured = {};
   const reported = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 20 }, {
     ...makeDepsWithoutStore({ provider: createFakeProvider([]), captured }),
@@ -1392,14 +1405,15 @@ test("#234 R0：judge 开着但没传 maxExtensions 时生效上限 = 引擎缺�
   assert.equal(at(captured.options, "config.run.reflection.maxExtensions"), undefined, "未传就不得替引擎填默认值");
   assert.equal(
     reported.maxExtensions,
-    2,
-    "生效上限 = 引擎缺省 2（把 ENGINE_DEFAULT_MAX_EXTENSIONS 改成 0 必须在这里变红）",
+    6,
+    "生效上限 = 引擎缺省派生值 6（把宿主层公式改错必须在这里变红）",
   );
-  assert.deepEqual(reported.diagnostics.reflection, { enabled: true, requested: {}, maxExtensions: 2 });
+  assert.deepEqual(reported.diagnostics.reflection, { enabled: true, requested: {}, maxExtensions: 6 });
 
   // (b) 引擎侧：与 #207 那条 0/1 vs 1/1 用例同一脚本形状，唯一变量是「不传 maxExtensions」。
-  //     judge prompt 的预算行必须写 0/2 —— 钉的是**引擎自己的**缺省，与 (a) 合起来才是一致性
-  //     对账，而不是「本层引用一个自己编的常量」。
+  //     本例传 maxRounds:16 / extensionStep:2 / maxRoundsCap:18 ⇒ 引擎派生缺省 =
+  //     min(ceil(48/2)=24, ceil((18-16)/2)=1) = **1**，所以 judge prompt 的预算行必须写 0/1
+  //     —— 钉的是**引擎自己的**缺省，与 (a) 合起来才是一致性对账，而不是「本层引用一个自己编的公式」。
   const state = { mainCalls: 0, judgePrompts: [], nearLimitAsks: 0 };
   const provider = {
     protocol: "fake",
@@ -1446,11 +1460,12 @@ test("#234 R0：judge 开着但没传 maxExtensions 时生效上限 = 引擎缺�
   );
   // home 用 /tmp/fake-home（字符串占位，从不落盘）：这两条用例都不碰真实 ~/.erix
   assert.ok(
-    state.judgePrompts.some((prompt) => prompt.includes("扩轮次数 0/2")),
-    `引擎自己的缺省就是 2，judge prompt 的预算行必须写 0/2；实际：`
+    state.judgePrompts.some((prompt) => prompt.includes("扩轮次数 0/1")),
+    `引擎自己派生的缺省就是 1（maxRounds 16 / step 2 / cap 18 ⇒ ceil((18-16)/2)=1），`
+    + `judge prompt 的预算行必须写 0/1；实际：`
     + JSON.stringify(state.judgePrompts.map((p) => (p.match(/扩轮次数 \S+/gu) ?? ["?"])[0])),
   );
-  assert.equal(engineSide.maxExtensions, 2, "引擎用缺省 2 时返回面也必须报 2");
+  assert.equal(engineSide.maxExtensions, 1, "引擎用派生缺省 1 时返回面也必须报 1");
   assert.equal(engineSide.extensionCount, 1, "第一次进扩轮窗口要求扩 → 真的扩了");
   assert.equal(engineSide.termination.reason, "judge_done");
 });

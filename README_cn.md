@@ -429,7 +429,8 @@ onReflection
   end-turn judge 和下一次工具拦截审计都会收到当前预算与扩轮次数。Judge 还必须返回
   `extend`、`extendReason` 和 `plan`；允许 `extend: true` 会增加有效预算，
   `extend: false` 会提示模型尽快收敛。
-- `extensionStep` 默认为 `max(8, maxRounds * 0.5)`，`maxExtensions` 默认为 `2`，`maxRoundsCap` 至少为初始 `maxRounds`，否则为 `256`。
+- `extensionStep` 默认为 `max(8, floor(maxRounds * 0.5))`，`maxRoundsCap` 至少为初始 `maxRounds`，否则为 `256`。
+- `maxExtensions` 不再是个固定数，而是按起始预算**派生**（issue #1219）：`min(max(1, ceil(3 * maxRounds / extensionStep)), maxRoundsCap 真能容纳的次数)`，其中第二项在 `maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，否则为 `1`。它把有效上限（`effectiveMaxRounds`）抬到起始预算的约 **4 倍**（仍受 `maxRoundsCap` 约束）；在 `maxRoundsCap` 不咬住目标时，`nearLimit` 停点（`floor(effectiveMaxRounds * 0.8)`）约落在起始预算的 **3.2 倍**。cap 咬住时比例更低：例如 `maxRounds=100` + 默认 cap `256` ⇒ 4 次扩轮、`effectiveMaxRounds=256`、`nearLimit` 停点 `204`（约 2.04 倍）。显式传入的值始终优先，包括 `0`——它彻底关掉扩轮。
 - round judge 只有在 `done: true` 且 `confidence >= 0.7` 时才能停止。`done: false` 决策会注入 continuation/nudge；
   nearLimit 时 `extend: true` 可以扩轮，`direction: "off_track"` 会把 continuation
   变为换思路指令。

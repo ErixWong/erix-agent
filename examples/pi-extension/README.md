@@ -106,7 +106,7 @@ After the release `ERIX_AGENT_LIB` can be omitted; before the release it is **re
 | `model` | | the model in the slot | Overrides the model name in `slots.default` (endpoint / apiKey still come from that slot) |
 | `sessionDir` | | no persistence | **The directory where run artifacts are persisted** (absolute path, only the `~/` prefix is expanded; created recursively if it does not exist). When given, the inner transcript is written to `<sessionDir>/<runId>.jsonl` and the judge decisions to `<sessionDir>/outputs/<runId>/judge.log`, and the real paths are reported in the return's `artifacts`. A bad directory (points at a file / not writable) is normalised into a `bad_params` final result |
 | `transcript` | | — | A synonym for `sessionDir`: `"file"` → the default directory `~/.erix/transcripts`; any other non-empty string is treated as a directory path; `"memory"` / `"none"` / `"off"` → explicitly no persistence. When both are given, `sessionDir` wins |
-| `maxExtensions` | | engine default `2` | Extension-round ceiling, landing on the engine's `reflection.maxExtensions` (from #498 S6 the assembly location is `config.run.reflection`, see "Parameters ⇒ where they land in the engine options" below). **`0` is a valid value = extension rounds off** (the engine side checks `>= 0`, so this layer must not gate it on "positive integer"). Illegal values (negative / fractional / non-numeric / >1000) go to `bad_params` |
+| `maxExtensions` | | engine default: **derived** (issue #1219) | Extension-round ceiling, landing on the engine's `reflection.maxExtensions` (from #498 S6 the assembly location is `config.run.reflection`, see "Parameters ⇒ where they land in the engine options" below). **Not passing it is not a fixed number**: the engine derives it from the starting budget as `min(max(1, ceil(3 * maxRounds / extensionStep)), <rounds maxRoundsCap can hold>)`, where the second term is `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))` when `maxRoundsCap > maxRounds` and `1` otherwise (e.g. `maxRounds: 20` with nothing else passed ⇒ step `10`, cap `256` ⇒ `6`). An explicit value always wins, including `0`. **`0` is a valid value = extension rounds off** (the engine side checks `>= 0`, so this layer must not gate it on "positive integer"). Illegal values (negative / fractional / non-numeric / >1000) go to `bad_params` |
 | `maxRoundsCap` | | engine default `256` | Total-round hard ceiling after extension, landing on `reflection.maxRoundsCap` (positive integer; the engine raises it to no less than `maxRounds`). Upper bound 100000 |
 | `extensionStep` | | engine default `max(8, ⌊maxRounds/2⌋)` | Rounds added per extension, landing on `reflection.extensionStep` (positive integer, upper bound 10000) |
 | `finalGuard` | | **`false`** | **#314: the final guard switch. `true` = hand the `finalGuard` callback to `runToolLoop`** (from #498 S6 its canonical home is `capabilities.hooks.finalGuard`); only then can the final `verification` be `verified`; default off ⇒ the options handed over do not even contain that key (it is not written as `undefined`), and `verification` is always `skipped`. Only real booleans are accepted: `"true"` / `1` go to `bad_params` (see "Final guard finalGuard" below) |
@@ -550,7 +550,7 @@ everything below verbatim in all three places, `diagnostics` included):
     "judgeLogPath": "~/.erix/transcripts/outputs/erix-run-…/judge.log",
   },
   "extensionCount": 0,                     // 本次真扩了几轮（从引擎 reflection.onReflection 数出来）
-  "maxExtensions": 0,                      // 本次生效的扩轮上限：judge 没开就是 0；开着且未传参 = 引擎缺省 2
+  "maxExtensions": 0,                      // 本次生效的扩轮上限：judge 没开就是 0；开着且未传参 = 引擎缺省（#1219 起为派生值，非固定数）
   "resumable": true,                       // #207 R2：**事实**——盘上有可续跑的账本才是 true（纯内存 run 是 false + 原因）
   "verification": { "status": "skipped" },  // 引擎的验证结论（来自 runToolLoop 的返回）；没给时是 undefined，JSON 里不落盘
   // 0.34 #862（feat-261204-05）：终稿正文是一段**被文本化的工具调用**（模型把 tool call 吐进了 content）时才有。
@@ -633,8 +633,10 @@ gives `null`.
 **The semantics of `extensionCount` / `maxExtensions`**: the former is the number of times the engine **really executed an
 extension round** (the only reliable entry point is `reflection.onReflection`, which is called right next to
 `governorState.extensionCount += 1`), and the latter is the **effective ceiling**: judge gate closed = `0` (there is no quota at
-all), gate open and nothing passed = the engine default `2` (this 2 references the engine's default value; this layer **does not
-send it down** — pass nothing and the engine decides). **`resumable` is a fact, not a capability declaration** (#207 R2): there is
+all), gate open and nothing passed = the engine default, which has been **derived** from the starting budget since issue #1219
+(`min(max(1, ceil(3 * maxRounds / extensionStep)), <rounds maxRoundsCap can hold>)`; e.g. `maxRounds: 20` alone ⇒ `6`) — this
+value only **references** the engine's default, this layer **does not
+send it down** — pass nothing and the engine decides. An explicit value always wins, including `0` (extension rounds off). **`resumable` is a fact, not a capability declaration** (#207 R2): there is
 exactly one criterion — **whether there is a resumable ledger on disk** (whether `artifacts.transcriptPath` is a real path right
 now). So it is computed on the spot by `resumeFactsOf` (in `examples/pi-extension/erix-run-core.js`), not a constant; when the run
 is not resumable, `diagnostics.resume.reason` spells out whether it "was never persisted" or "persistence failed".
