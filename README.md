@@ -639,16 +639,16 @@ The defaults used by the loop are:
   the effective budget; `extend: false` nudges the model to converge.
 - `extensionStep` defaults to `max(8, floor(maxRounds * 0.5))` and `maxRoundsCap` to at least
   the initial `maxRounds` and otherwise `256`.
-- `maxExtensions` is **derived** from the starting budget, not a fixed number (issue #1219):
-  `min(max(1, ceil(3 * maxRounds / extensionStep)), <rounds maxRoundsCap can hold>)`, where the
-  second term is `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))` when
-  `maxRoundsCap > maxRounds` and `1` otherwise. That lifts the effective ceiling
-  (`effectiveMaxRounds`) to roughly **4x** the starting budget — still bounded by `maxRoundsCap` —
-  so, while `maxRoundsCap` does not bind, the `nearLimit` stop (`floor(effectiveMaxRounds * 0.8)`)
-  lands at about **3.2x** the starting budget. When the cap binds, the ratio is lower: e.g.
-  `maxRounds=100` with the default cap `256` yields 4 extensions, `effectiveMaxRounds=256`, and a
-  `nearLimit` stop at `204` (about 2.04x). An explicit value always wins, including `0`, which
-  disables extensions entirely.
+- `maxExtensions` is **derived**, not a fixed number (issue #1219): it is exactly the number of
+  extensions `maxRoundsCap` can hold — `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`
+  when `maxRoundsCap > maxRounds`, and `1` otherwise (e.g. `maxRounds=16` with the default cap
+  `256` yields `30`; `maxRounds=100` yields `4`, because `100→150→200→250→256` is 4 steps).
+  Extending is the **judge's** call: the extension counter is no longer an independent cost gate,
+  it only runs out at the cap, and `maxRoundsCap` is the single hard round ceiling. When extension
+  is no longer allowed — quota spent or cap reached — the loop no longer stops early at the
+  `nearLimit` threshold (`floor(effectiveMaxRounds * 0.8)`); it runs the remaining budget out and
+  terminates with `max_rounds_cap` / `truncated: true`. An explicit value always wins, including
+  `0`, which disables extensions entirely (such a run still spends its whole starting budget).
 - A round judge can stop only with `done: true` and `confidence >= 0.7`.
   A `done: false` decision injects a continuation/nudge; near the limit,
   `extend: true` can instead extend the budget and `direction: "off_track"`

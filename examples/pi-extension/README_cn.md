@@ -93,7 +93,7 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | `model` | | 槽位里的 model | 覆盖 `slots.default` 的模型名（endpoint / apiKey 仍走该槽位） |
 | `sessionDir` | | 不落盘 | **过程落盘目录**（绝对路径，只认 `~/` 前缀展开；不存在则递归创建）。给了它就把内层 transcript 落到 `<sessionDir>/<runId>.jsonl`、judge 决策落到 `<sessionDir>/outputs/<runId>/judge.log`，并在返回的 `artifacts` 里给出真路径。坏目录（指到文件 / 不可写）归一成 `bad_params` 终局 |
 | `transcript` | | — | `sessionDir` 的同义写法：`"file"` → 缺省目录 `~/.erix/transcripts`；其它非空串按目录路径处理；`"memory"` / `"none"` / `"off"` → 显式不落盘。两个都给时 `sessionDir` 赢 |
-| `maxExtensions` | | 引擎缺省：**派生值**（issue #1219） | 扩轮上限，落到引擎的 `reflection.maxExtensions`（#498 S6 起装配位置是 `config.run.reflection`，见下文「参数 ⇒ 引擎选项的落点」）。**不传时不是一个固定数**：引擎按起始预算派生 `min(max(1, ceil(3 * maxRounds / extensionStep)), maxRoundsCap 真能容纳的次数)`，第二项在 `maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，否则为 `1`（例：只传 `maxRounds: 20` ⇒ 步长 `10`、硬顶 `256` ⇒ `6`）。显式传入的值始终优先，包括 `0`。**`0` 是有效值 = 关掉扩轮**（引擎侧是 `>= 0` 判断，所以本层不能用「正整数」卡它）。非法值（负数 / 小数 / 非数字 / >1000）归 `bad_params` |
+| `maxExtensions` | | 引擎缺省：**派生值**（issue #1219） | 扩轮上限，落到引擎的 `reflection.maxExtensions`（#498 S6 起装配位置是 `config.run.reflection`，见下文「参数 ⇒ 引擎选项的落点」）。**不传时不是一个固定数**：它就是引擎的 `maxRoundsCap` 真能容纳的扩轮次数——`maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，否则为 `1`（例：只传 `maxRounds: 20` ⇒ 步长 `10`、硬顶 `256` ⇒ `24`）。**扩不扩由 judge 说了算**：`maxRoundsCap` 是唯一的轮数硬顶；不能扩轮时也不再在 0.8 的 `nearLimit` 提前停，而是把 `effectiveMaxRounds` 跑满后以 `max_rounds_cap` 收轮。显式传入的值始终优先，包括 `0`。**`0` 是有效值 = 关掉扩轮**（引擎侧是 `>= 0` 判断，所以本层不能用「正整数」卡它；这种 run 仍会把起始预算跑满）。非法值（负数 / 小数 / 非数字 / >1000）归 `bad_params` |
 | `maxRoundsCap` | | 引擎缺省 `256` | 扩轮后的总轮数硬顶，落到 `reflection.maxRoundsCap`（正整数；引擎会抬到不低于 `maxRounds`）。上限 100000 |
 | `extensionStep` | | 引擎缺省 `max(8, ⌊maxRounds/2⌋)` | 每次扩轮加的轮数，落到 `reflection.extensionStep`（正整数，上限 10000） |
 | `finalGuard` | | **`false`** | **#314：终稿核验开关。`true` = 把 `finalGuard` 回调交给 `runToolLoop`**（#498 S6 起的规位是 `capabilities.hooks.finalGuard`），终局 `verification` 才可能是 `verified`；默认关 ⇒ 递过去的 options 里连这个键都没有（不是写 `undefined`），`verification` 恒 `skipped`。只认真布尔：`"true"` / `1` 归 `bad_params`（详见下文「终稿核验 finalGuard」） |
@@ -532,8 +532,9 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
 
 **`extensionCount` / `maxExtensions` 的口径**：前者是引擎**真的执行了扩轮**的次数（唯一可靠入口是
 `reflection.onReflection`，它在 `governorState.extensionCount += 1` 旁边被调），后者是**生效上限**：
-judge 闸门关着 = `0`（根本没额度），闸门开着且没传参 = 引擎缺省，而它自 issue #1219 起是按起始预算**派生**的
-（`min(max(1, ceil(3 * maxRounds / extensionStep)), maxRoundsCap 真能容纳的次数)`；例：只传 `maxRounds: 20` ⇒ `6`）——这个值只是
+judge 闸门关着 = `0`（根本没额度），闸门开着且没传参 = 引擎缺省，而它自 issue #1219 起**就是** `maxRoundsCap` 能容纳的次数
+（`maxRoundsCap > maxRounds ? max(1, ceil((maxRoundsCap - maxRounds) / extensionStep)) : 1`；例：只传 `maxRounds: 20` ⇒ `24`）；
+额度用完不再在 0.8 的 `nearLimit` 提前停，而是把预算跑完后以 `max_rounds_cap` 收口（issue #1219）。这个值只是
 **引用**引擎默认值，本层**不把它下发**，不传就是引擎自己定；显式传入的值始终优先，包括 `0`（一次也不许扩）。**`resumable` 是事实而不是能力声明**（#207 R2）：判据只有
 一条——**盘上有没有可续跑的账本**（`artifacts.transcriptPath` 此刻是不是真路径）。所以它由
 `resumeFactsOf` 现算（在 `examples/pi-extension/erix-run-core.js` 里），而不是一个常量；不可续跑时

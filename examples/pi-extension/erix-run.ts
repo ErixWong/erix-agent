@@ -224,7 +224,7 @@ const parameters = Type.Object({
       description:
         `扩轮上限，直传引擎 reflection.maxExtensions。只在 judge 开启时生效（maxRounds ≥ 16，且未设 ERIX_NO_REFLECTION=1）；`
         + `**0 是有效值，意思是「关掉扩轮」**；不传则用引擎缺省（issue #1219 起为**派生值**，不是固定数）：`
-        + `min(max(1, ceil(3*maxRounds/extensionStep)), maxRoundsCap 真能容纳的次数)，详见 examples/pi-extension/README.md。`,
+        + `maxRoundsCap 真能容纳的次数：maxRoundsCap > maxRounds 时 max(1, ceil((maxRoundsCap - maxRounds)/extensionStep))，否则 1——即扩不扩由 judge 说了算，次数闸只到 cap 为止（不能扩轮时也不再在 0.8 nearLimit 提前停，而是跑满 effectiveMaxRounds 后以 max_rounds_cap 收轮），详见 examples/pi-extension/README.md。`,
     }),
   ),
   maxRoundsCap: Type.Optional(

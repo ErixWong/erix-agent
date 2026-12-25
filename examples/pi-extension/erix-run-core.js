@@ -58,9 +58,11 @@ export const DEFAULT_SESSION_DIR_SEGMENTS = Object.freeze([".erix", "transcripts
  * `src/loop/orchestrator.js` 的 `reflectionMaxExtensions` 同一公式）。本层**不下发**它
  * （下发就改了引擎默认），只在返回面 / diagnostics / 进度行里报「本次生效的扩轮上限」时引用。
  *
- * 公式：`min(max(1, ceil(3 * maxRounds / extensionStep)), maxRoundsCap 真能容纳的次数)`，
- * 第二项在 `maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，
- * 否则为 `1`。`extensionStep` / `maxRoundsCap` 的缺省口径也照引擎（步长 `max(8, ⌊maxRounds/2⌋)`、
+ * 公式（issue #1219 起）：`maxRoundsCap` 真能容纳的扩轮次数——`maxRoundsCap > maxRounds` 时为
+ * `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，否则为 `1`。**没有** `min(ceil(3 * maxRounds / extensionStep), …)`
+ * 那一项了：扩不扩由 judge 说了算，次数闸只到 cap 为止，`maxRoundsCap` 是唯一轮数硬顶（不能扩轮
+ * 时也不再在 0.8 nearLimit 提前停，跑满 `effectiveMaxRounds` 后以 `max_rounds_cap` 收口）。
+ * `extensionStep` / `maxRoundsCap` 的缺省口径也照引擎（步长 `max(8, ⌊maxRounds/2⌋)`、
  * 硬顶 `max(maxRounds, 256)`）。⚠ 引擎公式变了这里必须同步——对账用例见
  * `test/examples/erix-run-core.test.js` 的 `#234 R0`（钉字面值并与真引擎 judge prompt 的预算行比）。
  * @param {{maxRounds:number, extensionStep?:number, maxRoundsCap?:number}} params
@@ -78,10 +80,7 @@ export function deriveEngineDefaultMaxExtensions(params) {
     maxRounds,
     Number.isSafeInteger(params?.maxRoundsCap) && params.maxRoundsCap > 0 ? params.maxRoundsCap : 256,
   );
-  return Math.min(
-    Math.max(1, Math.ceil((3 * maxRounds) / step)),
-    cap > maxRounds ? Math.max(1, Math.ceil((cap - maxRounds) / step)) : 1,
-  );
+  return cap > maxRounds ? Math.max(1, Math.ceil((cap - maxRounds) / step)) : 1;
 }
 /** #207 R1：三个扩轮参数的入参校验上界（下界见 parseRunParams：maxExtensions 允许 0）。 */
 export const MAX_MAX_EXTENSIONS = 1_000;
