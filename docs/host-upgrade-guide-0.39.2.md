@@ -1,8 +1,8 @@
-<!-- doc-version: 0.40.0 -->
-# Host upgrade guide: 0.40.0
-> Chinese version: [host-upgrade-guide-0.40.0_cn.md](host-upgrade-guide-0.40.0_cn.md).
+<!-- doc-version: 0.39.2 -->
+# Host upgrade guide: 0.39.2
+> Chinese version: [host-upgrade-guide-0.39.2_cn.md](host-upgrade-guide-0.39.2_cn.md).
 
-> Scope: the 0.40.0 cut (issues #1210, #1211; PRs #1212, #1213, #1214). **No library export is
+> Scope: the 0.39.2 cut (issues #1210, #1211; PRs #1212, #1213, #1214). **No library export is
 > removed, renamed or re-defaulted**; the MCP changes are in the CLI/REPL host layer (`bin/`), and
 > `src/` never knew about MCP. Two model-visible surfaces change: the tool prompts are revised
 > (#1210) and MCP is no longer a model-visible concept — the `mcp` proxy tool and its system-prompt
@@ -11,7 +11,7 @@
 
 ## 1. Read this first
 
-| If you … | then in 0.40.0 |
+| If you … | then in 0.39.2 |
 |---|---|
 | drive `erix chat` / `erix repl` with a `.mcp.json` | the `mcp` proxy tool is gone. At startup each configured server's `tools/list` is read and its tools become ordinary tool definitions in one scene per server: scene id `srv_<server>`, tool names `<server>__<tool>`, scene summary `外部工具：<server>（N 个工具）`. A scene whose tool schemas estimate over 2,000 tokens is `deferred` and enters the scene catalog, loaded via `scene_tools({scene:"srv_<server>"})`. `--tools` allowlist accepts the adapted tool names |
 | call the `mcp` tool by name (`mcp{action:"list"|"search"|"call"|"status"}`) from a prompt, script or saved transcript | that tool no longer exists. Call the adapted `<server>__<tool>` names instead; list/status stay host-side (`erix mcp` / `/mcp`) |

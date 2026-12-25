@@ -1,15 +1,15 @@
-<!-- doc-version: 0.40.0 -->
-# 宿主升级指南：0.40.0
-> English version: [host-upgrade-guide-0.40.0.md](host-upgrade-guide-0.40.0.md).
+<!-- doc-version: 0.39.2 -->
+# 宿主升级指南：0.39.2
+> English version: [host-upgrade-guide-0.39.2.md](host-upgrade-guide-0.39.2.md).
 
-> 范围：0.40.0 切版（issue #1210、#1211；PR #1212、#1213、#1214）。**不删除、不改名、也不为库改任何
+> 范围：0.39.2 切版（issue #1210、#1211；PR #1212、#1213、#1214）。**不删除、不改名、也不为库改任何
 > 默认值**；MCP 的改动在 CLI/REPL 宿主层（`bin/`），`src/` 从来不知道 MCP。模型可见面有两处变化：工具
 > 提示词全面复审（#1210）；MCP 不再是模型可见概念——`mcp` 代理工具与其系统提示通告删除，配置的 MCP
 > server 改为适配成普通工具场景（#1211）。
 
 ## 1. 先读这一张
 
-| 如果你…… | 在 0.40.0 |
+| 如果你…… | 在 0.39.2 |
 |---|---|
 | 用 `.mcp.json` 跑 `erix chat` / `erix repl` | `mcp` 代理工具没了。启动时读取每个配置 server 的 `tools/list`，把它的工具变成一 server 一场景里的普通工具定义：scene id `srv_<server>`、工具名 `<server>__<tool>`、summary `外部工具：<server>（N 个工具）`。工具 schema 估算超过 2,000 token 的场景标 `deferred` 并进场景目录，经 `scene_tools({scene:"srv_<server>"})` 装载。`--tools` 白名单接受适配后的工具名 |
 | 在提示词、脚本或存档 transcript 里按名调 `mcp` 工具（`mcp{action:"list"|"search"|"call"|"status"}`） | 该工具不存在了，改调适配后的 `<server>__<tool>` 名；list/status 留在宿主侧（`erix mcp` / `/mcp`） |
