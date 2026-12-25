@@ -1,6 +1,6 @@
 {
   "name": "erix-agent",
-  "version": "0.39.1",
+  "version": "0.40.0",
   "description": "Headless coding-agent runtime for unattended, host-scheduled use: zero-dependency, OpenAI-compatible streaming (the in-tree adapter; hosts may supply their own provider), tool loop, context compaction, checkpoint/resume. The CLI is a verifier/debugger.",
   "type": "module",
   "engines": {
@@ -92,7 +92,9 @@
     "docs/host-upgrade-guide-0.39.0.md",
     "docs/host-upgrade-guide-0.39.0_cn.md",
     "docs/host-upgrade-guide-0.39.1.md",
-    "docs/host-upgrade-guide-0.39.1_cn.md"
+    "docs/host-upgrade-guide-0.39.1_cn.md",
+    "docs/host-upgrade-guide-0.40.0.md",
+    "docs/host-upgrade-guide-0.40.0_cn.md"
   ],
   "repository": {
     "type": "git",
