@@ -646,9 +646,11 @@ The defaults used by the loop are:
   Extending is the **judge's** call: the extension counter is no longer an independent cost gate,
   it only runs out at the cap, and `maxRoundsCap` is the single hard round ceiling. When extension
   is no longer allowed — quota spent or cap reached — the loop no longer stops early at the
-  `nearLimit` threshold (`floor(effectiveMaxRounds * 0.8)`); it runs the remaining budget out and
+  `nearLimit` threshold (`floor(effectiveMaxRounds * 0.8)`); unless another stop path ends it earlier
+  (`judge_done`, completion, `stall`, `no_tool`, abort), it runs the remaining budget out and
   terminates with `max_rounds_cap` / `truncated: true`. An explicit value always wins, including
-  `0`, which disables extensions entirely (such a run still spends its whole starting budget).
+  `0`, which disables extensions entirely (such a run no longer stops early at the 80% threshold;
+  absent any other stop it spends its whole starting budget).
 - A round judge can stop only with `done: true` and `confidence >= 0.7`.
   A `done: false` decision injects a continuation/nudge; near the limit,
   `extend: true` can instead extend the budget and `direction: "off_track"`

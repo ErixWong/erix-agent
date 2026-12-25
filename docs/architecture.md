@@ -466,10 +466,11 @@ extensions `maxRoundsCap` can hold — `max(1, ceil((maxRoundsCap - maxRounds) /
 when `maxRoundsCap > maxRounds`, `1` otherwise — so the counter never binds before the cap:
 `maxRounds=16` with the default cap `256` ⇒ 30 extensions, `maxRounds=100` ⇒ 4
 (`100→150→200→250→256`). `maxRoundsCap` is the only hard round ceiling; when extension is no
-longer allowed the run does not stop at the 0.8 `nearLimit` threshold either, it runs the rest of
+longer allowed the run does not stop at the 0.8 `nearLimit` threshold either; unless another stop
+path ends it earlier (`judge_done`, completion, `stall`, `no_tool`, abort), it runs the rest of
 `effectiveMaxRounds` and ends with `max_rounds_cap` / `truncated: true`. An explicit value —
-including `0`, which disables extensions (such a run still spends its whole starting budget) —
-always wins.
+including `0`, which disables extensions (such a run no longer stops early at the 80% threshold;
+absent any other stop it spends its whole starting budget) — always wins.
 The task brief used by judge and wrap-up is selected in this order:
 `config.metadata.task`, `config.folding.context.task`, then the latest user
 text in the entry transcript.
