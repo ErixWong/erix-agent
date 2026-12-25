@@ -92,11 +92,6 @@ export function noteToolSurface(tools) {
   return noteToolNamesOnSurface(tools);
 }
 
-/** MCP 代理工具的说明段（chat / repl 共用，逐字节保持 0.31.0 的文案）。 */
-const MCP_PROXY_NOTICE = `
-
-MCP 代理工具 mcp 可用：action=list 列出所有 MCP 工具；action=search query=关键词 查找工具；action=call server=... tool=... args=... 调用工具；action=status 查看各 server 连接状态。`;
-
 /** 截断声明的段落头（注入正文里的那个标记；测试认它，改文案时别动这个形状）。 */
 const TRUNCATED_MARKER = "[项目约定已截断]";
 
@@ -221,7 +216,6 @@ export function formatProjectInstructionsNotice(discovery) {
  * @param {boolean} [input.todo] 是否把 todo 段拼进工具清单（`--no-todo`）。
  * @param {boolean} [input.delegate] 是否把 delegate 拼进清单行（`--delegate`）。
  * @param {string} [input.archiveDir] 工具输出归档目录（`buildArchiveNotice` 用）。
- * @param {boolean} [input.mcpEnabled] MCP 代理工具是否可用。
  * @param {boolean} [input.planDirective] 是否追加「每轮先声明计划」（chat 有、repl 没有）。
  * @param {boolean} [input.agents] 是否注入项目约定（`--no-agents` 传 false）。
  * @param {number} [input.maxBytes] 注入字节上限（测试用；缺省常量）。
@@ -239,7 +233,6 @@ export function buildCliSystemPrompt({
   todo = true,
   delegate = false,
   archiveDir,
-  mcpEnabled = false,
   planDirective = false,
   agents = true,
   maxBytes = PROJECT_INSTRUCTIONS_MAX_BYTES,
@@ -249,7 +242,7 @@ export function buildCliSystemPrompt({
   const notes = Array.isArray(tools) ? notesOnToolSurface(tools) : true;
   // issue #1210 A：`recall_read` 指引同口径——`tools` 在场就从真工具面现推（与 notes 同口径：没给
   // tools 就不表态 = 缺省有）。`mountedNames` = 真工具面里不在 CLI 注册面（`CLI_TOOL_NAMES_FULL`）
-  // 且命中短语表的名字（mcp 不在短语表 ⇒ 不进清单补充行，它有 `MCP_PROXY_NOTICE` 段落）。
+  // 且命中短语表的名字（issue #1211：MCP 工具已适配成普通场景工具，不再有专属通告段）。
   const recallRead = Array.isArray(tools) ? tools.some((t) => t?.name === "recall_read") : true;
   const mountedNames = Array.isArray(tools)
     ? tools
@@ -260,10 +253,7 @@ export function buildCliSystemPrompt({
     : undefined;
   let systemPrompt = `你是 erix 编码助手，工作目录 ${cwd}。${buildCliToolsSystemPrompt({ todo, delegate, notes, recallRead, mountedNames })}`;
   systemPrompt += buildArchiveNotice(archiveDir, { notes });
-  // issue #1210 评审①（major）：`tools` 在场 ⇒ MCP 通告跟**真工具面**走（`--tools` 把 mcp
-  // 滤掉时不得再说它可用）；缺席 ⇒ 不表态 = 沿用 `mcpEnabled`（与 notes/recallRead 同口径）。
-  const mcpOnSurface = Array.isArray(tools) ? tools.some((t) => t?.name === "mcp") : mcpEnabled;
-  if (mcpOnSurface) systemPrompt += MCP_PROXY_NOTICE;
+  // issue #1211：MCP 已只做宿主工具源（工具适配成普通场景工具），模型可见面不再有任何 MCP 通告。
   if (planDirective) systemPrompt += PLAN_DIRECTIVE;
 
   const discovery = agents === false ? null : discoverProjectInstructions({ cwd, maxBytes });

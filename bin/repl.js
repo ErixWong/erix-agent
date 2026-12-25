@@ -60,7 +60,7 @@ import {
 } from "./final-guard.js";
 import {
   closeAllMcpServers,
-  createMcpProxyTool,
+  createMcpScenes,
 } from "./mcp.js";
 import {
   conversationMessages,
@@ -127,7 +127,7 @@ const REPL_HELP_TEXT = `REPL 用法：
   --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
                       回忆工具名：recall_read、recall_ask
   --delegate            注册 delegate 工具（派生一个同进程子 run；**默认关闭**，issue #617）。
-                      子 run 的工具集**不含 delegate**（v1 不递归派生），也不含 mcp / scene_tools，
+                      子 run 的工具集**不含 delegate**（v1 不递归派生），也不含父的 MCP 工具场景 / scene_tools，
                       但**挂 recall_read / recall_ask**（子 run 有自己的 runId 与账本，issue #1194），
                       transcript 落在名册目录下
                       （不追加进父会话文件）；名册目录缺省 ~/.erix/delegation/
@@ -637,11 +637,21 @@ export async function runRepl(argv, io = {}) {
   });
   // 用户级 notes skill 仍经 excludeSkillIds 排除：notes 装配统一走工厂（ERIX_NO_NOTES=1 时不装配工厂）。
   // todo 关闭时用户级 todo skill 同样经 excludeSkillIds 排除。
+  // issue #1211：MCP 只做宿主工具源——先把每个 server 适配成场景（一 server 一个，async），
+  // 适配后的工具名进 `builtinNames`（技能不得覆盖），失败走 stderr 告警，不打死会话。
+  const mcp = await createMcpScenes({ mcpConfigPath: options.configPath, cwd });
+  if (mcp.error) {
+    writeLine(errorOutput, `MCP 配置损坏：${mcp.error?.message ?? String(mcp.error)}`);
+  }
+  for (const failure of mcp.errors) {
+    writeLine(errorOutput, `MCP server "${failure.server}" 已跳过：${failure.message}`);
+  }
   const skillSurface = await buildSkillTools({
     cwd,
     skillsDir: options.skillsDir,
     excludeSkillIds: ["notes", ...(todoDisabled ? ["todo"] : [])],
-    builtinNames: [...cliTools.tools.map((tool) => tool.name), "mcp", "note_take", "note_read", "note_list", "note_forget", "recall_read", "recall_ask", "scene_tools"],
+    // issue #1211：去掉固定 "mcp"；把适配后的工具名加进保留名（技能不能覆盖外部工具）。
+    builtinNames: [...cliTools.tools.map((tool) => tool.name), ...mcp.scenes.flatMap((scene) => scene.definitions.map((def) => def.name)), "note_take", "note_read", "note_list", "note_forget", "recall_read", "recall_ask", "scene_tools"],
     // issue #1097（M3）：一技能一场景；issue #1103：`auto` 按**整份 schema 的 token**（>2,000 ⇒ deferred）
     // 判 direct/deferred——工具个数不再参与判定。
     perSkillScenes: true,
@@ -657,11 +667,11 @@ export async function runRepl(argv, io = {}) {
   // ADR-018 D8：lifecycle 只有 onRunComplete；REPL 自身是宿主——会话收尾
   //（saveAndFinish）completeRun 后接着跑一次统一保留期清理（store.purge
   // 全量扫描），维护失败不影响主流程。
-  const mcpProxy = createMcpProxyTool({ mcpConfigPath: options.configPath, cwd });
+  // issue #1211：`mcp` 场景已在上面 `createMcpScenes`（builtinNames 之前）产出，这里不再另建代理。
   // issue #1060（M3）：repl 的工具执行分发改走唯一装配器（与 chat 同一处）。part 顺序 cli→skill→
-  // notes→mcp；mcp 仅 enabled 时作为一个 part。内联的工具清单（allTools / replPromptToolSurface /
+  // notes→recall→mcp scenes→scene_tools。内联的工具清单（allTools / replPromptToolSurface /
   // visibleTools）保持不变，只有 executeTool 改为 createCliExecuteTool(surface)（保留抛口径）。
-  // issue #1095（M3）：工具面改走**场景分配层**（与 chat 同一处：`assembleCliScenes` 把四源包成场景后
+  // issue #1095（M3）：工具面改走**场景分配层**（与 chat 同一处：`assembleCliScenes` 把各源包成场景后
   // register 进 store，再按 selected 装配）。selected = 现有全部 id ⇒ 行为与旧手拼 parts 逐字一致。
   // 内联的工具清单（allTools / replPromptToolSurface / visibleTools）保持不变，只有 executeTool 改为
   // createCliExecuteTool(surface)（保留抛口径；surface 透传了 executors/errors）。
@@ -672,7 +682,7 @@ export async function runRepl(argv, io = {}) {
     createBuiltinRecallTools({ readLedgerRows }),
     createRecallAskTool({ readLedgerRows }),
   ];
-  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, recallScenes, mcpProxy, enableSceneTools: true });
+  const { store: cliSceneStore, surface, selected } = assembleCliScenes({ cliTools, skillScenes: skillSurface.scenes, notesAssembler, recallScenes, mcpScenes: mcp.scenes, enableSceneTools: true });
   // issue #1060（M3 评审 N3）：装配留痕（重名 / part 缺 executeTool / 非法 name）逐条告警，不抛。
   for (const issue of surface.errors) {
     writeLine(errorOutput, formatToolSurfaceError(issue));
@@ -753,8 +763,10 @@ export async function runRepl(argv, io = {}) {
       // issue #1194 评审 N5：回忆场景的 definitions 也进这份提示词工具面（与 bin/cli.js 的
       // `tools: () => filter(...)` 同源）；否则 `--tools recall_read` 时提示词面与真面不一致。
       ...recallScenes.flatMap((scene) => scene.definitions ?? []),
+      // issue #1211：适配后的 MCP 工具已携在 scene.definitions 里（direct 与 deferred 都在），
+      // 进这份提示词工具面（与 bin/cli.js 的 `tools: tools.tools` 同源）。
+      ...mcp.scenes.flatMap((scene) => scene.definitions ?? []),
     ];
-    if (mcpProxy?.enabled) all.push(mcpProxy.schema);
     return toolsAllowlistNames === undefined
       ? all
       : all.filter((tool) => toolsAllowlistNames.has(tool.name));
@@ -765,7 +777,6 @@ export async function runRepl(argv, io = {}) {
     todo: !todoDisabled,
     delegate: delegateEnabled,
     archiveDir,
-    mcpEnabled: mcpProxy?.enabled === true,
     planDirective: false,
     agents: options.noAgents !== true,
     // issue #746（B1）：提示词里的笔记指引必须跟着**本次真的交给模型的工具面**走。
@@ -866,17 +877,20 @@ export async function runRepl(argv, io = {}) {
       return;
     }
     if (command.command === "mcp") {
-      if (mcpProxy?.error) {
-        writeLine(output, `MCP 配置损坏：${mcpProxy.error?.message ?? String(mcpProxy.error)}`);
+      if (mcp.error) {
+        writeLine(output, `MCP 配置损坏：${mcp.error?.message ?? String(mcp.error)}`);
         return;
       }
-      if (!mcpProxy?.enabled) {
+      if (mcp.servers.length === 0) {
         writeLine(output, "未配置 MCP（~/.erix/mcp.json 或当前目录 .mcp.json）");
         return;
       }
-      const status = mcpProxy.status();
+      for (const failure of mcp.errors) {
+        writeLine(output, `  警告：server "${failure.server}" 不可用：${failure.message}`);
+      }
+      const status = mcp.status();
       writeLine(output, "MCP server 状态：");
-      for (const server of mcpProxy.listConfiguredServers()) {
+      for (const server of mcp.servers) {
         const state = status[server] ?? "idle";
         writeLine(output, `  - ${server}：${state}`);
       }

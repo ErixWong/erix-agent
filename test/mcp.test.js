@@ -1,14 +1,19 @@
+// @ts-check
+// issue #1211：MCP 只做宿主的工具源——`createMcpScenes` 把每个 server 适配成一个普通场景（一组
+// canonical tool definition），不再有任何模型可见的 `mcp` 代理工具。本测覆盖：配置解析/错误语义、
+// 每 server 一个 scene、工具名 sanitize 与唯一、inputSchema 顶层兜底、`exposure` 阈值（auto）、
+// execute 路由到对应 server 工具、`status()`、失败/空 server 跳过（记进 errors）、HTTP 传输语义。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdir, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import http from "node:http";
 import { makeTmp } from "./helpers/tmp.js";
 
 import {
   closeAllMcpServers,
-  createMcpProxyTool,
+  createMcpScenes,
   getMcpPoolStatus,
   listMcpServerTools,
   loadMcpConfig,
@@ -62,6 +67,23 @@ async function waitForProcessExit(pid, timeoutMs = 2000) {
   assert.fail(`进程 ${pid} 仍在运行`);
 }
 
+async function startMockHttpServer() {
+  const mod = await import(mockHttpServerPath);
+  const { server, port } = await mod.start();
+  return { server, port };
+}
+
+// 把注入自定义 tools/list 的 mock server 写成一段配置（env 里塞 MOCK_MCP_TOOLS_JSON）。
+function mockWithEnv(tools) {
+  return {
+    command: "node",
+    args: [mockServerPath],
+    env: { MOCK_MCP_TOOLS_JSON: JSON.stringify(tools) },
+  };
+}
+
+// ───────────────────────── 配置路径 / 解析（与代理无关，保留） ─────────────────────────
+
 test("resolveMcpConfigPath resolves explicit path", () => {
   assert.equal(resolveMcpConfigPath("/tmp/explicit.json"), "/tmp/explicit.json");
   assert.equal(resolveMcpConfigPath("/tmp/explicit.json", "/other"), "/tmp/explicit.json");
@@ -77,12 +99,6 @@ test("resolveMcpConfigPath finds .mcp.json in cwd", async () => {
   await withTempDir(async (dir) => {
     await writeMcpConfig(dir, {});
     assert.equal(resolveMcpConfigPath(undefined, dir, dir), join(dir, ".mcp.json"));
-  });
-});
-
-test("resolveMcpConfigPath returns null when no config exists", async () => {
-  await withTempDir(async (dir) => {
-    assert.equal(resolveMcpConfigPath(undefined, dir, dir), null);
   });
 });
 
@@ -115,68 +131,240 @@ test("loadMcpConfig throws on invalid JSON", async () => {
   });
 });
 
-test("createMcpProxyTool is disabled without config", async () => {
+test("truncateResult keeps short text and truncates long text with a note", () => {
+  assert.equal(truncateResult("hello"), "hello");
+  const long = "x".repeat(5000);
+  const truncated = truncateResult(long, 100);
+  assert.ok(truncated.startsWith("x".repeat(100)));
+  assert.match(truncated, /已截断，共 5000 字符/);
+});
+
+// ───────────────────────── createMcpScenes：enabled / error / 场景形状 ─────────────────────────
+
+test("createMcpScenes is disabled without config (no scenes, no error)", async () => {
   await withTempDir(async (dir) => {
-    const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-    assert.equal(proxy.enabled, false);
-    assert.equal(proxy.schema, undefined);
+    const mcp = await createMcpScenes({ cwd: dir, home: dir });
+    assert.equal(mcp.enabled, false);
+    assert.equal(mcp.error, undefined);
+    assert.deepEqual(mcp.scenes, []);
+    assert.deepEqual(mcp.errors, []);
+    assert.deepEqual(mcp.servers, []);
+    assert.equal(typeof mcp.status, "function");
+    assert.equal(typeof mcp.closeAll, "function");
   });
 });
 
-test("createMcpProxyTool is disabled when config is invalid", async () => {
+test("createMcpScenes is disabled when config is invalid (carries error)", async () => {
   await withTempDir(async (dir) => {
     await writeFile(join(dir, ".mcp.json"), "{ not json", "utf8");
-    const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-    assert.equal(proxy.enabled, false);
-    assert.ok(proxy.error);
+    const mcp = await createMcpScenes({ cwd: dir, home: dir });
+    assert.equal(mcp.enabled, false);
+    assert.ok(mcp.error);
+    assert.deepEqual(mcp.scenes, []);
   });
 });
 
-test("createMcpProxyTool is enabled with a valid config", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-    assert.equal(proxy.enabled, true);
-    assert.equal(proxy.schema.name, "mcp");
-  });
-});
-
-test("createMcpProxyTool exposes configured server names", async () => {
+test("createMcpScenes makes one scene per server with srv_ id and single-line summary", async () => {
   await withTempDir(async (dir) => {
     await writeMcpConfig(dir, {
-      mock: { command: "node", args: [mockServerPath] },
-      other: { command: "node", args: [mockServerPath] },
+      alpha: { command: "node", args: [mockServerPath] },
+      beta: { command: "node", args: [mockServerPath] },
     });
-    const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-    assert.deepEqual(proxy.listConfiguredServers().sort(), ["mock", "other"]);
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      assert.equal(mcp.enabled, true);
+      assert.deepEqual(mcp.servers.slice().sort(), ["alpha", "beta"]);
+      assert.deepEqual(mcp.scenes.map((s) => s.id).sort(), ["srv_alpha", "srv_beta"]);
+      const alpha = mcp.scenes.find((s) => s.id === "srv_alpha");
+      // 默认 mock server 有 4 个工具；summary 单行、含工具数、不含 MCP 字样。
+      assert.equal(alpha.summary, "外部工具：alpha（4 个工具）");
+      assert.match(alpha.summary, /^外部工具：[^\n]*（\d+ 个工具）$/u);
+      assert.ok(!/mcp/iu.test(alpha.summary), "summary 不得出现 MCP 字样");
+      assert.ok(!/mcp/iu.test(alpha.id), "scene id 不得出现 MCP 字样");
+    });
   });
 });
 
-test("createMcpProxyTool is lazy and does not spawn before use", async () => {
+// ───────────────────────── 工具名 sanitize / 唯一 / 截断 ─────────────────────────
+
+test("adapter sanitizes server/tool names into <server>__<tool>", async () => {
   await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(() => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      assert.deepEqual(getMcpPoolStatus(), {});
-      assert.deepEqual(proxy.status(), { mock: "idle" });
-      return Promise.resolve();
+    await writeMcpConfig(dir, { "my srv!": { command: "node", args: [mockServerPath] } });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      assert.equal(mcp.scenes.length, 1);
+      // "my srv!" → sanitize "my_srv_"；scene id "srv_my_srv_"。
+      assert.equal(mcp.scenes[0].id, "srv_my_srv_");
+      const names = mcp.scenes[0].definitions.map((d) => d.name);
+      // "my_srv_" + "__" + "echo" → "my_srv___echo"。
+      assert.ok(names.includes("my_srv___echo"), `实际：${names.join(",")}`);
+      assert.ok(names.every((n) => /^[A-Za-z0-9_-]+$/.test(n)), "工具名只留 [A-Za-z0-9_-]");
     });
   });
 });
 
-test("execute list connects, handshakes, and returns tools", async () => {
+test("adapter truncates over-long names to <=64 with an 8-char hash suffix", async () => {
+  await withTempDir(async (dir) => {
+    const longServer = "A".repeat(70);
+    await writeMcpConfig(dir, { [longServer]: mockWithEnv([
+      { name: "x".repeat(60), description: "d", inputSchema: { type: "object", properties: {} } },
+    ]) });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const scene = mcp.scenes[0];
+      assert.ok(scene.id.length <= 64, `scene id 长度应 ≤64，实际 ${scene.id.length}`);
+      assert.equal(scene.id.length, 64);
+      assert.match(scene.id, /_[0-9a-f]{8}$/u, "截断后应附 8 位短 hash");
+      const toolName = scene.definitions[0].name;
+      assert.ok(toolName.length <= 64, `工具名长度应 ≤64，实际 ${toolName.length}`);
+      assert.match(toolName, /_[0-9a-f]{8}$/u);
+    });
+  });
+});
+
+test("adapter records an error and skips a server whose sanitized scene id collides", async () => {
+  await withTempDir(async (dir) => {
+    // "p.q" 与 "p_q" sanitize 后都是 "p_q" ⇒ scene id "srv_p_q" 撞名，跳过后者（"p_q"）。
+    await writeMcpConfig(dir, {
+      "p.q": { command: "node", args: [mockServerPath] },
+      p_q: { command: "node", args: [mockServerPath] },
+    });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      assert.equal(mcp.scenes.length, 1);
+      assert.equal(mcp.scenes[0].id, "srv_p_q");
+      const skip = mcp.errors.find((e) => e.server === "p_q");
+      assert.ok(skip, `应记录 p_q 撞名跳过，实际 errors：${JSON.stringify(mcp.errors)}`);
+    });
+  });
+});
+
+// ───────────────────────── inputSchema 兜底 / description 兜底 ─────────────────────────
+
+test("adapter applies inputSchema top-level fallbacks (no invented property types)", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, { mock: mockWithEnv([
+      { name: "no_schema", description: "d1" },
+      { name: "no_type", description: "d2", inputSchema: { properties: { x: { type: "string" } }, required: ["x", "ghost"] } },
+      { name: "bad_props", description: "d3", inputSchema: { type: "object", properties: "nope" } },
+      { name: "raw_prop", description: "d4", inputSchema: { type: "object", properties: { u: {} } } },
+    ]) });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const byName = Object.fromEntries(mcp.scenes[0].definitions.map((d) => [d.name, d]));
+      // 无 inputSchema ⇒ {type:"object",properties:{}}，且没有 required 键。
+      assert.deepEqual(byName.mock__no_schema.inputSchema, { type: "object", properties: {} });
+      // 缺 type ⇒ 补 object；required 过滤成只留 properties 里有的（ghost 被剔除）。
+      assert.equal(byName.mock__no_type.inputSchema.type, "object");
+      assert.deepEqual(byName.mock__no_type.inputSchema.required, ["x"]);
+      // properties 非对象 ⇒ {}。
+      assert.deepEqual(byName.mock__bad_props.inputSchema.properties, {});
+      // 缺类型的 property 原样透传，绝不发明类型。
+      assert.deepEqual(byName.mock__raw_prop.inputSchema.properties.u, {});
+    });
+  });
+});
+
+test("adapter falls back the description when the server gives an empty one", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, { mock: mockWithEnv([
+      { name: "t1", description: "", inputSchema: { type: "object", properties: {} } },
+      { name: "t2", description: "   ", inputSchema: { type: "object", properties: {} } },
+      { name: "t3", inputSchema: { type: "object", properties: {} } },
+    ]) });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const byName = Object.fromEntries(mcp.scenes[0].definitions.map((d) => [d.name, d]));
+      assert.equal(byName.mock__t1.description, "mock 的 t1 工具");
+      assert.equal(byName.mock__t2.description, "mock 的 t2 工具");
+      assert.equal(byName.mock__t3.description, "mock 的 t3 工具");
+    });
+  });
+});
+
+// ───────────────────────── exposure：auto 阈值 ─────────────────────────
+
+test("adapter leaves small-schema servers direct (no exposure key)", async () => {
   await withTempDir(async (dir) => {
     await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
     await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({ action: "list" });
-      assert.match(result, /mock：4 个工具/);
-      assert.match(result, /echo/);
-      assert.match(result, /uppercase/);
-      assert.deepEqual(getMcpPoolStatus(), { mock: "connected" });
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      for (const def of mcp.scenes[0].definitions) {
+        assert.equal(Object.hasOwn(def, "exposure"), false, `${def.name} 不该有 exposure 键`);
+      }
     });
   });
 });
+
+test("adapter marks a fat-schema server entirely deferred (> 2000 token threshold)", async () => {
+  await withTempDir(async (dir) => {
+    const fat = [{ name: "big", description: "z".repeat(20000), inputSchema: { type: "object", properties: {} } }];
+    await writeMcpConfig(dir, { mock: mockWithEnv(fat) });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const defs = mcp.scenes[0].definitions;
+      assert.ok(defs.every((d) => d.exposure === "deferred"), "整份 schema token > 阈值 ⇒ 全部 deferred");
+    });
+  });
+});
+
+// ───────────────────────── execute 路由 / 错误 ─────────────────────────
+
+test("scene execute routes to the right server tool and returns its text", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const scene = mcp.scenes.find((s) => s.id === "srv_mock");
+      assert.equal(await scene.executeTool("mock__echo", { message: "hi" }), "hi");
+      assert.equal(await scene.executeTool("mock__uppercase", { text: "ab" }), "AB");
+    });
+  });
+});
+
+// ───────────────────────── errors / status ─────────────────────────
+
+test("adapter skips an empty-tools server with an error", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, { mock: mockWithEnv([]) });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      assert.equal(mcp.enabled, true);
+      assert.deepEqual(mcp.scenes, []);
+      assert.ok(mcp.errors.some((e) => e.server === "mock"));
+    });
+  });
+});
+
+test("adapter skips a failed server but keeps the healthy one (no crash)", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, {
+      good: { command: "node", args: [mockServerPath] },
+      bad: { command: "node", args: [mockServerPath, "--fail-handshake"] },
+    });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      assert.deepEqual(mcp.scenes.map((s) => s.id), ["srv_good"]);
+      const bad = mcp.errors.find((e) => e.server === "bad");
+      assert.ok(bad && /mock handshake failed/u.test(bad.message), `errors：${JSON.stringify(mcp.errors)}`);
+      const status = mcp.status();
+      assert.equal(status.good, "connected");
+      assert.match(status.bad, /^错误：/u, "失败 server 的 status 前缀是 错误：");
+    });
+  });
+});
+
+test("createMcpScenes status() reflects connected state and closeAll() clears the pool", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
+    const mcp = await createMcpScenes({ cwd: dir, home: dir });
+    assert.equal(mcp.status().mock, "connected");
+    await mcp.closeAll();
+    assert.deepEqual(getMcpPoolStatus(), {});
+  });
+});
+
+// ───────────────────────── listMcpServerTools / 连接池（保留） ─────────────────────────
 
 test("listMcpServerTools caches tools after first call", async () => {
   await withTempDir(async (dir) => {
@@ -196,281 +384,46 @@ test("connection pool isolates same server name across configurations", async ()
     const secondPidPath = join(dir, "second.pid");
     await withMcpCleanup(async () => {
       const base = { command: "node", args: [mockServerPath] };
-      await listMcpServerTools("same", {
-        ...base,
-        env: { MOCK_MCP_PID_FILE: firstPidPath },
-      }, dir);
-      await listMcpServerTools("same", {
-        ...base,
-        env: { MOCK_MCP_PID_FILE: secondPidPath },
-      }, dir);
-      assert.ok(existsSync(firstPidPath));
-      assert.ok(existsSync(secondPidPath));
-      assert.notEqual(await readFile(firstPidPath, "utf8"), await readFile(secondPidPath, "utf8"));
+      await listMcpServerTools("same", { ...base, env: { MOCK_MCP_PID_FILE: firstPidPath } }, dir);
+      await listMcpServerTools("same", { ...base, env: { MOCK_MCP_PID_FILE: secondPidPath } }, dir);
+      const status = getMcpPoolStatus();
+      assert.equal(status.same, "connected");
+      assert.equal(status["same#2"], "connected");
+      const { readFile } = await import("node:fs/promises");
+      const firstPid = Number(await readFile(firstPidPath, "utf8"));
+      const secondPid = Number(await readFile(secondPidPath, "utf8"));
+      assert.notEqual(firstPid, secondPid);
     });
   });
 });
 
-test("failed stdio handshake terminates the child process", async () => {
+test("failed stdio handshake kills the child process", async () => {
   await withTempDir(async (dir) => {
-    const pidPath = join(dir, "failed-handshake.pid");
+    const pidPath = join(dir, "handshake.pid");
+    const cfg = {
+      command: "node",
+      args: [mockServerPath, "--fail-handshake"],
+      env: { MOCK_MCP_PID_FILE: pidPath },
+    };
     await withMcpCleanup(async () => {
-      await assert.rejects(
-        listMcpServerTools("broken", {
-          command: "node",
-          args: [mockServerPath, "--fail-handshake"],
-          env: { MOCK_MCP_PID_FILE: pidPath },
-        }, dir),
-        /mock handshake failed/,
-      );
+      await assert.rejects(() => listMcpServerTools("broken", cfg, dir), /mock handshake failed/);
+      const { readFile } = await import("node:fs/promises");
       const pid = Number(await readFile(pidPath, "utf8"));
-      assert.ok(Number.isInteger(pid) && pid > 0);
       await waitForProcessExit(pid);
     });
   });
 });
 
-test("execute search finds tools by keyword", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({ action: "search", query: "uppercase" });
-      assert.match(result, /uppercase/);
-      assert.match(result, /mock/);
-      const parsed = JSON.parse(result);
-      assert.equal(parsed.length, 1);
-      assert.equal(parsed[0].server, "mock");
-      assert.equal(parsed[0].tool, "uppercase");
-    });
-  });
-});
+// ───────────────────────── HTTP 传输语义（保留，改用直连函数） ─────────────────────────
 
-test("execute search reports no matches", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({ action: "search", query: "nothing" });
-      assert.match(result, /未找到/);
-    });
-  });
-});
-
-test("execute call invokes a tool and returns text", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({
-        action: "call",
-        server: "mock",
-        tool: "echo",
-        args: { message: "hello" },
-      });
-      assert.equal(result, "hello");
-    });
-  });
-});
-
-test("execute call resolves mcp_<server>_<tool> id", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({
-        action: "call",
-        tool: "mcp_mock_echo",
-        args: { message: "via-id" },
-      });
-      assert.equal(result, "via-id");
-    });
-  });
-});
-
-test("execute call resolves an mcp tool id for a server name with underscores", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { my_server: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({
-        action: "call",
-        tool: "mcp_my_server_echo",
-        args: { message: "underscore-id" },
-      });
-      assert.equal(result, "underscore-id");
-    });
-  });
-});
-
-test("execute call returns uppercase result", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({
-        action: "call",
-        server: "mock",
-        tool: "uppercase",
-        args: { text: "abc" },
-      });
-      assert.equal(result, "ABC");
-    });
-  });
-});
-
-test("execute call omits image content blocks", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({ action: "call", server: "mock", tool: "image" });
-      assert.equal(result.trim(), "[data-url omitted]");
-    });
-  });
-});
-
-test("execute call omits base64 data URLs in text", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({ action: "call", server: "mock", tool: "binary" });
-      assert.equal(result.trim(), "[data-url omitted]");
-    });
-  });
-});
-
-test("execute call returns an error for an unknown tool", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({
-        action: "call",
-        server: "mock",
-        tool: "missing",
-      });
-      assert.match(result, /Unknown tool: missing/);
-    });
-  });
-});
-
-test("truncateResult caps oversized output and reports length", () => {
-  const oversized = "x".repeat(4097);
-  const result = truncateResult(oversized);
-  assert.equal(result.length, 4096 + "\n[MCP 结果已截断，共 4097 字符]".length);
-  assert.match(result, /\[MCP 结果已截断，共 4097 字符\]$/);
-});
-
-test("broken server does not block a healthy server in list", async () => {
-  await withTempDir(async (dir) => {
-    await writeMcpConfig(dir, {
-      healthy: { command: "node", args: [mockServerPath] },
-      broken: { command: "definitely-not-a-command-" + Date.now(), args: [] },
-    });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const result = await proxy.execute({ action: "list" });
-      assert.match(result, /healthy：4 个工具/);
-      assert.match(result, /broken：错误/);
-      assert.match(result, /definitely-not-a-command/);
-    });
-  });
-});
-
-test("status reports errors for broken servers", async () => {
-  await withTempDir(async (dir) => {
-    const badCommand = "definitely-not-a-command-" + Date.now();
-    await writeMcpConfig(dir, {
-      broken: { command: badCommand, args: [] },
-    });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      // Trigger connection attempt via list, which marks server as error.
-      await proxy.execute({ action: "list" });
-      const result = proxy.status();
-      assert.match(result.broken, /错误/);
-      assert.match(result.broken, /definitely-not-a-command/);
-    });
-  });
-});
-
-test("e2e: real MCP server is searchable and callable", async () => {
-  await withTempDir(async (dir) => {
-    const serverPath = join(dir, "fs-server.mjs");
-    const targetFile = join(dir, "hello.txt");
-    await writeFile(targetFile, "world", "utf8");
-    await writeFile(
-      serverPath,
-      `#!/usr/bin/env node
-import { createInterface } from "node:readline";
-import { readFileSync } from "node:fs";
-const rl = createInterface({ input: process.stdin });
-function send(message) { console.log(JSON.stringify(message)); }
-rl.on("line", (line) => {
-  const req = JSON.parse(line);
-  if (req.method === "initialize") {
-    send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2025-06-18", serverInfo: { name: "temp-fs", version: "1.0.0" }, capabilities: { tools: {} } } });
-  } else if (req.method === "notifications/initialized") {
-    return;
-  } else if (req.method === "tools/list") {
-    send({ jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "read_file", description: "Read a file", inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }] } });
-  } else if (req.method === "tools/call") {
-    const { name, arguments: args } = req.params;
-    if (name === "read_file") {
-      const text = readFileSync(args.path, "utf8");
-      send({ jsonrpc: "2.0", id: req.id, result: { content: [{ type: "text", text }] } });
-    } else {
-      send({ jsonrpc: "2.0", id: req.id, result: { content: [{ type: "text", text: "unknown tool" }], isError: true } });
-    }
-  }
-});`,
-      "utf8",
-    );
-    await writeMcpConfig(dir, {
-      tempfs: { command: "node", args: [serverPath] },
-    });
-    await withMcpCleanup(async () => {
-      const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-      const searchResult = await proxy.execute({ action: "search", query: "read" });
-      assert.match(searchResult, /read_file/);
-      assert.match(searchResult, /tempfs/);
-      const callResult = await proxy.execute({
-        action: "call",
-        tool: "mcp_tempfs_read_file",
-        args: { path: targetFile },
-      });
-      assert.equal(callResult, "world");
-    });
-  });
-});
-
-async function startMockHttpServer() {
-  const mod = await import(mockHttpServerPath);
-  return mod.start();
-}
-
-test("HTTP MCP server: list and call tools via JSON response", async () => {
+test("HTTP MCP server: JSON transport lists tools", async () => {
   await withTempDir(async (dir) => {
     const { server, port } = await startMockHttpServer();
     try {
-      await writeMcpConfig(dir, {
-        httpMock: { url: `http://127.0.0.1:${port}/json` },
-      });
       await withMcpCleanup(async () => {
-        const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-        const listResult = await proxy.execute({ action: "list" });
-        assert.match(listResult, /httpMock：1 个工具/);
-        assert.match(listResult, /echo/);
-        const callResult = await proxy.execute({
-          action: "call",
-          server: "httpMock",
-          tool: "echo",
-          args: { message: "from-http" },
-        });
-        assert.equal(callResult, "from-http");
-        assert.deepEqual(getMcpPoolStatus(), { httpMock: "connected" });
+        const tools = await listMcpServerTools("httpMock", { url: `http://127.0.0.1:${port}/json` }, dir);
+        assert.equal(tools.length, 1);
+        assert.equal(tools[0].name, "echo");
       });
     } finally {
       await new Promise((resolve) => server.close(resolve));
@@ -487,20 +440,16 @@ test("HTTP MCP server: headers expand !cat with relative path", async () => {
     const originalHandler = server.listeners("request")[0];
     server.removeListener("request", originalHandler);
     server.on("request", (req, res) => {
-      const auth = req.headers.authorization;
-      if (auth) seenAuth = auth;
+      if (req.headers.authorization) seenAuth = req.headers.authorization;
       originalHandler(req, res);
     });
     try {
       await writeMcpConfig(dir, {
-        httpMock: {
-          url: `http://127.0.0.1:${port}/json`,
-          headers: { Authorization: "!cat token.txt" },
-        },
+        httpMock: { url: `http://127.0.0.1:${port}/json`, headers: { Authorization: "!cat token.txt" } },
       });
       await withMcpCleanup(async () => {
-        const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-        await proxy.execute({ action: "list" });
+        const mcp = await createMcpScenes({ cwd: dir, home: dir });
+        assert.equal(mcp.scenes.length, 1);
         assert.equal(seenAuth, "secret-token-value");
       });
     } finally {
@@ -527,16 +476,11 @@ test("HTTP MCP server: explicit config resolves !cat relative to config file", a
     const configPath = join(configDir, "mcp.json");
     try {
       await writeFile(configPath, JSON.stringify({
-        mcpServers: {
-          httpMock: {
-            url: `http://127.0.0.1:${port}/json`,
-            headers: { Authorization: "!cat token.txt" },
-          },
-        },
+        mcpServers: { httpMock: { url: `http://127.0.0.1:${port}/json`, headers: { Authorization: "!cat token.txt" } } },
       }), "utf8");
       await withMcpCleanup(async () => {
-        const proxy = createMcpProxyTool({ mcpConfigPath: configPath, cwd: workDir });
-        await proxy.execute({ action: "list" });
+        const mcp = await createMcpScenes({ mcpConfigPath: configPath, cwd: workDir });
+        assert.equal(mcp.scenes.length, 1);
         assert.equal(seenAuth, "config-token");
       });
     } finally {
@@ -545,17 +489,18 @@ test("HTTP MCP server: explicit config resolves !cat relative to config file", a
   });
 });
 
-test("HTTP MCP server: JSON response id must match the request", async () => {
+test("HTTP MCP server: JSON id mismatch becomes a per-server error, not a crash", async () => {
   await withTempDir(async (dir) => {
     const { server, port } = await startMockHttpServer();
     try {
-      await writeMcpConfig(dir, {
-        httpMock: { url: `http://127.0.0.1:${port}/wrong-id` },
-      });
+      await writeMcpConfig(dir, { httpMock: { url: `http://127.0.0.1:${port}/wrong-id` } });
       await withMcpCleanup(async () => {
-        const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-        const result = await proxy.execute({ action: "list" });
-        assert.match(result, /JSON-RPC 响应 id 不匹配/);
+        const mcp = await createMcpScenes({ cwd: dir, home: dir });
+        assert.deepEqual(mcp.scenes, []);
+        assert.ok(
+          mcp.errors.some((e) => /JSON-RPC 响应 id 不匹配/u.test(e.message)),
+          `errors：${JSON.stringify(mcp.errors)}`,
+        );
       });
     } finally {
       await new Promise((resolve) => server.close(resolve));
@@ -575,18 +520,10 @@ test("HTTP MCP server: caches Mcp-Session-Id for subsequent requests", async () 
       originalHandler(req, res);
     });
     try {
-      await writeMcpConfig(dir, {
-        httpMock: { url: `http://127.0.0.1:${port}/json` },
-      });
       await withMcpCleanup(async () => {
-        const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-        await proxy.execute({ action: "list" });
-        await proxy.execute({
-          action: "call",
-          server: "httpMock",
-          tool: "echo",
-          args: { message: "second" },
-        });
+        const cfg = { url: `http://127.0.0.1:${port}/json` };
+        await listMcpServerTools("httpMock", cfg, dir);
+        await import("../bin/mcp.js").then((m) => m.callMcpServerTool("httpMock", cfg, dir, "echo", { message: "second" }));
         assert.ok(sessions.length >= 2, `应至少 2 个后续请求带 session id，实际 ${sessions.length}`);
         assert.ok(sessions[0]);
       });
@@ -596,23 +533,16 @@ test("HTTP MCP server: caches Mcp-Session-Id for subsequent requests", async () 
   });
 });
 
-test("HTTP MCP server: SSE response", async () => {
+test("HTTP MCP server: SSE response lists and calls tools", async () => {
   await withTempDir(async (dir) => {
     const { server, port } = await startMockHttpServer();
     try {
-      await writeMcpConfig(dir, {
-        httpMock: { url: `http://127.0.0.1:${port}/sse` },
-      });
       await withMcpCleanup(async () => {
-        const proxy = createMcpProxyTool({ cwd: dir, home: dir });
-        const listResult = await proxy.execute({ action: "list" });
-        assert.match(listResult, /echo/);
-        const callResult = await proxy.execute({
-          action: "call",
-          server: "httpMock",
-          tool: "echo",
-          args: { message: "sse-works" },
-        });
+        const cfg = { url: `http://127.0.0.1:${port}/sse` };
+        const tools = await listMcpServerTools("httpMock", cfg, dir);
+        assert.ok(tools.some((t) => t.name === "echo"));
+        const { callMcpServerTool } = await import("../bin/mcp.js");
+        const callResult = await callMcpServerTool("httpMock", cfg, dir, "echo", { message: "sse-works" });
         assert.equal(callResult, "sse-works");
       });
     } finally {

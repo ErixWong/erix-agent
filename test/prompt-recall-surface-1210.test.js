@@ -78,22 +78,20 @@ test("#1210 buildCliSystemPrompt 从 tools 现推 recallRead / mountedNames", ()
   assert.match(defaultSurface.systemPrompt, /recall_read\(\{pattern, fromRound, toRound\}\)/u);
 });
 
-test("#1210 评审① MCP 通告按真工具面门控（--tools 滤掉 mcp 就不再说它可用）", () => {
+test("#1211 MCP 通告已从模型可见面删除（不再有 MCP 代理工具、无 mcpEnabled）", () => {
   const cwd = mkdtempSync(join(tmpdir(), "erix-1210-mcp-"));
-  // mcpEnabled:true 但 tools 在场且不含 mcp ⇒ 一个「MCP 代理工具」都不出现。
-  const filteredOut = buildCliSystemPrompt({ cwd, agents: false, mcpEnabled: true, tools: [{ name: "readFile" }] });
+  // issue #1211：MCP 已只做宿主工具源，模型可见面不再有任何 MCP 通告。
+  // 无论 tools 含不含适配后的外部工具名，都不得再出现「MCP 代理工具」通告。
+  const withAdapted = buildCliSystemPrompt({ cwd, agents: false, tools: [{ name: "readFile" }, { name: "srv_demo__echo" }] });
   assert.equal(
-    (filteredOut.systemPrompt.match(/MCP 代理工具/gu) ?? []).length,
+    (withAdapted.systemPrompt.match(/MCP 代理工具/gu) ?? []).length,
     0,
-    "tools 在场且不含 mcp ⇒ 不得再说 MCP 可用",
+    "不再有 MCP 代理工具通告",
   );
-  // tools 含 mcp ⇒ 含通告且含新增的 action=status。
-  const withMcp = buildCliSystemPrompt({ cwd, agents: false, mcpEnabled: true, tools: [{ name: "mcp" }] });
-  assert.match(withMcp.systemPrompt, /MCP 代理工具/u, "tools 含 mcp ⇒ 含通告");
-  assert.match(withMcp.systemPrompt, /action=status/u, "通告含 action=status");
-  // tools 缺席 ⇒ 不表态 = 沿用 mcpEnabled:true（保持既有行为，project-instructions 测试钉这一点）。
-  const noTools = buildCliSystemPrompt({ cwd, agents: false, mcpEnabled: true });
-  assert.match(noTools.systemPrompt, /MCP 代理工具/u, "无 tools ⇒ 回退 mcpEnabled");
+  const noTools = buildCliSystemPrompt({ cwd, agents: false });
+  assert.equal((noTools.systemPrompt.match(/MCP 代理工具/gu) ?? []).length, 0, "无 tools 也不再回退出 MCP 通告");
+  // 代理工具专属的 action=status 文案也随通告一起消失。
+  assert.equal((noTools.systemPrompt.match(/action=status/gu) ?? []).length, 0);
 });
 
 test("#1210 评审② 无笔记+有 recall_read 用专用处境段（不再两条重读指引矛盾）", () => {

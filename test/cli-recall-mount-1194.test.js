@@ -592,7 +592,7 @@ test("④ 技能场景 id 撞 recall / recall_ask 抛 TypeError；只抢实际�
   );
 });
 
-test("⑤ 装配顺序：真实 recall 工厂 + skillScenes ⇒ cli → skill → notes → recall → recall_ask → mcp", async () => {
+test("⑤ 装配顺序：真实 recall 工厂 + skillScenes ⇒ cli → skill → notes → recall → recall_ask → mcp scenes", async () => {
   const dir = await makeTmp("erix-recall-order-");
   const cliTools = createCliTools({ cwd: dir });
   const skill = createScene({
@@ -607,28 +607,28 @@ test("⑤ 装配顺序：真实 recall 工厂 + skillScenes ⇒ cli → skill �
   });
   const recall = createBuiltinRecallTools({ readLedgerRows: () => [] });
   const recallAsk = createRecallAskTool({ readLedgerRows: () => [] });
-  const mcpProxy = {
-    enabled: true,
-    schema: { name: "mcp", inputSchema: { type: "object" }, execute: () => "m" },
-    execute: () => "m",
-  };
+  const mcpScene = createScene({
+    id: "srv_demo",
+    summary: "外部工具：demo（1 个工具）",
+    tools: [{ name: "srv_demo__echo", inputSchema: { type: "object" }, execute: () => "m" }],
+  });
   const { surface, selected } = assembleCliScenes({
     cliTools,
     skillScenes: [skill],
     notesAssembler: notes,
     recallScenes: [recall, recallAsk],
-    mcpProxy,
+    mcpScenes: [mcpScene],
   });
-  assert.deepEqual(selected, ["cli", "skill-demo", "notes", "recall", "recall_ask", "mcp"]);
+  assert.deepEqual(selected, ["cli", "skill-demo", "notes", "recall", "recall_ask", "srv_demo"]);
   const names = surface.tools().map((tool) => tool.name);
   const indexOf = (name) => names.indexOf(name);
   assert.ok(indexOf("demo_tool") >= 0 && indexOf("note_take") >= 0
-    && indexOf("recall_read") >= 0 && indexOf("recall_ask") >= 0 && indexOf("mcp") >= 0,
+    && indexOf("recall_read") >= 0 && indexOf("recall_ask") >= 0 && indexOf("srv_demo__echo") >= 0,
     `最终 definitions 名序列必须含这些工具，实际：${names.join(",")}`);
   assert.ok(indexOf("demo_tool") < indexOf("note_take"), "skill 在 notes 之前");
   assert.ok(indexOf("note_take") < indexOf("recall_read"), "notes 在 recall 之前");
   assert.ok(indexOf("recall_read") < indexOf("recall_ask"), "recall_read 在 recall_ask 之前");
-  assert.ok(indexOf("recall_ask") < indexOf("mcp"), "recall_ask 在 mcp 之前");
+  assert.ok(indexOf("recall_ask") < indexOf("srv_demo__echo"), "recall_ask 在 MCP server 场景工具之前");
 });
 
 // ───────────────────── ⑦ delegate 子 run 也挂回忆工具（二轮用户拍板） ─────────────────────

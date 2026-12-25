@@ -188,14 +188,13 @@ test("#716 装配器：注入段与既有段落共存，且拼在 buildCliToolsS
     const { systemPrompt, discovery, notice } = buildCliSystemPrompt({
       cwd: dir,
       archiveDir: join(dir, "outputs", "run"),
-      mcpEnabled: true,
       planDirective: true,
     });
-    // 既有段落一个不少（工具清单 + 归档说明 + MCP 段 + 计划句）。
+    // 既有段落一个不少（工具清单 + 归档说明 + 计划句）；issue #1211：MCP 通告已从模型可见面删除。
     assert.ok(systemPrompt.startsWith(`你是 erix 编码助手，工作目录 ${dir}。`));
     assert.ok(systemPrompt.includes(buildCliToolsSystemPrompt({ todo: true, delegate: false })));
     assert.match(systemPrompt, /\[工具输出归档\]/u);
-    assert.match(systemPrompt, /MCP 代理工具 mcp 可用/u);
+    assert.equal((systemPrompt.match(/MCP 代理工具/gu) ?? []).length, 0, "不再有 MCP 代理工具通告段");
     assert.match(systemPrompt, /每轮开始先用一句话/u);
     // 新增段落：路径 + 哨兵都在，且在最末（与上文冲突时以项目约定为准的读法成立）。
     assert.match(systemPrompt, /\[项目约定\]/u);
