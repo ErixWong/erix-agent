@@ -758,6 +758,16 @@ export function createTerminationManager(ctx) {
       rounds: ctx.rounds,
       truncated: TRUNCATED_TERMINATION_REASONS.has(termination.reason),
       termination,
+      // issue #1219（新键，纯加法，**只在 reflection 生效时出现**）：扩轮额度状态。
+      // `ctx.extensionState` 缺席（reflection 未生效）⇒ 没事实 ⇒ 不写键，绝不写 `false`/`null`。
+      // 宿主据此区分 `max_rounds_cap` 来自「扩轮额度用完」还是其他原因；
+      // **本键不改任何终态语义**——`termination` / `rounds` / `usage` / `verification` 一字未动。
+      ...(ctx.extensionState === undefined
+        ? {}
+        : {
+          extensionCount: ctx.extensionState.extensionCount,
+          maxExtensions: ctx.extensionState.maxExtensions,
+        }),
       verification: {
         ...ctx.verification,
         ...(lastGuardVerdict === undefined ? {} : { guardVerdict: lastGuardVerdict }),
