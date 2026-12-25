@@ -54,11 +54,35 @@ export const TRANSCRIPT_ALIASES_MEMORY = Object.freeze(["memory", "none", "off"]
 /** `transcript:"file"` 且没给目录时的缺省落点：`<home>/.erix/transcripts`（AGENTS.md §6 的本地布局）。 */
 export const DEFAULT_SESSION_DIR_SEGMENTS = Object.freeze([".erix", "transcripts"]);
 /**
- * 引擎侧 `reflection.maxExtensions` 的缺省值（`src/loop/orchestrator.js` 的
- * `reflectionMaxExtensions` 在字段缺失/非法时回落 2）。本层**不把它当默认值下发**
- * （下发就改了引擎默认），只在返回面里如实报「本次生效的扩轮上限」时引用。
+ * 引擎侧 `reflection.maxExtensions` 的缺省值（issue #1219 起按起始预算派生，与
+ * `src/loop/orchestrator.js` 的 `reflectionMaxExtensions` 同一公式）。本层**不下发**它
+ * （下发就改了引擎默认），只在返回面 / diagnostics / 进度行里报「本次生效的扩轮上限」时引用。
+ *
+ * 公式：`min(max(1, ceil(3 * maxRounds / extensionStep)), maxRoundsCap 真能容纳的次数)`，
+ * 第二项在 `maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，
+ * 否则为 `1`。`extensionStep` / `maxRoundsCap` 的缺省口径也照引擎（步长 `max(8, ⌊maxRounds/2⌋)`、
+ * 硬顶 `max(maxRounds, 256)`）。⚠ 引擎公式变了这里必须同步——对账用例见
+ * `test/examples/erix-run-core.test.js` 的 `#234 R0`（钉字面值并与真引擎 judge prompt 的预算行比）。
+ * @param {{maxRounds:number, extensionStep?:number, maxRoundsCap?:number}} params
  */
-export const ENGINE_DEFAULT_MAX_EXTENSIONS = 2;
+export function deriveEngineDefaultMaxExtensions(params) {
+  // `params.maxRounds` 在 parseRunParams 之后必然存在（缺省 DEFAULT_MAX_ROUNDS），这里的兜底
+  // 只为「直接拿一个未过 parse 的对象调用」这一种用法兜住，两者必须同值。
+  const maxRounds = Number.isSafeInteger(params?.maxRounds) && params.maxRounds > 0
+    ? params.maxRounds
+    : DEFAULT_MAX_ROUNDS;
+  const step = Number.isSafeInteger(params?.extensionStep) && params.extensionStep > 0
+    ? params.extensionStep
+    : Math.max(8, Math.floor(maxRounds * 0.5));
+  const cap = Math.max(
+    maxRounds,
+    Number.isSafeInteger(params?.maxRoundsCap) && params.maxRoundsCap > 0 ? params.maxRoundsCap : 256,
+  );
+  return Math.min(
+    Math.max(1, Math.ceil((3 * maxRounds) / step)),
+    cap > maxRounds ? Math.max(1, Math.ceil((cap - maxRounds) / step)) : 1,
+  );
+}
 /** #207 R1：三个扩轮参数的入参校验上界（下界见 parseRunParams：maxExtensions 允许 0）。 */
 export const MAX_MAX_EXTENSIONS = 1_000;
 export const MAX_MAX_ROUNDS_CAP = 100_000;
@@ -3123,8 +3147,10 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     // 闸门关着时三个参数**整体不下发**，并在 diagnostics.reflection 里如实写「没生效」，
     // 不默默假称传了（本单只打通管道，不把「顺手改开 judge」的成本变化塞进来）。
     const reflectionEnabled = env.ERIX_NO_REFLECTION?.trim() !== "1" && params.maxRounds >= 16;
+    // issue #1219：未传时这里报的是**引擎的派生缺省**（与本层同公式，见
+    // `deriveEngineDefaultMaxExtensions`），不再是固定 2；依然**不下发**。
     maxExtensions = reflectionEnabled
-      ? (params.maxExtensions ?? ENGINE_DEFAULT_MAX_EXTENSIONS)
+      ? (params.maxExtensions ?? deriveEngineDefaultMaxExtensions(params))
       : 0;
     // issue #322：`judgeDoneAdvisory` 的下发体：没传就是空对象 ⇒ 下发给引擎的 reflection 里
     // 一个键也不多（不许替引擎造默认值，引擎缺省 false）。
@@ -3147,7 +3173,8 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     context.reflection = {
       enabled: reflectionEnabled,
       requested: requestedExtensions,
-      // 生效上限：未传时是引擎缺省（ ENGINE_DEFAULT_MAX_EXTENSIONS，不是本层下发的默认值）。
+      // 生效上限：未传时是引擎缺省（issue #1219 起为**派生值**，见 deriveEngineDefaultMaxExtensions，
+      // 不是本层下发的默认值）。
       maxExtensions,
       // issue #322：评审意见回灌开关按既有 requested / enabled 同族口径透出：judge 闸门关着时
       // requested 是宿主传的值而 enabled=false ⇒「传了但没生效」看得见，不静默；没传时整个键
