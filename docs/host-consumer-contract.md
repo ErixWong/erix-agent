@@ -7709,6 +7709,14 @@ sample detail, because a host that reads them differently will build a wrong orc
   `runChild` returns `budgetSource` (`flag` / `config` / `derived` / `disabled`), the same terminal
   write stores it and `result` returns it, so "why does the child fold under a different budget than
   the parent" is readable from the roster instead of re-derived from configuration.
+* **`runChild` learns whether the call was a background one — the library only states the fact (issue
+  #1221).** When the model asked for `background: true`, the request handed to the host's `runChild`
+  carries `background: true`; on a foreground call **that key is absent**, so a host decides with
+  `request.background === true` and never with a default it has to guess. The boundary is deliberate:
+  **whether a background child is cancelled when the parent aborts is the host's decision** — the
+  library passes the fact through and does not choose on the host's behalf. The roster does not record
+  this field: it is a property of this call on the parent side, not a lifecycle fact about the child
+  run.
 * **The roster's cwd field is the directory the child actually ran in — when the host says so.** The
   cwd a model asks for is a request, not a fact: the library does not resolve relative paths and does
   not know your default directory. The port is `cwdFor(requested, runId) => string`; when it is

@@ -270,7 +270,7 @@ export function createCliDelegation({
    * 宿主注入给库的 `runChild`：同进程嵌套的真 `runToolLoop`（v1 不 fork）。
    *
    * @param {{task: string, cwd?: string, parentRunId?: string, runId: string, model?: string,
-   *          deadlineMs?: number, signal: AbortSignal}} request
+   *          deadlineMs?: number, background?: boolean, signal: AbortSignal}} request
    * @returns {Promise<{text: string, termination?: *, verification?: *}>}
    */
   const runChild = async ({ task, cwd: childCwd, parentRunId, runId, model, deadlineMs, signal }) => {
