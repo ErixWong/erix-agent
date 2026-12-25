@@ -3968,6 +3968,13 @@ export async function runToolLoop(options) {
     toolStats,
     elapsedMs,
     finalGuardRetryLimit,
+    // issue #1219：终局加法字段（extensionCount / maxExtensions）的读取口。
+    // reflection 未生效 ⇒ 无事实 ⇒ undefined（makeResult 因此不写键）。
+    get extensionState() {
+      return reflectionEnabled
+        ? { extensionCount: governorState.extensionCount, maxExtensions: reflectionMaxExtensions }
+        : undefined;
+    },
     get filesWritten() {
       return governorState.filesWritten;
     },
