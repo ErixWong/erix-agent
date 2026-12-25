@@ -2,14 +2,15 @@
 
 > Chinese version: [mcp-design_cn.md](mcp-design_cn.md)
 
-The goal is to let erix use tools provided by MCP (Model Context Protocol) servers. The client is embedded in the CLI rather than running as a separate long-lived proxy process. Servers start lazily, connections stay alive for the lifetime of the CLI process, and no MCP connection state is persisted across processes.
+The goal is to let erix use tools provided by MCP (Model Context Protocol) servers. MCP is a **host-side tool source only**: the CLI reads the configuration, connects lazily, calls `tools/list`, and adapts every MCP tool into an ordinary canonical tool definition. A model-facing surface never mentions "MCP" — there is no `mcp` proxy tool and no MCP notice in the system prompt. Servers start lazily, connections stay alive for the lifetime of the CLI process, and no MCP connection state is persisted across processes.
 
 ## Design principles
 
-1. **Single proxy tool**: register exactly one `mcp` tool with the model instead of merging every MCP tool into the model's tool set. Tool metadata is discovered only when the proxy needs it.
-2. **Zero dependencies**: `bin/mcp.js` contains a hand-written MCP client using Node built-ins. Stdio uses newline-delimited JSON-RPC; streamable HTTP uses the built-in `fetch`.
-3. **Lazy startup and keep-alive**: the first operation that needs a server starts it and performs the MCP handshake. The connection is then reused for later operations in the same CLI process.
-4. **Standard configuration shape**: the client reads the `mcpServers` format used by common MCP clients, while applying erix's explicit configuration lookup rules.
+1. **Adapt, do not proxy**: each configured server becomes one **scene** (via `createScene`), and each MCP tool becomes an ordinary canonical tool definition mounted through the existing scene store. The model sees plain tools named `<server>__<tool>`; the word "MCP" appears nowhere in the model-visible surface (system prompt, tool names/descriptions we author, scene id/summary, catalog). Tool names, descriptions, and parameter schemas returned by the MCP server itself are passed through verbatim — that is the server's content, not ours.
+2. **Exposure is automatic**: a scene whose whole schema exceeds the 2,000-token threshold (`estimateToolDefinitionTokens` from `src/skills/loader.js`) has all of its tools marked `exposure: "deferred"`, so it shows up in the scene catalog and the model pulls it in with `scene_tools({scene: "srv_<server>"})`. Smaller servers stay direct.
+3. **Zero dependencies**: `bin/mcp.js` contains a hand-written MCP client using Node built-ins. Stdio uses newline-delimited JSON-RPC; streamable HTTP uses the built-in `fetch`.
+4. **Lazy startup and keep-alive**: the first operation that needs a server starts it and performs the MCP handshake. `createMcpScenes()` lists tools once at startup, then connections are reused for later calls in the same CLI process.
+5. **Standard configuration shape**: the client reads the `mcpServers` format used by common MCP clients, while applying erix's explicit configuration lookup rules.
 
 ## Configuration (`.mcp.json` or `~/.erix/mcp.json`)
 
@@ -43,7 +44,7 @@ The first existing file wins; the files are not merged. An explicit path is reso
 
 HTTP header values support `!cat <path>`. `~` is expanded to the home directory, and a relative path is resolved relative to the MCP configuration file. The file contents are trimmed before being used as the header value.
 
-If no configuration file is found, MCP is disabled and the `mcp` tool is not registered. Invalid JSON or a configuration without `mcpServers` makes `loadMcpConfig()` fail; `erix mcp` and `/mcp` display that error, while chat and the REPL do not register the proxy. An empty `mcpServers` object also leaves MCP disabled.
+If no configuration file is found, MCP is disabled and no scenes are built. Invalid JSON or a configuration without `mcpServers` makes `loadMcpConfig()` fail; `erix mcp` and `/mcp` display that error, while chat and the REPL print a warning to stderr and continue without MCP tools. An empty `mcpServers` object also leaves MCP disabled.
 
 ## Hand-written client (`bin/mcp.js`)
 
@@ -58,60 +59,56 @@ If no configuration file is found, MCP is disabled and the `mcp` tool is not reg
 - **Connection pool**: clients are pooled by server name, working directory, resolved configuration path, and normalized server configuration. This prevents two configurations that happen to use the same server name from sharing a connection.
 - **Result formatting**: text content blocks are joined with newlines. `image` and `resource` blocks, as well as base64 data URLs in text blocks, become `[data-url omitted]`. Results are limited to 4096 characters; oversized results include a truncation notice with the original character count.
 
-Transport and JSON-RPC failures are surfaced as MCP connection errors. When the proxy lists multiple servers, an error for one server is recorded in that server's result and does not prevent the remaining servers from being listed.
+Transport and JSON-RPC failures are surfaced as MCP connection errors. During `createMcpScenes()`, a per-server failure (a failed `tools/list`, or a server that returns no tools) is recorded in the adapter's `errors` array and that server's scene is skipped; the remaining servers still build, and the host prints a stderr warning. A single bad server never kills the session.
 
-## Proxy tool
+## Adapter: `createMcpScenes()`
 
-When `mcpServers` contains at least one entry, the model receives exactly one tool named `mcp`. Its input schema requires `action` and declares the following properties:
+`createMcpScenes({ mcpConfigPath, cwd, home })` is async and returns:
 
-- `action`: one of `"list"`, `"search"`, `"call"`, or `"status"`.
-- `server`: an optional server name.
-- `tool`: an optional tool name or internal ID.
-- `args`: an optional object passed to the MCP server.
-- `query`: an optional string declared with `maxLength: 100`.
+```
+{ enabled, error?, scenes: Scene[], errors: [{ server, message }], servers: string[], status(), closeAll }
+```
 
-The action behavior is:
-
-- **`list`**: connects to every configured server, obtains each server's tool list, and returns a text summary containing each server's tool count, name, and first description line. A server failure is shown as an error while other servers continue.
-- **`search`**: requires a non-empty `query`, connects to every configured server, and matches the lower-cased query against the server name, tool name, and description. Matches include the server, raw tool name, description, and complete input schema. This is metadata search, not internet search.
-- **`call`**: requires `tool` and either `server` or an internal ID in the form `mcp_<server>_<tool>`. The parser prefers the longest configured server name, so server names containing underscores are supported. The call returns the formatted textual result.
-- **`status`**: reports each configured server's current state, such as `idle`, `connecting`, `connected`, or an error string. Status inspection does not initiate a connection.
-
-The proxy does not register individual MCP tools with the model, does not validate a tool's arguments locally, and does not offer a server filter for `list` or `search`.
+- It reads the configuration (keeping the `{ enabled:false, error }` semantics for a read failure) and, for each server in parallel, runs `tools/list` and adapts the result.
+- **Scene naming**: `id = "srv_" + sanitize(serverName)` (only `[A-Za-z0-9_-]`, other characters replaced with `_`, capped at 64). `summary = "外部工具：" + serverName + "（" + N + " 个工具）"` — a single line with no "MCP" wording.
+- **Tool naming**: `sanitize(serverName) + "__" + sanitize(toolName)`; over 64 characters it is truncated and an 8-character hash suffix is appended for uniqueness. A duplicate tool name inside a scene, or two servers whose names sanitize to the same value, is recorded in `errors` and the latter is skipped.
+- **Tool definition**: `{ name, description, inputSchema, exposure?, execute }`. An empty `description` falls back to `"<server> 的 <tool> 工具"`. The `inputSchema` is normalized at the top level: a non-object becomes `{type:"object",properties:{}}`; a missing `type` is filled with `"object"`; a non-object `properties` becomes `{}`; `required` is filtered down to string keys that exist in `properties`. Property entries that lack a `type` are passed through unchanged — the adapter never invents a type.
+- **Exposure**: if `estimateToolDefinitionTokens(<scene definitions>)` exceeds 2,000, every tool in that scene gets `exposure: "deferred"`; otherwise the `exposure` key is omitted (= direct).
+- **execute** routes to `callMcpServerTool(server, cfg, cwd, <raw tool name>, input, configPath)`. A thrown transport/JSON-RPC error is left for the engine to turn into an `is_error` result; the adapter does not swallow it into success text.
+- **`status()`** reports each configured server's current state (`idle`, `connecting`, `connected`, or an error string prefixed with `错误：`) without opening new connections; **`closeAll()`** closes every pooled client.
 
 ## CLI and REPL integration (`bin/cli.js` and `bin/repl.js`)
 
 - `erix chat` and `erix repl` accept `--config <path>`. The selected path is passed to both the normal CLI configuration loader and MCP configuration lookup. Without it, MCP uses the current-directory or home-directory search order described above.
-- If MCP is enabled, the CLI and REPL append the single `mcp` schema to their existing tool list and route executions whose name is `mcp` to the proxy.
-- `erix mcp [--config <path>]` loads the MCP configuration and prints each configured server with its current connection state. It does not connect to servers merely to display the status.
+- At startup the CLI and REPL `await createMcpScenes(...)`, feed `mcp.scenes` into `assembleCliScenes({ mcpScenes })` (registered after the recall scenes and before `scene_tools`, ordered cli → skill → notes → recall → mcp scenes → scene_tools), and add the adapted tool names to `builtinNames` so skills cannot override them. `mcp.error` / `mcp.errors` are printed as stderr warnings.
+- `erix mcp [--config <path>]` loads the MCP configuration and prints each configured server with its current connection state (using `servers` / `status()`), warning about any failed server.
 - The interactive REPL provides `/mcp`, which reports the same configured servers and states. It also reports a malformed MCP configuration instead of silently hiding it.
-- Normal chat completion, the CLI entry point's finalization, and REPL shutdown call `closeAllMcpServers()`. In the REPL, `SIGINT` either aborts the active run or closes the interface, which then follows the normal cleanup path. There is no separate `SIGTERM` handler in the CLI integration.
+- Normal chat completion, the CLI entry point's finalization, and REPL shutdown close every connection (via the adapter's `closeAll()`, which is `closeAllMcpServers()`). There is no separate `SIGTERM` handler in the CLI integration.
 
 ## Tests
 
-The MCP unit tests are in `test/mcp.test.js`. Their fixtures are in the repository-root `fixtures/` directory, not under `test/`:
+The MCP unit tests are in `test/mcp.test.js`, with the host-surface checks in `test/mcp-host-scenes-1211.test.js`. Fixtures are in the repository-root `fixtures/` directory, not under `test/`:
 
-- `fixtures/mock-mcp-server.mjs` is a zero-dependency stdio server. It implements the `initialize` handshake, `tools/list`, and `tools/call` for four tools: `echo`, `uppercase`, `image`, and `binary`. It can also simulate a failed handshake and write its PID for lifecycle assertions.
-- `fixtures/mock-mcp-http-server.mjs` exercises streamable HTTP with JSON responses and SSE responses, session IDs, authorization headers, and deliberately mismatched response IDs.
+- `fixtures/mock-mcp-server.mjs` is a zero-dependency stdio server implementing the `initialize` handshake, `tools/list`, and `tools/call` for four tools (`echo`, `uppercase`, `image`, `binary`). It can simulate a failed handshake, write its PID for lifecycle assertions, and inject an arbitrary `tools/list` payload through the `MOCK_MCP_TOOLS_JSON` environment variable (off by default, so existing behavior is unchanged).
+- `fixtures/mock-mcp-http-server.mjs` exercises streamable HTTP with JSON and SSE responses, session IDs, authorization headers, and deliberately mismatched response IDs.
 - Configuration tests cover explicit paths, `.mcp.json` lookup, missing files, valid configuration, invalid JSON, and missing `mcpServers`.
-- Proxy tests cover disabled and enabled states, configured server discovery, lazy startup, connection pooling, handshake cleanup, tool-list caching, healthy and broken servers, status reporting, search, calls, `mcp_<server>_<tool>` resolution, server names containing underscores, omitted data content, and result truncation.
-- The end-to-end test creates a temporary MCP server and file, then verifies the search-to-call path without requiring an external package or a real `npx` server.
+- Adapter tests cover disabled/enabled/error states, one-scene-per-server naming, tool-name sanitization and collision skipping, `inputSchema` fallbacks, description fallback, the `exposure: "deferred"` threshold, execute routing, `status()`, and skipping empty or failed servers.
+- Host-surface tests (`mcp-host-scenes-1211`) assert the model-visible surface has no `mcp` tool and no "MCP" text, that direct tools appear as `<server>__<tool>`, that a fat server is listed in the catalog, and that `scene_tools({scene:"srv_<server>"})` loads it.
 - HTTP tests verify JSON and SSE list/call flows, `!cat` header expansion relative to both the working directory configuration and an explicit configuration file, session reuse, and response-ID validation.
 
 ## Red lines
 
 1. Keep `dependencies` empty. MCP code may use Node built-ins and local relative modules only.
-2. Do not merge the complete MCP tool catalog into the model tool set; expose only the `mcp` proxy tool.
-3. Keep server startup lazy. A configured but unused server must not be spawned.
+2. Never expose an "MCP" concept to the model: there is no `mcp` proxy tool and no MCP notice. The host adapts each MCP tool into an ordinary canonical tool definition, one scene per server, with automatic `exposure`.
+3. Keep server startup lazy at the process level: a server that is configured but never needed is never spawned; `createMcpScenes()` is what triggers `tools/list`.
 4. Never commit plaintext keys or tokens. Tests use temporary directories, generated configurations, and mock servers.
-5. Keep MCP integration in `bin/`; do not alter the existing `src/` loop or provider implementation for this feature.
+5. Keep MCP integration in `bin/`; do not alter the existing `src/` loop or provider implementation for this feature (the skill exposure helper is reused as-is).
 6. Always clean up MCP transports when the CLI or REPL exits; no child process or active HTTP request may leak.
 
 ## Acceptance
 
 - `node --check bin/mcp.js bin/cli.js bin/repl.js`
 - `npm test` passes without skipped MCP coverage.
-- `erix mcp [--config <path>]` reports the configured server list and current states.
-- `erix chat` and `erix repl` expose one `mcp` tool when a valid MCP configuration is present, and the proxy can complete the `list`, `search`, `call`, and `status` flows.
+- `erix mcp [--config <path>]` reports the configured server list and current states, warning about failed servers.
+- With a valid MCP configuration, `erix chat` / `erix repl` mount the adapted tools (direct as `<server>__<tool>`, or deferred via the scene catalog and `scene_tools`), and the model-visible system prompt and tool surface contain no "mcp"/"MCP" text and no tool named `mcp`.
 - Stdio and streamable HTTP fixtures cover handshake, listing, calling, errors, session reuse, and cleanup.
-- A manual integration run with a configured filesystem server can exercise the existing command line `erix chat "用 mcp 工具列出 /tmp 下的文件"` and verify the search-to-call path and returned result.

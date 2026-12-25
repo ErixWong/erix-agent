@@ -1,15 +1,16 @@
 # MCP 集成设计（erix CLI）
 
-> English version: [mcp-design.md](mcp-design.md)
+> 英文版：[mcp-design.md](mcp-design.md)
 
-目标是让 erix 使用 MCP（Model Context Protocol）server 提供的工具。客户端内嵌在 CLI 中，而不是作为独立的长驻 proxy 进程运行。server 按需启动，连接在 CLI 进程的生命周期内保持，跨进程不持久化任何 MCP 连接状态。
+目标是让 erix 使用 MCP（Model Context Protocol）server 提供的工具。MCP **只是宿主侧的工具源**：CLI 读取配置、懒连接、调 `tools/list`，把每个 MCP 工具适配成一条普通的 canonical tool definition。模型可见面从不提及「MCP」——没有 `mcp` 代理工具，系统提示里也没有 MCP 通告。server 懒启动，连接在 CLI 进程存活期内保持，进程之间不持久化任何 MCP 连接状态。
 
 ## 设计原则
 
-1. **单一 proxy 工具**：向 model 注册恰好一个 `mcp` 工具，而不是把每个 MCP 工具合并进 model 的工具集。只有 proxy 需要工具元数据时才发现它们。
-2. **零依赖**：`bin/mcp.js` 使用 Node 内置模块手写 MCP client。stdio 使用按行分隔的 JSON-RPC；streamable HTTP 使用内置的 `fetch`。
-3. **懒启动与 keep-alive**：首次需要某个 server 的操作会启动它并执行 MCP 握手。之后在同一个 CLI 进程中复用该连接。
-4. **标准配置形状**：客户端读取常见 MCP client 使用的 `mcpServers` 格式，同时应用 erix 明确的配置查找规则。
+1. **适配，而非代理**：每个配置的 server 变成一个**场景**（经 `createScene`），每个 MCP 工具变成一条普通的 canonical tool definition，经现有场景 store 装配。模型看到的是名为 `<server>__<tool>` 的普通工具；「MCP」字样不出现在任何模型可见面（系统提示、我们自己写的工具名/描述、scene id/summary、目录段）。MCP server 自己返回的工具名、描述、参数 schema 原样透传——那是 server 的内容，不是我们写的。
+2. **exposure 自动判定**：某场景整份 schema 超过 2,000 token 阈值（`src/skills/loader.js` 的 `estimateToolDefinitionTokens`）时，其全部工具标 `exposure: "deferred"`，于是它进场景目录段，模型用 `scene_tools({scene: "srv_<server>"})` 拉取。schema 小的 server 保持 direct。
+3. **零依赖**：`bin/mcp.js` 用 Node 内置模块手写 MCP 客户端。stdio 用换行分隔的 JSON-RPC；streamable HTTP 用内置 `fetch`。
+4. **懒启动与保活**：第一个需要某 server 的操作才启动它并完成 MCP 握手。`createMcpScenes()` 在启动时列一次工具，此后同一 CLI 进程内的后续调用复用连接。
+5. **标准配置形状**：客户端读取常见 MCP 客户端共用的 `mcpServers` 格式，同时套用 erix 的显式配置查找规则。
 
 ## 配置（`.mcp.json` 或 `~/.erix/mcp.json`）
 
@@ -29,89 +30,85 @@
 }
 ```
 
-`mcpServers` 中的每个条目使用一种受支持的 transport：
+`mcpServers` 里每个条目用以下受支持的传输之一：
 
-- **stdio**：必须提供 `command`，可选 `args` 和 `env`。子进程使用 CLI 当前工作目录启动，环境由将 `env` 覆盖到 `process.env` 上形成。
-- **Streamable HTTP**：必须提供 `url`，可选 `headers`。请求以 JSON-RPC `POST` 发送，响应可以是 `application/json` 或 `text/event-stream`。返回的 `Mcp-Session-Id` 会被缓存，并在后续请求中发送。
+- **stdio**：`command` 必填，`args`、`env` 可选。子进程以 CLI 当前工作目录启动，环境为在 `process.env` 上叠加 `env`。
+- **Streamable HTTP**：`url` 必填，`headers` 可选。请求以 JSON-RPC `POST` 发出，响应可以是 `application/json` 或 `text/event-stream`。返回的 `Mcp-Session-Id` 会被缓存并在后续请求发送。
 
-未提供显式路径时，查找顺序是：
+未显式给路径时，查找顺序为：
 
-1. 当前工作目录中的 `.mcp.json`
+1. 当前工作目录下的 `.mcp.json`
 2. `~/.erix/mcp.json`
 
-第一个存在的文件优先；不会合并两个文件。显式路径相对于当前工作目录解析，并禁用回退查找。使用 MCP 的 CLI 命令都接受相同的 `--config <path>` 选项。没有单独的 `--mcp` flag。
+先存在者胜，文件之间不合并。显式路径相对当前工作目录解析，并禁用回退查找。使用 MCP 的 CLI 命令都接受同一个 `--config <path>` 选项。没有单独的 `--mcp` 标志。
 
-HTTP header 值支持 `!cat <path>`。`~` 会展开为 home 目录，相对路径相对于 MCP 配置文件解析。文件内容在用作 header 值前会先 trim。
+HTTP header 值支持 `!cat <path>`。`~` 展开到家目录，相对路径相对 MCP 配置文件解析。文件内容会被 trim 后用作 header 值。
 
-找不到配置文件时，MCP 被禁用，不注册 `mcp` 工具。无效 JSON 或缺少 `mcpServers` 的配置会使 `loadMcpConfig()` 失败；`erix mcp` 和 `/mcp` 会显示该错误，而 chat 和 REPL 不会注册 proxy。空的 `mcpServers` 对象同样会使 MCP 保持禁用。
+找不到配置文件时 MCP 关闭，且不产出任何场景。JSON 非法或缺 `mcpServers` 会让 `loadMcpConfig()` 失败；`erix mcp` 与 `/mcp` 显示该错误，而 chat 与 REPL 往 stderr 打一条告警并在没有 MCP 工具的情况下继续。空的 `mcpServers` 对象同样使 MCP 关闭。
 
-## 手写 client（`bin/mcp.js`）
+## 手写客户端（`bin/mcp.js`）
 
-`bin/mcp.js` 为每个已配置的 server 创建内部 `McpClient`，不依赖 MCP SDK。
+`bin/mcp.js` 为每个配置的 server 建一个内部 `McpClient`，不依赖任何 MCP SDK。
 
-- **连接**：`connect()` 合并并发连接尝试，复用已经连接的 client，否则启动新的 transport。握手使用协议版本 `2025-06-18`、空的 client capabilities 和 erix client version 发送 `initialize`，随后发送 `notifications/initialized`。
-- **stdio transport**：client 启动已配置的 command，读取按行分隔的 JSON-RPC 响应，并为连接错误捕获最多 4096 个字符的 stderr。stdio 请求在 120 秒后超时。
-- **Streamable HTTP transport**：请求使用 `POST`，并设置 `Accept: application/json, text/event-stream`。JSON-RPC 响应 ID 必须匹配请求。收到 SSE 响应后，会一直读取到匹配的响应 ID。HTTP 请求和 SSE 读取在 300 秒后超时。
-- **重连行为**：连接失败会被标记为 `error`，并保留该失败供状态报告使用。后续 `connect()` 调用可以再次尝试 transport。stdio 握手失败会清理子进程。`close()` 将该 client 标记为 closed；`closeAllMcpServers()` 关闭池中的每个 client 并清空连接池。
-- **工具元数据**：连接后，`listTools()` 发送 `tools/list`，并在第一次成功请求后缓存返回的数组。
-- **工具调用**：`callTool()` 使用原始工具名和 `args` 发送 `tools/call`；省略参数时默认使用 `{}`。
-- **连接池**：client 按 server name、工作目录、解析后的配置路径和规范化的 server 配置进行池化。这会避免两个碰巧使用同一 server name 的配置共享连接。
-- **结果格式化**：文本 content block 用换行连接。`image` 和 `resource` block，以及文本 block 中的 base64 data URL，都会变为 `[data-url omitted]`。结果限制为 4096 个字符；超大结果会带有包含原始字符数的截断提示。
+- **连接**：`connect()` 合并并发连接尝试，复用已连接的客户端，否则启一条新传输。握手用协议版本 `2025-06-18` 发 `initialize`，带空 client capabilities 与 erix 客户端版本，随后发 `notifications/initialized`。
+- **stdio 传输**：客户端 spawn 配置的命令，读换行分隔的 JSON-RPC 响应，并为连接错误最多捕获 4096 字符的 stderr。stdio 请求 120 秒超时。
+- **Streamable HTTP 传输**：请求用 `POST`，带 `Accept: application/json, text/event-stream`。JSON-RPC 响应 id 必须与请求匹配。SSE 响应读到匹配的响应 id 为止。HTTP 请求与 SSE 读取 300 秒超时。
+- **重连行为**：连接失败标 `error` 并保留失败原因供 status 汇报。之后的 `connect()` 可再试该传输。stdio 握手失败会清理子进程。`close()` 标该客户端已关闭；`closeAllMcpServers()` 关闭池内所有客户端并清空池。
+- **工具元数据**：`listTools()` 在连接后发 `tools/list`，并在首次成功后缓存返回数组。
+- **工具调用**：`callTool()` 用原始工具名与 `args` 发 `tools/call`，缺省参数为 `{}`。
+- **连接池**：客户端按 server 名、工作目录、解析后的配置路径、归一化后的 server 配置入池。这防止两个恰好同名 server 的配置共用一条连接。
+- **结果格式化**：text 内容块用换行拼接。`image`、`resource` 块以及 text 块里的 base64 data URL 变成 `[data-url omitted]`。结果限 4096 字符；超限结果附一条带原始字符数的截断说明。
 
-Transport 和 JSON-RPC 失败会作为 MCP connection errors 暴露。当 proxy 列出多个 server 时，某个 server 的错误会记录在该 server 的结果中，不会阻止其余 server 被列出。
+传输与 JSON-RPC 失败以 MCP 连接错误呈现。`createMcpScenes()` 期间，单 server 失败（`tools/list` 失败，或 server 返回零工具）会记进 adapter 的 `errors` 数组并跳过该 server 的场景；其余 server 照常产出，宿主往 stderr 打一条告警。单个坏 server 永不打死会话。
 
-## Proxy 工具
+## 适配器：`createMcpScenes()`
 
-当 `mcpServers` 至少包含一个条目时，model 恰好收到一个名为 `mcp` 的工具。其输入 schema 要求 `action`，并声明以下属性：
+`createMcpScenes({ mcpConfigPath, cwd, home })` 是 async，返回：
 
-- `action`：可以是 `"list"`、`"search"`、`"call"` 或 `"status"` 之一。
-- `server`：可选的 server name。
-- `tool`：可选的工具名或内部 ID。
-- `args`：传给 MCP server 的可选对象。
-- `query`：可选字符串，声明了 `maxLength: 100`。
+```
+{ enabled, error?, scenes: Scene[], errors: [{ server, message }], servers: string[], status(), closeAll }
+```
 
-各 action 的行为如下：
+- 它读取配置（配置读取失败沿用 `{ enabled:false, error }` 语义），并对每个 server 并行跑 `tools/list` 后适配。
+- **scene 命名**：`id = "srv_" + sanitize(serverName)`（只留 `[A-Za-z0-9_-]`，其它字符换 `_`，≤64）。`summary = "外部工具：" + serverName + "（" + N + " 个工具）"`——单行、无 MCP 字样。
+- **工具命名**：`sanitize(serverName) + "__" + sanitize(toolName)`；超 64 字符时截断并附 8 位短 hash 保唯一。场景内重名，或两个 server sanitize 后撞名，会记进 `errors` 并跳过后者。
+- **工具定义**：`{ name, description, inputSchema, exposure?, execute }`。`description` 为空时兜底 `"<server> 的 <tool> 工具"`。`inputSchema` 顶层归一：非对象 ⇒ `{type:"object",properties:{}}`；缺 `type` ⇒ 补 `"object"`；`properties` 非对象 ⇒ `{}`；`required` 过滤成只留 `properties` 里存在的字符串键。**缺类型的 property 原样透传——适配器绝不发明类型。**
+- **exposure**：`estimateToolDefinitionTokens(<场景定义>)` 超过 2,000 时，该场景全部工具标 `exposure: "deferred"`；否则不加 `exposure` 键（= direct）。
+- **execute** 路由到 `callMcpServerTool(server, cfg, cwd, <原始工具名>, input, configPath)`。抛出的传输/JSON-RPC 错误留给引擎转成 `is_error` 结果；适配器不把它吞成成功文本。
+- **`status()`** 汇报每个配置 server 的当前状态（`idle`、`connecting`、`connected`，或以 `错误：` 开头的错误串）而不新起连接；**`closeAll()`** 关闭池内所有客户端。
 
-- **`list`**：连接每个已配置的 server，取得其工具列表，并返回文本摘要，其中包含每个 server 的工具数、名称和 description 的第一行。某个 server 失败时显示错误，但其他 server 继续处理。
-- **`search`**：要求非空的 `query`，连接每个已配置的 server，并将小写后的 query 与 server name、tool name 和 description 匹配。匹配结果包含 server、原始工具名、description 和完整 input schema。这是元数据搜索，不是互联网搜索。
-- **`call`**：要求 `tool`，以及 `server` 或形如 `mcp_<server>_<tool>` 的内部 ID。解析器优先使用最长的已配置 server name，因此包含下划线的 server name 也受支持。调用返回格式化后的文本结果。
-- **`status`**：报告每个已配置 server 的当前状态，例如 `idle`、`connecting`、`connected` 或错误字符串。状态检查不会发起连接。
+## CLI 与 REPL 集成（`bin/cli.js` 与 `bin/repl.js`）
 
-Proxy 不会向 model 注册单个 MCP 工具，不会在本地校验工具参数，也不会为 `list` 或 `search` 提供 server filter。
-
-## CLI 与 REPL 集成（`bin/cli.js` 和 `bin/repl.js`）
-
-- `erix chat` 和 `erix repl` 接受 `--config <path>`。选定的路径同时传给普通 CLI 配置加载器和 MCP 配置查找。没有该选项时，MCP 使用上文所述的当前目录或 home 目录查找顺序。
-- 如果 MCP 已启用，CLI 和 REPL 会将单个 `mcp` schema 追加到已有工具列表，并将名称为 `mcp` 的执行路由到 proxy。
-- `erix mcp [--config <path>]` 加载 MCP 配置，打印每个已配置 server 及其当前连接状态。它不会仅为了显示状态而连接 server。
-- 交互式 REPL 提供 `/mcp`，报告同样的已配置 server 和状态。它也会报告格式错误的 MCP 配置，而不是静默隐藏。
-- 普通 chat completion、CLI 入口的 finalization 和 REPL shutdown 都会调用 `closeAllMcpServers()`。在 REPL 中，`SIGINT` 要么 abort 活跃的 run，要么关闭 interface，之后都会遵循正常的清理路径。CLI 集成没有单独的 `SIGTERM` handler。
+- `erix chat` 与 `erix repl` 接受 `--config <path>`。所选路径同时传给普通 CLI 配置加载器与 MCP 配置查找。不给时，MCP 用上述当前目录或家目录查找顺序。
+- 启动时 CLI 与 REPL `await createMcpScenes(...)`，把 `mcp.scenes` 喂给 `assembleCliScenes({ mcpScenes })`（排在 recall 场景之后、`scene_tools` 之前，顺序 cli → skill → notes → recall → mcp scenes → scene_tools），并把适配后的工具名加进 `builtinNames`，使技能不能覆盖它们。`mcp.error` / `mcp.errors` 作为 stderr 告警打印。
+- `erix mcp [--config <path>]` 加载 MCP 配置，用 `servers` / `status()` 打印每个配置的 server 及其当前连接状态，并对失败的 server 告警。
+- 交互式 REPL 提供 `/mcp`，汇报同样的配置 server 与状态。配置损坏时它也汇报，而非静默隐藏。
+- 正常 chat 收尾、CLI 入口的最终化、REPL 关闭都会关闭所有连接（经 adapter 的 `closeAll()`，即 `closeAllMcpServers()`）。CLI 集成里没有单独的 `SIGTERM` 处理。
 
 ## 测试
 
-MCP 单元测试位于 `test/mcp.test.js`。fixture 位于仓库根目录的 `fixtures/`，而不是 `test/` 下：
+MCP 单元测试在 `test/mcp.test.js`，宿主可见面检查在 `test/mcp-host-scenes-1211.test.js`。fixture 在仓库根的 `fixtures/` 目录，不在 `test/` 下：
 
-- `fixtures/mock-mcp-server.mjs` 是零依赖的 stdio server。它实现 `initialize` 握手、`tools/list` 和 `tools/call`，支持四个工具：`echo`、`uppercase`、`image` 和 `binary`。它还可以模拟握手失败，并写出自己的 PID 供生命周期断言使用。
-- `fixtures/mock-mcp-http-server.mjs` 测试带 JSON 响应和 SSE 响应的 streamable HTTP、session ID、authorization headers，以及故意不匹配的响应 ID。
-- 配置测试覆盖显式路径、`.mcp.json` 查找、文件缺失、有效配置、无效 JSON 和缺少 `mcpServers`。
-- Proxy 测试覆盖禁用和启用状态、已配置 server 发现、懒启动、连接池、握手清理、工具列表缓存、正常和损坏的 server、状态报告、搜索、调用、`mcp_<server>_<tool>` 解析、包含下划线的 server name、省略的数据内容以及结果截断。
-- 端到端测试创建临时 MCP server 和文件，然后验证 search-to-call 路径，无需外部 package 或真实的 `npx` server。
-- HTTP 测试验证 JSON 和 SSE list/call 流程、相对于工作目录配置和显式配置文件的 `!cat` header 展开、session 复用以及响应 ID 校验。
+- `fixtures/mock-mcp-server.mjs` 是零依赖 stdio server，实现 `initialize` 握手、`tools/list`、`tools/call`（四个工具：`echo`、`uppercase`、`image`、`binary`）。它能模拟握手失败、写 PID 供生命周期断言，并能通过 `MOCK_MCP_TOOLS_JSON` 环境变量注入任意 `tools/list` 负载（缺省关闭，故既有行为不变）。
+- `fixtures/mock-mcp-http-server.mjs` 覆盖 streamable HTTP 的 JSON 与 SSE 响应、session id、授权 header、故意错配的响应 id。
+- 配置测试覆盖显式路径、`.mcp.json` 查找、缺文件、有效配置、非法 JSON、缺 `mcpServers`。
+- 适配器测试覆盖 disabled/enabled/error 状态、每 server 一个 scene 的命名、工具名 sanitize 与撞名跳过、`inputSchema` 兜底、description 兜底、`exposure: "deferred"` 阈值、execute 路由、`status()`，以及跳过空工具或失败的 server。
+- 宿主可见面测试（`mcp-host-scenes-1211`）断言模型可见面没有 `mcp` 工具、无「MCP」字样，direct 工具以 `<server>__<tool>` 出现，大 schema server 进目录段，且 `scene_tools({scene:"srv_<server>"})` 能装载。
+- HTTP 测试覆盖 JSON 与 SSE 的 list/call 流程、相对工作目录配置与显式配置文件的 `!cat` header 展开、session 复用、响应 id 校验。
 
 ## 红线
 
-1. 保持 `dependencies` 为空。MCP 代码只能使用 Node 内置模块和本地相对模块。
-2. 不要将完整的 MCP 工具目录合并进 model 工具集；只暴露 `mcp` proxy 工具。
-3. 保持 server 懒启动。已配置但未使用的 server 不得启动。
-4. 绝不提交明文 key 或 token。测试使用临时目录、生成的配置和 mock server。
-5. MCP 集成保持在 `bin/` 中；不要为此功能修改现有的 `src/` loop 或 provider 实现。
-6. CLI 或 REPL 退出时始终清理 MCP transport；不得泄漏子进程或活跃的 HTTP 请求。
+1. `dependencies` 保持为空。MCP 代码只能用 Node 内置与本地相对模块。
+2. 永不向模型暴露「MCP」概念：没有 `mcp` 代理工具，也没有 MCP 通告。宿主把每个 MCP 工具适配成一条普通 canonical tool definition，一 server 一场景，`exposure` 自动判定。
+3. 保持进程级的懒启动：配置了却从没用到的 server 永不被 spawn；`createMcpScenes()` 才触发 `tools/list`。
+4. 永不提交明文 key 或 token。测试用临时目录、生成的配置与 mock server。
+5. MCP 集成留在 `bin/`；本特性不改动现有 `src/` 循环或 provider 实现（复用技能 exposure 助手，原样使用）。
+6. CLI 或 REPL 退出时始终清理 MCP 传输；不得泄漏子进程或活跃 HTTP 请求。
 
 ## 验收
 
 - `node --check bin/mcp.js bin/cli.js bin/repl.js`
-- `npm test` 在没有跳过 MCP 覆盖的情况下通过。
-- `erix mcp [--config <path>]` 报告已配置的 server 列表和当前状态。
-- 存在有效 MCP 配置时，`erix chat` 和 `erix repl` 暴露一个 `mcp` 工具，并且 proxy 可以完成 `list`、`search`、`call` 和 `status` 流程。
-- Stdio 和 streamable HTTP fixtures 覆盖握手、列表、调用、错误、session 复用和清理。
-- 使用已配置的 filesystem server 进行手动集成运行，可以执行现有命令行 `erix chat "用 mcp 工具列出 /tmp 下的文件"`，并验证 search-to-call 路径及返回结果。
+- `npm test` 通过且没有跳过的 MCP 覆盖。
+- `erix mcp [--config <path>]` 汇报配置的 server 列表与当前状态，并对失败 server 告警。
+- 有有效 MCP 配置时，`erix chat` / `erix repl` 装配适配后的工具（direct 以 `<server>__<tool>`，或 deferred 经场景目录段与 `scene_tools`），且模型可见的系统提示与工具面里没有「mcp」/「MCP」字样、没有名为 `mcp` 的工具。
+- stdio 与 streamable HTTP fixture 覆盖握手、列表、调用、错误、session 复用、清理。
