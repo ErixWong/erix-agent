@@ -637,15 +637,18 @@ The defaults used by the loop are:
   and extension count. The judge must additionally return `extend`,
   `extendReason`, and `plan`. An allowed `extend: true` decision increases
   the effective budget; `extend: false` nudges the model to converge.
-- `extensionStep` defaults to `max(8, maxRounds * 0.5)` and `maxRoundsCap` to at least
+- `extensionStep` defaults to `max(8, floor(maxRounds * 0.5))` and `maxRoundsCap` to at least
   the initial `maxRounds` and otherwise `256`.
 - `maxExtensions` is **derived** from the starting budget, not a fixed number (issue #1219):
   `min(max(1, ceil(3 * maxRounds / extensionStep)), <rounds maxRoundsCap can hold>)`, where the
   second term is `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))` when
   `maxRoundsCap > maxRounds` and `1` otherwise. That lifts the effective ceiling
   (`effectiveMaxRounds`) to roughly **4x** the starting budget — still bounded by `maxRoundsCap` —
-  so the `nearLimit` stop (`floor(effectiveMaxRounds * 0.8)`) lands at about **3.2x** the starting
-  budget. An explicit value always wins, including `0`, which disables extensions entirely.
+  so, while `maxRoundsCap` does not bind, the `nearLimit` stop (`floor(effectiveMaxRounds * 0.8)`)
+  lands at about **3.2x** the starting budget. When the cap binds, the ratio is lower: e.g.
+  `maxRounds=100` with the default cap `256` yields 4 extensions, `effectiveMaxRounds=256`, and a
+  `nearLimit` stop at `204` (about 2.04x). An explicit value always wins, including `0`, which
+  disables extensions entirely.
 - A round judge can stop only with `done: true` and `confidence >= 0.7`.
   A `done: false` decision injects a continuation/nudge; near the limit,
   `extend: true` can instead extend the budget and `direction: "off_track"`

@@ -413,6 +413,7 @@ config: { run: { reflection: {
   judgeInterceptTimeoutMs = 30000,
   judgeFailureLimit = 3,
   extensionStep = Math.max(8, Math.floor(config.run.maxRounds * 0.5)),
+  maxRoundsCap = Math.max(config.run.maxRounds, 256),
   // issue #1219: the default is **derived**, not a fixed 2 — sized so the effective
   // ceiling reaches ~4x the starting budget, clamped to what maxRoundsCap can hold.
   maxExtensions = Math.min(
@@ -421,7 +422,6 @@ config: { run: { reflection: {
       ? Math.max(1, Math.ceil((maxRoundsCap - config.run.maxRounds) / extensionStep))
       : 1,
   ), // an explicit value (including 0) always wins
-  maxRoundsCap = Math.max(config.run.maxRounds, 256),
   wrapupNormalize,
   judge: { provider }, // `evaluator` retired (issue #498 S4c)
   onReflection,
@@ -460,9 +460,10 @@ deadlines, judge-driven extensions, and completion. Judge extensions add
 `extensionStep` rounds up to `maxRoundsCap`, at most `maxExtensions` times. The
 default `maxExtensions` is **derived** from the starting budget (issue #1219):
 `min(max(1, ceil(3 * maxRounds / extensionStep)), <rounds maxRoundsCap can hold>)`, which lifts
-the effective ceiling to about 4x the starting budget (still bounded by `maxRoundsCap`, so the
-`nearLimit` stop lands at about 3.2x); an explicit value — including `0`, which disables
-extensions — always wins.
+the effective ceiling to about 4x the starting budget; while `maxRoundsCap` does not bind, the
+`nearLimit` stop lands at about 3.2x (when the cap binds the ratio is lower: `maxRounds=100` with
+the default cap `256` ⇒ 4 extensions, ceiling `256`, stop at `204` ≈ 2.04x); an explicit value —
+including `0`, which disables extensions — always wins.
 The task brief used by judge and wrap-up is selected in this order:
 `config.metadata.task`, `config.folding.context.task`, then the latest user
 text in the entry transcript.

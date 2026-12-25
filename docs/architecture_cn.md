@@ -314,6 +314,7 @@ config: { run: { reflection: {
   judgeInterceptTimeoutMs = 30000,
   judgeFailureLimit = 3,
   extensionStep = Math.max(8, Math.floor(config.run.maxRounds * 0.5)),
+  maxRoundsCap = Math.max(config.run.maxRounds, 256),
   // issue #1219：缺省值是**派生**的，不再固定 2——按起始预算定尺，目标是让有效上限约达
   // 起始预算的 4 倍，并夹到 maxRoundsCap 真能容纳的扩轮次数。
   maxExtensions = Math.min(
@@ -322,7 +323,6 @@ config: { run: { reflection: {
       ? Math.max(1, Math.ceil((maxRoundsCap - config.run.maxRounds) / extensionStep))
       : 1,
   ), // 显式传入（含 0）始终优先
-  maxRoundsCap = Math.max(config.run.maxRounds, 256),
   wrapupNormalize,
   judge: { provider }, // `evaluator` 已退役（issue #498 S4c）
   onReflection,
@@ -335,7 +335,7 @@ config: { run: { reflection: {
 
 每执行 `judgeIntervalRound` 次工具后，下一次工具调用会被透明审计。`done: false` 的审计会阻止原始执行，并向模型返回审计结果。审计错误和超时会降级为直接执行。带有 `direction: "off_track"` 的 judge 结果不会阻止工具；它会向下一次模型上下文添加方向提示。`onJudge` 会接收回合和拦截决策，包括降级决策。
 
-governor 是确定性的且无副作用。它处理重复错误、记忆丢失响应、无工具连续轮次、停滞连续轮次、时间截止、judge 驱动的扩轮和完成。judge 扩轮会把轮次增加 `extensionStep`，上限为 `maxRoundsCap`，最多进行 `maxExtensions` 次。缺省 `maxExtensions` 按起始预算**派生**（issue #1219）：`min(max(1, ceil(3 × maxRounds / extensionStep)), maxRoundsCap 真能容纳的次数)`，使有效上限约达起始预算的 4 倍（仍受 `maxRoundsCap` 约束，于是 `nearLimit` 停点约落在 3.2 倍）；显式传入的值——包括关掉扩轮的 `0`——始终优先。judge 和 wrap-up 使用的任务简述按以下顺序选择：`config.metadata.task`、`config.folding.context.task`，然后是入口 transcript 中最新的 user 文本。
+governor 是确定性的且无副作用。它处理重复错误、记忆丢失响应、无工具连续轮次、停滞连续轮次、时间截止、judge 驱动的扩轮和完成。judge 扩轮会把轮次增加 `extensionStep`，上限为 `maxRoundsCap`，最多进行 `maxExtensions` 次。缺省 `maxExtensions` 按起始预算**派生**（issue #1219）：`min(max(1, ceil(3 × maxRounds / extensionStep)), maxRoundsCap 真能容纳的次数)`，使有效上限约达起始预算的 4 倍；在 `maxRoundsCap` 不咬住时 `nearLimit` 停点约落在 3.2 倍（cap 咬住时比例更低：`maxRounds=100` + 默认 cap `256` ⇒ 4 次扩轮、上限 `256`、停点 `204` ≈ 2.04 倍）；显式传入的值——包括关掉扩轮的 `0`——始终优先。judge 和 wrap-up 使用的任务简述按以下顺序选择：`config.metadata.task`、`config.folding.context.task`，然后是入口 transcript 中最新的 user 文本。
 
 Judge 拦截使用 6,000 token 的会话预算；round judge 请求最多输出 1,024 token，并设置 `reasoning_effort: "none"`。原始 judge 输出保留在 `judge.log` 中。最后一个预算轮保留工具面（issue #1029）；收尾由专门的一发强制收尾请求负责——它是 `tools: []` 加上「禁止调用任何工具」的指令，且不计入轮预算（`rounds` 不变）。
 

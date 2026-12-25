@@ -165,6 +165,20 @@ test("issue #1219：maxRoundsCap 只多 20 轮 ⇒ 派生被夹到 1", async () 
   });
 });
 
+test("issue #1219：maxRoundsCap 等于或小于起始预算（归一后 cap === maxRounds）⇒ 派生为 1", async () => {
+  await withNormalizationOff(async () => {
+    // cap 归一：reflectionMaxRoundsCap = max(maxRounds, 显式 cap) ⇒ 两种情况都落到 cap === maxRounds。
+    // 公式的 cap > maxRounds 分支为假 ⇒ 第二项取 1 ⇒ 派生 = 1（且 governor 的 extensionAllowed 仍因
+    // currentMax < cap 为假而一次也不扩）。
+    const equalCap = await runSingleEndTurn({ maxRounds: 16, reflection: { maxRoundsCap: 16 } });
+    assert.equal(equalCap.maxExtensions, 1);
+    assert.equal(equalCap.extensionCount, 0);
+    const lowerCap = await runSingleEndTurn({ maxRounds: 16, reflection: { maxRoundsCap: 10 } });
+    assert.equal(lowerCap.maxExtensions, 1);
+    assert.equal(lowerCap.extensionCount, 0);
+  });
+});
+
 // —— e. 行为格：缺省额度真的允许超过 2 次扩轮 ——
 
 test("issue #1219：不传 maxExtensions 时扩轮次数能越过旧的 2 次上限（maxRounds 5 ⇒ 8 次 / 20 轮）", async () => {
