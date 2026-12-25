@@ -749,6 +749,77 @@ function normalizeInputSchema(raw) {
 }
 
 /**
+ * 把配置里的一个 server 条目归一成 `getClient` 需要的形状（与 list/call/连接同一口径）。
+ * @param {any} entry
+ */
+function normalizeServerConfig(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  return {
+    command: entry.command,
+    args: Array.isArray(entry.args) ? entry.args : [],
+    env: entry.env && typeof entry.env === "object" ? entry.env : {},
+    url: entry.url,
+    headers: entry.headers && typeof entry.headers === "object" ? entry.headers : {},
+  };
+}
+
+/**
+ * 只读各 server 的连接状态：`getClient` 建对象、**不连接**（不 spawn、不 `tools/list`），
+ * 与旧 `createMcpProxyTool` 的 `status()` 完全同口径；错误状态前缀 `错误：`。
+ * @param {Record<string, any>} servers
+ * @param {string[]} serverNames
+ * @param {string} cwd
+ * @param {string | null} resolvedConfigPath
+ * @returns {Record<string, string>}
+ */
+function readServerStatus(servers, serverNames, cwd, resolvedConfigPath) {
+  const result = {};
+  for (const serverName of serverNames) {
+    const client = getClient(
+      serverName,
+      normalizeServerConfig(servers[serverName]),
+      cwd,
+      resolvedConfigPath,
+    );
+    result[serverName] = client.status === "error" ? `错误：${client.error?.message ?? "未知"}` : client.status;
+  }
+  return result;
+}
+
+/**
+ * issue #1211（评审回退修复）：**不连接**的轻量 MCP 状态入口，供 `erix mcp` / `/mcp` 这类纯状态命令使用。
+ * 只做「读配置 + 列 server + 只读连接状态」，**绝不** `listMcpServerTools`（旧 `createMcpProxyTool` 的
+ * `status()` 只 `getClient` 建对象、不连接——`erix mcp` 不得拉起 server）。要真正适配工具（会连接）用
+ * `createMcpScenes`。
+ *
+ * 返回形状：`{ enabled, error?, servers: string[], status(): Record<string,string> }`：
+ *   · `enabled`：配置存在且有 server；
+ *   · `error`：仅配置读取/解析失败时给（沿用 `{enabled:false,error}` 语义）；
+ *   · `servers`：配置里的全部 server 名；
+ *   · `status()`：各 server 连接状态（未连接 ⇒ `idle`，错误前缀 `错误：`）。
+ * @param {{ mcpConfigPath?: string, cwd?: string, home?: string }} [options]
+ */
+export function createMcpStatus({ mcpConfigPath, cwd = process.cwd(), home = homedir() } = {}) {
+  const resolvedConfigPath = resolveMcpConfigPath(mcpConfigPath, cwd, home);
+  let config;
+  try {
+    config = loadMcpConfig(resolvedConfigPath, cwd, home);
+  } catch (error) {
+    return { enabled: false, error, servers: [], status: () => ({}) };
+  }
+  if (!config) {
+    return { enabled: false, servers: [], status: () => ({}) };
+  }
+  const servers = config.mcpServers;
+  const serverNames = Object.keys(servers);
+  return {
+    enabled: serverNames.length > 0,
+    servers: serverNames,
+    status: () => readServerStatus(servers, serverNames, cwd, resolvedConfigPath),
+  };
+}
+
+/**
  * issue #1211：把每个配置的 MCP server 适配成**一个场景**（一组普通 canonical tool definition）。
  * 宿主拿 `scenes` 交给 `assembleCliScenes`，模型可见面**零 MCP 概念**（无代理工具、无提示词通告）。
  *
@@ -779,29 +850,11 @@ export async function createMcpScenes({ mcpConfigPath, cwd = process.cwd(), home
   const serverNames = Object.keys(servers);
 
   function serverConfig(serverName) {
-    const entry = servers[serverName];
-    if (!entry || typeof entry !== "object") return null;
-    return {
-      command: entry.command,
-      args: Array.isArray(entry.args) ? entry.args : [],
-      env: entry.env && typeof entry.env === "object" ? entry.env : {},
-      url: entry.url,
-      headers: entry.headers && typeof entry.headers === "object" ? entry.headers : {},
-    };
+    return normalizeServerConfig(servers[serverName]);
   }
 
   function status() {
-    const result = {};
-    for (const serverName of serverNames) {
-      const client = getClient(
-        serverName,
-        serverConfig(serverName),
-        cwd,
-        resolvedConfigPath,
-      );
-      result[serverName] = client.status === "error" ? `错误：${client.error?.message ?? "未知"}` : client.status;
-    }
-    return result;
+    return readServerStatus(servers, serverNames, cwd, resolvedConfigPath);
   }
 
   if (serverNames.length === 0) {

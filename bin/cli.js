@@ -53,6 +53,7 @@ import { resolveProviderPhaseTimeouts } from "./provider-timeouts.js";
 import {
   closeAllMcpServers,
   createMcpScenes,
+  createMcpStatus,
   loadMcpConfig,
 } from "./mcp.js";
 import { defaultSessionId, runRepl } from "./repl.js";
@@ -847,7 +848,10 @@ async function runMcp({ configPath }) {
   }
 
   console.log("MCP server 配置：");
-  const mcp = await createMcpScenes({ mcpConfigPath: configPath, cwd: process.cwd() });
+  // issue #1211（评审回退修复）：`erix mcp` 是**纯状态命令**——走不连接的 `createMcpStatus`
+  //（只读连接状态、绝不 `tools/list`/spawn），与旧 proxy 的 `status()` 同口径。旧行为不建
+  // 连接，故这里也不 `closeAll`（不会拉起 server ⇒ 无事可关）。
+  const mcp = createMcpStatus({ mcpConfigPath: configPath, cwd: process.cwd() });
   if (mcp.error) {
     console.error(`错误：MCP 配置损坏：${mcp.error?.message ?? String(mcp.error)}`);
     process.exitCode = 1;
@@ -857,15 +861,11 @@ async function runMcp({ configPath }) {
     console.log("  MCP 配置中没有可用的 server");
     return;
   }
-  for (const failure of mcp.errors) {
-    console.error(`  警告：server "${failure.server}" 不可用：${failure.message}`);
-  }
   const status = mcp.status();
   for (const server of mcp.servers) {
     const state = status[server] ?? "idle";
     console.log(`  - ${server}：${state}`);
   }
-  await mcp.closeAll();
 }
 
 /**

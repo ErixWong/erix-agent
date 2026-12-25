@@ -6,6 +6,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, writeFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import http from "node:http";
@@ -14,6 +16,7 @@ import { makeTmp } from "./helpers/tmp.js";
 import {
   closeAllMcpServers,
   createMcpScenes,
+  createMcpStatus,
   getMcpPoolStatus,
   listMcpServerTools,
   loadMcpConfig,
@@ -548,5 +551,81 @@ test("HTTP MCP server: SSE response lists and calls tools", async () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+// ───────── erix mcp：纯状态命令不连接（评审回退修复，issue #1211）─────────
+// mock server 在启动时（无论 `--fail-handshake` 与否）就把 PID 写进 `MOCK_MCP_PID_FILE`。
+// 所以“PID 文件不存在”可确定性断言“server 根本没被 spawn”，“存在”则断言被启动了。
+
+test("createMcpStatus 只读状态：不连接、不 spawn，状态是 idle", async () => {
+  await withTempDir(async (dir) => {
+    const pidPath = join(dir, "status.pid");
+    await writeMcpConfig(dir, {
+      mock: { command: "node", args: [mockServerPath], env: { MOCK_MCP_PID_FILE: pidPath } },
+    });
+    await withMcpCleanup(async () => {
+      const status = createMcpStatus({ cwd: dir, home: dir });
+      assert.equal(status.enabled, true);
+      assert.deepEqual(status.servers, ["mock"]);
+      assert.equal(status.error, undefined);
+      // status() 只 getClient 建对象、不连接 ⇒ idle，且绝不 spawn（PID 文件不出现）。
+      assert.equal(status.status().mock, "idle");
+      assert.equal(existsSync(pidPath), false, "createMcpStatus 不得 spawn server");
+      assert.equal(getMcpPoolStatus().mock, "idle", "只建了 idle 对象，未连上");
+    });
+  });
+});
+
+test("createMcpStatus：handshake 会失败的 server 也是 idle、不被启动（不被列成 errors）", async () => {
+  await withTempDir(async (dir) => {
+    const pidPath = join(dir, "bad.pid");
+    await writeMcpConfig(dir, {
+      bad: { command: "node", args: [mockServerPath, "--fail-handshake"], env: { MOCK_MCP_PID_FILE: pidPath } },
+    });
+    await withMcpCleanup(async () => {
+      const status = createMcpStatus({ cwd: dir, home: dir });
+      assert.deepEqual(status.servers, ["bad"]);
+      assert.equal(status.status().bad, "idle", "不连接 ⇒ 拿不到 handshake 错误，状态是 idle");
+      assert.equal(existsSync(pidPath), false, "会失败的 server 也不得被启动");
+      assert.equal(Object.hasOwn(status, "errors"), false, "createMcpStatus 没有 errors（不 list ⇒ 无从判定坏 server）");
+    });
+  });
+});
+
+test("对照：createMcpScenes 才会 list（会连接、会 spawn）", async () => {
+  await withTempDir(async (dir) => {
+    const pidPath = join(dir, "scenes.pid");
+    await writeMcpConfig(dir, {
+      mock: { command: "node", args: [mockServerPath], env: { MOCK_MCP_PID_FILE: pidPath } },
+    });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      // list 过 ⇒ 已连接，且 server 被 spawn（PID 文件出现）——与 createMcpStatus 形成对照。
+      assert.equal(mcp.status().mock, "connected");
+      assert.equal(existsSync(pidPath), true, "createMcpScenes 必须启动 server");
+    });
+  });
+});
+
+test("erix mcp 子命令：列出 server、状态 idle、不启动 server", async () => {
+  await withTempDir(async (dir) => {
+    const pidPath = join(dir, "cmd.pid");
+    const configPath = join(dir, ".mcp.json");
+    await writeMcpConfig(dir, {
+      mock: { command: "node", args: [mockServerPath], env: { MOCK_MCP_PID_FILE: pidPath } },
+    });
+    const { stdout, stderr } = await new Promise((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [join(process.cwd(), "bin", "cli.js"), "mcp", "--config", configPath],
+        { cwd: dir },
+        (error, out, err) => (error ? reject(Object.assign(error, { stdout: out, stderr: err })) : resolve({ stdout: out, stderr: err })),
+      );
+    });
+    assert.match(stdout, /MCP server 配置：/u);
+    assert.match(stdout, /  - mock：idle/u, "状态命令应把 mock 列为 idle");
+    assert.equal(/错误|不可用|connected/.test(stdout + stderr), false, `不得报错误/警告/connected，实际 stdout=${stdout} stderr=${stderr}`);
+    assert.equal(existsSync(pidPath), false, "erix mcp 不得 spawn server");
   });
 });
