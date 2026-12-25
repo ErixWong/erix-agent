@@ -629,12 +629,13 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
 ## 状态与版本历史
 
 权威的版本口径是 [`package.json`](package.json) 的 `version` 字段，
-当前发布版本：**v0.39.1**（2026-12-24；**0.27.0 从未发布**，
+当前发布版本：**v0.39.2**（2026-12-25；**0.27.0 从未发布**，
 已发布线是 0.26.0 → 0.30.0）。
 完整且权威的历史见 [CHANGELOG.md](CHANGELOG.md)；下面条目只列出
 改变了宿主消费方式的发布。0.6.0 破坏窗口的迁移步骤见
 [docs/host-upgrade-guide-0.6.0.md](docs/host-upgrade-guide-0.6.0.md)。
 
+- **v0.39.2 (2026-12-25)**：「工具提示词复审、MCP 退出模型可见面」那一版——系统提示的 recall_read 指引按真工具面条件化（不在面上时零个 recall_read 字样），工具清单补「本工具面另注册」行；recall_read / recall_ask / notes / edit / writeFile / exec / tree / mcp 描述与实现对齐，recall_read 的 evidenceRef schema 补齐必填字段，readFile 描述从 2,188 压到 760 字符（#1210）；删除 `mcp` 代理工具与 MCP 系统提示通告——每个配置的 MCP server 变成一个由普通 canonical 工具组成的场景（`srv_<server>`、`<server>__<tool>`，schema 超 2,000 token 自动 deferred），`erix mcp` 不再连接（#1211）。迁移步骤见 [docs/host-upgrade-guide-0.39.2.md](docs/host-upgrade-guide-0.39.2.md) / [中文](docs/host-upgrade-guide-0.39.2_cn.md)。
 - **v0.39.0 (2026-12-21)**：「折叠预算跟着窗口走、历史层恢复四层梯度」那一版——历史层块恢复设计稿的四层梯度（详细 `title：description` 行、title-only 行、分组行），删掉从未发布的 `legacy` 键与首行派生标题（#1174）；折叠预算按窗口派生（历史层 `min(窗口 × 4%, 32000)`、白板 `clamp(floor(窗口 × 0.5%), 300, 4000)`——128k 655 / 256k 1310 / 512k 2621 / 1M 4000、摘要默认 `max(1400, 白板 + 700)`），摘要器只输出 `标题：`/`描述：`/`白板：`（#1195 #1198 #1200 #1202）；`max_tokens` 截断带 `tool_use` 时整轮丢弃并 nudge 分批重发，新增 `max_tokens_tool_use_dropped` 事件（#1192）；thinking + tools 下给缺 `reasoning_content` 的历史 assistant 补 `" "` 占位（#1189）；CLI `chat`/`repl`/`--delegate` 默认挂 `recall_read`/`recall_ask`（#1194）；流式观察者配了重试也实时派发，收到 `recovering` 须清空未定型草稿（#1169）。迁移步骤见 [docs/host-upgrade-guide-0.39.0.md](docs/host-upgrade-guide-0.39.0.md) / [中文](docs/host-upgrade-guide-0.39.0_cn.md)。
 - **v0.29.0 (2026-10-31)**：「库给子 run 记账，却从不启动任何东西」那一版——`erix-agent/tools` 上的 `createDelegateTool`（一个工具、六个动作，显式开启且默认关闭），新增一个配置叶子 `config.run.parentRunId`（镜像进 judge 记录 / `run_outcome` / 事件 / 诊断），五个宿主端口（漏接每一个的代价都点名），外加六处「让记录与结果说真话」的修正（名册 18 → 21 字段、`result.text` 上限 4000、`tail` 的两种失败理由分开、跨进程原子的槽位池、`unverified` 桶、完成标记键加分隔符）。`runToolLoop` 的输入面纯加法：没有选项被退役、改名或搬家。迁移步骤见 [docs/host-upgrade-guide-0.29.0.md](docs/host-upgrade-guide-0.29.0.md) / [中文](docs/host-upgrade-guide-0.29.0_cn.md)。
 - **v0.28.0 (2026-10-29)**：「选项终于有了两面与一个住址」那一版——所有退役的扁平配置写法现在只有一个家（`config.<group>.<leaf>`；规位模式共 41 个叶子，且不再登记任何扁平别名），宿主行为配在 `capabilities.*` 下，`policy` 只装数据，`createAssemblyPort` 对过去静默丢掉的顶层成员改为当场拒，声明出来的 `.d.ts` 表面与被接受的选项集一致。**0.27.0 从未发布**（registry 是 0.26.0 → 0.28.0），没有任何宿主装上过它。迁移步骤见 [docs/host-upgrade-guide-0.28.0.md](docs/host-upgrade-guide-0.28.0.md) / [中文](docs/host-upgrade-guide-0.28.0_cn.md)。
