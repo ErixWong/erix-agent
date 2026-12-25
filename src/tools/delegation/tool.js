@@ -157,7 +157,7 @@ function requireChildRunId(input) {
  *
  * @param {Object} options
  * @param {(request: {task: string, cwd?: string, parentRunId?: string, runId: string,
- *                    model?: string, deadlineMs?: number, signal: AbortSignal})
+ *                    model?: string, deadlineMs?: number, background?: boolean, signal: AbortSignal})
  *        => Promise<{text: string, termination?: *, verification?: *}>} options.runChild
  *   宿主注入的「子 run 怎么跑」：库不 fork / 不 spawn。返回 `{ text, termination, verification }`，
  *   `termination` 的词汇以上面导出的映射表为准；宿主实现不许自行发明终止词。
@@ -428,6 +428,9 @@ export function createDelegateTool(options) {
       runId,
       ...(model === undefined ? {} : { model }),
       ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      // issue #1221：只在后台时给（「不给的字段不写」纪律——键省略即前台）。
+      // 后台子 run 在父 abort 时是否跟着取消由宿主决定，库不替宿主选。
+      ...(background ? { background: true } : {}),
       signal: controller.signal,
     });
 
