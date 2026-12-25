@@ -2774,7 +2774,7 @@ of the key are the startup validator (`partialPersistenceConfig` at `src/loop/or
 | `todo_done` | the CLI assembly layer | no | not replayed → interrupted | writes the per-cwd todo file |
 | `todo_clear` | the CLI assembly layer | no | not replayed → interrupted | writes the per-cwd todo file |
 | skill-pack tools (names chosen by each pack) | `erix-agent/tools` | no — the loader adds no such field | not replayed → interrupted | whatever the pack's own executor does |
-| the CLI's single MCP proxy tool | the CLI assembly layer | no | not replayed → interrupted | whatever the proxied server tool does |
+| tools adapted from MCP servers (names `<server>__<tool>`) | the CLI assembly layer | no | not replayed → interrupted | whatever the underlying server tool does |
 
 **Default orientation: absent means `unsafe`, and the entire factory fleet is absent.**
 Turning `"per-tool-declaration"` on without labelling anything therefore marks **every**
@@ -2800,8 +2800,8 @@ tool entry through unchanged; its validator requires only `name` and `inputSchem
 (`validateTools` (`src/skills/loader.js`)), so a pack that declares the field gets it
 honoured. An MCP bridge is the other place — the library has no MCP layer (ADR-005), so a
 host bridging servers builds its own tool entries and decides per server and per tool;
-one proxy tool standing in for many executors (the CLI's own MCP proxy tool is exactly
-that shape) cannot carry a single blanket verdict, and `unsafe` is the honest answer there.
+the CLI adapts every MCP tool into its own definition + executor, and because each of those
+reaches a remote server it cannot carry a blanket safe verdict — `unsafe` is the honest answer there.
 
 **Switch-over checklist.**
 
@@ -6336,7 +6336,7 @@ skeleton; when the paired `tool_use` is a `readFile` call — the one tool whose
 carries one runnable retrieval command on its own line
 (`取回: sed -n '<from>,<to>p' '<path>'`) plus the same string as
 `retrievalCommand` on the TTL degradation record. Any other tool with a `path`
-argument (an MCP search tool's `limit` counts hits, not lines) gets that
+argument (a search-style tool's `limit` counts hits, not lines) gets that
 sentence-free fallback instead of a command that would point elsewhere. The transcript
 retains the full tool-result text. Note, todo, error, and explicitly protected
 results are not folded.
@@ -8213,10 +8213,10 @@ one round, and the inflight-side byte growth this retired is tracked as issue #7
 host-owned store, so a host decides the scene set instead of the library's call sites.
 
 **A colliding scene id is a host configuration error, and it fails loud (issue #1105).** A skill whose
-scene id equals `cli` / `notes` / `mcp` / `scene_tools` — or another skill's id — used to be **skipped**
-with a warning. That is not a runtime condition to absorb: the REPL's `/skills` then listed tools that
-were never registered, and the process kept running with a silently incomplete surface. Assembly now
-throws and names the offender (`技能场景 id 与内置场景冲突：mcp（改掉那个技能目录名或 skill.id…）`). This is
+scene id equals `cli` / `notes` / `scene_tools` / an MCP server scene id (`srv_…`) — or another skill's id
+— used to be **skipped** with a warning. That is not a runtime condition to absorb: the REPL's
+`/skills` then listed tools that were never registered, and the process kept running with a silently
+incomplete surface. Assembly now throws and names the offender (`技能场景 id 与内置场景冲突：srv_x（改掉那个技能目录名或 skill.id…）`). This is
 deliberately **different** from a **tool-name** collision (a skill tool called `readFile`), which still
 skips the whole skill with a warning (#65): that one is about which implementation wins on one surface,
 this one is about two entries with the same id in a registry.
@@ -8224,8 +8224,8 @@ this one is about two entries with the same id in a registry.
 **The allocation layer, `createSceneStore()`** (`src/tools/scene-store.js`, re-exported by
 `erix-agent/tools`). It **only allocates**: it holds no load state (`load` / `loaded` appear nowhere in
 it — loading is a host concern held by `createToolLoadState`), does not persist (there is no file format,
-no config-file notion), and does not know tool origins (file / skills / notes / mcp / a host's own scene
-are identical to it — no per-origin special-casing). Methods:
+no config-file notion), and does not know tool origins (file / skills / notes / MCP server scenes
+(`srv_…`) / a host's own scene are identical to it — no per-origin special-casing). Methods:
 
 - `register(scene)` — `scene` must **conform to the structure** `{ id, summary, definitions, executeTool }`
   (`id` a non-empty string, `summary` a non-empty string, `definitions` an array, `executeTool` a function);
@@ -8285,7 +8285,7 @@ stays optional: a host can use the store without ever importing `erix-agent/tool
 carrying load state across runs, per-scene permissions.
 
 **The CLI now goes through the store with unchanged behaviour.** `bin/tools.js`'s
-`assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpProxy })` wraps each origin into a
-`createScene` (ids `cli` / `skills` / `notes` / `mcp`), registers them, and sets `selected` to all of them.
-`test/fixtures/cli-golden.json` is byte-for-byte unchanged, and the store applies no per-origin
-special-casing — `file`, `skills`, `notes`, `mcp` are all just registered scenes resolved by id.
+`assembleCliScenes({ cliTools, skillTools, notesAssembler, mcpScenes })` wraps each origin into a
+`createScene` (ids `cli` / `skills` / `notes` / `srv_<server>`), registers them, and sets `selected` to all
+of them. `test/fixtures/cli-golden.json` is byte-for-byte unchanged, and the store applies no per-origin
+special-casing — `file`, `skills`, `notes`, the MCP server scenes are all just registered scenes resolved by id.

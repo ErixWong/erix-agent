@@ -542,7 +542,7 @@ erix mcp [--config <path>]
 
 内置的 `notes` 工具提供 `note_take`、`note_read`、`note_list` 和 `note_forget`。它是一个面向 run、pull-only 的便利索引，用于事实、一次性值、决策和 artifact 引用；它不是逐轮日志，也不是 provenance 证据源（guard 的证据是 transcript 的归档输出）。headless 宿主可以从包根或 `erix-agent/tools` 通过 `createBuiltinNotesTools` 全套装配工厂注册；工厂返回 6 键 canonical API（`definitions`、双视图执行器 `executors` / 结构化 `executeTool`、`resolveTools`、run 生命周期钩子 `lifecycle.onRunComplete`（只 completeRun——过期清理归宿主按会话时钟调度 `store.purge`，CLI 在 run 收尾后接着执行）、ADR-015 折叠点 `semanticStateProvider`）——全部绑定同一 run scope 与同一 `NotesStore` 实例。需要 `ToolProvider` 形态的宿主自己写一个 `{ listTools(sel) }` 对象包住 `notes.definitions`（本包不提供工具 provider 工厂）。CLI 已于 v0.11.0 退役 bundled `skills/notes/skill.mjs` 兼容 shim（issue #61）：启用 notes 时统一经工厂装配（可用 `--no-notes` / `ERIX_NO_NOTES=1` 关闭），`erix skills` 不再列出 bundled notes skill；用户和项目 skill 仍可从 `~/.erix/skills/`、项目的 `.erix/skills/` 或 `--skills-dir <path>` 提供。`erix skills` 会列出发现的 skill。
 
-MCP 使用标准 `.mcp.json` 配置，并支持 stdio 和 HTTP server。`mcp` proxy 提供 `list`、`search`、`call` 和 `status` action。`erix mcp` 会列出已配置的 server 及其连接状态。
+MCP 使用标准 `.mcp.json` 配置，并支持 stdio 和 HTTP server。MCP 只是宿主侧的工具源：每个 server 变成一个场景，每个 MCP 工具被适配成名为 `<server>__<tool>` 的普通工具（schema 大的 server 标 deferred，经 `scene_tools` 装载）。模型永远看不到 `mcp` 工具；本仓库写出的模型可见文案里不出现「MCP」字样（MCP server 自己返回的工具名/描述/schema 原样透传）。`erix mcp` 会列出已配置的 server 及其连接状态。
 
 ### 配置与本地状态
 

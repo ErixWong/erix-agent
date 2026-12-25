@@ -8,7 +8,13 @@ if (process.env.MOCK_MCP_PID_FILE) {
   writeFileSync(process.env.MOCK_MCP_PID_FILE, String(process.pid));
 }
 
-const tools = [
+// issue #1211：允许测试通过 `MOCK_MCP_TOOLS_JSON` 注入自定义 tools/list 内容（缺省关闭，
+// 既有用例行为不变）。用于覆盖工具名 sanitize / inputSchema 兜底 / exposure 阈值 / 空工具等形态。
+const customTools = process.env.MOCK_MCP_TOOLS_JSON
+  ? JSON.parse(process.env.MOCK_MCP_TOOLS_JSON)
+  : null;
+
+const tools = customTools ?? [
   {
     name: "echo",
     description: "Echo the input message back.",

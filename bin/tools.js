@@ -1429,19 +1429,25 @@ export function createCliTools({
  *   `lastToolMetadata` 记账与“未知工具”抛口径（两层都在 `createCliExecuteTool` 里）。
  * - `skillTools` / `notesAssembler`：本身就是 `createScene` 产出（id 分别为 "skills" / "notes"），直接 register。
  * - `recallScenes`（issue #1194）：数组，来自 `createBuiltinRecallTools` / `createRecallAskTool`
- *   的 `createScene` 产出（id 分别为 "recall" / "recall_ask"）；排在 notes 之后、mcp 之前，
- *   保住既有 cli → skill → notes → recall → mcp 的顺序。
- * - `mcpProxy`：`enabled` 时包成 id="mcp" 的一个工具场景。
+ *   的 `createScene` 产出（id 分别为 "recall" / "recall_ask"）；排在 notes 之后、MCP server 场景之前，
+ *   保住既有 cli → skill → notes → recall → mcp scenes → scene_tools 的顺序。
+ * - `mcpScenes`（issue #1211）：数组，来自 `createMcpScenes`（一 server 一个场景，id = `srv_<server>`）；
+ *   与其它源一样走同一 `register` 通道，排在 recall 之后、`scene_tools` 之前。模型可见面不出现 MCP 概念。
  *
- * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, skillScenes?: any[], notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, recallScenes?: any[], mcpProxy?: { enabled?: boolean, schema?: any, execute?: Function } | null, enableSceneTools?: boolean }} parts
+ * @param {{ cliTools: { definitions: any[], executeTool: Function }, skillTools?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, skillScenes?: any[], notesAssembler?: { id?: string, summary?: string, definitions?: any[], executeTool?: Function } | null, recallScenes?: any[], mcpScenes?: any[], enableSceneTools?: boolean }} parts
  * @returns {{ store: any, surface: any, selected: string[], loadState: any }}
  */
-export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAssembler, recallScenes, mcpProxy, enableSceneTools = false } = {}) {
+export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAssembler, recallScenes, mcpScenes, enableSceneTools = false } = {}) {
   // issue #1194 评审 N4：`recallScenes` 要么省略/null/数组；其它形状直接 fail-loud（不静默吞）。
   if (recallScenes !== undefined && recallScenes !== null && !Array.isArray(recallScenes)) {
     throw new TypeError("assembleCliScenes: recallScenes 必须是场景数组（或省略）");
   }
   const recallSceneList = Array.isArray(recallScenes) ? recallScenes : [];
+  // issue #1211：`mcpScenes`（一 server 一个场景的数组）同口径——要么省略/null/数组，其它 fail-loud。
+  if (mcpScenes !== undefined && mcpScenes !== null && !Array.isArray(mcpScenes)) {
+    throw new TypeError("assembleCliScenes: mcpScenes 必须是场景数组（或省略）");
+  }
+  const mcpSceneList = Array.isArray(mcpScenes) ? mcpScenes : [];
   const store = createSceneStore();
   /** @type {string[]} */
   const selected = [];
@@ -1465,9 +1471,9 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
   // 对不上，且带着残缺的技能面继续跑），直接抛 `TypeError` 点名那个 id。
   // 与 `createFileTools`（已删选项）、`createScene`（坏形状）、`register`（同 id）同一口径：构造期 fail-loud。
   //
-  // 内建固定 id 要**先查**：`mcp` / `scene_tools` / `notes` 在本函数里是**技能之后**才注册的，
-  // 光靠 `store.register` 抛错会报到那个内建 id 上（`场景 id 重复：mcp`），让人去找 mcp 的配置
-  // 而不是自己那个叫 `mcp` 的技能目录。所以这里先撞一次，消息点名技能。
+  // 内建固定 id 要**先查**：`scene_tools` / `notes` 在本函数里是**技能之后**才注册的，
+  // 光靠 `store.register` 抛错会报到那个内建 id 上（`场景 id 重复：notes`），让人去找 notes 的配置
+  // 而不是自己那个叫 `notes` 的技能目录。所以这里先撞一次，消息点名技能。
   /** @type {Set<string>} */
   const reservedSceneIds = new Set(["cli"]);
   // issue #1194 评审 N4（二轮）：按 `recallScenes` 里**实际的 scene.id** 登记保留位——
@@ -1476,7 +1482,10 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
     if (typeof scene?.id === "string" && scene.id.length > 0) reservedSceneIds.add(scene.id);
   }
   if (notesAssembler !== undefined && notesAssembler !== null) reservedSceneIds.add(notesAssembler.id);
-  if (mcpProxy && mcpProxy.enabled) reservedSceneIds.add("mcp");
+  // issue #1211：MCP server 场景按**实际的 scene.id**（`srv_<server>`）登记保留位，不让技能抢它们。
+  for (const scene of mcpSceneList) {
+    if (typeof scene?.id === "string" && scene.id.length > 0) reservedSceneIds.add(scene.id);
+  }
   if (enableSceneTools) reservedSceneIds.add("scene_tools");
   /** @param {any} scene */
   const registerSkillScene = (scene) => {
@@ -1497,19 +1506,17 @@ export function assembleCliScenes({ cliTools, skillTools, skillScenes, notesAsse
     store.register(notesAssembler);
     selected.push(notesAssembler.id);
   }
-  // issue #1194：回忆场景（recall_read / recall_ask）排在 notes 之后、mcp 之前。
+  // issue #1194：回忆场景（recall_read / recall_ask）排在 notes 之后、MCP server 场景之前。
   // 已是 `createScene` 产出（带 id/summary），直接 register + selected。
   for (const scene of recallSceneList) {
     store.register(scene);
     selected.push(scene.id);
   }
-  if (mcpProxy && mcpProxy.enabled) {
-    store.register(createScene({
-      id: "mcp",
-      summary: "MCP 代理工具",
-      tools: [{ ...mcpProxy.schema, execute: (input) => mcpProxy.execute(input) }],
-    }));
-    selected.push("mcp");
+  // issue #1211：MCP server 适配出的场景（一 server 一个，id = `srv_<server>`）排在 recall 之后、
+  // `scene_tools` 之前；已是 `createScene` 产出，直接 register + selected（与其它源零特判）。
+  for (const scene of mcpSceneList) {
+    store.register(scene);
+    selected.push(scene.id);
   }
 
   // issue #1097（M2）：装载状态先建。宿主显式开 `enableSceneTools` 时，把 `scene_tools` 作为一个

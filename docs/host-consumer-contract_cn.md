@@ -2210,7 +2210,7 @@ provider、工具与 transcript 适配器，因此没有宿主需要一次性迁
 | `todo_done` | CLI 装配层 | 没标 | 不重放 → interrupted | 写按工作目录隔离的 todo 文件 |
 | `todo_clear` | CLI 装配层 | 没标 | 不重放 → interrupted | 写按工作目录隔离的 todo 文件 |
 | 技能包工具（工具名由各包自定） | `erix-agent/tools` | 没标——加载器不添加该字段 | 不重放 → interrupted | 取决于包自带的 executor |
-| CLI 那个唯一的 MCP 代理工具 | CLI 装配层 | 没标 | 不重放 → interrupted | 取决于被代理的 server 工具 |
+| 从 MCP server 适配出的工具（名 `<server>__<tool>`） | CLI 装配层 | 没标 | 不重放 → interrupted | 取决于底层 server 工具 |
 
 **默认取向：没标就是 `unsafe`，而整支出厂工具队都是没标的。**所以不打标注就打开
 `"per-tool-declaration"`，等于把**每一次**续跑的**每一个**挂起调用都当成 unsafe——
@@ -2228,8 +2228,8 @@ filesWritten 计数器，`src/loop/orchestrator.js`）。挂起条目里没记�
 作者自己标的地方：`buildSkillTools`（`src/skills/loader.js`）将每个包的 tool 条目原样透传；
 它的校验只要求 `name` 与 `inputSchema`（`validateTools`（`src/skills/loader.js`）），所以包自己标了就会被尊重。MCP 桥接是另一个地方——
 库内没有 MCP 层（ADR-005），自己接 server 的宿主拿到的是它自己构造的工具条目，就该逐
-server、逐工具决定；一个代理工具顶替无数个 executor（CLI 那个 MCP 代理工具正是这个形状）
-带不动一句全量判定，那里诚实的答案是 `unsafe`。
+server、逐工具决定；CLI 把每个 MCP 工具适配成它自己的 definition + executor，而这些 executor 各自够到远端 server，
+带不动一句全量 safe 判定——那里诚实的答案是 `unsafe`。
 
 **切换清单。**
 
@@ -4953,7 +4953,7 @@ memory-loss 提醒是低风险档：那里没有命令调用任何工具，只�
 navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` 是 `readFile` 调用时
 （唯一一种入参契约能被引擎逐字翻译的工具），它还会独占一行给一条能跑的取回命令
 （`取回: sed -n '<from>,<to>p' '<path>'`），并把同一条字符串以 `retrievalCommand`
-带在 TTL 降级记录上。其余带 `path` 入参的工具（比如 MCP 搜索工具的 `limit` 数是命中条数
+带在 TTL 降级记录上。其余带 `path` 入参的工具（比如搜索类工具的 `limit` 数是命中条数
 而不是行数）拿到的只是那句没有命令的退路，而不是一条指向别处的命令。run snapshot 保留完整工具结果文本。note、todo、错误和显式保护的
 结果不会折叠。
 **条件式 recall 提示（issue #1205）：**当 `recall_read` 在工具面上时，占位符首行还会带一句召回指引——
@@ -6360,15 +6360,15 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 而不是库的调用点决定。
 
 **场景 id 撞车是宿主的配置错，必须 fail-loud（issue #1105）。** 技能的 scene id 等于 `cli` / `notes` /
-`mcp` / `scene_tools`——或另一个技能的 id——原来会被**跳过**并告警。那不是该被吸收的运行时状况：REPL 的
+`scene_tools` / MCP server 场景 id（`srv_…`）——或另一个技能的 id——原来会被**跳过**并告警。那不是该被吸收的运行时状况：REPL 的
 `/skills` 随后会列出根本没注册的工具，进程带着一份残缺的工具面继续跑。现在装配直接抛错并点名
-（`技能场景 id 与内置场景冲突：mcp（改掉那个技能目录名或 skill.id…）`）。它与**工具名**冲突（技能里有个工具叫
+（`技能场景 id 与内置场景冲突：srv_x（改掉那个技能目录名或 skill.id…）`）。它与**工具名**冲突（技能里有个工具叫
 `readFile`）**性质不同**：后者仍整份技能跳过 + 告警（#65）——那是「同一张面上谁实现赢」，这里是「登记册里
 同名两条」。
 
 **分配层 `createSceneStore()`**（`src/tools/scene-store.js`，由 `erix-agent/tools` 转出）。它**只管分配**：
 不持装载状态（`load` / `loaded` 在它里面一处都不出现——装载是宿主的事，归 `createToolLoadState`）、不持久化
-（没有文件格式、没有配置文件概念）、不认识工具来源（file / skills / notes / mcp / 宿主自己的场景在它眼里
+（没有文件格式、没有配置文件概念）、不认识工具来源（file / skills / notes / MCP server 场景（`srv_…`）/ 宿主自己的场景在它眼里
 一模一样——没有来源特判）。方法：
 
 - `register(scene)`——`scene` 必须**符合该结构** `{ id, summary, definitions, executeTool }`（`id` 非空字符串、
@@ -6417,6 +6417,6 @@ catalog(), deferred(), executors, errors }`。
 **刻意不做。** store 持久化 / 配置文件格式、按技能拆场景、装载状态跨 run、场景级权限。
 
 **CLI 现在改走 store，行为不变。** `bin/tools.js` 的 `assembleCliScenes({ cliTools, skillTools,
-notesAssembler, mcpProxy })` 把每个来源包成 `createScene`（id 为 `cli` / `skills` / `notes` / `mcp`），
+notesAssembler, mcpScenes })` 把每个来源包成 `createScene`（id 为 `cli` / `skills` / `notes` / `srv_<server>`），
 register 进去，并把 `selected` 设为全部。`test/fixtures/cli-golden.json` 逐字不变，且 store 没有任何来源
-特判——`file`、`skills`、`notes`、`mcp` 全都只是按 id 解析的已注册场景。
+特判——`file`、`skills`、`notes`、MCP server 场景 全都只是按 id 解析的已注册场景。

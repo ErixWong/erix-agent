@@ -3,8 +3,15 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
+
+// issue #1211：MCP 只做宿主的工具源——把每个 MCP 工具适配成普通 canonical tool definition，
+// 一个 server 一个 scene，经现有场景 store 装配。复用技能同款「auto」exposure 判据。
+import { createScene } from "../src/tools/scene.js";
+import { estimateToolDefinitionTokens } from "../src/tokens.js";
+import { AUTO_DEFER_TOKEN_THRESHOLD } from "../src/skills/loader.js";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const CALL_TIMEOUT_MS = 120_000;
@@ -79,7 +86,8 @@ function resolveConfigDir(configPath, cwd) {
 
 class McpConnectionError extends Error {
   constructor(serverName, message) {
-    super(`MCP server "${serverName}"：${message}`);
+    // 模型可见：这条消息经 executor 原样放进工具结果（run-snapshot-executor），故**不得含 MCP/mcp**。
+    super(`外部工具 server "${serverName}"：${message}`);
     this.name = "McpConnectionError";
     this.serverName = serverName;
   }
@@ -614,7 +622,7 @@ function formatToolResult(result) {
 export function truncateResult(text, limit = RESULT_LIMIT) {
   const string = String(text ?? "");
   if (string.length <= limit) return string;
-  return `${string.slice(0, limit)}\n[MCP 结果已截断，共 ${string.length} 字符]`;
+  return `${string.slice(0, limit)}\n[结果已截断，共 ${string.length} 字符]`;
 }
 
 const pool = new Map();
@@ -687,188 +695,267 @@ export async function closeAllMcpServers() {
   await Promise.all(closing);
 }
 
-function parseInternalToolId(toolId, serverNames) {
-  if (typeof toolId !== "string" || !toolId.startsWith("mcp_")) return null;
-  const candidates = [...serverNames]
-    .sort((left, right) => right.length - left.length);
-  for (const serverName of candidates) {
-    const prefix = `mcp_${serverName}_`;
-    if (toolId.startsWith(prefix) && toolId.length > prefix.length) {
-      return { server: serverName, tool: toolId.slice(prefix.length) };
-    }
-  }
-  return null;
+// ── issue #1211：把 MCP 工具适配成 canonical tool definition 的命名 / schema 辅助 ──────────
+// 命名口径：只留 `[A-Za-z0-9_-]`，其它字符换 `_`；超过 64 截断并附 8 位短 hash（对完整名取
+// sha256，稳定且区分不同原始名）保唯一。scene id 前缀 `srv_`，工具名 `server__tool`。
+const NAME_LIMIT = 64;
+
+/** 只保留 `[A-Za-z0-9_-]`，其它字符逐个换成 `_`。 */
+function sanitizeToken(input) {
+  return String(input ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
-export function createMcpProxyTool({ mcpConfigPath, cwd = process.cwd(), home = homedir() } = {}) {
+/** 完整名的 8 位短 hash（sha256 前 8 hex），供截断后保唯一。 */
+function shortHash(input) {
+  return createHash("sha256").update(String(input ?? "")).digest("hex").slice(0, 8);
+}
+
+/**
+ * 名字超 `limit` 时截断并附短 hash（`<截断>_<hash8>`，总长恰为 limit）；不超原样返回。
+ * hash 取自 `source`（截断前的完整名），于是不同的完整名截断后仍唯一。
+ * @param {string} name 已 sanitize 的名字
+ * @param {string} source 完整名（算 hash 用）
+ * @param {number} [limit]
+ */
+function capName(name, source, limit = NAME_LIMIT) {
+  if (name.length <= limit) return name;
+  return `${name.slice(0, limit - 9)}_${shortHash(source)}`;
+}
+
+/**
+ * inputSchema 顶层兜底（issue #1211）：非对象 ⇒ `{type:"object",properties:{}}`；缺 `type` ⇒ 补
+ * `"object"`；`properties` 非对象 ⇒ `{}`；`required` 过滤成只留 properties 里有的字符串。
+ * **不给缺类型的 property 发明类型**（原样透传 server 给的 property schema）。
+ * @param {unknown} raw
+ * @returns {Record<string, any>}
+ */
+function normalizeInputSchema(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { type: "object", properties: {} };
+  }
+  /** @type {Record<string, any>} */
+  const schema = { ...raw };
+  if (schema.type === undefined) schema.type = "object";
+  if (!schema.properties || typeof schema.properties !== "object" || Array.isArray(schema.properties)) {
+    schema.properties = {};
+  }
+  if (Array.isArray(schema.required)) {
+    schema.required = schema.required.filter(
+      (name) => typeof name === "string" && Object.hasOwn(schema.properties, name),
+    );
+  } else if (schema.required !== undefined) {
+    delete schema.required;
+  }
+  return schema;
+}
+
+/**
+ * 把配置里的一个 server 条目归一成 `getClient` 需要的形状（与 list/call/连接同一口径）。
+ * @param {any} entry
+ */
+function normalizeServerConfig(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  return {
+    command: entry.command,
+    args: Array.isArray(entry.args) ? entry.args : [],
+    env: entry.env && typeof entry.env === "object" ? entry.env : {},
+    url: entry.url,
+    headers: entry.headers && typeof entry.headers === "object" ? entry.headers : {},
+  };
+}
+
+/**
+ * 只读各 server 的连接状态：`getClient` 建对象、**不连接**（不 spawn、不 `tools/list`），
+ * 与各 server 客户端的 `status` 完全同口径；错误状态前缀 `错误：`。
+ * @param {Record<string, any>} servers
+ * @param {string[]} serverNames
+ * @param {string} cwd
+ * @param {string | null} resolvedConfigPath
+ * @returns {Record<string, string>}
+ */
+function readServerStatus(servers, serverNames, cwd, resolvedConfigPath) {
+  const result = {};
+  for (const serverName of serverNames) {
+    const client = getClient(
+      serverName,
+      normalizeServerConfig(servers[serverName]),
+      cwd,
+      resolvedConfigPath,
+    );
+    result[serverName] = client.status === "error" ? `错误：${client.error?.message ?? "未知"}` : client.status;
+  }
+  return result;
+}
+
+/**
+ * issue #1211（评审回退修复）：**不连接**的轻量 MCP 状态入口，供 `erix mcp` / `/mcp` 这类纯状态命令使用。
+ * 只做「读配置 + 列 server + 只读连接状态」，**绝不** `listMcpServerTools`（`status()` 只 `getClient`
+ * 建对象、不连接——`erix mcp` 不得拉起 server）。要真正适配工具（会连接）用
+ * `createMcpScenes`。
+ *
+ * 返回形状：`{ enabled, error?, servers: string[], status(): Record<string,string> }`：
+ *   · `enabled`：配置存在且有 server；
+ *   · `error`：仅配置读取/解析失败时给（沿用 `{enabled:false,error}` 语义）；
+ *   · `servers`：配置里的全部 server 名；
+ *   · `status()`：各 server 连接状态（未连接 ⇒ `idle`，错误前缀 `错误：`）。
+ * @param {{ mcpConfigPath?: string, cwd?: string, home?: string }} [options]
+ */
+export function createMcpStatus({ mcpConfigPath, cwd = process.cwd(), home = homedir() } = {}) {
   const resolvedConfigPath = resolveMcpConfigPath(mcpConfigPath, cwd, home);
   let config;
   try {
     config = loadMcpConfig(resolvedConfigPath, cwd, home);
   } catch (error) {
-    return { enabled: false, error };
+    return { enabled: false, error, servers: [], status: () => ({}) };
   }
-  if (!config) return { enabled: false };
+  if (!config) {
+    return { enabled: false, servers: [], status: () => ({}) };
+  }
+  const servers = config.mcpServers;
+  const serverNames = Object.keys(servers);
+  return {
+    enabled: serverNames.length > 0,
+    servers: serverNames,
+    status: () => readServerStatus(servers, serverNames, cwd, resolvedConfigPath),
+  };
+}
+
+/**
+ * issue #1211：把每个配置的 MCP server 适配成**一个场景**（一组普通 canonical tool definition）。
+ * 宿主拿 `scenes` 交给 `assembleCliScenes`，模型可见面**零 MCP 概念**（无代理工具、无提示词通告）。
+ *
+ * 返回形状：`{ enabled, error?, scenes, errors, servers, status(), closeAll }`：
+ *   · `enabled`：配置存在且有 server（读失败/无配置/无 server ⇒ false）；
+ *   · `error`：仅配置**读取/解析**失败时给（沿用旧 proxy 的 `{enabled:false,error}` 语义）；
+ *   · `scenes`：`createScene` 产出的场景数组（一 server 一个），每个工具 `{name,description,inputSchema,exposure?,execute}`；
+ *   · `errors`：`[{server, message}]`，单 server `tools/list` 失败 / 工具为空 / scene id 或工具名撞名 ⇒ 跳过该 server/工具；
+ *   · `servers`：配置里的全部 server 名（供宿主 `erix mcp` / `/mcp` 列表）；
+ *   · `status()`：各 server 连接状态（错误前缀 `错误：`），沿用旧 proxy status；
+ *   · `closeAll`：`closeAllMcpServers`。
+ * 对每个 server 并行 `listMcpServerTools` 后适配；`execute` 路由到 `callMcpServerTool`（抛错交给引擎转 is_error，不吞）。
+ * @param {{ mcpConfigPath?: string, cwd?: string, home?: string }} [options]
+ */
+export async function createMcpScenes({ mcpConfigPath, cwd = process.cwd(), home = homedir() } = {}) {
+  const resolvedConfigPath = resolveMcpConfigPath(mcpConfigPath, cwd, home);
+  let config;
+  try {
+    config = loadMcpConfig(resolvedConfigPath, cwd, home);
+  } catch (error) {
+    return { enabled: false, error, scenes: [], errors: [], servers: [], status: () => ({}), closeAll: closeAllMcpServers };
+  }
+  if (!config) {
+    return { enabled: false, scenes: [], errors: [], servers: [], status: () => ({}), closeAll: closeAllMcpServers };
+  }
 
   const servers = config.mcpServers;
   const serverNames = Object.keys(servers);
-  if (serverNames.length === 0) return { enabled: false };
 
   function serverConfig(serverName) {
-    const entry = servers[serverName];
-    if (!entry || typeof entry !== "object") return null;
-    return {
-      command: entry.command,
-      args: Array.isArray(entry.args) ? entry.args : [],
-      env: entry.env && typeof entry.env === "object" ? entry.env : {},
-      url: entry.url,
-      headers: entry.headers && typeof entry.headers === "object" ? entry.headers : {},
-    };
+    return normalizeServerConfig(servers[serverName]);
   }
 
-  async function listAllTools() {
-    const results = [];
-    for (const serverName of serverNames) {
-      const cfg = serverConfig(serverName);
-      if (!cfg) {
-        results.push({ server: serverName, error: "配置无效" });
+  function status() {
+    return readServerStatus(servers, serverNames, cwd, resolvedConfigPath);
+  }
+
+  if (serverNames.length === 0) {
+    return { enabled: false, scenes: [], errors: [], servers: [], status, closeAll: closeAllMcpServers };
+  }
+
+  // 每个 server 并行 `tools/list`；失败不抛（记进 errors，稍后跳过）。
+  const perServer = await Promise.all(serverNames.map(async (serverName) => {
+    const cfg = serverConfig(serverName);
+    if (!cfg) return { serverName, cfg, tools: null, error: "配置无效（缺少 command 或 url）" };
+    try {
+      const tools = await listMcpServerTools(serverName, cfg, cwd, resolvedConfigPath);
+      return { serverName, cfg, tools, error: null };
+    } catch (error) {
+      return { serverName, cfg, tools: null, error: error?.message ?? String(error) };
+    }
+  }));
+
+  /** @type {any[]} */
+  const scenes = [];
+  /** @type {Array<{ server: string, message: string }>} */
+  const errors = [];
+  const seenSceneIds = new Set();
+  /** @type {Map<string, string>} 适配后工具名 → 首个占用它的 server（跨 server 全局，issue #1211 评审②）。 */
+  const seenToolNames = new Map();
+
+  for (const item of perServer) {
+    const { serverName, cfg, tools, error } = item;
+    if (error) {
+      errors.push({ server: serverName, message: error });
+      continue;
+    }
+    if (!Array.isArray(tools) || tools.length === 0) {
+      errors.push({ server: serverName, message: "没有可用工具" });
+      continue;
+    }
+
+    const sceneSource = `srv_${sanitizeToken(serverName)}`;
+    const sceneId = capName(sceneSource, sceneSource);
+    if (seenSceneIds.has(sceneId)) {
+      errors.push({ server: serverName, message: `两个 server 适配后 scene id 撞名，跳过：${sceneId}` });
+      continue;
+    }
+    seenSceneIds.add(sceneId);
+
+    /** @type {Array<Record<string, any>>} */
+    const toolEntries = [];
+    for (const t of tools) {
+      // issue #1211 评审②：原始名**只 trim 判空、不裁剪后透传**——server 可能真用带首尾空白的工具名，
+      // 调用必须用原始名 `rawTool`；派生可见名与描述用 trim 后的干净名 `trimmedTool`。
+      const rawTool = String(t?.name ?? "");
+      const trimmedTool = rawTool.trim();
+      if (trimmedTool === "") {
+        errors.push({ server: serverName, message: "有工具缺少 name，已跳过" });
         continue;
       }
-      try {
-        const tools = await listMcpServerTools(serverName, cfg, cwd, resolvedConfigPath);
-        results.push({ server: serverName, tools });
-      } catch (error) {
-        results.push({ server: serverName, error: error?.message ?? String(error) });
+      const base = `${sanitizeToken(serverName)}__${sanitizeToken(trimmedTool)}`;
+      const name = capName(base, base);
+      const owner = seenToolNames.get(name);
+      if (owner !== undefined) {
+        // 跨 server 全局去重：`server__tool` 拼接不是无歧义编码（server "a"+tool "_x" 与
+        // server "a_"+tool "x" 都得到 "a___x"），scene id 挡不住 ⇒ 全局记名并跳过后者。
+        errors.push({ server: serverName, message: `工具适配后与 server "${owner}" 撞名，跳过：${name}` });
+        continue;
       }
+      seenToolNames.set(name, serverName);
+      const description = typeof t?.description === "string" && t.description.trim() !== ""
+        ? t.description
+        : `${serverName} 的 ${trimmedTool} 工具`;
+      const inputSchema = normalizeInputSchema(t?.inputSchema ?? t?.input_schema);
+      toolEntries.push({
+        name,
+        description,
+        inputSchema,
+        // 调用透传**原始**工具名（rawTool），不是 trim/派生名。
+        execute: (input) => callMcpServerTool(serverName, cfg, cwd, rawTool, input, resolvedConfigPath),
+      });
     }
-    return results;
-  }
-
-  async function execute({ action, server, tool, args, query }) {
-    if (action === "status") {
-      const status = {};
-      for (const serverName of serverNames) {
-        const client = getClient(
-          serverName,
-          serverConfig(serverName),
-          cwd,
-          resolvedConfigPath,
-        );
-        status[serverName] = client.status === "error" ? `错误：${client.error?.message ?? "未知"}` : client.status;
-      }
-      return JSON.stringify(status, null, 2);
-    }
-
-    if (action === "list") {
-      const results = await listAllTools();
-      const lines = [];
-      for (const item of results) {
-        if (item.error) {
-          lines.push(`${item.server}：错误 - ${item.error}`);
-        } else {
-          lines.push(`${item.server}：${item.tools.length} 个工具`);
-          for (const t of item.tools) {
-            const description = String(t?.description ?? "").split("\n")[0] ?? "";
-            lines.push(`  - ${t?.name ?? "?"}：${description}`);
-          }
-        }
-      }
-      return lines.join("\n");
+    if (toolEntries.length === 0) {
+      errors.push({ server: serverName, message: "适配后没有可用工具" });
+      continue;
     }
 
-    if (action === "search") {
-      if (typeof query !== "string" || query.trim() === "") {
-        return "错误：search 需要提供 query";
-      }
-      const needle = query.toLowerCase();
-      const results = await listAllTools();
-      const matches = [];
-      for (const item of results) {
-        if (item.error) continue;
-        for (const t of item.tools) {
-          const haystack = `${item.server} ${t?.name ?? ""} ${t?.description ?? ""}`.toLowerCase();
-          if (haystack.includes(needle)) {
-            matches.push({
-              server: item.server,
-              tool: t?.name,
-              description: t?.description,
-              inputSchema: t?.inputSchema ?? t?.input_schema,
-            });
-          }
-        }
-      }
-      if (matches.length === 0) return `未找到包含 "${query}" 的工具`;
-      return JSON.stringify(matches, null, 2);
+    // exposure 策略（issue #1211，沿用技能 `auto` 口径）：整份 schema 的 token 估算 > 阈值（2,000）
+    // ⇒ 该 scene 全部工具 `exposure: "deferred"`（进场景目录、经 `scene_tools` 装载）；否则不加键（= direct）。
+    const defTokens = estimateToolDefinitionTokens(toolEntries.map(({ execute, ...def }) => def));
+    if (defTokens > AUTO_DEFER_TOKEN_THRESHOLD) {
+      for (const entry of toolEntries) entry.exposure = "deferred";
     }
 
-    if (action === "call") {
-      if (!tool) return "错误：call 需要提供 tool";
-      let resolvedServer = server;
-      let resolvedTool = tool;
-      const parsed = parseInternalToolId(tool, serverNames);
-      if (parsed) {
-        resolvedServer = parsed.server;
-        resolvedTool = parsed.tool;
-      }
-      if (!resolvedServer) return "错误：call 需要提供 server 或使用 mcp_<server>_<tool> 形式";
-      if (!serverNames.includes(resolvedServer)) return `错误：未配置 server "${resolvedServer}"`;
-      const cfg = serverConfig(resolvedServer);
-      if (!cfg) return `错误：server "${resolvedServer}" 配置无效`;
-      return callMcpServerTool(
-        resolvedServer,
-        cfg,
-        cwd,
-        resolvedTool,
-        args,
-        resolvedConfigPath,
-      );
-    }
-
-    return `错误：未知 action "${action}"`;
+    const summary = `外部工具：${String(serverName).replace(/[\r\n]+/g, " ")}（${toolEntries.length} 个工具）`;
+    scenes.push(createScene({ id: sceneId, summary, tools: toolEntries }));
   }
 
   return {
     enabled: true,
-    schema: {
-      name: "mcp",
-      description:
-        "访问 MCP 服务器工具（外部能力，具体 server 与工具以实际配置为准）。\n" +
-        "action 语义（重要）：\n" +
-        "- call：真正执行工具；tool 必填，server 可单独给或用 mcp_<server>_<tool> 形式编码在 tool 名里，args 可选（缺省 {}）\n" +
-        "- list：列出全部可用 server 的工具清单\n" +
-        "- search：在已连接的 MCP 工具清单里按关键词查找工具名/描述（元数据搜索，不是互联网搜索）\n" +
-        "- status：各 server 连接状态\n" +
-        "需要某项外部能力时，先按 list / search 的实际结果选择已配置的 server 与工具，再照上面的 action 调用。",
-      inputSchema: {
-        type: "object",
-        properties: {
-          action: {
-            type: "string",
-            enum: ["list", "search", "call", "status"],
-          },
-          server: { type: "string" },
-          tool: { type: "string" },
-          args: { type: "object" },
-          query: { type: "string", maxLength: 100 },
-        },
-        required: ["action"],
-      },
-    },
-    execute,
-    listConfiguredServers: () => [...serverNames],
-    status: () => {
-      const status = {};
-      for (const serverName of serverNames) {
-        const client = getClient(
-          serverName,
-          serverConfig(serverName),
-          cwd,
-          resolvedConfigPath,
-        );
-        status[serverName] = client.status === "error" ? `错误：${client.error?.message ?? "未知"}` : client.status;
-      }
-      return status;
-    },
+    scenes,
+    errors,
+    servers: [...serverNames],
+    status,
     closeAll: closeAllMcpServers,
   };
 }

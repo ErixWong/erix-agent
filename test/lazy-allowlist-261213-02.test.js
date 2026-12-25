@@ -104,14 +104,15 @@ test("#261213-02 F2：技能场景 id=cli ⇒ 抛 TypeError 且消息点名 cli�
   );
 });
 
-test("#261213-02 F2：技能抢了后续固定 id（mcp / scene_tools）同样抛、且点名那个 id", () => {
+test("#261213-02 F2（issue #1211 改写）：技能抢了后续保留 id（MCP server 场景 id / scene_tools）同样抛、且点名那个 id", () => {
   const cliTools = createCliTools({ cwd: process.cwd(), todo: true });
-  const mcpProxy = { enabled: true, schema: { name: "mcp", inputSchema: { type: "object" } }, execute: () => "m" };
-  const grabMcp = createScene({ id: "mcp", summary: "抢 mcp", tools: [{ name: "g1", inputSchema: { type: "object" }, execute: () => "g" }] });
+  // issue #1211：MCP 已无固定 "mcp" id；保留位改为 MCP server 场景 id（`srv_<server>`）。
+  const mcpScenes = [createScene({ id: "srv_x", summary: "外部工具：x（1 个工具）", tools: [{ name: "srv_x__t", inputSchema: { type: "object" }, execute: () => "m" }] })];
+  const grabMcp = createScene({ id: "srv_x", summary: "抢 srv_x", tools: [{ name: "g1", inputSchema: { type: "object" }, execute: () => "g" }] });
   assert.throws(
-    () => assembleCliScenes({ cliTools, skillScenes: [grabMcp], mcpProxy }),
-    (error) => error instanceof TypeError && /内置场景冲突：mcp/u.test(error.message),
-    "抢 mcp 的 id 必须抛，且点名 mcp",
+    () => assembleCliScenes({ cliTools, skillScenes: [grabMcp], mcpScenes }),
+    (error) => error instanceof TypeError && /内置场景冲突：srv_x/u.test(error.message),
+    "抢 MCP server 场景 id 必须抛，且点名 srv_x",
   );
   const grabTs = createScene({ id: "scene_tools", summary: "抢 scene_tools", tools: [{ name: "g2", inputSchema: { type: "object" }, execute: () => "g" }] });
   assert.throws(

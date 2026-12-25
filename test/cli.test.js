@@ -981,9 +981,9 @@ test("runChat closes MCP connections when used as a module", async () => {
       {
         content: [{
           type: "tool_use",
-          id: "mcp-list",
-          name: "mcp",
-          input: { action: "list" },
+          id: "mcp-call",
+          name: "mock__echo",
+          input: {},
         }],
         stopReason: "tool_use",
       },
