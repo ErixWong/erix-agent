@@ -2259,7 +2259,7 @@ export async function runToolLoop(options) {
     ? effectiveReflection.extensionStep
     // 默认按当前上限的一半扩——固定 +32 是给大任务调的数，16 轮的任务一次加到 48 比例失衡
     : Math.max(8, Math.floor(maxRounds * 0.5));
-  // issue #1219：`maxRoundsCap` 先于 `maxExtensions` 解析——缺省额度要夹到它真能容纳的扩轮次数。
+  // issue #1219：`maxRoundsCap` 先于 `maxExtensions` 解析——缺省额度**就是**它真能容纳的扩轮次数。
   const reflectionMaxRoundsCap = Math.max(
     maxRounds,
     Number.isSafeInteger(effectiveReflection?.maxRoundsCap)
@@ -2270,15 +2270,16 @@ export async function runToolLoop(options) {
   const reflectionMaxExtensions = Number.isSafeInteger(effectiveReflection?.maxExtensions)
     && effectiveReflection.maxExtensions >= 0
     ? effectiveReflection.maxExtensions
-    // issue #1219：缺省额度按需派生，不再固定 2 次。
-    // 目标：有效上限（effectiveMaxRounds）约达起始预算的 4 倍（仍受 maxRoundsCap 约束），
-    // 使 0.8 nearLimit 停点 ≈ 3.2 倍起始预算；并夹到 maxRoundsCap 真能容纳的扩轮次数。
-    : Math.min(
-      Math.max(1, Math.ceil((3 * maxRounds) / reflectionExtensionStep)),
-      reflectionMaxRoundsCap > maxRounds
-        ? Math.max(1, Math.ceil((reflectionMaxRoundsCap - maxRounds) / reflectionExtensionStep))
-        : 1,
-    );
+    // issue #1219：缺省额度 = `maxRoundsCap` 真能容纳的扩轮次数——**扩不扩由 judge 说了算**，
+    // 次数闸不再是独立的成本闸，它只到 cap 为止；`maxRoundsCap` 是唯一的轮数硬顶。
+    // 不再夹 `ceil(3 * maxRounds / step)`：那个「有效上限约 4 倍起始预算 / 0.8 nearLimit 停点
+    // ≈ 3.2 倍」的推导连同「不能扩轮就在 80% 处提前 `stop cap`」一起废掉——现在不能扩轮也
+    // 由轮循环跑满 `effectiveMaxRounds`，出圈后以 `max_rounds_cap` / `truncated:true` 收口
+    // （见 `src/reflection/governor.js#decideWithEvaluation`）。
+    // `cap === maxRounds`（显式 cap ≤ maxRounds 也算）时容纳 0 次 ⇒ 取下界 `1`。
+    : reflectionMaxRoundsCap > maxRounds
+      ? Math.max(1, Math.ceil((reflectionMaxRoundsCap - maxRounds) / reflectionExtensionStep))
+      : 1;
   const governorState = {
     effectiveMaxRounds: maxRounds,
     extensionCount: 0,

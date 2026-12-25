@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   decideRoundAction,
   decideWithEvaluation,
+  extensionAllowed,
   isStuckOnRepeatedError,
   shouldWrapUp,
   STALL_STREAK_LIMIT,
@@ -327,6 +328,68 @@ test("governor skips extension but continues when time is short", () => {
     kind: "continue",
     timedOut: true,
   });
+});
+
+// issue #1219（解耦）：`nearLimit` + **不能扩轮**不再是停点。两种「不能扩轮」各自钉一格：
+// 额度用完（`extensionCount >= maxExtensions`）与已到硬顶（`effectiveMaxRounds >= maxRoundsCap`）。
+// 期望的是 `decideRoundAction(signals)` 的结果（stall / 无工具 / 重复错误 / memory-loss 等既有
+// 治理照旧生效），不是裸 `{kind:"continue"}`，更不是旧的 `{kind:"stop", value:"cap"}`。
+test("issue #1219：nearLimit + 扩轮额度用完 ⇒ 不 stop cap，返回 decideRoundAction 的结果（继续跑）", () => {
+  const signals = {
+    nearLimit: true,
+    extensionCount: 2,
+    maxExtensions: 2,
+    effectiveMaxRounds: 16,
+    maxRoundsCap: 256,
+    extensionStep: 8,
+    shouldContinue: true,
+    noToolRound: false,
+    hasToolUse: true,
+  };
+  // 前提本身必须是「不能扩轮」，否则这一格什么都没测到（旧公式下 judge extend:true 会得 extend）
+  assert.equal(extensionAllowed(signals), false);
+  const action = decideWithEvaluation(signals, {
+    extend: true, extendReason: "还需要预算", plan: "继续验证",
+  });
+  assert.deepEqual(action, decideRoundAction(signals), "必须逐字等于 decideRoundAction 的结果");
+  assert.deepEqual(action, { kind: "continue" });
+  assert.notEqual(action.value, "cap", "旧行为是 {kind:'stop', value:'cap'} —— 不得回来");
+  assert.ok(!action.kind.startsWith("extend"), "额度已用完，judge 说 extend 也扩不动");
+});
+
+test("issue #1219：nearLimit + 已到 maxRoundsCap ⇒ 同上，且既有治理仍生效（stall / 无工具照旧）", () => {
+  const atCap = {
+    nearLimit: true,
+    extensionCount: 1,
+    maxExtensions: 30,
+    effectiveMaxRounds: 256,
+    maxRoundsCap: 256,
+    extensionStep: 8,
+    shouldContinue: true,
+    noToolRound: false,
+    hasToolUse: true,
+  };
+  assert.equal(extensionAllowed(atCap), false, "已到硬顶 ⇒ 扩轮准入为假");
+  assert.deepEqual(
+    decideWithEvaluation(atCap, { extend: true, extendReason: "还差一步", plan: "继续" }),
+    { kind: "continue" },
+  );
+  // 治理没被摘干净：stall 超限仍照停 ⇒ 证明返回的是 decideRoundAction 而不是裸 continue
+  assert.deepEqual(
+    decideWithEvaluation(
+      { ...atCap, stallSuspicion: true, stallStreak: STALL_STREAK_LIMIT },
+      { extend: true, plan: "继续" },
+    ),
+    { kind: "stop", value: "stall", truncated: true },
+  );
+  // 无工具连发也同样生效
+  assert.deepEqual(
+    decideWithEvaluation(
+      { ...atCap, noToolRound: true, noToolStreak: 3, maxNoToolRounds: 3 },
+      { extend: true, plan: "继续" },
+    ),
+    { kind: "stop", value: "noTool", truncated: false },
+  );
 });
 
 test("L0 deduplicates identical errors and truncates excerpts", () => {

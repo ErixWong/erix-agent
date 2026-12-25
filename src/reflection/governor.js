@@ -43,6 +43,10 @@ export function shouldWrapUp(signals = {}) {
  * 目的是让「第二份实现」没有存在的理由。语义细节（都是既有行为）：
  *   · `maxExtensions` / `maxRoundsCap` 缺省（非有限数）= 无上限，用 `Infinity` 表示；
  *   · `effectiveMaxRounds` 读的是**被扩过之后**的当前上限，不是构造时的 `maxRounds`。
+ *
+ * issue #1219：它仍是**唯一**的扩轮准入判据（中途扩轮与 guard 补跑共用，一字未改）；
+ * 变的只是它的下游——`decideWithEvaluation` 不再拿它当 `nearLimit` 处的提前停判据，
+ * 它现在只回答「这一发 extend / guard 补跑能不能落地」。
  */
 export function extensionAllowed(signals) {
   const extensionCount = numberOr(signals?.extensionCount);
@@ -144,6 +148,12 @@ export function decideRoundAction(signals = {}) {
 /**
  * Phase two of governance. The evaluator result is plain data supplied by
  * the loop; this function remains deterministic and side-effect free.
+ *
+ * issue #1219：`nearLimit`（0.8 起判）这一段只服务「要不要扩轮」。扩轮额度用完（
+ * `extensionCount >= maxExtensions`）或已到硬顶（`effectiveMaxRounds >= maxRoundsCap`）
+ * **不再**在这里提前 `stop cap`——那会把「预算还没花完」的 run 在 80% 处掐停。
+ * 现在由轮循环继续跑到 `effectiveMaxRounds` 后自然收口，终局仍是 `max_rounds_cap` /
+ * `truncated:true`（`orchestrator.js` 出圈后的 `forceFinalAndJournal("max_rounds_cap")`）。
  */
 export function decideWithEvaluation(signals = {}, evaluation = {}) {
   if (signals.continuationExhausted === true) {
@@ -161,7 +171,10 @@ export function decideWithEvaluation(signals = {}, evaluation = {}) {
     return { kind: "continue", timedOut: true };
   }
   if (!extensionAllowed(signals)) {
-    return { kind: "stop", value: "cap", truncated: true };
+    // issue #1219（解耦）：额度用完 / 已到 cap ⇒ **继续跑**，不在 80% 提前停。
+    // 返回 `decideRoundAction(signals)` 而不是裸 `{ kind: "continue" }`：stall / 无工具 /
+    // 重复错误 / memory-loss 等既有治理必须照旧生效，解耦只摘掉「提前 cap」这一颗牙。
+    return decideRoundAction(signals);
   }
 
   const decision = normalizeEvaluation(evaluation);
