@@ -511,6 +511,17 @@ export function replIdleFailure(options, cause) {
 }
 
 export async function runRepl(argv, io = {}) {
+  try {
+    return await runReplInner(argv, io);
+  } catch (error) {
+    // issue #1211 评审③：初始化阶段抛错（白名单 usageError / 坏 skill 等）也要清
+    // createMcpScenes 已拉起的 MCP 子进程（幂等，正常路径已清则空操作）。
+    await closeAllMcpServers();
+    throw error;
+  }
+}
+
+async function runReplInner(argv, io = {}) {
   const cwd = process.cwd();
   const input = io.input ?? process.stdin;
   const output = io.output ?? process.stdout;

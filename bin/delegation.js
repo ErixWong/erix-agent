@@ -309,7 +309,7 @@ export function createCliDelegation({
      * 会按它既有的语义抛错 ⇒ 子 run 落 `failed` 并在 `errorMessage` 里点名原因；
      * 这是诚实的：子拿不到任何工具时不该装作能干活。
      * issue #1194（二轮用户拍板）：子工具集**含 `recall_read` / `recall_ask`**（读子 run 自己的账本）。
-     * 仍不含 `mcp` / `scene_tools`（子 run 无父 MCP 代理 / 场景目录）。
+     * 仍不含父的 MCP 工具场景 / `scene_tools`（子 run 不继承父适配的外部工具场景与场景目录）。
      */
     const childToolUniverse = [
       ...childCliTools.tools,

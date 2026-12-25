@@ -2,14 +2,14 @@
 
 > Chinese version: [mcp-design_cn.md](mcp-design_cn.md)
 
-The goal is to let erix use tools provided by MCP (Model Context Protocol) servers. MCP is a **host-side tool source only**: the CLI reads the configuration, connects lazily, calls `tools/list`, and adapts every MCP tool into an ordinary canonical tool definition. A model-facing surface never mentions "MCP" — there is no `mcp` proxy tool and no MCP notice in the system prompt. Servers start lazily, connections stay alive for the lifetime of the CLI process, and no MCP connection state is persisted across processes.
+The goal is to let erix use tools provided by MCP (Model Context Protocol) servers. MCP is a **host-side tool source only**: the CLI reads the configuration, connects to each configured server once at startup to call `tools/list`, and adapts every MCP tool into an ordinary canonical tool definition. In the text erix authors a model-facing surface never mentions "MCP" — there is no `mcp` proxy tool and no MCP notice in the system prompt (names/descriptions/schemas the server itself returns are passed through verbatim). Chat/REPL connect each configured server at startup to produce its tool definitions; connections are then reused (keep-alive) for later calls in the same process, and no MCP connection state is persisted across processes. `erix mcp` is a pure status command: it reads the configuration but does not connect to or spawn any server.
 
 ## Design principles
 
 1. **Adapt, do not proxy**: each configured server becomes one **scene** (via `createScene`), and each MCP tool becomes an ordinary canonical tool definition mounted through the existing scene store. The model sees plain tools named `<server>__<tool>`; the word "MCP" appears nowhere in the model-visible surface (system prompt, tool names/descriptions we author, scene id/summary, catalog). Tool names, descriptions, and parameter schemas returned by the MCP server itself are passed through verbatim — that is the server's content, not ours.
-2. **Exposure is automatic**: a scene whose whole schema exceeds the 2,000-token threshold (`estimateToolDefinitionTokens` from `src/skills/loader.js`) has all of its tools marked `exposure: "deferred"`, so it shows up in the scene catalog and the model pulls it in with `scene_tools({scene: "srv_<server>"})`. Smaller servers stay direct.
+2. **Exposure is automatic**: a scene whose whole schema exceeds the 2,000-token threshold (`estimateToolDefinitionTokens` from `src/tokens.js`, with the `AUTO_DEFER_TOKEN_THRESHOLD` constant in `src/skills/loader.js`) has all of its tools marked `exposure: "deferred"`, so it shows up in the scene catalog and the model pulls it in with `scene_tools({scene: "srv_<server>"})`. Smaller servers stay direct.
 3. **Zero dependencies**: `bin/mcp.js` contains a hand-written MCP client using Node built-ins. Stdio uses newline-delimited JSON-RPC; streamable HTTP uses the built-in `fetch`.
-4. **Lazy startup and keep-alive**: the first operation that needs a server starts it and performs the MCP handshake. `createMcpScenes()` lists tools once at startup, then connections are reused for later calls in the same CLI process.
+4. **List at startup, then keep-alive**: chat/REPL call `createMcpScenes()` at startup, which connects to every configured server and runs `tools/list` once to produce canonical definitions (a per-server failure is recorded in `errors` and that server is skipped). Later tool calls reuse the same connection (keep-alive); nothing re-lists. A configured server is listed at startup even if its tools are never called, because adaptation itself requires `tools/list`.
 5. **Standard configuration shape**: the client reads the `mcpServers` format used by common MCP clients, while applying erix's explicit configuration lookup rules.
 
 ## Configuration (`.mcp.json` or `~/.erix/mcp.json`)
@@ -81,7 +81,7 @@ Transport and JSON-RPC failures are surfaced as MCP connection errors. During `c
 
 - `erix chat` and `erix repl` accept `--config <path>`. The selected path is passed to both the normal CLI configuration loader and MCP configuration lookup. Without it, MCP uses the current-directory or home-directory search order described above.
 - At startup the CLI and REPL `await createMcpScenes(...)`, feed `mcp.scenes` into `assembleCliScenes({ mcpScenes })` (registered after the recall scenes and before `scene_tools`, ordered cli → skill → notes → recall → mcp scenes → scene_tools), and add the adapted tool names to `builtinNames` so skills cannot override them. `mcp.error` / `mcp.errors` are printed as stderr warnings.
-- `erix mcp [--config <path>]` loads the MCP configuration and prints each configured server with its current connection state (using `servers` / `status()`), warning about any failed server.
+- `erix mcp [--config <path>]` loads the MCP configuration and prints each configured server with its current connection state (using `servers` / `status()`). It does **not** connect to or spawn servers: unconnected servers report `idle`, so a first-time handshake failure is **not** detected by this command.
 - The interactive REPL provides `/mcp`, which reports the same configured servers and states. It also reports a malformed MCP configuration instead of silently hiding it.
 - Normal chat completion, the CLI entry point's finalization, and REPL shutdown close every connection (via the adapter's `closeAll()`, which is `closeAllMcpServers()`). There is no separate `SIGTERM` handler in the CLI integration.
 
@@ -100,7 +100,7 @@ The MCP unit tests are in `test/mcp.test.js`, with the host-surface checks in `t
 
 1. Keep `dependencies` empty. MCP code may use Node built-ins and local relative modules only.
 2. Never expose an "MCP" concept to the model: there is no `mcp` proxy tool and no MCP notice. The host adapts each MCP tool into an ordinary canonical tool definition, one scene per server, with automatic `exposure`.
-3. Keep server startup lazy at the process level: a server that is configured but never needed is never spawned; `createMcpScenes()` is what triggers `tools/list`.
+3. Adaptation requires `tools/list`, so chat/REPL connect and list every configured server at startup (this is the "list tools at startup" model — do not claim lazy per-call connection here). `erix mcp` must NOT connect or spawn; it only reads state. Close every transport when the host that created scenes exits (including when setup throws after `createMcpScenes`).
 4. Never commit plaintext keys or tokens. Tests use temporary directories, generated configurations, and mock servers.
 5. Keep MCP integration in `bin/`; do not alter the existing `src/` loop or provider implementation for this feature (the skill exposure helper is reused as-is).
 6. Always clean up MCP transports when the CLI or REPL exits; no child process or active HTTP request may leak.
@@ -109,6 +109,6 @@ The MCP unit tests are in `test/mcp.test.js`, with the host-surface checks in `t
 
 - `node --check bin/mcp.js bin/cli.js bin/repl.js`
 - `npm test` passes without skipped MCP coverage.
-- `erix mcp [--config <path>]` reports the configured server list and current states, warning about failed servers.
+- `erix mcp [--config <path>]` reports the configured server list and current states without connecting (unconnected servers show `idle`; the command does not detect first-time handshake failures).
 - With a valid MCP configuration, `erix chat` / `erix repl` mount the adapted tools (direct as `<server>__<tool>`, or deferred via the scene catalog and `scene_tools`), and the model-visible system prompt and tool surface contain no "mcp"/"MCP" text and no tool named `mcp`.
 - Stdio and streamable HTTP fixtures cover handshake, listing, calling, errors, session reuse, and cleanup.

@@ -14,6 +14,7 @@ import http from "node:http";
 import { makeTmp } from "./helpers/tmp.js";
 
 import {
+  callMcpServerTool,
   closeAllMcpServers,
   createMcpScenes,
   createMcpStatus,
@@ -139,7 +140,8 @@ test("truncateResult keeps short text and truncates long text with a note", () =
   const long = "x".repeat(5000);
   const truncated = truncateResult(long, 100);
   assert.ok(truncated.startsWith("x".repeat(100)));
-  assert.match(truncated, /已截断，共 5000 字符/);
+  assert.match(truncated, /\[结果已截断，共 5000 字符\]$/);
+  assert.equal(/mcp/iu.test(truncated), false, "截断标记不得含 MCP（模型可见）");
 });
 
 // ───────────────────────── createMcpScenes：enabled / error / 场景形状 ─────────────────────────
@@ -627,5 +629,93 @@ test("erix mcp 子命令：列出 server、状态 idle、不启动 server", asyn
     assert.match(stdout, /  - mock：idle/u, "状态命令应把 mock 列为 idle");
     assert.equal(/错误|不可用|connected/.test(stdout + stderr), false, `不得报错误/警告/connected，实际 stdout=${stdout} stderr=${stderr}`);
     assert.equal(existsSync(pidPath), false, "erix mcp 不得 spawn server");
+  });
+});
+
+// ─────── 模型可见文案零 MCP（评审①）+ 适配器两处 bug（评审②）───────
+
+test("长结果截断标记零 MCP（经适配工具执行）", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const scene = mcp.scenes.find((s) => s.id === "srv_mock");
+      const truncated = await scene.executeTool("mock__echo", { message: "y".repeat(5000) });
+      assert.match(truncated, /\[结果已截断，共 5000 字符\]$/u);
+      assert.equal(/mcp/iu.test(truncated), false, `截断标记零 MCP，实际尾部：${truncated.slice(-40)}`);
+    });
+  });
+});
+
+test("结果省略 image / base64 内容块，只留占位（零 MCP）", async () => {
+  await withTempDir(async (dir) => {
+    await writeMcpConfig(dir, { mock: { command: "node", args: [mockServerPath] } });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const scene = mcp.scenes.find((s) => s.id === "srv_mock");
+      const img = await scene.executeTool("mock__image", {});
+      assert.equal(img.trim(), "[data-url omitted]");
+      const bin = await scene.executeTool("mock__binary", {});
+      assert.equal(bin.trim(), "[data-url omitted]");
+      assert.equal(/mcp/iu.test(img + bin), false, "省略占位零 MCP");
+    });
+  });
+});
+
+test("调用/连接错误文本零 MCP（返回的未知工具 + 抛出的连接错）", async () => {
+  await withTempDir(async (dir) => {
+    await withMcpCleanup(async () => {
+      // 未知工具：mock 返回 isError 内容，我们的 callTool 原样返回文本（零 MCP）。
+      const cfg = { command: "node", args: [mockServerPath], env: {}, headers: {} };
+      const unknown = await callMcpServerTool("mock", cfg, dir, "does_not_exist", {}, join(dir, ".mcp.json"));
+      assert.match(unknown, /Unknown tool:/u);
+      assert.equal(/mcp/iu.test(unknown), false, `未知工具结果零 MCP，实际：${unknown}`);
+      // 连接失败：走 line-89 前缀，断言前缀已中性化。
+      const badCfg = { command: "node", args: [mockServerPath, "--fail-handshake"], env: {}, headers: {} };
+      let msg = "";
+      try {
+        await listMcpServerTools("bad", badCfg, dir, join(dir, ".mcp.json"));
+        assert.fail("应当抛出连接错误");
+      } catch (error) {
+        msg = error?.message ?? String(error);
+      }
+      assert.match(msg, /外部工具 server "bad"/u, `连接错应带中性前缀，实际：${msg}`);
+      assert.equal(/mcp/iu.test(msg), false, `连接错文本零 MCP，实际：${msg}`);
+    });
+  });
+});
+
+test("调用透传原始工具名（不 trim），派生名用 sanitize 后的干净名", async () => {
+  await withTempDir(async (dir) => {
+    const tools = [{ name: " lead-trail ", description: "has spaces", inputSchema: { type: "object", properties: {} } }];
+    await writeMcpConfig(dir, { pad: { command: "node", args: [mockServerPath], env: { MOCK_MCP_TOOLS_JSON: JSON.stringify(tools) } } });
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const scene = mcp.scenes.find((s) => s.id === "srv_pad");
+      const def = scene.definitions[0];
+      assert.equal(def.name, "pad__lead-trail", `派生名应是 sanitize 后的干净名，实际：${def.name}`);
+      // 调用透传原始名 " lead-trail " ⇒ mock 匹配不到，回显保留首尾空白（证明不是 trim 后名）。
+      const result = await scene.executeTool(def.name, {});
+      assert.ok(result.includes(" lead-trail "), `结果应保留原始名首尾空白，实际：${JSON.stringify(result)}`);
+    });
+  });
+});
+
+test("跨 server 工具名撞名：全局去重、跳过后者并点名两个 server", async () => {
+  await withTempDir(async (dir) => {
+    const tUnder = [{ name: "_x", description: "d", inputSchema: { type: "object", properties: {} } }];
+    const tX = [{ name: "x", description: "d", inputSchema: { type: "object", properties: {} } }];
+    // 写序：先 "a"（工具 "_x"）后 "a_"（工具 "x"）——两者适配后都得 "a___x"。
+    await writeFile(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: {
+      a: { command: "node", args: [mockServerPath], env: { MOCK_MCP_TOOLS_JSON: JSON.stringify(tUnder) } },
+      a_: { command: "node", args: [mockServerPath], env: { MOCK_MCP_TOOLS_JSON: JSON.stringify(tX) } },
+    } }), "utf8");
+    await withMcpCleanup(async () => {
+      const mcp = await createMcpScenes({ cwd: dir, home: dir });
+      const allToolNames = mcp.scenes.flatMap((s) => s.definitions.map((d) => d.name));
+      assert.equal(allToolNames.filter((n) => n === "a___x").length, 1, `a___x 只应存在一份，实际：${allToolNames.join(",")}`);
+      const collision = mcp.errors.find((e) => e.server === "a_" && /server "a"/u.test(e.message) && e.message.includes("a___x"));
+      assert.ok(collision, `应记点名 owner server "a" 的跨 server 撞名，errors：${JSON.stringify(mcp.errors)}`);
+    });
   });
 });

@@ -794,7 +794,7 @@ async function runSkills({ skillsDir }) {
   const built = await buildSkillTools({
     ...options,
     builtinNames: [
-      "readFile", "tree", "edit", "writeFile", "glob", "exec", "mcp",
+      "readFile", "tree", "edit", "writeFile", "glob", "exec",
       ...(defaultSqliteAvailable() ? ["sqlite_query"] : []),
       "recall_read", "recall_ask",
     ],
@@ -1048,12 +1048,19 @@ export async function runChat(options = {}) {
   const notesDir = resolveNotesDir(options.notesDir);
   // Notes scope is explicit throughout the CLI path; avoid mutating process
   // globals so concurrent runChat calls cannot restore each other's env.
-  return runChatWithNotes({
-    ...options,
-    _notesRunId: runId,
-    _notesDir: notesDir,
-    _notesStore: options.notesStore,
-  });
+  try {
+    return await runChatWithNotes({
+      ...options,
+      _notesRunId: runId,
+      _notesDir: notesDir,
+      _notesStore: options.notesStore,
+    });
+  } catch (error) {
+    // issue #1211 评审③：初始化阶段（如 --tools 白名单 usageError）在 run 收尾之前抛错时，
+    // 也要清掉 createMcpScenes 已拉起的 MCP 子进程（closeAllMcpServers 幂等，正常路径已清则空操作）。
+    await closeAllMcpServers();
+    throw error;
+  }
 }
 
 async function runChatWithNotes({

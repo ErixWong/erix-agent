@@ -78,7 +78,7 @@ test("#1210 buildCliSystemPrompt 从 tools 现推 recallRead / mountedNames", ()
   assert.match(defaultSurface.systemPrompt, /recall_read\(\{pattern, fromRound, toRound\}\)/u);
 });
 
-test("#1211 MCP 通告已从模型可见面删除（不再有 MCP 代理工具、无 mcpEnabled）", () => {
+test("#1211 MCP 通告已从模型可见面删除（不再有代理工具与专属通告）", () => {
   const cwd = mkdtempSync(join(tmpdir(), "erix-1210-mcp-"));
   // issue #1211：MCP 已只做宿主工具源，模型可见面不再有任何 MCP 通告。
   // 无论 tools 含不含适配后的外部工具名，都不得再出现「MCP 代理工具」通告。

@@ -2,14 +2,14 @@
 
 > 英文版：[mcp-design.md](mcp-design.md)
 
-目标是让 erix 使用 MCP（Model Context Protocol）server 提供的工具。MCP **只是宿主侧的工具源**：CLI 读取配置、懒连接、调 `tools/list`，把每个 MCP 工具适配成一条普通的 canonical tool definition。模型可见面从不提及「MCP」——没有 `mcp` 代理工具，系统提示里也没有 MCP 通告。server 懒启动，连接在 CLI 进程存活期内保持，进程之间不持久化任何 MCP 连接状态。
+目标是让 erix 使用 MCP（Model Context Protocol）server 提供的工具。MCP **只是宿主侧的工具源**：CLI 读取配置、启动时对每个配置的 server 连一次并调 `tools/list`，把每个 MCP 工具适配成一条普通的 canonical tool definition。在本仓库写出的模型可见文案里从不出现「MCP」——没有 `mcp` 代理工具，系统提示里也没有 MCP 通告（server 自己返回的工具名/描述/schema 原样透传）。chat/REPL 在启动时连每个配置的 server 以产出其工具定义；之后同一进程内的后续调用复用同一连接（keep-alive），进程之间不持久化任何 MCP 连接状态。`erix mcp` 是纯状态命令：只读配置，不连接、不拉起任何 server。
 
 ## 设计原则
 
 1. **适配，而非代理**：每个配置的 server 变成一个**场景**（经 `createScene`），每个 MCP 工具变成一条普通的 canonical tool definition，经现有场景 store 装配。模型看到的是名为 `<server>__<tool>` 的普通工具；「MCP」字样不出现在任何模型可见面（系统提示、我们自己写的工具名/描述、scene id/summary、目录段）。MCP server 自己返回的工具名、描述、参数 schema 原样透传——那是 server 的内容，不是我们写的。
-2. **exposure 自动判定**：某场景整份 schema 超过 2,000 token 阈值（`src/skills/loader.js` 的 `estimateToolDefinitionTokens`）时，其全部工具标 `exposure: "deferred"`，于是它进场景目录段，模型用 `scene_tools({scene: "srv_<server>"})` 拉取。schema 小的 server 保持 direct。
+2. **exposure 自动判定**：某场景整份 schema 超过 2,000 token 阈值（`src/tokens.js` 的 `estimateToolDefinitionTokens`，阈值常量 `AUTO_DEFER_TOKEN_THRESHOLD` 在 `src/skills/loader.js`）时，其全部工具标 `exposure: "deferred"`，于是它进场景目录段，模型用 `scene_tools({scene: "srv_<server>"})` 拉取。schema 小的 server 保持 direct。
 3. **零依赖**：`bin/mcp.js` 用 Node 内置模块手写 MCP 客户端。stdio 用换行分隔的 JSON-RPC；streamable HTTP 用内置 `fetch`。
-4. **懒启动与保活**：第一个需要某 server 的操作才启动它并完成 MCP 握手。`createMcpScenes()` 在启动时列一次工具，此后同一 CLI 进程内的后续调用复用连接。
+4. **启动时列工具，之后保活**：chat/REPL 启动时调 `createMcpScenes()`，它连每个配置的 server 并跑一次 `tools/list` 以产出 canonical 定义（单 server 失败记进 `errors` 并跳过该 server）。之后的工具调用复用同一连接（keep-alive）；不再重复 list。即使一个 server 的工具从未被调，启动时仍会列它，因为适配本身需要 `tools/list`。
 5. **标准配置形状**：客户端读取常见 MCP 客户端共用的 `mcpServers` 格式，同时套用 erix 的显式配置查找规则。
 
 ## 配置（`.mcp.json` 或 `~/.erix/mcp.json`）
@@ -81,7 +81,7 @@ HTTP header 值支持 `!cat <path>`。`~` 展开到家目录，相对路径相�
 
 - `erix chat` 与 `erix repl` 接受 `--config <path>`。所选路径同时传给普通 CLI 配置加载器与 MCP 配置查找。不给时，MCP 用上述当前目录或家目录查找顺序。
 - 启动时 CLI 与 REPL `await createMcpScenes(...)`，把 `mcp.scenes` 喂给 `assembleCliScenes({ mcpScenes })`（排在 recall 场景之后、`scene_tools` 之前，顺序 cli → skill → notes → recall → mcp scenes → scene_tools），并把适配后的工具名加进 `builtinNames`，使技能不能覆盖它们。`mcp.error` / `mcp.errors` 作为 stderr 告警打印。
-- `erix mcp [--config <path>]` 加载 MCP 配置，用 `servers` / `status()` 打印每个配置的 server 及其当前连接状态，并对失败的 server 告警。
+- `erix mcp [--config <path>]` 加载 MCP 配置，用 `servers` / `status()` 打印每个配置的 server 及其当前连接状态。它**不**连接、**不**拉起 server：未连接的 server 报 `idle`，故首次握手失败**不会**被这条命令检测到。
 - 交互式 REPL 提供 `/mcp`，汇报同样的配置 server 与状态。配置损坏时它也汇报，而非静默隐藏。
 - 正常 chat 收尾、CLI 入口的最终化、REPL 关闭都会关闭所有连接（经 adapter 的 `closeAll()`，即 `closeAllMcpServers()`）。CLI 集成里没有单独的 `SIGTERM` 处理。
 
@@ -100,7 +100,7 @@ MCP 单元测试在 `test/mcp.test.js`，宿主可见面检查在 `test/mcp-host
 
 1. `dependencies` 保持为空。MCP 代码只能用 Node 内置与本地相对模块。
 2. 永不向模型暴露「MCP」概念：没有 `mcp` 代理工具，也没有 MCP 通告。宿主把每个 MCP 工具适配成一条普通 canonical tool definition，一 server 一场景，`exposure` 自动判定。
-3. 保持进程级的懒启动：配置了却从没用到的 server 永不被 spawn；`createMcpScenes()` 才触发 `tools/list`。
+3. 适配需要 `tools/list`，所以 chat/REPL 在启动时连并列每个配置的 server（这是「启动时列工具」模型——不要在这里声称懒连接）。`erix mcp` 绝不连接或 spawn；只读状态。创建过场景的宿主退出时（包括 `createMcpScenes` 之后初始化抛错）要关闭所有传输。
 4. 永不提交明文 key 或 token。测试用临时目录、生成的配置与 mock server。
 5. MCP 集成留在 `bin/`；本特性不改动现有 `src/` 循环或 provider 实现（复用技能 exposure 助手，原样使用）。
 6. CLI 或 REPL 退出时始终清理 MCP 传输；不得泄漏子进程或活跃 HTTP 请求。
@@ -109,6 +109,6 @@ MCP 单元测试在 `test/mcp.test.js`，宿主可见面检查在 `test/mcp-host
 
 - `node --check bin/mcp.js bin/cli.js bin/repl.js`
 - `npm test` 通过且没有跳过的 MCP 覆盖。
-- `erix mcp [--config <path>]` 汇报配置的 server 列表与当前状态，并对失败 server 告警。
+- `erix mcp [--config <path>]` 不连接即汇报配置的 server 列表与当前状态（未连接的 server 显示 `idle`；该命令不检测首次握手失败）。
 - 有有效 MCP 配置时，`erix chat` / `erix repl` 装配适配后的工具（direct 以 `<server>__<tool>`，或 deferred 经场景目录段与 `scene_tools`），且模型可见的系统提示与工具面里没有「mcp」/「MCP」字样、没有名为 `mcp` 的工具。
 - stdio 与 streamable HTTP fixture 覆盖握手、列表、调用、错误、session 复用、清理。

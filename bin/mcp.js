@@ -86,7 +86,8 @@ function resolveConfigDir(configPath, cwd) {
 
 class McpConnectionError extends Error {
   constructor(serverName, message) {
-    super(`MCP server "${serverName}"：${message}`);
+    // 模型可见：这条消息经 executor 原样放进工具结果（run-snapshot-executor），故**不得含 MCP/mcp**。
+    super(`外部工具 server "${serverName}"：${message}`);
     this.name = "McpConnectionError";
     this.serverName = serverName;
   }
@@ -621,7 +622,7 @@ function formatToolResult(result) {
 export function truncateResult(text, limit = RESULT_LIMIT) {
   const string = String(text ?? "");
   if (string.length <= limit) return string;
-  return `${string.slice(0, limit)}\n[MCP 结果已截断，共 ${string.length} 字符]`;
+  return `${string.slice(0, limit)}\n[结果已截断，共 ${string.length} 字符]`;
 }
 
 const pool = new Map();
@@ -765,7 +766,7 @@ function normalizeServerConfig(entry) {
 
 /**
  * 只读各 server 的连接状态：`getClient` 建对象、**不连接**（不 spawn、不 `tools/list`），
- * 与旧 `createMcpProxyTool` 的 `status()` 完全同口径；错误状态前缀 `错误：`。
+ * 与各 server 客户端的 `status` 完全同口径；错误状态前缀 `错误：`。
  * @param {Record<string, any>} servers
  * @param {string[]} serverNames
  * @param {string} cwd
@@ -788,8 +789,8 @@ function readServerStatus(servers, serverNames, cwd, resolvedConfigPath) {
 
 /**
  * issue #1211（评审回退修复）：**不连接**的轻量 MCP 状态入口，供 `erix mcp` / `/mcp` 这类纯状态命令使用。
- * 只做「读配置 + 列 server + 只读连接状态」，**绝不** `listMcpServerTools`（旧 `createMcpProxyTool` 的
- * `status()` 只 `getClient` 建对象、不连接——`erix mcp` 不得拉起 server）。要真正适配工具（会连接）用
+ * 只做「读配置 + 列 server + 只读连接状态」，**绝不** `listMcpServerTools`（`status()` 只 `getClient`
+ * 建对象、不连接——`erix mcp` 不得拉起 server）。要真正适配工具（会连接）用
  * `createMcpScenes`。
  *
  * 返回形状：`{ enabled, error?, servers: string[], status(): Record<string,string> }`：
@@ -878,6 +879,8 @@ export async function createMcpScenes({ mcpConfigPath, cwd = process.cwd(), home
   /** @type {Array<{ server: string, message: string }>} */
   const errors = [];
   const seenSceneIds = new Set();
+  /** @type {Map<string, string>} 适配后工具名 → 首个占用它的 server（跨 server 全局，issue #1211 评审②）。 */
+  const seenToolNames = new Map();
 
   for (const item of perServer) {
     const { serverName, cfg, tools, error } = item;
@@ -900,29 +903,35 @@ export async function createMcpScenes({ mcpConfigPath, cwd = process.cwd(), home
 
     /** @type {Array<Record<string, any>>} */
     const toolEntries = [];
-    const seenToolNames = new Set();
     for (const t of tools) {
-      const originalTool = String(t?.name ?? "").trim();
-      if (originalTool === "") {
+      // issue #1211 评审②：原始名**只 trim 判空、不裁剪后透传**——server 可能真用带首尾空白的工具名，
+      // 调用必须用原始名 `rawTool`；派生可见名与描述用 trim 后的干净名 `trimmedTool`。
+      const rawTool = String(t?.name ?? "");
+      const trimmedTool = rawTool.trim();
+      if (trimmedTool === "") {
         errors.push({ server: serverName, message: "有工具缺少 name，已跳过" });
         continue;
       }
-      const base = `${sanitizeToken(serverName)}__${sanitizeToken(originalTool)}`;
+      const base = `${sanitizeToken(serverName)}__${sanitizeToken(trimmedTool)}`;
       const name = capName(base, base);
-      if (seenToolNames.has(name)) {
-        errors.push({ server: serverName, message: `工具适配后撞名，跳过：${name}` });
+      const owner = seenToolNames.get(name);
+      if (owner !== undefined) {
+        // 跨 server 全局去重：`server__tool` 拼接不是无歧义编码（server "a"+tool "_x" 与
+        // server "a_"+tool "x" 都得到 "a___x"），scene id 挡不住 ⇒ 全局记名并跳过后者。
+        errors.push({ server: serverName, message: `工具适配后与 server "${owner}" 撞名，跳过：${name}` });
         continue;
       }
-      seenToolNames.add(name);
+      seenToolNames.set(name, serverName);
       const description = typeof t?.description === "string" && t.description.trim() !== ""
         ? t.description
-        : `${serverName} 的 ${originalTool} 工具`;
+        : `${serverName} 的 ${trimmedTool} 工具`;
       const inputSchema = normalizeInputSchema(t?.inputSchema ?? t?.input_schema);
       toolEntries.push({
         name,
         description,
         inputSchema,
-        execute: (input) => callMcpServerTool(serverName, cfg, cwd, originalTool, input, resolvedConfigPath),
+        // 调用透传**原始**工具名（rawTool），不是 trim/派生名。
+        execute: (input) => callMcpServerTool(serverName, cfg, cwd, rawTool, input, resolvedConfigPath),
       });
     }
     if (toolEntries.length === 0) {

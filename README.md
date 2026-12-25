@@ -1162,7 +1162,9 @@ MCP uses standard `.mcp.json` configuration and supports both stdio and HTTP
 servers. MCP is a host-side tool source only: each server becomes one scene and
 each MCP tool is adapted into an ordinary tool named `<server>__<tool>` (a server
 whose schema is large is marked deferred and pulled in with `scene_tools`). The
-model never sees an `mcp` tool or any "MCP" wording. `erix mcp` lists configured
+model never sees an `mcp` tool, and the text erix authors for the model contains no
+"MCP" wording (names, descriptions, and schemas the MCP server itself returns are
+passed through verbatim). `erix mcp` lists configured
 servers and their connection status.
 
 ### Configuration and local state
