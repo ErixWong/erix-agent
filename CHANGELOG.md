@@ -1,6 +1,12 @@
 # Changelog
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
+## [0.40.1] - 2026-12-27
+
+### Added
+- **`delegate`: a background child run can now outlive the parent process (issue #1227, PR #1228).** The background branch's terminal handlers used to run in the process that dispatched the child; when the host's parent exits while the child keeps running elsewhere (a per-run worker plus a long-lived supervisor), nothing wrote the terminal record, `reconcile` judged the record by the dead parent's pid and wrote `interrupted`, lease slots were reclaimed and the quota over-issued, and `cancel` could not reach the child. Four additive ports hand the lifecycle to the host — pass none and behaviour is byte-identical: `recordChildTerminal` (exported from `erix-agent/tools`, closure-free, the single terminal write path that `finishRun` also calls; a record already terminal returns `alreadyTerminal: true` without touching disk, lease or notification; `createIfMissing` restores the recreate-and-release cleanup for the in-process path; concurrent reporters are last-writer-wins, not a CAS, with the notification kept at most once); `detachedBackground: true` (no terminal handlers, not in `owned`, returns `detached: true`, lease left for the host to release); `isRunAlive({runId, pid?}) => boolean` (authoritative over `isProcessAlive(pid)` in `reconcile` and `acquire`/`sweep`, with the new reclaim reason `"run-dead"`); and `cancelChild({runId})` (forwards `cancel` for children this process does not own; a throw becomes `cancel_failed`).
+- **`delegate`：后台子 run 现在可以比父进程活得久（issue #1227，PR #1228）。** 后台分支的终态处理原本跑在派发它的进程里；当宿主的父进程先退出、子在别处继续跑（每 run 一个的短命 worker 加长寿监管进程）时，终态没人写，`reconcile` 按已死的父 pid 把记录写成 `interrupted`，租约槽被回收而配额超发，`cancel` 也摸不到子。四个**加法**端口把生命周期交给宿主——一个不传则行为逐字节不变：`recordChildTerminal`（从 `erix-agent/tools` 导出、无闭包，是终态的**唯一**写路径，`finishRun` 也调它；记录已是终态 ⇒ 返回 `alreadyTerminal: true` 且不动盘、不还租约、不发通知；`createIfMissing` 恢复进程内路径的「重建 + 还槽」清理；多进程同报是末写者胜、不是 CAS，通知收敛成至多一次）；`detachedBackground: true`（不挂终态处理、不进 `owned`、返回 `detached: true`，租约留给宿主还）；`isRunAlive({runId, pid?}) => boolean`（在 `reconcile` 与 `acquire`/`sweep` 里优先于 `isProcessAlive(pid)`，新回收理由 `"run-dead"`）；以及 `cancelChild({runId})`（把本进程不持有的子的 `cancel` 转交宿主，抛错变成 `cancel_failed`）。
+
 ## [0.40.0] - 2026-12-26
 
 ### Added
