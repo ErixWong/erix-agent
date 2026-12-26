@@ -277,14 +277,34 @@ function snapshotSlot(file, index) {
 /**
  * 判定一份**读得出来**的租约是否可回收（返回回收理由；`null` = 保留）。
  *
- * 谓词优先：宿主给了谓词且租约记了 pid ⇒ 只有谓词明确说死才收（`pid-dead`）；
+ * 谓词优先（issue #1227）：**`isRunAlive` 最高优先**——pid 只是代理指标，脱离式后台子的租约里
+ * 记的 pid（派发它的父进程）可能早已退出而子在别的进程里正常跑，这种时候 `isProcessAlive` 会把
+ * 槽位误收（超发）。给了它就以它为准：`true` ⇒ 保留（`null`）；`false` ⇒ 可回收，理由是
+ * **`"run-dead"`**；抛错 / 返回非布尔 ⇒ 保留（保守）。没传 ⇒ 现有逻辑逐字不变：
+ * 宿主给了谓词且租约记了 pid ⇒ 只有谓词明确说死才收（`pid-dead`）；
  * 否则退回年龄兜底（`stale`）。谓词返回非布尔值一律按「活着」处理（保守）。
  *
  * @param {Lease} holder
- * @param {{ isProcessAlive?: (pid: number) => boolean, maxAgeMs: number, now: number }} ctx
- * @returns {"pid-dead" | "stale" | null}
+ * @param {{ isProcessAlive?: (pid: number) => boolean,
+ *           isRunAlive?: (info: { runId: string, pid?: number }) => boolean,
+ *           maxAgeMs: number, now: number }} ctx
+ * @returns {"pid-dead" | "stale" | "run-dead" | null}
  */
-function reclaimReason(holder, { isProcessAlive, maxAgeMs, now }) {
+function reclaimReason(holder, { isProcessAlive, isRunAlive, maxAgeMs, now }) {
+  if (typeof isRunAlive === "function") {
+    // issue #1227：宿主自答「这个子还活着吗」；`pid` 只在租约里真有才递（缺省该键，不递 undefined）。
+    let answer;
+    try {
+      answer = isRunAlive({
+        runId: holder.runId,
+        ...(typeof holder.pid === "number" ? { pid: holder.pid } : {}),
+      });
+    } catch {
+      // 抛错 ⇒ 「证明不了死」⇒ 保留（与 isProcessAlive 抛错同族的 fail-safe）。
+      return null;
+    }
+    return answer === false ? "run-dead" : null;
+  }
   if (typeof isProcessAlive === "function" && typeof holder.pid === "number") {
     return isProcessAlive(holder.pid) === false ? "pid-dead" : null;
   }
@@ -508,6 +528,10 @@ function reclaimStaleTemps(leaseDir, maxAgeMs) {
  * @param {number} options.now     宿主时钟当前值（写入 acquiredAt）
  * @param {number} [options.maxConcurrent] 配额池大小（缺省 2）
  * @param {(pid: number) => boolean} [options.isProcessAlive] 宿主注入的存活谓词（回收的权威判据）
+ * @param {(info: { runId: string, pid?: number }) => boolean} [options.isRunAlive] 宿主自答「这个子
+ *   run 还活着吗」的**权威谓词**（issue #1227，**优先于 `isProcessAlive`**）：`true` ⇒ 保留槽位；
+ *   `false` ⇒ 可回收（理由 `"run-dead"`）；抛错 / 非布尔 ⇒ 保守保留。没传 ⇒ 现有逻辑逐字不变。
+ *   传了非函数 ⇒ `TypeError`。
  * @param {number} [options.maxAgeMs] 没有谓词时的兜底阈值（缺省 30 分钟）
  * @param {(event: { file: string, slot: number, tempFile: string }) => void} [options.onBeforePublish]
  *   **测试接缝，宿主不要用**：在「本进程已经把整份租约内容写进临时文件、但还没以槽位名发布」的那一刻
@@ -522,6 +546,7 @@ export function acquire(leaseDir, {
   now,
   maxConcurrent = DEFAULT_MAX_CONCURRENT,
   isProcessAlive,
+  isRunAlive,
   maxAgeMs = DEFAULT_LEASE_MAX_AGE_MS,
   onBeforePublish,
 }) {
@@ -532,12 +557,15 @@ export function acquire(leaseDir, {
   if (isProcessAlive !== undefined && typeof isProcessAlive !== "function") {
     throw new TypeError("capacity: isProcessAlive 必须是函数（宿主提供存活谓词；库不自己探 pid）");
   }
+  if (isRunAlive !== undefined && typeof isRunAlive !== "function") {
+    throw new TypeError("capacity: isRunAlive 必须是函数（宿主自答子 run 是否还活着；库不自己探）");
+  }
   if (onBeforePublish !== undefined && typeof onBeforePublish !== "function") {
     throw new TypeError("capacity: onBeforePublish 必须是函数（测试接缝；不传就是没有钩子）");
   }
   mkdirSync(leaseDir, { recursive: true });
   reclaimStaleTemps(leaseDir, maxAge);
-  const ctx = { isProcessAlive, maxAgeMs: maxAge, now: /** @type {number} */ (now) };
+  const ctx = { isProcessAlive, isRunAlive, maxAgeMs: maxAge, now: /** @type {number} */ (now) };
   /** @type {Lease[]} */
   const holders = [];
   /** @type {LeaseCorruptEntry[]} */
@@ -672,7 +700,11 @@ export function list(leaseDir, { maxConcurrent = DEFAULT_MAX_CONCURRENT } = {}) 
  * @param {number} [options.maxAgeMs]        没有谓词时的兜底阈值（缺省 30 分钟；也是临时残留的判龄阈值）
  * @param {string[]} [options.ownedRunIds]   本进程拥有的子 run 集合（宿主注入的事实）
  * @param {(pid: number) => boolean} [options.isProcessAlive] 宿主注入的存活谓词
- * @returns {{ swept: Array<{ runId: string, file: string, slot: number, reason: "pid-dead" | "stale" }>,
+ * @param {(info: { runId: string, pid?: number }) => boolean} [options.isRunAlive] 宿主自答「这个子
+ *   run 还活着吗」的**权威谓词**（issue #1227，**优先于 `isProcessAlive`**）：`true` ⇒ 保留；
+ *   `false` ⇒ 收，理由 `"run-dead"`；抛错 / 非布尔 ⇒ 保守保留。没传 ⇒ 现有逻辑逐字不变。
+ *   传了非函数 ⇒ `TypeError`。
+ * @returns {{ swept: Array<{ runId: string, file: string, slot: number, reason: "pid-dead" | "stale" | "run-dead" }>,
  *             corrupt: LeaseCorruptEntry[],
  *             kept: number,
  *             temps: string[] }}
@@ -683,6 +715,7 @@ export function sweep(leaseDir, options) {
     maxAgeMs = DEFAULT_LEASE_MAX_AGE_MS,
     ownedRunIds = [],
     isProcessAlive,
+    isRunAlive,
     now,
   } = options ?? {};
   const clock = assertNow(now);
@@ -691,8 +724,11 @@ export function sweep(leaseDir, options) {
   if (isProcessAlive !== undefined && typeof isProcessAlive !== "function") {
     throw new TypeError("capacity: isProcessAlive 必须是函数（宿主提供存活谓词；库不自己探 pid）");
   }
+  if (isRunAlive !== undefined && typeof isRunAlive !== "function") {
+    throw new TypeError("capacity: isRunAlive 必须是函数（宿主自答子 run 是否还活着；库不自己探）");
+  }
   const owned = new Set(ownedRunIds);
-  /** @type {Array<{ runId: string, file: string, slot: number, reason: "pid-dead" | "stale" }>} */
+  /** @type {Array<{ runId: string, file: string, slot: number, reason: "pid-dead" | "stale" | "run-dead" }>} */
   const swept = [];
   /** @type {LeaseCorruptEntry[]} */
   const corrupt = [];
@@ -713,7 +749,7 @@ export function sweep(leaseDir, options) {
       kept += 1;
       continue;
     }
-    const reason = reclaimReason(holder, { isProcessAlive, maxAgeMs: maxAge, now: clock });
+    const reason = reclaimReason(holder, { isProcessAlive, isRunAlive, maxAgeMs: maxAge, now: clock });
     if (reason === null) {
       kept += 1;
       continue;
