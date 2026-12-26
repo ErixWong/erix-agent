@@ -13,7 +13,7 @@
 //
 // 离线：假 `runChild` 全程零网络、零子进程；临时目录走 `test/helpers/tmp.js`（mkdtemp + 收尾）。
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -202,6 +202,10 @@ test("#1227 recordChildTerminal：not_found / 入参校验 / 截断 / 失败映�
     { ok: false, reason: "not_found", runId: "ghost" },
     "没这条记录 ⇒ not_found，不凭空造",
   );
+  // 评审修正③：「不凭空造」必须真没造——记录文件、租约目录、槽，一个都不许出现。
+  assert.equal(existsSync(join(rosterDir, "ghost.json")), false, "not_found 不许造出记录文件");
+  assert.deepEqual(list(join(rosterDir, "leases")).leases, [], "not_found 不许造出任何槽位");
+  assert.equal(existsSync(join(rosterDir, "leases")), false, "not_found 连租约目录都不该建出来");
   assert.throws(() => recordChildTerminal({ rosterDir: "", runId: "x", outcome: { ok: true } }), TypeError);
   assert.throws(() => recordChildTerminal({ rosterDir, runId: "", outcome: { ok: true } }), TypeError);
   assert.throws(
@@ -270,6 +274,138 @@ test("#1227 recordChildTerminal：not_found / 入参校验 / 截断 / 失败映�
   });
   assert.equal(Object.hasOwn(seen, "notificationText"), false, "「不给的字段不写」纪律");
   assert.deepEqual(notified, []);
+});
+
+// ── 评审修正补钉（必修 1/2/3）──────────────────────────────────────────
+test("#1227 评审修正①③：迟到者读到已被改写的记录 ⇒ alreadyTerminal，notifyParent 总共只 1 次", async () => {
+  const rosterDir = await makeTmp("erix-delegate-1227-race-");
+  writeRecord(rosterDir, { runId: "race-1", state: "running", updatedAt: 100, createdAt: 100 });
+  /** @type {string[]} */
+  const notified = [];
+  // 两个「进程」各报一次：同一个假时钟（同一 endedAt=2000）、termination 不同（end_turn vs aborted）。
+  // 测的是哪一支（评审指示的退一步口径）：`recordChildTerminal` 从头到尾同步，进程内无法把第二次
+  // 调用的 `readRecord` 塞到第一次的 `writeRecord` 之前（拿不到「同一份活态快照」），也没有可注入的
+  // 接缝——所以钉的是可达的那支：**第二次调用读到已被第一次改写的记录** ⇒ alreadyTerminal、不覆盖、
+  // 不补发通知（通知至多一次）。「自己写后被盖 ⇒ 回读不发通知」那一支需要真跨进程竞态，由实现内
+  // 注释声明其存在与局限（不是 CAS，只收敛通知），不靠赌时序的测试充数。
+  const first = recordChildTerminal({
+    rosterDir,
+    runId: "race-1",
+    clock: () => 2000,
+    notifyParent: (/** @type {string} */ text) => { notified.push(text); },
+    outcome: { ok: true, termination: "end_turn" },
+  });
+  assert.equal(first.ok, true);
+  assert.equal(Object.hasOwn(first, "alreadyTerminal"), false, "第一次是真终态写");
+  assert.equal(first.notificationText !== undefined, true);
+
+  const second = recordChildTerminal({
+    rosterDir,
+    runId: "race-1",
+    clock: () => 2000,
+    notifyParent: (/** @type {string} */ text) => { notified.push(text); },
+    outcome: { ok: true, termination: "aborted" },
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.alreadyTerminal, true, "读到已改写的记录 ⇒ 幂等返回，不二次写");
+  assert.equal(Object.hasOwn(second, "notificationText"), false);
+  assert.equal(notified.length, 1, "两次上报 ⇒ 通知至多一次（迟到者不许补发）");
+  const disk = readRecord(rosterDir, "race-1");
+  assert.equal(disk.state, "completed", "盘上终态 = 实际落地的末次写（迟到者一个字节都不许盖）");
+  assert.equal(disk.termination, "end_turn");
+  assert.equal(disk.endedAt, 2000);
+});
+
+test("#1227 评审修正③：已终态 + 槽仍在盘上 ⇒ alreadyTerminal **不还租约**（槽仍在）", async () => {
+  const rosterDir = await makeTmp("erix-delegate-1227-term-lease-");
+  // 新造现场（主幂等用例里第一次调用已把槽还掉，那里看不到「已终态不还槽」）：
+  // 手写一条终态记录 + 单独占一格同名 runId 的槽。
+  writeRecord(rosterDir, { runId: "done-1", state: "completed", updatedAt: 500, createdAt: 100, endedAt: 400 });
+  const leaseDir = join(rosterDir, "leases");
+  acquire(leaseDir, { runId: "done-1", now: NOW, maxConcurrent: 1 });
+  /** @type {string[]} */
+  const notified = [];
+  const out = recordChildTerminal({
+    rosterDir,
+    runId: "done-1",
+    clock: () => 900,
+    notifyParent: (/** @type {string} */ text) => { notified.push(text); },
+    outcome: { ok: true, termination: "end_turn" },
+  });
+  assert.equal(out.alreadyTerminal, true);
+  assert.equal(Object.hasOwn(out, "notificationText"), false);
+  assert.deepEqual(notified, [], "已终态 ⇒ 不补通知");
+  assert.deepEqual(list(leaseDir).leases.map((lease) => lease.runId), ["done-1"], "已终态 ⇒ 一个字节都不动，槽必须还在");
+  assert.equal(readRecord(rosterDir, "done-1").updatedAt, 500, "记录也没动（没被 clock 的 900 抬水位）");
+});
+
+test("#1227 评审修正②：createIfMissing——缺省 false 不吃口子；true ⇒ 重建终态 + 还槽 + 通知（旧 finishRun 形状）", async () => {
+  const rosterDir = await makeTmp("erix-delegate-1227-recreate-");
+  const leaseDir = join(rosterDir, "leases");
+  acquire(leaseDir, { runId: "lost-1", now: NOW, maxConcurrent: 1 }); // 槽在、记录没了
+
+  // 缺省 false（跨进程调用方的默认形状）：not_found，且不替它重建、不还槽。
+  assert.deepEqual(
+    recordChildTerminal({ rosterDir, runId: "lost-1", outcome: { ok: true, termination: "end_turn" } }),
+    { ok: false, reason: "not_found", runId: "lost-1" },
+  );
+  assert.equal(existsSync(join(rosterDir, "lost-1.json")), false, "缺省 false ⇒ 不凭空造记录");
+  assert.deepEqual(list(leaseDir).leases.map((lease) => lease.runId), ["lost-1"], "not_found 不还槽");
+
+  // createIfMissing: true（finishRun 专用口子）：按旧形状重建终态写 + 还槽 + 通知。
+  /** @type {string[]} */
+  const notified = [];
+  const out = recordChildTerminal({
+    rosterDir,
+    runId: "lost-1",
+    clock: () => 2000,
+    createIfMissing: true,
+    notifyParent: (/** @type {string} */ text) => { notified.push(text); },
+    outcome: { ok: true, text: "late", termination: "end_turn" },
+  });
+  assert.equal(out.ok, true);
+  assert.equal(Object.hasOwn(out, "alreadyTerminal"), false, "重建是真终态写，不是幂等命中");
+  const rec = readRecord(rosterDir, "lost-1");
+  assert.equal(rec.state, "completed");
+  assert.equal(rec.resultText, "late");
+  assert.equal(rec.endedAt, 2000);
+  assert.equal(rec.createdAt, undefined, "重建没历史可保留（旧形状 ?? { runId, updatedAt } 逐字一致）");
+  assert.deepEqual(list(leaseDir).leases, [], "槽还掉了（旧 finishRun 的清理回来了）");
+  assert.equal(notified.length, 1);
+});
+
+test("#1227 评审修正②：后台子终态前记录被宿主删 ⇒ finishRun 重建终态并还槽（旧行为，不再被 not_found 吞掉）", async () => {
+  const rosterDir = await makeTmp("erix-delegate-1227-finish-del-");
+  /** @type {() => void} */
+  let settle = () => {};
+  const childDone = new Promise((resolve) => { settle = () => resolve(undefined); });
+  /** @type {string[]} */
+  const notified = [];
+  const tool = createDelegateTool({
+    rosterDir,
+    notifyParent: (/** @type {string} */ text) => { notified.push(text); },
+    runChild: async () => {
+      await childDone;
+      return { text: "done", termination: "end_turn" };
+    },
+  });
+  const started = await tool.executeTool(
+    "delegate",
+    { action: "run", task: "t", background: true },
+    { runId: "p" },
+  );
+  assert.deepEqual(leaseHolders(rosterDir), [started.runId]);
+  rmSync(join(rosterDir, `${started.runId}.json`)); // 宿主在终态写之前把记录文件删了
+
+  settle();
+  await flush();
+
+  const rec = readRecord(rosterDir, started.runId);
+  assert.equal(rec.state, "completed", "记录被重建并落盘（旧 finishRun 行为）");
+  assert.equal(rec.resultText, "done");
+  assert.equal(rec.createdAt, undefined, "重建按旧形状：没历史字段可保留");
+  assert.deepEqual(leaseHolders(rosterDir), [], "槽照样还掉");
+  assert.equal(notified.length, 1, "后台通知不丢");
 });
 
 // ================================================================ 3. reconcile + isRunAlive

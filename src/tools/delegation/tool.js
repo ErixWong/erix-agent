@@ -183,6 +183,9 @@ function requireChildRunId(input) {
  *   - 活态 ⇒ 写终态（与旧 `finishRun` **逐字同一份形状**：保留 previous 记录里已有字段、截断上限、
  *     「不给的字段不写」），随后还掉本 run 的槽（`release` 只删自己那份）。
  *
+ * 并发（issue #1227 评审修正①）：多进程同报时落盘终态是**末写者胜**（不是 CAS），但写完回读把
+ * 「通知」这一可观察副作用收敛成**至多一次**——裁决细节与局限写在实现内注释里。
+ *
  * @param {Object} options
  * @param {string} options.rosterDir 名册目录。
  * @param {string} [options.leaseDir] 租约目录；缺省 `<rosterDir>/leases`。
@@ -197,11 +200,14 @@ function requireChildRunId(input) {
  *   不是函数就不调（但 `notificationText` 照样进返回值——「算给调用方看」与「替调用方发」是两件事）。
  * @param {Set<string>} [options.collected] 父已自取过的 `(runId, endedAt)` 二元组账本（notify.js 的键形态）；
  *   缺省 = 全新的空集合（跨进程调用者通常没有这份账本，宁可多发一次通知，不许谎称已送达）。
+ * @param {boolean} [options.createIfMissing] 记录不存在时按旧 `finishRun` 的形状重建一条终态记录并
+ *   还租约（旧行为：`readRecord(...) ?? { runId, updatedAt: endedAt }`）。**缺省 false ⇒ `not_found`
+ *   分支逐字不变，跨进程调用方不吃这个口子**；只有工具实例的 `finishRun` 传 true（只认字面量 `true`）。
  * @returns {{ ok: true, record: import("./roster.js").RosterRecord, notificationText?: string, alreadyTerminal?: boolean }
  *   | { ok: false, reason: "not_found", runId: string }}
  */
 export function recordChildTerminal({
-  rosterDir, leaseDir, maxConcurrent, clock, runId, outcome, notifyParent, collected,
+  rosterDir, leaseDir, maxConcurrent, clock, runId, outcome, notifyParent, collected, createIfMissing,
 }) {
   if (typeof rosterDir !== "string" || rosterDir === "") {
     throw new TypeError("recordChildTerminal: rosterDir 必须是非空字符串");
@@ -220,8 +226,11 @@ export function recordChildTerminal({
   const resolvedClock = typeof clock === "function" ? clock : () => Date.now();
 
   const previous = readRecord(rosterDir, runId);
-  if (previous === null) return { ok: false, reason: "not_found", runId };
-  if (!ROSTER_LIVE_STATES.includes(previous.state)) {
+  if (previous === null) {
+    // issue #1227 评审修正②：`createIfMissing` 是 `finishRun` 专用的重建口子（旧行为：记录被宿主
+    // 删了也要把终态落盘并还槽）；缺省 false ⇒ `not_found` 逐字不变，不凭空造记录。
+    if (createIfMissing !== true) return { ok: false, reason: "not_found", runId };
+  } else if (!ROSTER_LIVE_STATES.includes(previous.state)) {
     // 已是终态：幂等返回，**不动磁盘、不还租约、不发通知**（先写者已经把这些都做过了）。
     return { ok: true, record: previous, alreadyTerminal: true };
   }
@@ -231,7 +240,8 @@ export function recordChildTerminal({
   /** 终态写回必须保留记录里已有的 opaque 字段（cwd / model / pid / deadlineAt …）。 */
   /** @type {Record<string, *>} */
   const next = {
-    ...previous,
+    // 重建时的形状与旧 `finishRun` 的兜底逐字一致：`readRecord(...) ?? { runId, updatedAt: endedAt }`。
+    ...(previous ?? { runId, updatedAt: endedAt }),
     state,
     updatedAt: endedAt,
     endedAt,
@@ -258,8 +268,19 @@ export function recordChildTerminal({
     if (message !== "") next.errorMessage = message.slice(0, ERROR_MESSAGE_LIMIT);
   }
   const record = writeRecord(rosterDir, /** @type {import("./roster.js").RosterRecord} */ (next));
-  // 只还自己的槽（槽内 runId 不一致就不动，issue #630 S3）。
+  // 只还自己的槽（槽内 runId 不一致就不动，issue #630 S3）。release 幂等，下面回读判出「被盖」也不补还。
   release(resolvedLeaseDir, { runId, maxConcurrent: resolvedMax });
+  /**
+   * issue #1227 评审修正① —— 写完回读。**这不是真 CAS**：落盘终态仍是「末写者胜」，真 CAS
+   * 需要锁文件或条件 unlink，超出本刀范围。本闸只把**可观察副作用（通知）**收敛成至多一次：
+   * 盘上的 `endedAt` / `state` 与我刚写的不一致 ⇒ 这一写被另一个进程盖掉了 ⇒ **不发通知**，
+   * 返回盘上那份 + `alreadyTerminal`。写与回读之间的窗口消不掉（`writeRecord` 的原子写只保证
+   * 文件不撕裂，不提供 CAS），这是收窄不是消除。
+   */
+  const disk = readRecord(rosterDir, runId);
+  if (disk !== null && (disk.endedAt !== record.endedAt || disk.state !== record.state)) {
+    return { ok: true, record: disk, alreadyTerminal: true };
+  }
   /** @type {{ ok: true, record: import("./roster.js").RosterRecord, notificationText?: string }} */
   const result = { ok: true, record };
   if (shouldNotify(record, { collected: collected ?? new Set() })) {
@@ -405,6 +426,8 @@ export function createDelegateTool(options) {
    * issue #1227：终态写本身收进独立导出的 `recordChildTerminal`（终态的唯一写路径，跨进程可调），
    * 本函数只是工具实例那一侧的薄封装：把实例旋钮（时钟 / 租约目录 / 配额 / 通知账本）接上。
    * 前台从不唤醒父（旧行为）：只有后台且给了 `notifyParent` 时才把通知参数传下去。
+   * 评审修正②：这里额外传 `createIfMissing: true`——旧 `finishRun` 在记录被宿主删掉时会重建
+   * 终态记录并还槽，这个清理不能折在 `not_found` 里（跨进程调用方仍吃缺省的 `not_found`）。
    *
    * issue #630 S1：子 run 的**终稿**与**失败原因**必须在这一**次**终态写里落盘（不是事后补写）：
    * 后台分支以前把 `text` 丢掉了，父调 `result` 只能拿到 `state` / `termination`，答案是“看 tail 猜”。
@@ -427,15 +450,17 @@ export function createDelegateTool(options) {
       clock: resolvedClock,
       runId,
       outcome,
+      // 评审修正②：记录被宿主删掉时重建终态并还槽（旧行为）；跨进程调用方不吃这个口子。
+      createIfMissing: true,
       // 前台从不唤醒父（旧行为逐字不变）；只在后台且宿主给了口子时才接通知参数。
       ...(background && notify !== undefined ? { notifyParent: notify, collected } : {}),
     });
-    if (result.ok === true) return result.record;
-    // not_found 在这里理论上不可达（runAction 在调 runChild 前必定已写 queued/running），
-    // 只剩「宿主在终态写前把记录文件删了」一种可能：不许抛（后台路径里抛 = unhandled rejection），
-    // 给 runAction 一份与 outcome 一致的终态形状兑底。
-    const state = outcome.ok ? stateForTermination(outcome.termination) : DEFAULT_TERMINATION_STATE;
-    return /** @type {import("./roster.js").RosterRecord} */ ({ runId, state, updatedAt: resolvedClock() });
+    if (result.ok !== true) {
+      // `createIfMissing: true` 已封死 `not_found` 分支：走到这里就是契约破了，
+      // 这是断言式兜底（行为上不可达），不是旧版那种「合成对象不写盘」的默默吞掉。
+      throw new Error(`delegate: finishRun 不该拿到 not_found（createIfMissing 已封死）: ${runId}`);
+    }
+    return result.record;
   };
 
   /**
