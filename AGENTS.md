@@ -78,8 +78,10 @@ npm run release:day -- --stage finalize      # tag the version cut → dual push
 - Publish burns the version number; a `+ erix-agent@<ver>` line is not availability (the registry lags) ⇒ poll
   `npm view erix-agent version --prefer-online`, then install with `--prefer-online` and run
   `erix --version && erix chat "…"`.
-- Current version: `package.json` says `0.39.2`; npm's `dist-tags.latest` is `0.39.2`. Use
-  `npm version <x.y.z> --no-git-tag-version`.
+- **Version number: only a breaking change takes a minor (with a host upgrade guide); everything else — new
+  exports, additive options, docs — is a patch.** (Two corrections on record: 0.39.0 → 0.38.1, 0.40.0 → 0.39.2.)
+- Current version: read `package.json` (never transcribe the number here); compare with npm's
+  `dist-tags.latest`. Bump with `npm version <x.y.z> --no-git-tag-version`.
 - `package.json` face: `private` absent, `repository.url` in `git+https://…` form, `files` a long explicit allowlist
   (read `package.json`, never transcribe it); inspect with `npm publish --dry-run`.
 - Default values and numbers in the contract documents are pinned by `test/docs-defaults-drift.test.js`;
