@@ -297,6 +297,11 @@ export function removeRecord(rosterDir, runId) {
  *
  * 对每条**活态**（`queued` / `running`）记录：
  *   1. `runId ∈ ownedRunIds`（本进程确实是它的所有者）⇒ 不动；
+ *   1.5. 给了 `isRunAlive`（issue #1227，**优先于 `isProcessAlive`**，宿主自答「这个子还活着吗」的
+ *      权威谓词）：`true` ⇒ **不动**，列进 `foreignOwned`（reason 点名 `isRunAlive`）；`false` ⇒
+ *      直接走下面第 4 条的 `interrupted` 支（**跳过 `isProcessAlive`**，宿主的话不需要 pid 佐证）；
+ *      抛错 / 返回非布尔 ⇒ 进 `unverified`、记录不动（fail-safe，与「`isProcessAlive` 抛错 ⇒
+ *      不许判死」同族）；
  *   2. 给了 `isProcessAlive` 且记录带 `pid` 且谓词说活着 ⇒ **不动**，但列进 `foreignOwned`
  *      （可能是另一宿主在同一目录里的子 run——点名让宿主看见，不替宿主裁决）；
  *   3. 没给 `isProcessAlive` 但记录带 `pid` ⇒ **不动记录**，列进 `unverified`（issue #630 S2 / D：
@@ -316,24 +321,32 @@ export function removeRecord(rosterDir, runId) {
  * @param {(pid: number) => boolean} [options.isProcessAlive] 宿主注入的存活谓词；库不自己探 pid。
  *   **缺省 ⇒ 带 `pid` 的活态记录一律进 `unverified`、记录不动**（不提供谓词就拿不到陈旧清理，
  *   这是刻意的取舍：宁可留脏记录，也不许谎报别人家的活子是死的）。谓词抛错同样按「无法证明」处理。
+ * @param {(info: { runId: string, pid?: number }) => boolean} [options.isRunAlive] 宿主自答「这个子
+ *   run 还活着吗」的**权威谓词**（issue #1227，**优先于 `isProcessAlive`**：pid 只是代理指标，
+ *   后台子的宿主进程可能早已退出而子在别的进程里跑得好好的）。`info.pid` 在记录没有 pid 时该键
+ *   缺省。`true` ⇒ 记录不动（进 `foreignOwned`）；`false` ⇒ 直接判 `interrupted`；抛错 / 返回非布尔
+ *   ⇒ `unverified`（fail-safe，不许据此判死）。没传 ⇒ 现有逻辑逐字不变。传了非函数 ⇒ `TypeError`。
  * @param {number} options.now 宿主时钟当前值（required；库不内部硬取时间，便于测试与时钟 discipline）
  * @returns {{ interrupted: Array<{runId: string, endedAt: number, previousUpdatedAt: number, reason: string}>,
- *             foreignOwned: Array<{runId: string, pid: number, reason: string}>,
- *             unverified: Array<{runId: string, pid: number, updatedAt: number, reason: string}>,
+ *             foreignOwned: Array<{runId: string, pid?: number, reason: string}>,
+ *             unverified: Array<{runId: string, pid?: number, updatedAt: number, reason: string}>,
  *             corrupt: CorruptEntry[],
  *             unchanged: number }}
  */
-export function reconcile(rosterDir, { ownedRunIds = [], isProcessAlive, now }) {
+export function reconcile(rosterDir, { ownedRunIds = [], isProcessAlive, isRunAlive, now }) {
   if (typeof now !== "number" || !Number.isFinite(now)) {
     throw new TypeError(`roster.reconcile: now 必须是有限数字（宿主时钟），收到 ${JSON.stringify(now)}`);
+  }
+  if (isRunAlive !== undefined && typeof isRunAlive !== "function") {
+    throw new TypeError("roster.reconcile: isRunAlive 必须是函数（宿主自答子 run 是否还活着；库不自己探）");
   }
   const owned = new Set(ownedRunIds);
   const { records, corrupt } = listRecords(rosterDir);
   /** @type {Array<{runId: string, endedAt: number, previousUpdatedAt: number, reason: string}>} */
   const interrupted = [];
-  /** @type {Array<{runId: string, pid: number, reason: string}>} */
+  /** @type {Array<{runId: string, pid?: number, reason: string}>} */
   const foreignOwned = [];
-  /** @type {Array<{runId: string, pid: number, updatedAt: number, reason: string}>} */
+  /** @type {Array<{runId: string, pid?: number, updatedAt: number, reason: string}>} */
   const unverified = [];
   let unchanged = 0;
   for (const record of records) {
@@ -346,7 +359,44 @@ export function reconcile(rosterDir, { ownedRunIds = [], isProcessAlive, now }) 
       continue;
     }
     const pid = typeof record.pid === "number" && Number.isFinite(record.pid) ? record.pid : undefined;
-    if (typeof isProcessAlive === "function") {
+    if (typeof isRunAlive === "function") {
+      // issue #1227：宿主自答「这个子还活着吗」，**优先于 `isProcessAlive`**（pid 只是代理指标）。
+      // true ⇒ foreignOwned（记录不动）；false ⇒ 落到下面的 interrupted 支（跳过 isProcessAlive，
+      // 宿主的话不需要 pid 佐证）；抛错 / 非布尔 ⇒ unverified（fail-safe，与「谓词坏了不许判死」同族）。
+      let answer;
+      try {
+        answer = isRunAlive({ runId: record.runId, ...(pid === undefined ? {} : { pid }) });
+      } catch (error) {
+        unverified.push({
+          runId: record.runId,
+          ...(pid === undefined ? {} : { pid }),
+          updatedAt: record.updatedAt,
+          reason: `isRunAlive(...) 抛错（${error?.message ?? String(error)}）：无法证明那个子 run 是死的，不动记录`,
+        });
+        unchanged += 1;
+        continue;
+      }
+      if (answer === true) {
+        foreignOwned.push({
+          runId: record.runId,
+          ...(pid === undefined ? {} : { pid }),
+          reason: "isRunAlive(...) 为真：宿主说这个子 run 还活着（它的 pid 可能早已不是子本身），不动记录",
+        });
+        unchanged += 1;
+        continue;
+      }
+      if (answer !== false) {
+        unverified.push({
+          runId: record.runId,
+          ...(pid === undefined ? {} : { pid }),
+          updatedAt: record.updatedAt,
+          reason: `isRunAlive(...) 返回非布尔（${JSON.stringify(answer)}）：无法证明那个子 run 是死的，不动记录`,
+        });
+        unchanged += 1;
+        continue;
+      }
+      // answer === false ⇒ 直落下面的 interrupted 支（endedAt 取原 updatedAt，updatedAt 前移到 now）。
+    } else if (typeof isProcessAlive === "function") {
       if (pid !== undefined) {
         /** 谓词抛错 ⇒ 按「无法证明活着」处理（fail-safe：不许据此判死）。 */
         let alive = false;

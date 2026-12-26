@@ -7661,7 +7661,7 @@ valid state on a later resume.
 `createDelegateTool` (`src/tools/delegation/tool.js`) is the library's child-run surface: the host
 injects `runChild` (the library never forks, spawns or imports `child_process`), and the library owns
 only the bookkeeping — one roster record per child (`src/tools/delegation/roster.js`), a concurrency
-lease, and completion-notification dedupe. Six properties of that surface are contract rather than
+lease, and completion-notification dedupe. Seven properties of that surface are contract rather than
 sample detail, because a host that reads them differently will build a wrong orchestrator.
 
 * **The concurrency quota is cross-process atomic, and a crashed holder's slot is reclaimed.** The
@@ -7738,6 +7738,39 @@ sample detail, because a host that reads them differently will build a wrong orc
   tool set is filtered with the parent's allowlist (`filterToolsByAllowlist`, `bin/tools.js`) before
   the engine sees it, and `delegate` itself is never handed down (v1 does not recurse). With no
   allowlist the child keeps the full face, exactly as before.
+* **A background child can outlive the parent process — the library accepts the fact only when the
+  host names the owner (issue #1227).** The background branch's terminal handlers (`finishRun`) run
+  in the process that dispatched the child. When the host's parent process exits while the child
+  keeps running elsewhere (a per-run worker that exits at the end of the parent run, with the child
+  held by a long-lived supervisor), nothing ever writes the terminal record: the roster stays
+  `running`, a later `reconcile` reads the dead parent's pid and writes `interrupted`, the lease slot
+  is reclaimed as pid-dead and the quota over-issues, and `cancel` cannot reach the child. Four
+  additive ports hand the lifecycle to the host — with none of them supplied, behaviour is
+  byte-for-byte unchanged:
+  * `recordChildTerminal({ rosterDir, leaseDir?, maxConcurrent?, clock?, runId, outcome,
+    notifyParent?, collected?, createIfMissing? })` — exported from `erix-agent/tools`, free of any
+    tool-instance closure, so **any process that sees the same roster and lease directory can report
+    the child's terminal state**. It is the single terminal write path (`finishRun` delegates to it).
+    A record already terminal returns `{ ok: true, record, alreadyTerminal: true }` and touches
+    nothing (no write, no lease release, no notification); a missing record returns `{ ok: false,
+    reason: "not_found", runId }` unless `createIfMissing: true` (the in-process `finishRun` passes
+    it, restoring the old recreate-and-release cleanup when a host deleted the record mid-run).
+    Concurrent reporters are **last-writer-wins, not a CAS** — `writeRecord` is atomic but not
+    conditional; the write-then-re-read step keeps the **notification** at most once.
+  * `detachedBackground: true` — with `background: true` the library attaches no terminal handlers
+    (only a swallowed catch, so a rejecting child promise never becomes an unhandled rejection), keeps
+    the child out of `owned`, returns `{ ok: true, runId, state: "running", background: true,
+    detached: true }` and leaves the lease in place for `recordChildTerminal` to release. Foreground
+    calls are unaffected.
+  * `isRunAlive({ runId, pid? }) => boolean` — the host's own answer to "is this child still alive",
+    **authoritative over `isProcessAlive(pid)`** (the recorded pid is the dispatching parent's, which
+    may be long gone while the child runs). Threaded into `reconcile` (`true` ⇒ record untouched,
+    listed in `foreignOwned`; `false` ⇒ `interrupted` without probing the pid; throw or non-boolean ⇒
+    `unverified`, record untouched) and into `acquire`/`sweep` (`true` ⇒ slot kept; `false` ⇒
+    reclaimed with reason `"run-dead"`; throw or non-boolean ⇒ kept).
+  * `cancelChild({ runId })` — `cancel` for a runId this process does not own is forwarded to the
+    host; a throw becomes `{ ok: false, reason: "cancel_failed", error }`, and without the port the
+    old `not_owned` stands.
 
 ### The reclaim boundary: the corrupt channel and the two-reclaimer window
 

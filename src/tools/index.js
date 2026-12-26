@@ -79,8 +79,11 @@ export {
 } from "./delegation/notify.js";
 // 派生工具本体（issue #617 P1b）：`delegate` 工具的工厂。仍然零子进程——`runChild` 由宿主注入；
 // 终止词汇（TERMINATION_TO_STATE）归库并导出给宿主审；父身份从执行上下文自取，schema 无 parentRunId。
+// issue #1227：`recordChildTerminal` 是子 run 终态的唯一写路径，**独立导出**供宿主从任意进程上报
+// 后台子的终态（父 worker 已退出时，名册与租约槽靠它收尾）。
 export {
   createDelegateTool,
+  recordChildTerminal,
   TERMINATION_TO_STATE,
   DEFAULT_TERMINATION_STATE,
   DELEGATE_ACTIONS,

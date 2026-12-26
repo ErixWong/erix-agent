@@ -46,8 +46,22 @@
  * 子 runId 由库生成：复用仓库既有 ID 约定（`node:crypto` 的 `randomUUID`，与
  * `src/store/notes.js` 同一套），不新造 ID 生成器。
  *
- * `cancel` 只对**本进程持有**（本工具实例登记了 AbortController）的 runId 生效；否则返回
- * `{ ok: false, reason: "not_owned" }`——不许谎称取消成功。
+ * `cancel` 默认只对**本进程持有**（本工具实例登记了 AbortController）的 runId 生效；否则返回
+ * `{ ok: false, reason: "not_owned" }`——不许谎称取消成功。宿主可给 `cancelChild` 口子
+ * （issue #1227）：不在本进程 `owned` 表里的 runId 转交给它（父进程已退出的后台子这才可能取消）。
+ *
+ * issue #1227（后台子的生命周期脱离父进程）：background 分支挂在**父进程**里的 `.then/.catch`
+ * 指望的是「父还活着」——宿主（erix-station）的父 worker 在父 run 结束后很快 `process.exit`，
+ * 子 run 由 agentd 另起独立进程跑完，于是名册永远停在 `running`、槽位靠按 pid 的兜底回收（超发）、
+ * `cancel` 摸不到子。解药同样三处（全部加法，不传时行为逐字不变）：
+ *   - `recordChildTerminal`（独立导出，**不依赖工具实例闭包**）：宿主自报子终态的口子，任何看得见
+ *     同一名册 / 租约目录的进程都能调；它是终态的**唯一写路径**（`finishRun` 也调它，不留第二条）；
+ *   - 工厂旋钮 `detachedBackground`：为 true 时后台分支**不挂终态处理**（只挂一个吞掉的 catch，
+ *     子 promise 最终 reject 也不会成 unhandled rejection），也不登记进 `owned`——终态与还租约
+ *     交给宿主的 `recordChildTerminal`，取消交给宿主的 `cancelChild`；
+ *   - 工厂旋钮 `isRunAlive`（透传 `roster.reconcile` 与 `capacity`）：宿主自答「这个子还活着吗」的
+ *     **权威谓词**，优先于 `isProcessAlive(pid)`——pid 只是代理指标，父进程早退了、子在别的进程里
+ *     跑得好好的，名册不许把它重算成 `interrupted`、租约槽也不许被按 pid 误收。
  *
  * 「不给的字段不写」沿用 P0/P1a 纪律：undefined / 空串一律不落盘、不进结果。
  */
@@ -107,7 +121,8 @@ export const DELEGATE_DEFINITION = {
     + "result (terminal outcome, marks it consumed; carries the child's final text — capped at "
     + `${RESULT_TEXT_LIMIT} characters, with truncated:true when it was cut — and, when the child threw, `
     + `its error message capped at ${ERROR_MESSAGE_LIMIT} characters), `
-    + "cancel (only child runs owned by this process), "
+    + "cancel (a child run owned by this process is aborted directly; when the host supplied a cancel hook, "
+    + "requests for other runIds are forwarded to it, otherwise not_owned), "
     + "tail (what the child is doing right now: a bounded read of its transcript tail — the last "
     + `${TAIL_LIMIT_DEFAULT} rows by default, at most ${TAIL_LIMIT_MAX} rows, ${TAIL_TEXT_LIMIT_DEFAULT} characters per row`
     + " — with the tool name and an args digest for tool calls; it reads any child on disk, not just this process's). "
@@ -153,6 +168,130 @@ function requireChildRunId(input) {
 }
 
 /**
+ * issue #1227 —— **跨进程写子 run 终态**：终态的唯一写路径（工厂里的 `finishRun` 也调它）。
+ *
+ * 为什么要有它：后台分支挂在父进程里的 `.then/.catch` 指望「父还活着」；宿主的父 worker 在父 run
+ * 结束后很快 `process.exit`，子 run 由独立进程跑完——宿主知道子的终态，库却没有上报的口子。本函数
+ * **不依赖任何工具实例的闭包状态**（只吃参数里给的路径与旋钮），任何看得见同名册 / 租约目录的进程
+ * 都能调，这就是那个口子。
+ *
+ * 三条裁决：
+ *   - 记录不存在 ⇒ `{ ok:false, reason:"not_found" }`（不凭空造记录）；
+ *   - 记录已是终态（`ROSTER_LIVE_STATES` 之外）⇒ `{ ok:true, record: 现有记录, alreadyTerminal:true }`，
+ *     **不动磁盘、不还租约、不发通知**——幂等：父进程自己的 `.then` 与宿主的自报可能都上报一次，
+ *     以先写者为准；
+ *   - 活态 ⇒ 写终态（与旧 `finishRun` **逐字同一份形状**：保留 previous 记录里已有字段、截断上限、
+ *     「不给的字段不写」），随后还掉本 run 的槽（`release` 只删自己那份）。
+ *
+ * 并发（issue #1227 评审修正①）：多进程同报时落盘终态是**末写者胜**（不是 CAS），但写完回读把
+ * 「通知」这一可观察副作用收敛成**至多一次**——裁决细节与局限写在实现内注释里。
+ *
+ * @param {Object} options
+ * @param {string} options.rosterDir 名册目录。
+ * @param {string} [options.leaseDir] 租约目录；缺省 `<rosterDir>/leases`。
+ * @param {number} [options.maxConcurrent] 并发配额（缺省 2）：`release` 定位槽位的池子大小。
+ * @param {() => number} [options.clock] 宿主时钟（缺省 `Date.now`）；`updatedAt` / `endedAt` 走它。
+ * @param {string} options.runId 子 run 身份。
+ * @param {{ ok: boolean, text?: *, termination?: *, verification?: *, budgetSource?: *, error?: * }} options.outcome
+ *   与 `finishRun` 的 `outcome` 同一形状：成功 `{ ok: true, text?, termination?, verification?, budgetSource? }`；
+ *   失败 `{ ok: false, error }`。这里刻意写成「一个对象 + 可选成员」而不是可判别联合：`--checkJs` 下
+ *   联合的否定收窄在 JSDoc 字面量类型上不生效（tsc 只认 `.text` 那一侧），写成可选成员既过闸又不用 cast。
+ * @param {(text: string) => void} [options.notifyParent] 父唤醒（收到 `notificationText` 一行式文本）；
+ *   不是函数就不调（但 `notificationText` 照样进返回值——「算给调用方看」与「替调用方发」是两件事）。
+ * @param {Set<string>} [options.collected] 父已自取过的 `(runId, endedAt)` 二元组账本（notify.js 的键形态）；
+ *   缺省 = 全新的空集合（跨进程调用者通常没有这份账本，宁可多发一次通知，不许谎称已送达）。
+ * @param {boolean} [options.createIfMissing] 记录不存在时按旧 `finishRun` 的形状重建一条终态记录并
+ *   还租约（旧行为：`readRecord(...) ?? { runId, updatedAt: endedAt }`）。**缺省 false ⇒ `not_found`
+ *   分支逐字不变，跨进程调用方不吃这个口子**；只有工具实例的 `finishRun` 传 true（只认字面量 `true`）。
+ * @returns {{ ok: true, record: import("./roster.js").RosterRecord, notificationText?: string, alreadyTerminal?: boolean }
+ *   | { ok: false, reason: "not_found", runId: string }}
+ */
+export function recordChildTerminal({
+  rosterDir, leaseDir, maxConcurrent, clock, runId, outcome, notifyParent, collected, createIfMissing,
+}) {
+  if (typeof rosterDir !== "string" || rosterDir === "") {
+    throw new TypeError("recordChildTerminal: rosterDir 必须是非空字符串");
+  }
+  if (typeof runId !== "string" || runId === "") {
+    throw new TypeError("recordChildTerminal: runId 必须是非空字符串");
+  }
+  const resolvedLeaseDir = leaseDir === undefined ? join(rosterDir, "leases") : leaseDir;
+  if (typeof resolvedLeaseDir !== "string" || resolvedLeaseDir === "") {
+    throw new TypeError("recordChildTerminal: leaseDir 必须是非空字符串");
+  }
+  const resolvedMax = maxConcurrent === undefined ? 2 : maxConcurrent;
+  if (!Number.isInteger(resolvedMax) || resolvedMax < 1) {
+    throw new TypeError(`recordChildTerminal: maxConcurrent 必须是 ≥1 的整数，收到 ${JSON.stringify(maxConcurrent)}`);
+  }
+  const resolvedClock = typeof clock === "function" ? clock : () => Date.now();
+
+  const previous = readRecord(rosterDir, runId);
+  if (previous === null) {
+    // issue #1227 评审修正②：`createIfMissing` 是 `finishRun` 专用的重建口子（旧行为：记录被宿主
+    // 删了也要把终态落盘并还槽）；缺省 false ⇒ `not_found` 逐字不变，不凭空造记录。
+    if (createIfMissing !== true) return { ok: false, reason: "not_found", runId };
+  } else if (!ROSTER_LIVE_STATES.includes(previous.state)) {
+    // 已是终态：幂等返回，**不动磁盘、不还租约、不发通知**（先写者已经把这些都做过了）。
+    return { ok: true, record: previous, alreadyTerminal: true };
+  }
+
+  const endedAt = resolvedClock();
+  const state = outcome.ok ? stateForTermination(outcome.termination) : DEFAULT_TERMINATION_STATE;
+  /** 终态写回必须保留记录里已有的 opaque 字段（cwd / model / pid / deadlineAt …）。 */
+  /** @type {Record<string, *>} */
+  const next = {
+    // 重建时的形状与旧 `finishRun` 的兜底逐字一致：`readRecord(...) ?? { runId, updatedAt: endedAt }`。
+    ...(previous ?? { runId, updatedAt: endedAt }),
+    state,
+    updatedAt: endedAt,
+    endedAt,
+  };
+  if (outcome.ok && outcome.termination !== undefined) next.termination = outcome.termination;
+  if (outcome.ok && outcome.verification !== undefined) next.verification = outcome.verification;
+  // issue #682：子 run 的压缩预算来源（opaque，四态字符串）——与终态**同一次写**落盘。
+  if (outcome.ok && typeof outcome.budgetSource === "string" && outcome.budgetSource !== "") {
+    next.budgetSource = outcome.budgetSource;
+  }
+  if (outcome.ok) {
+    // 宿主没给 text（不是字符串）就不写这个字段——绝不允许写成 "undefined"。
+    const text = outcome.text;
+    if (typeof text === "string" && text !== "") {
+      if (text.length > RESULT_TEXT_LIMIT) {
+        next.resultText = text.slice(0, RESULT_TEXT_LIMIT);
+        next.resultTruncated = true;
+      } else {
+        next.resultText = text;
+      }
+    }
+  } else {
+    const message = String(outcome.error?.message ?? outcome.error ?? "");
+    if (message !== "") next.errorMessage = message.slice(0, ERROR_MESSAGE_LIMIT);
+  }
+  const record = writeRecord(rosterDir, /** @type {import("./roster.js").RosterRecord} */ (next));
+  // 只还自己的槽（槽内 runId 不一致就不动，issue #630 S3）。release 幂等，下面回读判出「被盖」也不补还。
+  release(resolvedLeaseDir, { runId, maxConcurrent: resolvedMax });
+  /**
+   * issue #1227 评审修正① —— 写完回读。**这不是真 CAS**：落盘终态仍是「末写者胜」，真 CAS
+   * 需要锁文件或条件 unlink，超出本刀范围。本闸只把**可观察副作用（通知）**收敛成至多一次：
+   * 盘上的 `endedAt` / `state` 与我刚写的不一致 ⇒ 这一写被另一个进程盖掉了 ⇒ **不发通知**，
+   * 返回盘上那份 + `alreadyTerminal`。写与回读之间的窗口消不掉（`writeRecord` 的原子写只保证
+   * 文件不撕裂，不提供 CAS），这是收窄不是消除。
+   */
+  const disk = readRecord(rosterDir, runId);
+  if (disk !== null && (disk.endedAt !== record.endedAt || disk.state !== record.state)) {
+    return { ok: true, record: disk, alreadyTerminal: true };
+  }
+  /** @type {{ ok: true, record: import("./roster.js").RosterRecord, notificationText?: string }} */
+  const result = { ok: true, record };
+  if (shouldNotify(record, { collected: collected ?? new Set() })) {
+    const text = notificationText(record);
+    result.notificationText = text;
+    if (typeof notifyParent === "function") notifyParent(text);
+  }
+  return result;
+}
+
+/**
  * 工厂：装配一个 `delegate` 工具（**纯库内组装**，零子进程）。
  *
  * @param {Object} options
@@ -194,6 +333,21 @@ function requireChildRunId(input) {
  *   的，就不许把它写成 `interrupted`（真机缺陷：进程 A 派发后台子，进程 B 只调一次 `status` 就把 A 的
  *   记录改写成了 `interrupted`）。代价写在明面上：**不接这个谓词就拿不到陈旧清理**——这是刻意的取舍，
  *   宁可留脏记录，也不许谎报别人家的活子是死的。
+ * @param {boolean} [options.detachedBackground] 脱离式后台子（issue #1227，缺省 false）：为 true 且
+ *   `background === true` 时，库**不挂终态处理**（只挂一个吞掉的 catch，保证子 promise 最终 reject
+ *   不会变成 unhandled rejection，也绝不写终态）、**不放进 `owned`**，立刻返回带 `detached: true`；
+ *   租约留在盘上，直到宿主调 `recordChildTerminal` 时由它 `release`；取消交给宿主的 `cancelChild`。
+ *   前台（`background !== true`）行为完全不变。传了非布尔 ⇒ `TypeError`。
+ * @param {(info: { runId: string, pid?: number }) => boolean} [options.isRunAlive] 宿主自答「这个子
+ *   还活着吗」的**权威谓词**（issue #1227，优先于 `isProcessAlive`）：pid 只是代理指标，脱离式后台子
+ *   的 pid（父进程）可能早已退出而子还在别的进程里跑。透传三处：`reconcile`（true ⇒ 记录不动进
+ *   `foreignOwned`；false ⇒ 直接走 interrupted；抛错/非布尔 ⇒ `unverified`，fail-safe）与
+ *   `capacity` 的 `acquire`/`sweep`（true ⇒ 保留槽位；false ⇒ 回收，理由 `"run-dead"`；抛错/非布尔
+ *   ⇒ 保守保留）。`pid` 在记录/租约里没有时该键缺省。传了非函数 ⇒ `TypeError`。
+ * @param {(request: { runId: string }) => Promise<Record<string, *>> | Record<string, *>} [options.cancelChild]
+ *   宿主的取消口子（issue #1227）：`cancel` 遇到不在本进程 `owned` 表里的 runId 时转交给它，并
+ *   如实透传其 `ok`（只有结果对象的 `ok === true` 才算成功）。抛错 ⇒ `cancel_failed`（点名错误文本）；
+ *   不给 ⇒ 旧的 `not_owned`。传了非函数 ⇒ `TypeError`。
  * @returns {{ definitions: object[], executeTool: (name: string, input: object, context: object) => Promise<any> }}
  */
 export function createDelegateTool(options) {
@@ -202,7 +356,7 @@ export function createDelegateTool(options) {
   }
   const {
     runChild, rosterDir, leaseDir, maxConcurrent, notifyParent, transcriptPathFor, cwdFor, clock,
-    isProcessAlive, leaseMaxAgeMs,
+    isProcessAlive, leaseMaxAgeMs, detachedBackground, isRunAlive, cancelChild,
   } = options;
   if (typeof runChild !== "function") {
     throw new TypeError("delegate: runChild 必须由宿主注入（库不 fork / 不 spawn / 不 import child_process）");
@@ -215,6 +369,15 @@ export function createDelegateTool(options) {
   }
   if (isProcessAlive !== undefined && typeof isProcessAlive !== "function") {
     throw new TypeError("delegate: isProcessAlive 必须是函数（宿主提供存活谓词；库不自己探 pid）");
+  }
+  if (detachedBackground !== undefined && typeof detachedBackground !== "boolean") {
+    throw new TypeError(`delegate: detachedBackground 必须是布尔（缺省 false），收到 ${JSON.stringify(detachedBackground)}`);
+  }
+  if (isRunAlive !== undefined && typeof isRunAlive !== "function") {
+    throw new TypeError("delegate: isRunAlive 必须是函数（宿主自答子 run 是否还活着；库不自己探）");
+  }
+  if (cancelChild !== undefined && typeof cancelChild !== "function") {
+    throw new TypeError("delegate: cancelChild 必须是函数（宿主提供取消口子；否则父退出后的后台子无法取消）");
   }
   if (typeof rosterDir !== "string" || rosterDir === "") {
     throw new TypeError("delegate: rosterDir 必须是非空字符串");
@@ -247,19 +410,28 @@ export function createDelegateTool(options) {
    * 「活态 + 不在本进程 owned」的记录都会落到「无人认领 ⇒ interrupted」那一支——别的进程养着的
    * 活子被本进程一次 `status` 就改写成了死的。宿主没给谓词时 `reconcile` 自己 fail-safe 到
    * `unverified`（见 `roster.js` 文件头）。
+   * **`isRunAlive` 同样必须传下去**（issue #1227）：它是比 pid 更权威的存活事实，命中时
+   * `reconcile` 不再去探 pid。
    */
   const reconcileFirst = () => reconcile(rosterDir, {
     ownedRunIds: ownedRunIds(),
     ...(isProcessAlive === undefined ? {} : { isProcessAlive }),
+    ...(isRunAlive === undefined ? {} : { isRunAlive }),
     now: resolvedClock(),
   });
 
   /**
    * run 动作收尾（同步与后台共用）：写名册终态、还租约、（后台且未自取过）唤醒父。
    *
+   * issue #1227：终态写本身收进独立导出的 `recordChildTerminal`（终态的唯一写路径，跨进程可调），
+   * 本函数只是工具实例那一侧的薄封装：把实例旋钮（时钟 / 租约目录 / 配额 / 通知账本）接上。
+   * 前台从不唤醒父（旧行为）：只有后台且给了 `notifyParent` 时才把通知参数传下去。
+   * 评审修正②：这里额外传 `createIfMissing: true`——旧 `finishRun` 在记录被宿主删掉时会重建
+   * 终态记录并还槽，这个清理不能折在 `not_found` 里（跨进程调用方仍吃缺省的 `not_found`）。
+   *
    * issue #630 S1：子 run 的**终稿**与**失败原因**必须在这一**次**终态写里落盘（不是事后补写）：
    * 后台分支以前把 `text` 丢掉了，父调 `result` 只能拿到 `state` / `termination`，答案是“看 tail 猜”。
-   * 两个上限（`RESULT_TEXT_LIMIT` / `ERROR_MESSAGE_LIMIT`）在这里兑现：截了就带
+   * 两个上限（`RESULT_TEXT_LIMIT` / `ERROR_MESSAGE_LIMIT`）在 `recordChildTerminal` 里兑现：截了就带
    * `resultTruncated: true`，没截就不写那个键（「不给的字段不写」）。
    *
    * `outcome` 有两种形状：成功 `{ ok: true, text, termination?, verification? }`；失败
@@ -268,47 +440,27 @@ export function createDelegateTool(options) {
    * @param {string} runId
    * @param {{ ok: boolean, text?: *, termination?: *, verification?: *, budgetSource?: *, error?: * }} outcome
    * @param {boolean} background
+   * @returns {import("./roster.js").RosterRecord} 实际落盘的终态记录（`runAction` 读它的 `state`）
    */
   const finishRun = (runId, outcome, background) => {
-    const endedAt = resolvedClock();
-    const state = outcome.ok ? stateForTermination(outcome.termination) : DEFAULT_TERMINATION_STATE;
-    /** 终态写回必须保留 queued 记录里已有的 opaque 字段（cwd / model / pid / deadlineAt …）。 */
-    const previous = readRecord(rosterDir, runId) ?? { runId, updatedAt: endedAt };
-    /** @type {Record<string, *>} */
-    const next = {
-      ...previous,
-      state,
-      updatedAt: endedAt,
-      endedAt,
-    };
-    if (outcome.ok && outcome.termination !== undefined) next.termination = outcome.termination;
-    if (outcome.ok && outcome.verification !== undefined) next.verification = outcome.verification;
-    // issue #682：子 run 的压缩预算来源（opaque，四态字符串）——与终态**同一次写**落盘。
-    if (outcome.ok && typeof outcome.budgetSource === "string" && outcome.budgetSource !== "") {
-      next.budgetSource = outcome.budgetSource;
+    const result = recordChildTerminal({
+      rosterDir,
+      leaseDir: resolvedLeaseDir,
+      maxConcurrent: resolvedMax,
+      clock: resolvedClock,
+      runId,
+      outcome,
+      // 评审修正②：记录被宿主删掉时重建终态并还槽（旧行为）；跨进程调用方不吃这个口子。
+      createIfMissing: true,
+      // 前台从不唤醒父（旧行为逐字不变）；只在后台且宿主给了口子时才接通知参数。
+      ...(background && notify !== undefined ? { notifyParent: notify, collected } : {}),
+    });
+    if (result.ok !== true) {
+      // `createIfMissing: true` 已封死 `not_found` 分支：走到这里就是契约破了，
+      // 这是断言式兜底（行为上不可达），不是旧版那种「合成对象不写盘」的默默吞掉。
+      throw new Error(`delegate: finishRun 不该拿到 not_found（createIfMissing 已封死）: ${runId}`);
     }
-    if (outcome.ok) {
-      // 宿主没给 text（不是字符串）就不写这个字段——绝不允许写成 "undefined"。
-      const text = outcome.text;
-      if (typeof text === "string" && text !== "") {
-        if (text.length > RESULT_TEXT_LIMIT) {
-          next.resultText = text.slice(0, RESULT_TEXT_LIMIT);
-          next.resultTruncated = true;
-        } else {
-          next.resultText = text;
-        }
-      }
-    } else {
-      const message = String(outcome.error?.message ?? outcome.error ?? "");
-      if (message !== "") next.errorMessage = message.slice(0, ERROR_MESSAGE_LIMIT);
-    }
-    const record = writeRecord(rosterDir, /** @type {import("./roster.js").RosterRecord} */ (next));
-    // 只还自己的槽（槽内 runId 不一致就不动，issue #630 S3）。
-    release(resolvedLeaseDir, { runId, maxConcurrent: resolvedMax });
-    if (background && notify !== undefined && shouldNotify(record, { collected })) {
-      notify(notificationText(record));
-    }
-    return record;
+    return result.record;
   };
 
   /**
@@ -377,6 +529,7 @@ export function createDelegateTool(options) {
       now: resolvedClock(),
       maxConcurrent: resolvedMax,
       ...(isProcessAlive === undefined ? {} : { isProcessAlive }),
+      ...(isRunAlive === undefined ? {} : { isRunAlive }),
       ...(leaseMaxAgeMs === undefined ? {} : { maxAgeMs: leaseMaxAgeMs }),
     });
     // 注意：`acquired.ok` 是布尔字面量判别式，tsc 对 `!acquired.ok` 不做联合收窄（实测），
@@ -449,6 +602,15 @@ export function createDelegateTool(options) {
           error: String(error?.message ?? error),
         };
       }
+    }
+
+    // issue #1227：脱离式后台子——终态归宿主（`recordChildTerminal`），取消归宿主（`cancelChild`）。
+    // 这里只留下：盘上的 running 记录、租约槽（宿主报终态时才还），以及一个吞掉的 catch（子 promise
+    // 最终 reject 也不会变成 unhandled rejection，也**绝不写终态**）。不进 `owned`：本进程不再对这个
+    // 子负责，前台路径（上面已早退）完全不受这个旋钮影响。
+    if (detachedBackground === true) {
+      Promise.resolve(child).catch(() => {});
+      return { ok: true, runId, state: "running", background: true, detached: true };
     }
 
     // 后台：立刻返回；完成时写名册终态 + 去重后唤醒父。
@@ -546,16 +708,35 @@ export function createDelegateTool(options) {
     return { ...tail, runId, state: record.state, updatedAt: record.updatedAt };
   };
 
-  const cancelAction = (input) => {
+  /**
+   * `cancel`（issue #1227 加了转交）：本进程持有的 runId 直接 abort（原路径，字段逐字不变）；
+   * 否则给了 `cancelChild`（脱离式后台子不在本进程 `owned` 表里，父进程可能早已退出）⇒ 转交宿主，
+   * 结果是对象就展开、`ok` 只认结果里的 `ok === true`、`runId` 恒覆盖；`cancelChild` 抛错 ⇒
+   * `cancel_failed`（点名错误文本）；没给 `cancelChild` ⇒ 旧的 `not_owned`（不许谎称取消成功）。
+   * @param {Object} input
+   */
+  const cancelAction = async (input) => {
     const { runId, error } = requireChildRunId(input);
     if (error) return error;
     const entry = owned.get(runId);
-    if (entry === undefined) {
-      // 非本进程持有（别的实例 / 别的进程 / 已终态）：不许谎称取消成功。
+    if (entry !== undefined) {
+      entry.controller.abort();
+      return { ok: true, runId, aborted: true };
+    }
+    if (cancelChild === undefined) {
+      // 非本进程持有（别的实例 / 别的进程 / 已终态），且宿主没给取消口子：不许谎称取消成功。
       return { ok: false, reason: "not_owned", runId };
     }
-    entry.controller.abort();
-    return { ok: true, runId, aborted: true };
+    try {
+      const result = await cancelChild({ runId });
+      return {
+        ...(result !== null && typeof result === "object" ? result : {}),
+        ok: /** @type {Record<string, *> | null | undefined} */ (result)?.ok === true,
+        runId,
+      };
+    } catch (err) {
+      return { ok: false, reason: "cancel_failed", runId, error: String(err?.message ?? err) };
+    }
   };
 
   /**

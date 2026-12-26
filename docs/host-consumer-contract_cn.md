@@ -5937,7 +5937,7 @@ provider 会拒收纯文本的 assistant 历史。受支持的模式是单 store
 
 `createDelegateTool`（`src/tools/delegation/tool.js`）是库的派生子 run 面：`runChild` 由宿主注入
 （库绝不 fork / spawn / import `child_process`），库只承担簿记——一个子 run 一条名册记录
-（`src/tools/delegation/roster.js`）、并发租约、完成通知去重。这个面上有六条是**契约**而不是示例细节，
+（`src/tools/delegation/roster.js`）、并发租约、完成通知去重。这个面上有七条是**契约**而不是示例细节，
 读错任何一条都会装配出错的编排器。
 
 * **并发配额是跨进程原子的，崩溃持有者的槽会被回收。** 配额是租约目录里一组**固定槽位文件**，抢一格就是
@@ -5988,6 +5988,31 @@ provider 会拒收纯文本的 assistant 历史。受支持的模式是单 store
 * **子 run 的工具面是父的子集。** 派生绝不扩权：子工具集在进引擎之前就用父的白名单
   （`filterToolsByAllowlist`，`bin/tools.js`）过滤过，而 `delegate` 本身永不下传（v1 不递归）。
   没有白名单时子照旧拿全量，与以前逐字一致。
+* **后台子 run 可以比父进程活得久——库只在宿主指出所有者时才接受这个事实（issue #1227）。**
+  后台分支的终态处理（`finishRun`）跑在**派发它的那个进程**里。当宿主的父进程先退出、子 run 在
+  别处继续跑（每 run 一个的短命 worker 在父 run 结束时退出，子由长寿的监管进程持有）时，终态记录
+  永远没人写：名册停在 `running`、之后的 `reconcile` 读到已死的父 pid 而写成 `interrupted`、租约槽
+  被按 pid 回收而配额超发、`cancel` 也摸不到子。四个**加法**端口把生命周期交给宿主——不传任何一个时
+  行为逐字节不变：
+  * `recordChildTerminal({ rosterDir, leaseDir?, maxConcurrent?, clock?, runId, outcome,
+    notifyParent?, collected?, createIfMissing? })`——从 `erix-agent/tools` 导出，不依赖任何工具实例
+    闭包，所以**任何看得见同一名册与租约目录的进程都能上报子的终态**。它是终态的**唯一**写路径
+    （`finishRun` 也调它）。记录已是终态 ⇒ 返回 `{ ok: true, record, alreadyTerminal: true }` 且一个字节
+    不动（不写、不还租约、不发通知）；记录不存在 ⇒ 返回 `{ ok: false, reason: "not_found", runId }`，
+    除非 `createIfMissing: true`（进程内的 `finishRun` 传它，恢复旧行为：宿主在 run 中途删了记录文件
+    时重建终态并还槽）。多进程同报时是**末写者胜、不是 CAS**——`writeRecord` 原子但不带条件；
+    写完回读那一步把**通知**收敛成至多一次。
+  * `detachedBackground: true`——`background: true` 时库不挂终态处理（只挂一个吞掉的 catch，子 promise
+    最终 reject 也不会变成 unhandled rejection）、不把子放进 `owned`、立刻返回 `{ ok: true, runId,
+    state: "running", background: true, detached: true }`，并把租约留在盘上等 `recordChildTerminal` 还。
+    前台调用不受影响。
+  * `isRunAlive({ runId, pid? }) => boolean`——宿主自己回答「这个子还活着吗」，**优先于
+    `isProcessAlive(pid)`**（记录里的 pid 是派发它的父进程的，父可能早已不在而子还在跑）。透传进
+    `reconcile`（`true` ⇒ 记录不动、进 `foreignOwned`；`false` ⇒ 直接 `interrupted`、不再探 pid；抛错或
+    非布尔 ⇒ `unverified`、记录不动）与 `acquire`/`sweep`（`true` ⇒ 保留槽位；`false` ⇒ 回收，理由
+    `"run-dead"`；抛错或非布尔 ⇒ 保留）。
+  * `cancelChild({ runId })`——`cancel` 遇到不在本进程 `owned` 表里的 runId 时转交宿主；抛错变成
+    `{ ok: false, reason: "cancel_failed", error }`，没给这个端口就还是旧的 `not_owned`。
 
 ### 回收的边界：corrupt 通道与双回收者窗口
 
