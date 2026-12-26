@@ -68,6 +68,11 @@ npm run release:day -- --stage writeback --version <x.y.z> --published <x.y.z> [
 npm run release:day -- --stage finalize      # tag the version cut → dual push → verify both sides
 ```
 
+- **Never run `npm publish` without the user's explicit confirmation of the version number in the current
+  conversation.** Quote the exact version and tag (`erix-agent@<x.y.z>`, plus `--tag` when prerelease) and wait for
+  a yes that names it; a general "start the release", a previous agreement on a version, or a scanned
+  login / publish-OTP QR code is **not** a version confirmation — ask again right before publishing. (261226:
+  0.40.0 went out on a bare "开始" with no version re-confirmation.)
 - `writeback` rewrites the release state; `finalize` refuses to tag unless that state is on disk and the worktree is
   clean. Never skip `writeback`.
 - npm 12 lives at `~/.npm-global/bin/npm` and `/usr/bin/npm` (10.x) shadows it in `PATH` ⇒ call it by absolute path.
