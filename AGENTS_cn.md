@@ -70,8 +70,10 @@ npm run release:day -- --stage finalize      # 给切版打 tag → 双推 → �
   预发布版本要显式给 `--tag`。
 - 发布**烧掉版本号**；`+ erix-agent@<ver>` 这行不代表可用（registry 有延迟）⇒ 轮询
   `npm view erix-agent version --prefer-online`，再用 `--prefer-online` 安装并跑 `erix --version && erix chat "…"`。
-- 当前版本：`package.json` 是 `0.39.2`；npm 的 `dist-tags.latest` 是 `0.39.2`。用
-  `npm version <x.y.z> --no-git-tag-version`。
+- **版本号：只有破坏性变更才升 minor（配 host upgrade guide）；其余一律 patch——包括新导出、加法旋钮、文档。**
+  （两次纠号记录：0.39.0 → 0.38.1、0.40.0 → 0.39.2。）
+- 当前版本：现读 `package.json`（**绝不在这里抄数字**），与 npm 的 `dist-tags.latest` 对照；
+  切版用 `npm version <x.y.z> --no-git-tag-version`。
 - `package.json` 的对外面：`private` 不出现、`repository.url` 是 `git+https://…` 形态、`files` 是一长串显式白名单
   （读 `package.json`，绝不复述它）；用 `npm publish --dry-run` 看实际面。
 - 契约文档里的默认值与数字由 `test/docs-defaults-drift.test.js` 钉死；不再有手工过的一趟。
