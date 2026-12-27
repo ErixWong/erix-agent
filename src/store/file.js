@@ -991,16 +991,19 @@ export function createFileTranscriptStore({ dir }) {
       // （ENOENT）的全新 run 不走这里，state.json 形状逐字不变。
       // 真 I/O 错误（EACCES / EISDIR …）照旧抛：那是盘的问题，不是数据的问题，不许吞。
       let previousCorrupt = false;
+      let raw = null;
       try {
-        previous = JSON.parse(await readFile(target, "utf8"));
+        raw = await readFile(target, "utf8");
+        previous = JSON.parse(raw);
       } catch (error) {
         if (error?.code === "ENOENT") {
           // 文件不在场 ⇒ 按空对象合并（原语义）。
         } else if (error instanceof SyntaxError) {
-          await rename(target, `${target}.corrupt.${Date.now()}.${randomUUID()}`).catch((quarantineError) => {
-            // 隔离只允许「文件已被外部清走」这一种失败继续（没东西可存档）；其余照旧抛。
-            if (quarantineError?.code !== "ENOENT") throw quarantineError;
-          });
+          // 隔离是**复制**，不是改名（评审 P2：改名会开出「隔离后、发布前」的失败窗口——
+          // 那一步崩溃后目标文件成了 ENOENT，下一次保存会把损坏档当全新 run，保守关门失效）。
+          // 原文件留在原处，直到下面新状态的原子 rename 到位才被覆盖；发布没发生 ⇒ 目标仍是
+          // 那份坏 JSON ⇒ 下一次保存照样走损坏分支、照样保守关门。
+          await writeFile(`${target}.corrupt.${Date.now()}.${randomUUID()}`, raw, "utf8");
           previousCorrupt = true;
         } else {
           throw error;

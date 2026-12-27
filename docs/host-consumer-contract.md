@@ -7666,7 +7666,7 @@ valid state on a later resume.
 
 The writer matches the reader's tolerance for corrupt state (issue #1233): when
 `saveRunState` finds the existing state file unparsable it quarantines the old
-file as `<runId>.state.json.corrupt.<ts>`, merges the new snapshot over an
+file as `<runId>.state.json.corrupt.<ts>.<uuid>`, merges the new snapshot over an
 empty object, and writes normally — a damaged snapshot no longer wedges the run
 in permanent `persistence_failed`. Because the old values are unreadable, the
 two one-shot cost gates (`deterministic.guardExtension`,
