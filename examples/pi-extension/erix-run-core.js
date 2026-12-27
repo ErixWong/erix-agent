@@ -249,11 +249,17 @@ const HASHED_RUN_ID_PREFIX = "run-h-";
  * 路径算错 = 报给宿主的 artifacts 是一个不存在的路径（= 编造），所以同式性由
  * `test/examples/erix-run-core.test.js` 拿**真引擎函数**逐字符对账钉住。
  */
+// issue #1232：与引擎 `src/store/file.js#safeRunId` 逐字同式 —— 以 `.recovery` / `.partial` /
+// `.folds` 结尾的 runId 会让自己的主账本撞成 base 的侧车（`job.partial.jsonl` 既是
+// `partialSlotPath("job")` 也是 runId `job.partial` 的主账本），一并走哈希名；后缀比对大小写不敏感。
+const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds"];
+
 export function safeRunIdForFile(runId) {
   const value = String(runId);
   if (/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(value)
     && value !== "." && value !== ".."
-    && !value.startsWith(HASHED_RUN_ID_PREFIX)) {
+    && !value.startsWith(HASHED_RUN_ID_PREFIX)
+    && !RESERVED_RUN_ID_SIDECAR_SUFFIXES.some((suffix) => value.toLowerCase().endsWith(suffix))) {
     return value;
   }
   const digest = createHash("sha256").update(value).digest("hex").slice(0, 24);

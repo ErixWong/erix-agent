@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createFileTranscriptStore, safeRunId } from "../../src/store/file.js";
+import {
+  createFileTranscriptStore, foldsPath, partialSlotPath, recoveryRowsPath, safeRunId, transcriptPath,
+} from "../../src/store/file.js";
 import { transcriptStoreContract } from "../contract/transcript-store.js";
 import { makeTmp } from "../helpers/tmp.js";
 
@@ -78,6 +80,71 @@ test("file: unsafe runId 与旧 hash 形态合法 id 隔离", async () => {
     assert.deepEqual(await store.load(unsafeRunId), [unsafeRecord]);
     assert.deepEqual(await store.load(legacyCollisionId), [legalRecord]);
     assert.equal((await readdir(root)).filter((name) => name.endsWith(".jsonl")).length, 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// issue #1232（store 审计 D3）：以 `.recovery`/`.partial`/`.folds` 结尾的 id，其主账本会撞成
+// base 的侧车；`safeRunId` 现把这类 id 归入不安全 ⇒ 走哈希名，从源头消除文件级别名。
+test("file#1232: 侧车后缀 id 不再与 base 撞名——base 清恢复行不删另一 run 的账本", async () => {
+  const root = await makeTempDir();
+  try {
+    const store = createFileTranscriptStore({ dir: root });
+    // 复现：`job.partial` 的主账本原本就是 `job` 的 `.partial` 侧车 ⇒ `clearRecoveryRows("job")`
+    // 会连它整本删掉（修前 rows left: 0）。
+    await store.appendRound("job.partial", { round: 1, dedupKey: "k", messages: [] });
+    await store.clearRecoveryRows("job");
+    assert.equal((await store.load("job.partial")).length, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("file#1232: 三个侧车后缀都与 base 走不同路径；普通含点 id 仍不哈希", async () => {
+  const root = await makeTempDir();
+  try {
+    // ① 三个后缀：safeRunId 不再原样，且主账本路径与「base 侧车」分开。
+    //    （评审修正：侧车路径要拿真正的 `recoveryRowsPath` / `partialSlotPath` / `foldsPath` 来比 ——
+    //    以前写成 `transcriptPath(root, "job") + suffix + ".jsonl"` 得到的是 `job.jsonl.partial.jsonl`，
+    //    那个式子修前修后都不相等，是恒绿的假断言。）
+    const sidecarPathOf = { ".recovery": recoveryRowsPath, ".partial": partialSlotPath, ".folds": foldsPath };
+    for (const suffix of [".recovery", ".partial", ".folds"]) {
+      const suffixed = `job${suffix}`;
+      assert.notEqual(safeRunId(suffixed), suffixed, `${suffix} 结尾应走哈希名`);
+      assert.match(safeRunId(suffixed), /^run-h-[0-9a-f]{24}$/u, `${suffix} 应产出哈希名`);
+      assert.equal(safeRunId("job"), "job", "base id 仍原样");
+      assert.notEqual(
+        sidecarPathOf[suffix](root, "job"),
+        transcriptPath(root, suffixed),
+        `${suffix} 的主账本不得等于 base 的侧车`,
+      );
+      // 大小写变体同样不能撞（评审：不区分大小写的卷上 `job.PARTIAL.jsonl` 与 `job.partial.jsonl` 是同一文件）。
+      const upper = `job${suffix.toUpperCase()}`;
+      assert.notEqual(safeRunId(upper), upper, `${suffix.toUpperCase()} 结尾也要走哈希名（大小写不敏感）`);
+      assert.match(safeRunId(upper), /^run-h-[0-9a-f]{24}$/u, `${suffix.toUpperCase()} 应产出哈希名`);
+    }
+    // ② 普通含点 id 仍按原规则：安全、原样、不哈希（否则改存量路径）。
+    for (const dotted of ["a.b", "run-2.partial.7", "v1.2.3"]) {
+      assert.equal(safeRunId(dotted), dotted, `${dotted} 应原样保留`);
+    }
+    // ③ 落盘层面再验一次：三个后缀各自与 base 的账本互不干扰。
+    const store = createFileTranscriptStore({ dir: root });
+    await store.appendRound("job", { round: 1, dedupKey: "b1", messages: [] });
+    for (const suffix of [".recovery", ".partial", ".folds"]) {
+      await store.appendRound(`job${suffix}`, { round: 1, dedupKey: "s1", messages: [] });
+    }
+    // `.folds` 的隔离用真写侧车来验（评审：只写主账本验不出 folds 侧车那条路）：
+    // base 写一条折叠 ⇒ 落在 `foldsPath(root, "job")`；runId `job.folds` 的主账本必须在别处。
+    await store.appendFold("job", { foldId: "fold-1", cutRound: 1, cutMsgSeq: 0, fromRound: 1, rounds: 1 });
+    assert.equal((await store.loadFolds("job")).length, 1, "base 折叠通道有一条");
+    assert.equal((await store.loadFolds("job.folds")).length, 0, "job.folds 的折叠通道不共享 base 的侧车");
+    // base 清恢复行 + 清侧车，不该动到任何一个 suffixed run 的账本。
+    await store.clearRecoveryRows("job");
+    assert.equal((await store.load("job")).length, 1, "base 账本不动");
+    for (const suffix of [".recovery", ".partial", ".folds"]) {
+      assert.equal((await store.load(`job${suffix}`)).length, 1, `job${suffix} 账本不动`);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
