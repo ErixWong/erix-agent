@@ -84,6 +84,9 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 > 只追侧车 `<runId>.events.jsonl`（`eventsPath` 导出，`.events` 进保留侧车后缀，#1232 同一个坑）；
 > 契约套件加了 `events` 能力组（四格，可选能力守卫）。store 侧**不校 kind 闭集**（§2.3 的 v1 集
 > 是引擎侧的事，P8 定稿后再说）；**引擎写点（双写）是 2-b**，本版引擎不往 events 写任何东西。
+> → **2-b 已落地（issue #1257）：引擎开始双写、续跑开始读「快照 OR 事件」；本节的「引擎不写」自
+> 该单起失效，但 store 侧语义一行没动**（幂等/冲突口径、`kind` 闭集不校、侧车命名全部原样）。
+> 2-b 对 `eventKey` 规则的一处改定（计数序号而不是内容自然键）与完整 kind 表见 §8 步骤 1。
 
 ### 2.4 `folds` —— PK `(key, seq)`，UNIQUE `(key, fold_id)`
 
@@ -197,6 +200,37 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 1. 不可重算事实迁 `events`：`board` / `boardEvents` / `guardExtensionUsed` /
    `contextWindowRecoveryUsed` / `storeFoldsChannelAbsent` / `storeFoldsChannelWriteFailed` /
    `todo` / `semantic`（M7）。
+   > **2-b 已落地（issue #1257）。** 引擎在 `refreshRunState`（唯一 `saveRunState` 点）**之前**追事件，
+   > 续跑在 `restoreResume` 里读 `loadEvents` 并把事实 **OR** 进快照恢复出来的状态（**不是替换**：
+   > 2-a 之前的账本一行事件都没有，必须照旧只靠快照恢复）。快照通道仍写，到 2-d 才删。
+   > 词表与投影口径单源：`src/loop/run-state-events.js`。
+   >
+   > **`eventKey` 偏离 §2.3 草案的一点，已按实测改定：`<kind>:<该 kind 的单调计数>`（1, 2, 3…），
+   > 续跑时从 `loadEvents` 里该 kind 的行数接上**，不是「由事实内容确定性派生的自然键」：
+   > 内容哈希在 A→B→A 回退时撞键被幂等跳过 ⇒ 账本最后一行不再是真值；用 `round` 则在一轮内改两次
+   > （白板被两次工具调用改了）时同键异 payload ⇒ `TranscriptDedupConflictError`。写侧只在**值真变了**
+   > 时才追加（内存记上次写过的值，续跑由读侧从各 kind 最后一行初始化）。本阶段 kind 与 payload：
+   >
+   > | 事实（run state） | kind | payload |
+   > |---|---|---|
+   > | `guardExtension.used` | `quota-consumed` | `{ name: "guardExtension" }` |
+   > | `contextWindowRecovery.used` | `quota-consumed` | `{ name: "contextWindowRecovery" }` |
+   > | `board`（非空变化） | `whiteboard-update` | `{ board }` |
+   > | `boardEvents` 新增条目 | `governance` | `{ type, detail, round }`（一条一行） |
+   > | `todo` | `todo-update` | todo 状态对象 |
+   > | `semantic`（有正文才算） | `semantic-state` | semantic 状态对象 |
+   > | `storeFoldsChannelAbsent` | `store-folds-channel-absent` | `{}` |
+   > | `storeFoldsChannelWriteFailed` | `store-folds-channel-write-failed` | `{}` |
+   >
+   > 读侧：配额按 `payload.name` 的**存在性**判（§2.3：每条血缘一次，不按整 key）；`board` / `todo` /
+   > `semantic` 取该 kind **最后一行**的 payload（追加序 = 真值序）；`boardEvents` = `governance` 全部行；
+   > 两个 folds 旗标按存在性（其中 `storeFoldsChannelWriteFailed` 快照那一腿本来不恢复，事件这一腿补上）。
+   > **该 kind 一行都没有 ⇒ 不表态**，保留快照值（旧账本行为逐字不变）。
+   >
+   > 2-b 留下的两件待办（2-d 前必须定）：① `board` 被**显式清空**时不发事件（「无事实不写键」），
+   > 清空这一件事目前没有 kind；② `semantic` 的判据是「有没有正文」（落盘的 `{status:"absent"}` 被续跑
+   > 归一成 `{status:"stale",text:""}`，拿 status 判会凭空写行）。另：`lastToolCall` 是步骤 2 的**可重算**
+   > 派生量，今天续跑不恢复它 ⇒ 「派生量键集不缩小」这条判据暂时靠步骤 2 落地才能闭合。
 2. 续跑改成从账本重算派生量：`loadedTools`（`rebuildLoadedToolNames` 已有）、`toolStats`、
    `filesWritten`、`lastToolCall`、`compactionStats`、`roundOutputTokens`、`foldedRounds`、
    `navigationRecords`、`toolErrorCount` —— 集中成一个纯函数。
@@ -210,7 +244,7 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 |---|---|---|---|
 | **0** | 7 个现网缺陷（#1231–#1237） | 无，不改形状不动契约 | 低 |
 | **1** | 删 `partial`；抽语义核心 + medium 接口（D10）；扩 golden 夹具 | 无 | 低 |
-| **2** | 建 `events` 并双写 → 快照退役 → 迁不可重算事实 | P8 | 中（**不动 messages/rounds**）。**2-a 已落地（#1255）：store 侧 events 通道（能力面，引擎不写）；双写的引擎写点是 2-b** |
+| **2** | 建 `events` 并双写 → 快照退役 → 迁不可重算事实 | P8 | 中（**不动 messages/rounds**）。**2-a 已落地（#1255）：store 侧 events 通道（能力面，引擎不写）；2-b 已落地（#1257）：引擎双写 + 续跑读「快照 OR 事件」，快照仍写（退役是 2-d）** |
 | **3** | `messages` / `rounds` 单一形态 + 方案 C + `append_seq` + 删 `partOf` | P3/P4/P6/P7 + station | **高** |
 
 阶段 2 结束就拿到大头；阶段 3 等阶段 2 稳了再开。
