@@ -23,23 +23,48 @@
 //
 // 场景是纯 fake provider + memory store，无时钟/网络依赖；比对前统一剥掉墙钟与随机身份
 // （见 VOLATILE_KEYS：`ts` / `duration` / `toolCallKey` 等），其余字段全部参与深比较。
+//
+// ── 扩样（issue #1249）：新场景的出处声明（方法论从「基线捕获」扩展为「基线捕获 + 机械重放」）────
+// `single-run` / `crash-resume` 仍是**基线捕获**（2ca60bc 上 --write 的产物，基线可生成性守卫照旧
+// 只裁决这两个条目）。新增的 `fold-summary-hygiene` / `settle-cancel-resume` / `dangling-no-resume`
+// 三个场景**基线代码根本跑不出来**（2ca60bc 上 message 行、cancel、settle、recovery、折叠通道都
+// 不存在），也就会被基线对撞器 --write 一把洗掉——所以它们的出处是**机械重放**：固定脚本 fake
+// provider + 内存 store + 确定性 fold 策略，逐键捕获**当前引擎**的真实产出（load() 折叠视图、
+// loadRawRows() 原始账本、listRecoveryRows() 恢复通道、loadFolds() 折叠通道），不手写 JSON、不
+// 猜值。它们的约束是字节级可复现（capture() 连跑两次必相等，测试里钉）；而基线可生成性守卫
+// （fixtureHasMessageRows）只裁决基线条目——新场景的条目**必须**含 kind:"message" 行，那正是
+// message 通道的存在性断言（方向与守卫相反，故守卫必须按场景圈界，见测试注释）。
+// 另：折叠指纹（foldId / fingerprint / `:fold:<fp>` 行尾）是对被折叠内容的哈希，哈希材料里含
+// toolCallKey（随机身份）⇒ 同族归一化为 `sha256:<volatile-hash>`（见 normalize）；折叠信封的
+// `createdAt` 进 VOLATILE_KEYS；volatileKeys 元数据数组因此多一个元素（如实，可 diff）。
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { appendUserTurn } from "../src/store/append-user-turn.js";
+import { cancelUserTurn } from "../src/store/cancel-user-turn.js";
+import { buildPartialTextRecoveryRow } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "../test/helpers/fake-provider.js";
+import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 
 const FIXTURE_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "test", "fixtures",
   "message-journal-golden.json");
 
-// 每次运行都会漂的键：墙钟、实测耗时、随机分配的工具调用身份键（tc_<6 hex>）。
-// 口径与 src/store/transcript-dedup.js 的 PAYLOAD_VOLATILE_FIELDS 同族，另外加引擎实测值。
+// 每次运行都会漂的键：墙钟、实测耗时、随机分配的工具调用身份键（tc_<6 hex>），以及折叠信封的
+// createdAt（口径同 src/store/folds.js 的 volatile 清单）。
+// 内容哈希的随机派生（foldId/fingerprint/`:fold:<fp>`）不在这里处理，在 normalize() 里归一化
+// （它们是哈希，不是独立字段，剥键会连形状一起丢）。
 const VOLATILE_KEYS = new Set([
   "ts", "at", "updatedAt", "elapsedMs", "duration", "durationMs", "tookMs",
-  "toolCallKey", "startedAt", "finishedAt",
+  "toolCallKey", "startedAt", "finishedAt", "createdAt",
 ]);
+
+// 折叠指纹族：sha256:<24hex>。它们是对「被折叠内容」的哈希，而哈希材料含 toolCallKey（随机身份）
+// ⇒ 逐次漂移，与随机身份同族；归一化成形状占位，与 dedupKey 随机段的既有处理一脉相承。
+const VOLATILE_HASH_RE = /sha256:[0-9a-f]{24}/gu;
+const VOLATILE_HASH_MARK = "sha256:<volatile-hash>";
+const VOLATILE_HASH_KEYS = new Set(["foldId", "fingerprint", "factFingerprint"]);
 
 /** 递归剥掉墙钟/随机身份，并把 dedupKey 里的随机段归一化。 */
 export function normalize(value) {
@@ -49,8 +74,16 @@ export function normalize(value) {
   for (const [key, child] of Object.entries(value)) {
     if (VOLATILE_KEYS.has(key)) continue;
     if ((key === "dedupKey" || key === "roundKey") && typeof child === "string") {
-      // appendUserTurn 无稳定 messageId 时的 dedupKey 带 Date.now()+uuid：归一化成同一形状
-      out[key] = child.replace(/:\d{13}:[0-9a-f-]{36}$/u, ":<volatile>");
+      // appendUserTurn 无稳定 messageId 时的 dedupKey 带 Date.now()+uuid：归一化成同一形状；
+      // `:fold:<fp>` 尾段与折叠指纹同族（见 VOLATILE_HASH_RE 注释），同路归一化。
+      out[key] = child
+        .replace(/:\d{13}:[0-9a-f-]{36}$/u, ":<volatile>")
+        .replace(VOLATILE_HASH_RE, VOLATILE_HASH_MARK)
+        .replace(/:(fold):[0-9a-f]{24}$/u, ":$1:<volatile-hash>");
+      continue;
+    }
+    if (VOLATILE_HASH_KEYS.has(key) && typeof child === "string") {
+      out[key] = child.replace(VOLATILE_HASH_RE, VOLATILE_HASH_MARK);
       continue;
     }
     out[key] = normalize(child);
@@ -61,6 +94,7 @@ export function normalize(value) {
 const text = (v) => ({ type: "text", text: v });
 const toolUse = (id) => ({ type: "tool_use", id, name: "work", input: { step: id } });
 const toolTurn = (...ids) => ({ content: ids.map((id) => toolUse(id)), stopReason: "tool_use" });
+const textToolTurn = (t, ...ids) => ({ content: [text(t), ...ids.map((id) => toolUse(id))], stopReason: "tool_use" });
 const endTurn = (v) => ({ content: [text(v)], stopReason: "end_turn" });
 const judgeJson = (decision) => ({ content: [text(JSON.stringify(decision))], stopReason: "end_turn" });
 const judgeNotDone = (reason) => judgeJson({
@@ -204,10 +238,178 @@ export async function scenarioCrashResume() {
   };
 }
 
+/**
+ * 场景 3（issue #1249，**机械重放**，基线跑不出）：折叠全链 + 真 summary + 超限输出归档。
+ * 确定性 fold 策略（test/helpers/fold-statistical-strategy.js，无 LLM）+ 预算调到一个恰能装下
+ * 折叠块的额度（避免 CANNOT_FIT 降级路径的噪声），产出：载体行上的 folded/foldedRoundRange/
+ * foldedFacts/foldedPayloadMeta、`:fold:<fp>` 事实行、折叠通道快照（loadFolds）、compactionStats、
+ * 超限工具输出的 toolOutputs，以及从 <erix-summary> 标记解析出的**真** summary 对象（非 "missing"）。
+ */
+export async function scenarioFoldSummaryHygiene() {
+  const store = createRecordFallbackStore();
+  const runId = "golden-fold";
+  const para = (n) => `第${n}段：` + "金样折叠场景的确定性正文。".repeat(26);
+  const result = await runToolLoop({
+    ...BASE, store,
+    // big1 的输出超过 outputHygiene.limit ⇒ 载体行上出现 toolOutputs（超限归档条目）。
+    executeTool: async ({ id }) => (id === "big1" ? `超限输出-${id}-` + "z".repeat(300) : `done-${id}`),
+    // 观察者噪声兜底：折叠通道的诊断若在未来版本变响，不让它污染测试输出（金样不捕事件）。
+    onObserverError: () => {},
+    config: {
+      ...BASE.config,
+      input: { ...BASE.config.input, initialUserMessage: "金样折叠任务" },
+      run: { ...BASE.config.run, runId, maxRounds: 8, outputHygiene: { limit: 200 } },
+      folding: { context: { budgetTokens: 1600, keepRounds: 2 } },
+    },
+    capabilities: { ports: { strategy: createFoldStatisticalStrategy() } },
+    provider: createFakeProvider([
+      textToolTurn(para(1), "big1"),
+      textToolTurn(para(2), "b2"),
+      textToolTurn(para(3), "b3"),
+      textToolTurn(para(4), "b4"),
+      endTurn(`${para(5)} <erix-summary>{"action":"收尾","note":"金样真 summary"}</erix-summary>`),
+    ]),
+  });
+  return {
+    store, runId,
+    termination: result.termination.reason,
+    rounds: result.rounds,
+    rawRows: await store.loadRawRows(runId),
+    folds: await store.loadFolds(runId),
+  };
+}
+
+/**
+ * 场景 4（issue #1249，**机械重放**）：工具执行中崩溃 → 宿主结清 → 追问 + 撤回 → resume。
+ * 一次跑齐：t1 结果行一次瞬时落盘失败（recovery 通道的 tool-result-unledgered 兜底行）、t2 执行中
+ * abort（轮 2 只有调用行，无结果行）、appendUserTurn 产出**无 partOf** 的结清行（t1+t2 都无账）、
+ * 宿主 `:input:` 行夹在结果行与后续调用行之间、cancelUserTurn 的 `:cancel:` 标记行与投影后的
+ * cancelled:true、手工经引擎自己的 builder 补一条 partial-text 恢复行（fake provider 无流式路径，
+ * 行体形状仍由引擎代码产出），最后 resume：同轮混排的 `:resume` 载体行 + 恢复告示（被 #404 豁免
+ * 剥除、census 钉数），并捕获恢复段最后一次请求的 wire 视图（cancelled 行不得出现在模型上下文）。
+ */
+export async function scenarioSettleCancelResume() {
+  const store = createRecordFallbackStore();
+  const runId = "golden-settle";
+  const ac = new AbortController();
+  let hiccup = false;
+  const hiccuper = {
+    ...store,
+    async appendRound(key, record) {
+      const hasT1Result = (record?.messages ?? []).some((message) => (message?.content ?? [])
+        .some((block) => block?.type === "tool_result" && block?.tool_use_id === "t1"));
+      if (!hiccup && hasT1Result) {
+        hiccup = true;
+        throw new Error("golden transient result-row failure");
+      }
+      return store.appendRound(key, record);
+    },
+  };
+  let thrown = "";
+  try {
+    await runToolLoop({
+      ...BASE, store: hiccuper, signal: ac.signal,
+      executeTool: async ({ id }) => {
+        if (id === "t2") {
+          ac.abort(new Error("golden abort mid-t2"));
+          await new Promise((resolve) => { setTimeout(resolve, 5); });
+        }
+        return `done-${id}`;
+      },
+      config: {
+        ...BASE.config,
+        input: { ...BASE.config.input, initialUserMessage: "金样任务" },
+        run: { ...BASE.config.run, runId, maxRounds: 8 },
+      },
+      provider: createFakeProvider([
+        toolTurn("a1"), toolTurn("t1", "t2"), endTurn("不该到达"),
+      ]),
+    });
+  } catch (error) {
+    thrown = error?.message ?? String(error);
+  }
+  await appendUserTurn(store, { key: runId, text: "追问：t2 后来怎么样了？", messageId: "host-q1" });
+  await appendUserTurn(store, { key: runId, text: "这句被撤回", messageId: "host-q2" });
+  await cancelUserTurn(store, { key: runId, messageId: "host-q2" });
+  await store.appendRecoveryRow(runId, buildPartialTextRecoveryRow({
+    runId, round: 2, text: "崩溃现场的流式半成品正文（金样机械构造）",
+  }));
+  const resumed = createFakeProvider([toolTurn("r1"), endTurn("恢复后的终稿")]);
+  const result = await runToolLoop({
+    ...BASE, store,
+    config: {
+      ...BASE.config,
+      run: { ...BASE.config.run, resume: true, runId, maxRounds: 8 },
+    },
+    provider: resumed,
+  });
+  return {
+    store, runId, thrown,
+    termination: result.termination.reason,
+    rounds: result.rounds,
+    resumedModelMessages: normalize(resumed.requests.at(-1)?.messages ?? []),
+    rawRows: await store.loadRawRows(runId),
+    recoveryRows: await store.listRecoveryRows(runId),
+  };
+}
+
+/**
+ * 场景 5（issue #1249，**机械重放**）：崩溃后**不续跑**——最终账本里留着一个无载体行的轮。
+ * 轮 2 在首个工具执行中就 abort：账本里只有该轮的裸调用行（kind:"message"），无载体行；
+ * appendUserTurn 产出无 partOf 的结清行（kind:"message"）+ 宿主 `:input:` 行。折叠视图里这些行
+ * 因无载体可折而**原样出现在 load() 输出**——这是前四个场景都给不出的形状（它们的崩溃轮次最后
+ * 都被 `:resume` 载体接住）。rounds 取自账本实据（最大轮号），不手写。
+ */
+export async function scenarioDanglingNoResume() {
+  const store = createRecordFallbackStore();
+  const runId = "golden-dangling";
+  const ac = new AbortController();
+  let thrown = "";
+  try {
+    await runToolLoop({
+      ...BASE, store, signal: ac.signal,
+      executeTool: async ({ id }) => {
+        if (id === "t1") {
+          ac.abort(new Error("golden abort mid-t1"));
+          await new Promise((resolve) => { setTimeout(resolve, 5); });
+        }
+        return `done-${id}`;
+      },
+      config: {
+        ...BASE.config,
+        input: { ...BASE.config.input, initialUserMessage: "金样任务" },
+        run: { ...BASE.config.run, runId, maxRounds: 8 },
+      },
+      provider: createFakeProvider([
+        toolTurn("a1"), toolTurn("t1", "t2"), endTurn("不该到达"),
+      ]),
+    });
+  } catch (error) {
+    thrown = error?.message ?? String(error);
+  }
+  await appendUserTurn(store, { key: runId, text: "追问：刚才那两个工具呢？", messageId: "host-q1" });
+  const rows = await store.load(runId);
+  const rounds = rows.reduce((max, row) => Math.max(max, Number.isInteger(row?.round) ? row.round : 0), 0);
+  return {
+    store, runId, thrown,
+    termination: "aborted",
+    rounds,
+    rawRows: await store.loadRawRows(runId),
+  };
+}
+
 const SCENARIOS = [
   { name: "single-run", run: scenarioSingleRun },
   { name: "crash-resume", run: scenarioCrashResume },
+  { name: "fold-summary-hygiene", run: scenarioFoldSummaryHygiene },
+  { name: "settle-cancel-resume", run: scenarioSettleCancelResume },
+  { name: "dangling-no-resume", run: scenarioDanglingNoResume },
 ];
+
+/** 基线可生成性守卫只裁决这两个条目（其余条目是 #1249 的机械重放，基线跑不出，见文件头）。 */
+export const BASELINE_SCENARIO_NAMES = Object.freeze(["single-run", "crash-resume"]);
+export const NEW_SCENARIO_NAMES = Object.freeze(["fold-summary-hygiene", "settle-cancel-resume",
+  "dangling-no-resume"]);
 
 /** 基线提交：夹具必须在它上面 `--write` 生成（口径见文件头「方法论」）。 */
 export const BASELINE_COMMIT = "2ca60bc";
@@ -332,6 +534,12 @@ export async function capture() {
       ...(outcome.resumedModelMessages === undefined
         ? {}
         : { resumedModelMessages: outcome.resumedModelMessages }),
+      // #1249 新场景的多通道快照：原始账本 / 恢复通道 / 折叠通道。只对声明了这些视图的场景出现，
+      // 基线条目的字节一字不改。rawRows 不参与 #438/#742 豁免剥键（那是「折叠视图对基线」的口径），
+      // 它钉的正是「当前引擎往账本上原样写了什么」。
+      ...(outcome.rawRows === undefined ? {} : { rawRows: normalize(outcome.rawRows) }),
+      ...(outcome.recoveryRows === undefined ? {} : { recoveryRows: normalize(outcome.recoveryRows) }),
+      ...(outcome.folds === undefined ? {} : { folds: normalize(outcome.folds) }),
       records: normalize(records),
       // 模型可见正文序列（折叠层的第一判据：这条序列不得因存储改造而改变）
       messagesFlat: null,
@@ -381,10 +589,14 @@ export async function readFixture() {
 }
 
 /** 夹具是否出自**改造前的基线代码**：基线不会写 `kind:"message"` 行（写侧尚未落地）。
- * 拿改后代码 `--write` 过的夹具会在这里被抓住，防止「自己证明自己」的退化。 */
+ * 拿改后代码 `--write` 过的夹具会在这里被抓住，防止「自己证明自己」的退化。
+ * issue #1249 后按场景圈界：只裁决**基线条目**（`BASELINE_SCENARIO_NAMES`）——新场景条目本来就
+ * 必须含消息行（message 通道的存在性断言，方向与守卫相反），混进来会把守卫误杀。 */
 export function fixtureHasMessageRows(fixture) {
-  return (fixture?.scenarios ?? []).some((scenario) => (scenario.records ?? [])
-    .some((record) => record?.kind === "message"));
+  return (fixture?.scenarios ?? [])
+    .filter((scenario) => BASELINE_SCENARIO_NAMES.includes(scenario.name))
+    .some((scenario) => (scenario.records ?? [])
+      .some((record) => record?.kind === "message"));
 }
 
 const invokedDirectly = process.argv[1] !== undefined
