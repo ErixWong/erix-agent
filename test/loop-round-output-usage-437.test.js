@@ -178,7 +178,7 @@ test("#437 三轮 ⇒ 收到 3 条 round_usage，round 递增、outputTokens 与
 
 // ───────────────── 判据 5：saveRunState / loadRunState 往返后 roundOutputTokens 不变 ─────────────────
 
-test("#437 run state 经 saveRunState/loadRunState 往返后 roundOutputTokens 不变（防止加了个不落盘的字段）", async () => {
+test("#437 run state 经账本重算后 roundOutputTokens 不变（防止加了个不落盘的字段）", async () => {
   const runId = "round-output-437-roundtrip";
   const store = createMemoryTranscriptStore();
   const events = [];
@@ -200,11 +200,10 @@ test("#437 run state 经 saveRunState/loadRunState 往返后 roundOutputTokens �
     { round: 2, outputTokens: 456 },
     { round: 3, outputTokens: 789 },
   ]);
-  // 走真实落盘通道再读回（memory store 的 saveRunState 经 boundRunState、loadRunState 回一份副本）。
-  assert.equal(typeof store.saveRunState, "function");
-  assert.equal(typeof store.loadRunState, "function");
+  // issue #1261（store v2 阶段 2-d）：`.state.json` 往返已随快照通道删除 ⇒ 同一句判据换到
+  // 「账本 + 事件通道的 durable 投影」上重读（`test/helpers/durable-run-state.js`）。 回一份副本）。
   const reloaded = await projectDurableRunState(store, runId);
-  assert.ok(reloaded !== undefined, "loadRunState 必须能读回");
+  assert.ok(reloaded !== undefined, "durable 投影必须读得到");
   assert.deepEqual(
     reloaded.deterministic.roundOutputTokens,
     inMemory,
