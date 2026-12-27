@@ -26,6 +26,8 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createDeterministicRunState } from "../src/run-state.js";
+// 引擎自写的桩正文（金样场景里被结清的 `tool_use` 就靠它认）：重算拿它做「这不是派发证据」的判据。
+import { UNPERSISTED_TOOL_RESULT_TEXT } from "../src/loop/pending-tool-result.js";
 import { makeTmp } from "./helpers/tmp.js";
 import {
   applyDerivedRunStateToResumeContext,
@@ -331,6 +333,10 @@ test("C 组·纯函数口径：被拒 / 被拦 / 补桩 / interrupted 复放都�
     // 补桩（`buildUnpersistedToolResultStub` 形状：`is_error:true` 但没有 `erix.success`）⇒ 不算失败。
     ledgerRound(4, [use("u-stub", "scan", { q: 1 }, { toolCallKey: "k-stub" })],
       [result("u-stub", {}, true)]),
+    // 引擎自写的桩正文（金样 `golden-settle` 的现场：宿主预写用户轮后这些 `tool_use` 被结清，
+    // 它们**从未进执行器**，写侧也没计它们）⇒ 不能拿桩充「派发过」的证据。
+    ledgerRound(5, [use("u-settled", "settled-tool", { step: 1 }, { toolCallKey: "k-settled" })],
+      [{ type: "tool_result", tool_use_id: "u-settled", content: UNPERSISTED_TOOL_RESULT_TEXT, is_error: true }]),
   ];
   const derived = deriveRunStateFromLedger({ records });
   assert.deepEqual([...derived.toolStats.entries()].sort(), [
@@ -339,6 +345,9 @@ test("C 组·纯函数口径：被拒 / 被拦 / 补桩 / interrupted 复放都�
     ["scan", { calls: 1, failures: 0 }],
   ].sort(), `calls/failures 口径：${JSON.stringify([...derived.toolStats])}`);
   assert.equal(derived.toolErrorCount, 2, "toolErrorCount = Σ failures（被拒与补桩都不算）");
+  assert.equal(derived.toolStats.has("settled-tool"), false,
+    "引擎自写的桩不是派发证据 ⇒ 这条调用根本不进计数表（金样 `golden-settle` 实测：写侧也是 2 而不是 4）");
+  assert.equal(derived.diagnostics.stubbedOnlyCalls, 1);
   assert.equal(derived.diagnostics.rejectedToolUses, 1);
   // 未执行的结果行共 4 张：被拒 / 被拦 / 崩溃那一发的 interrupted / 复放轮里遗留的那张 interrupted。
   assert.equal(derived.diagnostics.nonExecutedResults, 4);
@@ -439,33 +448,62 @@ test("C3 组·纯函数：同轮 merge-by-round 的逐轮输出账、filesWritte
   assert.equal(JSON.stringify(frozen), before, "重算不得改写账本行");
 });
 
-test("C4 组·接线器只动派生量那几格，且 compactionStats 用同一个窗口（#1259）", () => {
+test("C4 组·接线器：账本有证据以账本为准，账本沉默保留快照，窗口与写侧同一个（#1259）", () => {
   const derived = deriveRunStateFromLedger({
-    records: Array.from({ length: 40 }, (_, index) => ledgerRound(index + 1, [], [], {
-      response: { content: [], usage: { input_tokens: 1, output_tokens: index } },
-      usage: { input_tokens: 1, output_tokens: index },
-      compactionStats: [{ compacted: true, foldedRounds: 1, tokensBefore: 1, tokensAfter: 1, layers: {} }],
-    })),
+    records: Array.from({ length: 40 }, (_, index) => ledgerRound(index + 1,
+      index === 0
+        ? [use("w1", "writeFile", { path: "ledger.txt" }, { toolCallKey: "wk1" }),
+          use("b1", "boom", { n: 1 }, { toolCallKey: "bk1" })]
+        : [],
+      index === 0
+        ? [result("w1", { toolCallKey: "wk1", success: true }),
+          result("b1", { toolCallKey: "bk1", success: false }, true)]
+        : [],
+      {
+        response: { content: [], usage: { input_tokens: 1, output_tokens: index } },
+        usage: { input_tokens: 1, output_tokens: index },
+        compactionStats: [{ compacted: true, foldedRounds: 1, tokensBefore: 1, tokensAfter: 1, layers: {} }],
+      })),
   });
   assert.equal(derived.compactionStats.length, 40);
   const board = "本 run 现状";
   const ctx = {
-    toolStats: new Map([["stale-tool", { calls: 99, failures: 9 }]]),
+    // `boom` 是「账本也说得出」的工具 ⇒ 快照那行必须被账本顶掉；`stale-tool` 账本说不出 ⇒ 保留。
+    toolStats: new Map([["boom", { calls: 99, failures: 9 }], ["stale-tool", { calls: 99, failures: 9 }]]),
     governorState: { filesWritten: [{ path: "陈旧" }], timeline: [] },
     compactionStats: ["陈旧"],
-    roundOutputTokens: [],
+    roundOutputTokens: [{ round: 999, outputTokens: 1 }],
     foldedRoundCount: 7,
     navigationRecordCount: 7,
     toolErrorCount: 7,
+    lastToolCall: { summary: "陈旧", streak: 9 },
     board,
   };
-  const { applied } = applyDerivedRunStateToResumeContext(ctx, derived);
-  assert.equal(ctx.toolStats.has("stale-tool"), false, "快照残留的旧计数必须被替换掉");
+  const { applied, keptFromSnapshot } = applyDerivedRunStateToResumeContext(ctx, derived);
+  assert.deepEqual(ctx.toolStats.get("boom"), { calls: 1, failures: 1 }, "账本说得出的工具以账本为准");
+  assert.deepEqual(ctx.toolStats.get("stale-tool"), { calls: 99, failures: 9 },
+    "账本说不出来的工具保留快照（不得因重算而丢计数）");
+  assert.deepEqual(ctx.governorState.filesWritten, [{ path: "ledger.txt", round: 1 }]);
   assert.equal(ctx.compactionStats.length, 32, "compactionStats 落到 ctx 时与快照写侧同一个窗口");
   assert.equal(ctx.roundOutputTokens.length, 32, "roundOutputTokens 同窗口");
   assert.equal(ctx.foldedRoundCount, 40);
-  assert.equal(ctx.navigationRecordCount, 0);
-  assert.equal(ctx.toolErrorCount, 0);
+  assert.equal(ctx.toolErrorCount, 1);
+  assert.deepEqual(ctx.lastToolCall, { summary: "boom {\"n\":1}", streak: 1 }, "最近调用游标从账本接回来");
+  // 账本对导航记录一无所知（那一格今天恒 0）⇒ 保留快照的 7，而不是拿 0 盖掉。
+  assert.equal(ctx.navigationRecordCount, 7);
+  assert.deepEqual(keptFromSnapshot, ["navigationRecordCount"]);
   assert.equal(ctx.board, board, "白板 / todo / 语义态是 `run-state-events.js` 的地盘，这里不碰");
-  assert.ok(applied.includes("toolStats") && applied.includes("filesWritten"));
+  for (const field of ["toolStats", "toolErrorCount", "filesWritten", "lastToolCall",
+    "compactionStats", "roundOutputTokens", "foldedRoundCount"]) {
+    assert.ok(applied.includes(field), `${field} 应走到重算赋值：${JSON.stringify(applied)}`);
+  }
+
+  // 账本完全沉默（旧档 / 宿主只写了快照）⇒ 一个格子也不准清掉。
+  const silent = applyDerivedRunStateToResumeContext(ctx, deriveRunStateFromLedger({ records: [] }));
+  assert.deepEqual(silent.applied, []);
+  assert.equal(ctx.toolStats.get("stale-tool").calls, 99);
+  assert.equal(ctx.toolErrorCount, 1, "账本说不出 ⇒ 保留上一格的值（不拿 0 盖）");
+  assert.deepEqual(ctx.governorState.filesWritten, [{ path: "ledger.txt", round: 1 }]);
+  assert.equal(ctx.foldedRoundCount, 40);
+  assert.deepEqual(ctx.lastToolCall, { summary: "boom {\"n\":1}", streak: 1 });
 });

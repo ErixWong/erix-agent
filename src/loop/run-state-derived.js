@@ -40,6 +40,13 @@ import { advanceLastToolCall, resetLastToolCallStreak } from "../run-state.js";
 import { summarizeToolCall } from "./tool-result-ttl.js";
 import { buildTimeline, DEFAULT_WRITE_TOOL_NAMES } from "../reflection/judge.js";
 import { rebuildLoadedToolNames } from "../tools/tool-load-state.js";
+// 引擎自写的三张 `tool_result` 桩（全仓唯一构造点在同文件）。本模块拿它们做「这条结果**不是**
+// 工具输出、因而也不是派发证据」的判据——不另写一份 `[erix]` 字符串，拿常量本身比对。
+import {
+  NO_EVIDENCE_TOOL_RESULT_TEXT,
+  PENDING_TOOL_RESULT_TEXT,
+  UNPERSISTED_TOOL_RESULT_TEXT,
+} from "./pending-tool-result.js";
 
 /**
  * 本模块重算的快照字段名（`deterministic.*` 里那些**可重算**的格子）。
@@ -104,6 +111,36 @@ function resultIdentityKeys(block, name) {
     keys.push(`id:${name}:${block.tool_use_id}`);
   }
   return keys;
+}
+
+/**
+ * 一条 `tool_result` 的正文首行（正文可以是字符串，也可以是文本块数组）。
+ * @param {any} content @returns {string}
+ */
+function firstLineOfResultContent(content) {
+  if (typeof content === "string") return content.split("\n")[0];
+  if (Array.isArray(content)) {
+    const text = content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n");
+    return text.split("\n")[0];
+  }
+  return "";
+}
+
+/**
+ * 这张结果块是不是**引擎自写的桩**（`[erix]` 那三句）。
+ *
+ * 为什么需要这个判据：一张 `tool_result` 块在账本里可以有两种完全不同的身份——工具真的回了话
+ * （那是派发了的证据），或者引擎在结清 / 补跑时替工具说了一句（那不是）。两者都没有
+ * `erix.success`（没跑过就没有成败可言）⇒ 只能从正文认。三句常量就是唯一来源，比首行
+ * （预算提示会被拼在后面 ⇒ 用 `startsWith` 不用全等）。
+ *
+ * @param {any} block @returns {boolean}
+ */
+function isEngineAuthoredStubResult(block) {
+  const firstLine = firstLineOfResultContent(block?.content).trim();
+  if (firstLine === "") return false;
+  return [PENDING_TOOL_RESULT_TEXT, UNPERSISTED_TOOL_RESULT_TEXT, NO_EVIDENCE_TOOL_RESULT_TEXT]
+    .some((text) => firstLine.startsWith(text));
 }
 
 /**
@@ -219,6 +256,7 @@ export function deriveRunStateFromLedger({
     rejectedToolUses: 0,
     toolResults: 0,
     nonExecutedResults: 0,
+    stubbedOnlyCalls: 0,
     foldRoundsFromChannel: /** @type {number|undefined} */ (undefined),
     foldRoundCountDiscrepancy: /** @type {number|undefined} */ (undefined),
   };
@@ -234,7 +272,7 @@ export function deriveRunStateFromLedger({
    * 一条 `tool_use` 会同时用**它能拿到的所有身份**登记（`erix.toolCallKey` 与 `tool_use.id`），
    * 结果侧也按同一组键去找 ⇒ 两边只要有一个键对得上就是同一次逻辑调用（补桩没有 `toolCallKey`、
    * 旧记录可能没有 `id`，两种缺席都不能把一次调用裂成两条）。
-   * @type {Map<string, {name: string, rejected: boolean, executed: boolean, neverExecuted: boolean, fromToolUse: boolean}>}
+   * @type {Map<string, {name: string, rejected: boolean, executed: boolean, neverExecuted: boolean, stubbed: boolean, fromToolUse: boolean}>}
    */
   const calls = new Map();
 
@@ -248,7 +286,7 @@ export function deriveRunStateFromLedger({
       }
       return existing;
     }
-    const created = { name, rejected, executed: false, neverExecuted: false, fromToolUse };
+    const created = { name, rejected, executed: false, neverExecuted: false, stubbed: false, fromToolUse };
     for (const key of keys) calls.set(key, created);
     return created;
   };
@@ -267,7 +305,13 @@ export function deriveRunStateFromLedger({
     const messages = Array.isArray(record?.messages) ? record.messages : [];
     // 折叠窗口边界：一次成功折叠 ⇒ 「同入参连击」重新计数（写侧 `orchestrator.js:5293-5295` 就在
     // 轮首、本轮正文之前 ⇒ 这里也必须在处理本轮 `tool_use` **之前**重置）。
-    if (record?.folded === true) lastToolCall = resetLastToolCallStreak(lastToolCall);
+    if (record?.folded === true) {
+      // `resetLastToolCallStreak` 对「旧形状的游标（就是一长串纯文本）」原样返回，所以它的返回类型里
+      // 带 `string`；本模块自己产生的游标永远是 `{summary, streak}` 形状 ⇒ 在此处收窄。
+      lastToolCall = /** @type {{summary: string, streak?: number}|undefined} */ (
+        resetLastToolCallStreak(lastToolCall)
+      );
+    }
 
     let ordinal = 0;
     for (const message of messages) {
@@ -301,10 +345,14 @@ export function deriveRunStateFromLedger({
           if (executed) {
             call.executed = true;
             call.neverExecuted = false;
+            call.stubbed = false;
           } else if (neverExecuted) {
             call.neverExecuted = true;
+          } else if (isEngineAuthoredStubResult(block)) {
+            // 引擎替工具说的那一句：既不是成功也不是失败，而且**不能**拿它当「派发过」的证据。
+            call.stubbed = true;
           }
-          const failed = block.erix.success === false;
+          const failed = block.erix?.success === false;
           if (!failed) continue;
           // 失败计数：同一次调用只算一次（`interrupted` 之后又被复放真跑一遍 ⇒ 两个结果行、
           // 同一个 `toolCallKey`）。名字从调用侧回推（结果块只带 `tool_use_id`）。
@@ -358,11 +406,15 @@ export function deriveRunStateFromLedger({
   // 计数口径与写侧 `run-snapshot-executor.js:291-297` 一致：
   //   · 引数解析不了（`erix.argumentsParseError`）⇒ 从未执行 ⇒ 不计；
   //   · 结果行明写 `rejected` / `intercepted` / `interrupted` 且没有真执行过的结果 ⇒ 不计；
-  //   · **没有结果行**计一次（写侧的 `calls += 1` 就发生在执行**之前**，崩溃现场那一发确实被算过）；
-  //   · 只有补桩（`is_error` 但没有 `erix.success`）且这一条本来就有 `tool_use` 行 ⇒ 由那条 `tool_use`
-  //     自己承担一次计数（补桩不另计一次，否则一次调用会被算成两次）。
+  //   · 结果行只有引擎自写的桩（`[erix]` 那三句）且没有真执行过的结果 ⇒ 不计（金样场景实测：
+  //     宿主预写用户轮后被结清的 `tool_use` 从未进执行器，写侧也没计它们，拿桩充证据会多出计数）；
+  //   · **没有结果行**计一次（写侧的 `calls += 1` 就发生在执行**之前**，崩溃现场那一发确实被算过）。
   for (const call of new Set(calls.values())) {
     if (call.rejected || call.neverExecuted) continue;
+    if (call.stubbed && !call.executed) {
+      diagnostics.stubbedOnlyCalls += 1;
+      continue;
+    }
     if (!call.fromToolUse && !call.executed) continue;
     bump(call.name, "calls");
   }
@@ -391,58 +443,97 @@ export function deriveRunStateFromLedger({
 /**
  * 把重算值接到续跑上下文上（`restoreResume` 里、`applyRestoredRunState` **之后**调用）。
  *
- * 三条口径：
- *   1. **账本为准**：快照已经写进 `ctx` 的这些格子被整体替换（不是 max、不是合并）。2-d 删掉快照
- *      通道后，这一腿就是唯一来源，所以它必须能独立成立（判据：删掉 `.state.json` 后 resume 一致）。
- *   2. **窗口口径不变**：`compactionStats` / `roundOutputTokens` 落到 `ctx` 时用与今天**同一个**
+ * 四条口径：
+ *   1. **账本有证据 ⇒ 以账本为准**：那一格算得出东西时，快照里那份被**替换**（不是 max）。
+ *      典型现场：同一逻辑调用被复放过（内存里 `calls += 1` 两次，账本只有一条 `tool_use`）
+ *      ⇒ 重算值才是「到底调了几次」。2-d 删掉快照通道后这一腿就是唯一来源，所以它必须能
+ *      独立成立（判据：删掉 `.state.json` 后 resume 与有快照时逐字一致）。
+ *   2. **账本没证据 ⇒ 保留快照**（`OR`，不拿 0 去盖）。这不是为了让旧用例绿而加的兼容杆：账本对
+ *      某些 run 是**合法地**一无所知（升级前的旧档、宿主自己铺的账本、只写轮记录不写工具行的
+ *      存档），那时「算不出」不等于「事实上是 0」。与阶段 2-b 两条一次性配额同一个「快照 OR 账本」
+ *      结构（`quota-ledger.js`），只是主角相反：那边事实只在账本，这边事实优先在账本。
+ *      `toolStats` 因而是**逐工具**合并（账本说得出的工具以它为准，说不出来的保留那行）。
+ *   3. **窗口口径不变**：`compactionStats` / `roundOutputTokens` 落到 `ctx` 时与快照写侧**同一个**
  *      窗口（`COMPACTION_STATS_STATE_LIMIT = 32`，写侧 `createDeterministicRunState` 就是切这个数），
  *      于是「删快照前后」的续跑行为逐字一致；纯函数给的全长只用于写快照时算 `compactionStatsWindow.total`。
- *   3. 只动本单表格里那几格（外加 `loadedToolNames` 的复用），其余 `ctx.*` 一律不碰——
+ *   4. 只动本单表格里那几格（外加 `loadedToolNames` 的复用），其余 `ctx.*` 一律不碰——
  *      白板 / todo / 语义态 / 配额是 `run-state-events.js` 的地盘（阶段 2-b）。
  *
- * @param {any} ctx 续跑上下文（`createRunContext` 那一层）
+ * @param {any} ctx 续跑上下文（`createRunContext` 那一层；此刻它身上是快照恢复后的值）
  * @param {ReturnType<typeof deriveRunStateFromLedger>} derived
- * @returns {{ applied: string[] }} 供接线处留痕/断言
+ * @returns {{ applied: string[], keptFromSnapshot: string[] }} 供接线处留痕 / 断言
  */
 export function applyDerivedRunStateToResumeContext(ctx, derived) {
   const applied = [];
-  if (!derived || typeof derived !== "object") return { applied };
-
-  // `toolStats`：整体替换（快照里那份是被裁到 128 项的计数表，账本这份是全长、且不含复放重复）。
-  if (ctx?.toolStats instanceof Map) {
-    ctx.toolStats.clear();
-    for (const [name, stat] of derived.toolStats) ctx.toolStats.set(name, { ...stat });
-    applied.push("toolStats");
+  /** @type {string[]} */
+  const keptFromSnapshot = [];
+  if (!ctx || typeof ctx !== "object" || !derived || typeof derived !== "object") {
+    return { applied, keptFromSnapshot };
   }
-  if (typeof ctx?.toolErrorCount === "number" || ctx?.toolErrorCount === undefined) {
+
+  // `toolStats`：**逐工具**合并。账本说得出的工具以账本为准（它不含「崩溃前 calls++ 两次而账本
+  // 只有一条 `tool_use`」那种重复）；账本说不出来的工具保留快照那一行。
+  // 为什么不整体替换：旧档 / 手写快照 / 宿主自己铺的账本可以**合法地**没有工具行，那时
+  // 「从账本算不出」不等于「事实上是 0」，整体替换会把已知量清掉（也是「派生量键集不缩小」
+  // 那条判据要的形状）。与阶段 2-b 两个一次性配额同一个「快照 OR 账本」结构。
+  if (ctx.toolStats instanceof Map) {
+    for (const [name, stat] of derived.toolStats) ctx.toolStats.set(name, { ...stat });
+    if (derived.toolStats.size > 0) {
+      applied.push("toolStats");
+    } else if (ctx.toolStats.size > 0) {
+      keptFromSnapshot.push("toolStats");
+    }
+  }
+  if (derived.toolErrorCount > 0) {
     ctx.toolErrorCount = safeInteger(derived.toolErrorCount, 0);
     applied.push("toolErrorCount");
+  } else if (safeInteger(ctx.toolErrorCount, 0) > 0) {
+    keptFromSnapshot.push("toolErrorCount");
   }
-  if (Array.isArray(ctx?.governorState?.filesWritten)) {
-    ctx.governorState.filesWritten = derived.filesWritten.map((file) => ({ ...file }));
-    ctx.trimFilesWritten?.();
-    applied.push("filesWritten");
+  if (Array.isArray(ctx.governorState?.filesWritten)) {
+    if (derived.filesWritten.length > 0) {
+      ctx.governorState.filesWritten = derived.filesWritten.map((file) => ({ ...file }));
+      ctx.trimFilesWritten?.();
+      applied.push("filesWritten");
+    } else if (ctx.governorState.filesWritten.length > 0) {
+      keptFromSnapshot.push("filesWritten");
+    }
   }
   if (derived.lastToolCall !== undefined) {
     ctx.lastToolCall = { ...derived.lastToolCall };
     applied.push("lastToolCall");
+  } else if (ctx.lastToolCall !== undefined) {
+    keptFromSnapshot.push("lastToolCall");
   }
   if (Array.isArray(ctx?.compactionStats)) {
     // 与快照写侧同一个窗口（快照落盘时已经切过 `-COMPACTION_STATS_STATE_LIMIT`，读回来的就是那份），
     // 所以这里也切同一个数：删快照前后 `ctx.compactionStats` 的条数必须逐字相同，否则续跑后第一次
     // 保存的 `compactionStatsWindow.total` 就会差两条（那是可观察的行为差异，不是内部细节）。
     const window = derived.compactionStats.slice(-COMPACTION_STATS_STATE_LIMIT);
-    ctx.compactionStats.splice(0, ctx.compactionStats.length, ...window);
-    applied.push("compactionStats");
+    if (window.length > 0) {
+      ctx.compactionStats.splice(0, ctx.compactionStats.length, ...window);
+      applied.push("compactionStats");
+    } else if (ctx.compactionStats.length > 0) {
+      keptFromSnapshot.push("compactionStats");
+    }
   }
-  if (ctx && typeof ctx === "object") {
+  if (derived.roundOutputTokens.length > 0) {
     ctx.roundOutputTokens = derived.roundOutputTokens.slice(-COMPACTION_STATS_STATE_LIMIT);
     applied.push("roundOutputTokens");
+  } else if (safeInteger(ctx.roundOutputTokens?.length, 0) > 0) {
+    keptFromSnapshot.push("roundOutputTokens");
   }
-  if (ctx && typeof ctx === "object") {
+  if (derived.foldedRoundCount > 0) {
     ctx.foldedRoundCount = safeInteger(derived.foldedRoundCount, 0);
-    ctx.navigationRecordCount = safeInteger(derived.navigationRecordCount, 0);
-    applied.push("foldedRoundCount", "navigationRecordCount");
+    applied.push("foldedRoundCount");
+  } else if (safeInteger(ctx.foldedRoundCount, 0) > 0) {
+    keptFromSnapshot.push("foldedRoundCount");
   }
-  return { applied };
+  if (derived.navigationRecordCount > 0) {
+    ctx.navigationRecordCount = safeInteger(derived.navigationRecordCount, 0);
+    applied.push("navigationRecordCount");
+  } else if (safeInteger(ctx.navigationRecordCount, 0) > 0) {
+    keptFromSnapshot.push("navigationRecordCount");
+  }
+  return { applied, keptFromSnapshot };
 }
