@@ -20,8 +20,10 @@
 // · 排除的是**顶层**四个字段：`dedupKey`/`roundKey`（它们就是 key 本身，比过一遍了）与
 //   `round`/`ts`（写盘时派生/墙钟：`appendUserTurn` 的 round 取 store 现有最大 round、`ts` 取
 //   `new Date()`，崩溃重跑必然漂）。嵌套字段一律参与摘要——消息正文里的 `ts` 是内容不是信封。
-// · 非 JSON 叶子的确定性兜底：`bigint` 记成十进制字符串字面量（`JSON.stringify` 会直接抛，
-//   而 memory store 允许它活着）；循环引用记成 `"[Circular]"`（同上，file store 根本存不下）。
+// · 非 JSON 叶子的确定性兜底：`bigint` 记成十进制字符串字面量、循环引用记成 `"[Circular]"`。
+//   （issue #1251 之前这两条兜底是「memory store 用 `structuredClone` 入账、能让 bigint 活着」的补丁；
+//   两个内置 store 的快照改成 JSON 往返后，这类叶子在**入账时**就按 `JSON.stringify` 的取舍定格，
+//   兜底只剩给宿主自研 store（它爱怎么存怎么存）与历史数据用。）
 
 import { createHash } from "node:crypto";
 

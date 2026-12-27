@@ -522,6 +522,49 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     assert.equal(loaded.length, 1, "消息行是重复副本，不得作为独立行留在数组里");
   });
 
+  // issue #1251（store 审计 P1-3 / D10 判据一，`store-audit.md:332`）：**两个 store 读结果一致**
+  // 这条不变量的端口级钉子。序列：一条 `kind:"message"` 行 + 一条同轮载体行，载体的那份正文只比
+  // 消息行多一个值为 `undefined` 的成员（宿主/序列化链路里最常见的「形状相同、字节不同」）。折叠
+  // 守卫判「这一轮是否已折过」用的是逐字段深比较（剥信封字段）；`undefined` 成员在 JSON 落盘时天然
+  // 消失，但若 store 的入账快照用 `structuredClone` 这类「留住 undefined」的克隆，载体那份就与折出
+  // 来的那份**不相等** ⇒ 守卫失效、消息行被再拼一遍 ⇒ 同一序列 memory 读出 2 条、file 读出 1 条。
+  // 端口承诺的是 **JSON 值相等**（issue #183 裁决 6 同一条纪律，payload 指纹也照 `JSON.stringify`
+  // 的取舍算）⇒ 入账/读出的值域必须是 JSON 值域：`undefined` 成员、`Date` 这类非 JSON 值不得被
+  // store 单方面留住。宿主适配器同样受这条约束：写入带 `undefined` 成员的记录时，读面要么把它抹掉
+  // （JSON 介质天然如此），要么在 `load()` 前抹掉——总之不得让它打穿折叠守卫。
+  test(`${label}: undefined 成员不得打穿折叠守卫——入账/读出值域是 JSON 值域（issue #1251 判据一）`, async () => {
+    const store = await traced();
+    const runId = "json-value-domain-1251";
+    const message = { role: "user", content: [{ type: "text", text: "x" }] };
+    // 先落消息行，再落同轮载体行：载体带的那份正文 = 消息行正文 + 一个 `undefined` 成员。
+    await store.appendRound(runId, { round: 1, dedupKey: `${runId}:msg:1:0`, kind: "message", seq: 0, messages: [message] });
+    await store.appendRound(runId, {
+      round: 1, roundKey: `${runId}:engine:round:1`, dedupKey: `${runId}:engine:round:1`,
+      messages: [{ ...message, meta: undefined }],
+    });
+    const loaded = await store.load(runId);
+    const messages = loaded.flatMap((record) => record.messages ?? []);
+    assert.equal(messages.length, 1,
+      `载体已带这一轮的正文 ⇒ 消息行必须被判成重复副本丢弃（实测拼出 ${String(messages.length)} 条：`
+      + `store 把值为 undefined 的成员留进了值域，把两份本应相等的正文判成了不等——入账快照请走 JSON 往返）`);
+    // 读出侧同一条纪律：宿主把带 `undefined` 成员的记录写进来，读面不得把它养回来（否则
+    // 「落盘行形状 = JSON 值」的端口承诺只对一半的 store 成立）。
+    await store.appendRound(runId, {
+      round: 2, dedupKey: `${runId}:plain:2`, messages: [], note: undefined, when: undefined,
+    });
+    const raw = await (typeof store.loadRawRows === "function"
+      ? store.loadRawRows(runId)
+      : store.load(runId));
+    const second = raw.find((record) => record.dedupKey === `${runId}:plain:2`);
+    assert.ok(second !== undefined, "round 2 的行必须读得回来");
+    for (const field of ["note", "when"]) {
+      // 评审 P2：`Object.hasOwn(x, f) && x[f] !== undefined` 对「字段在、值为 undefined」是 false，
+      // 那种形状照样过 —— 钉不住承诺的「该成员消失」。直接断它**不在**（JSON 值域没有 undefined）。
+      assert.equal(Object.hasOwn(second, field), false,
+        `读出的行里不得有字段 ${field}（值为 undefined 的成员不是 JSON 值域，读面必须把它丢掉）`);
+    }
+  });
+
   // issue #458：折叠层的**块类型无关性**。写侧一条消息一行是逐条落盘的，thinking 行与 tool_use 行
   // 和 text 行走的是同一条路；但折叠实现只要偷一下懒（只把带 text 的行当正文），宿主与 resume
   // 侧看到的就是一场“模型见过、档案里拼不出来”：thinking 与工具调用整块消失，而格数看起来还是“对了”。

@@ -28,6 +28,10 @@ import {
   recordKey,
 } from "../../src/store/transcript-dedup.js";
 
+// 值快照走 **JSON 往返**（issue #1251 判据一钉的新端口约束：入账/读出值域必须是 JSON 值域，
+// `structuredClone` 会把 `undefined` 成员与 `Date` 养回值域，打穿折叠守卫的深比较）。
+const jsonCopy = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+
 /** 内置 memory store 的 own 属性面（跑套件之前取，用来证明跑完之后没被改写）。 */
 const MEMORY_SURFACE = Object.freeze(Object.keys(createMemoryTranscriptStore()).sort());
 /** 工厂被调用过几次、产出的每个 store 长什么样，收尾自证用例要看。 */
@@ -58,7 +62,7 @@ class ClassStore {
       }
       return;
     }
-    list.push(structuredClone(record));
+    list.push(jsonCopy(record));
     this.#rows.set(runId, list); // 只改 Map 内容，不给冻结的实例赋新属性
   }
 
@@ -71,7 +75,7 @@ class ClassStore {
   }
 
   #rawRows(runId) {
-    return (this.#rows.get(runId) ?? []).map((record) => structuredClone(record));
+    return (this.#rows.get(runId) ?? []).map((record) => jsonCopy(record));
   }
 }
 

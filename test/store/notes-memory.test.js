@@ -14,9 +14,25 @@ import { createMemoryNotesStore } from "../../src/store/notes-memory.js";
 import { notesStoreCasContract, notesStoreContract } from "../contract/notes-store.js";
 
 // table-driven：与 test/store/notes.test.js（"file notes"）、
-// test/store/notes-store-forms.test.js（"physical-delete notes"/"cas-conflict notes"）
-// 同一组套件，adapter label 换成 "memory notes"。
-notesStoreContract("memory notes", () => createMemoryNotesStore());
+// test/store/notes-store-forms.test.js（"physical-delete notes"）同一组套件，adapter label 换成
+// "memory notes"。issue #1251 判据二的注册方老化钩子：内存版的 purge 时钟来自注入的 `clock()`，
+// 「把 scope 老到保留窗口外」就是把假时钟拨到 31 天前写一条记录，再把时钟拨回来（文件版用 utimes，
+// 两侧语义同一份 `notes-port.js`）。
+const contractNotesClock = { now: Date.now() };
+notesStoreContract("memory notes", () => createMemoryNotesStore({ clock: () => contractNotesClock.now }), {
+  ageScope: async (store, scopeRef, key) => {
+    contractNotesClock.now = Date.now() - 31 * 24 * 60 * 60 * 1000;
+    await store.write({
+      scope: "run", scopeRef, key,
+      record: {
+        key, scope: "run", scopeRef,
+        current: { content: "v", provenance: { source: "auto" }, ts: "2026-12-28T00:00:00.000Z" },
+        superseded: [], folded: 0, tags: [], state: "active",
+      },
+    });
+    contractNotesClock.now = Date.now();
+  },
+});
 notesStoreCasContract("memory notes", () => createMemoryNotesStore());
 
 const DAY = 24 * 60 * 60 * 1000;

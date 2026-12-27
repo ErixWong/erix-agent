@@ -27,9 +27,23 @@ async function makeTempDirectory() {
   return makeTmp("erix-notes-store-");
 }
 
-notesStoreContract("file notes", async () => {
-  const dir = await makeTempDirectory();
-  return createFileNotesStore({ dir });
+// issue #1251 判据二的注册方老化钩子：契约套件只驱动端口语义，「把 scope 的 purge 时钟
+// 老到保留窗口之外」是介质事实——文件版就是写完后把 scope 目录里的记录文件 mtime 回拨。
+// 套件里每个用例都新建一份 store，所以这里记一份「最近造出的 dir」供钩子拼路径（同一条
+// 用例内顺序执行，不会串）。
+let lastContractNotesDir = null;
+async function makeContractNotesStore() {
+  lastContractNotesDir = await makeTempDirectory();
+  return createFileNotesStore({ dir: lastContractNotesDir });
+}
+
+notesStoreContract("file notes", makeContractNotesStore, {
+  ageScope: async (store, scopeRef, key) => {
+    await store.write({ scope: "run", scopeRef, key, record: makeRecord(key, scopeRef) });
+    const old = (Date.now() - 31 * 24 * 60 * 60 * 1000) / 1000;
+    const directory = path.join(lastContractNotesDir, "run", scopeRef);
+    for (const file of await readdir(directory)) await utimes(path.join(directory, file), old, old);
+  },
 });
 
 // 可选 CAS 子套件（issue #183 裁决 2）：文件适配器不是 CAS store，但子套件的断言

@@ -11,6 +11,7 @@ import { runDirect, withSeed } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
+import { createTranscriptStore } from "../src/store/transcript-core.js";
 import { createFileTranscriptStore, foldsPath, transcriptPath } from "../src/store/file.js";
 import { buildFoldedFacts } from "../src/compact/fold-summary-journal.js";
 import { FOLD_RECORD_COLUMNS, mergeFoldRecords } from "../src/store/folds.js";
@@ -72,6 +73,64 @@ test("判据2 memory：同 foldId 重投不新增行、seq 相同", async () => 
   assert.equal(loaded.length, 1, "重投不新增行");
   // 返回的是已存那条（首次那份），不是异 payload。
   assert.equal(loaded[0].text, first.text);
+});
+
+// ── 判据 2-b（评审 P2）：**并发**重投同一 foldId ⇒ 也只落一行 ───────────────────────────────────
+// 内存介质没有 `inWriteLock` ⇒ 核心自带按 run 的串行队列兜底。没有它，「读通道 → 播种 → 按 foldId
+// 挡重 → 落行」的 `await` 之间会被并发重投插进来 ⇒ 两个调用都读到空通道、各写一行，幂等失效。
+test("判据2-b memory：并发同 foldId 重投只落一行、拿回同一个 seq", async () => {
+  const store = createMemoryTranscriptStore();
+  const facts = richFacts({ foldId: "sha256:concurrent", fingerprint: "sha256:concurrent" });
+  const [first, second] = await Promise.all([
+    store.appendFold("run-2b", facts),
+    store.appendFold("run-2b", facts),
+  ]);
+  assert.equal(first.seq, second.seq, "并发重投必须拿回同一个 seq");
+  const loaded = await store.loadFolds("run-2b");
+  assert.equal(loaded.length, 1, "并发重投只许落一行（幂等不得被并发打穿）");
+});
+
+// ── 判据 2-c（评审 P2）：appendFold 与并发 appendRound 共用临界区 ─────────────────────────────
+// 自造一个「appendRow 是异步的」介质（宿主自研 / SQL 介质的真实形状）：没有临界区时，`appendFold`
+// 的轮记录扫描会读在并发 `appendRound` 落盘**之前** ⇒ 按空账分到 seq 1，与那条轮记录的
+// `foldedFacts.seq` 撞车。核心在介质没有 `inWriteLock` 时用按 run 的本地锁把两者串起来。
+test("判据2-c（评审 P2）：appendFold 与并发 appendRound 共用临界区——折叠分配不撞并发落盘的轮记录 seq", async () => {
+  const channels = new Map();
+  const rowsOf = (channel, runId) => channels.get(channel)?.get(runId) ?? [];
+  const push = (channel, runId, record) => {
+    if (!channels.has(channel)) channels.set(channel, new Map());
+    const map = channels.get(channel);
+    const rows = map.get(runId) ?? [];
+    rows.push(JSON.parse(JSON.stringify(record)));
+    map.set(runId, rows);
+  };
+  const medium = {
+    copy: (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))),
+    async appendRow(channel, runId, record) {
+      await new Promise((resolve) => { setTimeout(resolve, 5); });
+      push(channel, runId, record);
+      return { appended: true };
+    },
+    async scanRows(channel, runId) {
+      return rowsOf(channel, runId).map((row) => JSON.parse(JSON.stringify(row)));
+    },
+    async appendRaw(channel, runId, record) { push(channel, runId, record); },
+  };
+  const store = createTranscriptStore(medium);
+  const facts = richFacts({ foldId: "sha256:mix", fingerprint: "sha256:mix" });
+  // 并发落盘的轮记录带的是**另一折**（不同 foldId）的 foldedFacts，占了 seq 1。
+  const other = richFacts({ foldId: "sha256:other", fingerprint: "sha256:other" });
+  const roundWrite = store.appendRound("run-mix", {
+    round: 1,
+    dedupKey: "run-mix:engine:round:1",
+    messages: [],
+    foldedFacts: { ...other, seq: 1 },
+  });
+  const foldWrite = store.appendFold("run-mix", facts);
+  await Promise.all([roundWrite, foldWrite]);
+  const folds = await store.loadFolds("run-mix");
+  assert.equal(folds.length, 1);
+  assert.equal(folds[0].seq, 2, "轮记录先占 foldedFacts.seq=1 ⇒ 折叠必须分到 2（不能撞车）");
 });
 
 // ── 判据 3：新折叠 seq 接在最大值之后（严格递增、不断档）──────────────────────────────────────

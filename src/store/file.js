@@ -1,13 +1,30 @@
+// @ts-check
+//
+// TranscriptStore 的**文件**介质（issue #1251 / D10 之后）：只实现介质原语（`appendRow` /
+// `scanRows` / `appendRaw` / `repairTail` / `inWriteLock` / `clearChannel` / 两个 latest-only
+// 单槽），语义住在 `./transcript-core.js`（键派生、指纹与冲突、写侧守卫、读侧折叠、恢复行编排、
+// 折叠通道 seq、run-state 合并与保守关门）。
+//
+// 留在本文件的只有介质特有物：路径命名（`safeRunId` 与侧车，见下面的公开面）、单写者追加锁、
+// 崩溃留下的尾部残段修复、进程内 `(size, mtimeMs)` 新鲜度的幂等 key 缓存（issue #160）、
+// 逐行 JSONL 读、latest-only 快照的原子覆盖写（tmp + rename）、以及旧 `state.json` / `status.json`
+// 损坏时的隔离存档与抛错形状。
+//
+// **公开面一个都没动**：`safeRunId` / `transcriptPath` / `recoveryRowsPath` / `foldsPath` /
+// `readTranscriptTailLines` 仍是导出（宿主登记子 run 路径、`tail` 只读尾窗都在用它们），
+// `createFileTranscriptStore({dir})` 的签名与返回值逐字不变。`FoldSeedUnavailableError` 的
+// 实现搬进了核心（它跟的是「播种」这条语义，不是文件），这里**重导出**同名符号 ⇒ 宿主的
+// `import` 与 `instanceof` 面不变。
+
 import { createReadStream } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { boundRunState } from "../run-state.js";
-import { foldMessageRows } from "./message-rows.js";
-import {
-  assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
-} from "./transcript-dedup.js";
-import { createFoldChannelBookkeeping, foldRecordsFromRoundRecords, mergeFoldRecords, nextFoldSeq, sortFoldsBySeq } from "./folds.js";
+import { join } from "node:path";
+
+import { createTranscriptStore } from "./transcript-core.js";
+
+// 播种读不动轮记录时的 fail-closed 错误（实现见 `./transcript-core.js`）。重导出是公开面的一部分。
+export { FoldSeedUnavailableError } from "./transcript-core.js";
 
 const HASHED_RUN_ID_PREFIX = "run-h-";
 
@@ -105,7 +122,7 @@ export function recoveryRowsPath(dir, runId) {
 }
 
 /**
- * ADR-022 §1.3（工单本刀）：**折叠通道**的落盘路径 `<dir>/<safeRunId(runId).folds.jsonl`。
+ * ADR-022 §1.3：**折叠通道**的落盘路径 `<dir>/<safeRunId(runId)>.folds.jsonl`。
  *
  * 与 recovery 侧车同款写法：一表一文件、只追加、走自己的读口 `loadFolds()`——**轮记录通道的
  * 每一个读口零改动**（ADR 对恢复行同款的理由）。命名口径仍由 `safeRunId` 唯一实现。
@@ -115,33 +132,22 @@ export function foldsPath(dir, runId) {
   return join(dir, `${safeRunId(runId)}.folds.jsonl`);
 }
 
-// 去重缓存按**文件**分键（`dedupKeysFor` 的 `cacheKeySuffix`）：恢复行通道用 `recoveryDedupCaches`
-// 这张独立的表，与轮记录账本的 `dedupCaches` 互不相干。issue #827 第 3 刀曾在这张表里再加一层
-// 文件后缀（事件 / 槽各一份），那一刀随 issue #1250 退役 ⇒ 只剩默认的空后缀。
-
-/**
- * 播种读不动轮记录（PR #971 终验）：`appendFold` 宁可失败也不许发出**可能已被占用**的 `seq`。
- * 调用方（orchestrator）按**可检测的降级**处理：折叠事实仍写轮记录，通道这次不落，并留痕。
- */
-export class FoldSeedUnavailableError extends Error {
-  /**
-   * @param {string} runId
-   * @param {unknown} cause
-   */
-  constructor(runId, cause) {
-    super(`appendFold(${String(runId)}): 读不动轮记录的 foldedFacts，无法安全分配 folds.seq（fail-closed）`);
-    this.name = "FoldSeedUnavailableError";
-    this.code = "FOLD_SEED_UNAVAILABLE";
-    this.cause = cause;
-  }
-}
-
 function statePath(dir, runId) {
   return join(dir, `${safeRunId(runId)}.state.json`);
 }
 
 function statusPath(dir, runId) {
   return join(dir, `${safeRunId(runId)}.status.json`);
+}
+
+/**
+ * 通道名 → 落盘文件。`round` = 主账本，`recovery` / `folds` = 两份侧车。
+ * @param {string} channel @param {string} dir @param {string} runId @returns {string}
+ */
+function channelPath(channel, dir, runId) {
+  if (channel === "recovery") return recoveryRowsPath(dir, runId);
+  if (channel === "folds") return foldsPath(dir, runId);
+  return transcriptPath(dir, runId);
 }
 
 // issue #160：(size, mtimeMs) 新鲜度戳。文件缺失时 size/mtimeMs 均为 null。
@@ -171,7 +177,7 @@ function stampsMatch(a, b) {
  * `repairTrailingFragment`（「补 `\n`」仍然「隔离截断」的分叉就在它）。两者口径必须同式，否则
  * 「补了换行、下次却当垃圾跳过」这种自相矛盾会留在两份内联判据里漂出来。
  * 它**不顶替**写侧入口守卫 `src/store/transcript-dedup.js#assertSafeRound`（轮号必须是安全整数）：
- * 一条管「这行像不像记录」，一条管「这行能不能入账」。
+ * 一条管「这行像不像记录」，一条管「这行能不能入账」。守卫本身在核心（`./transcript-core.js`）。
  *
  * @param {any} value `JSON.parse` 出来的一个值
  * @returns {boolean} `true` = 是一个 JSON 对象（非 `null`、非数组）
@@ -187,7 +193,7 @@ function isRecordShaped(value) {
  *   · 解析不出来的**尾部**残段（崩溃/并发写留下的半行）跳过 —— 那是写盘进行中的正常形状；
  *     中间行解析不了照旧抛（fail-closed，见 `dedupKeysFor`）。
  *   · 解析得出来但**不是对象**的行（`null` / 数组 / 标量）会原样 yield —— 是不是记录由调用方判
- *     （`isRecordShaped`）。这里不偷偷过滤：`dedupKeysFor` / `findRecordByKey` / `listRecoveryRows`
+ *     （`isRecordShaped`）。这里不偷偷过滤：`dedupKeysFor` / `findRecordByKey` / `scanChannel`
  *     这些调用方要的是「文件里有哪几行」，替它们丢行会改幂等判定的输入面。
  *
  * @param {string} path
@@ -351,8 +357,9 @@ async function repairTrailingFragment(path, handle) {
  * 修文件尾（**会改盘**）：完整 JSON 缺 LF ⇒ 补 `\n`；半行残段 / 非对象尾行 ⇒ 隔离 `.corrupt.*` + 截断。
  *
  * issue #1231：**只给持锁的写路径用**（`appendRecord` 里已直接拿句柄跑 `repairTrailingFragment`；
- * 这里这个开文件的版本只还留给 `appendFold`（追加前），它在 `withAppendLock` 里。它**不是**读路径的准备动作：读一个正在被别的进程追加的账本时
- * 跑它，会把对方已经写完的那一行截掉（锁只包本实例的写方，管不住并发读者）。
+ * 这里这个开文件的版本只还留给 `appendFold`（追加前），它在 `withAppendLock` 里。它**不是**读路径的
+ * 准备动作：读一个正在被别的进程追加的账本时跑它，会把对方已经写完的那一行截掉（锁只包本实例的写方，
+ * 管不住并发读者）。
  */
 async function repairTranscriptTail(path) {
   let handle;
@@ -376,21 +383,24 @@ async function repairTranscriptTail(path) {
  * 「这条 key 在不在」，而判 payload 要的是正文——正文在命中路径上现取（见
  * `findRecordByKey`）。这样热路径一个字节不多花，也不会把陈旧的摘要当成事实。
  *
+ * issue #1251：键的派生**不再由本文件实现**——`keyOf` 是核心递进来的（`src/store/transcript-core.js`
+ * 转 `transcript-dedup.js#recordKey`），介质只负责把它扫出来的 key 收进缓存。缓存按**文件**分键：
+ * 恢复行通道用另一张表（见 `recoveryDedupCaches` 的调用点），两份文件的 key 集互不相干。
+ *
  * @param {string} path
- * @param {string} runId
  * @param {{size:number|null, mtimeMs:number|null}} stamp 修复尾部后的当前戳
  * @param {Map<string, {keys:Set<string>, size:number|null, mtimeMs:number|null}>} dedupCaches
- * @param {string} [cacheKeySuffix] 同一 runId 下区分**哪一份文件**（默认空 = 轮记录账本）
+ * @param {(stored:any) => string} keyOf
+ * @returns {Promise<{keys:Set<any>, size:number|null, mtimeMs:number|null, transient?:boolean}>}
  */
-async function dedupKeysFor(path, runId, stamp, dedupCaches, cacheKeySuffix = "") {
-  const cacheKey = `${safeRunId(runId)}${cacheKeySuffix}`;
-  const cached = dedupCaches.get(cacheKey);
+async function dedupKeysFor(path, stamp, dedupCaches, keyOf) {
+  const cached = dedupCaches.get(path);
   if (cached && stampsMatch(cached, stamp)) return cached;
 
   // 空文件无记录可扫——免读全文，直接构造可信空集并落缓存
   if (stamp.size === 0) {
     const entry = { keys: new Set(), size: 0, mtimeMs: stamp.mtimeMs, transient: false };
-    dedupCaches.set(cacheKey, entry);
+    dedupCaches.set(path, entry);
     return entry;
   }
 
@@ -398,7 +408,7 @@ async function dedupKeysFor(path, runId, stamp, dedupCaches, cacheKeySuffix = ""
   try {
     // fail-closed：中间损坏行抛错（与旧全量 parse 语义一致），失败不落缓存
     for await (const existing of readRecords(path)) {
-      if (isRecordShaped(existing)) keys.add(recordKey(runId, existing));
+      if (isRecordShaped(existing)) keys.add(keyOf(existing));
     }
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -413,7 +423,7 @@ async function dedupKeysFor(path, runId, stamp, dedupCaches, cacheKeySuffix = ""
     return { keys, size: null, mtimeMs: null, transient: true };
   }
   const entry = { keys, size: afterScan.size, mtimeMs: afterScan.mtimeMs, transient: false };
-  dedupCaches.set(cacheKey, entry);
+  dedupCaches.set(path, entry);
   return entry;
 }
 
@@ -426,14 +436,14 @@ async function dedupKeysFor(path, runId, stamp, dedupCaches, cacheKeySuffix = ""
  * fail-closed 与 dedupKeysFor 同口径：中间损坏行照旧抛 malformed line。
  *
  * @param {string} path
- * @param {string} runId
+ * @param {(stored:any) => string} keyOf
  * @param {string} key
  * @returns {Promise<any|undefined>} 没找到（缓存陈旧 / 外部改写过）时 undefined
  */
-async function findRecordByKey(path, runId, key) {
+async function findRecordByKey(path, keyOf, key) {
   try {
     for await (const existing of readRecords(path)) {
-      if (isRecordShaped(existing) && recordKey(runId, existing) === key) return existing;
+      if (isRecordShaped(existing) && keyOf(existing) === key) return existing;
     }
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -444,7 +454,24 @@ async function findRecordByKey(path, runId, key) {
   return undefined;
 }
 
-async function appendRecord(path, runId, record, dedupCaches, cacheKeySuffix = "") {
+/**
+ * 介质原语 `appendRow` 的文件实现：**持锁**（调用方包的 `withAppendLock`）地「修尾 → 判 key →
+ * 取既存正文 → 交回判定 → 落行」。
+ *
+ * 三个返回事实必须同一次给齐（核心的 `appendGuarded` 靠它们决定「幂等跳过 / 冲突抛 / 真落了行」）：
+ * `appended` = 这次有没有落新行；`existing` = 没落行时盘上那一行的正文（`undefined` = 缓存说命中
+ * 但扫不到了，按幂等跳过，与 issue #160 起的旧口径一致）。冲突**判定**（指纹比对）是核心的
+ * `conflicts` 回调，本函数只负责把既存正文递给它——两侧从此不可能各判一套。
+ *
+ * @param {string} path
+ * @param {any} record
+ * @param {string} key
+ * @param {(stored:any) => string} keyOf
+ * @param {(stored:any) => boolean} conflicts
+ * @param {Map<string, {keys:Set<string>, size:number|null, mtimeMs:number|null}>} dedupCaches
+ * @returns {Promise<{appended:boolean, existing?:any}>}
+ */
+async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches) {
   const handle = await open(path, "a+");
   try {
     await repairTrailingFragment(path, handle);
@@ -452,28 +479,14 @@ async function appendRecord(path, runId, record, dedupCaches, cacheKeySuffix = "
     // dedup key 缓存（修复尾部后 stat 戳一致即命中，O(1)，不再全文读）；不一致时
     // 流式重建（见 dedupKeysFor）
     const stamp = await statStamp(path);
-    const entry = await dedupKeysFor(path, runId, stamp, dedupCaches, cacheKeySuffix);
-    const key = recordKey(runId, record);
+    const entry = await dedupKeysFor(path, stamp, dedupCaches, keyOf);
     if (entry.keys.has(key)) {
       // issue #326 事实①：命中同 key 不再直接丢弃来写的 payload。同 payload → 幂等 no-op
-      // （历史行为）；异 payload → 抛 TranscriptDedupConflictError，既不覆盖也不静默丢弃。
-      // 判据与 memory store 共用 src/store/transcript-dedup.js，两侧同一份实现。
-      const existing = await findRecordByKey(path, runId, key);
-      if (existing !== undefined) {
-        const existingFingerprint = payloadFingerprint(existing);
-        const incomingFingerprint = payloadFingerprint(record);
-        if (existingFingerprint !== incomingFingerprint) {
-          throw dedupConflictError({
-            runId,
-            key,
-            existing,
-            incoming: record,
-            existingFingerprint,
-            incomingFingerprint,
-          });
-        }
-      }
-      return false;
+      // （历史行为）；异 payload → 把既存正文交回核心，由它抛 TranscriptDedupConflictError
+      // ——既不覆盖也不静默丢弃。
+      const existing = await findRecordByKey(path, keyOf, key);
+      if (existing !== undefined && conflicts(existing)) return { appended: false, existing };
+      return { appended: false };
     }
     await handle.write(`${JSON.stringify(record)}\n`, null, "utf8");
     // 写后：新 key 入 set、刷新戳（仅当缓存条目可信；transient 条目不落缓存）
@@ -483,7 +496,7 @@ async function appendRecord(path, runId, record, dedupCaches, cacheKeySuffix = "
       entry.size = afterWrite.size;
       entry.mtimeMs = afterWrite.mtimeMs;
     }
-    return true;
+    return { appended: true };
   } finally {
     await handle.close();
   }
@@ -501,6 +514,9 @@ async function appendRecord(path, runId, record, dedupCaches, cacheKeySuffix = "
  * issue #1231：**读路径（load / loadRawRows）不改盘**——修尾只发生在持锁的写路径里，于是
  * `.corrupt.*` 隔离由**下一次写**产生（而不是「谁先读谁就修了尾」）；读侧对尾部残段与非对象行
  * （null / 数组 / 标量）一律**跳过**。这让「另一个进程正在追加时读」不再能截掉已落盘的行。
+ *
+ * issue #1251：幂等/冲突、折叠、恢复行与折叠通道的 seq、run-state 合并全部住在
+ * `./transcript-core.js`；本文件只留上面那些介质事实。
  *
  * @param {{dir:string}} options
  * @returns {{
@@ -520,59 +536,17 @@ async function appendRecord(path, runId, record, dedupCaches, cacheKeySuffix = "
  */
 export function createFileTranscriptStore({ dir }) {
   const appendLocks = new Map();
-  // issue #160：进程内 dedup key 缓存（safeRunId → { keys, size, mtimeMs }）。
+  // issue #160：进程内 dedup key 缓存（`path → { keys, size, mtimeMs }`）。
   // keys 恒等于文件里全部记录的 key（与全量 parse 结果相同）→ 幂等语义逐字不变；
   // 新鲜度由 (size, mtimeMs) 戳校验，外部改动/跨实例写会因戳不一致触发流式重建。
   const dedupCaches = new Map();
   // issue #769：恢复行通道的 dedup 缓存（与轮记录那份**分开**：两份文件各自的 key 集不得互相污染，
   // 否则一个 `…:recovery:…` 键会被当成轮记录的 key 参与幂等判定）。
   const recoveryDedupCaches = new Map();
-  // ADR-022 §1.3：折叠通道的 `seq` 分配器簿记（每个 runId 一份）。`seq` 分配与内存 store 共用
-  // `./folds.js` 的同一份实现⇒ 同一操作序列两侧的 `loadFolds()` 序列化逐字节相同。
-  const foldChannels = /** @type {Map<string, ReturnType<typeof createFoldChannelBookkeeping>>} */ (new Map());
-  const loadRecords = async (runId) => {
-    const path = transcriptPath(dir, runId);
-    // issue #1231：**读路径不改盘**。原先这里先跑 `repairTranscriptTail(path)`（`open(path, "r+")`
-    // + 把半行残段隔离成 `.corrupt.*` 再 `truncate`），而 `withAppendLock` 只包写方 ⇒ 另一个进程
-    // 正在追加时读一次，就能把**已经返回写成功**的那一行截掉（实测 4 MB 行 29/200 丢）。
-    // 修尾只留在持锁的写路径（`appendRecord` 里 `repairTrailingFragment`，本来就有），`.corrupt.*`
-    // 因此改为**下一次写**时产生。
-    // 代价：读侧不再靠隔离挡住非对象尾行 ⇒ 由 `isRecordShaped` 丢掉（不返回垃圾，也不抛）。
-    // 顺手填充 dedup 缓存（issue #160）：本次扫描本来就要全量读，把 key 收进集合，
-    // 扫描前后各 stat 一次，仅当戳一致才落缓存（防止"扫到一半被外部改动"的集合被当成新鲜）
-    const stampBefore = await statStamp(path);
-    const records = [];
-    const keys = new Set();
-    for await (const record of readRecords(path)) {
-      // issue #1231：非对象行（`null` / 数组 / 标量）不是记录 —— 跳过，既不进返回值也不进 key 集
-      // （修前它们已被修尾隔离，永远走不到这里；旧 `record !== null` 守卫是那段历史的痕迹）。
-      if (!isRecordShaped(record)) continue;
-      records.push(record);
-      keys.add(recordKey(runId, record));
-    }
-    const stampAfter = await statStamp(path);
-    if (stampsMatch(stampBefore, stampAfter)) {
-      dedupCaches.set(safeRunId(runId), {
-        keys, size: stampAfter.size, mtimeMs: stampAfter.mtimeMs, transient: false,
-      });
-    }
-    return records;
-  };
-  const readStateSnapshot = async (runId) => {
-    try {
-      return JSON.parse(await readFile(statePath(dir, runId), "utf8"));
-    } catch (error) {
-      if (error?.code === "ENOENT") return undefined;
-      if (error instanceof SyntaxError) {
-        return {
-          runId,
-          stateStatus: "state_unavailable",
-          stateError: "corrupt",
-        };
-      }
-      throw error;
-    }
-  };
+  const cachesFor = (/** @type {string} */ channel) => (
+    channel === "recovery" ? recoveryDedupCaches : dedupCaches
+  );
+
   const withAppendLock = async (runId, operation) => {
     const key = safeRunId(runId);
     const previous = appendLocks.get(key) ?? Promise.resolve();
@@ -585,285 +559,163 @@ export function createFileTranscriptStore({ dir }) {
     }
   };
 
-  return {
-    async appendRound(runId, record) {
-      // issue #811：轮号不可用的行**进不来**（`TypeError` ⇒ 宿主映射 4xx）。守卫在拿锁与建目录
-      // 之前：一次被拒的写不留目录、不留文件、不进锁队列。读侧照旧宽容。
-      assertSafeRound("appendRound", { runId, record });
-      await withAppendLock(runId, async () => {
+  /** 只读地扫一份通道的全部对象行（读不改盘，issue #1231）。@returns {Promise<any[]>} */
+  const scanChannel = async (/** @type {string} */ channel, /** @type {string} */ runId) => {
+    /** @type {any[]} */
+    const rows = [];
+    for await (const row of readRecords(channelPath(channel, dir, runId))) {
+      if (isRecordShaped(row)) rows.push(row);
+    }
+    return rows;
+  };
+
+  /**
+   * 轮记录账本的只读全量（`load()` / `loadRawRows()` 的输入，issue #1231：不改盘）。
+   * 顺手填充 dedup 缓存（issue #160）：本次扫描本来就要全量读，把 key 收进集合，扫描前后各 stat
+   * 一次，仅当戳一致才落缓存（防止「扫到一半被外部改动」的集合被当成新鲜）。
+   */
+  const loadRecords = async (/** @type {string} */ runId, /** @type {(stored:any)=>string} */ keyOf) => {
+    const path = transcriptPath(dir, runId);
+    const stampBefore = await statStamp(path);
+    /** @type {any[]} */
+    const records = [];
+    /** @type {Set<string>} */
+    const keys = new Set();
+    for await (const record of readRecords(path)) {
+      // issue #1231：非对象行（`null` / 数组 / 标量）不是记录 —— 跳过，既不进返回值也不进 key 集
+      // （修前它们已被修尾隔离，永远走不到这里；旧 `record !== null` 守卫是那段历史的痕迹）。
+      if (!isRecordShaped(record)) continue;
+      records.push(record);
+      keys.add(keyOf(record));
+    }
+    const stampAfter = await statStamp(path);
+    if (stampsMatch(stampBefore, stampAfter)) {
+      dedupCaches.set(path, {
+        keys, size: stampAfter.size, mtimeMs: stampAfter.mtimeMs, transient: false,
+      });
+    }
+    return records;
+  };
+
+  /** 单槽（`state` = 快照 / `status` = 终态标记）的原子覆盖写：tmp + rename，latest-only。 */
+  const writeSlot = async (/** @type {string} */ slot, /** @type {string} */ runId, /** @type {any} */ value) => {
+    await mkdir(dir, { recursive: true });
+    const target = slot === "status" ? statusPath(dir, runId) : statePath(dir, runId);
+    const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(value)}\n`, "utf8");
+    await rename(temporary, target);
+  };
+
+  /**
+   * 介质原语 `readSlot`：读一份单槽的**原始字节**并尝试按 JSON 解析。
+   * 返回三态——不在场 `undefined` / `{value}` / `{corrupt, raw, where}`。
+   * 「损坏了怎么办」（隔离存档、保守关门、显式 `state_unavailable`、终态标记照旧抛）是**语义**，
+   * 在 `./transcript-core.js`；本处只报事实，并留 `where` 让那条错误消息继续指认得出路径。
+   * 真 I/O 错误（EACCES / EISDIR …）照旧抛：那是盘的问题，不是数据的问题，不许吞。
+   */
+  const readSlot = async (/** @type {string} */ slot, /** @type {string} */ runId) => {
+    const target = slot === "status" ? statusPath(dir, runId) : statePath(dir, runId);
+    /** @type {Buffer|null} 原文件的**字节**（不是解码后的字符串）—— 隔离档要逐字节存档。 */
+    let raw = null;
+    try {
+      raw = await readFile(target);
+    } catch (error) {
+      if (error?.code === "ENOENT") return undefined;
+      throw error;
+    }
+    try {
+      return { value: JSON.parse(raw.toString("utf8")), where: target };
+    } catch (error) {
+      return { corrupt: true, raw, where: target, cause: error };
+    }
+  };
+
+  /**
+   * 介质原语 `quarantineSlot`：把损坏的旧档**复制**成 `<槽>.corrupt.<ts>.<uuid>` 存档。
+   *
+   * 是复制，不是改名（issue #1233 评审 P2：改名会开出「隔离后、发布前」的失败窗口——那一步崩溃后
+   * 目标文件成了 ENOENT，下一次保存会把损坏档当全新 run，保守关门失效）。原文件留在原处，直到
+   * 新状态的原子 rename 到位才被覆盖；发布没发生 ⇒ 目标仍是那份坏 JSON ⇒ 下一次保存照样走损坏分支、
+   * 照样保守关门。逐字节存原文件（评审 P3：按字符串读会把非法 UTF-8 变成 U+FFFD）。
+   */
+  const quarantineSlot = async (/** @type {string} */ slot, /** @type {string} */ runId, /** @type {Buffer} */ raw) => {
+    const target = slot === "status" ? statusPath(dir, runId) : statePath(dir, runId);
+    await writeFile(`${target}.corrupt.${Date.now()}.${randomUUID()}`, raw);
+  };
+
+  /** @type {import("./transcript-core.js").TranscriptMedium} */
+  const medium = {
+    // 值快照 = JSON 往返（与落盘同值域，判据一的对齐口径）。
+    copy: (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value))),
+
+    async appendRow(channel, runId, record, probe) {
+      return await withAppendLock(runId, async () => {
         await mkdir(dir, { recursive: true });
         // dedup 在 appendRecord 内修复尾部后判断（防无 LF 尾部绕过幂等）；issue #160：
         // 判定优先走进程内 key set 缓存（(size, mtimeMs) 校验），未命中才流式重建
-        await appendRecord(transcriptPath(dir, runId), runId, record, dedupCaches);
+        return await appendRecord(
+          channelPath(channel, dir, runId), record, probe.key, probe.keyOf, probe.conflicts,
+          cachesFor(channel),
+        );
       });
     },
 
-    /**
-     * issue #769（可选能力）：追加一条**恢复行**（`kind: "recovery"`）到恢复行通道。
-     * 幂等与轮记录通道同口径（共用 `src/store/transcript-dedup.js`）：同事件键 + 同 payload ⇒
-     * 跳过并返回 `false`；同键异 payload ⇒ 抛 `TranscriptDedupConflictError`（既不覆盖也不静默丢）。
-     * issue #827 的第 1/2/3 刀（半截正文槽：同轮覆盖 + 跳轮剪枝 + 两份文件分流）已由 issue #1250
-     * 整条删除 ⇒ 这里只剩一种语义：**只追加、永不替换、一行不丢**。
-     * @param {string} runId @param {object} record 恢复行（形状见 `src/store/recovery-rows.js`）
-     * @returns {Promise<boolean>} 真正落了一行才是 `true`
-     */
-    async appendRecoveryRow(runId, record) {
-      // issue #811：与 `appendRound` 同一份写侧判据（恢复行的事件键同样含轮号）。
-      assertSafeRound("appendRecoveryRow", { runId, record });
+    async scanRows(channel, runId, keyOf) {
+      // 轮记录通道顺手把 dedup 缓存喂热（本来就要全量读）；两份侧车只扫不缓存。
+      return channel === "round"
+        ? await loadRecords(runId, keyOf)
+        : await scanChannel(channel, runId);
+    },
+
+    async appendRaw(channel, runId, record) {
+      const handle = await open(channelPath(channel, dir, runId), "a+");
+      try {
+        await handle.write(`${JSON.stringify(record)}\n`, null, "utf8");
+      } finally {
+        await handle.close();
+      }
+    },
+
+    async repairTail(channel, runId) {
+      // ①（崩溃安全）：追加**前**先修复文件尾部。不先修的话，一次崩溃留下的尾部残行会被本次
+      // append 粘成「中间行的残骸」，`readRecords` 只会在 EOF 跳残行、粘在新行前面的残行从此再也
+      // 读不出 ⇒ 整份文件解析坏掉。（轮记录/恢复行走 `appendRow`，那里已直接拿句柄修尾。）
+      await repairTranscriptTail(channelPath(channel, dir, runId));
+    },
+
+    async inWriteLock(runId, operation) {
       return await withAppendLock(runId, async () => {
         await mkdir(dir, { recursive: true });
-        return await appendRecord(recoveryRowsPath(dir, runId), runId, record, recoveryDedupCaches);
+        return await operation();
       });
     },
 
     /**
-     * issue #769（可选能力）：读回恢复行通道的全部行（落盘顺序）。文件不在场 ⇒ `[]`。
-     * 旧数据兼容：升级前混写的行（含 issue #1250 删掉的那种半截正文行）从这里**原样**返回，
-     * 读侧按 `recoveryEvent` 筛 ⇒ 不认识的就不认（不抛）。顺序是宿主会看的东西，别改。
-     * @param {string} runId @returns {Promise<object[]>}
+     * issue #769 R3：清掉一份通道的落点。只 `clearRecoveryRows` 用得到（删 `<runId>.recovery.jsonl`）：
+     * 与追写共用 `withAppendLock`（「清」与「追加」不得交叉，交叉会把新行连文件一起删）；文件不在场
+     * ⇒ `false` **不抛**；真删了 ⇒ `true`。文件已不在，旧键集不能再参与幂等判定 ⇒ 缓存一并作废。
+     * issue #827 第 3 刀的「删两个文件 + 抖两份缓存」已由 issue #1250 收回到一份。
      */
-    async listRecoveryRows(runId) {
-      /** @type {object[]} */
-      const rows = [];
-      for await (const row of readRecords(recoveryRowsPath(dir, runId))) if (isRecordShaped(row)) rows.push(row);
-      return rows;
-    },
-
-    /**
-     * ADR-022 §1.3（可选能力）：把一次折叠追加进**折叠通道** `<runId>.folds.jsonl`（一折一行），
-     * 形状与 `buildFoldedFacts` 逐键对齐，再由本 store 赋 `seq`。
-     *
-     * 幂等（ADR §1.3 末段）：**盘上是真相源**——先读回已存行，同 `foldId` 已入账 ⇒ 直接返回
-     * 那一条（同一个 `seq`），**不新增行**；新折叠的 `seq` 由 `./folds.js` 的分配器接在已见
-     * 最大值之后（严格递增、不断档）。分配器首次为该 run 使用时从盘上已存行 seed ⇒
-     * 重新打开目录后重投同 `foldId` 仍拿回同一个号。
-     * @param {string} runId @param {object} fold 折叠记录（不含 `seq`）
-     * @returns {Promise<object>} 落账那一条（带 `seq`）
-     */
-    async appendFold(runId, fold) {
-      return await withAppendLock(runId, async () => {
-        await mkdir(dir, { recursive: true });
-        const path = foldsPath(dir, runId);
-        // ①（崩溃安全）：与 recovery 侧车 `appendRecord` / `appendRound` 同法——追加**前**先修复
-        // 文件尾部（完整 JSON 缺 LF ⇒ 补 `\n`；半行残段 ⇒ 隔离 `.corrupt.*` + 截断）。不先修的话，
-        // 一次崩溃留下的尾部残行会被本次 append 粘成「中间行的残骸」，`readRecords` 只会在 EOF
-        // 跳残行、粘在新行前面的残行从此再也读不出 ⇒ 整份 `.folds.jsonl` 解析坏掉。
-        await repairTranscriptTail(path);
-        /** @type {object[]} */
-        const rows = [];
-        for await (const row of readRecords(path)) if (isRecordShaped(row)) rows.push(row);
-        // ②（合并播种）：分配器必须从「通道 ∪ 轮记录 `foldedFacts`」播种——与 resume 的合并读
-        // 同一份数据、同一口径（`mergeFoldRecords`）。兼容期同一批折叠**也**在轮记录里；只播
-        // 通道 ⇒ 拿不到通道（旧 transcript）或通道不完整时，新折叠会从头编号、与轮记录里已存在的
-        // `seq` 撞车。读轮记录只为播种 ⇒ 失败时退化为「只播通道」（与修复前同口径，不会更差）。
-        /** @type {object[]} */
-        const roundFacts = [];
-        try {
-          /** @type {object[]} */
-          const roundRecords = [];
-          for await (const rec of readRecords(transcriptPath(dir, runId))) if (isRecordShaped(rec)) roundRecords.push(rec);
-          roundFacts.push(...foldRecordsFromRoundRecords(roundRecords));
-        } catch (error) {
-          // **fail-closed**（PR #971 终验）：轮记录读不动（如中途损坏）时**不许**退回「只播通道」。
-          // 兼容期同一批折叠也在轮记录里；只播通道会发出一个**可能已被占用**的 `seq`，
-          // 于是「同一折叠拿回同一个号」这条幂等判据在崩溃/损坏的账本上静默失效。
-          // 折叠事实宁可这次不落通道（由调用方按降级处理并留痕），也不许写出一个错的号。
-          throw new FoldSeedUnavailableError(runId, error);
-        }
-        const merged = mergeFoldRecords({ channelRows: rows, roundFacts });
-        /** @type {ReturnType<typeof createFoldChannelBookkeeping>} */
-        let channel = foldChannels.get(runId);
-        if (channel === undefined) {
-          channel = createFoldChannelBookkeeping();
-          foldChannels.set(runId, channel);
-        }
-        // 首次为该 run 使用 ⇒ 从合并集灌回分配器（seed 幂等，只真正 seed 一次）。
-        channel.seedFromRows(merged);
-        const copy = structuredClone(fold);
-        const foldId = /** @type {{ foldId?: unknown }} */ (copy ?? {}).foldId;
-        // 幂等：同 foldId 已在**通道**入账 ⇒ 返回已存那条（同一 seq），不新增行。
-        if (typeof foldId === "string" && foldId !== "") {
-          const existing = rows.find((row) => (/** @type {{ foldId?: unknown }} */ (row).foldId) === foldId);
-          if (existing !== undefined) return structuredClone(existing);
-        }
-        const record = { ...copy, seq: nextFoldSeq(channel.allocator, merged, copy) };
-        const handle = await open(path, "a+");
-        try {
-          await handle.write(`${JSON.stringify(record)}\n`, null, "utf8");
-        } finally {
-          await handle.close();
-        }
-        return record;
-      });
-    },
-
-    /**
-     * ADR-022 §1.3（可选能力）：读回 `<runId>.folds.jsonl` 的全部折叠行，按 `seq` **升序**返回。
-     * 文件不在场 ⇒ `[]`。排序口径与内存 store 共用 `./folds.js`⇒ 两侧对同一操作序列产出
-     * 逐字节相同的序列化结果。
-     * @param {string} runId @returns {Promise<object[]>}
-     */
-    async loadFolds(runId) {
-      /** @type {object[]} */
-      const rows = [];
-      for await (const row of readRecords(foldsPath(dir, runId))) if (isRecordShaped(row)) rows.push(row);
-      return sortFoldsBySeq(rows);
-    },
-
-    /**
-     * issue #769 R3（C1，并为阻断 A 提供代际边界；可选能力）：清掉该 run 的**恢复行通道**
-     * （删 `<runId>.recovery.jsonl`）。
-     *
-     * 为什么必需（不是“打扫”）：事件键只有 `runId + round + event + 判别子`（`src/store/recovery-rows.js`），
-     * **没有** run 代际 ⇒ 「这个文件」就是代际边界。引擎在 `resume !== true` 的 fresh start 调一次
-     * （`src/loop/orchestrator.js`），**且这一步只在持久化开着时才会走到**：`persistence` 不是 `"none"` 时 `persistenceRequired` 才为真，而 `persistClassified` 第一行 `if (!persistenceRequired) return false;` 就先短路 ⇒ 持久化关着时既不删文件也不发诊断。这一清之后，「同一 `runId` 上第二次非续跑」不会再把上一代的 `tool-executed`
-     * 当成新 run 的执行事实。**只清恢复行**：轮记录账本 `<runId>.jsonl` 的历史行不动（那是宿主
-     * 的账本，契约里写明了）。
-     *
-     * 与追写共用 `withAppendLock`：同一 `runId` 上「清」与「追加」不得交叉（交叉会把新行连文件一起删）。
-     * 幂等：文件不在场（含从无恢复行）⇒ `false`，**不抛**；真删了文件 ⇒ `true`。
-     * issue #827 第 3 刀的「删两个文件 + 抖两份缓存」已由 issue #1250 收回到一份：半截正文侧车
-     * 不再被写，也不再被删（存量 `<base>.partial.jsonl` 归宿主处置，读侧本来就不认它）。
-     *
-     * @param {string} runId @returns {Promise<boolean>} 真的删掉了文件才是 `true`
-     */
-    async clearRecoveryRows(runId) {
+    async clearChannel(channel, runId) {
       return await withAppendLock(runId, async () => {
         let removed = false;
         try {
-          await rm(recoveryRowsPath(dir, runId));
+          await rm(channelPath(channel, dir, runId));
           removed = true;
         } catch (error) {
           // strict 下 `catch` 的 `error` 是 `{}`，直读 `.code` 就 TS2339（issue #417 棘轮）：就地断言收窄。
           // 写法沿用同文件 `readTranscriptTailLines` 的先例；**行为一字不变**，仍「非 ENOENT 就重新抛」。
           if (/** @type {{ code?: string }} */ (error)?.code !== "ENOENT") throw error;
         }
-        // 文件已不在，旧键集不能再参与幂等判定。
-        recoveryDedupCaches.delete(safeRunId(runId));
+        cachesFor(channel).delete(channelPath(channel, dir, runId));
         return removed;
       });
     },
 
-    async load(runId) {
-      // 工单 261021：读侧折叠——`kind: "message"` 行的正文按轮拼回轮行，宿主可见形状与
-      // 「一条消息一落盘」改造前逐字一致；没有消息行的老账本由 foldMessageRows 原样透传。
-      return foldMessageRows(await loadRecords(runId));
-    },
-
-    /**
-     * issue #714：可选**原始行读口**（anchor probe）——`load()` 的**未折叠输入**。
-     *
-     * 为什么需要：`load()` 折叠后，已完成轮的消息行已被吸进轮载体，引擎的中段补桩找不到
-     * `partOf` 锚点（首片行 key）。把「落盘行」单独交出来，锚点与 `seq` 地板就都能在**折叠之后**
-     * 也算得出来。语义 = `load()` 读到的同一批行、同一顺序、同一内容，**不过** `foldMessageRows`；
-     * 它不是新的写面、不改变 `load()` 的形状（不折叠的宿主 store 不必实现：缺它就退回修前口径）。
-     * @param {string} runId
-     * @returns {Promise<RoundRecord[]>}
-     */
-    async loadRawRows(runId) {
-      return loadRecords(runId);
-    },
-
-    async markRunState(runId, state) {
-      await mkdir(dir, { recursive: true });
-      const target = statusPath(dir, runId);
-      const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
-      await writeFile(
-        temporary,
-        `${JSON.stringify({ runId, status: state, ts: new Date().toISOString() })}\n`,
-        "utf8",
-      );
-      await rename(temporary, target);
-    },
-
-    async saveRunState(runId, snapshot) {
-      await mkdir(dir, { recursive: true });
-      const target = statePath(dir, runId);
-      const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
-      let previous = {};
-      // issue #1233（store 审计 D4）：旧 `state.json` 损坏（非合法 JSON）时**写侧与读侧同口径容忍**。
-      // 修前只放过 `ENOENT`，`JSON.parse` 的 `SyntaxError` 直接抛 ⇒ 该 run 之后**每次** saveRunState
-      // 都抛，续跑永远以 `persistence_failed` 收场，只能人工删文件。现在：`SyntaxError` ⇒ 把旧文件
-      // 隔离成 `.corrupt.<ts>`（与 transcript 修尾同一个「隔离存档、不就地改」口径，见
-      // `repairTrailingFragment`），按空对象合并继续写——行为从抛错收窄成成功；读侧口径不变
-      // （`readStateSnapshot` 对损坏仍报 `state_unavailable`，续跑照旧报一次）。
-      // **保守关门**：一次性配额（`guardExtension` #386 / `contextWindowRecovery` #930，两条跨
-      // resume 不许重置的成本闸）在旧值读不出时按「已用过」落盘——宁可白扣一格额度，不给出
-      // 「崩→坏档→续跑每轮重发一份配额」的无界成本。⚠ 只作用于损坏这一支：文件不在场
-      // （ENOENT）的全新 run 不走这里，state.json 形状逐字不变。
-      // 真 I/O 错误（EACCES / EISDIR …）照旧抛：那是盘的问题，不是数据的问题，不许吞。
-      let previousCorrupt = false;
-      /** @type {Buffer|null} 原文件的**字节**（不是解码后的字符串）—— 隔离档要逐字节存档。 */
-      let raw = null;
-      try {
-        raw = await readFile(target);
-        previous = JSON.parse(raw.toString("utf8"));
-      } catch (error) {
-        if (error?.code === "ENOENT") {
-          // 文件不在场 ⇒ 按空对象合并（原语义）。
-        } else if (error instanceof SyntaxError) {
-          // 隔离是**复制**，不是改名（评审 P2：改名会开出「隔离后、发布前」的失败窗口——
-          // 那一步崩溃后目标文件成了 ENOENT，下一次保存会把损坏档当全新 run，保守关门失效）。
-          // 原文件留在原处，直到下面新状态的原子 rename 到位才被覆盖；发布没发生 ⇒ 目标仍是
-          // 那份坏 JSON ⇒ 下一次保存照样走损坏分支、照样保守关门。
-          await writeFile(`${target}.corrupt.${Date.now()}.${randomUUID()}`, raw);
-          previousCorrupt = true;
-        } else {
-          throw error;
-        }
-      }
-      const merged = {
-        ...previous,
-        ...snapshot,
-        runId,
-        ts: new Date().toISOString(),
-      };
-      if (previousCorrupt) {
-        // 保守关门（见上）：两条一次性配额按 `used: true` 写下去；快照里其余键原样保留。
-        const deterministic = isRecordShaped(merged.deterministic) ? merged.deterministic : {};
-        const conservativeQuota = (key) => ({
-          ...(isRecordShaped(deterministic[key]) ? deterministic[key] : {}),
-          used: true,
-        });
-        merged.deterministic = {
-          ...deterministic,
-          guardExtension: conservativeQuota("guardExtension"),
-          contextWindowRecovery: conservativeQuota("contextWindowRecovery"),
-        };
-      }
-      const persisted = boundRunState(merged);
-      delete persisted.state;
-      await writeFile(temporary, `${JSON.stringify(persisted)}\n`, "utf8");
-      await rename(temporary, target);
-    },
-
-    async loadRunState(runId) {
-      return readStateSnapshot(runId);
-    },
-
-    async loadRunStateStatus(runId) {
-      const target = statusPath(dir, runId);
-      let persisted;
-      try {
-        persisted = JSON.parse(await readFile(target, "utf8"));
-      } catch (error) {
-        if (error?.code === "ENOENT") {
-          return (await readStateSnapshot(runId))?.state;
-        }
-        if (error instanceof SyntaxError) {
-          throw new Error(
-            `run-state status file is corrupt (runId=${runId}): ${target}`,
-            { cause: error },
-          );
-        }
-        throw error;
-      }
-      // This channel has one clean type (string | undefined): damaged data must remain visible,
-      // not silently fall back to a potentially stale legacy state.
-      if (typeof persisted?.status !== "string") {
-        throw new Error(`run-state status file is malformed (runId=${runId}): ${target}`);
-      }
-      return persisted.status;
-    },
+    readSlot,
+    writeSlot,
+    quarantineSlot,
   };
+
+  return createTranscriptStore(medium);
 }

@@ -53,8 +53,14 @@ const RECORD = {
 /**
  * @param {string} label implementation name
  * @param {() => object | Promise<object>} createStore clean store factory
+ * @param {{
+ *   ageScope?: (store:object, scopeRef:string, key:string) => any,
+ * }} [options] 可选注册项：`ageScope` = 「写入一条 active 记录，并让这个 scope 的 purge 时钟老到
+ *   保留窗口之外」（介质特有手段：文件版 utimes 回拨、内存版回拨注入的假时钟）。purge 时钟的
+ *   **来源**是介质事实，端口递不到，所以这条用例只对提供了老化手段的注册方跑；内置两个 adapter
+ *   都提供（issue #1251：同一序列 memory 删 1、file 删 0 的分叉就钉在这里）。
  */
-export function notesStoreContract(label, createStore) {
+export function notesStoreContract(label, createStore, options = {}) {
   test(`${label}: rejects a port with missing methods`, () => {
     assert.throws(
       () => assertNotesStore({ write() {}, read() {}, list() {}, complete() {} }),
@@ -363,6 +369,35 @@ export function notesStoreContract(label, createStore) {
       (await store.list({ scope: "run", scopeRef: "contract-purge-b" })).length,
       1,
     );
+  });
+
+  // issue #1251（store 审计 P1-3 判据二，`store-audit.md:347`）：**「复活即续命」适用于每一次
+  // 写入口** —— `revoke` 与 `complete` 都是一笔写入，必须和 `write` 一样刷新 scope 的 purge 时钟。
+  // 修前的分叉：memory 版的 `complete`/`revoke` 完全不碰 `scope.lastWriteMs` ⇒ 一个已被老化到保留
+  // 窗口之外的 scope，`revoke` 后 `purge`：memory 删 1、file 删 0（file 版的这两个动作都经共享写口
+  // 落盘，mtime 天然刷新）。判据脚本用 utimes/假时钟把 scope 老到 31 天前，再 `revoke` 再 `purge`：
+  // 两侧都必须整本豁免（purged 0）。宿主适配器同样受约束：只要你提供 `ageScope` 老化手段，这两格
+  // 就会在你的 store 上跑（老化手段本身是介质事实，端口不承诺）。
+  test(`${label}: revoke/complete 也是一笔写入——刷新 scope purge 时钟（issue #1251 判据二）`, async () => {
+    if (typeof options.ageScope !== "function") return; // 未提供老化手段：这两格无从端口侧驱动，跳过
+    const store = await createStore();
+    assertNotesStore(store);
+    for (const action of ["revoke", "complete"]) {
+      const scopeRef = `revive-clock-1251-${action}`;
+      const key = `revive-${action}`;
+      // 写入一条 active 记录并把 scope 老到保留窗口之外（介质手段由注册方提供）。
+      await options.ageScope(store, scopeRef, key);
+      // 老到窗口外之后，做一次「也是一笔写入」的动作——它必须把整个 scope 重新续命。
+      if (action === "revoke") {
+        assert.deepEqual(await store.revoke({ scope: "run", scopeRef, key }), { status: "found", revoked: 1 });
+      } else {
+        assert.deepEqual(await store.complete({ scope: "run", scopeRef }), { status: "found", completed: 1 });
+      }
+      const swept = await store.purge();
+      assert.equal(swept.purged, 0,
+        `${action} 之后 purge 必须整本豁免（修前的分叉：memory 删 1、file 删 0——`+
+        `「复活即续命」只落在了 write 上，complete/revoke 没刷新 purge 时钟）`);
+    }
   });
 }
 

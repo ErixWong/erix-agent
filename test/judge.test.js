@@ -1252,12 +1252,14 @@ test("round judge decisions are persisted in round records", async () => {
   });
 
   const record = (await store.load("judge-record")).find((entry) => entry.round === 1);
+  // issue #1251：入账快照改 JSON 往返后，值为 `undefined` 的 `direction` 成员与 file store（落 JSON
+  // 盘）同形：**缺席**而不是带一个 `undefined` 值。旧断言里的 `direction: undefined` 钉的正是
+  // 「memory 用 structuredClone 把 undefined 养回值域」这条已修除的分叉（判据一）。
   assert.deepEqual(record.judge, {
     done: true,
     confidence: 0.9,
     reason: "交付",
     evidence: "产物存在",
-    direction: undefined,
     directionReason: "",
   });
 });

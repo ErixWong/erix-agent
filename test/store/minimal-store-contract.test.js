@@ -22,11 +22,16 @@ import {
   validateTranscriptStore,
 } from "../../src/assembly-validators.js";
 
-/** 只实现契约必需面的参考 store：自己的账本 + 包内共享的折叠层与去重判据。 */
+/**
+ * 只实现契约必需面的参考 store：自己的账本 + 包内共享的折叠层与去重判据。
+ * 值快照走 **JSON 往返**（issue #1251 判据一钉的新端口约束：入账/读出值域必须是 JSON 值域——
+ * `structuredClone` 会把 `undefined` 成员养回值域，打穿折叠守卫，宿主照抄旧写法会在新格上红）。
+ */
 function createMinimalTranscriptStore() {
   /** @type {Map<string, object[]>} */
   const rows = new Map();
-  const rawRows = (runId) => (rows.get(runId) ?? []).map((record) => structuredClone(record));
+  const jsonCopy = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+  const rawRows = (runId) => (rows.get(runId) ?? []).map((record) => jsonCopy(record));
 
   return {
     async appendRound(runId, record) {
@@ -43,7 +48,7 @@ function createMinimalTranscriptStore() {
         }
         return;
       }
-      list.push(structuredClone(record));
+      list.push(jsonCopy(record));
       rows.set(runId, list);
     },
     async load(runId) {
