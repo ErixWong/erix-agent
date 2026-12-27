@@ -88,10 +88,20 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 
 ### 2.6 退役 / 移出引擎 port
 
+**P9 裁决（2026-12-27，用户拍板）：`toolOutputs` 删掉，超限工具输出的全文不保留，只留 stub。**
+依据：全文**只有 CLI 的 `--final-guard`（opt-in、默认关闭）在读**（`bin/final-guard.js:31` →
+`collectTranscriptCaptures`，`bin/final-guard-support.js:232-244`，`outputs.get(tool_use_id) ?? blockContentText(block.content)`），
+外加引擎内部两处搬运（`resume-manager.js:985-994` 回填 `ctx.archivedOutputs`、`orchestrator.js:5731` 中断重放）；
+**模型看不到**（只看 stub：前 `limit` 个字符，默认 = contextWindowTokens 的 15% 钳 [8192, 100000]，否则 4096），
+**宿主（station）不读**。为一个默认关闭的 CLI 选项在 v2 里新开归档表/改消息形状不划算。
+配套口径：final-guard 的候选值池 = stub 文本 + 非超限结果；契约 ADR-016 那两句
+（`docs/host-consumer-contract_cn.md:4467` / `:4909`）跟着改成「证据 = 账本里的 tool_result 文本」。
+
+
 | 项 | 去处 |
 |---|---|
 | `checkpoint`（`run_state` 快照） | 删：不可重算事实 → `events`；可重算的 → 续跑从账本重算（§8） |
-| `blobs` / `toolOutputs` | 删（**先定全文去处**，见 §10 P9）；stub 改 fail-closed |
+| `blobs` / `toolOutputs` | 删（**P9 已定：超限全文不保留**，只留 stub）；stub 改 fail-closed |
 | `partial` / `partialPersistence` | 删（三个宿主都没开；崩溃重跑该轮是安全的） |
 | `runs`（`run_status`） | 移到**宿主侧**：宿主消费 `run_outcome` / `termination` 事件自己写 |
 | `markRunState` / `loadRunStateStatus` | 退役（引擎从不读 status；`loadRunStateStatus` 零调用点） |
@@ -208,7 +218,7 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 | P6 | station 先落 folds 表，还是引擎继续写 `foldedFacts` 到轮记录 | station 先落表 |
 | P7 | 新写方法可选还是必选；legacy `appendRound` 哪个版本删 | 定版本 + 升级指南 |
 | P8 | 折叠事实行（`foldedSummary`/`ttlDegradations`）与 `semantic` 的归处 | events 加 kind |
-| P9 | `toolOutputs` 退役后全文放哪 | 不接受丢失；先定去处再删 |
+| P9 | `toolOutputs` 退役后全文放哪 | **已定：删掉 `toolOutputs`，超限全文不保留（只留 stub）** |
 | P10 | 实例列叫什么 | `invocation_id` |
 | P11 | 旧数据的 `origin` | 能确定的填，其余留空 |
 | P12 | 现网缺陷是否脱离重构单独发 patch | 是（已开 #1231–#1237） |
