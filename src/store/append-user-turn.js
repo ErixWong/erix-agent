@@ -71,26 +71,34 @@ function rowKeyOf(row) {
  */
 function trailingUnsettledToolUseRow(rows) {
   let tail = null;
+  // 评审补充（issue #1235）：**最近的「非分片 assistant 行」**——它自己的 `partOf` 分片里的
+  // `tool_use` 归它（`foldMessageRows` 把 `partOf` 分片并进根行、不限角色 ⇒ 根行可能只有正文、
+  // `tool_use` 全在分片里）。只看根行有没有 `tool_use` 会漏判那种形状（判 clean ⇒ 悬空不结清）。
+  let assistantRoot = null;
   let aggregateKey = "";
   for (const row of Array.isArray(rows) ? rows : []) {
     const messages = messagesOfRow(row);
     if (messages.length === 0) continue;
     const fragment = typeof row?.partOf === "string" && row.partOf !== "";
-    const blocks = blocksFor(messages[messages.length - 1]?.content);
+    const last = messages[messages.length - 1];
+    const blocks = blocksFor(last?.content);
     const toolUses = blocks.filter((block) => block?.type === "tool_use");
-    if (!fragment && messages[messages.length - 1]?.role === "assistant" && toolUses.length > 0) {
-      tail = { row, toolUses: [...toolUses] };
+    if (!fragment && last?.role === "assistant") {
+      assistantRoot = { row, toolUses: [...toolUses] };
+      tail = toolUses.length > 0 ? assistantRoot : null;
       aggregateKey = "";
-    } else if (tail !== null && fragment && row.partOf === rowKeyOf(tail.row)) {
-      // assistant 自己的分片：tool_use 块并进同一条尾部逻辑消息。
-      tail.toolUses.push(...messages.flatMap((message) => blocksFor(message?.content))
+    } else if (assistantRoot !== null && fragment && row.partOf === rowKeyOf(assistantRoot.row)) {
+      // assistant 自己的分片：tool_use 块并进同一条尾部逻辑消息（根行可能没有 tool_use）。
+      assistantRoot.toolUses.push(...messages.flatMap((message) => blocksFor(message?.content))
         .filter((block) => block?.type === "tool_use"));
+      if (assistantRoot.toolUses.length > 0) tail = assistantRoot;
     } else if (blocks.length > 0 && blocks.every((block) => block?.type === "tool_result")) {
       // 纯 `tool_result` 行（首片或分片）属于尾部这一笔未闭合的工具调用，不闭合它。
       // 锚点只认聚合消息的**首片**行（#430 陷阱：分片 key 不是合法的 `partOf` 目标）。
       if (tail !== null && aggregateKey === "" && !fragment) aggregateKey = rowKeyOf(row);
     } else {
       tail = null;
+      assistantRoot = null;
       aggregateKey = "";
     }
   }

@@ -348,6 +348,20 @@ test("#1235 对照（防回归）：t1,t2 全部已配对 ⇒ 仍判 clean，不
   assert.deepEqual(settleRowsOf(await store.load(RUN)), [], "全部已配对 ⇒ 一行结清都不写");
 });
 
+test("#1235 评审补充：assistant 根行只有正文、tool_use 全在 partOf 分片里 ⇒ 仍必须结清 t2", async () => {
+  const store = createMemoryTranscriptStore();
+  await store.appendRound(RUN, messageRow(1, 0, { role: "user", content: [text("任务")] }));
+  await store.appendRound(RUN, messageRow(2, 0, { role: "assistant", content: [text("我跑两个工具")] }));
+  await store.appendRound(RUN, messageRow(2, 1, { role: "assistant", content: [toolUse("t1"), toolUse("t2")] }, { partOf: `${RUN}:msg:2:0` }));
+  await store.appendRound(RUN, messageRow(2, 2, { role: "user", content: [toolResult("t1")] }));
+
+  const result = await appendUserTurn(store, { key: RUN, text: "宿主追问", messageId: "m-1" });
+  assert.ok("unsettledToolUses" in result,
+    `根行无 tool_use、tool_use 全在分片里时也必须出声，实得键集合 ${JSON.stringify(Object.keys(result))}`);
+  assert.deepEqual(result.unsettledToolUses.toolUseIds, ["t2"],
+    "t1 已配对 ⇒ 只结清 t2（分片里的 tool_use 也要被计入尾部）");
+});
+
 // ── 判据 3：拒写必须出声（不许新增事件类型，也不许静默）────────────────────────────────
 
 test("#811 抛错（原 #765 拒写 A）：崩溃轮的轮号不是安全整数 ⇒ 抛 TypeError，一行都不写", async () => {
