@@ -1,0 +1,208 @@
+# store v2 形状设计草案（2026-12-27）
+
+> 状态：**草案，未开工**。依据两轮独立审计 + 四轮实验（见同目录三份审计文档），追踪 issue
+> [#1238](https://github.com/ErixWong/erix-agent/issues/1238)（epic）与 #1231–#1237（现网缺陷）。
+> 本文件只写形状与判据；不写实现细节。
+
+## 1. 为什么要改
+
+当前 transcript store 的问题（详见 `2026-12-27-store-audit.md`）：
+
+- 一个 run 落 **6 个文件**（`.jsonl` / `.recovery.jsonl` / `.partial.jsonl` / `.folds.jsonl` / `.state.json` / `.status.json`），
+  主账本里 **7 种行族**混在一张表，行类型靠 `kind`、key 子串、行形状、所在文件、`meta.source` **五种手段**判别。
+- 正文有两种物理形态（消息行 + 载体行自带 `messages[]`）；轮记录是杂物袋（assistant 文本存三份）。
+- 快照（`run_state`）里混着可重算与不可重算的事实，两处 store 语义已分叉。
+- 端口是「轮记录」形状的 `appendRound`，什么都收；可选能力 5 组。
+
+## 2. 目标形状：引擎 store = 5 张表
+
+key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`appendUserTurn` 已这么叫）。
+**不规定宿主的物理列名**（station 叫 `transcript_key`）；契约只定义语义：
+**「`key` = 账本键，宿主可传 sessionId；`runId` 实参名与它同义」**（依据 `bin/cli.js:1047`、
+`station/runner/worker.js:1686`、`docs/host-consumer-contract.md:8166`）。
+
+### 2.1 `messages` —— PK `(key, round, seq)`，UNIQUE `(key, ext_id)`
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| key | text | 账本键 |
+| round | int | |
+| seq | int | 轮内单调 0 起；写方确定性生成（重放同值） |
+| role | text | `system` / `user` / `assistant` |
+| origin | text | `host` / `model` / `tool` / `engine` / `judge`（写入方声明，**不从内容反推**） |
+| message | json | 规范化消息对象**逐字存**（契约要求未知字段与 `meta.source` 往返） |
+| ext_id | text? | 宿主 messageId；run 内唯一 |
+| ts | text | 信封时刻 |
+
+- `origin` 闭集 5 值；`meta.source` **保留**（显示/可见性子类，且 `judge-control` 参与续跑判定
+  `resume-manager.js:326` ⇒ 行为判定仍看 `meta.source`，规则写进契约）。
+- 旧行没有 `origin` ⇒ 读兼容层反推（能确定的填，其余留空，不承诺可还原）。
+
+### 2.2 `rounds` —— PK `(key, round)`
+
+| 列 | 说明 |
+|---|---|
+| key, round | |
+| epoch | 代际号（见 §4） |
+| response | json：`content` / `stopReason` / `usage`（契约字段，保留） |
+| usage | 本轮累计用量 |
+| engine_usage | 引擎自发起调用（judge / 收尾 / 折叠摘要） |
+| judge / wrapup / compaction_stats / sent_request_params / tool_surface_delta | 同现状 |
+| **summary** | **必须保留**（模型输出里 `<erix-summary>` 的内容，落盘前已从正文剥掉
+  `src/reflection/l0.js:112-134` ⇒ 停写即永久丢失；续跑读它 `resume-manager.js:777-796`） |
+| folded_round_range / folded / folded_payload_meta / navigation_record / tool_uses / round_key | **待定**（M3：都有读者，见 §10 P2） |
+| ts | |
+
+**停写**：`textPreview`、`l0facts`、`foldedPayload`、`foldedFacts`（归 folds，见 §10 P6）、
+`toolOutputs`（见 §10 P9）、`runState` / `runStateMeta`（快照退役）。
+
+### 2.3 `events` —— PK `(key, epoch, event_key)`
+
+| 列 | 说明 |
+|---|---|
+| key, event_key | 幂等键 = `<kind>:<自然键>`，由写方从事实内容确定性派生（不含时间戳/随机数） |
+| epoch | 代际号（§4） |
+| invocation_id | 本次 `runToolLoop` 的 uuid（审计/观测，**不参与过滤**） |
+| kind | 见下（v1 闭集，待 P8 定稿） |
+| round | int? |
+| payload | json? |
+| ts | |
+
+**v1 kind 闭集（草案）**：`cancel`（撤回墓碑，按 `ext_id` 引用）· `quota-consumed`
+（`quota:<name>:<round>`；配额是**每条血缘一次**，读侧按 `kind + name` 存在性判，不按整 key）·
+`whiteboard-update` · `todo-update` · `termination` · `acceptance` · `governance` ·
+`tool-result-unledgered` · `folded-summary` / `ttl-degradation`（M4：折叠事实行）·
+`semantic-state` / `store-folds-channel-*`（M7）· `epoch-open`（开代）· `input-consumed`（§6，可选）。
+
+**key 规则要点**：`exec-intent` / `tool-result-unledgered` 的自然键**必须带轮次**
+（`tool_use_id` 不保证 run 内唯一，`orchestrator.js:3143`）；`board:<seq>` 的 `seq` 没有来源，
+要改成可从事实推导（触发它的 `round + tool_use_id`）。
+
+### 2.4 `folds` —— PK `(key, seq)`，UNIQUE `(key, fold_id)`
+
+12 列不变：`runId`（= key）· `seq` · `foldId` · `cutRound` · `cutMsgSeq` · `fromRound` ·
+`rounds` · `title` · `description` · `tokensBefore` · `tokensAfter` · `createdAt`。
+**但**：12 列装不下 `foldedFacts` 的 `text` / `source` / `origin` / `truncated`（M4/E9）⇒
+「12 列不变」与「`foldedFacts` 归 folds」**不能同时成立**，见 §10 P6/P8。
+另：`folds` 也要按代过滤（续跑 `loadFolds` 取整 key 不过滤会拿旧代折叠盖新代，推断未跑）。
+
+### 2.5 `notes` —— PK `(scope, scope_ref, key)`：不变
+
+### 2.6 退役 / 移出引擎 port
+
+| 项 | 去处 |
+|---|---|
+| `checkpoint`（`run_state` 快照） | 删：不可重算事实 → `events`；可重算的 → 续跑从账本重算（§8） |
+| `blobs` / `toolOutputs` | 删（**先定全文去处**，见 §10 P9）；stub 改 fail-closed |
+| `partial` / `partialPersistence` | 删（三个宿主都没开；崩溃重跑该轮是安全的） |
+| `runs`（`run_status`） | 移到**宿主侧**：宿主消费 `run_outcome` / `termination` 事件自己写 |
+| `markRunState` / `loadRunStateStatus` | 退役（引擎从不读 status；`loadRunStateStatus` 零调用点） |
+| `rendered` / `textPreview` / `l0facts` | 删（派生/投影）；**`summary` 不删** |
+| `dedupKey` / `partOf` / `(row_key, msg_seq)` 三段地址 | 删（= PK / 归并规则 / `(round, seq)`）；`recall` 的兼容见 P4 |
+
+## 3. 读侧投影（`load()` 仍返回 `RoundRecord[]`，契约形状不变）
+
+规则（**成文**，这是「宿主看到的形状不变」的全部依据）：
+
+1. `rounds` 提供轮信封；`messages` 按 `(round, seq)` 分组拼回正文。
+2. **同轮所有 `tool_result` 行归并成一条 user 消息**（不依赖 `partOf`、不依赖是否相邻、不依赖载体行）。
+3. `events(kind=cancel)` 按 `ext_id` 标 `cancelled: true`（墓碑行本身不进投影）。
+4. `folds` 区间 `from_round..cut_round` → 对应轮的 `folded` / 摘要。
+5. 未物化的待办输入（§6）投影在尾部。
+6. 消息地址戳 `round_no` / `row_key` / `msg_seq`（`message-rows.js:271-282`）：**待定**（P4）。
+
+`loadRawRows` 保留 = 「未投影的原始行」；v2 下要给出三张表的行形状与**跨表排序规则**（P3）。
+
+## 4. 代际模型（P1，阻塞项）
+
+**问题**：`clearRecoveryRows` 只在 `resume !== true` 时执行（`orchestrator.js:2537-2539`）；续跑必须读到
+上一进程的执行证据。设计里「只认当前 run」= 零证据（实验 E-B：副作用工具执行 2 次、配额每进程重发、
+白板/todo 丢）。
+
+**方案**：`epoch` —— 只在 `resume !== true` 时 +1，续跑继承；进主键；读侧取当前 epoch 全部事实。
+**只改 `events` 不够**：同 key 重开时 `messages` / `rounds` 照撞（输出不同 ⇒ `persistence_failed`；
+相同 ⇒ 整代静默消失）⇒ 四张表主键都要带代（`folds` 也按代过滤），**或者**走更小的备选：
+**非空账本拒绝全新启动**（fail-closed，新一代 = 新 key；代价是收紧契约里「复用 key 新起会清恢复行」那条）。
+
+**配套**：开代口必须是**强制能力**（今天 `clearRecoveryRows` 缺席只降级告警）；并发全新启动的代
+号分配未测（两进程会算出同一个 epoch）。
+
+## 5. 预写输入：方案 C（P…，阻塞项 1-3）
+
+**现状**：宿主预写行放 `round = max(round)`、无 `seq`（`append-user-turn.js:199-202`）。
+
+**方案 A（弃）**：放 `(max+1, seq0)` + 引擎取「最后一个有 assistant 的轮 + 1」—— #1192 作废轮撞键
+（实测 `persistence_failed`）、crash1 问答序仍错。
+**方案 B（弃）**：同轮取最大 seq+1 —— 续跑补的 `tool_result` 拿到更大 seq ⇒ 非法消息序。
+
+**方案 C（采用）**：宿主只**收件**（`ext_id` + 正文 + ts，不分配 `(round, seq)`）；引擎在**结清/补跑完
+崩溃现场之后**物化进 `messages`（`round = 新轮, seq = 0`）。
+
+实验（E-A）：v2 读序下 10 个场景全部合法、问答序对、提问恰一次、无主键碰撞，不受 #1192 影响。
+**落地必须补四条**：C1「取待办 + 写消息」原子；C2 全新启动路径也消费待办；C3 引擎读口不得混入
+待办投影；C4 空账本续跑要引擎处理（今天会抛）。
+**两处行为变化待接受**：crash0 + `replay:"safe"` 重放 0→2 次；续跑前 `load()` 在 crash0 不合法。
+未测：host steer 谁物化；与 `append_seq` 的组合没一起跑过。
+
+## 6. 跨表全局序（P3，阻塞项）
+
+**四处**依赖行位置：撤回（`cancel-user-turn.js:110-115`）、续跑定锚（`resume-manager.js:249`）、
+补水切分（`:517`）、**消息折叠载体下标**（`message-rows.js:374-446`）。
+
+不补 = 不可行（实测：撤回假拒、锚点偏 1、二次续跑错序）。
+**两者都要**：`append_seq`（账本级单调，三张表共用同一个序列，兜 `load()` 顺序）+ 显式
+「已消费」事实（撤回判定改认它，随方案 C 几乎白送，还能关掉「在途撤回」缺口）。
+条件：幂等重放保留原序号；Postgres `nextval` 分配序 ≠ 提交可见序 ⇒ 按账本串行写；旧数据回填只能近似。
+
+## 7. 折叠仍按 **round** 不按 run
+
+`foldedRoundRange {from,to}` / `cut_round` 是轮号；`computeKeepWindow` 只按轮数/token/比例；
+`src/compact/*` 无 run 边界逻辑。轮号在账本上全局单调（跨 run 延续）。
+
+## 8. `checkpoint` 退役三步
+
+1. 不可重算事实迁 `events`：`board` / `boardEvents` / `guardExtensionUsed` /
+   `contextWindowRecoveryUsed` / `storeFoldsChannelAbsent` / `storeFoldsChannelWriteFailed` /
+   `todo` / `semantic`（M7）。
+2. 续跑改成从账本重算派生量：`loadedTools`（`rebuildLoadedToolNames` 已有）、`toolStats`、
+   `filesWritten`、`lastToolCall`、`compactionStats`、`roundOutputTokens`、`foldedRounds`、
+   `navigationRecords`、`toolErrorCount` —— 集中成一个纯函数。
+3. 删快照通道 + 契约四方法 + station 的 `chat_sessions.engine_run_state` 列。
+
+判据：删掉 `.state.json` 后 resume 行为不变；续跑后首次保存的派生量键集不小于续跑前。
+
+## 9. 分四阶段
+
+| 阶段 | 内容 | 依赖 | 风险 |
+|---|---|---|---|
+| **0** | 7 个现网缺陷（#1231–#1237） | 无，不改形状不动契约 | 低 |
+| **1** | 删 `partial`；抽语义核心 + medium 接口（D10）；扩 golden 夹具 | 无 | 低 |
+| **2** | 建 `events`（含 epoch）并双写 → 快照退役 → 迁不可重算事实 | P1 / P8 | 中（**不动 messages/rounds**） |
+| **3** | `messages` / `rounds` 单一形态 + 方案 C + `append_seq` + 删 `partOf` | P3/P4/P6/P7 + station | **高** |
+
+阶段 2 结束就拿到大头；阶段 3 等阶段 2 稳了再开。
+
+## 10. 待拍板（P1–P12）
+
+| # | 事项 | 倾向 |
+|---|---|---|
+| P1 | 代际模型 | `epoch`（或「非空账本拒绝全新启动」） |
+| P2 | `rounds` 保留哪些列（`summary` 必留；`foldedRoundRange`/`folded`/`foldedPayloadMeta`/`navigationRecord`/`toolUses`/`roundKey` 待定） | 保留列 |
+| P3 | 跨表全局序 | `append_seq` + 显式「已消费」事实（不是二选一） |
+| P4 | `recall` 地址是否换掉 `row_key`/`msg_seq` | 保留一个版本作兼容列 |
+| P5 | `tool-executed` 删不删、`exec-intent` 加不加 | 两个独立决定；先不加（实测 safe 工具重放 1→0） |
+| P6 | station 先落 folds 表，还是引擎继续写 `foldedFacts` 到轮记录 | station 先落表 |
+| P7 | 新写方法可选还是必选；legacy `appendRound` 哪个版本删 | 定版本 + 升级指南 |
+| P8 | 折叠事实行（`foldedSummary`/`ttlDegradations`）与 `semantic` 的归处 | events 加 kind |
+| P9 | `toolOutputs` 退役后全文放哪 | 不接受丢失；先定去处再删 |
+| P10 | 实例列叫什么 | `invocation_id` |
+| P11 | 旧数据的 `origin` | 能确定的填，其余留空 |
+| P12 | 现网缺陷是否脱离重构单独发 patch | 是（已开 #1231–#1237） |
+
+## 11. 相关文档
+
+- `2026-12-27-store-audit.md` —— 当前实现审计（D1–D16）
+- `2026-12-27-store-audit-gap.md` —— v2 + gap 审计（已按实验修订）
+- `2026-12-27-store-audit-experiments.md` —— 三个替代方案实验 + ⟲ 复核
+- `2026-11-27-context-and-fold-shape.md` —— 折叠形状设计稿（既有）
+- `docs/decisions/002|019|020|022` —— 既有 ADR
