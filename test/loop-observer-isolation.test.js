@@ -624,9 +624,11 @@ test("pr-b #173: a throwing startup onEvent continues the run with exactly one m
 });
 
 test("pr-b #173: a throwing startup onEvent on the capability-degraded path is isolated too", async () => {
-  // notifyCapabilitySkipped 直调 onEvent（restoreResume 的 markRunState 早于 emitEvent 定义）
+  // notifyCapabilitySkipped 直调 onEvent（它早于 emitEvent 的 const 定义，不能引用后者）
+  // issue #1261：`markRunState` 随快照通道删除 ⇒ 改用最仍在场的可选能力 `clearRecoveryRows`
+  // （fresh start 必发那一格），本条要钉的「启动期直调路径上的宿主抛错被隔离」语义不变。
   const store = createMemoryTranscriptStore();
-  delete store.markRunState;
+  delete store.clearRecoveryRows;
   const provider = createFakeProvider([finalResponse()]);
   const seen = [];
   const observers = observerSink();
@@ -656,7 +658,7 @@ test("pr-b #173: a throwing startup onEvent on the capability-degraded path is i
   assert.deepEqual(observers.contexts, [{
     channel: "onEvent",
     type: "persistence_capability_degraded",
-    method: "markRunState",
+    method: "clearRecoveryRows",
     runId: "observer-startup-capability",
   }]);
 });
