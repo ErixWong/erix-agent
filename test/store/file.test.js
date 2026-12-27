@@ -240,6 +240,32 @@ test("file#1231: 另一个写者正在追加时读一次——它补完的那一
   }
 });
 
+test("file#1231: 非对象行不占去重键——先 load() 与不先 load() 的追加判定必须一致", async () => {
+  // 评审 finding（P2）：`loadRecords` 只把对象行灌进 dedup 缓存，而冷扫描 `dedupKeysFor` 把任意非 null
+  // JSON 值都算一个键（`recordKey(runId, [])` 的兜底是 `run:round:undefined`）⇒ 同一本账本的幂等判定
+  // 取决于「之前有没有调过 load()」。现在所有读侧统一走 `isRecordShaped`：非对象行不是记录、也不占键。
+  const root = await makeTempDir();
+  try {
+    for (const [label, warmCache] of [["冷缓存（不先 load）", false], ["先 load 暖缓存", true]]) {
+      const dir = join(root, warmCache ? "warm" : "cold");
+      await mkdir(dir, { recursive: true });
+      const path = join(dir, "run.jsonl");
+      await writeFile(path, "[]\n", "utf8"); // 非对象行：不是记录
+      const store = createFileTranscriptStore({ dir });
+      if (warmCache) await store.load("run");
+
+      // 这一条的 key 恰好等于 `recordKey(runId, [])` 的兜底值 `run:round:undefined`
+      await store.appendRound("run", { round: 1, roundKey: "run:round:undefined", messages: [] });
+
+      const records = await store.load("run");
+      assert.equal(records.length, 1, `${label}：非对象行不该占键，追加必须落账`);
+      assert.equal(records[0].roundKey, "run:round:undefined", `${label}：落的是那条合法记录`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("file: markRunState 使用临时文件原子替换", async () => {
   const root = await makeTempDir();
   try {

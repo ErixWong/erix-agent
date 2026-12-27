@@ -393,7 +393,7 @@ async function dedupKeysFor(path, runId, stamp, dedupCaches, cacheKeySuffix = ""
   try {
     // fail-closed：中间损坏行抛错（与旧全量 parse 语义一致），失败不落缓存
     for await (const existing of readRecords(path)) {
-      if (existing !== null) keys.add(recordKey(runId, existing));
+      if (isRecordShaped(existing)) keys.add(recordKey(runId, existing));
     }
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -428,7 +428,7 @@ async function dedupKeysFor(path, runId, stamp, dedupCaches, cacheKeySuffix = ""
 async function findRecordByKey(path, runId, key) {
   try {
     for await (const existing of readRecords(path)) {
-      if (existing !== null && recordKey(runId, existing) === key) return existing;
+      if (isRecordShaped(existing) && recordKey(runId, existing) === key) return existing;
     }
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -549,7 +549,7 @@ async function mergePartialTextSlot(path, runId, record) {
   /** @type {any[]} */
   const rows = [];
   try {
-    for await (const row of readRecords(path)) rows.push(row);
+    for await (const row of readRecords(path)) if (isRecordShaped(row)) rows.push(row);
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw new Error(`Transcript contains a malformed line: ${String(path)}`, { cause: error });
@@ -564,8 +564,8 @@ async function mergePartialTextSlot(path, runId, record) {
   /** 侧车里已有的最大 partial 轮号；`round` 不是数字的行不参与（读侧同样不认它）。 */
   let newestPartialRound = -Infinity;
   for (const row of rows) {
-    if (row !== null && recordKey(runId, row) === key) sameKeyRow = row;
-    if (row !== null && row.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT) {
+    if (isRecordShaped(row) && recordKey(runId, row) === key) sameKeyRow = row;
+    if (isRecordShaped(row) && row.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT) {
       if (typeof row.round === "number" && row.round > newestPartialRound) {
         newestPartialRound = row.round;
       }
@@ -818,8 +818,8 @@ export function createFileTranscriptStore({ dir }) {
     async listRecoveryRows(runId) {
       /** @type {object[]} */
       const rows = [];
-      for await (const row of readRecords(recoveryRowsPath(dir, runId))) rows.push(row);
-      for await (const row of readRecords(partialSlotPath(dir, runId))) rows.push(row);
+      for await (const row of readRecords(recoveryRowsPath(dir, runId))) if (isRecordShaped(row)) rows.push(row);
+      for await (const row of readRecords(partialSlotPath(dir, runId))) if (isRecordShaped(row)) rows.push(row);
       return rows;
     },
 
@@ -845,7 +845,7 @@ export function createFileTranscriptStore({ dir }) {
         await repairTranscriptTail(path);
         /** @type {object[]} */
         const rows = [];
-        for await (const row of readRecords(path)) rows.push(row);
+        for await (const row of readRecords(path)) if (isRecordShaped(row)) rows.push(row);
         // ②（合并播种）：分配器必须从「通道 ∪ 轮记录 `foldedFacts`」播种——与 resume 的合并读
         // 同一份数据、同一口径（`mergeFoldRecords`）。兼容期同一批折叠**也**在轮记录里；只播
         // 通道 ⇒ 拿不到通道（旧 transcript）或通道不完整时，新折叠会从头编号、与轮记录里已存在的
@@ -855,7 +855,7 @@ export function createFileTranscriptStore({ dir }) {
         try {
           /** @type {object[]} */
           const roundRecords = [];
-          for await (const rec of readRecords(transcriptPath(dir, runId))) roundRecords.push(rec);
+          for await (const rec of readRecords(transcriptPath(dir, runId))) if (isRecordShaped(rec)) roundRecords.push(rec);
           roundFacts.push(...foldRecordsFromRoundRecords(roundRecords));
         } catch (error) {
           // **fail-closed**（PR #971 终验）：轮记录读不动（如中途损坏）时**不许**退回「只播通道」。
@@ -900,7 +900,7 @@ export function createFileTranscriptStore({ dir }) {
     async loadFolds(runId) {
       /** @type {object[]} */
       const rows = [];
-      for await (const row of readRecords(foldsPath(dir, runId))) rows.push(row);
+      for await (const row of readRecords(foldsPath(dir, runId))) if (isRecordShaped(row)) rows.push(row);
       return sortFoldsBySeq(rows);
     },
 
