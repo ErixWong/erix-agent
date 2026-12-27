@@ -14,6 +14,9 @@ import { HISTORY_BLOCK_PREFIX } from "../compact/history-block.js";
 import { validateRunState } from "../run-state.js";
 // issue #1257（store v2 阶段 2-b）：读侧的「快照 **OR** events」合并（kind 词表与写侧同源）。
 import { applyRunStateEventsToResumeContext } from "./run-state-events.js";
+// issue #1259（store v2 阶段 2-c）：可重算派生量的**账本重算**（纯函数 + 续跑接线）。
+// 与 2-b 那一半的分工：`run-state-events.js` 是「不可重算事实」，本模块是「本就能重算的量」。
+import { applyDerivedRunStateToResumeContext, deriveRunStateFromLedger } from "./run-state-derived.js";
 // issue #437（copilot 复审 P1）：逐轮输出账的窗口常量——与写侧（`run-state.js` 的
 // `normalizeRoundOutputTokens`）同一个口径，不另写一个 32。
 import { COMPACTION_STATS_STATE_LIMIT } from "../compact/pipeline.js";
@@ -119,6 +122,7 @@ async function readRecoveryRowsOrRefuse(ctx) {
 import {
   readExecutedToolIdRecoveryRows,
   readUnledgeredToolResultRecoveryRows,
+  RECOVERY_EVENT_TOOL_EXECUTED,
 } from "../store/recovery-rows.js";
 
 const rowKeyOf = (record) => {
@@ -736,6 +740,15 @@ export async function restoreResume(ctx) {
       } catch (error) {
         throw recoveryRowsUnreadableError(error, ctx.runId);
       }
+      // 「带轮号的派发证据」给派生量重算用（PR #1260 第三轮第 2 条）：`readExecutedToolIdRecoveryRows`
+      // 只还原裸 id 集合，而 `tool_use_id` 不保证 run 内唯一（issue #284）⇒ 跨轮复用同一个 id 时，
+      // 上一轮那次真执行**不能**替这一轮那条没结果的调用背书。成员资格仍由那个校验过形状的读取器
+      // 决定（形状不合它在上面已经抛错 ⇒ 走 `recovery_rows_unreadable`），这里只是把行上本来就有的
+      // `round` 带上，不改 store 语义、不新造第二份读取判据。
+      const recoveredExecutions = recoveryRows
+        .filter((row) => row?.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED
+          && typeof row?.toolUseId === "string" && ledgerExecutedToolIds.has(row.toolUseId))
+        .map((row) => ({ round: row.round, toolUseId: /** @type {string} */ (row.toolUseId) }));
       const ledgerEntries = foldLedgerMessages(records);
       const pendingRecoveryResults = [];
       for (const recovered of unledgeredToolResults) {
@@ -754,6 +767,40 @@ export async function restoreResume(ctx) {
         }
       }
       ctx.resumeUnledgeredToolResults = pendingRecoveryResults;
+      // ── issue #1259（store v2 阶段 2-c）：派生量的**账本这一腿** ────────────────────────────────
+      // `deterministic.{tools,filesWritten,lastToolCall,compactionStats,roundOutputTokens,fold.*,errors.tool,
+      // loadedTools}` 都是可重算量（逐字段来源见 `src/loop/run-state-derived.js` 的文件头调研表）。
+      // 快照那份只在「账本对这一格没表过态」时兜底；表过态就以账本为准（账本是事实来源）。
+      // **判据**：删掉 `<runId>.state.json` 后 resume 与有快照时逐字段一致；把下面这几行去掉
+      // （退回只读快照）⇒ 那个「删快照」的用例必须红。
+      //
+      // 位置是判据（与上面两条配额腿、2-b 的事件腿同一条纪律）：
+      //   · 必须排在两次 `applyRestoredRunState` **之后**——它们是赋值，会把重算值压回快照值；
+      //   · 必须排在**恢复行解析完之后**（PR #1260 第二轮第 4 条）——结果行可以只落在恢复通道
+      //     （`tool-result-unledgered`），那时账本看着就是「一条没结清的调用」：既漏掉那次失败，
+      //     又让重算误判「账本已表态」，把快照里真实的 `toolErrorCount` 清成 0。
+      // `loadFolds` 缺席 ⇒ 空数组：折叠通道行只用于 `deriveRunStateFromLedger` 的**交叉校验**
+      // （`rounds` 列 vs `compactionStats[].foldedRounds`），不参与任何取值 ⇒ 读不到也不影响结果。
+      const derivedFoldRows = typeof ctx.store?.loadFolds === "function"
+        ? await ctx.store.loadFolds(ctx.runId).catch(() => [])
+        : [];
+      const derivedRunState = deriveRunStateFromLedger({
+        records,
+        foldRows: derivedFoldRows,
+        writeToolNames: ctx.resolvedWriteToolNames,
+        writeToolPathKeys: ctx.resolvedWriteToolPathKeys,
+        // 写侧的「引数解析不了 ⇒ 不执行也不计数」是配置门控的（`run-snapshot-executor.js:253`），
+        // 所以这一个配置必须跟着进来：`"execute"` 那一档下解析失败也照常 `calls += 1`。
+        invalidArguments: ctx.invalidArguments,
+        // 刚解析完的那两条恢复通道证据：`tool-executed` 说「派发过」（按 `tool_use_id` + 轮号匹配，
+        // 计一次调用、不算失败），`tool-result-unledgered` 直接带着那条调用的结果行本体（成败都据它判）。
+        recoveredExecutions,
+        recoveredResults: unledgeredToolResults,
+      });
+      applyDerivedRunStateToResumeContext(ctx, derivedRunState);
+      // 装载集沿用已有的那个纯函数（`src/tools/tool-load-state.js`），只是现在从同一个重算结果里取，
+      // 于是「派生量只有一个账本入口」这条在 2-d 删快照后仍然成立。
+      ctx.resumeDerivedRunState = derivedRunState;
       const ledgerMessages = ledgerEntries.map((entry) => entry.message);
       // issue #769 ── 账本侧的「工具**执行过没有**」，**首选**来源。
       // 为什么不能靠结果行反推（语义红线，同 `src/store/recovery-rows.js` 文件头）：
@@ -1020,18 +1067,12 @@ export async function restoreResume(ctx) {
         // （issue #1043 加的另一个入口：崩溃现场就在那条调用上 ⇒ 策略/声明允许重放时执行一次。）
         ctx.resumePendingTools = pendingTools.filter((toolUse) => replayableToolUses.has(toolUse));
       }
-      let ledgerExecCalls = 0;
-      for (const entry of ledgerEntries) {
-        for (const block of blocksFor(entry.message?.content)) {
-          if (block?.type === "tool_use" && block.name === "exec") ledgerExecCalls += 1;
-        }
-      }
-      if (ledgerExecCalls > 0) {
-        const execStats = ctx.toolStats.get("exec");
-        const calls = Number.isSafeInteger(execStats?.calls) ? execStats.calls : 0;
-        const failures = Number.isSafeInteger(execStats?.failures) ? execStats.failures : 0;
-        ctx.toolStats.set("exec", { calls: Math.max(calls, ledgerExecCalls), failures });
-      }
+      // （PR #1260 第 1 条）这里原来有一块「从账本数 `exec` 的 `tool_use` 条数、`Math.max` 写回
+      // `ctx.toolStats.exec`」的补丁（commit `e723718a`，当时快照里没有这份账，只能自己数）。
+      // 它已被上面的重算取代，而且**必须删**：它不区分被拒 / 被拦 / 只有引擎桩的那几发，
+      // 又跑在重算**之后**，`Math.max` 会把重算的排除判据直接揉回原形（实测：一条被拒的
+      // `exec` 让 `toolStats.exec.calls` 从 0 变 1，而 finalGuard 面板读的就是这一格）。
+      // ⇒ 现在只有一个来源：账本重算。
       // ── issue #421：**中段**悬空 `tool_use` 的读侧兜底 ────────────────────────────────────
       // 位置：上下文重建完之后、**任何模型请求之前**、任何裁剪之前（裁剪只动
       // 上下文，不动账本；桩要跟着它所属的那条聚合消息走）。

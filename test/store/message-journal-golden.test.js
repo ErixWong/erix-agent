@@ -41,6 +41,21 @@
 //     `sha256:<volatile-hash>`——归一化只作用于哈希值本身，形状与归属照钉。
 //     新场景条目**必须**含 `kind:"message"` 行（message 通道的存在性断言）——方向与基线守卫相反，
 //     这正是守卫必须按场景圈界的原因，两边各有一条断言看着。
+// ⚠ **金样与 `usageReported`（issue #1259，PR #1260 第二/三轮）**：这一轮**没有**机械重放——夹具字节与
+//   上一版逐字相同（`git diff` 对夹具为空）。两条相关事实记在这里，免得被当成漏更新：
+//   · 轮记录新增纯加法键 `usageReported`（写侧把内存态 `roundSawUsage` 落盘，补掉「较早响应回报 0 输出、
+//     末次响应没回报」与「provider 从没回报 usage」在账本上**同形**那个盲区）。基线 `2ca60bc` 同样产不出
+//     它 ⇒ 走 #438 那条既有豁免通道（`ADDITIVE_USAGE_KEYS` 第三键）。本夹具的场景里 provider 不回报
+//     usage ⇒ 豁免 census 一条没变，基线两场景字节与 `BASELINE_FIXTURE_SHA256` 一字未动。
+//   · `settle-cancel-resume` 的 `work.calls` **保持 2**，但要说清这个 2 是什么：场景脚本是在 `t2` 的
+//     executor 里才 abort（`scripts/message-journal-golden.mjs:319-324`），而写侧在执行器入口就
+//     `calls += 1`（`src/loop/run-snapshot-executor.js:295-297`）⇒ **实际调用数是 4**（`a1`/`t1`/`t2`
+//     加恢复后的 `r1`）。账本对此只能给出：`a1` 成功、`t1` 的 `UNPERSISTED` 桩（引擎**有** `tool-executed`
+//     证据才写的那句）、`t2` 的 `NO_EVIDENCE` 桩（引擎自陈「没有任何执行证据」）、`r1` 成功。
+//     `NO_EVIDENCE` 不是结局，是「跑没跑我不知道」⇒ 那条调用**未结清** ⇒ `evidence.tools` 为假 ⇒
+//     工具那几格**保留快照**那份 2。所以金样钉住的是「账本说不准时保守保留快照」这条行为，
+//     **不是**「`t2` 没被调用」——它确实被调用了（旧版本这里误写过「t2 从未执行」，已改正）。
+
 import test from "node:test";
 import assert from "node:assert/strict";
 
