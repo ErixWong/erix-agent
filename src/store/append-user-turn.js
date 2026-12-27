@@ -87,8 +87,12 @@ function trailingUnsettledToolUseRow(rows) {
       assistantRoot = { row, toolUses: [...toolUses] };
       tail = toolUses.length > 0 ? assistantRoot : null;
       aggregateKey = "";
-    } else if (assistantRoot !== null && fragment && row.partOf === rowKeyOf(assistantRoot.row)) {
+    } else if (assistantRoot !== null && fragment && row.partOf === rowKeyOf(assistantRoot.row)
+      && messages.length === 1) {
       // assistant 自己的分片：tool_use 块并进同一条尾部逻辑消息（根行可能没有 tool_use）。
+      // `messages.length === 1`：与 `foldMessageRows` 的合片口径一致（`message-rows.js:181-188`
+      // 只在「该行恰好一条消息」时才并进目标；多消息的 `partOf` 行会作为独立消息保留）——
+      // 多消息行不是尾部根的分片，把它算进来会让结清越过正文、改变中段悬空的既有处理。
       assistantRoot.toolUses.push(...messages.flatMap((message) => blocksFor(message?.content))
         .filter((block) => block?.type === "tool_use"));
       if (assistantRoot.toolUses.length > 0) tail = assistantRoot;

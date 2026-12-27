@@ -362,6 +362,28 @@ test("#1235 评审补充：assistant 根行只有正文、tool_use 全在 partOf
     "t1 已配对 ⇒ 只结清 t2（分片里的 tool_use 也要被计入尾部）");
 });
 
+test("#1235 评审补充 2：多消息的 partOf 行不算尾部根的分片（折叠也不合并它）⇒ 不越权结清", async () => {
+  const store = createMemoryTranscriptStore();
+  await store.appendRound(RUN, messageRow(1, 0, { role: "user", content: [text("任务")] }));
+  await store.appendRound(RUN, messageRow(2, 0, { role: "assistant", content: [text("我跑两个工具")] }));
+  // 多消息 partOf 行：`foldMessageRows` 只在「该行恰好一条消息」时并进目标 ⇒ 这条会成为独立消息，
+  // 不是尾部根的分片（`message-rows.js:181-188`）。
+  await store.appendRound(RUN, {
+    ...messageRow(2, 1, { role: "assistant", content: [toolUse("t1"), toolUse("t2")] }),
+    messages: [
+      { role: "assistant", content: [toolUse("t1"), toolUse("t2")] },
+      { role: "user", content: [text("note")] },
+    ],
+    partOf: `${RUN}:msg:2:0`,
+  });
+  await store.appendRound(RUN, messageRow(2, 2, { role: "user", content: [toolResult("t1")] }));
+
+  const result = await appendUserTurn(store, { key: RUN, text: "宿主追问", messageId: "m-1" });
+  assert.equal("unsettledToolUses" in result, false,
+    `多消息 partOf 行不是尾部根的分片 ⇒ 不许越权结清，实得 ${JSON.stringify(result.unsettledToolUses)}`);
+  assert.deepEqual(settleRowsOf(await store.load(RUN)), [], "一行结清都不该写");
+});
+
 // ── 判据 3：拒写必须出声（不许新增事件类型，也不许静默）────────────────────────────────
 
 test("#811 抛错（原 #765 拒写 A）：崩溃轮的轮号不是安全整数 ⇒ 抛 TypeError，一行都不写", async () => {
