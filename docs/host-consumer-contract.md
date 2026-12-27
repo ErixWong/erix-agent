@@ -8359,3 +8359,16 @@ carrying load state across runs, per-scene permissions.
 `createScene` (ids `cli` / `skills` / `notes` / `srv_<server>`), registers them, and sets `selected` to all
 of them. `test/fixtures/cli-golden.json` is byte-for-byte unchanged, and the store applies no per-origin
 special-casing — `file`, `skills`, `notes`, the MCP server scenes are all just registered scenes resolved by id.
+
+
+## Run-state lifecycle (issue #1261, store v2 phase 2-d)
+
+The run-state **snapshot channel is gone**. The four contract methods `markRunState` / `saveRunState` / `loadRunState` / `loadRunStateStatus` no longer exist on `TranscriptStore`, and neither do the `<runId>.state.json` / `<runId>.status.json` sidecars.
+
+The lifecycle now has exactly three surfaces:
+
+1. **Durable ledger** — round records, message rows, fold rows, recovery rows and `events` rows. `events` carries the facts that cannot be recomputed; everything else is recomputed from the ledger at resume. Keep the `events` rows of any run you may still resume.
+2. **In-memory run state** — rebuilt each round inside the engine and injected into the model as `runState.rendered`; the same object is handed to the host as `result.runState` (and as `error.runState` on the throwing path). It is a per-run value, never a persisted shape.
+3. **Host-owned status** — the engine no longer writes any run status. Derive it yourself: `succeeded` / `unverified_error` / `guard_error` from `result.verification.status` when a result was built, `aborted` / `failed` from `error.termination.reason` when the run threw. `RUN_TERMINAL_STATUSES`, `RUN_CLEANUP_SAFE_STATUSES` and `streamCleanupEligible` remain the vocabulary for stream cleanup decisions.
+
+Round records no longer carry `runState` or `runStateMeta`, and `deterministic.eventsWatermark` is gone. A store that still implements the four removed methods is accepted (extra properties are ignored) but nothing calls them.

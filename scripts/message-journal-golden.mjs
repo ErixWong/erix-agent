@@ -481,7 +481,8 @@ const ADDITIVE_USAGE_KEYS = ["usage", "engineUsage", "usageReported"];
  * census 逐条钉住。**它不是宿主写的**：宿主的 store 自己往行上放的 `runStateMeta` 不会被剥
  * （准入判据不过）⇒ 与基线夹具对不上 ⇒ 当场红。
  */
-const ADDITIVE_RUN_STATE_META_KEYS = ["runStateMeta"];
+// issue #1261（store v2 阶段 2-d）：轮记录不再写 `runStateMeta`，豁免清单随之清空。
+const ADDITIVE_RUN_STATE_META_KEYS = [];
 
 /** 一条豁免通道、两份名单：#438 的分账键 + #742 的体积账（各自的语义由各自的注释负责）。 */
 const ADDITIVE_ROUND_RECORD_KEYS = [...ADDITIVE_USAGE_KEYS, ...ADDITIVE_RUN_STATE_META_KEYS];

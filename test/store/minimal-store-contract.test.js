@@ -17,7 +17,6 @@ import {
   recordKey,
 } from "../../src/store/transcript-dedup.js";
 import {
-  OPTIONAL_TRANSCRIPT_STORE_METHODS,
   TRANSCRIPT_STORE_METHODS,
   validateTranscriptStore,
 } from "../../src/assembly-validators.js";
@@ -66,9 +65,6 @@ test("minimal store: 面只有必需两方法（可选面一格都不在场，�
 
   assert.deepEqual(Object.keys(store).sort(), [...TRANSCRIPT_STORE_METHODS].sort(),
     `最小 store 暴露的面必须恰好是装配必需面 ${TRANSCRIPT_STORE_METHODS.join("/")}；实测：${Object.keys(store).join("/")}`);
-  const leaked = OPTIONAL_TRANSCRIPT_STORE_METHODS.filter((method) => typeof store[method] === "function");
-  assert.deepEqual(leaked, [],
-    `最小 store 不该带任何可选方法（漏一个就等于本用例在测一个更大的面）：${leaked.join("/")}`);
   // 「能过装配、过不了套件」就是本单的病灶；修后两侧必须同时成立。
   assert.deepEqual(validateTranscriptStore(store), [],
     "最小 store 必须过装配校验（否则本用例证明的不是『必需面』而是『装配也过不了』）");

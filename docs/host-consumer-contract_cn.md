@@ -6478,3 +6478,16 @@ catalog(), deferred(), executors, errors }`。
 notesAssembler, mcpScenes })` 把每个来源包成 `createScene`（id 为 `cli` / `skills` / `notes` / `srv_<server>`），
 register 进去，并把 `selected` 设为全部。`test/fixtures/cli-golden.json` 逐字不变，且 store 没有任何来源
 特判——`file`、`skills`、`notes`、MCP server 场景 全都只是按 id 解析的已注册场景。
+
+
+## runState 的生命周期（issue #1261，store v2 阶段 2-d）
+
+run-state 的**快照通道已删除**。`TranscriptStore` 上不再有 `markRunState` / `saveRunState` / `loadRunState` / `loadRunStateStatus` 四个契约方法，`<runId>.state.json` / `<runId>.status.json` 两份侧车也不再有。
+
+生命周期现在只剩三个面：
+
+1. **durable 账本**——轮记录、消息行、折叠行、恢复行、`events` 行。`events` 承载不可重算的事实，其余事实在续跑时从账本重算。还可能续跑的 run，请不要删它的 `events` 行。
+2. **内存态 run state**——引擎每轮重建，并以 `runState.rendered` 注入模型；同一个对象作为 `result.runState`（抛错路径上是 `error.runState`）交给宿主。它是 run 内的值，不再是落盘形状。
+3. **宿主自己的状态**——引擎不再写任何 run 状态。请自行派生：跑出结果时按 `result.verification.status` 记 `succeeded` / `unverified_error` / `guard_error`；抛错时按 `error.termination.reason` 记 `aborted` / `failed`。`RUN_TERMINAL_STATUSES`、`RUN_CLEANUP_SAFE_STATUSES` 与 `streamCleanupEligible` 仍是流清理判据的词汇表。
+
+轮记录不再带 `runState` / `runStateMeta`，`deterministic.eventsWatermark` 一并删除。仍在实现那四个已删方法的 store 依然被接受（多出来的属性被忽略），但没人会再调它们。

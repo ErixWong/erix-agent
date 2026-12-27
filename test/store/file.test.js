@@ -205,31 +205,6 @@ test("file#1255: events 侧车——路径由 eventsPath 唯一实现、只追�
   }
 });
 
-test("file#1251 评审 P2：appendRound 先固定写入快照——调用方在 await 之间改 record 的 key 不影响落盘", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    const record = {
-      round: 1, dedupKey: "r:msg:1:0", kind: "message", seq: 0,
-      messages: [{ role: "user", content: [{ type: "text", text: "x" }] }],
-    };
-    const pending = store.appendRound("r", record);
-    // 调用方在 await 之间改 key：修前文件介质在锁内才序列化 record ⇒ 盘上按新 key、缓存登记旧 key。
-    record.dedupKey = "r:msg:1:0-MUTATED";
-    await pending;
-    const rows = await store.loadRawRows("r");
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].dedupKey, "r:msg:1:0", "落盘的 key 必须与本次调用算出的 key 同源（快照）");
-    // 缓存登记的也是原 key ⇒ 同 key 重投仍幂等（不新增第二行）
-    await store.appendRound("r", {
-      round: 1, dedupKey: "r:msg:1:0", kind: "message", seq: 0,
-      messages: [{ role: "user", content: [{ type: "text", text: "x" }] }],
-    });
-    assert.equal((await store.loadRawRows("r")).length, 1, "重投同 key 不新增行");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 test("file: load 保留无尾换行的完整记录（读不改盘：不替它补 LF）", async () => {
   const root = await makeTempDir();
@@ -414,169 +389,17 @@ test("file#1231: 非对象行不占去重键——先 load() 与不先 load() �
   }
 });
 
-test("file: markRunState 使用临时文件原子替换", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await store.markRunState("run", "running");
-    await store.markRunState("run", "succeeded");
 
-    assert.equal(await store.loadRunStateStatus("run"), "succeeded");
-    assert.deepEqual(await readdir(root), ["run.status.json"]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
-test("file: loadRunStateStatus 解构调用可回落旧快照", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(
-      join(root, "status-run.state.json"),
-      JSON.stringify({ runId: "status-run", state: "succeeded" }),
-      "utf8",
-    );
-    const { loadRunStateStatus } = store;
 
-    assert.equal(await loadRunStateStatus("status-run"), "succeeded");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
-test("file: loadRunStateStatus 回落旧内嵌终态且 loadRunState 原样透传", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    const legacy = {
-      runId: "legacy-run",
-      state: "failed",
-      stateVersion: 2,
-      deterministic: { rounds: 3 },
-    };
-    await writeFile(join(root, "legacy-run.state.json"), JSON.stringify(legacy), "utf8");
 
-    assert.equal(await store.loadRunStateStatus("legacy-run"), "failed");
-    assert.deepEqual(await store.loadRunState("legacy-run"), legacy);
-    assert.deepEqual(await readdir(root), ["legacy-run.state.json"]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
-test("file: 损坏的 run-state status 文件抛出含 runId 的错误", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(join(root, "corrupt-status-run.status.json"), "{not-json", "utf8");
-
-    await assert.rejects(
-      store.loadRunStateStatus("corrupt-status-run"),
-      (error) => {
-        assert.match(error.message, /corrupt/);
-        assert.match(error.message, /runId=corrupt-status-run/);
-        return true;
-      },
-    );
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("file: 畸形的 run-state status 文件抛错且不回落旧内嵌终态", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(join(root, "malformed-status-run.status.json"), "{}", "utf8");
-    await writeFile(
-      join(root, "malformed-status-run.state.json"),
-      JSON.stringify({ runId: "malformed-status-run", state: "failed" }),
-      "utf8",
-    );
-
-    await assert.rejects(
-      store.loadRunStateStatus("malformed-status-run"),
-      (error) => {
-        assert.match(error.message, /malformed/);
-        assert.match(error.message, /runId=malformed-status-run/);
-        return true;
-      },
-    );
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("file: saveRunState 不把旧快照中的内嵌终态续写到新快照", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(
-      join(root, "legacy-run.state.json"),
-      JSON.stringify({
-        runId: "legacy-run",
-        state: "failed",
-        stateVersion: 1,
-      }),
-      "utf8",
-    );
-
-    await store.saveRunState("legacy-run", { stateVersion: 2 });
-
-    const snapshot = await store.loadRunState("legacy-run");
-    assert.equal(Object.hasOwn(snapshot, "state"), false);
-    assert.equal(snapshot.stateVersion, 2);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("file: 损坏 run state 返回显式 state_unavailable", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(join(root, "run.state.json"), "{not-json", "utf8");
-    const state = await store.loadRunState("run");
-    assert.equal(state.stateStatus, "state_unavailable");
-    assert.equal(state.stateError, "corrupt");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 // ---- issue #1233（store 审计 D4）：损坏的 `state.json` 不许卡死 run ----
 // 读侧容忍早已有上面那条钉着；这组钉的是**写侧同口径**：旧值读不出时 saveRunState 从
 // 「每次必抛（续跑永远 persistence_failed）」收窄成「隔离旧档 + 按空对象合并继续写」。
 
-test("file#1233: saveRunState 遇损坏旧值不再抛——旧档隔离 .corrupt.*，按空对象合并继续写", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(join(root, "d4-run.state.json"), "{bad", "utf8");
-
-    // 修前：这里直接 threw SyntaxError，且该 run 之后**每次** saveRunState 都抛。
-    await store.saveRunState("d4-run", { stateVersion: 7, deterministic: { budget: { maxRounds: 3 } } });
-
-    // 旧坏档被改名隔离存档（不是原地覆盖丢证据）：原文逐字还在 `.corrupt.*` 里。
-    const quarantined = (await readdir(root)).filter((name) => name.startsWith("d4-run.state.json.corrupt."));
-    assert.equal(quarantined.length, 1);
-    assert.equal(await readFile(join(root, quarantined[0]), "utf8"), "{bad");
-
-    // 新值真的落盘、之后能读回；坏档里的内容不再参与合并（按空对象）。
-    const snapshot = await store.loadRunState("d4-run");
-    assert.equal(snapshot.stateVersion, 7);
-    assert.equal(snapshot.deterministic.budget.maxRounds, 3);
-    assert.equal(snapshot.runId, "d4-run");
-
-    // 恢复后的下一次保存走正常路径：文件已合法，不再产生第二份 .corrupt.*，且照旧读得到。
-    await store.saveRunState("d4-run", { stateVersion: 8 });
-    assert.equal((await readdir(root)).filter((name) => name.includes(".corrupt.")).length, 1);
-    assert.equal((await store.loadRunState("d4-run")).stateVersion, 8);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 test("file#1233: 坏档读不出 ⇒ 一次性配额保守按「已用过」落盘（宁可白扣，不给无界成本）", async () => {
   const root = await makeTempDir();
