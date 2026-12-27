@@ -1545,6 +1545,10 @@ export async function runToolLoop(options) {
    * 把 `runLoopState.currentRunState` 里**变了**的不可重算事实追加进 events 通道。
    * @returns {Promise<any[]>} 本次写出去的事件行（能力缺席 ⇒ `[]`）
    */
+  const commitRunStateEvents = async () => {
+    if (!persistenceRequired || typeof store?.appendEvent !== "function") return null;
+    return await runStateEvents.commitSnapshot();
+  };
   const appendRunStateEvents = async () => {
     if (!persistenceRequired || typeof store?.appendEvent !== "function") return [];
     // 递进**未截断**的白板拒收列表（`deterministic.boardEvents` 是 `slice(-8)` 的窗口：8 条全一样时
@@ -3808,6 +3812,9 @@ export async function runToolLoop(options) {
     // `appendRunStateEvents` 上方那段），所以这一句不会把 `refreshRunState` 变成新的致命点。
     await appendRunStateEvents();
     await persist("saveRunState", runId, runLoopState.currentRunState);
+    // 快照落盘**之后**追一行提交标记（`run-state-committed`）：读侧靠它判「这些事件被快照收编了没」
+    // （评审四轮 P1——轮号只到轮粒度，同轮内事件落盘而快照没落时判不出谁新）。没有新事实 ⇒ 不写。
+    await commitRunStateEvents();
     return runLoopState.currentRunState;
   };
 
