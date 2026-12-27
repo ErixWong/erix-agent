@@ -18,8 +18,10 @@
  *
  * 三条硬约束（都在代码里兑现，不是文案）：
  *   1. **只读、不修复**：走 `src/store/file.js` 的 `readTranscriptTailLines`（只读句柄 + 反向分块），
- *      绝不走 `createFileTranscriptStore().load()`——后者会 `repairTranscriptTail`，对一个**别的进程
- *      正在追加写**的文件动刀（截断半行、隔离残段）。父读一次子就被截一刀，那不是读。
+ *      不走 `createFileTranscriptStore().load()`。issue #626 当初拓这道口子的理由是「`load()` 会
+ *      `repairTranscriptTail`，对一个**别的进程正在追加写**的文件动刀」；issue #1231 之后读路径
+ *      已经不改盘了，但本口子仍不被 `load()` 顶替：它**只读文件尾**（行数与字节都是硬上限），而
+ *      `load()` 要整本读全量并跑折叠——「看子现在在干什么」不该把子的整份账本摄进父上下文。
  *   2. **不另起投影**：原始行交给 `src/store/message-rows.js` 的 `foldLedgerMessages`（与恢复路径
  *      同一个口径：`partOf` 分片接回同一条消息、`kind: "message"` 行与老账本轮行都认）。本模块只做
  *      「一条逻辑消息 → 若干行」这一步投影，不解析 JSONL、不重写折叠规则。

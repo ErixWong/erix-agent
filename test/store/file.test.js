@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createFileTranscriptStore, safeRunId } from "../../src/store/file.js";
 import { transcriptStoreContract } from "../contract/transcript-store.js";
@@ -83,7 +83,7 @@ test("file: unsafe runId 与旧 hash 形态合法 id 隔离", async () => {
   }
 });
 
-test("file: load 保留无尾换行的完整记录", async () => {
+test("file: load 保留无尾换行的完整记录（读不改盘：不替它补 LF）", async () => {
   const root = await makeTempDir();
   try {
     const store = createFileTranscriptStore({ dir: root });
@@ -94,7 +94,20 @@ test("file: load 保留无尾换行的完整记录", async () => {
     await writeFile(join(root, "run.jsonl"), JSON.stringify(record), "utf8");
 
     assert.deepEqual(await store.load("run"), [record]);
-    assert.equal(await readFile(join(root, "run.jsonl"), "utf8"), `${JSON.stringify(record)}\n`);
+    // issue #1231：读路径不再修尾 ⇒ 那根 `\n` 由**下一次写**补（原来这里钉的是「load 会把文件补上 LF」，
+    // 而那是读路径在改盘：并发追加时同样的写法会把对方刚写完的行截掉）。
+    assert.equal(await readFile(join(root, "run.jsonl"), "utf8"), JSON.stringify(record));
+    // 正向对照：写路径照常修尾 —— 下一次追加先把缺的 LF 补上，再落新行。
+    await store.appendRound("run", {
+      round: 2,
+      messages: [{ role: "assistant", content: [{ type: "text", text: "next" }] }],
+    });
+    assert.equal((await readFile(join(root, "run.jsonl"), "utf8")).endsWith("\n"), true);
+    assert.equal((await store.load("run")).length, 2);
+    assert.deepEqual(
+      (await readdir(root)).filter((name) => name.includes(".corrupt.")), [],
+      "完整 JSON 缺 LF 是补换行而不是隔离，写路径也不许多出 .corrupt.*",
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -116,6 +129,138 @@ test("file: 崩溃安全——容忍末行写一半（残段丢弃）", async ()
     );
 
     assert.deepEqual(await store.load("run"), [complete]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// ---- issue #1231：读路径不改盘（`load()` / `loadRawRows()` 不许动盘上字节）───────────────────
+// 修前 `loadRecords` 第一句是 `repairTranscriptTail(path)`：`open(path, "r+")` + 半行残段隔离成
+// `.corrupt.*` + `truncate`，而追加锁 `withAppendLock` **只包写方** ⇒ 另一个进程正在追加时读一次，
+// 能把**已经返回写成功**的那一行截掉（issue 正文实测：4 MB 行 29/200 丢、512 KB 12/200）。
+// 修法：修尾只留在持锁的写路径，读侧对「半行残段」与「非对象尾行」一律跳过。
+// 三条判据各钉一刀：字节不变（现场）、垃圾行（读口径的新代价）、并发丢行（真正的病）。
+
+test("file#1231: load/loadRawRows 不改盘——尾部半行残段逐字不变，也不隔离出 .corrupt.*", async () => {
+  const root = await makeTempDir();
+  try {
+    const store = createFileTranscriptStore({ dir: root });
+    const path = join(root, "run.jsonl");
+    // issue 正文里那条确定性复现：一条完整行 + 一条被切断的尾行（正是并发追加时的现场）
+    const contents = '{"round":1,"messages":[]}\n{"round":2,"mess';
+    await writeFile(path, contents, "utf8");
+    const before = await readFile(path);
+
+    assert.deepEqual(await store.load("run"), [{ round: 1, messages: [] }],
+      "完整行照旧读出，残段不算一条记录");
+    assert.deepEqual(await store.loadRawRows("run"), [{ round: 1, messages: [] }],
+      "两个读口同一条读路径，口径必须一致");
+
+    assert.equal(Buffer.compare(await readFile(path), before), 0,
+      "读把盘改了 ⇒ 读路径还在修尾：并发追加时这一刀会截掉对方已写成功的行");
+    assert.deepEqual((await readdir(root)).filter((name) => name.includes(".corrupt.")), [],
+      "读不许隔离出 .corrupt.*（它现在只由下一次**写**产生）");
+
+    // 正向对照：修尾没被删掉，只是收回到持锁的写路径 —— 下一次 append 才隔离那段残骸。
+    await store.appendRound("run", { round: 2, messages: [{ role: "user", content: [] }] });
+    const quarantined = (await readdir(root)).filter((name) => name.startsWith("run.jsonl.corrupt."));
+    assert.equal(quarantined.length, 1, "残段应在下一次写时被隔离");
+    assert.equal(await readFile(join(root, quarantined[0]), "utf8"), '{"round":2,"mess');
+    assert.deepEqual((await store.load("run")).map((record) => record.round), [1, 2],
+      "隔离后新行照常落账（读不改盘不得把写侧的修复一并拆掉）");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+/** `[那一行的名字, 那一行的字面文本]`：全都 `JSON.parse` 得出来，但都不是记录（`record.messages` 取不到）。 */
+const NON_OBJECT_ROWS = [
+  ["null", "null"],
+  ["空数组", "[]"],
+  ["字符串标量", '"str"'],
+  ["数字标量", "42"],
+];
+
+test("file#1231: 读跳过非对象行（null/数组/标量）——不进返回值、不抛、也不改盘", async () => {
+  const root = await makeTempDir();
+  try {
+    const complete = { round: 1, messages: [] };
+    for (const [label, row] of NON_OBJECT_ROWS) {
+      // 两种形状都得跳：无尾换行（修前被隔离）与带尾换行（修前会被当一条记录返回）
+      for (const [shape, suffix] of [["无尾换行", ""], ["带尾换行", "\n"]]) {
+        const dir = join(root, `${label}-${suffix === "" ? "no-lf" : "lf"}`);
+        const store = createFileTranscriptStore({ dir });
+        const path = join(dir, "run.jsonl");
+        await mkdir(dir, { recursive: true }); // 读侧不建目录（本用例要的正是「读不碰盘」）
+        await writeFile(path, `${JSON.stringify(complete)}\n${row}${suffix}`, "utf8");
+        const before = await readFile(path);
+
+        assert.deepEqual(await store.load("run"), [complete], `${label}(${shape})：不该进 load()`);
+        assert.deepEqual(await store.loadRawRows("run"), [complete], `${label}(${shape})：不该进 loadRawRows()`);
+        assert.equal(Buffer.compare(await readFile(path), before), 0, `${label}(${shape})：读不许改盘`);
+        assert.deepEqual((await readdir(dir)).filter((name) => name.includes(".corrupt.")), [],
+          `${label}(${shape})：读不许隔离`);
+      }
+    }
+    // 反向证：垃圾行只被跳过，**不是「读到它就停」**——它后面的好行一行不少
+    const midDir = join(root, "mid-file");
+    await mkdir(midDir, { recursive: true });
+    await writeFile(
+      join(midDir, "run.jsonl"),
+      `${JSON.stringify(complete)}\nnull\n${JSON.stringify({ round: 2, messages: [] })}\n`,
+      "utf8",
+    );
+    assert.deepEqual(
+      (await createFileTranscriptStore({ dir: midDir }).load("run")).map((record) => record.round),
+      [1, 2], "中间那行 null 被跳过，后面的 round 2 仍读得到",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("file#1231: 另一个写者正在追加时读一次——它补完的那一行不丢（修前拼不回来）", async () => {
+  const root = await makeTempDir();
+  try {
+    const store = createFileTranscriptStore({ dir: root });
+    const path = join(root, "run.jsonl");
+    await store.appendRound("run", { round: 1, messages: [] });
+    // 写者（另一个进程，本实例的追加锁管不到它）写到一半：前半段已在文件里
+    await appendFile(path, '{"round":2,"messages":[{"role":"user","content":"hi', "utf8");
+
+    await store.load("run"); // 修前：这一句 `truncate` 回上一个换行，写者那半行当场消失
+
+    // 写者把剩下那半段写完（`appendFile` = `O_APPEND`，接在**当前**文件尾）
+    await appendFile(path, '"}]}\n', "utf8");
+
+    assert.deepEqual((await store.load("run")).map((record) => record.round), [1, 2],
+      "读动过盘 ⇒ 补完的半行落在被截断的位置上，那一行再也拼不回来（就是 issue 里那个丢行）");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("file#1231: 非对象行不占去重键——先 load() 与不先 load() 的追加判定必须一致", async () => {
+  // 评审 finding（P2）：`loadRecords` 只把对象行灌进 dedup 缓存，而冷扫描 `dedupKeysFor` 把任意非 null
+  // JSON 值都算一个键（`recordKey(runId, [])` 的兜底是 `run:round:undefined`）⇒ 同一本账本的幂等判定
+  // 取决于「之前有没有调过 load()」。现在所有读侧统一走 `isRecordShaped`：非对象行不是记录、也不占键。
+  const root = await makeTempDir();
+  try {
+    for (const [label, warmCache] of [["冷缓存（不先 load）", false], ["先 load 暖缓存", true]]) {
+      const dir = join(root, warmCache ? "warm" : "cold");
+      await mkdir(dir, { recursive: true });
+      const path = join(dir, "run.jsonl");
+      await writeFile(path, "[]\n", "utf8"); // 非对象行：不是记录
+      const store = createFileTranscriptStore({ dir });
+      if (warmCache) await store.load("run");
+
+      // 这一条的 key 恰好等于 `recordKey(runId, [])` 的兜底值 `run:round:undefined`
+      await store.appendRound("run", { round: 1, roundKey: "run:round:undefined", messages: [] });
+
+      const records = await store.load("run");
+      assert.equal(records.length, 1, `${label}：非对象行不该占键，追加必须落账`);
+      assert.equal(records[0].roundKey, "run:round:undefined", `${label}：落的是那条合法记录`);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

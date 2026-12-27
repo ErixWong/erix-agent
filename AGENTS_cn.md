@@ -62,6 +62,10 @@ npm run release:day -- --stage writeback --version <x.y.z> --published <x.y.z> [
 npm run release:day -- --stage finalize      # 给切版打 tag → 双推 → 两侧各验一次
 ```
 
+- **没在当次对话里得到用户对版本号的明确确认，绝不许跑 `npm publish`。** 把版本号与 tag 逐字报出来
+  （`erix-agent@<x.y.z>`，预发布还要 `--tag`），等用户回一句点名这个版本号的确认；泛泛一句「开始」、之前谈过
+  的版本号、扫了登录 / publish-OTP 的码，都**不算**版本确认——发布前再问一次。（261226：一句「开始」没
+  重确认版本号就把 0.40.0 发出去了。）
 - `writeback` 回写发布态；`finalize` 只在发布态已落盘且工作树干净时才打 tag。**`writeback` 永远不许跳过。**
 - npm 12 在 `~/.npm-global/bin/npm`，而 `PATH` 里 `/usr/bin/npm`（10.x）盖住它 ⇒ 用绝对路径调它。
 - 认证是设备流（`npm login --auth-type=web`），**每次发布都要重新认证**。非 TTY 下 URL 会被打码成 `***`，

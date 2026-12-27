@@ -360,8 +360,9 @@ test("repl：--delegate 注册 delegate，且真的能派生子 run（与 chat �
 // run 的 `tail` 永远报 `no_transcript`（真机现场：名册 `transcriptPath: null`，盘上文件却在）。
 // 这条测试就是那个缺口的钉子：走 `createCliDelegation`（真装配）派一个子 run，断言
 // ① 名册登记了非空且真存在的 transcriptPath；② `tail` 读得到，rows 里含子的工具名；
-// ③ 尾读**没有**把子 transcript 改小（防日后有人把它换回 `store.load()`——那会 repairTranscriptTail
-// 截断正在被追加写的那一行）。
+// ③ 尾读**没有**把子 transcript 改小（防日后有人把它换回 `store.load()`——修前 `load()` 会
+// repairTranscriptTail 截断正在被追加写的那一行；issue #1231 之后读路径已经不改盘，这条判据从
+// 「修好的现场」退成「不许有人再让读去动别人的文件」的哨兵，它仍然要说得动）。
 test("真装配（#626 C1）：createCliDelegation 派生的子 run 在名册里登记 transcriptPath，父 tail 真读得到", async () => {
   const root = await makeTmp("erix-cli-delegate-tail-626-");
   const delegationDir = join(root, "delegation");
@@ -419,7 +420,8 @@ test("真装配（#626 C1）：createCliDelegation 派生的子 run 在名册里
 
   // —— 判据 ②：tail 返回 ok:true，rows 里含子 run 的工具名 ——
   // 先往子 transcript 尾部追加一行「写盘进行中的半截」：尾读若哪天被换回 load()，
-  // repairTranscriptTail 会把它截掉 ⇒ 判据 ③ 红（这一行就是那个探针）。
+  // 修前 repairTranscriptTail 会把它截掉 ⇒ 判据 ③ 红（这一行就是那个探针；issue #1231 后
+  // `load()` 也不改了，探针留着是为了「读不许动别人的文件」这条线不再被换回去）。
   appendFileSync(
     record.transcriptPath,
     '{"round":99,"kind":"message","seq":0,"messages":[{"role":"assist',
@@ -442,6 +444,6 @@ test("真装配（#626 C1）：createCliDelegation 派生的子 run 在名册里
   assert.equal(
     sizeAfter,
     sizeBefore,
-    "tail 把子 transcript 改小了 ⇒ 尾读走了 load()/repairTranscriptTail（父读一次就截子一刀）",
+    "tail 把子 transcript 改小了 ⇒ 尾读又去动了盘（父读一次就截子一刀；issue #1231 修的就是这个）",
   );
 });

@@ -452,7 +452,10 @@ resolveApiKey(config = {})
 
 内存实现是进程内 `Map` 的克隆。文件实现将每行一个 JSON 对象存储在 `<safeRunId(runId)>.jsonl` 中，并将当前 run-state 快照存储在 `<safeRunId(runId)>.state.json`、终态存储在 `<safeRunId(runId)>.status.json`；recovery rows 追加到另开的单 run 文件 `<safeRunId(runId)>.recovery.jsonl`。`appendRound` 通过 `dedupKey`、`roundKey` 或存储器生成的 run/round key 实现幂等。
 
-该存储器设计为每个 `runId` 和每个进程一个写入方。它会修复缺少末尾换行符的完整 JSONL 记录，并隔离不完整的尾部片段。跨进程锁定不属于存储器契约。
+该存储器设计为每个 `runId` 和每个进程一个写入方。**写路径**上它会修复缺少末尾换行符的完整 JSONL
+记录，并隔离不完整的尾部片段（于是 `.corrupt.*` 文件是「下一次写」的痕迹，不是「有人读过」的痕迹）；
+**读路径**从不重写账本——issue #1231 起 `load()` / `loadRawRows()` 只读，读不了的尾部残段直接跳过。
+这才让「一个进程读另一个进程正在追加的 transcript」成为安全动作。跨进程锁定不属于存储器契约。
 
 `runToolLoop` 在提供 store 时默认使用 `config.run.persistence: "required"`，并在 provider 调用前校验两个必需方法；run-state 与 recovery-row 方法为可选 capability。可选方法缺失时，引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`，整轮 run 去重），并跳过对应持久化——run 正常跑完，仅不支持中途 crash resume。run snapshot 持久化已于 0.33.0 退役（issue #838）：引擎既不写也不读 run snapshot，也没有回落到它的兜底。`config.run.persistence: "none"` 是显式的完全 no-op 模式。对 store 已实现的方法，required 写入复用 loop retry 策略，重试耗尽后通过 `diagnostics.error` 发出 `persistence_error`，并以 `persistence_failed` 终止。账本写入记录每一轮：必需写入在本轮工具执行之前失败时报告 `sideEffect: "not_started"`，在工具已执行之后失败时报告 `sideEffect: "executed_uncommitted"`（副作用已发生但未入账）。恢复会按原始顺序重放待处理的工具调用；这些待处理调用由 resume 路径上的 `resumePendingTools` 从账本推出，而非从 run snapshot 读取；宿主仍必须使有副作用的 `executeTool` 实现具备幂等性。工具 schema 可以声明 `replay: "safe" | "unsafe"`（省略即默认 unsafe），该声明在恢复待处理工具调用时生效。引擎级的 `config.run.replayPolicy` 默认取 `"per-tool-declaration"`；取 `"always-replay"` 时恢复期间忽略该声明。默认档下，safe 调用照旧重放，unsafe 调用被跳过并作为被打断的 tool result 返回给模型，可选的 `tool_replay_decision_required` 事件会把它们标记出来交给宿主裁决。
 

@@ -2531,11 +2531,19 @@ has to catch by reading the diff.
 
 `loadRawRows(runId) => Promise<RoundRecord[]>` returns **the rows `load()` reads,
 before folding**: same rows, same append order, same content — it does not run
-`foldMessageRows`. It is the same read path as `load()` verbatim — including the
-tail repair: `loadRecords` starts with `repairTranscriptTail(path)`
-(`src/store/file.js`), which opens the file `r+` and isolates/truncates a
-half-written last line, so **a read can rewrite bytes on disk**. What the probe
-does not do is add a write API or change the shape `load()` returns.
+`foldMessageRows`. It is the same read path as `load()` verbatim — and since
+issue #1231 that read path **never touches the disk**: `loadRecords` no longer
+starts with `repairTranscriptTail(path)`. That repair opened the ledger `r+` and
+isolated/truncated a half-written last line, while `withAppendLock` covers
+writers only — so a read racing an appender could truncate a line whose
+`appendRound` had already returned success (measured: 29 losses in 200 tries on
+a 4 MiB row). Reading was cutting. Tail repair now lives **only** on the
+lock-held write path (`appendRecord` → `repairTrailingFragment`), which means a
+`.corrupt.*` quarantine is now produced by the **next write** rather than by
+whoever read first, and the read path **skips** any row that parses to
+something other than a JSON object (`null` / an array / a scalar) instead of
+isolating it. What the probe does not do is add a write API or change the shape
+`load()` returns.
 
 The rows must include the host's own `"…:input:…"` rows and every engine message row: both the
 mid-sequence anchor search and `appendUserTurn`'s dangling-`tool_use` check (issue #765) are
