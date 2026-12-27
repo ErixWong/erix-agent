@@ -115,7 +115,7 @@ benchmark runs remain external acceptance work.
 | **v0.9.0–v0.39.2 — current** | Judge-owned round extension |
 |  | Host-side `NotesStore` under one retention knob |
 |  | Run-snapshot naming and `TranscriptStore` capability tiers |
-|  | Run-state status: `markRunState` / `loadRunStateStatus` |
+|  | Run-state status: **removed** (issue #1261) |
 |  | Tool `replay` declarations with `config.run.replayPolicy` |
 |  | Optional partial persistence; transcript-as-truth host surface |
 |  | `projectTranscriptForDisplay` and `appendUserTurn` |

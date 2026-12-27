@@ -1974,24 +1974,23 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 | 分级 | 方法 | 缺失时行为 |
 | --- | --- | --- |
 | 必需 | `appendRound`、`load` | assembly/startup 抛 `TypeError` |
-| 可选 run-state | `saveRunState`、`loadRunState`、`markRunState` | 跳过 run-state 持久化；run 正常跑完 |
-| 宿主面向的可选终态读取 | `loadRunStateStatus` | 引擎不调用、不校验；缺失不会发出 capability 降级事件 |
+| run-state 快照通道 —— **已删除**（0.42.0，issue #1261） | `saveRunState`、`loadRunState`、`markRunState`、`loadRunStateStatus` | 四方法已从契约面移除：引擎既不调用也不期望它们；终态由宿主自己持有（见下面 runState 生命周期那节） |
 | 可选预写快路径探针（issue #157） | `loadByDedupKey`、`loadMaxRound` | `appendUserTurn` 回退全量 `load`（成对生效：只实现其一等同全不实现） |
 | 可选原始行锚点探针（issue #714） | `loadRawRows` | 中段补桩只在 `load()` 的**折叠后**行上找锚点，于是已完成轮的首片行寻址不到：那些桩只修本次上下文，引擎如实报 `resume_journal_skipped`，而不是写一行会落进错消息的分片。该轮载体**已带正文**时（issue #729）同样退回这一降级。**不发** `persistence_capability_degraded`——缺席由既有 `resume_journal_skipped` 通道按次恢复如实上报。issue #765 起，它还是 `appendUserTurn` 在 #157 快路径上**唯一**能读的账本来源（它那一笔悬空 `tool_use` 结清），所以只实现两根 #157 探针、没实现这根探针的宿主会继续在开着的账本上预写用户轮，每次调用以 `unsettledToolUses.reason = "ledger_probe_absent"` 如实报 |
 | 可选恢复行通道（issue #769） | `appendRecoveryRow`、`listRecoveryRows`、`clearRecoveryRows` | 缺少 `appendRecoveryRow` 时不写恢复行，缺少 `listRecoveryRows` 时不读取恢复行，缺少 `clearRecoveryRows` 时不清理恢复行；没有快照兜底。缺席不算错，但**事件面不是一条规则管三个**：缺 `appendRecoveryRow`（写侧）或缺 `clearRecoveryRows`（清盘侧）时，引擎按方法名各发一条 `persistence_capability_degraded`（整轮去重）；而缺 `listRecoveryRows`（**读侧**）是**静默**的 —— 读侧 helper 直接不返回行、也不报任何东西（`src/loop/resume-manager.js` 里的 `readRecoveryRowsOrRefuse`），所以宿主那里根本没有事件可听，要想知道就只能自己去查 store 有没有实现这个方法。那句静默是**裁决而不是忽略**：没实现读方法的 store 每次续跑都会命中这一格，每续跑一次发一条就把一个静态事实当成噪音重报。**方法在、调用失败**不是缺席：`listRecoveryRows` 失败会让本次 run 以 `recovery_rows_unreadable` 收口 |
 | 可选恢复行清除（issue #769 R3） | `clearRecoveryRows` | `resume !== true` 的新起**只在两个前提同时成立时**才清恢复行：持久化开着（`persistence` 不是 `"none"`）**且** store 实现了这个方法。缺任何一个的后果与宿主义务，在下面「恢复行」一节的 **runId 生命周期**段里只写一遍 —— 本行指过去，不在这里复述 |
 | 可选事件通道（issue #1255，store v2 阶段 2-a） | `appendEvent`、`loadEvents` | 事件行就是不落盘。**2-a 里引擎不往这条通道读也不写**——写点随 2-b（双写）才来——所以它的缺席现在不发 `persistence_capability_degraded`，也不改变任何引擎行为；形状与幂等纪律见下文事件通道一节 |
 
-`loadRunStateStatus` 解析为终态**字符串**——`(runId: string) => Promise<string | undefined>`，
-该 run 未记录终态时返回 `undefined`——不是状态记录对象（与 `src/store/memory.js` /
-`src/store/file.js` 的源 typedef 一致）。
+**只剩历史形状**：0.42.0 之前那个现已删除的 `loadRunStateStatus` 解析为终态**字符串**
+（`(runId: string) => Promise<string | undefined>`）。0.42.0 起引擎根本不写终态字符串 —— 终态由宿主
+从结果派生（见下面 runState 生命周期那节与 `docs/host-upgrade-guide-0.42.0_cn.md`）
 
 可选方法缺失时，引擎对每个缺失方法只发**一条**
 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`），
 随后整轮 run 跳过对应持久化——不每轮刷屏。`getToolMetadata` 与 `emit` 仍是可选项。
-**读侧**的缺席是例外：`loadRunStateStatus`、`loadRawRows`（issue #714）与 `listRecoveryRows`（issue #769）
-缺席时**不发** capability 降级事件。前两个是因为降级本来就由管它的那条通道报（见下面原始行探针那节）；
-第三个是因为续跑期的读侧返回空恢复行且不发事件（见下面恢复行那一节，那里也写了读侧为何保持安静）。
+**读侧**的缺席是例外：`loadRawRows`（issue #714）与 `listRecoveryRows`（issue #769）
+缺席时**不发** capability 降级事件。第一个是因为降级本来就由管它的那条通道报（见下面原始行探针那节）；
+第二个是因为续跑期的读侧返回空恢复行且不发事件（见下面恢复行那一节，那里也写了读侧为何保持安静）。
 
 #### run snapshot 契约载荷表：每格两条轴（issue #767 切片 S1）
 
@@ -2142,17 +2141,21 @@ ID 与 `requiresHostDecision: true`。任何后续处置决策归宿主；引擎
 出厂工具针对这条规则**实际标了什么**，以及宿主切到 `"per-tool-declaration"` 的接线清单，
 记在本节末尾的「出厂工具的 replay 标注现状与切换清单（issue #139）」。
 
-`saveRunState`/`loadRunState` 管理每个 run 的单份 latest-only 结构化快照，不保留版本历史。
-新写入的快照不再持久化 `state` 键；`markRunState` 通过独立通道写终态。宿主需要读取终态时，
-应使用可选的 `loadRunStateStatus`（返回终态字符串，`Promise<string | undefined>`；形状见上方
-说明）。引擎不会调用或校验这个宿主面向的方法。该方法优先读取独立
-status，再回落读取旧 `.state.json` 数据内嵌的 `state`。`loadRunState` 对旧快照对象仍原样透传，
-包括其中的 `state` 键。仅当 status 文件不存在时才回落；status JSON 损坏或解析后没有字符串
-`status` 时会抛错，不会回落到可能过期的旧值。
+**runState 生命周期（store v2 阶段 2-d，issue #1261）。** 快照通道**已删除**：没有 `.state.json`
+侧车，没有 `saveRunState` / `loadRunState`，也没有 `markRunState` / `loadRunStateStatus`。durable 的
+run-state 事实住在引擎本就拥有的两条只追加通道里 —— **账本**（轮记录 + 折叠通道，续跑由
+`deriveRunStateFromLedger` 重算）与 **事件通道**（`appendEvent` / `loadEvents`，装账本重算不出来的
+那些：白板、todo、语义槽、两格一次性配额、以及折叠通道那两条降级诊断）。内存里的 run-state 对象、
+`runState.rendered`（模型看到的）与 `result.runState`（宿主读面）都不变。终态现在是宿主自己的判断，
+从结果派生：`verification.status` → `succeeded` / `unverified_error` / `guard_error`，抛错则
+信号 aborted 时 `aborted`、否则 `failed`。`stateVersion` 不再持久化（续跑后从 0 重新计数），因此
+比较版本号的宿主语义 provider 在续跑后可能先看到一次 `status=stale`。迁移表见
+`docs/host-upgrade-guide-0.42.0_cn.md`
 
-**迁移指引。** 将宿主的 `loadRunState(runId).state` 改为 `loadRunStateStatus(runId)`；继续用
-`loadRunState` 读取 `stateVersion`、`deterministic`、`semantic` 等快照字段。旧的内嵌终态仍可读取，
-但新写入的快照不再带 `state`。
+**迁移指引。** 0.42.0 起这四个方法都没了：原先读 `loadRunState(runId)` 拿快照字段、或读
+`loadRunStateStatus(runId)` 拿终态的宿主，现在改读账本（`load` / `loadRawRows`）、事件通道
+（`loadEvents`），或直接用本次 run 的 `result.runState`。逐字段对照表见
+`docs/host-upgrade-guide-0.42.0_cn.md`
 
 **已退役——历史更名与合并（0.33.0 之前）。** `saveCheckpoint` → `saveRunSnapshot`，
 `loadLatestCheckpoint` → `loadLatestRunSnapshot`。`appendCheckpoint` **并入
@@ -2165,12 +2168,10 @@ status，再回落读取旧 `.state.json` 数据内嵌的 `state`。`loadRunStat
 持久化与这些别名自 0.33.0 起退役；引擎不再调用这些方法。详见
 [0.33.0 升级指南](host-upgrade-guide-0.33.0_cn.md)。
 
-**按能力写入轮记录的 run-state 副本（issue #843）。** 除非 `saveRunState` 与
-`loadRunState` 都可调用，轮记录才省掉 `runState` 副本；只有独立通道能闭合读写时才省。
-缺少任一方法的 store 都保留轮记录副本，独立 state 缺席时可从最新 record 回退。两方法
-齐备的 store 依赖独立 state 通道；加载结果缺席时，新记录没有轮记录副本可回退；若 state 已存在
-但无效，仍报告 `state_unavailable`、不回退。恢复优先级不变。权威规则与被拒绝/推迟的备选见
-[ADR-019](https://github.com/ErixWong/erix-agent/blob/main/docs/decisions/019-run-state-store-authority.md)。
+**轮记录不再携带 run-state 副本（issue #1261）。** 轮记录上那份 `runState` 副本（issue #843）本是为
+快照通道兜底而存在的；通道删除后它一律不再写。原先读它的宿主请改读上面的账本 / 事件通道。golden
+夹具里仍留有历史副本，测试侧用一条钉死的「退役键」豁免面剥掉它们 —— 这个写若复活，会以 diff 现形
+而不是悄悄通过
 
 `modelConfig` 始终是 resolver 形态的 `ModelConfigProvider`——即便它是随 `assemblyPort`
 一起显式提供的覆盖项。plain 配置对象会被拒绝并给出迁移提示。自 #929 起配置工厂
@@ -3914,7 +3915,7 @@ loop 在因 `end_turn`、`no_tool`、`judge_done`、`max_rounds_cap`、`stall`�
 `final_guard_unverified`。guard 抛错、返回无效决策或超时，对循环可用性是 fail-open：
 原终止原因保留，但 `verification.status` 为 `error`，结果永远不会是 `verified`。
 每种 guard 结果都发出 `onEvent` 事件，`type: "final_guard"`，`action` 为 `accept`、
-`skip`、`revise`、`degraded` 或 `error`。当 store 提供 `markRunState` 时，终态为：
+`skip`、`revise`、`degraded` 或 `error`。宿主从这些结论派生的终态是：
 未核验结果 `unverified_error`、guard 错误 `guard_error`、其余 `succeeded`。
 
 #### 预算类停机上的补跑桥：`finalGuardExtend`（issue #386 切片 3）
@@ -5641,7 +5642,7 @@ assistant 正文存在**之前** —— 在这两个终态上，碎片可能就�
 `running` —— 启动与每一次续跑写的就是它 —— **故意不是**终态，所以在飞的、以及崩在半路没走完的 run
 都留着它的碎片。两个宿主侧名字值得点出来：`cancelled` 与 `expired` 是宿主列值，引擎侧没有对应物；
 `persistence_failed` 是 `termination.reason`，不是状态。`test/event-tier-coverage-743.test.js` 两份
-名单都现推：T7 从 `markRunState` 的**写点**抽终态名，并从 `finish()` 写的名字重推那个**安全子集**
+名单都现推：T7 从 升级指南里逐字核对终态名，并从 `finish()` 写的名字重推那个**安全子集**
 （所以 `failed` / `aborted` 别想悄悄漏回去），T8 把判据的每一个失败方向钉住，包括那个负窗口。
 
 宿主的清理语句于是就是对自己那张表的**一条** `DELETE`，而档位列要在**插入时**从 `EVENT_TIERS` 填好
@@ -5894,7 +5895,7 @@ provider 会拒收纯文本的 assistant 历史。受支持的模式是单 store
 ## 运行状态
 
 引擎构建确定性的运行状态，并能在上下文折叠时注入其有界渲染。它会替换既有的单个 run-state
-块而不是追加重复块，并在提供的 `TranscriptStore` 支持时用 `saveRunState` 持久化当前状态。
+块而不是追加重复块，当前状态不再单独持久化（issue #1261）。
 确定性部分只包含引擎已知事实：预算、工具调用次数与失败次数、已写文件路径、注入的 todo
 状态、折叠/导航计数、终止原因，以及工具/checkpoint/未存上（`unpersisted`）计数。
 当前终止原因使用与 loop 相同的取值，包括 `end_turn`、`no_tool`、`stall`、
@@ -5936,7 +5937,7 @@ provider 会拒收纯文本的 assistant 历史。受支持的模式是单 store
 `stateAvailability` 是本次 resume 的诊断观测结果，会随 state 保留用于诊断，但不会仅因该标记
 而拒绝下一次 resume 时结构仍然有效的 state。
 
-写侧与读侧对损坏状态同口径（issue #1233）：`saveRunState` 发现旧 state 文件解析不出来时，
+写侧与读侧对损坏状态同口径（issue #1233）：旧的 state 文件解析不出来时，
 把它隔离成 `<runId>.state.json.corrupt.<ts>.<uuid>`（隔离存档，不原地覆盖），新快照按空对象合并后
 照常落盘——坏快照不再把 run 永久卡在 `persistence_failed`。旧值既然读不出，两条一次性
 成本闸（`deterministic.guardExtension`、`deterministic.contextWindowRecovery`）按「已用过」
@@ -6252,7 +6253,7 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 
 | 套件 | 断言什么 | 你必须满足的部分 | 它顺带钉住的上游内部细节 |
 |---|---|---|---|
-| `transcript-store.js`（31 条） | 记录往返保真（块结构、元数据、未知字段、`meta.source`）、同轮追加顺序、未知键 → `[]`、多 run 隔离、不带 `state` 的 run-state 快照、写失败向上抛、`round: 0` 种子、折叠载荷往返、成对的探针层、同 key 的幂等/冲突层（issue #326：同 payload 重放（含顶层 `ts`/`round` 漂了、字段换了顺序）是 no-op，异 payload 以 `dedup_payload_conflict` 报冲突，数组顺序与宿主自有字段算 payload，`roundKey` 与 `<runId>:round:<n>` 回落键同受约束），以及 issue #1255 的**事件通道层**（追加/读出保真与对 `load`/`loadRawRows`/恢复行的通道隔离、`ts`/`invocationId` 漂移下的重放幂等、以 `eventKey` 为键的同键异 payload 冲突、写侧守卫：缺失/非串 `eventKey` 与在场但非整数的 `round` 以 `TypeError` 拒收且不留行），以及 \u2014\u2014 issue #739 起 \u2014\u2014 **可选能力守卫账本**：每个可选能力组（run-state、`loadRunStateStatus`、`loadRawRows`、#157 探针、#1255 事件通道）都逐格设守卫，并由每个 label 一条收尾用例核对：缺席 = \u201c跳过**且逐格记为 skipped**\u201d，在场 = \u201c每个守卫格都跑到断言且方法真的被调过\u201d \u2014\u2014 只实现必需面的 store 能整套通过，而悄悄删掉某个原本有的可选实现会红，不再躲在守卫里） | 全部这些：它就是 `TranscriptStore` 契约本身，而随包的保真/保序断言恰恰是「从字段白名单重建」型适配器会挂掉的那几条 | `:input:`/`:engine:round:` 键形状、`(record.dedupKey ?? record.roundKey)` 谓词及其 `??`-而非-`OR` 分叉（issue #171）、探针结果 `null`/`undefined` 的容忍、`dedup_payload_conflict` 错误码 |
+| `transcript-store.js`（32 条） | 记录往返保真（块结构、元数据、未知字段、`meta.source`）、同轮追加顺序、未知键 → `[]`、多 run 隔离、不带 `state` 的 run-state 快照、写失败向上抛、`round: 0` 种子、折叠载荷往返、成对的探针层、同 key 的幂等/冲突层（issue #326：同 payload 重放（含顶层 `ts`/`round` 漂了、字段换了顺序）是 no-op，异 payload 以 `dedup_payload_conflict` 报冲突，数组顺序与宿主自有字段算 payload，`roundKey` 与 `<runId>:round:<n>` 回落键同受约束），以及 issue #1255 的**事件通道层**（追加/读出保真与对 `load`/`loadRawRows`/恢复行的通道隔离、`ts`/`invocationId` 漂移下的重放幂等、以 `eventKey` 为键的同键异 payload 冲突、写侧守卫：缺失/非串 `eventKey` 与在场但非整数的 `round` 以 `TypeError` 拒收且不留行），以及 \u2014\u2014 issue #739 起 \u2014\u2014 **可选能力守卫账本**：每个可选能力组（run-state、`loadRunStateStatus`、`loadRawRows`、#157 探针、#1255 事件通道）都逐格设守卫，并由每个 label 一条收尾用例核对：缺席 = \u201c跳过**且逐格记为 skipped**\u201d，在场 = \u201c每个守卫格都跑到断言且方法真的被调过\u201d \u2014\u2014 只实现必需面的 store 能整套通过，而悄悄删掉某个原本有的可选实现会红，不再躲在守卫里） | 全部这些：它就是 `TranscriptStore` 契约本身，而随包的保真/保序断言恰恰是「从字段白名单重建」型适配器会挂掉的那几条 | `:input:`/`:engine:round:` 键形状、`(record.dedupKey ?? record.roundKey)` 谓词及其 `??`-而非-`OR` 分叉（issue #171）、探针结果 `null`/`undefined` 的容忍、`dedup_payload_conflict` 错误码 |
 | `notes-store.js`（9 条） | 端口校验（`assertNotesStore`）、落盘前拒绝畸形记录、完整记录往返、作用域隔离与显式未命中、不安全作用域经规范存储与生命周期往返、`limit` 阈值（存量超过 200：给了 limit 就钳到恰好 200，非法 limit 抛错）、带 `expectedState`/`expectedUpdatedAt` guard 的 revoke 可观察消失，以及 issue #265 新增：空 `filters.state` 数组与非法 `filters.source` 必须拒、revoke 墓碑上 `revoked_at`/`revoke_reason` 可见、`purge` 的 `scanned` 是 scope 数且 `before` 只能缩小窗口 | 端口面与记录/guard 语义。issue #183 之后上游硬义务与宿主策略的分界已写死：端口只承诺「可观察消失」（墓碑**或**物理删除皆可）且不管记录过期，而一写者 last-write-wins 是文件适配器自己的事，已不在这里断言。#265 新增只断言 typedef 早已承诺的行为，但它们是发布面上的新断言：宿主适配器曾静默忽略其中任何一条，升级后就会冒新红 | 文件存储形状的错误文案（`/valid NoteRecord/`、`/parseable date/`、`/positive safe integer/`、`/filters\.state/`、`/filters\.source/`）、保留期/purge 时机 |
 | `notes-store.js` → `notesStoreCasContract`（1 条，可选；issue #183） | 并发同键写：至多一方失败，失败必须是抛错而不是静默丢弃，胜者必须是那条以完整形状可读的记录 | 只给比较-交换宿主跑，且是在 `notesStoreContract` 之外的**额外**一层 —— 这个子套件刻意比被移除的 last-write-wins 断言更弱，跑绿它对串行化写者一无所证 | 它顺便踩到的两个载荷内容（`left`/`right`），而不是任何冲突错误文案 |
 | `assembly-port.js`（5 条） | 端口能启动一个真实 loop 并跑完，`emit(type, payload)` 收到带 payload 的事件类型，显式的细粒度 `provider` 选项在**直连路线**上覆盖端口自带的 provider，`assemblyPortOptions(port, { provider })` 在**覆盖通道**上被启动期拒绝（issue #498），缺少 `chat`/`chatStream` 的 provider 在启动时被 `createAssemblyPort` 与 `runToolLoop` 双双拒绝 | 你的端口所必需的适配器与它的 `emit` 接收端 | 优先级规则（直连路线上显式选项胜过端口）、覆盖通道的冲突文案、启动校验的错误文案 |

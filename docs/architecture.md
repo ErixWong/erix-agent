@@ -615,11 +615,7 @@ configuration is passed to a provider factory by the host.
  * @property {(runId:string, record:object) => Promise<void>} appendRound
  * @property {(runId:string) => Promise<object[]>} load
  *   Optional run-state capability:
- * @property {(runId:string, state:string) => Promise<void>} markRunState
- * @property {(runId:string, state:object) => Promise<void>} saveRunState
- * @property {(runId:string) => Promise<object|undefined>} loadRunState
  *   Host-facing optional terminal-status reader (not consumed or validated by the engine):
- * @property {(runId:string) => Promise<string|undefined>} loadRunStateStatus
  *   Optional ledger recovery-row capability (issue #769):
  * @property {(runId:string, record:object) => Promise<boolean|void>} appendRecoveryRow
  * @property {(runId:string) => Promise<object[]>} listRecoveryRows

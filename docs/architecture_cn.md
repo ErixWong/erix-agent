@@ -434,11 +434,7 @@ resolveApiKey(config = {})
  * @property {(runId:string, record:object) => Promise<void>} appendRound
  * @property {(runId:string) => Promise<object[]>} load
  *   可选 run-state capability：
- * @property {(runId:string, state:string) => Promise<void>} markRunState
- * @property {(runId:string, state:object) => Promise<void>} saveRunState
- * @property {(runId:string) => Promise<object|undefined>} loadRunState
  *   宿主面向的可选终态读取（引擎不调用、不校验）：
- * @property {(runId:string) => Promise<string|undefined>} loadRunStateStatus
  *   可选 ledger recovery-row capability（issue #769）：
  * @property {(runId:string, record:object) => Promise<boolean|void>} appendRecoveryRow
  * @property {(runId:string) => Promise<object[]>} listRecoveryRows

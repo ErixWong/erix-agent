@@ -112,7 +112,7 @@
 |  | notes 迁到宿主侧 `NotesStore`，统一保留期旋钮 |
 |  | run snapshot 更名；`TranscriptStore` 能力分级 |
 |  | run-state 终态通道 |
-|  | `markRunState` / `loadRunStateStatus` |
+|  | 终态记录：**已移除**（issue #1261） |
 |  | 工具 `replay` 声明与 `config.run.replayPolicy` |
 |  | 可选 partial 落盘；transcript 真值宿主接口 |
 |  | `projectTranscriptForDisplay` / `appendUserTurn` |

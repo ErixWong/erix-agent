@@ -2461,27 +2461,26 @@ TranscriptStore tiers are:
 | Tier | Methods | Missing behavior |
 | --- | --- | --- |
 | Required | `appendRound`, `load` | `TypeError` at assembly/startup |
-| Optional run-state | `saveRunState`, `loadRunState`, `markRunState` | run-state persistence skipped; run completes normally |
-| Host-facing optional terminal-status read | `loadRunStateStatus` | not used or validated by the engine; its absence does not emit a degraded-capability event |
+| Run-state snapshot channel — **removed** (0.42.0, issue #1261) | `saveRunState`, `loadRunState`, `markRunState`, `loadRunStateStatus` | the four methods are gone from the contract: the engine neither calls nor expects them; hosts keep their own terminal status (see “runState lifecycle” below) |
 | Optional fast-path pre-write probes (issue #157) | `loadByDedupKey`, `loadMaxRound` | `appendUserTurn` falls back to full `load` (paired: implementing one without the other behaves exactly like implementing neither) |
 | Optional raw-row anchor probe (issue #714) | `loadRawRows` | mid-sequence `tool_result` stubs are anchored on `load()`'s **folded** rows only, so a finished round's first-slice row is unreachable: those stubs repair the run's context and the engine reports `resume_journal_skipped` instead of journaling a row that would land in the wrong message. The same degradation applies when that round's carrier already carries its body (issue #729). No `persistence_capability_degraded` event — the absence is reported per resume on the existing `resume_journal_skipped` channel. Since issue #765 it is also the **only** ledger source `appendUserTurn` can consult on the #157 fast path (its dangling-`tool_use` settling), so a host implementing the two #157 probes but not this one keeps pre-writing user turns over a still-open ledger, reported per call as `unsettledToolUses.reason = "ledger_probe_absent"` |
 | Optional ledger recovery rows (issue #769) | `appendRecoveryRow`, `listRecoveryRows`, `clearRecoveryRows` | without `appendRecoveryRow`, recovery rows are not written; without `listRecoveryRows`, they are not read; without `clearRecoveryRows`, they are not cleared. There is no snapshot fallback. Absence is not an error, but **the event face is not one rule for the three**: a missing `appendRecoveryRow` (write side) or `clearRecoveryRows` (clear side) emits one `persistence_capability_degraded` event per method name, deduped for the whole run, while a missing `listRecoveryRows` (**read side**) is **silent** — the read helper returns no rows and reports nothing (`readRecoveryRowsOrRefuse` in `src/loop/resume-manager.js`), so a host has no event to listen for and must look up its own store for that method. That silence is the adjudication rather than an oversight: a store without the read method is hit by every resume, so one event per resume would re-report a static fact as noise. A method that **exists and then rejects** is not absence: a failed `listRecoveryRows` ends the run with `recovery_rows_unreadable` |
 | Optional ledger recovery-row clear (issue #769 R3) | `clearRecoveryRows` | the fresh (`resume !== true`) start clears recovery rows **only when two things hold**: persistence is on (the `persistence` option is not `"none"`) **and** the store implements this method. What a missing condition costs, and what the host then owes, is written once in the **runId lifecycle** paragraph of the recovery-row section below — this row points there instead of restating it |
 | Optional event channel (issue #1255, store v2 phase 2-a) | `appendEvent`, `loadEvents` | event rows are simply not persisted. **In 2-a the engine neither reads nor writes this channel** — the write sites arrive with 2-b (dual-write) — so its absence emits no `persistence_capability_degraded` today and changes no engine behaviour; the shape and idempotency discipline are in the event-channel section below |
 
-`loadRunStateStatus` resolves to the terminal status **string** —
-`(runId: string) => Promise<string | undefined>`, with `undefined` when no
-status is recorded for that run — not a status record object (mirrors the
-source typedef in `src/store/memory.js` / `src/store/file.js`).
+Historical shape only: before 0.42.0 the now-removed `loadRunStateStatus` resolved to a terminal status
+**string** (`(runId: string) => Promise<string | undefined>`). Since 0.42.0 the engine writes no status
+string at all — the terminal status is derived by the host from the result (see the runState lifecycle
+section below and `docs/host-upgrade-guide-0.42.0.md`)
 
 When an optional method is absent, the engine emits **one**
 `persistence_capability_degraded` event per missing method (`{type, runId,
 method, detail}`) and skips the corresponding persistence for the whole run —
 no per-round log spam. `getToolMetadata` and `emit` remain optional. The read-side
-absences are the exception: `loadRunStateStatus`, `loadRawRows` (issue #714) and `listRecoveryRows`
-(issue #769) emit **no** degraded-capability event when they are missing. The first two because the
+absences are the exception: `loadRawRows` (issue #714) and `listRecoveryRows`
+(issue #769) emit **no** degraded-capability event when they are missing. The first because the
 degradation is already reported on the channel that owns it (see the raw-row probe section below);
-the third because the resume read returns no recovery rows and says nothing (see the recovery-row
+the second because the resume read returns no recovery rows and says nothing (see the recovery-row
 section below, which also states why the read side stays quiet).
 
 #### The run snapshot contract payload table: two axes per cell (issue #767 slice S1)
@@ -2684,24 +2683,23 @@ checklist for switching a host onto `"per-tool-declaration"`, are recorded in
 "Factory tool replay declarations and the switch-over checklist (issue #139)"
 at the end of this section.
 
-`saveRunState`/`loadRunState` manage one latest-only structured snapshot per
-run, not a history of versions. New snapshots do not persist a `state` key;
-`markRunState` writes terminal status through a separate channel. Hosts that
-need the status should use the optional `loadRunStateStatus` reader (returns
-the status string, `Promise<string | undefined>`; see the shape note above).
-The engine does not call or validate this host-facing method. When called,
-this method
-reads the independent status first and falls back to the embedded `state` in
-legacy `.state.json` data only when the status file is absent. Corrupt status
-JSON or parsed JSON without a string `status` throws instead of falling back.
-`loadRunState` continues to return legacy snapshot objects unchanged, including
-an embedded `state` key.
+**runState lifecycle (store v2 phase 2-d, issue #1261).** The snapshot channel is **gone**: no
+`.state.json` sidecar, no `saveRunState` / `loadRunState`, no `markRunState` / `loadRunStateStatus`.
+Durable run-state facts live in the two append-only channels the engine already owns — the **ledger**
+(round records plus the fold channel, recomputed on resume by `deriveRunStateFromLedger`) and the
+**event channel** (`appendEvent` / `loadEvents`), which carries what the ledger cannot recompute: the
+board, todo, the semantic slot, the two one-shot quotas, and the two fold-channel degradations. The
+in-memory run-state object, `runState.rendered` (what the model sees) and `result.runState` (the
+host-facing read surface) are unchanged. Terminal status is now the host's own decision, derived from
+the result: `verification.status` → `succeeded` / `unverified_error` / `guard_error`, and a throw →
+`aborted` when the signal aborted, else `failed`. `stateVersion` is no longer durable (it counts from 0
+again after a resume), so a host-side semantic provider that compares versions may see `status=stale`
+once after a resume. The migration table lives in `docs/host-upgrade-guide-0.42.0.md`
 
-**Migration.** Replace host reads of `loadRunState(runId).state` with
-`loadRunStateStatus(runId)`, and continue using `loadRunState` for snapshot
-fields such as `stateVersion`, `deterministic`, and `semantic`. Existing
-embedded statuses remain readable; new snapshot writes no longer include
-`state`.
+**Migration.** All four methods are gone as of 0.42.0: a host that read `loadRunState(runId)` for
+snapshot fields, or `loadRunStateStatus(runId)` for the terminal status, now reads the ledger
+(`load` / `loadRawRows`), the event channel (`loadEvents`) or `result.runState` from the run itself.
+See `docs/host-upgrade-guide-0.42.0.md` for the field-by-field table
 
 **RETIRED — historical rename & merge (before 0.33.0).** `saveCheckpoint` → `saveRunSnapshot`,
 `loadLatestCheckpoint` → `loadLatestRunSnapshot`. `appendCheckpoint` was
@@ -2717,16 +2715,11 @@ engine resolved old method names in the order shown above. Run-snapshot
 persistence and these aliases are retired in 0.33.0; the engine no longer calls
 these methods. See the [0.33.0 upgrade guide](host-upgrade-guide-0.33.0.md).
 
-**Conditional run-state round-record copy (issue #843).** A round record
-carries `runState` unless both `saveRunState` and `loadRunState` are callable;
-the copy is omitted only when the independent channel can close its write/read
-loop. Stores missing either method retain the round copy, so an absent
-independent state can fall back to the latest record. A store with both methods
-relies on its independent state path and has no new round-copy fallback when
-that load is absent; a present but invalid state remains `state_unavailable`
-without fallback. Resume priority is unchanged. See
-[ADR-019](https://github.com/ErixWong/erix-agent/blob/main/docs/decisions/019-run-state-store-authority.md)
-for the authority rules and the alternatives that were rejected or deferred.
+**Round records no longer carry a run-state copy (issue #1261).** The `runState` copy rounds used to
+carry (issue #843) existed only as a snapshot-channel fallback; with that channel removed, round
+records never write it. Hosts reading it should switch to the ledger / event channels above. The golden
+fixture still contains the historical copies; the test side strips them under a pinned “retired keys”
+allowlist, so any revival of this write shows up as a diff instead of passing quietly
 
 `modelConfig` is always the resolver-shaped `ModelConfigProvider`, including an
 explicit override supplied alongside `assemblyPort`. A plain config object is
@@ -4999,7 +4992,7 @@ fail-open with respect to loop availability: the original termination reason is
 preserved, but `verification.status` is `error` and the result is never
 `verified`. Each guard outcome emits an `onEvent` event with
 `type: "final_guard"` and an `action` of `accept`, `skip`, `revise`,
-`degraded`, or `error`. When a store provides `markRunState`, the terminal state is
+`degraded`, or `error`. The terminal status the host derives from those outcomes is
 `unverified_error` for an unverified result, `guard_error` for a guard error,
 and `succeeded` otherwise.
 
@@ -7167,7 +7160,7 @@ at the emission site, and two of them were wrong in the first draft of this sect
 | `final_guard` | `fact` | no | The verification verdict for this run (see the verification section; `guard_error` / `unverified_error` runs are exactly the ones a host re-audits). |
 | `final_guard_extend` | `fact` | no | The extension request and its outcome. |
 | `forced_final` | `fact` | no | The wrap-up forced a final answer; it is part of the termination story. |
-| `run_outcome` | `fact` | no | The terminal run-level aggregate (`runOutcomeRecord()`), appended after `markRunState`; the host joins it to the judge records by `runId`. |
+| `run_outcome` | `fact` | no | The terminal run-level aggregate (`runOutcomeRecord()`), appended once the run outcome is settled; the host joins it to the judge records by `runId`. |
 | `judge` | `fact` | no | The decision record on the `onJudge` channel. It is **not** a `LoopEvent` type — the record carries no `type` field at all (`emitJudge` spreads `{ ...correlation, ...info }`) — so the tier is keyed by the channel name the host stores it under. |
 | `resume_journal_skipped` | `fact` | no | A durability decision: the journal was skipped. The event is the record. |
 | `history_block_budget` | `fact` | no | issue #1012 ②: emitted on **every** compaction pass where the API input projection is finite (not only when the block actually changed — a pass that strips and re-inserts the same text still emits), after the engine recomputes the two budget estimates against the **final** `compactedMessages` (`tokensAfter` and the co-sourced `apiInputAfter`). These are the exact numbers the safety layer acts on between the compaction point and the safety pass; the in-memory `compaction_budget` stat is computed separately by `buildCompactionStats` under its own projection, so this event is the only durable copy of "the safety layer used the final-message estimate, not the pre-insert stale one". |
@@ -7258,10 +7251,10 @@ assert.equal(
 ```
 
 **Terminal is not the same as “the answer was persisted”.** `runStatus` is **this repo's** status
-name, the value the engine writes through `markRunState`, not a host database column. The terminal
+name, the status name the host derives from the result, not a host database column. The terminal
 set is `RUN_TERMINAL_STATUSES` — `succeeded`, `unverified_error`, `guard_error` (all three chosen by
 `finish()` from the verification status), `aborted`, `failed`
-(`markRunState(signal?.aborted ? "aborted" : "failed")` on the throwing path). The predicate accepts
+(`signal?.aborted ? "aborted" : "failed"` on the throwing path). The predicate accepts
 only `RUN_CLEANUP_SAFE_STATUSES` = `succeeded` / `unverified_error` / `guard_error`: those are written
 after the loop reached its normal end and produced a result. `failed` and `aborted` are excluded
 because a throw can happen **after** the provider streamed fragments and **before** any assembled
@@ -7280,7 +7273,7 @@ covers the half the engine can know; the other half is the host's evidence:
 or crashed-and-unfinished run keeps its fragments. Two host-side names worth naming: `cancelled` and
 `expired` are host column values with no engine counterpart, and `persistence_failed` is a
 `termination.reason`, not a status. `test/event-tier-coverage-743.test.js` re-derives both lists:
-T7 pulls the terminal names out of the `markRunState` write sites and re-derives the safe subset from
+T7 checks the terminal names against the host upgrade guides and re-derives the safe subset from
 what `finish()` writes (so `failed` / `aborted` cannot creep back in), and T8 pins every failure
 direction of the predicate, including the negative window.
 
@@ -7334,8 +7327,7 @@ DELETE FROM run_events
   `reasoning_delta` read anywhere in `bin/final-guard*.js`. Deleting `stream` rows cannot change a
   verdict.
 - **Recall: nothing to read.** Bounded recall is retired in this repo — there is no recall read
-  method on the store; its read surface is `load`, `loadRawRows`, `loadRunState`, and
-  `loadRunStateStatus`. (The identifier `recall` still appears in `src/` — as the note-evidence
+  method on the store; its read surface is `load` and `loadRawRows`. (The identifier `recall` still appears in `src/` — as the note-evidence
   parameter of the tool-result TTL retrieval hint: `resolveNoteRecall` in `src/loop/note-prompt-hint.js`
   and the `recall` option in `src/loop/tool-result-ttl.js` — but none of those is a recall read surface.)
   A host still on 0.6.x
@@ -7597,7 +7589,7 @@ beside the transcript, but message content must not be duplicated there.
 The engine builds a deterministic run state and can inject its bounded
 rendering when context is folded. It replaces the single existing run-state
 block rather than appending duplicates, and persists the current state with
-`saveRunState` when the supplied `TranscriptStore` supports it. The
+the current state is no longer persisted separately (issue #1261). The
 deterministic portion contains engine-known facts only: budget, tool call
 counts and failures, written-file paths, injected todo state,
 fold/navigation counts, termination, and tool/checkpoint/unpersisted error
@@ -7659,7 +7651,7 @@ it is retained in persisted state but does not by itself reject a structurally
 valid state on a later resume.
 
 The writer matches the reader's tolerance for corrupt state (issue #1233): when
-`saveRunState` finds the existing state file unparsable it quarantines the old
+a legacy `.state.json` file is unparsable the loader quarantines the old
 file as `<runId>.state.json.corrupt.<ts>.<uuid>`, merges the new snapshot over an
 empty object, and writes normally — a damaged snapshot no longer wedges the run
 in permanent `persistence_failed`. Because the old values are unreadable, the
@@ -8075,7 +8067,7 @@ case is added, so recount rather than trusting the printed figure.
 
 | suite | what it asserts | yours to satisfy | upstream-internal detail it also pins |
 |---|---|---|---|
-| `transcript-store.js` (31 tests) | record round-trip fidelity (blocks, metadata, unknown fields, `meta.source`), same-round append order, unknown-key → `[]`, multi-run isolation, run-state snapshot without `state`, throw-on-write-failure, `round: 0` seed, folded payload round-trip, the paired probe tier, the same-key idempotency/conflict tier (issue #326: same payload replays — including drifted top-level `ts`/`round` and reordered fields — are no-ops, a differing payload rejects with `code` `dedup_payload_conflict`, array order and host-owned fields count as payload, and the fallback `roundKey`/`<runId>:round:<n>` keys are covered), the issue #1255 **events-channel tier** (append/load fidelity with channel isolation from `load`/`loadRawRows`/recovery rows, replay idempotency with drifting `ts`/`invocationId`, same-key-different-payload conflict keyed by `eventKey`, write-side guards: missing/non-string `eventKey` and present-but-non-integer `round` reject as `TypeError` leaving no row), and \u2014 since issue #739 \u2014 the **optional-capability guard ledger**: every optional group (run-state, `loadRunStateStatus`, `loadRawRows`, the #157 probes, the #1255 events channel) is guarded cell by cell and cross-checked by one accounting case per label, so absent means \u201cjumped over **and recorded as skipped**\u201d while present means \u201cevery guarded cell reached its assertions and the methods were really called\u201d \u2014 a store providing only the required tier passes the whole suite, and an implementation that quietly drops an optional method it used to have goes red instead of hiding inside the guard) | every one of them: it is the `TranscriptStore` contract, and the shipped fidelity/ordering assertions are exactly the ones a rebuild-from-whitelist adapter fails | the `:input:`/`:engine:round:` key shapes, the `(record.dedupKey ?? record.roundKey)` predicate and its `??`-not-`OR` fork (issue #171), `null`/`undefined` probe-result tolerance, the `dedup_payload_conflict` code |
+| `transcript-store.js` (32 tests) | record round-trip fidelity (blocks, metadata, unknown fields, `meta.source`), same-round append order, unknown-key → `[]`, multi-run isolation, run-state snapshot without `state`, throw-on-write-failure, `round: 0` seed, folded payload round-trip, the paired probe tier, the same-key idempotency/conflict tier (issue #326: same payload replays — including drifted top-level `ts`/`round` and reordered fields — are no-ops, a differing payload rejects with `code` `dedup_payload_conflict`, array order and host-owned fields count as payload, and the fallback `roundKey`/`<runId>:round:<n>` keys are covered), the issue #1255 **events-channel tier** (append/load fidelity with channel isolation from `load`/`loadRawRows`/recovery rows, replay idempotency with drifting `ts`/`invocationId`, same-key-different-payload conflict keyed by `eventKey`, write-side guards: missing/non-string `eventKey` and present-but-non-integer `round` reject as `TypeError` leaving no row), and \u2014 since issue #739 \u2014 the **optional-capability guard ledger**: every optional group (run-state, `loadRunStateStatus`, `loadRawRows`, the #157 probes, the #1255 events channel) is guarded cell by cell and cross-checked by one accounting case per label, so absent means \u201cjumped over **and recorded as skipped**\u201d while present means \u201cevery guarded cell reached its assertions and the methods were really called\u201d \u2014 a store providing only the required tier passes the whole suite, and an implementation that quietly drops an optional method it used to have goes red instead of hiding inside the guard) | every one of them: it is the `TranscriptStore` contract, and the shipped fidelity/ordering assertions are exactly the ones a rebuild-from-whitelist adapter fails | the `:input:`/`:engine:round:` key shapes, the `(record.dedupKey ?? record.roundKey)` predicate and its `??`-not-`OR` fork (issue #171), `null`/`undefined` probe-result tolerance, the `dedup_payload_conflict` code |
 | `notes-store.js` (9 tests) | port validation (`assertNotesStore`), malformed-record rejection before persistence, full record round-trip, scope isolation and explicit misses, unsafe-scope round-trip through lifecycle, the `limit` threshold (more than 200 stored records: a given limit clamps to exactly 200, an illegal limit throws), `revoke`'s observable disappearance with the `expectedState`/`expectedUpdatedAt` guards, and — since issue #265 — rejection of an empty `filters.state` array and an unknown `filters.source`, `revoked_at`/`revoke_reason` visible on a revoke tombstone, and `purge` scanning scopes (not records) with `before` only shrinking the window | the port surface and the record/guard semantics. Since issue #183 the split between upstream mandate and host policy is explicit: the port mandates observable disappearance (tombstone **or** physical delete) and leaves record expiry to the host, while the one-writer last-write-wins behaviour is the file adapter's own business and is no longer asserted here. The #265 additions only assert typedef-promised behaviour, but they are new assertions on a published surface: a host adapter that ignored one of them goes red after the bump | the file-store-shaped error texts (`/valid NoteRecord/`, `/parseable date/`, `/positive safe integer/`, `/filters\.state/`, `/filters\.source/`), retention/purge timing |
 | `notes-store.js` → `notesStoreCasContract` (1 test, optional; issue #183) | concurrent same-key writers: at most one may fail, a failure must be a thrown error rather than a silent drop, and the winner is the record that stays readable in its full shape | compare-and-swap hosts only, and only in addition to `notesStoreContract` — this sub-suite is deliberately weaker than the retired last-write-wins assertion, so passing it says nothing about a store that serializes writers | the two payload contents it happens to exercise (`left`/`right`), not any conflict error text |
 | `assembly-port.js` (5 tests) | a port boots a real loop to completion, `emit(type, payload)` receives the event types with their payload, an explicit fine-grained `provider` option overrides the port's provider on the **direct** route, `assemblyPortOptions(port, { provider })` is rejected at startup on the **override channel** (issue #498), and a provider missing `chat`/`chatStream` is rejected at startup by both `createAssemblyPort` and `runToolLoop` | your port's required adapters and its `emit` sink | the precedence rule (explicit option over port, direct route), the override-channel conflict text, the startup-validation error text |
@@ -8228,7 +8220,7 @@ Measured cost, this tree, one tool execution per round (`node --test test/store/
 byte test prints these): a `tool-executed` carrier row is **~226 B**, and the `tool-result-unledgered` fallback adds
 **~290 B** only when a result could not be committed to the message ledger. A round in which the result row landed
 writes **one row** (~234 B measured). No write
-amplification is saved by this slice: the latest-only `.state.json` channel (`saveRunState`, two write sites in
+amplification is saved by this slice: the now-removed latest-only `.state.json` channel (two write sites in
 `src/loop/orchestrator.js`) stays exactly as big as it is, so any "we saved bytes" claim has to name that channel too.
 Two limits on how those figures may be quoted: the fallback row's number is a **sample measurement** whose
 `toolResult` already carries a short sample body — the row holds the **whole result content**, so the real cost grows
