@@ -11,10 +11,13 @@
 //
 // 正确做法（夹具必须由基线代码产出，已在 2ca60bc 上执行并提交了产物）：
 //   git worktree add /tmp/base-<sha> 2ca60bc        # 改造前的最后一手
-//   cp scripts/message-journal-golden.mjs /tmp/base-<sha>/scripts/
+//   git -C <本仓库> show 2ca60bc:scripts/message-journal-golden.mjs > /tmp/base-<sha>/scripts/message-journal-golden.mjs
+//   # ⚠ 必须用**基线那一版**的脚本（`git show 2ca60bc:…`）：当前脚本静态 import 了基线不存在的模块
+//   #   （`cancel-user-turn.js` / `recovery-rows.js`）与三个新场景 ⇒ 直接拷当前脚本过去会在加载
+//   #   `import` 时就失败（评审 P2）。基线版脚本只认识两个基线场景，正好只重写它们。
 //   cd /tmp/base-<sha> && node scripts/message-journal-golden.mjs --write
-//   cp /tmp/base-<sha>/test/fixtures/message-journal-golden.json <本仓库>/test/fixtures/
-//   # 回到工作树：
+//   cp /tmp/base-<sha>/test/fixtures/message-journal-golden.json <本仓库>/test/fixtures/   # 只取基线两场景
+//   # 回到工作树（新场景由当前脚本的机械重放保留/重写）：
 //   node scripts/message-journal-golden.mjs --check  # 改后代码的折叠输出 vs 基线夹具
 //
 // 「老账本原样透传」不需要另一份夹具：基线代码跑出来的账本天然没有 `kind:"message"` 行，
@@ -35,8 +38,11 @@
 // （fixtureHasMessageRows）只裁决基线条目——新场景的条目**必须**含 kind:"message" 行，那正是
 // message 通道的存在性断言（方向与守卫相反，故守卫必须按场景圈界，见测试注释）。
 // 另：折叠指纹（foldId / fingerprint / `:fold:<fp>` 行尾）是对被折叠内容的哈希，哈希材料里含
-// toolCallKey（随机身份）⇒ 同族归一化为 `sha256:<volatile-hash>`（见 normalize）；折叠信封的
-// `createdAt` 进 VOLATILE_KEYS；volatileKeys 元数据数组因此多一个元素（如实，可 diff）。
+// toolCallKey（随机身份）⇒ 同族归一化为 `sha256:<volatile-hash>`（见 normalize）；折叠行自己的
+// `createdAt` 只在 `capture()` 的 `folds` 那一处逐行剥（`stripFoldClock`），**不进**递归的
+// VOLATILE_KEYS（评审 P2：否则任意位置的同名字段都会被剥掉）。volatileKeys 数组与上一版一致。
+// 基线两场景的字节另有 `BASELINE_FIXTURE_SHA256` 指纹钉死（评审 P1，见该常量注释）。
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -51,13 +57,15 @@ import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-
 const FIXTURE_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "test", "fixtures",
   "message-journal-golden.json");
 
-// 每次运行都会漂的键：墙钟、实测耗时、随机分配的工具调用身份键（tc_<6 hex>），以及折叠信封的
-// createdAt（口径同 src/store/folds.js 的 volatile 清单）。
+// 每次运行都会漂的键：墙钟、实测耗时、随机分配的工具调用身份键（tc_<6 hex>）。
 // 内容哈希的随机派生（foldId/fingerprint/`:fold:<fp>`）不在这里处理，在 normalize() 里归一化
 // （它们是哈希，不是独立字段，剥键会连形状一起丢）。
+// ⚠ 折叠行的 `createdAt` **不在**这里（评审 P2）：`normalize()` 是递归的，把它放进 VOLATILE_KEYS
+// 会连任意位置同名字段一起剥掉 ⇒ 别处真漂了也看不见。它只在 `capture()` 的 `folds` 那一处逐行剥
+// （见 `stripFoldClock`）。
 const VOLATILE_KEYS = new Set([
   "ts", "at", "updatedAt", "elapsedMs", "duration", "durationMs", "tookMs",
-  "toolCallKey", "startedAt", "finishedAt", "createdAt",
+  "toolCallKey", "startedAt", "finishedAt",
 ]);
 
 // 折叠指纹族：sha256:<24hex>。它们是对「被折叠内容」的哈希，而哈希材料含 toolCallKey（随机身份）
@@ -517,6 +525,17 @@ function stripAdditiveUsageKeys(scenario) {
   return detail;
 }
 
+/** 折叠行自己的墙钟 `createdAt`（口径同 `src/store/folds.js` 的 volatile 清单）：**只在折叠行上剥**，
+ *  不放进递归的 VOLATILE_KEYS（评审 P2：那样会剥掉任意位置的同名字段，把别处的漂移也一起盖住）。 */
+function stripFoldClock(rows) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map((row) => {
+    if (row === null || typeof row !== "object" || Array.isArray(row)) return row;
+    const { createdAt: _createdAt, ...rest } = row;
+    return rest;
+  });
+}
+
 /** 跑全部场景，产出可提交的夹具对象。 */
 export async function capture() {
   resumeNoticeCensus.length = 0;
@@ -539,7 +558,7 @@ export async function capture() {
       // 它钉的正是「当前引擎往账本上原样写了什么」。
       ...(outcome.rawRows === undefined ? {} : { rawRows: normalize(outcome.rawRows) }),
       ...(outcome.recoveryRows === undefined ? {} : { recoveryRows: normalize(outcome.recoveryRows) }),
-      ...(outcome.folds === undefined ? {} : { folds: normalize(outcome.folds) }),
+      ...(outcome.folds === undefined ? {} : { folds: normalize(stripFoldClock(outcome.folds)) }),
       records: normalize(records),
       // 模型可见正文序列（折叠层的第一判据：这条序列不得因存储改造而改变）
       messagesFlat: null,
@@ -599,6 +618,23 @@ export function fixtureHasMessageRows(fixture) {
       .some((record) => record?.kind === "message"));
 }
 
+/**
+ * 基线两场景条目的**字节指纹**（sha256 over `JSON.stringify` 的那两个条目，按文件顺序）。
+ *
+ * 为什么还要这一道（评审 P1）：`fixtureHasMessageRows` 只查 `records` 里有没有 `kind:"message"`
+ * 行 —— 而折叠层落地后 `load()` 会把消息行折进载体行，**当前代码重写基线场景时 `records` 里根本
+ * 看不到 kind:"message"** ⇒ 那道守卫是瞎的（拿当前代码 `--write` 能把基线两场景洗掉而守卫不红）。
+ * 字节指纹补这个洞：拿当前代码 `--write` 会改掉基线条目的字节（键序/字段），指纹立刻对不上。
+ * 要改基线条目 = 一次**有意的**机械重放：同时改这个常量，并在测试注释里写明是哪次重放。
+ */
+export const BASELINE_FIXTURE_SHA256 = "524664da9a44bc0efafc1e479de74eee037edf91c375b5e41376647d888a974c";
+
+export function baselineFingerprintOf(fixture) {
+  const entries = (fixture?.scenarios ?? [])
+    .filter((scenario) => BASELINE_SCENARIO_NAMES.includes(scenario?.name));
+  return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+}
+
 const invokedDirectly = process.argv[1] !== undefined
   && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (!invokedDirectly) {
@@ -622,6 +658,11 @@ if (mode === "") {
     if (fixtureHasMessageRows(committed)) {
       console.log("金样比对：夹具里出现了 kind:\"message\" 行 ⇒ 夹具不是基线代码产出的，"
         + `请在 ${BASELINE_COMMIT} 上重新 --write（见脚本头「方法论」）`);
+      process.exitCode = 1;
+    }
+    if (baselineFingerprintOf(committed) !== BASELINE_FIXTURE_SHA256) {
+      console.log("金样比对：基线两场景的字节指纹对不上（拿改后代码 --write 会改掉它们的键序/字段）"
+        + " ⇒ 夹具的基线出处不成立；请在基线提交上重新 --write（见脚本头「方法论」）");
       process.exitCode = 1;
     }
     const differences = diffLines(committed, captured, "$");

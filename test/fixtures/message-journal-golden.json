@@ -10,8 +10,7 @@
     "tookMs",
     "toolCallKey",
     "startedAt",
-    "finishedAt",
-    "createdAt"
+    "finishedAt"
   ],
   "scenarios": [
     {
@@ -44,89 +43,6 @@
           "round": 1,
           "roundKey": "golden-single:round:1",
           "dedupKey": "golden-single:engine:round:1",
-          "response": {
-            "content": [
-              {
-                "type": "tool_use",
-                "id": "a1",
-                "name": "work",
-                "input": {
-                  "step": "a1"
-                },
-                "erix": {}
-              },
-              {
-                "type": "tool_use",
-                "id": "a2",
-                "name": "work",
-                "input": {
-                  "step": "a2"
-                },
-                "erix": {}
-              }
-            ],
-            "stopReason": "tool_use"
-          },
-          "textPreview": "",
-          "toolUses": 2,
-          "summary": "missing",
-          "l0facts": {
-            "exitOk": true
-          },
-          "runState": {
-            "schemaVersion": 1,
-            "runId": "golden-single",
-            "stateVersion": 0,
-            "asOfRound": 1,
-            "stateStatus": "available",
-            "deterministic": {
-              "budget": {
-                "rounds": 1,
-                "runRounds": 1,
-                "maxRounds": 8,
-                "remainingRounds": 7,
-                "lowBudgetPrompted": false
-              },
-              "tools": [
-                {
-                  "name": "work",
-                  "calls": 2,
-                  "failures": 0
-                }
-              ],
-              "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a2\"}"
-              },
-              "fold": {
-                "foldedRounds": 0,
-                "navigationRecords": 0
-              },
-              "compactionStats": [],
-              "termination": {
-                "reason": "running"
-              },
-              "errors": {
-                "tool": 0,
-                "checkpoint": 0,
-                "unpersisted": {
-                  "count": 0,
-                  "items": []
-                }
-              }
-            },
-            "bounds": {
-              "maxSerializedBytes": 65536,
-              "truncated": false
-            },
-            "stateAvailability": {
-              "status": "available"
-            },
-            "semantic": {
-              "status": "absent"
-            },
-            "rendered": "[run state deterministic v1]\nrun=golden-single v=0 r=1/8 left=7 low=0\ntools=work=2/0 files=- last=work {\"step\":\"a2\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
-          },
           "messages": [
             {
               "role": "assistant",
@@ -180,12 +96,109 @@
               "row_key": "golden-single:msg:1:1",
               "msg_seq": 1
             }
-          ]
+          ],
+          "response": {
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "a1",
+                "name": "work",
+                "input": {
+                  "step": "a1"
+                },
+                "erix": {}
+              },
+              {
+                "type": "tool_use",
+                "id": "a2",
+                "name": "work",
+                "input": {
+                  "step": "a2"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "",
+          "toolUses": 2,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-single",
+            "stateVersion": 0,
+            "asOfRound": 1,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 1,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 2,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a2\"}"
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-single v=0 r=1/8 left=7 low=0\ntools=work=2/0 files=- last=work {\"step\":\"a2\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          }
         },
         {
           "round": 2,
           "roundKey": "golden-single:round:2",
           "dedupKey": "golden-single:engine:round:2",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第二段正文"
+                }
+              ],
+              "round_no": 2,
+              "row_key": "golden-single:msg:2:0",
+              "msg_seq": 0
+            }
+          ],
           "response": {
             "content": [
               {
@@ -223,9 +236,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a2\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -241,6 +251,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a2\"}"
               }
             },
             "bounds": {
@@ -262,21 +275,7 @@
             "evidence": "本地证据",
             "direction": "on_track",
             "directionReason": ""
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "第二段正文"
-                }
-              ],
-              "round_no": 2,
-              "row_key": "golden-single:msg:2:0",
-              "msg_seq": 0
-            }
-          ]
+          }
         },
         {
           "round": 2,
@@ -301,6 +300,42 @@
           "round": 3,
           "roundKey": "golden-single:round:3",
           "dedupKey": "golden-single:engine:round:3",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a3",
+                  "name": "work",
+                  "input": {
+                    "step": "a3"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-single:msg:3:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a3",
+                  "content": "done-a3",
+                  "erix": {
+                    "round": 3,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-single:msg:3:1",
+              "msg_seq": 1
+            }
+          ],
           "response": {
             "content": [
               {
@@ -343,9 +378,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a3\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -361,6 +393,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a3\"}"
               }
             },
             "bounds": {
@@ -374,48 +409,26 @@
               "status": "absent"
             },
             "rendered": "[run state deterministic v1]\nrun=golden-single v=0 r=3/8 left=5 low=0\ntools=work=3/0 files=- last=work {\"step\":\"a3\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "tool_use",
-                  "id": "a3",
-                  "name": "work",
-                  "input": {
-                    "step": "a3"
-                  },
-                  "erix": {}
-                }
-              ],
-              "round_no": 3,
-              "row_key": "golden-single:msg:3:0",
-              "msg_seq": 0
-            },
-            {
-              "role": "user",
-              "content": [
-                {
-                  "type": "tool_result",
-                  "tool_use_id": "a3",
-                  "content": "done-a3",
-                  "erix": {
-                    "round": 3,
-                    "success": true
-                  }
-                }
-              ],
-              "round_no": 3,
-              "row_key": "golden-single:msg:3:1",
-              "msg_seq": 1
-            }
-          ]
+          }
         },
         {
           "round": 4,
           "roundKey": "golden-single:round:4",
           "dedupKey": "golden-single:engine:round:4",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第一版终稿"
+                }
+              ],
+              "round_no": 4,
+              "row_key": "golden-single:msg:4:0",
+              "msg_seq": 0
+            }
+          ],
           "response": {
             "content": [
               {
@@ -453,9 +466,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a3\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -471,6 +481,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a3\"}"
               }
             },
             "bounds": {
@@ -492,21 +505,7 @@
             "evidence": "本地证据",
             "direction": "on_track",
             "directionReason": ""
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "第一版终稿"
-                }
-              ],
-              "round_no": 4,
-              "row_key": "golden-single:msg:4:0",
-              "msg_seq": 0
-            }
-          ]
+          }
         },
         {
           "round": 4,
@@ -531,6 +530,20 @@
           "round": 5,
           "roundKey": "golden-single:round:5",
           "dedupKey": "golden-single:engine:round:5",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第二版终稿"
+                }
+              ],
+              "round_no": 5,
+              "row_key": "golden-single:msg:5:0",
+              "msg_seq": 0
+            }
+          ],
           "response": {
             "content": [
               {
@@ -568,9 +581,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a3\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -586,6 +596,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a3\"}"
               }
             },
             "bounds": {
@@ -607,21 +620,7 @@
             "evidence": "本地证据",
             "direction": "on_track",
             "directionReason": ""
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "第二版终稿"
-                }
-              ],
-              "round_no": 5,
-              "row_key": "golden-single:msg:5:0",
-              "msg_seq": 0
-            }
-          ]
+          }
         }
       ],
       "messagesFlat": [
@@ -938,6 +937,42 @@
           "round": 1,
           "roundKey": "golden-resume:round:1",
           "dedupKey": "golden-resume:engine:round:1",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a1",
+                  "name": "work",
+                  "input": {
+                    "step": "a1"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-resume:msg:1:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a1",
+                  "content": "done-a1",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-resume:msg:1:1",
+              "msg_seq": 1
+            }
+          ],
           "response": {
             "content": [
               {
@@ -980,9 +1015,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a1\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -998,6 +1030,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a1\"}"
               }
             },
             "bounds": {
@@ -1011,48 +1046,26 @@
               "status": "absent"
             },
             "rendered": "[run state deterministic v1]\nrun=golden-resume v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"a1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "tool_use",
-                  "id": "a1",
-                  "name": "work",
-                  "input": {
-                    "step": "a1"
-                  },
-                  "erix": {}
-                }
-              ],
-              "round_no": 1,
-              "row_key": "golden-resume:msg:1:0",
-              "msg_seq": 0
-            },
-            {
-              "role": "user",
-              "content": [
-                {
-                  "type": "tool_result",
-                  "tool_use_id": "a1",
-                  "content": "done-a1",
-                  "erix": {
-                    "round": 1,
-                    "success": true
-                  }
-                }
-              ],
-              "round_no": 1,
-              "row_key": "golden-resume:msg:1:1",
-              "msg_seq": 1
-            }
-          ]
+          }
         },
         {
           "round": 2,
           "roundKey": "golden-resume:round:2",
           "dedupKey": "golden-resume:engine:round:2",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第一段正文"
+                }
+              ],
+              "round_no": 2,
+              "row_key": "golden-resume:msg:2:0",
+              "msg_seq": 0
+            }
+          ],
           "response": {
             "content": [
               {
@@ -1090,9 +1103,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a1\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -1108,6 +1118,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a1\"}"
               }
             },
             "bounds": {
@@ -1129,21 +1142,7 @@
             "evidence": "本地证据",
             "direction": "on_track",
             "directionReason": ""
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "第一段正文"
-                }
-              ],
-              "round_no": 2,
-              "row_key": "golden-resume:msg:2:0",
-              "msg_seq": 0
-            }
-          ]
+          }
         },
         {
           "round": 2,
@@ -1168,6 +1167,42 @@
           "round": 3,
           "roundKey": "golden-resume:round:3",
           "dedupKey": "golden-resume:engine:round:3",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a2",
+                  "name": "work",
+                  "input": {
+                    "step": "a2"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-resume:msg:3:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a2",
+                  "content": "done-a2",
+                  "erix": {
+                    "round": 3,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-resume:msg:3:1",
+              "msg_seq": 1
+            }
+          ],
           "response": {
             "content": [
               {
@@ -1210,9 +1245,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a2\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -1228,6 +1260,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a2\"}"
               }
             },
             "bounds": {
@@ -1241,43 +1276,7 @@
               "status": "absent"
             },
             "rendered": "[run state deterministic v1]\nrun=golden-resume v=0 r=3/8 left=5 low=0\ntools=work=2/0 files=- last=work {\"step\":\"a2\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "tool_use",
-                  "id": "a2",
-                  "name": "work",
-                  "input": {
-                    "step": "a2"
-                  },
-                  "erix": {}
-                }
-              ],
-              "round_no": 3,
-              "row_key": "golden-resume:msg:3:0",
-              "msg_seq": 0
-            },
-            {
-              "role": "user",
-              "content": [
-                {
-                  "type": "tool_result",
-                  "tool_use_id": "a2",
-                  "content": "done-a2",
-                  "erix": {
-                    "round": 3,
-                    "success": true
-                  }
-                }
-              ],
-              "round_no": 3,
-              "row_key": "golden-resume:msg:3:1",
-              "msg_seq": 1
-            }
-          ]
+          }
         },
         {
           "round": 3,
@@ -1299,6 +1298,42 @@
           "round": 4,
           "roundKey": "golden-resume:round:4",
           "dedupKey": "golden-resume:engine:round:4",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a3",
+                  "name": "work",
+                  "input": {
+                    "step": "a3"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 4,
+              "row_key": "golden-resume:msg:4:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a3",
+                  "content": "done-a3",
+                  "erix": {
+                    "round": 4,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 4,
+              "row_key": "golden-resume:msg:4:1",
+              "msg_seq": 1
+            }
+          ],
           "response": {
             "content": [
               {
@@ -1341,9 +1376,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a3\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -1359,6 +1391,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a3\"}"
               }
             },
             "bounds": {
@@ -1374,48 +1409,26 @@
               "semanticStateVersion": null
             },
             "rendered": "[run state deterministic v1]\nrun=golden-resume v=0 r=1/8 left=7 low=0 session=4\ntools=work=3/0 files=- last=work {\"step\":\"a3\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "tool_use",
-                  "id": "a3",
-                  "name": "work",
-                  "input": {
-                    "step": "a3"
-                  },
-                  "erix": {}
-                }
-              ],
-              "round_no": 4,
-              "row_key": "golden-resume:msg:4:0",
-              "msg_seq": 0
-            },
-            {
-              "role": "user",
-              "content": [
-                {
-                  "type": "tool_result",
-                  "tool_use_id": "a3",
-                  "content": "done-a3",
-                  "erix": {
-                    "round": 4,
-                    "success": true
-                  }
-                }
-              ],
-              "round_no": 4,
-              "row_key": "golden-resume:msg:4:1",
-              "msg_seq": 1
-            }
-          ]
+          }
         },
         {
           "round": 5,
           "roundKey": "golden-resume:round:5",
           "dedupKey": "golden-resume:engine:round:5",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "恢复后的终稿"
+                }
+              ],
+              "round_no": 5,
+              "row_key": "golden-resume:msg:5:0",
+              "msg_seq": 0
+            }
+          ],
           "response": {
             "content": [
               {
@@ -1453,9 +1466,6 @@
                 }
               ],
               "filesWritten": [],
-              "lastToolCall": {
-                "summary": "work {\"step\":\"a3\"}"
-              },
               "fold": {
                 "foldedRounds": 0,
                 "navigationRecords": 0
@@ -1471,6 +1481,9 @@
                   "count": 0,
                   "items": []
                 }
+              },
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a3\"}"
               }
             },
             "bounds": {
@@ -1494,21 +1507,7 @@
             "evidence": "本地证据",
             "direction": "on_track",
             "directionReason": ""
-          },
-          "messages": [
-            {
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "text",
-                  "text": "恢复后的终稿"
-                }
-              ],
-              "round_no": 5,
-              "row_key": "golden-resume:msg:5:0",
-              "msg_seq": 0
-            }
-          ]
+          }
         }
       ],
       "messagesFlat": [

@@ -27,9 +27,11 @@
 //
 // ⚠ **第三次扩样（issue #1249，本文件当前的形态）**：夹具从 2 个场景扩到 5 个。出处分两类：
 //   · `single-run` / `crash-resume`：**基线捕获**不变——基线可生成性守卫（fixtureHasMessageRows）
-//     从此**只裁决这两个条目**，且这两个条目的字节自上一版夹具**一字未动**（`git diff` 里它们
-//     只有因 JSON 重排产生的位置位移，无内容差异；`volatileKeys` 元数据数组多了一个 `createdAt`，
-//     如实，见脚本头注释）。
+//     从此**只裁决这两个条目**，且这两个条目的字节自上一版夹具**一字未动**（`git diff` 只有新场景
+//     的追加行；`volatileKeys` 元数据数组也一字未动）。另外补了一道**字节指纹**守卫
+//     （`BASELINE_FIXTURE_SHA256`）：`fixtureHasMessageRows` 只查 `records` 里的 kind:"message"
+//     —— 折叠层落地后 `load()` 把消息行折进载体，拿当前代码 `--write` 重写基线场景时 `records`
+//     里看不到消息行 ⇒ 那道守卫是瞎的（评审 P1）。指纹把基线两场景的字节钉死。
 //   · `fold-summary-hygiene` / `settle-cancel-resume` / `dangling-no-resume`：**机械重放**——
 //     基线代码根本跑不出这些场景（2ca60bc 上 message 行 / cancel / settle / recovery / 折叠通道
 //     都不存在），它们由 `capture()` 在当前引擎上逐键产出：固定脚本 fake provider + 内存 store +
@@ -44,8 +46,10 @@ import assert from "node:assert/strict";
 
 import {
   BASELINE_COMMIT,
+  BASELINE_FIXTURE_SHA256,
   BASELINE_SCENARIO_NAMES,
   NEW_SCENARIO_NAMES,
+  baselineFingerprintOf,
   additiveUsageCensus,
   capture,
   diffLines,
@@ -75,6 +79,16 @@ test(`261021 golden: 基线两场景出自基线 ${BASELINE_COMMIT}（改造前�
     committed.scenarios.map((s) => s.name));
 });
 
+// 评审 P1 补的洞：`fixtureHasMessageRows` 只查 `records` 里有没有 kind:"message" —— 折叠层落地后
+// `load()` 会把消息行折进载体，拿当前代码 `--write` 重写基线两场景时 `records` 里看不到消息行
+// ⇒ 那道守卫是瞎的。字节指纹补上：拿当前代码 `--write` 会改掉基线条目的字节（键序/字段），
+// 指纹立刻对不上。要改基线条目 = 一次有意的机械重放：同时改 `BASELINE_FIXTURE_SHA256` 并在此写明。
+test("261228 golden: 基线两场景条目的字节指纹钉死（拿当前代码 --write 会改字节 ⇒ 指纹红，#1249 评审 P1）", () => {
+  assert.equal(baselineFingerprintOf(committed), BASELINE_FIXTURE_SHA256,
+    "基线两场景的字节变了 ⇒ 要么是一次有意的机械重放（改 BASELINE_FIXTURE_SHA256 并写明），"
+    + "要么是拿改后代码 --write 洗掉了基线出处");
+});
+
 // 新场景的存在性断言（与上一条的守卫**方向相反**，两边各钉一边）：message 行是写侧的正当新事实，
 // 只许出现在机械重放条目里；「无载体轮」场景（dangling-no-resume）的折叠视图里也必须看得到它们。
 test("261228 golden: 每个新场景条目都含 kind:\"message\" 行（message 通道存在性；dangling 的折叠视图照见）", () => {
@@ -98,8 +112,13 @@ test("261021 golden: 全部场景的 store.load() 全量行、模型可见正文
 // 随机身份/哈希漂移由 normalize() 归一化，漂了却没被归一化的东西会在这里现形）。
 test("261228 golden: capture() 字节级可复现（机械重放条目的硬约束，#1249）", async () => {
   const again = await capture();
-  const differences = diffLines(captured, again, "$");
-  assert.deepEqual(differences.slice(0, 20), [], `连跑两次 capture() 出现 ${String(differences.length)} 处漂移`);
+  // 评审 P1：以前这里用 `diffLines`（解析后的对象比较）—— 它**不看键序**，把重排判成一致，
+  // 兑现不了「字节级」这个词。改成真字节比较：JSON.stringify 连键序一起比。
+  assert.equal(JSON.stringify(again), JSON.stringify(captured),
+    "连跑两次 capture() 必须逐字节相等（键序 + 值）");
+  // 机械重放条目（新场景）的已提交字节也必须与本次 capture 逐字节相等（同样带键序）。
+  const newOf = (fixture) => JSON.stringify(fixture.scenarios.filter((s) => NEW_SCENARIO_NAMES.includes(s.name)));
+  assert.equal(newOf(committed), newOf(captured), "新场景条目的已提交字节与 capture() 不逐字节相等");
 });
 
 // issue #404：金样是「折叠层逐字一致」的对照，而恢复告示是基线代码**不可能产出**的新事实
