@@ -7,7 +7,8 @@ import { transcriptStoreContract } from "../contract/transcript-store.js";
 // 内置 memory store 全量实现除快路径探针外的全部可选能力（issue #739：声明出来，
 // 于是「把某个可选实现删了」会在这套件的收尾核对里红，而不是被守卫静默跳过）。
 transcriptStoreContract("memory", () => createMemoryTranscriptStore(), {
-  optionalCapabilities: ["runState", "runStateStatus", "rawRows"],
+  // issue #1255：events 通道同法声明——删掉实现就会在收尾核对里红。
+  optionalCapabilities: ["runState", "runStateStatus", "rawRows", "events"],
 });
 
 // 载体已退役（#838 S2），上述别名格随之退役。
@@ -55,8 +56,47 @@ test("memory: 非安全整数的 round 当场拒收（TypeError，点名入口/�
     "appendRecoveryRow 同样拒非整数轮号",
   );
   assert.deepEqual(await store.listRecoveryRows("run-1"), [], "被拒的恢复行也不留");
+  // 事件通道（#1255）：round 可选但**在场则同判据**，守卫跑在任何落容器之前。
+  await assert.rejects(
+    () => store.appendEvent("run-1", { eventKey: "cancel:t1", kind: "cancel", round: "3" }),
+    (error) => error instanceof TypeError && /^appendEvent: /u.test(error.message),
+    "appendEvent 同样拒非整数轮号（round 在场时）",
+  );
+  assert.deepEqual(await store.loadEvents("run-1"), [], "被拒的事件行也不留");
   // 正向对照：合法轮号照写（守卫只挡不可用的值，不改变任何合法写）。
   await store.appendRound("run-1", { round: 0, dedupKey: "k-zero", messages: [] });
   await store.appendRound("run-1", { round: Number.MAX_SAFE_INTEGER, dedupKey: "k-max", messages: [] });
   assert.equal((await store.load("run-1")).length, 2, "round=0 与最大安全整数都是合法写");
+});
+
+// 评审 P1（issue #1255）：快照 + 校验都必须在**进队列之前** —— 内存介质的 `withRoundLock`
+// 是异步本地队列，排队期间调用方改/删字段（删 `eventKey`、把 `round` 改成非安全整数、换
+// `dedupKey`）不能影响本次写。
+test("#1255 评审 P1：排队期间调用方改/删字段不影响本次写（快照与校验都在进队列之前）", async () => {
+  const store = createMemoryTranscriptStore();
+  // ① appendEvent：调用后立刻删 eventKey ⇒ 修前会写进一行没有 eventKey 的非法行。
+  const event = { eventKey: "ev:1", kind: "ev", round: 2, payload: { a: 1 } };
+  const pendingEvent = store.appendEvent("run-q", event);
+  delete event.eventKey;
+  await pendingEvent;
+  const events = await store.loadEvents("run-q");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].eventKey, "ev:1", "落盘用的是调用时刻的快照（eventKey 还在）");
+  // ② appendEvent：调用后立刻把 round 改成非安全整数 ⇒ 修前会写进一行非法 round。
+  const event2 = { eventKey: "ev:2", kind: "ev", round: 3, payload: { a: 2 } };
+  const pendingEvent2 = store.appendEvent("run-q", event2);
+  event2.round = "3";
+  await pendingEvent2;
+  const events2 = await store.loadEvents("run-q");
+  assert.equal(events2.find((row) => row.eventKey === "ev:2")?.round, 3, "round 也是快照里的那个整数");
+  // ③ appendRound：调用后立刻换 dedupKey ⇒ 落盘的仍是调用时刻的 key，且同 key 重投仍幂等。
+  const record = { round: 1, dedupKey: "k:orig", messages: [] };
+  const pendingRound = store.appendRound("run-q", record);
+  record.dedupKey = "k:mutated";
+  await pendingRound;
+  const rows = await store.load("run-q");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].dedupKey, "k:orig", "落盘 key 与本次调用算出的 key 同源（快照）");
+  await store.appendRound("run-q", { round: 1, dedupKey: "k:orig", messages: [] });
+  assert.equal((await store.load("run-q")).length, 1, "同 key 重投仍幂等（不新增行）");
 });

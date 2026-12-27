@@ -1980,6 +1980,7 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 | 可选原始行锚点探针（issue #714） | `loadRawRows` | 中段补桩只在 `load()` 的**折叠后**行上找锚点，于是已完成轮的首片行寻址不到：那些桩只修本次上下文，引擎如实报 `resume_journal_skipped`，而不是写一行会落进错消息的分片。该轮载体**已带正文**时（issue #729）同样退回这一降级。**不发** `persistence_capability_degraded`——缺席由既有 `resume_journal_skipped` 通道按次恢复如实上报。issue #765 起，它还是 `appendUserTurn` 在 #157 快路径上**唯一**能读的账本来源（它那一笔悬空 `tool_use` 结清），所以只实现两根 #157 探针、没实现这根探针的宿主会继续在开着的账本上预写用户轮，每次调用以 `unsettledToolUses.reason = "ledger_probe_absent"` 如实报 |
 | 可选恢复行通道（issue #769） | `appendRecoveryRow`、`listRecoveryRows`、`clearRecoveryRows` | 缺少 `appendRecoveryRow` 时不写恢复行，缺少 `listRecoveryRows` 时不读取恢复行，缺少 `clearRecoveryRows` 时不清理恢复行；没有快照兜底。缺席不算错，但**事件面不是一条规则管三个**：缺 `appendRecoveryRow`（写侧）或缺 `clearRecoveryRows`（清盘侧）时，引擎按方法名各发一条 `persistence_capability_degraded`（整轮去重）；而缺 `listRecoveryRows`（**读侧**）是**静默**的 —— 读侧 helper 直接不返回行、也不报任何东西（`src/loop/resume-manager.js` 里的 `readRecoveryRowsOrRefuse`），所以宿主那里根本没有事件可听，要想知道就只能自己去查 store 有没有实现这个方法。那句静默是**裁决而不是忽略**：没实现读方法的 store 每次续跑都会命中这一格，每续跑一次发一条就把一个静态事实当成噪音重报。**方法在、调用失败**不是缺席：`listRecoveryRows` 失败会让本次 run 以 `recovery_rows_unreadable` 收口 |
 | 可选恢复行清除（issue #769 R3） | `clearRecoveryRows` | `resume !== true` 的新起**只在两个前提同时成立时**才清恢复行：持久化开着（`persistence` 不是 `"none"`）**且** store 实现了这个方法。缺任何一个的后果与宿主义务，在下面「恢复行」一节的 **runId 生命周期**段里只写一遍 —— 本行指过去，不在这里复述 |
+| 可选事件通道（issue #1255，store v2 阶段 2-a） | `appendEvent`、`loadEvents` | 事件行就是不落盘。**2-a 里引擎不往这条通道读也不写**——写点随 2-b（双写）才来——所以它的缺席现在不发 `persistence_capability_degraded`，也不改变任何引擎行为；形状与幂等纪律见下文事件通道一节 |
 
 `loadRunStateStatus` 解析为终态**字符串**——`(runId: string) => Promise<string | undefined>`，
 该 run 未记录终态时返回 `undefined`——不是状态记录对象（与 `src/store/memory.js` /
@@ -6233,7 +6234,7 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 
 | 套件 | 第二个参数 | factory 必须交回什么 |
 |---|---|---|
-| `transcriptStoreContract(label, createStore, options?)` | factory（+ 一个可选声明） | 一个干净的 `TranscriptStore`（必需层 `appendRound`/`load`；run snapshot、run-state、`loadRunStateStatus`、`loadRawRows` 与 issue #157 探针这些方法按**能力组**可选，issue #739 把这件事变成套件自己会咬：整组缺席 ⇒ 跳过且**逐格记账为跳过**，整组在场 ⇒ 每个守卫格都必须真的跑到断言（并计调用次数），只实现半组 = 契约违规——于是只实现 `appendRound`/`load` 的 store 能整套通过，而把某个内置可选实现删掉会红。`options.optionalCapabilities` = 本实现声明提供的能力组名（内置 memory/file 声明 run-snapshot、run-state、`loadRunStateStatus`、`loadRawRows`）；声明了却一格没跑 ⇒ 红。这个保证的两条边界也写在这（守卫自己证不了这两件）：它证明的是「那一格**跑到了**」与「该能力的方法**被调过**」，不证明那格的断言还有语义（一个恒真的 `assert.ok(true)` 配上错实现照样过）；而且套件**不会往你工厂返回的那个对象上写字段**——计数与「写失败」桩都落在套件自己造的壳上，所以 `Object.freeze(createYourStore())` 没问题） |
+| `transcriptStoreContract(label, createStore, options?)` | factory（+ 一个可选声明） | 一个干净的 `TranscriptStore`（必需层 `appendRound`/`load`；run snapshot、run-state、`loadRunStateStatus`、`loadRawRows`、issue #157 探针与 issue #1255 事件通道这些方法按**能力组**可选，issue #739 把这件事变成套件自己会咬：整组缺席 ⇒ 跳过且**逐格记账为跳过**，整组在场 ⇒ 每个守卫格都必须真的跑到断言（并计调用次数），只实现半组 = 契约违规——于是只实现 `appendRound`/`load` 的 store 能整套通过，而把某个内置可选实现删掉会红。`options.optionalCapabilities` = 本实现声明提供的能力组名（内置 memory/file 声明 run-snapshot、run-state、`loadRunStateStatus`、`loadRawRows`，#1255 起加 `events`）；声明了却一格没跑 ⇒ 红。这个保证的两条边界也写在这（守卫自己证不了这两件）：它证明的是「那一格**跑到了**」与「该能力的方法**被调过**」，不证明那格的断言还有语义（一个恒真的 `assert.ok(true)` 配上错实现照样过）；而且套件**不会往你工厂返回的那个对象上写字段**——计数与「写失败」桩都落在套件自己造的壳上，所以 `Object.freeze(createYourStore())` 没问题） |
 | `notesStoreContract(label, createStore)` | factory | 一个干净的 `NotesStore`（write/read/list/complete/revoke/purge） |
 | `notesStoreCasContract(label, createStore)` | factory | 同一个 `NotesStore`，由比较-交换型宿主**额外**注册（issue #183）：并发那条断言容忍一方被拒，不再要求两写都落盘 |
 | `modelConfigProviderContract(label, setup, unknownSlot)` | async setup + **必填的形态声明** | `{ provider, slot, expect: { defaultModel, slotModel, materializedKey } }`；provider 需要一个 `default` 槽加上 `slot`，且 `slot` 的 key 要能经间接引用被物化。`unknownSlot` 声明 provider 是哪种形态（issue #518）：槽位图形态写 `{ mode: "throws", name, available }`（显式未知槽名必须抛，错误点名该名字并列出 `available`），单配置形态写 `{ mode: "single-config", name }`（只带一份配置、槽位名不选任何东西） |
@@ -6251,7 +6252,7 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 
 | 套件 | 断言什么 | 你必须满足的部分 | 它顺带钉住的上游内部细节 |
 |---|---|---|---|
-| `transcript-store.js`（26 条） | 记录往返保真（块结构、元数据、未知字段、`meta.source`）、同轮追加顺序、未知键 → `[]`、多 run 隔离、不带 `state` 的 run-state 快照、写失败向上抛、`round: 0` 种子、折叠载荷往返、成对的探针层，以及同 key 的幂等/冲突层（issue #326：同 payload 重放（含顶层 `ts`/`round` 漂了、字段换了顺序）是 no-op，异 payload 以 `dedup_payload_conflict` 报冲突，数组顺序与宿主自有字段算 payload，`roundKey` 与 `<runId>:round:<n>` 回落键同受约束），以及 \u2014\u2014 issue #739 起 \u2014\u2014 **可选能力守卫账本**：每个可选能力组（run-state、`loadRunStateStatus`、`loadRawRows`、#157 探针）都逐格设守卫，并由每个 label 一条收尾用例核对：缺席 = \u201c跳过**且逐格记为 skipped**\u201d，在场 = \u201c每个守卫格都跑到断言且方法真的被调过\u201d \u2014\u2014 只实现必需面的 store 能整套通过，而悄悄删掉某个原本有的可选实现会红，不再躲在守卫里） | 全部这些：它就是 `TranscriptStore` 契约本身，而随包的保真/保序断言恰恰是「从字段白名单重建」型适配器会挂掉的那几条 | `:input:`/`:engine:round:` 键形状、`(record.dedupKey ?? record.roundKey)` 谓词及其 `??`-而非-`OR` 分叉（issue #171）、探针结果 `null`/`undefined` 的容忍、`dedup_payload_conflict` 错误码 |
+| `transcript-store.js`（31 条） | 记录往返保真（块结构、元数据、未知字段、`meta.source`）、同轮追加顺序、未知键 → `[]`、多 run 隔离、不带 `state` 的 run-state 快照、写失败向上抛、`round: 0` 种子、折叠载荷往返、成对的探针层、同 key 的幂等/冲突层（issue #326：同 payload 重放（含顶层 `ts`/`round` 漂了、字段换了顺序）是 no-op，异 payload 以 `dedup_payload_conflict` 报冲突，数组顺序与宿主自有字段算 payload，`roundKey` 与 `<runId>:round:<n>` 回落键同受约束），以及 issue #1255 的**事件通道层**（追加/读出保真与对 `load`/`loadRawRows`/恢复行的通道隔离、`ts`/`invocationId` 漂移下的重放幂等、以 `eventKey` 为键的同键异 payload 冲突、写侧守卫：缺失/非串 `eventKey` 与在场但非整数的 `round` 以 `TypeError` 拒收且不留行），以及 \u2014\u2014 issue #739 起 \u2014\u2014 **可选能力守卫账本**：每个可选能力组（run-state、`loadRunStateStatus`、`loadRawRows`、#157 探针、#1255 事件通道）都逐格设守卫，并由每个 label 一条收尾用例核对：缺席 = \u201c跳过**且逐格记为 skipped**\u201d，在场 = \u201c每个守卫格都跑到断言且方法真的被调过\u201d \u2014\u2014 只实现必需面的 store 能整套通过，而悄悄删掉某个原本有的可选实现会红，不再躲在守卫里） | 全部这些：它就是 `TranscriptStore` 契约本身，而随包的保真/保序断言恰恰是「从字段白名单重建」型适配器会挂掉的那几条 | `:input:`/`:engine:round:` 键形状、`(record.dedupKey ?? record.roundKey)` 谓词及其 `??`-而非-`OR` 分叉（issue #171）、探针结果 `null`/`undefined` 的容忍、`dedup_payload_conflict` 错误码 |
 | `notes-store.js`（9 条） | 端口校验（`assertNotesStore`）、落盘前拒绝畸形记录、完整记录往返、作用域隔离与显式未命中、不安全作用域经规范存储与生命周期往返、`limit` 阈值（存量超过 200：给了 limit 就钳到恰好 200，非法 limit 抛错）、带 `expectedState`/`expectedUpdatedAt` guard 的 revoke 可观察消失，以及 issue #265 新增：空 `filters.state` 数组与非法 `filters.source` 必须拒、revoke 墓碑上 `revoked_at`/`revoke_reason` 可见、`purge` 的 `scanned` 是 scope 数且 `before` 只能缩小窗口 | 端口面与记录/guard 语义。issue #183 之后上游硬义务与宿主策略的分界已写死：端口只承诺「可观察消失」（墓碑**或**物理删除皆可）且不管记录过期，而一写者 last-write-wins 是文件适配器自己的事，已不在这里断言。#265 新增只断言 typedef 早已承诺的行为，但它们是发布面上的新断言：宿主适配器曾静默忽略其中任何一条，升级后就会冒新红 | 文件存储形状的错误文案（`/valid NoteRecord/`、`/parseable date/`、`/positive safe integer/`、`/filters\.state/`、`/filters\.source/`）、保留期/purge 时机 |
 | `notes-store.js` → `notesStoreCasContract`（1 条，可选；issue #183） | 并发同键写：至多一方失败，失败必须是抛错而不是静默丢弃，胜者必须是那条以完整形状可读的记录 | 只给比较-交换宿主跑，且是在 `notesStoreContract` 之外的**额外**一层 —— 这个子套件刻意比被移除的 last-write-wins 断言更弱，跑绿它对串行化写者一无所证 | 它顺便踩到的两个载荷内容（`left`/`right`），而不是任何冲突错误文案 |
 | `assembly-port.js`（5 条） | 端口能启动一个真实 loop 并跑完，`emit(type, payload)` 收到带 payload 的事件类型，显式的细粒度 `provider` 选项在**直连路线**上覆盖端口自带的 provider，`assemblyPortOptions(port, { provider })` 在**覆盖通道**上被启动期拒绝（issue #498），缺少 `chat`/`chatStream` 的 provider 在启动时被 `createAssemblyPort` 与 `runToolLoop` 双双拒绝 | 你的端口所必需的适配器与它的 `emit` 接收端 | 优先级规则（直连路线上显式选项胜过端口）、覆盖通道的冲突文案、启动校验的错误文案 |
@@ -6376,6 +6377,38 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 一段字节」）。而「每轮」那格算的是**不同事件**：一轮里 `K` 个不同的 `tool_use_id` 就是 `K` 行。
 issue #1250 把每次提交追加的半截正文行整条删掉了，剩下唯一无上限的增长只有一轮内
 `tool-executed` 的事件数（那条已在飞侧退役的字节增长归 issue #791 记账）。
+
+
+## 事件通道——每个 run 多一份 `.events.jsonl` 侧车（issue #1255；store v2 阶段 2-a）
+
+**只是 store 侧能力——引擎现在还不往里写。**这是设计稿 `docs/design/2026-12-27-store-v2-shape.md`
+§2.3 那张 `events` 表的落点：两个内置 store 长出了可选方法对 `appendEvent(runId, event)` /
+`loadEvents(runId)`，文件 store 把行存在新的只追侧车 `<dir>/<runId>.events.jsonl`。引擎的第一批
+写点随阶段 2-b（双写）才来；在那之前，宿主自己不写就一条也看不到，且没有引擎代码读这条通道，
+所以两个方法缺席**从不**发 `persistence_capability_degraded`。
+
+- **事件形状（§2.3 原样）**：`{ eventKey, kind, round?, payload?, invocationId?, ts }`。store
+  **不校** `kind` 闭集——那个集合是引擎侧的事，P8 定稿前不进契约——未知 `kind` 的行照常落盘、
+  原样读回。`round` 是可选列：缺席合法；在场必须是安全整数（非整数 ⇒ `TypeError` 点名入口，
+  与 `appendRound` 同一条 #811 纪律）。
+- **`eventKey` 就是幂等键**（形状 `<kind>:<自然键>`，确定性派生——不含时间戳与随机量）。它必须是
+  非空字符串；缺失 / 空串 / 非字符串 ⇒ `TypeError` 点名入口，被拒的写什么都不留——不落行、
+  不建文件、连锁都不拿。
+- **幂等与冲突与 `appendRound` 同一条纪律（issue #326）**：同 `eventKey` 同 payload ⇒ 返 `false`
+  （不落第二行）；同 `eventKey` 异 payload ⇒ `TranscriptDedupConflictError`（`code:
+  "dedup_payload_conflict"`，`key` = 那个 eventKey，两份指纹与差异字段都在）；新 `eventKey` ⇒
+  追加并返 `true`。从不覆盖，也从不静默丢冲突行。顶层 `ts` 与 `invocationId` 是信封不是 payload
+  ——让崩溃续跑的 `appendRound` 重放幂等的那条规则，同样让 uuid 与墙钟漂了的事件重放幂等。
+- **一表一文件，读口互不打扰**：`load()`、`loadRawRows()`、`listRecoveryRows()` 永远看不到事件行；
+  `loadEvents(runId)` 只返事件文件的行，**按追加顺序**（没人写过 ⇒ `[]`）。路径由
+  `src/store/file.js` 导出的 `eventsPath(dir, runId)` 派生（与 `foldsPath` 同列，别硬编码后缀）。
+  `.events` 已进保留侧车后缀（issue #1232 那个别名坑：以 `.events` 结尾的 runId 会让自己的主账本
+  恰好是 `job` 的侧车），所以**以 `.events` 结尾的 runId 从本版起改走哈希名**——与
+  `.recovery`/`.partial`/`.folds` 同一条已告知的路径迁移口径，CHANGELOG 写清。
+- **契约**：`test/contract/transcript-store.js` 新增可选能力组 `events`（四格：追加/读出保真与
+  通道隔离、重放幂等（`ts`/`invocationId` 漂移）、异 payload 冲突（键为 `eventKey`）、写侧守卫），
+  按 issue #739 与其余组同款守卫与记账：内置 memory/file 声明它；只实现必需面的宿主 store 整组
+  跳过并计入 skipped 照样全绿；半组或删掉内置实现 ⇒ 红。
 
 
 ## 场景存储与场景面——把场景分配给一个 agent（issue #1095）

@@ -77,6 +77,14 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 （`tool_use_id` 不保证 run 内唯一，`orchestrator.js:3143`）；`board:<seq>` 的 `seq` 没有来源，
 要改成可从事实推导（触发它的 `round + tool_use_id`）。
 
+> **2-a 已落地（issue #1255，store 侧能力面）。** 两个内置 store 经语义核心新增**可选能力**
+> `appendEvent(runId, event)` / `loadEvents(runId)`：幂等键 = 行自带的 `eventKey`（`recordKey` 回落链
+> 首位），幂等/冲突与 `appendRound` 同口径（同键同 payload ⇒ `false`，异 payload ⇒
+> `TranscriptDedupConflictError`；`ts`/`invocationId` 属顶层信封，不进 payload 指纹）；文件侧另开
+> 只追侧车 `<runId>.events.jsonl`（`eventsPath` 导出，`.events` 进保留侧车后缀，#1232 同一个坑）；
+> 契约套件加了 `events` 能力组（四格，可选能力守卫）。store 侧**不校 kind 闭集**（§2.3 的 v1 集
+> 是引擎侧的事，P8 定稿后再说）；**引擎写点（双写）是 2-b**，本版引擎不往 events 写任何东西。
+
 ### 2.4 `folds` —— PK `(key, seq)`，UNIQUE `(key, fold_id)`
 
 12 列不变：`runId`（= key）· `seq` · `foldId` · `cutRound` · `cutMsgSeq` · `fromRound` ·
@@ -202,7 +210,7 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 |---|---|---|---|
 | **0** | 7 个现网缺陷（#1231–#1237） | 无，不改形状不动契约 | 低 |
 | **1** | 删 `partial`；抽语义核心 + medium 接口（D10）；扩 golden 夹具 | 无 | 低 |
-| **2** | 建 `events` 并双写 → 快照退役 → 迁不可重算事实 | P8 | 中（**不动 messages/rounds**） |
+| **2** | 建 `events` 并双写 → 快照退役 → 迁不可重算事实 | P8 | 中（**不动 messages/rounds**）。**2-a 已落地（#1255）：store 侧 events 通道（能力面，引擎不写）；双写的引擎写点是 2-b** |
 | **3** | `messages` / `rounds` 单一形态 + 方案 C + `append_seq` + 删 `partOf` | P3/P4/P6/P7 + station | **高** |
 
 阶段 2 结束就拿到大头；阶段 3 等阶段 2 稳了再开。

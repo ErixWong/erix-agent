@@ -101,7 +101,8 @@ function countingView(host, calls) {
 /**
  * 可选 capability 的**唯一名单**（issue #739）。run-state 组直接引装配校验，另三组是同样「实现时才测」的
  * 读口：`loadRunStateStatus`（宿主面向的终态读口，装配校验刻意不列它）、`loadRawRows`（#714）、
- * `loadByDedupKey`+`loadMaxRound`（#157，成对）。
+ * `loadByDedupKey`+`loadMaxRound`（#157，成对）。issue #1255（store v2 2-a）加第四组：`events` 通道
+ * （`appendEvent`+`loadEvents`，成对）——内置 store 经语义核心整组提供；宿主只给必需面时逐格记 skipped。
  *
  * ⚠ 组的语义是**整组**：组内方法要么全实现要么全不提供，半组 = 契约违规（守卫当场红）。
  * `runStateStatus` 单列一组就是为了让「实现了 run-state 却没有终态读口」落进
@@ -114,6 +115,7 @@ const OPTIONAL_CAPABILITIES = Object.freeze({
   runStateStatus: Object.freeze(["loadRunStateStatus"]),
   rawRows: Object.freeze(["loadRawRows"]),
   fastPathProbes: Object.freeze(["loadByDedupKey", "loadMaxRound"]),
+  events: Object.freeze(["appendEvent", "loadEvents"]),
 });
 
 /**
@@ -135,6 +137,14 @@ const CAPABILITY_CELLS = Object.freeze({
   runStateStatus: Object.freeze(["run-state-isolation", "run-state-fidelity"]),
   rawRows: Object.freeze(["raw-rows-same-source-as-load"]),
   fastPathProbes: Object.freeze(["probe-consistency-with-load", "probe-nullish-predicate"]),
+  // issue #1255（store v2 2-a）：events 通道的四格——追加/读出保序保真、同 key 重放幂等、
+  // 同 key 异 payload 冲突、写侧守卫（缺 eventKey / 非法 round ⇒ TypeError，被拒不落行）。
+  events: Object.freeze([
+    "events-append-load-order",
+    "events-idempotent-replay",
+    "events-dedup-conflict",
+    "events-write-guards",
+  ]),
 });
 
 const ROUND_1 = {
@@ -890,7 +900,159 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     );
   });
 
-  // ---- issue #739：守卫成对的收尾核对 -------------------------------------------------
+  // ---- issue #1255（store v2 阶段 2-a）：events 通道（可选能力，照其余组同一守卫写法）------
+  // 事件形状按设计稿 §2.3：`eventKey`（幂等键 `<kind>:<自然键>`）/ `kind` / `round?` / `payload?`
+  // / `invocationId?` / `ts`。幂等/冲突与 `appendRound` 同口径（同一个 `appendGuarded` 编排，只是
+  // 键换成行自带的 `eventKey`）；`ts`/`invocationId` 是墙钟/实例信封（`PAYLOAD_VOLATILE_FIELDS`，
+  // 崩溃续跑重放必漂）⇒ 重放判幂等不判冲突。四个格子：保真保序 / 重放幂等 / 异 payload 冲突 /
+  // 写侧守卫（被拒不落行，宿主拿到 `TypeError` 映 4xx）。
+  const eventRecord = (overrides = {}) => ({
+    eventKey: "cancel:t1",
+    kind: "cancel",
+    round: 2,
+    payload: { extId: "t1", reason: "user-withdrew" },
+    invocationId: "inv-0001",
+    ts: "2026-12-28T00:02:00.000Z",
+    ...overrides,
+  });
+
+  test(`${label}: 可选 events 通道：追加/读出逐字段保真、落盘顺序保留、不污染其余通道（#1255）`, async () => {
+    const store = await traced();
+    if (!capabilityPresent(store, "events", "events-append-load-order")) return; // 可选能力：最小实现不提供
+
+    assert.deepEqual(await store.loadEvents("events-run"), [], "没写过 ⇒ []（不是 undefined/抛错）");
+    const first = eventRecord();
+    const second = eventRecord({
+      eventKey: "quota-consumed:context_window_exceeded:3",
+      kind: "quota-consumed",
+      round: 3,
+      payload: { window: "context_window_exceeded" },
+    });
+    const third = eventRecord({ eventKey: "termination:end_turn", kind: "termination", round: undefined });
+    assert.equal(await store.appendEvent("events-run", first), true, "新 key ⇒ 落行返 true");
+    assert.equal(await store.appendEvent("events-run", second), true);
+    assert.equal(await store.appendEvent("events-run", third), true);
+
+    const rows = await store.loadEvents("events-run");
+    assert.deepEqual(rows.map((row) => row.eventKey),
+      ["cancel:t1", "quota-consumed:context_window_exceeded:3", "termination:end_turn"],
+      "读出顺序 = 落盘顺序（同 `listRecoveryRows` 口径，不排序不折叠）");
+    assert.deepEqual(rows[0], first, "事件行逐字段保真（含 payload 嵌套与 invocationId/ts 信封）");
+    assert.deepEqual(rows[1], second);
+    // §2.3：`round` 是可选列——缺席的行读回来也不得被人造出 `round: 0`/`null`。
+    assert.equal(Object.hasOwn(rows[2], "round"), false, "无 round 的事件行不得被填上假轮号");
+
+    // 通道隔离：事件不进轮记录/原始行/恢复行（另开侧车的存在理由 = 轮记录读口零改动）。
+    assert.deepEqual(await store.load("events-run"), [], "load() 永远看不到事件行");
+    if (typeof store.loadRawRows === "function") {
+      assert.deepEqual(await store.loadRawRows("events-run"), [], "loadRawRows() 也看不到事件行");
+    }
+    if (typeof store.listRecoveryRows === "function") {
+      assert.deepEqual(await store.listRecoveryRows("events-run"), [], "事件也不进恢复行");
+    }
+    // 多 runId 隔离：另一个 run 的同键事件各自一份。
+    assert.equal(await store.appendEvent("events-run-2", eventRecord()), true);
+    assert.equal((await store.loadEvents("events-run")).length, 3, "别的 run 追加不浌到这个容器");
+    capabilityAsserted("events", "events-append-load-order");
+  });
+
+  test(`${label}: events 同 eventKey 重放同 payload 是幂等 no-op（ts/invocationId 漂移不算差异，#1255）`, async () => {
+    const store = await traced();
+    if (!capabilityPresent(store, "events", "events-idempotent-replay")) return; // 可选能力
+
+    const first = eventRecord();
+    assert.equal(await store.appendEvent("events-idem", first), true);
+    // 逐字段同值但插入顺序不同（重建同一事件）：幂等。
+    assert.equal(await store.appendEvent("events-idem", {
+      kind: first.kind, payload: first.payload, eventKey: first.eventKey,
+      round: first.round, invocationId: first.invocationId, ts: first.ts,
+    }), false, "同 eventKey 同 payload ⇒ false，不落第二行");
+    // 崩溃续跑形状：`ts` 与 `invocationId`（新一次 runToolLoop 的 uuid）必漂——与 appendRound 的
+    // 「崩溃重跑 ts/round 漂了仍判幂」同一口径；误判成冲突会把可安全重复的重放变成抛错。
+    assert.equal(await store.appendEvent("events-idem", eventRecord({
+      ts: "2026-12-29T00:00:00.000Z",
+      invocationId: "inv-0002",
+    })), false, "ts/invocationId 漂移仍判幂等，不得误判成冲突");
+
+    const rows = await store.loadEvents("events-idem");
+    assert.equal(rows.length, 1, "幂等重放不得落第二行");
+    assert.deepEqual(rows[0], first, "先落的那条是事实，后到的只被当作重放");
+    // 同一事实的同类不同事件（自然键不同 ⇒ eventKey 不同）照常各落一行。
+    assert.equal(await store.appendEvent("events-idem", eventRecord({
+      eventKey: "cancel:t2", payload: { extId: "t2", reason: "user-withdrew" },
+    })), true);
+    assert.equal((await store.loadEvents("events-idem")).length, 2);
+    capabilityAsserted("events", "events-idempotent-replay");
+  });
+
+  test(`${label}: events 同 eventKey 异 payload 明确报冲突，既不覆盖也不静默丢弃（#1255）`, async () => {
+    const store = await traced();
+    if (!capabilityPresent(store, "events", "events-dedup-conflict")) return; // 可选能力
+
+    const first = eventRecord();
+    await store.appendEvent("events-conflict", first);
+    await assert.rejects(
+      store.appendEvent("events-conflict", eventRecord({ payload: { extId: "t1", reason: "别的理由" } })),
+      (error) => isDedupConflict(error) && error.key === "cancel:t1"
+        && error.differingFields.includes("payload"),
+      "冲突错必须可判定：code + key（= eventKey）+ 两份指纹 + 差异字段；消息里的 key 就是幂等键",
+    );
+    // 不覆盖也不丢：盘上仍是原行，且原行内容一字未改。
+    assert.deepEqual(await store.loadEvents("events-conflict"), [first]);
+    // 冲突不污染 store：同 payload 重放照旧幂等，新 key 照旧能写。
+    assert.equal(await store.appendEvent("events-conflict", eventRecord()), false);
+    assert.equal(await store.appendEvent("events-conflict", eventRecord({
+      eventKey: "whiteboard-update:3", kind: "whiteboard-update", payload: { text: "board" },
+    })), true);
+    assert.equal((await store.loadEvents("events-conflict")).length, 2);
+    capabilityAsserted("events", "events-dedup-conflict");
+  });
+
+  test(`${label}: events 写侧守卫：缺/非串/空串 eventKey 与非整数 round 当场拒收（TypeError，不落一行，#1255）`, async () => {
+    const store = await traced();
+    if (!capabilityPresent(store, "events", "events-write-guards")) return; // 可选能力
+
+    // 类型是契约的一部分：宿主只把 TypeError 映射成 4xx（#811 同一纪律）。消息必须点名入口。
+    const missingKey = [
+      ["压根没有 eventKey", { kind: "cancel", round: 1 }],
+      ["eventKey 为空串", { eventKey: "", kind: "cancel" }],
+      ["eventKey 是数字", { eventKey: 7, kind: "cancel" }],
+      ["eventKey 是 null", { eventKey: null, kind: "cancel" }],
+    ];
+    for (const [situation, event] of missingKey) {
+      await assert.rejects(
+        () => store.appendEvent("events-guard", event),
+        (error) => {
+          assert.ok(error instanceof TypeError, `${situation}：必须 TypeError，实得 ${String(error)}`);
+          assert.match(error.message, /^appendEvent: /u, `${situation}：必须点名入口，实得 ${error?.message}`);
+          return true;
+        },
+        `${situation} 必须当场拒掉`,
+      );
+    }
+    // round 可选但非法：在场则与轮记录同判据（非安全整数 ⇒ TypeError，消息同式）。
+    await assert.rejects(
+      () => store.appendEvent("events-guard", { eventKey: "cancel:t9", kind: "cancel", round: "3" }),
+      (error) => error instanceof TypeError
+        && /^appendEvent: /u.test(error.message)
+        && /not a safe integer/u.test(error.message)
+        && error.message.includes('"3" (string)'),
+      "round 带在场就必须是安全整数（与 appendRound 同式，点名值与类型）",
+    );
+    // 被拒的写一行都不留。
+    assert.deepEqual(await store.loadEvents("events-guard"), [], "被拒的写一行都不落");
+    // 正向对照：无 round 合法；round=0 合法（守卫只挡不可用值）。
+    assert.equal(await store.appendEvent("events-guard", {
+      eventKey: "termination:end_turn", kind: "termination",
+    }), true);
+    assert.equal(await store.appendEvent("events-guard", {
+      eventKey: "governance:seed:0", kind: "governance", round: 0,
+    }), true);
+    assert.equal((await store.loadEvents("events-guard")).length, 2, "合法写不受影响");
+    capabilityAsserted("events", "events-write-guards");
+  });
+
+  // ---- issue #739：守卫成对的收尾核对 -------------------------------------------------。
   // 单向守卫（修前 :423 那个 loadRawRows 守卫的原型）会把「内置 store 把实现删了」变成全绿隐身：
   // 缺席就 return，套件不知道这份实现**本该**提供该能力。本条把三个方向同时钉住：
   //   缺席 ⇒ 每一格都必须记 `skipped`（且只许缺席的才能是 skipped）；

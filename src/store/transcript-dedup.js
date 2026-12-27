@@ -31,12 +31,28 @@ import { createHash } from "node:crypto";
 export const DEDUP_CONFLICT_CODE = "dedup_payload_conflict";
 
 /**
- * 顶层「身份 / 派生 / 墙钟」字段：它们说明这条记录是谁、什么时候写的，**不**属于 payload。
+ * 顶层「身份 / 派生 / 墙钟 / 实例」字段：它们说明这条记录是谁、哪一次写的，**不**属于 payload。
  * 只排除顶层同名键，嵌套层级照常参与摘要。
+ *
+ * 只服务**轮记录 / 恢复行**通道（既有语义逐字不动）。
  */
 export const PAYLOAD_VOLATILE_FIELDS = Object.freeze(["dedupKey", "roundKey", "round", "ts"]);
 
 const VOLATILE = new Set(PAYLOAD_VOLATILE_FIELDS);
+
+/**
+ * **events 通道**（issue #1255，store v2 2-a）自己的顶层豁免表：基础四键 + 两个事件信封键。
+ * 为什么**不**直接并进 `PAYLOAD_VOLATILE_FIELDS`（评审 P2）：那两个键名在轮记录 / 恢复行上是
+ * **宿主自有字段**（契约：未知宿主字段属于 payload）——全局豁免会改掉带这两个字段的既有轮记录
+ * 的指纹与去重键（同 key 异值可能从「冲突」变成「幂等跳过」）。所以事件通道的语义**按通道限定**：
+ * 只有 `channel === "event"` 的那几处调用才传 `{ eventChannel: true }`。
+ *   · `eventKey` 是事件行的幂等键本身（§2.3），身份不进 payload 摘要；
+ *   · `invocationId` 是本次 `runToolLoop` 的 uuid（审计用、不参与过滤）——崩溃续跑重放同一条事件
+ *     必然换 uuid，与 `ts` 同族（墙钟 / 实例派生）。
+ */
+export const EVENT_PAYLOAD_VOLATILE_FIELDS = Object.freeze([...PAYLOAD_VOLATILE_FIELDS, "eventKey", "invocationId"]);
+
+const EVENT_VOLATILE = new Set(EVENT_PAYLOAD_VOLATILE_FIELDS);
 
 /**
  * 同 key 携带不同 payload 时抛出的错误（两个内置 store 抛的是同一份实现产出的同一形状）。
@@ -67,11 +83,19 @@ export class TranscriptDedupConflictError extends Error {
 
 /**
  * 去重键（与两个内置 store 历史上的两份实现逐字同式；抽到这里就是为了不再各抄一遍）。
+ *
+ * issue #1255（store v2 2-a）：`eventKey` 优先——它是 events 通道（§2.3）的幂等键，形如
+ * `<kind>:<自然键>`，由写方从事实内容确定性派生。轮记录/消息行/恢复行都不带 `eventKey`，
+ * 回落链对既有通道逐字不变；但**读写两侧必须用同一份派生**（`payloadOf` 已把 `eventKey`
+ * 当身份剥掉，键派生若不看它，扫描既存行时会落进 `<runId>:round:undefined` 兜底，幂等失效）。
  * @param {string} runId
  * @param {any} record
  * @returns {string}
  */
-export function recordKey(runId, record) {
+export function recordKey(runId, record, { eventChannel = false } = {}) {
+  // `eventKey` 只在 **events 通道**里优先（评审 P2：全局优先会让带 `eventKey` 宿主字段的轮记录 /
+  // 恢复行换键）。其余通道的回落链逐字不变。
+  if (eventChannel) return record?.eventKey ?? "";
   return record?.dedupKey
     ?? record?.roundKey
     ?? `${String(runId)}:round:${String(record?.round)}`;
@@ -123,11 +147,44 @@ function describeRoundValue(value) {
 export function assertSafeRound(entry, { runId, record, detail = "" }) {
   const round = record?.round;
   if (Number.isSafeInteger(round)) return;
-  const key = record?.dedupKey ?? record?.roundKey ?? "<no dedupKey/roundKey>";
+  // 行名回落链与 recordKey 同序（#1255：events 行没有 dedupKey/roundKey，点名要用 eventKey）。
+  const key = record?.dedupKey ?? record?.roundKey ?? record?.eventKey ?? "<no dedupKey/roundKey/eventKey>";
   throw new TypeError(
     `${entry}: the row \`${String(key)}\` (runId=${String(runId)}) carries a \`round\` that is`
       + ` not a safe integer — received ${describeRoundValue(round)}.`
       + (detail === "" ? "" : ` ${detail}`),
+  );
+}
+
+/**
+ * 写侧守卫（issue #1255，store v2 2-a）：一条事件交进 events 通道之前，它的 `eventKey` 必须是
+ * **非空字符串**——它就是这条行的幂等键（§2.3：`<kind>:<自然键>`，由写方从事实内容确定性派生）。
+ * 没有它，这一行既无法判重也无法报冲突（`recordKey` 会落进 `<runId>:round:undefined` 兜底，
+ * 同一次写里所有无键事件共享同一个键）⇒ 写侧响亮地拒绝，不留一行。
+ *
+ * 异常类型与 `assertSafeRound` 同一纪律：`TypeError`（宿主只把 `TypeError` 映射成 4xx）。
+ * 消息点名入口、runId、收到的值与类型（与轮号守卫的「值与类型都要在」同口径）。
+ *
+ * @param {string} entry 入口名（`appendEvent`）
+ * @param {{ runId?: any, record?: any }} at 哪一次写
+ * @returns {void}
+ * @throws {TypeError} `eventKey` 不是非空字符串
+ */
+export function assertEventKey(entry, { runId, record }) {
+  const eventKey = record?.eventKey;
+  if (typeof eventKey === "string" && eventKey !== "") return;
+  let received;
+  if (eventKey === undefined) received = "undefined (the row carries no `eventKey` key at all)";
+  else if (eventKey === null) received = "null";
+  else if (typeof eventKey === "string") received = JSON.stringify(eventKey) + " (empty string)";
+  else if (typeof eventKey === "object") received = Array.isArray(eventKey) ? "an array (object)" : "an object";
+  else received = `${String(eventKey)} (${typeof eventKey})`;
+  const kind = typeof record?.kind === "string" && record.kind !== "" ? ` (kind=${String(record.kind)})` : "";
+  throw new TypeError(
+    `${entry}: the event (runId=${String(runId)}${kind}) carries an \`eventKey\` that is not a`
+    + ` non-empty string — received ${received}. The events channel (store v2 §2.3) dedups by the`
+    + ` row's own \`eventKey\` (\`<kind>:<natural key>\`, derived deterministically from the fact`
+    + ` content); without it the row cannot be deduped, so the write is rejected and nothing lands.`,
   );
 }
 
@@ -165,11 +222,12 @@ function canonicalJson(value, seen) {
  * @param {any} record
  * @returns {any}
  */
-function payloadOf(record) {
+function payloadOf(record, { eventChannel = false } = {}) {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return record;
+  const volatile = eventChannel ? EVENT_VOLATILE : VOLATILE;
   const kept = {};
   for (const [field, value] of Object.entries(record)) {
-    if (VOLATILE.has(field)) continue;
+    if (volatile.has(field)) continue;
     kept[field] = value;
   }
   return kept;
@@ -186,8 +244,8 @@ function digest(value) {
  * @param {any} record
  * @returns {string} 形如 `sha256:<24 hex>`
  */
-export function payloadFingerprint(record) {
-  return digest(payloadOf(record));
+export function payloadFingerprint(record, { eventChannel = false } = {}) {
+  return digest(payloadOf(record, { eventChannel }));
 }
 
 /**
@@ -199,7 +257,8 @@ export function payloadFingerprint(record) {
  *   existing: any,
  *   incoming: any,
  *   existingFingerprint: string,
- *   incomingFingerprint: string
+ *   incomingFingerprint: string,
+ *   eventChannel?: boolean
  * }} input
  * @returns {TranscriptDedupConflictError}
  */
@@ -210,8 +269,10 @@ export function dedupConflictError({
   incoming,
   existingFingerprint,
   incomingFingerprint,
+  eventChannel = false,
 }) {
-  const differingFields = differingTopLevelFields(existing, incoming);
+  const differingFields = differingTopLevelFields(existing, incoming, { eventChannel });
+  const volatileList = (eventChannel ? EVENT_PAYLOAD_VOLATILE_FIELDS : PAYLOAD_VOLATILE_FIELDS).join(", ");
   const where = differingFields.length > 0
     ? ` differing top-level fields: ${differingFields.join(", ")}.`
     : "";
@@ -222,7 +283,7 @@ export function dedupConflictError({
       + ` Same-key append with a different payload is rejected — no overwrite, no silent drop;`
       + ` the stored record stays as-is.${where}`
       + ` Payload fingerprint = sha256 over the canonical JSON of the record with the top-level`
-      + ` identity/volatile fields (${PAYLOAD_VOLATILE_FIELDS.join(", ")}) removed;`
+      + ` identity/volatile fields (${volatileList}) removed;`
       + ` object keys are sorted, array order is kept.`,
     {
       runId,
@@ -241,12 +302,14 @@ export function dedupConflictError({
  * @param {any} incoming
  * @returns {string[]}
  */
-export function differingTopLevelFields(existing, incoming) {
+export function differingTopLevelFields(existing, incoming, { eventChannel = false } = {}) {
   if (!isPlainLike(existing) || !isPlainLike(incoming)) return [];
-  const names = new Set([...Object.keys(payloadOf(existing)), ...Object.keys(payloadOf(incoming))]);
+  const left = payloadOf(existing, { eventChannel });
+  const right = payloadOf(incoming, { eventChannel });
+  const names = new Set([...Object.keys(left), ...Object.keys(right)]);
   const differing = [];
   for (const name of [...names].sort()) {
-    if (digest(payloadOf(existing)[name]) !== digest(payloadOf(incoming)[name])) {
+    if (digest(left[name]) !== digest(right[name])) {
       differing.push(name);
     }
   }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  createFileTranscriptStore, foldsPath, recoveryRowsPath, safeRunId, transcriptPath,
+  createFileTranscriptStore, eventsPath, foldsPath, recoveryRowsPath, safeRunId, transcriptPath,
 } from "../../src/store/file.js";
 import { transcriptStoreContract } from "../contract/transcript-store.js";
 import { makeTmp } from "../helpers/tmp.js";
@@ -18,7 +18,8 @@ transcriptStoreContract("file", async () => {
   return createFileTranscriptStore({ dir });
 }, {
   // issue #739：同 memory store——声明内置实现提供的可选能力，删掉任一实现都会让收尾核对红。
-  optionalCapabilities: ["runState", "runStateStatus", "rawRows"],
+  // issue #1255：events 通道同法声明。
+  optionalCapabilities: ["runState", "runStateStatus", "rawRows", "events"],
 });
 
 // ---- 以下为 file 实现特有行为（不进契约）----
@@ -101,19 +102,20 @@ test("file#1232: 侧车后缀 id 不再与 base 撞名——base 清恢复行不
   }
 });
 
-test("file#1232: 三个侧车后缀都与 base 走不同路径；普通含点 id 仍不哈希", async () => {
+test("file#1232: 四个侧车后缀都与 base 走不同路径；普通含点 id 仍不哈希", async () => {
   const root = await makeTempDir();
   try {
-    // ① 三个后缀：safeRunId 不再原样，且主账本路径与「base 侧车」分开。
+    // ① 四个后缀：safeRunId 不再原样，且主账本路径与「base 侧车」分开。
     //    （评审修正：侧车路径要拿真正的路径算子来比 —— 以前写成
     //    `transcriptPath(root, "job") + suffix + ".jsonl"` 得到的是 `job.jsonl.partial.jsonl`，
     //    那个式子修前修后都不相等，是恒绿的假断言。）
     //    `.partial` 那一格仍要验：issue #1250 删掉了半截正文那条通道（helper 与文件都不再存在），
     //    但哈希规则**留着** —— 存量 `<base>.partial.jsonl` 还在盘上，且摘掉后缀会让这类 id 的账本名
     //    从哈希名改回可读名（第二次路径迁移）。路径在此现拼，不再从引擎 helper 推。
+    //    `.events` 是 issue #1255 新侧车：同一个坑的第四次重复，哈希规则同式。
     const legacyPartialSidecar = (dir, runId) => join(dir, `${safeRunId(runId)}.partial.jsonl`);
-    const sidecarPathOf = { ".recovery": recoveryRowsPath, ".partial": legacyPartialSidecar, ".folds": foldsPath };
-    for (const suffix of [".recovery", ".partial", ".folds"]) {
+    const sidecarPathOf = { ".recovery": recoveryRowsPath, ".partial": legacyPartialSidecar, ".folds": foldsPath, ".events": eventsPath };
+    for (const suffix of [".recovery", ".partial", ".folds", ".events"]) {
       const suffixed = `job${suffix}`;
       assert.notEqual(safeRunId(suffixed), suffixed, `${suffix} 结尾应走哈希名`);
       assert.match(safeRunId(suffixed), /^run-h-[0-9a-f]{24}$/u, `${suffix} 应产出哈希名`);
@@ -132,23 +134,72 @@ test("file#1232: 三个侧车后缀都与 base 走不同路径；普通含点 id
     for (const dotted of ["a.b", "run-2.partial.7", "v1.2.3"]) {
       assert.equal(safeRunId(dotted), dotted, `${dotted} 应原样保留`);
     }
-    // ③ 落盘层面再验一次：三个后缀各自与 base 的账本互不干扰。
+    // ③ 落盘层面再验一次：四个后缀各自与 base 的账本互不干扰。
     const store = createFileTranscriptStore({ dir: root });
     await store.appendRound("job", { round: 1, dedupKey: "b1", messages: [] });
-    for (const suffix of [".recovery", ".partial", ".folds"]) {
+    for (const suffix of [".recovery", ".partial", ".folds", ".events"]) {
       await store.appendRound(`job${suffix}`, { round: 1, dedupKey: "s1", messages: [] });
     }
-    // `.folds` 的隔离用真写侧车来验（评审：只写主账本验不出 folds 侧车那条路）：
+    // `.folds`/`.events` 的隔离用真写侧车来验（评审：只写主账本验不出侧车那条路）：
     // base 写一条折叠 ⇒ 落在 `foldsPath(root, "job")`；runId `job.folds` 的主账本必须在别处。
     await store.appendFold("job", { foldId: "fold-1", cutRound: 1, cutMsgSeq: 0, fromRound: 1, rounds: 1 });
     assert.equal((await store.loadFolds("job")).length, 1, "base 折叠通道有一条");
     assert.equal((await store.loadFolds("job.folds")).length, 0, "job.folds 的折叠通道不共享 base 的侧车");
+    // #1255：事件侧车同理——base 写一条事件落在 `eventsPath(root, "job")`；runId `job.events`
+    // 的主账本与自己的事件容器都在别处，互不可见。
+    await store.appendEvent("job", { eventKey: "cancel:t1", kind: "cancel", round: 1 });
+    assert.equal((await store.loadEvents("job")).length, 1, "base 事件通道有一条");
+    assert.equal((await store.loadEvents("job.events")).length, 0, "job.events 的事件容器不共享 base 的侧车");
+    assert.equal((await store.load("job.events")).length, 1, "job.events 的主账本没被 base 的侧车顶掉");
     // base 清恢复行 + 清侧车，不该动到任何一个 suffixed run 的账本。
     await store.clearRecoveryRows("job");
     assert.equal((await store.load("job")).length, 1, "base 账本不动");
-    for (const suffix of [".recovery", ".partial", ".folds"]) {
+    assert.equal((await store.loadEvents("job")).length, 1, "base 事件侧车也不被 clearRecoveryRows 误删");
+    for (const suffix of [".recovery", ".partial", ".folds", ".events"]) {
       assert.equal((await store.load(`job${suffix}`)).length, 1, `job${suffix} 账本不动`);
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("file#1255: events 侧车——路径由 eventsPath 唯一实现、只追加、跨实例幂等、崩溃残尾可修", async () => {
+  const root = await makeTempDir();
+  try {
+    const store = createFileTranscriptStore({ dir: root });
+    const runId = "evt-run";
+    // ① 命名口径：路径只由 `eventsPath`/`safeRunId` 派生；事件不碰主账本。
+    assert.equal(eventsPath(root, runId), join(root, "evt-run.events.jsonl"));
+    const ev = { eventKey: "cancel:t1", kind: "cancel", round: 2, payload: { extId: "t1" } };
+    assert.equal(await store.appendEvent(runId, ev), true);
+    assert.deepEqual(await readdir(root), ["evt-run.events.jsonl"], "只建事件侧车，不碰主账本");
+    await store.appendEvent(runId, { eventKey: "governance:seed:1", kind: "governance", round: 1 });
+    const lines = (await readFile(join(root, "evt-run.events.jsonl"), "utf8")).split("\n").filter((l) => l !== "");
+    assert.equal(lines.length, 2, "一行一事件，只追加");
+    assert.deepEqual(JSON.parse(lines[0]), ev, "落盘行逐字段等于写入形状（不注入不剥键）");
+    assert.deepEqual(await store.load(runId), [], "轮记录读口零改动");
+
+    // ② 跨实例幂等：另一个 store 实例（新缓存）扫盘重建 key 集 ⇒ 同键同 payload 仍返 false，
+    //    同键异 payload 仍报冲突（缓存分文件不污染轮记录；盘上是真相源）。
+    const reopened = createFileTranscriptStore({ dir: root });
+    assert.equal(await reopened.appendEvent(runId, ev), false, "重开实例重放同事件 ⇒ 幂等跳过");
+    await assert.rejects(
+      reopened.appendEvent(runId, { ...ev, payload: { extId: "t1", reason: "异体" } }),
+      (error) => error?.code === "dedup_payload_conflict" && error.key === "cancel:t1",
+      "重开实例同键异 payload ⇒ 冲突，key 就是 eventKey",
+    );
+    // 轮记录与事件的键集互不污染：同名字符串在两份文件里各自一条，互不遮挡。
+    await reopened.appendRound(runId, { round: 2, dedupKey: "cancel:t1", messages: [] });
+    assert.equal((await reopened.load(runId)).length, 1, "轮记录的 dedupKey 与事件 eventKey 同名互不干扰");
+    assert.equal((await reopened.loadEvents(runId)).length, 2, "事件也不被轮记录的同名键顶掉");
+
+    // ③ 崩溃残尾：事件侧车尾半行是写盘进行中的正常形状，下一次追加前先修尾，不粘成残骸。
+    await appendFile(join(root, "evt-run.events.jsonl"), `{"eventKey":"half-cut",`);
+    assert.equal((await reopened.loadEvents(runId)).length, 2, "残尾不算一行");
+    assert.equal(await reopened.appendEvent(runId, { eventKey: "todo-update:9", kind: "todo-update", round: 9 }), true);
+    const after = await reopened.loadEvents(runId);
+    assert.deepEqual(after.map((row) => row.eventKey),
+      ["cancel:t1", "governance:seed:1", "todo-update:9"], "修尾后新行照常可读，旧行不被粘碎");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -1032,6 +1083,13 @@ test("file: 非安全整数的 round 当场拒收（TypeError，点名入口/哪
       );
       assert.deepEqual(await store.listRecoveryRows("run-1"), [], "被拒的恢复行也不留");
       assert.deepEqual(await readdir(root), [], "恢复行那一写同样不留文件");
+      // 事件通道（#1255）：round 在场则同判据；守卫同样跑在拿锁与建目录之前，不留空文件。
+      await assert.rejects(
+        () => store.appendEvent("run-1", { eventKey: "cancel:t1", kind: "cancel", round: "3" }),
+        (error) => error instanceof TypeError && /^appendEvent: /u.test(error.message),
+        "appendEvent 同样拒非整数轮号（round 在场时）",
+      );
+      assert.deepEqual(await readdir(root), [], "被拒的事件写同样不建任何文件（含事件侧车）");
     }
     // 正向对照：合法轮号照写（守卫只挡不可用的值，不改变任何合法写）。
     await store.appendRound("run-1", { round: 0, dedupKey: "run-1:zero", messages: [] });
