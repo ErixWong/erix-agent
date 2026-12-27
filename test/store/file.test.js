@@ -475,6 +475,25 @@ test("file#1233 评审 P2：发布前崩溃不许把损坏档变成 ENOENT——
   }
 });
 
+test("file#1233 评审 P3：隔离档逐字节存档——非法 UTF-8 字节不许被 U+FFFD 顶掉", async () => {
+  const root = await makeTempDir();
+  try {
+    const store = createFileTranscriptStore({ dir: root });
+    // 非法 UTF-8：0xff 0xfe 解码会变 U+FFFD（EF BF BD）⇒ 按字符串读写的实现会把隔离档写坏。
+    const brokenBytes = Buffer.from([0x7b, 0xff, 0xfe, 0x7d]);
+    await writeFile(join(root, "bytes-run.state.json"), brokenBytes);
+
+    await store.saveRunState("bytes-run", { stateVersion: 1 });
+
+    const quarantined = (await readdir(root)).filter((name) => name.startsWith("bytes-run.state.json.corrupt."));
+    assert.equal(quarantined.length, 1);
+    const archived = await readFile(join(root, quarantined[0]));
+    assert.deepEqual([...archived], [...brokenBytes], "隔离档必须是原文件的精确字节副本");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("file#1233: 正常路径形状逐字不变——不在场不塞配额键，好档照旧参与合并", async () => {
   const root = await makeTempDir();
   try {

@@ -991,10 +991,11 @@ export function createFileTranscriptStore({ dir }) {
       // （ENOENT）的全新 run 不走这里，state.json 形状逐字不变。
       // 真 I/O 错误（EACCES / EISDIR …）照旧抛：那是盘的问题，不是数据的问题，不许吞。
       let previousCorrupt = false;
+      /** @type {Buffer|null} 原文件的**字节**（不是解码后的字符串）—— 隔离档要逐字节存档。 */
       let raw = null;
       try {
-        raw = await readFile(target, "utf8");
-        previous = JSON.parse(raw);
+        raw = await readFile(target);
+        previous = JSON.parse(raw.toString("utf8"));
       } catch (error) {
         if (error?.code === "ENOENT") {
           // 文件不在场 ⇒ 按空对象合并（原语义）。
@@ -1003,7 +1004,7 @@ export function createFileTranscriptStore({ dir }) {
           // 那一步崩溃后目标文件成了 ENOENT，下一次保存会把损坏档当全新 run，保守关门失效）。
           // 原文件留在原处，直到下面新状态的原子 rename 到位才被覆盖；发布没发生 ⇒ 目标仍是
           // 那份坏 JSON ⇒ 下一次保存照样走损坏分支、照样保守关门。
-          await writeFile(`${target}.corrupt.${Date.now()}.${randomUUID()}`, raw, "utf8");
+          await writeFile(`${target}.corrupt.${Date.now()}.${randomUUID()}`, raw);
           previousCorrupt = true;
         } else {
           throw error;
