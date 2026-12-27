@@ -41,7 +41,8 @@ import { summarizeToolCall } from "./tool-result-ttl.js";
 import { buildTimeline, DEFAULT_WRITE_TOOL_NAMES } from "../reflection/judge.js";
 import { rebuildLoadedToolNames } from "../tools/tool-load-state.js";
 // 引擎自写的三张 `tool_result` 桩（全仓唯一构造点在同文件）。本模块拿它们做「这条结果**不是**
-// 工具输出、因而也不是派发证据」的判据——不另写一份 `[erix]` 字符串，拿常量本身比对。
+// 工具输出」的判据——三句的**派发证据强度各不相同**（`pending` 没跑 / `unpersisted` 派发过 /
+// `noEvidence` 未知，见 `stubKindOf`）。不另写一份 `[erix]` 字符串，拿常量本身比对。
 import {
   NO_EVIDENCE_TOOL_RESULT_TEXT,
   PENDING_TOOL_RESULT_TEXT,
@@ -141,7 +142,8 @@ function firstLineOfResultContent(content) {
  * 对「这次调用到底跑没跑」的证据强度也不同（下面逐条标了）。布尔版是 `isEngineAuthoredStubResult`。
  *
  * 为什么需要这个判据：一张 `tool_result` 块在账本里可以有两种完全不同的身份——工具真的回了话
- * （那是派发了的证据），或者引擎在结清 / 补跑时替工具说了一句（那不是）。两者都没有
+ * （那是派发了的证据），或者引擎在结清 / 补跑时替工具说了一句（那不是**工具输出**；但其中
+ * `unpersisted` 那句自陈 "the call was made" ⇒ 它**是**派发证据，另两句不是）。两者都没有
  * `erix.success`（没跑过就没有成败可言）⇒ 只能从正文认。三句常量就是唯一来源，比首行
  * （预算提示会被拼在后面 ⇒ 用 `startsWith` 不用全等）。
  *

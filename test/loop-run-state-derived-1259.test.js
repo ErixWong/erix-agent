@@ -26,7 +26,8 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createDeterministicRunState } from "../src/run-state.js";
-// 引擎自写的桩正文（金样场景里被结清的 `tool_use` 就靠它认）：重算拿它做「这不是派发证据」的判据。
+// 引擎自写的桩正文（金样场景里被结清的 `tool_use` 就靠它认）：三句语义不同——`pending` = 没跑、
+// `unpersisted` = **派发过**（是派发证据）、`noEvidence` = 未知（未结清）。
 import {
   NO_EVIDENCE_TOOL_RESULT_TEXT,
   PENDING_TOOL_RESULT_TEXT,
