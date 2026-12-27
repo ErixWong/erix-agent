@@ -124,6 +124,7 @@ function recomputedDerived({ records, foldRows }) {
     toolErrorCount: derived.toolErrorCount,
     compactionStats: derived.compactionStats,
     roundOutputTokens: derived.roundOutputTokens,
+    loadedTools: [...derived.loadedToolNames],
   }).deterministic;
   return { derived, snapshotLike: state };
 }
@@ -136,6 +137,8 @@ const DERIVED_FIELD_KEYS = [
   "compactionStats",
   "compactionStatsWindow",
   "roundOutputTokens",
+  // PR #1260 第 7 条：装载集也是派生量（事实来源 = 轮记录 `toolSurface.added`），必须一起对拍。
+  "loadedTools",
 ];
 
 test("A 组·对拍：账本重算的派生量与 deterministic 快照逐字段相等（#1259）", async () => {
@@ -484,8 +487,9 @@ test("C4 组·接线器：账本有证据以账本为准，账本沉默保留快
   assert.deepEqual(ctx.toolStats.get("stale-tool"), { calls: 99, failures: 9 },
     "账本说不出来的工具保留快照（不得因重算而丢计数）");
   assert.deepEqual(ctx.governorState.filesWritten, [{ path: "ledger.txt", round: 1 }]);
-  assert.equal(ctx.compactionStats.length, 32, "compactionStats 落到 ctx 时与快照写侧同一个窗口");
-  assert.equal(ctx.roundOutputTokens.length, 32, "roundOutputTokens 同窗口");
+  assert.equal(ctx.compactionStats.length, 40,
+    "compactionStats 落到 ctx 是**全长**（PR #1260 第 5 条：内存态本来就是全长，窗口是快照写侧那一刀）");
+  assert.equal(ctx.roundOutputTokens.length, 32, "roundOutputTokens 按轮合并后仍切写侧那个 32");
   assert.equal(ctx.foldedRoundCount, 40);
   assert.equal(ctx.toolErrorCount, 1);
   assert.deepEqual(ctx.lastToolCall, { summary: "boom {\"n\":1}", streak: 1 }, "最近调用游标从账本接回来");
@@ -506,4 +510,215 @@ test("C4 组·接线器：账本有证据以账本为准，账本沉默保留快
   assert.deepEqual(ctx.governorState.filesWritten, [{ path: "ledger.txt", round: 1 }]);
   assert.equal(ctx.foldedRoundCount, 40);
   assert.deepEqual(ctx.lastToolCall, { summary: "boom {\"n\":1}", streak: 1 });
+});
+
+// ── D 组：PR #1260 复审八条的逐条判据（每一条都是先红后修的形状）────────────────────────
+
+const PARSE_ERROR = { code: "invalid_type", path: [], message: "required" };
+
+test("D2·`tool_use.id` 不是全局唯一：同 id 的两次调用必须各自计数（#1260-2）", () => {
+  // 跨轮复用 id（provider 不保证 run 内唯一，issue #284）：两条 `tool_use` 的 `toolCallKey` 不同。
+  const crossRound = [
+    ledgerRound(1, [use("dup", "exec", { c: 1 }, { toolCallKey: "k1" })],
+      [result("dup", { toolCallKey: "k1", success: true })]),
+    ledgerRound(2, [use("dup", "exec", { c: 2 }, { toolCallKey: "k2" })],
+      [result("dup", { toolCallKey: "k2", success: true })]),
+  ];
+  assert.deepEqual(deriveRunStateFromLedger({ records: crossRound }).toolStats.get("exec"),
+    { calls: 2, failures: 0 }, "跨轮同 id、key 不同 ⇒ 两次调用");
+  // 同轮复用 id（更狠）：两条调用都在同一轮，旧实现「任一键对上就算同一次」会并成一次。
+  const sameRound = [ledgerRound(1,
+    [use("dup", "exec", { c: 1 }, { toolCallKey: "ka" }), use("dup", "exec", { c: 2 }, { toolCallKey: "kb" })],
+    [result("dup", { toolCallKey: "ka", success: true }), result("dup", { toolCallKey: "kb", success: false }, true)])];
+  assert.deepEqual(deriveRunStateFromLedger({ records: sameRound }).toolStats.get("exec"),
+    { calls: 2, failures: 1 }, "同轮同 id、key 不同 ⇒ 两次调用、一次失败");
+  // 旧档（没有 `toolCallKey`）退化身份也带轮号：跨轮同 id 不合并，而结果行仍对上自己那一轮。
+  const legacy = [
+    ledgerRound(1, [use("legacy", "exec", { c: 1 })], []),
+    ledgerRound(2, [use("legacy", "exec", { c: 2 })], [result("legacy", { success: false }, true)]),
+  ];
+  assert.deepEqual(deriveRunStateFromLedger({ records: legacy }).toolStats.get("exec"),
+    { calls: 2, failures: 1 }, "无 key 时 id 只在同轮（或上一轮的结果行）内配对");
+});
+
+test("D3·引数解析判词不等于被拒：有结果行照常计，`invalidArguments:\"execute\"` 下无结果也计（#1260-3）", () => {
+  // 写侧在 `invalidArguments: "execute"` 那一档把假对象照旧塞给工具（`run-snapshot-executor.js:253`）
+  // ⇒ 账本上有真实结果行就必须计，不能拿 `argumentsParseError` 当「从未执行」的结论。
+  const withResult = [ledgerRound(1,
+    [use("p1", "exec", { c: 1 }, { toolCallKey: "kp1", argumentsParseError: PARSE_ERROR })],
+    [result("p1", { toolCallKey: "kp1", success: false }, true)])];
+  assert.deepEqual(deriveRunStateFromLedger({ records: withResult, invalidArguments: "execute" }).toolStats.get("exec"),
+    { calls: 1, failures: 1 }, "execute 档：解析失败也执行 ⇒ 计一次、算一次失败");
+  assert.equal(deriveRunStateFromLedger({ records: withResult }).toolStats.get("exec").calls, 1,
+    "有结果行 ⇒ 它走到了执行器，与配置无关地计一次");
+  // 一行结果都没有 + 判词 + 拒策略开着 ⇒ 写侧走的是「不计数」那一支。
+  const noResult = [ledgerRound(1, [use("p2", "exec", { c: 2 }, { toolCallKey: "kp2", argumentsParseError: PARSE_ERROR })], [])];
+  assert.equal(deriveRunStateFromLedger({ records: noResult }).toolStats.has("exec"), false,
+    "无结果行 + 判词 ⇒ 不计（与写侧同形）");
+  assert.equal(deriveRunStateFromLedger({ records: noResult, invalidArguments: "execute" })
+    .toolStats.get("exec").calls, 1, "同一份账本在 execute 档下计一次（配置不是可选的装饰品）");
+});
+
+test("D4·「本轮见过 usage」不能只看最后一次响应；按轮合并不得丢快照已有的轮（#1260-4）", () => {
+  // 轮 3：本轮总输出 7（前一发响应回报过 usage），但 `record.response.usage` 只存最后一发 ⇒ 缺席。
+  const records = [
+    ledgerRound(1, [], [], { response: { content: [] }, usage: { input_tokens: 0, output_tokens: 0 } }),
+    ledgerRound(3, [], [], { response: { content: [] }, usage: { input_tokens: 5, output_tokens: 7 } }),
+  ];
+  const derived = deriveRunStateFromLedger({ records });
+  assert.deepEqual(derived.roundOutputTokens, [{ round: 3, outputTokens: 7 }],
+    "总输出 > 0 就是「见过 usage」的硬证据（旧实现拿 `response.usage` 判 ⇒ 这轮会没）");
+  // 接线：按轮合并 ⇒ 快照里那一轮（2）留着，账本说得出的轮 3 取账本值。
+  const ctx = { roundOutputTokens: [{ round: 2, outputTokens: 11 }] };
+  applyDerivedRunStateToResumeContext(ctx, derived);
+  assert.deepEqual(ctx.roundOutputTokens,
+    [{ round: 2, outputTokens: 11 }, { round: 3, outputTokens: 7 }],
+    `按轮合并：${JSON.stringify(ctx.roundOutputTokens)}`);
+  // 账本对某一轮真的说不出（全 0 且最后一发没回报）⇒ 不能拿不完整的数组盖掉快照那一轮。
+  const ctx2 = { roundOutputTokens: [{ round: 3, outputTokens: 42 }] };
+  applyDerivedRunStateToResumeContext(ctx2, deriveRunStateFromLedger({
+    records: [ledgerRound(3, [], [], { response: { content: [] }, usage: { input_tokens: 0, output_tokens: 0 } })],
+  }));
+  assert.deepEqual(ctx2.roundOutputTokens, [{ round: 3, outputTokens: 42 }],
+    "账本沉默那一轮保留快照值（不拿 0 抹掉）");
+});
+
+test("D6·navigationRecordCount 是下界 ⇒ max(快照, 下界)，不当精确值覆盖（#1260-6）", () => {
+  const lower = deriveRunStateFromLedger({ records: [ledgerRound(1, [], [], { navigationRecord: { to: 1 } })] });
+  assert.equal(lower.navigationRecordCount, 1);
+  const stale = { navigationRecordCount: 5 };
+  const first = applyDerivedRunStateToResumeContext(stale, lower);
+  assert.equal(stale.navigationRecordCount, 5, "下界小于快照 ⇒ 保留快照（写侧同轮只留一条导航记录）");
+  assert.ok(first.keptFromSnapshot.includes("navigationRecordCount"), JSON.stringify(first));
+  const beyond = { navigationRecordCount: 0 };
+  applyDerivedRunStateToResumeContext(beyond, deriveRunStateFromLedger({
+    records: [ledgerRound(1, [], [], { navigationRecord: { to: 1 } }), ledgerRound(2, [], [], { navigationRecord: { to: 2 } })],
+  }));
+  assert.equal(beyond.navigationRecordCount, 2, "账本算出更大值 ⇒ 以账本为准");
+});
+
+test("D8·「账本表过态」不等于「算出来非空」：已知的 0 / 空必须覆盖快照（#1260-8）", () => {
+  const records = [ledgerRound(1, [use("ok1", "readFile", { path: "a" }, { toolCallKey: "kok" })],
+    [result("ok1", { toolCallKey: "kok", success: true })])];
+  const derived = deriveRunStateFromLedger({ records });
+  assert.equal(derived.evidence.tools, true, "账本有工具行 ⇒ 对工具那几格表过态");
+  assert.equal(derived.toolErrorCount, 0);
+  const ctx = {
+    toolStats: new Map([["stale", { calls: 3, failures: 2 }]]),
+    toolErrorCount: 3,
+    governorState: { filesWritten: [{ path: "陈旧", round: 9 }], timeline: [] },
+    lastToolCall: { summary: "陈旧", streak: 4 },
+  };
+  const { applied, keptFromSnapshot } = applyDerivedRunStateToResumeContext(ctx, derived);
+  assert.equal(ctx.toolErrorCount, 0, "账本里全是成功结果 ⇒ 那个 0 是事实，必须盖掉陈旧的 3");
+  assert.deepEqual(ctx.governorState.filesWritten, [], "账本上没有写文件 ⇒ 空台账是事实");
+  assert.equal(ctx.lastToolCall.summary, "readFile path=a", "游标也按账本走（`summarizeToolCall` 的口径）");
+  assert.ok(applied.includes("toolErrorCount") && applied.includes("filesWritten"), JSON.stringify(applied));
+  assert.equal(keptFromSnapshot.includes("toolErrorCount"), false, JSON.stringify(keptFromSnapshot));
+  assert.deepEqual(ctx.toolStats.get("stale"), { calls: 3, failures: 2 }, "账本说不出来的工具仍保留");
+});
+
+/** 带 `dedupKey` 的手搜存档行（文件 store 要这个键）。 */
+const handmadeRound = (round, blocks, resultBlocks, extra = {}) => ({
+  ...ledgerRound(round, blocks, resultBlocks, extra),
+  dedupKey: `h:round:${String(round)}`,
+});
+const userTurn = (round, text) => ({
+  round,
+  roundKey: `h:round:${String(round)}`,
+  dedupKey: `h:round:${String(round)}`,
+  messages: [{ role: "user", content: [{ type: "text", text }] }],
+});
+const finalStep = { content: [{ type: "text", text: "续跑完成" }], stopReason: "end_turn", usage: { input_tokens: 1, output_tokens: 2 } };
+
+/**
+ * 只铺账本（**不写快照**）然后续跑一轮，读回续跑后第一次保存的快照。
+ * 三个 resume 级判据都走这里：它们要钉的是「续跑后引擎自己写下的那份快照」，不是内存态。
+ */
+async function resumeFromHandmadeArchive({ runId, records, providerSteps, tools = [] }) {
+  const dir = await makeTmp("erix-1260-handmade-");
+  try {
+    const store = createFileTranscriptStore({ dir });
+    for (const record of records) await store.appendRound(runId, record);
+    const resumed = await runDirect({
+      provider: createFakeProvider(providerSteps),
+      initialUserMessage: "must be ignored",
+      config: { input: {}, run: { completion: false, reflection: false } },
+      executeTool: async () => "1: done",
+      maxRounds: 5,
+      tools,
+      store,
+      runId,
+      resume: true,
+    });
+    const stored = await store.loadRunState(runId);
+    return { deterministic: (stored?.runState ?? stored).deterministic, resumed };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("D1·真实续跑：被拒 / 被拦的 `exec` 不得被「数 `tool_use` 取大值」那个旧补丁写回（#1260-1）", async () => {
+  const records = [
+    userTurn(1, "跑一条命令"),
+    // 被拒那一发：引数解析不了 ⇒ 写侧从未走到 `calls += 1`（`run-snapshot-executor.js:270-300`）。
+    handmadeRound(2, [use("e-rej", "exec", {}, { toolCallKey: "k-rej", argumentsParseError: PARSE_ERROR })],
+      [{
+        type: "tool_result",
+        tool_use_id: "e-rej",
+        content: "缺少必需参数",
+        is_error: true,
+        erix: { toolCallKey: "k-rej", executionStatus: "rejected" },
+      }]),
+    // 真跑成功那一发：它是 `exec` 在账上唯一该被计的那一次。
+    handmadeRound(3, [use("e-ok", "exec", { command: "ls" }, { toolCallKey: "k-ok" })],
+      [result("e-ok", { toolCallKey: "k-ok", success: true })]),
+  ];
+  const { deterministic, resumed } = await resumeFromHandmadeArchive({
+    runId: "handmade-rejected-exec",
+    records,
+    providerSteps: [finalStep],
+  });
+  assert.equal(resumed.finalText, "续跑完成", "前置：续跑真的跑了一轮");
+  const exec = deterministic.tools.find((tool) => tool.name === "exec");
+  assert.deepEqual(exec, { name: "exec", calls: 1, failures: 0 },
+    `只该计真执行那一发；旧补丁会把被拒那一发也 Math.max 回来：${JSON.stringify(deterministic.tools)}`);
+});
+
+test("D5·续跑后第一次保存不得把 `compactionStatsWindow.total` 改小（#1260-5）", async () => {
+  const records = [userTurn(1, "折了很多次")];
+  for (let index = 1; index <= 34; index += 1) {
+    records.push(handmadeRound(index + 1, [{ type: "text", text: `第 ${String(index)} 轮` }], [], {
+      response: { content: [{ type: "text", text: "ok" }] },
+      usage: { input_tokens: 0, output_tokens: 0 },
+      compactionStats: [{ compacted: true, foldedRounds: 1, tokensBefore: 900, tokensAfter: 300, layers: { l0: 1 } }],
+    }));
+  }
+  const { deterministic } = await resumeFromHandmadeArchive({
+    runId: "handmade-fold-window",
+    records,
+    providerSteps: [finalStep],
+  });
+  assert.ok(deterministic.compactionStats.length <= 32, "快照仍只存窗口（32 条）");
+  assert.ok((deterministic.compactionStatsWindow?.total ?? 0) >= 34,
+    `total 不得从 34 缩水成 32；实测 ${JSON.stringify(deterministic.compactionStatsWindow)}`);
+  assert.ok(deterministic.fold.foldedRounds >= 34,
+    `折叠轮数也得从账本接回来；实测 ${JSON.stringify(deterministic.fold)}`);
+});
+
+test("D7·装载集接进续跑：崩溃前装载的工具不得从快照里消失（#1260-7）", async () => {
+  const records = [
+    userTurn(1, "装一个场景工具"),
+    handmadeRound(2, [use("s1", "scene-tool", { q: 1 }, { toolCallKey: "ks1" })],
+      [result("s1", { toolCallKey: "ks1", success: true })],
+      // 事实来源：轮记录上的装载增量（首轮不记账 ⇒ 场景自带的那批不在这里）。
+      { toolSurface: { round: 2, declared: ["readFile", "scene-tool"], added: ["scene-tool"], removed: [] } }),
+  ];
+  const { deterministic } = await resumeFromHandmadeArchive({
+    runId: "handmade-loaded-tools",
+    records,
+    providerSteps: [finalStep],
+  });
+  assert.ok((deterministic.loadedTools?.names ?? []).includes("scene-tool"),
+    `崩溃前装载的工具必须从账本接回来；实测 ${JSON.stringify(deterministic.loadedTools)}`);
 });

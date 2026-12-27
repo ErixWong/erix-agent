@@ -746,6 +746,9 @@ export async function restoreResume(ctx) {
         foldRows: derivedFoldRows,
         writeToolNames: ctx.resolvedWriteToolNames,
         writeToolPathKeys: ctx.resolvedWriteToolPathKeys,
+        // 写侧的「引数解析不了 ⇒ 不执行也不计数」是配置门控的（`run-snapshot-executor.js:253`），
+        // 所以这一个配置必须跟着进来：`"execute"` 那一档下解析失败也照常 `calls += 1`。
+        invalidArguments: ctx.invalidArguments,
       });
       applyDerivedRunStateToResumeContext(ctx, derivedRunState);
       // 装载集沿用已有的那个纯函数（`src/tools/tool-load-state.js`），只是现在从同一个重算结果里取，
@@ -1047,18 +1050,12 @@ export async function restoreResume(ctx) {
         // （issue #1043 加的另一个入口：崩溃现场就在那条调用上 ⇒ 策略/声明允许重放时执行一次。）
         ctx.resumePendingTools = pendingTools.filter((toolUse) => replayableToolUses.has(toolUse));
       }
-      let ledgerExecCalls = 0;
-      for (const entry of ledgerEntries) {
-        for (const block of blocksFor(entry.message?.content)) {
-          if (block?.type === "tool_use" && block.name === "exec") ledgerExecCalls += 1;
-        }
-      }
-      if (ledgerExecCalls > 0) {
-        const execStats = ctx.toolStats.get("exec");
-        const calls = Number.isSafeInteger(execStats?.calls) ? execStats.calls : 0;
-        const failures = Number.isSafeInteger(execStats?.failures) ? execStats.failures : 0;
-        ctx.toolStats.set("exec", { calls: Math.max(calls, ledgerExecCalls), failures });
-      }
+      // （PR #1260 第 1 条）这里原来有一块「从账本数 `exec` 的 `tool_use` 条数、`Math.max` 写回
+      // `ctx.toolStats.exec`」的补丁（commit `e723718a`，当时快照里没有这份账，只能自己数）。
+      // 它已被上面的重算取代，而且**必须删**：它不区分被拒 / 被拦 / 只有引擎桩的那几发，
+      // 又跑在重算**之后**，`Math.max` 会把重算的排除判据直接揉回原形（实测：一条被拒的
+      // `exec` 让 `toolStats.exec.calls` 从 0 变 1，而 finalGuard 面板读的就是这一格）。
+      // ⇒ 现在只有一个来源：账本重算。
       // ── issue #421：**中段**悬空 `tool_use` 的读侧兜底 ────────────────────────────────────
       // 位置：上下文重建完之后、**任何模型请求之前**、任何裁剪之前（裁剪只动
       // 上下文，不动账本；桩要跟着它所属的那条聚合消息走）。

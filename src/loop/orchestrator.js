@@ -2775,6 +2775,13 @@ export async function runToolLoop(options) {
     set lastToolCall(value) {
       runLoopState.lastToolCall = value;
     },
+    // issue #1259（PR #1260 第 7 条）：装载集的**账本来源**接入口。`toolSurface.loadedToolNames`
+    // 每次 `createToolSurface` 都是新建空集（`src/loop/tool-surface.js:266`），而快照写侧读的
+    // 就是它（`orchestrator.js:3785`）⇒ 续跑第一次保存会把「崩溃前装载过的工具」全部忘掉。
+    // 只开**读**：接线器往这个 Set 里做并集（不替换——续跑这一自己新装载的名字还要继续加）。
+    get loadedToolNames() {
+      return toolSurface.loadedToolNames;
+    },
     get semanticState() {
       return runLoopState.semanticState;
     },
