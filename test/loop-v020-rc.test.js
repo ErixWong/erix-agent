@@ -407,8 +407,11 @@ test("resumes a settled tool result from the ledger without replaying the tool",
   assert.equal(resumedProvider.requests[0].messages.at(-2).content[0].content, "replayed");
   assert.deepEqual(
     (await resumeStore.load("resume-checkpoint")).map((record) => record.round),
-    // round 1 的两条是已结清的 assistant/result 消息，随后是 #404 的恢复告示。
-    [0, 1, 1, 1, 2],
+    // issue #1237：这本账就是 crash2 形状（round 1 的 assistant/result 正文行全落、轮记录未写）。
+    // 续跑现在会补写一条空载体 `resume-checkpoint:engine:round:1:resume`，两条正文行被折叠吸进
+    // 该载体 ⇒ round 1 从「两条裸正文行 + 恢复告示」变成「载体（含那两条正文）+ 恢复告示」。
+    // 正文一条不少（载体里逐字带着），变的是物理行数——旧预期钉的正是那个「永不折叠」的坏形状。
+    [0, 1, 1, 2],
   );
 });
 
