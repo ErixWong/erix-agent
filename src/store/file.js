@@ -999,17 +999,57 @@ export function createFileTranscriptStore({ dir }) {
       const target = statePath(dir, runId);
       const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
       let previous = {};
+      // issue #1233（store 审计 D4）：旧 `state.json` 损坏（非合法 JSON）时**写侧与读侧同口径容忍**。
+      // 修前只放过 `ENOENT`，`JSON.parse` 的 `SyntaxError` 直接抛 ⇒ 该 run 之后**每次** saveRunState
+      // 都抛，续跑永远以 `persistence_failed` 收场，只能人工删文件。现在：`SyntaxError` ⇒ 把旧文件
+      // 隔离成 `.corrupt.<ts>`（与 transcript 修尾同一个「隔离存档、不就地改」口径，见
+      // `repairTrailingFragment`），按空对象合并继续写——行为从抛错收窄成成功；读侧口径不变
+      // （`readStateSnapshot` 对损坏仍报 `state_unavailable`，续跑照旧报一次）。
+      // **保守关门**：一次性配额（`guardExtension` #386 / `contextWindowRecovery` #930，两条跨
+      // resume 不许重置的成本闸）在旧值读不出时按「已用过」落盘——宁可白扣一格额度，不给出
+      // 「崩→坏档→续跑每轮重发一份配额」的无界成本。⚠ 只作用于损坏这一支：文件不在场
+      // （ENOENT）的全新 run 不走这里，state.json 形状逐字不变。
+      // 真 I/O 错误（EACCES / EISDIR …）照旧抛：那是盘的问题，不是数据的问题，不许吞。
+      let previousCorrupt = false;
+      /** @type {Buffer|null} 原文件的**字节**（不是解码后的字符串）—— 隔离档要逐字节存档。 */
+      let raw = null;
       try {
-        previous = JSON.parse(await readFile(target, "utf8"));
+        raw = await readFile(target);
+        previous = JSON.parse(raw.toString("utf8"));
       } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
+        if (error?.code === "ENOENT") {
+          // 文件不在场 ⇒ 按空对象合并（原语义）。
+        } else if (error instanceof SyntaxError) {
+          // 隔离是**复制**，不是改名（评审 P2：改名会开出「隔离后、发布前」的失败窗口——
+          // 那一步崩溃后目标文件成了 ENOENT，下一次保存会把损坏档当全新 run，保守关门失效）。
+          // 原文件留在原处，直到下面新状态的原子 rename 到位才被覆盖；发布没发生 ⇒ 目标仍是
+          // 那份坏 JSON ⇒ 下一次保存照样走损坏分支、照样保守关门。
+          await writeFile(`${target}.corrupt.${Date.now()}.${randomUUID()}`, raw);
+          previousCorrupt = true;
+        } else {
+          throw error;
+        }
       }
-      const persisted = boundRunState({
+      const merged = {
         ...previous,
         ...snapshot,
         runId,
         ts: new Date().toISOString(),
-      });
+      };
+      if (previousCorrupt) {
+        // 保守关门（见上）：两条一次性配额按 `used: true` 写下去；快照里其余键原样保留。
+        const deterministic = isRecordShaped(merged.deterministic) ? merged.deterministic : {};
+        const conservativeQuota = (key) => ({
+          ...(isRecordShaped(deterministic[key]) ? deterministic[key] : {}),
+          used: true,
+        });
+        merged.deterministic = {
+          ...deterministic,
+          guardExtension: conservativeQuota("guardExtension"),
+          contextWindowRecovery: conservativeQuota("contextWindowRecovery"),
+        };
+      }
+      const persisted = boundRunState(merged);
       delete persisted.state;
       await writeFile(temporary, `${JSON.stringify(persisted)}\n`, "utf8");
       await rename(temporary, target);

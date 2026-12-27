@@ -7664,6 +7664,16 @@ state is normal and is not the same as a present but invalid state.
 it is retained in persisted state but does not by itself reject a structurally
 valid state on a later resume.
 
+The writer matches the reader's tolerance for corrupt state (issue #1233): when
+`saveRunState` finds the existing state file unparsable it quarantines the old
+file as `<runId>.state.json.corrupt.<ts>.<uuid>`, merges the new snapshot over an
+empty object, and writes normally — a damaged snapshot no longer wedges the run
+in permanent `persistence_failed`. Because the old values are unreadable, the
+two one-shot cost gates (`deterministic.guardExtension`,
+`deterministic.contextWindowRecovery`) are persisted as used; a corrupt archive
+never silently re-grants an extension. This applies only to parse failures:
+an absent file stays a plain empty merge, and any other I/O error still throws.
+
 ## Delegation bookkeeping (issue #617 / #626 / #630)
 
 `createDelegateTool` (`src/tools/delegation/tool.js`) is the library's child-run surface: the host

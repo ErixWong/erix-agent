@@ -5937,6 +5937,13 @@ provider 会拒收纯文本的 assistant 历史。受支持的模式是单 store
 `stateAvailability` 是本次 resume 的诊断观测结果，会随 state 保留用于诊断，但不会仅因该标记
 而拒绝下一次 resume 时结构仍然有效的 state。
 
+写侧与读侧对损坏状态同口径（issue #1233）：`saveRunState` 发现旧 state 文件解析不出来时，
+把它隔离成 `<runId>.state.json.corrupt.<ts>.<uuid>`（隔离存档，不原地覆盖），新快照按空对象合并后
+照常落盘——坏快照不再把 run 永久卡在 `persistence_failed`。旧值既然读不出，两条一次性
+成本闸（`deterministic.guardExtension`、`deterministic.contextWindowRecovery`）按「已用过」
+落盘：坏档不会静默重发一份补跑额度。该行为只认解析失败：文件不在场仍是普通的空对象
+合并，其它 I/O 错误照旧抛。
+
 ## 派生（子 run）簿记（issue #617 / #626 / #630）
 
 `createDelegateTool`（`src/tools/delegation/tool.js`）是库的派生子 run 面：`runChild` 由宿主注入
