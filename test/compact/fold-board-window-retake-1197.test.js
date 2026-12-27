@@ -161,10 +161,13 @@ test("N5 跨窗口 resume 的白板超当前窗口预算 ⇒ 内存与落盘一�
     store,
     runId,
   });
-  const saved = await store.loadRunState(runId);
-  await store.saveRunState(runId, {
-    ...saved,
-    deterministic: { ...saved.deterministic, board: WIDE_RESUMED_BOARD },
+  // issue #1261（store v2 阶段 2-d）：快照通道已删 ⇒ 「首跑落了一块板」的 durable 事实
+  // 由 `events` 通道的 `whiteboard-update` 行承载（该 kind 的最后一行 = 当前值）。
+  await store.appendEvent(runId, {
+    eventKey: "whiteboard-update:1",
+    kind: "whiteboard-update",
+    round: 1,
+    payload: { board: WIDE_RESUMED_BOARD },
   });
   assert.ok(estimateTokens(WIDE_RESUMED_BOARD) > 1310, "前置：这块板超 256k 窗口的 1310 上限");
 
@@ -188,9 +191,19 @@ test("N5 跨窗口 resume 的白板超当前窗口预算 ⇒ 内存与落盘一�
   assert.ok(rejected.length >= 1, "缩窗拒收必须发一条 board_rejected（不许静默丢板）");
   assert.equal(rejected[0].detail, "over-limit");
 
-  const after = await store.loadRunState(runId);
-  assert.equal(after.deterministic.board, undefined,
-    "内存与落盘必须一致：拒收后 board 键两边都不在（实测「内存清了、盘上还留着」是 N5 的病）");
+  // 判据面（issue #1261 删快照后）：白板当前值 = `whiteboard-update` 的**最后一行**。
+  // 「内存与落盘一致清空」因此等价于：拒收之后必须再写一行 `{"board":""}`，
+  // 并且留下一条 governance 审计行（原来这两件事分别是快照的 `board` 键与 `boardEvents`）。
+  const rows = await store.loadEvents(runId);
+  const boardRows = rows.filter((row) => row.kind === "whiteboard-update");
+  assert.equal(boardRows.at(-1).payload.board, "",
+    "拒收后落盘必须出现清空那一行（实测最后一行仍带着那块板）");
+  assert.ok(boardRows.some((row) => row.payload.board === WIDE_RESUMED_BOARD),
+    "播种那一行仍在（事件通道是追加序，历史不被改写）");
+  const gov = rows.filter((row) => row.kind === "governance" && row.payload?.type === "board_rejected");
+  assert.equal(gov.length, 1, `缩窗拒收必须留下一条 board_rejected 审计行；实测 ${gov.length}`);
+  assert.equal(gov[0].payload.detail, "over-limit");
+  assert.equal(gov[0].payload.round, 0, "缩窗续跑拒收的事件轮号是 0");
 });
 
 // ───────────────────────── B1：拆轮路径的 promptGuide 跟窗口派生 ─────────────────────────
@@ -336,10 +349,12 @@ async function resumeWithHugeBoard(runId, { metadata, provider, onEvent } = {}) 
     store,
     runId,
   });
-  const saved = await store.loadRunState(runId);
-  await store.saveRunState(runId, {
-    ...saved,
-    deterministic: { ...saved.deterministic, board: HUGE_RESUMED_BOARD },
+  // 同上：用事件行播种「首跑落了一块超兜底上限的板」（issue #1261 起快照通道已删）。
+  await store.appendEvent(runId, {
+    eventKey: "whiteboard-update:1",
+    kind: "whiteboard-update",
+    round: 1,
+    payload: { board: HUGE_RESUMED_BOARD },
   });
   const resumed = await runDirect({
     provider: provider ?? fakeProvider("续跑"),
@@ -368,11 +383,15 @@ test("二轮 nit1 无窗口（窄于落盘窗口）续跑同样过闸：超兜�
   const rejected = events.filter((event) => event?.type === "board_rejected");
   assert.ok(rejected.length >= 1, "无窗口续跑同样要发 board_rejected（不许跳过无窗口情况）");
   assert.equal(rejected[0].detail, "over-limit");
-  const after = await store.loadRunState(runId);
-  assert.equal(after.deterministic.board, undefined, "拒收后落盘不许还留着这块板");
+  const rows = await store.loadEvents(runId);
+  const boardRows = rows.filter((row) => row.kind === "whiteboard-update");
+  assert.equal(boardRows.at(-1).payload.board, "",
+    "无窗口路径同样必须把被拒的板清空（最后一行是 `{\"board\":\"\"}`）");
+  assert.ok(rows.some((row) => row.kind === "governance" && row.payload?.detail === "over-limit"),
+    "无窗口续跑必须留下 over-limit 的 governance 审计行");
 });
 
-test("二轮 nit2 拒收后立刻 fail()：重存落盘的快照里 board 缺席且 boardEvents 带那条拒收", async () => {
+test("二轮 nit2 拒收后立刻 fail()：落盘（事件通道）里 board 被清空且 governance 审计带那条拒收", async () => {
   const runId = "board-resume-fail-nit2";
   const throwingProvider = {
     protocol: "fake",
@@ -383,12 +402,14 @@ test("二轮 nit2 拒收后立刻 fail()：重存落盘的快照里 board 缺席
   const { store, resumed } = await resumeWithHugeBoard(runId, { provider: throwingProvider });
   assert.notEqual(resumed.error, undefined, "前置：这一跑必须真的进 fail()");
 
-  const after = await store.loadRunState(runId);
-  assert.equal(after.deterministic.board, undefined,
-    "fail() 重存的快照里不许带旧 board（内存清了、快照没清是 nit2 的病）");
-  const rejected = (after.deterministic.boardEvents ?? [])
-    .filter((event) => event?.type === "board_rejected");
-  assert.ok(rejected.length >= 1, "fail() 重存的快照里必须已有那条 board_rejected");
-  assert.equal(rejected[rejected.length - 1].detail, "over-limit");
-  assert.equal(rejected[rejected.length - 1].round, 0, "缩窗续跑拒收的事件轮号是 0");
+  // nit2 的判据面（快照删除后）：拒收审计在 `governance` 事件行里，而不是快照的
+  // `deterministic.boardEvents`；「fail() 重存不许带旧 board」= 引擎不再把被拒的板提交成新事实。
+  const rows = await store.loadEvents(runId);
+  const boardRows = rows.filter((row) => row.kind === "whiteboard-update");
+  assert.equal(boardRows.at(-1).payload.board, "",
+    "fail() 重存不许带着旧 board（清空那一行必须在最后）");
+  const rejected = rows.filter((row) => row.kind === "governance" && row.payload?.type === "board_rejected");
+  assert.equal(rejected.length, 1, `fail() 前必须已写下那条 board_rejected 审计行；实测 ${rejected.length}`);
+  assert.equal(rejected[0].payload.detail, "over-limit");
+  assert.equal(rejected[0].payload.round, 0, "缩窗续跑拒收的事件轮号是 0");
 });

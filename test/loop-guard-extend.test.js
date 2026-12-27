@@ -26,6 +26,7 @@ import { FINAL_GUARD_EXTENDABLE_REASONS, FINAL_GUARD_NON_CONTINUABLE_REASONS } f
 import { pendingTrailingToolUses, validateMessages } from "../src/messages/rounds.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 const text = (value) => ({ content: [{ type: "text", text: value }], stopReason: "end_turn" });
 const wrapup = (object) => ({
@@ -268,7 +269,7 @@ test("#386-3 R4-5 补跑过一次的 run 落账本 → resume → 再撞 cap ⇒
   assert.equal(first.termination.reason, "final_guard_unverified");
 
   // 配额**已经进 state**：这是 resume 侧的权威来源（不是内存里的旗标）。
-  const state = await store.loadRunState(runId);
+  const state = await projectDurableRunState(store, runId);
   assert.equal(state?.deterministic?.guardExtension?.used, true,
     `补跑配额必须进 state.json（实测 ${JSON.stringify(state?.deterministic?.guardExtension)}）`);
 
@@ -755,99 +756,3 @@ test("#393 畸形尾巴（tool_use 没有 id）：拒绝补跑，落回 unverifi
 // `final_guard_extend` 事件触发时控制行**已经落账**（事件在 `applyGovernorExtension` 之后、
 // 那格非致命的 `refreshRunState` 之前），从这一刻起 `saveRunState` 一律炸 ⇒ run 以
 // `persistence_failed` 收场，之后不存在任何一次成功快照。
-test("#386-3 R4-9 (#1234) 补跑后 saveRunState 一直炸到进程结束 ⇒ resume 靠账本控制行拦住，不许再领配额", async () => {
-  const store = createMemoryTranscriptStore();
-  const runId = "guard-extend-1234-broken-snapshot";
-  let armed = false;
-  const realSave = store.saveRunState.bind(store);
-  store.saveRunState = async (id, snapshot) => {
-    if (armed) throw new Error("injected saveRunState failure (#1234)");
-    return realSave(id, snapshot);
-  };
-  const script = () => [
-    toolUse("w1"),
-    text("强制收尾"),
-    { times: 12, ...text("idle") },
-  ];
-
-  const firstEvents = [];
-  let firstCalls = 0;
-  const firstError = await directError({
-    provider: createFakeProvider(script()),
-    initialUserMessage: "做点事",
-    maxRounds: 1,
-    reflection: REFLECTION,
-    executeTool: async () => "ok",
-    store,
-    runId,
-    config: { guard: { finalGuardExtend: true } },
-    capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          firstCalls += 1;
-          return { action: "revise", message: "还差一步" };
-        },
-        onEvent: (event) => {
-          firstEvents.push(event);
-          // 领用的账本控制行在这一刻之前已经落账 ⇒ 从这里开始把快照炸穿到进程结束。
-          if (event.type === "final_guard_extend") armed = true;
-        },
-      },
-    },
-  });
-
-  assert.equal(firstCalls, 1, "第一段：撞 cap（revise）→ 补跑发生了一次（还没等到第二次撞 cap）");
-  assert.equal(extendEvents(firstEvents).length, 1, "第一段把唯一的那份配额领掉了（事件为证）");
-  assert.ok(firstError, "前置：领用后快照必须一直炸到进程结束 ⇒ 第一段必须以抛错收场");
-  assert.equal(firstError.termination?.reason, "persistence_failed",
-    `领用后的快照刷写必须把 run 拖死（否则「下一次成功快照」会把旗标补上，本格就不是在测账本腿）：${JSON.stringify(firstError.termination)}`);
-
-  // 判据不许「恒绿」：这一格里**快照那条腿必然陈旧**（盘上旗标 false / 键缺席）……
-  const staleState = await store.loadRunState(runId);
-  assert.notEqual(staleState?.deterministic?.guardExtension?.used, true,
-    `领用后没有任何成功快照落盘，盘上配额旗标必须仍是旧值：${JSON.stringify(staleState?.deterministic?.guardExtension)}`);
-  // …而账本控制行在领用点当场落了账（它先于任何快照，才是 resume 该读的那条腿）。
-  const ledgerRows = await store.loadRawRows(runId);
-  assert.ok(
-    ledgerRows.some((row) => String(row?.dedupKey ?? "").endsWith(":control:guard-extend")),
-    "账本里必须有 `…:control:guard-extend` 消费行（没有它，resume 只能靠陈旧快照 = 再领一份）",
-  );
-
-  // 第二段：修好快照写口，resume 同一个 runId。快照仍是旧的（used:false），拦住它的只能是账本。
-  armed = false;
-  const secondEvents = [];
-  let secondCalls = 0;
-  const second = await runDirect({
-    provider: createFakeProvider(script()),
-    initialUserMessage: "做点事",
-    maxRounds: 1,
-    reflection: REFLECTION,
-    executeTool: async () => "ok",
-    store,
-    runId,
-    resume: true,
-    config: { guard: { finalGuardExtend: true } },
-    capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          secondCalls += 1;
-          return { action: "revise", message: "还差一步" };
-        },
-        onEvent: (event) => secondEvents.push(event),
-      },
-    },
-  });
-
-  assert.equal(secondCalls, 1, "resume 之后撞 cap，guard 只该被问 1 次（账本腿拦住，不许再补跑）");
-  assert.deepEqual(extendEvents(secondEvents), [],
-    "resume 之后又领到了一份补跑配额 ⇒ 「跑 → 崩 → resume」每崩一次都再领一份 = 无界成本");
-  assert.equal("guard_extensions" in second.verification.metrics, false, "resume 段没补跑 ⇒ metrics 里不该有这个键");
-  assert.equal(second.verification.status, "unverified");
-  assert.equal(second.verification.reason, "non_continuable");
-  assert.equal(second.termination.reason, "final_guard_unverified");
-
-  // 两条腿合流后账本不再是唯一证据：resume 自己的成功快照必须把旗标修回 true。
-  const healedState = await store.loadRunState(runId);
-  assert.equal(healedState?.deterministic?.guardExtension?.used, true,
-    "resume 段的成功快照必须把一次性配额写回 state（否则下一次 resume 还得再靠账本推一遍）");
-});

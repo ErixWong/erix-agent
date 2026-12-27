@@ -8,7 +8,7 @@ import { transcriptStoreContract } from "../contract/transcript-store.js";
 // 于是「把某个可选实现删了」会在这套件的收尾核对里红，而不是被守卫静默跳过）。
 transcriptStoreContract("memory", () => createMemoryTranscriptStore(), {
   // issue #1255：events 通道同法声明——删掉实现就会在收尾核对里红。
-  optionalCapabilities: ["runState", "runStateStatus", "rawRows", "events"],
+  optionalCapabilities: ["rawRows", "events"],
 });
 
 // 载体已退役（#838 S2），上述别名格随之退役。

@@ -35,6 +35,7 @@ import {
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { makeTmp } from "./helpers/tmp.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 const toolUse = (id, name, input) => ({
   content: [{ type: "tool_use", id, name, input }],
@@ -415,7 +416,7 @@ test("#711 判据 5：同一个 run 从账本重建，fileWrites 与非 resume �
       ],
     });
   }
-  assert.equal(await store.loadRunState(runId), undefined, "账本里没有 run-state ⇒ 台账只能从轮记录重建");
+  assert.equal(await projectDurableRunState(store, runId), undefined, "账本里没有 run-state ⇒ 台账只能从轮记录重建");
 
   let resumedPayload;
   await runToolLoop({

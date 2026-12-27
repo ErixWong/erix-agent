@@ -19,7 +19,7 @@ transcriptStoreContract("file", async () => {
 }, {
   // issue #739：同 memory store——声明内置实现提供的可选能力，删掉任一实现都会让收尾核对红。
   // issue #1255：events 通道同法声明。
-  optionalCapabilities: ["runState", "runStateStatus", "rawRows", "events"],
+  optionalCapabilities: ["rawRows", "events"],
 });
 
 // ---- 以下为 file 实现特有行为（不进契约）----
@@ -401,69 +401,8 @@ test("file#1231: 非对象行不占去重键——先 load() 与不先 load() �
 // 「每次必抛（续跑永远 persistence_failed）」收窄成「隔离旧档 + 按空对象合并继续写」。
 
 
-test("file#1233: 坏档读不出 ⇒ 一次性配额保守按「已用过」落盘（宁可白扣，不给无界成本）", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(join(root, "quota-run.state.json"), "{bad", "utf8");
 
-    await store.saveRunState("quota-run", { stateVersion: 1 });
-    const snapshot = await store.loadRunState("quota-run");
-    // #386 guard 补跑 与 #930 超窗自恢复 两条跨 resume 成本闸：旧值读不出时按 used=true 写，
-    // 下一次续跑读法（`deterministic.guardExtension?.used === true`）不会再白领一份。
-    assert.equal(snapshot.deterministic.guardExtension.used, true);
-    assert.equal(snapshot.deterministic.contextWindowRecovery.used, true);
-    // 只塞这两条配额键，snapshot 其余部分不被顺手加工。
-    assert.equal(snapshot.stateVersion, 1);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
-test("file#1233 评审 P2：发布前崩溃不许把损坏档变成 ENOENT——隔离是复制，保守关门不失效", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    await writeFile(join(root, "win-run.state.json"), "{bad", "utf8");
-
-    // 模拟「隔离之后、新状态发布之前」的失败：让本次保存序列化不出来（循环引用 ⇒ JSON 抛错），
-    // 于是 writeFile/rename 都没发生。旧实现（先改名隔离）此刻目标已是 ENOENT ⇒ 下一次保存把
-    // 损坏档当全新 run，一次性配额被重新开放。
-    const cyclic = { stateVersion: 1 };
-    cyclic.self = cyclic;
-    await assert.rejects(store.saveRunState("win-run", cyclic));
-
-    assert.equal(await readFile(join(root, "win-run.state.json"), "utf8"), "{bad",
-      "发布没发生 ⇒ 目标仍是那份坏 JSON（不是 ENOENT）");
-
-    // 下一次正常保存：仍必须走损坏分支 ⇒ 两条一次性配额保守按 used 落盘。
-    await store.saveRunState("win-run", { stateVersion: 2 });
-    const snapshot = await store.loadRunState("win-run");
-    assert.equal(snapshot.deterministic.guardExtension.used, true);
-    assert.equal(snapshot.deterministic.contextWindowRecovery.used, true);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("file#1233 评审 P3：隔离档逐字节存档——非法 UTF-8 字节不许被 U+FFFD 顶掉", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    // 非法 UTF-8：0xff 0xfe 解码会变 U+FFFD（EF BF BD）⇒ 按字符串读写的实现会把隔离档写坏。
-    const brokenBytes = Buffer.from([0x7b, 0xff, 0xfe, 0x7d]);
-    await writeFile(join(root, "bytes-run.state.json"), brokenBytes);
-
-    await store.saveRunState("bytes-run", { stateVersion: 1 });
-
-    const quarantined = (await readdir(root)).filter((name) => name.startsWith("bytes-run.state.json.corrupt."));
-    assert.equal(quarantined.length, 1);
-    const archived = await readFile(join(root, quarantined[0]));
-    assert.deepEqual([...archived], [...brokenBytes], "隔离档必须是原文件的精确字节副本");
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 test("file#1233: 正常路径形状逐字不变——不在场不塞配额键，好档照旧参与合并", async () => {
   const root = await makeTempDir();
@@ -489,27 +428,6 @@ test("file#1233: 正常路径形状逐字不变——不在场不塞配额键，
   }
 });
 
-test("file#1233: 真 I/O 错误（非 ENOENT / 非 SyntaxError）照旧抛——隔离只认坏 JSON", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-    // 用目录占住 state 路径：readFile 得 EISDIR——既不是缺席也不是坏 JSON，必须原样抛。
-    await mkdir(join(root, "eio-run.state.json"));
-    await assert.rejects(
-      store.saveRunState("eio-run", { stateVersion: 1 }),
-      (error) => {
-        assert.equal(error?.code, "EISDIR");
-        return true;
-      },
-    );
-    // 没被隔离、没被覆盖、不留 tmp 垃圾：目录原样在位。
-    assert.deepEqual((await readdir(root)).filter((name) => name.includes(".corrupt.")), []);
-    assert.deepEqual((await readdir(root)).filter((name) => name.includes(".tmp")), []);
-    assert.ok((await readdir(root)).includes("eio-run.state.json"));
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 test("file: appendRound 修复并隔离无换行结尾的损坏残行", async () => {
   const root = await makeTempDir();

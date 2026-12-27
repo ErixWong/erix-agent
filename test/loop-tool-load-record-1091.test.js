@@ -26,6 +26,7 @@ import {
   loadedToolNamesFromRunState,
   TOOL_SURFACE_RECORD_FIELD,
 } from "../src/tools/tool-load-state.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 const text = (/** @type {string} */ value) => ({ type: "text", text: value });
 const endTurn = (/** @type {string} */ value) => ({ content: [text(value)], stopReason: "end_turn" });
@@ -110,7 +111,7 @@ test("#1091-M4 装载那一轮的轮记录带 toolSurface.added；压缩过之�
     "轮记录里要有折叠痕迹（折叠删的是正文/折叠通道，不是轮记录上的 toolSurface）");
 
   // T2：run-state 存的是**集合快照**，与 `deterministic.tools` 那张计数表并存且形状不同。
-  const runState = await host.store.loadRunState(runId);
+  const runState = await projectDurableRunState(host.store, runId);
   assert.deepEqual(runState?.deterministic?.loadedTools?.names, ["db_query"], "快照 = 装载来的名字集");
   const countedTools = runState?.deterministic?.tools?.items ?? [];
   assert.ok(countedTools.every((entry) => typeof entry?.calls === "number"), "`deterministic.tools` 仍是调用计数表");
@@ -140,8 +141,8 @@ test("#1091-M4 没有装载过的 run：轮记录不写 toolSurface 键，重建
   assert.ok(records.every((record) => !(TOOL_SURFACE_RECORD_FIELD in record)),
     "没装载过 ⇒ 整个键缺席（不是写个空数组），旧 run 的轮记录形状逐字不变");
   assert.deepEqual([...rebuildLoadedToolNames(records)], []);
-  assert.deepEqual([...loadedToolNamesFromRunState(await host.store.loadRunState(runId))], []);
-  assert.equal(await host.store.loadRunState(runId).then((state) => state?.deterministic?.loadedTools), undefined,
+  assert.deepEqual([...loadedToolNamesFromRunState(await projectDurableRunState(host.store, runId))], []);
+  assert.equal(await projectDurableRunState(host.store, runId).then((state) => state?.deterministic?.loadedTools), undefined,
     "没装载过 ⇒ run-state 里也不写这个键");
 });
 

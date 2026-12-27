@@ -20,8 +20,8 @@ import {
   RUN_STATE_BOARD_MAX_TOKENS,
   applyBoardUpdate,
   createDeterministicRunState,
+  boundRunState,
   renderRunState,
-  validateRunState,
 } from "../../src/run-state.js";
 import { estimateTokens } from "../../src/tokens.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
@@ -158,13 +158,15 @@ test("判据7 白板不进 foldSummary.text（两者是不同东西）", async (
 });
 
 // —— 判据 8：持久化往返 ——————————————————————————————————————
-test("判据8 deterministic.board 往返：写进去、过 JSON、validateRunState 仍能读回", async () => {
+test("判据8 deterministic.board 往返：写进去、过 JSON、boundRunState 仍能读回", async () => {
   const state = createDeterministicRunState({ runId: "board-rt", board: OK_BOARD });
   assert.equal(state.deterministic.board, OK_BOARD);
   const revived = JSON.parse(JSON.stringify(state));
   assert.equal(revived.deterministic.board, OK_BOARD, "序列化往返必须保住白板");
-  const validated = validateRunState(revived);
-  assert.equal(validated.ok, true);
+  // issue #1261（store v2 阶段 2-d）：`validateRunState` 是**快照**的校验器，随快照通道删除；
+  // 这一格的往返口径改由内存态收敛器 `boundRunState` 承担（白板必须活着穿过它）。
+  assert.equal(boundRunState(revived).deterministic.board, OK_BOARD,
+    "boundRunState 不许把白板收敛掉");
   // 渲染进上下文（供注入路径断言用）。
   assert.ok(renderRunState(revived).includes(OK_BOARD), "renderRunState 必须把白板整块渲染进去");
 });
@@ -249,10 +251,16 @@ test("判据10 续跑：上一跑落的白板在续跑后仍在（不是只做 J
     store,
     runId,
   });
-  // 手工把板写进 run state（模拟「折叠落了板」），再续跑读回。
-  const saved = await store.loadRunState(runId);
-  const state = { ...saved, deterministic: { ...saved.deterministic, board: "## 约束\n不要动 main。" } };
-  await store.saveRunState(runId, state);
+  // 手工把板写成一条事件行（模拟「折叠落了板」），再续跑读回。
+  // issue #1261（store v2 阶段 2-d）：快照通道已删 ⇒ 白板的 durable 来源是 `events` 通道，
+  // 「同一份白板」的判据面从 `.state.json` 换到事件行（该 kind 的最后一行 = 当前值）。
+  const SEEDED_BOARD = "## 约束\n不要动 main。";
+  await store.appendEvent(runId, {
+    eventKey: "whiteboard-update:1",
+    kind: "whiteboard-update",
+    round: 1,
+    payload: { board: SEEDED_BOARD },
+  });
 
   const seen = [];
   await runDirect({
@@ -264,7 +272,10 @@ test("判据10 续跑：上一跑落的白板在续跑后仍在（不是只做 J
     onEvent: (event) => { if (event.type === "round_start") seen.push(event); },
   });
 
-  const after = await store.loadRunState(runId);
-  assert.equal(after.deterministic.board, "## 约束\n不要动 main。",
-    "续跑不许把存档里的白板覆盖成空（copilot 复审 P1）");
+  const boardRows = (await store.loadEvents(runId))
+    .filter((row) => row.kind === "whiteboard-update" && typeof row.payload?.board === "string")
+    .map((row) => row.payload.board);
+  assert.ok(boardRows.length > 0, "播种的白板事件必须在场");
+  assert.equal(boardRows.at(-1), SEEDED_BOARD,
+    "续跑不许把存档里的白板覆盖成空（copilot 复审 P1；判据面已随快照删除换到 events）");
 });

@@ -5,6 +5,7 @@ import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strate
 import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 const layerIds = [
   "ttl",
@@ -86,7 +87,7 @@ test("compactionStats exposes selected layer details through result, run-state, 
   // issue #770：run snapshot 那一格的 `compactionStats` 已停写 ⇒ 这一面换成**权威来源**：
   // 落盘的 run-state（`<runId>.state.json`）里那份 `deterministic.compactionStats`，
   // 恢复侧读的就是它（`src/loop/resume-manager.js` 的 `ctx.compactionStats = deterministic.compactionStats`）。
-  const persistedState = await store.loadRunState("compaction-observability");
+  const persistedState = await projectDurableRunState(store, "compaction-observability");
   assert.ok(persistedState?.deterministic?.compactionStats?.some((entry) => (
     entry.layers.foldStatistical.triggered > 0
   )), "落盘 run-state 的 deterministic.compactionStats 必须带着层详情（恢复侧的权威出口）");

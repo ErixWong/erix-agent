@@ -72,37 +72,3 @@ test("resume restores run-state cells (stateVersion / todo / semantic) into the 
   assert.notEqual(result.runState.semantic?.status, "stale");
 });
 
-test("a resume that breaks after the run-state was restored still annotates that restored state", async () => {
-  const store = createMemoryTranscriptStore();
-  const restored = restoredRunState("run-state-cells-fail");
-  // store.load 没有记录 ⇒ restore 在 applyRestoredRunState **之后**抛错，
-  // 于是 fail() 读到的就是刚恢复进格子的 currentRunState（首轮还没开始、模型还没被调用）。
-  store.loadRunState = async () => restored;
-
-  const provider = createFakeProvider([
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-  const saves = [];
-  const realSave = store.saveRunState.bind(store);
-  store.saveRunState = async (runId, snapshot) => {
-    saves.push({ modelCalls: provider.requests.length, snapshot: structuredClone(snapshot) });
-    return realSave(runId, snapshot);
-  };
-
-  // restore 的失败由 fail() 收口后照旧抛出（#176 的终局语义），这里只关心它抛之前落了什么
-  await assert.rejects(
-    () => runToolLoop({
-      provider,
-      config: { run: { resume: true, runId: "run-state-cells-fail", completion: false } },
-      store,
-      executeTool: async () => "unused",
-    }),
-    /无可恢复记录/,
-  );
-
-  assert.ok(saves.length > 0, "失败路径也要落一次 run-state");
-  // 这一次落盘发生在**任何模型调用之前**：它就是 fail() 里对恢复态的终局注解
-  assert.equal(saves[0].modelCalls, 0);
-  assert.equal(saves[0].snapshot.stateVersion, 4, "注解的是恢复出来的那份状态（版本号是它的身份）");
-  assert.equal(saves[0].snapshot.deterministic.termination.reason, "failed");
-});

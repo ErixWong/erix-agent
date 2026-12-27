@@ -22,6 +22,7 @@ import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strat
 import { FOLD_SUMMARY_MARKER } from "../../src/compact/fold-statistical.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { runDirect } from "../helpers/run-direct.js";
+import { projectDurableRunState } from "../helpers/durable-run-state.js";
 
 const SUMMARY_SYSTEM = "你是对话历史压缩器";
 const FOLD_BLOCK_MARKER = "【上下文折叠·";
@@ -217,7 +218,7 @@ test("#661-1/2/3/8 必抛 summarizer ⇒ summarizer_failed 终局，失败那一
   );
   // 判据 3-②：`compactionStats` 里那一条与 `type:"compaction"` 事件都不许出现。
   assert.deepEqual(events.filter((event) => event?.type === "compaction"), []);
-  const runState = await store.loadRunState("661-run-level");
+  const runState = await projectDurableRunState(store, "661-run-level");
   assert.deepEqual(runState?.deterministic?.compactionStats ?? [], []);
   // 判据 3-③：折叠水位线没动（resume 从轮记录推导 `foldedThrough`，这里没有可推导的区间）。
   assert.deepEqual(

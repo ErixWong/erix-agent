@@ -277,9 +277,13 @@ test("#1167 拆轮摘要的白板进 runLoopState.board ⇒ 下一发请求带�
 
   // 断言 4a：拆轮那发的 `白板：` 整块覆盖策略那折的旧板 —— 从 store 读回落盘的 run state
   // （`result.runState` 恒为 undefined，读它是空断言）。
-  const runState = await store.loadRunState(runId);
-  const runStateBoard = runState?.deterministic?.board ?? runState?.board;
-  assert.equal(typeof runStateBoard, "string", `前置：loadRunState 必须读到 board，实测 ${JSON.stringify(runState)}`);
+  // issue #1261（store v2 阶段 2-d）：快照已删 ⇒ 白板的 durable 真值是 `events` 通道里
+  // `whiteboard-update` 的**最后一行**（追加序 = 真值序）。
+  const boardRows = (await store.loadEvents(runId))
+    .filter((row) => row.kind === "whiteboard-update" && typeof row.payload?.board === "string");
+  const runStateBoard = boardRows.length > 0 ? boardRows.at(-1).payload.board : undefined;
+  assert.equal(typeof runStateBoard, "string",
+    `前置：events 通道必须读得到 board，实测 ${JSON.stringify(boardRows.map((r) => r.payload.board))}`);
   assert.ok(runStateBoard.includes(SPLIT_BOARD),
     `runState.board 必须含拆轮摘要给的新白板，实测 ${JSON.stringify(runStateBoard)}`);
   // 断言 4b：模型下一发请求里真的看见了新白板 —— 而且**只出现一次**、且**不在**历史层块里。
@@ -543,9 +547,11 @@ test("评审 nit（合并断言）：boardMissing 不抹旧板 / boardRejected �
     "boardRejected 在场时不得同时带 board");
   assert.equal(Object.hasOwn(rejectedFoldSummary ?? {}, "boardMissing"), false,
     "boardRejected 在场时不得同时带 boardMissing");
-  const rejectedState = await rejected.store.loadRunState(rejectedRunId);
-  const rejectedRunBoard = rejectedState?.deterministic?.board ?? rejectedState?.board;
-  assert.equal(typeof rejectedRunBoard, "string", "前置：loadRunState 必须读到 board");
+  const rejectedBoardRows = (await rejected.store.loadEvents(rejectedRunId))
+    .filter((row) => row.kind === "whiteboard-update" && typeof row.payload?.board === "string");
+  const rejectedRunBoard = rejectedBoardRows.length > 0
+    ? rejectedBoardRows.at(-1).payload.board : undefined;
+  assert.equal(typeof rejectedRunBoard, "string", "前置：events 通道必须读得到 board");
   assert.ok(rejectedRunBoard.includes(STRATEGY_BOARD),
     `boardRejected ⇒ 旧板由上层保持；实测 ${JSON.stringify(rejectedRunBoard)}`);
 

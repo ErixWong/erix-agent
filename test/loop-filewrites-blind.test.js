@@ -6,6 +6,7 @@ import { buildFinalGuardPayload } from "../src/loop/termination.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 function payloadFor(toolStats, fileWrites) {
   return buildFinalGuardPayload({
@@ -65,7 +66,7 @@ test("#711 d: resume rebuilds an exec count from ledger tool_use blocks when run
       { role: "assistant", content: [{ type: "text", text: "command complete" }] },
     ],
   });
-  assert.equal(await store.loadRunState(runId), undefined, "the crash archive has no run-state to restore");
+  assert.equal(await projectDurableRunState(store, runId), undefined, "the crash archive has no run-state to restore");
 
   let payload;
   await runToolLoop({

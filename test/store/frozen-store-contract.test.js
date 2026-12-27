@@ -43,7 +43,7 @@ transcriptStoreContract("frozen-memory", () => {
   return store;
 }, {
   // 与内置注册同一份声明：冻结不改变「实现了哪些可选能力」这件事（含 #1255 的 events 组）。
-  optionalCapabilities: ["runState", "runStateStatus", "rawRows", "events"],
+  optionalCapabilities: ["rawRows", "events"],
 });
 
 /** 只有必需面 + `rawRows` 的 class 实现：方法挂在**原型**上，且实例被冻结。 */

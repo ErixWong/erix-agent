@@ -101,36 +101,3 @@ test("#838：陈旧 snapshot 文件与 loader 都不影响恢复上下文", asyn
   assert.equal(snapshotLoadCalls, 0, "恢复不得请求已退役的快照读口");
 });
 
-test("#838：删除 <runId>.status.json 不改变账本或恢复请求上下文", async () => {
-  const root = await makeTmp("erix-resume-status-838-");
-  const runId = "status-projection-838";
-  const seedDir = join(root, "seed");
-  const controlDir = join(root, "control");
-  const removedDir = join(root, "removed");
-  await mkdir(seedDir, { recursive: true });
-  await seedRun(seedDir, runId);
-  await cp(seedDir, controlDir, { recursive: true });
-  await cp(seedDir, removedDir, { recursive: true });
-
-  const statusPath = join(removedDir, `${safeRunId(runId)}.status.json`);
-  const statePath = join(removedDir, `${safeRunId(runId)}.state.json`);
-  await readFile(statusPath, "utf8");
-  const stateBefore = await readFile(statePath, "utf8");
-  await rm(statusPath);
-  await assert.rejects(readFile(statusPath), { code: "ENOENT" });
-  assert.equal(await readFile(statePath, "utf8"), stateBefore);
-
-  const controlStore = createFileTranscriptStore({ dir: controlDir });
-  const removedStore = createFileTranscriptStore({ dir: removedDir });
-  const controlLoaded = foldedMessages(await controlStore.load(runId));
-  const removedLoaded = foldedMessages(await removedStore.load(runId));
-  assert.deepEqual(removedLoaded, controlLoaded);
-
-  const control = await resumeRun(controlStore, runId);
-  const removed = await resumeRun(removedStore, runId);
-  assert.equal(control.result.termination.reason, "end_turn");
-  assert.equal(removed.result.termination.reason, "end_turn");
-  assert.equal(Object.hasOwn(removed.result, "errorCode"), false);
-  assert.equal(Object.hasOwn(removed.result.termination, "errorCode"), false);
-  assert.deepEqual(removed.provider.requests[0].messages, control.provider.requests[0].messages);
-});

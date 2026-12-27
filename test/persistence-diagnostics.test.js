@@ -199,10 +199,11 @@ test("appendRound failure preserves the independent failed run-state", async () 
       && error.operation === "appendRound",
   );
 
-  const status = await store.loadRunStateStatus("append-failure-state");
-  const persisted = await store.loadRunState("append-failure-state");
-  assert.equal(status, "failed");
-  assert.equal(persisted, undefined);
+  // issue #1261：`.state.json` 状态槽已删 ⇒ 终态由**抛出的错误**派生（升级指南那条映射），
+  // 而这一格真正还有信息量的 durable 断言是：appendRound 全抛 ⇒ 账本里没留下半截轮记录。
+  assert.equal(store.loadRunState, undefined, "引擎不再依赖 run-state 读口（store 上没有也不该有）");
+  assert.equal((await store.load("append-failure-state")).length, 0,
+    "appendRound 一直失败 ⇒ 不许留下半截轮记录");
 });
 
 test("none persistence mode is a no-op even with an incomplete failing store", async () => {
@@ -372,9 +373,11 @@ test("minimal store (required methods only) runs to completion with one-shot cap
   // issue #769 R3（A/C1）又加一条：fresh start（`resume !== true`）要清上一代的恢复行，而最小 store
   // 也没有 `clearRecoveryRows` ⇒ 第五格降级诊断。它是**载重的**（不是“写了没人调”）：没实现就等于
   // 本宿主放弃了同 runId 的代际隔离，必须能在事件流里看到这句话。
-  assert.equal(degraded.length, 4, `降级诊断总数必须为 4，实际：${degraded.map((e) => e.method).join(",")}`);
+  // issue #1261（store v2 阶段 2-d）：`saveRunState` / `markRunState` 随快照通道退场 ⇒
+  // 最小 store 现在只剩恢复行通道那两条可选能力要诊断。
+  assert.equal(degraded.length, 2, `降级诊断总数必须为 2，实际：${degraded.map((e) => e.method).join(",")}`);
   const byMethod = new Map(degraded.map((event) => [event.method, event]));
-  for (const method of ["saveRunState", "markRunState", "appendRecoveryRow", "clearRecoveryRows"]) {
+  for (const method of ["appendRecoveryRow", "clearRecoveryRows"]) {
     assert.ok(byMethod.has(method), `必须诊断缺失的 ${method}`);
     const event = byMethod.get(method);
     assert.equal(event.runId, "minimal-store-run");

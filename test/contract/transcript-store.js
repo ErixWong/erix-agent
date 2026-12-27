@@ -5,8 +5,9 @@
 //   transcriptStoreContract("mariadb", () => createMariaTranscriptStore(...));
 // 实现特有行为（崩溃恢复/连接管理/清理）由实现方自行补充测试，不进契约。
 //
-// issue #78 capability 分级：必需方法只有 appendRound/load；run-state
-// （saveRunState/loadRunState/markRunState）为可选 capability。
+// issue #78 capability 分级：必需方法只有 appendRound/load，其余通道都是可选 capability。
+// issue #1261（store v2 阶段 2-d）：run-state 四方法（快照写 / 快照读 / 终态标记 / 终态读口）
+// 连同 `<runId>.state.json` / `<runId>.status.json` 一起从契约里删除，本套件不再有那一组格子。
 // issue #157 追加成对可选快路径探针（loadByDedupKey/loadMaxRound）：宿主 store
 // 实现时 appendUserTurn 走零 load 点查路径，实现则必须与 load 事实一致（见下）。
 //
@@ -38,10 +39,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { foldMessageRows } from "../../src/store/message-rows.js";
-import {
-  RUN_STATE_STORE_METHODS,
-} from "../../src/assembly-validators.js";
-
 /**
  * 计数浅壳（issue #739 独立评审必修 1）：把宿主 store 的 API 镜像到一个**套件自己的**对象上，
  * 方法逐个转发给宿主并计数；对壳的赋值（「写失败」格要临时换桩）只落在壳上，**不写宿主**。
@@ -100,19 +97,17 @@ function countingView(host, calls) {
 
 /**
  * 可选 capability 的**唯一名单**（issue #739）。run-state 组直接引装配校验，另三组是同样「实现时才测」的
- * 读口：`loadRunStateStatus`（宿主面向的终态读口，装配校验刻意不列它）、`loadRawRows`（#714）、
+ * 读口：`loadRawRows`（#714）、
  * `loadByDedupKey`+`loadMaxRound`（#157，成对）。issue #1255（store v2 2-a）加第四组：`events` 通道
  * （`appendEvent`+`loadEvents`，成对）——内置 store 经语义核心整组提供；宿主只给必需面时逐格记 skipped。
  *
  * ⚠ 组的语义是**整组**：组内方法要么全实现要么全不提供，半组 = 契约违规（守卫当场红）。
- * `runStateStatus` 单列一组就是为了让「实现了 run-state 却没有终态读口」落进
+ * （issue #1261 起 run-state 两组已删，这条「整组要么全给要么全不给」的规矩仍适用于其余三组）
  * 契约正文写明的 legacy 回退（快照里自带 `state`），而不是被判成半组。
  *
  * @type {Record<string, readonly string[]>}
  */
 const OPTIONAL_CAPABILITIES = Object.freeze({
-  runState: RUN_STATE_STORE_METHODS,
-  runStateStatus: Object.freeze(["loadRunStateStatus"]),
   rawRows: Object.freeze(["loadRawRows"]),
   fastPathProbes: Object.freeze(["loadByDedupKey", "loadMaxRound"]),
   events: Object.freeze(["appendEvent", "loadEvents"]),
@@ -121,20 +116,12 @@ const OPTIONAL_CAPABILITIES = Object.freeze({
 /**
  * 每个可选能力的**守卫格子清单**（issue #739）：清单是判据，收尾那条 `能力守卫成对`
  * 用例逐格核对判决账。少一格（守卫被绕过/被删/用例被删）⇒ 红；多一格（新用例没登记）⇒ 红。
- * 同一个格子可以横跨多个能力（例：多 runId 隔离既写 snapshot 又写 run-state），
+ * 同一个格子可以横跨多个能力，
  * 账本的键是 `<能力>|<格子>`，所以格子名可以在不同能力下重复。
  *
  * @type {Record<string, readonly string[]>}
  */
 const CAPABILITY_CELLS = Object.freeze({
-  runState: Object.freeze([
-    "run-state-without-terminal-state",
-    "run-state-isolation",
-    "run-state-write-failure",
-    "run-state-fidelity",
-    "run-state-missing-run",
-  ]),
-  runStateStatus: Object.freeze(["run-state-isolation", "run-state-fidelity"]),
   rawRows: Object.freeze(["raw-rows-same-source-as-load"]),
   fastPathProbes: Object.freeze(["probe-consistency-with-load", "probe-nullish-predicate"]),
   // issue #1255（store v2 2-a）：events 通道的四格——追加/读出保序保真、同 key 重放幂等、
@@ -167,7 +154,7 @@ const ROUND_2 = {
  * @param {() => object | Promise<object>} createStore 每次调用返回干净的新 store
  * @param {{ optionalCapabilities?: string[] }} [options] `optionalCapabilities`：本实现**声明**
  *   提供的可选能力名（`OPTIONAL_CAPABILITIES` 的键）。声明了却没在任何格子上跑出 `exercised`
- *   判决 ⇒ 收尾用例红（内置 memory/file store 因此把 `runState`/`runStateStatus`/`rawRows`
+ *   判决 ⇒ 收尾用例红（内置 memory/file store 因此把 `rawRows`
  *   声明出来：删掉任一实现就会红，而不是被守卫静默跳过）。不声明 ⇒ 只按 store 实测面核对
  *   「实现了就必须真断言」，最小实现（只 `appendRound` + `load`）整套通过。
  */
@@ -214,16 +201,6 @@ export function transcriptStoreContract(label, createStore, options = {}) {
   function capabilityAsserted(capability, cell) {
     recordVerdict(capability, cell, "exercised");
   }
-  /**
-   * `loadRunStateStatus` 的判决（它与 run-state 绑在一起，所以不走 `capabilityPresent` 的跳过口径）：
-   * run-state 整组缺席 ⇒ `skipped`（无状态可验）；实现了终态读口 ⇒ `exercised`（调用方断言完再记）；
-   * 没实现却实现了 run-state ⇒ `fallback`（契约正文的 legacy：终态写在快照里的 `state`）。
-   */
-  function statusReaderOutcome(store, hasRunState) {
-    if (!hasRunState) return "skipped";
-    return typeof store.loadRunStateStatus === "function" ? "exercised" : "fallback";
-  }
-
   test(`${label}: append/load 往返保真（块结构与元数据）`, async () => {
     const store = await traced();
     await store.appendRound("run-1", ROUND_1);
@@ -301,96 +278,6 @@ export function transcriptStoreContract(label, createStore, options = {}) {
   });
 
   // 载体已退役（#838 S2），上述两格随之退役。
-
-  test(`${label}: run-state 多 runId 隔离`, async () => {
-    const store = await traced();
-    const hasRunState = capabilityPresent(store, "runState", "run-state-isolation");
-    const loadStatus = async (runId) => {
-      if (typeof store.loadRunStateStatus === "function") {
-        return store.loadRunStateStatus(runId);
-      }
-      // Legacy path for third-party stores that still embed terminal state in run-state.
-      return (await store.loadRunState(runId))?.state;
-    };
-
-    if (hasRunState) {
-      await store.saveRunState("run-a", { stateVersion: 1, deterministic: { rounds: 1 } });
-      await store.saveRunState("run-b", { stateVersion: 2, deterministic: { rounds: 2 } });
-      await store.markRunState("run-a", "failed");
-      await store.markRunState("run-b", "succeeded");
-      assert.equal(await loadStatus("run-a"), "failed");
-      assert.equal(await loadStatus("run-b"), "succeeded");
-      assert.equal((await store.loadRunState("run-a")).stateVersion, 1);
-      assert.equal((await store.loadRunState("run-b")).stateVersion, 2);
-      capabilityAsserted("runState", "run-state-isolation");
-    }
-    recordVerdict("runStateStatus", "run-state-isolation", statusReaderOutcome(store, hasRunState));
-  });
-
-  test(`${label}: 新写入的 run-state 快照不包含终态 state`, async () => {
-    const store = await traced();
-    if (!capabilityPresent(store, "runState", "run-state-without-terminal-state")) return; // 可选能力
-    await store.saveRunState("snapshot-state", {
-      stateVersion: 1,
-      deterministic: { rounds: 1 },
-    });
-    await store.markRunState("snapshot-state", "succeeded");
-
-    const snapshot = await store.loadRunState("snapshot-state");
-    assert.equal(Object.hasOwn(snapshot, "state"), false);
-    capabilityAsserted("runState", "run-state-without-terminal-state");
-  });
-
-  test(`${label}: run-state 写失败向上抛出`, async () => {
-    const store = await traced();
-    if (!capabilityPresent(store, "runState", "run-state-write-failure")) return;
-    for (const [method, args] of [
-      ["saveRunState", ["failed-run", { stateVersion: 1 }]],
-      ["markRunState", ["failed-run", "failed"]],
-    ]) {
-      const expected = new Error(`${method} unavailable`);
-      store[method] = async () => {
-        throw expected;
-      };
-      await assert.rejects(
-        store[method](...args),
-        (error) => error === expected,
-      );
-    }
-    capabilityAsserted("runState", "run-state-write-failure");
-  });
-
-  test(`${label}: run-state 快照保真且终态独立读取`, async () => {
-    const store = await traced();
-    const hasRunState = capabilityPresent(store, "runState", "run-state-fidelity");
-    // 终态读口的判决与 run-state 同格：run-state 缺席时这一格也必须记账（否则收尾核对会少一格）。
-    recordVerdict("runStateStatus", "run-state-fidelity", statusReaderOutcome(store, hasRunState));
-    if (!hasRunState) return; // 可选能力：最小实现不提供
-    await store.saveRunState("state-run", {
-      stateVersion: 3,
-      deterministic: { rounds: 2 },
-      semantic: { text: "summary", version: 1 },
-    });
-    await store.markRunState("state-run", "succeeded");
-
-    const state = await store.loadRunState("state-run");
-    assert.equal(state.runId, "state-run");
-    const status = typeof store.loadRunStateStatus === "function"
-      ? await store.loadRunStateStatus("state-run")
-      : state.state; // Legacy path for stores without the host-facing status reader.
-    assert.equal(status, "succeeded");
-    assert.equal(state.stateVersion, 3);
-    assert.deepEqual(state.deterministic, { rounds: 2 });
-    assert.deepEqual(state.semantic, { text: "summary", version: 1 });
-    capabilityAsserted("runState", "run-state-fidelity");
-  });
-
-  test(`${label}: run-state 未知 runId 返回 undefined`, async () => {
-    const store = await traced();
-    if (!capabilityPresent(store, "runState", "run-state-missing-run")) return; // 可选能力：最小实现不提供
-    assert.equal(await store.loadRunState("missing-state-run"), undefined);
-    capabilityAsserted("runState", "run-state-missing-run");
-  });
 
   test(`${label}: round 0 种子记录与保序（初始消息入档，loop resume 依赖）`, async () => {
     const store = await traced();
@@ -1063,9 +950,9 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     const store = await traced();
     // 收尾核对自己都要进账，否则下面任何一句 assert 被删都没人知道（格子清单里没它）。
     const has = (capability) => probeCapability(store, capability);
-    const runnable = (capability) => has(capability)
-      && (capability !== "runStateStatus" || has("runState")); // 终态读口没 run-state 就无处可验
-
+    // issue #1261（store v2 阶段 2-d）：`runState` / `runStateStatus` 两组随快照通道一起删除，
+    // 「整组在场 ⇒ 可跑」不再需要任何特例。
+    const runnable = (capability) => has(capability);
     // 0) 名单与格子清单自洽：每个能力都有格子，格子只指向已知能力，声明的名字必须是已知能力名。
     for (const capability of Object.keys(OPTIONAL_CAPABILITIES)) {
       assert.ok(Array.isArray(CAPABILITY_CELLS[capability]) && CAPABILITY_CELLS[capability].length > 0,
@@ -1101,10 +988,6 @@ export function transcriptStoreContract(label, createStore, options = {}) {
         if (implemented) {
           assert.equal(outcome, "exercised",
             `${label}: ${capability} 已整组实现，格子 ${cell} 的判决却是 ${outcome}（pending = 守卫说在场但断言没跑完；skipped = 守卫把实现当缺席）`);
-        } else if (capability === "runStateStatus" && outcome === "fallback") {
-          // 契约正文写明的 legacy：实现了 run-state 却没终态读口 ⇒ 终态从快照的 `state` 读。
-          assert.equal(has("runState"), true,
-            `${label}: ${key} 走了 legacy 回退口，但 run-state 根本没实现 ⇒ 这个回退是空跑（什么都没验）`);
         } else {
           assert.equal(outcome, "skipped",
             `${label}: ${capability} 整组缺席，格子 ${cell} 必须是 skipped，实测 ${String(outcome)}`);
