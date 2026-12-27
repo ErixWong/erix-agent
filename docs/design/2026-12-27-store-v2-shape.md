@@ -43,7 +43,6 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 | 列 | 说明 |
 |---|---|
 | key, round | |
-| epoch | 代际号（见 §4） |
 | response | json：`content` / `stopReason` / `usage`（契约字段，保留） |
 | usage | 本轮累计用量 |
 | engine_usage | 引擎自发起调用（judge / 收尾 / 折叠摘要） |
@@ -56,12 +55,11 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 **停写**：`textPreview`、`l0facts`、`foldedPayload`、`foldedFacts`（归 folds，见 §10 P6）、
 `toolOutputs`（见 §10 P9）、`runState` / `runStateMeta`（快照退役）。
 
-### 2.3 `events` —— PK `(key, epoch, event_key)`
+### 2.3 `events` —— PK `(key, event_key)`
 
 | 列 | 说明 |
 |---|---|
 | key, event_key | 幂等键 = `<kind>:<自然键>`，由写方从事实内容确定性派生（不含时间戳/随机数） |
-| epoch | 代际号（§4） |
 | invocation_id | 本次 `runToolLoop` 的 uuid（审计/观测，**不参与过滤**） |
 | kind | 见下（v1 闭集，待 P8 定稿） |
 | round | int? |
@@ -72,7 +70,7 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 （`quota:<name>:<round>`；配额是**每条血缘一次**，读侧按 `kind + name` 存在性判，不按整 key）·
 `whiteboard-update` · `todo-update` · `termination` · `acceptance` · `governance` ·
 `tool-result-unledgered` · `folded-summary` / `ttl-degradation`（M4：折叠事实行）·
-`semantic-state` / `store-folds-channel-*`（M7）· `epoch-open`（开代）· `input-consumed`（§6，可选）。
+`semantic-state` / `store-folds-channel-*`（M7）· `input-consumed`（§6，可选）。
 
 **key 规则要点**：`exec-intent` / `tool-result-unledgered` 的自然键**必须带轮次**
 （`tool_use_id` 不保证 run 内唯一，`orchestrator.js:3143`）；`board:<seq>` 的 `seq` 没有来源，
@@ -84,7 +82,7 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 `rounds` · `title` · `description` · `tokensBefore` · `tokensAfter` · `createdAt`。
 **但**：12 列装不下 `foldedFacts` 的 `text` / `source` / `origin` / `truncated`（M4/E9）⇒
 「12 列不变」与「`foldedFacts` 归 folds」**不能同时成立**，见 §10 P6/P8。
-另：`folds` 也要按代过滤（续跑 `loadFolds` 取整 key 不过滤会拿旧代折叠盖新代，推断未跑）。
+（P1 已定 (b)：不用代际号 ⇒ `folds` 不需要按代过滤。）
 
 ### 2.5 `notes` —— PK `(scope, scope_ref, key)`：不变
 
@@ -113,19 +111,26 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 
 `loadRawRows` 保留 = 「未投影的原始行」；v2 下要给出三张表的行形状与**跨表排序规则**（P3）。
 
-## 4. 代际模型（P1，阻塞项）
+## 4. 代际模型（P1）—— **已定：选项 (b) 非空账本拒绝全新启动（fail-closed）**
 
-**问题**：`clearRecoveryRows` 只在 `resume !== true` 时执行（`orchestrator.js:2537-2539`）；续跑必须读到
-上一进程的执行证据。设计里「只认当前 run」= 零证据（实验 E-B：副作用工具执行 2 次、配额每进程重发、
-白板/todo 丢）。
+**裁决（2026-12-27，用户拍板）：不使用 `epoch`。** 规则：**账本非空且 `resume !== true` ⇒ 明确拒绝**
+（fail-closed）；新一代必须换新 key。`events` 直接读整个 key，`messages` / `rounds` / `events` / `folds`
+主键都不带代际号。
 
-**方案**：`epoch` —— 只在 `resume !== true` 时 +1，续跑继承；进主键；读侧取当前 epoch 全部事实。
-**只改 `events` 不够**：同 key 重开时 `messages` / `rounds` 照撞（输出不同 ⇒ `persistence_failed`；
-相同 ⇒ 整代静默消失）⇒ 四张表主键都要带代（`folds` 也按代过滤），**或者**走更小的备选：
-**非空账本拒绝全新启动**（fail-closed，新一代 = 新 key；代价是收紧契约里「复用 key 新起会清恢复行」那条）。
+**为什么不是 `epoch`**：这个场景（同 key 全新启动）在仓内两个宿主里走不到（CLI 账本非空自动
+`resume=true`，`bin/cli.js:1194`；station 只在账本空时 `resume:false`），契约本来就把 `runId` 定义为
+一条持久化 lineage（`docs/host-consumer-contract_cn.md:6323`），而且**今天它本来就是坏的**：账本非空 +
+`resume:false` ⇒ 输出不同就 `persistence_failed`（`appendRound` 去重冲突），输出相同就整代被幂等吞掉
+（实测见 `2026-12-27-store-audit-experiments.md` 的「对照：今天的内置 store，同一账本键第二次 fresh start」）。
+`epoch` 的代价（四张表主键带代 + 开代口必须强制能力 + 并发开代分配未测）不值得为一个没人走、今天还坏
+的用法付。
 
-**配套**：开代口必须是**强制能力**（今天 `clearRecoveryRows` 缺席只降级告警）；并发全新启动的代
-号分配未测（两进程会算出同一个 epoch）。
+**背景（仍成立）**：`clearRecoveryRows` 只在 `resume !== true` 时执行（`orchestrator.js:2537-2539`），
+续跑必须读到上一进程的执行证据；「只认当前 run」= 零证据（实验 E-B：副作用工具执行 2 次、配额每进程重发、
+白板/todo 丢）。所以续跑读「整个 key」的全部事实 —— 由上面的 fail-closed 保证同一 key 上只有一代。
+
+**实现落点**：① 引擎侧：非空账本 + `resume !== true` 时响亮失败（不是 `persistence_failed` 那种
+dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecoveryRows` 的语义收敛为「账本为空时的残留恢复行」）。
 
 ## 5. 预写输入：方案 C（P…，阻塞项 1-3）
 
@@ -177,7 +182,7 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 |---|---|---|---|
 | **0** | 7 个现网缺陷（#1231–#1237） | 无，不改形状不动契约 | 低 |
 | **1** | 删 `partial`；抽语义核心 + medium 接口（D10）；扩 golden 夹具 | 无 | 低 |
-| **2** | 建 `events`（含 epoch）并双写 → 快照退役 → 迁不可重算事实 | P1 / P8 | 中（**不动 messages/rounds**） |
+| **2** | 建 `events` 并双写 → 快照退役 → 迁不可重算事实 | P8 | 中（**不动 messages/rounds**） |
 | **3** | `messages` / `rounds` 单一形态 + 方案 C + `append_seq` + 删 `partOf` | P3/P4/P6/P7 + station | **高** |
 
 阶段 2 结束就拿到大头；阶段 3 等阶段 2 稳了再开。
@@ -186,7 +191,7 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 
 | # | 事项 | 倾向 |
 |---|---|---|
-| P1 | 代际模型 | `epoch`（或「非空账本拒绝全新启动」） |
+| P1 | 代际模型 | **已定 (b)：非空账本拒绝全新启动（fail-closed），不用 `epoch`** |
 | P2 | `rounds` 保留哪些列（`summary` 必留；`foldedRoundRange`/`folded`/`foldedPayloadMeta`/`navigationRecord`/`toolUses`/`roundKey` 待定） | 保留列 |
 | P3 | 跨表全局序 | `append_seq` + 显式「已消费」事实（不是二选一） |
 | P4 | `recall` 地址是否换掉 `row_key`/`msg_seq` | 保留一个版本作兼容列 |
