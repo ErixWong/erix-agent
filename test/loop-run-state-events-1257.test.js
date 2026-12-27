@@ -569,5 +569,92 @@ test("读侧投影：未知 kind 不参与、空事件 ⇒ 全 undefined（不�
   assert.equal(ctx.governorState.storeFoldsChannelWriteFailed, true,
     "这一旗标快照那一腿不恢复，事件这一腿必须补上");
   assert.deepEqual(collectRunStateEventFacts({ deterministic: { storeFoldsChannelWriteFailed: true } })
-    .map((fact) => fact.kind), [RUN_STATE_EVENT_KIND.foldsChannelWriteFailed]);
+    .filter((fact) => fact.omitIfUnwritten !== true)
+    .map((fact) => fact.kind), [RUN_STATE_EVENT_KIND.foldsChannelWriteFailed],
+  "冷启动的空板事实（omitIfUnwritten）不算事实；旗标事实照收");
+});
+
+// ─────────────────── 评审回归（PR #1258 第一轮） ───────────────────
+
+test("W6 评审 P1：写失败留空洞后，续跑按最大序号接上（不撞已存在的键），失败的事实会被补写", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w6";
+  const state = { deterministic: { guardExtension: { used: true }, contextWindowRecovery: { used: true } } };
+  let calls = 0;
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => {
+      calls += 1;
+      if (calls === 1) throw new Error("boom"); // guardExtension 那一行（quota-consumed:1）写失败
+      return await store.appendEvent(runId, record);
+    },
+    now: () => "t",
+  });
+  await writer.syncRunState(state);
+  let rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => `${row.eventKey}|${row.payload.name}`),
+    ["quota-consumed:2|contextWindowRecovery"], "第一条失败、第二条成功 ⇒ 账本里留一个空洞（:1 缺）");
+
+  // 续跑：新写手从账本播种（**按最大序号**，不是行数——行数是 1，会再拿 :2 撞已存在的行）。
+  const resumed = createRunStateEventWriter({
+    appendEvent: async (record) => await store.appendEvent(runId, record),
+    now: () => "t",
+  });
+  resumed.seedFromEventRows(rows);
+  await resumed.syncRunState(state);
+  rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.eventKey), ["quota-consumed:2", "quota-consumed:3"],
+    "补写拿新序号 :3，不许拿 :2 去撞已存在的行（同键异 payload ⇒ TranscriptDedupConflictError）");
+  assert.equal(rows.at(-1).payload.name, "guardExtension", "失败的那条事实必须被补上");
+  assert.equal(rows.length, 2, "另一条（已落盘的 contextWindowRecovery）不得重复写");
+});
+
+test("W7 评审 P1：清空白板发一行 whiteboard-update{board:''}——读侧不复活旧板；冷启动无板不发", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w7";
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => await store.appendEvent(runId, record),
+    now: () => "t",
+  });
+  // 冷启动：没板 ⇒ 一行都不写（空板不是事实）。
+  await writer.syncRunState({ deterministic: {} });
+  assert.deepEqual(await store.loadEvents(runId), [], "冷启动的空板不是事实");
+  await writer.syncRunState({ deterministic: { board: BOARD_V1 } });
+  await writer.syncRunState({ deterministic: {} }); // 清空
+  const rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.eventKey), ["whiteboard-update:1", "whiteboard-update:2"]);
+  assert.deepEqual(rows[1].payload, { board: "" }, "清空必须发一行空板（否则读侧把旧板抬回来）");
+  // 读侧：最后一行是空板 ⇒ 续跑恢复成空，旧板不复活。
+  const ctx = { governorState: {}, board: BOARD_V1 };
+  applyRunStateEventsToResumeContext(ctx, rows);
+  assert.equal(ctx.board, "", "旧事件里的旧板不得覆盖「已清空」这个事实");
+  // 再刷一次同样的空板 ⇒ 不重复写。
+  await writer.syncRunState({ deterministic: {} });
+  assert.equal((await store.loadEvents(runId)).length, 2, "空板值没变 ⇒ 不追加");
+});
+
+test("W8 评审 P2：governance 按窗口差分写——重复项各一行，滑出窗口后重现也再写", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w8";
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => await store.appendEvent(runId, record),
+    now: () => "t",
+  });
+  const dup = { type: "board_rejected", detail: "over-limit", round: 1 };
+  // 同一窗口里两条完全相同的拒收事件 ⇒ 两行（内容指纹去重会把它们吞成一条）。
+  await writer.syncRunState({ deterministic: { boardEvents: [dup, dup] } });
+  assert.deepEqual((await store.loadEvents(runId)).map((row) => row.eventKey),
+    ["governance:1", "governance:2"], "重复项各写一行");
+  // 窗口整体换血（8 条新的）。
+  const others = Array.from({ length: 8 }, (_, i) => ({ type: "x", detail: `d${i}`, round: i + 2 }));
+  await writer.syncRunState({ deterministic: { boardEvents: others } });
+  let rows = await store.loadEvents(runId);
+  assert.equal(byKind(rows, "governance").length, 10, "窗口整体换血 ⇒ 8 条新的各写一行");
+  // dup 滑出窗口后又出现 ⇒ 再写一行（永久内容指纹集合会把它当「写过」跳过）。
+  await writer.syncRunState({ deterministic: { boardEvents: [...others.slice(1), dup] } });
+  rows = await store.loadEvents(runId);
+  assert.equal(byKind(rows, "governance").length, 11, "滑出后重现的 dup 也要写一行");
+  assert.deepEqual(byKind(rows, "governance").at(-1).payload, dup);
+  // 同一份窗口再来一次 ⇒ 一行都不多。
+  await writer.syncRunState({ deterministic: { boardEvents: [...others.slice(1), dup] } });
+  assert.equal(byKind(await store.loadEvents(runId), "governance").length, 11, "窗口没变 ⇒ 不追加");
 });

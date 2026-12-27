@@ -206,7 +206,9 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
    > 词表与投影口径单源：`src/loop/run-state-events.js`。
    >
    > **`eventKey` 偏离 §2.3 草案的一点，已按实测改定：`<kind>:<该 kind 的单调计数>`（1, 2, 3…），
-   > 续跑时从 `loadEvents` 里该 kind 的行数接上**，不是「由事实内容确定性派生的自然键」：
+   > 续跑时从 `loadEvents` 里该 kind 的**最大序号**接上**（不是行数——写失败时序号照常前进、账本里
+   > 留空洞，按行数播种会让续跑第一行拿已存在的键撞 `TranscriptDedupConflictError`），不是「由事实
+   > 内容确定性派生的自然键」：
    > 内容哈希在 A→B→A 回退时撞键被幂等跳过 ⇒ 账本最后一行不再是真值；用 `round` 则在一轮内改两次
    > （白板被两次工具调用改了）时同键异 payload ⇒ `TranscriptDedupConflictError`。写侧只在**值真变了**
    > 时才追加（内存记上次写过的值，续跑由读侧从各 kind 最后一行初始化）。本阶段 kind 与 payload：
@@ -215,21 +217,26 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
    > |---|---|---|
    > | `guardExtension.used` | `quota-consumed` | `{ name: "guardExtension" }` |
    > | `contextWindowRecovery.used` | `quota-consumed` | `{ name: "contextWindowRecovery" }` |
-   > | `board`（非空变化） | `whiteboard-update` | `{ board }` |
-   > | `boardEvents` 新增条目 | `governance` | `{ type, detail, round }`（一条一行） |
+   > | `board`（变化，**含清空**） | `whiteboard-update` | `{ board }`（清空 ⇒ `{ board: "" }`；冷启动无板不写） |
+   > | `boardEvents` 新增条目 | `governance` | `{ type, detail, round }`（一条一行，按窗口差分判「新增」） |
    > | `todo` | `todo-update` | todo 状态对象 |
    > | `semantic`（有正文才算） | `semantic-state` | semantic 状态对象 |
    > | `storeFoldsChannelAbsent` | `store-folds-channel-absent` | `{}` |
    > | `storeFoldsChannelWriteFailed` | `store-folds-channel-write-failed` | `{}` |
    >
    > 读侧：配额按 `payload.name` 的**存在性**判（§2.3：每条血缘一次，不按整 key）；`board` / `todo` /
-   > `semantic` 取该 kind **最后一行**的 payload（追加序 = 真值序）；`boardEvents` = `governance` 全部行；
-   > 两个 folds 旗标按存在性（其中 `storeFoldsChannelWriteFailed` 快照那一腿本来不恢复，事件这一腿补上）。
-   > **该 kind 一行都没有 ⇒ 不表态**，保留快照值（旧账本行为逐字不变）。
+   > `semantic` 取该 kind **最后一行**的 payload（追加序 = 真值序）；`boardEvents` 取 `governance` 的
+   > **最后 8 行**（与 `run-state.js` 的 `slice(-8)` 同一个窗口口径）；两个 folds 旗标按存在性（其中
+   > `storeFoldsChannelWriteFailed` 快照那一腿本来不恢复，事件这一腿补上）。**该 kind 一行都没有 ⇒
+   > 不表态**，保留快照值（旧账本行为逐字不变）。
    >
-   > 2-b 留下的两件待办（2-d 前必须定）：① `board` 被**显式清空**时不发事件（「无事实不写键」），
-   > 清空这一件事目前没有 kind；② `semantic` 的判据是「有没有正文」（落盘的 `{status:"absent"}` 被续跑
-   > 归一成 `{status:"stale",text:""}`，拿 status 判会凭空写行）。另：`lastToolCall` 是步骤 2 的**可重算**
+   > 评审（PR #1258 第一轮）逼出的三处收紧：① **清空白板要发一行** `whiteboard-update {board:""}`
+   > （不发的话读侧「最后一行 = 真值」会把旧板复活）；② 写失败时「上次写过的值」撤回、序号不回退
+   > （下次刷新拿新序号补写），续跑按**最大序号**播种；③ `governance` 按**窗口差分**判新增（内容指纹
+   > 集合会把同一窗口里的重复项吞成一条、滑出窗口后重现也被永久跳过）。
+   >
+   > 2-b 留下的一件待办：`semantic` 的判据是「有没有正文」（落盘的 `{status:"absent"}` 被续跑归一成
+   > `{status:"stale",text:""}`，拿 status 判会凭空写行）。另：`lastToolCall` 是步骤 2 的**可重算**
    > 派生量，今天续跑不恢复它 ⇒ 「派生量键集不缩小」这条判据暂时靠步骤 2 落地才能闭合。
 2. 续跑改成从账本重算派生量：`loadedTools`（`rebuildLoadedToolNames` 已有）、`toolStats`、
    `filesWritten`、`lastToolCall`、`compactionStats`、`roundOutputTokens`、`foldedRounds`、
