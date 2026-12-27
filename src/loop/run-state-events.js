@@ -11,7 +11,13 @@
 //   · 内容哈希：A→B→A 回退会撞键被幂等跳过 ⇒ 账本最后一行不再是真值；
 //   · 轮号：同一轮内可能改多次（白板被两次工具调用改了）⇒ 同键异 payload ⇒
 //     `TranscriptDedupConflictError`（store 侧幂等口径见 `src/store/transcript-dedup.js`）。
-// 续跑时该计数由 `loadEvents(runId)` 里**该 kind 的行数**接上（见 `countEventKinds`）。
+// 续跑时该计数由 `loadEvents(runId)` 里该 kind 的**最大序号**接上（见 `maxOrdinalByKind`——不是
+// 行数：写失败会留空洞，按行数播种会重新发出一个已存在的键）。
+//
+// 读侧的**优先级**（评审三轮 P1）：快照那一腿存在时，**事件只有在它比快照新时才覆盖**——判据是
+// 事件行的 `round` 与快照的 `deterministic.rounds`（同轮写事件在先、快照在后 ⇒ 同轮以快照为准，
+// 严格大于才抬）。否则一次失败的 pending 写（只在内存里，崩溃就丢）会让**旧事件盖掉新快照**。
+// 单调旗标（两个配额 + 两个 folds 旗标）不适用这条：它们一旦 true 永不回 false ⇒ 永远按 OR。
 //
 // 本模块是纯函数 + 一个不碰 store 的写手：`appendEvent` 由调用方（orchestrator）闭包递进来，
 // 读侧的赋值目标（`ctx.*`）由 resume-manager 递进来，这样两侧共用同一份 kind 词表与同一套投影口径。
@@ -152,6 +158,7 @@ function normalizeGovernancePayload(payload) {
  *   boardEvents: { type: string, detail: string, round?: number }[]|undefined,
  *   todo: any,
  *   semantic: any,
+ *   roundOf: { board?: number, boardEvents?: number, todo?: number, semantic?: number },
  *   kindCounts: Map<string, number>,
  * }}
  */
@@ -166,6 +173,8 @@ export function readRunStateEvents(rows) {
     boardEvents: /** @type {{ type: string, detail: string, round?: number }[]|undefined} */ (undefined),
     todo: /** @type {any} */ (undefined),
     semantic: /** @type {any} */ (undefined),
+    /** @type {{ board?: number, boardEvents?: number, todo?: number, semantic?: number }} 该 kind 最后一行的 `round` */
+    roundOf: {},
     kindCounts: countEventKinds(list),
   };
   /** @type {{ type: string, detail: string, round?: number }[]} */
@@ -177,13 +186,19 @@ export function readRunStateEvents(rows) {
       if (name === QUOTA_EVENT_NAMES.guardExtension) view.guardExtensionUsed = true;
       if (name === QUOTA_EVENT_NAMES.contextWindowRecovery) view.contextWindowRecoveryUsed = true;
     } else if (kind === RUN_STATE_EVENT_KIND.whiteboardUpdate) {
-      if (typeof row?.payload?.board === "string") view.board = row.payload.board;
+      if (typeof row?.payload?.board === "string") {
+        view.board = row.payload.board;
+        view.roundOf.board = Number.isSafeInteger(row?.round) ? row.round : undefined;
+      }
     } else if (kind === RUN_STATE_EVENT_KIND.governance) {
       governance.push(normalizeGovernancePayload(row?.payload));
+      view.roundOf.boardEvents = Number.isSafeInteger(row?.round) ? row.round : undefined;
     } else if (kind === RUN_STATE_EVENT_KIND.todoUpdate) {
       view.todo = row?.payload;
+      view.roundOf.todo = Number.isSafeInteger(row?.round) ? row.round : undefined;
     } else if (kind === RUN_STATE_EVENT_KIND.semanticState) {
       view.semantic = row?.payload;
+      view.roundOf.semantic = Number.isSafeInteger(row?.round) ? row.round : undefined;
     } else if (kind === RUN_STATE_EVENT_KIND.foldsChannelAbsent) {
       view.storeFoldsChannelAbsent = true;
     } else if (kind === RUN_STATE_EVENT_KIND.foldsChannelWriteFailed) {
@@ -204,6 +219,7 @@ export function readRunStateEvents(rows) {
  * @param {{
  *   governorState: { guardExtensionUsed?: boolean, contextWindowRecoveryUsed?: boolean, storeFoldsChannelAbsent?: boolean, storeFoldsChannelWriteFailed?: boolean },
  *   board?: string, boardEvents?: any[], todoState?: any, semanticState?: any,
+ *   currentRunState?: any,
  * }} ctx
  * @param {readonly any[]} rows
  * @returns {ReturnType<typeof readRunStateEvents>} 投影结果（调用方可拿去播种写侧计数）
@@ -216,10 +232,25 @@ export function applyRunStateEventsToResumeContext(ctx, rows) {
     if (view.storeFoldsChannelAbsent) ctx.governorState.storeFoldsChannelAbsent = true;
     if (view.storeFoldsChannelWriteFailed) ctx.governorState.storeFoldsChannelWriteFailed = true;
   }
-  if (view.board !== undefined) ctx.board = view.board;
-  if (view.boardEvents !== undefined) ctx.boardEvents = view.boardEvents;
-  if (view.todo !== undefined) ctx.todoState = view.todo;
-  if (view.semantic !== undefined) ctx.semanticState = view.semantic;
+  // 值型事实的优先级（评审三轮 P1）：**快照那一腿在场时，事件只有比快照新才覆盖**。
+  // 判据：事件行的 `round`（写事件时 `deterministic.rounds`）与快照的 `deterministic.rounds`；
+  // 同轮写事件在先、快照在后 ⇒ 同轮以快照为准（严格大于才抬）。没有快照（`ctx.currentRunState`
+  // 缺席 / 旧账本只有事件）⇒ 事件全权。不这样判的话，一次写失败（pending 只在内存里，崩溃即丢）
+  // 就会让**旧事件盖掉新快照**（例：白板被清空、清空事件写失败、快照已省掉 board ⇒ 旧事件把
+  // 旧白板复活）。
+  const snapshot = ctx?.currentRunState ?? null;
+  const snapshotRounds = snapshot === null
+    ? null
+    : (Number.isSafeInteger(snapshot?.deterministic?.rounds) ? snapshot.deterministic.rounds : 0);
+  const isFresher = (/** @type {number|undefined} */ eventRound) => (
+    snapshotRounds === null || (typeof eventRound === "number" && eventRound > snapshotRounds)
+  );
+  if (view.board !== undefined && isFresher(view.roundOf.board)) ctx.board = view.board;
+  if (view.boardEvents !== undefined && isFresher(view.roundOf.boardEvents)) {
+    ctx.boardEvents = view.boardEvents;
+  }
+  if (view.todo !== undefined && isFresher(view.roundOf.todo)) ctx.todoState = view.todo;
+  if (view.semantic !== undefined && isFresher(view.roundOf.semantic)) ctx.semanticState = view.semantic;
   return view;
 }
 
@@ -401,13 +432,14 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
     if (governanceFingerprints.length > 0) governanceAccounted = governanceFingerprints;
   };
 
-  /** @param {{ kind: string, payload: object }} fact */
-  const allocate = (fact) => {
+  /** @param {{ kind: string, payload: object }} fact @param {number|undefined} round */
+  const allocate = (fact, round) => {
     const next = (kindCounts.get(fact.kind) ?? 0) + 1;
     kindCounts.set(fact.kind, next);
     return {
       eventKey: `${fact.kind}:${next}`,
       kind: fact.kind,
+      ...(round === undefined ? {} : { round }),
       payload: fact.payload,
       ts: now(),
     };
@@ -422,6 +454,10 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
   const syncRunState = async (runState, options = {}) => {
     /** @type {any[]} */
     const writtenThisRound = [];
+    // 事件的 `round` 列 = 写这一刻的 `deterministic.rounds`（读侧拿它跟快照的 `rounds` 比新旧）。
+    const round = Number.isSafeInteger(runState?.deterministic?.rounds)
+      ? runState.deterministic.rounds
+      : undefined;
     // ① 先把上一轮没写成的重试掉（**同一个键**：幂等 ⇒ 不会多出一行）。
     const stillPending = [];
     for (const entry of pending) {
@@ -441,25 +477,36 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
     /** @type {any[]} */
     const queue = [];
     // governance：拿完整序列做窗口差分（重复项各写一行；滑出窗口后重现也再写）。
-    const governanceFacts = facts.filter((fact) => fact.sequence === "governance");
-    const nextWindow = governanceFacts.map((fact) => stableFingerprint(fact.payload));
-    for (const index of diffGovernanceWindow(governanceAccounted, nextWindow)) {
-      // 记账在**创建时**就占位（写失败由 `pending` 用同一个键重试，续跑则由 `seedFromEventRows`
-      // 从账本行重建这份序列）——否则失败的条目下一轮会被当成新条目再分配一个键。
-      governanceAccounted.push(nextWindow[index]);
-      queue.push(governanceFacts[index]);
+    // **顺序是口径**（评审三轮 P2）：还有 governance 在 `pending` 里没写成时，这一轮不排新的——
+    // 否则重试落盘会排在更新的事件后面（账本追加序变成 g1, g3, g2），读侧按追加序取的窗口就错了。
+    const governancePending = pending.some((entry) => entry.slot === undefined);
+    if (!governancePending) {
+      const governanceFacts = facts.filter((fact) => fact.sequence === "governance");
+      const nextWindow = governanceFacts.map((fact) => stableFingerprint(fact.payload));
+      for (const index of diffGovernanceWindow(governanceAccounted, nextWindow)) {
+        // 记账在**创建时**就占位（写失败由 `pending` 用同一个键重试，续跑则由 `seedFromEventRows`
+        // 从账本行重建这份序列）——否则失败的条目下一轮会被当成新条目再分配一个键。
+        governanceAccounted.push(nextWindow[index]);
+        queue.push(governanceFacts[index]);
+      }
     }
     for (const fact of facts) {
       if (fact.sequence === "governance") continue;
-      // 这一格还有没写成的在重试队列里 ⇒ 别另开一条（否则同一件事会写两行）。
-      if (pending.some((entry) => entry.slot === fact.slot)) continue;
-      if (fact.omitIfUnwritten === true && !written.has(fact.slot)) continue;
       const fingerprint = stableFingerprint(fact.payload);
+      // 这一格还有没写成的在重试队列里 ⇒ 别另开一条（否则同一件事会写两行）。
+      // 但如果当前值**已经变了**（评审三轮 P2：有界进展），把那条过期的 pending 丢掉、改排当前值：
+      // 否则一个一直写失败的槽位会把新值永远堵在后面。
+      const pendingIndex = pending.findIndex((entry) => entry.slot === fact.slot);
+      if (pendingIndex >= 0) {
+        if (pending[pendingIndex].fingerprint === fingerprint) continue;
+        pending.splice(pendingIndex, 1);
+      }
+      if (fact.omitIfUnwritten === true && !written.has(fact.slot)) continue;
       if (written.get(fact.slot) === fingerprint) continue;
       queue.push(fact);
     }
     for (const fact of queue) {
-      const record = allocate(fact);
+      const record = allocate(fact, round);
       const fingerprint = stableFingerprint(fact.payload);
       writtenThisRound.push(record);
       try {

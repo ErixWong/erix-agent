@@ -446,10 +446,19 @@ test("R3 读侧：快照陈旧（配额 false）+ 事件里有领用行 ⇒ OR �
   const saved = await store.loadRunState(runId);
   assert.notEqual(saved?.deterministic?.guardExtension?.used, true, "前置：快照里配额是 false（陈旧）");
   // 只给两条配额事件 + 一块白板；`todo` 既没进快照也没事件 ⇒ 事件不表态时不许凭空造出来。
+  // 白板那一行带 `round` 比快照的 `deterministic.rounds` **大**：值型事实只有「事件比快照新」
+  // 才覆盖（评审三轮 P1——否则写失败丢掉的 pending 会让旧事件盖掉新快照）。配额是单调旗标，不看 round。
   const ts = "2026-12-28T00:00:00.000Z";
+  const newerRound = (Number.isSafeInteger(saved?.deterministic?.rounds) ? saved.deterministic.rounds : 0) + 1;
   await store.appendEvent(runId, { eventKey: "quota-consumed:1", kind: "quota-consumed", payload: { name: "guardExtension" }, ts });
   await store.appendEvent(runId, { eventKey: "quota-consumed:2", kind: "quota-consumed", payload: { name: "contextWindowRecovery" }, ts });
-  await store.appendEvent(runId, { eventKey: "whiteboard-update:1", kind: "whiteboard-update", payload: { board: BOARD_V1 }, ts });
+  await store.appendEvent(runId, {
+    eventKey: "whiteboard-update:1",
+    kind: "whiteboard-update",
+    round: newerRound,
+    payload: { board: BOARD_V1 },
+    ts,
+  });
 
   const result = await plainRun(noWrites, runId, { resume: true });
   const deterministic = result.runState?.deterministic ?? {};
@@ -742,4 +751,76 @@ test("W11 评审二轮 P2：8 条全相同的治理窗口再追加一条相同�
   await writer.syncRunState({ deterministic: { boardEvents: nine.slice(-8) } }, { boardEvents: nine });
   assert.equal(byKind(await store.loadEvents(runId), "governance").length, 9,
     "第 9 条同样的拒收也要落一行（截断窗口里两条序列逐字相同，不可分辨）");
+});
+
+test("W12 评审三轮 P1：快照比事件新时事件不覆盖（丢掉的 pending 不得让旧事件盖掉新快照）", () => {
+  const rows = [
+    { eventKey: "whiteboard-update:1", kind: "whiteboard-update", round: 3, payload: { board: BOARD_V1 } },
+    { eventKey: "todo-update:1", kind: "todo-update", round: 3, payload: TODO_V1 },
+  ];
+  // 快照那一腿在（rounds=5），事件是 round 3 写的 ⇒ 比快照旧 ⇒ 不覆盖（旧白板不许复活）。
+  const ctx = { governorState: {}, board: "", currentRunState: { deterministic: { rounds: 5 } } };
+  applyRunStateEventsToResumeContext(ctx, rows);
+  assert.equal(ctx.board, "", "旧事件不得把清空后的白板复活");
+  assert.equal(ctx.todoState, undefined, "旧事件同样不得覆盖更新的快照");
+  // 事件比快照新（round 6 > 5）⇒ 覆盖。
+  const ctx2 = { governorState: {}, board: "", currentRunState: { deterministic: { rounds: 5 } } };
+  applyRunStateEventsToResumeContext(ctx2, [{ ...rows[0], round: 6 }]);
+  assert.equal(ctx2.board, BOARD_V1, "比快照新的事件必须覆盖");
+  // 没有快照（删掉 `.state.json`）⇒ 事件全权，不看 round。
+  const ctx3 = { governorState: {}, board: "" };
+  applyRunStateEventsToResumeContext(ctx3, rows);
+  assert.equal(ctx3.board, BOARD_V1);
+  assert.deepEqual(ctx3.todoState, TODO_V1);
+});
+
+test("W13 评审三轮 P2：governance 写失败时不许超车——新条目等重试成功后再写，追加序保持", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w13";
+  const g1 = { type: "board_rejected", detail: "g1", round: 1 };
+  const g2 = { type: "board_rejected", detail: "g2", round: 2 };
+  const g3 = { type: "board_rejected", detail: "g3", round: 3 };
+  let failKey = null;
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => {
+      if (failKey !== null && record.eventKey === failKey) throw new Error("boom");
+      return await store.appendEvent(runId, record);
+    },
+    now: () => "t",
+  });
+  await writer.syncRunState({ deterministic: { boardEvents: [g1] } });
+  failKey = "governance:2";
+  await writer.syncRunState({ deterministic: { boardEvents: [g1, g2] } });
+  // g2 还没写成，这一轮又来了 g3 ⇒ g3 不许超车。
+  await writer.syncRunState({ deterministic: { boardEvents: [g1, g2, g3] } });
+  let rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.payload.detail), ["g1"], "g2 没写成时 g3 不许先落盘");
+  // 故障恢复 ⇒ g2 先补写，然后 g3。
+  failKey = null;
+  await writer.syncRunState({ deterministic: { boardEvents: [g1, g2, g3] } });
+  rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.payload.detail), ["g1", "g2", "g3"], "追加序必须是 g1,g2,g3");
+});
+
+test("W14 评审三轮 P2：有界进展——槽位 pending 一直失败但值变了，新值不被堵死", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w14";
+  let failCalls = 2; // 前两次调用失败：第一轮的新记录 + 下一轮的 pending 重试
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => {
+      if (failCalls > 0) {
+        failCalls -= 1;
+        throw new Error("boom");
+      }
+      return await store.appendEvent(runId, record);
+    },
+    now: () => "t",
+  });
+  await writer.syncRunState({ deterministic: { board: BOARD_V1 } }); // 写失败 ⇒ pending(V1)
+  assert.deepEqual(await store.loadEvents(runId), []);
+  // 值已经变成 V2：pending 里的 V1 重试仍失败 ⇒ 丢掉过期的 pending，改排当前值 V2（不能被堵死）。
+  await writer.syncRunState({ deterministic: { board: BOARD_V2 } });
+  const rows = await store.loadEvents(runId);
+  assert.equal(rows.length, 1, "只落当前值那一行");
+  assert.deepEqual(rows.at(-1).payload, { board: BOARD_V2 }, "最后一行必须是当前值（不是被堵住的旧值）");
 });

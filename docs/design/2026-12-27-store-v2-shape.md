@@ -236,7 +236,13 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
    > 就补上），序号分配出去就不回退、永不复用，续跑按**最大序号**播种；③ `governance` 按**窗口差分**
    > 判新增（内容指纹集合会把同一窗口里的重复项吞成一条、滑出窗口后重现也被永久跳过），差分拿
    > **未截断**的内存列表（`runLoopState.boardEvents`，不是快照里那份 `slice(-8)`）——8 条全一样时
-   > 第 9 条才分得出来。
+   > 第 9 条才分得出来；④ 每行事件带 `round`（= 写那一刻的 `deterministic.rounds`），读侧的**值型
+   > 事实**（`board` / `todo` / `semantic` / `boardEvents`）改成「**快照在场时，事件只有 `round`
+   > 严格大于快照的 `deterministic.rounds` 才覆盖**」（同轮写事件在先、快照在后 ⇒ 同轮以快照为准；
+   > 没有快照 ⇒ 事件全权）——不然一次写失败丢掉的 pending 会让旧事件盖掉新快照；单调旗标（两个配额
+   > + 两个 folds 旗标）不看 round，永远 OR；⑤ `governance` 的 pending 没写成时**这一轮不排新条目**
+   > （否则重试落盘会排在更新的事件后面，追加序错乱）；⑥ pending 有界进展：某槽位的当前值已经变了
+   > ⇒ 丢掉过期 pending、改排当前值（别让一个一直写失败的槽位把新值堵死）。
    >
    > 2-b 留下的一件待办：`semantic` 的判据是「有没有正文」（落盘的 `{status:"absent"}` 被续跑归一成
    > `{status:"stale",text:""}`，拿 status 判会凭空写行）。另：`lastToolCall` 是步骤 2 的**可重算**
