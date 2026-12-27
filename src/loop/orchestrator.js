@@ -1545,10 +1545,6 @@ export async function runToolLoop(options) {
    * 把 `runLoopState.currentRunState` 里**变了**的不可重算事实追加进 events 通道。
    * @returns {Promise<any[]>} 本次写出去的事件行（能力缺席 ⇒ `[]`）
    */
-  const commitRunStateEvents = async () => {
-    if (!persistenceRequired || typeof store?.appendEvent !== "function") return null;
-    return await runStateEvents.commitSnapshot();
-  };
   const appendRunStateEvents = async () => {
     if (!persistenceRequired || typeof store?.appendEvent !== "function") return [];
     // 递进**未截断**的白板拒收列表（`deterministic.boardEvents` 是 `slice(-8)` 的窗口：8 条全一样时
@@ -3740,6 +3736,9 @@ export async function runToolLoop(options) {
     const deterministic = createDeterministicRunState({
       runId,
       stateVersion: runLoopState.runStateVersion,
+      // issue #1257（评审五轮）：**事件水位**——本快照收编到的事件最大序号（按 kind），与快照同一个
+      // JSON 原子落盘。读侧拿它判「这条事件比快照新吗」（旧档没有这一格 ⇒ 按 0 算 ⇒ 事件全权）。
+      eventsWatermark: runStateEvents.watermark(),
       rounds: runLoopState.rounds,
       runRounds: budgetRounds,
       maxRounds: governorState.effectiveMaxRounds,
@@ -3807,14 +3806,12 @@ export async function runToolLoop(options) {
     if (inject) {
       messages = upsertRunStateInMessages(messages, runLoopState.currentRunState.rendered);
     }
-    // issue #1257（阶段 2-b）：先追事件、后写快照（两条腿都在这个刷新点，双写）。顺序是口径：
-    // 事件不晚于快照 ⇒ 读侧「事件最后一行 = 真值」不会读到更旧的值。能力缺席 / 写失败都不抛（见
-    // `appendRunStateEvents` 上方那段），所以这一句不会把 `refreshRunState` 变成新的致命点。
+    // issue #1257（阶段 2-b）：先追事件、后写快照（两条腿都在这个刷新点，双写）。能力缺席 / 写失败
+    // 都不抛（见 `appendRunStateEvents` 上方那段），所以这一句不会把 `refreshRunState` 变成新的
+    // 致命点。读侧判新旧靠的是快照自带的**事件水位**（`deterministic.eventsWatermark`，上面
+    // `createDeterministicRunState` 那一句），不是这里的先后。
     await appendRunStateEvents();
     await persist("saveRunState", runId, runLoopState.currentRunState);
-    // 快照落盘**之后**追一行提交标记（`run-state-committed`）：读侧靠它判「这些事件被快照收编了没」
-    // （评审四轮 P1——轮号只到轮粒度，同轮内事件落盘而快照没落时判不出谁新）。没有新事实 ⇒ 不写。
-    await commitRunStateEvents();
     return runLoopState.currentRunState;
   };
 

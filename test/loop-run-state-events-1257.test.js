@@ -757,39 +757,37 @@ test("W11 评审二轮 P2：8 条全相同的治理窗口再追加一条相同�
     "第 9 条同样的拒收也要落一行（截断窗口里两条序列逐字相同，不可分辨）");
 });
 
-test("W12 评审三/四轮：快照比事件新时事件不覆盖（提交标记判新旧）", () => {
-  const factRows = [
-    { eventKey: "whiteboard-update:1", kind: "whiteboard-update", round: 3, payload: { board: BOARD_V1 } },
-    { eventKey: "todo-update:1", kind: "todo-update", round: 3, payload: TODO_V1 },
-  ];
-  const snapshotCtx = () => ({
+test("W12 评审三/四/五轮：快照带事件水位——已收编的事件不覆盖，水位之后的事件覆盖", () => {
+  const snapshotCtx = (watermark) => ({
     governorState: {},
     board: "",
-    currentRunState: { asOfRound: 5, deterministic: { budget: { rounds: 5 } } },
+    currentRunState: {
+      asOfRound: 5,
+      deterministic: { budget: { rounds: 5 }, eventsWatermark: watermark },
+    },
   });
-  // ① 提交标记排在事实行**之后** ⇒ 这些事实已被快照收编 ⇒ 不覆盖快照（旧白板不许复活）。
-  const ctx = snapshotCtx();
-  applyRunStateEventsToResumeContext(ctx, [
-    ...factRows,
-    { eventKey: "run-state-committed:1", kind: "run-state-committed", round: 3, payload: {} },
-  ]);
-  assert.equal(ctx.board, "", "被快照收编的旧事件不得把清空后的白板复活");
-  assert.equal(ctx.todoState, undefined, "同上：不得覆盖更新的快照");
-  // ② 事实行排在提交标记**之后**（同轮内事件落盘、快照还没落就崩了）⇒ 事件赢。
-  const ctx2 = snapshotCtx();
-  applyRunStateEventsToResumeContext(ctx2, [
-    { eventKey: "run-state-committed:1", kind: "run-state-committed", round: 2, payload: {} },
-    factRows[0],
-  ]);
-  assert.equal(ctx2.board, BOARD_V1, "比快照新的事实必须覆盖（同轮也一样）");
-  // ③ 没有快照（删掉 `.state.json`）⇒ 事件全权，不看标记。
-  const ctx3 = { governorState: {}, board: "" };
-  applyRunStateEventsToResumeContext(ctx3, [
-    ...factRows,
-    { eventKey: "run-state-committed:1", kind: "run-state-committed", round: 3, payload: {} },
-  ]);
-  assert.equal(ctx3.board, BOARD_V1);
-  assert.deepEqual(ctx3.todoState, TODO_V1);
+  const boardEvent = (ordinal) => ({
+    eventKey: `whiteboard-update:${ordinal}`,
+    kind: "whiteboard-update",
+    round: 3,
+    payload: { board: BOARD_V1 },
+  });
+  // ① 事件序号 1 ≤ 水位 1 ⇒ 已被快照收编 ⇒ 不覆盖（旧白板不许复活）。
+  const ctx = snapshotCtx({ "whiteboard-update": 1 });
+  applyRunStateEventsToResumeContext(ctx, [boardEvent(1)]);
+  assert.equal(ctx.board, "", "水位之内的事件不得把清空后的白板复活");
+  // ② 事件序号 2 > 水位 1 ⇒ 快照之后写的 ⇒ 覆盖（同轮也一样，不看轮号）。
+  const ctx2 = snapshotCtx({ "whiteboard-update": 1 });
+  applyRunStateEventsToResumeContext(ctx2, [boardEvent(2)]);
+  assert.equal(ctx2.board, BOARD_V1, "水位之后的事件必须覆盖");
+  // ③ 快照没有水位（旧档 / 没写过事件）⇒ 按 0 算 ⇒ 事件全权。
+  const ctx3 = snapshotCtx(undefined);
+  applyRunStateEventsToResumeContext(ctx3, [boardEvent(1)]);
+  assert.equal(ctx3.board, BOARD_V1, "旧档没有水位 ⇒ 事件照收");
+  // ④ 没有快照（删掉 `.state.json`）⇒ 事件全权，不看水位。
+  const ctx4 = { governorState: {}, board: "" };
+  applyRunStateEventsToResumeContext(ctx4, [boardEvent(1)]);
+  assert.equal(ctx4.board, BOARD_V1);
 });
 
 test("W13 评审三轮 P2：governance 写失败时不许超车——新条目等重试成功后再写，追加序保持", async () => {
@@ -862,15 +860,17 @@ test("W15 事件行带会话累计轮号 round（asOfRound / deterministic.budge
   assert.equal(rows2[0].round, 4, "缺 asOfRound 时退回 deterministic.budget.rounds");
 });
 
-test("W16 评审四轮 P1：提交标记定新旧——快照落盘后追标记；标记之后的事实事件覆盖快照", async () => {
+test("W16 评审五轮：水位随快照原子落盘——已收编的事件不覆盖，快照之后的事件覆盖", async () => {
   const store = createMemoryTranscriptStore();
   const runId = "run-w16";
   await plainRun(store, runId, { extra: { todoStateProvider: () => TODO_V1 } });
-  const afterFirst = await store.loadEvents(runId);
-  assert.deepEqual(afterFirst.map((row) => row.eventKey), ["todo-update:1", "run-state-committed:1"],
-    "事实行之后必须追一行提交标记（快照已落盘）");
+  const saved = await store.loadRunState(runId);
+  assert.equal(saved?.deterministic?.eventsWatermark?.["todo-update"], 1,
+    "前置：这一跑最后那次快照已收编 todo-update:1 ⇒ 水位 = 1");
+  const rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.eventKey), ["todo-update:1"]);
 
-  // 模拟「事实事件落盘了、快照还没落就崩了」：手工追一条 todo 事件（**不带**标记）。
+  // 模拟「事件落盘了、快照还没落就崩了」：手工追一条 todo 事件（快照没变）。
   await store.appendEvent(runId, {
     eventKey: "todo-update:2",
     kind: "todo-update",
@@ -878,8 +878,28 @@ test("W16 评审四轮 P1：提交标记定新旧——快照落盘后追标记�
     payload: TODO_V2,
     ts: "t",
   });
-  // 续跑（不给 provider：恢复的值原样留着）⇒ 排在最后一条标记之后的事件必须覆盖快照。
+  // 续跑（不给 provider：恢复的值原样留着）⇒ 水位之后的事件必须覆盖快照。
   const resumed = await plainRun(store, runId, { resume: true });
   assert.deepEqual(resumed.runState?.deterministic?.todo, TODO_V2,
-    "标记之后的 todo 事件必须覆盖快照里的 TODO_V1");
+    "水位之后（序号 2 > 水位 1）的 todo 事件必须覆盖快照里的 TODO_V1");
+  // 续跑后的快照把水位跟上（收编到 2）。
+  const after = await store.loadRunState(runId);
+  assert.equal(after?.deterministic?.eventsWatermark?.["todo-update"], 2,
+    "续跑后的快照水位 = 该 kind 的最大序号");
+});
+
+test("W17 评审五轮 P1：快照把语义清空（清空不产生事件）后，已收编的旧 semantic 事件不得复活它", () => {
+  const ctx = {
+    governorState: {},
+    semanticState: { status: "absent" },
+    currentRunState: {
+      asOfRound: 4,
+      deterministic: { budget: { rounds: 4 }, eventsWatermark: { "semantic-state": 1 } },
+    },
+  };
+  applyRunStateEventsToResumeContext(ctx, [
+    { eventKey: "semantic-state:1", kind: "semantic-state", round: 2, payload: SEMANTIC_V1 },
+  ]);
+  assert.equal(ctx.semanticState.text ?? "", "",
+    "水位之内的旧 semantic 事件不得复活已被快照清空的语义");
 });

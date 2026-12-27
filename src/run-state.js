@@ -415,6 +415,10 @@ export function boundRunState(state) {
       ...(Array.isArray(deterministic.boardEvents) && deterministic.boardEvents.length > 0
         ? { boardEvents: deterministic.boardEvents.slice(-8) }
         : {}),
+      // issue #1257：水位同样活过最后一级体积兜底（丢了就会让旧事件盖掉新快照）。
+      ...(deterministic.eventsWatermark && typeof deterministic.eventsWatermark === "object"
+        ? { eventsWatermark: deterministic.eventsWatermark }
+        : {}),
       compactionStats: deterministic.compactionStats ?? [],
       ...(deterministic.compactionStatsWindow === undefined
         ? {}
@@ -657,6 +661,10 @@ export function createDeterministicRunState({
   // 唯一落盘面。
   storeFoldsChannelAbsent = false,
   storeFoldsChannelWriteFailed = false,
+  // issue #1257（评审五轮）：**事件水位**——本快照已收编到的事件最大序号（`{ [kind]: ordinal }`）。
+  // 与快照同一个 JSON 原子落盘，读侧据此判「这条事件比快照新吗」
+  // （`src/loop/run-state-events.js#applyRunStateEventsToResumeContext`）。缺席 ⇒ 旧档 / 没写过事件。
+  eventsWatermark,
   // issue #1195：白板 token 上限（窗口派生）。不给 / 非法 ⇒ 退回旧常量 1500。
   boardMaxTokens,
   // 白板（第一刀）：`board` = 本 run 现状整块（已经过 `applyBoardUpdate` 定值，未再变）；
@@ -692,6 +700,7 @@ export function createDeterministicRunState({
   // issue #437：逐轮输出账（定长窗口 32，同 `compactionStats`）。
   const persistedRoundOutputTokens = normalizeRoundOutputTokens(roundOutputTokens);
   const persistedLoadedTools = normalizeLoadedTools(loadedTools);
+  const watermark = eventsWatermark;
   const state = {
     schemaVersion: RUN_STATE_SCHEMA_VERSION,
     runId: safeText(runId, 120),
@@ -760,6 +769,11 @@ export function createDeterministicRunState({
       ...(storeFoldsChannelAbsent === true ? { storeFoldsChannelAbsent: true } : {}),
       // issue #971 终验：与上一条同族但**不是同一件事**（「宿主没实现」vs「这次写不成」）⇒ 独立键。
       ...(storeFoldsChannelWriteFailed === true ? { storeFoldsChannelWriteFailed: true } : {}),
+      // issue #1257（评审五轮）：事件水位（本快照已收编到的事件最大序号，按 kind）。没写过事件
+      // 就没有这个键 ⇒ 旧档 / 无 events 能力的宿主形状逐字不变。
+      ...(watermark && typeof watermark === "object" && Object.keys(watermark).length > 0
+        ? { eventsWatermark: watermark }
+        : {}),
       termination: { reason: safeText(terminationReason, 48) || "running" },
       errors: {
         tool: safeInteger(toolErrorCount),

@@ -14,11 +14,10 @@
 // 续跑时该计数由 `loadEvents(runId)` 里该 kind 的**最大序号**接上（见 `maxOrdinalByKind`——不是
 // 行数：写失败会留空洞，按行数播种会重新发出一个已存在的键）。
 //
-// 读侧的**优先级**（评审三/四轮）：快照那一腿存在时，**事件只有在它比快照新时才覆盖**。判据是
-// **提交标记**（`run-state-committed`，一次 `saveRunState` 成功之后追一行）：某 kind 的最后一行排在
-// 最后一条标记**之后**（下标更大）才是比快照新的事实。轮号只到轮粒度，**同轮内**「事件落盘、快照
-// 没落」时判不出谁新，所以不用轮号（`round` 列仍照写，只作观测）。单调旗标（两个配额 + 两个 folds
-// 旗标）不适用这条：它们一旦 true 永不回 false ⇒ 永远按 OR。
+// 读侧的**优先级**（评审三/四/五轮）：快照那一腿存在时，**事件只有在它比快照新时才覆盖**。判据是
+// 快照自己带的**事件水位** `deterministic.eventsWatermark`（`{ [kind]: 已收编的最大序号 }`）——
+// 与快照同一个 JSON 原子落盘（轮号只到轮粒度、独立提交标记又有「快照落了水位没落」的窗口，两版都
+// 被评审否掉）。`round` 列仍照写，只作观测。单调旗标（两个配额 + 两个 folds 旗标）不看水位，永远 OR。
 //
 // 本模块是纯函数 + 一个不碰 store 的写手：`appendEvent` 由调用方（orchestrator）闭包递进来，
 // 读侧的赋值目标（`ctx.*`）由 resume-manager 递进来，这样两侧共用同一份 kind 词表与同一套投影口径。
@@ -37,9 +36,6 @@ export const RUN_STATE_EVENT_KIND = Object.freeze({
   semanticState: "semantic-state",
   foldsChannelAbsent: "store-folds-channel-absent",
   foldsChannelWriteFailed: "store-folds-channel-write-failed",
-  // **提交标记**（评审四轮 P1）：一次 `saveRunState` 成功之后追一行，说明「到这儿为止的事实都进快照
-  // 了」。读侧拿它判新旧——值型事实只有**排在最后一条标记之后**才覆盖快照（见 `readRunStateEvents`）。
-  committed: "run-state-committed",
 });
 
 /** 两个一次性配额的 `payload.name`（读侧按名字的存在性判，不按整 key，见 §2.3）。 */
@@ -155,6 +151,17 @@ function normalizeGovernancePayload(payload) {
 }
 
 /**
+ * 一行事件的序号（`eventKey` 的 `:<n>` 后缀）；读不出 ⇒ `0`。
+ * @param {any} row @returns {number}
+ */
+function ordinalOfRow(row) {
+  const key = typeof row?.eventKey === "string" ? row.eventKey : "";
+  const match = /:(\d+)$/u.exec(key);
+  const ordinal = match ? Number(match[1]) : 0;
+  return Number.isSafeInteger(ordinal) ? ordinal : 0;
+}
+
+/**
  * 从 events 行读出「这批事实的当前值」——**不含**快照，调用方自己做 OR。
  *
  * 口径（§2.3 + 工单）：
@@ -175,8 +182,7 @@ function normalizeGovernancePayload(payload) {
  *   todo: any,
  *   semantic: any,
  *   roundOf: { board?: number, boardEvents?: number, todo?: number, semantic?: number },
- *   indexOf: { board?: number, boardEvents?: number, todo?: number, semantic?: number },
- *   lastCommitIndex: number,
+ *   ordinalOf: { board?: number, boardEvents?: number, todo?: number, semantic?: number },
  *   kindCounts: Map<string, number>,
  * }}
  */
@@ -193,21 +199,14 @@ export function readRunStateEvents(rows) {
     semantic: /** @type {any} */ (undefined),
     /** @type {{ board?: number, boardEvents?: number, todo?: number, semantic?: number }} 该 kind 最后一行的 `round` */
     roundOf: {},
-    /** @type {{ board?: number, boardEvents?: number, todo?: number, semantic?: number }} 该 kind 最后一行的**行下标** */
-    indexOf: {},
-    /** 最后一条提交标记（`run-state-committed`）的行下标；没有 ⇒ `-1` */
-    lastCommitIndex: -1,
+    /** @type {{ board?: number, boardEvents?: number, todo?: number, semantic?: number }} 该 kind 最后一行的**序号**（`eventKey` 的 `:<n>` 后缀） */
+    ordinalOf: {},
     kindCounts: countEventKinds(list),
   };
   /** @type {{ type: string, detail: string, round?: number }[]} */
   const governance = [];
-  for (let index = 0; index < list.length; index += 1) {
-    const row = list[index];
+  for (const row of list) {
     const kind = row?.kind;
-    if (kind === RUN_STATE_EVENT_KIND.committed) {
-      view.lastCommitIndex = index;
-      continue;
-    }
     if (kind === RUN_STATE_EVENT_KIND.quotaConsumed) {
       const name = row?.payload?.name;
       if (name === QUOTA_EVENT_NAMES.guardExtension) view.guardExtensionUsed = true;
@@ -216,20 +215,20 @@ export function readRunStateEvents(rows) {
       if (typeof row?.payload?.board === "string") {
         view.board = row.payload.board;
         view.roundOf.board = Number.isSafeInteger(row?.round) ? row.round : undefined;
-        view.indexOf.board = index;
+        view.ordinalOf.board = ordinalOfRow(row);
       }
     } else if (kind === RUN_STATE_EVENT_KIND.governance) {
       governance.push(normalizeGovernancePayload(row?.payload));
       view.roundOf.boardEvents = Number.isSafeInteger(row?.round) ? row.round : undefined;
-      view.indexOf.boardEvents = index;
+      view.ordinalOf.boardEvents = ordinalOfRow(row);
     } else if (kind === RUN_STATE_EVENT_KIND.todoUpdate) {
       view.todo = row?.payload;
       view.roundOf.todo = Number.isSafeInteger(row?.round) ? row.round : undefined;
-      view.indexOf.todo = index;
+      view.ordinalOf.todo = ordinalOfRow(row);
     } else if (kind === RUN_STATE_EVENT_KIND.semanticState) {
       view.semantic = row?.payload;
       view.roundOf.semantic = Number.isSafeInteger(row?.round) ? row.round : undefined;
-      view.indexOf.semantic = index;
+      view.ordinalOf.semantic = ordinalOfRow(row);
     } else if (kind === RUN_STATE_EVENT_KIND.foldsChannelAbsent) {
       view.storeFoldsChannelAbsent = true;
     } else if (kind === RUN_STATE_EVENT_KIND.foldsChannelWriteFailed) {
@@ -263,24 +262,30 @@ export function applyRunStateEventsToResumeContext(ctx, rows) {
     if (view.storeFoldsChannelAbsent) ctx.governorState.storeFoldsChannelAbsent = true;
     if (view.storeFoldsChannelWriteFailed) ctx.governorState.storeFoldsChannelWriteFailed = true;
   }
-  // 值型事实的优先级（评审三/四轮）：**快照那一腿在场时，事件只有「还没被快照收编」才覆盖**。
-  // 判据是**提交标记**（`run-state-committed`）：一次 `saveRunState` 成功之后追一行，说明到那儿为止
-  // 的事实都进快照了 ⇒ 某 kind 的最后一行**排在最后一条标记之后**（下标更大）才是比快照新的事实。
-  // 为什么不用轮号（第三轮那条已撤）：`round` 只到轮粒度，**同一轮内**改了事实、事件落盘、快照还没
-  // 落就崩了 —— 事件与快照同轮，判不出谁新（评审四轮 P1）；标记是**落盘顺序**的直接证据，两个方向
-  // 都对：事件写失败（标记在事件之后）⇒ 快照赢；事件落盘而快照没落（事件在标记之后）⇒ 事件赢。
-  // 没有快照（`ctx.currentRunState` 缺席 / 旧账本只有事件）⇒ 事件全权。
+  // 值型事实的优先级（评审三/四/五轮）：**快照那一腿在场时，事件只有「快照还没收编它」才覆盖**。
+  // 判据是快照自己带的**事件水位** `deterministic.eventsWatermark`（`{ [kind]: 已收编的最大序号 }`）：
+  // 与快照同一个 JSON **原子**落盘，所以不存在「快照落了、水位没落」的窗口（前两版的轮号 / 独立提交
+  // 标记都有那个窗口，评审四/五轮 P1）。某 kind 的最后一行序号 **严格大于** 水位里该 kind 的序号
+  // 才是比快照新的事实；快照没有水位（旧档 / 没写过事件）⇒ 水位按 0 算 ⇒ 事件全权。
+  // 没有快照（`ctx.currentRunState` 缺席 / 删掉 `.state.json`）⇒ 事件全权。
   const snapshot = ctx?.currentRunState ?? null;
-  const snapshotPresent = snapshot !== null;
-  const isFresher = (/** @type {number|undefined} */ index) => (
-    !snapshotPresent || (typeof index === "number" && index > view.lastCommitIndex)
+  const watermark = snapshot?.deterministic?.eventsWatermark;
+  const absorbed = (/** @type {string} */ kind) => (
+    Number.isSafeInteger(watermark?.[kind]) ? watermark[kind] : 0
   );
-  if (view.board !== undefined && isFresher(view.indexOf.board)) ctx.board = view.board;
-  if (view.boardEvents !== undefined && isFresher(view.indexOf.boardEvents)) {
+  const isFresher = (/** @type {string} */ kind, /** @type {number|undefined} */ ordinal) => (
+    snapshot === null || (typeof ordinal === "number" && ordinal > absorbed(kind))
+  );
+  if (view.board !== undefined && isFresher("whiteboard-update", view.ordinalOf.board)) {
+    ctx.board = view.board;
+  }
+  if (view.boardEvents !== undefined && isFresher("governance", view.ordinalOf.boardEvents)) {
     ctx.boardEvents = view.boardEvents;
   }
-  if (view.todo !== undefined && isFresher(view.indexOf.todo)) ctx.todoState = view.todo;
-  if (view.semantic !== undefined && isFresher(view.indexOf.semantic)) ctx.semanticState = view.semantic;
+  if (view.todo !== undefined && isFresher("todo-update", view.ordinalOf.todo)) ctx.todoState = view.todo;
+  if (view.semantic !== undefined && isFresher("semantic-state", view.ordinalOf.semantic)) {
+    ctx.semanticState = view.semantic;
+  }
   return view;
 }
 
@@ -400,8 +405,8 @@ export function collectRunStateEventFacts(runState, { boardEvents } = {}) {
  * }} options
  * @returns {{
  *   syncRunState: (runState: any, options?: { boardEvents?: readonly any[] }) => Promise<any[]>,
- *   commitSnapshot: () => Promise<any|null>,
  *   seedFromEventRows: (rows: readonly any[]) => void,
+ *   watermark: () => Record<string, number>,
  *   kindCounts: () => Record<string, number>,
  *   appendedCount: () => number,
  * }}
@@ -422,8 +427,6 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
    */
   let pending = [];
   let appended = 0;
-  /** 自上次提交标记以来是否写过事实行（决定快照落盘后要不要追一行 `run-state-committed`）。 */
-  let dirty = false;
 
   /**
    * 续跑播种：**最大序号**接上（不是行数——写失败会留空洞，按行数播种会撞已存在的键，评审 P1），
@@ -463,15 +466,7 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
     }
     // **不截窗口**：账本里的 governance 行是完整序列，差分要拿完整序列对齐（读侧才取最后 8 行）。
     if (governanceFingerprints.length > 0) governanceAccounted = governanceFingerprints;
-    // 有事实行排在最后一条提交标记之后 ⇒ 那些事实还没被快照收编 ⇒ 下一轮快照落盘后要补标记。
-    const rows2 = Array.isArray(rows) ? rows : [];
-    const lastCommit = rows2.reduce((acc, row, index) => (
-      row?.kind === RUN_STATE_EVENT_KIND.committed ? index : acc
-    ), -1);
-    const lastFact = rows2.reduce((acc, row, index) => (
-      row?.kind !== undefined && row.kind !== RUN_STATE_EVENT_KIND.committed ? index : acc
-    ), -1);
-    dirty = lastFact > lastCommit;
+
   };
 
   /** @param {{ kind: string, payload: object }} fact @param {number|undefined} round */
@@ -506,7 +501,6 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
       try {
         await appendEvent(entry.record);
         appended += 1;
-        dirty = true;
         if (entry.slot !== undefined) written.set(entry.slot, entry.fingerprint);
       } catch (error) {
         stillPending.push(entry);
@@ -555,7 +549,6 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
       try {
         await appendEvent(record);
         appended += 1;
-        dirty = true;
         if (fact.slot !== undefined) written.set(fact.slot, fingerprint);
       } catch (error) {
         // 序号**不回退**（那一格已经分配出去了：回退会让下一行拿同键携新 payload ⇒ 撞 store 的幂等
@@ -567,29 +560,11 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
     return writtenThisRound;
   };
 
-  /**
-   * 快照落盘**成功之后**调（评审四轮 P1）：追一行 `run-state-committed` 提交标记，说明「到这儿为止
-   * 的事实都进快照了」。没有新事实写过（`dirty` 为假）⇒ 不写，不制造噪声。
-   * 写失败 ⇒ `dirty` 保持为真，下一次刷新快照落盘后再补（`onWriteError` 记账）。
-   * @returns {Promise<any|null>} 写出去（或尝试过）的标记行
-   */
-  const commitSnapshot = async () => {
-    if (!dirty) return null;
-    const record = allocate({ kind: RUN_STATE_EVENT_KIND.committed, payload: {} }, undefined);
-    try {
-      await appendEvent(record);
-      appended += 1;
-      dirty = false;
-    } catch (error) {
-      if (onWriteError) onWriteError(error, record);
-    }
-    return record;
-  };
-
   return {
     syncRunState,
-    commitSnapshot,
     seedFromEventRows,
+    /** 事件水位：本快照要收编到的事件最大序号（按 kind）。写进 run state 的 `deterministic.eventsWatermark`。 */
+    watermark: () => Object.fromEntries(kindCounts),
     kindCounts: () => Object.fromEntries(kindCounts),
     appendedCount: () => appended,
   };
