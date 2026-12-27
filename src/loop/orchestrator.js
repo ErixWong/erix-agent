@@ -71,7 +71,7 @@ import {
   MID_SEQUENCE_REQUEST_VIEW_STUB,
   RESUME_JOURNAL_SKIP_DETAIL_APPEND_SKIPPED,
 } from "./pending-tool-result.js";
-import { MESSAGE_ROW_KIND } from "../store/message-rows.js";
+import { MESSAGE_ROW_KIND, isFoldableMessageRow, isRoundCarrier } from "../store/message-rows.js";
 // issue #769：执行与部分文本的 append-only 恢复行载体（行形状与事件键的单一定义在 `src/store/recovery-rows.js`）。
 import {
   buildPartialTextRecoveryRow,
@@ -2472,6 +2472,9 @@ export async function runToolLoop(options) {
   // 下一次请求出网前的 `invalid_messages`（0 次 HTTP），读不出「引擎放弃了这个 run」。
   /** @type {Array<{reason: string, detail?: string, round: any}>} */
   let resumeMidSequenceAbandons = [];
+  // issue #1237（crash2 账本形状「结果全落、轮记录未写」的孤儿轮补载体）：一次性标记，
+  // 只在圈前第一段跑一次（那里本轮正文尚未开始落盘，不会把「正在进行的轮」误判成孤儿）。
+  let resumeOrphanCarriersRepaired = false;
   const messageRounds = new WeakMap();
   for (const message of messages) messageRounds.set(message, 0);
   // 双计数器约定（issue #32 #8）——改这两处语义前先读这里：
@@ -5838,6 +5841,60 @@ export async function runToolLoop(options) {
         ts: new Date().toISOString(),
       });
       runLoopState.resumeTranscriptStart = undefined;
+    }
+    // ── issue #1237（crash2）：「结果全落、轮记录未写」崩溃轮的孤儿载体补写 ──────────────
+    // 崩溃形状（store 审计第四轮实验的 crash2）：引擎逐条入账正文行（`kind:"message"`，带
+    // `round`+`seq`），轮收尾才写轮载体；最后一条正文落盘后、轮记录落盘前被杀 ⇒ 该轮只剩
+    // 正文行、没有载体行，`foldMessageRows` 的「无载体：正文行原样留着」口径把一条逻辑消息
+    // （`partOf` 分片）永久留在物理分片态：`load()` 从此返回两条相邻的 `user[tool_result]`，
+    // 每一次读都过不了消息合法性校验，没有任何自愈路径。对照 crash1（结果有洞）：有桩可补，
+    // 补跑收口写 `…:resume` 载体 ⇒ 合法；crash2「没有桩要补」⇒ 上面那条锚点支路整个不进 ⇒
+    // 载体永远缺。引擎自己的上下文不受影响（本次续跑在内存里把分片并回去了），坏的是**档案**。
+    // 为什么写在这里而不是 `resume-manager.js` 的恢复支路：
+    //   · 恢复支路的既定纪律是「`restoreResume` 只读账本，写一律在本文件」（#421/#730 先例，
+    //     见上面 `resumeMidSequenceToolResults` 那段注释）：那里没有 persist 通道，为这一条补写
+    //     开写权限比补丁本身更贵；且 crash2 根本没有「恢复支路」（无现场可派生），要在那里做就得
+    //     新造一支只为了写行；
+    //   · 必须排在上面那条 `:resume` 写入**之后**：crash1 族（有桩要补）的崩溃轮刚被那条行收口，
+    //     在 `isRoundCarrier` 口径下不再是孤儿 ⇒ 自然跳过；反过来若空载体抢先把同一个去重键占了，
+    //     真 `:resume` 行会被去重吞掉——那条行带的是方向提示/达成 advisory 的正文，落不进任何
+    //     记录就是静默丢档案（#326 反向证，`test/loop-persist-engine-text.test.js`）。
+    // 判据复用折叠侧的**同一对**谓词（`isFoldableMessageRow`/`isRoundCarrier`，#729 同源纪律）；
+    // 重扫原始行而不是复用 `restoreResume` 的视图：本轮刚写的 `:resume` 行因此看得见「已修」，
+    // 多孤儿账本（升级前留下的好几轮分片态）随续跑逐次收敛，不需要跨函数多传状态。
+    // 幂等：dedupKey 固定 `…:engine:round:<n>:resume`（空正文 ⇒ 同键同 payload，重启重跑幂等
+    // 跳过）；只在圈的第一段跑（此刻本轮正文尚未开始落盘，不会把「正在进行的那一轮」误判成孤儿）。
+    if (resume === true && store !== undefined && resumedLedgerRecords !== undefined
+      && !resumeOrphanCarriersRepaired) {
+      resumeOrphanCarriersRepaired = true;
+      // `loadRawRows` 是 #714 的可选读口；缺席时退回 `load()` 的输出（宿主若自己折过，孤儿轮
+      // 在其视图里要么已被吸走要么仍分片可见，两种都判得对）。
+      const ledgerRows = typeof store.loadRawRows === "function"
+        ? await store.loadRawRows(runId)
+        : await store.load(runId);
+      /** @type {Set<number>} 看得见正文行（可折分片）的轮 */
+      const bodyRounds = new Set();
+      /** @type {Set<number>} 已有载体行的轮（含本轮刚写的 `:resume`） */
+      const carrierRounds = new Set();
+      for (const row of Array.isArray(ledgerRows) ? ledgerRows : []) {
+        if (!Number.isSafeInteger(row?.round)) continue;
+        // `else if` 与 `foldMessageRows` 同口径：一行既像正文又像载体时，折叠侧只把它当正文。
+        if (isFoldableMessageRow(row)) bodyRounds.add(row.round);
+        else if (isRoundCarrier(row, row.round)) carrierRounds.add(row.round);
+      }
+      for (const orphanRound of [...bodyRounds].sort((left, right) => left - right)) {
+        if (carrierRounds.has(orphanRound)) continue;
+        await persist("appendRound", runId, {
+          round: orphanRound,
+          roundKey: `${String(runId)}:round:${String(orphanRound)}`,
+          // 与上面那条引擎 `:resume` 同一个命名空间/同一个键形：载体形态的口径只有这一套
+          // （`isRoundCarrier`），补写的行也必须落在这套口径认得的形状里。空 `messages`：正文
+          // 由折叠从消息行吸进来，这里只补「该轮已收口」的那具载体。
+          dedupKey: `${String(runId)}:engine:round:${String(orphanRound)}:resume`,
+          messages: [],
+          ts: new Date().toISOString(),
+        });
+      }
     }
     // ── issue #404（工单 BB「复活赛告示」）：恢复运行告诉模型「这是复活赛」────────────────
     // 位置：上下文重建完（`restoreResume`）、补跑结果接回之后、**宿主这次追问之前**，也就是

@@ -776,12 +776,16 @@ test("runRepl preserves new input when resuming an aborted tool", async () => {
     // 不结清的话本单现场正好是砖化形状：那条 tool_use 永远没结果，`validateMessages` 在出网前就报
     // `assistant tool_use has no immediately following user tool_result`（本用例上面那句「user-two 必须出现在
     // 请求里」会先红，但红的是 0 次请求而不是某个形状 ⇒ 这里把行数与结清行的身份一起钉住）。
+    // issue #1237 之后是 5 行：崩溃轮的 `msg:1:0` 与 #765 的结清行都是「结果/正文全落、轮记录未写」
+    // 的孤儿消息行，续跑现在会补写空载体 `repl-abort:engine:round:1:resume`，折叠把那两行吸进载体
+    // ⇒ round 1 的可见行从 4 变 3（正文一条不少，载体逐字带着；旧预期钉的正是永不折叠的坏形状）。
+    // 结清行的身份改在**原始行**上钉（折叠视图里它已并进载体）。
     const ledger = await store.load(session);
-    assert.deepEqual(ledger.map((record) => record.round), [0, 1, 1, 1, 1, 2]);
-    assert.deepEqual(ledger.filter((record) => typeof record?.dedupKey === "string"
+    assert.deepEqual(ledger.map((record) => record.round), [0, 1, 1, 1, 2]);
+    assert.deepEqual((await store.loadRawRows(session)).filter((record) => typeof record?.dedupKey === "string"
       && record.dedupKey.includes(":settle:"))
       .map((record) => `${record.dedupKey}:${String(record.seq)}`), ["repl-abort:settle:1:call-1:1"],
-      "多出的那一行必须是那一条结清行（带现取的 seq=1），不是重复行也不是额外一轮");
+      "结清行恰那一条（带现取的 seq=1），在原始账本里；折叠后它被 #1237 补写的载体吸收");
   } finally {
     input.destroy();
     output.destroy();
