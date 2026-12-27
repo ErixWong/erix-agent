@@ -700,10 +700,10 @@ function missingAssemblyMethods(port) {
  *   Tool definitions and the structured ToolExecutor.
  * @property {object} [store]
  *   Optional TranscriptStore. Required: `appendRound`, `load`. Optional
- *   capabilities (issue #78): run-state (`markRunState`, `saveRunState`,
- *   `loadRunState`); missing optional methods degrade, they do not fail.
- *   `loadRunStateStatus` is an optional host-facing terminal-status reader;
- *   the engine does not consume or validate it.
+ *   channels: `appendEvent` / `loadEvents` (issue #1255), `appendFold` /
+ *   `loadFolds`, recovery rows. Missing optional channels degrade quietly,
+ *   they do not fail. issue #1261 removed the four run-state contract methods
+ *   (snapshot save / snapshot load / terminal-status mark / terminal-status read).
  * @property {{id:string,modelSlot?:string,initialMessages?:object[]}} session
  *   Run identity and optional resume seed.
  * @property {object} [policy]

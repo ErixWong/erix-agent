@@ -39,24 +39,6 @@ export const TRANSCRIPT_STORE_METHODS = [
   "load",
 ];
 
-/**
- * Optional run-state capability (issue #78). Reference for
- * diagnostics/documentation; NOT enforced by validateTranscriptStore.
- * `loadRunStateStatus` is a separate host-facing reader and is intentionally
- * not part of the engine capability lists.
- */
-export const RUN_STATE_STORE_METHODS = [
-  "saveRunState",
-  "loadRunState",
-  "markRunState",
-];
-
-/**
- * Full optional surface: run-state persistence methods.
- */
-export const OPTIONAL_TRANSCRIPT_STORE_METHODS = [
-  ...RUN_STATE_STORE_METHODS,
-];
 
 /**
  * Provider capability check: a provider satisfies the boundary when it

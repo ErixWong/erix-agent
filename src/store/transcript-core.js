@@ -35,15 +35,9 @@
 //   · `clearChannel(channel, runId)` → boolean：清掉一个通道的落点（只有 `clearRecoveryRows` 用
 //     得到 ⇒ 可选，核心兜成 `false`）。
 //   · `copy(value)`：值快照（JSON 往返口径）。写侧入账、`appendFold` 的入参与出口都过它。
-//   · run-state 三件：`readSlot(slot, runId)` → `undefined`（不在场）/ `{value, where?}` /
-//     `{corrupt, raw, where, cause}`（损坏 ⇒ 核心做隔离存档与「保守关门」）、`writeSlot(slot, runId,
-//     value)`、`quarantineSlot(slot, runId, raw)`（可选，只有报得出损坏的介质需要）。合并、`boundRunState`、剥 `state`、`ts`、保守关门是**语义**（在核心）；
-//     文件形状、损坏隔离、`.status.json` 的抛错口径是介质事实（在 `file.js`）。
-//
 // `runId` 的落盘命名（`safeRunId` 与哈希名迁移）是 file 侧的介质事实，不在原语表里；memory 的
 // runId 就是 Map 的键。
 
-import { boundRunState } from "../run-state.js";
 import { foldMessageRows } from "./message-rows.js";
 import {
   assertEventKey, assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
@@ -58,8 +52,6 @@ import {
  * `eventKey`，形状见 `docs/design/2026-12-27-store-v2-shape.md` §2.3）。 */
 export const TRANSCRIPT_CHANNELS = Object.freeze(["round", "recovery", "folds", "event"]);
 
-/** 核心知道的单槽名。`state` = run-state 快照，`status` = 终态标记。 */
-export const TRANSCRIPT_SLOTS = Object.freeze(["state", "status"]);
 
 /**
  * 播种读不动轮记录（PR #971 终验）：`appendFold` 宁可失败也不许发出**可能已被占用**的 `seq`。
@@ -129,28 +121,6 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
   return appended === true;
 }
 
-/**
- * run-state 损坏旧值的保守关门（issue #1233 / 审计 D4 的语义半边）：两条一次性配额
- * （`guardExtension` #386 / `contextWindowRecovery` #930，跨 resume 不许重置的成本闸）在旧值读不出
- * 时按「已用过」落盘——宁可白扣一格额度，不给出「崩→坏档→续跑每轮重发一份配额」的无界成本。
- * ⚠ 只作用于「读失败」这一支：槽不在场的全新 run 不走这里，快照形状逐字不变。
- * @param {Record<string, any>} merged
- * @returns {void}
- */
-function closeOneShotQuotas(merged) {
-  const deterministic = merged.deterministic !== null && typeof merged.deterministic === "object"
-    && !Array.isArray(merged.deterministic) ? merged.deterministic : {};
-  const conservativeQuota = (/** @type {string} */ key) => ({
-    ...(deterministic[key] !== null && typeof deterministic[key] === "object"
-      && !Array.isArray(deterministic[key]) ? deterministic[key] : {}),
-    used: true,
-  });
-  merged.deterministic = {
-    ...deterministic,
-    guardExtension: conservativeQuota("guardExtension"),
-    contextWindowRecovery: conservativeQuota("contextWindowRecovery"),
-  };
-}
 
 /**
  * 介质原语表 —— `createTranscriptStore(medium)` 的唯一入参。`src/store/file.js` 与
@@ -165,9 +135,6 @@ function closeOneShotQuotas(merged) {
  *   repairTail?: (channel:string, runId:string) => any,
  *   inWriteLock?: (runId:string, operation:() => any) => any,
  *   clearChannel?: (channel:string, runId:string) => any,
- *   readSlot?: (slot:string, runId:string) => any,
- *   writeSlot?: (slot:string, runId:string, value:any) => any,
- *   quarantineSlot?: (slot:string, runId:string, raw:any) => any,
  * }} TranscriptMedium
  */
 
@@ -332,81 +299,6 @@ export function createTranscriptStore(medium) {
      */
     async loadRawRows(runId) {
       return await medium.scanRows("round", runId, keyOfFor(runId));
-    },
-
-    /** run-state 终态标记（latest-only 单槽；file 侧落 `<runId>.status.json`）。 */
-    async markRunState(runId, state) {
-      if (typeof medium.writeSlot !== "function" || typeof medium.readSlot !== "function") {
-        throw new TypeError("transcript store 未实现 run-state 面");
-      }
-      await medium.writeSlot("status", runId, { runId, status: state, ts: new Date().toISOString() });
-    },
-
-    /**
-     * run-state 快照（latest-only 覆盖写，只用于中断恢复现场）：与上一份浅合并、`ts` 由核心写、
-     * `state` 字段剥掉（终态自 `markRunState` 那枚槽读，契约「新写入的 run-state 快照不包含终态
-     * state」那一格）。旧值读不出（损坏）⇒ 先让介质把它隔离存档（`quarantineSlot`，复制不是改名：
-     * 发布没发生时目标仍是那份坏 JSON），再按空对象合并 + 两条一次性配额保守关门（issue #1233 /
-     * 审计 D4：写侧与读侧同口径容忍，不再每次抛）。真 I/O 错误（读口自己抛的）照旧抛：那是盘的
-     * 问题，不是数据的问题，不许吞。
-     */
-    async saveRunState(runId, snapshot) {
-      if (typeof medium.writeSlot !== "function" || typeof medium.readSlot !== "function") {
-        throw new TypeError("transcript store 未实现 run-state 面");
-      }
-      const previous = await medium.readSlot("state", runId);
-      const previousCorrupt = previous !== undefined && previous !== null && previous.corrupt === true;
-      if (previousCorrupt && typeof medium.quarantineSlot === "function") {
-        await medium.quarantineSlot("state", runId, previous.raw);
-      }
-      const previousValue = !previousCorrupt && previous !== undefined && previous !== null
-        && previous.value !== null && typeof previous.value === "object" ? previous.value : {};
-      /** @type {Record<string, any>} */
-      const merged = {
-        ...previousValue,
-        ...medium.copy(snapshot),
-        runId,
-        ts: new Date().toISOString(),
-      };
-      if (previousCorrupt) closeOneShotQuotas(merged);
-      const persisted = boundRunState(merged);
-      delete persisted.state;
-      await medium.writeSlot("state", runId, persisted);
-    },
-
-    /** 槽不在场 ⇒ `undefined`；旧快照损坏 ⇒ 显式 `state_unavailable` 哨兵（不静默当没写过）。 */
-    async loadRunState(runId) {
-      if (typeof medium.readSlot !== "function") throw new TypeError("transcript store 未实现 run-state 面");
-      const read = await medium.readSlot("state", runId);
-      if (read === undefined || read === null) return undefined;
-      if (read.corrupt === true) {
-        return { runId, stateStatus: "state_unavailable", stateError: "corrupt" };
-      }
-      return read.value;
-    },
-
-    /**
-     * 终态优先读那枚标记槽；不在场时回退读旧快照里内嵌的 `state`（旧内嵌终态的读侧兼容）。
-     * 标记槽这条通道只有一个干净类型（`string | undefined`）：损坏 / 畸形的数据必须响亮可见，
-     * 不许静默回退到一个可能是陈旧的旧终态。旧快照侧的损坏不在回退里报（读口自己会报一次）。
-     */
-    async loadRunStateStatus(runId) {
-      if (typeof medium.readSlot !== "function") throw new TypeError("transcript store 未实现 run-state 面");
-      const read = await medium.readSlot("status", runId);
-      if (read !== undefined && read !== null) {
-        const where = typeof read.where === "string" ? `: ${read.where}` : "";
-        if (read.corrupt === true) {
-          throw new Error(`run-state status file is corrupt (runId=${String(runId)})${where}`,
-            { cause: read.cause });
-        }
-        if (typeof read.value?.status !== "string") {
-          throw new Error(`run-state status file is malformed (runId=${String(runId)})${where}`);
-        }
-        return read.value.status;
-      }
-      const snapshot = await medium.readSlot("state", runId);
-      if (snapshot === undefined || snapshot === null || snapshot.corrupt === true) return undefined;
-      return snapshot.value !== null && typeof snapshot.value === "object" ? snapshot.value.state : undefined;
     },
 
     /**
