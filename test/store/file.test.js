@@ -120,9 +120,9 @@ test("file#1232: 三个侧车后缀都与 base 走不同路径；普通含点 id
         `${suffix} 的主账本不得等于 base 的侧车`,
       );
       // 大小写变体同样不能撞（评审：不区分大小写的卷上 `job.PARTIAL.jsonl` 与 `job.partial.jsonl` 是同一文件）。
-      assert.equal(safeRunId(`job${suffix.toUpperCase()}`), safeRunId(`job${suffix.toUpperCase()}`));
-      assert.match(safeRunId(`job${suffix.toUpperCase()}`), /^run-h-[0-9a-f]{24}$/u,
-        `${suffix.toUpperCase()} 也要走哈希名`);
+      const upper = `job${suffix.toUpperCase()}`;
+      assert.notEqual(safeRunId(upper), upper, `${suffix.toUpperCase()} 结尾也要走哈希名（大小写不敏感）`);
+      assert.match(safeRunId(upper), /^run-h-[0-9a-f]{24}$/u, `${suffix.toUpperCase()} 应产出哈希名`);
     }
     // ② 普通含点 id 仍按原规则：安全、原样、不哈希（否则改存量路径）。
     for (const dotted of ["a.b", "run-2.partial.7", "v1.2.3"]) {
