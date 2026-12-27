@@ -1,6 +1,13 @@
 # Changelog
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
+
+## [Unreleased]
+
+### Fixed
+- **`safeRunId` no longer lets a runId alias another run's sidecar file (issue #1232).** A runId ending in `.recovery` / `.partial` / `.folds` produced a main ledger whose path was byte-identical to the sidecar of the base run (`safeRunId("job.partial")` wrote `job.partial.jsonl` — the same file as `recoveryRowsPath`/`partialSlotPath`/`foldsPath`'s `<job>.<suffix>.jsonl`), so `clearRecoveryRows("job")` (called on every non-resume start in the orchestrator) deleted `job.partial.jsonl` and with it **the entire ledger of a different run**. Such ids are now classified unsafe and hashed to `run-h-<sha256 前 24 位>`, eliminating the file-level alias; `.state`/`.status` sidecars end in `.json` and never aliased, so they are untouched. Ordinary dotted ids (`a.b`) stay safe and readable — only the three colliding suffixes are hashed. **Migration:** existing ledgers written under such an id keep the old filename and now read as a fresh empty run. There is deliberately **no read-side old-path fallback**: the old path `<base><suffix>.jsonl` is still `base`'s legitimate sidecar (its own `safeRunId(base)` is unchanged), so falling back to it would re-read `base`'s sidecar as if it were a second run's ledger — the same misattribution this fix removes, with no cheap deterministic way to tell the two apart. Hosts holding such a ledger should **rename the file** to its new hashed name (`run-h-<sha256(id) 前 24 位>.jsonl`, computable via `safeRunId`).
+- **`safeRunId` 不再让一个 runId 撞成另一个 run 的侧车文件（issue #1232）。** 以 `.recovery` / `.partial` / `.folds` 结尾的 runId，其主账本路径与 base run 的侧车逐字相同（`safeRunId("job.partial")` 落 `job.partial.jsonl`——正是 `recoveryRowsPath`/`partialSlotPath`/`foldsPath` 的 `<job>.<后缀>.jsonl`），于是 `clearRecoveryRows("job")`（非续跑启动即调）删掉 `job.partial.jsonl` 时，会连**另一个 run 的整本账本**一起删。这类 id 现归入不安全、走哈希名 `run-h-<sha256 前 24 位>`，从源头消除文件级别名；`.state`/`.status` 侧车以 `.json` 结尾、从不相撞，不在其列。普通含点 id（`a.b`）仍安全、可读——只哈希这三个相撞后缀。**迁移：** 此前用这类 id 写出的存量账本仍停在旧文件名上，本版起会被读成一个空白的新 run。这里**故意不做**读侧旧路径回退：旧路径 `<base><后缀>.jsonl` 仍是 base 合法的侧车（base 自身的 `safeRunId(base)` 未变），回退读它会「把 base 的侧车当成另一个 run 的账本」——正是本修复要消除的那种误认，且二者无廉价的确定性判据可分。持有此类存量账本的宿主应**手工改名**为新的哈希名（`run-h-<sha256(id) 前 24 位>.jsonl`，可用 `safeRunId` 算出）。
+
 ## [0.40.1] - 2026-12-27
 
 ### Added

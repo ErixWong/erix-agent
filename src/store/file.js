@@ -33,14 +33,32 @@ const HASHED_RUN_ID_PREFIX = "run-h-";
  * }} RoundRecord
  */
 
+// issue #1232（store 审计 D3）：侧车后缀。`.recovery` / `.partial` / `.folds` 会以
+// `<safeRunId(base)><后缀>.jsonl` 成为某个 run 的侧车（见 recoveryRowsPath / partialSlotPath /
+// foldsPath）。于是 id 若**以这些后缀结尾**，它的主账本 `<id>.jsonl` 恰好等于 base 的侧车路径
+// （`job.partial` → `job.partial.jsonl` = `job` 的 `.partial.jsonl`）——两个 run 共用一份文件，
+// `clearRecoveryRows("job")`（非续跑启动即调）删侧车 = 删掉 `job.partial` 的整本账本。
+// 这类 id 归入不安全 ⇒ 走哈希名，从源头杜绝别名。`.state` / `.status` 侧车以 `.json` 结尾，
+// 与主账本的 `.jsonl` 不会相撞，不在其列。
+const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds"];
+
 export function safeRunId(runId) {
   const value = String(runId);
   if (/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(value)
     && value !== "." && value !== ".."
-    && !value.startsWith(HASHED_RUN_ID_PREFIX)) {
+    && !value.startsWith(HASHED_RUN_ID_PREFIX)
+    // issue #1232：以侧车后缀结尾的 id 会让自己的主账本撞成 base 的侧车 ⇒ 一并哈希。
+    && !RESERVED_RUN_ID_SIDECAR_SUFFIXES.some((suffix) => value.endsWith(suffix))) {
     // Keep existing safe-id filenames readable; the reserved prefix prevents
     // a user id from colliding with the hashed namespace. Legacy unsafe
     // run-<hash> names are intentionally not read because they are ambiguous.
+    //
+    // 迁移（issue #1232）：此前以 `.recovery`/`.partial`/`.folds` 结尾的 id 走的是原样路径，
+    // 本版起改走哈希名 ⇒ **存量账本路径会变**。这里**不做**读侧旧路径回退：旧路径
+    // `<base><后缀>.jsonl` 在本版仍是 base 合法侧车（`safeRunId(base)` 不变），回退读它会在
+    // 「base 与 base+后缀 并存」这一正是本 bug 的场景里，把 base 的侧车当成另一 run 的账本读回——
+    // 引入的错与要修的错同源，且无廉价确定性判据可区分二者。故走 **CHANGELOG 手工改名**
+    // 口径：宿主把这类存量文件重命名到新的 `run-h-<sha256 前 24 位>.jsonl`。
     return value;
   }
   const digest = createHash("sha256").update(value).digest("hex").slice(0, 24);
