@@ -231,6 +231,12 @@ import {
   ensureToolCallKeyOnBlock,
 } from "../tool-fact.js";
 import { restoreResume } from "./resume-manager.js";
+// issue #1234（D5b）：一次性配额的账本词表（写侧；读侧 `resume-manager` import 同一模块）。
+import {
+  CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER,
+  CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD,
+  CONTEXT_WINDOW_RECOVERY_LEDGER_SLOT,
+} from "./quota-ledger.js";
 // issue #872（阻断修复）：同一轮内两次注入观测的合并器（纯函数，见模块头注释）。
 import { mergeRoundRunStateInject } from "./round-run-state-inject.js";
 import {
@@ -378,8 +384,12 @@ export const CONTEXT_WINDOW_EXCEEDED_RECOVERY_ATTEMPTS = 1;
  * 同口径），`normalizeCompactionStats` 也透传，所以内存态 `result.compactionStats` 与
  * `state.json` 重读都看得见。（早期原型把它镜像进 `foldSummary.degradeReason` 绕道，那是在
  * `trigger` 还不是一等字段时的权宜；现在已删，`degradeReason` 仍归机械降级原因。）
+ *
+ * issue #1234（D5b）：定义搬进 `src/loop/quota-ledger.js`（resume 侧的账本读者也要这个值，而
+ * resume-manager → orchestrator 的反向边会是循环导入）。这里保留一次再导出只是为了让既有
+ * 调用点/测试的 import 路径不变——先例同 `PENDING_TOOL_RESULT_TEXT`。
  */
-export const CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER = "context_window_exceeded";
+export { CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER } from "./quota-ledger.js";
 
 /**
  * issue #393 / #394：那条引擎自写的 `tool_result` 正文，**定义**已搬到共享实现
@@ -5538,9 +5548,12 @@ export async function runToolLoop(options) {
         to_max_rounds: governorState.effectiveMaxRounds,
         guard_extension: true,
       });
-      // 配额**消费即入账**：立刻刷一次 run-state，否则「补跑 → 崩 → resume」会让新进程读到
-      // `guardExtensionUsed:false` 而再领一份配额（无界成本）。落盘失败只走既有的持久化错误账本，
-      // 不改变「已经补跑」这个事实。
+      // 配额**消费即入账**：这里的 `refreshRunState` 是**次级**持久化（让快照也尽快带上旗标）；
+      // 跨 resume 的主证据是 `applyGovernorExtension` 刚落的 `…:control:guard-extend` 账本行，
+      // 它先于这里的任何快照刷写——issue #1234（D5b）：若只靠快照，「补跑 → 崩 → resume」会让
+      // 新进程读到 `guardExtensionUsed:false` 再领一份（无界成本）；resume 侧现在按
+      // 「账本有那条行 OR 快照为 true」判据（见 `quota-ledger.js`）。落盘失败只走既有的
+      // 持久化错误账本，不改变「已经补跑」这个事实。
       try {
         await refreshRunState();
       } catch (persistenceError) {
@@ -6026,11 +6039,13 @@ export async function runToolLoop(options) {
       // issue #930 P1（copilot 两轮验收）：配额**不能只看局部计数器**——它是 run 循环里的变量，
       // resume 之后从 0 重来，同一个 run 就能再领一次自恢复。
       // 配额判据**两条腿**，任一为真即算用完：
-      //   ① 持久化的一次性配额（`contextWindowRecoveryUsed`，随 run-state 落盘、跨 resume 不重置）
-      //      ——这是**主判据**，与 `guardExtensionUsed` 同一条纪律；
-      //   ② 账本里那条 `trigger` 记录 —— 兜底，覆盖「旧档没有这个键」的 resume（旧档读成 false，
-      //      但它的 `compactionStats` 里如果已经有恢复记录，仍然算用完）。
-      // 只留 ② 是不够的：`compactionStats` 是 32 条滚动窗口，32 次折叠后记录被挤掉 ⇒ 静默重置。
+      //   ① 一次性配额旗标（`contextWindowRecoveryUsed`）——跨 resume 的取值由 resume 侧按
+      //      「快照 OR 账本」装配（issue #1234，见 `quota-ledger.js` / `resume-manager.js`）；
+      //      本进程内领用后它立即为 true，同一进程里的第二次超窗靠它直接拦下；
+      //   ② 内存 `compactionStats` 里那条 `trigger` 记录 —— 同一进程内的第二道兜底（旗标被
+      //      旁路时仍拦得住）。跨 resume 的账本证据不在这里读：`compactionStats` 是从快照
+      //      恢复的 32 条滚动窗口，#1234 之前正是这个「看起来有兜底、其实两个读者同源」的
+      //      形状漏了配额——真账本扫描在 resume-manager 里做。
       const recoveredPerLedger = compactionStats.some(
         (stat) => stat?.trigger === CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER,
       );
@@ -6046,6 +6061,15 @@ export async function runToolLoop(options) {
       contextWindowExceededRecoveries += 1;
       // 落盘配额（跨 resume 不重置的主判据）。
       governorState.contextWindowRecoveryUsed = true;
+      // issue #1234（D5b）：**领用的账本证据必须先于压缩落盘**。快照不是权威源：配额后的
+      // `refreshRunState` 要到轮末才有一次且失败非致命，而 exp4 复现的真实窗口正是「已领用、
+      // 折叠进行中」——那段时间里 `compactionStats` 的 `trigger` 行还不存在（要等折叠完成、
+      // 且轮记录落盘才进得了账本），只读快照的 resume 会把配额再领一次。
+      // dedupKey = 轮号 + payload 指纹 ⇒ 崩溃重放幂等；落账失败按普通 append 纪律重试后抛
+      // 持久化失败——宁可 run 以 `persistence_failed` 收场，也不让成本闸静默重置。
+      await appendEngineFactToTranscript(round, CONTEXT_WINDOW_RECOVERY_LEDGER_SLOT, {
+        [CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD]: { used: true },
+      });
       // 强制一发压缩——**复用既有折叠入口**：不传任何预算覆盖，让它按 run 作用域 `budgetTokens`
       // 自己折。`trigger` 只是账本留痕（静默自愈不允许）。（旧写法这里传一个「窗口 × 0.7」的
       // `targetBudgetTokens`，已删：没有实测依据，还可能比刚被上游拒掉的预算更大 ⇒ 压了等于没压。）

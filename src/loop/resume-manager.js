@@ -15,6 +15,12 @@ import { validateRunState } from "../run-state.js";
 // issue #437（copilot 复审 P1）：逐轮输出账的窗口常量——与写侧（`run-state.js` 的
 // `normalizeRoundOutputTokens`）同一个口径，不另写一个 32。
 import { COMPACTION_STATS_STATE_LIMIT } from "../compact/pipeline.js";
+// issue #1234（D5b）：一次性配额的账本读侧（词表与写侧同源：`quota-ledger.js`）。
+import {
+  CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD,
+  ledgerShowsContextWindowRecoveryConsumed,
+  ledgerShowsGuardExtensionConsumed,
+} from "./quota-ledger.js";
 
 /**
  * issue #769 R3（B）：恢复行**读失败**的宿主可见错误码。
@@ -587,10 +593,13 @@ export async function restoreResume(ctx) {
     // 「本次预算将尽」（续接会话有全新预算），而这一格是成本闸：已经领过的补跑额度必须跟着
     // 这个 run 走完，否则「跑 → 崩 → resume」每次都能领一份 = 无界成本。
     // 旧档没有 `deterministic.guardExtension`（增量字段）⇒ 读成 `false`，与今天的 run 等价。
+    // issue #1234（D5b）：快照这一腿可能**陈旧**（消费后的快照刷写非致命，崩了就不会再写），
+    // 真正的跨 resume 证据在账本消费行——下面账本加载段里按「快照 OR 账本」OR 回来。
     ctx.governorState.guardExtensionUsed = deterministic.guardExtension?.used === true;
     // issue #930：超窗自恢复配额与上面那条**同一类**（一次性成本闸，跨 resume 不许重置）。
-    // 旧档没有 `deterministic.contextWindowRecovery`（增量字段）⇒ 读成 `false`，
-    // 此时仍由「账本里有没有那条 `trigger` 记录」兜底（见 orchestrator 的判据两条腿）。
+    // 旧档没有 `deterministic.contextWindowRecovery`（增量字段）⇒ 读成 `false`，此时同样由
+    // 下面账本加载段的「快照 OR 账本」两条腿兜底（issue #1234：领用事实行 + 旧档兼容的
+    // `trigger` 行扫描，见 `quota-ledger.js`）。
     ctx.governorState.contextWindowRecoveryUsed = deterministic.contextWindowRecovery?.used === true;
     // issue #971 ④：折叠通道降级事实跨 resume 不丢（与 `contextWindowRecovery` 同一条纪律：
     // 「无 listener 时仍可事后查」不能因一次 resume 而静默重置）。旧档无此键 ⇒ `false`。
@@ -683,6 +692,20 @@ export async function restoreResume(ctx) {
           restoreRunState(latestStateRecord.runState);
         }
       }
+      // issue #1234（D5b）：两个一次性配额的**账本这一腿**——resume 判据从「只读快照」改成
+      // 「快照 OR 账本」。快照可能陈旧（消费后的 `refreshRunState` 非致命，崩溃 / 被杀后就
+      // 再没有成功快照），而消费行在领用点当场落账、永远先于快照：guard 面是
+      // `…:control:guard-extend` / `…:control:deliverables-gap` 控制行（两槽位共用一份配额），
+      // 超窗面是 `…:context-window-recovery` 领用事实行（旧档退回轮记录里的 `trigger` 行）。
+      // 判据与槽位词表同源于 `quota-ledger.js`。位置是判据：必须排在上面那两次
+      // `applyRestoredRunState` **之后**——它们是赋值（能把 true 压回 false），只有排在最后的
+      // 这一腿才能把陈旧的 false 抬回 true，而不会被后续恢复覆盖。
+      if (ledgerShowsGuardExtensionConsumed(rawLedgerRows)) {
+        ctx.governorState.guardExtensionUsed = true;
+      }
+      if (ledgerShowsContextWindowRecoveryConsumed(rawLedgerRows)) {
+        ctx.governorState.contextWindowRecoveryUsed = true;
+      }
       /** @type {any[]} */
       const recoveryRows = await readRecoveryRowsOrRefuse(ctx);
       /** @type {Set<string>} */
@@ -767,8 +790,11 @@ export async function restoreResume(ctx) {
         // issue #326（wo-C）：**引擎事实行不进治理历史**。`…:engine:round:<n>:fold:<fp>` /
         // `…:ttl:<fp>` 这类补充记录带轮号但没有轮正文（`messages: []`），照旧走下面的分支就会给同一轮
         // 追加一条 `summary: "missing"` 的历史条目，污染 judge 看到的轮次历史。
+        // issue #1234：超窗配额的领用事实行（`…:context-window-recovery:<fp>`）同形（无轮正文），
+        // 同一条守卫必须认它，否则每个领用过超窗配额的 run 在 resume 后都会多一条脏历史。
         const isEngineFactRow = (record?.messages?.length ?? 0) === 0
-          && (record?.foldedSummary !== undefined || record?.ttlDegradations !== undefined);
+          && (record?.foldedSummary !== undefined || record?.ttlDegradations !== undefined
+            || record?.[CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD] !== undefined);
         if ((record.round ?? 0) > 0 && !isEngineFactRow) {
           // issue #470 判据②：这一格**不再合成字面量** `"missing"`。写侧 `parseL1Summary` 的既定
           // 兜底串（#465 已确认它是 L1 摘要的既定形状）在这里同样归一成「无摘要」⇒ judge 看到的轮次
