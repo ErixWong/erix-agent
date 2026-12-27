@@ -459,10 +459,15 @@ export function deriveRunStateFromLedger({
     } else {
       const kind = stubKindOf(block);
       if (kind !== undefined) {
-        // 引擎替工具说的那一句：既不是成功也不是失败，而且**不能**拿它当「派发过」的证据。
-        // 三句的语义各异（`stubKindOf` 里逐条标了）：`noEvidence` 是「跑没跑我不知道」⇒ 未结清。
+        // 引擎替工具说的那三句（语义各异，见 `stubKindOf`）：既不是成功也不是失败。
+        //   · `pending` = 循环停了、**从未执行** ⇒ 不计一次（与写侧一致）；
+        //   · `unpersisted` = **派发过**（写侧在执行器入口已 `calls += 1`）⇒ 是派发证据 ⇒ 计一次，
+        //     并且**清掉先前那发的 `neverExecuted`**（同一次调用可能先落一张 `interrupted` 结果、
+        //     复放派发后再补这句桩 ⇒ 不能拿旧结果把它短路掉，评审第五轮 P2）；
+        //   · `noEvidence` = 跑没跑未知 ⇒ 未结清（整格退回快照）。
         matched.stubbed = true;
         matched.stubKind = kind;
+        if (kind === "unpersisted") matched.neverExecuted = false;
       }
     }
     if (block?.erix?.success !== false || matched.failureCounted) return;
@@ -621,7 +626,7 @@ export function deriveRunStateFromLedger({
   //     `rejectInvalidArguments`，两支都不走 `calls += 1`）；
   //   · 结果行只有引擎自写的桩（`[erix]` 那三句，语义各异见 `stubKindOf`）且没有真执行过的结果：
   //     `pending`（没跑）⇒ 不计；`noEvidence`（未知）⇒ 已令整格退回快照；**`unpersisted`（派发过）⇒ 计一次**
-  //     （金样实测：宿主预写用户轮后被结清的 `tool_use` 从未进执行器 ⇒ 那是 `pending` 那句，写侧没计它们）；
+  //     （写侧在执行器入口就 `calls += 1` 了，那句桩的原文也是 "the call was made"）；
   //   · **一行结果都没有** ⇒ 计一次（写侧 `calls += 1` 就在执行**之前** `:291-297`，崩溃现场那一发
   //     确实被算过），除非这次调用带引数解析判词**且**拒策略开着（那时写侧走的是不计数那一支）；
   //   · 有结果行但不是上面三种（含旧记录只有 `is_error` 正文、无 `erix`）⇒ 计一次（真执行过或至
@@ -727,7 +732,8 @@ export function applyDerivedRunStateToResumeContext(ctx, derived) {
   // 只有一条 `tool_use`」那种重复）；账本说不出来的工具保留快照那一行。
   // 为什么不整体替换：旧档 / 手写快照 / 宿主自己铺的账本可以**合法地**没有工具行，那时
   // 「从账本算不出」不等于「事实上是 0」。另：写侧没有 `calls += 1` 就不建条目 ⇒ 被拒 / 被拦 /
-  // 只有引擎桩的调用在两侧都不该有条目（同形，不是遗漏）。
+  // `pending` 桩的调用在两侧都不该有条目（`unpersisted` 桩是**派发过** ⇒ 计一次；`noEvidence` 桩
+  // 让整格退回快照）。
   if (ctx.toolStats instanceof Map) {
     // 账本**表过态**（见过工具行且没有未结清的调用）才把逐工具的值并进去；没表态时**整体保留
     // 快照**：那条未结清的调用算不算一次、算在哪个工具头上，账本还没说 ⇒ 派生值是下界不是事实

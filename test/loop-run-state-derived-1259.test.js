@@ -994,3 +994,17 @@ test("E9 组·execute 档不证明执行器进过，尾部崩溃窗口算未结�
   assert.equal(rejectPolicy.evidence.tools, true);
   assert.equal(rejectPolicy.toolStats.get("exec")?.calls ?? 0, 0, "reject 档那一发从不计数");
 });
+
+test("E10 组·同一调用先 interrupted 再补 UNPERSISTED 桩 ⇒ 派发证据覆盖先前的未执行标记（第五轮第 1 条）", () => {
+  const records = [ledgerRound(3,
+    [use("u-ri", "exec", { command: "pwd" }, { toolCallKey: "k-ri" })],
+    [
+      result("u-ri", { toolCallKey: "k-ri", executionStatus: "interrupted" }),
+      { type: "tool_result", tool_use_id: "u-ri", content: UNPERSISTED_TOOL_RESULT_TEXT, is_error: true },
+    ])];
+  const derived = deriveRunStateFromLedger({ records });
+  assert.equal(derived.diagnostics.unsettledToolUses, 0, "派发过 ⇒ 已结清");
+  assert.equal(derived.evidence.tools, true);
+  assert.deepEqual(derived.toolStats.get("exec"), { calls: 1, failures: 0 },
+    "复放派发后补的 UNPERSISTED 桩必须把先前 interrupted 那发的 neverExecuted 清掉 ⇒ 计一次");
+});
