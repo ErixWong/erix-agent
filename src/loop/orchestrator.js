@@ -210,6 +210,9 @@ import {
   stableFingerprint,
 } from "../compact/fold-summary-journal.js";
 import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
+// issue #1257（store v2 阶段 2-b）：不可重算事实的 events 通道双写（写侧）；kind 词表与投影口径
+// 与读侧（`resume-manager.js`）同源，都在这一个模块里。
+import { createRunStateEventWriter } from "./run-state-events.js";
 import { toFoldRecord } from "../store/fold-record.js";
 import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
 // issue #1012：摘要块的**唯一插入点**（折叠层定稿后、安全层之前）所用的纯函数与四层渲染器。
@@ -1510,6 +1513,41 @@ export async function runToolLoop(options) {
   const markRunState = async (state) => {
     await persist("markRunState", runId, state);
   };
+  // ── issue #1257（store v2 阶段 2-b）：不可重算事实 → `events` 通道的**双写** ────────────────
+  // 唯一写点是下面 `refreshRunState` 里那一句（与快照同一个刷新点，**先事件后快照**：事件永远不晚于
+  // 快照落盘 ⇒ 读侧「该 kind 最后一行 = 真值」这条口径不会读到比快照更旧的值）。事实清单、`eventKey`
+  // 规则（`<kind>:<该 kind 单调计数>`）、以及「只在值真变了时才写」的比较，全部在
+  // `src/loop/run-state-events.js`（读侧共用同一份词表）。
+  //
+  // 三条与 `persist()` **不同**的口径，都是有意的：
+  //   · **能力缺席静默跳过**：`persist()` 缺方法会发一条 `persistence_capability_degraded`，而 frozen /
+  //     notes 那类宿主 store 天生没有这一格——工单要求此时不许报错、也不许发降级事件，所以这里自己
+  //     先探 `typeof store.appendEvent === "function"`，不走 `persistClassified` 的能力位分支。
+  //   · **写失败非致命**：快照这一腿照写、要到阶段 2-d 才退役，事件少一行不丢真值；失败记进
+  //     `errorLedger`（→ `deterministic.unpersisted`，事后查得到，不静默）但**不抛**——辅助通道的抖动
+  //     不该把整条 run 判成 `persistence_failed`。
+  //   · **序号由读侧播种**：续跑时 `loadEvents` 的行数接上计数（见 `restoreResume` 的
+  //     `seedRunStateEvents`），否则续跑后第一行就会拿 `:1` 撞已存在的键 ⇒ 同键异 payload 冲突。
+  const runStateEvents = createRunStateEventWriter({
+    appendEvent: async (record) => await store.appendEvent(runId, record),
+    onWriteError: (error) => {
+      errorLedger.record({
+        port: "transcript",
+        operation: "appendEvent",
+        phase: "transcript",
+        fatal: false,
+        error,
+      });
+    },
+  });
+  /**
+   * 把 `runLoopState.currentRunState` 里**变了**的不可重算事实追加进 events 通道。
+   * @returns {Promise<any[]>} 本次写出去的事件行（能力缺席 ⇒ `[]`）
+   */
+  const appendRunStateEvents = async () => {
+    if (!persistenceRequired || typeof store?.appendEvent !== "function") return [];
+    return await runStateEvents.syncRunState(runLoopState.currentRunState);
+  };
   // issue #180（方案 A）：抛错路径的终局载荷来源。fail() 在累计量声明之前也可能被调用
   // （ctx 构建的早退 catch，那时 usage/finalText 还在 TDZ），所以这里用可变槽位持有读取器，
   // 累计量就绪后由下方赋值接管；未接管前按「无用量 = 0」交付，保证字段形状恒成立。
@@ -2566,6 +2604,13 @@ export async function runToolLoop(options) {
       // issue #469（裁决 A）：把账本留给「续写基底播种」用——resume 出来的 run 第一次折叠
       // 拿不到 in-run 闭包（策略实例是新造的），只能靠这份账本。非 resume ⇒ 永不赋值。
       resumedLedgerRecords = records;
+    },
+    // issue #1257（阶段 2-b）：把 `loadEvents` 的行交给写侧播种（每个 kind 的序号接上、并把「上次
+    // 写过的值」初始化为各 kind 最后一行）——与上面 `seedFoldSummaries` 同一个「属性 + 箭头函数」
+    // 写法（`test/loop-callback-this.test.js` 钉住的口径）。合并本身在 `resume-manager.js` 里做（OR 进
+    // `ctx.*`，位置必须排在两次 `applyRestoredRunState` 之后）；这里只接计数，不反写状态。
+    seedRunStateEvents: (rows) => {
+      runStateEvents.seedFromEventRows(rows);
     },
     get currentRunState() {
       return runLoopState.currentRunState;
@@ -3753,6 +3798,10 @@ export async function runToolLoop(options) {
     if (inject) {
       messages = upsertRunStateInMessages(messages, runLoopState.currentRunState.rendered);
     }
+    // issue #1257（阶段 2-b）：先追事件、后写快照（两条腿都在这个刷新点，双写）。顺序是口径：
+    // 事件不晚于快照 ⇒ 读侧「事件最后一行 = 真值」不会读到更旧的值。能力缺席 / 写失败都不抛（见
+    // `appendRunStateEvents` 上方那段），所以这一句不会把 `refreshRunState` 变成新的致命点。
+    await appendRunStateEvents();
     await persist("saveRunState", runId, runLoopState.currentRunState);
     return runLoopState.currentRunState;
   };
