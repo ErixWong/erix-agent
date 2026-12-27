@@ -49,19 +49,23 @@ import { createTranscriptStore } from "./transcript-core.js";
  *   listRecoveryRows: (runId:string) => Promise<object[]>,
  *   clearRecoveryRows: (runId:string) => Promise<boolean>,
  *   appendFold: (runId:string, fold:object) => Promise<object>,
- *   loadFolds: (runId:string) => Promise<object[]>
+ *   loadFolds: (runId:string) => Promise<object[]>,
+ *   appendEvent: (runId:string, event:object) => Promise<boolean>,
+ *   loadEvents: (runId:string) => Promise<object[]>
  * }}
  */
 export function createMemoryTranscriptStore() {
   // issue #827 第 3 刀（工单 261113-08）留下的口径：**每份通道一个容器** = file store 的每份通道
   // 一个文件。幂等与冲突判定只在**同一份容器内**比（与 file store 的按文件分缓存同口径）。
   // 轮记录账本、恢复行通道（issue #769：`load()` 永远看不到恢复行）、折叠通道（ADR-022 §1.3：
-  // `load()` 也永远看不到它）各一份 Map。
+  // `load()` 也永远看不到它）、事件通道（issue #1255，store v2 2-a：`load()` 同样看不到事件行，
+  // 幂等键是行自带的 `eventKey`）各一份 Map。
   const transcripts = /** @type {Map<string, object[]>} */ (new Map());
   const recoveryEvents = /** @type {Map<string, object[]>} */ (new Map());
   const foldRows = /** @type {Map<string, object[]>} */ (new Map());
+  const eventRows = /** @type {Map<string, object[]>} */ (new Map());
   /** @type {Record<string, Map<string, object[]>>} */
-  const channels = { round: transcripts, recovery: recoveryEvents, folds: foldRows };
+  const channels = { round: transcripts, recovery: recoveryEvents, folds: foldRows, event: eventRows };
   // run-state 两个 latest-only 单槽（快照 / 终态标记），与 file store 的 `.state.json` /
   // `.status.json` 两份文件同结构。
   const runStates = /** @type {Map<string, object>} */ (new Map());

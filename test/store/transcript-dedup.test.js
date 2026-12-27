@@ -36,13 +36,28 @@ test("#326 dedup: 数组顺序是语义，不得归一掉", () => {
 });
 
 test("#326 dedup: 只有顶层的身份/派生字段是噪声，嵌套层的一律算内容", () => {
+  // #1255（store v2 2-a）的两个 events 通道信封字段（`eventKey` / `invocationId`）**只**对
+  // events 通道豁免（`EVENT_PAYLOAD_VOLATILE_FIELDS`，评审 P2 按通道限定）——它们不进基础表：
+  // 轮记录 / 恢复行上的同名宿主字段属于 payload（契约：未知宿主字段算内容）。
   assert.deepEqual([...PAYLOAD_VOLATILE_FIELDS], ["dedupKey", "roundKey", "round", "ts"]);
   const base = { round: 1, ts: "t1", dedupKey: "k", roundKey: "k", messages: [] };
 
-  // 顶层四个字段怎么漂都不改摘要：它们是「这条记录是谁 / 何时写的」，不是 payload。
+  // 顶层这几个字段怎么漂都不改摘要：它们是「这条记录是谁 / 哪一次写的」，不是 payload。
   for (const field of PAYLOAD_VOLATILE_FIELDS) {
     assert.equal(fp(base), fp({ ...base, [field]: `${field}-drifted` }), `${field} 应当被排除`);
   }
+  // 事件行的同口径事实（**事件通道**口径）：同 eventKey 同 kind+payload，ts/invocationId 都漂
+  // ⇒ 同摘要（重放幂等）；payload 换了 ⇒ 异摘要（冲突可判）。
+  const eventFp = (record) => payloadFingerprint(record, { eventChannel: true });
+  const event = { eventKey: "cancel:t1", kind: "cancel", round: 2, payload: { extId: "t1" }, invocationId: "inv-1", ts: "t" };
+  assert.equal(eventFp(event), eventFp({ ...event, invocationId: "inv-2", ts: "t2" }),
+    "崩溃续跑重放：实例/墙钟漂了仍同摘要");
+  assert.notEqual(eventFp(event), eventFp({ ...event, payload: { extId: "other" } }), "同键换 payload 必须异摘要");
+  // 评审 P2：同一对键名在**非事件通道**上是宿主字段 ⇒ 算 payload（换值必须异摘要）。
+  assert.notEqual(fp({ ...base, eventKey: "x" }), fp({ ...base, eventKey: "y" }),
+    "轮记录上的 eventKey 是宿主字段，必须算内容");
+  assert.notEqual(fp({ ...base, invocationId: "x" }), fp({ ...base, invocationId: "y" }),
+    "轮记录上的 invocationId 是宿主字段，必须算内容");
 
   // 同一个键名嵌在正文里就不再是信封：消息 meta.ts 漂了必须算冲突。
   assert.notEqual(
@@ -50,7 +65,7 @@ test("#326 dedup: 只有顶层的身份/派生字段是噪声，嵌套层的一�
     fp({ messages: [{ role: "user", meta: { ts: "t2" }, content: [] }] }),
     "嵌套 ts 属于内容，不得被顶层排除表吞掉",
   );
-  // 引擎 round 记录里的用量/压缩统计同样算内容（只有刻意登记的四个字段是噪声）。
+  // 引擎 round 记录里的用量/压缩统计同样算内容（只有刻意登记的顶层信封字段是噪声）。
   assert.notEqual(fp({ usage: { input: 1 } }), fp({ usage: { input: 2 } }));
   assert.notEqual(fp({ runState: { rounds: 1 } }), fp({ runState: { rounds: 2 } }));
 });
@@ -97,6 +112,17 @@ test("#326 dedup: recordKey 判据是 ??（dedupKey 在位就绝不回退 roundK
   assert.equal(recordKey("r", { roundKey: "b" }), "b");
   assert.equal(recordKey("r", { round: 3 }), "r:round:3");
   assert.equal(recordKey("r", null), "r:round:undefined");
+});
+
+test("#1255 dedup: recordKey 的 eventKey 优先**只**在 events 通道（评审 P2：按通道限定）", () => {
+  // events 通道：幂等键就是行自带的 eventKey。
+  assert.equal(recordKey("r", { eventKey: "cancel:t1", dedupKey: "a", roundKey: "b" }, { eventChannel: true }), "cancel:t1");
+  assert.equal(recordKey("r", { eventKey: "cancel:t1", round: 3 }, { eventChannel: true }), "cancel:t1");
+  assert.equal(recordKey("r", { round: 3 }, { eventChannel: true }), "", "事件通道没有 eventKey ⇒ 空串（写侧另有守卫）");
+  // 其余通道：回落链逐字不变 —— 轮记录 / 恢复行上的 `eventKey` 只是宿主字段，不得换键。
+  assert.equal(recordKey("r", { eventKey: "cancel:t1", dedupKey: "a", roundKey: "b" }), "a");
+  assert.equal(recordKey("r", { eventKey: undefined, dedupKey: "a" }), "a");
+  assert.equal(recordKey("r", { round: 7 }), "r:round:7");
 });
 
 test("#326 dedup: 冲突错误可判定——code / key / 两份指纹 / 差异字段都在消息里", () => {

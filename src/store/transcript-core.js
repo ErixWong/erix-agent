@@ -46,15 +46,17 @@
 import { boundRunState } from "../run-state.js";
 import { foldMessageRows } from "./message-rows.js";
 import {
-  assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
+  assertEventKey, assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
 } from "./transcript-dedup.js";
 import {
   createFoldChannelBookkeeping, foldRecordsFromRoundRecords, mergeFoldRecords,
   nextFoldSeq, sortFoldsBySeq,
 } from "./folds.js";
 
-/** 核心知道的 append-only 通道名。`round` = 轮记录账本，`recovery` = 恢复行通道，`folds` = 折叠通道。 */
-export const TRANSCRIPT_CHANNELS = Object.freeze(["round", "recovery", "folds"]);
+/** 核心知道的 append-only 通道名。`round` = 轮记录账本，`recovery` = 恢复行通道，`folds` = 折叠通道，
+ * `event` = 事件通道（issue #1255，store v2 阶段 2-a：事实行的幂等另开一条只追加序列，键是行自带的
+ * `eventKey`，形状见 `docs/design/2026-12-27-store-v2-shape.md` §2.3）。 */
+export const TRANSCRIPT_CHANNELS = Object.freeze(["round", "recovery", "folds", "event"]);
 
 /** 核心知道的单槽名。`state` = run-state 快照，`status` = 终态标记。 */
 export const TRANSCRIPT_SLOTS = Object.freeze(["state", "status"]);
@@ -88,22 +90,30 @@ export class FoldSeedUnavailableError extends Error {
  * 进程内缓存副本：缓存顶多把「有没有命中」判错，不会把 payload 内容判错）。
  *
  * @param {object} medium
- * @param {string} channel @param {string} entry 入口名（错误消息点名它：`appendRound`/`appendRecoveryRow`）
+ * @param {string} channel @param {string} entry 入口名（错误消息点名它：`appendRound`/`appendRecoveryRow`/`appendEvent`）
  * @param {string} runId @param {any} record
+ * @param {{ requireRound?: boolean }} [guards] `requireRound`（缺省 `true`）：轮号守卫是否必查。
+ *   events 通道的 `round` 是**可选列**（§2.3：`round | int?`）⇒ 传 `false`，由入口自己保证
+ *   「在场则必是安全整数」（`appendEvent` 里直调 `assertSafeRound`，消息同口径）。
  * @returns {Promise<boolean>} 真的落了一行才是 `true`
  */
-async function appendGuarded(medium, channel, entry, runId, record) {
-  assertSafeRound(entry, { runId, record });
+async function appendGuarded(medium, channel, entry, runId, record, { requireRound = true } = {}) {
+  if (requireRound) assertSafeRound(entry, { runId, record });
   // 评审 P2：**先固定写入快照**，再从同一份快照算 key / 指纹，并把快照交给介质落盘。
   // 修前：key 与指纹先算、`record` 原样传给介质（文件介质在锁内才 `JSON.stringify(record)`）——
   // 调用方在 `await` 之间改了 record 的 key，就会「盘上按新 key、缓存登记旧 key」。
   const snapshot = medium.copy(record);
-  const key = recordKey(runId, snapshot);
-  const incomingFingerprint = payloadFingerprint(snapshot);
+  // events 通道的键/豁免语义按通道限定（评审 P2）：`eventKey` 优先、`eventKey`/`invocationId`
+  // 不进 payload 摘要，都**只**对 `channel === "event"` 生效。
+  const eventChannel = channel === "event";
+  const key = recordKey(runId, snapshot, { eventChannel });
+  const incomingFingerprint = payloadFingerprint(snapshot, { eventChannel });
   const { appended = false, existing } = await medium.appendRow(channel, runId, snapshot, {
     key,
-    keyOf: (/** @type {any} */ stored) => recordKey(runId, stored),
-    conflicts: (/** @type {any} */ stored) => payloadFingerprint(stored) !== incomingFingerprint,
+    keyOf: (/** @type {any} */ stored) => recordKey(runId, stored, { eventChannel }),
+    conflicts: (/** @type {any} */ stored) => (
+      payloadFingerprint(stored, { eventChannel }) !== incomingFingerprint
+    ),
   });
   if (appended !== true && existing !== undefined && existing !== null) {
     throw dedupConflictError({
@@ -111,8 +121,9 @@ async function appendGuarded(medium, channel, entry, runId, record) {
       key,
       existing,
       incoming: snapshot,
-      existingFingerprint: payloadFingerprint(existing),
+      existingFingerprint: payloadFingerprint(existing, { eventChannel }),
       incomingFingerprint,
+      eventChannel,
     });
   }
   return appended === true;
@@ -218,7 +229,9 @@ export function createTranscriptStore(medium) {
   const foldChannels = /** @type {Map<string, ReturnType<typeof createFoldChannelBookkeeping>>} */ (new Map());
 
   /** 本 runId 的账本键派生（介质维持自己的幂等缓存时用它，不自己再派一份）。 */
-  const keyOfFor = (/** @type {string} */ runId) => (/** @type {any} */ stored) => recordKey(runId, stored);
+  const keyOfFor = (/** @type {string} */ runId, /** @type {string} */ channel = "round") => (
+    (/** @type {any} */ stored) => recordKey(runId, stored, { eventChannel: channel === "event" })
+  );
 
   return {
     /**
@@ -227,7 +240,11 @@ export function createTranscriptStore(medium) {
      * 判据在 `src/store/transcript-dedup.js`、编排在**这里** ⇒ 两个内置 store 不可能再各漂一套。
      */
     async appendRound(runId, record) {
-      await withRoundLock(runId, () => appendGuarded(medium, "round", "appendRound", runId, record));
+      // 评审 P1：**快照 + 校验都在进队列之前**——`withRoundLock` 的本地队列是异步的，排队期间
+      // 调用方改/删字段（如换 key、把 round 改成非安全整数）不能影响本次写。
+      const snapshot = medium.copy(record);
+      assertSafeRound("appendRound", { runId, record: snapshot });
+      await withRoundLock(runId, () => appendGuarded(medium, "round", "appendRound", runId, snapshot));
     },
 
     /**
@@ -237,7 +254,10 @@ export function createTranscriptStore(medium) {
      * @param {string} runId @param {object} record @returns {Promise<boolean>}
      */
     async appendRecoveryRow(runId, record) {
-      return await withRoundLock(runId, () => appendGuarded(medium, "recovery", "appendRecoveryRow", runId, record));
+      const snapshot = medium.copy(record);
+      assertSafeRound("appendRecoveryRow", { runId, record: snapshot });
+      return await withRoundLock(runId, () =>
+        appendGuarded(medium, "recovery", "appendRecoveryRow", runId, snapshot));
     },
 
     /**
@@ -260,6 +280,40 @@ export function createTranscriptStore(medium) {
     async clearRecoveryRows(runId) {
       if (typeof medium.clearChannel !== "function") return false;
       return await medium.clearChannel("recovery", runId) === true;
+    },
+
+    /**
+     * issue #1255（store v2 阶段 2-a，可选能力）：把一条**事实事件**写进 events 通道（§2.3 形状：
+     * `eventKey` / `kind` / `round?` / `payload?` / `invocationId?` / `ts`）。幂等与 `appendRound`
+     * **同口径**（同 `eventKey` 同 payload ⇒ 跳过返 `false`；同 `eventKey` 异 payload ⇒ 抛
+     * `TranscriptDedupConflictError`；新 key ⇒ 落一行返 `true`）——编排复用 `appendGuarded`，
+     * 只是幂等键是行自带的 `eventKey`（`recordKey` 的回落链已把它排在最前），而 `round` 是可选列
+     * （在场时仍必须是安全整数，守卫消息与 `appendRound` 同式）。写侧守卫（缺/非串/空串
+     * `eventKey` ⇒ `TypeError`）全部跑在落盘之前：一次被拒的写不留文件、不进锁队列。
+     * 与恢复行同族：另开一份只追侧车（file 侧 = `<runId>.events.jsonl`），**轮记录通道的每个
+     * 读口零改动**。
+     * @param {string} runId @param {object} event 事件行（`eventKey` 必填，其余按 §2.3）
+     * @returns {Promise<boolean>}
+     */
+    async appendEvent(runId, event) {
+      // 评审 P1：先固定快照，校验与落盘看**同一份值**（排队期间调用方删 `eventKey` / 把 `round`
+      // 改成非安全整数，修前会写进非法行）。
+      const snapshot = medium.copy(event);
+      assertEventKey("appendEvent", { runId, record: snapshot });
+      // `round` 是可选列：缺席合法；在场则与轮记录同判据（非安全整数 ⇒ TypeError，#811 口径）。
+      if (snapshot?.round !== undefined) assertSafeRound("appendEvent", { runId, record: snapshot });
+      return await withRoundLock(runId, () =>
+        appendGuarded(medium, "event", "appendEvent", runId, snapshot, { requireRound: false }));
+    },
+
+    /**
+     * issue #1255（store v2 阶段 2-a，可选能力）：读回该 run 的 events 通道全部行（落盘顺序，
+     * 与 `listRecoveryRows` 同口径）。没写过 ⇒ `[]`。读侧不认识 `kind`（§2.3 的闭集是引擎侧的
+     * 事），也不折叠不排序：一行一事件，只追加、永不改写。
+     * @param {string} runId @returns {Promise<object[]>}
+     */
+    async loadEvents(runId) {
+      return await medium.scanRows("event", runId, keyOfFor(runId, "event"));
     },
 
     /**

@@ -14,7 +14,9 @@
 // `readTranscriptTailLines` 仍是导出（宿主登记子 run 路径、`tail` 只读尾窗都在用它们），
 // `createFileTranscriptStore({dir})` 的签名与返回值逐字不变。`FoldSeedUnavailableError` 的
 // 实现搬进了核心（它跟的是「播种」这条语义，不是文件），这里**重导出**同名符号 ⇒ 宿主的
-// `import` 与 `instanceof` 面不变。
+// `import` 与 `instanceof` 面不变。issue #1255（store v2 2-a）是**加法**：新导出 `eventsPath`
+// （事件侧车 `<runId>.events.jsonl` 的命名算子，与 `foldsPath` 同族），`.events` 进保留侧车后缀
+// （#1232 同一个坑 ⇒ 以它结尾的 runId 改走哈希名，CHANGELOG 写清）。
 
 import { createReadStream } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -61,7 +63,12 @@ const HASHED_RUN_ID_PREFIX = "run-h-";
 // `<base>.partial.jsonl`，但**存量文件仍在盘上**（旧版本的 run 写过，`clearRecoveryRows` 也不再
 // 删它）⇒ 以 `.partial` 结尾的 runId 仍会与那份残留同名。把它从表里摘掉还会让这类 id 的账本名
 // 从哈希名**改回**可读名——那是第二次路径迁移，与 #1232 刚告知宿主的改名相拧。
-const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds"];
+//
+// `.events` 是 issue #1255（store v2 阶段 2-a）新加的同款坑：新侧车 `<base>.events.jsonl` 一落地，
+// 以 `.events` 结尾的 runId（`job.events`）的主账本 `job.events.jsonl` 就恰好是 `job` 的那份侧车
+// ——同一个别名，同一条修法（归入不安全 ⇒ 哈希名）。这也是 #1232 已告知宿主的哈希集合的**又一次
+// 路径迁移**（以 `.events` 结尾的存量 id 从本版起改走哈希名），CHANGELOG 写清。
+const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds", ".events"];
 
 export function safeRunId(runId) {
   const value = String(runId);
@@ -77,7 +84,8 @@ export function safeRunId(runId) {
     // run-<hash> names are intentionally not read because they are ambiguous.
     //
     // 迁移（issue #1232）：此前以 `.recovery`/`.partial`/`.folds` 结尾的 id 走的是原样路径，
-    // 本版起改走哈希名 ⇒ **存量账本路径会变**。这里**不做**读侧旧路径回退：旧路径
+    // 本版起改走哈希名 ⇒ **存量账本路径会变**；issue #1255 把同一坑的 `.events` 也加了进来，
+    // 同一条迁移口径适用到以 `.events` 结尾的 id。这里**不做**读侧旧路径回退：旧路径
     // `<base><后缀>.jsonl` 在本版仍是 base 合法侧车（`safeRunId(base)` 不变），回退读它会在
     // 「base 与 base+后缀 并存」这一正是本 bug 的场景里，把 base 的侧车当成另一 run 的账本读回——
     // 引入的错与要修的错同源，且无廉价确定性判据可区分二者。故走 **CHANGELOG 手工改名**
@@ -132,6 +140,19 @@ export function foldsPath(dir, runId) {
   return join(dir, `${safeRunId(runId)}.folds.jsonl`);
 }
 
+/**
+ * issue #1255（store v2 阶段 2-a）：**事件通道**的落盘路径 `<dir>/<safeRunId(runId)>.events.jsonl`。
+ *
+ * 与 recovery / folds 侧车同款写法：一表一文件、只追加、走自己的读口 `loadEvents()`——轮记录与
+ * 恢复行的读口零改动。事件形状见 `docs/design/2026-12-27-store-v2-shape.md` §2.3（幂等键 = 行自带的
+ * `eventKey`，写入口 `appendEvent`）。命名口径仍由 `safeRunId` 唯一实现；`.events` 已随本刀进保留
+ * 侧车后缀（#1232 同一个坑）。
+ * @param {string} dir @param {string} runId @returns {string}
+ */
+export function eventsPath(dir, runId) {
+  return join(dir, `${safeRunId(runId)}.events.jsonl`);
+}
+
 function statePath(dir, runId) {
   return join(dir, `${safeRunId(runId)}.state.json`);
 }
@@ -141,12 +162,14 @@ function statusPath(dir, runId) {
 }
 
 /**
- * 通道名 → 落盘文件。`round` = 主账本，`recovery` / `folds` = 两份侧车。
+ * 通道名 → 落盘文件。`round` = 主账本，`recovery` / `folds` / `event` = 三份侧车（issue #1255
+ * 加了 `event` ⇒ `<runId>.events.jsonl`，见 eventsPath）。
  * @param {string} channel @param {string} dir @param {string} runId @returns {string}
  */
 function channelPath(channel, dir, runId) {
   if (channel === "recovery") return recoveryRowsPath(dir, runId);
   if (channel === "folds") return foldsPath(dir, runId);
+  if (channel === "event") return eventsPath(dir, runId);
   return transcriptPath(dir, runId);
 }
 
@@ -531,7 +554,9 @@ async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches) {
  *   listRecoveryRows: (runId:string) => Promise<object[]>,
  *   clearRecoveryRows: (runId:string) => Promise<boolean>,
  *   appendFold: (runId:string, fold:object) => Promise<object>,
- *   loadFolds: (runId:string) => Promise<object[]>
+ *   loadFolds: (runId:string) => Promise<object[]>,
+ *   appendEvent: (runId:string, event:object) => Promise<boolean>,
+ *   loadEvents: (runId:string) => Promise<object[]>
  * }}
  */
 export function createFileTranscriptStore({ dir }) {
@@ -542,9 +567,13 @@ export function createFileTranscriptStore({ dir }) {
   const dedupCaches = new Map();
   // issue #769：恢复行通道的 dedup 缓存（与轮记录那份**分开**：两份文件各自的 key 集不得互相污染，
   // 否则一个 `…:recovery:…` 键会被当成轮记录的 key 参与幂等判定）。
+  // issue #1255：事件通道同款另开一份（`eventKey` 与轮记录的键共用一份缓存会互相污染）。
   const recoveryDedupCaches = new Map();
+  const eventDedupCaches = new Map();
   const cachesFor = (/** @type {string} */ channel) => (
-    channel === "recovery" ? recoveryDedupCaches : dedupCaches
+    channel === "recovery" ? recoveryDedupCaches
+      : channel === "event" ? eventDedupCaches
+        : dedupCaches
   );
 
   const withAppendLock = async (runId, operation) => {
