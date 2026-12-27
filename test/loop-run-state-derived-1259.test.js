@@ -27,7 +27,11 @@ import { createFileTranscriptStore } from "../src/store/file.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createDeterministicRunState } from "../src/run-state.js";
 // 引擎自写的桩正文（金样场景里被结清的 `tool_use` 就靠它认）：重算拿它做「这不是派发证据」的判据。
-import { UNPERSISTED_TOOL_RESULT_TEXT } from "../src/loop/pending-tool-result.js";
+import {
+  NO_EVIDENCE_TOOL_RESULT_TEXT,
+  PENDING_TOOL_RESULT_TEXT,
+  UNPERSISTED_TOOL_RESULT_TEXT,
+} from "../src/loop/pending-tool-result.js";
 import { makeTmp } from "./helpers/tmp.js";
 import {
   applyDerivedRunStateToResumeContext,
@@ -801,7 +805,7 @@ test("E4 组·账本里有未结清的调用 ⇒ 工具那几格不表态，保�
 
 test("E5 组·tool-executed 恢复行算派发过一次，但不算失败（第二轮第 4 条）", () => {
   const records = [ledgerRound(1, [use("u-e", "scan", { q: 1 })], [])];
-  const derived = deriveRunStateFromLedger({ records, executedToolUseIds: new Set(["u-e"]) });
+  const derived = deriveRunStateFromLedger({ records, recoveredExecutions: [{ round: 1, toolUseId: "u-e" }] });
   assert.deepEqual(derived.toolStats.get("scan"), { calls: 1, failures: 0 },
     "执行发生在结果行落盘之前 ⇒ 「派发过」计一次调用，成败仍说不出");
   assert.equal(derived.diagnostics.recoveredExecutions, 1);
@@ -856,8 +860,12 @@ test("F1·真实续跑：`config.run.invalidArguments` 必须跟着进重算（�
     providerSteps: [finalStep],
     runConfig: { invalidArguments: "execute" },
   });
-  assert.deepEqual(execOf(executed.deterministic), { name: "exec", calls: 2, failures: 0 },
-    "`\"execute\"` 档：写侧当时计了两次 ⇒ 重算也计两次（配置必须跟着进来）");
+  // `"execute"` 档只说明**允许**执行，不证明执行器进过（`tool_use` 行先落盘、`calls += 1` 到执行器
+  // 入口才发生）⇒ 那一发是「未结清」⇒ 整格不表态 ⇒ 保留快照（本存档没有快照 ⇒ 那一格为空）。
+  // 旧实现把它当已计数并让账本覆盖快照 ⇒ 这里会算出 2（第三轮第 3 条要改的就是这个）。
+  assert.equal(execOf(executed.deterministic).calls, 0,
+    "`\"execute\"` 档：没结果的解析失败调用算未结清 ⇒ 不表态、不拿派生值覆盖快照");
+  assert.ok(executed.resumed.finalText === "续跑完成", "前置：变体也真的续跑了一轮");
 });
 
 test("F2·真实续跑：轮记录上的 `usageReported` 把 0 输出那一轮接回逐轮账（第二轮第 3 条）", async () => {
@@ -915,4 +923,70 @@ test("F3·写侧真的落 `usageReported`：回报过 usage（哪怕输出 0）�
   assert.ok(silentRows.length >= 1, "前置：账本里有引擎轮记录");
   assert.ok(silentRows.every((row) => row.usageReported === undefined),
     "provider 从没回报 usage ⇒ 不写这个键（也不写 false 冒充表态）");
+});
+
+test("E7 组·NO_EVIDENCE 桩是「跑没跑未知」，不是已结清（第三轮第 1 条）", () => {
+  // 引擎写这句桩时自己就声明了「没有任何证据说明它跑过」⇒ 它是**未结清**的自白，不是结局。
+  const unknown = [ledgerRound(1, [use("u-nc", "scan", { q: 1 })],
+    [{ type: "tool_result", tool_use_id: "u-nc", content: NO_EVIDENCE_TOOL_RESULT_TEXT, is_error: true, erix: {} }])];
+  const derived = deriveRunStateFromLedger({ records: unknown });
+  assert.equal(derived.diagnostics.unsettledToolUses, 1, "跑没跑未知 ⇒ 未结清");
+  assert.equal(derived.evidence.tools, false, "这一格不许冒充已表态");
+  const ctx = { toolErrorCount: 2, toolStats: new Map([["scan", { calls: 5, failures: 2 }]]), board: "白板" };
+  applyDerivedRunStateToResumeContext(ctx, derived);
+  assert.equal(ctx.toolErrorCount, 2, "保留快照里那个非零值（旧实现把桩当结果 ⇒ 这里被清成 0）");
+  assert.deepEqual(ctx.toolStats.get("scan"), { calls: 5, failures: 2 }, "工具账也整体保留");
+  // **对照 1**：`UNPERSISTED` 那句的前提是引擎**有** `tool-executed` 证据（`pending-tool-result.js:379-387`）
+  // ⇒ 派发过是已知的 ⇒ 可以表态。
+  const dispatched = [ledgerRound(1, [use("u-up", "scan", { q: 1 })],
+    [{ type: "tool_result", tool_use_id: "u-up", content: UNPERSISTED_TOOL_RESULT_TEXT, is_error: true, erix: {} }])];
+  const dispatchedDerived = deriveRunStateFromLedger({ records: dispatched });
+  assert.equal(dispatchedDerived.diagnostics.unsettledToolUses, 0);
+  assert.equal(dispatchedDerived.evidence.tools, true);
+  // **对照 2**：`PENDING` 那句是引擎**知道**没跑 ⇒ 结局已知（没跑、也没计）⇒ 可以表态。
+  const never = [ledgerRound(1, [use("u-pd", "scan", { q: 1 })],
+    [{ type: "tool_result", tool_use_id: "u-pd", content: PENDING_TOOL_RESULT_TEXT, is_error: true, erix: {} }])];
+  const neverDerived = deriveRunStateFromLedger({ records: never });
+  assert.equal(neverDerived.diagnostics.unsettledToolUses, 0);
+  assert.equal(neverDerived.evidence.tools, true);
+});
+
+test("E8 组·跨轮复用 tool_use_id 时，派发证据必须同轮才认（第三轮第 2 条）", () => {
+  const records = [
+    // 上一轮：真跑过、结果已落账。
+    ledgerRound(5, [use("dup-id", "scan", { q: 1 })], [result("dup-id", { success: true })]),
+    // 这一轮：同 id 复用，且**没有**结果行。
+    ledgerRound(6, [use("dup-id", "scan", { q: 2 })], []),
+  ];
+  // 恢复行只说 round 5 那次执行过 ⇒ 不能替 round 6 那条没结果的调用背书。
+  const stale = deriveRunStateFromLedger({ records, recoveredExecutions: [{ round: 5, toolUseId: "dup-id" }] });
+  assert.equal(stale.diagnostics.unsettledToolUses, 1, "旧轮的执行证据不算到这一轮头上");
+  assert.equal(stale.evidence.tools, false, "不许冒充已表态（旧实现只认裸 id ⇒ 这里会变成 true）");
+  const ctx = { toolErrorCount: 4, board: "白板" };
+  applyDerivedRunStateToResumeContext(ctx, stale);
+  assert.equal(ctx.toolErrorCount, 4, "快照失败数保留（旧实现在这里会被重算清成 0）");
+  // **对照**：恢复行带的正是这一轮 ⇒ 认。
+  const fresh = deriveRunStateFromLedger({ records, recoveredExecutions: [{ round: 6, toolUseId: "dup-id" }] });
+  assert.equal(fresh.diagnostics.unsettledToolUses, 0);
+  assert.equal(fresh.diagnostics.recoveredExecutions, 1);
+  assert.equal(fresh.evidence.tools, true);
+});
+
+test("E9 组·execute 档不证明执行器进过，尾部崩溃窗口算未结清（第三轮第 3 条）", () => {
+  // 正是那个窗口：带解析判词的 `tool_use` 行**已落盘**（`orchestrator.js:6208-6211`），而执行器入口的
+  // `calls += 1`（`run-snapshot-executor.js:295-297`）可能还没走到就崩了 ⇒ 那一发计没计，账本说不准。
+  const records = [ledgerRound(2,
+    [use("p-t", "exec", {}, { toolCallKey: "k-t", argumentsParseError: { reason: "bad json" } })], [])];
+  const executePolicy = deriveRunStateFromLedger({ records, invalidArguments: "execute" });
+  assert.equal(executePolicy.diagnostics.unsettledToolUses, 1, "配置只允许执行，不证明派发发生");
+  assert.equal(executePolicy.evidence.tools, false);
+  const ctx = { toolErrorCount: 6, toolStats: new Map([["exec", { calls: 3, failures: 1 }]]), board: "白板" };
+  applyDerivedRunStateToResumeContext(ctx, executePolicy);
+  assert.equal(ctx.toolErrorCount, 6, "不拿派生值盖快照（旧实现当已计数 ⇒ 会覆盖成派生那份）");
+  assert.deepEqual(ctx.toolStats.get("exec"), { calls: 3, failures: 1 });
+  // **对照**：默认 reject 档当场结清成错误结果 ⇒ 结局已知（没跑、也没计）⇒ 可以表态。
+  const rejectPolicy = deriveRunStateFromLedger({ records });
+  assert.equal(rejectPolicy.diagnostics.unsettledToolUses, 0);
+  assert.equal(rejectPolicy.evidence.tools, true);
+  assert.equal(rejectPolicy.toolStats.get("exec")?.calls ?? 0, 0, "reject 档那一发从不计数");
 });

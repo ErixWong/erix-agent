@@ -21,7 +21,7 @@
 //
 // | 派生量 | 账本来源 | 写侧同源的口径 |
 // |---|---|---|
-// | `toolStats[name].calls` | 消息行里的 `tool_use` 块（`record.messages`）+ 恢复通道的`tool-executed` 行（额外入参 `executedToolUseIds`） | `src/loop/run-snapshot-executor.js:291-297` |
+// | `toolStats[name].calls` | 消息行里的 `tool_use` 块（`record.messages`）+ 恢复通道的 `tool-executed` 行（额外入参 `recoveredExecutions`，按轮匹配） | `src/loop/run-snapshot-executor.js:291-297` |
 // | `toolStats[name].failures` | 配对的 `tool_result` 块上 `erix.success === false`，或只落在恢复行里的结果（额外入参 `recoveredResults`） | 同上 `:399`、`:427-429` |
 // | `toolErrorCount` | 同一条分支上的 `ctx.toolErrorCount += 1`（= Σ failures） | 同上 `:428` |
 // | `filesWritten` | `buildTimeline(record.messages, …).toolCalls` 里写工具那几条 | `src/loop/orchestrator.js:6438-6450` |
@@ -137,20 +137,37 @@ function firstLineOfResultContent(content) {
 }
 
 /**
- * 这张结果块是不是**引擎自写的桩**（`[erix]` 那三句）。
+ * 这张结果块是不是**引擎自写的桩**（`[erix]` 那三句），以及是哪一句 —— 三句的语义**不同**，
+ * 对「这次调用到底跑没跑」的证据强度也不同（下面逐条标了）。布尔版是 `isEngineAuthoredStubResult`。
  *
  * 为什么需要这个判据：一张 `tool_result` 块在账本里可以有两种完全不同的身份——工具真的回了话
  * （那是派发了的证据），或者引擎在结清 / 补跑时替工具说了一句（那不是）。两者都没有
  * `erix.success`（没跑过就没有成败可言）⇒ 只能从正文认。三句常量就是唯一来源，比首行
  * （预算提示会被拼在后面 ⇒ 用 `startsWith` 不用全等）。
  *
- * @param {any} block @returns {boolean}
+ * @param {any} block @returns {"pending"|"unpersisted"|"noEvidence"|undefined} 不是桩 ⇒ `undefined`
  */
-function isEngineAuthoredStubResult(block) {
+function stubKindOf(block) {
   const firstLine = firstLineOfResultContent(block?.content).trim();
-  if (firstLine === "") return false;
-  return [PENDING_TOOL_RESULT_TEXT, UNPERSISTED_TOOL_RESULT_TEXT, NO_EVIDENCE_TOOL_RESULT_TEXT]
-    .some((text) => firstLine.startsWith(text));
+  if (firstLine === "") return undefined;
+  /** @type {Array<[string, "pending"|"unpersisted"|"noEvidence"]>} */
+  const kinds = [
+    // 「循环在跑之前就停了」⇒ 引擎**知道**没跑：结局说得清（不计一次调用）。
+    [PENDING_TOOL_RESULT_TEXT, "pending"],
+    // 「结果没落盘」：引擎写这句的前提是**有** `tool-executed` 证据（`src/loop/pending-tool-result.js:379-387`）
+    // ⇒ 派发过说得清，只是成败说不出。
+    [UNPERSISTED_TOOL_RESULT_TEXT, "unpersisted"],
+    // 「账本里没有、引擎也没有任何执行证据」⇒ 跑没跑**未知**（同文件那段自述）。这一句不是「结局」，
+    // 是「说不准」的自白 ⇒ 这条调用**未结清**，整格退回保留快照（PR #1260 第三轮第 1 条）。
+    [NO_EVIDENCE_TOOL_RESULT_TEXT, "noEvidence"],
+  ];
+  for (const [text, kind] of kinds) if (firstLine.startsWith(text)) return kind;
+  return undefined;
+}
+
+/** 结果正文是不是引擎自写的那三句桩之一（三句语义各异，取值见 `stubKindOf`）。 */
+function isEngineAuthoredStubResult(block) {
+  return stubKindOf(block) !== undefined;
 }
 
 /**
@@ -221,19 +238,21 @@ function trimFilesWritten(files) {
  * 例外：`compactionStats` / `roundOutputTokens` 给的是**账本全长**，窗口由接线处或快照写侧决定
  * （`compactionStatsWindow.total` 因此能拿到真全长，而不是「窗口里数出来的条数」）。
  *
- *   · `executedToolUseIds` / `recoveredResults`：**恢复通道**那两路额外输入（`restoreResume` 从
+ *   · `recoveredExecutions` / `recoveredResults`：**恢复通道**那两路额外输入（`restoreResume` 从
  *     `readExecutedToolIdRecoveryRows` / `readUnledgeredToolResultRecoveryRows` 拿到的东西）。
  *     为什么必须由调用方喂进来而不是让重算自己去读：账本视图（`records`）里没有它们 —— 那是
  *     「结果行没能落账」的那一小段（`src/store/recovery-rows.js`），而它恰好是「这次调用到底跑
- *     没跑」的唯一残留证据（PR #1260 第二轮第 4 条）。两者缺席时判据自然退化：那条调用算未结清，
- *     `evidence.tools` 随之不表态，接线处保留快照。
+ *     没跑」的唯一残留证据（PR #1260 第二轮第 4 条）。`recoveredExecutions` 每项带 `{round, toolUseId}`
+ *     且匹配**认到轮为止**：`tool_use_id` 不保证 run 内唯一（issue #284），跨轮复用同一个 id 时，
+ *     上一轮那次真执行不能替这一轮没结果的调用背书（第三轮第 2 条）。两者缺席时判据自然退化：
+ *     那条调用算未结清，`evidence.tools` 随之不表态，接线处保留快照。
  * @param {{
  *   records?: any[],
  *   foldRows?: any[],
  *   writeToolNames?: Set<string>|string[],
  *   writeToolPathKeys?: string[],
  *   invalidArguments?: string,
- *   executedToolUseIds?: Set<string>|string[],
+ *   recoveredExecutions?: Array<{round: number, toolUseId: string}>,
  *   recoveredResults?: Array<{round: number, toolUseId: string, toolResult: any}>,
  * }} [input]
  * @returns {{
@@ -269,7 +288,7 @@ export function deriveRunStateFromLedger({
   writeToolNames = undefined,
   writeToolPathKeys = undefined,
   invalidArguments = undefined,
-  executedToolUseIds = undefined,
+  recoveredExecutions = undefined,
   recoveredResults = undefined,
 } = {}) {
   const writeTools = resolveWriteToolNames(writeToolNames);
@@ -320,7 +339,7 @@ export function deriveRunStateFromLedger({
    * 的结果）、`neverExecuted`（结果明写 rejected / intercepted / interrupted）、`stubbed`（结果正文
    * 是引擎自写的桩）、`sawResult`（见过任何结果行）、`parseError`（调用块带引数解析判词）、
    * `dispatchedViaRecovery`（恢复通道的 `tool-executed` 行说它跑过）。
-   * @type {Map<string, {name: string, toolUseId: string|undefined, parseError: boolean, sawResult: boolean, executed: boolean, neverExecuted: boolean, stubbed: boolean, fromToolUse: boolean, paired: boolean, failureCounted: boolean, dispatchedViaRecovery: boolean}>}
+   * @type {Map<string, {name: string, toolUseId: string|undefined, round: number, stubKind: string|undefined, parseError: boolean, sawResult: boolean, executed: boolean, neverExecuted: boolean, stubbed: boolean, fromToolUse: boolean, paired: boolean, failureCounted: boolean, dispatchedViaRecovery: boolean}>}
    */
   const calls = new Map();
 
@@ -333,14 +352,20 @@ export function deriveRunStateFromLedger({
   const awaiting = new Map();
 
   const newCallRecord = (/** @type {string} */ name, /** @type {string|undefined} */ toolUseId,
-    /** @type {boolean} */ parseError, /** @type {boolean} */ fromToolUse) => ({
+    /** @type {boolean} */ parseError, /** @type {boolean} */ fromToolUse,
+    /** @type {number} */ round) => ({
     name,
     toolUseId,
+    // 调用**自己那一轮**：恢复通道的 `tool-executed` 证据必须同轮才认（PR #1260 第三轮第 2 条），
+    // 跨轮复用 `tool_use_id` 时不能把上一轮的执行证据算到这一轮头上。
+    round: safeInteger(round, 0),
     parseError,
     sawResult: false,
     executed: false,
     neverExecuted: false,
     stubbed: false,
+    /** @type {"pending"|"unpersisted"|"noEvidence"|undefined} */
+    stubKind: undefined,
     fromToolUse,
     paired: false,
     failureCounted: false,
@@ -353,7 +378,7 @@ export function deriveRunStateFromLedger({
    * 接管，只作迟到结果的兜底），并排进本轮那个 FIFO 桶。
    * @param {ReturnType<typeof toolUseIdentityKeys>} identity @param {string} name @param {boolean} parseError
    */
-  const registerToolUse = (identity, name, parseError) => {
+  const registerToolUse = (identity, name, parseError, round) => {
     const { primary, posKey, idKey, bucketKey, toolUseId } = identity;
     if (primary !== undefined && calls.has(primary)) {
       const existing = /** @type {any} */ (calls.get(primary));
@@ -361,7 +386,7 @@ export function deriveRunStateFromLedger({
       existing.parseError = existing.parseError || parseError;
       return existing;
     }
-    const created = newCallRecord(name, toolUseId, parseError, true);
+    const created = newCallRecord(name, toolUseId, parseError, true, round);
     calls.set(primary ?? posKey, created);
     calls.set(posKey, created);
     if (idKey !== undefined) calls.set(idKey, created);
@@ -379,7 +404,7 @@ export function deriveRunStateFromLedger({
    * 登记成一条「只有结果」的调用。
    * @param {ReturnType<typeof resultIdentityKeys>} identity @param {string} name
    */
-  const matchOrCreateCall = (identity, name) => {
+  const matchOrCreateCall = (identity, name, round) => {
     const { primary, toolUseId, bucketKeys, idKeys } = identity;
     if (primary !== undefined && calls.has(primary)) {
       const matched = /** @type {any} */ (calls.get(primary));
@@ -400,7 +425,7 @@ export function deriveRunStateFromLedger({
       const found = calls.get(key);
       if (found !== undefined) return found;
     }
-    const created = newCallRecord(name, toolUseId, false, false);
+    const created = newCallRecord(name, toolUseId, false, false, round);
     calls.set(primary ?? (idKeys[0] ?? `anon:${String(diagnostics.toolResults)}`), created);
     return created;
   };
@@ -420,7 +445,7 @@ export function deriveRunStateFromLedger({
     const executed = block?.erix?.success === true || block?.erix?.success === false;
     const neverExecuted = !executed && NOT_COUNTED_EXECUTION_STATUSES.has(/** @type {string} */ (status));
     if (neverExecuted) diagnostics.nonExecutedResults += 1;
-    const matched = matchOrCreateCall(resultIdentityKeys(block, round), fallbackName);
+    const matched = matchOrCreateCall(resultIdentityKeys(block, round), fallbackName, round);
     // 失败归属取**配到的那条调用的**工具名（PR #1260 第二轮第 2 条）：结果块只带 `tool_use_id`，
     // 同轮不同工具复用同一个 id 时，按 id 回推的名字是「后来者」，会把失败记到错的工具上。
     const name = matched.name !== "" ? matched.name : fallbackName;
@@ -431,9 +456,14 @@ export function deriveRunStateFromLedger({
       matched.stubbed = false;
     } else if (neverExecuted) {
       matched.neverExecuted = true;
-    } else if (isEngineAuthoredStubResult(block)) {
-      // 引擎替工具说的那一句：既不是成功也不是失败，而且**不能**拿它当「派发过」的证据。
-      matched.stubbed = true;
+    } else {
+      const kind = stubKindOf(block);
+      if (kind !== undefined) {
+        // 引擎替工具说的那一句：既不是成功也不是失败，而且**不能**拿它当「派发过」的证据。
+        // 三句的语义各异（`stubKindOf` 里逐条标了）：`noEvidence` 是「跑没跑我不知道」⇒ 未结清。
+        matched.stubbed = true;
+        matched.stubKind = kind;
+      }
     }
     if (block?.erix?.success !== false || matched.failureCounted) return;
     // 同一次调用只算一次失败（`interrupted` 之后被复放真跑一遍 ⇒ 两个结果行、同一个 `toolCallKey`）。
@@ -473,7 +503,7 @@ export function deriveRunStateFromLedger({
           // 「我刚调了什么」，与这次调用有没有真执行无关（写侧 `orchestrator.js:6249-6258` 同口径）。
           const advanced = advanceLastToolCall(lastToolCall, summarizeToolCall(block?.name, block?.input));
           if (advanced !== undefined) lastToolCall = advanced;
-          registerToolUse(toolUseIdentityKeys(block, name, round, ordinal), name, parseError);
+          registerToolUse(toolUseIdentityKeys(block, name, round, ordinal), name, parseError, round);
         } else if (block?.type === "tool_result") {
           // 结果块只带 `tool_use_id`：名字先从调用侧回推当兜底，配上调用之后一律改用**那条调用的**名字。
           applyToolResultEvidence(block, round,
@@ -541,27 +571,43 @@ export function deriveRunStateFromLedger({
   }
   // `tool-executed` 恢复行：执行发生过的直接证据（比「结果行在不在」强，语义红线见
   // `src/store/recovery-rows.js` 文件头）。它只说明「派发过」，不说明成败 ⇒ 计一次调用、不算失败。
-  // 「引数解析失败算不算一次调用」是配置门控的（写侧 `run-snapshot-executor.js:253`）：
-  // `"execute"` 那一档照常 `calls += 1`，默认（reject）那档当场结清成错误结果、从不计数。
-  // 结清得出来的那条**不是**「未结清」——账本已经说得出它的结局，只是结局是「没跑」。
+  // 「引数解析失败算不算一次调用」是配置门控的（写侧 `run-snapshot-executor.js:253`）：只有默认
+  // （reject）那档会**当场**结清成错误结果、从不 `calls += 1` ⇒ 那条的结局是已知的「没跑」。
+  // `"execute"` 档只是**允许**执行，不证明执行器进过：`tool_use` 行先落盘（`orchestrator.js:6208-6211`），
+  // `calls += 1` 要到执行器入口才发生（`run-snapshot-executor.js:295-297`）⇒ 两者之间崩溃时那一发
+  // 到底计没计**说不准** ⇒ 算未结清（PR #1260 第三轮第 3 条）。
   const rejectsInvalidArguments = invalidArguments !== "execute";
-  const executedIds = executedToolUseIds instanceof Set
-    ? executedToolUseIds
-    : new Set(Array.isArray(executedToolUseIds) ? executedToolUseIds : []);
+  // `tool-executed` 恢复行按 **(`tool_use_id`, 轮)** 认，不认裸 id：`tool_use_id` 不保证 run 内唯一
+  // （issue #284），跨轮复用同一个 id 时，上一轮那次真执行不能替这一轮那条没结果的调用背书
+  // （PR #1260 第三轮第 2 条）。
+  const executedByRound = new Map();
+  for (const row of Array.isArray(recoveredExecutions) ? recoveredExecutions : []) {
+    const id = typeof row?.toolUseId === "string" && row.toolUseId !== "" ? row.toolUseId : undefined;
+    if (id === undefined) continue;
+    executedByRound.set(`${String(id)}:${String(safeInteger(row?.round, 0))}`, true);
+  }
   let unsettledToolUses = 0;
   for (const call of new Set(calls.values())) {
-    if (!call.fromToolUse || call.sawResult) continue;
-    // 带引数解析判词的调用**两档配置下都算说得清**：reject 档当场结清、写侧从不 `calls += 1`；
-    // `"execute"` 档写侧在执行**之前**就 `calls += 1`（`run-snapshot-executor.js:291-297`）⇒ 那一发
-    // 必然已计入。两种都不是「账本沉默」⇒ 不该让整格退化成保留快照（PR #1260 第二轮第 1 条）。
-    if (call.parseError) continue;
-    if (call.toolUseId !== undefined && executedIds.has(call.toolUseId)) {
+    if (!call.fromToolUse) continue;
+    // 「结局说不说得清」逐条列：说得清就跳过，说不清就是**未结清** ⇒ 整格退回保留快照。
+    if (call.stubKind === "noEvidence") {
+      // 引擎自己写的那句「没有任何证据说明它跑过」= 跑没跑未知 ⇒ **不是**已结清
+      // （PR #1260 第三轮第 1 条：金样 `settle-cancel-resume` 里的 `t2` 正是这一形）。
+      unsettledToolUses += 1;
+      continue;
+    }
+    if (call.sawResult) continue;                       // 真结果行，或 pending/unpersisted 桩 ⇒ 结局已知
+    if (call.parseError && rejectsInvalidArguments) continue;   // 当场被拒 ⇒ 已知「没跑、也没计」
+    const evidenceKey = call.toolUseId === undefined
+      ? undefined
+      : `${String(call.toolUseId)}:${String(call.round)}`;
+    if (evidenceKey !== undefined && executedByRound.get(evidenceKey) === true) {
       call.dispatchedViaRecovery = true;
       diagnostics.recoveredExecutions += 1;
       continue;
     }
-    // 「未结清」= 既没有结果行、恢复通道也没说它执行过 ⇒ 账本对「这次调用成没成」**还没表态**
-    // ⇒ 不能把算出来的 0 当事实盖到 `ctx.toolErrorCount` 上（快照里那个非零值才是上一轮的真相）。
+    // 「未结清」= 没有结果行、恢复通道也没有同轮同 id 的 `tool-executed` ⇒ 账本对「这次调用成没成」
+    // **还没表态** ⇒ 不能把算出来的数当事实盖到快照上（快照里那个值才是上一轮写下的）。
     unsettledToolUses += 1;
   }
   diagnostics.unsettledToolUses = unsettledToolUses;
@@ -573,7 +619,7 @@ export function deriveRunStateFromLedger({
   //   · 结果行明写 `rejected` / `intercepted` / `interrupted` 且没有真执行过的结果 ⇒ 不计
   //     （被拦在 `executeToolWithIntercept:455-473` 里先于 `executeToolBlock` 发生、被拒走
   //     `rejectInvalidArguments`，两支都不走 `calls += 1`）；
-  //   · 结果行只有引擎自写的桩（`[erix]` 那三句）且没有真执行过的结果 ⇒ 不计（金样实测：
+  //   · 结果行只有引擎自写的桩（`[erix]` 那三句，三句语义各异见 `stubKindOf`）且没有真执行过的结果 ⇒ 不计（金样实测：
   //     宿主预写用户轮后被结清的 `tool_use` 从未进执行器，写侧也没计它们）；
   //   · **一行结果都没有** ⇒ 计一次（写侧 `calls += 1` 就在执行**之前** `:291-297`，崩溃现场那一发
   //     确实被算过），除非这次调用带引数解析判词**且**拒策略开着（那时写侧走的是不计数那一支）；
@@ -611,7 +657,9 @@ export function deriveRunStateFromLedger({
     navigationRecordCount,
     loadedToolNames: rebuildLoadedToolNames(Array.isArray(records) ? records : []),
     evidence: {
-      // 工具那几格：见过工具行**且没有未结清的调用**才算表过态（PR #1260 第二轮第 4 条）——
+      // 工具那几格：见过工具行**且没有未结清的调用**才算表过态（PR #1260 第二轮第 4 条；第三轮
+      // 第 1/2/3 条把「未结清」补全：`NO_EVIDENCE` 桩、跨轮复用的旧轮执行证据、`execute` 档没结果的
+      // 解析失败调用，都算说不准）——
       // 有一条调用「账本还没说它成没成」时，算出来的 0 不是事实，必须让位给快照里那份。
       tools: sawToolEvidence && diagnostics.unsettledToolUses === 0,
       compaction: sawCompactionKey,
@@ -626,7 +674,10 @@ export function deriveRunStateFromLedger({
  *
  * 五条口径：
  *   1. **「账本表过态」有定义，不是「算出来非空」**（PR #1260 第 8 条）：看
- *      `derived.evidence`——`tools`（见过 `tool_use` / `tool_result`，**且没有未结清的调用**——未结清 = 有 `tool_use`却没有结果行、恢复通道也没说它执行过，此时算出来的 0 只是下界不是事实，PR #1260 第二轮第 4 条）、`compaction`（至少一条轮
+ *      `derived.evidence`——`tools`（见过 `tool_use` / `tool_result`，**且没有未结清的调用**。「未结清」= 账本
+      对 `tool_use` 那条调用给不出结局：没有结果行、也没有**同轮同 id** 的 `tool-executed` 恢复行；或结果是
+      引擎自陈「没有任何执行证据」的 `NO_EVIDENCE` 桩；或 `execute` 档下带解析判词却没有结果行（配置只
+      允许执行，不证明执行器进过）。此时算出来的数只是下界不是事实，PR #1260 第二/三轮）、`compaction`（至少一条轮
  *      记录带 `compactionStats` 键）、`toolSurface`（至少一条带 `toolSurface` 键）。表过态 ⇒
  *      那一格**包括算出来的 0 / 空**都是事实，必须覆盖快照里陈旧的非零值；没表过态 ⇒ 保留快照。
  *   2. **账本有证据 ⇒ 以账本为准**：快照里那份被**替换**（不是 max）。典型现场：同一逻辑调用

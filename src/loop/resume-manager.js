@@ -122,6 +122,7 @@ async function readRecoveryRowsOrRefuse(ctx) {
 import {
   readExecutedToolIdRecoveryRows,
   readUnledgeredToolResultRecoveryRows,
+  RECOVERY_EVENT_TOOL_EXECUTED,
 } from "../store/recovery-rows.js";
 
 const rowKeyOf = (record) => {
@@ -739,6 +740,15 @@ export async function restoreResume(ctx) {
       } catch (error) {
         throw recoveryRowsUnreadableError(error, ctx.runId);
       }
+      // 「带轮号的派发证据」给派生量重算用（PR #1260 第三轮第 2 条）：`readExecutedToolIdRecoveryRows`
+      // 只还原裸 id 集合，而 `tool_use_id` 不保证 run 内唯一（issue #284）⇒ 跨轮复用同一个 id 时，
+      // 上一轮那次真执行**不能**替这一轮那条没结果的调用背书。成员资格仍由那个校验过形状的读取器
+      // 决定（形状不合它在上面已经抛错 ⇒ 走 `recovery_rows_unreadable`），这里只是把行上本来就有的
+      // `round` 带上，不改 store 语义、不新造第二份读取判据。
+      const recoveredExecutions = recoveryRows
+        .filter((row) => row?.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED
+          && typeof row?.toolUseId === "string" && ledgerExecutedToolIds.has(row.toolUseId))
+        .map((row) => ({ round: row.round, toolUseId: /** @type {string} */ (row.toolUseId) }));
       const ledgerEntries = foldLedgerMessages(records);
       const pendingRecoveryResults = [];
       for (const recovered of unledgeredToolResults) {
@@ -782,9 +792,9 @@ export async function restoreResume(ctx) {
         // 写侧的「引数解析不了 ⇒ 不执行也不计数」是配置门控的（`run-snapshot-executor.js:253`），
         // 所以这一个配置必须跟着进来：`"execute"` 那一档下解析失败也照常 `calls += 1`。
         invalidArguments: ctx.invalidArguments,
-        // 刚解析完的那两条恢复通道证据：`tool-executed` 说「派发过」（计一次调用、不算失败），
-        // `tool-result-unledgered` 直接带着那条调用的结果行本体（成败都据它判）。
-        executedToolUseIds: ledgerExecutedToolIds,
+        // 刚解析完的那两条恢复通道证据：`tool-executed` 说「派发过」（按 `tool_use_id` + 轮号匹配，
+        // 计一次调用、不算失败），`tool-result-unledgered` 直接带着那条调用的结果行本体（成败都据它判）。
+        recoveredExecutions,
         recoveredResults: unledgeredToolResults,
       });
       applyDerivedRunStateToResumeContext(ctx, derivedRunState);
