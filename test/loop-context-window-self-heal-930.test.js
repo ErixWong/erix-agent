@@ -553,3 +553,38 @@ test("#1234 领用后快照一直炸到进程结束 ⇒ resume 靠账本领用�
   assert.equal(healedState?.deterministic?.contextWindowRecovery?.used, true,
     "resume 段的成功快照必须把一次性配额写回 state");
 });
+
+// ---------------------------------------------------------------------------
+// issue #1234（D5b）旧档兼容：**升级瞬间的旧账本**只有轮记录 `compactionStats` 里的 trigger 行
+// （本单新增的 `contextWindowRecovery` 领用事实行那时还不存在），快照里的配额键也缺席。
+// 这一格钉住 `ledgerShowsContextWindowRecoveryConsumed` 的第二条形态（`quota-ledger.js:80-82`）：
+// 删掉那条兼容判据，本格必须变红——否则旧 run 升级后会白领一份自恢复配额。
+// ---------------------------------------------------------------------------
+test("#1234 旧档兼容：只有轮记录 compactionStats.trigger（无领用事实行、快照旗标缺席）⇒ resume 仍不许再自恢复", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "930-1234-legacy-trigger";
+  // 造一本旧版本账本：轮记录带 `compactionStats.trigger`（旧写侧唯一的账本证据），
+  // 没有本单新增的 `contextWindowRecovery` 领用事实行；快照里的配额键也不在。
+  await store.appendRound(runId, {
+    round: 0,
+    dedupKey: `${runId}:engine:round:0`,
+    roundKey: `${runId}:round:0`,
+    messages: seededRoundMessages(),
+    compactionStats: [{ trigger: CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER }],
+  });
+  await store.saveRunState(runId, { stateVersion: 1, deterministic: {} });
+
+  const strategy = createCountingStrategy();
+  const options = baseOptions(strategy, undefined);
+  options.provider = createFakeProvider([{ throw: cwError(400) }]);
+  options.store = store;
+  options.runId = runId;
+  options.config.run.resume = true;
+  await runDirect(options).catch((error) => error);
+
+  assert.equal(
+    strategy.tally.compact,
+    0,
+    `旧档的 trigger 行就是配额证据（快照旗标缺席、无领用事实行）⇒ 不许再自恢复一次，实际折了 ${strategy.tally.compact} 次`,
+  );
+});
