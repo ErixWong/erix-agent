@@ -658,3 +658,88 @@ test("W8 评审 P2：governance 按窗口差分写——重复项各一行，滑
   await writer.syncRunState({ deterministic: { boardEvents: [...others.slice(1), dup] } });
   assert.equal(byKind(await store.loadEvents(runId), "governance").length, 11, "窗口没变 ⇒ 不追加");
 });
+
+test("W9 评审二轮 P1/P2：清空白板写失败 ⇒ 下一轮用同一个键重试（不丢清空、不重复行）", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w9";
+  let failNext = false;
+  let landedButThrew = false;
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => {
+      if (landedButThrew) {
+        landedButThrew = false;
+        await store.appendEvent(runId, record); // 落盘了
+        throw new Error("statStamp boom"); // 但调用抛了（不确定结果）
+      }
+      if (failNext) {
+        failNext = false;
+        throw new Error("boom");
+      }
+      return await store.appendEvent(runId, record);
+    },
+    now: () => "t",
+  });
+  await writer.syncRunState({ deterministic: { board: BOARD_V1 } });
+  failNext = true;
+  await writer.syncRunState({ deterministic: {} }); // 清空写失败
+  assert.deepEqual((await store.loadEvents(runId)).map((row) => row.eventKey), ["whiteboard-update:1"],
+    "前置：清空那一行没落盘");
+  // 下一轮刷新：重试用**同一个键** `whiteboard-update:2` ⇒ 清空补上（不会被 `omitIfUnwritten` 当冷启动跳过）。
+  await writer.syncRunState({ deterministic: {} });
+  let rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.eventKey), ["whiteboard-update:1", "whiteboard-update:2"]);
+  assert.deepEqual(rows[1].payload, { board: "" }, "清空必须补上（否则读侧把旧板抬回来）");
+  const ctx = { governorState: {}, board: BOARD_V1 };
+  applyRunStateEventsToResumeContext(ctx, rows);
+  assert.equal(ctx.board, "", "补写成功后读侧看到的是清空");
+  // 不确定结果：写已落盘但调用抛错 ⇒ 重试同键 ⇒ 幂等 false，不多出一行。
+  landedButThrew = true;
+  await writer.syncRunState({ deterministic: { board: BOARD_V2 } });
+  await writer.syncRunState({ deterministic: { board: BOARD_V2 } });
+  rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.eventKey),
+    ["whiteboard-update:1", "whiteboard-update:2", "whiteboard-update:3"],
+    "落盘后抛错的重试必须幂等，不得多出一行");
+  assert.deepEqual(rows[2].payload, { board: BOARD_V2 });
+});
+
+test("W10 评审二轮 P1：governance 写失败 ⇒ 下一轮用同一个键补写（不丢、不重复）", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w10";
+  let failOnce = true;
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("boom");
+      }
+      return await store.appendEvent(runId, record);
+    },
+    now: () => "t",
+  });
+  const g1 = { type: "board_rejected", detail: "over-limit", round: 1 };
+  await writer.syncRunState({ deterministic: { boardEvents: [g1] } });
+  assert.deepEqual(await store.loadEvents(runId), [], "前置：第一轮写失败");
+  await writer.syncRunState({ deterministic: { boardEvents: [g1] } });
+  const rows = await store.loadEvents(runId);
+  assert.deepEqual(rows.map((row) => row.eventKey), ["governance:1"], "用同一个键补写（不是另开一条）");
+  assert.deepEqual(rows[0].payload, g1);
+});
+
+test("W11 评审二轮 P2：8 条全相同的治理窗口再追加一条相同的 ⇒ 仍要写", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "run-w11";
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => await store.appendEvent(runId, record),
+    now: () => "t",
+  });
+  const dup = { type: "board_rejected", detail: "same", round: 7 };
+  const eight = Array.from({ length: 8 }, () => dup);
+  // 未截断列表（orchestrator 递的就是 `runLoopState.boardEvents`）。
+  await writer.syncRunState({ deterministic: { boardEvents: eight.slice(-8) } }, { boardEvents: eight });
+  assert.equal(byKind(await store.loadEvents(runId), "governance").length, 8);
+  const nine = [...eight, dup];
+  await writer.syncRunState({ deterministic: { boardEvents: nine.slice(-8) } }, { boardEvents: nine });
+  assert.equal(byKind(await store.loadEvents(runId), "governance").length, 9,
+    "第 9 条同样的拒收也要落一行（截断窗口里两条序列逐字相同，不可分辨）");
+});

@@ -231,10 +231,15 @@ export function applyRunStateEventsToResumeContext(ctx, rows) {
  * 所以这里的判据是「键在场 = 事实成立」，不需要再判一次 false。
  *
  * @param {any} runState `runLoopState.currentRunState`（含 `deterministic` 与 `semantic`）
+ * @param {{ boardEvents?: readonly any[] }} [options] `boardEvents`：未截断的白板拒收列表（缺省取
+ *   `deterministic.boardEvents`，那是 `slice(-8)` 的窗口）
  * @returns {{ slot?: string, sequence?: string, kind: string, payload: object, omitIfUnwritten?: boolean }[]}
  */
-export function collectRunStateEventFacts(runState) {
+export function collectRunStateEventFacts(runState, { boardEvents } = {}) {
   const deterministic = runState?.deterministic ?? {};
+  // 白板拒收审计的**未截断**列表（评审 P2）：`deterministic.boardEvents` 是 `slice(-8)` 的窗口，
+  // 8 条全一样时「窗口没变」与「又新增一条一样的」不可分辨 ⇒ 调用方递进内存里的完整列表。
+  const governanceSource = boardEvents ?? deterministic.boardEvents;
   /** @type {{ slot?: string, sequence?: string, kind: string, payload: object, omitIfUnwritten?: boolean }[]} */
   const facts = [];
   // 配额：一条血缘一次 ⇒ 每个名字一个槽位，写一次就够（A→B→A 的回退不适用于布尔配额）。
@@ -265,7 +270,7 @@ export function collectRunStateEventFacts(runState) {
   // 白板拒收审计：一条一行。**不做内容指纹去重**（评审 P2：同一窗口里两条一样的拒收事件会被吞成
   // 一条，滑出窗口后再出现也被永久跳过）——这里按窗口顺序原样列出，由写手用 `diffGovernanceWindow`
   // 跟上一轮的窗口差分，只写**新追加**的那几项。
-  for (const event of Array.isArray(deterministic.boardEvents) ? deterministic.boardEvents : []) {
+  for (const event of Array.isArray(governanceSource) ? governanceSource : []) {
     const payload = normalizeGovernancePayload(event);
     if (payload.type === "") continue;
     facts.push({
@@ -340,12 +345,20 @@ export function collectRunStateEventFacts(runState) {
  * }}
  */
 export function createRunStateEventWriter({ appendEvent, onWriteError, now = () => new Date().toISOString() }) {
-  /** @type {Map<string, number>} 每个 kind 已用到的最大序号（= 下一个序号 - 1） */
+  /** @type {Map<string, number>} 每个 kind 已分配出去的最大序号（= 下一个序号 - 1） */
   const kindCounts = new Map();
-  /** @type {Map<string, string>} 槽位 → 上次写过的值的指纹（未在场 = 从没写过） */
+  /** @type {Map<string, string>} 槽位 → **已成功落盘**的值的指纹（未在场 = 从没写成功过） */
   const written = new Map();
-  /** @type {string[]} 上一轮看到的 governance 窗口指纹（按顺序）——窗口差分用 */
-  let governanceWindow = /** @type {string[]} */ ([]);
+  /** @type {string[]} 已记账的 governance 条目指纹（按追加序，**不截窗口**——窗口差分要对齐完整序列） */
+  let governanceAccounted = /** @type {string[]} */ ([]);
+  /**
+   * 没写成的记录（评审：写失败不许把事实丢掉）。重试时用**同一个键**：
+   *   · 上一次其实没落盘 ⇒ 这次落盘；
+   *   · 上一次落了盘但调用抛了（文件介质 `statStamp`/`close` 那一带会这样）⇒ 同键同 payload ⇒
+   *     `appendEvent` 返 `false`（幂等），**不会多出一行**。
+   * @type {{ record: any, slot?: string, fingerprint: string }[]}
+   */
+  let pending = [];
   let appended = 0;
 
   /**
@@ -384,58 +397,79 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
         written.set("storeFoldsChannelWriteFailed", stableFingerprint({}));
       }
     }
-    // 窗口只看最后 `GOVERNANCE_WINDOW` 行（引擎的 `deterministic.boardEvents` 就是这个窗口口径）。
-    if (governanceFingerprints.length > 0) {
-      governanceWindow = governanceFingerprints.slice(-GOVERNANCE_WINDOW);
-    }
+    // **不截窗口**：账本里的 governance 行是完整序列，差分要拿完整序列对齐（读侧才取最后 8 行）。
+    if (governanceFingerprints.length > 0) governanceAccounted = governanceFingerprints;
+  };
+
+  /** @param {{ kind: string, payload: object }} fact */
+  const allocate = (fact) => {
+    const next = (kindCounts.get(fact.kind) ?? 0) + 1;
+    kindCounts.set(fact.kind, next);
+    return {
+      eventKey: `${fact.kind}:${next}`,
+      kind: fact.kind,
+      payload: fact.payload,
+      ts: now(),
+    };
   };
 
   /**
    * 与上次写过的值比对，只追加变了的那些。
    * @param {any} runState
+   * @param {{ boardEvents?: readonly any[] }} [options] 未截断的白板拒收列表（透传给 `collectRunStateEventFacts`）
    * @returns {Promise<any[]>} 本次真的写出去（或尝试过）的事件行
    */
-  const syncRunState = async (runState) => {
+  const syncRunState = async (runState, options = {}) => {
     /** @type {any[]} */
     const writtenThisRound = [];
+    // ① 先把上一轮没写成的重试掉（**同一个键**：幂等 ⇒ 不会多出一行）。
+    const stillPending = [];
+    for (const entry of pending) {
+      try {
+        await appendEvent(entry.record);
+        appended += 1;
+        if (entry.slot !== undefined) written.set(entry.slot, entry.fingerprint);
+      } catch (error) {
+        stillPending.push(entry);
+        if (onWriteError) onWriteError(error, entry.record);
+      }
+    }
+    pending = stillPending;
+
+    // ② 新事实。
+    const facts = collectRunStateEventFacts(runState, options);
     /** @type {any[]} */
     const queue = [];
-    const facts = collectRunStateEventFacts(runState);
-    // ① governance 那一串走窗口差分（按顺序、只写新追加的项；重复项各写一行）。
+    // governance：拿完整序列做窗口差分（重复项各写一行；滑出窗口后重现也再写）。
     const governanceFacts = facts.filter((fact) => fact.sequence === "governance");
     const nextWindow = governanceFacts.map((fact) => stableFingerprint(fact.payload));
-    for (const index of diffGovernanceWindow(governanceWindow, nextWindow)) {
+    for (const index of diffGovernanceWindow(governanceAccounted, nextWindow)) {
+      // 记账在**创建时**就占位（写失败由 `pending` 用同一个键重试，续跑则由 `seedFromEventRows`
+      // 从账本行重建这份序列）——否则失败的条目下一轮会被当成新条目再分配一个键。
+      governanceAccounted.push(nextWindow[index]);
       queue.push(governanceFacts[index]);
     }
-    governanceWindow = nextWindow;
-    // ② 其余槽位按「值变了才写」。
     for (const fact of facts) {
       if (fact.sequence === "governance") continue;
+      // 这一格还有没写成的在重试队列里 ⇒ 别另开一条（否则同一件事会写两行）。
+      if (pending.some((entry) => entry.slot === fact.slot)) continue;
       if (fact.omitIfUnwritten === true && !written.has(fact.slot)) continue;
       const fingerprint = stableFingerprint(fact.payload);
       if (written.get(fact.slot) === fingerprint) continue;
       queue.push(fact);
     }
     for (const fact of queue) {
+      const record = allocate(fact);
       const fingerprint = stableFingerprint(fact.payload);
-      const next = (kindCounts.get(fact.kind) ?? 0) + 1;
-      kindCounts.set(fact.kind, next);
-      if (fact.slot !== undefined) written.set(fact.slot, fingerprint);
-      const record = {
-        eventKey: `${fact.kind}:${next}`,
-        kind: fact.kind,
-        payload: fact.payload,
-        ts: now(),
-      };
       writtenThisRound.push(record);
       try {
         await appendEvent(record);
         appended += 1;
+        if (fact.slot !== undefined) written.set(fact.slot, fingerprint);
       } catch (error) {
-        // 序号**不回退**（那一格已经被用掉了：回退会让下一行拿同键携新 payload ⇒ 撞 store 的幂等
-        // 冲突口径）；但「上次写过的值」要**撤回**，下一次刷新会拿新序号把这件事补上。
-        // 续跑的播种按**最大序号**接上（`maxOrdinalByKind`），所以空洞不会导致续跑撞键。
-        if (fact.slot !== undefined) written.delete(fact.slot);
+        // 序号**不回退**（那一格已经分配出去了：回退会让下一行拿同键携新 payload ⇒ 撞 store 的幂等
+        // 冲突口径）；这条记录进 `pending`，下一轮用**同一个键**重试。
+        pending.push({ record, ...(fact.slot === undefined ? {} : { slot: fact.slot }), fingerprint });
         if (onWriteError) onWriteError(error, record);
       }
     }

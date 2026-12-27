@@ -1526,8 +1526,9 @@ export async function runToolLoop(options) {
   //   · **写失败非致命**：快照这一腿照写、要到阶段 2-d 才退役，事件少一行不丢真值；失败记进
   //     `errorLedger`（→ `deterministic.unpersisted`，事后查得到，不静默）但**不抛**——辅助通道的抖动
   //     不该把整条 run 判成 `persistence_failed`。
-  //   · **序号由读侧播种**：续跑时 `loadEvents` 的行数接上计数（见 `restoreResume` 的
-  //     `seedRunStateEvents`），否则续跑后第一行就会拿 `:1` 撞已存在的键 ⇒ 同键异 payload 冲突。
+  //   · **序号由读侧播种**：续跑时按 `loadEvents` 里该 kind 的**最大序号**接上计数（见
+  //     `restoreResume` 的 `seedRunStateEvents`），否则续跑后第一行就会拿已存在的键去撞
+  //     （同键异 payload ⇒ `TranscriptDedupConflictError`）。
   const runStateEvents = createRunStateEventWriter({
     appendEvent: async (record) => await store.appendEvent(runId, record),
     onWriteError: (error) => {
@@ -1546,7 +1547,11 @@ export async function runToolLoop(options) {
    */
   const appendRunStateEvents = async () => {
     if (!persistenceRequired || typeof store?.appendEvent !== "function") return [];
-    return await runStateEvents.syncRunState(runLoopState.currentRunState);
+    // 递进**未截断**的白板拒收列表（`deterministic.boardEvents` 是 `slice(-8)` 的窗口：8 条全一样时
+    // 「窗口没变」与「又新增一条一样的」不可分辨，评审 P2）。
+    return await runStateEvents.syncRunState(runLoopState.currentRunState, {
+      boardEvents: runLoopState.boardEvents,
+    });
   };
   // issue #180（方案 A）：抛错路径的终局载荷来源。fail() 在累计量声明之前也可能被调用
   // （ctx 构建的早退 catch，那时 usage/finalText 还在 TDZ），所以这里用可变槽位持有读取器，

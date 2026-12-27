@@ -721,7 +721,7 @@ export async function restoreResume(ctx) {
         ? await ctx.store.loadEvents(ctx.runId)
         : [];
       applyRunStateEventsToResumeContext(ctx, runStateEventRows);
-      // 写侧的 `eventKey` 序号从这份行数接上（不播种 ⇒ 续跑后第一行拿 `<kind>:1` 撞已存在的键，
+      // 写侧的 `eventKey` 序号从这份行的**最大序号**接上（不播种 ⇒ 续跑后第一行拿已存在的键去撞，
       // 同键异 payload ⇒ `TranscriptDedupConflictError`）。空数组也递：不播种与「播了零行」等效。
       ctx.seedRunStateEvents?.(runStateEventRows);
       /** @type {any[]} */
