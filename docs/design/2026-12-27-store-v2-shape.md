@@ -70,7 +70,7 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 （`quota:<name>:<round>`；配额是**每条血缘一次**，读侧按 `kind + name` 存在性判，不按整 key）·
 `whiteboard-update` · `todo-update` · `termination` · `acceptance` · `governance` ·
 `tool-result-unledgered` · `folded-summary` / `ttl-degradation`（M4：折叠事实行）·
-`semantic-state` / `store-folds-channel-*`（M7）· `input-consumed`（§6，可选）。
+`semantic-state` / `store-folds-channel-*`（M7）。
 
 **key 规则要点**：`exec-intent` / `tool-result-unledgered` 的自然键**必须带轮次**
 （`tool_use_id` 不保证 run 内唯一，`orchestrator.js:3143`）；`board:<seq>` 的 `seq` 没有来源，
@@ -149,15 +149,24 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 **两处行为变化待接受**：crash0 + `replay:"safe"` 重放 0→2 次；续跑前 `load()` 在 crash0 不合法。
 未测：host steer 谁物化；与 `append_seq` 的组合没一起跑过。
 
-## 6. 跨表全局序（P3，阻塞项）
+## 6. 跨表全局序（P3）—— **已定：只要 `append_seq`；撤回语义不进 v2**
 
-**四处**依赖行位置：撤回（`cancel-user-turn.js:110-115`）、续跑定锚（`resume-manager.js:249`）、
-补水切分（`:517`）、**消息折叠载体下标**（`message-rows.js:374-446`）。
+**裁决（2026-12-27，用户拍板）**：撤回（`cancelUserTurn`）**不在 v2 范围** —— 平台（erix-station）
+没有这个功能，唯一在用的是 CLI REPL 的 abort 撤回（`bin/repl.js:1192`，issue #1013；且实测它在真实
+续跑里就是坏的：resume 时引擎在发请求前写的 `…:control:resume-notice` 控制行落在输入行之后 ⇒
+`cancelUserTurn` 总是 `refused: turn_already_consumed`）。用户裁决「目前先别折腾这个撤回」，所以
+**不做**显式「已消费」事实（`input-consumed` 事件取消），`cancel` 标记投影保留现状。
 
-不补 = 不可行（实测：撤回假拒、锚点偏 1、二次续跑错序）。
-**两者都要**：`append_seq`（账本级单调，三张表共用同一个序列，兜 `load()` 顺序）+ 显式
-「已消费」事实（撤回判定改认它，随方案 C 几乎白送，还能关掉「在途撤回」缺口）。
-条件：幂等重放保留原序号；Postgres `nextval` 分配序 ≠ 提交可见序 ⇒ 按账本串行写；旧数据回填只能近似。
+**仍然依赖行位置的三处**（撤回那条剔掉之后）：
+- 续跑定锚 `countResumeAnchor`（`resume-manager.js:249-256`）
+- 补水切分（`resume-manager.js:505-535`）
+- 消息折叠载体下标（`message-rows.js:374-446`）
+
+不补 = 不可行（实测 V0a/V0b：锚点 5/4 ✗、补水把宿主追问插到工具结果前面、二次续跑错序）。
+
+**方案：`append_seq`** —— 账本级单调序号，三张表（`messages` / `rounds` / `events`）共用同一个序列，
+读侧按它排序，兜住 `load()` 顺序（实验 V1「与今天逐条一致: true」）。
+条件：幂等重放**保留原序号**；Postgres `nextval` 分配序 ≠ 提交可见序 ⇒ **按账本串行写**；旧数据回填只能近似。
 
 ## 7. 折叠仍按 **round** 不按 run
 
@@ -193,7 +202,7 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 |---|---|---|
 | P1 | 代际模型 | **已定 (b)：非空账本拒绝全新启动（fail-closed），不用 `epoch`** |
 | P2 | `rounds` 保留哪些列（`summary` 必留；`foldedRoundRange`/`folded`/`foldedPayloadMeta`/`navigationRecord`/`toolUses`/`roundKey` 待定） | 保留列 |
-| P3 | 跨表全局序 | `append_seq` + 显式「已消费」事实（不是二选一） |
+| P3 | 跨表全局序 | **已定：只 `append_seq`；撤回语义不进 v2（不做「已消费」事实）** |
 | P4 | `recall` 地址是否换掉 `row_key`/`msg_seq` | 保留一个版本作兼容列 |
 | P5 | `tool-executed` 删不删、`exec-intent` 加不加 | 两个独立决定；先不加（实测 safe 工具重放 1→0） |
 | P6 | station 先落 folds 表，还是引擎继续写 `foldedFacts` 到轮记录 | station 先落表 |
