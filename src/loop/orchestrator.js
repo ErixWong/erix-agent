@@ -2764,6 +2764,17 @@ export async function runToolLoop(options) {
     set toolErrorCount(value) {
       runLoopState.toolErrorCount = value;
     },
+    // issue #1259（store v2 阶段 2-c）：`lastToolCall` 以前**只能写在 `runLoopState` 上**（写者是
+    // 工具循环里那一处 `advanceLastToolCall`），于是续跑无入口可写 ⇒ 游标在 resume 后归零，
+    // `deterministic.lastToolCall` 只能靠重新跑工具才能长回来（设计稿 §8 步骤 1 末段把它列为
+    // 「派生量键集不缩小」那条判据的欠账）。这里开一个与 `foldedRoundCount` 同形状的访问器，
+    // 让 `restoreResume` 能把账本重算的那份接回来。
+    get lastToolCall() {
+      return runLoopState.lastToolCall;
+    },
+    set lastToolCall(value) {
+      runLoopState.lastToolCall = value;
+    },
     get semanticState() {
       return runLoopState.semanticState;
     },

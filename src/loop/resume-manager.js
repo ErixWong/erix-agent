@@ -14,6 +14,9 @@ import { HISTORY_BLOCK_PREFIX } from "../compact/history-block.js";
 import { validateRunState } from "../run-state.js";
 // issue #1257（store v2 阶段 2-b）：读侧的「快照 **OR** events」合并（kind 词表与写侧同源）。
 import { applyRunStateEventsToResumeContext } from "./run-state-events.js";
+// issue #1259（store v2 阶段 2-c）：可重算派生量的**账本重算**（纯函数 + 续跑接线）。
+// 与 2-b 那一半的分工：`run-state-events.js` 是「不可重算事实」，本模块是「本就能重算的量」。
+import { applyDerivedRunStateToResumeContext, deriveRunStateFromLedger } from "./run-state-derived.js";
 // issue #437（copilot 复审 P1）：逐轮输出账的窗口常量——与写侧（`run-state.js` 的
 // `normalizeRoundOutputTokens`）同一个口径，不另写一个 32。
 import { COMPACTION_STATS_STATE_LIMIT } from "../compact/pipeline.js";
@@ -724,6 +727,30 @@ export async function restoreResume(ctx) {
       // 写侧的 `eventKey` 序号从这份行的**最大序号**接上（不播种 ⇒ 续跑后第一行拿已存在的键去撞，
       // 同键异 payload ⇒ `TranscriptDedupConflictError`）。空数组也递：不播种与「播了零行」等效。
       ctx.seedRunStateEvents?.(runStateEventRows);
+      // ── issue #1259（store v2 阶段 2-c）：派生量的**账本这一腿** ─────────────────────────────
+      // `deterministic.{tools,filesWritten,lastToolCall,compactionStats,roundOutputTokens,fold.*,errors.tool}`
+      // 都是可重算量（逐字段来源见 `src/loop/run-state-derived.js` 的文件头表）。快照通道仍读（2-d 才删），
+      // 但这里用账本重算值**整体替换**：不一致时以账本为准（账本是事实来源），于是 2-d 删掉快照后
+      // 这一腿就是唯一来源。**判据**：删掉 `<runId>.state.json` 后 resume，这几格与有快照时一致；
+      // 把下面这两行去掉（退回只读快照）⇒ 那个「删快照」的用例必须红。
+      //
+      // 位置是判据（与上面两条配额腿、2-b 的事件腿同一条纪律）：必须排在两次 `applyRestoredRunState`
+      // **之后**——它们是赋值，会把重算值压回快照值。
+      // `loadFolds` 缺席 ⇒ 空数组：折叠通道行只用于 `deriveRunStateFromLedger` 的**交叉校验**
+      // （`rounds` 列 vs `compactionStats[].foldedRounds`），不参与任何取值 ⇒ 读不到也不影响结果。
+      const derivedFoldRows = typeof ctx.store?.loadFolds === "function"
+        ? await ctx.store.loadFolds(ctx.runId).catch(() => [])
+        : [];
+      const derivedRunState = deriveRunStateFromLedger({
+        records,
+        foldRows: derivedFoldRows,
+        writeToolNames: ctx.resolvedWriteToolNames,
+        writeToolPathKeys: ctx.resolvedWriteToolPathKeys,
+      });
+      applyDerivedRunStateToResumeContext(ctx, derivedRunState);
+      // 装载集沿用已有的那个纯函数（`src/tools/tool-load-state.js`），只是现在从同一个重算结果里取，
+      // 于是「派生量只有一个账本入口」这条在 2-d 删快照后仍然成立。
+      ctx.resumeDerivedRunState = derivedRunState;
       /** @type {any[]} */
       const recoveryRows = await readRecoveryRowsOrRefuse(ctx);
       /** @type {Set<string>} */

@@ -1,0 +1,471 @@
+// issue #1259（store v2 阶段 2-c）：**续跑派生量的账本重算**判据。
+//
+// 三组判据（对应工单的三条）：
+//   A. **对拍**：同一份账本 ⇒ `deriveRunStateFromLedger` 的输出与快照 `deterministic.*` 逐字段相等。
+//      不是自比较：快照那一份是引擎在每一轮 `refreshRunState()` 里现写的（`createDeterministicRunState`），
+//      重算那一份是 run 跑完后从 `store.load()` + `store.loadFolds()` 反推的，两条路只共享判据、
+//      不共享数据。为了不让「归一化差异」冒充「重算差异」，重算侧走**同一个** `createDeterministicRunState`
+//      （裁剪 / 排序 / 定长窗口都在它里面），然后逐字段 `deepEqual`。
+//   B. **删快照**：删掉 `<runId>.state.json` 后 resume，`toolStats` / `filesWritten` / `compactionStats` /
+//      `roundOutputTokens` / `foldedRounds` / `navigationRecords` / `toolErrorCount` 与有快照时一致。
+//      **反向证**：把 `restoreResume` 里那两行重算接线去掉 ⇒ 本组必须红（工单点名要求）。
+//   C. **纯函数口径格**：不跑引擎，直接喂手搓账本行，钉住那些引擎现场不好造的形状（被拒的引数、
+//      被拦的调用、崩溃补桩、interrupted 后复放、折叠窗口的 streak 重置、同轮 merge-by-round 的
+//      逐轮输出账、`filesWritten` 的去重与上限）。
+//
+// 零真实 LLM、零网络：fake provider + 内存 store；B 组用文件 store + 临时目录（判据点名的就是那个文件）。
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+
+import { runDirect } from "./helpers/run-direct.js";
+import { createFakeProvider } from "./helpers/fake-provider.js";
+import { createMemoryTranscriptStore } from "../src/store/memory.js";
+import { createFileTranscriptStore } from "../src/store/file.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
+import { createDeterministicRunState } from "../src/run-state.js";
+import { makeTmp } from "./helpers/tmp.js";
+import {
+  applyDerivedRunStateToResumeContext,
+  DERIVED_RUN_STATE_FIELDS,
+  deriveRunStateFromLedger,
+} from "../src/loop/run-state-derived.js";
+
+/** 把两份值都序列化后比较（快照与重算都只经过 JSON 通道，序列化后相等就是逐字段相等）。 */
+const sameJson = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+/**
+ * 一个「真跑过、带折叠、带失败、带写文件、带同入参连击、带 usage」的 run。
+ * 每个派生量都必须**真的非零**，否则 A 组的逐字段对拍会空转。
+ *
+ * @param {{store: any, runId: string, dir?: string}} options
+ * @returns {Promise<any>}
+ */
+async function runFoldingRun({ store, runId }) {
+  const steps = [
+    { name: "writeFile", input: { path: "a.txt", content: "x" } },
+    { name: "readFile", input: { path: "a.txt" } },
+    { name: "readFile", input: { path: "a.txt" } },
+    { name: "boom", input: { n: 1 } },
+    { name: "exec", input: { command: "ls" } },
+    { name: "exec", input: { command: "ls" } },
+  ];
+  const provider = createFakeProvider([
+    ...steps.map((step, index) => ({
+      content: [{ type: "tool_use", id: `call-${index + 1}`, name: step.name, input: step.input }],
+      stopReason: "tool_use",
+      usage: { input_tokens: 20 + index, output_tokens: 5 + index },
+    })),
+    { content: [{ type: "text", text: "完成" }], stopReason: "end_turn", usage: { input_tokens: 3, output_tokens: 4 } },
+  ]);
+  const inner = createFoldStatisticalStrategy();
+  let asks = 0;
+  let folds = 0;
+  const strategy = {
+    name: "fold-statistical",
+    // **只折一次**（第 2 次被问到起持续重试，直到真折动）：每轮都折会把同入参连击的 streak 钉在 1
+    // （折叠窗口边界就是重置点，那条判据就成空转），而一次都不折又拿不到折叠类派生量。
+    shouldCompact: () => {
+      asks += 1;
+      return asks >= 2 && folds === 0;
+    },
+    async compact(messages, options = {}) {
+      options.budgetTokens = undefined;
+      const result = await inner.compact(messages, options);
+      if (result?.compacted !== true) return result;
+      folds += 1;
+      // 导航记录：今天引擎自己只在 `tool_result` 带 `artifact` 时造（那条生产通道已退役 ⇒ 恒无），
+      // 所以这里由夹具补一条，用来钉住 `navigationRecords` 那一格的**账本来源**（轮记录上的
+      // `navigationRecord` 键，`src/loop/orchestrator.js` 的 `:4980` 计数 / `:6800` 落盘）。
+      return { ...result, navigationRecord: result.navigationRecord ?? { artifacts: ["a.txt"] } };
+    },
+  };
+
+  return runDirect({
+    capabilities: { ports: { strategy } },
+    provider,
+    initialUserMessage: "start",
+    tools: [
+      { name: "writeFile", inputSchema: { type: "object" } },
+      { name: "readFile", inputSchema: { type: "object" } },
+      { name: "boom", inputSchema: { type: "object" } },
+      { name: "exec", inputSchema: { type: "object" } },
+    ],
+    // `boom` 真失败（`success:false` ⇒ 结果块 `is_error` + `erix.success:false`），其余返回**行号文本**
+    // 让写路径 / 读取类的判据都有东西可吃。
+    executeTool: async ({ name }) => (name === "boom"
+      ? { success: false, content: "kaboom" }
+      : "1: def foo()\n2: bar"),
+    maxRounds: 10,
+    store,
+    runId,
+    config: {
+      input: {},
+      folding: { context: { budgetTokens: 1_000_000, keepRounds: 1 } },
+      run: { completion: false },
+    },
+  });
+}
+
+/** 重算侧：账本 → 纯函数 → 与快照同一个归一化函数 → 只取派生量那些字段。 */
+function recomputedDerived({ records, foldRows }) {
+  const derived = deriveRunStateFromLedger({ records, foldRows });
+  const state = createDeterministicRunState({
+    runId: "recompute",
+    toolStats: derived.toolStats,
+    lastToolCall: derived.lastToolCall,
+    filesWritten: derived.filesWritten,
+    foldedRounds: derived.foldedRoundCount,
+    navigationRecords: derived.navigationRecordCount,
+    toolErrorCount: derived.toolErrorCount,
+    compactionStats: derived.compactionStats,
+    roundOutputTokens: derived.roundOutputTokens,
+  }).deterministic;
+  return { derived, snapshotLike: state };
+}
+
+const DERIVED_FIELD_KEYS = [
+  "tools",
+  "filesWritten",
+  "lastToolCall",
+  "fold",
+  "compactionStats",
+  "compactionStatsWindow",
+  "roundOutputTokens",
+];
+
+test("A 组·对拍：账本重算的派生量与 deterministic 快照逐字段相等（#1259）", async () => {
+  const store = createMemoryTranscriptStore();
+  await runFoldingRun({ store, runId: "derive-parity" });
+
+  const stored = await store.loadRunState("derive-parity");
+  const snapshot = (stored?.runState ?? stored).deterministic;
+  const records = await store.load("derive-parity");
+  const foldRows = await store.loadFolds("derive-parity");
+  const { derived, snapshotLike } = recomputedDerived({ records, foldRows });
+
+  // 前置：这一格必须真的跑到过「每个派生量都非平凡」的现场，否则下面的逐字段相等是空断言。
+  assert.ok(snapshot.tools.length >= 4, `前置：至少 4 个工具的计数，实测 ${snapshot.tools.length}`);
+  assert.ok(snapshot.tools.some((tool) => tool.failures > 0), "前置：必须有失败计数");
+  assert.deepEqual(snapshot.filesWritten, ["a.txt"], "前置：写文件台账非空");
+  assert.ok((snapshot.compactionStats ?? []).length > 0, "前置：折叠统计非空");
+  assert.ok(snapshot.fold.foldedRounds > 0, "前置：本轮确实折过");
+  assert.ok(snapshot.fold.navigationRecords > 0, "前置：导航记录计数非零");
+  assert.ok((snapshot.roundOutputTokens ?? []).length >= 2, "前置：逐轮输出账非空");
+  assert.equal(snapshot.errors.tool, 1, "前置：tool 错误计数");
+  assert.equal(snapshot.lastToolCall?.summary, "exec ls", "前置：最近一次调用游标");
+  assert.equal(snapshot.lastToolCall?.streak, 2,
+    `前置：同入参连击 streak 必须 >1（否则 streak 那格白测）；实测 ${JSON.stringify(snapshot.lastToolCall)}`);
+
+  for (const field of DERIVED_FIELD_KEYS) {
+    assert.ok(sameJson(snapshot[field], snapshotLike[field]),
+      `字段 ${field} 必须逐字段相等：\n快照 ${JSON.stringify(snapshot[field])}\n重算 ${JSON.stringify(snapshotLike[field])}`);
+  }
+  assert.equal(snapshot.errors.tool, snapshotLike.errors.tool, "errors.tool 必须相等");
+  // 折叠通道交叉校验：`rounds` 列之和与 `compactionStats[].foldedRounds` 之和必须同数（同一次折叠
+  // 的两个读者）。不相等说明两条通道有一边漏记 —— 那是事实来源自身出问题，不是本模块的口径问题。
+  assert.equal(derived.diagnostics.foldRoundCountDiscrepancy, 0,
+    `折叠轮数两条通道必须一致：${JSON.stringify(derived.diagnostics)}`);
+  // `errors.unpersisted` / `board` 等不是派生量（2-b 的地盘），本组不比较；清单本身钉住不退。
+  assert.ok(DERIVED_RUN_STATE_FIELDS.includes("roundOutputTokens"));
+});
+
+test("A2 组·对拍（无折叠、无失败的平凡 run）也要逐字段相等（#1259）", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "derive-plain";
+  const provider = createFakeProvider([
+    {
+      content: [{ type: "tool_use", id: "c1", name: "writeFile", input: { path: "src/x.js" } }],
+      stopReason: "tool_use",
+      usage: { input_tokens: 9, output_tokens: 6 },
+    },
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn", usage: { input_tokens: 2, output_tokens: 3 } },
+  ]);
+  await runDirect({
+    provider,
+    initialUserMessage: "start",
+    tools: [{ name: "writeFile", inputSchema: { type: "object" } }],
+    executeTool: async () => "written",
+    maxRounds: 4,
+    store,
+    runId,
+    config: { input: {}, run: { completion: false } },
+  });
+  const stored = await store.loadRunState(runId);
+  const snapshot = (stored?.runState ?? stored).deterministic;
+  const { snapshotLike } = recomputedDerived({ records: await store.load(runId), foldRows: [] });
+  for (const field of DERIVED_FIELD_KEYS) {
+    assert.ok(sameJson(snapshot[field], snapshotLike[field]),
+      `字段 ${field}：\n快照 ${JSON.stringify(snapshot[field])}\n重算 ${JSON.stringify(snapshotLike[field])}`);
+  }
+  assert.equal(snapshot.errors.tool, snapshotLike.errors.tool);
+});
+
+/**
+ * B 组：把「有快照 / 删快照」两条路跑成同一份账本，再比对**续跑之后**落盘的那份快照里的派生量。
+ *
+ * 为什么比「续跑之后落盘的快照」而不是内存 `ctx`：`ctx` 是引擎私有的，而这几格本来就会被写回快照，
+ * 于是宿主可见的观测面就在那份 JSON 上——它同时也是 2-d 要删掉的东西，判据钉在这里最省事。
+ *
+ * @param {boolean} deleteStateFile
+ */
+async function resumeWithOrWithoutSnapshot(deleteStateFile) {
+  const dir = await makeTmp("erix-1259-resume-");
+  const runId = "derive-resume";
+  try {
+    const store = createFileTranscriptStore({ dir });
+    await runFoldingRun({ store, runId });
+    const stateFile = join(dir, `${runId}.state.json`);
+    const beforeDelete = await store.loadRunState(runId);
+    assert.ok(beforeDelete !== undefined, "前置：第一轮跑完必须已写下 run-state 快照");
+    if (deleteStateFile) {
+      await rm(stateFile, { force: true });
+      assert.equal(await store.loadRunState(runId), undefined, "前置：删掉 .state.json 后必须读不到快照");
+    }
+    const resumedProvider = createFakeProvider([
+      {
+        content: [{ type: "tool_use", id: "call-resume", name: "readFile", input: { path: "a.txt" } }],
+        stopReason: "tool_use",
+        usage: { input_tokens: 11, output_tokens: 8 },
+      },
+      { content: [{ type: "text", text: "续跑完成" }], stopReason: "end_turn", usage: { input_tokens: 1, output_tokens: 2 } },
+    ]);
+    const resumed = await runDirect({
+      provider: resumedProvider,
+      initialUserMessage: "must be ignored",
+      config: { input: {}, run: { completion: false } },
+      executeTool: async () => "1: def foo()\n2: bar",
+      maxRounds: 10,
+      store,
+      runId,
+      resume: true,
+    });
+    const after = await store.loadRunState(runId);
+    return {
+      deterministic: (after?.runState ?? after).deterministic,
+      rounds: resumed.rounds,
+      finalText: resumed.finalText,
+    };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("B 组·删掉 <runId>.state.json 后 resume，派生量与有快照时逐字段一致（#1259）", async () => {
+  const withSnapshot = await resumeWithOrWithoutSnapshot(false);
+  const withoutSnapshot = await resumeWithOrWithoutSnapshot(true);
+
+  // 前置：续跑真的跑到了新的一轮，并且这几格在两条路上都非平凡（否则「相等」可以靠两边都空凑出来）。
+  assert.equal(withoutSnapshot.finalText, "续跑完成");
+  assert.equal(withoutSnapshot.rounds, withSnapshot.rounds, "续跑轮号必须一致");
+  const keys = [...DERIVED_FIELD_KEYS.filter((field) => field !== "compactionStatsWindow"), "errors.tool"];
+  assert.deepEqual(
+    keys.filter((key) => {
+      const read = (source) => (key === "errors.tool"
+        ? source.deterministic.errors?.tool
+        : source.deterministic[key]);
+      return !sameJson(read(withSnapshot), read(withoutSnapshot));
+    }),
+    [],
+    `删快照前后这些派生量必须逐字段一致，不一致的是上面那个数组：\n`
+      + `有快照 ${JSON.stringify(withSnapshot.deterministic.tools)} …\n`
+      + `无快照 ${JSON.stringify(withoutSnapshot.deterministic.tools)} …`,
+  );
+  assert.ok(withSnapshot.deterministic.tools.length >= 4, "前置：工具计数非平凡");
+  assert.ok(withSnapshot.deterministic.filesWritten.length > 0, "前置：写文件台账非空");
+  assert.ok(withSnapshot.deterministic.fold.foldedRounds > 0, "前置：折叠计数非零");
+  assert.ok((withSnapshot.deterministic.roundOutputTokens ?? []).length >= 2, "前置：逐轮输出账非空");
+  assert.equal(withSnapshot.deterministic.errors.tool, 1, "前置：tool 错误计数");
+  // `compactionStatsWindow.total` 也是派生量的一部分（它是「窗口里是不是全量」的账）。
+  assert.deepEqual(withSnapshot.deterministic.compactionStatsWindow, withoutSnapshot.deterministic.compactionStatsWindow,
+    "compactionStatsWindow（含 total）必须一致");
+});
+
+/** 手搓账本行：一条 assistant 消息 + 它紧跟的聚合结果消息（与 `store.load()` 的折叠视图同形状）。 */
+const ledgerRound = (round, blocks, resultBlocks, extra = {}) => ({
+  round,
+  roundKey: `r:round:${round}`,
+  messages: [
+    { role: "assistant", content: blocks },
+    ...(resultBlocks.length > 0 ? [{ role: "user", content: resultBlocks }] : []),
+  ],
+  ...extra,
+});
+const use = (id, name, input, erix = {}) => ({ type: "tool_use", id, name, input, erix });
+const result = (id, erix, isError = false) => ({
+  type: "tool_result",
+  tool_use_id: id,
+  content: "out",
+  ...(isError ? { is_error: true } : {}),
+  erix,
+});
+
+test("C 组·纯函数口径：被拒 / 被拦 / 补桩 / interrupted 复放都不造第二份账（#1259）", () => {
+  const records = [
+    ledgerRound(1,
+      [
+        use("u-rejected", "writeFile", undefined, { toolCallKey: "k-rej", argumentsParseError: { reason: "bad json" } }),
+        use("u-intercepted", "exec", { command: "rm -rf /" }, { toolCallKey: "k-int" }),
+        use("u-ok", "readFile", { path: "a" }, { toolCallKey: "k-ok" }),
+      ],
+      [
+        // 被拒：判词在 `erix.argumentsParseError`，结果块没有 `erix.success`（从未执行）。
+        result("u-rejected", { toolCallKey: "k-rej", executionStatus: "rejected" }, true),
+        // 被拦：`executionStatus:"intercepted"`，同样没有 `erix.success`。
+        result("u-intercepted", { toolCallKey: "k-int", executionStatus: "intercepted" }),
+        // 真执行且失败：`is_error` 与 `erix.success:false` 同时写（写侧同一条分支）。
+        result("u-ok", { toolCallKey: "k-ok", round: 1, success: false }, true),
+      ]),
+    // 崩溃现场：只有 interrupted 结果 ⇒ 这次调用不计入 calls（本次进程没执行它）。
+    ledgerRound(2, [use("u-crash", "exec", { command: "ls" }, { toolCallKey: "k-crash" })],
+      [result("u-crash", { toolCallKey: "k-crash", executionStatus: "interrupted" })]),
+    // interrupted 之后被复放并真执行：同一个 `toolCallKey` ⇒ 只算一次调用、一次失败。
+    ledgerRound(3,
+      [use("u-replay", "exec", { command: "pwd" }, { toolCallKey: "k-replay" })],
+      [
+        result("u-replay", { toolCallKey: "k-replay", executionStatus: "interrupted" }),
+        result("u-replay", { toolCallKey: "k-replay", round: 3, success: false }, true),
+      ]),
+    // 补桩（`buildUnpersistedToolResultStub` 形状：`is_error:true` 但没有 `erix.success`）⇒ 不算失败。
+    ledgerRound(4, [use("u-stub", "scan", { q: 1 }, { toolCallKey: "k-stub" })],
+      [result("u-stub", {}, true)]),
+  ];
+  const derived = deriveRunStateFromLedger({ records });
+  assert.deepEqual([...derived.toolStats.entries()].sort(), [
+    ["exec", { calls: 1, failures: 1 }],
+    ["readFile", { calls: 1, failures: 1 }],
+    ["scan", { calls: 1, failures: 0 }],
+  ].sort(), `calls/failures 口径：${JSON.stringify([...derived.toolStats])}`);
+  assert.equal(derived.toolErrorCount, 2, "toolErrorCount = Σ failures（被拒与补桩都不算）");
+  assert.equal(derived.diagnostics.rejectedToolUses, 1);
+  // 未执行的结果行共 4 张：被拒 / 被拦 / 崩溃那一发的 interrupted / 复放轮里遗留的那张 interrupted。
+  assert.equal(derived.diagnostics.nonExecutedResults, 4);
+});
+
+test("C2 组·纯函数口径：streak 与折叠窗口边界、逐轮输出账、写文件台账（#1259）", () => {
+  const readA = (id, key) => use(id, "readFile", { path: "a" }, { toolCallKey: key });
+  const records = [
+    // 轮 1–2：同入参连击；轮 2 带 `folded:true` ⇒ 折叠窗口边界，连击从本轮起重置（写侧 :5293-5295）。
+    ledgerRound(1, [readA("u1", "k1")], [result("u1", { toolCallKey: "k1", success: true })],
+      {
+        response: { content: [], usage: { input_tokens: 1, output_tokens: 7 } },
+        usage: { input_tokens: 1, output_tokens: 7 },
+      }),
+    ledgerRound(2, [readA("u2", "k2")], [result("u2", { toolCallKey: "k2", success: true })],
+      {
+        response: { content: [], usage: { input_tokens: 1, output_tokens: 9 } },
+        usage: { input_tokens: 1, output_tokens: 9 },
+        // 同一轮内两次折叠各留一条 stat：concat 之后两条都在，`foldedRounds` 相加。
+        compactionStats: [
+          { compacted: true, foldedRounds: 2, tokensBefore: 10, tokensAfter: 5, layers: {} },
+          { compacted: true, foldedRounds: 1, tokensBefore: 11, tokensAfter: 6, layers: {} },
+        ],
+        navigationRecord: { artifacts: ["a"] },
+        folded: true,
+      }),
+    // 轮 3：折叠边界后的第一次同入参 ⇒ 连击重新长上去（重置与增长都只能从账本重算）。
+    ledgerRound(3, [readA("u3", "k3")], [result("u3", { toolCallKey: "k3", success: true })]),
+    // 轮 4：换入参（写工具）⇒ 游标跟着换，连击回 1。
+    ledgerRound(4, [use("u4", "writeFile", { path: "b/c.txt", content: "y" }, { toolCallKey: "k4" }),
+      use("u5", "edit", { path: "a" }, { toolCallKey: "k5" })],
+      [result("u4", { toolCallKey: "k4", success: true }), result("u5", { toolCallKey: "k5", success: true })]),
+    // 轮 5–6：又连两次同一入参 ⇒ 游标长成 `×2`（`#608` 那一格的语义）。
+    ledgerRound(5, [readA("u6", "k6")], [result("u6", { toolCallKey: "k6", success: true })]),
+    ledgerRound(6, [readA("u7", "k7")], [result("u7", { toolCallKey: "k7", success: true })]),
+    // 轮 0 种子行与引擎事实行：不该被算成任何计数。
+    { round: 0, messages: [{ role: "user", content: [{ type: "text", text: "start" }] }] },
+    { round: 2, dedupKey: "r:engine:round:2:fold:x", messages: [], foldedSummary: "摘要" },
+  ];
+  const derived = deriveRunStateFromLedger({ records });
+
+  // streak：轮 1 = 1 → 轮 2 折叠边界重置为 1 → 轮 3 = 2 → 轮 4 换入参 = 1 → 轮 5 = 1 → 轮 6 = 2。
+  assert.deepEqual(derived.lastToolCall, { summary: "readFile path=a", streak: 2 },
+    `游标与连击：${JSON.stringify(derived.lastToolCall)}`);
+  assert.equal(derived.foldedRoundCount, 3, "foldedRoundCount = Σ compactionStats[].foldedRounds（同轮两条也相加）");
+  assert.equal(derived.compactionStats.length, 2);
+  assert.equal(derived.navigationRecordCount, 1, "navigationRecord 计数 = 有该键的轮记录条数");
+  assert.deepEqual(derived.roundOutputTokens, [{ round: 1, outputTokens: 7 }, { round: 2, outputTokens: 9 }],
+    "逐轮输出账只认 `response.usage` 有键的轮");
+  assert.deepEqual(derived.filesWritten, [{ path: "b/c.txt", round: 4 }, { path: "a", round: 4 }],
+    "写文件台账与 buildTimeline 同源（writeFile / edit 都在默认写工具集里）");
+  assert.equal(derived.toolStats.get("readFile").calls, 5);
+  assert.equal(derived.toolStats.get("writeFile").calls, 1);
+  assert.equal(derived.toolStats.get("edit").calls, 1);
+  // 折叠通道交叉校验：`rounds` 列与 `foldedRounds` 不一致时要能在 diagnostics 里看见。
+  const cross = deriveRunStateFromLedger({ records, foldRows: [{ rounds: 2 }] });
+  assert.equal(cross.diagnostics.foldRoundsFromChannel, 2);
+  assert.equal(cross.diagnostics.foldRoundCountDiscrepancy, 1);
+});
+
+test("C3 组·纯函数：同轮 merge-by-round 的逐轮输出账、filesWritten 去重与上限（#1259）", () => {
+  const records = [];
+  // 33 条带 usage 的轮：窗口外的最老一条被丢掉（与写侧 32 条窗口同口径的是**接线处**，纯函数给全长）。
+  for (let round = 1; round <= 33; round += 1) {
+    records.push(ledgerRound(round, [], [], {
+      response: { content: [], usage: { input_tokens: round, output_tokens: round * 2 } },
+      usage: { input_tokens: round, output_tokens: round * 2 },
+    }));
+  }
+  // 崩溃重放：同一轮的第二条记录（终值覆盖第一条）。
+  records.push(ledgerRound(20, [], [], {
+    response: { content: [], usage: { input_tokens: 99, output_tokens: 100 } },
+    usage: { input_tokens: 99, output_tokens: 100 },
+  }));
+  const derived = deriveRunStateFromLedger({ records });
+  assert.equal(derived.roundOutputTokens.length, 33, "全长给出去，窗口由接线处/快照写侧决定");
+  assert.deepEqual(derived.roundOutputTokens.find((entry) => entry.round === 20), { round: 20, outputTokens: 100 },
+    "同轮 merge-by-round：后落的终值覆盖前一条");
+  assert.equal(derived.roundOutputTokens[0].round, 1);
+
+  // `filesWritten`：同一路径只留最新一条，且最多 `FILE_LEDGER_LIMIT`(50) 条。
+  const manyWrites = [];
+  for (let index = 0; index < 60; index += 1) {
+    manyWrites.push(use(`w${index}`, "writeFile", { path: `f${index % 55}.js` }, { toolCallKey: `wk${index}` }));
+  }
+  const writesDerived = deriveRunStateFromLedger({ records: [ledgerRound(9, manyWrites, [])] });
+  assert.equal(writesDerived.filesWritten.length, 50, "写文件台账上限与 `FILE_LEDGER_LIMIT` 同源");
+  assert.equal(new Set(writesDerived.filesWritten.map((file) => file.path)).size, 50, "同路径去重");
+  assert.deepEqual(writesDerived.filesWritten.map((file) => file.path)
+    .filter((path) => ["f5.js", "f6.js", "f7.js", "f8.js", "f9.js"].includes(path)), [],
+  "被丢的必须是最早写、之后再没写过的那几个路径");
+  assert.equal(writesDerived.filesWritten.at(-1).path, "f4.js", "保新：最后写的那条必须在");
+
+  // 纯函数不改动入参（账本是别人的对象）。
+  const frozen = [ledgerRound(1, [use("z", "edit", { path: "q" }, { toolCallKey: "zk" })], [])];
+  const before = JSON.stringify(frozen);
+  deriveRunStateFromLedger({ records: frozen });
+  assert.equal(JSON.stringify(frozen), before, "重算不得改写账本行");
+});
+
+test("C4 组·接线器只动派生量那几格，且 compactionStats 用同一个窗口（#1259）", () => {
+  const derived = deriveRunStateFromLedger({
+    records: Array.from({ length: 40 }, (_, index) => ledgerRound(index + 1, [], [], {
+      response: { content: [], usage: { input_tokens: 1, output_tokens: index } },
+      usage: { input_tokens: 1, output_tokens: index },
+      compactionStats: [{ compacted: true, foldedRounds: 1, tokensBefore: 1, tokensAfter: 1, layers: {} }],
+    })),
+  });
+  assert.equal(derived.compactionStats.length, 40);
+  const board = "本 run 现状";
+  const ctx = {
+    toolStats: new Map([["stale-tool", { calls: 99, failures: 9 }]]),
+    governorState: { filesWritten: [{ path: "陈旧" }], timeline: [] },
+    compactionStats: ["陈旧"],
+    roundOutputTokens: [],
+    foldedRoundCount: 7,
+    navigationRecordCount: 7,
+    toolErrorCount: 7,
+    board,
+  };
+  const { applied } = applyDerivedRunStateToResumeContext(ctx, derived);
+  assert.equal(ctx.toolStats.has("stale-tool"), false, "快照残留的旧计数必须被替换掉");
+  assert.equal(ctx.compactionStats.length, 32, "compactionStats 落到 ctx 时与快照写侧同一个窗口");
+  assert.equal(ctx.roundOutputTokens.length, 32, "roundOutputTokens 同窗口");
+  assert.equal(ctx.foldedRoundCount, 40);
+  assert.equal(ctx.navigationRecordCount, 0);
+  assert.equal(ctx.toolErrorCount, 0);
+  assert.equal(ctx.board, board, "白板 / todo / 语义态是 `run-state-events.js` 的地盘，这里不碰");
+  assert.ok(applied.includes("toolStats") && applied.includes("filesWritten"));
+});
