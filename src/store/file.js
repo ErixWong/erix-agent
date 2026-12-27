@@ -48,7 +48,9 @@ export function safeRunId(runId) {
     && value !== "." && value !== ".."
     && !value.startsWith(HASHED_RUN_ID_PREFIX)
     // issue #1232：以侧车后缀结尾的 id 会让自己的主账本撞成 base 的侧车 ⇒ 一并哈希。
-    && !RESERVED_RUN_ID_SIDECAR_SUFFIXES.some((suffix) => value.endsWith(suffix))) {
+    // 后缀比对**大小写不敏感**（评审）：在不区分大小写的卷（macOS / Windows）上 `job.PARTIAL`
+    // 的 `<id>.jsonl` 与 `partialSlotPath("job")` 仍是同一个文件，只按小写比会漏掉。
+    && !RESERVED_RUN_ID_SIDECAR_SUFFIXES.some((suffix) => value.toLowerCase().endsWith(suffix))) {
     // Keep existing safe-id filenames readable; the reserved prefix prevents
     // a user id from colliding with the hashed namespace. Legacy unsafe
     // run-<hash> names are intentionally not read because they are ambiguous.

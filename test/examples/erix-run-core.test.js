@@ -659,6 +659,11 @@ test("#207 R3：safeRunIdForFile 与引擎 safeRunId 逐字同式（算错就是
     "a\\b",
     "",
     "a\"b",
+    // issue #1232：侧车后缀（含大小写变体）也要与引擎同式
+    "job.recovery",
+    "job.partial",
+    "job.folds",
+    "job.PARTIAL",
   ]) {
     assert.equal(core.safeRunIdForFile(runId), safeRunId(runId), `safeRunId 分叉：${JSON.stringify(runId)}`);
   }
