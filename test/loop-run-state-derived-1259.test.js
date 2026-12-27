@@ -340,10 +340,11 @@ test("C 组·纯函数口径：被拒 / 被拦 / 补桩 / interrupted 复放都�
     // 补桩（`buildUnpersistedToolResultStub` 形状：`is_error:true` 但没有 `erix.success`）⇒ 不算失败。
     ledgerRound(4, [use("u-stub", "scan", { q: 1 }, { toolCallKey: "k-stub" })],
       [result("u-stub", {}, true)]),
-    // 引擎自写的桩正文（金样 `golden-settle` 的现场：宿主预写用户轮后这些 `tool_use` 被结清，
-    // 它们**从未进执行器**，写侧也没计它们）⇒ 不能拿桩充「派发过」的证据。
+    // 引擎自写的 **PENDING** 桩（「循环停了，这一发从未执行」⇒ 结局已知、写侧也没计）⇒ 不计。
+    // 另两句桩的语义不同（`UNPERSISTED` = 派发过 ⇒ 计一次；`NO_EVIDENCE` = 未知 ⇒ 整格退回快照），
+    // 见 E7 那组。
     ledgerRound(5, [use("u-settled", "settled-tool", { step: 1 }, { toolCallKey: "k-settled" })],
-      [{ type: "tool_result", tool_use_id: "u-settled", content: UNPERSISTED_TOOL_RESULT_TEXT, is_error: true }]),
+      [{ type: "tool_result", tool_use_id: "u-settled", content: PENDING_TOOL_RESULT_TEXT, is_error: true }]),
   ];
   const derived = deriveRunStateFromLedger({ records });
   assert.deepEqual([...derived.toolStats.entries()].sort(), [
@@ -353,7 +354,7 @@ test("C 组·纯函数口径：被拒 / 被拦 / 补桩 / interrupted 复放都�
   ].sort(), `calls/failures 口径：${JSON.stringify([...derived.toolStats])}`);
   assert.equal(derived.toolErrorCount, 2, "toolErrorCount = Σ failures（被拒与补桩都不算）");
   assert.equal(derived.toolStats.has("settled-tool"), false,
-    "引擎自写的桩不是派发证据 ⇒ 这条调用根本不进计数表（金样 `golden-settle` 实测：写侧也是 2 而不是 4）");
+    "PENDING 桩 = 引擎知道没跑 ⇒ 这条调用不进计数表（写侧也没计）");
   assert.equal(derived.diagnostics.stubbedOnlyCalls, 1);
   assert.equal(derived.diagnostics.rejectedToolUses, 1);
   // 未执行的结果行共 4 张：被拒 / 被拦 / 崩溃那一发的 interrupted / 复放轮里遗留的那张 interrupted。
@@ -943,12 +944,15 @@ test("E7 组·NO_EVIDENCE 桩是「跑没跑未知」，不是已结清（第三
   const dispatchedDerived = deriveRunStateFromLedger({ records: dispatched });
   assert.equal(dispatchedDerived.diagnostics.unsettledToolUses, 0);
   assert.equal(dispatchedDerived.evidence.tools, true);
+  assert.deepEqual(dispatchedDerived.toolStats.get("scan"), { calls: 1, failures: 0 },
+    "派发过 ⇒ 写侧执行器入口已 calls += 1 ⇒ 必须计一次（第四轮：修前被当成 pending 跳过了）");
   // **对照 2**：`PENDING` 那句是引擎**知道**没跑 ⇒ 结局已知（没跑、也没计）⇒ 可以表态。
   const never = [ledgerRound(1, [use("u-pd", "scan", { q: 1 })],
     [{ type: "tool_result", tool_use_id: "u-pd", content: PENDING_TOOL_RESULT_TEXT, is_error: true, erix: {} }])];
   const neverDerived = deriveRunStateFromLedger({ records: never });
   assert.equal(neverDerived.diagnostics.unsettledToolUses, 0);
   assert.equal(neverDerived.evidence.tools, true);
+  assert.equal(neverDerived.toolStats.get("scan"), undefined, "没跑 ⇒ 不计（写侧也没计）");
 });
 
 test("E8 组·跨轮复用 tool_use_id 时，派发证据必须同轮才认（第三轮第 2 条）", () => {

@@ -619,8 +619,9 @@ export function deriveRunStateFromLedger({
   //   · 结果行明写 `rejected` / `intercepted` / `interrupted` 且没有真执行过的结果 ⇒ 不计
   //     （被拦在 `executeToolWithIntercept:455-473` 里先于 `executeToolBlock` 发生、被拒走
   //     `rejectInvalidArguments`，两支都不走 `calls += 1`）；
-  //   · 结果行只有引擎自写的桩（`[erix]` 那三句，三句语义各异见 `stubKindOf`）且没有真执行过的结果 ⇒ 不计（金样实测：
-  //     宿主预写用户轮后被结清的 `tool_use` 从未进执行器，写侧也没计它们）；
+  //   · 结果行只有引擎自写的桩（`[erix]` 那三句，语义各异见 `stubKindOf`）且没有真执行过的结果：
+  //     `pending`（没跑）⇒ 不计；`noEvidence`（未知）⇒ 已令整格退回快照；**`unpersisted`（派发过）⇒ 计一次**
+  //     （金样实测：宿主预写用户轮后被结清的 `tool_use` 从未进执行器 ⇒ 那是 `pending` 那句，写侧没计它们）；
   //   · **一行结果都没有** ⇒ 计一次（写侧 `calls += 1` 就在执行**之前** `:291-297`，崩溃现场那一发
   //     确实被算过），除非这次调用带引数解析判词**且**拒策略开着（那时写侧走的是不计数那一支）；
   //   · 有结果行但不是上面三种（含旧记录只有 `is_error` 正文、无 `erix`）⇒ 计一次（真执行过或至
@@ -628,6 +629,16 @@ export function deriveRunStateFromLedger({
   for (const call of new Set(calls.values())) {
     if (call.neverExecuted) continue;
     if (call.stubbed && !call.executed) {
+      // 三句桩的计数口径各不相同（PR #1260 第四轮）：
+      //   · `unpersisted` = 引擎**有** `tool-executed` 证据才写的那句 ⇒ 派发过 ⇒ 写侧在执行器入口
+      //     已 `calls += 1` ⇒ **要计一次**（修前把它和另外两句一起跳过 ⇒ 少计一次，而 `evidence.tools`
+      //     仍为真 ⇒ 派生的少值盖掉快照）；
+      //   · `pending` = 引擎知道**没跑** ⇒ 不计；
+      //   · `noEvidence` = 跑没跑未知 ⇒ 已在上面的未结清检查里让整格退回快照（这里计不计都不生效）。
+      if (call.stubKind === "unpersisted") {
+        bump(call.name, "calls");
+        continue;
+      }
       diagnostics.stubbedOnlyCalls += 1;
       continue;
     }
