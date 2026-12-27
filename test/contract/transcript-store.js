@@ -1007,4 +1007,15 @@ export function transcriptStoreContract(label, createStore, options = {}) {
       }
     }
   });
+  // issue #1261（store v2 阶段 2-d）：run-state 快照通道的四个契约方法已被**移除**（破坏性变更）。
+  // 这条正向钉住「移除」本身：任何实现再把这四格挂回实例上就红——同时也是本单「删四方法」
+  // 那条反向证（把方法加回去 ⇒ 测试红）。
+  test(`${label}: run-state 快照四方法已移出契约面（issue #1261）`, async () => {
+    const store = await createStore();
+    for (const method of ["saveRunState", "loadRunState", "markRunState", "loadRunStateStatus"]) {
+      assert.equal(store[method], undefined,
+        `${label} 仍暴露 ${method}() —— 快照通道已删，这四个写读口不该再出现在契约面上`);
+    }
+  });
 }
+
