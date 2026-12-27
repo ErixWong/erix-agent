@@ -114,6 +114,12 @@ export function createMemoryNotesStore({ clock = () => Date.now() } = {}) {
           scope.records.set(key, applyComplete(record, new Date(clock()).toISOString()));
           completed += 1;
         }
+        // issue #1251（P1-3 / 判据二）：真的改了记录才刷新 scope 时钟——「复活即续命」说的是
+        // 「写了一笔」，空转（0 条可完）不该续命；文件版就是「没写文件 ⇒ mtime 不动」。
+        // 修前本方法完全不碰 `lastWriteMs` ⇒ 同一序列 memory `purge` 删 1、file（complete 走共享
+        // 写口、mtime 刷新）删 0，两侧读结果分叉。时钟来源仍是介质事实（这里 = `clock()`，
+        // 文件版 = mtime），语义（任意写入刷新 purge 时钟）两侧自此同式。
+        if (completed > 0) scope.lastWriteMs = clock();
       }
       return { status: /** @type {"found"} */ ("found"), completed };
     },
@@ -129,6 +135,9 @@ export function createMemoryNotesStore({ clock = () => Date.now() } = {}) {
       if (blocked !== undefined) return blocked;
       const timestamp = new Date(clock()).toISOString();
       scope.records.set(request.key, applyRevokeFields(current, { reason: request.reason, timestamp }));
+      // issue #1251（P1-3 / 判据二，与 `complete` 同一条）：revoke 也是一笔写入 ⇒ 同步刷新
+      // `scope.lastWriteMs`（文件版经由共享的写口刷新 mtime，内存版必须显式续命）。
+      scope.lastWriteMs = clock();
       return { status: /** @type {"found"} */ ("found"), revoked: 1 };
     },
 

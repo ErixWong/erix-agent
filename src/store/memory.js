@@ -1,9 +1,17 @@
-import { boundRunState } from "../run-state.js";
-import { foldMessageRows } from "./message-rows.js";
-import {
-  assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
-} from "./transcript-dedup.js";
-import { createFoldChannelBookkeeping, foldRecordsFromRoundRecords, mergeFoldRecords, nextFoldSeq, sortFoldsBySeq } from "./folds.js";
+// @ts-check
+//
+// TranscriptStore 的**内存**介质（issue #1251 / D10 之后）：只实现介质原语，语义（键派生、指纹
+// 与冲突、写侧守卫、读侧折叠、恢复行编排、折叠通道 seq、run-state 合并）全部住在
+// `./transcript-core.js`——两个内置 store 从此共用那一份，不可能再各抄一套再各漂。
+//
+// 值快照（`copy`）此前是 `structuredClone`，现改 **JSON 往返**（store-audit P1-3 / D10 判据一）：
+// 端口语义是 JSON 值相等（issue #183 裁决 6 的同一条纪律，`transcript-dedup` 的指纹也照
+// `JSON.stringify` 的取舍算），`structuredClone` 却会留住 `undefined` 成员与 `Date` 对象 ⇒
+// 同一序列 memory 读出 2 条正文、file 读出 1 条（载体里多出的 `meta: undefined` 把折叠守卫的
+// 深比较打穿，消息行没被判成重复副本）。对齐后两侧逐字节同读。行为变化（不再保留 `undefined`、
+// `Date` 等）已写 CHANGELOG。
+
+import { createTranscriptStore } from "./transcript-core.js";
 
 /**
  * @typedef {{
@@ -26,10 +34,6 @@ import { createFoldChannelBookkeeping, foldRecordsFromRoundRecords, mergeFoldRec
  * }} RoundRecord
  */
 
-function copyRecord(record) {
-  return structuredClone(record);
-}
-
 /**
  * Create an in-process transcript store backed by a Map.
  *
@@ -49,193 +53,73 @@ function copyRecord(record) {
  * }}
  */
 export function createMemoryTranscriptStore() {
-  const transcripts = new Map();
-  // issue #769：恢复行通道（与轮记录 `transcripts` **分开**，语义与 file store 对齐：
-  // `load()` / `loadRawRows()` 永远看不到恢复行）。值类型写出来不是装饰：`rows.find((item) => …)` 的
-  // `item` 要靠它推断，否则 `--strict` 报 TS7006。
-  // issue #827 第 3 刀（工单 261113-08）：**两份容器 = file store 的两份文件**（`.recovery.jsonl` /
-  // `.partial.jsonl`）。幂等与冲突判定只在**同一份容器内**比（与 file store 的按文件分缓存同口径）。
+  // issue #827 第 3 刀（工单 261113-08）留下的口径：**每份通道一个容器** = file store 的每份通道
+  // 一个文件。幂等与冲突判定只在**同一份容器内**比（与 file store 的按文件分缓存同口径）。
+  // 轮记录账本、恢复行通道（issue #769：`load()` 永远看不到恢复行）、折叠通道（ADR-022 §1.3：
+  // `load()` 也永远看不到它）各一份 Map。
+  const transcripts = /** @type {Map<string, object[]>} */ (new Map());
   const recoveryEvents = /** @type {Map<string, object[]>} */ (new Map());
-  const runStates = new Map();
-  const runStatuses = new Map();
-  // ADR-022 §1.3（可选能力）：**折叠通道**（与 `transcripts` / 恢复行**分开**，`load()` 永远看不到它）。
-  // 值是按 `seq` 入账的折叠行；每个 run 一份 `seq` 分配器簿记（与 file store 共用 `./folds.js` 的口径）。
-  const folds = /** @type {Map<string, object[]>} */ (new Map());
-  const foldChannels = /** @type {Map<string, ReturnType<typeof createFoldChannelBookkeeping>>} */ (new Map());
-  /** 落盘行的**副本**（`load()` 与 `loadRawRows` 的共同输入；折叠只发生在 `load()` 那一侧）。
-   * @param {string} runId @returns {RoundRecord[]} */
-  const rawRows = (runId) => (transcripts.get(runId) ?? []).map(copyRecord);
+  const foldRows = /** @type {Map<string, object[]>} */ (new Map());
+  /** @type {Record<string, Map<string, object[]>>} */
+  const channels = { round: transcripts, recovery: recoveryEvents, folds: foldRows };
+  // run-state 两个 latest-only 单槽（快照 / 终态标记），与 file store 的 `.state.json` /
+  // `.status.json` 两份文件同结构。
+  const runStates = /** @type {Map<string, object>} */ (new Map());
+  const runStatuses = /** @type {Map<string, object>} */ (new Map());
 
-  return {
-    /**
-     * 幂等/冲突语义（issue #326 事实①）：同 key 同 payload → 不重复写入（与历史一致，返回
-     * undefined）；同 key 异 payload → 抛 `TranscriptDedupConflictError`，既不覆盖也不静默丢弃。
-     * 判据与 file store 共用 `src/store/transcript-dedup.js`，两侧不得各抄一套。
-     */
-    async appendRound(runId, record) {
-      // issue #811：轮号不可用的行**进不来**（`TypeError` ⇒ 宿主映射 4xx）。读侧照旧宽容。
-      assertSafeRound("appendRound", { runId, record });
-      const records = transcripts.get(runId) ?? [];
-      const key = recordKey(runId, record);
-      const existing = records.find((item) => recordKey(runId, item) === key);
+  /**
+   * 值快照 = **JSON 往返**（与 file store 落 JSON 盘同值域；见文件头判据一）。
+   * `undefined` 进出都是 `undefined`（快照读口的缺键语义）。
+   * @param {any} value @returns {any}
+   */
+  const copy = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+
+  /** @type {import("./transcript-core.js").TranscriptMedium} */
+  const medium = {
+    copy,
+
+    appendRow(channel, runId, record, { key, keyOf, conflicts }) {
+      const container = channels[channel];
+      const rows = container.get(runId) ?? [];
+      const existing = rows.find((/** @type {any} */ stored) => keyOf(stored) === key);
       if (existing !== undefined) {
-        const incomingFingerprint = payloadFingerprint(record);
-        const existingFingerprint = payloadFingerprint(existing);
-        if (existingFingerprint !== incomingFingerprint) {
-          throw dedupConflictError({
-            runId,
-            key,
-            existing,
-            incoming: record,
-            existingFingerprint,
-            incomingFingerprint,
-          });
-        }
-        return;
+        // 命中同 key：同 payload ⇒ 幂等 no-op（不落行、不报冲突）；异 payload ⇒ 把既存正文交回
+        // 核心去抛 `TranscriptDedupConflictError`。判据本身在核心与 `transcript-dedup.js`。
+        return conflicts(existing) ? { appended: false, existing } : { appended: false };
       }
-      records.push(copyRecord(record));
-      transcripts.set(runId, records);
+      rows.push(copy(record));
+      container.set(runId, rows);
+      return { appended: true };
     },
 
-    /**
-     * issue #769（可选能力）：追加一条恢复行（`kind: "recovery"`）到恢复行通道。
-     * 幂等与 `appendRound` 同口径（同键同 payload ⇒ 跳过并返回 `false`；同键异 payload ⇒ 抛冲突）。
-     * issue #827 的半截正文槽（同轮覆盖写的另一种语义）已由 issue #1250 整条删除 ⇒ 这里只剩一种
-     * 语义：只追加、永不替换、一行不丢（旧账本里残留的半截正文行在读侧就是不认识的 `recoveryEvent`，
-     * 一律忽略，不抛）。
-     * @param {string} runId @param {object} record @returns {Promise<boolean>}
-     */
-    async appendRecoveryRow(runId, record) {
-      // issue #811：恢复行的事件键含轮号 ⇒ 轮号不可用就当场拒（与 `appendRound` 同一份判据）。
-      assertSafeRound("appendRecoveryRow", { runId, record });
-      const rows = recoveryEvents.get(runId) ?? [];
-      const key = recordKey(runId, record);
-      const existing = rows.find((item) => recordKey(runId, item) === key);
-      if (existing !== undefined) {
-        const incomingFingerprint = payloadFingerprint(record);
-        const existingFingerprint = payloadFingerprint(existing);
-        if (existingFingerprint !== incomingFingerprint) {
-          throw dedupConflictError({
-            runId,
-            key,
-            existing,
-            incoming: record,
-            existingFingerprint,
-            incomingFingerprint,
-          });
-        }
-        return false;
-      }
-      rows.push(copyRecord(record));
-      recoveryEvents.set(runId, rows);
-      return true;
+    scanRows(channel, runId) {
+      // 返回的行归调用方所有：Map 里那份内部引用必须快照出去（file 侧天然是新解析的对象）。
+      return (channels[channel].get(runId) ?? []).map(copy);
     },
 
-    /**
-     * issue #769（可选能力）：读回恢复行通道的全部行（落盘顺序）。没写过 ⇒ `[]`。
-     * @param {string} runId @returns {Promise<object[]>}
-     */
-    async listRecoveryRows(runId) {
-      return (recoveryEvents.get(runId) ?? []).map(copyRecord);
+    appendRaw(channel, runId, record) {
+      const container = channels[channel];
+      const rows = container.get(runId) ?? [];
+      rows.push(copy(record));
+      container.set(runId, rows);
     },
 
-    /**
-     * issue #769 R3（C1，并为阻断 A 提供代际边界；可选能力）：清掉该 runId 的恢复行容器。
-     * 与 file store 的「删 `<runId>.recovery.jsonl`」同语义：只动恢复行通道，`transcripts`（轮记录
-     * 账本）一条不少。引擎在 `resume !== true` 的 fresh start 调它（`src/loop/orchestrator.js`），
-     * 因为事件键里没有 run 代际 ⇒ 「这个容器/文件」就是代际边界。
-     * 幂等：本来没写过 ⇒ `false`，不抛；清掉了东西 ⇒ `true`。
-     *
-     * issue #827 第 3 刀时代的「两份容器都清」已由 issue #1250 收回到一份（槽容器没了）。
-     * @param {string} runId @returns {Promise<boolean>}
-     */
-    async clearRecoveryRows(runId) {
-      return recoveryEvents.delete(runId);
+    // 「清」与「追加」不得交叉这件事在这侧不存在（同一次事件循环里两个 Map 操作不交错），
+    // 折叠通道也因此不需要修尾——不提供 `inWriteLock` / `repairTail`，核心直接执行。
+    clearChannel(channel, runId) {
+      return channels[channel].delete(runId);
     },
 
-    async load(runId) {
-      // 工单 261021：与 file store 同一个折叠层（两侧不得各抄一套），宿主看到的 `load()` 形状不变。
-      return foldMessageRows(rawRows(runId));
+    writeSlot(slot, runId, value) {
+      (slot === "status" ? runStatuses : runStates).set(runId, copy(value));
     },
 
-    /**
-     * issue #714：可选**原始行读口**（anchor probe）——`load()` 的**未折叠输入**（同一批行、同一顺序，
-     * 不过 `foldMessageRows`）。内置两个 store 都提供；宿主最小实现可以不给（缺它就退回修前口径）。
-     * @param {string} runId @returns {Promise<RoundRecord[]>}
-     */
-    async loadRawRows(runId) {
-      return rawRows(runId);
-    },
-
-    async markRunState(runId, state) {
-      runStatuses.set(runId, state);
-    },
-
-    async saveRunState(runId, snapshot) {
-      const persisted = boundRunState({
-        ...(runStates.get(runId) ?? {}),
-        ...copyRecord(snapshot),
-        runId,
-        ts: new Date().toISOString(),
-      });
-      delete persisted.state;
-      runStates.set(runId, persisted);
-    },
-
-    async loadRunState(runId) {
-      const state = runStates.get(runId);
-      return state === undefined ? undefined : copyRecord(state);
-    },
-
-    async loadRunStateStatus(runId) {
-      if (runStatuses.has(runId)) return runStatuses.get(runId);
-      return runStates.get(runId)?.state;
-    },
-
-    /**
-     * ADR-022 §1.3（可选能力）：把一次折叠写进**折叠通道**——一次折叠一行，形状与 `buildFoldedFacts`
-     * 的返回逐键对齐，再由本 store 赋 `seq`。
-     *
-     * 幂等（ADR §1.3 末段，**不用** `ON CONFLICT DO NOTHING` 那种把冲突吞掉的写法）：同 `foldId`
-     * 重投 ⇒ 返回**已存的那一条**（同一个 `seq`），**不新增行**。新折叠的 `seq` 接在 run 内最大值之后
-     * （严格递增、不断档），口径由 `./folds.js` 与 file store **共用同一份实现**。
-     * @param {string} runId @param {object} fold 折叠记录（`buildFoldedFacts` 的返回，不含 `seq`）
-     * @returns {Promise<object>} 落账的那一条（带 `seq`）的副本
-     */
-    async appendFold(runId, fold) {
-      /** @type {ReturnType<typeof createFoldChannelBookkeeping>} */
-      let channel = foldChannels.get(runId);
-      if (channel === undefined) {
-        channel = createFoldChannelBookkeeping();
-        foldChannels.set(runId, channel);
-      }
-      const rows = folds.get(runId) ?? [];
-      // ②（合并播种）：与 file store 同口径——分配器从「通道 ∪ 轮记录 `foldedFacts`」播种
-      // （`mergeFoldRecords`）。只播通道 ⇒ 拿不到通道 / 通道不完整时，新折叠会从头编号、与轮
-      // 记录里已存在的 `seq` 撞车。
-      const roundFacts = foldRecordsFromRoundRecords(transcripts.get(runId) ?? []);
-      const merged = mergeFoldRecords({ channelRows: rows, roundFacts });
-      channel.seedFromRows(merged);
-      const copy = copyRecord(fold);
-      const foldId = /** @type {{ foldId?: unknown }} */ (copy ?? {}).foldId;
-      // 幂等：同 foldId 已在**通道**入账 ⇒ 拿回已存的那一条（同一 seq），不新增行。
-      if (typeof foldId === "string" && foldId !== "") {
-        const existing = rows.find((row) => (/** @type {{ foldId?: unknown }} */ (row).foldId) === foldId);
-        if (existing !== undefined) return copyRecord(existing);
-      }
-      const record = { ...copy, seq: nextFoldSeq(channel.allocator, merged, copy) };
-      rows.push(copyRecord(record));
-      folds.set(runId, rows);
-      return copyRecord(record);
-    },
-
-    /**
-     * ADR-022 §1.3（可选能力）：读回该 run 的折叠通道，按 `seq` **升序**返回（副本）。
-     * 排序口径与 file store 共用 `./folds.js` ⇒ 两侧对同一操作序列产出逐字节相同的序列化结果。
-     * @param {string} runId @returns {Promise<object[]>}
-     */
-    async loadFolds(runId) {
-      return sortFoldsBySeq((folds.get(runId) ?? []).map(copyRecord));
+    readSlot(slot, runId) {
+      const persisted = (slot === "status" ? runStatuses : runStates).get(runId);
+      // 内存介质没有「坏档」：写进去的 JSON 值读得出来，读失败只有「从没写过」。
+      return persisted === undefined ? undefined : { value: copy(persisted) };
     },
   };
+
+  return createTranscriptStore(medium);
 }

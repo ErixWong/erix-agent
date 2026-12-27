@@ -154,6 +154,32 @@ test("file#1232: 三个侧车后缀都与 base 走不同路径；普通含点 id
   }
 });
 
+test("file#1251 评审 P2：appendRound 先固定写入快照——调用方在 await 之间改 record 的 key 不影响落盘", async () => {
+  const root = await makeTempDir();
+  try {
+    const store = createFileTranscriptStore({ dir: root });
+    const record = {
+      round: 1, dedupKey: "r:msg:1:0", kind: "message", seq: 0,
+      messages: [{ role: "user", content: [{ type: "text", text: "x" }] }],
+    };
+    const pending = store.appendRound("r", record);
+    // 调用方在 await 之间改 key：修前文件介质在锁内才序列化 record ⇒ 盘上按新 key、缓存登记旧 key。
+    record.dedupKey = "r:msg:1:0-MUTATED";
+    await pending;
+    const rows = await store.loadRawRows("r");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].dedupKey, "r:msg:1:0", "落盘的 key 必须与本次调用算出的 key 同源（快照）");
+    // 缓存登记的也是原 key ⇒ 同 key 重投仍幂等（不新增第二行）
+    await store.appendRound("r", {
+      round: 1, dedupKey: "r:msg:1:0", kind: "message", seq: 0,
+      messages: [{ role: "user", content: [{ type: "text", text: "x" }] }],
+    });
+    assert.equal((await store.loadRawRows("r")).length, 1, "重投同 key 不新增行");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("file: load 保留无尾换行的完整记录（读不改盘：不替它补 LF）", async () => {
   const root = await makeTempDir();
   try {

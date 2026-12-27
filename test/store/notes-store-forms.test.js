@@ -9,7 +9,7 @@
 //     断言把「旧断言为什么会红」钉住）。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { rm } from "node:fs/promises";
+import { readdir, rm, utimes } from "node:fs/promises";
 import path from "node:path";
 
 import { createFileNotesStore } from "../../src/store/notes.js";
@@ -75,12 +75,29 @@ function createPhysicalDeleteNotesStore(options) {
 }
 
 async function makeStore() {
-  const dir = await makeTmp("erix-notes-forms-");
-  return createPhysicalDeleteNotesStore({ dir });
+  lastFormsDir = await makeTmp("erix-notes-forms-");
+  return createPhysicalDeleteNotesStore({ dir: lastFormsDir });
 }
 
+// issue #1251 判据二的注册方老化钩子（同 test/store/notes.test.js：底层是文件适配器，
+// 老化 = utimes 回拨记录文件 mtime）。
+let lastFormsDir = null;
+const ageFormsScope = async (store, scopeRef, key) => {
+  await store.write({
+    scope: "run", scopeRef, key,
+    record: {
+      key, scope: "run", scopeRef,
+      current: { content: "v", provenance: { source: "auto" }, ts: "2026-12-28T00:00:00.000Z" },
+      superseded: [], folded: 0, tags: [], state: "active",
+    },
+  });
+  const old = (Date.now() - 31 * 24 * 60 * 60 * 1000) / 1000;
+  const directory = path.join(lastFormsDir, "run", scopeRef);
+  for (const file of await readdir(directory)) await utimes(path.join(directory, file), old, old);
+};
+
 // 墓碑形态之外的第二种合法形态：物理删除。通用套件必须在两种形态下都全绿。
-notesStoreContract("physical-delete notes", makeStore);
+notesStoreContract("physical-delete notes", makeStore, { ageScope: ageFormsScope });
 notesStoreCasContract("physical-delete notes", makeStore);
 
 // CAS 形态：并发写同一 key 时后到的一方被显式拒绝（touwaka 型乐观锁 store 的形状）。
