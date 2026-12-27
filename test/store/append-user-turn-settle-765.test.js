@@ -272,6 +272,82 @@ test("#765 分片行（带 partOf）不新起一条逻辑消息，因此不当�
   assert.deepEqual(settleRowsOf(await store.load(RUN)), []);
 });
 
+// ── issue #1235：半结清崩溃现场（assistant 带 t1,t2、只落了 t1 的结果）──────────────────────
+//
+// 旧判据只看尾行形状：结果行是 `role: user` 且不带 `partOf` ⇒ 判不出尾行 ⇒ `tail = null`
+// ⇒ 判成 `clean` ⇒ **既不结清也不报错**，t2 永远悬空。判据修正后：尾部扫描跳过这笔未闭合
+// 工具调用自己的成片 `tool_result` 行，哪些 id 算已答由**整本账本**按 `tool_use_id` 配对判；
+// t2 被结清，且结清桩带 `partOf` **同页并进**那条结果聚合消息（#421 纪律④：独立一页的
+// `tool_result` 在折叠视图里与 `assistant` 的 `tool_use` 配不上，出网前会被本地校验器拒掉）。
+
+/** 半结清现场：一条用户种子轮 + 带 `tool_use t1,t2` 的 assistant 行 + 只落了 t1 的结果行。 */
+async function halfSettledLedger(store) {
+  await store.appendRound(RUN, messageRow(1, 0, { role: "user", content: [text("任务")] }));
+  await store.appendRound(RUN, messageRow(2, 0, {
+    role: "assistant",
+    content: [text("我跑两个工具"), toolUse("t1"), toolUse("t2")],
+  }));
+  await store.appendRound(RUN, messageRow(2, 1, { role: "user", content: [toolResult("t1")] }));
+  return store;
+}
+
+test("#1235 半结清：assistant[t1,t2] 只落了 tool_result t1 ⇒ 不许判 clean，必须补结清 t2", async () => {
+  const store = createMemoryTranscriptStore();
+  await halfSettledLedger(store);
+
+  const result = await appendUserTurn(store, { key: RUN, text: "宿主追问", messageId: "m-1" });
+
+  // 主判据：半结清不再被读成 clean，t2 被结清并出声。
+  assert.ok("unsettledToolUses" in result,
+    `半结清现场必须出声，实得键集合 ${JSON.stringify(Object.keys(result))}`);
+  assert.deepEqual({
+    status: result.unsettledToolUses.status,
+    written: result.unsettledToolUses.written,
+    round: result.unsettledToolUses.round,
+    toolUseIds: result.unsettledToolUses.toolUseIds,
+    dedupKey: result.unsettledToolUses.dedupKey,
+  }, { status: "settled", written: true, round: 2, toolUseIds: ["t2"], dedupKey: `${RUN}:settle:2:t2` },
+    "t1 已被整本配对判为已答 ⇒ 只结清 t2；dedupKey 形状与既有结清行同一条");
+
+  // 结清行的位置：尾部结果页在场 ⇒ `partOf` 同页并进聚合消息，不自起孤儿页；
+  // 其余行写法（kind/seq/无 roundKey）与既有结清行同口径。
+  const [settleRow] = settleRowsOf(await store.load(RUN));
+  assert.equal(settleRow.partOf, `${RUN}:msg:2:1`,
+    "结清桩必须钉在那条结果页首片行上（同页合并，#421 纪律④）");
+  assert.equal(settleRow.kind, "message");
+  assert.equal(settleRow.seq, 2, "seq 现取：崩溃轮已有 seq 0/1 ⇒ 2");
+  assert.equal(settleRow.roundKey, undefined, "照旧不写 roundKey");
+
+  // 折叠视图：t1 真结果与 t2 结清桩同一页、宿主的纯文本轮在它们之后，本地校验器必须过。
+  const entries = foldLedgerMessages(await store.load(RUN));
+  assert.deepEqual(shapeOf(entries.map((entry) => entry.message)), [
+    "user[text]",
+    "assistant[text,tool_use,tool_use]",
+    "user[tool_result,tool_result]",
+    "user[text]",
+  ], `折叠视图必须是配对完整的一页，实得：${JSON.stringify(shapeOf(entries.map((entry) => entry.message)))}`);
+  assert.doesNotThrow(() => validateMessages(entries.map((entry) => entry.message)));
+
+  // 幂等：换 messageId 再预写 ⇒ t2 已在账本里（整本配对）⇒ 回到 clean，不再多写。
+  const second = await appendUserTurn(store, { key: RUN, text: "再追问", messageId: "m-2" });
+  assert.equal("unsettledToolUses" in second, false,
+    "结清后重预写不得重复造桩（配对判据看整本，含刚落的那张结清桩）");
+  assert.equal(settleRowsOf(await store.load(RUN)).length, 1, "反复预写只结清一次");
+});
+
+test("#1235 对照（防回归）：t1,t2 全部已配对 ⇒ 仍判 clean，不多写一行、返回形状逐字不变", async () => {
+  const store = createMemoryTranscriptStore();
+  await halfSettledLedger(store);
+  // 把 t2 的真结果也补上 ⇒ 尾部虽仍是 `user[tool_result]` 行，但已无悬空。
+  await store.appendRound(RUN, messageRow(2, 2, { role: "user", content: [toolResult("t2")] }));
+
+  const result = await appendUserTurn(store, { key: RUN, text: "追问", messageId: "m-1" });
+
+  assert.deepEqual(Object.keys(result), ["key", "dedupKey", "round", "written"],
+    "全部已配对时返回形状与今天逐字相同（判据放宽后不许误报悬空）");
+  assert.deepEqual(settleRowsOf(await store.load(RUN)), [], "全部已配对 ⇒ 一行结清都不写");
+});
+
 // ── 判据 3：拒写必须出声（不许新增事件类型，也不许静默）────────────────────────────────
 
 test("#811 抛错（原 #765 拒写 A）：崩溃轮的轮号不是安全整数 ⇒ 抛 TypeError，一行都不写", async () => {

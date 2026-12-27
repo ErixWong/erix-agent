@@ -45,26 +45,56 @@ function allMessages(rows) {
   return (Array.isArray(rows) ? rows : []).flatMap(messagesOfRow);
 }
 
+/** 行 id（`message-rows.js#rowKey` 的口径：`dedupKey ?? roundKey`，非字符串归空串）。 */
+function rowKeyOf(row) {
+  const key = row?.dedupKey ?? row?.roundKey;
+  return typeof key === "string" ? key : "";
+}
+
 /**
- * 尾部那条「带 `tool_use` 的 assistant」逻辑消息；没有则 null。
- * 口径与 `src/loop/pending-tool-result.js#pendingTrailingToolUses` 同一条（从尾往前第一条带 tool_use 的
- * assistant 消息），差别只在这里扫的是**账本行**而不是 provider 消息：分片行（带 `partOf`）并进它指认的
- * 那条消息、自己不新起一条逻辑消息 ⇒ 不参与「谁是尾行」的判断。
+ * 尾部那条「尚未闭合的工具轮」：从尾行往前找那条带 `tool_use` 的 assistant，**跳过它后面成片的
+ * `tool_result` 行**（分片行照旧并进它指认的那条消息、不新起逻辑消息）；没有则 null。
+ *
+ * issue #1235：判据不再看尾行形状。旧口径只认「最后一行是带 `tool_use` 的 assistant」，于是
+ * 「assistant 带 t1,t2、只落了 t1 的结果」这种半结清崩溃现场被读成尾行是 `user[tool_result]`
+ * ⇒ `tail = null` ⇒ 判 `clean` ⇒ 既不结清也不报错，t2 永远悬空。现在从尾往前扫，纯 `tool_result`
+ * 行属于同一笔未闭合的工具调用、不闭合这一轮；assistant 被分片时，锚在它首片上的 `tool_use`
+ * 分片也计进尾部。哪些 id 真算已答由**整本账本**的 `tool_result` 配对判（`settled` 集合不变）。
+ * 被后续行闭合的中段悬空（尾行之后还出现带正文的 user 等）照旧**不越权**：结清行是追加写，
+ * 插不回中段的位置，那一格归引擎的 #421 复放管（同页合并 + `partOf` 锚点）与 #790 的请求视图。
+ *
+ * 返回值多带 `aggregateKey`：尾部若已有成片的 `tool_result` 行（半结清现场），结清桩必须
+ * **同页并进**那条聚合消息（`partOf` 钉它的首片行，#421 纪律④）——自起一页会让 `tool_result`
+ * 与 `tool_use` 在折叠视图里配不上（本仓 `validateMessages` 当场 0 请求拒掉整份历史）。
  * @param {object[]} rows
- * @returns {{ row: object, toolUses: object[] }|null}
+ * @returns {{ row: object, toolUses: object[], aggregateKey: string }|null}
  */
-function trailingToolUseRow(rows) {
+function trailingUnsettledToolUseRow(rows) {
   let tail = null;
+  let aggregateKey = "";
   for (const row of Array.isArray(rows) ? rows : []) {
-    if (typeof row?.partOf === "string" && row.partOf !== "") continue;
     const messages = messagesOfRow(row);
     if (messages.length === 0) continue;
-    const toolUses = blocksFor(messages[messages.length - 1]?.content)
-      .filter((block) => block?.type === "tool_use");
-    const isTail = messages[messages.length - 1]?.role === "assistant" && toolUses.length > 0;
-    tail = isTail ? { row, toolUses } : null;
+    const fragment = typeof row?.partOf === "string" && row.partOf !== "";
+    const blocks = blocksFor(messages[messages.length - 1]?.content);
+    const toolUses = blocks.filter((block) => block?.type === "tool_use");
+    if (!fragment && messages[messages.length - 1]?.role === "assistant" && toolUses.length > 0) {
+      tail = { row, toolUses: [...toolUses] };
+      aggregateKey = "";
+    } else if (tail !== null && fragment && row.partOf === rowKeyOf(tail.row)) {
+      // assistant 自己的分片：tool_use 块并进同一条尾部逻辑消息。
+      tail.toolUses.push(...messages.flatMap((message) => blocksFor(message?.content))
+        .filter((block) => block?.type === "tool_use"));
+    } else if (blocks.length > 0 && blocks.every((block) => block?.type === "tool_result")) {
+      // 纯 `tool_result` 行（首片或分片）属于尾部这一笔未闭合的工具调用，不闭合它。
+      // 锚点只认聚合消息的**首片**行（#430 陷阱：分片 key 不是合法的 `partOf` 目标）。
+      if (tail !== null && aggregateKey === "" && !fragment) aggregateKey = rowKeyOf(row);
+    } else {
+      tail = null;
+      aggregateKey = "";
+    }
   }
-  return tail;
+  return tail === null ? null : { ...tail, aggregateKey };
 }
 
 /**
@@ -72,6 +102,12 @@ function trailingToolUseRow(rows) {
  * - `clean`：账本里没有悬空（调用方**不**把结果放进返回值 ⇒ 今天的返回形状逐字不变）；
  * - `settled`：结清行已落盘（`written: true`），或同 `dedupKey` 的结清行已在账本里（`written: false`）；
  * - `refused`：该结清而没结清，`reason` 点名为什么（调用方原样带在返回值里，不许静默）。
+ *
+ * 悬空判据（issue #1235 修正）：不是「最后一行是不是带 `tool_use` 的 assistant」这种尾行形状，
+ * 而是「尾部是否有一笔未闭合的工具调用」——尾行从后往前扫、跳过这笔调用自己的成片
+ * `tool_result` 行（半结清现场：assistant 带 t1,t2、只落了 t1 的结果），哪些 id 真算已答由
+ * **整本账本**按 `tool_use_id` 配对判（`settled` 集合）。被后续带正文行闭合的中段悬空照旧
+ * 不越权（结清行只能追加，插不回中段位置 ⇒ 归引擎 #421 复放管）。
  *
  * **抛错与拒写的分界（issue #811）**：剩下三条 `refused` 都是**可恢复的降级**（请求视图兜底在后面接手），
  * 所以它们返回而不抛。而「账本尾行的轮号不可用」不是降级，是**调用方/宿主 store 交错了**：
@@ -91,11 +127,13 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
   if (!Array.isArray(rows)) {
     return { status: "refused", reason: SETTLE_REFUSED_LEDGER_PROBE_ABSENT, toolUseIds: [] };
   }
-  // issue #1013：判尾行要用**过滤掉被撤回行之后**的行集。取消行当尾行会让 `trailingToolUseRow`
+  // issue #1013：判尾行要用**过滤掉被撤回行之后**的行集。取消行当尾行会让 `trailingUnsettledToolUseRow`
   // 判 `clean` ⇒ 悬空 `tool_use` 不结清 ⇒ 宿主随后追加新用户行时 wire 上出现
   // `assistant[tool_use] → user(text)`，本地 `validateMessages` 直接 400。
   // 其余判据（`settled` 集合、`isRoundCarrier` 守卫、dedup 命中）仍看整本，**不过滤**。
-  const tail = trailingToolUseRow(rows.filter((row) => row?.cancelled !== true));
+  // issue #1235：尾部扫描会跳过这笔工具调用自己的成片 `tool_result` 行 ⇒ 「assistant 带 t1,t2、
+  // 只落了 t1」的半结清现场不再被误判 `clean`；哪些 id 算已答由下面的整本配对判。
+  const tail = trailingUnsettledToolUseRow(rows.filter((row) => row?.cancelled !== true));
   if (tail === null) return { status: "clean", toolUseIds: [] };
   // 「没有任何对应 `tool_result`」的口径 = **整本账本**（与 issue #765 判据同一条）。
   // 不用 `src/messages/rounds.js#collectToolUseIds`：那一份的语义是「最后一条 assistant 的未答 tool_use」
@@ -166,6 +204,10 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
     kind: MESSAGE_ROW_KIND,
     // 没有这一行 = `seq: undefined` ⇒ 折叠时排序键退化成 undefined，多条补行相对顺序随写序漂移。
     seq: nextMessageSeqByRound(rows).get(round) ?? 0,
+    // issue #1235（半结清现场）：尾部已有一条 `tool_result` 聚合消息 ⇒ 结清桩**同页并进**它
+    // （`partOf` 钉首片行 key，#421 纪律④同一口径），不自起一页——独立一页的 `tool_result`
+    // 与 `assistant` 的 `tool_use` 在折叠视图里配不上，出网前会被本地校验器拒掉。
+    ...(tail.aggregateKey === "" ? {} : { partOf: tail.aggregateKey }),
     ts: ts ?? new Date().toISOString(),
   };
   await store.appendRound(key, record);
@@ -215,8 +257,10 @@ async function maxRoundFromProbe(store, key) {
  * - `written: true` 表示本次调用执行了 appendRound；不保证并发去重场景下实际落盘
  *   （store 可能吞掉并发重复写）。同 key 的追加应由宿主串行（或在宿主事务内）发起。
  * - 悬空 `tool_use` 的结清（issue #765，本文件顶部那段注释是它的完整口径）：写宿主那条 `user[text]`
- *   行**之前**，若账本尾行是一条带 `tool_use` 的 assistant、且那些 id 在**整本账本**里没有任何对应
- *   `tool_result`，先落一条 `user[tool_result]` 结清行（`kind: "message"` + 现取 `seq`，块 = #421 那张桩）。
+ *   行**之前**，若账本尾部有一笔未闭合的工具调用（带 `tool_use` 的 assistant，其后可以跟着它
+ *   自己的成片 `tool_result` 行——issue #1235 的半结清现场），且那些 id 在**整本账本**里没有任何
+ *   对应 `tool_result`，先落一条 `user[tool_result]` 结清行（`kind: "message"` + 现取 `seq`，块 = #421
+ *   那张桩；尾部已有结果页时该行带 `partOf` 同页并进聚合消息，不自起孤儿页）。
  *   没有悬空时不写这一行，返回形状与今天逐字相同；有悬空时返回值多一个 `unsettledToolUses`，
  *   `status` 只有 `settled` / `refused` 两种——**拒写也要出声**（原因在 `reason` 里），本函数不静默。
  *   探针快路径（上条）要读消息账本只能走 `loadRawRows`；执行证据另走可选 `listRecoveryRows`，其内的
