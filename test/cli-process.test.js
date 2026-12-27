@@ -434,8 +434,10 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     );
     assert.deepEqual(
       listDir(sandbox.transcriptsDir),
-      ["outputs", `${sessionId}.jsonl`, `${sessionId}.state.json`, `${sessionId}.status.json`].sort(),
-      "当前行为：一次成功 run 落 .jsonl/.state.json/.status.json + outputs/（.status.json 未见于 README 布局，见 REPORT）",
+      // issue #1261（store v2 阶段 2-d）：run-state 快照通道删除 ⇒ 一次成功 run 只落
+      // 账本 `.jsonl`（+ `outputs/`）；`.state.json` / `.status.json` 两个侧车不再产生。
+      ["outputs", `${sessionId}.jsonl`].sort(),
+      "落盘形状：账本 .jsonl + outputs/，没有 run-state 侧车（#1261 起）",
     );
     assert.deepEqual(
       listDir(join(sandbox.transcriptsDir, "outputs")),

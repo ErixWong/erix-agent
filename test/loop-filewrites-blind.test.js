@@ -66,7 +66,10 @@ test("#711 d: resume rebuilds an exec count from ledger tool_use blocks when run
       { role: "assistant", content: [{ type: "text", text: "command complete" }] },
     ],
   });
-  assert.equal(await projectDurableRunState(store, runId), undefined, "the crash archive has no run-state to restore");
+  // issue #1261（store v2 阶段 2-d）：快照侧车已删 ⇒ 「崩溃归档没有 run-state 可恢复」
+  // 这件事实现在钉成：账本里有行、`events` 通道里一行都没有（旧式归档的 durable 形状）。
+  assert.equal(await (await store.load(runId)).length, 1, "崩溃归档只有一条轮记录");
+  assert.equal(await (await store.loadEvents(runId)).length, 0, "崩溃归档没有任何事件行");
 
   let payload;
   await runToolLoop({

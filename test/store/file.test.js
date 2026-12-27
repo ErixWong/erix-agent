@@ -404,29 +404,6 @@ test("file#1231: 非对象行不占去重键——先 load() 与不先 load() �
 
 
 
-test("file#1233: 正常路径形状逐字不变——不在场不塞配额键，好档照旧参与合并", async () => {
-  const root = await makeTempDir();
-  try {
-    const store = createFileTranscriptStore({ dir: root });
-
-    // 全新 run（ENOENT）：不虚构 guardExtension / contextWindowRecovery，也不隔离出文件。
-    await store.saveRunState("fresh-run", { stateVersion: 1 });
-    const fresh = await store.loadRunState("fresh-run");
-    assert.equal(Object.hasOwn(fresh, "deterministic"), false);
-    assert.deepEqual((await readdir(root)).filter((name) => name.includes(".corrupt.")), []);
-
-    // 旧档合法：浅合并语义不变（snapshot 没带的键保留），也没被隔离。
-    await store.saveRunState("merge-run", { stateVersion: 1, deterministic: { board: "旧白板" } });
-    await store.saveRunState("merge-run", { stateVersion: 2 });
-    const merged = await store.loadRunState("merge-run");
-    assert.equal(merged.stateVersion, 2);
-    assert.equal(merged.deterministic.board, "旧白板");
-    assert.equal(merged.deterministic.guardExtension, undefined);
-    assert.equal((await readdir(root)).filter((name) => name.includes(".corrupt.")).length, 0);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
 
 
 test("file: appendRound 修复并隔离无换行结尾的损坏残行", async () => {

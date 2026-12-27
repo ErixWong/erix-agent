@@ -416,7 +416,10 @@ test("#711 判据 5：同一个 run 从账本重建，fileWrites 与非 resume �
       ],
     });
   }
-  assert.equal(await projectDurableRunState(store, runId), undefined, "账本里没有 run-state ⇒ 台账只能从轮记录重建");
+  // issue #1261（store v2 阶段 2-d）：快照侧车已删 ⇒ 「崩溃归档没有 run-state 可恢复」
+  // 这件事实现在钉成：账本里有行、`events` 通道里一行都没有（旧式归档的 durable 形状）。
+  assert.ok((await store.load(runId)).length > 0, "账本里确有轮记录（重建的输入面）");
+  assert.equal(await (await store.loadEvents(runId)).length, 0, "崩溃归档没有任何事件行");
 
   let resumedPayload;
   await runToolLoop({

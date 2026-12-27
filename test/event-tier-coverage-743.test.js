@@ -655,43 +655,51 @@ function markedRunStatuses(files, { requireDefinitions = true } = {}) {
   return found;
 }
 
-test("T7 终态名单从 `markRunState` 写点现推：等于名单 ∪ {running}，且 `running` 不是终态", () => {
-  const writers = sourceFiles().filter((file) => file.source.includes("markRunState("));
-  const written = new Set(markedRunStatuses(writers).keys());
-  assert.deepEqual(
-    [...written].sort(),
-    [...RUN_TERMINAL_STATUSES, "running"].sort(),
-    "`markRunState` 真写出的状态名与本仓登记的终态名单（+ 非终态的 running）必须逐字相等；"
-      + "新增终态而不改名单 ⇒ 这条红并点名",
-  );
-  assert.ok(!RUN_TERMINAL_STATUSES.includes("running"), "`running` 必须是**非**终态：在飞与崩在半路的 run 都不许被清理");
-  assert.ok(!RUN_TERMINAL_STATUSES.includes("persistence_failed"), "`persistence_failed` 是 termination.reason，不是 markRunState 的状态名");
+test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文档逐字同步，`running` 非终态", () => {
+  // issue #1261（store v2 阶段 2-d）：`markRunState` 连同快照通道一起删除 ⇒ 终态名在引擎里
+  // **再也没有写点**，这份名单变成「宿主从结果派生 + 清理谓词」共用的词汇表（设计稿 §2.6）。
+  // 于是本条守卫从「写点抽出的名字 ⊂ 名单」换成「名单 ⊂ 文档」：名单里每个名字都必须在
+  // 升级指南中英两份里逐字出现 —— 悄悄加一个终态名而不改文档，这条照样红并点名，
+  // 旧守卫真正要保证的那件事（终态面不许无声扩张）语义不变。
+  const guides = [
+    join(REPO_ROOT, "docs", "host-upgrade-guide-0.42.0.md"),
+    join(REPO_ROOT, "docs", "host-upgrade-guide-0.42.0_cn.md"),
+  ].map((file) => readFileSync(file, "utf8"));
+  for (const status of RUN_TERMINAL_STATUSES) {
+    guides.forEach((text, index) => {
+      assert.ok(text.includes(status),
+        `${status} 没在升级指南第 ${index + 1} 份里逐字出现 —— 终态名单改了而宿主派生文档没改`);
+    });
+  }
+  assert.ok(!RUN_TERMINAL_STATUSES.includes("running"),
+    "`running` 必须是**非**终态：在飞与崩在半路都还是 running");
+  assert.ok(!RUN_TERMINAL_STATUSES.includes("persistence_failed"),
+    "`persistence_failed` 是 termination.reason，不是终态名");
 
-  // 评审必修 1：「已终」与「有成型结果保证」不是同一件事，所以清理谓词读的是**子集**。子集的真值
-  // 不抄名单，从写点现推：`finish()`（`src/loop/termination.js`）里那个 `markRunState(state)` 写的
-  // 三个名，就是安全名单该有的一切；`fail()` 在另一份文件里写的 `failed` / `aborted` 必须在外面。
+  // 评审必修 1 的语义保留：「已终」≠「有成型结果保证」⇒ 清理谓词认的安全子集必须是**严格**
+  // 子集（原来那半从 `finish()` 的 markRunState 写点现推，写点已随快照退场 ⇒ 改成结构约束）。
   assert.ok(
-    RUN_CLEANUP_SAFE_STATUSES.length > 0 && RUN_CLEANUP_SAFE_STATUSES.length < RUN_TERMINAL_STATUSES.length,
-    `安全名单 ${RUN_CLEANUP_SAFE_STATUSES.length} 格 / 终态名单 ${RUN_TERMINAL_STATUSES.length} 格：必须是非空**真子集**（写超了就是「failed 也放行」，写空了就是「永远删不掉」）`,
+    RUN_CLEANUP_SAFE_STATUSES.length > 0
+      && RUN_CLEANUP_SAFE_STATUSES.length < RUN_TERMINAL_STATUSES.length,
+    `安全名单 ${RUN_CLEANUP_SAFE_STATUSES.length} 格 / 终态名单 ${RUN_TERMINAL_STATUSES.length} 格：必须非空且严格更小`,
   );
   for (const status of RUN_CLEANUP_SAFE_STATUSES) {
-    assert.ok(RUN_TERMINAL_STATUSES.includes(status), `${status} 不在终态名单里 —— 安全名单只能是它的子集`);
+    assert.ok(RUN_TERMINAL_STATUSES.includes(status), `${status} 不在终态名单里 —— 安全名单只能是子集`);
   }
-  const terminationSource = readFileSync(join(SRC_DIR, "loop", "termination.js"), "utf8");
-  const finishBody = functionBody(terminationSource, "finish");
-  const finishWrites = new Set(markedRunStatuses([{ path: "src/loop/termination.js", source: finishBody }], { requireDefinitions: false }).keys());
-  assert.deepEqual(
-    [...RUN_CLEANUP_SAFE_STATUSES].sort(),
-    [...finishWrites].sort(),
-    "清理谓词认的终态必须逐字等于 `finish()`（正常收尾路径）写的那几个；多一个就是在拿终态当「成型副本已落盘」的证据",
-  );
-  const orchestratorSource = readFileSync(join(SRC_DIR, "loop", "orchestrator.js"), "utf8");
-  const failWrites = new Set(markedRunStatuses([{ path: "src/loop/orchestrator.js", source: orchestratorSource }], { requireDefinitions: false }).keys());
+  // throw 路径那两格必须留在安全名单之外（provider 可能已流出碎片但没拿到成型正文）；
+  // 同时钉住它们仍在引擎代码里以字面产出，否则「留在外面」会因为名字消失而空成立。
+  // 读的是**原文**（`codeOnly` 会把字符串内容一并抹平，这里要的恰是字符串字面）。
+  // 这条只是「名字不许彻底消失」的粗守卫；真正承重的是下面那条「不许进安全名单」。
+  const engineCode = [
+    readFileSync(join(SRC_DIR, "loop", "orchestrator.js"), "utf8"),
+    readFileSync(join(SRC_DIR, "loop", "termination.js"), "utf8"),
+  ].join("\n");
   for (const status of ["failed", "aborted"]) {
-    assert.ok(failWrites.has(status), `抛错路径里读不到 \`markRunState("${status}")\` —— 本条用例的前提（它是 throw 写的）要重新核`);
+    assert.ok(engineCode.includes(`"${status}"`),
+      `引擎代码里读不到 "${status}" 字面 —— throw 路径的终态名变了，本条用例要跟着改`);
     assert.ok(
       !RUN_CLEANUP_SAFE_STATUSES.includes(status),
-      `${status} 是 throw 路径写的：provider 可能已经流出碎片但根本没拿到成型正文 ⇒ 必须不在安全名单里`,
+      `${status} 是 throw 路径写的：可能没有成型结果保证 ⇒ 不许进清理安全名单`,
     );
   }
 });
