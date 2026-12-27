@@ -903,3 +903,44 @@ test("W17 评审五轮 P1：快照把语义清空（清空不产生事件）后�
   assert.equal(ctx.semanticState.text ?? "", "",
     "水位之内的旧 semantic 事件不得复活已被快照清空的语义");
 });
+
+test("W18 评审六轮 P1：写失败的序号不进水位（续跑复用它时不会被旧水位吞掉）", async () => {
+  /** @type {any[]} */
+  const rows = [];
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => {
+      if (rows.length === 0) throw new Error("boom"); // 第一次写失败（分配了 whiteboard-update:1）
+      rows.push(record);
+      return true;
+    },
+    now: () => "t",
+  });
+  await writer.syncRunState({ deterministic: { board: BOARD_V1 } });
+  assert.deepEqual(writer.watermark(), {}, "没落盘的行不许进水位（否则续跑复用该序号会被旧水位吞掉）");
+  assert.deepEqual(writer.kindCounts(), { "whiteboard-update": 1 }, "序号照样分配出去了（不回退）");
+
+  // 续跑：从账本（空）播种 ⇒ 新事实拿回 whiteboard-update:1；旧快照的水位是 0 ⇒ 读侧照收。
+  const resumed = createRunStateEventWriter({
+    appendEvent: async (record) => { rows.push(record); return true; },
+    now: () => "t",
+  });
+  resumed.seedFromEventRows(rows);
+  await resumed.syncRunState({ deterministic: { board: BOARD_V2 } });
+  assert.deepEqual(rows.map((row) => row.eventKey), ["whiteboard-update:1"]);
+  const ctx = {
+    governorState: {},
+    board: BOARD_V1,
+    currentRunState: { asOfRound: 3, deterministic: { budget: { rounds: 3 } } },
+  };
+  applyRunStateEventsToResumeContext(ctx, rows);
+  assert.equal(ctx.board, BOARD_V2, "旧快照没有水位（0）⇒ 序号 1 的事件必须覆盖它");
+});
+
+test("W19 评审六轮 P2：水位只含引擎自己的 kind（宿主事件不进水位的键集）", () => {
+  const writer = createRunStateEventWriter({ appendEvent: async () => true, now: () => "t" });
+  writer.seedFromEventRows([
+    { eventKey: "cancel:t1", kind: "cancel", payload: {} },
+    { eventKey: `${"x".repeat(400)}:1`, kind: "x".repeat(400), payload: {} },
+  ]);
+  assert.deepEqual(writer.watermark(), {}, "宿主 kind 不进水位（否则快照体积兜底会被它撑破）");
+});

@@ -414,6 +414,14 @@ export function collectRunStateEventFacts(runState, { boardEvents } = {}) {
 export function createRunStateEventWriter({ appendEvent, onWriteError, now = () => new Date().toISOString() }) {
   /** @type {Map<string, number>} 每个 kind 已分配出去的最大序号（= 下一个序号 - 1） */
   const kindCounts = new Map();
+  /**
+   * 每个 kind **真的落盘**的最大序号（水位用这一份，不是 `kindCounts`）。评审六轮 P1：写失败时
+   * `kindCounts` 照常前进（那一格已经分配出去，回退会让下一行拿同键携新 payload 撞冲突），但那一行
+   * **不存在**——把它算进水位，续跑从已落盘行播种后会把同一个序号重新分配出去，而旧快照的水位已经
+   * 是那个数 ⇒ 新事实（序号 ≤ 水位）被读侧当「已收编」丢掉。
+   * @type {Map<string, number>}
+   */
+  const writtenOrdinals = new Map();
   /** @type {Map<string, string>} 槽位 → **已成功落盘**的值的指纹（未在场 = 从没写成功过） */
   const written = new Map();
   /** @type {string[]} 已记账的 governance 条目指纹（按追加序，**不截窗口**——窗口差分要对齐完整序列） */
@@ -437,6 +445,7 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
   const seedFromEventRows = (rows) => {
     for (const [kind, ordinal] of maxOrdinalByKind(rows)) {
       kindCounts.set(kind, Math.max(kindCounts.get(kind) ?? 0, ordinal));
+      writtenOrdinals.set(kind, Math.max(writtenOrdinals.get(kind) ?? 0, ordinal));
     }
     /** @type {string[]} */
     const governanceFingerprints = [];
@@ -469,6 +478,14 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
 
   };
 
+  /** 记一笔「这一行真的落盘了」（水位只认落盘的行）。 @param {any} record */
+  const noteWritten = (record) => {
+    const kind = typeof record?.kind === "string" ? record.kind : "";
+    if (kind === "") return;
+    const ordinal = ordinalOfRow(record);
+    if (ordinal > (writtenOrdinals.get(kind) ?? 0)) writtenOrdinals.set(kind, ordinal);
+  };
+
   /** @param {{ kind: string, payload: object }} fact @param {number|undefined} round */
   const allocate = (fact, round) => {
     const next = (kindCounts.get(fact.kind) ?? 0) + 1;
@@ -491,9 +508,8 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
   const syncRunState = async (runState, options = {}) => {
     /** @type {any[]} */
     const writtenThisRound = [];
-    // 事件的 `round` 列 = 写这一刻的会话累计轮号（读侧拿它跟快照的同一格比新旧）。
-    // 那格在 run state 上是 `asOfRound`（顶层）与 `deterministic.budget.rounds`（两处同值，
-    // 见 `src/run-state.js:699,703`）。
+    // 事件的 `round` 列 = 写这一刻的会话累计轮号（`asOfRound` / `deterministic.budget.rounds`，
+    // 见 `src/run-state.js`）。**只作观测**：读侧判新旧用的是事件序号与快照水位，不看 round。
     const round = sessionRoundOf(runState);
     // ① 先把上一轮没写成的重试掉（**同一个键**：幂等 ⇒ 不会多出一行）。
     const stillPending = [];
@@ -501,6 +517,7 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
       try {
         await appendEvent(entry.record);
         appended += 1;
+        noteWritten(entry.record);
         if (entry.slot !== undefined) written.set(entry.slot, entry.fingerprint);
       } catch (error) {
         stillPending.push(entry);
@@ -549,6 +566,7 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
       try {
         await appendEvent(record);
         appended += 1;
+        noteWritten(record);
         if (fact.slot !== undefined) written.set(fact.slot, fingerprint);
       } catch (error) {
         // 序号**不回退**（那一格已经分配出去了：回退会让下一行拿同键携新 payload ⇒ 撞 store 的幂等
@@ -563,8 +581,15 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
   return {
     syncRunState,
     seedFromEventRows,
-    /** 事件水位：本快照要收编到的事件最大序号（按 kind）。写进 run state 的 `deterministic.eventsWatermark`。 */
-    watermark: () => Object.fromEntries(kindCounts),
+    /**
+     * 事件水位：本快照要收编到的事件最大序号（按 kind，**只算真的落盘的行**）。
+     * 写进 run state 的 `deterministic.eventsWatermark`。
+     * 只导出**引擎自己的 kind**（评审六轮 P2）：`loadEvents` 里可能有宿主自己写的 kind（`cancel`
+     * 或任意长名字），把它们抄进快照会把 run state 的体积兜底撑破（`boundRunState` 的 64 KiB 上限）。
+     */
+    watermark: () => Object.fromEntries(
+      [...writtenOrdinals].filter(([kind]) => RUN_STATE_EVENT_KINDS.includes(kind)),
+    ),
     kindCounts: () => Object.fromEntries(kindCounts),
     appendedCount: () => appended,
   };

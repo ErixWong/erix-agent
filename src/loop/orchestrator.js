@@ -1514,9 +1514,10 @@ export async function runToolLoop(options) {
     await persist("markRunState", runId, state);
   };
   // ── issue #1257（store v2 阶段 2-b）：不可重算事实 → `events` 通道的**双写** ────────────────
-  // 唯一写点是下面 `refreshRunState` 里那一句（与快照同一个刷新点，**先事件后快照**：事件永远不晚于
-  // 快照落盘 ⇒ 读侧「该 kind 最后一行 = 真值」这条口径不会读到比快照更旧的值）。事实清单、`eventKey`
-  // 规则（`<kind>:<该 kind 单调计数>`）、以及「只在值真变了时才写」的比较，全部在
+  // 唯一写点是下面 `refreshRunState` 里那一句（与快照同一个刷新点，**先事件后快照**）。读侧判「这条
+  // 事件比快照新吗」用的是**快照自带的事件水位** `deterministic.eventsWatermark`（见
+  // `createDeterministicRunState` 那一句），不是这里的先后。事实清单、`eventKey` 规则
+  // （`<kind>:<该 kind 单调计数>`）、以及「只在值真变了时才写」的比较，全部在
   // `src/loop/run-state-events.js`（读侧共用同一份词表）。
   //
   // 三条与 `persist()` **不同**的口径，都是有意的：
