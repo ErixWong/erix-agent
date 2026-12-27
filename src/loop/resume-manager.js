@@ -727,33 +727,6 @@ export async function restoreResume(ctx) {
       // 写侧的 `eventKey` 序号从这份行的**最大序号**接上（不播种 ⇒ 续跑后第一行拿已存在的键去撞，
       // 同键异 payload ⇒ `TranscriptDedupConflictError`）。空数组也递：不播种与「播了零行」等效。
       ctx.seedRunStateEvents?.(runStateEventRows);
-      // ── issue #1259（store v2 阶段 2-c）：派生量的**账本这一腿** ─────────────────────────────
-      // `deterministic.{tools,filesWritten,lastToolCall,compactionStats,roundOutputTokens,fold.*,errors.tool}`
-      // 都是可重算量（逐字段来源见 `src/loop/run-state-derived.js` 的文件头表）。快照通道仍读（2-d 才删），
-      // 但这里用账本重算值**整体替换**：不一致时以账本为准（账本是事实来源），于是 2-d 删掉快照后
-      // 这一腿就是唯一来源。**判据**：删掉 `<runId>.state.json` 后 resume，这几格与有快照时一致；
-      // 把下面这两行去掉（退回只读快照）⇒ 那个「删快照」的用例必须红。
-      //
-      // 位置是判据（与上面两条配额腿、2-b 的事件腿同一条纪律）：必须排在两次 `applyRestoredRunState`
-      // **之后**——它们是赋值，会把重算值压回快照值。
-      // `loadFolds` 缺席 ⇒ 空数组：折叠通道行只用于 `deriveRunStateFromLedger` 的**交叉校验**
-      // （`rounds` 列 vs `compactionStats[].foldedRounds`），不参与任何取值 ⇒ 读不到也不影响结果。
-      const derivedFoldRows = typeof ctx.store?.loadFolds === "function"
-        ? await ctx.store.loadFolds(ctx.runId).catch(() => [])
-        : [];
-      const derivedRunState = deriveRunStateFromLedger({
-        records,
-        foldRows: derivedFoldRows,
-        writeToolNames: ctx.resolvedWriteToolNames,
-        writeToolPathKeys: ctx.resolvedWriteToolPathKeys,
-        // 写侧的「引数解析不了 ⇒ 不执行也不计数」是配置门控的（`run-snapshot-executor.js:253`），
-        // 所以这一个配置必须跟着进来：`"execute"` 那一档下解析失败也照常 `calls += 1`。
-        invalidArguments: ctx.invalidArguments,
-      });
-      applyDerivedRunStateToResumeContext(ctx, derivedRunState);
-      // 装载集沿用已有的那个纯函数（`src/tools/tool-load-state.js`），只是现在从同一个重算结果里取，
-      // 于是「派生量只有一个账本入口」这条在 2-d 删快照后仍然成立。
-      ctx.resumeDerivedRunState = derivedRunState;
       /** @type {any[]} */
       const recoveryRows = await readRecoveryRowsOrRefuse(ctx);
       /** @type {Set<string>} */
@@ -784,6 +757,40 @@ export async function restoreResume(ctx) {
         }
       }
       ctx.resumeUnledgeredToolResults = pendingRecoveryResults;
+      // ── issue #1259（store v2 阶段 2-c）：派生量的**账本这一腿** ────────────────────────────────
+      // `deterministic.{tools,filesWritten,lastToolCall,compactionStats,roundOutputTokens,fold.*,errors.tool,
+      // loadedTools}` 都是可重算量（逐字段来源见 `src/loop/run-state-derived.js` 的文件头调研表）。
+      // 快照那份只在「账本对这一格没表过态」时兜底；表过态就以账本为准（账本是事实来源）。
+      // **判据**：删掉 `<runId>.state.json` 后 resume 与有快照时逐字段一致；把下面这几行去掉
+      // （退回只读快照）⇒ 那个「删快照」的用例必须红。
+      //
+      // 位置是判据（与上面两条配额腿、2-b 的事件腿同一条纪律）：
+      //   · 必须排在两次 `applyRestoredRunState` **之后**——它们是赋值，会把重算值压回快照值；
+      //   · 必须排在**恢复行解析完之后**（PR #1260 第二轮第 4 条）——结果行可以只落在恢复通道
+      //     （`tool-result-unledgered`），那时账本看着就是「一条没结清的调用」：既漏掉那次失败，
+      //     又让重算误判「账本已表态」，把快照里真实的 `toolErrorCount` 清成 0。
+      // `loadFolds` 缺席 ⇒ 空数组：折叠通道行只用于 `deriveRunStateFromLedger` 的**交叉校验**
+      // （`rounds` 列 vs `compactionStats[].foldedRounds`），不参与任何取值 ⇒ 读不到也不影响结果。
+      const derivedFoldRows = typeof ctx.store?.loadFolds === "function"
+        ? await ctx.store.loadFolds(ctx.runId).catch(() => [])
+        : [];
+      const derivedRunState = deriveRunStateFromLedger({
+        records,
+        foldRows: derivedFoldRows,
+        writeToolNames: ctx.resolvedWriteToolNames,
+        writeToolPathKeys: ctx.resolvedWriteToolPathKeys,
+        // 写侧的「引数解析不了 ⇒ 不执行也不计数」是配置门控的（`run-snapshot-executor.js:253`），
+        // 所以这一个配置必须跟着进来：`"execute"` 那一档下解析失败也照常 `calls += 1`。
+        invalidArguments: ctx.invalidArguments,
+        // 刚解析完的那两条恢复通道证据：`tool-executed` 说「派发过」（计一次调用、不算失败），
+        // `tool-result-unledgered` 直接带着那条调用的结果行本体（成败都据它判）。
+        executedToolUseIds: ledgerExecutedToolIds,
+        recoveredResults: unledgeredToolResults,
+      });
+      applyDerivedRunStateToResumeContext(ctx, derivedRunState);
+      // 装载集沿用已有的那个纯函数（`src/tools/tool-load-state.js`），只是现在从同一个重算结果里取，
+      // 于是「派生量只有一个账本入口」这条在 2-d 删快照后仍然成立。
+      ctx.resumeDerivedRunState = derivedRunState;
       const ledgerMessages = ledgerEntries.map((entry) => entry.message);
       // issue #769 ── 账本侧的「工具**执行过没有**」，**首选**来源。
       // 为什么不能靠结果行反推（语义红线，同 `src/store/recovery-rows.js` 文件头）：

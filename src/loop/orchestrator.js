@@ -2580,6 +2580,11 @@ export async function runToolLoop(options) {
     store,
     persistenceRequired,
     runId,
+    // issue #1259（PR #1260 第二轮第 1 条）：派生量重算里「引数解析失败算不算一次调用」是**配置
+    // 门控**的（`src/loop/run-snapshot-executor.js:253`：`"execute"` 那一档照常 `calls += 1`），而
+    // `restoreResume` 读的是自己那个 `ctx`（`resume-manager.js:751`）——不是 `runToolLoop` 的形参。
+    // 不把它接进来，显式配 `"execute"` 的宿主在续跑时会把「带解析判词且没有结果行」的调用漏计。
+    invalidArguments,
     archivedOutputs,
     // issue #1012 ①：续跑侧现在**无条件**注入历史块（带 `HISTORY_BLOCK_PREFIX`，见 resume-manager
     // 的注入点）——那块的所有权交给前缀身份，不再传 `ownsHistoryBlock` 去猜「唯一插入点这轮会不会跑」。
@@ -6741,6 +6746,11 @@ export async function runToolLoop(options) {
       // 读这个。上面 `response.usage` 仍是「最后一次响应的 usage」（历史形状，逐字不动：续写轮里
       // 它只有最后一发）。零值恒在（`{input_tokens:0, output_tokens:0}`），不是缺字段。
       usage: { ...roundUsage },
+      // issue #1259（PR #1260 第二轮第 3 条，纯加法新键）：把内存态的 `roundSawUsage`（**任一**响应
+      // 回报过 usage 就置真，`:3096`；轮首重置 `:5912`）落进轮记录。不落它，「较早响应回报 0 输出、
+      // 末次响应没回报」那一形与「provider 从没回报 usage」在账本上**同形**，续跑重算只能给近似值。
+      // 旧档没这个键 ⇒ 读侧照旧退化成「累计输出 > 0 || 末次响应带 usage」（不假装旧档能算准）。
+      ...(roundSawUsage ? { usageReported: true } : {}),
       // 本轮**引擎自发起的调用**（round judge / 收尾归一化 / 折叠摘要）的用量。缺键 = 本轮没有
       // 这类调用；有键才写（同 `judge`/`compactionStats` 的缺省口径）。强制收尾发生在最后一条轮记录
       // 之后 ⇒ 它只出现在 run 级 `result.engineUsage` 里。

@@ -21,13 +21,13 @@
 //
 // | 派生量 | 账本来源 | 写侧同源的口径 |
 // |---|---|---|
-// | `toolStats[name].calls` | 消息行里的 `tool_use` 块（`record.messages`） | `src/loop/run-snapshot-executor.js:291-297` |
-// | `toolStats[name].failures` | 配对的 `tool_result` 块上 `erix.success === false` | 同上 `:399`、`:427-429` |
+// | `toolStats[name].calls` | 消息行里的 `tool_use` 块（`record.messages`）+ 恢复通道的`tool-executed` 行（额外入参 `executedToolUseIds`） | `src/loop/run-snapshot-executor.js:291-297` |
+// | `toolStats[name].failures` | 配对的 `tool_result` 块上 `erix.success === false`，或只落在恢复行里的结果（额外入参 `recoveredResults`） | 同上 `:399`、`:427-429` |
 // | `toolErrorCount` | 同一条分支上的 `ctx.toolErrorCount += 1`（= Σ failures） | 同上 `:428` |
 // | `filesWritten` | `buildTimeline(record.messages, …).toolCalls` 里写工具那几条 | `src/loop/orchestrator.js:6438-6450` |
 // | `lastToolCall` | 按账本顺序对每个 `tool_use` 走 `advanceLastToolCall(summarizeToolCall(…))`，折叠轮先 `resetLastToolCallStreak` | `src/loop/orchestrator.js:6253-6258`、`:5293-5295` |
 // | `compactionStats` | 轮记录上的**本轮切片** `record.compactionStats`，按记录顺序串起来 | `src/loop/orchestrator.js:6741-6743`（起点 `:5897`） |
-// | `roundOutputTokens` | `record.usage.output_tokens`；「本轮见过 usage」的账本判据 = `record.response.usage` 有键 | `src/loop/orchestrator.js:6721`、`:6671-6690` |
+// | `roundOutputTokens` | 判据优先级：`record.usageReported`（写侧把内存态 `roundSawUsage` 落盘，纯加法）> `record.usage.output_tokens > 0` > `record.response.usage` 有键；三样都没有 ⇒ 这一轮说不出（接线按轮合并，保留快照那一轮） | 写入点 `src/loop/orchestrator.js:6744`，内存态真值 `:3096` / 轮首重置 `:5912` |
 // | `foldedRoundCount` | Σ `record.compactionStats[].foldedRounds` | `src/loop/orchestrator.js:4979` 与 `:5212-5216` 用同一个局部量 |
 // | `navigationRecordCount` | 有 `record.navigationRecord` 键的轮记录条数 | `src/loop/orchestrator.js:4980`、`:6800-6802` |
 // | `loadedToolNames` | `record.toolSurface.added`（已有纯函数，这里直接复用） | `src/tools/tool-load-state.js:31` |
@@ -78,42 +78,49 @@ function safeInteger(value, fallback = 0) {
 /**
  * 一次调用的**主身份**（登记侧）。
  *
- * 1. 有 `erix.toolCallKey` ⇒ **只认 `key:<k>`**，不再把 `tool_use.id` 也当身份：它是「一次逻辑调用」
- *    的唯一键，且**复放时沿用已记录的那个值**（`src/loop/orchestrator.js` 的 `acceptedToolCallKey`
- *    / `ensureToolCallKeyOnBlock`）⇒ 崩溃前那行与续跑复放行天然同身份，不会重计。
- *    为什么不拿 id 补位（PR #1260 第 2 条）：provider 不保证 `tool_use.id` run 内全局唯一
- *    （issue #284），两次**不同**的调用可以共用一个 id；「任一键对上就算同一次」会把它们并成一条
- *    ⇒ 少计 `calls`。key 在场时它已经充分，再拿 id 登记只会引入误并。
- * 2. 没有 key 的旧记录 / 手写行 ⇒ 退化身份**带轮号**（`id:<name>:<round>:<id>`）；两样都没有再退化成
- *    位置身份（只有调用侧会登记它 ⇒ 结果侧无法复原，不会误对）。
+ * 1. 有 `erix.toolCallKey` ⇒ **只认 `key:<k>`**：它是「一次逻辑调用」的唯一键，且**复放时沿用已记录的那个值**
+ *    （`src/loop/orchestrator.js` 的 `acceptedToolCallKey` / `ensureToolCallKeyOnBlock`）⇒ 崩溃前那行与
+ *    续跑复放行天然同身份，不会重计。
+ * 2. 没有 key（旧档 / 宿主手写）⇒ **每条 `tool_use` 就是一次独立调用**：登记位置键
+ *    `pos:<name>:<round>:<ordinal>`（不同位置 = 不同调用，PR #1260 第二轮第 2 条），同时排进
+ *    `b:<round>:<id>` 这个 **FIFO 桶**等结果按序配对。为什么不拿 id 当身份：provider 不保证
+ *    `tool_use.id` run 内唯一（issue #284），同轮同名同 id 的两条调用会「任一键对上就算同一次」而被
+ *    并成一条 ⇒ 少计；而结果按执行顺序落盘 ⇒ 第 1 个结果配第 1 条、第 2 个配第 2 条才是对的。
  *
  * @param {any} block @param {string} name @param {number} round @param {number} ordinal 本轮内块序号
- * @returns {{primary: string|undefined, fallback: string[]}}
+ * @returns {{primary: string|undefined, posKey: string, toolUseId: string|undefined, bucketKey: string|undefined, idKey: string|undefined}}
  */
 function toolUseIdentityKeys(block, name, round, ordinal) {
   const key = block?.erix?.toolCallKey;
-  const fallback = [];
-  if (typeof block?.id === "string" && block.id !== "") fallback.push(`id:${name}:${round}:${block.id}`);
-  fallback.push(`pos:${name}:${round}:${String(ordinal)}`);
-  return { primary: typeof key === "string" && key !== "" ? `key:${key}` : undefined, fallback };
+  const id = typeof block?.id === "string" && block.id !== "" ? block.id : undefined;
+  return {
+    primary: typeof key === "string" && key !== "" ? `key:${key}` : undefined,
+    posKey: `pos:${name}:${String(round)}:${String(ordinal)}`,
+    toolUseId: id,
+    bucketKey: id === undefined ? undefined : `b:${String(round)}:${id}`,
+    idKey: id === undefined ? undefined : `id:${String(round)}:${id}`,
+  };
 }
 
 /**
- * 结果侧的候选身份键：`key` 优先；没有 key 才按 id 找，且**只在本轮与上一轮**的范围内找。
- * 结果行与调用行同轮是常态（宿主预写用户轮 / 结清那一发也落在同一轮），跨到下一轮是补跑的极限；
- * 更远的同 id 记录就是**另一次调用**，不能被并掉（issue #284 的 id 复用面）。
- * 补桩不写 `erix.toolCallKey` ⇒ 它只能走 id 这一支，这正是「一条调用不得因身份缺失而裂成两条」。
+ * 结果侧的配对身份：`key` 优先；没 key 才按 id 找，且**只在本轮与上一轮**的桶里找（结果行与调用行
+ * 同轮是常态，落到下一轮是补跑的极限；更远的同 id 记录就是**另一次调用**）。补桩不写
+ * `erix.toolCallKey` ⇒ 它只能走 id 这一支，这正是「一条调用不得因身份缺失而裂成两条」。
+ * 桶键**不含工具名**（PR #1260 第二轮第 2 条）：同轮两个不同工具复用同一个 id 时，按名字分桶会把
+ * 结果配到错的那条上；按 id 分桶 + FIFO 才是执行顺序，失败归属再取**配到的那条的** `name`。
  *
- * @param {any} block @param {string} name @param {number} round 结果块所在轮
- * @returns {{primary: string|undefined, fallback: string[]}}
+ * @param {any} block @param {number} round 结果块所在轮
+ * @returns {{primary: string|undefined, toolUseId: string|undefined, bucketKeys: string[], idKeys: string[]}}
  */
-function resultIdentityKeys(block, name, round) {
+function resultIdentityKeys(block, round) {
   const key = block?.erix?.toolCallKey;
-  const id = block?.tool_use_id;
-  const fallback = typeof id === "string" && id !== ""
-    ? [`id:${name}:${round}:${id}`, `id:${name}:${String(round - 1)}:${id}`]
-    : [];
-  return { primary: typeof key === "string" && key !== "" ? `key:${key}` : undefined, fallback };
+  const id = typeof block?.tool_use_id === "string" && block.tool_use_id !== "" ? block.tool_use_id : undefined;
+  return {
+    primary: typeof key === "string" && key !== "" ? `key:${key}` : undefined,
+    toolUseId: id,
+    bucketKeys: id === undefined ? [] : [`b:${String(round)}:${id}`, `b:${String(round - 1)}:${id}`],
+    idKeys: id === undefined ? [] : [`id:${String(round)}:${id}`, `id:${String(round - 1)}:${id}`],
+  };
 }
 
 /**
@@ -214,12 +221,20 @@ function trimFilesWritten(files) {
  * 例外：`compactionStats` / `roundOutputTokens` 给的是**账本全长**，窗口由接线处或快照写侧决定
  * （`compactionStatsWindow.total` 因此能拿到真全长，而不是「窗口里数出来的条数」）。
  *
+ *   · `executedToolUseIds` / `recoveredResults`：**恢复通道**那两路额外输入（`restoreResume` 从
+ *     `readExecutedToolIdRecoveryRows` / `readUnledgeredToolResultRecoveryRows` 拿到的东西）。
+ *     为什么必须由调用方喂进来而不是让重算自己去读：账本视图（`records`）里没有它们 —— 那是
+ *     「结果行没能落账」的那一小段（`src/store/recovery-rows.js`），而它恰好是「这次调用到底跑
+ *     没跑」的唯一残留证据（PR #1260 第二轮第 4 条）。两者缺席时判据自然退化：那条调用算未结清，
+ *     `evidence.tools` 随之不表态，接线处保留快照。
  * @param {{
  *   records?: any[],
  *   foldRows?: any[],
  *   writeToolNames?: Set<string>|string[],
  *   writeToolPathKeys?: string[],
  *   invalidArguments?: string,
+ *   executedToolUseIds?: Set<string>|string[],
+ *   recoveredResults?: Array<{round: number, toolUseId: string, toolResult: any}>,
  * }} [input]
  * @returns {{
  *   toolStats: Map<string, {calls: number, failures: number}>,
@@ -240,6 +255,9 @@ function trimFilesWritten(files) {
  *     stubbedOnlyCalls: number,
  *     roundRecords: number,
  *     roundsWithUsage: number,
+    recoveredToolResults: number,
+    recoveredExecutions: number,
+    unsettledToolUses: number,
  *     foldRoundsFromChannel: number|undefined,
  *     foldRoundCountDiscrepancy: number|undefined,
  *   },
@@ -251,6 +269,8 @@ export function deriveRunStateFromLedger({
   writeToolNames = undefined,
   writeToolPathKeys = undefined,
   invalidArguments = undefined,
+  executedToolUseIds = undefined,
+  recoveredResults = undefined,
 } = {}) {
   const writeTools = resolveWriteToolNames(writeToolNames);
   const writeOptions = { writeToolNames: writeTools, writeToolPathKeys };
@@ -258,8 +278,6 @@ export function deriveRunStateFromLedger({
   const toolStats = new Map();
   /** @type {Map<string, string>} tool_use_id → 工具名（结果块只带 `tool_use_id`，名字得从调用侧回推） */
   const nameByToolUseId = new Map();
-  /** @type {Map<string, {name: string, failed: boolean}>} 已计过失败的身份（同一次调用只算一次失败） */
-  const failureCounted = new Map();
   const filesWritten = [];
   const compactionStats = [];
   /** @type {Array<{round: number, outputTokens: number}>} */
@@ -283,6 +301,9 @@ export function deriveRunStateFromLedger({
     stubbedOnlyCalls: 0,
     roundRecords: 0,
     roundsWithUsage: 0,
+    recoveredToolResults: 0,
+    recoveredExecutions: 0,
+    unsettledToolUses: 0,
     foldRoundsFromChannel: /** @type {number|undefined} */ (undefined),
     foldRoundCountDiscrepancy: /** @type {number|undefined} */ (undefined),
   };
@@ -294,58 +315,131 @@ export function deriveRunStateFromLedger({
   };
 
   /**
-   * 一条调用的登记表：身份键 → 同一个记录对象。登记与查找都用上面那组主身份（key 优先，
-   * 没 key 才拿带轮号的 id）。除了主身份，这里还累加**这次调用到底走到哪一步**的证据：
-   * `executed`（有 `erix.success` 的结果）、`neverExecuted`（结果明写 rejected/intercepted/interrupted）、
-   * `stubbed`（结果正文是引擎自写的桩）、`sawResult`（见过任何结果行）、`parseError`（调用块带引数解析判词）。
-   * @type {Map<string, {name: string, parseError: boolean, sawResult: boolean, executed: boolean, neverExecuted: boolean, stubbed: boolean, fromToolUse: boolean}>}
+   * 一条调用的登记表：主身份键（`key:<toolCallKey>`）或位置键（`pos:<name>:<round>:<ordinal>`）
+   * → 记录对象。除身份外还累加**这次调用走到哪一步**的证据：`executed`（有 `erix.success`
+   * 的结果）、`neverExecuted`（结果明写 rejected / intercepted / interrupted）、`stubbed`（结果正文
+   * 是引擎自写的桩）、`sawResult`（见过任何结果行）、`parseError`（调用块带引数解析判词）、
+   * `dispatchedViaRecovery`（恢复通道的 `tool-executed` 行说它跑过）。
+   * @type {Map<string, {name: string, toolUseId: string|undefined, parseError: boolean, sawResult: boolean, executed: boolean, neverExecuted: boolean, stubbed: boolean, fromToolUse: boolean, paired: boolean, failureCounted: boolean, dispatchedViaRecovery: boolean}>}
    */
   const calls = new Map();
 
   /**
-   * 登记一条调用。**主身份** `primary`（`erix.toolCallKey`）优先；没有主身份才在 `fallback`
-   * （带轮号的 `tool_use_id` / 位置）里找已有记录。
-   *
-   * 补位身份按「**后来者接管**」写：同轮同名两个不同主身份的调用复用了一个 `tool_use_id`
-   * （provider 不保证 id run 内唯一，issue #284）时，后登记的那条接管 id 映射 ⇒ 两条调用在
-   * 登记表里**各自存在**（都计数），而后续拿 id 来的结果只对到最新那条（与顺序执行器同序）。
-   * 旧实现是「任一键对上就算同一次」⇒ 第二条会被并进第一条，少计一次（PR #1260 第 2 条）。
-   *
-   * @param {string|undefined} primary @param {string[]} fallback @param {string} name
-   * @param {boolean} parseError @param {boolean} fromToolUse
+   * 「还等结果来配对」的调用队列，按 `b:<round>:<tool_use_id>` 分桶、**FIFO**。没有 `toolCallKey`
+   * 的调用只能靠它配对：结果按执行顺序落盘 ⇒ 第 1 个结果配第 1 条调用、第 2 个配第 2 条
+   * （PR #1260 第二轮第 2 条：同轮同名同 id 的两条旧档调用必须各自计数，不得并成一条）。
+   * @type {Map<string, Array<any>>}
    */
-  const registerCall = (primary, fallback, name, parseError, fromToolUse) => {
-    if (primary !== undefined) {
-      const existing = calls.get(primary);
-      if (existing !== undefined) {
-        if (fromToolUse) {
-          existing.fromToolUse = true;
-          existing.parseError = existing.parseError || parseError;
-        }
-        return existing;
-      }
-      const created = { name, parseError, sawResult: false, executed: false, neverExecuted: false, stubbed: false, fromToolUse };
-      calls.set(primary, created);
-      for (const key of fallback) calls.set(key, created);
-      return created;
+  const awaiting = new Map();
+
+  const newCallRecord = (/** @type {string} */ name, /** @type {string|undefined} */ toolUseId,
+    /** @type {boolean} */ parseError, /** @type {boolean} */ fromToolUse) => ({
+    name,
+    toolUseId,
+    parseError,
+    sawResult: false,
+    executed: false,
+    neverExecuted: false,
+    stubbed: false,
+    fromToolUse,
+    paired: false,
+    failureCounted: false,
+    dispatchedViaRecovery: false,
+  });
+
+  /**
+   * 登记一条 `tool_use`。带 `erix.toolCallKey` ⇒ **只认它**（复放沿用同一个 key ⇒ 同一条调用不会
+   * 被计两次）；没带 key ⇒ **每条 `tool_use` 就是一次独立调用**：登记位置键与 id 键（id 键后来者
+   * 接管，只作迟到结果的兜底），并排进本轮那个 FIFO 桶。
+   * @param {ReturnType<typeof toolUseIdentityKeys>} identity @param {string} name @param {boolean} parseError
+   */
+  const registerToolUse = (identity, name, parseError) => {
+    const { primary, posKey, idKey, bucketKey, toolUseId } = identity;
+    if (primary !== undefined && calls.has(primary)) {
+      const existing = /** @type {any} */ (calls.get(primary));
+      existing.fromToolUse = true;
+      existing.parseError = existing.parseError || parseError;
+      return existing;
     }
-    const found = fallback.map((key) => calls.get(key)).find((record) => record !== undefined);
-    if (found !== undefined) return found;
-    const created = { name, parseError, sawResult: false, executed: false, neverExecuted: false, stubbed: false, fromToolUse };
-    // 只拿**第一个**候选登记（本轮那一格），不拿 `round-1` 那个备选去绑——否则一条迟到的结果
-    // 会把上一轮同 id 的另一次调用绑住。候选全空时给一个只属于自己的临时身份。
-    const keys = fallback.length > 0 ? [fallback[0]] : [`anon:${String(diagnostics.toolResults)}`];
-    for (const key of keys) calls.set(key, created);
+    const created = newCallRecord(name, toolUseId, parseError, true);
+    calls.set(primary ?? posKey, created);
+    calls.set(posKey, created);
+    if (idKey !== undefined) calls.set(idKey, created);
+    if (bucketKey !== undefined) {
+      const queue = awaiting.get(bucketKey);
+      if (queue === undefined) awaiting.set(bucketKey, [created]);
+      else queue.push(created);
+    }
     return created;
   };
 
-  /** 结果侧找它属于哪条调用：拿它的所有候选身份去查（写侧与调用侧共享 `toolCallKey`）。 */
-  const lookupCall = (/** @type {string[]} */ keys) => {
-    for (const key of keys) {
+  /**
+   * 结果侧配它属于哪条调用：先认 key；没 key 就按桶 FIFO 取**最早那条还没配上结果**的调用；
+   * 桶空了才退化到 id 直查（旧档「同一调用被复放、第二个结果不带 key」那一形）；都没有就
+   * 登记成一条「只有结果」的调用。
+   * @param {ReturnType<typeof resultIdentityKeys>} identity @param {string} name
+   */
+  const matchOrCreateCall = (identity, name) => {
+    const { primary, toolUseId, bucketKeys, idKeys } = identity;
+    if (primary !== undefined && calls.has(primary)) {
+      const matched = /** @type {any} */ (calls.get(primary));
+      matched.paired = true;
+      return matched;
+    }
+    for (const key of bucketKeys) {
+      const queue = awaiting.get(key);
+      if (!Array.isArray(queue)) continue;
+      while (queue.length > 0) {
+        const candidate = /** @type {any} */ (queue.shift());
+        if (candidate.paired) continue;   // 已被带 key 的结果配走 ⇒ 不得二次配对
+        candidate.paired = true;
+        return candidate;
+      }
+    }
+    for (const key of idKeys) {
       const found = calls.get(key);
       if (found !== undefined) return found;
     }
-    return undefined;
+    const created = newCallRecord(name, toolUseId, false, false);
+    calls.set(primary ?? (idKeys[0] ?? `anon:${String(diagnostics.toolResults)}`), created);
+    return created;
+  };
+
+  /**
+   * 把一条 `tool_result` 的证据并到它所属的那次调用上。**账本里的结果行**与**恢复通道里的
+   * 结果行**走这同一个函数（PR #1260 第二轮第 4 条：结果只落在恢复行那一形也必须算得出来）。
+   * @param {any} block @param {number} round @param {string} fallbackName 没配上调用时用的名字
+   */
+  const applyToolResultEvidence = (block, round, fallbackName) => {
+    diagnostics.toolResults += 1;
+    sawToolEvidence = true;
+    const status = block?.erix?.executionStatus;
+    // 「真执行过」的唯一判据是 `erix.success` **有键**（工单 261014 T2 之后引擎一律写这一格）：
+    // 被拒 / 被拦 / 被打断都**不写**它（「没跑过就没有成败可言」），全仓那两张补桩也不写它
+    // （`src/loop/pending-tool-result.js#buildUnpersistedToolResultStub`）。
+    const executed = block?.erix?.success === true || block?.erix?.success === false;
+    const neverExecuted = !executed && NOT_COUNTED_EXECUTION_STATUSES.has(/** @type {string} */ (status));
+    if (neverExecuted) diagnostics.nonExecutedResults += 1;
+    const matched = matchOrCreateCall(resultIdentityKeys(block, round), fallbackName);
+    // 失败归属取**配到的那条调用的**工具名（PR #1260 第二轮第 2 条）：结果块只带 `tool_use_id`，
+    // 同轮不同工具复用同一个 id 时，按 id 回推的名字是「后来者」，会把失败记到错的工具上。
+    const name = matched.name !== "" ? matched.name : fallbackName;
+    matched.sawResult = true;
+    if (executed) {
+      matched.executed = true;
+      matched.neverExecuted = false;
+      matched.stubbed = false;
+    } else if (neverExecuted) {
+      matched.neverExecuted = true;
+    } else if (isEngineAuthoredStubResult(block)) {
+      // 引擎替工具说的那一句：既不是成功也不是失败，而且**不能**拿它当「派发过」的证据。
+      matched.stubbed = true;
+    }
+    if (block?.erix?.success !== false || matched.failureCounted) return;
+    // 同一次调用只算一次失败（`interrupted` 之后被复放真跑一遍 ⇒ 两个结果行、同一个 `toolCallKey`）。
+    matched.failureCounted = true;
+    bump(name, "failures");
+    toolErrorCount += 1;
   };
 
   for (const record of Array.isArray(records) ? records : []) {
@@ -379,45 +473,11 @@ export function deriveRunStateFromLedger({
           // 「我刚调了什么」，与这次调用有没有真执行无关（写侧 `orchestrator.js:6249-6258` 同口径）。
           const advanced = advanceLastToolCall(lastToolCall, summarizeToolCall(block?.name, block?.input));
           if (advanced !== undefined) lastToolCall = advanced;
-          const useIdentity = toolUseIdentityKeys(block, name, round, ordinal);
-          registerCall(useIdentity.primary, useIdentity.fallback, name, parseError, true);
+          registerToolUse(toolUseIdentityKeys(block, name, round, ordinal), name, parseError);
         } else if (block?.type === "tool_result") {
-          diagnostics.toolResults += 1;
-          sawToolEvidence = true;
-          const status = block?.erix?.executionStatus;
-          // 「真执行过」的唯一判据是 `erix.success` **有键**（工单 261014 T2 之后引擎一律写这一格）：
-          // 被拒 / 被拦 / 被打断都**不写**它（「没跑过就没有成败可言」），全仓那两张补桩也不写它
-          // （`src/loop/pending-tool-result.js#buildUnpersistedToolResultStub`）。
-          const executed = block?.erix?.success === true || block?.erix?.success === false;
-          const neverExecuted = !executed && NOT_COUNTED_EXECUTION_STATUSES.has(/** @type {string} */ (status));
-          if (neverExecuted) diagnostics.nonExecutedResults += 1;
-          const name = nameByToolUseId.get(block?.tool_use_id) ?? String(block?.name ?? "");
-          const identities = resultIdentityKeys(block, name, round);
-          // 结果行可能是账本里唯一的证据（它的 `tool_use` 行没落盘）：登记成一条调用，但只有
-          // 「真执行过」那条正面证据才让它进 `calls`（补桩不能凭空造一次调用）。
-          const call = lookupCall([identities.primary, ...identities.fallback].filter((k) => k !== undefined))
-            ?? registerCall(identities.primary, identities.fallback, name, false, false);
-          call.sawResult = true;
-          if (executed) {
-            call.executed = true;
-            call.neverExecuted = false;
-            call.stubbed = false;
-          } else if (neverExecuted) {
-            call.neverExecuted = true;
-          } else if (isEngineAuthoredStubResult(block)) {
-            // 引擎替工具说的那一句：既不是成功也不是失败，而且**不能**拿它当「派发过」的证据。
-            call.stubbed = true;
-          }
-          const failed = block.erix?.success === false;
-          if (!failed) continue;
-          // 失败计数：同一次调用只算一次（`interrupted` 之后又被复放真跑一遍 ⇒ 两个结果行、
-          // 同一个 `toolCallKey`）。名字从调用侧回推（结果块只带 `tool_use_id`）。
-          const failureIdentity = identities.primary ?? identities.fallback[0] ?? `anon:${String(diagnostics.toolResults)}`;
-          if (!failureCounted.has(failureIdentity)) {
-            failureCounted.set(failureIdentity, { name, failed: true });
-            bump(name, "failures");
-            toolErrorCount += 1;
-          }
+          // 结果块只带 `tool_use_id`：名字先从调用侧回推当兜底，配上调用之后一律改用**那条调用的**名字。
+          applyToolResultEvidence(block, round,
+            nameByToolUseId.get(block?.tool_use_id) ?? String(block?.name ?? ""));
         }
       }
     }
@@ -442,19 +502,18 @@ export function deriveRunStateFromLedger({
     // 最后一条（`:6800-6802`）⇒ 同一轮内多折都产出导航时这里会**少数**（已登记在收尾报告的差异里）。
     if (record?.navigationRecord !== undefined) navigationRecordCount += 1;
 
-    // 逐轮输出账（PR #1260 第 4 条）。账本能把「本轮见过 usage」说到哪一步（写侧实测）：
-    //   · `roundSawUsage` 在**任一** model 响应 `Number.isFinite(usage.output_tokens)` 时置 true
-    //     （`orchestrator.js:3089`，轮首重置 `:5905`）；
-    //   · `record.usage = {...roundUsage}` **零值恒在**（`:6737`，issue #438）⇒ 键在不在不是判据；
-    //   · `record.response.usage` 只存**最后一次**响应（`:6731-6735`）⇒ 单用它会漏「前一发有、
-    //     最后一发没」那种轮（本轮总输出口径就是 `roundUsage.output_tokens`）。
-    // ⇒ 取两个判据的并：总输出 > 0 必定见过；总输出为 0 但最后一发回了 usage 也算见过。
-    // **残余盲区**（写进报告）：「每一发都回报 0 输出、且最后一发没回报 usage」与「从没回报 usage」
-    // 在账本上同形 ⇒ 接线处不能拿本数组整体覆盖快照，只能按轮合并（见 `applyDerived...`）。
+    // 逐轮输出账。判据按「写侧到底留下了什么」排优先级（PR #1260 第二轮第 3 条）：
+    //   1. `record.usageReported === true` —— 写侧把内存态的 `roundSawUsage`（**任一**响应回报过
+    //      usage 就置真，`orchestrator.js:3096`，轮首重置 `:5912`）直接落进轮记录（纯加法字段）。
+    //      它补掉的正是旧判据的盲区：「较早响应回报 0 输出、末次响应没回报」那一形。
+    //   2. 旧档没这个键 ⇒ 退化：本轮累计输出 > 0（`record.usage` 零值恒在，键在不在不是判据）
+    //      或**最后一次**响应带 `usage` 键（它只存最后一发）——两者都只是近似。
+    //   3. 三样都没有 ⇒ 这一轮说不出，接线处按轮合并时保留快照那一轮的值（不拿 0 抹掉）。
+    const usageReported = record?.usageReported === true;
     const roundOutputSeen = Number.isFinite(record?.usage?.output_tokens)
       && record.usage.output_tokens > 0;
     const lastResponseHadUsage = record?.response?.usage !== undefined;
-    if (round > 0 && (roundOutputSeen || lastResponseHadUsage)) {
+    if (round > 0 && (usageReported || roundOutputSeen || lastResponseHadUsage)) {
       diagnostics.roundsWithUsage += 1;
       const outputTokens = safeInteger(record?.usage?.output_tokens,
         safeInteger(record?.response?.usage?.output_tokens, 0));
@@ -467,6 +526,45 @@ export function deriveRunStateFromLedger({
       }
     }
   }
+
+  // 恢复通道里的两条**正向**证据（PR #1260 第二轮第 4 条）。为什么必须并进来：结果行可以只落在
+  // 恢复行上（`tool-result-unledgered`），那时账本看起来就是「一条没结清的调用」⇒ 既漏掉那次
+  // 失败，又会让 `evidence.tools` 误判成「账本已表态」，把快照里真实的失败数清成 0。
+  // 接线处（`restoreResume`）现在把恢复行读在重算**之前**并把这两样喂进来；纯函数被单独调用时
+  // 它们缺席 ⇒ 判据退回原样（未结清 ⇒ 不表态 ⇒ 保留快照）。
+  for (const recovered of Array.isArray(recoveredResults) ? recoveredResults : []) {
+    const block = recovered?.toolResult;
+    if (block?.type !== "tool_result") continue;
+    diagnostics.recoveredToolResults += 1;
+    applyToolResultEvidence(block, safeInteger(recovered?.round, 0),
+      nameByToolUseId.get(block?.tool_use_id) ?? String(block?.name ?? ""));
+  }
+  // `tool-executed` 恢复行：执行发生过的直接证据（比「结果行在不在」强，语义红线见
+  // `src/store/recovery-rows.js` 文件头）。它只说明「派发过」，不说明成败 ⇒ 计一次调用、不算失败。
+  // 「引数解析失败算不算一次调用」是配置门控的（写侧 `run-snapshot-executor.js:253`）：
+  // `"execute"` 那一档照常 `calls += 1`，默认（reject）那档当场结清成错误结果、从不计数。
+  // 结清得出来的那条**不是**「未结清」——账本已经说得出它的结局，只是结局是「没跑」。
+  const rejectsInvalidArguments = invalidArguments !== "execute";
+  const executedIds = executedToolUseIds instanceof Set
+    ? executedToolUseIds
+    : new Set(Array.isArray(executedToolUseIds) ? executedToolUseIds : []);
+  let unsettledToolUses = 0;
+  for (const call of new Set(calls.values())) {
+    if (!call.fromToolUse || call.sawResult) continue;
+    // 带引数解析判词的调用**两档配置下都算说得清**：reject 档当场结清、写侧从不 `calls += 1`；
+    // `"execute"` 档写侧在执行**之前**就 `calls += 1`（`run-snapshot-executor.js:291-297`）⇒ 那一发
+    // 必然已计入。两种都不是「账本沉默」⇒ 不该让整格退化成保留快照（PR #1260 第二轮第 1 条）。
+    if (call.parseError) continue;
+    if (call.toolUseId !== undefined && executedIds.has(call.toolUseId)) {
+      call.dispatchedViaRecovery = true;
+      diagnostics.recoveredExecutions += 1;
+      continue;
+    }
+    // 「未结清」= 既没有结果行、恢复通道也没说它执行过 ⇒ 账本对「这次调用成没成」**还没表态**
+    // ⇒ 不能把算出来的 0 当事实盖到 `ctx.toolErrorCount` 上（快照里那个非零值才是上一轮的真相）。
+    unsettledToolUses += 1;
+  }
+  diagnostics.unsettledToolUses = unsettledToolUses;
 
   // 调用计数在**全账本扫完**之后才结算：一条调用可能只有 interrupted（崩溃现场，本次进程没执行它），
   // 也可能 interrupted 之后又被复放并真执行一次（身份沿用 ⇒ 仍然只算一次）。
@@ -481,14 +579,13 @@ export function deriveRunStateFromLedger({
   //     确实被算过），除非这次调用带引数解析判词**且**拒策略开着（那时写侧走的是不计数那一支）；
   //   · 有结果行但不是上面三种（含旧记录只有 `is_error` 正文、无 `erix`）⇒ 计一次（真执行过或至
   //     少派发过，写侧当时也计了）。
-  const rejectsInvalidArguments = invalidArguments !== "execute";
   for (const call of new Set(calls.values())) {
     if (call.neverExecuted) continue;
     if (call.stubbed && !call.executed) {
       diagnostics.stubbedOnlyCalls += 1;
       continue;
     }
-    if (!call.sawResult) {
+    if (!call.sawResult && !call.dispatchedViaRecovery) {
       // 没有任何结果行：写侧要么已经 `calls += 1`（执行前），要么根本没走到执行器。
       if (call.parseError && rejectsInvalidArguments) continue;
       if (!call.fromToolUse) continue;
@@ -514,7 +611,9 @@ export function deriveRunStateFromLedger({
     navigationRecordCount,
     loadedToolNames: rebuildLoadedToolNames(Array.isArray(records) ? records : []),
     evidence: {
-      tools: sawToolEvidence,
+      // 工具那几格：见过工具行**且没有未结清的调用**才算表过态（PR #1260 第二轮第 4 条）——
+      // 有一条调用「账本还没说它成没成」时，算出来的 0 不是事实，必须让位给快照里那份。
+      tools: sawToolEvidence && diagnostics.unsettledToolUses === 0,
       compaction: sawCompactionKey,
       toolSurface: sawToolSurfaceKey,
     },
@@ -527,7 +626,7 @@ export function deriveRunStateFromLedger({
  *
  * 五条口径：
  *   1. **「账本表过态」有定义，不是「算出来非空」**（PR #1260 第 8 条）：看
- *      `derived.evidence`——`tools`（见过 `tool_use` / `tool_result`）、`compaction`（至少一条轮
+ *      `derived.evidence`——`tools`（见过 `tool_use` / `tool_result`，**且没有未结清的调用**——未结清 = 有 `tool_use`却没有结果行、恢复通道也没说它执行过，此时算出来的 0 只是下界不是事实，PR #1260 第二轮第 4 条）、`compaction`（至少一条轮
  *      记录带 `compactionStats` 键）、`toolSurface`（至少一条带 `toolSurface` 键）。表过态 ⇒
  *      那一格**包括算出来的 0 / 空**都是事实，必须覆盖快照里陈旧的非零值；没表过态 ⇒ 保留快照。
  *   2. **账本有证据 ⇒ 以账本为准**：快照里那份被**替换**（不是 max）。典型现场：同一逻辑调用
@@ -568,8 +667,11 @@ export function applyDerivedRunStateToResumeContext(ctx, derived) {
   // 「从账本算不出」不等于「事实上是 0」。另：写侧没有 `calls += 1` 就不建条目 ⇒ 被拒 / 被拦 /
   // 只有引擎桩的调用在两侧都不该有条目（同形，不是遗漏）。
   if (ctx.toolStats instanceof Map) {
-    for (const [name, stat] of derived.toolStats) ctx.toolStats.set(name, { ...stat });
+    // 账本**表过态**（见过工具行且没有未结清的调用）才把逐工具的值并进去；没表态时**整体保留
+    // 快照**：那条未结清的调用算不算一次、算在哪个工具头上，账本还没说 ⇒ 派生值是下界不是事实
+    // （PR #1260 第二轮第 4 条，与下面 `toolErrorCount` 同一把门）。
     if (toolsHaveLedgerEvidence) {
+      for (const [name, stat] of derived.toolStats) ctx.toolStats.set(name, { ...stat });
       applied.push("toolStats");
     } else if (ctx.toolStats.size > 0) {
       keptFromSnapshot.push("toolStats");

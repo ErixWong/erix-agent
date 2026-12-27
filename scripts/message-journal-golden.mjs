@@ -468,7 +468,11 @@ export const resumeNoticeCensus = [];
  * 再用下面的 census 把**豁免面**钉住（哪几条轮记录带了它们、各剥了几个键）。
  * 注意只剥轮记录**顶层**这两个键：`record.response.usage` 是历史形状，一个字都不许动。
  */
-const ADDITIVE_USAGE_KEYS = ["usage", "engineUsage"];
+const ADDITIVE_USAGE_KEYS = ["usage", "engineUsage", "usageReported"];
+// issue #1259（PR #1260 第二轮第 3 条）加进第三个键 `usageReported`：写侧把内存态 `roundSawUsage`
+// （任一响应回报过 usage 就置真）落进轮记录，让「较早响应回报 0 输出、末次响应没回报」那一形
+// 在账本里可与「从没回报 usage」区分（续跑重算逐轮输出账的唯一真相来源，2-d 删快照后只剩它）。
+// 基线 `2ca60bc` 同样产不出这个键 ⇒ 走 #438 那条既有的豁免通道（只剥引擎轮记录顶层，census 钉住）。
 
 /**
  * issue #742 切片 A：轮记录上又一个**新增**键——`runStateMeta`（那份 run-state 副本的体积账

@@ -635,7 +635,7 @@ const finalStep = { content: [{ type: "text", text: "续跑完成" }], stopReaso
  * 只铺账本（**不写快照**）然后续跑一轮，读回续跑后第一次保存的快照。
  * 三个 resume 级判据都走这里：它们要钉的是「续跑后引擎自己写下的那份快照」，不是内存态。
  */
-async function resumeFromHandmadeArchive({ runId, records, providerSteps, tools = [] }) {
+async function resumeFromHandmadeArchive({ runId, records, providerSteps, tools = [], runConfig = {} }) {
   const dir = await makeTmp("erix-1260-handmade-");
   try {
     const store = createFileTranscriptStore({ dir });
@@ -643,7 +643,7 @@ async function resumeFromHandmadeArchive({ runId, records, providerSteps, tools 
     const resumed = await runDirect({
       provider: createFakeProvider(providerSteps),
       initialUserMessage: "must be ignored",
-      config: { input: {}, run: { completion: false, reflection: false } },
+      config: { input: {}, run: { completion: false, reflection: false, ...runConfig } },
       executeTool: async () => "1: done",
       maxRounds: 5,
       tools,
@@ -652,7 +652,8 @@ async function resumeFromHandmadeArchive({ runId, records, providerSteps, tools 
       resume: true,
     });
     const stored = await store.loadRunState(runId);
-    return { deterministic: (stored?.runState ?? stored).deterministic, resumed };
+    const rows = await store.load(runId);
+    return { deterministic: (stored?.runState ?? stored).deterministic, resumed, rows };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -721,4 +722,197 @@ test("D7·装载集接进续跑：崩溃前装载的工具不得从快照里消�
   });
   assert.ok((deterministic.loadedTools?.names ?? []).includes("scene-tool"),
     `崩溃前装载的工具必须从账本接回来；实测 ${JSON.stringify(deterministic.loadedTools)}`);
+});
+
+// ── E 组：PR #1260 第二轮的三条 REJECT 修正（配对、恢复通道证据、`usageReported`）──────────────
+// 每条都写成「旧实现必红」的形状：E1/E2 的旧实现是「任一键对上就算同一次调用」+「失败名取
+// id 的后来登记者」，E3/E4/E5 的旧实现不看恢复通道，E6 的旧实现只有「累计输出>0 || 末次响应带 usage」。
+
+test("E1 组·无 key 的同轮同 id 同名两条调用各自计数（第二轮第 2 条）", () => {
+  // provider 不保证 `tool_use_id` run 内唯一（issue #284）：旧实现第二条被并进第一条 ⇒ 少计一次。
+  const records = [
+    ledgerRound(1,
+      [use("dup", "scan", { q: 1 }), use("dup", "scan", { q: 2 })],
+      [result("dup", { success: true }), result("dup", { success: true })]),
+  ];
+  const derived = deriveRunStateFromLedger({ records });
+  assert.deepEqual(derived.toolStats.get("scan"), { calls: 2, failures: 0 },
+    "同轮同 id 同名的两条 `tool_use` 是两次调用（结果按 FIFO 一条配一条）");
+  assert.equal(derived.diagnostics.unsettledToolUses, 0, "两条都已结清");
+  // **反向证**：同一条调用被复放 ⇒ 两行沿用**同一个** `erix.toolCallKey` ⇒ 仍只计一次（第一轮第 2 条
+  // 的修法不得被这次重写弄丢）。
+  const replay = [ledgerRound(2,
+    [use("r1", "scan", { q: 1 }, { toolCallKey: "k1" }), use("r1", "scan", { q: 1 }, { toolCallKey: "k1" })],
+    [result("r1", { toolCallKey: "k1", success: true })])];
+  assert.deepEqual(deriveRunStateFromLedger({ records: replay }).toolStats.get("scan"),
+    { calls: 1, failures: 0 }, "同一个 `toolCallKey` 的两行是同一次调用");
+});
+
+test("E2 组·同轮复用同一个 id 时，失败记在配到的那条调用上（第二轮第 2 条）", () => {
+  // 结果块只带 `tool_use_id`：旧实现拿 `nameByToolUseId` 的**最后登记者**当失败名 ⇒ 会记给 `exec`；
+  // 现在按 FIFO 配到第一条，失败归 `readFile`。
+  const records = [ledgerRound(3,
+    [use("shared", "readFile", { path: "a" }), use("shared", "exec", { command: "ls" })],
+    [result("shared", { success: false }, true), result("shared", { success: true })])];
+  const derived = deriveRunStateFromLedger({ records });
+  assert.deepEqual(derived.toolStats.get("readFile"), { calls: 1, failures: 1 },
+    "第一个结果（失败）属于第一条调用 ⇒ 失败记 readFile");
+  assert.deepEqual(derived.toolStats.get("exec"), { calls: 1, failures: 0 },
+    "第二个结果（成功）属于第二条调用 ⇒ exec 不带失败");
+  assert.equal(derived.toolErrorCount, 1);
+});
+
+test("E3 组·失败结果只落在恢复行时仍计一次失败，不把快照清成 0（第二轮第 4 条）", () => {
+  // 账本形状 = 「一条没结清的调用」；真结果（失败）只在恢复通道里。旧实现看不到它 ⇒
+  // `toolErrorCount` 算成 0，而 `evidence.tools` 又说「表过态」⇒ 把快照里真实的 1 抹成 0。
+  const records = [ledgerRound(1, [use("u-x", "exec", { command: "false" })], [])];
+  const recoveredResults = [{
+    round: 1,
+    toolUseId: "u-x",
+    toolResult: result("u-x", { success: false }, true),
+  }];
+  const derived = deriveRunStateFromLedger({ records, recoveredResults });
+  assert.equal(derived.toolErrorCount, 1, "恢复行里的 `erix.success:false` 就是那次失败");
+  assert.deepEqual(derived.toolStats.get("exec"), { calls: 1, failures: 1 });
+  assert.equal(derived.diagnostics.recoveredToolResults, 1);
+  assert.equal(derived.evidence.tools, true, "结清了 ⇒ 账本对这一格表过态");
+  const ctx = { toolErrorCount: 1, board: "白板" };
+  applyDerivedRunStateToResumeContext(ctx, derived);
+  assert.equal(ctx.toolErrorCount, 1, "重算值与快照同为 1 ⇒ 不得被清成 0");
+});
+
+test("E4 组·账本里有未结清的调用 ⇒ 工具那几格不表态，保留快照（第二轮第 4 条）", () => {
+  const records = [ledgerRound(1, [use("u-open", "exec", { command: "sleep 9" })], [])];
+  const derived = deriveRunStateFromLedger({ records });
+  assert.equal(derived.diagnostics.unsettledToolUses, 1);
+  assert.equal(derived.evidence.tools, false, "有一条调用没结清 ⇒ 算出来的 0 不是事实");
+  const ctx = {
+    toolErrorCount: 3,
+    toolStats: new Map([["exec", { calls: 4, failures: 1 }]]),
+    board: "白板",
+  };
+  const { keptFromSnapshot } = applyDerivedRunStateToResumeContext(ctx, derived);
+  assert.equal(ctx.toolErrorCount, 3, "快照里那个非零值才是上一轮写下的真相");
+  assert.deepEqual(ctx.toolStats.get("exec"), { calls: 4, failures: 1 },
+    "同一格没表态 ⇒ 工具账也整体保留");
+  assert.ok(keptFromSnapshot.includes("toolErrorCount"),
+    `必须报「保留快照」；实测 ${JSON.stringify(keptFromSnapshot)}`);
+});
+
+test("E5 组·tool-executed 恢复行算派发过一次，但不算失败（第二轮第 4 条）", () => {
+  const records = [ledgerRound(1, [use("u-e", "scan", { q: 1 })], [])];
+  const derived = deriveRunStateFromLedger({ records, executedToolUseIds: new Set(["u-e"]) });
+  assert.deepEqual(derived.toolStats.get("scan"), { calls: 1, failures: 0 },
+    "执行发生在结果行落盘之前 ⇒ 「派发过」计一次调用，成败仍说不出");
+  assert.equal(derived.diagnostics.recoveredExecutions, 1);
+  assert.equal(derived.diagnostics.unsettledToolUses, 0, "恢复行说它跑过 ⇒ 不再算未结清");
+  assert.equal(derived.evidence.tools, true);
+});
+
+test("E6 组·record.usageReported 让「回报过 0 输出」那一轮说得出来（第二轮第 3 条）", () => {
+  const reported = [{
+    round: 7, kind: "message", messages: [],
+    usage: { input_tokens: 0, output_tokens: 0 }, usageReported: true,
+  }];
+  assert.deepEqual(deriveRunStateFromLedger({ records: reported }).roundOutputTokens,
+    [{ round: 7, outputTokens: 0 }],
+    "`usageReported` 是写侧落盘的内存态真值 ⇒ 这一轮必须进逐轮账");
+  // **反向证 1**：旧档没这个键、末次响应也没带 usage ⇒ 这一轮说不出（不许拿「零值恒在」硬造一轮）。
+  const legacy = [{ round: 7, kind: "message", messages: [], usage: { input_tokens: 0, output_tokens: 0 } }];
+  assert.deepEqual(deriveRunStateFromLedger({ records: legacy }).roundOutputTokens, []);
+  // **反向证 2**：旧档靠末次响应带 usage 仍能算出来 ⇒ 退化判据没被顺手删掉。
+  const legacyWithResponse = [{
+    round: 8, kind: "message", messages: [],
+    usage: { input_tokens: 0, output_tokens: 0 },
+    response: { content: [], usage: { input_tokens: 0, output_tokens: 0 } },
+  }];
+  assert.deepEqual(deriveRunStateFromLedger({ records: legacyWithResponse }).roundOutputTokens,
+    [{ round: 8, outputTokens: 0 }]);
+});
+
+// ── F 组：真实续跑链路（`restoreResume` 实参 / 写侧新键），不跑 fake provider 之外的东西 ──────────
+// 这两组是评审点名的「不能只在纯函数层证明」：配置与写侧字段都必须走一遍真实续跑。
+
+const execOf = (deterministic) => deterministic.tools.find((tool) => tool.name === "exec")
+  ?? { name: "exec", calls: 0, failures: 0 };
+
+test("F1·真实续跑：`config.run.invalidArguments` 必须跟着进重算（第二轮第 1 条）", async () => {
+  const records = [
+    userTurn(1, "跑两条命令"),
+    // **非尾部**、且没有配对结果的引数解析失败调用：默认（reject）档当场结清成错误结果、写侧从不
+    // `calls += 1`；`"execute"` 档写侧照常计一次。旧接线没把这个配置传进 `restoreResume` ⇒
+    // `"execute"` 变体会少计一次（这里会红）。
+    handmadeRound(2,
+      [use("p-x", "exec", {}, { toolCallKey: "k-p", argumentsParseError: { reason: "bad json" } })], []),
+    handmadeRound(3, [use("p-ok", "exec", { command: "ls" }, { toolCallKey: "k-ok" })],
+      [result("p-ok", { toolCallKey: "k-ok", success: true })]),
+  ];
+  const rejected = await resumeFromHandmadeArchive({ runId: "f1-reject", records, providerSteps: [finalStep] });
+  assert.deepEqual(execOf(rejected.deterministic), { name: "exec", calls: 1, failures: 0 },
+    "默认（reject）档：只计真执行那一发");
+  const executed = await resumeFromHandmadeArchive({
+    runId: "f1-execute",
+    records,
+    providerSteps: [finalStep],
+    runConfig: { invalidArguments: "execute" },
+  });
+  assert.deepEqual(execOf(executed.deterministic), { name: "exec", calls: 2, failures: 0 },
+    "`\"execute\"` 档：写侧当时计了两次 ⇒ 重算也计两次（配置必须跟着进来）");
+});
+
+test("F2·真实续跑：轮记录上的 `usageReported` 把 0 输出那一轮接回逐轮账（第二轮第 3 条）", async () => {
+  const withFact = [
+    userTurn(1, "说一句话"),
+    // provider 回报过 usage 但本轮输出 0，且末次响应没带 usage ⇒ 旧判据（累计>0 / 末次带 usage）说不出这轮。
+    handmadeRound(2, [], [], { usage: { input_tokens: 5, output_tokens: 0 }, usageReported: true }),
+  ];
+  const { deterministic } = await resumeFromHandmadeArchive({
+    runId: "f2-reported", records: withFact, providerSteps: [finalStep],
+  });
+  assert.deepEqual((deterministic.roundOutputTokens ?? []).find((entry) => entry.round === 2),
+    { round: 2, outputTokens: 0 }, "那个键在场 ⇒ 这一轮进账（0 也是事实）");
+  // **反向证**：去掉那个键（旧档形状）⇒ 这一轮说不出，不得凭「零值恒在」硬造一轮。
+  const legacy = [
+    userTurn(1, "说一句话"),
+    handmadeRound(2, [], [], { usage: { input_tokens: 5, output_tokens: 0 } }),
+  ];
+  const old = await resumeFromHandmadeArchive({ runId: "f2-legacy", records: legacy, providerSteps: [finalStep] });
+  assert.equal((old.deterministic.roundOutputTokens ?? []).find((entry) => entry.round === 2), undefined,
+    "旧档没这个键 ⇒ 宁缺毋造（接线处按轮合并保留快照）");
+});
+
+test("F3·写侧真的落 `usageReported`：回报过 usage（哪怕输出 0）就要有键（第二轮第 3 条）", async () => {
+  const reported = createMemoryTranscriptStore();
+  await runDirect({
+    provider: createFakeProvider([
+      { content: [{ type: "text", text: "第一段" }], usage: { input_tokens: 3, output_tokens: 0 }, stopReason: "end_turn" },
+    ]),
+    initialUserMessage: "说一次",
+    config: { input: {}, run: { completion: false, reflection: false } },
+    executeTool: async () => "第一段完成",
+    maxRounds: 3,
+    store: reported,
+    runId: "f3-reported",
+  });
+  const rows = (await reported.load("f3-reported")).filter((row) => row?.response !== undefined);
+  assert.ok(rows.length >= 1, "前置：账本里有引擎轮记录");
+  assert.ok(rows.every((row) => row.usageReported === true),
+    `provider 回报过 usage ⇒ 每条轮记录都要带 \`usageReported: true\`；实测 ${JSON.stringify(rows.map((row) => row.usageReported))}`);
+
+  const silent = createMemoryTranscriptStore();
+  await runDirect({
+    provider: createFakeProvider([
+      { content: [{ type: "text", text: "第二段" }], stopReason: "end_turn" },
+    ]),
+    initialUserMessage: "再说一次",
+    config: { input: {}, run: { completion: false, reflection: false } },
+    executeTool: async () => "第二段完成",
+    maxRounds: 3,
+    store: silent,
+    runId: "f3-silent",
+  });
+  const silentRows = (await silent.load("f3-silent")).filter((row) => row?.response !== undefined);
+  assert.ok(silentRows.length >= 1, "前置：账本里有引擎轮记录");
+  assert.ok(silentRows.every((row) => row.usageReported === undefined),
+    "provider 从没回报 usage ⇒ 不写这个键（也不写 false 冒充表态）");
 });

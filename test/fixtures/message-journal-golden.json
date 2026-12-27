@@ -4382,7 +4382,7 @@
               "tools": [
                 {
                   "name": "work",
-                  "calls": 2,
+                  "calls": 3,
                   "failures": 0
                 }
               ],
@@ -4419,7 +4419,7 @@
               "text": "",
               "semanticStateVersion": null
             },
-            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0 session=3\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0 session=3\ntools=work=3/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
           },
           "runStateMeta": {
             "bytes": 1024,
@@ -4485,7 +4485,7 @@
               "tools": [
                 {
                   "name": "work",
-                  "calls": 2,
+                  "calls": 3,
                   "failures": 0
                 }
               ],
@@ -4522,7 +4522,7 @@
               "text": "",
               "semanticStateVersion": null
             },
-            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=2/8 left=6 low=0 session=4\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=2/8 left=6 low=0 session=4\ntools=work=3/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
           },
           "runStateMeta": {
             "bytes": 1024,
@@ -4842,7 +4842,7 @@
               "tools": [
                 {
                   "name": "work",
-                  "calls": 2,
+                  "calls": 3,
                   "failures": 0
                 }
               ],
@@ -4879,7 +4879,7 @@
               "text": "",
               "semanticStateVersion": null
             },
-            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0 session=3\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0 session=3\ntools=work=3/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
           },
           "messages": [
             {
@@ -4954,7 +4954,7 @@
               "tools": [
                 {
                   "name": "work",
-                  "calls": 2,
+                  "calls": 3,
                   "failures": 0
                 }
               ],
@@ -4991,7 +4991,7 @@
               "text": "",
               "semanticStateVersion": null
             },
-            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=2/8 left=6 low=0 session=4\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=2/8 left=6 low=0 session=4\ntools=work=3/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
           },
           "messages": [
             {

@@ -41,6 +41,17 @@
 //     `sha256:<volatile-hash>`——归一化只作用于哈希值本身，形状与归属照钉。
 //     新场景条目**必须**含 `kind:"message"` 行（message 通道的存在性断言）——方向与基线守卫相反，
 //     这正是守卫必须按场景圈界的原因，两边各有一条断言看着。
+// ⚠ **第四次机械重放（issue #1259，PR #1260 第二轮第 4 条）**：`settle-cancel-resume` 场景里 `work`
+//   的 `calls` 从 2 变 3 —— 落在 4 条 run-state 行上，每条只动 `runState.deterministic.tools[0].calls`
+//   与 `runState.rendered` 两条路径，共 8 个叶子，零其它差异（`git diff` 可直接核对）。这是**有意的
+//   行为变更**：重算腿现在吃恢复通道那两条正向证据（`tool-executed` 说「派发过」、
+//   `tool-result-unledgered` 带着没落账的结果行本体），并且 `evidence.tools` 收紧成「没有未结清的
+//   调用才算表过态」。该场景账本形状是 a1 成功 / t1 账本上只有引擎补桩（真结果只落在恢复行，
+//   `erix.success:true`）/ t2 从未执行 / r1 成功 ⇒ 真值 3 次；夹具里旧的 2 来自崩溃前那份快照
+//   （r1 的结果已落账、快照还没写）⇒ 正是「账本为准」要覆盖的那一形。取值来源照旧是引擎自己
+//   （`capture()` 逐键拷贝，不手写 JSON、不猜值）；**基线两场景一字未动**（`BASELINE_FIXTURE_SHA256`
+//   不变，`fixtureHasMessageRows` 与字节指纹守卫照绿）。
+
 import test from "node:test";
 import assert from "node:assert/strict";
 
