@@ -23,7 +23,7 @@
 //      #520 retired the seventh field, `retry.sleepImpl`: its shape rule is gone (nothing reads the
 //      key any more), so the cells that used to pin it now pin the **config-plane** refusal of a
 //      function there instead — see D②/D③.
-//   E. 可达性：`maxRounds` / `deliverables` / `partialPersistence` / `persistence` 这类取值校验
+//   E. 可达性：`maxRounds` / `deliverables` / `persistence` 这类取值校验
 //      **仍由 orchestrator 承担**，两条路线都汇到那里（`error.via === undefined` 就是机器判据：
 //      闸口抛的错一定带 via 标签，不带标签 ⇒ 不是闸口抛的）。这条用例防的是「以为语义相全权负责，
 //      于是把 orchestrator 里的校验删掉，两边都不管」。
@@ -698,7 +698,6 @@ test("E 取值校验仍由 orchestrator 承担，两条路线都汇到那里（�
   const cases = [
     ["maxRounds", { maxRounds: 0 }, "maxRounds must be a finite positive integer"],
     ["deliverables", { deliverables: [{ name: "x" }] }, "deliverables[0].check must be a function"],
-    ["partialPersistence", { partialPersistence: true }, "partialPersistence requires stream: true"],
     ["persistence", { persistence: "maybe" }, 'persistence must be "none" or "required"'],
   ];
   for (const [label, bad, message] of cases) {

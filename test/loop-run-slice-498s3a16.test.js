@@ -18,7 +18,8 @@
 //   F. 函数值：**两个拼写都被拒**（扁平侧名称闸口、规位侧 `config` 的 intake）。这条就是裁决
 //      接受的那条收窄，逐字钉住，不许因为「退役了」就把它抹掉。
 //   R. 读侧不动：展开相逐字写回 `effectiveOptions.stream`；真 run 里 `config.run.stream: true`
-//      仍走 `chatStream`、`false` 仍走 `chat`；`partialPersistence` 依赖它的那条真值判断照旧咬人。
+//      仍走 `chatStream`、`false` 仍走 `chat`；当年依赖它的那件事（半截正文的间隔落盘，要求
+//      `stream: true`）已由 issue #1250 整条删除 ⇒ R2 钉的是「那条判词不再存在」。
 //   N. 邻接与账目：白名单被四个面恰好切一遍（派生），`stream` 是「失去顶层键的叶子」，
 //      叶子仍在 schema 里，撞名面（provider 请求字段 / `chatStream` / `--stream` 旗标）一个没动。
 //   S. 夹具是翻译点：`withSeed` 产物里没有扁平 `stream`，值落在 `config.run.stream`。
@@ -236,25 +237,28 @@ test(`R1 真 run：规位 ${KEY}: true 仍走 chatStream，false 仍走 chat（�
   assert.equal(off.seen.batch, 1);
 });
 
-test(`R2 ${KEY} 的真值判断仍咬人：partialPersistence 依赖它（唯一那处读法）`, async () => {
-  // `src/loop/orchestrator.js`: `if (partialPersistence !== false && !stream) throw ...`——
-  // 这就是「引擎只做真值判断、从不调用」那句话的出处，本片一个字没动。
-  await assert.rejects(
-    runToolLoop(base({
-      config: {
-        input: { initialUserMessage: "go" },
-        run: { partialPersistence: { intervalMs: 10 }, [KEY]: false },
-      },
-    })),
-    { name: "TypeError", message: "partialPersistence requires stream: true" },
-  );
-  const ok = await runToolLoop(base({
-    config: {
-      input: { initialUserMessage: "go" },
-      run: { partialPersistence: { intervalMs: 10 }, [KEY]: true },
-    },
+test(`R2 当年依赖 ${KEY} 的那件事已退役：不再有 "requires stream: true" 这条判词（issue #1250）`, async () => {
+  // A16 当年这格靠的是 `src/loop/orchestrator.js` 的
+  // `if (<间隔落盘开关> !== false && !stream) throw ...`——「引擎只测不叫」那句话的出处之一。
+  // issue #1250 把那条通道连开关一起删了 ⇒ 现在的判据是**反向**的：`stream: false` 也必须能
+  // 正常跑完（不许有哪个开关再要求它），而那个旧开关两种拼写都被闸口拒。
+  const batch = await runToolLoop(base({
+    config: { input: { initialUserMessage: "go" }, run: { [KEY]: false } },
   }));
-  assert.equal(ok.termination.reason, "end_turn", "`stream: true` + partialPersistence 照旧跑通");
+  assert.equal(batch.termination.reason, "end_turn", "`stream: false` 照旧跑通（没有开关再要求它）");
+
+  for (const extra of [
+    { partialPersistence: { intervalMs: 10 } },
+    { config: { run: { partialPersistence: { intervalMs: 10 } } } },
+  ]) {
+    const error = await rawError(base({
+      ...extra,
+      config: { input: { initialUserMessage: "go" }, run: { [KEY]: false, ...extra.config?.run } },
+    }));
+    assert.equal(error instanceof TypeError, true, "旧开关必须当场拒");
+    assert.equal(error.message.includes("requires stream"), false,
+      `判词必须是闸口的那两条之一，不许是旧的组合判词：${error.message}`);
+  }
 });
 
 // ================================================================ S. 夹具是翻译点

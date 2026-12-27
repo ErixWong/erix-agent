@@ -209,10 +209,10 @@ const OPTION_WHITELIST = [
   // the source list verbatim (that is exactly what A0 checks), so they are gone here too; the flat
   // spellings are now **rejection** cells, see `test/loop-run-slice-498s3a11.test.js`.
   "executeTool",
-  // #498 S3 (`run` slice A12): `partialPersistence` left the allowlist — its canonical home is
-  // `config.run.partialPersistence`. The copy tracks the source list verbatim (that is what A0
-  // checks), so it is gone here too; the flat spelling is now a **rejection** cell, see
-  // `test/loop-run-slice-498s3a12.test.js`.
+  // #498 S3 (`run` slice A12) took `partialPersistence` out of the allowlist (its home then was
+  // `config.run.partialPersistence`); issue #1250 deleted that leaf as well, so the name now has
+  // **no home at all** — both spellings are rejection cells, see `test/loop-run-slice-498s3a12.test.js`.
+  // The copy tracks the source list verbatim (that is what A0 checks), so it is gone here too.
   // #498 S3 (`run` slice A21): `maxRounds` left the allowlist — its canonical home is
   // `config.run.maxRounds`. The copy tracks the source list verbatim (that is what A0 checks), so it
   // is gone here too; the flat spelling is now a **rejection** cell, see

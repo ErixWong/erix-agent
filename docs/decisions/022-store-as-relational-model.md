@@ -194,6 +194,11 @@ DO NOTHING` 后再 `SELECT seq WHERE fold_id` ⇒ 同 `fold_id` 重投拿回**�
 文件侧今天已经是两个文件分流（`.partial.jsonl` 整文件重写 / `.recovery.jsonl` 只追加，`file.js:687-688`），
 DB 侧用上表的条件唯一约束表达同一件事。
 
+> **issue #1250 的修订（store v2 阶段 1-b）**：上面「槽」那一族已经**不存在**了。半截正文那条通道
+> （选项、恢复事件、`.partial.jsonl` 侧车）被整条删除 ⇒ 恢复行只剩**只追加**这一族，
+> `event='partial-text'` 那一行与它的条件唯一约束**不必再建**，迁移时也不需要「按 `(run_id)` 去重」这一步
+> （旧账本里残存的那类行由读侧「不认识就忽略」处理，不进新表）。
+
 ### 1.6 `notes` / `note_history`（ADR-018，不变）
 
 `notes(run_id, key, current jsonb, state, pinned, provenance jsonb, created_at, updated_at, revoked_at)`，

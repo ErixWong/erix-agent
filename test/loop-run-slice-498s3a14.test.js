@@ -276,8 +276,10 @@ test("N4 #229 删扁平键**也**删了叶子：`maxTokenContinuations` 已不�
   assert.equal(CONFIG_NAMESPACE_SCHEMA.run.includes(KEY), false,
     `${KEY} 必须已离开 schema.run（叶子还在 = 旋钮还在 = #229 被回滚）`);
   assert.equal(configPathForOption(KEY), undefined, `${KEY} 不许还有嵌套家`);
+  // issue #1250 又摘掉了一件（半截正文的间隔落盘旋钮）⇒ 它从「邻居叶子」名单里移出，
+  // 与 `maxTokenContinuations` 同形（叶子没了 = 反向钉，不是邻居）。
   for (const kept of ["maxRounds", "stallDetection", "completion", "replayPolicy", "invalidArguments",
-    "partialPersistence", "persistence", "outputHygiene", "resume", "stream", "reflection", "recall",
+    "persistence", "outputHygiene", "resume", "stream", "reflection", "recall",
     "runId", "cwd", "parentRunId"]) {
     assert.equal(CONFIG_NAMESPACE_SCHEMA.run.includes(kept), true, `${kept} 必须仍是 config.run 的叶子`);
   }

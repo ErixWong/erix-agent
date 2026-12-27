@@ -641,7 +641,7 @@ const REPRESENTATIVE_CONFIG_VALUES = {
   completion: false,
   replayPolicy: "per-tool-declaration",
   invalidArguments: "execute",
-  partialPersistence: false,
+  // issue #1250：半截正文的间隔落盘旋钮不再是配置叶子（整条通道退役），不在本表里。
   persistence: "none",
   outputHygiene: false,
   // #229：`writeToolNames` / `writeToolPathKeys` 同样不再是配置叶子（引擎内部默认值），不在本表里。

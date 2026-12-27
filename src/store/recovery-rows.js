@@ -20,10 +20,9 @@
 // 写入时机，以及**宿主遇到不认识的 `kind` 该怎么办**——在此之前契约里**没有**「未知 kind 忽略」
 // 这句承诺（现查：两份契约里 `unrecognized/未知 kind` 只出现在 provider 槽位 / notes 计数 / JSON 字段三处）。
 
-// run snapshot 退役后，这三类恢复事实只通过本模块的恢复行读写
+// run snapshot 退役后，这两类恢复事实只通过本模块的恢复行读写
 // （`src/loop/resume-manager.js#restoreResume`）；没有快照兜底。载荷表将其账本来源钉在上面那一行，
 // 改本模块的形状记得同步改 `scripts/cell-axes-anchors.mjs` 的登记。
-import { createHash } from "node:crypto";
 
 /** 行类型判别键（宿主过滤账本行时看的就是它）。与 `kind: "message"`（`src/store/message-rows.js`）并列。 */
 export const RECOVERY_ROW_KIND = "recovery";
@@ -34,14 +33,10 @@ export const RECOVERY_EVENT_TOOL_EXECUTED = "tool-executed";
 /** 事件：结果正文尚未写入消息账本，事件键 = `toolUseId`。 */
 export const RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED = "tool-result-unledgered";
 
-/** 事件：一段**半截 assistant 正文**（`stream: true` + `partialPersistence` 才存在）。事件键 = 正文指纹。 */
-export const RECOVERY_EVENT_PARTIAL_TEXT = "partial-text";
-
 /** 本模块认识的恢复事件（**不认识的 `recoveryEvent` 一律忽略**：行类型内部的扩展与行类型本身一样是 add-on）。 */
 export const RECOVERY_EVENTS = Object.freeze([
   RECOVERY_EVENT_TOOL_EXECUTED,
   RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED,
-  RECOVERY_EVENT_PARTIAL_TEXT,
 ]);
 
 /** 引擎命名空间前缀：与 `:control:` / `:fold:` / `:ttl:` 同一命名空间风格（issue #326 先例）。 */
@@ -56,19 +51,11 @@ const RECOVERY_KEY_SEGMENT = "recovery";
  * @param {string} runId
  * @param {number} round
  * @param {string} event
- * @param {string} discriminator `toolUseId`，或半截正文的指纹
+ * @param {string} discriminator `toolUseId`
  * @returns {string}
  */
 export function recoveryEventKey(runId, round, event, discriminator) {
   return `${String(runId)}:engine:round:${String(round)}:${RECOVERY_KEY_SEGMENT}:${String(event)}:${String(discriminator)}`;
-}
-
-/** 半截正文的事件键后缀：对**正文**取指纹（`sha256:<24 hex>`，与 `src/store/transcript-dedup.js#digest` 同口径）。
- *  同一段正文重放 = 同键 = 幂等；正文变长 = 换键 = 新事件（append-only 只追加，绝不改写既有行）。
- * @param {string} text
- * @returns {string} */
-export function partialTextEventDiscriminator(text) {
-  return `sha256:${createHash("sha256").update(String(text), "utf8").digest("hex").slice(0, 24)}`;
 }
 
 /**
@@ -106,27 +93,6 @@ export function buildUnledgeredToolResultRecoveryRow({ runId, round, toolUseId, 
     notYetLedgered: true,
     toolUseId,
     toolResult,
-    messages: [],
-    ts: ts ?? new Date().toISOString(),
-  };
-}
-
-/**
- * `partial-text` 恢复行：一条一个事件，**事件键由正文指纹算出**（见 `partialTextEventDiscriminator`）。
- * @param {{ runId: string, round: number, text: string, ts?: string }} input
- * @returns {{round:number, roundKey:string, dedupKey:string, kind:string, recoveryEvent:string,
- *   text:string, messages: object[], ts:string}}
- */
-export function buildPartialTextRecoveryRow({ runId, round, text, ts }) {
-  return {
-    round: Number(round),
-    roundKey: `${String(runId)}:round:${String(round)}`,
-    dedupKey: recoveryEventKey(
-      runId, round, RECOVERY_EVENT_PARTIAL_TEXT, partialTextEventDiscriminator(text),
-    ),
-    kind: RECOVERY_ROW_KIND,
-    recoveryEvent: RECOVERY_EVENT_PARTIAL_TEXT,
-    text,
     messages: [],
     ts: ts ?? new Date().toISOString(),
   };
@@ -223,43 +189,3 @@ export function readUnledgeredToolResultRecoveryRows(records) {
   return results;
 }
 
-/**
- * 账本里**有** `partial-text` 恢复行的轮号（落盘顺序去重）：读侧用它判断「账本知不知道某一轮跑到一半」，
- * 而不必先把正文全文抓出来。轮号不合法（非安全整数）的行跳过。
- *
- * @param {any[]} records
- * @returns {number[]}
- */
-export function readPartialTextRecoveryRounds(records) {
-  /** @type {number[]} */
-  const rounds = [];
-  for (const row of Array.isArray(records) ? records : []) {
-    if (!isRecoveryRow(row)) continue;
-    if (row.recoveryEvent !== RECOVERY_EVENT_PARTIAL_TEXT) continue;
-    if (!Number.isSafeInteger(row.round)) continue;
-    if (typeof row.text !== "string" || row.text.length === 0) continue;
-    if (!rounds.includes(row.round)) rounds.push(row.round);
-  }
-  return rounds;
-}
-
-/**
- * 账本侧的半截正文：`round` 那一轮**最后**落盘的那条 `partial-text` 行的正文。
- * 每轮当前只保留一个槽；遇到旧格式的多条数据时按落盘顺序取最后一条。
- *
- * @param {any[]} records
- * @param {number} round 崩溃轮（与 `restoreResume` 的 `crashRound` 同值）
- * @returns {{ text: string, round: number } | undefined} 该轮没有任何可用恢复行 ⇒ `undefined`（无快照兜底）
- */
-export function readPartialTextRecoveryRow(records, round) {
-  /** @type {{ text: string, round: number } | undefined} */
-  let latest;
-  for (const row of Array.isArray(records) ? records : []) {
-    if (!isRecoveryRow(row)) continue;
-    if (row.recoveryEvent !== RECOVERY_EVENT_PARTIAL_TEXT) continue;
-    if (!Number.isSafeInteger(row.round) || row.round !== round) continue;
-    if (typeof row.text !== "string" || row.text.length === 0) continue;
-    latest = { text: row.text, round: row.round };
-  }
-  return latest;
-}

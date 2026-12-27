@@ -53,50 +53,17 @@ test("replay policy and tool declarations reject unsupported values", async () =
     runToolLoop({ ...options, config: { run: { replayPolicy: "sometimes" } } }),
     /replayPolicy must be "always-replay" or "per-tool-declaration"/u,
   );
-  for (const partialPersistence of [
-    null,
-    true,
-    [],
-    {},
-    { intervalMs: 0 },
-    { intervalMs: -1 },
-    { intervalMs: 1.5 },
-    { intervalMs: Number.POSITIVE_INFINITY },
-    { intervalMs: 10, minBytes: -1 },
-    { intervalMs: 10, minBytes: 1.5 },
+  // 半截正文那把间隔落盘旋钮（issue #827）连同它的取值校验一起由 issue #1250 删了 ⇒ 这一格里
+  // 只剩下仍活着的两件；旧钮本身翻成反向钉：两种拼写都被闸口拒（不是「取值校验拒」）。
+  for (const spelling of [
+    { partialPersistence: { intervalMs: 10 } },
+    { config: { run: { partialPersistence: { intervalMs: 10 } } } },
   ]) {
     await assert.rejects(
-      runToolLoop({ ...options, config: { run: { partialPersistence } } }),
-      TypeError,
+      runToolLoop({ ...options, ...spelling }),
+      /unknown (runToolLoop option|config\.run option)/u,
     );
   }
-});
-
-test("partial persistence requires streaming mode", async () => {
-  const options = {
-    provider: createFakeProvider([
-      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-    ]),
-    executeTool: async () => "unused",
-    config: { run: { partialPersistence: { intervalMs: 10 }, completion: false } },
-  };
-
-  // #498 S3 A16：`stream` 的扁平拼写退役（家 = `config.run.stream`），所以两格改成规位拼写。
-  for (const streamOption of [{}, { config: { ...options.config, run: { ...options.config.run, stream: false } } }]) {
-    await assert.rejects(
-      runToolLoop({ ...options, ...streamOption }),
-      {
-        name: "TypeError",
-        message: "partialPersistence requires stream: true",
-      },
-    );
-  }
-
-  const result = await runToolLoop({
-    ...options,
-    config: { ...options.config, run: { ...options.config.run, stream: true } },
-  });
-  assert.equal(result.finalText, "done");
 });
 
 test("resume prefers a valid independent run-state over the latest record state", async () => {

@@ -13,7 +13,8 @@
 // 同一个东西。本片退役的只有那一个入口；其余面一个字节都没动（N1 逐类钉住）。
 //
 // ⚠ `stream` 为什么退回（交裁决的候选，不是「懒得做」）：它今天**没有值校验器**——引擎只做
-// `if (partialPersistence !== false && !stream)` 这一处真值判断，任何 truthy 值都会打开流式路径。
+// 当年唯一那处真值判断（orchestrator 里「间隔落盘开关要求 `stream`」那条校验，issue #1250
+// 已随通道删除），任何 truthy 值都会打开流式路径。
 // 于是函数取值**扁平可达**（exit 0），而 `config` 只装数据 ⇒ **规位被拒**。按本仓对
 // 「扁平可达」的操作性口径（A6 G4：今天不报错地接受），这是一只混装壳，所以按闸口二的规矩
 // 退回、钉成 as-is，候选（退役 / 先给 `stream` 加布尔校验器再退役 / 立第三站）留给主 agent 裁。
@@ -204,7 +205,7 @@ test(`F1 规位里给函数值（${KEY}）：逐字两句话（只装数据 + �
 //       在规位侧拒、扁平侧一律名称闸口拒；
 //   S3  函数取值**两侧都拒**（这正是裁决接受的收窄：函数在这个位置从来不是行为）。
 // 裁决原文的依据：引擎对 `stream` 只做真值判断、从不调用（`src/loop/orchestrator.js` 的
-// `partialPersistence !== false && !stream`），所以函数值在配置面被拒不会删掉任何行为。
+// 只剩 `provider-runner.js#streamsThisRun` 的 `ctx.stream === true`），所以函数值在配置面被拒不会删掉任何行为。
 
 test(`S1 ${RETURNED} 已退役：顶层键不在白名单，但它的 config 叶子仍在 schema 里（两向钉）`, () => {
   assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes(RETURNED), false,

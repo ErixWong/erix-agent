@@ -250,8 +250,9 @@ const HASHED_RUN_ID_PREFIX = "run-h-";
  * `test/examples/erix-run-core.test.js` 拿**真引擎函数**逐字符对账钉住。
  */
 // issue #1232：与引擎 `src/store/file.js#safeRunId` 逐字同式 —— 以 `.recovery` / `.partial` /
-// `.folds` 结尾的 runId 会让自己的主账本撞成 base 的侧车（`job.partial.jsonl` 既是
-// `partialSlotPath("job")` 也是 runId `job.partial` 的主账本），一并走哈希名；后缀比对大小写不敏感。
+// `.folds` 结尾的 runId 会让自己的主账本撞成 base 的侧车（`job.partial.jsonl` 既可能是 `job` 的
+// 侧车——issue #1250 之前引擎真写它，存量文件还在——也可能是 runId `job.partial` 的主账本），
+// 一并走哈希名；后缀比对大小写不敏感。
 const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds"];
 
 export function safeRunIdForFile(runId) {

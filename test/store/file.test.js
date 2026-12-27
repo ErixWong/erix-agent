@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  createFileTranscriptStore, foldsPath, partialSlotPath, recoveryRowsPath, safeRunId, transcriptPath,
+  createFileTranscriptStore, foldsPath, recoveryRowsPath, safeRunId, transcriptPath,
 } from "../../src/store/file.js";
 import { transcriptStoreContract } from "../contract/transcript-store.js";
 import { makeTmp } from "../helpers/tmp.js";
@@ -105,10 +105,14 @@ test("file#1232: 三个侧车后缀都与 base 走不同路径；普通含点 id
   const root = await makeTempDir();
   try {
     // ① 三个后缀：safeRunId 不再原样，且主账本路径与「base 侧车」分开。
-    //    （评审修正：侧车路径要拿真正的 `recoveryRowsPath` / `partialSlotPath` / `foldsPath` 来比 ——
-    //    以前写成 `transcriptPath(root, "job") + suffix + ".jsonl"` 得到的是 `job.jsonl.partial.jsonl`，
+    //    （评审修正：侧车路径要拿真正的路径算子来比 —— 以前写成
+    //    `transcriptPath(root, "job") + suffix + ".jsonl"` 得到的是 `job.jsonl.partial.jsonl`，
     //    那个式子修前修后都不相等，是恒绿的假断言。）
-    const sidecarPathOf = { ".recovery": recoveryRowsPath, ".partial": partialSlotPath, ".folds": foldsPath };
+    //    `.partial` 那一格仍要验：issue #1250 删掉了半截正文那条通道（helper 与文件都不再存在），
+    //    但哈希规则**留着** —— 存量 `<base>.partial.jsonl` 还在盘上，且摘掉后缀会让这类 id 的账本名
+    //    从哈希名改回可读名（第二次路径迁移）。路径在此现拼，不再从引擎 helper 推。
+    const legacyPartialSidecar = (dir, runId) => join(dir, `${safeRunId(runId)}.partial.jsonl`);
+    const sidecarPathOf = { ".recovery": recoveryRowsPath, ".partial": legacyPartialSidecar, ".folds": foldsPath };
     for (const suffix of [".recovery", ".partial", ".folds"]) {
       const suffixed = `job${suffix}`;
       assert.notEqual(safeRunId(suffixed), suffixed, `${suffix} 结尾应走哈希名`);

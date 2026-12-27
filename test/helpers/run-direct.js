@@ -30,8 +30,9 @@
 //   3. **形状拒绝格不许被夹具吃掉**：调用方把 `config` 写成非对象（`null` / `[]` / `"nested"`）时
 //      那格测的是「config 必须是对象」这条拒绝，夹具**不覆盖**它（照原样透传、不并种子），
 //      否则名称闸口会先抛、文案换成另一条，断言跟着失真。
-//   4. **`run` 组四件（#498 S3 A12）同样收在这里**（`withRunFamily`）：`stallDetection` /
-//      `outputHygiene` / `persistence` / `partialPersistence` 的顶层扁平拼写已经退役，而它们在
+//   4. **`run` 组三件（#498 S3 A12/A13）同样收在这里**（`withRunFamily`）：`stallDetection` /
+//      `outputHygiene` / `persistence` 的顶层扁平拼写已经退役（A12 那件 `partialPersistence` 连同
+//      它的叶子一起被 issue #1250 删了 ⇒ 从这张翻译表里移出：它不再是「可翻译的键」），而它们在
 //      `test/` 里有 121 处写点、摊在 41 个文件里（多数文件**已经有** `config: {`）——朴素替换会造
 //      重复键、后者静默胜，正是约束 1 那个雷区。夹具把它们并进同一个容器并摘键，与种子同一条
 //      纪律：这是**夹具入参**，不是引擎拼写。
@@ -78,7 +79,6 @@ const RUN_FAMILY_FIXTURE_KEYS = Object.freeze([
   "stallDetection",
   "outputHygiene",
   "persistence",
-  "partialPersistence",
   // #229：`maxTokenContinuations` 从这张翻译表里删掉了。它的家 `config.run.maxTokenContinuations`
   // 已随 #229 退役 ⇒ 它不再是「可翻译的键」（两种拼写都被名称闸口拒），夹具若还把它搬进
   // `config.run`，只会把「未知叶子」的拒收伪装成夹具的错。要造「续写用尽」的形状请改用默认预算

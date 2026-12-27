@@ -86,18 +86,13 @@ without keeping a flat spelling, which is why `config.run` still lists leaves su
 account is derived, not counted — ask `configPathForOption` about every name and assert that no
 answer starts with a config group (`test/loop-run-slice-498s3a22.test.js`, segment N).
 
-`config.run.partialPersistence` defaults to `false`, preserving the existing no-write
-streaming behavior. (The **flat** spelling `partialPersistence` is retired by the `run` group's A12
-slice — see "Flat-spelling version policy for the `run` group's A12 segment" below. Version policy:
-writable up to **0.26.0** — the last published release —, **0.27.0** was never published, and from
-**0.28.0** the name gate rejects it. The option's *semantics* did not move: it is still durability,
-not retry.) Set it to `{ intervalMs, minBytes? }` to opt into
-interval-throttled partial assistant-text recovery rows through the optional
-`appendRecoveryRow` method. Recovery reads `partial-text` rows; it does not
-consult run snapshots. If the store lacks `appendRecoveryRow`, partial text is
-not persisted. If `minBytes` is set, individual smaller deltas do not schedule
-a write; omit it when the interval loss bound must apply to every incoming delta.
-Prerequisite: set `stream: true`; otherwise startup throws.
+**Issue #1250 deleted one `run` leaf and one recovery event.** The interval-throttled durability knob
+that used to be spelled `config.run.partialPersistence` is **gone**: there is no `stream`-only partial
+assistant-text channel any more, no half-written-text recovery row, and no `<runId>.partial.jsonl`
+sidecar. Both spellings of the old name are now hard errors at a gate (`unknown config.run option` for
+the nested one, plain `unknown runToolLoop option` — with no canonical home to name — for the flat
+one), and an old ledger that still contains that kind of recovery row is simply **not recognized** on
+the read side (no error, no compatibility shim). `stream: true` no longer implies any extra write.
 
 The `executeTool` boundary has one call shape and no arity negotiation:
 
@@ -142,8 +137,7 @@ field that carries a host callback must be a function when provided — `finalGu
   startup error, not a shape check), `capabilities.hooks.onReflection` (#530 moved it out of `reflection`),
   `diagnostics.error`, `onFoldSummary` (top level), `capabilities.hooks.onBeforeFold` /
   `capabilities.hooks.onAfterFold`. Two families
-stay where they are on purpose: `deliverables[].check` is validated by `normalizeDeliverables` (`src/loop/deliverables.js`), and the remaining value rules (`maxRounds`, `partialPersistence`,
-`persistence`, …) are `runToolLoop`'s own startup checks — both already run for every route
+stay where they are on purpose: `deliverables[].check` is validated by `normalizeDeliverables` (`src/loop/deliverables.js`), and the remaining value rules (`maxRounds`, `persistence`, …) are `runToolLoop`'s own startup checks — both already run for every route
 because both routes converge there.
 
 One doctrine covers every callback field: **omitted means "not subscribed"**; `null` and any
@@ -314,7 +308,7 @@ total that goes stale the next time a group moves.
 | namespace | knobs |
 | --- | --- |
 | `config.input` | `system`, `cacheStablePrefix`, `initialUserMessage`, `messages` (the flat `initialMessages`), `wrapup` — **none** of them is still writable flat (the group is closed since A18); **not** `tools` (issue #527: it is a permanent top-level option, the third station) |
-| `config.run` | `maxRounds`, `stallDetection`, `completion`, `replayPolicy`, `invalidArguments`, `partialPersistence`, `persistence`, `outputHygiene`, `resume`, `stream`, `reflection`, `runId`, `cwd`, `parentRunId` (issue #617: nested-only from birth — it never had a flat twin, so the flat spelling is rejected on the spot; the engine only mirrors the value onto judge records / `run_outcome` / events that already carry `runId`, and omits the field entirely when the host does not set it), `controlTextLanguage` (issue #1127: also nested-only, default `"auto"` — it picks the language of the six kinds of engine-authored control text injected into the main model's context (forced wrap-up, low-budget hint, audit intercept, the two judge-opinion nudges, deliverable backfill, plus the done advisory and direction hint); `"auto"` decides from the task brief (strictly more Latin letters than CJK characters ⇒ `en`, else `zh`), and a value outside `auto`/`zh`/`en` throws `TypeError: controlTextLanguage must be "auto", "zh" or "en"`; with the default and a Chinese brief the injected text is byte-for-byte unchanged) |
+| `config.run` | `maxRounds`, `stallDetection`, `completion`, `replayPolicy`, `invalidArguments`, `persistence`, `outputHygiene`, `resume`, `stream`, `reflection`, `runId`, `cwd`, `parentRunId` (issue #617: nested-only from birth — it never had a flat twin, so the flat spelling is rejected on the spot; the engine only mirrors the value onto judge records / `run_outcome` / events that already carry `runId`, and omits the field entirely when the host does not set it), `controlTextLanguage` (issue #1127: also nested-only, default `"auto"` — it picks the language of the six kinds of engine-authored control text injected into the main model's context (forced wrap-up, low-budget hint, audit intercept, the two judge-opinion nudges, deliverable backfill, plus the done advisory and direction hint); `"auto"` decides from the task brief (strictly more Latin letters than CJK characters ⇒ `en`, else `zh`), and a value outside `auto`/`zh`/`en` throws `TypeError: controlTextLanguage must be "auto", "zh" or "en"`; with the default and a Chinese brief the injected text is byte-for-byte unchanged) |
 | `config.tuning` | `maxTokens`, `temperature`, `topP`, `cacheCapable` |
 | `config.timing` | `timeoutMs`, `deadlineMs`, `retry` |
 | `config.folding` | `context`, `toolResultTtl`, `toolResultFoldMinTokens` |
@@ -1197,32 +1191,30 @@ Two properties hold, both machine-checked (`test/loop-run-slice-498s3a11.test.js
 | `maxTokenContinuations` | **not** the retired `maxTokens` (a `tuning` group key, retired by A5); two different things — and since #229 `maxTokenContinuations` is an engine-internal default rather than a knob | `CONFIG_NAMESPACE_SCHEMA.run` vs `.tuning` | **no** (N4) |
 
 **Flat-spelling version policy for the `run` group's A12 segment** (issue #498 S3, the twelfth
-slice — `partialPersistence`, the first of the group's four):
+slice — the interval-throttled durability knob, the first of the group's four; **issue #1250 deleted
+that leaf outright**, so the table now describes a spelling that no longer has any home):
 
-| release | writing `partialPersistence` at the top level |
+| release | writing the A12 key at the top level |
 | --- | --- |
 | 0.26.0 and earlier (the last **published** release) | accepted at the top level — that is the only spelling those versions know |
 | 0.27.0 | **never published** (`versions` has no `0.27.0` — the published line skips it, and the gate reconciles that list live), so no host ever installed a tree in which this mattered |
-| 0.28.0 and later (issue #498 S3, twelfth slice) | **rejected on the spot** — write `config.run.partialPersistence`. The name gate throws `unknown runToolLoop option: "partialPersistence" (its canonical home is config.run.partialPersistence; the flat spelling is rejected)` |
+| 0.28.0 – 0.40.x (issue #498 S3, twelfth slice) | **rejected on the spot** with a message naming the canonical home: `unknown runToolLoop option: "<key>" (its canonical home is config.run.<key>; the flat spelling is rejected)` |
+| 0.41.0 and later (issue #1250) | **rejected on the spot** with the short text `unknown runToolLoop option: "<key>"` — the gate can no longer name a home, because the leaf is gone. The nested spelling hits the unknown-leaf gate instead |
 
-**What did *not* move is the meaning.** `partialPersistence` is durability, not retry: it commits the
-partial text of a dying attempt so that a resume reuses it instead of regenerating it (see the
-streaming / resume sections below — those sentences are unchanged, only the *address* changed). The
-leaf stays in `CONFIG_NAMESPACE_SCHEMA.run`, and the reader is still the startup validator
-`partialPersistenceConfig` at `src/loop/orchestrator.js` — deleting the flat key is **not** deleting
-the leaf.
+**The meaning moved too, this time.** A12 was a pure address change; #1250 deleted the thing itself:
+the knob was durability, not retry (it committed the partial text of a dying attempt so a resume
+could reuse it), and that whole channel — option, recovery event, sidecar file, `stream`-prerequisite
+check — is gone. What A12's slice still pins is the *gate behaviour*, re-aimed: `P` asserts the
+rejection text verbatim, and `R` asserts the expansion phase no longer produces the key at all
+(`test/loop-run-slice-498s3a12.test.js`).
 
-**This slice needed a translation point, unlike A11.** With only this one key removed from the
-allowlist the full suite went red in **16 cells** — above the threshold at which a slice has to keep
-the shared fixture honest instead of editing every call site. So `withRunFamily` (the fixture every
-resume-shaped test goes through) grew a **single** translation point: a flat `partialPersistence`
-passed to it is re-spelled into `config.run.partialPersistence` before the call. That point is
-load-bearing and is pinned as such — corrupt it and the whole family goes red, not one cell.
-
-The pin file is `test/loop-run-slice-498s3a12.test.js`. Its P case asserts the rejection **text**
-verbatim (one station, and only one), and its R case asserts that a value written at the canonical
-home arrives at `effectiveOptions.partialPersistence` byte for byte and still drives the real
-`stream` + `partialPersistence` recovery path.
+**Why this slice had a translation point at all.** Removing that one key from the allowlist went red
+in **16 cells**, above the threshold where a slice has to keep the shared fixture honest instead of
+editing every call site — so `withRunFamily` (the fixture every resume-shaped test goes through) grew
+a **single** translation point that re-spells a flat key into `config.run.*` before the call. It is
+load-bearing and pinned as such: corrupt it and the whole family goes red, not one cell. The A12 key
+itself has now left that table (a key with no leaf is not a translatable spelling — the same rule
+#229 applied to `maxTokenContinuations`).
 
 **Flat-spelling version policy for the `run` group's A13 segment** (issue #498 S3, the thirteenth
 slice — the three keys A12 deliberately held back: `stallDetection` / `outputHygiene` /
@@ -1238,7 +1230,7 @@ slice — the three keys A12 deliberately held back: `stallDetection` / `outputH
 *together* at **176 red cells** — far above the threshold at which a slice must stop hand-editing call
 sites. So A12 first landed the single translation point (`withRunFamily` in
 `test/helpers/run-direct.js`, the same discipline as #521's seed fixture), which compressed the same
-deletion to **31 cells**, and then shipped only `partialPersistence`. The fixture is on `main`, so this
+deletion to **31 cells**, and then shipped only the A12 durability knob. The fixture is on `main`, so this
 slice spends that dividend instead of re-paying it:
 
 | key | red cells without the fixture | with the fixture | after migrating the hand-written sites |
@@ -1284,7 +1276,7 @@ the leaf.
 | name | other plane | evidence | moved? |
 | --- | --- | --- | --- |
 | `store` | the third-station **port** (a `TranscriptStore` implementation), not a mode | `src/assembly-validators.js` (`TRANSCRIPT_STORE_METHODS`), `test/loop-run-slice-498s3a13.test.js` (N2) | **no** |
-| `partialPersistence` | the interval-throttled snapshot knob, retired by A12 — a *different* key with its own home `config.run.partialPersistence` | `src/loop/resume-manager.js`, `test/loop-run-slice-498s3a12.test.js` | **no** — not re-spelled back |
+| the A12 durability knob | the interval-throttled partial-text channel, retired by A12 (flat spelling) and **deleted** by issue #1250 (leaf, recovery event and sidecar) | `test/loop-run-slice-498s3a12.test.js` | **no** — nothing left to re-spell |
 | `writeToolNames` / `writeToolPathKeys` | the judge's write-tool set and path-key priority, retired by A11 — a different family that also starts with `write` (engine-internal defaults since #229) | `src/reflection/judge.js` | **no** |
 | `maxRounds` / `deadlineMs` | the round budget (a flat option until A21, now `config.run.maxRounds` only) and the retired run deadline (`config.timing.deadlineMs`) — neither is stall detection | `CONFIG_NAMESPACE_SCHEMA.run` vs `.timing` | **no** |
 
@@ -1384,8 +1376,8 @@ it is still the justification for what the ruling chose:
 
 The ruling (issue #495) retired the flat spelling and **accepted the narrowing that implies**: a
 function value is now rejected on **both** spellings. The justification is the second half of that
-table read together with the engine's read side — `stream` is only ever *tested* for truthiness
-(`if (partialPersistence !== false && !stream)` in `src/loop/orchestrator.js`) and **never called**, so
+table read together with the engine's read side — `stream` is only ever *tested* and **never called**
+(the only read is `streamsThisRun` in `src/loop/provider-runner.js`, a strict `ctx.stream === true`) so
 a function was never behaviour at this position; `config` holds data only, and a function there was
 already rejected before the retirement. What the slice deliberately did **not** do: it did not add a
 boolean validator first (that is issue #538's job — the ruling explicitly rejected "add the validator,
@@ -1401,10 +1393,12 @@ Version policy for `stream` (issue #498 S3, sixteenth slice):
 | 0.27.0 | **never published**, so no host ever installed a tree in which this mattered |
 | 0.28.0 and later (issue #498 S3, sixteenth slice) | **rejected on the spot** — write `config.run.stream`. The name gate throws `unknown runToolLoop option: "stream" (its canonical home is config.run.stream; the flat spelling is rejected)` |
 
-**The value surface did not move, only the spelling.** `stream` still has no value validator: `true` /
-`false` / an object / the number `1` all reach `effectiveOptions.stream` byte for byte, and the one
-read that matters (`partialPersistence !== false && !stream`) is untouched — `partialPersistence`
-without `stream: true` still throws `partialPersistence requires stream: true`. The fixture
+**The value surface did not move, only the spelling.** At the time of that slice `stream` had no
+value validator, and the one read that mattered was the durability knob's prerequisite check.
+**Both facts have since changed**: issue #538 added the boolean value rule and merged the two
+streaming reads into `streamsThisRun`, and issue #1250 deleted the durability knob and its
+`requires stream: true` verdict with it. Today `stream: true` / `false` are the only accepted values
+and nothing any longer *requires* streaming. The fixture
 (`withRunFamily` in `test/helpers/run-direct.js`) again needed no new code — the key joined
 `RUN_FAMILY_FIXTURE_KEYS`. Measured red cells: **49** on the single delete, **15** once the fixture
 translated the spelling, **0** after ten hand-written sites were migrated (the inline allowlist mirror,
@@ -1412,7 +1406,7 @@ the two-shape equivalence sample, the conflict channel in `C1`, the pi-extension
 contract suite's streaming cell, the resume fixture, and the adjacency lists in A11 / A14 / A15). The
 pin file is `test/loop-run-slice-498s3a16.test.js` (`P` rejection text verbatim and before any host
 port is called; `G` the data-value matrix above; `F` the function value rejected on both spellings;
-`R` a real run still reaching `chatStream` / `chat`, and the `partialPersistence` truthiness test;
+`R` a real run still reaching `chatStream` / `chat`, plus the reverse pin that no verdict requires streaming any more;
 `N` the four-way account and the name-collision table; `S` the fixture translation point).
 
 **`resume`: the same precedent, measured the same way (issue #498 S3, nineteenth slice).** Gate 2 ran
@@ -2284,11 +2278,11 @@ re-request both live in `callProvider` (`src/loop/provider-runner.js`).
   `ERIX_RETRY_ATTEMPTS` (`bin/cli.js`), which the CLI passes as
   `retry: { attempts: … }`; the **library** default stays `false`, so copying
   CLI behaviour into a host is how this number gets misattributed.
-- `partialPersistence` is durability, not retry: it commits the partial text of
-  a dying attempt (`onPartialAttemptEnd({ retrying: true })` at
-  `src/loop/orchestrator.js`, where `retrying` is currently ignored — it only
-  clears the timer and waits for the in-flight write to finish)
-  and adds no attempt of its own.
+- Durability is not retry, and since issue #1250 there is no durability knob of this kind at all:
+  the interval-throttled partial-text channel (and the `onPartialDelta` / `onPartialAttemptEnd`
+  plumbing that fed it) is gone, so `stream: true` writes nothing extra and adds no attempt of its
+  own. The guaranteed channel for text produced before an abort is `error.finalText` (see the
+  abort-facts table below).
 - **Streaming observers are live regardless of retry:** streaming observers
   (`onDelta`, `onReasoningDelta`, `onToolCall`) always fire incrementally
   regardless of retry; on a `recovering` event the host MUST discard the
@@ -2762,7 +2756,7 @@ The subsection above is the rule. This one records **what the shipped tools actu
 declare against it today**, because a host cannot see that from outside the package and
 it decides what switching costs. The state is: **nothing declares `replay`** — a search
 for the field under `src/tools` and `bin/tools.js` returns nothing, and the only readers
-of the key are the startup validator (`partialPersistenceConfig` at `src/loop/orchestrator.js`) and the resolver
+of the key are the startup validator (`replayPolicy` in `src/loop/assembly-validators.js`) and the resolver
 (`replayForToolUse` (`src/loop/orchestrator.js`)).
 
 | Tool | Ships from | Declares `replay` today | Behaviour on resume under `per-tool-declaration` | Side effect class |
@@ -3949,26 +3943,25 @@ holds each fact:
 | Fact the host wants to show after an abort | Channel that holds it | Guaranteed? |
 |---|---|---|
 | Rounds the run had already finished | `RoundRecord` entries in the transcript store (written by `appendRound`) | yes — abort never rewrites or deletes committed rounds |
-| Text already streamed in the interrupted round — **reasoning / thinking deltas never enter this channel** | run-snapshot channel, i.e. `partialPersistence:{intervalMs}` with `stream:true` | **best effort, may be missing entirely.** Only the *latest committed* partial **text** is there: a commit needs a delta of `minBytes` and the interval timer to fire, the timer is cleared when the attempt ends without flushing what is still buffered, and an abort does not force a flush. When it does exist it is at most `intervalMs` stale. Without the option the in-flight round has no snapshot at all (see the in-flight `appendRound` caveat above for the one exception) |
-| The partial final text itself | `error.finalText` (and `termination.partial`), issue #180 | yes — `""` when nothing had been produced; **this is the only guaranteed partial-text channel** |
+| Text already streamed in the interrupted round — **reasoning / thinking deltas never enter this channel** | **nowhere any more.** The interval-throttled partial-text channel (issue #827) was deleted by issue #1250 | **no.** There is no per-interval copy of the in-flight assistant text; the only partial copy that survives an abort is `error.finalText` below (see the in-flight `appendRound` caveat above for the one exception) |
+| The partial final text itself | `error.finalText` (the text); `termination.partial` is a boolean flag, not text — issue #180 | yes — `""` when nothing had been produced; **`error.finalText` is the only guaranteed partial-text channel** |
 | What the stopped run actually cost | `error.usage` / `termination.usage`, `error.rounds` / `termination.rounds` | yes — same objects the normal return would have carried |
 | The last judge verdict before the stop | judge-record channel (`onJudge` callback / `judge.log`), issue #165 | present when the judge actually ran; absent when the abort skipped it (see the table above) |
 | The interrupted round as a transcript record | **nowhere the host can rely on** | no — the engine deliberately does not write an `interrupted` round (β); only an `appendRound` that happened to be in flight can land, and it is not a channel you can plan around |
 
 Two consequences for hosts, both pinned by this section: a host that wants the partial
-text on screen must read `error.finalText` — that is the guaranteed channel — while
-`partialPersistence` buys a best-effort snapshot of the *committed* partial text only (no
-reasoning, possibly nothing at all, up to `intervalMs` stale); and a host must not treat
-"`partial: true` but zero `RoundRecord` for that round" as a persistence bug — that is the
-documented shape of an abort without partial persistence.
+text on screen must read `error.finalText` — that is the guaranteed channel, and since issue #1250
+it is the **only** one; and a host must not treat "`partial: true` but zero `RoundRecord` for that
+round" as a persistence bug — that is the documented shape of an abort.
 
-Its value proposition comes down to one thing: `partialPersistence` lowers only the cost of
-**regenerating that text when the run resumes**; it is not the channel that puts the text in
-front of a user (that is `error.finalText`), and the snapshot writes it performs in steady
-state are a net loss when a host's own crash-requeue rate is low. So measure that rate
-before enabling it — the share of queued runs with `attempts > 1` (`run_queue.attempts`, the
-number the host that asked for this option reads) — and decide from your own number rather than
-from a threshold measured somewhere else. That host, `erix-station`, has since been merged into
+What issue #1250 took away is exactly one thing: the option used to lower the cost of
+**regenerating that text when the run resumes**, by committing the text a dying attempt had already
+produced. It was never the channel that puts text in front of a user (that is `error.finalText`), and
+its steady-state writes were a net loss whenever a host's crash-requeue rate is low — which is why the
+host that asked for it (`erix-station`, since merged into `fde-workshop`) measured its own number and
+turned it off. Resuming a run now regenerates the interrupted round's text; the crash site itself is
+still reconstructed from the ledger (unfinished `tool_use` blocks and unledgered tool-result rows),
+so tool side effects are not re-run. That host, `erix-station`, has since been merged into
 the successor project `fde-workshop`; the old checkout is still on disk and still imports this
 package. The host that asked for the option is itself the evidence, cited as
 observation and not as advice: over ten days of development erix-station saw roughly one
@@ -8104,72 +8097,50 @@ case is added, so recount rather than trusting the printed figure.
   with a host requirement, file it (issue tracker) rather than forking the
   suite: the fork loses the sentinel.
 
-## Ledger recovery rows — two extra `.jsonl` files per run (issue #769, #827 slice 3)
+## Ledger recovery rows — one extra `.jsonl` file per run (issue #769; #1250)
 
-The append-only ledger now writes **two files per run** next to the existing `<dir>/<runId>.jsonl`:
-`<dir>/<runId>.recovery.jsonl` (**events**: `tool-executed` and `tool-result-unledgered`, append-only, never rewritten) and
-`<dir>/<runId>.partial.jsonl` (**the slot**: `partial-text`, always 0 or 1 line, whole-file rewrite).
-**Splitting them is issue #827 slice 3**: while both channels shared one file, every slot rewrite
-re-copied every event line (measured: 200 tool rows = 45,204 B, and 300 commits in one round
-re-wrote 12.9 MB cumulatively). Now a slot rewrite touches only that one line (≈ 2.2 KB) and
-**the event file is never rewritten at all**. **The round-record file is byte-for-byte unchanged** —
-one line is still exactly one round, and nothing moved out of it (message bodies included).
+The append-only ledger writes **one extra file per run** next to the existing `<dir>/<runId>.jsonl`:
+`<dir>/<runId>.recovery.jsonl` (**events**: `tool-executed` and `tool-result-unledgered`, append-only,
+never rewritten). Issue #827 slice 3 had split off a second file, `<dir>/<runId>.partial.jsonl`, for
+the half-written assistant-text slot and its whole-file rewrite; **issue #1250 deleted that channel**,
+so there is one file again and nothing in it is ever rewritten. **The round-record file is
+byte-for-byte unchanged** — one line is still exactly one round, and nothing moved out of it (message
+bodies included).
 
 - `kind: "recovery"` — the discriminator a host filters on. Both files together carry only *recovery rows*.
-  Two kinds of line and three events exist today:
+  Two events exist today:
   `recoveryEvent: "tool-executed"` (carries `toolUseId`), `recoveryEvent: "tool-result-unledgered"`
   (carries `toolUseId` plus a full `toolResult` object and `notYetLedgered: true` — the fallback row the
   engine appends when a tool result could not be committed to the message ledger, so the result content
   survives instead of only the tool identity; built by `buildUnledgeredToolResultRecoveryRow` and appended
   through `appendRecoveryRow` in `src/loop/orchestrator.js`, then read back by
-  `readUnledgeredToolResultRecoveryRows`), and `recoveryEvent: "partial-text"` (carries `text`
-  itself: **the complete accumulated text as it stood at that moment — not truncated, not capped** — the
-  engine hands the whole string to the row, and there is **no** `textLength` field either, so a consumer that
-  wants a length counts the
-  string; the row deliberately carries no derived number).
-- Which line lives in which file is part of the contract (`partialSlotPath` / `recoveryRowsPath` in
-  `src/store/file.js` derive both names — do not hard-code the suffixes): `tool-executed` and
-  `tool-result-unledgered` → `.recovery.jsonl`,
-  `partial-text` → `.partial.jsonl`. `listRecoveryRows` **merges both files** and the order it returns is fixed:
-  event lines first (in append order), then the slot line. Readers select by `recoveryEvent` and do not depend on
-  that order, but a host reading the file directly does — so it may not change. For a ledger written **before**
-  this split, a `partial-text` row left inside `.recovery.jsonl` is still returned from there: old data stays
-  readable, and a legacy mixed file is never rewritten into the new shape.
+  `readUnledgeredToolResultRecoveryRows`). A third event — the half-written assistant-text row of
+  issue #827 — was deleted by issue #1250; a ledger written by an older engine may still contain one,
+  and the read side **does not recognize it** (it is returned by `listRecoveryRows` like any unknown
+  `recoveryEvent` and ignored; nothing throws, and there is no compatibility shim).
+- Which file holds the rows is part of the contract (`recoveryRowsPath` in `src/store/file.js` derives
+  the name — do not hard-code the suffix): both events go to `.recovery.jsonl`. `listRecoveryRows`
+  returns that file's lines **in append order**; readers select by `recoveryEvent` and do not depend on
+  the order, but a host reading the file directly does — so it may not change. Old data stays readable
+  and a legacy file is never rewritten into a new shape.
 - `tool-executed` rows: one row = **one event**, appended, never replaced and never rewritten — more than one per
-  round is normal (one per distinct `toolUseId`). Since #827 slice 3 they live in a file that is only ever
-  appended to and `rm`'d, so a line that landed there stays put until `clearRecoveryRows`.
-  `partial-text` rows (issue #827 slice 1, the #791 byte bill):
-  **one slot per round** — the round keeps exactly one row whose content is the **latest full text**, and each new
-  commit **replaces** the round's previous row via an atomic whole-file rewrite (tmp + `rename`). This is deliberately
-  not an append log: the reader (`readPartialTextRecoveryRow`) always took
-  only the last row of the round, so appending N prefixes stored N copies of one growing text.
+  round is normal (one per distinct `toolUseId`). They live in a file that is only ever appended to
+  and `rm`'d, so a line that landed there stays put until `clearRecoveryRows`. The slot semantics
+  issue #827 gave the half-text rows (one row per round, replaced by an atomic whole-file rewrite,
+  older rounds pruned, two guards against a dead row evicting a live one) left with the channel:
+  **no row in this file is ever rewritten or removed before `clearRecoveryRows`**.
   `messages: []` always, for every event: a recovery row **never carries message
   bodies**, so reading the transcript and recovery rows side by side cannot double a message body.
 - `dedupKey` is the **event key**, built by `recoveryEventKey(runId, round, event, discriminator)` in `recovery-rows.js`. Exact shape, sampled from
   the store test's own fixtures: a `tool-executed` row carries the bare `toolUseId` and nothing else
-  (`pendingToolUseIds: ["call-7f"]`, `toolUseId: "call-7f"`); a `partial-text` row carries `text`, a fingerprint of the text, in place of the
-  discriminator. Re-appending the
+  (`pendingToolUseIds: ["call-7f"]`, `toolUseId: "call-7f"`). Re-appending the
   same event key with the same payload is skipped (`appendRecoveryRow` returns `false`); a different payload under the
-  same key is rejected, not overwritten. A longer partial text is a *new* event that **takes over the round's slot**:
-  the round's previous row disappears in the rewrite, so the file holds only the latest full text. Since #827 slice 2
-  that same rewrite **also prunes older rounds'** `partial-text` rows: the reader only ever asks for the crash round
-  (`readPartialTextRecoveryRow(records, crashRound)`, and the resume side takes
-  `readPartialTextRecoveryRounds().at(-1)`), so an older round's slot is a dead row the moment a newer round's row
-  arrives. Two guards keep the pruning from eating a live fact (both found by independent acceptance, #827): a
-  `partial-text` row whose `round` is **older** than the newest `partial-text` row already on disk is **ignored**
-  (`appendRecoveryRow` returns `false`) instead of replacing it — a dead old-round slot never evicts the only live
-  one — and the rewrite re-checks the sidecar's `(size, mtimeMs)` stamp before `rename`, **re-merging from a fresh
-  read** when another writer slipped in (repeated contention degrades it to a plain append, which can leave two
-  `partial-text` rows; readers take the last, so the semantics hold). This channel still assumes **one writer per
-  run**: the append lock lives on the store instance, not on the directory, so a host pointing two instances at one
-  directory must serialize at the host boundary (the same rule the notes adapter states above) — those guards are
-  best-effort, not a cross-process lock. Every `tool-executed` row survives that rewrite — it lives in the other
-  file now, which the rewrite never opens. `tool-executed` rows are cleared **only at run start**, by
-  `clearRecoveryRows` (it removes **both** files with a whole-file `rm`, deliberately not at round start).
-  **Tailing the slot file** (`.partial.jsonl`): a host mirroring it incrementally **will see the line vanish or
-  get replaced** — re-read the file, or treat each `partial-text` write as replacing that round's last line; do
-  not assume a line, once read, stays in the file. **Tailing the event file** (`.recovery.jsonl`) needs no such
-  care: since slice 3 nothing rewrites it, so a line that appeared stays until the run-start clear.
+  same key is rejected, not overwritten. The channel assumes **one writer per run**: the append lock lives on the
+  store instance, not on the directory, so a host pointing two instances at one directory must serialize at the host
+  boundary (the same rule the notes adapter states above). `tool-executed` rows are cleared **only at run start**, by
+  `clearRecoveryRows` (it removes the file with a whole-file `rm`, deliberately not at round start).
+  **Tailing** `.recovery.jsonl` needs no special care: nothing rewrites it, so a line that appeared stays until the
+  run-start clear.
 
 Write timing: the `tool-executed` row is appended **the moment the executor returns** — before the `tool_result` row
 lands, and therefore before any snapshot write of that round. That ordering is the whole point: *"`tool_use` with no
@@ -8177,8 +8148,8 @@ lands, and therefore before any snapshot write of that round. That ordering is t
 inferred from the absence of another row.
 
 Store surface: `appendRecoveryRow(runId, row)` → `true` (appended) / `false` (deduped), `listRecoveryRows(runId)` →
-rows of **both files**, event lines first then the slot line, `clearRecoveryRows(runId)` → removes **both files**,
-`true` when at least one of them was removed / `false` when neither was there. All three are **optional**,
+that file's rows in append order, `clearRecoveryRows(runId)` → removes **the file**,
+`true` when it was removed / `false` when it was not there. All three are **optional**,
 and absence and failure are two different things:
 
 - **Absent** (the method is not on the store) is a legal degradation: the engine skips that step; the
@@ -8247,23 +8218,23 @@ line to a round-record parser, **will break on this slice**. A host that only re
 `kind === "recovery"` and ignore the rest.
 The engine's read side makes **one** forward-compatibility promise of its own, and it is engine-local rather than a
 host rule: an unrecognised `recoveryEvent` value is **ignored** when rows are read back
-(`readExecutedToolIdRecoveryRows` / `readPartialTextRecoveryRow` in `src/store/recovery-rows.js`), so a newer engine
+(`readExecutedToolIdRecoveryRows` / `readUnledgeredToolResultRecoveryRows` in `src/store/recovery-rows.js`), so a newer engine
 that starts writing a new event cannot break an older reader. A host that parses that file itself has to pick its
 own policy for unknown events — nothing here stops it from rejecting them, and the absence-of-promise above still
 applies to unknown `kind` values.
 
 Measured cost, this tree, one tool execution per round (`node --test test/store/ledger-recovery-rows-769.test.js`, the
-byte test prints these): `tool-executed` **226 B** + `partial-text` **256 B** = **482 B / round** for the carrier rows,
-and **234 B / round** for the single row the engine actually writes when `partialPersistence` is off. No write
+byte test prints these): a `tool-executed` carrier row is **~226 B**, and the `tool-result-unledgered` fallback adds
+**~290 B** only when a result could not be committed to the message ledger. A round in which the result row landed
+writes **one row** (~234 B measured). No write
 amplification is saved by this slice: the latest-only `.state.json` channel (`saveRunState`, two write sites in
 `src/loop/orchestrator.js`) stays exactly as big as it is, so any "we saved bytes" claim has to name that channel too.
-Two limits on how those figures may be quoted: **482 B** is a **sample measurement** whose `partial-text` row already
-contains a short sample body — the row carries the **whole accumulated text of that moment, untruncated**, so the
-real cost grows with that text (the byte test in that same file asserts that emptying `text` shrinks the line). And
-the per-round figure is per **distinct event**: `K` different `tool_use_id` prefixes in one round produce `K` rows.
-Since issue #827 slice 1 the `partial-text` side no longer accumulates per commit — the round keeps exactly one
-slot row (its size still grows with the full text); what remains uncapped is the `tool-executed` event count inside
-one round, and the inflight-side byte growth this retired is tracked as issue #791.
+Two limits on how those figures may be quoted: the fallback row's number is a **sample measurement** whose
+`toolResult` already carries a short sample body — the row holds the **whole result content**, so the real cost grows
+with it (the byte test in that same file asserts that emptying the result body shrinks the line). And the per-round
+figure is per **distinct event**: `K` different `tool_use_id` values in one round produce `K` rows. Issue #1250
+removed the per-commit half-text rows entirely, so the only uncapped growth left inside one round is the
+`tool-executed` event count.
 
 
 ## Scene store and scene surface — allocating scenes to an agent (issue #1095)

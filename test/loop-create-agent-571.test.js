@@ -13,7 +13,7 @@
 // 种子（端口 `policy.config` 的拷贝），引擎的覆盖语义与逐叶事件一个字没改。
 //
 // 四格（工单点名的四格 + 顺手的三格）：
-//   A. 绑定表与 `CONFIG_NAMESPACE_SCHEMA` 的 **41 叶**逐字对账（集合相等，不多不少不拼错），且
+//   A. 绑定表与 `CONFIG_NAMESPACE_SCHEMA` 的 **39 叶**逐字对账（集合相等，不多不少不拼错），且
 //      引擎侧自检把同一条恒等式钉成红/绿（加叶子忘标绑定 = 当场红）。
 //   B. **#524 场景的正向断言**：初始化时配 `folding.toolResultTtl`，`agent.run({ messages })` 之后
 //      该旋钮**仍然生效**（真 run：第二发请求里第一轮的工具结果已被 TTL 折叠）。
@@ -84,13 +84,13 @@ function init(extra = {}) {
   };
 }
 
-// ================================================================ A. 绑定表 × 40 叶对账
+// ================================================================ A. 绑定表 × 39 叶对账
 //
 // 这一格是「只有一张表」的锁：判据两侧都从真值派生（叶子集合来自 `CONFIG_NAMESPACE_SCHEMA`，
 // 键集合来自 `CONFIG_LEAF_BINDING`），所以**没有第二份手写清单**可以跟它各改各的。
 // 加一个叶子却忘了标绑定 ⇒ 这里少一条（集合不等）；删一个叶子却留着绑定 ⇒ 这里多一条。
 
-test("A1 绑定表覆盖的叶子集合 == schema 的 40 叶集合（不多、不少、拼写逐字一致）", () => {
+test("A1 绑定表覆盖的叶子集合 == schema 的 39 叶集合（不多、不少、拼写逐字一致）", () => {
   const bound = Object.keys(CONFIG_LEAF_BINDING).sort();
   const schema = [...SCHEMA_LEAF_PATHS].sort();
   assert.deepEqual(bound, schema,
@@ -103,7 +103,9 @@ test("A1 绑定表覆盖的叶子集合 == schema 的 40 叶集合（不多、�
   // `continuity.handoff` 这一叶从 schema 与绑定表同删 ⇒ 40 → 39。** 这一格本来就是「数字变了要连这条一起改」的锁：删的是叶子，
   // 绑定表同删一条，所以集合相等照旧成立，只有这条计数跟着走。** issue #1127：`run.controlTextLanguage`
   // （引擎控制文案语言，标 `init`——它仍是扁平孪生，而 call 叶一律没有扁平拼写）入表 ⇒ 39 → 40。**
-  assert.equal(bound.length, 40, `配置面是 40 叶（现测 ${bound.length}）——数字变了就要连这条一起改，别让它空转`);
+  assert.equal(bound.length, 39, `配置面是 39 叶（现测 ${bound.length}）——数字变了就要连这条一起改，别让它空转`);
+  // issue #1250 再删一叶（`run.partialPersistence`）：绑定表与 schema **同删**，这一格跟着从 40 走到 39。
+  // 上一行那句 40 的断言已经跟着改口——数字变了就连这条一起改，本格不许空转。
   assert.equal(new Set(bound).size, bound.length, "绑定表的键不许重复（重复 = 一张表被写成了两张）");
 });
 

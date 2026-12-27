@@ -22,8 +22,9 @@
 //      EN 21 处 + CN 21 处；`"<key>"` 那条是**模板占位**（不是某一句真值），显式排除。
 //   B. 三段**整句围栏**判词：`context` 混装壳两站、`config.metadata.expert` 拒函数值、
 //      `config.metadata.session` 点名载荷新家（#551 就是这一段错配过）。
-//   C. 五句**单句校验判词**（`cwd` / `maxRounds` / `persistence` / `partialPersistence` /
-//      `reflection.judgeDoneAdvisory`）：整句被行内代码引用，同样逐字相等。
+//   C. 四句**单句校验判词**（`cwd` / `maxRounds` / `persistence` /
+//      `reflection.judgeDoneAdvisory`）：整句被行内代码引用，同样逐字相等。（第五句原本是
+//      `partialPersistence requires stream: true`，随 issue #1250 删通道一起退场。）
 //   E. **能力面形状判词**（#554 新增）：`capabilities.hooks.onFoldSummary must be a function
 //      (or omitted)`。契约曾引 `TypeError: onFoldSummary must be a function`——**没有代码路径打印它**；
 //      真判词由 `CAPABILITIES_GROUP_VALIDATORS.hooks`（`src/loop/capabilities-namespace.js`）拼出。
@@ -286,7 +287,6 @@ const SHORT_VERDICTS = [
   { id: "cwd", extra: { config: { run: { cwd: 1 }, input: { initialUserMessage: "go" } } }, expect: 1 },
   { id: "maxRounds", extra: { config: { run: { maxRounds: 0 }, input: { initialUserMessage: "go" } } }, expect: 1 },
   { id: "persistence", extra: { config: { run: { persistence: true }, input: { initialUserMessage: "go" } } }, expect: 1 },
-  { id: "partialPersistence", extra: { config: { run: { partialPersistence: { intervalMs: 10 } }, input: { initialUserMessage: "go" } } }, expect: 1 },
   { id: "judgeDoneAdvisory", extra: { config: { run: { reflection: { judgeDoneAdvisory: 1 } }, input: { initialUserMessage: "go" } } }, expect: 1 },
 ];
 

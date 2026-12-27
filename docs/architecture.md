@@ -213,7 +213,6 @@ runToolLoop({
       messages,          // the leaf; the flat `initialMessages` is retired
     },
     run: {
-      partialPersistence = false,
       maxRounds = 8,
       reflection,
       stallDetection = { window: 4 },
@@ -252,19 +251,14 @@ record, and the recovery rows for `config.run.runId`, using the persisted
 messages and round state instead of the initial messages. It does not read a
 run snapshot.
 
-`config.run.partialPersistence` is disabled by default. Opting in with
-`{ intervalMs, minBytes? }` persists streamed assistant text into the transcript
-ledger as a partial-text recovery row (appended through `appendRecoveryRow`);
-a crash loses at most the text generated since the last commit. With the default
-threshold, the engine commits a partial recovery row at least once per
-`intervalMs` while text is arriving. Writes are single-flight; deltas received
-during a write are coalesced into the next commit. A configured `minBytes`
-suppresses timer scheduling for smaller individual deltas. On resume, a matching
-partial is appended as assistant text only when restoring the round it was
-captured in and that round's assistant message has not already been persisted.
-When the store does not implement `appendRecoveryRow`, this persistence degrades
-as an optional capability. Prerequisite: set `config.run.stream: true`;
-otherwise startup throws.
+There is no interval-throttled persistence of streamed assistant text any more:
+issue #1250 deleted that channel (the `config.run.partialPersistence` leaf, the
+half-written-text recovery event, the timer in the orchestrator and the
+`<runId>.partial.jsonl` sidecar). A crash therefore loses the in-flight round's
+assistant text, and resuming regenerates that round; the crash **site** is still
+reconstructed from the ledger (unfinished `tool_use` blocks plus unledgered
+tool-result recovery rows), so tool side effects are never re-run.
+`config.run.stream` is now a plain boolean with no prerequisite attached.
 
 `executeTool` receives one structured execution object:
 
