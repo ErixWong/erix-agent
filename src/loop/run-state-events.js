@@ -1,11 +1,13 @@
 // @ts-check
 //
-// issue #1257（store v2 阶段 2-b）：run state 里那批**不可重算事实**的 events 通道双写与续跑合并。
+// issue #1257（阶段 2-b）→ #1261（阶段 2-d）：run state 里那批**不可重算事实**的 events 通道
+// 写入与续跑读回。2-b 那一阶段是**双写**（快照还在），2-d 起 `.state.json` 快照通道已删
+// ⇒ 这条通道是那些事实的**唯一来源**。
 //
-// 设计口径（`docs/design/2026-12-27-store-v2-shape.md` §2.3 / §8 步骤 1）：
+// 设计口径（`docs/design/2026-12-27-store-v2-shape.md` §2.3 / §8 步骤 1 与 3）：
 //   · 写侧把「变化」追加成事件行，`eventKey = <kind>:<该 kind 的单调计数>`（1, 2, 3…）；
-//   · 读侧（续跑）把事件 **OR** 进快照恢复出来的状态——**不是替换**：旧账本一行事件都没有，
-//     必须仍能只靠快照恢复（阶段 2-d 才删快照通道，本阶段是**双写**）。
+//   · 读侧（续跑）把这些事实写回内存态 run state；**该 kind 一行都没有 ⇒ 不表态**（保留引擎初值），
+//     这样 2-b 之前落盘、只写了轮记录的旧档仍能续跑（不拿「算不出」抹成 0 / 空）。
 //
 // 为什么计数序号而不是内容哈希 / 轮号（工单已定，别改）：
 //   · 内容哈希：A→B→A 回退会撞键被幂等跳过 ⇒ 账本最后一行不再是真值；
@@ -14,10 +16,10 @@
 // 续跑时该计数由 `loadEvents(runId)` 里该 kind 的**最大序号**接上（见 `maxOrdinalByKind`——不是
 // 行数：写失败会留空洞，按行数播种会重新发出一个已存在的键）。
 //
-// 读侧的**优先级**（评审三/四/五轮）：快照那一腿存在时，**事件只有在它比快照新时才覆盖**。判据是
-// 快照自己带的**事件水位** `deterministic.eventsWatermark`（`{ [kind]: 已收编的最大序号 }`）——
-// 与快照同一个 JSON 原子落盘（轮号只到轮粒度、独立提交标记又有「快照落了水位没落」的窗口，两版都
-// 被评审否掉）。`round` 列仍照写，只作观测。单调旗标（两个配额 + 两个 folds 旗标）不看水位，永远 OR。
+// 读侧的**优先级**（issue #1261 起）：快照没了 ⇒ 事件就是唯一来源，**账本追加序 = 真值序**。
+// 原来那套「这条事件比快照新吗」的水位判据（快照自带的 `deterministic.eventsWatermark`）已整条
+// 删掉——它存在的唯一理由是「快照与事件两条腿会分家」（评审三/四/五轮），今天只剩一条腿。
+// `round` 列仍照写，只作观测。单调旗标（两个配额 + 两个 folds 旗标）按存在性永远 OR。
 //
 // 本模块是纯函数 + 一个不碰 store 的写手：`appendEvent` 由调用方（orchestrator）闭包递进来，
 // 读侧的赋值目标（`ctx.*`）由 resume-manager 递进来，这样两侧共用同一份 kind 词表与同一套投影口径。
@@ -151,25 +153,17 @@ function normalizeGovernancePayload(payload) {
 }
 
 /**
- * 一行事件的序号（`eventKey` 的 `:<n>` 后缀）；读不出 ⇒ `0`。
- * @param {any} row @returns {number}
- */
-function ordinalOfRow(row) {
-  const key = typeof row?.eventKey === "string" ? row.eventKey : "";
-  const match = /:(\d+)$/u.exec(key);
-  const ordinal = match ? Number(match[1]) : 0;
-  return Number.isSafeInteger(ordinal) ? ordinal : 0;
-}
-
-/**
- * 从 events 行读出「这批事实的当前值」——**不含**快照，调用方自己做 OR。
+ * 从 events 行读出「这批事实的当前值」——调用方自己决定往内存态上盖。
  *
  * 口径（§2.3 + 工单）：
  *   · 配额与两个 folds 旗标：按**存在性**判（配额是每条血缘一次，不按整 key）；
  *   · `board` / `todo` / `semantic`：**该 kind 的最后一行**是当前值（追加序 = 真值序）；
- *     该 kind 一行都没有 ⇒ 返回 `undefined`，表示「事件对这件事没表态」，调用方保留快照值；
+ *     该 kind 一行都没有 ⇒ 返回 `undefined`，表示「事件对这件事没表态」，调用方保留初值；
  *   · `boardEvents`：该 kind 的**最后 `GOVERNANCE_WINDOW` 行**（与 `run-state.js` 的 `slice(-8)`
- *     同一个窗口口径——续跑恢复出来的形状必须与快照那条腿一致）。
+ *     同一个窗口口径——续跑恢复出来的形状必须与写侧那一份一致）。
+ *
+ * issue #1261（2-d）：旧返回里的 `roundOf` / `ordinalOf` 已删——它们只服务「拿事件与快照比新旧」
+ * 那套已退役的判据（轮号版与水位版都过），今天读侧不需要知道序号。
  *
  * @param {readonly any[]} rows
  * @returns {{
@@ -181,8 +175,6 @@ function ordinalOfRow(row) {
  *   boardEvents: { type: string, detail: string, round?: number }[]|undefined,
  *   todo: any,
  *   semantic: any,
- *   roundOf: { board?: number, boardEvents?: number, todo?: number, semantic?: number },
- *   ordinalOf: { board?: number, boardEvents?: number, todo?: number, semantic?: number },
  *   kindCounts: Map<string, number>,
  * }}
  */
@@ -197,10 +189,6 @@ export function readRunStateEvents(rows) {
     boardEvents: /** @type {{ type: string, detail: string, round?: number }[]|undefined} */ (undefined),
     todo: /** @type {any} */ (undefined),
     semantic: /** @type {any} */ (undefined),
-    /** @type {{ board?: number, boardEvents?: number, todo?: number, semantic?: number }} 该 kind 最后一行的 `round` */
-    roundOf: {},
-    /** @type {{ board?: number, boardEvents?: number, todo?: number, semantic?: number }} 该 kind 最后一行的**序号**（`eventKey` 的 `:<n>` 后缀） */
-    ordinalOf: {},
     kindCounts: countEventKinds(list),
   };
   /** @type {{ type: string, detail: string, round?: number }[]} */
@@ -212,23 +200,13 @@ export function readRunStateEvents(rows) {
       if (name === QUOTA_EVENT_NAMES.guardExtension) view.guardExtensionUsed = true;
       if (name === QUOTA_EVENT_NAMES.contextWindowRecovery) view.contextWindowRecoveryUsed = true;
     } else if (kind === RUN_STATE_EVENT_KIND.whiteboardUpdate) {
-      if (typeof row?.payload?.board === "string") {
-        view.board = row.payload.board;
-        view.roundOf.board = Number.isSafeInteger(row?.round) ? row.round : undefined;
-        view.ordinalOf.board = ordinalOfRow(row);
-      }
+      if (typeof row?.payload?.board === "string") view.board = row.payload.board;
     } else if (kind === RUN_STATE_EVENT_KIND.governance) {
       governance.push(normalizeGovernancePayload(row?.payload));
-      view.roundOf.boardEvents = Number.isSafeInteger(row?.round) ? row.round : undefined;
-      view.ordinalOf.boardEvents = ordinalOfRow(row);
     } else if (kind === RUN_STATE_EVENT_KIND.todoUpdate) {
       view.todo = row?.payload;
-      view.roundOf.todo = Number.isSafeInteger(row?.round) ? row.round : undefined;
-      view.ordinalOf.todo = ordinalOfRow(row);
     } else if (kind === RUN_STATE_EVENT_KIND.semanticState) {
       view.semantic = row?.payload;
-      view.roundOf.semantic = Number.isSafeInteger(row?.round) ? row.round : undefined;
-      view.ordinalOf.semantic = ordinalOfRow(row);
     } else if (kind === RUN_STATE_EVENT_KIND.foldsChannelAbsent) {
       view.storeFoldsChannelAbsent = true;
     } else if (kind === RUN_STATE_EVENT_KIND.foldsChannelWriteFailed) {
@@ -240,16 +218,16 @@ export function readRunStateEvents(rows) {
 }
 
 /**
- * 读侧合并（**OR，不是替换**）：把事件里的事实并进已经由快照恢复过的 `ctx`。
+ * 读侧合并：把事件里的事实写回 `ctx`（内存态 run state 的各个槽）。
  *
- * 位置是判据：必须排在两次 `applyRestoredRunState` **之后**（与 `quota-ledger` 那两条腿同一条纪律，
- * 见 `resume-manager.js`）——它们是赋值、能把 true 压回 false，只有排在最后的腿才抬得回来。
- * 只有事件**真的表了态**才赋值：旧账本没有事件 ⇒ 一次赋值都不发生 ⇒ 续跑行为与今天逐字一致。
+ * issue #1261（2-d）：快照那一腿已删 ⇒ 不再比新旧，只有事件**真的表了态**才赋值；
+ * 位置仍排在派生量合并（`applyDerivedRunStateToResumeContext`）**之前**：配额与两个 folds
+ * 旗标是单调 OR，必须发生在任何能把它们压回 `false` 的赋值之前或之后都成立（只有 OR，不赋值）。
+ * 旧账本没有事件行 ⇒ 一次赋值都不发生 ⇒ 行为与 2-a 之前逐字一致。
  *
  * @param {{
  *   governorState: { guardExtensionUsed?: boolean, contextWindowRecoveryUsed?: boolean, storeFoldsChannelAbsent?: boolean, storeFoldsChannelWriteFailed?: boolean },
  *   board?: string, boardEvents?: any[], todoState?: any, semanticState?: any,
- *   currentRunState?: any,
  * }} ctx
  * @param {readonly any[]} rows
  * @returns {ReturnType<typeof readRunStateEvents>} 投影结果（调用方可拿去播种写侧计数）
@@ -262,30 +240,12 @@ export function applyRunStateEventsToResumeContext(ctx, rows) {
     if (view.storeFoldsChannelAbsent) ctx.governorState.storeFoldsChannelAbsent = true;
     if (view.storeFoldsChannelWriteFailed) ctx.governorState.storeFoldsChannelWriteFailed = true;
   }
-  // 值型事实的优先级（评审三/四/五轮）：**快照那一腿在场时，事件只有「快照还没收编它」才覆盖**。
-  // 判据是快照自己带的**事件水位** `deterministic.eventsWatermark`（`{ [kind]: 已收编的最大序号 }`）：
-  // 与快照同一个 JSON **原子**落盘，所以不存在「快照落了、水位没落」的窗口（前两版的轮号 / 独立提交
-  // 标记都有那个窗口，评审四/五轮 P1）。某 kind 的最后一行序号 **严格大于** 水位里该 kind 的序号
-  // 才是比快照新的事实；快照没有水位（旧档 / 没写过事件）⇒ 水位按 0 算 ⇒ 事件全权。
-  // 没有快照（`ctx.currentRunState` 缺席 / 删掉 `.state.json`）⇒ 事件全权。
-  const snapshot = ctx?.currentRunState ?? null;
-  const watermark = snapshot?.deterministic?.eventsWatermark;
-  const absorbed = (/** @type {string} */ kind) => (
-    Number.isSafeInteger(watermark?.[kind]) ? watermark[kind] : 0
-  );
-  const isFresher = (/** @type {string} */ kind, /** @type {number|undefined} */ ordinal) => (
-    snapshot === null || (typeof ordinal === "number" && ordinal > absorbed(kind))
-  );
-  if (view.board !== undefined && isFresher("whiteboard-update", view.ordinalOf.board)) {
-    ctx.board = view.board;
-  }
-  if (view.boardEvents !== undefined && isFresher("governance", view.ordinalOf.boardEvents)) {
-    ctx.boardEvents = view.boardEvents;
-  }
-  if (view.todo !== undefined && isFresher("todo-update", view.ordinalOf.todo)) ctx.todoState = view.todo;
-  if (view.semantic !== undefined && isFresher("semantic-state", view.ordinalOf.semantic)) {
-    ctx.semanticState = view.semantic;
-  }
+  // 值型事实（`board` / `boardEvents` / `todo` / `semantic`）：该 kind 的最后一行就是当前值
+  // （追加序 = 真值序，快照不在 ⇒ 没有「谁更新」可问）。没表态 ⇒ 不赋值（初值留住）。
+  if (view.board !== undefined) ctx.board = view.board;
+  if (view.boardEvents !== undefined) ctx.boardEvents = view.boardEvents;
+  if (view.todo !== undefined) ctx.todoState = view.todo;
+  if (view.semantic !== undefined) ctx.semanticState = view.semantic;
   return view;
 }
 
@@ -406,7 +366,6 @@ export function collectRunStateEventFacts(runState, { boardEvents } = {}) {
  * @returns {{
  *   syncRunState: (runState: any, options?: { boardEvents?: readonly any[] }) => Promise<any[]>,
  *   seedFromEventRows: (rows: readonly any[]) => void,
- *   watermark: () => Record<string, number>,
  *   kindCounts: () => Record<string, number>,
  *   appendedCount: () => number,
  * }}
@@ -414,14 +373,6 @@ export function collectRunStateEventFacts(runState, { boardEvents } = {}) {
 export function createRunStateEventWriter({ appendEvent, onWriteError, now = () => new Date().toISOString() }) {
   /** @type {Map<string, number>} 每个 kind 已分配出去的最大序号（= 下一个序号 - 1） */
   const kindCounts = new Map();
-  /**
-   * 每个 kind **真的落盘**的最大序号（水位用这一份，不是 `kindCounts`）。评审六轮 P1：写失败时
-   * `kindCounts` 照常前进（那一格已经分配出去，回退会让下一行拿同键携新 payload 撞冲突），但那一行
-   * **不存在**——把它算进水位，续跑从已落盘行播种后会把同一个序号重新分配出去，而旧快照的水位已经
-   * 是那个数 ⇒ 新事实（序号 ≤ 水位）被读侧当「已收编」丢掉。
-   * @type {Map<string, number>}
-   */
-  const writtenOrdinals = new Map();
   /** @type {Map<string, string>} 槽位 → **已成功落盘**的值的指纹（未在场 = 从没写成功过） */
   const written = new Map();
   /** @type {string[]} 已记账的 governance 条目指纹（按追加序，**不截窗口**——窗口差分要对齐完整序列） */
@@ -445,7 +396,6 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
   const seedFromEventRows = (rows) => {
     for (const [kind, ordinal] of maxOrdinalByKind(rows)) {
       kindCounts.set(kind, Math.max(kindCounts.get(kind) ?? 0, ordinal));
-      writtenOrdinals.set(kind, Math.max(writtenOrdinals.get(kind) ?? 0, ordinal));
     }
     /** @type {string[]} */
     const governanceFingerprints = [];
@@ -478,14 +428,6 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
 
   };
 
-  /** 记一笔「这一行真的落盘了」（水位只认落盘的行）。 @param {any} record */
-  const noteWritten = (record) => {
-    const kind = typeof record?.kind === "string" ? record.kind : "";
-    if (kind === "") return;
-    const ordinal = ordinalOfRow(record);
-    if (ordinal > (writtenOrdinals.get(kind) ?? 0)) writtenOrdinals.set(kind, ordinal);
-  };
-
   /** @param {{ kind: string, payload: object }} fact @param {number|undefined} round */
   const allocate = (fact, round) => {
     const next = (kindCounts.get(fact.kind) ?? 0) + 1;
@@ -509,7 +451,7 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
     /** @type {any[]} */
     const writtenThisRound = [];
     // 事件的 `round` 列 = 写这一刻的会话累计轮号（`asOfRound` / `deterministic.budget.rounds`，
-    // 见 `src/run-state.js`）。**只作观测**：读侧判新旧用的是事件序号与快照水位，不看 round。
+    // 见 `src/run-state.js`）。**只作观测**：读侧按账本追加序取真值，不看 round。
     const round = sessionRoundOf(runState);
     // ① 先把上一轮没写成的重试掉（**同一个键**：幂等 ⇒ 不会多出一行）。
     const stillPending = [];
@@ -517,7 +459,6 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
       try {
         await appendEvent(entry.record);
         appended += 1;
-        noteWritten(entry.record);
         if (entry.slot !== undefined) written.set(entry.slot, entry.fingerprint);
       } catch (error) {
         stillPending.push(entry);
@@ -566,7 +507,6 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
       try {
         await appendEvent(record);
         appended += 1;
-        noteWritten(record);
         if (fact.slot !== undefined) written.set(fact.slot, fingerprint);
       } catch (error) {
         // 序号**不回退**（那一格已经分配出去了：回退会让下一行拿同键携新 payload ⇒ 撞 store 的幂等
@@ -581,15 +521,7 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
   return {
     syncRunState,
     seedFromEventRows,
-    /**
-     * 事件水位：本快照要收编到的事件最大序号（按 kind，**只算真的落盘的行**）。
-     * 写进 run state 的 `deterministic.eventsWatermark`。
-     * 只导出**引擎自己的 kind**（评审六轮 P2）：`loadEvents` 里可能有宿主自己写的 kind（`cancel`
-     * 或任意长名字），把它们抄进快照会把 run state 的体积兜底撑破（`boundRunState` 的 64 KiB 上限）。
-     */
-    watermark: () => Object.fromEntries(
-      [...writtenOrdinals].filter(([kind]) => RUN_STATE_EVENT_KINDS.includes(kind)),
-    ),
+    // issue #1261（2-d）：旧 `watermark()`（「本快照收编到哪」的账）随快照通道一起删。
     kindCounts: () => Object.fromEntries(kindCounts),
     appendedCount: () => appended,
   };

@@ -232,21 +232,27 @@ export const HOST_SIDE_EVENT_TYPE_NAMES = Object.freeze({
 });
 
 /**
- * The run statuses the engine itself writes through `markRunState`, minus `"running"`.
+ * The run statuses an engine run can end in — the **vocabulary** a host stores in its own
+ * status column, minus the non-terminal `"running"`.
  *
- * This is the **terminal-status truth surface** (and the surface the coverage test T7 re-derives
- * from the `markRunState` write sites). The cleanup predicate does **not** read this list — it
- * reads `RUN_CLEANUP_SAFE_STATUSES` below, because being terminal is not the same as having an
- * assembled result guaranteed. **Not** a host database's `status` column: the ticket's
- * `{succeeded, failed, cancelled, expired}` are host-side values and only `succeeded` /
- * `failed` happen to exist on the engine side. Writers, verbatim:
- *   · `"succeeded"` / `"unverified_error"` / `"guard_error"` — `finish()` (`src/loop/termination.js`),
- *     chosen from `verification.status`;
- *   · `"aborted"` / `"failed"` — the throwing path `fail()` (`src/loop/orchestrator.js`);
- *   · `"running"` — the start and every resume (`src/loop/resume-manager.js`), i.e. explicitly **not**
- *     terminal, so an in-flight or crashed-and-not-finished run is never cleaned by this predicate.
- * `persistence_failed` is a `termination.reason` on the throw path, not a `markRunState` value,
- * and the terminal-status reader is the optional `loadRunStateStatus(runId)`.
+ * issue #1261 (store v2 phase 2-d): the engine no longer **writes** any of these. The
+ * The four run-state contract methods and the `<runId>.status.json` slot are gone, so the terminal
+ * fact reaches the host as `result.termination` (normal end) or the thrown error's
+ * `termination` (throw path) plus the `run_outcome` event. The mapping the host derives:
+ *   · `"succeeded"` / `"unverified_error"` / `"guard_error"` — a run that reached the normal end
+ *     and **built a result** (`finish()` in `src/loop/termination.js`), chosen from
+ *     `result.verification.status` (`verified` / `unverified` / `error`);
+ *   · `"aborted"` / `"failed"` — the throwing path (`fail()` in `src/loop/orchestrator.js`),
+ *     from `termination.reason`;
+ *   · `"running"` — while in flight (and after a crash mid-run), i.e. explicitly **not** terminal,
+ *     so an in-flight or crashed-and-not-finished run is never cleaned by this predicate.
+ *
+ * The cleanup predicate does **not** read this list — it reads `RUN_CLEANUP_SAFE_STATUSES` below,
+ * because being terminal is not the same as having an assembled result guaranteed. **Not** a host
+ * database's own `status` vocabulary: the ticket's `{succeeded, failed, cancelled, expired}` are
+ * host-side values and only `succeeded` / `failed` happen to exist on the engine side.
+ * `persistence_failed` is a `termination.reason` on the throw path, not a status name here; the
+ * former terminal-status reader (the fourth run-state method) was removed by issue #1261.
  *
  * @type {Readonly<string[]>}
  */
@@ -259,12 +265,12 @@ export const RUN_TERMINAL_STATUSES = Object.freeze([
 ]);
 
 /**
- * The subset of `RUN_TERMINAL_STATUSES` that the cleanup predicate may accept — the statuses
- * written by `finish()` (`src/loop/termination.js`), i.e. **only after the loop reached its
- * normal end and built a result**: `succeeded` / `unverified_error` / `guard_error`.
+ * The subset of `RUN_TERMINAL_STATUSES` that the cleanup predicate may accept — the statuses a
+ * run gets **only after the loop reached its normal end and built a result**
+ * (`finish()`, `src/loop/termination.js`): `succeeded` / `unverified_error` / `guard_error`.
  *
- * Why the other two are excluded (issue #743 review, must-fix 1): `failed` and `aborted` are
- * written by the throwing path (`src/loop/orchestrator.js`'s `fail()`), and a throw can happen
+ * Why the other two are excluded (issue #743 review, must-fix 1): `failed` and `aborted` come
+ * from the throwing path (`src/loop/orchestrator.js`'s `fail()`), and a throw can happen
  * **after** the provider streamed fragments but **before** any assembled assistant text exists
  * (`src/loop/provider-runner.js` rethrows after `awaitWithAbort(ctx.provider.chat(...))`, and it
  * also rethrows when the abort lands during the retry backoff). On those two statuses the

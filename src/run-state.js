@@ -259,63 +259,6 @@ function serializedBytes(value) {
 }
 
 /**
- * 量本轮 run-state 快照的体积账（issue #742；issue #843 起不再等同于轮记录副本）。
- *
- * `runStateMeta` 观测每轮刷新的状态快照；是否把它作为轮记录副本写入，取决于 store 是否有
- * `saveRunState` 能力。无论通道如何，超出单状态上限（`bounds.truncated`）与快照的实际字节数
- * 都是不同事实，宿主可据此观测状态体积。
- * 参照先例：折叠归档侧的 `foldedPayloadMeta = { bytes, capBytes, droppedMessages, droppedBytes }`
- * （`src/compact/fold-archive.js`），本站正是靠 `capBytes` / `droppedBytes` 才发现归档夹掉了消息。
- *
- * 三条口径（都写死在这里，调用方不得自己另算一遍）：
- *   1. **字节尺与截断判据同一把**：`bytes` 走 `serializedBytes` —— 就是 `boundRunState` 判
- *      `bounds.truncated` 用的那一句（`Buffer.byteLength(JSON.stringify(v), "utf8")`）。两条尺不一致
- *      会让 `truncated` 与 `bounds.truncated` 在同一份副本上打架，那比没有观测更糟。
- *   2. **上限从导出常量取**：`capBytes = RUN_STATE_MAX_SERIALIZED_BYTES`。写字面量（`65536`）等于把
- *      这把尺复制第二份，常量以后调整时元数据会静默说谎 —— 钉在
- *      `test/run-state-meta-742.test.js` 的源码格。
- *   3. **两个截断事实取或**：`truncated` = 副本**自己超出上限**（`bytes > capBytes`）**或**引擎已在
- *      `bounds.truncated` 上盖了夹断章。只要前者会永久假：实测一份 128 个工具 / 128 个文件 /
- *      64 条 todo / 1200 字 semantic 的极端轮，夹断**后**写到轮记录上的副本是 64 893 B —— 只比 64 KiB
- *      的上限低 643 B（夹断发生在
- *      写点**上游**的 `boundRunState`）——只报「超上限」就把真被夹断的那一轮报成没截断，而夹断章
- *      （`omittedTools` / `reason: "serialized_size"`）就是现成的那一笔。两者取或才不会谎报；
- *      两个事实各自仍在 `bytes` / `bounds` 里分得开，这一格不把两者揉成一个数。
- *   4. **无值就不给值**：非普通对象（`undefined` / `null` / 数组 / 标量）或序列化不了的副本（循环引用 /
- *      `BigInt` ⇒ `JSON.stringify` 抛）⇒ 返回 `undefined`，**不返回** `{ bytes: 0, truncated: false }`。
- *      调用方据此**不写这一格**；读侧拿到缺格必须当「不知道」，不得伪报成「没截断」。
- *
- * 这一格描述将要持久化的状态快照有多大，不改快照、不改 `bounds` 语义；有独立保存能力时，
- * 它仍会出现在轮记录上，但不代表 `runState` 副本也写进了该记录。
- *
- * @param {unknown} state 本轮刷新后的 run-state 快照（引擎侧是 `cloneState(roundRunState)`）
- * @returns {{bytes: number, capBytes: number, truncated: boolean} | undefined}
- *   `bytes` = 该副本的 UTF-8 序列化字节数；`capBytes` = 单状态上限常量；
- *   `truncated` = 该副本是否被截断（超出上限，或带着引擎的夹断章；恰好等于上限算没超出）；
- *   拿不到值 ⇒ `undefined`（不是零值对象）。
- */
-export function measureRunStateMeta(state) {
-  if (state === null || typeof state !== "object" || Array.isArray(state)) return undefined;
-  let bytes;
-  try {
-    bytes = serializedBytes(state);
-  } catch {
-    // 序列化不了的副本：引擎的 `bounds` 也算不出来，这里同样选择不写，而不是写一个假数。
-    return undefined;
-  }
-  if (!Number.isSafeInteger(bytes) || bytes < 0) return undefined;
-  const overCap = bytes > RUN_STATE_MAX_SERIALIZED_BYTES;
-  // 夹断章从副本自己身上读（`bounds.truncated`）——它是 `boundRunState` / `compactStateForSize`
-  // 已经盖好的章，不是这一格的新发明；读它不改变任何写入内容。
-  const clamped = state?.bounds?.truncated === true;
-  return {
-    bytes,
-    capBytes: RUN_STATE_MAX_SERIALIZED_BYTES,
-    truncated: overCap || clamped,
-  };
-}
-
-/**
  * `deterministic.compactionStatsWindow` 的唯一构造点（issue #315）。
  * `state.json` 里那份 `compactionStats` 是**定长窗口**（只留最后 `limit` 条），字段名本身
  * 说不出来；这个结构化账把「窗口多大 / 丢了几条 / 原本几条」写在同一份文件里，
@@ -415,10 +358,6 @@ export function boundRunState(state) {
       ...(Array.isArray(deterministic.boardEvents) && deterministic.boardEvents.length > 0
         ? { boardEvents: deterministic.boardEvents.slice(-8) }
         : {}),
-      // issue #1257：水位同样活过最后一级体积兜底（丢了就会让旧事件盖掉新快照）。
-      ...(deterministic.eventsWatermark && typeof deterministic.eventsWatermark === "object"
-        ? { eventsWatermark: deterministic.eventsWatermark }
-        : {}),
       compactionStats: deterministic.compactionStats ?? [],
       ...(deterministic.compactionStatsWindow === undefined
         ? {}
@@ -463,57 +402,6 @@ export function boundRunState(state) {
       reason: "serialized_size",
     },
   };
-}
-
-export function validateRunState(state) {
-  if (!state || typeof state !== "object" || Array.isArray(state)) {
-    return { ok: false, status: "state_unavailable", reason: "missing" };
-  }
-  if (state.stateStatus && state.stateStatus !== "available") {
-    return {
-      ok: false,
-      status: "state_unavailable",
-      reason: String(state.stateStatus),
-    };
-  }
-  // stateAvailability records the current resume observation, not an intrinsic
-  // property of the persisted data. Rejecting it here creates a ratchet where
-  // one damaged resume makes every later resume reject the same state.
-  if (state.schemaVersion !== RUN_STATE_SCHEMA_VERSION) {
-    return { ok: false, status: "state_unavailable", reason: "unknown_schema" };
-  }
-  if (typeof state.runId !== "string"
-    || !Number.isSafeInteger(state.stateVersion)
-    || !Number.isSafeInteger(state.asOfRound)
-    || !state.deterministic
-    || typeof state.deterministic !== "object"
-    || !state.deterministic.budget
-    || !Array.isArray(state.deterministic.tools)
-    || !Array.isArray(state.deterministic.filesWritten)
-    || (state.deterministic.fileWritesBlind !== undefined
-      && state.deterministic.fileWritesBlind !== true)
-    || !state.deterministic.fold
-    || !state.deterministic.termination
-    || !state.deterministic.errors) {
-    return { ok: false, status: "state_unavailable", reason: "missing_fields" };
-  }
-  // issue #315：`deterministic.compactionStatsWindow` 是**增量**字段——旧档没有它照旧可读
-  // （不判坏档）；只有「有、但形状坏了」才判坏，免得拿半份窗口账去算削减。
-  const compactionWindow = state.deterministic.compactionStatsWindow;
-  if (compactionWindow !== undefined && !isValidCompactionStatsWindow(compactionWindow)) {
-    return { ok: false, status: "state_unavailable", reason: "missing_fields" };
-  }
-  return { ok: true, status: "available", state };
-}
-
-/** 窗口账的形状校验：旧档缺这个字段是正常的（由调用方判 `undefined` 放过），不在这里当成缺字段。 */
-function isValidCompactionStatsWindow(value) {
-  return value !== null
-    && typeof value === "object"
-    && !Array.isArray(value)
-    && Number.isSafeInteger(value.limit) && value.limit >= 0
-    && Number.isSafeInteger(value.dropped) && value.dropped >= 0
-    && Number.isSafeInteger(value.total) && value.total >= 0;
 }
 
 function renderLines(lines, budget = MAX_RENDERED_CHARS) {
@@ -661,10 +549,6 @@ export function createDeterministicRunState({
   // 唯一落盘面。
   storeFoldsChannelAbsent = false,
   storeFoldsChannelWriteFailed = false,
-  // issue #1257（评审五轮）：**事件水位**——本快照已收编到的事件最大序号（`{ [kind]: ordinal }`）。
-  // 与快照同一个 JSON 原子落盘，读侧据此判「这条事件比快照新吗」
-  // （`src/loop/run-state-events.js#applyRunStateEventsToResumeContext`）。缺席 ⇒ 旧档 / 没写过事件。
-  eventsWatermark,
   // issue #1195：白板 token 上限（窗口派生）。不给 / 非法 ⇒ 退回旧常量 1500。
   boardMaxTokens,
   // 白板（第一刀）：`board` = 本 run 现状整块（已经过 `applyBoardUpdate` 定值，未再变）；
@@ -700,7 +584,6 @@ export function createDeterministicRunState({
   // issue #437：逐轮输出账（定长窗口 32，同 `compactionStats`）。
   const persistedRoundOutputTokens = normalizeRoundOutputTokens(roundOutputTokens);
   const persistedLoadedTools = normalizeLoadedTools(loadedTools);
-  const watermark = eventsWatermark;
   const state = {
     schemaVersion: RUN_STATE_SCHEMA_VERSION,
     runId: safeText(runId, 120),
@@ -769,11 +652,6 @@ export function createDeterministicRunState({
       ...(storeFoldsChannelAbsent === true ? { storeFoldsChannelAbsent: true } : {}),
       // issue #971 终验：与上一条同族但**不是同一件事**（「宿主没实现」vs「这次写不成」）⇒ 独立键。
       ...(storeFoldsChannelWriteFailed === true ? { storeFoldsChannelWriteFailed: true } : {}),
-      // issue #1257（评审五轮）：事件水位（本快照已收编到的事件最大序号，按 kind）。没写过事件
-      // 就没有这个键 ⇒ 旧档 / 无 events 能力的宿主形状逐字不变。
-      ...(watermark && typeof watermark === "object" && Object.keys(watermark).length > 0
-        ? { eventsWatermark: watermark }
-        : {}),
       termination: { reason: safeText(terminationReason, 48) || "running" },
       errors: {
         tool: safeInteger(toolErrorCount),

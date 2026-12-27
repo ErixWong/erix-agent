@@ -862,13 +862,11 @@ export function createTerminationManager(ctx) {
     const refreshRunState = ctx.refreshRunState;
     try {
       await refreshRunState();
-      const state = ctx.verification.status === "unverified"
-        ? "unverified_error"
-        : ctx.verification.status === "error"
-          ? "guard_error"
-          : "succeeded";
-      const markRunState = ctx.markRunState;
-      await markRunState(state);
+      // issue #1261（store v2 阶段 2-d）：这里原本有一句「把终态写进状态槽」的调用（把
+      // `succeeded` / `unverified_error` / `guard_error` 写进 `<runId>.status.json`）——随快照
+      // 通道一起删。终态的对外事实现在是 `result.termination` + `run_outcome` 事件（宿主自己
+      // 的会话状态列由宿主从它们派生；`RUN_TERMINAL_STATUSES` / `RUN_CLEANUP_SAFE_STATUSES` 仍是
+      // 宿主侧清理判据的词汇表，见 `src/loop/event-tiers.js`）。
       const result = makeResult(reason, detail, error);
       // ── issue #862（新事件，纯加法）：终稿是**被文本化的工具调用** ⇒ 一条告警 ──────
       // 每次**终局**至多一条（`finish` 的 10 个调用点都是 `return finish(...)` ⇒ 一个 run 只
@@ -897,8 +895,9 @@ export function createTerminationManager(ctx) {
         });
       }
       // issue #165：终局追加一条 run 级 outcome 汇总记录（方案 ①：append-only，**不回写**
-      // 已流出的 judge 决策记录，宿主按 `runId` join）。放在 markRunState **之后**：持久化
-      // 失败时走 catch → ctx.fail()，由它发唯一一条终局记录（发射口有去重门，不会双发）。
+      // 已流出的 judge 决策记录，宿主按 `runId` join）。放在持久化之后（issue #1261 起 `finish`
+      // 已不再写状态槽）：持久化失败时走 catch → ctx.fail()，由它发唯一一条终局记录（发射口有
+      // 去重门，不会双发）。
       const emitRunOutcome = ctx.emitRunOutcome;
       if (typeof emitRunOutcome === "function") {
         emitRunOutcome({

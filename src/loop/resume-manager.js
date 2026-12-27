@@ -11,7 +11,6 @@ import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
 import { injectFoldSummaryIntoHead, planFoldedHistoryTrim } from "../compact/resume-fold-trim.js";
 import { HISTORY_BLOCK_PREFIX } from "../compact/history-block.js";
-import { validateRunState } from "../run-state.js";
 // issue #1257（store v2 阶段 2-b）：读侧的「快照 **OR** events」合并（kind 词表与写侧同源）。
 import { applyRunStateEventsToResumeContext } from "./run-state-events.js";
 // issue #1259（store v2 阶段 2-c）：可重算派生量的**账本重算**（纯函数 + 续跑接线）。
@@ -558,101 +557,14 @@ function midSequenceAnchorMissDetail({ probeAvailable, rows, round }) {
 export async function restoreResume(ctx) {
   if (!ctx.persistenceRequired) return;
 
-  const restoreRunState = (restored) => {
-    const validation = validateRunState(restored);
-    if (!validation.ok) {
-      ctx.runStateAvailability = {
-        status: validation.status,
-        reason: validation.reason,
-      };
-      return "invalid";
-    }
-    applyRestoredRunState(validation.state);
-    return "applied";
-  };
-
-  const applyRestoredRunState = (restored) => {
-    if (!restored || typeof restored !== "object") return;
-    ctx.currentRunState = cloneState(restored);
-    ctx.runStateVersion = Number.isSafeInteger(restored.stateVersion)
-      ? restored.stateVersion
-      : 0;
-    const deterministic = restored.deterministic ?? {};
-    for (const tool of deterministic.tools ?? []) {
-      if (typeof tool?.name !== "string") continue;
-      ctx.toolStats.set(tool.name, {
-        calls: Number.isSafeInteger(tool.calls) ? tool.calls : 0,
-        failures: Number.isSafeInteger(tool.failures) ? tool.failures : 0,
-      });
-    }
-    // lowBudgetPrompted 属于“本次预算”类状态：预算轮数每次 runToolLoop 从 0 起算，
-    // 续接会话有全新预算，不得继承上一次的“预算将尽”标记（只影响 run-state 报告口径）
-    ctx.lowBudgetPrompted = false;
-    ctx.foldedRoundCount = deterministic.fold?.foldedRounds ?? 0;
-    ctx.navigationRecordCount = deterministic.fold?.navigationRecords ?? 0;
-    ctx.toolErrorCount = deterministic.errors?.tool ?? 0;
-    ctx.compactionStats = deterministic.compactionStats;
-    // issue #386 切片 3：guard 补跑的**一次性配额**跨 resume 不重置——它就在上面那句
-    // 「预算类状态一律复位」的旁边，语义**相反**：`lowBudgetPrompted` 复位是因为它只描述
-    // 「本次预算将尽」（续接会话有全新预算），而这一格是成本闸：已经领过的补跑额度必须跟着
-    // 这个 run 走完，否则「跑 → 崩 → resume」每次都能领一份 = 无界成本。
-    // 旧档没有 `deterministic.guardExtension`（增量字段）⇒ 读成 `false`，与今天的 run 等价。
-    // issue #1234（D5b）：快照这一腿可能**陈旧**（消费后的快照刷写非致命，崩了就不会再写），
-    // 真正的跨 resume 证据在账本消费行——下面账本加载段里按「快照 OR 账本」OR 回来。
-    ctx.governorState.guardExtensionUsed = deterministic.guardExtension?.used === true;
-    // issue #930：超窗自恢复配额与上面那条**同一类**（一次性成本闸，跨 resume 不许重置）。
-    // 旧档没有 `deterministic.contextWindowRecovery`（增量字段）⇒ 读成 `false`，此时同样由
-    // 下面账本加载段的「快照 OR 账本」两条腿兜底（issue #1234：领用事实行 + 旧档兼容的
-    // `trigger` 行扫描，见 `quota-ledger.js`）。
-    ctx.governorState.contextWindowRecoveryUsed = deterministic.contextWindowRecovery?.used === true;
-    // issue #971 ④：折叠通道降级事实跨 resume 不丢（与 `contextWindowRecovery` 同一条纪律：
-    // 「无 listener 时仍可事后查」不能因一次 resume 而静默重置）。旧档无此键 ⇒ `false`。
-    ctx.governorState.storeFoldsChannelAbsent = deterministic.storeFoldsChannelAbsent === true;
-    ctx.governorState.filesWritten = Array.isArray(deterministic.filesWritten)
-      ? deterministic.filesWritten.map((path) => ({ path }))
-      : [];
-    ctx.todoState = deterministic.todo;
-    // 白板（`runs.board`，issue 261128-03）：**必须跨 resume 恢复**。它是「本 run 现状」的整块
-    // 文本，不是本次预算类状态 —— 与 `guardExtension` / `contextWindowRecovery` 同一条纪律
-    // （跟这个 run 走完）。不恢复的话 orchestrator 侧仍初始化为 `""`，随后的
-    // `refreshRunState()` 会拿这个空值重建并保存状态 ⇒ **把存档里的白板覆盖成空**（copilot 复审
-    // 判 P1 的现场）。旧档没有这一格（增量字段）⇒ 读成空串，与今天的 run 等价。
-    ctx.board = typeof deterministic.board === "string" ? deterministic.board : "";
-    ctx.boardEvents = Array.isArray(deterministic.boardEvents) ? deterministic.boardEvents : [];
-    // 逐轮输出账（`deterministic.roundOutputTokens`，issue #437）：**必须跟白板那两行同一个形状**
-    // ——它是本 run 的账目（谁输出了多少），不是本次预算类状态，要跟这个 run 走完。不恢复的话
-    // orchestrator 侧仍是初值 `[]`，随后的 `refreshRunState()` 会拿这份空账重建并保存 ⇒
-    // **续跑一次后，续跑之前那几轮的逐轮账被清空**（copilot 复审判 P1 的现场，与 #986 白板同形状）。
-    // 窗口与写侧同源（只留最后 32 条）；旧档没有这一格（增量字段）⇒ 读成空账，与今天的 run 等价。
-    ctx.roundOutputTokens = Array.isArray(deterministic.roundOutputTokens)
-      ? deterministic.roundOutputTokens.slice(-COMPACTION_STATS_STATE_LIMIT)
-      : [];
-    ctx.semanticState = restored.semantic;
-  };
-
-  const restorePersistedRunState = async () => {
-    if (!ctx.resume || ctx.runId === undefined) return "absent";
-    if (typeof ctx.store?.loadRunState !== "function") {
-      // issue #78 验收修正：resume 想消费 run-state 但 store 缺 loader——
-      // 走 orchestrator 的单条去重诊断（与 persist 守卫同一事件通道/语义）。
-      ctx.notifyCapabilitySkipped?.("loadRunState");
-      return "absent";
-    }
-    const stored = await ctx.store.loadRunState(ctx.runId);
-    if (stored === undefined) return "absent";
-    const restored = stored?.runState && typeof stored.runState === "object"
-      ? stored.runState
-      : stored;
-    return restoreRunState(restored);
-  };
-
-  const resolveRunStateSource = (persistedResult) => (
-    persistedResult === "absent" ? "record" : "independent"
-  );
-
-  const markRunState = ctx.markRunState;
-  await markRunState("running");
-  const persistedRunStateResult = await restorePersistedRunState();
+  // issue #1261（store v2 阶段 2-d）：快照通道（`<runId>.state.json` 与它的读方法）已删 ⇒
+  // 这里不再有「从快照恢复」那一腿。续跑要的状态值只来自两处：
+  //   · **事件通道**（`run-state-events.js`）：不可重算事实（白板、白板拒收审计、todo、semantic、
+  //     两个一次性配额、两个 folds 旗标）；
+  //   · **账本重算**（`run-state-derived.js`）：派生量（工具计数、写文件台账、最后调用游标、
+  //     压缩账、逐轮输出账、折叠轮数、导航记录数、装载集、工具错误数）。
+  // 两处都没表过态的格子留在引擎初值（`orchestrator.js` 的 `runLoopState` 字面量）——与 2-b 之前
+  // 只写了轮记录的旧档同一口径。原来那句「把状态标成 running」也随状态槽一起删。
   if (ctx.resume && ctx.store && ctx.runId !== undefined) {
     try {
       // issue #401：宿主自研 store 可能**没折**（`load()` 直接返回落盘行）。再折一次，宿主折不折都能
@@ -688,39 +600,28 @@ export async function restoreResume(ctx) {
       // ADR-022 §4：`seedFoldSummaries` 现在是异步的（resume 要合并读 `folds` 通道），必须 await
       // ——否则 `foldRecordLedger` 要等到事件循环后一拍才就绪，后面的 `foldedThrough` / 复用都会读到空。
       await ctx.seedFoldSummaries?.(records);
-      if (resolveRunStateSource(persistedRunStateResult) === "record") {
-        const latestStateRecord = [...records].reverse().find((record) => (
-          record?.runState && typeof record.runState === "object"
-        ));
-        if (latestStateRecord?.runState !== undefined) {
-          restoreRunState(latestStateRecord.runState);
-        }
-      }
-      // issue #1234（D5b）：两个一次性配额的**账本这一腿**——resume 判据从「只读快照」改成
-      // 「快照 OR 账本」。快照可能陈旧（消费后的 `refreshRunState` 非致命，崩溃 / 被杀后就
-      // 再没有成功快照），而消费行在领用点当场落账、永远先于快照：guard 面是
+      // issue #1234（D5b）：两个一次性配额的**账本这一腿**——判据是「账本有消费行 ⇒ 已领过」。
+      // 消费行在领用点当场落账，是这两格跨 resume 的 durable 证据（issue #1261 起快照没了，
+      // 下面那条事件腿按同一判据再 OR 一次）：guard 面是
       // `…:control:guard-extend` / `…:control:deliverables-gap` 控制行（两槽位共用一份配额），
       // 超窗面是 `…:context-window-recovery` 领用事实行（旧档退回轮记录里的 `trigger` 行）。
-      // 判据与槽位词表同源于 `quota-ledger.js`。位置是判据：必须排在上面那两次
-      // `applyRestoredRunState` **之后**——它们是赋值（能把 true 压回 false），只有排在最后的
-      // 这一腿才能把陈旧的 false 抬回 true，而不会被后续恢复覆盖。
+      // 判据与槽位词表同源于 `quota-ledger.js`。位置：这一腿只把值写成 true（OR），所以排在任何
+      // 赋值之前或之后都成立——后续腿同样只在事件表过态时才赋值，不会把它压回 false。
       if (ledgerShowsGuardExtensionConsumed(rawLedgerRows)) {
         ctx.governorState.guardExtensionUsed = true;
       }
       if (ledgerShowsContextWindowRecoveryConsumed(rawLedgerRows)) {
         ctx.governorState.contextWindowRecoveryUsed = true;
       }
-      // issue #1257（store v2 阶段 2-b）：不可重算事实的 **events 这一腿**——恢复口径从「只读快照」
-      // 改成「快照 OR 事件」。与上面两条配额腿同一条纪律：位置必须在两次 `applyRestoredRunState`
-      // **之后**（它们是赋值，能把事件抬回来的 true 再压回 false）。
+      // issue #1257（2-b）→ #1261（2-d）：不可重算事实的 **events 这一腿**现在就是**唯一来源**
+      // （`<runId>.state.json` 快照已删，「快照 OR 事件」的 OR 只剩一边）。
       //
-      // **OR 不是替换**：阶段 2-a 之前的账本一行事件都没有（旧账本 / 宿主 store 没有这一格），那些
-      // run 必须照旧只靠快照恢复 ⇒ 投影里「该 kind 一行都没有」一律返回 `undefined`，合并时一次
-      // 赋值都不发生（判据：删掉写侧钩子后只有事件、没有快照的用例必须红；删掉本段合并后读侧断言必须红）。
+      // **该 kind 一行都没有 ⇒ 不表态**：阶段 2-a 之前的账本一行事件都没有（旧账本 / 宿主 store
+      // 没有这一格），那时一次赋值都不发生，那一格留在引擎初值（判据：只有事件、没有快照的
+      // 用例必须绿；删掉本段合并后读侧断言必须红）。
       //
-      // `loadEvents` 缺席 ⇒ **静默**跳过（不像 `loadRunState` 那样报 `persistence_capability_degraded`）：
-      // 这一格在阶段 2-a 才成为可选能力，旧宿主 / 只给必需面的宿主没有它是常态，给每次续跑都添一条
-      // 降级噪声不是本切片想要的行为变化（写侧同口径：能力缺席 ⇒ 静默）。
+      // `loadEvents` 缺席 ⇒ **静默**跳过（不发 `persistence_capability_degraded`）：这一格在阶段
+      // 2-a 才成为可选能力，旧宿主 / 只给必需面的宿主没有它是常态（写侧同口径：能力缺席 ⇒ 静默）。
       const runStateEventRows = typeof ctx.store?.loadEvents === "function"
         ? await ctx.store.loadEvents(ctx.runId)
         : [];
@@ -770,12 +671,11 @@ export async function restoreResume(ctx) {
       // ── issue #1259（store v2 阶段 2-c）：派生量的**账本这一腿** ────────────────────────────────
       // `deterministic.{tools,filesWritten,lastToolCall,compactionStats,roundOutputTokens,fold.*,errors.tool,
       // loadedTools}` 都是可重算量（逐字段来源见 `src/loop/run-state-derived.js` 的文件头调研表）。
-      // 快照那份只在「账本对这一格没表过态」时兜底；表过态就以账本为准（账本是事实来源）。
-      // **判据**：删掉 `<runId>.state.json` 后 resume 与有快照时逐字段一致；把下面这几行去掉
-      // （退回只读快照）⇒ 那个「删快照」的用例必须红。
+      // 账本对某一格**没表过态**时，那一格留在引擎初值（不拿「算不出」抹成 0 / 空）。
+      // **判据**：压根没有 `<runId>.state.json`（issue #1261 起它不再被写）时 resume 仍与账本
+      // 逐字段一致；把下面这几行去掉（退回不重算）⇒ 那个「无快照」的用例必须红。
       //
       // 位置是判据（与上面两条配额腿、2-b 的事件腿同一条纪律）：
-      //   · 必须排在两次 `applyRestoredRunState` **之后**——它们是赋值，会把重算值压回快照值；
       //   · 必须排在**恢复行解析完之后**（PR #1260 第二轮第 4 条）——结果行可以只落在恢复通道
       //     （`tool-result-unledgered`），那时账本看着就是「一条没结清的调用」：既漏掉那次失败，
       //     又让重算误判「账本已表态」，把快照里真实的 `toolErrorCount` 清成 0。

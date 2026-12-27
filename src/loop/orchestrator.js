@@ -4,7 +4,7 @@
 //
 //   P1 选项校验与初始工具面        runToolLoop 开头 → normalizeRunToolLoopOptions / 标量校验 /
 //                                  `createToolSurface`（工具面建面：`tool-surface.js`）→ `toolSurface`
-//   P2 状态字面量与持久化/失败通道  runLoopState / errorLedger / persistClassified / markRunState /
+//   P2 状态字面量与持久化/失败通道  runLoopState / errorLedger / persistClassified /
 //                                  emitRunOutcome / fail
 //   P3 预算·摘要器·压缩·治理台账    metadata / resolvedBudget / derivedBudgetTokensFor / budgetTokens /
 //                                  assertBudgetFitsWindow / compactionSummarizer / compactionContext /
@@ -105,7 +105,6 @@ import {
   resetLastToolCallStreak,
   createDeterministicRunState,
   applyBoardUpdate,
-  measureRunStateMeta,
   renderRunState,
   upsertRunStateInMessages,
   withSemanticRunState,
@@ -590,7 +589,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   modelConfig?: {contextWindowTokens?:number, maxOutputTokens?:number},
  *   session?:any,
  *   store?: {appendRound?: Function, load?:Function, // required pair (issue #78)
- *     markRunState?:Function, saveRunState?:Function, loadRunState?:Function}, // optional run-state capability
+ *     appendEvent?:Function}, // optional events channel (issue #1255; run-state 四方法已随 #1261 删)
  *   diagnostics?: {error:(event:object)=>void|Promise<void>},
  *   onRound?: (record:object) => void,      // 观察者（issue #173 PR-B）：抛错/rejected Promise 均被隔离
  *   onJudge?:(info:JudgeEvent) => void,     // 观察者（issue #173 PR-B）：抛错被隔离
@@ -1304,7 +1303,7 @@ export async function runToolLoop(options) {
     if (skippedCapabilityMethods.has(method)) return;
     skippedCapabilityMethods.add(method);
     // 直接用 onEvent（函数参数，任何时点可用）；emitEvent 的 const 定义在下方，
-    // restoreResume 早于它执行（markRunState("running")），不能引用。
+    // restoreResume 早于它执行，不能引用。
     // issue #173 PR-B 边界③：这条直调路径绕过 emitEvent，因此隔离防护在此本地复刻一份，
     // 口径与 emitEvent 完全一致（同一 reportObserverError、同一 channel:"onEvent" 上下文）。
     try {
@@ -1467,8 +1466,8 @@ export async function runToolLoop(options) {
         ? "transcript"
         : method === "clearRecoveryRows"
           ? "recovery_rows_clear"
-          : method === "saveRunState" || method === "markRunState"
-          ? "run_state"
+          // issue #1261（store v2 阶段 2-d）：快照写 / 状态标记两个方法连同 `run_state` 这一格
+          // phase 一并退役 —— 快照通道没了，`persist()` 服务的只剩账本侧的只追加通道。
           : "transcript";
     const sideEffect = method === "appendRound"
       ? (runLoopState.toolExecutedThisRound ? "executed_uncommitted" : "not_started")
@@ -1510,13 +1509,10 @@ export async function runToolLoop(options) {
     });
   };
   const persist = async (method, ...args) => persistClassified(method, ...args);
-  const markRunState = async (state) => {
-    await persist("markRunState", runId, state);
-  };
-  // ── issue #1257（store v2 阶段 2-b）：不可重算事实 → `events` 通道的**双写** ────────────────
-  // 唯一写点是下面 `refreshRunState` 里那一句（与快照同一个刷新点，**先事件后快照**）。读侧判「这条
-  // 事件比快照新吗」用的是**快照自带的事件水位** `deterministic.eventsWatermark`（见
-  // `createDeterministicRunState` 那一句），不是这里的先后。事实清单、`eventKey` 规则
+  // ── issue #1257（store v2 阶段 2-b）→ #1261（2-d）：不可重算事实 → `events` 通道 ──────────────
+  // 唯一写点是下面 `refreshRunState` 里那一句。issue #1261 起这条通道是**唯一来源**（`.state.json`
+  // 快照已删，双写结束），因此也不再有「这条事件比快照新吗」的判据——账本的追加序就是真值序。
+  // 事实清单、`eventKey` 规则
   // （`<kind>:<该 kind 单调计数>`）、以及「只在值真变了时才写」的比较，全部在
   // `src/loop/run-state-events.js`（读侧共用同一份词表）。
   //
@@ -1524,7 +1520,7 @@ export async function runToolLoop(options) {
   //   · **能力缺席静默跳过**：`persist()` 缺方法会发一条 `persistence_capability_degraded`，而 frozen /
   //     notes 那类宿主 store 天生没有这一格——工单要求此时不许报错、也不许发降级事件，所以这里自己
   //     先探 `typeof store.appendEvent === "function"`，不走 `persistClassified` 的能力位分支。
-  //   · **写失败非致命**：快照这一腿照写、要到阶段 2-d 才退役，事件少一行不丢真值；失败记进
+  //   · **写失败非致命**：事件这一腿是直写（快照那一腿已在 2-d 删掉）；失败记进
   //     `errorLedger`（→ `deterministic.unpersisted`，事后查得到，不静默）但**不抛**——辅助通道的抖动
   //     不该把整条 run 判成 `persistence_failed`。
   //   · **序号由读侧播种**：续跑时按 `loadEvents` 里该 kind 的**最大序号**接上计数（见
@@ -1594,20 +1590,9 @@ export async function runToolLoop(options) {
     if (!originalPersistence && runLoopState.currentRunState?.deterministic) {
       runLoopState.currentRunState.deterministic.termination = { reason: initialReason };
       // issue #1195（PR #1197 复审 B4）：渲染时的白板字符上限跟窗口派生的白板上限同源。
+      // issue #1261（2-d）：这里只改内存态与渲染——那份渲染跟着 `fail()` 抛出的错误对象走，
+      // 不再往盘上写快照（快照通道已删）。
       runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState, boardRenderOptions);
-      try {
-        await persist("saveRunState", runId, runLoopState.currentRunState);
-      } catch (persistenceError) {
-        finalError = persistenceError;
-      }
-    }
-    const finalPersistence = persistenceInfoFor(finalError);
-    if (finalPersistence?.operation !== "markRunState") {
-      try {
-        await markRunState(signal?.aborted ? "aborted" : "failed");
-      } catch (persistenceError) {
-        if (!persistenceInfoFor(finalError)) finalError = persistenceError;
-      }
     }
     const persistenceFailure = persistenceInfoFor(finalError);
     const reason = signal?.aborted
@@ -1647,11 +1632,8 @@ export async function runToolLoop(options) {
     if (failureFacts !== undefined && runLoopState.currentRunState?.deterministic) {
       Object.assign(runLoopState.currentRunState.deterministic.termination, failureFacts);
       runLoopState.currentRunState.rendered = renderRunState(runLoopState.currentRunState, boardRenderOptions);
-      try {
-        await persist("saveRunState", runId, runLoopState.currentRunState);
-      } catch {
-        // 盘上的错误事实是 best-effort；权威仍是抛出的错误对象。
-      }
+      // issue #1261（2-d）：这份补写只进内存态（跟着抛出的错误对象交给宿主）——快照通道已删，
+      // 「盘上的错误事实」不再是独立事实源，`deterministic.termination` 的 durable 副本在账本里。
     }
     // issue #165：抛错终局（aborted/failed/persistence_failed）同样留一条 run 级 outcome 记录——
     // 没终局的 run 在 per-model 账面上会被当成「没跑过」。
@@ -2588,7 +2570,7 @@ export async function runToolLoop(options) {
     archivedOutputs,
     // issue #1012 ①：续跑侧现在**无条件**注入历史块（带 `HISTORY_BLOCK_PREFIX`，见 resume-manager
     // 的注入点）——那块的所有权交给前缀身份，不再传 `ownsHistoryBlock` 去猜「唯一插入点这轮会不会跑」。
-    // issue #78 验收修正：resume 消费可选能力（loadRunState）缺失时走与 persist 守卫同一的单条去重诊断通道。
+    // issue #78 验收修正：resume 消费可选能力缺失时走与 persist 守卫同一的单条去重诊断通道。
     notifyCapabilitySkipped,
     // issue #326（wo-C）：恢复时把**已入账的折叠摘要**灌回引擎的复用账本 ⇒ 同一折叠输入不再调摘要器。
     // 写成「属性 + 箭头函数」（`test/loop-callback-this.test.js` 钉住的口径），不是方法简写。
@@ -2735,7 +2717,6 @@ export async function runToolLoop(options) {
     governorState,
     resolvedWriteToolNames,
     resolvedWriteToolPathKeys,
-    markRunState,
     persist,
     fail,
     restoreErrorSeen,
@@ -3760,9 +3741,8 @@ export async function runToolLoop(options) {
     const deterministic = createDeterministicRunState({
       runId,
       stateVersion: runLoopState.runStateVersion,
-      // issue #1257（评审五轮）：**事件水位**——本快照收编到的事件最大序号（按 kind），与快照同一个
-      // JSON 原子落盘。读侧拿它判「这条事件比快照新吗」（旧档没有这一格 ⇒ 按 0 算 ⇒ 事件全权）。
-      eventsWatermark: runStateEvents.watermark(),
+      // issue #1261（store v2 阶段 2-d）：`deterministic.eventsWatermark` 随快照通道一起删——
+      // 事件已是不可重算事实的唯一来源，没有「快照收编到哪」需要记账。
       rounds: runLoopState.rounds,
       runRounds: budgetRounds,
       maxRounds: governorState.effectiveMaxRounds,
@@ -3830,12 +3810,10 @@ export async function runToolLoop(options) {
     if (inject) {
       messages = upsertRunStateInMessages(messages, runLoopState.currentRunState.rendered);
     }
-    // issue #1257（阶段 2-b）：先追事件、后写快照（两条腿都在这个刷新点，双写）。能力缺席 / 写失败
-    // 都不抛（见 `appendRunStateEvents` 上方那段），所以这一句不会把 `refreshRunState` 变成新的
-    // 致命点。读侧判新旧靠的是快照自带的**事件水位**（`deterministic.eventsWatermark`，上面
-    // `createDeterministicRunState` 那一句），不是这里的先后。
+    // issue #1257（阶段 2-b）→ #1261（2-d）：这个刷新点现在只做**一条**落盘动作——把变了的事实
+    // 追成事件行。能力缺席 / 写失败都不抛（见 `appendRunStateEvents` 上方那段），所以这一句不会把
+    // `refreshRunState` 变成新的致命点。原来的第二腿（写快照）已随快照通道一起删除。
     await appendRunStateEvents();
-    await persist("saveRunState", runId, runLoopState.currentRunState);
     return runLoopState.currentRunState;
   };
 
@@ -3881,7 +3859,6 @@ export async function runToolLoop(options) {
     engineUsage,
     compactionStats,
     refreshRunState,
-    markRunState,
     fail,
     // issue #165：终局汇总记录的发射口（实现在上方 fail 附近，自己吞宿主回调抛错）。
     emitRunOutcome,
@@ -5489,22 +5466,13 @@ export async function runToolLoop(options) {
         to_max_rounds: governorState.effectiveMaxRounds,
         guard_extension: true,
       });
-      // 配额**消费即入账**：这里的 `refreshRunState` 是**次级**持久化（让快照也尽快带上旗标）；
-      // 跨 resume 的主证据是 `applyGovernorExtension` 刚落的 `…:control:guard-extend` 账本行，
-      // 它先于这里的任何快照刷写——issue #1234（D5b）：若只靠快照，「补跑 → 崩 → resume」会让
-      // 新进程读到 `guardExtensionUsed:false` 再领一份（无界成本）；resume 侧现在按
-      // 「账本有那条行 OR 快照为 true」判据（见 `quota-ledger.js`）。落盘失败只走既有的
-      // 持久化错误账本，不改变「已经补跑」这个事实。
-      try {
-        await refreshRunState();
-      } catch (persistenceError) {
-        await reportPersistenceError(persistenceError, {
-          port: "transcript",
-          operation: "saveRunState",
-          phase: "guard_extension",
-          fatal: false,
-        });
-      }
+      // 配额**消费即入账**：这里的 `refreshRunState` 把旗标追成事件行（`quota-consumed`）；
+      // 跨 resume 的主证据还是 `applyGovernorExtension` 刚落的 `…:control:guard-extend` 账本行
+      // ——issue #1234（D5b）：若只靠一份可陈旧的存档，「补跑 → 崩 → resume」会让新进程读到
+      // `guardExtensionUsed:false` 再领一份（无界成本）；resume 侧按「账本有那条行 OR 事件有那一行」
+      // 判据（见 `quota-ledger.js` 与 `run-state-events.js`）。issue #1261（2-d）：快照腿已删，
+      // `refreshRunState` 不再做致命持久化（事件写自己吞错），因此不再需要落盘失败的 try/catch 壳。
+      await refreshRunState();
       return true;
     };
 
@@ -5599,16 +5567,8 @@ export async function runToolLoop(options) {
         // （两者的终局 reason 不同）。只在真的发生过补齐轮时才发这个事件 ⇒ 纯加法。
         stop_reason: reason,
       });
-      try {
-        await refreshRunState();
-      } catch (persistenceError) {
-        await reportPersistenceError(persistenceError, {
-          port: "transcript",
-          operation: "saveRunState",
-          phase: "deliverable_gap",
-          fatal: false,
-        });
-      }
+      // issue #1261（2-d）：与 guard 补跑那一路同一个口径——`refreshRunState` 已不做致命持久化。
+      await refreshRunState();
       return true;
     };
 
@@ -6720,12 +6680,10 @@ export async function runToolLoop(options) {
           : {}),
       });
     }
-    const roundRunState = await refreshRunState();
-    // issue #843：无论走哪条持久化通道，都观测本轮的 run-state 快照体积。
-    // 先 clone，保证元数据量的是回退轮记录会写下的同一份 JSON 值；独立通道只有读写方法齐备才闭环。
-    // 该观测不依赖轮记录是否携带 runState，也不改变状态本身。
-    const roundRunStateCopy = cloneState(roundRunState);
-    const runStateMeta = measureRunStateMeta(roundRunStateCopy);
+    await refreshRunState();
+    // issue #1261（store v2 阶段 2-d）：轮记录不再带 `runState` 副本，`runStateMeta` 体积观测也一起
+    // 删（两者服务的都是快照通道：副本曾是无快照方法时的回退落盘面，`runStateMeta` 量的
+    // 是那份快照的体积）。派生量由 `run-state-derived.js` 从账本重算，不可重算事实走事件通道。
 
     const record = {
       round,
@@ -6759,13 +6717,6 @@ export async function runToolLoop(options) {
       toolUses: content.filter((block) => block?.type === "tool_use").length,
       summary: roundSummary,
       l0facts: currentL0,
-      ...(typeof store?.saveRunState === "function" && typeof store?.loadRunState === "function" ? {} : { runState: roundRunStateCopy }),
-      // issue #843：本轮 run-state 快照的体积观测 `{ bytes, capBytes, truncated }`，与存储通道无关。
-      // 形状照 `foldedPayloadMeta`。**无值不写键**：快照不是普通对象或序列化不了 ⇒ 整个键缺席
-      // （引擎自己永不写 `{bytes:0,truncated:false}` 充当「没截断」）。有 saveRunState 时也保留观测，
-      // 但它不表示轮记录里存在副本；无能力时它与回退 `runState` 副本逐字节对应。
-      // 引擎内**没有**读者，也不参与任何恢复/停门判据；节省的账本字节来自省掉每轮全量 `runState`。
-      ...(runStateMeta === undefined ? {} : { runStateMeta }),
       ...(compactionStats.length > compactionStatsStart
         ? { compactionStats: cloneState(compactionStats.slice(compactionStatsStart)) }
         : {}),
@@ -6884,7 +6835,7 @@ export async function runToolLoop(options) {
                 && compaction.foldedFacts?.seq !== undefined
                 && persistedNineCol.seq !== compaction.foldedFacts.seq) {
                 await reportHostPersistenceFailure({
-                  // issue #1178(a)：`appendFold` 是 TranscriptStore 的方法（与 `saveRunState` 失败同口径）。
+                  // issue #1178(a)：`appendFold` 是 TranscriptStore 的方法（与其余账本写失败同口径）。
                   port: "transcript",
                   operation: "appendFold",
                   phase: "folds_seq_divergence",

@@ -716,14 +716,12 @@ export function deriveRunStateFromLedger({
  *
  * @param {any} ctx 续跑上下文（`createRunContext` 那一层；此刻它身上是快照恢复后的值）
  * @param {ReturnType<typeof deriveRunStateFromLedger>} derived
- * @returns {{ applied: string[], keptFromSnapshot: string[] }} 供接线处留痕 / 断言
+ * @returns {{ applied: string[] }} 供接线处留痕 / 断言（issue #1261：`keptFromSnapshot` 随快照通道一起删）
  */
 export function applyDerivedRunStateToResumeContext(ctx, derived) {
   const applied = [];
-  /** @type {string[]} */
-  const keptFromSnapshot = [];
   if (!ctx || typeof ctx !== "object" || !derived || typeof derived !== "object") {
-    return { applied, keptFromSnapshot };
+    return { applied };
   }
 
   const evidence = derived.evidence ?? /** @type {any} */ ({});
@@ -743,8 +741,6 @@ export function applyDerivedRunStateToResumeContext(ctx, derived) {
     if (toolsHaveLedgerEvidence) {
       for (const [name, stat] of derived.toolStats) ctx.toolStats.set(name, { ...stat });
       applied.push("toolStats");
-    } else if (ctx.toolStats.size > 0) {
-      keptFromSnapshot.push("toolStats");
     }
   }
   // 错误数与写文件台账：账本表过态就**整体赋值**，包括**已知的 0 / 空**（PR #1260 第 8 条：
@@ -757,17 +753,12 @@ export function applyDerivedRunStateToResumeContext(ctx, derived) {
       ctx.trimFilesWritten?.();
       applied.push("filesWritten");
     }
-  } else {
-    if (safeInteger(ctx.toolErrorCount, 0) > 0) keptFromSnapshot.push("toolErrorCount");
-    if (safeInteger(ctx.governorState?.filesWritten?.length, 0) > 0) keptFromSnapshot.push("filesWritten");
   }
   // 最近调用游标：账本表过态就以它为准，包括「账本上一个 `tool_use` 都没有 ⇒ 无游标」；
   // 沉默时保留快照那一格。
   if (toolsHaveLedgerEvidence) {
     ctx.lastToolCall = derived.lastToolCall === undefined ? undefined : { ...derived.lastToolCall };
     applied.push("lastToolCall");
-  } else if (ctx.lastToolCall !== undefined) {
-    keptFromSnapshot.push("lastToolCall");
   }
   if (Array.isArray(ctx.compactionStats)) {
     if (compactionHasLedgerEvidence) {
@@ -777,8 +768,6 @@ export function applyDerivedRunStateToResumeContext(ctx, derived) {
       // 在这里先切一刀会让续跑后第一次保存把 `total` 从 40 报成 32 —— 那是事实缩水。
       ctx.compactionStats.splice(0, ctx.compactionStats.length, ...derived.compactionStats);
       applied.push("compactionStats");
-    } else if (ctx.compactionStats.length > 0) {
-      keptFromSnapshot.push("compactionStats");
     }
   }
   // 逐轮输出账：**按轮合并**而不是整体替换（PR #1260 第 4 条）——账本对某一轮的输出一无所知时
@@ -794,33 +783,23 @@ export function applyDerivedRunStateToResumeContext(ctx, derived) {
     for (const entry of derived.roundOutputTokens) byRound.set(entry.round, { ...entry });
     ctx.roundOutputTokens = [...byRound.values()].sort((a, b) => a.round - b.round)
       .slice(-COMPACTION_STATS_STATE_LIMIT);
-    if (derived.roundOutputTokens.length > 0) {
-      applied.push("roundOutputTokens");
-    } else if (byRound.size > 0) {
-      keptFromSnapshot.push("roundOutputTokens");
-    }
+    if (derived.roundOutputTokens.length > 0) applied.push("roundOutputTokens");
   }
   // 折叠轮数：账本表过态（至少一条轮记录带 `compactionStats` 键）就整体赋值，包括已知的 0；
   // 账本一句都没说（旧档 / 手写轮记录）时保留快照。
   if (compactionHasLedgerEvidence) {
     ctx.foldedRoundCount = safeInteger(derived.foldedRoundCount, 0);
     applied.push("foldedRoundCount");
-  } else if (safeInteger(ctx.foldedRoundCount, 0) > 0) {
-    keptFromSnapshot.push("foldedRoundCount");
   }
   // 导航记录数：账本只给得出**下界**（PR #1260 第 6 条）——写侧每次折叠带 `navigationRecord` 都 +1
   // （`orchestrator.js:4991`），但轮记录同轮只留最后一条（`:6813`）⇒ 同轮多折会少数；
   // `folds` 通道行数只是折叠次数（不等于导航次数）⇒ 连上界都不是。下界不能当精确值
   // ⇒ `max(快照, 下界)`：不丢快照已知的量，也不放过账本算出的更大值。
   {
-    const fromSnapshot = safeInteger(ctx.navigationRecordCount, 0);
+    const known = safeInteger(ctx.navigationRecordCount, 0);
     const lowerBound = safeInteger(derived.navigationRecordCount, 0);
-    ctx.navigationRecordCount = Math.max(fromSnapshot, lowerBound);
-    if (lowerBound > fromSnapshot) {
-      applied.push("navigationRecordCount");
-    } else if (fromSnapshot > 0) {
-      keptFromSnapshot.push("navigationRecordCount");
-    }
+    ctx.navigationRecordCount = Math.max(known, lowerBound);
+    if (lowerBound > known) applied.push("navigationRecordCount");
   }
   // 装载集（PR #1260 第 7 条）：事实来源是轮记录 `record.toolSurface.added`（首轮不记账），而
   // `toolSurface.loadedToolNames` 每次新建空集（`src/loop/tool-surface.js:266`）⇒ 续跑第一次保存的
@@ -831,5 +810,5 @@ export function applyDerivedRunStateToResumeContext(ctx, derived) {
     for (const name of derived.loadedToolNames ?? []) ctx.loadedToolNames.add(name);
     applied.push("loadedToolNames");
   }
-  return { applied, keptFromSnapshot };
+  return { applied };
 }
