@@ -1,8 +1,8 @@
 // 工单 261021 第一刀：金样对撞——「改造前后宿主 `store.load()` 读到的形状逐字一致」。
 //
-// 夹具（test/fixtures/message-journal-golden.json）**必须**由改造前的基线代码
-// （scripts/message-journal-golden.mjs 里的 BASELINE_COMMIT = 2ca60bc）生成：
-// 只有拿「基线的输出」当期望值，改后代码的折叠层才是被外部对照检验的。若夹具是拿改后代码
+// 夹具（test/fixtures/message-journal-golden.json）里**基线两场景**（single-run / crash-resume）
+// **必须**由改造前的基线代码（scripts/message-journal-golden.mjs 里的 BASELINE_COMMIT = 2ca60bc）
+// 生成：只有拿「基线的输出」当期望值，改后代码的折叠层才是被外部对照检验的。若夹具是拿改后代码
 // `--write` 出来的，那就是自己证明自己 ⇒ 下面的 fixtureHasMessageRows 守卫会红。
 //
 // ⚠ **产出基点（issue #608 起）**：夹具**不再逐字等于 2ca60bc 的输出**——issue #608 给 run-state
@@ -24,11 +24,32 @@
 //   · 取值来源仍是引擎自己（`capture()` 的同名路径），逐键拷贝、不手写值；
 //   · 可核对：`git diff test/fixtures/message-journal-golden.json` 只有这两类键的新增行
 //     （60 个键）与因它们而多的尾逗号，零其它差异。
+//
+// ⚠ **第三次扩样（issue #1249，本文件当前的形态）**：夹具从 2 个场景扩到 5 个。出处分两类：
+//   · `single-run` / `crash-resume`：**基线捕获**不变——基线可生成性守卫（fixtureHasMessageRows）
+//     从此**只裁决这两个条目**，且这两个条目的字节自上一版夹具**一字未动**（`git diff` 只有新场景
+//     的追加行；`volatileKeys` 元数据数组也一字未动）。另外补了一道**字节指纹**守卫
+//     （`BASELINE_FIXTURE_SHA256`）：`fixtureHasMessageRows` 只查 `records` 里的 kind:"message"
+//     —— 折叠层落地后 `load()` 把消息行折进载体，拿当前代码 `--write` 重写基线场景时 `records`
+//     里看不到消息行 ⇒ 那道守卫是瞎的（评审 P1）。指纹把基线两场景的字节钉死。
+//   · `fold-summary-hygiene` / `settle-cancel-resume` / `dangling-no-resume`：**机械重放**——
+//     基线代码根本跑不出这些场景（2ca60bc 上 message 行 / cancel / settle / recovery / 折叠通道
+//     都不存在），它们由 `capture()` 在当前引擎上逐键产出：固定脚本 fake provider + 内存 store +
+//     确定性 fold 策略，捕获 load() 折叠视图、loadRawRows() 原始账本、listRecoveryRows() 恢复通道、
+//     loadFolds() 折叠通道；不手写 JSON、不猜值。硬约束是**字节级可复现**（下面的连跑两次对拍）。
+//     折叠指纹（foldId/fingerprint/`:fold:<fp>`）因哈希材料含随机 toolCallKey 而归一化为
+//     `sha256:<volatile-hash>`——归一化只作用于哈希值本身，形状与归属照钉。
+//     新场景条目**必须**含 `kind:"message"` 行（message 通道的存在性断言）——方向与基线守卫相反，
+//     这正是守卫必须按场景圈界的原因，两边各有一条断言看着。
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
   BASELINE_COMMIT,
+  BASELINE_FIXTURE_SHA256,
+  BASELINE_SCENARIO_NAMES,
+  NEW_SCENARIO_NAMES,
+  baselineFingerprintOf,
   additiveUsageCensus,
   capture,
   diffLines,
@@ -40,26 +61,78 @@ import {
 const committed = await readFixture();
 const captured = await capture();
 
-test(`261021 golden: 夹具出自基线 ${BASELINE_COMMIT}（改造前的代码），不是改后代码自证`, () => {
+const scenarioOf = (fixture, name) => {
+  const found = fixture.scenarios.find((s) => s.name === name);
+  assert.ok(found !== undefined, `夹具缺少场景 ${name}`);
+  return found;
+};
+
+test(`261021 golden: 基线两场景出自基线 ${BASELINE_COMMIT}（改造前的代码），不是改后代码自证（#1249 后按场景圈界）`, () => {
   assert.equal(fixtureHasMessageRows(committed), false,
-    "夹具里出现了 kind:\"message\" 行 ⇒ 它是折叠层落地后生成的，请在基线提交上重新 --write");
+    "基线条目里出现了 kind:\"message\" 行 ⇒ 它被折叠层落地后的代码重写过了，请在基线提交上重新 --write");
   assert.equal(committed.generator, "scripts/message-journal-golden.mjs");
-  assert.deepEqual(committed.scenarios.map((s) => s.name), ["single-run", "crash-resume"]);
+  assert.deepEqual(committed.scenarios.map((s) => s.name),
+    ["single-run", "crash-resume", "fold-summary-hygiene", "settle-cancel-resume", "dangling-no-resume"]);
+  // 场景数必须 > 2（#1249 的扩样要求），且基线/新场景的圈界就是上面守卫的作用域。
+  assert.ok(committed.scenarios.length > 2);
+  assert.deepEqual([...BASELINE_SCENARIO_NAMES, ...NEW_SCENARIO_NAMES],
+    committed.scenarios.map((s) => s.name));
 });
 
-test("261021 golden: 两个场景的 store.load() 全量行、模型可见正文序列与终局元数据，与基线夹具逐字一致", () => {
+// 评审 P1 补的洞：`fixtureHasMessageRows` 只查 `records` 里有没有 kind:"message" —— 折叠层落地后
+// `load()` 会把消息行折进载体，拿当前代码 `--write` 重写基线两场景时 `records` 里看不到消息行
+// ⇒ 那道守卫是瞎的。字节指纹补上：拿当前代码 `--write` 会改掉基线条目的字节（键序/字段），
+// 指纹立刻对不上。要改基线条目 = 一次有意的机械重放：同时改 `BASELINE_FIXTURE_SHA256` 并在此写明。
+test("261228 golden: 基线两场景条目的字节指纹钉死（拿当前代码 --write 会改字节 ⇒ 指纹红，#1249 评审 P1）", () => {
+  assert.equal(baselineFingerprintOf(committed), BASELINE_FIXTURE_SHA256,
+    "基线两场景的字节变了 ⇒ 要么是一次有意的机械重放（改 BASELINE_FIXTURE_SHA256 并写明），"
+    + "要么是拿改后代码 --write 洗掉了基线出处");
+});
+
+// 新场景的存在性断言（与上一条的守卫**方向相反**，两边各钉一边）：message 行是写侧的正当新事实，
+// 只许出现在机械重放条目里；「无载体轮」场景（dangling-no-resume）的折叠视图里也必须看得到它们。
+test("261228 golden: 每个新场景条目都含 kind:\"message\" 行（message 通道存在性；dangling 的折叠视图照见）", () => {
+  for (const name of NEW_SCENARIO_NAMES) {
+    const scenario = scenarioOf(committed, name);
+    assert.ok((scenario.rawRows ?? []).some((record) => record?.kind === "message"),
+      `${name} 的原始账本里没有消息行`);
+  }
+  const dangling = scenarioOf(committed, "dangling-no-resume");
+  assert.ok(dangling.records.some((record) => record.kind === "message"),
+    "崩溃未续跑的场景，折叠视图里应原样看到裸消息行（无载体可折）");
+});
+
+test("261021 golden: 全部场景的 store.load() 全量行、模型可见正文序列与终局元数据，与已提交夹具逐字一致", () => {
   const differences = diffLines(committed, captured, "$");
-  assert.deepEqual(differences.slice(0, 20), [], `与基线夹具存在 ${String(differences.length)} 处差异`);
+  assert.deepEqual(differences.slice(0, 20), [], `与已提交夹具存在 ${String(differences.length)} 处差异`);
+});
+
+// #1249：机械重放条目没有第二份「基线出处」可对照 ⇒ **字节级可复现**是它们的硬约束。
+// capture() 再跑一遍，与本次加载结果逐字节对拍（fake provider + 确定性 fold 策略 ⇒ 应当零差异；
+// 随机身份/哈希漂移由 normalize() 归一化，漂了却没被归一化的东西会在这里现形）。
+test("261228 golden: capture() 字节级可复现（机械重放条目的硬约束，#1249）", async () => {
+  const again = await capture();
+  // 评审 P1：以前这里用 `diffLines`（解析后的对象比较）—— 它**不看键序**，把重排判成一致，
+  // 兑现不了「字节级」这个词。改成真字节比较：JSON.stringify 连键序一起比。
+  assert.equal(JSON.stringify(again), JSON.stringify(captured),
+    "连跑两次 capture() 必须逐字节相等（键序 + 值）");
+  // 机械重放条目（新场景）的已提交字节也必须与本次 capture 逐字节相等（同样带键序）。
+  const newOf = (fixture) => JSON.stringify(fixture.scenarios.filter((s) => NEW_SCENARIO_NAMES.includes(s.name)));
+  assert.equal(newOf(committed), newOf(captured), "新场景条目的已提交字节与 capture() 不逐字节相等");
 });
 
 // issue #404：金样是「折叠层逐字一致」的对照，而恢复告示是基线代码**不可能产出**的新事实
 // （`2ca60bc` 上没有这条注入）⇒ 捕获侧把它逐条剥掉。这条断言把**豁免面**钉住：
-// 只有 crash-resume 那一格允许出现告示，而且**恰好两条**（账本那条 `:control:` 行 + 那次请求里的
-// 那条消息）。多一条 = 豁免在替别的漂移打掩护；少一条 = 槽位名/正文标记变了，豁免已失效。
-test("261021 golden: 恢复告示的豁免面恰是「crash-resume 的 1 行 + 1 条请求消息」（issue #404）", () => {
+// 只有带 resume 的场景允许出现告示（crash-resume 与 settle-cancel-resume），而且**各恰好两条**
+// （账本那条 `:control:` 行 + 那次请求里的那条消息）。多一条 = 豁免在替别的漂移打掩护；
+// 少一条 = 槽位名/正文标记变了，豁免已失效。
+test("261021 golden: 恢复告示的豁免面恰是「每个 resume 场景 1 行 + 1 条请求消息」（issue #404）", () => {
   assert.deepEqual(resumeNoticeCensus, [
     { name: "single-run", stripped: 0 },
     { name: "crash-resume", stripped: 2 },
+    { name: "fold-summary-hygiene", stripped: 0 },
+    { name: "settle-cancel-resume", stripped: 2 },
+    { name: "dangling-no-resume", stripped: 0 },
   ]);
 });
 
@@ -79,6 +152,10 @@ test("261021 golden: 恢复告示的豁免面恰是「crash-resume 的 1 行 + 1
 // issue #742 切片 A 把**第三个**新增键 `runStateMeta` 接在同一条豁免通道上 ⇒ 本豁免面按实测长大：
 // 每一条引擎轮记录都多剥一个 `runStateMeta`（single-run +5 ⇒ 13 个键；crash-resume +5 ⇒ 12 个键）。
 // 逐条明细仍然是逐条明细：「哪一轮剥了哪几个键」一个也没合并。
+//
+// #1249 的三个新场景走**同一条**豁免通道，明细按实测追加（新场景不开 reflection ⇒ 无 engineUsage；
+// settle 场景的 round 2 载体行被 `:resume` 载体取代、dangling 场景的轮 2 根本没有载体行 ⇒ 它们的
+// 明细里轮次不齐是如实的）。
 test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面逐条钉住「哪一轮剥了哪几个键」", () => {
   assert.deepEqual(additiveUsageCensus, [
     {
@@ -101,17 +178,140 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
         { round: 5, keys: ["usage", "engineUsage", "runStateMeta"] },
       ],
     },
+    {
+      name: "fold-summary-hygiene",
+      detail: [
+        { round: 1, keys: ["usage", "runStateMeta"] },
+        { round: 2, keys: ["usage", "runStateMeta"] },
+        { round: 3, keys: ["usage", "runStateMeta"] },
+        { round: 4, keys: ["usage", "runStateMeta"] },
+        { round: 5, keys: ["usage", "runStateMeta"] },
+      ],
+    },
+    {
+      name: "settle-cancel-resume",
+      detail: [
+        { round: 1, keys: ["usage", "runStateMeta"] },
+        { round: 3, keys: ["usage", "runStateMeta"] },
+        { round: 4, keys: ["usage", "runStateMeta"] },
+      ],
+    },
+    {
+      name: "dangling-no-resume",
+      detail: [
+        { round: 1, keys: ["usage", "runStateMeta"] },
+      ],
+    },
   ]);
 });
 
-test("261021 golden: 夹具本身是无消息行的老账本形状 ⇒ 折叠层对它是零改写（透传口径的实证）", () => {
-  for (const scenario of captured.scenarios) {
-    const baseline = committed.scenarios.find((s) => s.name === scenario.name);
-    assert.ok(baseline !== undefined);
+test("261021 golden: 基线条目本身是无消息行的老账本形状 ⇒ 折叠层对它是零改写（透传口径的实证）", () => {
+  for (const name of BASELINE_SCENARIO_NAMES) {
+    const scenario = captured.scenarios.find((s) => s.name === name);
+    const baseline = scenarioOf(committed, name);
     assert.ok(baseline.records.length > 0 && baseline.messagesFlat.length > 0);
     for (const record of baseline.records) assert.notEqual(record.kind, "message");
     // 改后代码读出来的行数与正文条数一字不差（折叠层没有多塞/少塞任何行）。
-    assert.equal(scenario.records.length, baseline.records.length, scenario.name);
-    assert.equal(scenario.messagesFlat.length, baseline.messagesFlat.length, scenario.name);
+    assert.equal(scenario.records.length, baseline.records.length, name);
+    assert.equal(scenario.messagesFlat.length, baseline.messagesFlat.length, name);
   }
+});
+
+// ── #1249：命名键覆盖断言（不数行数，逐项点名）─────────────────────────────────
+// 断言对象是**已提交夹具**（交付物本体）；「夹具 vs 现捕」的一致性由上面的逐字一致测试负责。
+
+test("261228 golden: fold-summary-hygiene 钉住折叠全链（folded/foldedRoundRange/foldedFacts/事实行/折叠通道）与真 summary、toolOutputs", () => {
+  const fold = scenarioOf(committed, "fold-summary-hygiene");
+  // ① 折叠家族键在载体行上：folded: true + 轮区间 + 折叠账 + 被折载荷。
+  const carriers = fold.records.filter((record) => record.folded === true);
+  assert.ok(carriers.length >= 2, "至少两条 folded:true 载体行");
+  for (const carrier of carriers) {
+    assert.ok(Number.isInteger(carrier.foldedRoundRange?.from) && Number.isInteger(carrier.foldedRoundRange?.to),
+      `round ${String(carrier.round)} 缺 foldedRoundRange`);
+    assert.equal(typeof carrier.foldedFacts?.foldId, "string", `round ${String(carrier.round)} 缺 foldedFacts.foldId`);
+    assert.ok(carrier.foldedPayload !== undefined, `round ${String(carrier.round)} 缺 foldedPayload`);
+    assert.ok(carrier.foldedPayloadMeta !== undefined, `round ${String(carrier.round)} 缺 foldedPayloadMeta`);
+    assert.ok(Array.isArray(carrier.compactionStats) && carrier.compactionStats.length > 0,
+      `round ${String(carrier.round)} 缺 compactionStats`);
+  }
+  // ② 折叠事实行（fold 摘要进账本）：`<round>:fold:<fp>` 形态 + 策略名。fp 归一化，形状照钉。
+  const factRows = fold.rawRows.filter((row) => /:fold:(?:<volatile-hash>|sha256:<volatile-hash>|[0-9a-f]{24})$/u
+    .test(String(row.dedupKey ?? "")));
+  assert.equal(factRows.length, 2, "折叠事实行恰两条");
+  for (const row of factRows) assert.equal(row.foldedSummary.strategy, "fold-statistical");
+  // ③ 折叠通道快照（loadFolds）：seq 单调、指纹形状归一化、前后 token 账在。
+  assert.deepEqual(fold.folds.map((f) => f.seq), [1, 2]);
+  for (const f of fold.folds) {
+    assert.match(f.foldId, /^sha256:<volatile-hash>$/u);
+    assert.ok(Number.isInteger(f.tokensBefore) && Number.isInteger(f.tokensAfter)
+      && f.tokensBefore > f.tokensAfter, `fold seq ${String(f.seq)} 的 token 账不成立`);
+  }
+  // ④ 超限输出归档：round 1 的 big1 输出超过 outputHygiene.limit(200) ⇒ 载体行带 toolOutputs。
+  const first = fold.rawRows.find((row) => String(row.dedupKey ?? "").endsWith(":engine:round:1"));
+  assert.ok(first.toolOutputs.some((o) => o.toolUseId === "big1" && o.content.length > 200),
+    "超限工具输出没有被归档进 toolOutputs");
+  // ⑤ 真 summary：从 <erix-summary> 标记解析出的对象（不是 "missing" 哨兵），且标记已从
+  //    模型可见正文里剥掉（hygiene）。
+  const summarized = fold.records.filter((record) => record.summary !== undefined && record.summary !== "missing");
+  assert.equal(summarized.length, 1, "恰一条轮记录带真 summary");
+  assert.deepEqual(summarized[0].summary, { action: "收尾", note: "金样真 summary" });
+  assert.ok(!fold.messagesFlat.some((message) => JSON.stringify(message).includes("<erix-summary>")),
+    "<erix-summary> 标记泄漏进了模型可见正文");
+});
+
+test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿主 :input: 夹行、cancel 标记行与投影、恢复通道三事件", () => {
+  const st = scenarioOf(committed, "settle-cancel-resume");
+  const keyOf = (row) => String(row.dedupKey ?? row.roundKey ?? "");
+  const indexOf = (suffix) => {
+    const at = st.rawRows.findIndex((row) => keyOf(row).endsWith(suffix));
+    assert.ok(at >= 0, `原始账本缺 ${suffix}`);
+    return at;
+  };
+  // ① 结清行：轮 2 无结果行 ⇒ 结清行聚合 t1+t2、**无 partOf**、kind:"message"、seq 在本轮消息行之后。
+  const settle = st.rawRows[indexOf(":settle:2:t1+t2")];
+  assert.equal(settle.kind, "message");
+  assert.equal(settle.partOf, undefined, "无聚合锚时结清行不得带 partOf");
+  // ② 宿主 `:input:` 夹在结果行与后续调用行之间（v2 折叠判据的 station 形状）。
+  assert.ok(indexOf(":settle:2:t1+t2") < indexOf(":input:host-q1"));
+  assert.ok(indexOf(":input:host-q1") < indexOf(":msg:3:0"));
+  // ③ cancel：标记行在原始账本里原样存在（targetKey 指向宿主行）；折叠视图吃掉标记行、把
+  //    cancelled:true 投影到目标行——两个方向都钉。
+  const cancel = st.rawRows.find((row) => row.kind === "cancel");
+  assert.ok(cancel !== undefined, "原始账本缺 :cancel: 标记行");
+  assert.equal(cancel.targetKey, `${st.runId}:input:host-q2`);
+  assert.equal(st.records.filter((row) => row.kind === "cancel").length, 0, "标记行应被折叠层投影吃掉");
+  assert.equal(st.records.find((row) => keyOf(row) === `${st.runId}:input:host-q2`).cancelled, true);
+  assert.equal(st.records.find((row) => keyOf(row) === `${st.runId}:input:host-q1`).cancelled, undefined);
+  // ④ 撤回的语义进模型上下文：cancelled 行不得出现在恢复段的 wire 里，未撤回的追问必须在。
+  const wire = JSON.stringify(st.resumedModelMessages);
+  assert.ok(!wire.includes("这句被撤回"), "cancelled 行泄漏进了模型上下文");
+  assert.ok(wire.includes("t2 后来怎么样了"), "未撤回的宿主追问应当进模型上下文");
+  // ⑤ 恢复通道三事件：工具已执行（a1/t1/r1）、结果行落盘失败的兜底（tool-result-unledgered:t1）、
+  //    流式半成品（partial-text，经引擎自己的 builder 构造）。
+  const events = st.recoveryRows.map((row) => keyOf(row).split(":recovery:")[1]);
+  for (const want of ["tool-executed:a1", "tool-executed:t1", "tool-result-unledgered:t1",
+    "tool-executed:r1"]) {
+    assert.ok(events.includes(want), `恢复通道缺 ${want}`);
+  }
+  assert.ok(events.some((e) => e.startsWith("partial-text:")), "恢复通道缺 partial-text");
+  // ⑥ `:resume` 混排行：崩溃轮（轮 2）的残行被同轮 `:resume` 载体接住——折叠视图里轮 2 只有
+  //    resume 载体一条，裸 msg/settle 行都已被折进它。
+  assert.equal(st.records.filter((row) => row.round === 2 && row.kind === "message").length, 0,
+    "轮 2 残行应被 :resume 载体接住，不该以裸行出现在折叠视图");
+  assert.ok(st.records.some((row) => keyOf(row) === `${st.runId}:engine:round:2:resume`));
+});
+
+test("261228 golden: dangling-no-resume 钉住「无载体行的轮」原样穿过折叠视图 + 无 partOf 结清行", () => {
+  const d = scenarioOf(committed, "dangling-no-resume");
+  const keyOf = (row) => String(row.dedupKey ?? row.roundKey ?? "");
+  // 轮 2 没有载体行（崩溃后没人续跑），但它的裸调用行与结清行**原样出现在 load() 输出**里。
+  assert.ok(!d.records.some((row) => keyOf(row) === `${d.runId}:engine:round:2`),
+    "轮 2 不该有载体行");
+  const bare = d.records.filter((row) => row.round === 2 && row.kind === "message");
+  assert.ok(bare.length >= 2, "轮 2 的裸调用行 + 结清行应原样可见");
+  const settle = d.records.find((row) => keyOf(row).includes(":settle:"));
+  assert.ok(settle !== undefined, "宿主追问应产出结清行");
+  assert.equal(settle.partOf, undefined, "轮内无结果行 ⇒ 结清行无聚合锚，不得带 partOf");
+  // 崩溃轮里 t1/t2 都没答案：结清行聚合两个 id。
+  assert.ok(keyOf(settle).endsWith(":settle:2:t1+t2"));
 });

@@ -1668,6 +1668,4051 @@
           "msg_seq": 0
         }
       ]
+    },
+    {
+      "name": "fold-summary-hygiene",
+      "runId": "golden-fold",
+      "termination": "end_turn",
+      "rounds": 5,
+      "rawRows": [
+        {
+          "round": 0,
+          "roundKey": "golden-fold:round:0",
+          "dedupKey": "golden-fold:engine:round:0:seed",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样折叠任务"
+                }
+              ]
+            }
+          ],
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          }
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-fold:round:1",
+          "dedupKey": "golden-fold:msg:1:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "big1",
+                  "name": "work",
+                  "input": {
+                    "step": "big1"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-fold:round:1",
+          "dedupKey": "golden-fold:msg:1:1",
+          "kind": "message",
+          "seq": 1,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "big1",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-fold:round:1",
+          "dedupKey": "golden-fold:engine:round:1",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "big1",
+                "name": "work",
+                "input": {
+                  "step": "big1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 0,
+            "asOfRound": 1,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 1,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 1,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"big1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"big1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 978,
+            "capBytes": 65536,
+            "truncated": false
+          },
+          "toolOutputs": [
+            {
+              "toolUseId": "big1",
+              "name": "work",
+              "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-fold:round:2",
+          "dedupKey": "golden-fold:msg:2:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b2",
+                  "name": "work",
+                  "input": {
+                    "step": "b2"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-fold:round:2",
+          "dedupKey": "golden-fold:msg:2:1",
+          "kind": "message",
+          "seq": 1,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b2",
+                  "content": "done-b2",
+                  "erix": {
+                    "round": 2,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-fold:round:2",
+          "dedupKey": "golden-fold:engine:round:2",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "b2",
+                "name": "work",
+                "input": {
+                  "step": "b2"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 0,
+            "asOfRound": 2,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 2,
+                "runRounds": 2,
+                "maxRounds": 8,
+                "remainingRounds": 6,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 2,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b2\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=0 r=2/8 left=6 low=0\ntools=work=2/0 files=- last=work {\"step\":\"b2\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 974,
+            "capBytes": 65536,
+            "truncated": false
+          }
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-fold:round:3",
+          "dedupKey": "golden-fold:msg:3:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第3段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b3",
+                  "name": "work",
+                  "input": {
+                    "step": "b3"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-fold:round:3",
+          "dedupKey": "golden-fold:msg:3:1",
+          "kind": "message",
+          "seq": 1,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b3",
+                  "content": "done-b3",
+                  "erix": {
+                    "round": 3,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-fold:round:3",
+          "dedupKey": "golden-fold:engine:round:3",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第3段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "b3",
+                "name": "work",
+                "input": {
+                  "step": "b3"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "第3段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 0,
+            "asOfRound": 3,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 3,
+                "runRounds": 3,
+                "maxRounds": 8,
+                "remainingRounds": 5,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 3,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b3\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=0 r=3/8 left=5 low=0\ntools=work=3/0 files=- last=work {\"step\":\"b3\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 974,
+            "capBytes": 65536,
+            "truncated": false
+          }
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-fold:round:4",
+          "dedupKey": "golden-fold:engine:round:4:fold:<volatile-hash>",
+          "messages": [],
+          "foldedSummary": {
+            "text": "【历史层·v1】\n第 1–1 轮：早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "fingerprint": "sha256:<volatile-hash>",
+            "strategy": "fold-statistical",
+            "fedSummaryText": "【历史层·v1】\n第 1–1 轮：早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "foldedRoundRange": {
+              "from": 1,
+              "to": 1
+            }
+          }
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-fold:round:4",
+          "dedupKey": "golden-fold:msg:4:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第4段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b4",
+                  "name": "work",
+                  "input": {
+                    "step": "b4"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-fold:round:4",
+          "dedupKey": "golden-fold:msg:4:1",
+          "kind": "message",
+          "seq": 1,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b4",
+                  "content": "done-b4",
+                  "erix": {
+                    "round": 4,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-fold:round:4",
+          "dedupKey": "golden-fold:engine:round:4",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第4段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "b4",
+                "name": "work",
+                "input": {
+                  "step": "b4"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "第4段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 1,
+            "asOfRound": 4,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 4,
+                "runRounds": 4,
+                "maxRounds": 8,
+                "remainingRounds": 4,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 4,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b4\"}"
+              },
+              "fold": {
+                "foldedRounds": 1,
+                "navigationRecords": 0
+              },
+              "compactionStats": [
+                {
+                  "compacted": true,
+                  "foldedRounds": 1,
+                  "tokensBefore": 2038,
+                  "tokensAfter": 1286,
+                  "layers": {
+                    "ttl": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "slidingWindow": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "foldStatistical": {
+                      "triggered": 1,
+                      "tokensSaved": 881
+                    },
+                    "foldLlm": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "enforceSize": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    }
+                  },
+                  "strategyName": "fold-statistical"
+                }
+              ],
+              "compactionStatsWindow": {
+                "limit": 32,
+                "dropped": 0,
+                "total": 1
+              },
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=1 r=4/8 left=4 low=0\ntools=work=4/0 files=- last=work {\"step\":\"b4\"}\ntodo=- fold=1/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=1/881,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 1380,
+            "capBytes": 65536,
+            "truncated": false
+          },
+          "compactionStats": [
+            {
+              "compacted": true,
+              "foldedRounds": 1,
+              "tokensBefore": 2038,
+              "tokensAfter": 1286,
+              "layers": {
+                "ttl": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "slidingWindow": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "foldStatistical": {
+                  "triggered": 1,
+                  "tokensSaved": 881
+                },
+                "foldLlm": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "enforceSize": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                }
+              },
+              "strategyName": "fold-statistical"
+            }
+          ],
+          "folded": true,
+          "foldedPayload": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "big1",
+                  "name": "work",
+                  "input": {
+                    "step": "big1"
+                  },
+                  "erix": {}
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "big1",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ],
+          "foldedPayloadMeta": {
+            "messages": 2,
+            "bytes": 2038,
+            "capBytes": 262144,
+            "droppedMessages": 0,
+            "droppedBytes": 0,
+            "dedupedMessages": 0,
+            "dedupedBytes": 0
+          },
+          "foldedRoundRange": {
+            "from": 1,
+            "to": 1
+          },
+          "foldedFacts": {
+            "text": "【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "origin": "mechanical",
+            "increment": {
+              "text": "【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+              "origin": "mechanical",
+              "from": 1,
+              "to": 1,
+              "rounds": 1,
+              "bytes": 284
+            },
+            "toolCalls": [
+              {
+                "name": "work",
+                "argsSummary": "{\"step\":\"big1\"}"
+              }
+            ],
+            "source": "statistical",
+            "strategy": "fold-statistical",
+            "from": 1,
+            "to": 1,
+            "rounds": 1,
+            "bytes": 284,
+            "fingerprint": "sha256:<volatile-hash>",
+            "foldId": "sha256:<volatile-hash>",
+            "seq": 1
+          }
+        },
+        {
+          "round": 5,
+          "roundKey": "golden-fold:round:5",
+          "dedupKey": "golden-fold:engine:round:5:fold:<volatile-hash>",
+          "messages": [],
+          "foldedSummary": {
+            "text": "【历史层·v1】\n第 1–1 轮 · 共 1 折\n第 2–2 轮：早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "fingerprint": "sha256:<volatile-hash>",
+            "strategy": "fold-statistical",
+            "fedSummaryText": "【历史层·v1】\n第 1–1 轮 · 共 1 折\n第 2–2 轮：早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "foldedRoundRange": {
+              "from": 2,
+              "to": 2
+            }
+          }
+        },
+        {
+          "round": 5,
+          "roundKey": "golden-fold:round:5",
+          "dedupKey": "golden-fold:msg:5:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第5段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。 "
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 5,
+          "roundKey": "golden-fold:round:5",
+          "dedupKey": "golden-fold:engine:round:5",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第5段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。 "
+              }
+            ],
+            "stopReason": "end_turn"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "第5段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。 ",
+          "toolUses": 0,
+          "summary": {
+            "action": "收尾",
+            "note": "金样真 summary"
+          },
+          "l0facts": {
+            "exitOk": false
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 2,
+            "asOfRound": 5,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 5,
+                "runRounds": 5,
+                "maxRounds": 8,
+                "remainingRounds": 3,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 4,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b4\"}"
+              },
+              "fold": {
+                "foldedRounds": 3,
+                "navigationRecords": 0
+              },
+              "compactionStats": [
+                {
+                  "compacted": true,
+                  "foldedRounds": 1,
+                  "tokensBefore": 2038,
+                  "tokensAfter": 1286,
+                  "layers": {
+                    "ttl": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "slidingWindow": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "foldStatistical": {
+                      "triggered": 1,
+                      "tokensSaved": 881
+                    },
+                    "foldLlm": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "enforceSize": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    }
+                  },
+                  "strategyName": "fold-statistical"
+                },
+                {
+                  "compacted": true,
+                  "foldedRounds": 2,
+                  "tokensBefore": 1964,
+                  "tokensAfter": 1392,
+                  "layers": {
+                    "ttl": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "slidingWindow": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "foldStatistical": {
+                      "triggered": 1,
+                      "tokensSaved": 586
+                    },
+                    "foldLlm": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "enforceSize": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    }
+                  },
+                  "strategyName": "fold-statistical"
+                }
+              ],
+              "compactionStatsWindow": {
+                "limit": 32,
+                "dropped": 0,
+                "total": 2
+              },
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=2 r=5/8 left=3 low=0\ntools=work=4/0 files=- last=work {\"step\":\"b4\"}\ntodo=- fold=3/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=2/1467,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 1727,
+            "capBytes": 65536,
+            "truncated": false
+          },
+          "compactionStats": [
+            {
+              "compacted": true,
+              "foldedRounds": 2,
+              "tokensBefore": 1964,
+              "tokensAfter": 1392,
+              "layers": {
+                "ttl": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "slidingWindow": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "foldStatistical": {
+                  "triggered": 1,
+                  "tokensSaved": 586
+                },
+                "foldLlm": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "enforceSize": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                }
+              },
+              "strategyName": "fold-statistical"
+            }
+          ],
+          "folded": true,
+          "foldedPayload": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样折叠任务"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b2",
+                  "name": "work",
+                  "input": {
+                    "step": "b2"
+                  },
+                  "erix": {}
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b2",
+                  "content": "done-b2",
+                  "erix": {
+                    "round": 2,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ],
+          "foldedPayloadMeta": {
+            "messages": 3,
+            "bytes": 1434,
+            "capBytes": 262144,
+            "droppedMessages": 0,
+            "droppedBytes": 0,
+            "dedupedMessages": 0,
+            "dedupedBytes": 0
+          },
+          "foldedRoundRange": {
+            "from": 2,
+            "to": 2
+          },
+          "foldedFacts": {
+            "text": "【上下文折叠·v1·erix-9f6e2c】早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "origin": "mechanical",
+            "increment": {
+              "text": "【上下文折叠·v1·erix-9f6e2c】早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+              "origin": "mechanical",
+              "from": 2,
+              "to": 2,
+              "rounds": 2,
+              "bytes": 282
+            },
+            "toolCalls": [
+              {
+                "name": "work",
+                "argsSummary": "{\"step\":\"b2\"}"
+              }
+            ],
+            "source": "statistical",
+            "strategy": "fold-statistical",
+            "from": 2,
+            "to": 2,
+            "rounds": 2,
+            "bytes": 282,
+            "fingerprint": "sha256:<volatile-hash>",
+            "foldId": "sha256:<volatile-hash>",
+            "seq": 2
+          }
+        }
+      ],
+      "folds": [
+        {
+          "runId": "golden-fold",
+          "seq": 1,
+          "foldId": "sha256:<volatile-hash>",
+          "cutRound": 1,
+          "cutMsgSeq": 2,
+          "fromRound": 1,
+          "rounds": 1,
+          "description": "【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+          "tokensBefore": 2038,
+          "tokensAfter": 1286
+        },
+        {
+          "runId": "golden-fold",
+          "seq": 2,
+          "foldId": "sha256:<volatile-hash>",
+          "cutRound": 2,
+          "cutMsgSeq": 2,
+          "fromRound": 2,
+          "rounds": 2,
+          "description": "【上下文折叠·v1·erix-9f6e2c】早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+          "tokensBefore": 1964,
+          "tokensAfter": 1392
+        }
+      ],
+      "records": [
+        {
+          "round": 0,
+          "roundKey": "golden-fold:round:0",
+          "dedupKey": "golden-fold:engine:round:0:seed",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样折叠任务"
+                }
+              ]
+            }
+          ],
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          }
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-fold:round:1",
+          "dedupKey": "golden-fold:engine:round:1",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "big1",
+                "name": "work",
+                "input": {
+                  "step": "big1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 0,
+            "asOfRound": 1,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 1,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 1,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"big1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"big1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "toolOutputs": [
+            {
+              "toolUseId": "big1",
+              "name": "work",
+              "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+            }
+          ],
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "big1",
+                  "name": "work",
+                  "input": {
+                    "step": "big1"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-fold:msg:1:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "big1",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-fold:msg:1:1",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-fold:round:2",
+          "dedupKey": "golden-fold:engine:round:2",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "b2",
+                "name": "work",
+                "input": {
+                  "step": "b2"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 0,
+            "asOfRound": 2,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 2,
+                "runRounds": 2,
+                "maxRounds": 8,
+                "remainingRounds": 6,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 2,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b2\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=0 r=2/8 left=6 low=0\ntools=work=2/0 files=- last=work {\"step\":\"b2\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b2",
+                  "name": "work",
+                  "input": {
+                    "step": "b2"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 2,
+              "row_key": "golden-fold:msg:2:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b2",
+                  "content": "done-b2",
+                  "erix": {
+                    "round": 2,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 2,
+              "row_key": "golden-fold:msg:2:1",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-fold:round:3",
+          "dedupKey": "golden-fold:engine:round:3",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第3段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "b3",
+                "name": "work",
+                "input": {
+                  "step": "b3"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "第3段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 0,
+            "asOfRound": 3,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 3,
+                "runRounds": 3,
+                "maxRounds": 8,
+                "remainingRounds": 5,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 3,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b3\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=0 r=3/8 left=5 low=0\ntools=work=3/0 files=- last=work {\"step\":\"b3\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第3段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b3",
+                  "name": "work",
+                  "input": {
+                    "step": "b3"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-fold:msg:3:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b3",
+                  "content": "done-b3",
+                  "erix": {
+                    "round": 3,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-fold:msg:3:1",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-fold:round:4",
+          "dedupKey": "golden-fold:engine:round:4:fold:<volatile-hash>",
+          "messages": [],
+          "foldedSummary": {
+            "text": "【历史层·v1】\n第 1–1 轮：早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "fingerprint": "sha256:<volatile-hash>",
+            "strategy": "fold-statistical",
+            "fedSummaryText": "【历史层·v1】\n第 1–1 轮：早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "foldedRoundRange": {
+              "from": 1,
+              "to": 1
+            }
+          }
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-fold:round:4",
+          "dedupKey": "golden-fold:engine:round:4",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第4段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+              },
+              {
+                "type": "tool_use",
+                "id": "b4",
+                "name": "work",
+                "input": {
+                  "step": "b4"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "第4段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 1,
+            "asOfRound": 4,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 4,
+                "runRounds": 4,
+                "maxRounds": 8,
+                "remainingRounds": 4,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 4,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b4\"}"
+              },
+              "fold": {
+                "foldedRounds": 1,
+                "navigationRecords": 0
+              },
+              "compactionStats": [
+                {
+                  "compacted": true,
+                  "foldedRounds": 1,
+                  "tokensBefore": 2038,
+                  "tokensAfter": 1286,
+                  "layers": {
+                    "ttl": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "slidingWindow": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "foldStatistical": {
+                      "triggered": 1,
+                      "tokensSaved": 881
+                    },
+                    "foldLlm": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "enforceSize": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    }
+                  },
+                  "strategyName": "fold-statistical"
+                }
+              ],
+              "compactionStatsWindow": {
+                "limit": 32,
+                "dropped": 0,
+                "total": 1
+              },
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=1 r=4/8 left=4 low=0\ntools=work=4/0 files=- last=work {\"step\":\"b4\"}\ntodo=- fold=1/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=1/881,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "compactionStats": [
+            {
+              "compacted": true,
+              "foldedRounds": 1,
+              "tokensBefore": 2038,
+              "tokensAfter": 1286,
+              "layers": {
+                "ttl": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "slidingWindow": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "foldStatistical": {
+                  "triggered": 1,
+                  "tokensSaved": 881
+                },
+                "foldLlm": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "enforceSize": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                }
+              },
+              "strategyName": "fold-statistical"
+            }
+          ],
+          "folded": true,
+          "foldedPayload": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "big1",
+                  "name": "work",
+                  "input": {
+                    "step": "big1"
+                  },
+                  "erix": {}
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "big1",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ],
+          "foldedPayloadMeta": {
+            "messages": 2,
+            "bytes": 2038,
+            "capBytes": 262144,
+            "droppedMessages": 0,
+            "droppedBytes": 0,
+            "dedupedMessages": 0,
+            "dedupedBytes": 0
+          },
+          "foldedRoundRange": {
+            "from": 1,
+            "to": 1
+          },
+          "foldedFacts": {
+            "text": "【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "origin": "mechanical",
+            "increment": {
+              "text": "【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+              "origin": "mechanical",
+              "from": 1,
+              "to": 1,
+              "rounds": 1,
+              "bytes": 284
+            },
+            "toolCalls": [
+              {
+                "name": "work",
+                "argsSummary": "{\"step\":\"big1\"}"
+              }
+            ],
+            "source": "statistical",
+            "strategy": "fold-statistical",
+            "from": 1,
+            "to": 1,
+            "rounds": 1,
+            "bytes": 284,
+            "fingerprint": "sha256:<volatile-hash>",
+            "foldId": "sha256:<volatile-hash>",
+            "seq": 1
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第4段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b4",
+                  "name": "work",
+                  "input": {
+                    "step": "b4"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 4,
+              "row_key": "golden-fold:msg:4:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b4",
+                  "content": "done-b4",
+                  "erix": {
+                    "round": 4,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 4,
+              "row_key": "golden-fold:msg:4:1",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 5,
+          "roundKey": "golden-fold:round:5",
+          "dedupKey": "golden-fold:engine:round:5:fold:<volatile-hash>",
+          "messages": [],
+          "foldedSummary": {
+            "text": "【历史层·v1】\n第 1–1 轮 · 共 1 折\n第 2–2 轮：早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "fingerprint": "sha256:<volatile-hash>",
+            "strategy": "fold-statistical",
+            "fedSummaryText": "【历史层·v1】\n第 1–1 轮 · 共 1 折\n第 2–2 轮：早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "foldedRoundRange": {
+              "from": 2,
+              "to": 2
+            }
+          }
+        },
+        {
+          "round": 5,
+          "roundKey": "golden-fold:round:5",
+          "dedupKey": "golden-fold:engine:round:5",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "第5段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。 "
+              }
+            ],
+            "stopReason": "end_turn"
+          },
+          "textPreview": "第5段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。 ",
+          "toolUses": 0,
+          "summary": {
+            "action": "收尾",
+            "note": "金样真 summary"
+          },
+          "l0facts": {
+            "exitOk": false
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-fold",
+            "stateVersion": 2,
+            "asOfRound": 5,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 5,
+                "runRounds": 5,
+                "maxRounds": 8,
+                "remainingRounds": 3,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 4,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"b4\"}"
+              },
+              "fold": {
+                "foldedRounds": 3,
+                "navigationRecords": 0
+              },
+              "compactionStats": [
+                {
+                  "compacted": true,
+                  "foldedRounds": 1,
+                  "tokensBefore": 2038,
+                  "tokensAfter": 1286,
+                  "layers": {
+                    "ttl": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "slidingWindow": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "foldStatistical": {
+                      "triggered": 1,
+                      "tokensSaved": 881
+                    },
+                    "foldLlm": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "enforceSize": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    }
+                  },
+                  "strategyName": "fold-statistical"
+                },
+                {
+                  "compacted": true,
+                  "foldedRounds": 2,
+                  "tokensBefore": 1964,
+                  "tokensAfter": 1392,
+                  "layers": {
+                    "ttl": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "slidingWindow": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "foldStatistical": {
+                      "triggered": 1,
+                      "tokensSaved": 586
+                    },
+                    "foldLlm": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    },
+                    "enforceSize": {
+                      "triggered": 0,
+                      "tokensSaved": 0
+                    }
+                  },
+                  "strategyName": "fold-statistical"
+                }
+              ],
+              "compactionStatsWindow": {
+                "limit": 32,
+                "dropped": 0,
+                "total": 2
+              },
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-fold v=2 r=5/8 left=3 low=0\ntools=work=4/0 files=- last=work {\"step\":\"b4\"}\ntodo=- fold=3/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=2/1467,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "compactionStats": [
+            {
+              "compacted": true,
+              "foldedRounds": 2,
+              "tokensBefore": 1964,
+              "tokensAfter": 1392,
+              "layers": {
+                "ttl": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "slidingWindow": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "foldStatistical": {
+                  "triggered": 1,
+                  "tokensSaved": 586
+                },
+                "foldLlm": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                },
+                "enforceSize": {
+                  "triggered": 0,
+                  "tokensSaved": 0
+                }
+              },
+              "strategyName": "fold-statistical"
+            }
+          ],
+          "folded": true,
+          "foldedPayload": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样折叠任务"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+                },
+                {
+                  "type": "tool_use",
+                  "id": "b2",
+                  "name": "work",
+                  "input": {
+                    "step": "b2"
+                  },
+                  "erix": {}
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "b2",
+                  "content": "done-b2",
+                  "erix": {
+                    "round": 2,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ],
+          "foldedPayloadMeta": {
+            "messages": 3,
+            "bytes": 1434,
+            "capBytes": 262144,
+            "droppedMessages": 0,
+            "droppedBytes": 0,
+            "dedupedMessages": 0,
+            "dedupedBytes": 0
+          },
+          "foldedRoundRange": {
+            "from": 2,
+            "to": 2
+          },
+          "foldedFacts": {
+            "text": "【上下文折叠·v1·erix-9f6e2c】早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+            "origin": "mechanical",
+            "increment": {
+              "text": "【上下文折叠·v1·erix-9f6e2c】早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+              "origin": "mechanical",
+              "from": 2,
+              "to": 2,
+              "rounds": 2,
+              "bytes": 282
+            },
+            "toolCalls": [
+              {
+                "name": "work",
+                "argsSummary": "{\"step\":\"b2\"}"
+              }
+            ],
+            "source": "statistical",
+            "strategy": "fold-statistical",
+            "from": 2,
+            "to": 2,
+            "rounds": 2,
+            "bytes": 282,
+            "fingerprint": "sha256:<volatile-hash>",
+            "foldId": "sha256:<volatile-hash>",
+            "seq": 2
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "第5段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。 "
+                }
+              ],
+              "round_no": 5,
+              "row_key": "golden-fold:msg:5:0",
+              "msg_seq": 0
+            }
+          ]
+        }
+      ],
+      "messagesFlat": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "金样折叠任务"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "第1段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+            },
+            {
+              "type": "tool_use",
+              "id": "big1",
+              "name": "work",
+              "input": {
+                "step": "big1"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 1,
+          "row_key": "golden-fold:msg:1:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "big1",
+              "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+              "erix": {
+                "round": 1,
+                "success": true
+              }
+            }
+          ],
+          "round_no": 1,
+          "row_key": "golden-fold:msg:1:1",
+          "msg_seq": 1
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "第2段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+            },
+            {
+              "type": "tool_use",
+              "id": "b2",
+              "name": "work",
+              "input": {
+                "step": "b2"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 2,
+          "row_key": "golden-fold:msg:2:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "b2",
+              "content": "done-b2",
+              "erix": {
+                "round": 2,
+                "success": true
+              }
+            }
+          ],
+          "round_no": 2,
+          "row_key": "golden-fold:msg:2:1",
+          "msg_seq": 1
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "第3段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+            },
+            {
+              "type": "tool_use",
+              "id": "b3",
+              "name": "work",
+              "input": {
+                "step": "b3"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 3,
+          "row_key": "golden-fold:msg:3:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "b3",
+              "content": "done-b3",
+              "erix": {
+                "round": 3,
+                "success": true
+              }
+            }
+          ],
+          "round_no": 3,
+          "row_key": "golden-fold:msg:3:1",
+          "msg_seq": 1
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "第4段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。"
+            },
+            {
+              "type": "tool_use",
+              "id": "b4",
+              "name": "work",
+              "input": {
+                "step": "b4"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 4,
+          "row_key": "golden-fold:msg:4:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "b4",
+              "content": "done-b4",
+              "erix": {
+                "round": 4,
+                "success": true
+              }
+            }
+          ],
+          "round_no": 4,
+          "row_key": "golden-fold:msg:4:1",
+          "msg_seq": 1
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "第5段：金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。金样折叠场景的确定性正文。 "
+            }
+          ],
+          "round_no": 5,
+          "row_key": "golden-fold:msg:5:0",
+          "msg_seq": 0
+        }
+      ]
+    },
+    {
+      "name": "settle-cancel-resume",
+      "runId": "golden-settle",
+      "termination": "end_turn",
+      "rounds": 4,
+      "thrown": "golden abort mid-t2",
+      "resumedModelMessages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "金样任务"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "a1",
+              "name": "work",
+              "input": {
+                "step": "a1"
+              },
+              "erix": {}
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "a1",
+              "content": "done-a1",
+              "erix": {
+                "round": 1,
+                "success": true
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "work",
+              "input": {
+                "step": "t1"
+              },
+              "erix": {}
+            },
+            {
+              "type": "tool_use",
+              "id": "t2",
+              "name": "work",
+              "input": {
+                "step": "t2"
+              },
+              "erix": {}
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
+              "is_error": true
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "t2",
+              "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+              "is_error": true
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "追问：t2 后来怎么样了？"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "r1",
+              "name": "work",
+              "input": {
+                "step": "r1"
+              },
+              "erix": {}
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "r1",
+              "content": "done-r1",
+              "erix": {
+                "round": 3,
+                "success": true
+              }
+            }
+          ]
+        }
+      ],
+      "rawRows": [
+        {
+          "round": 0,
+          "roundKey": "golden-settle:round:0",
+          "dedupKey": "golden-settle:engine:round:0:seed",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样任务"
+                }
+              ]
+            }
+          ],
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          }
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-settle:round:1",
+          "dedupKey": "golden-settle:msg:1:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a1",
+                  "name": "work",
+                  "input": {
+                    "step": "a1"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-settle:round:1",
+          "dedupKey": "golden-settle:msg:1:1",
+          "kind": "message",
+          "seq": 1,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a1",
+                  "content": "done-a1",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-settle:round:1",
+          "dedupKey": "golden-settle:engine:round:1",
+          "response": {
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "a1",
+                "name": "work",
+                "input": {
+                  "step": "a1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-settle",
+            "stateVersion": 0,
+            "asOfRound": 1,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 1,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 1,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"a1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 978,
+            "capBytes": 65536,
+            "truncated": false
+          }
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:msg:2:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "t1",
+                  "name": "work",
+                  "input": {
+                    "step": "t1"
+                  },
+                  "erix": {}
+                },
+                {
+                  "type": "tool_use",
+                  "id": "t2",
+                  "name": "work",
+                  "input": {
+                    "step": "t2"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t1",
+                  "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
+                  "is_error": true
+                },
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t2",
+                  "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+                  "is_error": true
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-settle:settle:2:t1+t2",
+          "kind": "message",
+          "seq": 1
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "追问：t2 后来怎么样了？"
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-settle:input:host-q1",
+          "roundKey": "golden-settle:input:host-q1"
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "这句被撤回"
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-settle:input:host-q2",
+          "roundKey": "golden-settle:input:host-q2"
+        },
+        {
+          "round": 2,
+          "messages": [],
+          "kind": "cancel",
+          "dedupKey": "golden-settle:cancel:host-q2",
+          "targetKey": "golden-settle:input:host-q2"
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:engine:round:2:resume",
+          "messages": []
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:engine:round:2:control:resume-notice:de532178c5c6ded3",
+          "messages": [
+            {
+              "role": "user",
+              "meta": {
+                "source": "judge-control"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "【恢复运行】这是一次崩溃后的恢复运行，不是连续会话：上一段停在第 2 轮；停机原因未入账（进程被终止或崩溃）。\n崩溃时尾部没有未结清的 tool_use（上一次请求与结果已成对落账）。\n账本记录：最近调过的工具 work({\"step\":\"t1\"})、work({\"step\":\"t2\"})。\n动手前先勘验：账本记的是「当时」，盘上现在可能已被别的进程改过。先 `ls` / `cat` / `git status` 之类核一眼，不要直接重发有副作用的调用（`git commit` / `npm publish` / HTTP `POST` / 覆盖写 / 建 PR）。"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-settle:round:3",
+          "dedupKey": "golden-settle:msg:3:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "r1",
+                  "name": "work",
+                  "input": {
+                    "step": "r1"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-settle:round:3",
+          "dedupKey": "golden-settle:msg:3:1",
+          "kind": "message",
+          "seq": 1,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "r1",
+                  "content": "done-r1",
+                  "erix": {
+                    "round": 3,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-settle:round:3",
+          "dedupKey": "golden-settle:engine:round:3",
+          "response": {
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "r1",
+                "name": "work",
+                "input": {
+                  "step": "r1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-settle",
+            "stateVersion": 0,
+            "asOfRound": 3,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 3,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 2,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"r1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "stale",
+              "text": "",
+              "semanticStateVersion": null
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0 session=3\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 1024,
+            "capBytes": 65536,
+            "truncated": false
+          }
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-settle:round:4",
+          "dedupKey": "golden-settle:msg:4:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "恢复后的终稿"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-settle:round:4",
+          "dedupKey": "golden-settle:engine:round:4",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "恢复后的终稿"
+              }
+            ],
+            "stopReason": "end_turn"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "恢复后的终稿",
+          "toolUses": 0,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-settle",
+            "stateVersion": 0,
+            "asOfRound": 4,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 4,
+                "runRounds": 2,
+                "maxRounds": 8,
+                "remainingRounds": 6,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 2,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"r1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "stale",
+              "text": "",
+              "semanticStateVersion": null
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=2/8 left=6 low=0 session=4\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 1024,
+            "capBytes": 65536,
+            "truncated": false
+          }
+        }
+      ],
+      "recoveryRows": [
+        {
+          "round": 1,
+          "roundKey": "golden-settle:round:1",
+          "dedupKey": "golden-settle:engine:round:1:recovery:tool-executed:a1",
+          "kind": "recovery",
+          "recoveryEvent": "tool-executed",
+          "toolUseId": "a1",
+          "messages": []
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:engine:round:2:recovery:tool-result-unledgered:t1",
+          "kind": "recovery",
+          "recoveryEvent": "tool-result-unledgered",
+          "notYetLedgered": true,
+          "toolUseId": "t1",
+          "toolResult": {
+            "type": "tool_result",
+            "tool_use_id": "t1",
+            "content": "done-t1",
+            "erix": {
+              "round": 2,
+              "success": true
+            }
+          },
+          "messages": []
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:engine:round:2:recovery:tool-executed:t1",
+          "kind": "recovery",
+          "recoveryEvent": "tool-executed",
+          "toolUseId": "t1",
+          "messages": []
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-settle:round:3",
+          "dedupKey": "golden-settle:engine:round:3:recovery:tool-executed:r1",
+          "kind": "recovery",
+          "recoveryEvent": "tool-executed",
+          "toolUseId": "r1",
+          "messages": []
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:engine:round:2:recovery:partial-text:sha256:<volatile-hash>",
+          "kind": "recovery",
+          "recoveryEvent": "partial-text",
+          "text": "崩溃现场的流式半成品正文（金样机械构造）",
+          "messages": []
+        }
+      ],
+      "records": [
+        {
+          "round": 0,
+          "roundKey": "golden-settle:round:0",
+          "dedupKey": "golden-settle:engine:round:0:seed",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样任务"
+                }
+              ]
+            }
+          ],
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          }
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-settle:round:1",
+          "dedupKey": "golden-settle:engine:round:1",
+          "response": {
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "a1",
+                "name": "work",
+                "input": {
+                  "step": "a1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-settle",
+            "stateVersion": 0,
+            "asOfRound": 1,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 1,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 1,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"a1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a1",
+                  "name": "work",
+                  "input": {
+                    "step": "a1"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-settle:msg:1:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a1",
+                  "content": "done-a1",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-settle:msg:1:1",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "追问：t2 后来怎么样了？"
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-settle:input:host-q1",
+          "roundKey": "golden-settle:input:host-q1"
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "这句被撤回"
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-settle:input:host-q2",
+          "roundKey": "golden-settle:input:host-q2",
+          "cancelled": true
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:engine:round:2:resume",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "t1",
+                  "name": "work",
+                  "input": {
+                    "step": "t1"
+                  },
+                  "erix": {}
+                },
+                {
+                  "type": "tool_use",
+                  "id": "t2",
+                  "name": "work",
+                  "input": {
+                    "step": "t2"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 2,
+              "row_key": "golden-settle:msg:2:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t1",
+                  "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
+                  "is_error": true
+                },
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t2",
+                  "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+                  "is_error": true
+                }
+              ],
+              "round_no": 2,
+              "row_key": "golden-settle:settle:2:t1+t2",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 3,
+          "roundKey": "golden-settle:round:3",
+          "dedupKey": "golden-settle:engine:round:3",
+          "response": {
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "r1",
+                "name": "work",
+                "input": {
+                  "step": "r1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-settle",
+            "stateVersion": 0,
+            "asOfRound": 3,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 3,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 2,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"r1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "stale",
+              "text": "",
+              "semanticStateVersion": null
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=1/8 left=7 low=0 session=3\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "r1",
+                  "name": "work",
+                  "input": {
+                    "step": "r1"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-settle:msg:3:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "r1",
+                  "content": "done-r1",
+                  "erix": {
+                    "round": 3,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 3,
+              "row_key": "golden-settle:msg:3:1",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 4,
+          "roundKey": "golden-settle:round:4",
+          "dedupKey": "golden-settle:engine:round:4",
+          "response": {
+            "content": [
+              {
+                "type": "text",
+                "text": "恢复后的终稿"
+              }
+            ],
+            "stopReason": "end_turn"
+          },
+          "textPreview": "恢复后的终稿",
+          "toolUses": 0,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-settle",
+            "stateVersion": 0,
+            "asOfRound": 4,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 4,
+                "runRounds": 2,
+                "maxRounds": 8,
+                "remainingRounds": 6,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 2,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"r1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "stale",
+              "text": "",
+              "semanticStateVersion": null
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-settle v=0 r=2/8 left=6 low=0 session=4\ntools=work=2/0 files=- last=work {\"step\":\"r1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=stale version=-\n[/run state]"
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "恢复后的终稿"
+                }
+              ],
+              "round_no": 4,
+              "row_key": "golden-settle:msg:4:0",
+              "msg_seq": 0
+            }
+          ]
+        }
+      ],
+      "messagesFlat": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "金样任务"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "a1",
+              "name": "work",
+              "input": {
+                "step": "a1"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 1,
+          "row_key": "golden-settle:msg:1:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "a1",
+              "content": "done-a1",
+              "erix": {
+                "round": 1,
+                "success": true
+              }
+            }
+          ],
+          "round_no": 1,
+          "row_key": "golden-settle:msg:1:1",
+          "msg_seq": 1
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "追问：t2 后来怎么样了？"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "这句被撤回"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "work",
+              "input": {
+                "step": "t1"
+              },
+              "erix": {}
+            },
+            {
+              "type": "tool_use",
+              "id": "t2",
+              "name": "work",
+              "input": {
+                "step": "t2"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 2,
+          "row_key": "golden-settle:msg:2:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
+              "is_error": true
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "t2",
+              "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+              "is_error": true
+            }
+          ],
+          "round_no": 2,
+          "row_key": "golden-settle:settle:2:t1+t2",
+          "msg_seq": 1
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "r1",
+              "name": "work",
+              "input": {
+                "step": "r1"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 3,
+          "row_key": "golden-settle:msg:3:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "r1",
+              "content": "done-r1",
+              "erix": {
+                "round": 3,
+                "success": true
+              }
+            }
+          ],
+          "round_no": 3,
+          "row_key": "golden-settle:msg:3:1",
+          "msg_seq": 1
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "恢复后的终稿"
+            }
+          ],
+          "round_no": 4,
+          "row_key": "golden-settle:msg:4:0",
+          "msg_seq": 0
+        }
+      ]
+    },
+    {
+      "name": "dangling-no-resume",
+      "runId": "golden-dangling",
+      "termination": "aborted",
+      "rounds": 2,
+      "thrown": "golden abort mid-t1",
+      "rawRows": [
+        {
+          "round": 0,
+          "roundKey": "golden-dangling:round:0",
+          "dedupKey": "golden-dangling:engine:round:0:seed",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样任务"
+                }
+              ]
+            }
+          ],
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          }
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-dangling:round:1",
+          "dedupKey": "golden-dangling:msg:1:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a1",
+                  "name": "work",
+                  "input": {
+                    "step": "a1"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-dangling:round:1",
+          "dedupKey": "golden-dangling:msg:1:1",
+          "kind": "message",
+          "seq": 1,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a1",
+                  "content": "done-a1",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-dangling:round:1",
+          "dedupKey": "golden-dangling:engine:round:1",
+          "response": {
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "a1",
+                "name": "work",
+                "input": {
+                  "step": "a1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          },
+          "textPreview": "",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-dangling",
+            "stateVersion": 0,
+            "asOfRound": 1,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 1,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 1,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-dangling v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"a1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "runStateMeta": {
+            "bytes": 982,
+            "capBytes": 65536,
+            "truncated": false
+          }
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-dangling:round:2",
+          "dedupKey": "golden-dangling:msg:2:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "t1",
+                  "name": "work",
+                  "input": {
+                    "step": "t1"
+                  },
+                  "erix": {}
+                },
+                {
+                  "type": "tool_use",
+                  "id": "t2",
+                  "name": "work",
+                  "input": {
+                    "step": "t2"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t1",
+                  "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+                  "is_error": true
+                },
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t2",
+                  "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+                  "is_error": true
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-dangling:settle:2:t1+t2",
+          "kind": "message",
+          "seq": 1
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "追问：刚才那两个工具呢？"
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-dangling:input:host-q1",
+          "roundKey": "golden-dangling:input:host-q1"
+        }
+      ],
+      "records": [
+        {
+          "round": 0,
+          "roundKey": "golden-dangling:round:0",
+          "dedupKey": "golden-dangling:engine:round:0:seed",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "金样任务"
+                }
+              ]
+            }
+          ],
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": false
+          }
+        },
+        {
+          "round": 1,
+          "roundKey": "golden-dangling:round:1",
+          "dedupKey": "golden-dangling:engine:round:1",
+          "response": {
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "a1",
+                "name": "work",
+                "input": {
+                  "step": "a1"
+                },
+                "erix": {}
+              }
+            ],
+            "stopReason": "tool_use"
+          },
+          "textPreview": "",
+          "toolUses": 1,
+          "summary": "missing",
+          "l0facts": {
+            "exitOk": true
+          },
+          "runState": {
+            "schemaVersion": 1,
+            "runId": "golden-dangling",
+            "stateVersion": 0,
+            "asOfRound": 1,
+            "stateStatus": "available",
+            "deterministic": {
+              "budget": {
+                "rounds": 1,
+                "runRounds": 1,
+                "maxRounds": 8,
+                "remainingRounds": 7,
+                "lowBudgetPrompted": false
+              },
+              "tools": [
+                {
+                  "name": "work",
+                  "calls": 1,
+                  "failures": 0
+                }
+              ],
+              "filesWritten": [],
+              "lastToolCall": {
+                "summary": "work {\"step\":\"a1\"}"
+              },
+              "fold": {
+                "foldedRounds": 0,
+                "navigationRecords": 0
+              },
+              "compactionStats": [],
+              "termination": {
+                "reason": "running"
+              },
+              "errors": {
+                "tool": 0,
+                "checkpoint": 0,
+                "unpersisted": {
+                  "count": 0,
+                  "items": []
+                }
+              }
+            },
+            "bounds": {
+              "maxSerializedBytes": 65536,
+              "truncated": false
+            },
+            "stateAvailability": {
+              "status": "available"
+            },
+            "semantic": {
+              "status": "absent"
+            },
+            "rendered": "[run state deterministic v1]\nrun=golden-dangling v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"a1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
+          },
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "a1",
+                  "name": "work",
+                  "input": {
+                    "step": "a1"
+                  },
+                  "erix": {}
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-dangling:msg:1:0",
+              "msg_seq": 0
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "a1",
+                  "content": "done-a1",
+                  "erix": {
+                    "round": 1,
+                    "success": true
+                  }
+                }
+              ],
+              "round_no": 1,
+              "row_key": "golden-dangling:msg:1:1",
+              "msg_seq": 1
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "roundKey": "golden-dangling:round:2",
+          "dedupKey": "golden-dangling:msg:2:0",
+          "kind": "message",
+          "seq": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "t1",
+                  "name": "work",
+                  "input": {
+                    "step": "t1"
+                  },
+                  "erix": {}
+                },
+                {
+                  "type": "tool_use",
+                  "id": "t2",
+                  "name": "work",
+                  "input": {
+                    "step": "t2"
+                  },
+                  "erix": {}
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t1",
+                  "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+                  "is_error": true
+                },
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "t2",
+                  "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+                  "is_error": true
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-dangling:settle:2:t1+t2",
+          "kind": "message",
+          "seq": 1
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "追问：刚才那两个工具呢？"
+                }
+              ]
+            }
+          ],
+          "dedupKey": "golden-dangling:input:host-q1",
+          "roundKey": "golden-dangling:input:host-q1"
+        }
+      ],
+      "messagesFlat": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "金样任务"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "a1",
+              "name": "work",
+              "input": {
+                "step": "a1"
+              },
+              "erix": {}
+            }
+          ],
+          "round_no": 1,
+          "row_key": "golden-dangling:msg:1:0",
+          "msg_seq": 0
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "a1",
+              "content": "done-a1",
+              "erix": {
+                "round": 1,
+                "success": true
+              }
+            }
+          ],
+          "round_no": 1,
+          "row_key": "golden-dangling:msg:1:1",
+          "msg_seq": 1
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "work",
+              "input": {
+                "step": "t1"
+              },
+              "erix": {}
+            },
+            {
+              "type": "tool_use",
+              "id": "t2",
+              "name": "work",
+              "input": {
+                "step": "t2"
+              },
+              "erix": {}
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+              "is_error": true
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "t2",
+              "content": "[erix] The result of this tool call is missing from the transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger carries no tool-executed record and no tool_result for it. Do not read that as the call having not run — side effects may already have happened. First inspect the current files and command state, then decide whether re-issuing is safe; do not blindly repeat the call.",
+              "is_error": true
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "追问：刚才那两个工具呢？"
+            }
+          ]
+        }
+      ]
     }
   ]
 }
