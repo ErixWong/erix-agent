@@ -91,6 +91,18 @@ export function maxOrdinalByKind(rows) {
   return ordinals;
 }
 
+/**
+ * 一份 run state 的**会话累计轮号**（跨 resume 单调）——`asOfRound`，缺省退回
+ * `deterministic.budget.rounds`（两处同值，`src/run-state.js:699,703`）。读不到 ⇒ `undefined`。
+ * @param {any} runState
+ * @returns {number|undefined}
+ */
+export function sessionRoundOf(runState) {
+  if (Number.isSafeInteger(runState?.asOfRound)) return runState.asOfRound;
+  const budgetRounds = runState?.deterministic?.budget?.rounds;
+  return Number.isSafeInteger(budgetRounds) ? budgetRounds : undefined;
+}
+
 /** 白板拒收审计（`deterministic.boardEvents`）的滑动窗口大小——与 `run-state.js` 的 `slice(-8)` 同源。 */
 export const GOVERNANCE_WINDOW = 8;
 
@@ -239,9 +251,7 @@ export function applyRunStateEventsToResumeContext(ctx, rows) {
   // 就会让**旧事件盖掉新快照**（例：白板被清空、清空事件写失败、快照已省掉 board ⇒ 旧事件把
   // 旧白板复活）。
   const snapshot = ctx?.currentRunState ?? null;
-  const snapshotRounds = snapshot === null
-    ? null
-    : (Number.isSafeInteger(snapshot?.deterministic?.rounds) ? snapshot.deterministic.rounds : 0);
+  const snapshotRounds = snapshot === null ? null : (sessionRoundOf(snapshot) ?? 0);
   const isFresher = (/** @type {number|undefined} */ eventRound) => (
     snapshotRounds === null || (typeof eventRound === "number" && eventRound > snapshotRounds)
   );
@@ -454,10 +464,10 @@ export function createRunStateEventWriter({ appendEvent, onWriteError, now = () 
   const syncRunState = async (runState, options = {}) => {
     /** @type {any[]} */
     const writtenThisRound = [];
-    // 事件的 `round` 列 = 写这一刻的 `deterministic.rounds`（读侧拿它跟快照的 `rounds` 比新旧）。
-    const round = Number.isSafeInteger(runState?.deterministic?.rounds)
-      ? runState.deterministic.rounds
-      : undefined;
+    // 事件的 `round` 列 = 写这一刻的会话累计轮号（读侧拿它跟快照的同一格比新旧）。
+    // 那格在 run state 上是 `asOfRound`（顶层）与 `deterministic.budget.rounds`（两处同值，
+    // 见 `src/run-state.js:699,703`）。
+    const round = sessionRoundOf(runState);
     // ① 先把上一轮没写成的重试掉（**同一个键**：幂等 ⇒ 不会多出一行）。
     const stillPending = [];
     for (const entry of pending) {

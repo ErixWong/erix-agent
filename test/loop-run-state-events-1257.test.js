@@ -449,7 +449,8 @@ test("R3 读侧：快照陈旧（配额 false）+ 事件里有领用行 ⇒ OR �
   // 白板那一行带 `round` 比快照的 `deterministic.rounds` **大**：值型事实只有「事件比快照新」
   // 才覆盖（评审三轮 P1——否则写失败丢掉的 pending 会让旧事件盖掉新快照）。配额是单调旗标，不看 round。
   const ts = "2026-12-28T00:00:00.000Z";
-  const newerRound = (Number.isSafeInteger(saved?.deterministic?.rounds) ? saved.deterministic.rounds : 0) + 1;
+  const snapshotRound = Number.isSafeInteger(saved?.asOfRound) ? saved.asOfRound : 0;
+  const newerRound = snapshotRound + 1;
   await store.appendEvent(runId, { eventKey: "quota-consumed:1", kind: "quota-consumed", payload: { name: "guardExtension" }, ts });
   await store.appendEvent(runId, { eventKey: "quota-consumed:2", kind: "quota-consumed", payload: { name: "contextWindowRecovery" }, ts });
   await store.appendEvent(runId, {
@@ -759,12 +760,12 @@ test("W12 评审三轮 P1：快照比事件新时事件不覆盖（丢掉的 pen
     { eventKey: "todo-update:1", kind: "todo-update", round: 3, payload: TODO_V1 },
   ];
   // 快照那一腿在（rounds=5），事件是 round 3 写的 ⇒ 比快照旧 ⇒ 不覆盖（旧白板不许复活）。
-  const ctx = { governorState: {}, board: "", currentRunState: { deterministic: { rounds: 5 } } };
+  const ctx = { governorState: {}, board: "", currentRunState: { asOfRound: 5, deterministic: { budget: { rounds: 5 } } } };
   applyRunStateEventsToResumeContext(ctx, rows);
   assert.equal(ctx.board, "", "旧事件不得把清空后的白板复活");
   assert.equal(ctx.todoState, undefined, "旧事件同样不得覆盖更新的快照");
   // 事件比快照新（round 6 > 5）⇒ 覆盖。
-  const ctx2 = { governorState: {}, board: "", currentRunState: { deterministic: { rounds: 5 } } };
+  const ctx2 = { governorState: {}, board: "", currentRunState: { asOfRound: 5, deterministic: { budget: { rounds: 5 } } } };
   applyRunStateEventsToResumeContext(ctx2, [{ ...rows[0], round: 6 }]);
   assert.equal(ctx2.board, BOARD_V1, "比快照新的事件必须覆盖");
   // 没有快照（删掉 `.state.json`）⇒ 事件全权，不看 round。
@@ -823,4 +824,23 @@ test("W14 评审三轮 P2：有界进展——槽位 pending 一直失败但值�
   const rows = await store.loadEvents(runId);
   assert.equal(rows.length, 1, "只落当前值那一行");
   assert.deepEqual(rows.at(-1).payload, { board: BOARD_V2 }, "最后一行必须是当前值（不是被堵住的旧值）");
+});
+
+test("W15 事件行带会话累计轮号 round（asOfRound / deterministic.budget.rounds）", async () => {
+  /** @type {any[]} */
+  const rows = [];
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => { rows.push(record); },
+    now: () => "t",
+  });
+  await writer.syncRunState({ asOfRound: 7, deterministic: { budget: { rounds: 7 }, board: BOARD_V1 } });
+  assert.equal(rows[0].round, 7, "round 来自 asOfRound（run state 上并没有 deterministic.rounds 这一格）");
+  /** @type {any[]} */
+  const rows2 = [];
+  const writer2 = createRunStateEventWriter({
+    appendEvent: async (record) => { rows2.push(record); },
+    now: () => "t",
+  });
+  await writer2.syncRunState({ deterministic: { budget: { rounds: 4 }, board: BOARD_V1 } });
+  assert.equal(rows2[0].round, 4, "缺 asOfRound 时退回 deterministic.budget.rounds");
 });
