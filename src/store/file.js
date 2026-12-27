@@ -153,6 +153,40 @@ function stampsMatch(a, b) {
   return a.size === b.size && a.mtimeMs === b.mtimeMs;
 }
 
+/**
+ * issue #1231：「这一行算不算一条记录」的判据（**读写两侧共用**）—— 只有 JSON 对象行算。
+ *
+ * 为什么要有它：`readRecords` 的解析单位是「一行一个 JSON 值」，`null` / `[]` / `"str"` 这类行
+ * 解析得出来但不是记录（`record.messages` 取不到，resume 侧会崩）。在修前它们由**读路径的修尾**
+ * 挡掉（`repairTrailingFragment` 把非对象尾行隔离成 `.corrupt.*` 再截断），而 issue #1231 把修尾
+ * 收回了持锁的写路径 ⇒ 读路径必须自己把这类行丢掉，否则「不抛」与「不返回垃圾」只能二选一。
+ *
+ * 用在哪两处（同一条判据，不留第二份写法）：读侧 `loadRecords`（非对象行不进返回值）、写侧
+ * `repairTrailingFragment`（「补 `\n`」仍然「隔离截断」的分叉就在它）。两者口径必须同式，否则
+ * 「补了换行、下次却当垃圾跳过」这种自相矛盾会留在两份内联判据里漂出来。
+ * 它**不顶替**写侧入口守卫 `src/store/transcript-dedup.js#assertSafeRound`（轮号必须是安全整数）：
+ * 一条管「这行像不像记录」，一条管「这行能不能入账」。
+ *
+ * @param {any} value `JSON.parse` 出来的一个值
+ * @returns {boolean} `true` = 是一个 JSON 对象（非 `null`、非数组）
+ */
+function isRecordShaped(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * 逐行读 JSONL，**只读不改盘**。
+ *
+ * 两条读侧口径（`loadRecords` 与其余调用方共用，见各自调用点）：
+ *   · 解析不出来的**尾部**残段（崩溃/并发写留下的半行）跳过 —— 那是写盘进行中的正常形状；
+ *     中间行解析不了照旧抛（fail-closed，见 `dedupKeysFor`）。
+ *   · 解析得出来但**不是对象**的行（`null` / 数组 / 标量）会原样 yield —— 是不是记录由调用方判
+ *     （`isRecordShaped`）。这里不偷偷过滤：`dedupKeysFor` / `findRecordByKey` / `mergePartialTextSlot`
+ *     这些调用方要的是「文件里有哪几行」，替它们丢行会改幂等判定的输入面。
+ *
+ * @param {string} path
+ * @returns {AsyncGenerator<any>} 每行 `JSON.parse` 出来的值（不做形状过滤）
+ */
 async function* readRecords(path) {
   try {
     const stream = createReadStream(path, { encoding: "utf8" });
@@ -189,10 +223,13 @@ async function* readRecords(path) {
 /**
  * issue #626 C1 —— **非破坏性**的「文件尾原始行」读取：只读、不修复尾部、不截断、不写盘。
  *
- * 为什么要它（而不是直接 `createFileTranscriptStore().load()`）：父 run 要看**子 run 现在在干什么**，
- * 而 `load()` 会先跑 `repairTranscriptTail`（`open(path, "r+")` + 半行残段隔离成 `.corrupt.*` + 截断）。
- * 对一个**正在被别的进程追加写**的 transcript，那不是读，那是动刀：父读一次就可能把子还没写完的那一行
- * 截掉。所以尾读必须有自己的口子，而且只能是只读的。
+ * 为什么要它（而不是直接 `createFileTranscriptStore().load()`）：父 run 要看**子 run 现在在干什么**。
+ * 在 issue #626 拓下这道口子时，`load()` 还会先跑 `repairTranscriptTail`（`open(path, "r+")` + 半行
+ * 残段隔离成 `.corrupt.*` + 截断）——对一个**正在被别的进程追加写**的 transcript，那不是读，那是动刀：
+ * 父读一次就可能把子还没写完的那一行截掉。所以尾读必须有自己的只读口子。
+ * **issue #1231 之后 `load()` 也不再改盘了**（修尾全部收回持锁的写路径），但本口子仍不被 `load()`
+ * 顶替：它**只读文件尾**（反向分块 + `maxBytes` 硬上限），而 `load()` 要整本读全量、还要跑折叠 ——
+ * 看「现在在干什么」不该把子的整份账本摄进父内存。
  *
  * 口径（与 `readRecords` 同一个解析单位——一行一个 JSON 对象，**没有第二个 JSONL 解析器**）：
  *   · 从文件尾**反向分块**读，凑够 `lines + 1` 个换行就停（多要一个是为了丢掉可能被切开的半截首行），
@@ -289,7 +326,7 @@ async function repairTrailingFragment(path, handle) {
   // 完整 JSON 对象但缺末尾换行（syscall 截断在 LF 前）→ 补 \n，不隔离不丢弃
   try {
     const parsed = JSON.parse(trailing.toString("utf8"));
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+    if (isRecordShaped(parsed)) {   // issue #1231：与读侧 `loadRecords` 共用同一条「是不是对象行」的判据
       await handle.write("\n", size, "utf8");
       return;
     }
@@ -304,6 +341,14 @@ async function repairTrailingFragment(path, handle) {
   await handle.truncate(lastNewline + 1);
 }
 
+/**
+ * 修文件尾（**会改盘**）：完整 JSON 缺 LF ⇒ 补 `\n`；半行残段 / 非对象尾行 ⇒ 隔离 `.corrupt.*` + 截断。
+ *
+ * issue #1231：**只给持锁的写路径用**（`appendRecord` 里已直接拿句柄跑 `repairTrailingFragment`；
+ * 这里这个开文件的版本只还留给 `mergePartialTextSlot`（整文件重写前）与 `appendFold`（追加前），
+ * 两者都在 `withAppendLock` 里）。它**不是**读路径的准备动作：读一个正在被别的进程追加的账本时
+ * 跑它，会把对方已经写完的那一行截掉（锁只包本实例的写方，管不住并发读者）。
+ */
 async function repairTranscriptTail(path) {
   let handle;
   try {
@@ -495,7 +540,10 @@ const SLOT_MERGE_ATTEMPTS = 3;
  *   `skip` = 幂等命中或被单调性守卫挡下 ⇒ 本次什么都不写
  */
 async function mergePartialTextSlot(path, runId, record) {
-  // 读口径与 `loadRecords` 一致：先修尾部（半行残段隔离 .corrupt.*），再流式读全量。
+  // 本函数在 `withAppendLock` 里被叫，而且收尾会把**整份侧车重写**（`writeSidecarAtomically`）⇒
+  // 它是写路径，不是读路径：先把尾部修平（半行残段隔离 `.corrupt.*`）再流式读全量，否则残段会被
+  // 重写成「中间行的残骸」，从此再也读不出来。（issue #1231 后 `loadRecords` 不再修尾，两者读口径
+  // 已不再逐字相同：写方修尾，读方只跳过残段与非对象行。）
   await repairTranscriptTail(path);
   const stamp = await statStamp(path);
   /** @type {any[]} */
@@ -623,6 +671,10 @@ async function replacePartialTextSlot(path, runId, record, dedupCaches, cacheKey
  * 完整 JSON 缺换行则补 \n）；run snapshot 支持 at-least-once 恢复（副作用工具需宿主幂等）。
  * snapshot 是 latest-only 覆盖写（每轮覆盖、只用于中断恢复现场），不是多版本 checkpoint。
  *
+ * issue #1231：**读路径（load / loadRawRows）不改盘**——修尾只发生在持锁的写路径里，于是
+ * `.corrupt.*` 隔离由**下一次写**产生（而不是「谁先读谁就修了尾」）；读侧对尾部残段与非对象行
+ * （null / 数组 / 标量）一律**跳过**。这让「另一个进程正在追加时读」不再能截掉已落盘的行。
+ *
  * @param {{dir:string}} options
  * @returns {{
  *   appendRound: (runId:string, record:RoundRecord) => Promise<void>,
@@ -653,15 +705,23 @@ export function createFileTranscriptStore({ dir }) {
   const foldChannels = /** @type {Map<string, ReturnType<typeof createFoldChannelBookkeeping>>} */ (new Map());
   const loadRecords = async (runId) => {
     const path = transcriptPath(dir, runId);
-    await repairTranscriptTail(path);
+    // issue #1231：**读路径不改盘**。原先这里先跑 `repairTranscriptTail(path)`（`open(path, "r+")`
+    // + 把半行残段隔离成 `.corrupt.*` 再 `truncate`），而 `withAppendLock` 只包写方 ⇒ 另一个进程
+    // 正在追加时读一次，就能把**已经返回写成功**的那一行截掉（实测 4 MB 行 29/200 丢）。
+    // 修尾只留在持锁的写路径（`appendRecord` 里 `repairTrailingFragment`，本来就有），`.corrupt.*`
+    // 因此改为**下一次写**时产生。
+    // 代价：读侧不再靠隔离挡住非对象尾行 ⇒ 由 `isRecordShaped` 丢掉（不返回垃圾，也不抛）。
     // 顺手填充 dedup 缓存（issue #160）：本次扫描本来就要全量读，把 key 收进集合，
     // 扫描前后各 stat 一次，仅当戳一致才落缓存（防止"扫到一半被外部改动"的集合被当成新鲜）
     const stampBefore = await statStamp(path);
     const records = [];
     const keys = new Set();
     for await (const record of readRecords(path)) {
+      // issue #1231：非对象行（`null` / 数组 / 标量）不是记录 —— 跳过，既不进返回值也不进 key 集
+      // （修前它们已被修尾隔离，永远走不到这里；旧 `record !== null` 守卫是那段历史的痕迹）。
+      if (!isRecordShaped(record)) continue;
       records.push(record);
-      if (record !== null) keys.add(recordKey(runId, record));
+      keys.add(recordKey(runId, record));
     }
     const stampAfter = await statStamp(path);
     if (stampsMatch(stampBefore, stampAfter)) {

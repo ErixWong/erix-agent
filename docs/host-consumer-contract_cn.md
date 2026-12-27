@@ -2030,10 +2030,14 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 #### 可选原始行锚点探针（issue #714）
 
 `loadRawRows(runId) => Promise<RoundRecord[]>` 交出 **`load()` 读到的、尚未折叠的行**：
-同一批行、同一落盘顺序、同一内容——它**不**跑 `foldMessageRows`。它与 `load()` 是**同一条读路径**
-（含尾部修复）：`loadRecords` 第一句就是 `repairTranscriptTail(path)`（`src/store/file.js`），
-以 `r+` 打开文件并把写了一半的尾行隔离/截断 ⇒ **一次读是可能改动盘上字节的**。它不做的两件事是：
-不新增写 API、不改变 `load()` 返回的形状。
+同一批行、同一落盘顺序、同一内容——它**不**跑 `foldMessageRows`。它与 `load()` 是**同一条读路径**，
+而 issue #1231 起这条读路径**根本不碰盘**：`loadRecords` 不再以 `repairTranscriptTail(path)` 开头。
+那次修复以 `r+` 打开账本，把写了一半的尾行隔离/截断，而 `withAppendLock` **只包写方**——于是
+与追加者并发的**一次读就能把「`appendRound` 已返回成功」的那一行截掉**（实测：4 MiB 的行
+200 次里丢 29 次）。那不是读，那是动刀。修尾从此**只留在持锁的写路径**
+（`appendRecord` → `repairTrailingFragment`）：`.corrupt.*` 隔离**由下一次写产生**，不再是「谁先读
+谁修了尾」；而解析得出来却不是 JSON 对象的行（`null` / 数组 / 标量）由读侧**跳过**，不再靠隔离处理。
+它不做的两件事是：不新增写 API、不改变 `load()` 返回的形状。
 
 交出的行必须包含宿主自己写的 `"…:input:…"` 行与全部引擎消息行：中段锚点寻址与
 `appendUserTurn` 的悬空 `tool_use` 判据（issue #765）都是**尾部**判据，所以按 `kind` 过滤、
