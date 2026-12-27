@@ -21,23 +21,18 @@ import { makeTmp } from "../helpers/tmp.js";
 import { runDirect, directError } from "../helpers/run-direct.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
-import { createFileTranscriptStore, partialSlotPath, recoveryRowsPath } from "../../src/store/file.js";
+import { createFileTranscriptStore, recoveryRowsPath } from "../../src/store/file.js";
 // issue #769 R3（B）：新错误码从读侧导出，测试**不**拼字面量（拼错了不会红在真正要钉的地方）。
 import { RECOVERY_ROWS_UNREADABLE } from "../../src/loop/resume-manager.js";
 import {
-  RECOVERY_EVENT_PARTIAL_TEXT,
   RECOVERY_EVENT_TOOL_EXECUTED,
   RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED,
   RECOVERY_EVENTS,
   RECOVERY_ROW_KIND,
-  buildPartialTextRecoveryRow,
   buildToolExecutedRecoveryRow,
   buildUnledgeredToolResultRecoveryRow,
   isRecoveryRow,
-  partialTextEventDiscriminator,
   readExecutedToolIdRecoveryRows,
-  readPartialTextRecoveryRow,
-  readPartialTextRecoveryRounds,
   readUnledgeredToolResultRecoveryRows,
   recoveryEventKey,
 } from "../../src/store/recovery-rows.js";
@@ -54,7 +49,7 @@ const finalRound = (/** @type {string} */ text) => ({
 /** 只挑恢复行（按落盘顺序）。 */
 const recoveryRows = (/** @type {any[]} */ records) => records.filter((row) => isRecoveryRow(row));
 
-/** 只挑某一类恢复事件（`"tool-executed"` / `"partial-text"`），省掉每处再写一遍 filter。 */
+/** 只挑某一类恢复事件（`"tool-executed"` / `"tool-result-unledgered"`），省掉每处再写一遍 filter。 */
 const byEvent = (/** @type {any[]} */ records, /** @type {string} */ event) =>
   recoveryRows(records).filter((row) => row.recoveryEvent === event);
 
@@ -68,12 +63,10 @@ test("#769 载体形状：恢复行一条一个事件、messages 为空（不载
     toolUseId: "call-9",
     toolResult: { type: "tool_result", tool_use_id: "call-9", content: "output" },
   });
-  const partial = buildPartialTextRecoveryRow({ runId: "r1", round: 3, text: "写到一半" });
 
   for (const [name, row] of [
     ["tool-executed", executed],
     ["tool-result-unledgered", unledgered],
-    ["partial-text", partial],
   ]) {
     assert.equal(row.kind, RECOVERY_ROW_KIND, `${name}：行类型必须是 "${RECOVERY_ROW_KIND}"（宿主看的就是这个 kind）`);
     assert.deepEqual(row.messages, [], `${name}：恢复行不使用 messages 载荷`);
@@ -87,8 +80,6 @@ test("#769 载体形状：恢复行一条一个事件、messages 为空（不载
   assert.equal(unledgered.recoveryEvent, RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED);
   assert.equal(unledgered.notYetLedgered, true);
   assert.equal(unledgered.toolResult.content, "output", "兜底行必须保存完整结果内容");
-  assert.equal(partial.recoveryEvent, RECOVERY_EVENT_PARTIAL_TEXT);
-  assert.equal(partial.text, "写到一半");
   assert.deepEqual(readUnledgeredToolResultRecoveryRows([unledgered]), [{
     round: 3,
     toolUseId: "call-9",
@@ -105,16 +96,8 @@ test("#769 事件键：同一事件重放必得同一个键，不同事件必换
     buildToolExecutedRecoveryRow({ runId: "r1", round: 2, toolUseId: "dup-2" }).dedupKey,
     "另一个 tool_use 是另一个事件：必须换键，否则第二行会被去重吃掉",
   );
-  assert.equal(
-    partialTextEventDiscriminator("半截 A"),
-    partialTextEventDiscriminator("半截 A"),
-    "同一段正文重放 = 同键 = 幂等",
-  );
-  assert.notEqual(
-    partialTextEventDiscriminator("半截 A"),
-    partialTextEventDiscriminator("半截 AB"),
-    "正文变长是新事件：append-only 只追加，绝不改写已落的行",
-  );
+  // 当年这里还钉半截正文的正文指纹（同段幂等、变长换键）；那条通道连同 helper 一起由
+  // issue #1250 删了 ⇒ 事件键只剩「按调用身份」这一种判别方式。
   assert.equal(
     recoveryEventKey("r1", 4, RECOVERY_EVENT_TOOL_EXECUTED, "x"),
     "r1:engine:round:4:recovery:tool-executed:x",
@@ -177,216 +160,8 @@ test("#769 幂等（载体层）：同 key 同 payload 的第二次 appendRecove
   const rows = recoveryRows(await store.listRecoveryRows("rec-idem"));
   assert.equal(rows.length, 1, "重放之后账本里仍然只有一行");
 
-  // 正文变长 ⇒ 换键 ⇒ 同槽替换（issue #827 第 1 刀：`partial-text` 是**一轮一条的槽**，
-  // 不再是一轮一条的日志；读侧「取最后一条」的口径不变，只是文件里本来就只剩一条）。
-  await store.appendRecoveryRow("rec-idem", buildPartialTextRecoveryRow({ runId: "rec-idem", round: 5, text: "半" }));
-  await store.appendRecoveryRow("rec-idem", buildPartialTextRecoveryRow({ runId: "rec-idem", round: 5, text: "半截" }));
-  const rowsAfter = recoveryRows(await store.listRecoveryRows("rec-idem"));
-  assert.equal(rowsAfter.filter((r) => r.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT).length, 1,
-    "同轮换正文 ⇒ 槽替换：只保留一条，内容是最新全文（#827 第 1 刀；改前这里是 2 条追加行）");
-  assert.deepEqual(readPartialTextRecoveryRow(rowsAfter, 5), { text: "半截", round: 5 },
-    "读侧取的是该轮唯一那条（也是最新全文）；它同时兼容改前的多行旧账本");
-});
-
-test("#827 槽化（判据 1）：同一轮连写 3 次 partial-text ⇒ 只剩 1 条（内容是最后一次）；tool-executed 照旧逐条追加",
-  async () => {
-    const dir = await makeTmp("erix-827-slot-");
-    const stores = [
-      ["memory", createMemoryTranscriptStore(), null],
-      ["file", createFileTranscriptStore({ dir }), dir],
-    ];
-    for (const [label, store, fileDir] of stores) {
-      const runId = `slot-${label}`;
-      // 同一轮（round 7）连写 3 次正文；另外同轮塞 2 条 tool-executed、邻轮（round 8）塞 1 条 partial。
-      assert.equal(await store.appendRecoveryRow(runId,
-        buildPartialTextRecoveryRow({ runId, round: 7, text: "第一段" })), true, `${label}：第一次写必须报真落`);
-      assert.equal(await store.appendRecoveryRow(runId,
-        buildPartialTextRecoveryRow({ runId, round: 7, text: "第一段第二段" })), true, `${label}：替换也是真写`);
-      assert.equal(await store.appendRecoveryRow(runId,
-        buildPartialTextRecoveryRow({ runId, round: 7, text: "第一段第二段第三段" })), true, `${label}：再替换还是真写`);
-      assert.equal(await store.appendRecoveryRow(runId,
-        buildToolExecutedRecoveryRow({ runId, round: 7, toolUseId: "t-a" })), true, `${label}：tool 行照旧`);
-      assert.equal(await store.appendRecoveryRow(runId,
-        buildToolExecutedRecoveryRow({ runId, round: 7, toolUseId: "t-b" })), true, `${label}：第二条 tool 行照旧`);
-      // 再重放一次最新正文（同键同 payload）⇒ 幂等跳过，不新增行也不动文件。
-      // 注：本轮**不**写邻轮 —— 自第 2 刀的跨轮自剪枝，新一轮的 partial 行到场就会把本轮的槽位
-      // 掉掉，「邻轮互不干扰」不再是最终形状（那部分判据在下面的「判据 4」里按新口径钉）。
-      assert.equal(await store.appendRecoveryRow(runId,
-        buildPartialTextRecoveryRow({ runId, round: 7, text: "第一段第二段第三段" })), false,
-        `${label}：同槽同正文重放必须报「跳过」`);
-
-      const rows = recoveryRows(await store.listRecoveryRows(runId));
-      const round7 = rows.filter((r) => r.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT && r.round === 7);
-      assert.equal(round7.length, 1, `${label}：同轮连写 3 次后该轮的 partial-text 仍只有 1 条`);
-      assert.equal(round7[0].text, "第一段第二段第三段", `${label}：留下的必须是最后一次的全量正文`);
-      assert.deepEqual(readPartialTextRecoveryRow(rows, 7), { text: "第一段第二段第三段", round: 7 },
-        `${label}：读侧从唯一那条读出最新全文`);
-      const toolRows = rows.filter((r) => r.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED);
-      assert.deepEqual(toolRows.map((r) => r.toolUseId), ["t-a", "t-b"],
-        `${label}：tool-executed 不受槽化影响：一行一事件、只追加、永不替换（含同轮两条）`);
-
-      if (fileDir !== null) {
-        // 落盘面（#827 第 3 刀分流后）：partial 在 `.partial.jsonl`，tool 在 `.recovery.jsonl`，
-        // 两份都是逐行合法的 JSONL；槽文件不装事件行，事件文件不装槽。
-        const partialParsed = readRowFile(partialSlotPath(fileDir, runId));
-        const eventParsed = readRowFile(recoveryRowsPath(fileDir, runId));
-        assert.equal(partialParsed.filter((r) => r.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT
-          && r.round === 7).length, 1,
-          "file：盘上那一轮的 partial 行只有一条（不是「追加了再让读侧忽略」）");
-        assert.equal(eventParsed.filter((r) => r.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED).length, 2,
-          "file：盘上两条 tool-executed 行都在");
-        assert.equal(partialParsed.length, 1, "file：槽文件恒为 1 行，不装任何事件行");
-        assert.equal(eventParsed.some((r) => r.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT), false,
-          "file：事件文件里一行 partial 也不应当有（分流不彻底就是这里红）");
-      }
-    }
-  });
-
-test("#827 槽化（判据 3）：替换后重放**被替换掉的那份正文** ⇒ 真写回，不许被去重缓存静默跳过", async () => {
-  // 静默失败面：旧实现里「被替换那条」的键还留在 recoveryDedupCaches 的 key 集里 ⇒ 文件已没这行、
-  // 缓存还认它 ⇒ 重放被判「已写过」返 false 且不落盘。这里把两份正文写成**同字节长**（替换后
-  // 文件大小不变，(size, mtimeMs) 新鲜度戳有可能被骗过），不给缓存戳「天然不同」的免费绿。
-  const dir = await makeTmp("erix-827-slot-cache-");
-  const store = createFileTranscriptStore({ dir });
-  const runId = "slot-cache";
-  const first = buildPartialTextRecoveryRow({ runId, round: 2, text: "aaaa" });
-  const second = buildPartialTextRecoveryRow({ runId, round: 2, text: "bbbb" });
-  assert.equal(JSON.stringify(first).length, JSON.stringify(second).length, "前置：两份正文同字节长（戳被骗的前提）");
-  assert.equal(await store.appendRecoveryRow(runId, first), true);
-  assert.equal(await store.appendRecoveryRow(runId, second), true, "前置：替换写成功");
-  // 重放被替换掉的那份正文（新行新 ts，键与 payload 都和最初那条一致）。
-  const replay = buildPartialTextRecoveryRow({ runId, round: 2, text: "aaaa", ts: "2024-01-01T00:00:00.000Z" });
-  assert.equal(await store.appendRecoveryRow(runId, replay), true,
-    "重放必须报「真落了一行」；若缓存还把被替换掉的键当在场，这里会静默返 false");
-  const rows = recoveryRows(await store.listRecoveryRows(runId));
-  const partials = rows.filter((r) => r.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT);
-  assert.equal(partials.length, 1, "重放后该轮仍然只有一条（槽语义不因重放而破坏）");
-  assert.equal(partials[0].text, "aaaa", "内容必须是重放的那份正文，而不是被静默丢弃后停在 bbbb");
-});
-
-test("#827 跨轮自剪枝（判据 4）：第 2 轮的部分行到场后，文件里只剩第 2 轮那一条 partial，两轮的 tool 行全在",
-  async () => {
-    const dir = await makeTmp("erix-827-prune-");
-    await assertCrossRoundPruning(createFileTranscriptStore({ dir }), "prune-file", (runId) => {
-      // 落盘面：不是「追加了再让读侧忽略」，而是旧轮那条真的不在盘上了。
-      // #827 第 3 刀：行现在分居两份文件 ⇒ 合并两份再交给断言（合并顺序与 `listRecoveryRows` 同）。
-      return [...readRowFile(recoveryRowsPath(dir, runId)), ...readRowFile(partialSlotPath(dir, runId))];
-    });
-  });
-
-test("#827 跨轮自剪枝（memory 同语义）：与 file store 跑同一套断言，两份实现不得分叉", async () => {
-  await assertCrossRoundPruning(createMemoryTranscriptStore(), "prune-memory", null);
-});
-
-/**
- * 跳轮现场的共同断言（file / memory 各跑一次）。
- * 现场：第 1 轮若干了几次 partial 提交 + 1 条 tool-executed，第 2 轮同理。
- * 形状：partial 只剩第 2 轮那一条（旧轮的是死行，读侧只认崩溃轮）；tool 行两轮的都在。
- *
- * @param {any} store @param {string} runId @param {((runId:string)=>any[])|null} rawRows 盘上行（file 专用）
- */
-async function assertCrossRoundPruning(store, runId, rawRows) {
-  /** @param {object} row @returns {Promise<void>} */
-  const write = async (row) => {
-    assert.equal(await store.appendRecoveryRow(runId, row), true, `${runId}：必须报「真落了一行」`);
-  };
-  // 第 1 轮：三次 partial 提交 + 一条 tool-executed。
-  await write(buildPartialTextRecoveryRow({ runId, round: 1, text: "一" }));
-  await write(buildPartialTextRecoveryRow({ runId, round: 1, text: "一二" }));
-  await write(buildPartialTextRecoveryRow({ runId, round: 1, text: "一二三" }));
-  await write(buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-r1" }));
-  // 第 2 轮：两次 partial 提交 + 一条 tool-executed（跳轮）。
-  await write(buildPartialTextRecoveryRow({ runId, round: 2, text: "甲" }));
-  await write(buildToolExecutedRecoveryRow({ runId, round: 2, toolUseId: "t-r2" }));
-  await write(buildPartialTextRecoveryRow({ runId, round: 2, text: "甲乙" }));
-
-  const rows = recoveryRows(await store.listRecoveryRows(runId));
-  const partials = rows.filter((r) => r.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT);
-  assert.deepEqual(partials.map((r) => r.round), [2],
-    `${runId}：partial-text 只剩崩溃轮（第 2 轮）那一条，第 1 轮的死行已被自剪枝`);
-  assert.equal(partials[0].text, "甲乙", `${runId}：留下的必须是本轮最新全文`);
-  assert.deepEqual(readPartialTextRecoveryRounds(rows), [2],
-    `${runId}：读侧的轮号台账只知本轮（.at(-1) 取到的就是崩溃轮，与剪枝前同值）`);
-  assert.deepEqual(readPartialTextRecoveryRow(rows, 2), { text: "甲乙", round: 2 },
-    `${runId}：崩溃轮从唯一那条读出最新全文`);
-  assert.equal(readPartialTextRecoveryRow(rows, 1), undefined,
-    `${runId}：旧轮正文已不在账上 ⇒ 读侧该轮返 undefined（它本来就不是崩溃轮）`);
-  const toolRows = rows.filter((r) => r.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED);
-  assert.deepEqual(toolRows.map((r) => r.toolUseId), ["t-r1", "t-r2"],
-    `${runId}：tool-executed 一行不丢——第 1 轮的那条必须活到 run 结束（工具真跑过、结果可能没入账）`);
-  assert.deepEqual(rows.map((r) => r.recoveryEvent),
-    ["tool-executed", "tool-executed", "partial-text"],
-    `${runId}：整个恢复行文件的组成 = 本轮 1 条 partial + 本次 run 的 tool 行（与正文长度无关）`);
-
-  if (rawRows !== null) {
-    const onDisk = rawRows(runId);
-    assert.deepEqual(onDisk.filter((r) => r.recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT).map((r) => r.round), [2],
-      "file：盘上旧轮的 partial 行真的没了（不是读侧忽略）");
-    assert.equal(onDisk.filter((r) => r.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED).length, 2,
-      "file：盘上两轮的 tool-executed 行都在");
-  }
-}
-
-test("#827 守卫 ①（file）：旧轮的重放不许挤掉新轮唯一的槽", async () => {
-  // copilot 独立验收发现的 bug（#827）：剪枝原本丢掉**全部** partial 行，于是「旧轮重放」会用一条
-  // **本来就该死的行**换掉唯一活着的槽 —— 实测 `readPartialTextRecoveryRow(rows, 2)` 变 undefined，
-  // `readPartialTextRecoveryRounds()` 只剩 [1] ⇒ 恢复侧把崩溃轮看丢了。方向必须反过来：更新的轮在场
-  // 时，旧轮那次写整次忽略。（本格取代原先那格把坏行为固化成预期的测试。）
-  const dir = await makeTmp("erix-827-stale-round-");
-  const store = createFileTranscriptStore({ dir });
-  const runId = "stale-round";
-  const put = (round, text) => store.appendRecoveryRow(runId,
-    buildPartialTextRecoveryRow({ runId, round, text }));
-  assert.equal(await put(1, "aaaa"), true);
-  assert.equal(await put(2, "bbbb"), true);
-  assert.equal(await put(1, "aaaa"), false,
-    "第 1 轮的重放被守卫挡下 ⇒ 报「没落新行」，不是 true");
-  const records = recoveryRows(await store.listRecoveryRows(runId));
-  assert.deepEqual(byEvent(records, RECOVERY_EVENT_PARTIAL_TEXT).map((r) => [r.round, r.text]),
-    [[2, "bbbb"]], "第 2 轮那条槽必须原样在场（被旧轮行挤掉就是丢事实）");
-  assert.deepEqual(readPartialTextRecoveryRounds(records), [2], "恢复侧仍然认得崩溃轮");
-  assert.equal(readPartialTextRecoveryRow(records, 2)?.text, "bbbb", "读第 2 轮拿回正文");
-  assert.equal(await put(3, "cccc"), true, "更新的轮照旧写入 —— 守卫不许顺手把正常路径也挡掉");
-  assert.deepEqual(byEvent(await store.listRecoveryRows(runId), RECOVERY_EVENT_PARTIAL_TEXT)
-    .map((r) => [r.round, r.text]), [[3, "cccc"]]);
-});
-
-test("#827 守卫 ①（memory）：与 file 同语义，两份实现不得分叉", async () => {
-  const store = createMemoryTranscriptStore();
-  const runId = "stale-round-mem";
-  const put = (round, text) => store.appendRecoveryRow(runId,
-    buildPartialTextRecoveryRow({ runId, round, text }));
-  await put(1, "aaaa");
-  await put(2, "bbbb");
-  assert.equal(await put(1, "aaaa"), false, "memory：旧轮重放同样被挡下");
-  const records = recoveryRows(await store.listRecoveryRows(runId));
-  assert.deepEqual(byEvent(records, RECOVERY_EVENT_PARTIAL_TEXT).map((r) => [r.round, r.text]),
-    [[2, "bbbb"]], "memory：新轮槽原样在场");
-  assert.equal(readPartialTextRecoveryRow(records, 2)?.text, "bbbb");
-});
-
-test("#827 守卫 ②（file）：同目录两个 store 实例交错写 ⇒ 一条 tool-executed 都不丢", async () => {
-  // 整文件重写**新引入**的回归面（改前是纯 `O_APPEND`，追加天然不会互相盖）：`appendLocks` 是**每个
-  // 实例自己的**、不是目录级的 ⇒ 实例 A 的「读 → 整写 rename」能把实例 B 在 A 读完之后追加的行连行
-  // 盖掉（验收实测丢过一条 `tool-executed`，那是外部副作用的证据 = T2 事实）。守卫：合并前记
-  // `(size, mtimeMs)`、rename 前复核；被撞就**重新合并**（不是拿旧结果重写），连续撞则退化成追加。
-  const dir = await makeTmp("erix-827-two-instances-");
-  const a = createFileTranscriptStore({ dir });
-  const b = createFileTranscriptStore({ dir });
-  const runId = "two-instances";
-  await a.appendRecoveryRow(runId,
-    buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "pre" }));
-  const pa = a.appendRecoveryRow(runId,
-    buildPartialTextRecoveryRow({ runId, round: 2, text: "x".repeat(4000) })); // 故意不 await
-  const pb = Promise.all([1, 2, 3].map((n) => b.appendRecoveryRow(runId,
-    buildToolExecutedRecoveryRow({ runId, round: 2, toolUseId: `b${String(n)}` }))));
-  await Promise.all([pa, pb]);
-  const records = recoveryRows(await a.listRecoveryRows(runId));
-  assert.deepEqual(byEvent(records, RECOVERY_EVENT_TOOL_EXECUTED).map((r) => r.toolUseId).sort(),
-    ["b1", "b2", "b3", "pre"], "四条工具恢复行必须全在场（丢一条就是丢外部副作用证据）");
-  assert.equal(byEvent(records, RECOVERY_EVENT_PARTIAL_TEXT).length, 1,
-    "槽仍然只有一条（这条交错里守卫靠重新合并就收住了，没走追加退路）");
-  assert.equal(readPartialTextRecoveryRow(records, 2)?.text.length, 4000, "A 那条 partial 也必须在场");
+  // 当年这里还续写两次半截正文，钉「同轮换正文 ⇒ 槽只留一条」；那条通道连同写法语义
+  // 一起由 issue #1250 删除 ⇒ 本格只剩事件语义：同键同 payload 幂等跳过，一行不多。
 });
 
 test("#838 S1 C1：结果写失败后内容兜底，续跑再执行新工具时两条执行事实各一条", async () => {
@@ -491,9 +266,8 @@ test("#769 兜底不缺席：没有恢复行的老账本 ⇒ 读侧读出台账�
   const records = await store.listRecoveryRows("legacy-run");
   assert.deepEqual([...readExecutedToolIdRecoveryRows(records)], [],
     "#769 之前写的账本没有恢复行 ⇒ 台账必须是空集，读侧据此才允许回落快照（不许把「没有行」当成「没执行」）");
-  assert.deepEqual(readPartialTextRecoveryRounds(records), [], "同理：半截正文的轮号台账为空");
-  assert.equal(readPartialTextRecoveryRow(records, 1), undefined,
-    "该轮没有可用恢复行时返回 undefined ⇒ 调用方才允许读快照兜底");
+  // 当年这里还钉了两行半截正文的台账（轮号集 / 该轮正文）；那条通道连同两个读口一起由
+  // issue #1250 删了 ⇒ 恢复行通道现在只有「执行过没有」这一个台账（旧账本里没有行，就是空集）。
 });
 
 // ── 5) 字节：并列报出「新增行字节 / 每轮」（现测） ────────────────────────────
@@ -502,36 +276,32 @@ test("#769 字节：一次工具执行新增的账本行字节（现测，写进
   const dir = await makeTmp("erix-769-bytes-");
   const store = createFileTranscriptStore({ dir });
   const runId = "byte-run";
+  // 恢复行落在**自己的那一份文件**里（`<runId>.recovery.jsonl`）；轮记录那份 `.jsonl` 一个字节都
+  // 不许多。当年同目录还有第二份放半截正文的侧车（#827 第 3 刀），issue #1250 连它一起删了
+  // ⇒ 这里只量一份文件。（写侧是 fire-and-forget，所以等它落盘，不假设已写完。）
   await store.appendRecoveryRow(runId, buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "call-1" }));
-  await store.appendRecoveryRow(runId, buildPartialTextRecoveryRow({ runId, round: 1, text: "半截正文样例" }));
-
-  // 恢复行落在**自己的文件**里：#827 第 3 刀分流后是**两份**——事件在 `<runId>.recovery.jsonl`、
-  // 槽在 `<runId>.partial.jsonl`；轮记录那份 `.jsonl` 一个字节都不许多。
-  // 写侧是 fire-and-forget（「记账失败绝不拖垮这一轮」），所以这里要等它落盘，不能假设已写完。
+  await store.appendRecoveryRow(runId, buildUnledgeredToolResultRecoveryRow({
+    runId, round: 1, toolUseId: "call-1",
+    toolResult: { type: "tool_result", tool_use_id: "call-1", content: "结果正文样例" },
+  }));
   const recoveryFile = runId + ".recovery.jsonl";
-  const partialFile = runId + ".partial.jsonl";
-  for (let i = 0; i < 50 && !(readdirSync(dir).includes(recoveryFile)
-    && readdirSync(dir).includes(partialFile)); i += 1) {
+  for (let i = 0; i < 50 && !readdirSync(dir).includes(recoveryFile); i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   const listed = readdirSync(dir);
   assert.ok(listed.includes(recoveryFile), `前置：目录里应当有恢复行文件 ${recoveryFile}，实际 ${JSON.stringify(listed)}`);
-  assert.ok(listed.includes(partialFile), `前置：目录里应当有槽文件 ${partialFile}，实际 ${JSON.stringify(listed)}`);
-  // 分流断言：事件文件只剩 tool 那一行，槽文件只剩 partial 那一行（合起来才是改前的两行）。
-  const eventLines = readFileSync(join(dir, recoveryFile), "utf8").split("\n").filter((l) => l.length > 0);
-  const slotLines = readFileSync(join(dir, partialFile), "utf8").split("\n").filter((l) => l.length > 0);
-  assert.equal(eventLines.length, 1, "分流后事件文件只装 tool-executed（恰好 1 行）");
-  assert.equal(slotLines.length, 1, "分流后槽文件只装 partial-text（恰好 1 行）");
-  const lines = [...eventLines, ...slotLines];
+  assert.equal(listed.filter((name) => name.endsWith(".partial.jsonl")).length, 0,
+    `issue #1250 之后引擎不再写半截正文侧车，实测目录内容 ${JSON.stringify(listed)}`);
+  const lines = readFileSync(join(dir, recoveryFile), "utf8").split("\n").filter((line) => line.length > 0);
   assert.equal(lines.length, 2, "两行都真落盘了");
   const bytesOf = (/** @type {string} */ kind) => lines
     .filter((line) => JSON.parse(line).recoveryEvent === kind)
     .reduce((sum, line) => sum + Buffer.byteLength(line, "utf8") + 1, 0);
   const executedBytes = bytesOf(RECOVERY_EVENT_TOOL_EXECUTED);
-  const partialBytes = bytesOf(RECOVERY_EVENT_PARTIAL_TEXT);
-  assert.ok(executedBytes > 0 && partialBytes > 0, "字节必须是现测的正数");
-  // 每轮口径：一轮一次工具执行 + 一段半截正文（#768 的三格搬进账本就是这个形状）
-  const perRoundBytes = executedBytes + partialBytes;
+  const unledgeredBytes = bytesOf(RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED);
+  assert.ok(executedBytes > 0 && unledgeredBytes > 0, "字节必须是现测的正数");
+  // 每轮口径：一轮一次工具执行 = 一条身份行（+ 结果没能入账时才多一条兜底行）。
+  const perRoundBytes = executedBytes + unledgeredBytes;
   // 载体字节之外再量一次**真跑一轮**的账本增量（引擎写的那一条才是线上形状）。
   const liveStore = createFileTranscriptStore({ dir });
   await runDirect({
@@ -555,7 +325,7 @@ test("#769 字节：一次工具执行新增的账本行字节（现测，写进
   assert.equal(liveLines.length, 1, `真跑一轮（一次工具执行）应当写出恰好一条恢复行，实测 ${liveLines.length} 条`);
   const liveBytes = Buffer.byteLength(liveLines[0], "utf8") + 1;
   assert.ok(liveBytes > 0, "真跑的恢复行字节必须是正数");
-  // 换道的另一半：真跑那一段的**轮记录**文件里一条恢复行都没有（宿主读轮记录时不必先滤 kind）。
+  // 真跑那一段的**轮记录**文件里一条恢复行都没有（宿主读轮记录时不必先滤 kind）。
   const liveRoundRows = readFileSync(join(dir, "byte-live.jsonl"), "utf8")
     .split("\n").filter((line) => line.length > 0).map((line) => JSON.parse(line));
   assert.ok(liveRoundRows.length > 0, "前置：真跑那一段的轮记录要有行");
@@ -563,23 +333,27 @@ test("#769 字节：一次工具执行新增的账本行字节（现测，写进
     "轮记录那份 .jsonl 里不许混进恢复行：它得保持「一行就是一轮」的形状");
   assert.ok(liveRoundRows.some((row) => (row.messages ?? []).length > 0),
     "轮记录仍带着本轮正文（正文没被搬到恢复行通道去）");
-  console.log(`#769 新增行字节 / 每轮：tool-executed ${executedBytes} B + partial-text ${partialBytes} B = ${perRoundBytes} B（partial 那格**含**下面那段短样例正文，不是空载体行）`);
-  console.log(`#769 真跑一轮实测：一条 tool-executed 恢复行 = ${liveBytes} B（无 partialPersistence ⇒ 没有 partial-text 行）`);
+  console.log(`#769 新增行字节 / 每轮：tool-executed ${executedBytes} B + tool-result-unledgered ${unledgeredBytes} B`
+    + ` = ${perRoundBytes} B（兜底那格**含**下面那段结果正文，不是空载体行）`);
+  console.log(`#769 真跑一轮实测：一条 tool-executed 恢复行 = ${liveBytes} B`);
   assert.ok(perRoundBytes < 4096, `每轮新增字节应当是个位数 KB 以内的小数，实测 ${perRoundBytes} B`);
   assert.ok(liveBytes < 4096, `真跑一轮的恢复行也应当是小数，实测 ${liveBytes} B`);
 
-  // issue #769 R3（C4）：**字节口径自证**。上面那 `partialBytes` 是**整行**字节，而行里就带着
-  // `text: "半截正文样例"` 那段正文 ⇒ 这个数**不是**「不含正文的载体行」。口径错一次就够把「每轮
-  // 只多几百字节」吹成与正文长度无关（实际随正文长度增长）。这里把口径钉成断言：同一条行把
-  // `text` 挖空后必然更短，差值就是那段正文（含 JSON 转义）的字节。
-  const partialLine = lines.find((line) => JSON.parse(line).recoveryEvent === RECOVERY_EVENT_PARTIAL_TEXT);
-  assert.ok(partialLine !== undefined && partialLine.includes("半截正文样例"),
-    "前置：partial 行确实带着那段短样例正文（口径自证的前提）");
-  const barePartialLine = JSON.stringify({ ...JSON.parse(partialLine), text: "" });
-  const bodyOverheadBytes = (Buffer.byteLength(partialLine, "utf8") + 1)
-    - (Buffer.byteLength(barePartialLine, "utf8") + 1);
+  // issue #769 R3（C4）：**字节口径自证**。上面那个 `unledgeredBytes` 是**整行**字节，而行里就带着
+  // `toolResult.content` 那段结果正文 ⇒ 这个数**不是**「不含正文的载体行」。口径错一次就够把「每轮
+  // 只多几百字节」吹成与正文长度无关（实际随正文长度增长）。这里把口径钉成断言：同一条行把结果
+  // 正文挖空后必然更短，差值就是那段正文（含 JSON 转义）的字节。
+  const unledgeredLine = lines.find((line) => JSON.parse(line).recoveryEvent === RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED);
+  assert.ok(unledgeredLine !== undefined && unledgeredLine.includes("结果正文样例"),
+    "前置：兜底行确实带着那段结果正文（口径自证的前提）");
+  const bareLine = JSON.stringify({
+    ...JSON.parse(unledgeredLine),
+    toolResult: { type: "tool_result", tool_use_id: "call-1", content: "" },
+  });
+  const bodyOverheadBytes = (Buffer.byteLength(unledgeredLine, "utf8") + 1)
+    - (Buffer.byteLength(bareLine, "utf8") + 1);
   assert.ok(bodyOverheadBytes > 0,
-    `字节口径断言：partial-text 那行的字节**含正文**（把 text 挖空就少 ${bodyOverheadBytes} B）⇒ 任何「不含正文」的口径都是错的`);
+    `字节口径断言：兜底行的字节**含正文**（把结果正文挖空就少 ${bodyOverheadBytes} B）⇒ 任何「不含正文」的口径都是错的`);
 });
 
 // ── 6) issue #769 R3（B）：恢复行**读失败**是硬终止，**能力缺席**才是合法降级 ────
@@ -990,11 +764,15 @@ test("#769 R5（M5）续跑现场：坏 `tool-executed` 行 ⇒ 终局点名同�
   assert.equal(provider.requests.length, 0, "终止在第一次模型请求之前");
 });
 
-// ── 8) issue #827 第 3 刀（工单 261113-08）：两个文件分流 ─────────────────────
+// ── 10) issue #1250：恢复行只剩**一份文件、一种语义** ──────────────────────────
 //
-// 判据（工单「M2」那六格）：(a) 写槽不动事件文件的字节与 mtime；(b) 追事件不动槽文件；
-// (c) `listRecoveryRows` 两份都收、顺序「事件在前、槽在后」；(d) `clearRecoveryRows` 两份都删；
-// (e) memory 同语义；(f) 反向证是**手工临时改一行**跑出来的（输出贴在 `.scratch/REPORT-827-3.md`）。
+// issue #827 的三刀（同轮槽替换、跨轮自剪枝、两份文件分流）随半截正文那条通道一起退场。
+// 退场之后仍然成立、且必须继续被钉住的事实：
+//   (a) 引擎只写 `<runId>.recovery.jsonl`，**不再**在目录里留下半截正文侧车；
+//   (b) `listRecoveryRows` 交出那份文件的落盘顺序（宿主会看这个顺序）；
+//   (c) `clearRecoveryRows` 删那一份文件、幂等不抛，并抖掉去重缓存（不抖就会把重放静默判成
+//       「已写过」）；
+//   (d) 幂等口径不放宽（#326）：同键同 payload ⇒ 幂等 `false`，同键异 payload ⇒ 响亮冲突。
 
 /** 读一份 JSONL 的盘上行；文件不在场时 `readFileSync` 抛 ENOENT，调用方自己保证它在场。 */
 function readRowFile(/** @type {string} */ path) {
@@ -1002,157 +780,65 @@ function readRowFile(/** @type {string} */ path) {
     .map((line) => JSON.parse(line));
 }
 
-test("#827 第 3 刀（a）：写 partial-text 不改变 .recovery.jsonl 的字节数与 mtime", async (t) => {
-  const dir = await makeTmp("erix-827-3-a-");
+test("#1250（a）恢复行只写一份文件：目录里不再长出半截正文侧车", async () => {
+  const dir = await makeTmp("erix-1250-one-file-");
   const store = createFileTranscriptStore({ dir });
-  const runId = "split-a";
-  const eventsFile = recoveryRowsPath(dir, runId);
-  // 先垫 3 条事件行：改前每一次槽重写都会把它们连同分隔符全部重抄一遍（本刀要消灭的重写）。
+  const runId = "one-file";
   for (const toolUseId of ["t-1", "t-2", "t-3"]) {
-    assert.equal(await store.appendRecoveryRow(runId,
-      buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId })), true, `前置：${toolUseId} 要真落`);
-  }
-  const before = statSync(eventsFile);
-  assert.equal(existsSync(partialSlotPath(dir, runId)), false, "前置：写第一条槽之前 .partial.jsonl 不在场");
-  for (const text of ["第一段", "第一段第二段", "第一段第二段第三段"]) {
-    assert.equal(await store.appendRecoveryRow(runId,
-      buildPartialTextRecoveryRow({ runId, round: 1, text })), true, `槽写「${text}」必须报真落`);
-  }
-  const after = statSync(eventsFile);
-  // 先钉住「事件文件没被动过」再去看槽文件：反向证（把 partial 落点改回 `recoveryRowsPath`）时
-  // 红的就是这两行，而不是「.partial.jsonl 不存在」这种旁证。
-  assert.equal(after.size, before.size, "写 partial-text 不许改变 .recovery.jsonl 的字节数");
-  assert.equal(after.mtimeMs, before.mtimeMs, "写 partial-text 不许改变 .recovery.jsonl 的 mtime");
-  t.diagnostic(`#827-3(a) 连写 3 次槽：事件文件 ${before.size} B / mtimeMs ${String(before.mtimeMs)}`
-    + ` → ${String(after.size)} B / mtimeMs ${String(after.mtimeMs)}`
-    + `；槽文件 ${String(statSync(partialSlotPath(dir, runId)).size)} B`);
-  const slotRows = readRowFile(partialSlotPath(dir, runId));
-  assert.equal(slotRows.length, 1, "三次替换后 .partial.jsonl 恒为 1 行");
-  assert.equal(slotRows[0].text, "第一段第二段第三段", "留下的必须是最后一次的全量正文");
-  assert.equal(readRowFile(eventsFile).length, 3, "事件文件仍是那 3 行，一条没动");
-});
-
-test("#827 第 3 刀（b）：追加 tool-executed 不改变 .partial.jsonl", async (t) => {
-  const dir = await makeTmp("erix-827-3-b-");
-  const store = createFileTranscriptStore({ dir });
-  const runId = "split-b";
-  const slotFile = partialSlotPath(dir, runId);
-  assert.equal(await store.appendRecoveryRow(runId,
-    buildPartialTextRecoveryRow({ runId, round: 1, text: "半截正文" })), true, "前置：槽先落");
-  assert.equal(existsSync(slotFile), true, "槽必须落在 .partial.jsonl（不在场就是分流没生效）");
-  const before = statSync(slotFile);
-  for (const toolUseId of ["t-1", "t-2"]) {
     assert.equal(await store.appendRecoveryRow(runId,
       buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId })), true, `${toolUseId} 必须真落`);
   }
-  const after = statSync(slotFile);
-  t.diagnostic(`#827-3(b) 追加 2 条事件行：槽文件 ${before.size} B / mtimeMs ${String(before.mtimeMs)}`
-    + ` → ${String(after.size)} B / mtimeMs ${String(after.mtimeMs)}`);
-  assert.equal(after.size, before.size, "追加 tool-executed 不许动 .partial.jsonl 的字节数");
-  assert.equal(after.mtimeMs, before.mtimeMs, "追加 tool-executed 不许动 .partial.jsonl 的 mtime");
-  assert.equal(readRowFile(slotFile).length, 1, "槽文件仍是 1 行（事件行没被顺手抄进去）");
+  const listed = readdirSync(dir);
+  assert.deepEqual(listed, [`${runId}.recovery.jsonl`],
+    `恢复行只该留下那一份文件，实测 ${JSON.stringify(listed)}`);
+  assert.equal(readRowFile(recoveryRowsPath(dir, runId)).length, 3, "三条事件行都在那一份文件里");
 });
 
-test("#827 第 3 刀（c）：listRecoveryRows 两份都收，顺序是「事件在前、槽在后」（file）", async () => {
-  const dir = await makeTmp("erix-827-3-c-");
-  await assertMergeOrder(createFileTranscriptStore({ dir }), "file");
-  // 落盘顺序与读回顺序相反：槽在墙钟上最先写，合并结果里它仍然排最后。
-  const rows = readRowFile(recoveryRowsPath(dir, "merge-file"));
-  assert.equal(rows.every((row) => row.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED), true,
-    "file：事件文件里只有事件行（顺序契约的另一半：读侧不是「读一份文件」）");
-});
-
-test("#827 第 3 刀（c/memory）：同一套合并顺序断言，两份实现不得分叉", async () => {
-  await assertMergeOrder(createMemoryTranscriptStore(), "memory");
-});
-
-/** 合并顺序的共同断言（file / memory 各跑一次）。 */
-async function assertMergeOrder(/** @type {any} */ store, /** @type {string} */ label) {
-  const runId = `merge-${label}`;
-  // 先写槽（墙钟在前），再写两条事件 ⇒ 合并结果仍必须「事件在前、槽在后」。
-  assert.equal(await store.appendRecoveryRow(runId,
-    buildPartialTextRecoveryRow({ runId, round: 1, text: "正文" })), true, `${label}：前置槽要落`);
-  assert.equal(await store.appendRecoveryRow(runId,
-    buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-1" })), true, `${label}：事件 1 要落`);
-  assert.equal(await store.appendRecoveryRow(runId,
-    buildToolExecutedRecoveryRow({ runId, round: 2, toolUseId: "t-2" })), true, `${label}：事件 2 要落`);
-  const rows = recoveryRows(await store.listRecoveryRows(runId));
-  assert.deepEqual(rows.map((row) => row.recoveryEvent),
-    [RECOVERY_EVENT_TOOL_EXECUTED, RECOVERY_EVENT_TOOL_EXECUTED, RECOVERY_EVENT_PARTIAL_TEXT],
-    `${label}：合并顺序 = 先事件、后槽（契约写死的顺序，读侧不依赖但宿主会看）`);
-  assert.deepEqual(rows.map((row) => row.toolUseId ?? null), ["t-1", "t-2", null],
-    `${label}：事件行保持自己的落盘序，没被槽插到前面`);
-  assert.deepEqual([...readExecutedToolIdRecoveryRows(rows)], ["t-1", "t-2"], `${label}：读侧台账两条都在`);
-  assert.deepEqual(readPartialTextRecoveryRow(rows, 1), { text: "正文", round: 1 },
-    `${label}：读侧从合并结果里仍拿到那段半截正文`);
-}
-
-test("#827 第 3 刀（d）：clearRecoveryRows 删两个文件；两份都不在 ⇒ false 且不抛", async () => {
-  const dir = await makeTmp("erix-827-3-d-");
+test("#1250（b）listRecoveryRows 就是那份文件的落盘顺序", async () => {
+  const dir = await makeTmp("erix-1250-order-");
   const store = createFileTranscriptStore({ dir });
-  const runId = "split-clear";
-  assert.equal(await store.appendRecoveryRow(runId,
-    buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-1" })), true, "前置：事件行要落");
-  assert.equal(await store.appendRecoveryRow(runId,
-    buildPartialTextRecoveryRow({ runId, round: 1, text: "正文" })), true, "前置：槽要落");
-  assert.equal(existsSync(recoveryRowsPath(dir, runId)), true, "前置：事件文件在场");
-  assert.equal(existsSync(partialSlotPath(dir, runId)), true, "前置：槽文件在场");
-  assert.equal(await store.clearRecoveryRows(runId), true, "两份都在 ⇒ 必须 true");
-  assert.equal(existsSync(recoveryRowsPath(dir, runId)), false, "事件文件必须真的被删掉了");
-  assert.equal(existsSync(partialSlotPath(dir, runId)), false, "槽文件必须真的被删掉了");
-  assert.equal(await store.clearRecoveryRows(runId), false, "两份都不在 ⇒ false");
-  // 只有一份在场（只有槽）也必须 true：不能因为事件文件 ENOENT 就漏掉那一格。
-  assert.equal(await store.appendRecoveryRow(runId,
-    buildPartialTextRecoveryRow({ runId, round: 3, text: "只有槽" })), true, "前置：只写一条槽");
-  assert.equal(await store.clearRecoveryRows(runId), true, "只有槽文件在场 ⇒ 仍要 true");
-  assert.equal(await store.clearRecoveryRows(runId), false, "清干净之后再清 ⇒ false，不抛");
+  const runId = "order";
+  await store.appendRecoveryRow(runId, buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-1" }));
+  await store.appendRecoveryRow(runId, buildUnledgeredToolResultRecoveryRow({
+    runId, round: 1, toolUseId: "t-1",
+    toolResult: { type: "tool_result", tool_use_id: "t-1", content: "out" },
+  }));
+  await store.appendRecoveryRow(runId, buildToolExecutedRecoveryRow({ runId, round: 2, toolUseId: "t-2" }));
+  const onDisk = readRowFile(recoveryRowsPath(dir, runId)).map((row) => row.recoveryEvent);
+  assert.deepEqual((await store.listRecoveryRows(runId)).map((row) => row.recoveryEvent), onDisk,
+    "读口顺序 = 落盘顺序（没有第二份文件需要合并，也就没有顺序可分叉）");
+});
+
+test("#1250（c）clearRecoveryRows 删那一份文件；幂等、不抛，并抖掉去重缓存", async () => {
+  const dir = await makeTmp("erix-1250-clear-");
+  const store = createFileTranscriptStore({ dir });
+  const runId = "clear-one";
+  const row = buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-1" });
+  assert.equal(await store.appendRecoveryRow(runId, row), true, "前置：事件行要落");
+  assert.equal(await store.appendRecoveryRow(runId, { ...row }), false, "前置：同键同 payload ⇒ 幂等 false");
+  assert.equal(await store.clearRecoveryRows(runId), true, "文件在场 ⇒ 必须 true");
+  assert.equal(existsSync(recoveryRowsPath(dir, runId)), false, "文件必须真的被删掉了");
+  assert.equal(await store.clearRecoveryRows(runId), false, "再清一次 ⇒ false，不抛");
   assert.equal(await store.clearRecoveryRows("never-written"), false, "从无恢复行的 runId ⇒ false，不抛");
+  assert.equal(await store.appendRecoveryRow(runId, { ...row }), true,
+    "clear 之后同 payload 必须能真落：漏抖去重缓存就会静默返 false");
 });
 
-test("#827 第 3 刀（d2）：clear 把**两份**去重缓存都抖掉（同 payload 重放要能真落）", async () => {
-  const dir = await makeTmp("erix-827-3-d2-");
-  const store = createFileTranscriptStore({ dir });
-  const runId = "split-clear-cache";
-  const toolRow = buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-1" });
-  const slotRow = buildPartialTextRecoveryRow({ runId, round: 1, text: "同一段正文" });
-  assert.equal(await store.appendRecoveryRow(runId, toolRow), true, "前置：事件行落");
-  assert.equal(await store.appendRecoveryRow(runId, slotRow), true, "前置：槽落");
-  assert.equal(await store.appendRecoveryRow(runId, { ...toolRow }), false, "前置：同键同 payload ⇒ 幂等 false");
-  assert.equal(await store.appendRecoveryRow(runId, { ...slotRow }), false, "前置：槽同键同 payload ⇒ 幂等 false");
-  assert.equal(await store.clearRecoveryRows(runId), true, "前置：清掉两份");
-  assert.equal(await store.appendRecoveryRow(runId, { ...toolRow }), true,
-    "clear 之后事件必须能真落：漏抖事件那份缓存就会静默 false");
-  assert.equal(await store.appendRecoveryRow(runId, { ...slotRow }), true,
-    "clear 之后槽必须能真落：漏抖槽那份缓存就会静默 false");
+test("#1250（d）幂等口径没被放宽：同键同 payload 幂等、同键异 payload 响亮冲突（file / memory 同语义）", async () => {
+  for (const [label, store] of [["file", createFileTranscriptStore({ dir: await makeTmp("erix-1250-dedup-") })],
+    ["memory", createMemoryTranscriptStore()]]) {
+    const runId = `dedup-${label}`;
+    const row = buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-1" });
+    assert.equal(await store.appendRecoveryRow(runId, row), true, `${label}：第一条要真落`);
+    assert.equal(await store.appendRecoveryRow(runId, { ...row }), false,
+      `${label}：同键同 payload ⇒ 幂等 false（不许落第二行）`);
+    await assert.rejects(store.appendRecoveryRow(runId, { ...row, toolUseId: "t-9" }),
+      { name: "TranscriptDedupConflictError" },
+      `${label}：同键异 payload 必须抱，不许静默覆盖`);
+    // 另一件事实（不同 `toolUseId` ⇒ 不同事件键）照旧真落一行。
+    assert.equal(await store.appendRecoveryRow(runId,
+      buildToolExecutedRecoveryRow({ runId, round: 2, toolUseId: "t-2" })), true,
+      `${label}：另一个 tool_use 是另一个事件 ⇒ 必须真落`);
+    assert.equal((await store.listRecoveryRows(runId)).length, 2, `${label}：两条不同事件各一行`);
+  }
 });
-
-test("#827 第 3 刀（e）：两份文件的幂等命名空间是分开的（file / memory 同语义）", async () => {
-  await assertSplitDedup(createFileTranscriptStore({ dir: await makeTmp("erix-827-3-e-") }), "file");
-  await assertSplitDedup(createMemoryTranscriptStore(), "memory");
-});
-
-/**
- * 同一条 `dedupKey` 同时出现在事件与槽上：分流前它们同住一份容器/文件 ⇒ 槽会被判「已写过」
- * （file 侧还要靠 `:events` / `:partial` 两个缓存后缀，见 `src/store/file.js`）。
- */
-async function assertSplitDedup(/** @type {any} */ store, /** @type {string} */ label) {
-  const runId = `split-dedup-${label}`;
-  const slotRow = buildPartialTextRecoveryRow({ runId, round: 1, text: "半截正文" });
-  const eventRow = {
-    ...buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "t-1" }),
-    dedupKey: slotRow.dedupKey, // 刻意撞键：分流不彻底就是这里红
-  };
-  assert.equal(await store.appendRecoveryRow(runId, eventRow), true, `${label}：事件行先落`);
-  assert.equal(await store.appendRecoveryRow(runId, slotRow), true,
-    `${label}：同键的槽必须真落——分流之后「已写过」只认自己那份文件/容器`);
-  const rows = recoveryRows(await store.listRecoveryRows(runId));
-  assert.equal(byEvent(rows, RECOVERY_EVENT_TOOL_EXECUTED).length, 1, `${label}：事件行还在`);
-  assert.deepEqual(readPartialTextRecoveryRow(rows, 1), { text: "半截正文", round: 1 },
-    `${label}：槽正文也在（没被同键事件行挤掉）`);
-  // 幂等口径不放宽（#326）：同键同 payload 仍幂等 false，同键异 payload 仍响亮冲突。
-  assert.equal(await store.appendRecoveryRow(runId, { ...slotRow }), false, `${label}：同键同 payload ⇒ false`);
-  assert.rejects(store.appendRecoveryRow(runId, {
-    ...slotRow, round: 1, text: "同一段正文但换了内容", dedupKey: slotRow.dedupKey,
-  }), { name: "TranscriptDedupConflictError" },
-    `${label}：同键异 payload 必须抛，不许静默覆盖`);
-}

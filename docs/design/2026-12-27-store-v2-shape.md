@@ -8,7 +8,8 @@
 
 当前 transcript store 的问题（详见 `2026-12-27-store-audit.md`）：
 
-- 一个 run 落 **6 个文件**（`.jsonl` / `.recovery.jsonl` / `.partial.jsonl` / `.folds.jsonl` / `.state.json` / `.status.json`），
+- 一个 run 落 **6 个文件**（`.jsonl` / `.recovery.jsonl` / `.partial.jsonl` / `.folds.jsonl` / `.state.json` / `.status.json`）
+  —— **阶段 1-b（issue #1250）已删掉 `.partial.jsonl`，现为 5 个**，
   主账本里 **7 种行族**混在一张表，行类型靠 `kind`、key 子串、行形状、所在文件、`meta.source` **五种手段**判别。
 - 正文有两种物理形态（消息行 + 载体行自带 `messages[]`）；轮记录是杂物袋（assistant 文本存三份）。
 - 快照（`run_state`）里混着可重算与不可重算的事实，两处 store 语义已分叉。
@@ -102,7 +103,7 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 |---|---|
 | `checkpoint`（`run_state` 快照） | 删：不可重算事实 → `events`；可重算的 → 续跑从账本重算（§8） |
 | `blobs` / `toolOutputs` | 删（**P9 已定：超限全文不保留**，只留 stub）；stub 改 fail-closed |
-| `partial` / `partialPersistence` | 删（三个宿主都没开；崩溃重跑该轮是安全的） |
+| `partial` / `partialPersistence` | 删（三个宿主都没开；崩溃重跑该轮是安全的）—— **阶段 1-b（issue #1250）已删**：选项叶子、`partial-text` 恢复事件、`.partial.jsonl` 侧车与定时器管线整条移除（终态里的 `partial` / `partialRound` 等**别名**不在此列） |
 | `runs`（`run_status`） | 移到**宿主侧**：宿主消费 `run_outcome` / `termination` 事件自己写 |
 | `markRunState` / `loadRunStateStatus` | 退役（引擎从不读 status；`loadRunStateStatus` 零调用点） |
 | `rendered` / `textPreview` / `l0facts` | 删（派生/投影）；**`summary` 不删** |

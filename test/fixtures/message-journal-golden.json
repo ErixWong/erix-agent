@@ -4577,15 +4577,6 @@
           "recoveryEvent": "tool-executed",
           "toolUseId": "r1",
           "messages": []
-        },
-        {
-          "round": 2,
-          "roundKey": "golden-settle:round:2",
-          "dedupKey": "golden-settle:engine:round:2:recovery:partial-text:sha256:<volatile-hash>",
-          "kind": "recovery",
-          "recoveryEvent": "partial-text",
-          "text": "崩溃现场的流式半成品正文（金样机械构造）",
-          "messages": []
         }
       ],
       "records": [

@@ -12,7 +12,7 @@
 //                                  governorState / 写文件台账
 //   P4 初始消息与 Resume 恢复        messages / budgetRounds / 恢复容器 / clearRecoveryRows / restoreResume
 //   P5 续跑后派生量与四大子语境接线  taskBrief / 用量桶 / emitEvent / providerContext（makeStateView#1）/
-//                                  transcript 与 recovery 写手 / injectHostSteerTurn / partialPersistence /
+//                                  transcript 与 recovery 写手 / injectHostSteerTurn /
 //                                  refreshRunState / terminationContext / finish / toolExecutorContext（#2）
 //   P6 轮前压缩                      compactBeforeRound（策略折叠 / 工作集 / 历史块重排 / fold 事实落账）
 //   P7 Guard 扩轮桥与进圈前补跑      mainLoop: for (;;) / applyGovernorExtension / extendAfterGuard /
@@ -74,7 +74,6 @@ import {
 import { MESSAGE_ROW_KIND, isFoldableMessageRow, isRoundCarrier } from "../store/message-rows.js";
 // issue #769：执行与部分文本的 append-only 恢复行载体（行形状与事件键的单一定义在 `src/store/recovery-rows.js`）。
 import {
-  buildPartialTextRecoveryRow,
   buildToolExecutedRecoveryRow,
   buildUnledgeredToolResultRecoveryRow,
 } from "../store/recovery-rows.js";
@@ -547,7 +546,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *       stallDetection?: {window?: number, mode?: "appear"|"consecutive"}|false,
  *       completion?: {signals?: string[], maxNoToolRounds?: number}|false,
  *       replayPolicy?: "always-replay"|"per-tool-declaration", invalidArguments?: "reject"|"execute",
- *       partialPersistence?: false|{intervalMs: number, minBytes?: number}, persistence?: "none"|"required",
+ *       persistence?: "none"|"required",
  *       outputHygiene?: false|{limit?: number}, // #229: writeToolNames / writeToolPathKeys / maxTokenContinuations are NOT here — engine-internal defaults, not host knobs.
  *       resume?: boolean, stream?: boolean, reflection?: object|false,
  *       controlTextLanguage?: "auto"|"zh"|"en", // issue #1127: language of the control text the engine injects into the main model's context (nested-only, like every other `run` leaf — #530).
@@ -787,7 +786,6 @@ export async function runToolLoop(options) {
     // issue #409 需求②：引数解析失败 ⇒ 不执行该工具（默认），判词经 `is_error` 的 `tool_result`
     // 回给模型。`"execute"` 是显式回退，行为逐字等于 #409 之前。
     invalidArguments = "reject",
-    partialPersistence = false,
     // issue #1127：控制文案语言。`"auto"`（缺省）按 task brief 判，中文简报 ⇒ 文案与今天逐字相同。
     controlTextLanguage = "auto",
     maxRounds = 8,
@@ -913,34 +911,6 @@ export async function runToolLoop(options) {
   if (invalidArguments !== "reject" && invalidArguments !== "execute") {
     throw new TypeError('invalidArguments must be "reject" or "execute"');
   }
-  if (partialPersistence !== false && !stream) {
-    throw new TypeError("partialPersistence requires stream: true");
-  }
-  if (partialPersistence !== false
-    && (partialPersistence === null
-      || typeof partialPersistence !== "object"
-      || Array.isArray(partialPersistence))) {
-    throw new TypeError("partialPersistence must be false or an object");
-  }
-  if (partialPersistence !== false
-    && (!Number.isSafeInteger(partialPersistence.intervalMs)
-      || partialPersistence.intervalMs <= 0)) {
-    throw new TypeError("partialPersistence.intervalMs must be a positive integer");
-  }
-  if (partialPersistence !== false
-    && partialPersistence.minBytes !== undefined
-    && (!Number.isSafeInteger(partialPersistence.minBytes)
-      || partialPersistence.minBytes < 0)) {
-    throw new TypeError("partialPersistence.minBytes must be a non-negative integer");
-  }
-  const partialPersistenceConfig = partialPersistence === false
-    ? undefined
-    : {
-      intervalMs: partialPersistence.intervalMs,
-      ...(partialPersistence.minBytes === undefined
-        ? {}
-        : { minBytes: partialPersistence.minBytes }),
-    };
   // issue #1093（M4）：与 `tools` 同构——`systemCatalog` 是一个**每轮重算**的函数，产出一段追加在
   // 固定 system 之后的文本（目录段）。缺省（不是函数）⇒ system 逐字不变（固定形态）。
   const systemAugmenter = typeof systemCatalog === "function" ? systemCatalog : undefined;
@@ -2154,7 +2124,7 @@ export async function runToolLoop(options) {
   const judgeInterceptConversationTokens = INTERCEPT_CONVERSATION_TOKENS;
   // issue #322：中途审计判定「目标已达成」时，把评审意见回灌给主模型的开关（默认关）。
   // 非法值（非布尔）报错沿用本文件既有选项校验的形态：`TypeError` +
-  // `<父键>.<子键> must be a boolean`（同 `partialPersistence.minBytes must be a positive integer`
+  // `<父键>.<子键> must be a boolean`（同 `reflection.judgeOutputLanguage must be a non-empty string`
   // 与 `assembly port session.resume must be a boolean` 两条既有文案）。
   // 开关只控「多一条软提示」：不改判定、不拦写、不提前终止。
   if (effectiveReflection?.judgeDoneAdvisory !== undefined
@@ -3699,117 +3669,6 @@ export async function runToolLoop(options) {
       runId, round: roundNumber, toolUseId, toolResult: cloneState(toolResult),
     }));
   };
-  /**
-   * 一段半截 assistant 正文（`stream: true` + `partialPersistence` 才会到这里）。事件键 = 正文指纹，
-   * 所以同一段正文重放幂等、正文变长就是新事件（append-only 只追加，从不改写已落的行）。
-   * @param {string} text @param {number} roundNumber @returns {Promise<boolean>}
-   */
-  const appendPartialTextRecoveryRow = async (text, roundNumber) => {
-    if (typeof text !== "string" || text === "") return false;
-    if (!Number.isSafeInteger(roundNumber)) return false;
-    return persist("appendRecoveryRow", runId, buildPartialTextRecoveryRow({
-      runId, round: roundNumber, text,
-    }));
-  };
-
-  if (partialPersistenceConfig !== undefined) {
-    const { intervalMs, minBytes } = partialPersistenceConfig;
-    const maxTimerDelay = 2_147_483_647;
-    let partialAttempt;
-
-    const clearPartialTimer = (attempt) => {
-      if (attempt.timer !== undefined) {
-        clearTimeout(attempt.timer);
-        attempt.timer = undefined;
-      }
-    };
-
-    const commitPartialText = async (attempt) => {
-      if (attempt.closed || attempt.inFlight !== undefined
-        || !attempt.dirty || attempt.failure !== undefined) return;
-      const partialText = attempt.text;
-      attempt.dirty = false;
-      const write = (async () => {
-        try {
-          // 半截正文只写入账本恢复行。缺少 appendRecoveryRow 时按可选能力降级。
-          await appendPartialTextRecoveryRow(partialText, attempt.round);
-          attempt.persistedText = partialText;
-        } catch (error) {
-          attempt.failure = error;
-          clearPartialTimer(attempt);
-        }
-      })();
-      attempt.inFlight = write;
-      await write;
-      if (attempt.inFlight === write) attempt.inFlight = undefined;
-      if (attempt.closed || attempt.failure !== undefined || !attempt.dirty) return;
-      if (attempt.commitDue) {
-        attempt.commitDue = false;
-        void commitPartialText(attempt);
-      }
-    };
-
-    const schedulePartialCommit = (attempt) => {
-      if (attempt.timer !== undefined || attempt.closed || attempt.failure !== undefined) return;
-      attempt.timerStartedAt = performance.now();
-      const onTimer = () => {
-        const remaining = intervalMs - (performance.now() - attempt.timerStartedAt);
-        if (remaining > 0) {
-          attempt.timer = setTimeout(onTimer, Math.min(remaining, maxTimerDelay));
-          return;
-        }
-        attempt.timer = undefined;
-        if (attempt.inFlight !== undefined) {
-          attempt.commitDue = true;
-          return;
-        }
-        void commitPartialText(attempt);
-      };
-      attempt.timer = setTimeout(onTimer, Math.min(intervalMs, maxTimerDelay));
-    };
-
-    providerContext.onPartialDelta = (chunk, round) => {
-      if (typeof chunk !== "string" || chunk.length === 0) return;
-      if (partialAttempt === undefined || partialAttempt.round !== round) {
-        partialAttempt = {
-          round,
-          text: "",
-          dirty: false,
-          timer: undefined,
-          inFlight: undefined,
-          commitDue: false,
-          closed: false,
-          persistedText: undefined,
-          failure: undefined,
-        };
-      }
-      partialAttempt.text += chunk;
-      partialAttempt.dirty = true;
-      if (minBytes === undefined || Buffer.byteLength(chunk, "utf8") >= minBytes) {
-        schedulePartialCommit(partialAttempt);
-      }
-    };
-
-    providerContext.onPartialAttemptEnd = async ({ round, retrying }) => {
-      const attempt = partialAttempt;
-      if (attempt === undefined || attempt.round !== round) return;
-      attempt.closed = true;
-      clearPartialTimer(attempt);
-      try {
-        if (attempt.inFlight !== undefined) await attempt.inFlight;
-        if (attempt.failure !== undefined) throw attempt.failure;
-        // #827 第 5 刀：这里原本只写 `{ round, status: "pending" }` 一份无内容快照；`status` 早已
-        // `stopped`、`round` 有账本来源 ⇒ 一并删掉，重试路径不再产生任何快照写。
-        // Retired run-snapshot cells now use their live ledger/state sources:
-        // `toolUse` comes from tool-use rows, message `ts` belongs to its ledger row, and
-        // `compactionStats` is restored from run-state and retained in round records.
-        void retrying;
-      } finally {
-        if (partialAttempt === attempt) partialAttempt = undefined;
-      }
-    };
-  }
-
   const refreshRunState = async ({
     semantic = false,
     inject = false,

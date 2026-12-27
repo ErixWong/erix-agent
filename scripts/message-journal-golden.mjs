@@ -50,7 +50,6 @@ import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { appendUserTurn } from "../src/store/append-user-turn.js";
 import { cancelUserTurn } from "../src/store/cancel-user-turn.js";
-import { buildPartialTextRecoveryRow } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "../test/helpers/fake-provider.js";
 import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 
@@ -292,9 +291,9 @@ export async function scenarioFoldSummaryHygiene() {
  * 一次跑齐：t1 结果行一次瞬时落盘失败（recovery 通道的 tool-result-unledgered 兜底行）、t2 执行中
  * abort（轮 2 只有调用行，无结果行）、appendUserTurn 产出**无 partOf** 的结清行（t1+t2 都无账）、
  * 宿主 `:input:` 行夹在结果行与后续调用行之间、cancelUserTurn 的 `:cancel:` 标记行与投影后的
- * cancelled:true、手工经引擎自己的 builder 补一条 partial-text 恢复行（fake provider 无流式路径，
- * 行体形状仍由引擎代码产出），最后 resume：同轮混排的 `:resume` 载体行 + 恢复告示（被 #404 豁免
- * 剥除、census 钉数），并捕获恢复段最后一次请求的 wire 视图（cancelled 行不得出现在模型上下文）。
+ * cancelled:true，最后 resume：同轮混排的 `:resume` 载体行 + 恢复告示（被 #404 豁免剥除、census
+ * 钉数），并捕获恢复段最后一次请求的 wire 视图（cancelled 行不得出现在模型上下文）。
+ * （issue #1250 删掉了 partial 通道：这里不再手工补 `partial-text` 恢复行。）
  */
 export async function scenarioSettleCancelResume() {
   const store = createRecordFallbackStore();
@@ -339,9 +338,6 @@ export async function scenarioSettleCancelResume() {
   await appendUserTurn(store, { key: runId, text: "追问：t2 后来怎么样了？", messageId: "host-q1" });
   await appendUserTurn(store, { key: runId, text: "这句被撤回", messageId: "host-q2" });
   await cancelUserTurn(store, { key: runId, messageId: "host-q2" });
-  await store.appendRecoveryRow(runId, buildPartialTextRecoveryRow({
-    runId, round: 2, text: "崩溃现场的流式半成品正文（金样机械构造）",
-  }));
   const resumed = createFakeProvider([toolTurn("r1"), endTurn("恢复后的终稿")]);
   const result = await runToolLoop({
     ...BASE, store,

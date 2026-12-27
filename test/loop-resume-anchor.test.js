@@ -1,14 +1,16 @@
 // issue #425：**恢复锚点必须在恢复时现算**。
 //
-// 旧口径读快照里的 `persistedTranscriptLength`——它是 partialPersistence 定时器写快照那一刻的
-// 采样。`stream: true` + `partialPersistence` 的现场里，定时器在流式正文还没成型时写快照（锚点
-// 只到 seed），之后终稿 assistant 行继续落盘 ⇒ 恢复时锚点比账本少 1，`slice(0, anchor)` 把
-// 已经落盘的终稿当成「崩溃之后宿主追加的」尾队列，而快照里那份 `partialText` 又是同一段正文
-// ⇒ **终稿正文喂给模型两遍**（provider 上下文 4 条 vs 应有 3 条）。
+// 旧口径读快照里的 `persistedTranscriptLength`——它是当年那条半截正文通道（issue #827，
+// issue #1250 已整条删除）写快照那一刻的采样。`stream: true` 的现场里，定时器在流式正文还没
+// 成型时写快照（锚点只到 seed），之后终稿 assistant 行继续落盘 ⇒ 恢复时锚点比账本少 1，
+// `slice(0, anchor)` 把已经落盘的终稿当成「崩溃之后宿主追加的」尾队列，而快照里那份半截正文
+// 又是同一段正文 ⇒ **终稿正文喂给模型两遍**（provider 上下文 4 条 vs 应有 3 条）。
 //
 // 四格：
 //   ① 纯函数：账本行 → 锚点（尾部宿主行不计、分片算一条、老账本原样算）；
-//   ② 回归：`stream: true` + `partialPersistence` 现场恢复后终稿正文只出现一次（先红后绿）；
+//   ② 回归：`stream: true` 的现场恢复后终稿正文只出现一次（锚点从账本现算 ⇒ 既不重复喂，
+//      也不把已落盘的终稿挤进尾队列；当年让它翻倍的那条半截正文通道已由 issue #1250 删除，
+//      这一格钉的是**剩下那半边**：锚点本身必须现算）；
 //   ③ 反向证：现算值人为少 1 ⇒ 崩溃现场的 tool_use/tool_result 配对断裂 ⇒
 //      `invalid_messages` + **零请求**（锚点偏移的方向敏感）；
 //   ④ 恢复**不消费**快照锚点：写成 0 / 超大都不改变上下文（写侧多算的残留也在这条里被中和）。
@@ -38,10 +40,10 @@ function requestTexts(message) {
 }
 
 /**
- * 流式假 provider：分三段吐 delta（每段之间让出事件循环，partialPersistence 的定时器才有机会
- * 写恢复行），然后在返回前等完整半截正文落账。零 LLM 成本。
+ * 流式假 provider：分三段吐 delta（每段之间让出事件循环，让流式路径真的在「正文还没成型」时
+ * 被切一刀）。零 LLM 成本。
  */
-function streamingProvider({ bodies, store, runId, waitForPartial = false }) {
+function streamingProvider({ bodies }) {
   const requests = [];
   let index = 0;
   return {
@@ -55,20 +57,6 @@ function streamingProvider({ bodies, store, runId, waitForPartial = false }) {
       for (const piece of [body.slice(0, 4), body.slice(4, 8), body.slice(8)]) {
         request.onDelta?.(piece);
         await sleep(20);
-      }
-      if (waitForPartial) {
-        // #827 第 4 刀：半截正文的权威是**账本恢复行**，快照那两格不再写（账本通道在场时）。
-        // 这一格要等的是「完整正文已落盘」，所以等恢复行，而不是等快照。
-        const deadline = Date.now() + 2000;
-        for (;;) {
-          const rows = await store.listRecoveryRows(runId);
-          const partial = rows
-            .filter((row) => row.recoveryEvent === "partial-text")
-            .at(-1);
-          if (partial?.text === body) break;
-          assert.ok(Date.now() < deadline, "partialPersistence 定时器必须在超时前落下完整半截正文");
-          await sleep(5);
-        }
       }
       return { content: [text(body)], stopReason: "end_turn" };
     },
@@ -125,24 +113,18 @@ test("#425 countResumeAnchor：引擎行折出的逻辑消息条数（分片算�
   ]), 1, "无键种子行之后的宿主预写行仍归尾队列（位置分开两者）");
 });
 
-// ── ② 回归：stream + partialPersistence 的现场，恢复后终稿正文只出现一次 ─────────────
-test("#425 stream + partialPersistence：恢复后终稿正文只出现一次（应有 3 条，不是 4 条）", async () => {
-  const RUN_ID = "anchor-stream-partial";
+// ── ② 回归：stream 的现场，恢复后终稿正文只出现一次 ───────────────────────────────
+test("#425 stream：恢复后终稿正文只出现一次（应有 3 条，不是 4 条）", async () => {
+  const RUN_ID = "anchor-stream";
   const BODY = "第一段正文，这是终稿内容。";
   const inner = createMemoryTranscriptStore();
-  const firstProvider = streamingProvider({
-    bodies: [BODY],
-    store: inner,
-    runId: RUN_ID,
-    waitForPartial: true,
-  });
+  const firstProvider = streamingProvider({ bodies: [BODY] });
 
   await runDirect({
     provider: firstProvider,
     store: inner,
     runId: RUN_ID,
     stream: true,
-    partialPersistence: { intervalMs: 1, minBytes: 0 },
     initialUserMessage: "任务",
     maxRounds: 4,
     completion: false,
@@ -151,14 +133,12 @@ test("#425 stream + partialPersistence：恢复后终稿正文只出现一次（
     executeTool: async () => "unused",
   });
 
-  // 前提：恢复行带着完整终稿正文，账本已落 seed + 终稿 assistant。
+  // 前提：账本已落 seed + 终稿 assistant（锚点现算的答案就是这两条）。
   const ledger = foldLedgerMessages(await inner.load(RUN_ID));
-  const partialRows = (await inner.listRecoveryRows(RUN_ID))
-    .filter((row) => row.recoveryEvent === "partial-text");
-  assert.equal(partialRows.at(-1)?.text, BODY, "前提：最后一条恢复行带着完整终稿正文");
   assert.equal(ledger.length, 2, "前提：账本里已有 seed + 终稿 assistant");
+  assert.equal(countResumeAnchor(await inner.load(RUN_ID)), 2, "前提：现算锚点 = 这两条");
 
-  const resumedProvider = streamingProvider({ bodies: ["追问的答复"], store: inner, runId: RUN_ID });
+  const resumedProvider = streamingProvider({ bodies: ["追问的答复"] });
   await runDirect({
     provider: resumedProvider,
     resume: true,

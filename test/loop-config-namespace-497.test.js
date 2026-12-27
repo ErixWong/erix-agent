@@ -11,7 +11,8 @@
 //      （S3 删完顶层扁平配置键之后的形状）。**#498 S3（`timing` 切片）之后本文件不再手抄任何
 //      顶层总数**：四个数全部从符号派生（见 A1）。
 //   B. **结构等价**（判据 1）：同一份配置写成扁平形态与 `config` 形态，`effectiveOptions` 逐键
-//      深度相等。两层：43 个配置键**逐个**扫一遍（`expandConfigNamespace`，机械穷举），
+//      深度相等。两层：配置面叶子**逐个**扫一遍（`expandConfigNamespace`，机械穷举；个数从
+//      `CONFIG_SURFACE_OPTION_NAMES` 派生，不在这里手抄），
 //      再加一份跨 7 个分组的**端到端** `normalizeRunToolLoopOptions` 对比（走真闸口）。
 //      断言一律 `deepStrictEqual` / `assert.equal`，不用 `toBeTruthy` 糊。
 //   C. **优先级与冲突**（判据 2）：同名时 `config.*` 赢，且发一条 `config_override_conflict` 事件。
@@ -345,7 +346,7 @@ test("A3b 自检的别名表那一段会咬人：改名撞到本组已有叶子 
 
 // issue #497 复审 R1：能力面的判据从「引擎不解释其值」（**假**）改成「宿主提供的行为载体 /
 // 身份环境，引擎调用或解引用它」，于是四个**被引擎读**的键从能力面移回配置面：
-// `persistence` → `config.run`（与同族 `partialPersistence` / `replayPolicy` 同组）、
+// `persistence` → `config.run`（与同族 `replayPolicy` 同组）、
 // `model` / `modelMetadata` / `session` → `config.metadata`。下面四条是**行为证据**（不是
 // 「展开了但没人读」）：每一条都让引擎因为读了这个键而做出可观测的不同决定。
 test("A4 按新判据改归的四个键真被引擎读：persistence / modelMetadata / model / session 的行为证据", async () => {
@@ -438,7 +439,7 @@ test("A5 移到配置面的 runId / cwd 真被引擎读：run_outcome 的 runId 
 });
 
 // ================================================================ B. 结构等价（判据 1）
-test("B1 43 个配置键逐个穷举：config.<group>.<leaf> 展开后与扁平形态逐键深度相等", () => {
+test("B1 39 个配置键逐个穷举（#1250 前是 40）：config.<group>.<leaf> 展开后与扁平形态逐键深度相等", () => {
   let covered = 0;
   for (const key of CONFIG_SURFACE_OPTION_NAMES) {
     const path = configPathForOption(key);
@@ -488,7 +489,8 @@ const VALUES = {
   // 一个仍可扁平写的配置叶子（#530 把它也退了，见下）。
   // #498 S3 (`run` slice A11): `replayPolicy` / `invalidArguments` / `writeToolNames` /
   // `writeToolPathKeys` are no longer flat top-level keys — they moved to `RETIRED_FLAT_VALUES` below
-  // (their home is `config.run.*`). #498 S3 A12: `partialPersistence` joined them.
+  // (their home is `config.run.*`). #498 S3 A12 joined them; issue #1250 deleted that leaf, so its
+  // sample left this table as well (it is an unknown leaf now, like `maxTokenContinuations`).
   // #498 S3 A13: `outputHygiene` joined them too (home `config.run.outputHygiene`).
   // #498 S3 A19: `resume` joined them as well (home `config.run.resume`) — sample moved to
   // `RETIRED_FLAT_VALUES` below, like every other retired flat twin.
@@ -592,10 +594,9 @@ const RETIRED_FLAT_VALUES = {
   // 名单都不在了（同上面的 `cacheStablePrefix`），`config.run.<name>` 现在是未知叶子。
   replayPolicy: "per-tool-declaration",
   invalidArguments: "execute",
-  // #498 S3 A12（`run` 片）：`partialPersistence` 也退役了扁平写法，家在
-  // `config.run.partialPersistence`；展开相仍逐字写回 `effectiveOptions.partialPersistence`
-  // （读侧一行未改：`src/loop/orchestrator.js` 的定时器分支与 `resume-manager.js` 的快照采样）。
-  partialPersistence: { intervalMs: 500 },
+  // #498 S3 A12（`run` 片）曾把 `partialPersistence`（半截正文的间隔落盘旋钮）搬进
+  // `config.run.partialPersistence`；issue #1250 把那条通道连叶子一起删了 ⇒ 它和上面的
+  // `maxTokenContinuations` 同形：连配置面名单都不在了，`config.run.<name>` 现在是未知叶子。
   // #498 S3 A13（`run` 片）：`stallDetection` 退役。它的值是**结构已知的对象或 `false`**；
   // 展开相仍逐字写回 `effectiveOptions.stallDetection`（读侧一行未改：`orchestrator.js` 顶部
   // 的 `resolvedStallDetection` 分支）。样本给对象形态（`false` 由 A13 切片测试的 G 段覆盖）。
@@ -616,8 +617,8 @@ const RETIRED_FLAT_VALUES = {
   // `finalGuard` / deliverables 事实载荷里那个键）。
   cwd: "/tmp/config-497",
   // #498 S3 A16（`run` 片）：`stream` 退役。**布尔数据**（默认 `false`）；展开相仍逐字写回
-  // `effectiveOptions.stream`（读侧一行未改：`orchestrator.js` 的 `partialPersistence !== false && !stream`
-  // 真值判断，以及 `provider-runner.js` 两处读法——后者是 #538，本片不碰）。
+  // `effectiveOptions.stream`（读侧一行未改：`provider-runner.js#streamsThisRun` 的
+  // `ctx.stream === true`——orchestrator 里当年那处真值判断随 issue #1250 一起没了）。
   stream: true,
   // #498 S3 A19（`run` 片）：`resume` 退役。**布尔数据**（默认 `false`）；展开相仍逐字写回
   // `effectiveOptions.resume`（读侧一行未改：`resume-manager.js` 的两处真值判断

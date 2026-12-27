@@ -224,7 +224,6 @@ export async function callProvider(ctx, {
         let response = await awaitWithAbort(ctx.provider.chatStream({
           ...request,
           onDelta: (chunk) => {
-            if (ctx.onPartialDelta !== undefined) ctx.onPartialDelta(chunk, round);
             queueEvent(
               { type: "delta", delta: chunk },
               () => {
@@ -274,9 +273,6 @@ export async function callProvider(ctx, {
             );
           },
         }));
-        if (ctx.onPartialAttemptEnd !== undefined) {
-          await ctx.onPartialAttemptEnd({ round, retrying: false });
-        }
         if (attemptUsage !== undefined && response?.usage === undefined) {
           response = { ...response, usage: attemptUsage };
         }
@@ -306,15 +302,9 @@ export async function callProvider(ctx, {
       };
     } catch (error) {
       if (ctx.signal?.aborted) {
-        if (ctx.onPartialAttemptEnd !== undefined) {
-          await ctx.onPartialAttemptEnd({ round, retrying: false });
-        }
         throwIfAborted(ctx.signal);
       }
       if (ctx.retryOptions === null || error?.retryable !== true) {
-        if (ctx.onPartialAttemptEnd !== undefined) {
-          await ctx.onPartialAttemptEnd({ round, retrying: false });
-        }
         throw error;
       }
       ctx.messages = cloneState(snapshot.messages);
@@ -329,13 +319,7 @@ export async function callProvider(ctx, {
       ctx.latestApiEstimatedTokens = snapshot.latestApiEstimatedTokens;
       ctx.roundStopReason = snapshot.stopReason;
       if (retryIndex >= ctx.retryAttempts) {
-        if (ctx.onPartialAttemptEnd !== undefined) {
-          await ctx.onPartialAttemptEnd({ round, retrying: false });
-        }
         throw error;
-      }
-      if (ctx.onPartialAttemptEnd !== undefined) {
-        await ctx.onPartialAttemptEnd({ round, retrying: true });
       }
       const delay = Math.min(
         ctx.backoffBaseMs * (2 ** retryIndex),

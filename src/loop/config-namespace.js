@@ -155,7 +155,10 @@ import {
  *
  * **#598 once added one leaf and one group**（会话续接写者的开关：三枚字面量枚举，默认 `"off"`）.
  * That whole feature retired in refactor-261130-01: leaf count **43 → 42**, groups
- * **8 → 7**. The retired shape is worth keeping in the story because it is what the gates now refuse: a
+ * **8 → 7**. issue #1250 took one more leaf out of `run`（半截正文的间隔落盘旋钮，整条通道
+ * 连同它那一种恢复行一起删了）⇒ the leaf count drops by one again (measured **40 → 39** on this
+ * tree; the narration above counts a different span, so trust `CONFIG_LEAF_VALUE_RULES` and the
+ * binding-table gate, not the arithmetic in this paragraph), groups unchanged. The retired shape is worth keeping in the story because it is what the gates now refuse: a
  * host that still writes that group's only leaf hits the **unknown-leaf** gate (a hard error, not a
  * silent ignore), exactly like any other leaf that never made it into `CONFIG_NAMESPACE_SCHEMA`. It had
  * **no flat top-level twin** (the S3 shape: a `config` leaf may exist without a top-level option), so
@@ -181,7 +184,8 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
   ]),
   // 轮次与循环控制：跑多久、什么算卡住、什么时候续、什么时候停、中途治理（judge/扩轮）、
   // 以及持久化**模式**（`persistence` 是「这次 run 要不要落盘」的旋钮，与同组的
-  // `partialPersistence` / `replayPolicy` 同族；它以前被错归进能力面，见文件头约束 3）。
+  // `replayPolicy` 同族；它以前被错归进能力面，见文件头约束 3。issue #1250 从这一组摘掉了
+  // 半截正文的间隔落盘旋钮 ⇒ 本组少一个叶子，「落盘时机」这件事只剩 `persistence` 一档）。
   run: Object.freeze([
     "maxRounds",
     // issue #229：`maxTokenContinuations` / `writeToolNames` / `writeToolPathKeys` 三个叶子已退役——
@@ -192,7 +196,6 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
     "completion",
     "replayPolicy",
     "invalidArguments",
-    "partialPersistence",
     "persistence",
     "outputHygiene",
     "resume",
@@ -678,9 +681,9 @@ export const CONFIG_LEAF_VALUE_RULE_PATHS = CONFIG_LEAF_VALUE_RULES;
  *     续跑 / 流式）——同一个 agent 连着两次调用给出两个不同值是正常用法。
  *
  * 三处**灰色**的裁定（工单要求逐个给理由，也写在 `docs/host-consumer-contract{,_cn}.md` 那一节）：
- *   · `run.stream` ⇒ `call`：它只回答「**这一次**请求怎么走传输」，引擎只做一次真值判断
- *     （`partialPersistence !== false && !stream`），不留任何跨调用的状态；宿主完全可能「交互这次
- *     要流、后台那次不要流」。
+ *   · `run.stream` ⇒ `call`：它只回答「**这一次**请求怎么走传输」，引擎只在发请求那一处读它
+ *     （`provider-runner.js#streamsThisRun`：`ctx.stream === true` 且 provider 有 `chatStream` 才走
+ *     流式），不留任何跨调用的状态；宿主完全可能「交互这次要流、后台那次不要流」。
  *   · `run.cwd` ⇒ `init`：它是 agent 的**环境**（工具上下文与 `finalGuard` 载荷都读它），
  *     一个 agent 一个工作目录；把它做成逐调用会让「同一个身份」在两次调用里操作两个目录，
  *     而引擎侧没有任何地方能把这件事说出来。
@@ -714,7 +717,6 @@ export const CONFIG_LEAF_BINDING = Object.freeze({
   "run.completion": "init",
   "run.replayPolicy": "init",
   "run.invalidArguments": "init",
-  "run.partialPersistence": "init",
   "run.persistence": "init",
   "run.outputHygiene": "init",
   "run.resume": "call",

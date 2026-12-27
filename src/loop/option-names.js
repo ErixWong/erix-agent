@@ -74,18 +74,13 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
   // is 14 ⇒ overlap 10. Every count is far below the ~150 fixture-level threshold, so this slice
   // needs no #521-style translation point.
   "executeTool",
-  // #498 S3 (`run` slice, segment A12): `partialPersistence` left the allowlist. Its canonical home is
-  // `config.run.partialPersistence` (`CONFIG_NAMESPACE_SCHEMA.run` in `src/loop/config-namespace.js`),
-  // and the expansion phase writes it back onto `effectiveOptions.partialPersistence` — so every
-  // engine-side reader (the interval timer branch in `orchestrator.js`, the snapshot sampling in
-  // `src/loop/resume-manager.js`) is unchanged. Only the *write* spelling moved: the flat spelling is
-  // rejected at the name gate, and the message names the new home.
-  //
-  // Gate-2 reachability (run before the deletion, real `runToolLoop` entry): the three legal shapes
-  // (`false`, `{ intervalMs }`, `{ intervalMs, minBytes }`) are **flat-accepted and nested-accepted**
-  // (exit 0 on both sides); the illegal shape `true` is rejected on both sides (exit 1). No divergence
-  // ⇒ no return. Measured red cells for this key alone: 16; with the fixture translation point in
-  // `test/helpers/run-direct.js` it drops to 4 hand-written sites.
+  // #498 S3 (`run` slice, segment A12) retired the flat spelling of the interval-durability knob
+  // (its home then was a `config.run` leaf); issue #1250 then deleted that leaf itself together
+  // with the whole half-written-text persistence channel. So neither spelling exists any more:
+  // the flat name now hits the plain `unknown runToolLoop option` text (no canonical-home hint,
+  // because `configPathForOption` has no answer for it), and the nested spelling hits the
+  // unknown-leaf gate. Both are hard errors, not silent ignores — a host still passing the old
+  // knob must hear about it, which is the point of the breaking release.
   // #498 S3 (`tuning` slice): `cacheCapable` left the allowlist. Its canonical home is
   // `config.tuning.cacheCapable` (`CONFIG_NAMESPACE_SCHEMA.tuning` in `src/loop/config-namespace.js`).
   // The expansion phase writes it back onto `effectiveOptions.cacheCapable`, so the engine's read side
@@ -180,12 +175,13 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
   // #498 S3 A16: `stream` left this list; home `config.run.stream`.
   // A15 returned it (a function value was flat-reachable but rejected at
   // the canonical home) and the ruling retired it anyway: the config plane
-  // holds data, and the engine only ever *tests* `stream` for truthiness
-  // (`partialPersistence !== false && !stream`) — it never calls it, so a
-  // function was never behaviour at this position. That accepts the
+  // holds data, and the engine only ever *tests* `stream` — it never calls
+  // it, so a function was never behaviour at this position. That accepts the
   // narrowing (a function value is now rejected on both spellings) instead
   // of adding a boolean validator first; the mixed read in
-  // `src/loop/provider-runner.js` is issue #538, untouched here.
+  // `src/loop/provider-runner.js` is issue #538, untouched here. (The other
+  // truthiness read A16 saw, the durability knob's `requires stream: true`
+  // check, is gone with issue #1250 — `streamsThisRun` is now the only read.)
   "onDelta",
   "onReasoningDelta",
   "onToolCall",

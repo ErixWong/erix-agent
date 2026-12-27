@@ -406,7 +406,7 @@ flowchart TB
     subgraph archive["archive (one per run)"]
         JSONL["<runId>.jsonl<br/>metadata-only round rows + one row per message<br/>(kind:\"message\", seq / partOf?); load() folds them back"]
         ST["<runId>.state.json<br/>run-state"]
-        CK["<runId>.recovery.jsonl + <runId>.partial.jsonl<br/>tool-executed / partial-text recovery rows<br/>(run snapshot files are RETIRED: not written, not read)"]
+        CK["<runId>.recovery.jsonl<br/>tool-executed / tool-result-unledgered recovery rows<br/>(run snapshot files and the .partial.jsonl slot are RETIRED: not written, not read)"]
     end
 
     subgraph surfaces["consumption channels"]

@@ -25,12 +25,6 @@ const EN = read("docs/host-consumer-contract.md");
 const CN = read("docs/host-consumer-contract_cn.md");
 const ORCH = codeOnly(read("src/loop/orchestrator.js"));
 
-test("partialPersistence defaults false", () => {
-  assert.match(EN, /`config\.run\.partialPersistence` defaults to `false`/); // 文档句（EN）
-  assert.match(CN, /`config\.run\.partialPersistence` 默认为 `false`/); // 文档句（CN）
-  assert.match(ORCH, /partialPersistence = false,/); // 真值：runToolLoop 解构默认（orchestrator.js:855）
-});
-
 test("retry defaults false", () => {
   assert.match(EN, /`retry` defaults to `false`/); // 文档句（EN）
   assert.match(CN, /`retry` 默认 `false`/); // 文档句（CN）

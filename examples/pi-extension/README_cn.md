@@ -157,7 +157,7 @@ pi --extension ./examples/pi-extension/erix-run.ts
 <sessionDir>/
 ├── <runId>.jsonl                    # 每轮记录（含 judge 决策字段、runState、工具输出归档）
 ├── <runId>.state.json / .status.json                # 引擎自己的 run-state / 终态
-├── <runId>.recovery.jsonl / .partial.jsonl          # 恢复行账本 / 未完成轮次的部分写（引擎写，续跑靠这些 + 上面的 .jsonl）
+├── <runId>.recovery.jsonl                            # 恢复行账本（引擎写，续跑靠这些 + 上面的 .jsonl；issue #1250 删掉了 .partial.jsonl 那个槽）
 # 注：run snapshot（旧 `<runId>.snapshot.json`）已随 0.33.0 退役，引擎既不写也不读
 └── outputs/<runId>/
     └── judge.log                    # judge 决策 JSONL + 末行 run_outcome 终局汇总

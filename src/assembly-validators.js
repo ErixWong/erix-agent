@@ -732,7 +732,7 @@ const CALLBACK_OPTION_PATHS = [
  *     `test/loop-option-normalization.test.js` 的「次序①」用 `Proxy` 钉住；
  *   · **语义相**（本函数）只管**取值与回调形状**，输入是合并后的表示，不碰任何端口；
  *   · 两条路线都会汇到 `orchestrator` 的取值校验（`maxRounds` / `deliverables` /
- *     `partialPersistence` / `persistence` …）**留在原地不动**：搬进来只增加次序风险，
+ *     `maxRounds` / `persistence` …）**留在原地不动**：搬进来只增加次序风险，
  *     不增加覆盖（它们本来就不是路线相关的）。
  *
  * @param {unknown} options 合并后的选项表示（`effectiveOptions`），或装配口的 `policy`

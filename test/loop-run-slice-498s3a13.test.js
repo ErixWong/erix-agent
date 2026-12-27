@@ -175,13 +175,14 @@ test("N1 只点一站：这三件的值是纯数据，报错里不出现 `capabi
   }
 });
 
-test("N2 邻接面没动：`store` 端口、`maxRounds`、A11 的写工具集、A12 的 partialPersistence", () => {
+test("N2 邻接面没动：`store` 端口、`maxRounds`、A11 的写工具集、A12 的那件（issue #1250 已连叶子删掉）", () => {
   // 第三站的 `store` 是端口，`persistence` 是模式 —— 本片只退后者的扁平写法。
   assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes("store"), true, "`store` 是永久顶层面，不许动");
   // #498 S3 A21：`maxRounds` 也退役了扁平写法（家 `config.run.maxRounds`）。本格按「改而不删」
   // 翻成反向钉：邻接面仍然是「`store` 端口没动」，只是 `maxRounds` 这一项的身份换了。
   assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes("maxRounds"), false, "A21 已退役 `maxRounds` 的扁平写法");
-  assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes("partialPersistence"), false, "A12 的退役不许改回去");
+  assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes("partialPersistence"), false,
+    "A12 的退役不许改回去（issue #1250 之后连规位家都没了 ⇒ 两种拼写全拒）");
   // A11 退的四件同样不许回潮（同族不同物：名字里都有 write/policy，但都不是本片这三件）。
   for (const key of ["writeToolNames", "writeToolPathKeys", "replayPolicy", "invalidArguments"]) {
     assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes(key), false, `${key} 由 A11 退役，不许回潮`);
@@ -189,8 +190,9 @@ test("N2 邻接面没动：`store` 端口、`maxRounds`、A11 的写工具集、
   // 已退役的 `deadlineMs`（timing 组）与 `stallDetection` 不同物：前者是死线，后者是停顿检测。
   assert.equal(RUN_TOOL_LOOP_OPTION_NAMES.includes("deadlineMs"), false, "`deadlineMs` 由 timing 片退役");
   // 同族不同物的**规位路径**是三条不同的路（不是同一个叶子的三个别名）。
+  // A12 那件的规位路径已由 issue #1250 删除 ⇒ 它不再是「同族的另一条路」，而是「没有路」。
   assert.equal(configPathForOption("persistence"), "run.persistence");
-  assert.equal(configPathForOption("partialPersistence"), "run.partialPersistence");
+  assert.equal(configPathForOption("partialPersistence"), undefined);
   assert.equal(configPathForOption("stallDetection"), "run.stallDetection");
   assert.equal(configPathForOption("outputHygiene"), "run.outputHygiene");
 });

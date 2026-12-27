@@ -16,8 +16,8 @@
 //   ② **读法合一**：两处（通道名 / provider 方法分支）共用**同一个派生值**，不许各写各的
 //      `=== true` / truthy。行为面用「谁被调用」的矩阵钉，结构面用「全文件只有一处 `ctx.stream`
 //      读取，且两个引用点都用派生标识符」钉——两者合起来才能证明「二者不可分叉」。
-//   ③ **`partialPersistence` 那条既有判词**在修后**只对「省略 / false」说话**：非布尔再也走不到它，
-//      所以留一条反向钉说明它的现行语义，而不是把它删掉。
+//   ③ **当年排在值规则前面的那条组合判词**（半截正文的间隔落盘要求 `stream: true`）：#538 之后
+//      它只对「省略 / false」说话；issue #1250 把那条通
 //
 // 零真实 LLM（脚本化 provider）、不写盘、不碰真实 `~/.erix`。
 
@@ -223,29 +223,34 @@ test("U2 全文件只有**一处**读 `ctx.stream`，两个引用点都用同一
   assert.equal(resolverCalls.length, 1, "派生函数必须只在一个地方被调用（多一处就多一个可能分叉的输入）");
 });
 
-// ================================================================ ③ `partialPersistence` 的现行语义
+// ================================================================ ③ 那条曾排在值规则前面的组合判词（issue #1250 之后）
 
-test("P1 `partialPersistence requires stream: true` 只对「省略 / false」说话（非布尔走不到它）", async () => {
-  // 修前：`stream: 1` 能让这条判词**沉默**（`!1` 是 false ⇒ 不抛），然后在 provider-runner 里
-  // 按「不流式」走 `chat`——判词与行为各自成立、彼此矛盾。修后非布尔在展开相就被值规则拒，
-  // 所以这条判词现在**只**对两种形状说话：`stream` 省略（缺省 false）与 `stream: false`。
-  for (const stream of [undefined, false]) {
-    const error = await directError(base({
-      config: { run: { partialPersistence: { intervalMs: 10 }, stream } },
-    }));
-    assert.equal(error instanceof TypeError, true, `stream=${String(stream)}：必须仍被这条判词拒`);
-    assert.equal(error.message, "partialPersistence requires stream: true", "判词逐字不变（不是删掉它）");
-  }
-  // 非布尔：走不到这条判词，先撞值规则（判词不同 ⇒ 本格同时证明「谁先开火」）。
+test("P1 非布尔的 `stream` 仍先撞值规则；旧的 `requires stream: true` 判词已随通道删除", async () => {
+  // 修前（#538）：`stream: 1` 能让那条组合判词**沉默**（`!1` 是 false ⇒ 不抛），然后在
+  // provider-runner 里按「不流式」走 `chat`——判词与行为各自成立、彼此矛盾。#538 把值规则装到
+  // 展开相之后，非布尔根本到不了引擎；issue #1250 再把那条判词本身删了。
   const nonBoolean = await directError(base({
-    config: { run: { partialPersistence: { intervalMs: 10 }, stream: 1 } },
+    config: { run: { stream: 1 } },
   }));
   assert.equal(nonBoolean instanceof TypeError, true);
   assert.equal(nonBoolean.message, "config.run.stream must be a boolean (received: number)",
-    "非布尔必须先撞值规则，而不是让 partialPersistence 那条判词沉默地放过它");
+    "非布尔必须先撞值规则，而不是让任何组合判词沉默地放过它");
+  // 旧开关的两种拼写都被闸口拒，且**不再**产出那条组合判词。
+  for (const options of [
+    { partialPersistence: { intervalMs: 10 } },
+    { config: { run: { partialPersistence: { intervalMs: 10 } } } },
+  ]) {
+    const error = await directError(base({
+      ...options,
+      config: { run: { stream: false, ...options.config?.run } },
+    }));
+    assert.equal(error instanceof TypeError, true, "旧开关必须当场拒（两种拼写都是）");
+    assert.equal(error.message.includes("requires stream"), false,
+      `那条判词不该还存在：${error.message}`);
+  }
   // 合法组合照旧跑通。
   const ok = await runToolLoop(base({
-    config: { run: { partialPersistence: { intervalMs: 10 }, stream: true } },
+    config: { run: { stream: true } },
   }));
   assert.equal(ok.termination.reason, "end_turn");
 });

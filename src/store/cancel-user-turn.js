@@ -9,8 +9,8 @@
  * 2. **内置 store 没有 update / 原地改写**：`appendRound` 同 key 异 payload 是**抛**
  *    `TranscriptDedupConflictError`（见 transcript-dedup 纪律），而 recall 的行主键
  *    `(round_no, row_key, msg_seq)` 靠「行不可变」立命；file store 是 JSONL，开原地改写
- *    等于给账本开一条崩溃截断路径（partial-text 槽位的 `replacePartialTextSlot` 是引擎
- *    内部特例，不外扩）。
+ *    等于给账本开一条崩溃截断路径（引擎内部曾有唯一一个整文件重写特例，已随 issue #1250
+ *    退役；它不是可外扩的先例）。
  * 3. 因此取消 = **同账本追加一行**：`cancelled` 是**读侧投影字段**，只在真取消时出现、
  *    绝不写 `false`、绝不进 payload（见 `projectCancelledRows`），既守住了「同 key 重放
  *    撞 dedup_payload_conflict」这条红线，又天然幂等——标记行自身有稳定 `dedupKey`。

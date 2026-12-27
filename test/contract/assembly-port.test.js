@@ -47,7 +47,8 @@ test("assembly port supports default and explicit modelConfig paths", async () =
     session: { id: `assembly-precedence-${process.pid}` },
     policy: {
       replayPolicy: "per-tool-declaration",
-      partialPersistence: { intervalMs: 25, minBytes: 1 },
+      // issue #1250 之前这里放的是半截正文的间隔落盘旋钮；那条通道退役之后换一个仍在册的叶子。
+      persistence: "required",
       stream: true,
     },
   });
@@ -56,7 +57,7 @@ test("assembly port supports default and explicit modelConfig paths", async () =
   // canonical spelling — there is no flat twin any more.
   const constructed = await assemblyPortOptions(port);
   assert.equal(constructed.config.run.replayPolicy, "per-tool-declaration");
-  assert.deepEqual(constructed.config.run.partialPersistence, { intervalMs: 25, minBytes: 1 });
+  assert.equal(constructed.config.run.persistence, "required");
   assert.equal(constructed.config.run.stream, true);
   assert.equal(Object.hasOwn(constructed, "replayPolicy"), false, "policy 不再产出扁平拼写");
 

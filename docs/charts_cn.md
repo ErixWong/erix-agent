@@ -398,7 +398,7 @@ flowchart TB
     subgraph archive["档案（每 run 一份）"]
         JSONL["<runId>.jsonl<br/>每轮记录：消息 + foldedPayload + toolOutputs"]
         ST["<runId>.state.json<br/>run-state"]
-        CK["<runId>.recovery.jsonl + <runId>.partial.jsonl<br/>tool-executed / partial-text 恢复行<br/>（run snapshot 文件已退役 RETIRED：不写不读）"]
+        CK["<runId>.recovery.jsonl<br/>tool-executed / tool-result-unledgered 恢复行<br/>（run snapshot 文件与 .partial.jsonl 槽已退役 RETIRED：不写不读）"]
     end
 
     subgraph surfaces["消费通道"]

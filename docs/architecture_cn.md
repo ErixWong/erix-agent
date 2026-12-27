@@ -175,7 +175,6 @@ runToolLoop({
       messages,          // 叶子；扁平 `initialMessages` 已退役
     },
     run: {
-      partialPersistence = false,
       maxRounds = 8,
       reflection,
       stallDetection = { window: 4 },
@@ -212,14 +211,11 @@ runToolLoop({
 rows 重建循环状态，使用持久化的消息及轮次状态，而不是初始消息；它不读取 run
 snapshot。
 
-`config.run.partialPersistence` 默认关闭。以 `{ intervalMs, minBytes? }` 开启后，流式 assistant
-文本会作为半截正文 recovery row 持久化进 transcript 账本（通过 `appendRecoveryRow` 追加）；
-crash 最多只丢失自上次提交之后生成的文本。使用默认阈值时，只要文本持续到达，引擎每
-`intervalMs` 至少提交一条 partial recovery row。写入是 single-flight 的：一次写入期间收到的
-delta 会合并进下一次提交。配置了 `minBytes` 时，比它更小的单个 delta 不会触发定时器调度。
-恢复时，只有在恢复该 partial 被捕获时所在的那一轮、且该轮的 assistant 消息尚未持久化时，
-匹配的 partial 才会作为 assistant 文本追加。当 store 未实现 `appendRecoveryRow` 时，这份持久化
-按可选 capability 降级。前置条件：设置 `config.run.stream: true`，否则启动即抛错。
+流式 assistant 正文不再有按间隔节流的持久化：issue #1250 删掉了那条通道（`config.run.partialPersistence`
+叶子、半截正文 recovery event、编排器里的定时器，以及 `<runId>.partial.jsonl` 侧车）。
+因此 crash 会丢掉进行中那一轮的 assistant 正文，续跑时重新生成该轮；崩溃**现场**仍从账本重建
+（未结清的 `tool_use` 加上未入账的 tool-result recovery row），所以工具副作用不会被重跑。
+`config.run.stream` 现在只是一枚普通布尔叶子，不再挂着任何前置条件。
 
 `executeTool` 支持以下任一形式：
 

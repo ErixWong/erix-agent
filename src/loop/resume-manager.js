@@ -113,11 +113,9 @@ async function readRecoveryRowsOrRefuse(ctx) {
   }
   return rows;
 }
-// issue #769：账本恢复行保存已执行工具与半截正文（行形状和事件键见 `src/store/recovery-rows.js`）。
+// issue #769：账本恢复行保存已执行工具与未入账的工具结果（行形状和事件键见 `src/store/recovery-rows.js`）。
 import {
   readExecutedToolIdRecoveryRows,
-  readPartialTextRecoveryRounds,
-  readPartialTextRecoveryRow,
   readUnledgeredToolResultRecoveryRows,
 } from "../store/recovery-rows.js";
 
@@ -762,16 +760,8 @@ export async function restoreResume(ctx) {
       for (const id of ledgerExecutedToolIds) {
         ctx.executedEvidenceToolIds?.add(id);
       }
-      // 崩溃轮的半截正文同理：先问账本（`partial-text` 恢复行：一条一个事件、事件键 = 正文指纹）。
-      // ⚠ 本通道不再 append-only（#827：旧轮行已被剪掉），所以只有「那一轮的正文**没**落账」的才算崩溃
-      // 现场；正文已落账的是历史副本，不能把「正常收口后宿主追问」误判成崩溃轮。下面两行的 `@type` 断言只服务 `--strict`：
-      // `foldLedgerMessages` 把 `message` 只写成 `object`（基线里那批 TS2339 就是它），本单不去改共享返回类型（那会牵动其它文件的计数）。
-      const ledgerAssistantTextRounds = new Set(ledgerEntries
-        .filter((entry) => (/** @type {{role?:string, content?:unknown}} */ (entry?.message ?? {})).role === "assistant" && String((/** @type {{role?:string, content?:unknown}} */ (entry?.message ?? {})).content ?? "").length > 0)
-        .map((entry) => entry.round));
-      const ledgerPartialCrashRound = readPartialTextRecoveryRounds(recoveryRows)
-        .filter((round) => !ledgerAssistantTextRounds.has(round))
-        .at(-1);
+      // 崩溃轮的「半截正文」通道（#827）已由 issue #1250 整条删除 ⇒ 崩溃现场只剩两个账本来源：
+      // 未结清的 `tool_use`，与未入账的 `tool-result-unledgered` 恢复行（下面两处判据）。
       const seedMessages = roundZeroSeedMessages(records);
       ctx.taskBriefSource = seedMessages.length > 0 ? seedMessages : [];
       // 工单 261021（第三刀·恢复只认账本）：逻辑消息序列是崩溃/续跑上下文的**唯一正文来源**。
@@ -855,19 +845,16 @@ export async function restoreResume(ctx) {
         ledgerEntries,
         ledgerRowAttribution(records, ledgerEntries.length),
       );
-      // 恢复正文、未结清工具、工具结果与部分文本都只从账本读取。
+      // 恢复正文、未结清工具、工具结果都只从账本读取。
       // 账本里每条 `tool_use` 都在工具执行**之前**就落了行（`appendMessageRowToTranscript`），
       // 而结果行在 settle 之后 ⇒ 「有 `tool_use`、没有对应 `tool_result`」就是崩溃现场，
       // 与写入是否成功无关。
       const unfinishedToolUses = findUnpairedToolUseGroups(ledgerMessages)
         .flatMap((group) => group.missing);
-      // 崩溃现场完全从账本推导：未结清的 tool_use、未入账的恢复结果，或未落入 transcript 的 partial-text
-      // 恢复行。没有这些事实（例如正常收口后的宿主追问）⇒ 上下文就是完整账本。
-      // `ledgerPartialCrashRound` 已过滤正文已落账的历史行；写入是否成功不再依赖 latest-only 快照。
+      // 崩溃现场完全从账本推导：未结清的 tool_use，或未入账的恢复结果。
+      // 没有这些事实（例如正常收口后的宿主追问）⇒ 上下文就是完整账本。
       // 工具缺口由统一的逐对配对函数计算，不使用全 run 的结果 id 集合。
-      const crashSiteRound = unfinishedToolUses.length > 0
-        || pendingRecoveryResults.length > 0
-        || ledgerPartialCrashRound !== undefined;
+      const crashSiteRound = unfinishedToolUses.length > 0 || pendingRecoveryResults.length > 0;
       if (crashSiteRound || ledgerBoundary !== null) {
         // 锚点从账本现算：`countResumeAnchor(records)` 去掉尾部宿主追问行后得到逻辑消息条数。
         // 于是「它之内的正文就是崩溃现场（含本轮已落盘的 assistant 正文与已完成的工具结果），
@@ -884,7 +871,7 @@ export async function restoreResume(ctx) {
         const anchor = ledgerBoundary === null
           ? resumeAnchor
           : Math.min(resumeAnchor, ledgerBoundary + 1);
-        // 崩溃轮轮号来自最后一个未结清工具、部分文本恢复行或账本边界。
+        // 崩溃轮轮号来自最后一个未结清工具，或账本边界。
         const unfinishedIds = new Set(unfinishedToolUses.map((toolUse) => toolUse.id));
         let ledgerCrashRound;
         for (let index = ledgerEntries.length - 1; index >= 0; index -= 1) {
@@ -897,9 +884,7 @@ export async function restoreResume(ctx) {
         const crashRound = Number.isSafeInteger(ledgerCrashRound)
           ? ledgerCrashRound
           : ledgerBoundary === null
-            ? (Number.isSafeInteger(ledgerPartialCrashRound)
-              ? ledgerPartialCrashRound
-              : undefined)
+            ? undefined
             : ledgerEntries[ledgerBoundary]?.round;
         ctx.messages = ledgerEntries.slice(0, anchor).map((entry) => cloneState(entry.message));
         for (const [index, message] of ctx.messages.entries()) {
@@ -942,30 +927,6 @@ export async function restoreResume(ctx) {
         // 崩溃现场的轮号：账本里本轮的行可能已落（逐条入账），故取两者的较大值，绝不回退轮号。
         // #811：轮号不可用时不参与取较大值（`Math.max(n, undefined)` 是 `NaN`，会把计数器带坑）。
         if (Number.isSafeInteger(crashRound)) ctx.rounds = Math.max(ctx.rounds, crashRound);
-        // 半截正文只从账本的 `partial-text` 恢复行读取。
-        const ledgerPartial = readPartialTextRecoveryRow(recoveryRows, crashRound);
-        const partialText = ledgerPartial?.text;
-        const partialRound = ledgerPartial?.round;
-        // 半截正文只补账本里尚未落下的部分。
-        // ⚠ 这里必须读**轮号本身**（`ledgerEntries`）而不是拿克隆后的 `ctx.messages` 去查轮号表：
-        // `ctx.messages` 是 `cloneState` 的副本，身份对不上，那种写法永远返回 false
-        // ⇒ partialText 会被重复喂给模型。
-        const crashRoundAssistantPersisted = ledgerEntries
-          .slice(0, anchor)
-          .some((entry) => entry.message?.role === "assistant"
-            && entry.round === crashRound);
-        const partialTextPending = typeof partialText === "string" && partialText.length > 0
-          && Number.isSafeInteger(partialRound)
-          && partialRound === crashRound
-          && !crashRoundAssistantPersisted;
-        if (partialTextPending) {
-          const partialMessage = {
-            role: "assistant",
-            content: [{ type: "text", text: partialText }],
-          };
-          ctx.messages.push(partialMessage);
-          ctx.messageRounds.set(partialMessage, partialRound);
-        }
         // 「执行过没有」只从账本的 `tool-executed` 恢复行读取。
         for (const id of ledgerExecutedToolIds) {
           ctx.resumeExecutedToolIds.add(id);

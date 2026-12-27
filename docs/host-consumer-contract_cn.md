@@ -71,15 +71,12 @@ config, capabilities
 `capabilities.*`）新家——见下文「扁平写法的版本口径」。一个键**可以**保留 `config` 叶子而不再
 保留扁平拼写，所以 `config.run` 里仍列着 `maxRounds` / `stallDetection` / `completion` 这些叶子。
 
-`config.run.partialPersistence` 默认为 `false`，保持既有的流式零写入行为。（**扁平**拼写
-`partialPersistence` 已被 `run` 组的 A12 片退役，见下文「`run` 组 A12 段的扁平拼写版本口径」。版本口径：
-**0.26.0**（最后一个已发布版本）及更早可写、**0.27.0** 从未发布、**0.28.0** 起被名称闸口当场拒。
-选项的**语义**没有搬家：它仍然是持久性，不是重试。）设为
-`{ intervalMs, minBytes? }` 可启用按间隔节流的部分 assistant 文本恢复行写入，使用可选的
-`appendRecoveryRow` 方法。恢复时读取 `partial-text` 恢复行，不再读取 run snapshot。store
-缺少 `appendRecoveryRow` 时不会持久化部分文本。设了 `minBytes` 时，比它小的单个 delta
-不会触发写入；当间隔损失界限必须作用于每一个到来的 delta 时就不要传它。
-前提：设 `stream: true`，否则启动即抛。
+**issue #1250 删掉了一枚 `run` 叶子与一种恢复事件。** 那把曾写作
+`config.run.partialPersistence` 的间隔节流持久化旋钮**没了**：不再有「只在流式下存在」的半截
+assistant 正文通道，不再有半截正文恢复行，也不再有 `<runId>.partial.jsonl` 侧车。旧名字的两种拼写
+现在都是**闸口硬拒**（规位拼写撞「未知叶子」，扁平拼写撞最短那句 `unknown runToolLoop option`——
+闸口已答不出新家）；旧账本里若还留着那一类恢复行，读侧**就是不认**（不抛错、不留兼容代码）。
+`stream: true` 从此不再意味着任何额外写入。
 
 `executeTool` 边界只有一种调用形态，不做 arity 协商：
 
@@ -118,7 +115,7 @@ executeTool({ id, name, input, context, signal })
   `reflection`）、`diagnostics.error`、`onFoldSummary`（顶层）、`capabilities.hooks.onBeforeFold` /
   `capabilities.hooks.onAfterFold`。有两族**刻意留在原地**：
 `deliverables[].check` 由 `normalizeDeliverables`（`src/loop/deliverables.js`）校，其余取值规则
-（`maxRounds` / `partialPersistence` / `persistence` …）是 `runToolLoop` 自己的启动校验——它们本来就
+（`maxRounds` / `persistence` …）是 `runToolLoop` 自己的启动校验——它们本来就
 对每条路线都跑，因为两条路线都汇到那里。
 
 回调字段只有一条口径：**省略 = 不订阅**；`null` 与其余非函数值一律 = 给了但给错 ⇒ 启动即抛。
@@ -252,7 +249,7 @@ executeTool({ id, name, input, context, signal })
 | 命名空间 | 旋钮 |
 | --- | --- |
 | `config.input` | `system`、`cacheStablePrefix`、`initialUserMessage`、`messages`（扁平 `initialMessages`）、`wrapup`——**没有一个是还能扁平写的**（本组自 A18 起收口）；**没有** `tools`（issue #527：它是永久顶层面，第三站） |
-| `config.run` | `maxRounds`、`stallDetection`、`completion`、`replayPolicy`、`invalidArguments`、`partialPersistence`、`persistence`、`outputHygiene`、`resume`、`stream`、`reflection`、`runId`、`cwd`、`parentRunId`（issue #617：自出生即 nested-only——从来没有过扁平孪生，扁平拼写当场被拒；引擎只把该值镜像到已带 `runId` 的 judge 记录 / `run_outcome` / 事件上，宿主没给就整字段省略）、`controlTextLanguage`（issue #1127：同样 nested-only，缺省 `"auto"`——它选引擎注入主模型上下文的 6 类自写控制文案用哪种语言（强制收尾、低预算提示、审计拦截、两条评审意见 nudge、交付物补齐，加上评审附带的 done 建议与方向提示）；`"auto"` 按 task brief 判（拉丁字母数严格多于 CJK 字数 ⇒ `en`，否则 `zh`），取 `auto`/`zh`/`en` 之外的值抛 `TypeError: controlTextLanguage must be "auto", "zh" or "en"`；缺省 + 中文简报下注入文本逐字不变） |
+| `config.run` | `maxRounds`、`stallDetection`、`completion`、`replayPolicy`、`invalidArguments`、`persistence`、`outputHygiene`、`resume`、`stream`、`reflection`、`runId`、`cwd`、`parentRunId`（issue #617：自出生即 nested-only——从来没有过扁平孪生，扁平拼写当场被拒；引擎只把该值镜像到已带 `runId` 的 judge 记录 / `run_outcome` / 事件上，宿主没给就整字段省略）、`controlTextLanguage`（issue #1127：同样 nested-only，缺省 `"auto"`——它选引擎注入主模型上下文的 6 类自写控制文案用哪种语言（强制收尾、低预算提示、审计拦截、两条评审意见 nudge、交付物补齐，加上评审附带的 done 建议与方向提示）；`"auto"` 按 task brief 判（拉丁字母数严格多于 CJK 字数 ⇒ `en`，否则 `zh`），取 `auto`/`zh`/`en` 之外的值抛 `TypeError: controlTextLanguage must be "auto", "zh" or "en"`；缺省 + 中文简报下注入文本逐字不变） |
 | `config.tuning` | `maxTokens`、`temperature`、`topP`、`cacheCapable` |
 | `config.timing` | `timeoutMs`、`deadlineMs`、`retry` |
 | `config.folding` | `context`、`toolResultTtl`、`toolResultFoldMinTokens` |
@@ -955,27 +952,26 @@ config.metadata.session: the opaque per-run payload's home is config.folding.con
 | `invalidArguments` | 引数修复流水线与解析器判词文本 | `src/messages/tool-arguments.js`、`src/text/repair-json.js` | **没动**——读侧（R1） |
 | `maxTokenContinuations` | **不是**已退役的 `maxTokens`（`tuning` 组的键，A5 退役）；两个不同的东西——而且 #229 之后 `maxTokenContinuations` 是引擎内部默认值，不再是旋钮 | `CONFIG_NAMESPACE_SCHEMA.run` 与 `.tuning` | **没动**（N4） |
 
-**`run` 组 A12 段的扁平拼写版本口径**（issue #498 S3，第十二片——`partialPersistence`，该组四件里的第一件）：
+**`run` 组 A12 段的扁平拼写版本口径**（issue #498 S3，第十二片——那把间隔节流的持久化旋钮，该组
+四件里的第一件；**issue #1250 把这片叶子整条删了**，所以下面这张表描述的是一个已经没有任何家的拼写）：
 
-| 版本 | 顶层写 `partialPersistence` |
+| 版本 | 顶层写 A12 那个键 |
 | --- | --- |
 | 0.26.0 及更早（最后一个**已发布**版本） | 顶层接受——那些版本只认这个拼写 |
 | 0.27.0 | **从未发布**（`versions` 里没有 `0.27.0`——发布行跳过了它，而这份名单由门禁当场对账），所以没有任何宿主装过「这件事有影响」的树 |
-| 0.28.0 及以后（issue #498 S3，第十二片） | **当场拒**——改写 `config.run.partialPersistence`。名称闸口抛 `unknown runToolLoop option: "partialPersistence" (its canonical home is config.run.partialPersistence; the flat spelling is rejected)` |
+| 0.28.0 – 0.40.x（issue #498 S3，第十二片） | **当场拒**，文案点名规位新家：`unknown runToolLoop option: "<key>" (its canonical home is config.run.<key>; the flat spelling is rejected)` |
+| 0.41.0 及以后（issue #1250） | **当场拒**，文案退回最短那句 `unknown runToolLoop option: "<key>"`——闸口答不出新家，因为叶子没了；规位拼写改撞「未知叶子」那道闸口 |
 
-**没有搬走的是含义。** `partialPersistence` 是持久性而非重试：它提交一个将死尝试的部分文本，让续跑
-复用它而不是重新生成（见下文流式 / 续跑两节——那些句子一字未改，改的只是**地址**）。叶子仍然留在
-`CONFIG_NAMESPACE_SCHEMA.run` 里，读它的仍是启动校验 `partialPersistenceConfig`——那个函数住在 `src/loop/orchestrator.js` 里，
-删扁平键**不是**删叶子。
+**这一次含义也跟着走了。** A12 只是搬地址；#1250 删的是那件东西本身：它原本是持久性而非重试（提交
+一个将死尝试的半截正文，让续跑复用它而不是重新生成），而那条通道——选项、恢复事件、侧车文件、
+「必须有 `stream`」的前置校验——整条不在了。那片切片仍然钉着**闸口行为**，只是重新瞄准：P 格逐字
+断言拒绝文案，R 格断言展开相不再产出这个键（`test/loop-run-slice-498s3a12.test.js`）。
 
-**与 A11 不同，这一片需要一个翻译点。** 只把这一个键从白名单里拿掉，全量就红 **16 格**——高于「可以逐处
-改调用点」的阈值。所以 `withRunFamily`（每个续跑形状的用例都经过的那个夹具）长出了**唯一一个**翻译点：
-传进去的扁平 `partialPersistence` 会在调用前被重写成 `config.run.partialPersistence`。这个点是**承重的**，
-并且被当成承重钉住——把它改坏，整片红，不是一格红。
-
-钉子文件是 `test/loop-run-slice-498s3a12.test.js`。它的 P 格逐字断言拒绝**文案**（一个站，且只有一个），
-R 格断言写在规位里的值逐字到达 `effectiveOptions.partialPersistence`，并且仍然真的驱动
-`stream` + `partialPersistence` 的恢复路径。
+**这一片当初为什么需要翻译点。** 只把那一个键从白名单里拿掉就会红 **16 格**——高于「必须让共享夹具
+诚实而不是逐处改调用点」的阈值，于是 `withRunFamily`（每个续跑形状的用例都经过的夹具）长出了
+**唯一一个**翻译点，在调用前把扁平拼写重写成 `config.run.*`。这个点是**承重的**，也被当成承重钉住——
+改坏它，整片红，不是一格红。A12 那个键本身现在已经从这张翻译表里移出（没有叶子的键不是「可翻译的
+拼写」——与 #229 对 `maxTokenContinuations` 用的是同一条规矩）。
 
 **`run` 组 A13 段的扁平写法版本口径**（issue #498 S3，第十三片——A12 刻意压住的那三件：
 `stallDetection` / `outputHygiene` / `persistence`）：
@@ -988,7 +984,7 @@ R 格断言写在规位里的值逐字到达 `effectiveOptions.partialPersistenc
 
 **为什么一起走、为什么现在才走。** A12 量到 `run` 组四件数据壳**同删**牵动 **176 格**——远高于「必须停止
 逐处改调用点」的阈值。所以 A12 先落了**唯一一个**翻译点（`test/helpers/run-direct.js` 的 `withRunFamily`，
-与 #521 的种子夹具同一条纪律），把同一次删除压到 **31 格**，然后只交了 `partialPersistence`。夹具已在
+与 #521 的种子夹具同一条纪律），把同一次删除压到 **31 格**，然后只交了 A12 那把间隔节流旋钮。夹具已在
 `main` 上，本片吃这个红利，而不是再付一遍：
 
 | 键 | 无夹具红格 | 有夹具红格 | 迁完手写点后 |
@@ -1029,7 +1025,7 @@ R 格断言写在规位里的值逐字到达 `effectiveOptions.partialPersistenc
 | 名字 | 另一条面 | 证据 | 动了吗 |
 | --- | --- | --- | --- |
 | `store` | 第三站的**端口**（一个 `TranscriptStore` 实现），不是模式 | `src/assembly-validators.js`（`TRANSCRIPT_STORE_METHODS`）、`test/loop-run-slice-498s3a13.test.js`（N2） | **没有** |
-| `partialPersistence` | 间隔节流的快照旋钮，由 A12 退役——**另一个键**，自己的家在 `config.run.partialPersistence` | `src/loop/resume-manager.js`、`test/loop-run-slice-498s3a12.test.js` | **没有**——不许改回扁平 |
+| A12 那把持久化旋钮 | 间隔节流的半截正文通道：A12 退役它的扁平拼写，issue #1250 **删掉**叶子、恢复事件与侧车 | `test/loop-run-slice-498s3a12.test.js` | **没有**——已经没有可改回的东西 |
 | `writeToolNames` / `writeToolPathKeys` | judge 的写工具集与路径键优先级，由 A11 退役——同样以 `write` 开头的**另一族**（#229 之后是引擎内部默认值） | `src/reflection/judge.js` | **没有** |
 | `maxRounds` / `deadlineMs` | 轮数预算（A21 之前是扁平选项，现在只剩 `config.run.maxRounds`）与已退役的 run 死线（`config.timing.deadlineMs`）——都不是停顿检测 | `CONFIG_NAMESPACE_SCHEMA.run` vs `.timing` | **没有** |
 
@@ -1114,8 +1110,8 @@ golden）。
 | **函数** | **exit 0** | **被拒**——`config.run.stream is not accepted … holds data only` |
 
 裁决（issue #495）退役了扁平拼写，并**接受由此产生的收窄**：函数取值现在**两个拼写都被拒**。依据是上面
-那张表的第二行配上引擎的读侧——`stream` 只被做一处真值判断（`src/loop/orchestrator.js` 里的
-`if (partialPersistence !== false && !stream)`），**从不被调用**，所以函数在这个位置从来不是行为；
+那张表的第二行配上引擎的读侧——`stream` 只被**测**、**从不被调用**（如今唯一的读法是
+`src/loop/provider-runner.js` 里的 `streamsThisRun`，一次严格的 `ctx.stream === true`），所以函数在这个位置从来不是行为；
 `config` 只装数据，函数在那里本来就已被拒。本片**刻意没做**的两件事：没有先加布尔校验器（那是 issue #538
 的活，裁决明确否掉了「先加校验器再退役」这个顺序），也没有动 `src/loop/provider-runner.js` 的两处读法——
 issue #538（这里按真值判断、那里按严格比较）是**已知缺陷，本片不修**。
@@ -1128,15 +1124,16 @@ issue #538（这里按真值判断、那里按严格比较）是**已知缺陷�
 | 0.27.0 | **从未发布**，所以没有任何宿主装过「这件事有影响」的树 |
 | 0.28.0 及以后（issue #498 S3，第十六片） | **当场拒**——改写 `config.run.stream`。名称闸口抛 `unknown runToolLoop option: "stream" (its canonical home is config.run.stream; the flat spelling is rejected)` |
 
-**取值面没动，动的只有拼写。** `stream` 仍然没有值校验器：`true` / `false` / 对象 / 数字 `1` 都逐字到达
-`effectiveOptions.stream`，唯一那处真值判断（`partialPersistence !== false && !stream`）一字未改——
-`partialPersistence` 不给 `stream: true` 时照旧抛 `partialPersistence requires stream: true`。夹具
+**当时取值面没动，动的只有拼写。** 那一片落下时 `stream` 还没有值校验器，而唯一要紧的那处读法是
+间隔节流旋钮的前置校验。**这两件事后来都变了**：issue #538 装上布尔值规则并把两处流式判断合成
+`streamsThisRun`，issue #1250 又连着通道删掉了那把旋钮与它的 `requires stream: true` 判词。今天
+`stream` 只认 `true` / `false`，也不再有任何东西「要求流式」。夹具
 （`test/helpers/run-direct.js` 的 `withRunFamily`）同样一行新代码都没加——键加进 `RUN_FAMILY_FIXTURE_KEYS`
 即可。实测红格：单删 **49**、夹具翻译拼写之后 **15**、迁完十个手写点 **0**（内联白名单镜像、两形态等价
 样本、`C1` 的冲突通道、pi 扩展的迁移 golden、契约套件的流式那一格、resume 夹具，以及 A11 / A14 / A15 的
 邻接清单）。钉子文件是 `test/loop-run-slice-498s3a16.test.js`（`P` 拒绝文案逐字且早于任何宿主端口被调用；
-`G` 上面那张数据取值矩阵；`F` 函数值两个拼写都被拒；`R` 真 run 仍分别走 `chatStream` / `chat`，以及
-`partialPersistence` 那条真值判断；`N` 四向账目与撞名归属表；`S` 夹具翻译点）。
+`G` 上面那张数据取值矩阵；`F` 函数值两个拼写都被拒；`R` 真 run 仍分别走 `chatStream` / `chat`，外加一条
+反向钉：已没有任何判词要求流式；`N` 四向账目与撞名归属表；`S` 夹具翻译点）。
 
 **`resume`：同一条先例，同一种量法（issue #498 S3，第十九片）。** 闸口二把五种取值形态跑过真入口——
 布尔 `true` / `false`、字符串、run 快照对象、数字 `1`——**规位侧全 ACCEPT**（`exit 0`，且账本先铺好
@@ -1845,10 +1842,10 @@ await provider.chat({ messages });
   CLI 自己的那个 `2` 来自 `ERIX_RETRY_ATTEMPTS`（`bin/cli.js`），CLI 把它作为
   `retry: { attempts: … }` 传下；**库**默认仍是 `false`，所以「把 CLI 行为抄进宿主」正是
   这个数字被误归因的方式。
-- `partialPersistence` 是持久性而非重试：它提交一个将死尝试的部分文本
-  （`onPartialAttemptEnd({ retrying: true })`，`src/loop/orchestrator.js` 里 `retrying`
-  目前被忽略——只清定时器、等在途写完），
-  不额外增加任何尝试。
+- 持久性不是重试，而且自 issue #1250 起根本没有这一类持久性旋钮：
+  半截正文那条间隔节流通道（连同喂它的 `onPartialDelta` / `onPartialAttemptEnd` 两个内部钩子）
+  已随 issue #1250 删除 ⇒ `stream: true` 不再多写一个字节，也不额外增加任何尝试。中止后唯一还有
+  保证的半截正文渠道是 `error.finalText`（见下面那张中止事实对照表）。
 - **流式观察者永远实时：**无论是否启用重试，流式观察者（`onDelta`、`onReasoningDelta`、
   `onToolCall`）一律实时逐段触发；收到 `recovering` 事件时宿主必须清空本次尝试尚未定型的
   正文、推理及流式工具卡片草稿（切勿在 `attempt: 1` 时清空，max_tokens 续写同轮也会重发它），
@@ -2194,7 +2191,7 @@ provider、工具与 transcript 适配器，因此没有宿主需要一次性迁
 
 上一小节是规则。本小节记录**出厂工具今天实际标了什么**——宿主从包外看不见这个，而它
 直接决定切换的代价。现状是：**一个都没标**——在 `src/tools` 与 `bin/tools.js` 里搜这个
-字段一无所获，唯一读它的两处是启动校验（`partialPersistenceConfig`，`src/loop/orchestrator.js`）与解析器
+字段一无所获，唯一读它的两处是启动校验（`src/loop/assembly-validators.js` 里的 `replayPolicy`）与解析器
 （`replayForToolUse`（`src/loop/orchestrator.js`））。
 
 | 工具 | 出厂入口 | 今天标了 `replay` 吗 | `per-tool-declaration` 下的续跑行为 | 副作用类别 |
@@ -3096,21 +3093,22 @@ issue #282 之后它收口在终局判定本身，而不是在每个调用点各
 | 中止后宿主想展示的事实 | 持有它的渠道 | 是否保证 |
 |---|---|---|
 | run 已经跑完的轮次 | transcript store 里的 `RoundRecord`（`appendRound` 写入） | 保证——中止从不改写或删除已提交轮 |
-| 中止轮里已经流出过的文本——**reasoning / thinking 增量从来不进这个渠道** | run-snapshot 渠道，即 `partialPersistence:{intervalMs}` 配合 `stream:true` | **尽力而为，可能根本什么都没有。**里面只有*已提交的*那一份部分**文本**：一次提交需要一个 `minBytes` 的增量并且间隔定时器真的触发，而 attempt 结束时定时器会被清掉、缓冲区里剩下的东西不赶出去，中止也不强制 flush。存在时最多陈旧 `intervalMs`。不开则进行中轮根本快照都没有（唯一例外就是上面的在途 `appendRound`） |
-| 部分终稿文本本身 | `error.finalText`（以及 `termination.partial`），issue #180 | 保证——无产出时为 `""`；**这是唯一有保证的部分文本渠道** |
+| 中止轮里已经流出过的文本——**reasoning / thinking 增量从来不进这个渠道** | **再也没有这个渠道。** 那条间隔节流的半截正文通道（issue #827）已被 issue #1250 删除 | **不保证。** 没有任何按间隔落盘的在途正文副本；中止后唯一还活着的半截正文是下面那行 `error.finalText`（唯一例外仍是上面的在途 `appendRound`） |
+| 部分终稿文本本身 | `error.finalText`（正文）；`termination.partial` 是一枚布尔标记，不是正文——issue #180 | 保证——无产出时为 `""`；**`error.finalText` 是唯一有保证的部分文本渠道** |
 | 被停掉的 run 到底花了多少 | `error.usage` / `termination.usage`、`error.rounds` / `termination.rounds` | 保证——与正常返回本会携带的是同一个对象 |
 | 中止前最后一次 judge 裁决 | judge 记录渠道（`onJudge` 回调 / `judge.log`），issue #165 | judge 真跑过就有；被中止跳过时没有（见上表） |
 | 进行中那一轮的 transcript 记录 | **没有宿主能依赖的渠道** | 不保证——引擎故意不补写 `interrupted` 轮（β）；只有恰好已在途的那次 `appendRound` 可能落地，而它不是一条可以安排预期的渠道 |
 
 对宿主的两个推论，均以本节为准：想要屏幕上有部分文本，宿主必须读 `error.finalText`——那才是
-有保证的渠道——而 `partialPersistence` 买的是一份尽力而为的*已提交*部分文本快照（不含 reasoning，
-可能什么都没有，最多陈旧 `intervalMs`）；且宿主不得把「`partial: true` 但该轮在 store 里 0 条
-`RoundRecord`」当成持久化 bug——那就是未开部分持久化时中止的既定形状。
+有保证的渠道，而自 issue #1250 起它是**唯一**的渠道；且宿主不得把「`partial: true` 但该轮在 store 里
+0 条 `RoundRecord`」当成持久化 bug——那就是中止的既定形状。
 
-它的价值主张说到底是这一条：`partialPersistence` 只降低**续跑时重新生成这段正文**的成本；它不是
-把这段正文摆到用户面前的渠道（那是 `error.finalText`），而它在稳态下做的那些快照写入，在宿主自己的
-崩溃重排队率低时是净亏。所以先量那个数再决定——排队里的 run 中 `attempts > 1` 的占比
-（`run_queue.attempts`，提出这个选项的那个宿主读的就是这个数）——按你自己的数决定，别照搬别处量出来的阈值。
+issue #1250 拿走的正好只有一件事：那个选项原本降低**续跑时重新生成这段正文**的成本（它把将死尝试
+已经产出的正文提交下来）。它从来不是把这段正文摆到用户面前的渠道（那是 `error.finalText`），而它在
+稳态下做的那些写入，在宿主自己的崩溃重排队率低时是净亏——所以当初提出它的宿主
+（`erix-station`，已并入后继项目 `fde-workshop`）量完自己的数之后就把它关掉了。今天续跑会重新生成
+中止那一轮的正文；崩溃现场本身仍从账本重建（未结清的 `tool_use` 与未入账的工具结果行），
+所以工具副作用不会被重跑。
 那个宿主 `erix-station` 已并入后继项目 `fde-workshop`；旧检出仍在盘上、仍导入本包。
 提出这个选项的宿主本身就是证据，这是观测、不是建议：erix-station 开发期十天里自然崩溃重排约 1 次
 （全量 `attempts > 1` 为 8/133，其中 3 条是人为 `docker pause` / `kill -9` 演练）；⚠ 单机单用户、
@@ -6272,63 +6270,48 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 - 宿主自己发明的行为留在宿主所有的测试里。如果某个随包套件与一条宿主需求冲突，提 issue
   反馈，而不是 fork 套件：fork 掉就丢掉了哨兵。
 
-## 恢复行 —— 每本 run 多出两份 `.jsonl`（issue #769、#827 第 3 刀）
+## 恢复行 —— 每本 run 多出一份 `.jsonl`（issue #769；#1250）
 
-append-only 账本现在在既有的 `<dir>/<runId>.jsonl` 旁边**每本 run 多写两份文件**：
-`<dir>/<runId>.recovery.jsonl`（**事件**：`tool-executed` 与 `tool-result-unledgered`，只追加、永不改写）与
-`<dir>/<runId>.partial.jsonl`（**那个槽**：`partial-text`，恒为 0 或 1 行，整文件重写）。
-**拆成两份就是 #827 第 3 刀**：两个通道同住一份文件时，每次槽重写都要把全部事件行重抄一遍
-（实测 200 条工具行 = 45,204 B，一轮 300 次提交 ⇒ 累计重写 12.9 MB）；分流之后一次重写只碰
-那一条行（≈ 2.2 KB），**事件文件不再被改写**。**轮记录那份一个字节都没变**——仍然是一行恰好一轮，
-正文也还在原处，没有任何东西从它里面搬走。
+append-only 账本在既有的 `<dir>/<runId>.jsonl` 旁边**每本 run 多写一份文件**：
+`<dir>/<runId>.recovery.jsonl`（**事件**：`tool-executed` 与 `tool-result-unledgered`，只追加、永不改写）。
+#827 第 3 刀曾为半截正文那个槽另拆出一份 `<dir>/<runId>.partial.jsonl`（整文件重写）；
+**issue #1250 把那条通道整条删了** ⇒ 又只剩一份文件，而且里面没有任何东西会被改写。
+**轮记录那份一个字节都没变**——仍然是一行恰好一轮，正文也还在原处，没有任何东西从它里面搬走。
 
-- `kind: "recovery"` —— 宿主就按这个字段筛。两份文件加起来只装**恢复行**。今天有两类行、三种事件：
+- `kind: "recovery"` —— 宿主就按这个字段筛。那份文件只装**恢复行**。今天有两种事件：
   `recoveryEvent: "tool-executed"`（带 `toolUseId`）、`recoveryEvent: "tool-result-unledgered"`
   （带 `toolUseId` 加一份完整的 `toolResult` 对象与 `notYetLedgered: true` —— 引擎在工具结果没能提交进消息账本时追加的兜底行，
   让结果内容留下来而不只剩工具身份；由 `src/loop/orchestrator.js` 里的 `buildUnledgeredToolResultRecoveryRow` 构造、经
   `appendRecoveryRow` 追加，再由 `readUnledgeredToolResultRecoveryRows` 读回），
-  与 `recoveryEvent: "partial-text"`（只带 `text` 本身：**那一刻的完整累计正文 — 不截断、不设上限**；引擎把整段串原样交给这一行，而且**没有** `textLength` 这一项，要长度自己数——恢复行刻意不带任何派生数字）。
-- 哪一条行住在哪一份文件里是契约的一部分（两份名字都由 `src/store/file.js` 里的
-  `partialSlotPath` / `recoveryRowsPath` 现场推——不要把后缀写成字面量）：`tool-executed` 与 `tool-result-unledgered` → `.recovery.jsonl`，
-  `partial-text` → `.partial.jsonl`。`listRecoveryRows` **合并两份文件**，返回顺序写死：先事件行（落盘序），
-  再槽行。读侧按 `recoveryEvent` 筛、不依赖这个顺序，但直接读文件的宿主依赖 ⇒ 它不许改。
-  **分流前**写的旧数据：残在 `.recovery.jsonl` 里的 `partial-text` 行仍从那里返回——旧账本依旧读得动，
-  而那份混写的文件不会被重写成新形状。
+  与 `readUnledgeredToolResultRecoveryRows` 读回）。第三种事件——issue #827 的半截正文行——已由
+  issue #1250 删除；更老引擎写下的账本里可能还留着它，读侧**就是不认**（它和任何不认识的
+  `recoveryEvent` 一样被 `listRecoveryRows` 原样交出后被忽略：不抛错，也没有兼容代码）。
+- 这些行住在哪份文件里是契约的一部分（文件名由 `src/store/file.js` 里的 `recoveryRowsPath` 现场推——
+  不要把后缀写成字面量）：两种事件都进 `.recovery.jsonl`。`listRecoveryRows` 按那份文件的**落盘顺序**
+  交出各行。读侧按 `recoveryEvent` 筛、不依赖这个顺序，但直接读文件的宿主依赖 ⇒ 它不许改。
+  旧数据照样读得动，而且那份旧文件不会被重写成新形状。
 - `tool-executed` 行：一条一行 = **一个事件**，只追加、永不替换也永不改写，一轮多条是常态（每个不同的
-  `toolUseId` 一条）。自 #827 第 3 刀起它们住在一份**只会被追加、只会被 `rm`** 的文件里 ⇒
+  `toolUseId` 一条）。它们住在一份**只会被追加、只会被 `rm`** 的文件里 ⇒
   落进去的行就一直在那儿，直到 `clearRecoveryRows`。
-  `partial-text` 行（issue #827 第 1 刀，#791 那张字节账）：**一轮一个槽**——该轮只保留
-  一条，内容是**最新全文**；每次新提交**替换**掉该轮上一条，实现是整文件原子重写（tmp + `rename`）。
-  这不是日志而是槽，理由写在明处：读侧（`readPartialTextRecoveryRow`）本来就
-  只取该轮最后一条，追加 N 条前缀就是把一份越来越长的正文存 N 遍。
+  issue #827 给半截正文行定的那套槽语义（一轮一条、整文件原子重写替换、旧轮剪枝、两条「死行不许挤掉
+  活行」的守卫）随通道一起走了：**这份文件里没有任何一行会在 `clearRecoveryRows` 之前被改写或删除**。
   所有事件的 `messages` 恒为 `[]`：恢复行**从不载消息正文**，所以「transcript + 恢复行」并排读也
   不会把同一份正文数出两遍。
-- `dedupKey` 就是**事件键**，由 `recovery-rows.js` 里的 `recoveryEventKey(runId, round, event, discriminator)` 生成。形状按 store 测试自己的夹具取样：`tool-executed` 行只带光板的 `toolUseId`（`pendingToolUseIds: ["call-7f"]`、`toolUseId: "call-7f"`）；`partial-text` 行带 `text`，判别字段换成那段正文的指纹。同一事件键 + 同一 payload
-  重放会被跳过（`appendRecoveryRow` 返回 `false`）；同键不同 payload 是**拒绝**，不是覆盖。正文变长算**新事件**，
-  它会**接管该轮的槽**：该轮上一条在重写中消失，文件里只剩最新全文那一条。自 #827 第 2 刀起，同一次重写
-  还会**剪掉旧轮的 `partial-text` 行**：读侧只认崩溃轮（`readPartialTextRecoveryRow(records, crashRound)`，
-  续跑侧取 `readPartialTextRecoveryRounds().at(-1)`），新一轮的行一到，旧轮那条就是死行。所有
-  两条守卫防止剪枝吃掉活着的事实（都是独立验收发现的，#827）：入参 `round` **小于**盘上已有的最新
-  `partial-text` 轮号时，这次写被**整次忽略**（`appendRecoveryRow` 返回 `false`）而不是替换它 —— 一条已经
-  死掉的旧轮槽不许挤掉唯一活着的那条；整文件先记侧车的 `(size, mtimeMs)` 戳，`rename` 之前复核，被别的
-  写者插队就**重新读、重新合并**（连续撞则退化成一次普通追加，可能留下两条 `partial-text`，读侧取最后
-  一条 ⇒ 语义仍对）。这条通道仍假设**一个 run 一个写者**：那把追加锁挂在 store 实例上、不是目录级 ⇒
-  宿主拿两个实例写同一个目录时必须在宿主边界串行（与上面 notes 适配器同一条规则）；上面那两条是尽力
-  而为的兜底，不是跨进程锁。`tool-executed` 行都不受这次重写波及——它们现在在另一份文件里，
-  而那次重写根本不会打开它。`tool-executed` 行**只在 run 起跑时**由 `clearRecoveryRows`
-  （整文件 `rm`，**两个文件都删**，刻意不是轮起跑）清掉。
-  **tail 槽文件**（`.partial.jsonl`）：宿主若做增量镜像，会**看到那条行消失或被替换**——镜像要么整份
-  重读，要么把每次 `partial-text` 写入视为对该轮最后一条的替换；不要假定一行落盘后就永远在文件里。
-  **tail 事件文件**（`.recovery.jsonl`）就不需要这份小心：第 3 刀之后没人再重写它，一条行出现过就
-  一直在，直到 run 起跑那次清除。
+- `dedupKey` 就是**事件键**，由 `recovery-rows.js` 里的 `recoveryEventKey(runId, round, event, discriminator)` 生成。形状按 store 测试自己的夹具取样：`tool-executed` 行只带光板的 `toolUseId`（`pendingToolUseIds: ["call-7f"]`、`toolUseId: "call-7f"`）。同一事件键 + 同一 payload
+  重放会被跳过（`appendRecoveryRow` 返回 `false`）；同键不同 payload 是**拒绝**，不是覆盖。这条通道假设
+  **一个 run 一个写者**：那把追加锁挂在 store 实例上、不是目录级 ⇒ 宿主拿两个实例写同一个目录时必须在
+  宿主边界串行（与上面 notes 适配器同一条规则）。`tool-executed` 行**只在 run 起跑时**由
+  `clearRecoveryRows`（整文件 `rm`，刻意不是轮起跑）清掉。
+  **tail `.recovery.jsonl`** 不需要什么特别小心：没有任何东西重写它，一条行出现过就一直在那儿，
+  直到 run 起跑那次清除。
 
 写入时机：`tool-executed` 行在**执行器返回的那一刻**追加 —— 比 `tool_result` 行落盘更早，因此也比本轮任何快照写更早。
 这正是它的存在理由：**「有 `tool_use` 但没有 `tool_result`」推不出「工具没执行」**，所以「执行过没有」由这一行
 **显式携带**，绝不靠「另一行在不在」去猜。
 
-store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `false`（被去重跳过，或被「旧轮不许挤掉新轮」那道守卫挡下），`listRecoveryRows(runId)` →
-返回**两份文件**的行（先事件行、后槽行），`clearRecoveryRows(runId)` → 删**两个文件**，至少真删了一个返 `true`、
-两个都不在场返 `false`。三者都是**可选能力**，而「没有」与「失败」是两件事：
+store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `false`（被去重跳过），`listRecoveryRows(runId)` →
+返回那份文件的行（落盘顺序），`clearRecoveryRows(runId)` → 删**那一份文件**，真删了返 `true`、
+不在场返 `false`。三者都是**可选能力**，而「没有」与「失败」是两件事：
 
 - **方法缺席**（store 上根本没有这个方法）是合法降级：引擎跳过这一步，不再回落到 run snapshot；
   只能使用 transcript 与 run-state 中已经存在的事实。**恢复行专属事实不会从快照补回**。
@@ -6381,18 +6364,18 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 不受影响：恢复行在这两处都不出现。要读新文件，就按 `kind === "recovery"` 筛，其余忽略。
 引擎自己的读侧只做了**一条**前向兼容承诺，而且它是引擎局部的行为、不是给宿主的规则：读回时**不认识**的
 `recoveryEvent` 一律**忽略**（`src/store/recovery-rows.js` 的 `readExecutedToolIdRecoveryRows` /
-`readPartialTextRecoveryRow`），于是一个新引擎开始写新事件不会把旧读者弄碎。自己解析那个文件的宿主必须给
+`readUnledgeredToolResultRecoveryRows`），于是一个新引擎开始写新事件不会把旧读者弄碎。自己解析那个文件的宿主必须给
 未知事件定自己的策略——本节不拦它拒绝，上面那句「没有总承诺」对未知 `kind` 仍然成立。
 
 实测成本（本树，一轮一次工具执行；`node --test test/store/ledger-recovery-rows-769.test.js` 的字节用例会打印）：
-载体行 `tool-executed` **226 B** + `partial-text` **256 B** = **482 B / 轮**；而引擎在 `partialPersistence` 关闭时
-真跑的那一条是 **234 B / 轮**。本切片**没有省下写放大**：latest-only 的 `.state.json` 通道（`saveRunState`，
+载体行 `tool-executed` **约 226 B**，`tool-result-unledgered` 那条兜底行只在结果没能进消息账本时才多花
+**约 290 B**；结果行正常落地的一轮只写**一条**（实测约 **234 B**）。这里**没有省下写放大**：latest-only 的 `.state.json` 通道（`saveRunState`，
 `src/loop/orchestrator.js` 两处写点）该多大还多大，所以任何「省了字节」的说法都必须把那条通道一起报出来。
-这两组数字有两个引用限制：**482 B** 是一份**样例实测**，它的 `partial-text` 行里本来就含一段短样例正文
-——那行载的是**那一刻的完整累计正文，不截断**，所以真实开销随正文增长（同一个文件里的字节用例钉住了「把 `text`
-挖空就少一段字节」）。而「每轮」那格算的是**不同事件**：一轮里 `K` 个不同的 `tool_use_id` 前缀就是 `K` 行，
-自 issue #827 第 1 刀起 `partial-text` 不再每次提交追加一条——一轮恰好保留一个槽行（它的字节仍随全文增长）；
-剩下的无上限增长只有一轮内 `tool-executed` 的事件数，那条已在飞侧退役的字节增长归 issue #791 记账。
+这两个数字有两个引用限制：兜底行那份是**样例实测**，它的 `toolResult` 里本来就含一段短样例正文
+——那行载的是**完整结果内容**，所以真实开销随它增长（同一个文件里的字节用例钉住了「把结果正文挖空就少
+一段字节」）。而「每轮」那格算的是**不同事件**：一轮里 `K` 个不同的 `tool_use_id` 就是 `K` 行。
+issue #1250 把每次提交追加的半截正文行整条删掉了，剩下唯一无上限的增长只有一轮内
+`tool-executed` 的事件数（那条已在飞侧退役的字节增长归 issue #791 记账）。
 
 
 ## 场景存储与场景面——把场景分配给一个 agent（issue #1095）

@@ -259,7 +259,7 @@ test("261228 golden: fold-summary-hygiene 钉住折叠全链（folded/foldedRoun
     "<erix-summary> 标记泄漏进了模型可见正文");
 });
 
-test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿主 :input: 夹行、cancel 标记行与投影、恢复通道三事件", () => {
+test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿主 :input: 夹行、cancel 标记行与投影、恢复通道事件（#1250 后无 partial-text）", () => {
   const st = scenarioOf(committed, "settle-cancel-resume");
   const keyOf = (row) => String(row.dedupKey ?? row.roundKey ?? "");
   const indexOf = (suffix) => {
@@ -286,14 +286,15 @@ test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿�
   const wire = JSON.stringify(st.resumedModelMessages);
   assert.ok(!wire.includes("这句被撤回"), "cancelled 行泄漏进了模型上下文");
   assert.ok(wire.includes("t2 后来怎么样了"), "未撤回的宿主追问应当进模型上下文");
-  // ⑤ 恢复通道三事件：工具已执行（a1/t1/r1）、结果行落盘失败的兜底（tool-result-unledgered:t1）、
-  //    流式半成品（partial-text，经引擎自己的 builder 构造）。
+  // ⑤ 恢复通道事件：工具已执行（a1/t1/r1）、结果行落盘失败的兜底（tool-result-unledgered:t1）。
+  //    issue #1250 删掉了 partial 通道（`partial-text` 槽）⇒ 这里不再有那一类行。
   const events = st.recoveryRows.map((row) => keyOf(row).split(":recovery:")[1]);
   for (const want of ["tool-executed:a1", "tool-executed:t1", "tool-result-unledgered:t1",
     "tool-executed:r1"]) {
     assert.ok(events.includes(want), `恢复通道缺 ${want}`);
   }
-  assert.ok(events.some((e) => e.startsWith("partial-text:")), "恢复通道缺 partial-text");
+  assert.ok(!events.some((e) => e.startsWith("partial-text:")),
+    "partial-text 通道已删（issue #1250）⇒ 恢复通道不该再有这一类行");
   // ⑥ `:resume` 混排行：崩溃轮（轮 2）的残行被同轮 `:resume` 载体接住——折叠视图里轮 2 只有
   //    resume 载体一条，裸 msg/settle 行都已被折进它。
   assert.equal(st.records.filter((row) => row.round === 2 && row.kind === "message").length, 0,
