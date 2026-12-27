@@ -12,6 +12,8 @@ import { terminationErrorCodeForError } from "./termination.js";
 import { injectFoldSummaryIntoHead, planFoldedHistoryTrim } from "../compact/resume-fold-trim.js";
 import { HISTORY_BLOCK_PREFIX } from "../compact/history-block.js";
 import { validateRunState } from "../run-state.js";
+// issue #1257（store v2 阶段 2-b）：读侧的「快照 **OR** events」合并（kind 词表与写侧同源）。
+import { applyRunStateEventsToResumeContext } from "./run-state-events.js";
 // issue #437（copilot 复审 P1）：逐轮输出账的窗口常量——与写侧（`run-state.js` 的
 // `normalizeRoundOutputTokens`）同一个口径，不另写一个 32。
 import { COMPACTION_STATS_STATE_LIMIT } from "../compact/pipeline.js";
@@ -704,6 +706,24 @@ export async function restoreResume(ctx) {
       if (ledgerShowsContextWindowRecoveryConsumed(rawLedgerRows)) {
         ctx.governorState.contextWindowRecoveryUsed = true;
       }
+      // issue #1257（store v2 阶段 2-b）：不可重算事实的 **events 这一腿**——恢复口径从「只读快照」
+      // 改成「快照 OR 事件」。与上面两条配额腿同一条纪律：位置必须在两次 `applyRestoredRunState`
+      // **之后**（它们是赋值，能把事件抬回来的 true 再压回 false）。
+      //
+      // **OR 不是替换**：阶段 2-a 之前的账本一行事件都没有（旧账本 / 宿主 store 没有这一格），那些
+      // run 必须照旧只靠快照恢复 ⇒ 投影里「该 kind 一行都没有」一律返回 `undefined`，合并时一次
+      // 赋值都不发生（判据：删掉写侧钩子后只有事件、没有快照的用例必须红；删掉本段合并后读侧断言必须红）。
+      //
+      // `loadEvents` 缺席 ⇒ **静默**跳过（不像 `loadRunState` 那样报 `persistence_capability_degraded`）：
+      // 这一格在阶段 2-a 才成为可选能力，旧宿主 / 只给必需面的宿主没有它是常态，给每次续跑都添一条
+      // 降级噪声不是本切片想要的行为变化（写侧同口径：能力缺席 ⇒ 静默）。
+      const runStateEventRows = typeof ctx.store?.loadEvents === "function"
+        ? await ctx.store.loadEvents(ctx.runId)
+        : [];
+      applyRunStateEventsToResumeContext(ctx, runStateEventRows);
+      // 写侧的 `eventKey` 序号从这份行的**最大序号**接上（不播种 ⇒ 续跑后第一行拿已存在的键去撞，
+      // 同键异 payload ⇒ `TranscriptDedupConflictError`）。空数组也递：不播种与「播了零行」等效。
+      ctx.seedRunStateEvents?.(runStateEventRows);
       /** @type {any[]} */
       const recoveryRows = await readRecoveryRowsOrRefuse(ctx);
       /** @type {Set<string>} */

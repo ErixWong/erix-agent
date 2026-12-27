@@ -173,8 +173,10 @@ test("#843 b: store without saveRunState retains the legacy copy and exact pre-c
   // Captured with this same record and provider response after the anchor-index layer was
   // retired (issue §3.8): the resume now re-renders the run state without the `anchors` layer,
   // so the serialized snapshot is shorter than the pre-retirement 1501 bytes / 00edf56f… capture.
-  assert.equal(Buffer.byteLength(json), 1447);
-  assert.equal(digest, "26fe57d655543c32e59ccc7d45ecf297ab46856a0f1342b5c9163a8df046b0fd");
+  // issue #1257（阶段 2-b）：run state 新增 `deterministic.eventsWatermark`（本快照收编到的事件最大
+  // 序号，按 kind；这里 = {"quota-consumed":1,"semantic-state":2}），序列化多 58 字节 ⇒ 指纹随之更新。
+  assert.equal(Buffer.byteLength(json), 1505);
+  assert.equal(digest, "89c5646b5eaabc3096c037f0c78aa810845d02f76106c99bd01d35491b713065");
   assert.ok(Object.hasOwn(latestRound ?? {}, "runState"),
     "b: a resumed round on the fallback store still records the recovery state");
 });
