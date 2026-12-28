@@ -5497,7 +5497,8 @@ export async function runToolLoop(options) {
       // ——issue #1234（D5b）：若只靠一份可陈旧的存档，「补跑 → 崩 → resume」会让新进程读到
       // `guardExtensionUsed:false` 再领一份（无界成本）；resume 侧按「账本有那条行 OR 事件有那一行」
       // 判据（见 `quota-ledger.js` 与 `run-state-events.js`）。issue #1261（2-d）：快照腿已删，
-      // `refreshRunState` 不再做致命持久化（事件写自己吞错），因此不再需要落盘失败的 try/catch 壳。
+      // 事件写走 `persist("appendEvent", ...)` —— 与 `appendRound` 同一条重试链，重试耗尽即抛
+      // `persistence_failed`（**会**致命），所以这里不再另套一层落盘失败的 try/catch 壳。
       await refreshRunState();
       return true;
     };
@@ -5593,7 +5594,8 @@ export async function runToolLoop(options) {
         // （两者的终局 reason 不同）。只在真的发生过补齐轮时才发这个事件 ⇒ 纯加法。
         stop_reason: reason,
       });
-      // issue #1261（2-d）：与 guard 补跑那一路同一个口径——`refreshRunState` 已不做致命持久化。
+      // issue #1261（2-d）：与 guard 补跑那一路同一个口径——事件写失败重试耗尽会抛
+      // `persistence_failed`（不再有快照兜底、也不再吞错）。
       await refreshRunState();
       return true;
     };

@@ -716,7 +716,9 @@ test("引擎侧同批部分成功（重试耗尽）：那一行永久不落盘�
     (error) => error.termination?.reason === "persistence_failed"
       && error.operation === "appendEvent"
       && error.sideEffect === "not_started"
-      // 致命路径上的**非零**已落盘行数：本批里 `todo-update:1` 先写成了，失败的是它后面那一行。
+      // 致命路径上的**非零**已落盘行数：本批里失败的是 `todo-update:2`（永久失败），writer 捕获后
+      // 仍试完同批其余行 ⇒ 后面的 `semantic-state:1` 照写落盘，随后才抛出本批失败。
+      // （`todo-update:1` 来自更早的一次同步——每次同步只收集一条 todo 事实，不是本批的。）
       && error.eventRowsWrittenBeforeFailure >= 1,
     "重试耗尽必须按当前契约判 persistence_failed，并带出非零的已落盘行数",
   );
