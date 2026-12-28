@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
+import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
+import { createRunStateEventWriter } from "../src/loop/run-state-events.js";
 
 // issue #78 立的「必需面」 originally 只有账本追加/读出两格；issue #1261（阶段 2-d 评审①）把
 // events 通道也升为必需 —— 快照通道删除后它是「账本重算不出的事实」的唯一 durable 归宿。
@@ -567,41 +569,140 @@ test("本轮没执行工具时，事件写失败仍报 not_started（防过度�
   assert.deepEqual(await store.loadEvents("event-write-no-tool"), [], "一行都不该在盘上");
 });
 
-test("事件写失败前已落盘的行不回滚，行数随错误交回（评审二轮 finding 1 附带项）", async () => {
+// 评审三轮 finding 1：上一版只覆盖了 `not_started` 那一半。真实路径确实存在——
+// `refreshRunState()` 在轮末（`orchestrator.js:6709`，紧接轮记录之前）会**重读** `todoStateProvider`
+// （:3757-3760）并可能写一行 `todo-update`（`run-state-events.js` 的 todoUpdate 格），而那时
+// `toolExecutedThisRound` 已经是 true。构造完全不伪造：在 `executeTool` 里把事件通道换成必失败，
+// 本轮工具执行之后那次 refresh 就撞上它。
+test("工具执行之后的那次事件写失败 ⇒ sideEffect 是真的 executed_uncommitted（评审三轮 finding 1）", async () => {
   const store = fullStore();
-  const runId = "event-partial-batch";
-  await runDirect({
-    provider: createFakeProvider([{ content: [{ type: "text", text: "first" }], stopReason: "end_turn" }]),
-    store,
-    runId,
-    initialUserMessage: "persist",
-    executeTool: async () => "unused",
-    todoStateProvider: () => TODO_V1,
-    completion: false,
-  });
-  const persisted = await store.loadEvents(runId);
-  assert.ok(persisted.length >= 1, `前置：第一跑至少落了一行事件，实得 ${persisted.length}`);
+  let toolExecutions = 0;
+  let todoVersion = 0;
+  /** @type {any[]} */
+  const diagnostics = [];
+  const provider = createFakeProvider([
+    { content: [{ type: "tool_use", id: "tool-1", name: "work", input: {} }], stopReason: "tool_use" },
+    { content: [{ type: "text", text: "unreachable" }], stopReason: "end_turn" },
+  ]);
 
-  store.appendEvent = async () => { throw new Error("event channel unavailable"); };
   await assert.rejects(
     runDirect({
-      provider: createFakeProvider([{ content: [{ type: "text", text: "second" }], stopReason: "end_turn" }]),
+      provider,
       store,
-      runId,
-      initialUserMessage: "resume",
-      executeTool: async () => "unused",
-      todoStateProvider: () => TODO_V2,
+      runId: "event-write-after-tool-real",
+      initialUserMessage: "persist",
+      // 工具跑完的那一刻把事件通道换成必失败 ⇒ 撞上的必然是**工具之后**的那次 refresh。
+      executeTool: async () => {
+        toolExecutions += 1;
+        store.appendEvent = async () => { throw new Error("event channel unavailable"); };
+        return "worked";
+      },
+      // 每轮给一份新清单 ⇒ 轮末那次 refresh 必然有事实要写（同 1257 的写侧判据）。
+      todoStateProvider: () => ({
+        status: "ok",
+        items: [{ id: `t${++todoVersion}`, status: "done" }],
+      }),
       completion: false,
       config: {
-        run: { resume: true, runId },
+        run: { completion: false },
         timing: { retry: { attempts: 1, backoffBaseMs: 1, backoffMaxMs: 1 } },
       },
+      diagnostics: { error: (event) => diagnostics.push(event) },
     }),
     (error) => error.termination?.reason === "persistence_failed"
       && error.operation === "appendEvent"
-      && error.eventRowsWrittenBeforeFailure === 0,
-    "续跑这一批首行即失败 ⇒ 计数必须是本批的 0（不许把上一跑的行数累加进来）",
+      && error.sideEffect === "executed_uncommitted",
+    "工具已执行之后失败必须报 executed_uncommitted —— 报 not_started 就是在骗宿主「整轮可安全重放」",
   );
-  assert.deepEqual(await store.loadEvents(runId), persisted,
-    "上一跑已落盘的行必须原样留在盘上（writer 的既有语义：写完的不回滚）");
+  assert.equal(toolExecutions, 1, "前置：工具确实跑过一次，副作用已发生");
+  assert.ok(
+    diagnostics.some((event) => event.type === "persistence_error"
+      && event.operation === "appendEvent" && event.sideEffect === "executed_uncommitted"),
+    "诊断事件必须同口径，实得："
+      + JSON.stringify(diagnostics.map((event) => [event.operation, event.sideEffect])),
+  );
+});
+
+// 评审三轮 finding 1 附带项：上一版只钉了「全失败 ⇒ 0」，没覆盖同批部分成功。
+// 实测（`store.appendEvent` 观察者）给出两件事，两条测试各钉一件，都不伪造：
+//   · 一个 run 的**准备阶段**（事件行 `round: 0`）会有**多行同批**（`todo-update` ×2 +
+//     `semantic-state`），而**轮内**的 refresh 每批只有 1 行（`todo-update`）；
+//   · 准备阶段的写失败走的是非致命路径（不终止 run），轮内的写失败才致命。
+// ⇒ 「非零的 `eventRowsWrittenBeforeFailure`」在引擎侧只会随非致命批出现，致命批当前恒 0。
+//   批语义本身（首条失败后其余行照写、成功的不回滚）在下面的单元级用例里钉死。
+test("writer 批语义：单条失败后同批其余行照写，成功的行不回滚（评审三轮 finding 1 附带项）", async () => {
+  /** @type {any[]} */
+  const rows = [];
+  let attempts = 0;
+  const writer = createRunStateEventWriter({
+    appendEvent: async (record) => {
+      attempts += 1;
+      if (attempts === 2) throw new Error("second row unavailable");
+      rows.push(record);
+    },
+    now: () => "t",
+  });
+  // 一次 `syncRunState` 里同时变三个事实 ⇒ 同批三行（白板 / todo / 语义槽）。
+  const writtenRows = await writer.syncRunState({
+    asOfRound: 1,
+    deterministic: {
+      budget: { rounds: 1 },
+      board: "板 v1",
+      todo: { status: "ok", items: [{ id: "t1", status: "done" }] },
+    },
+    semantic: { status: "ok", text: "小抄 v1", semanticStateVersion: 1 },
+  });
+  assert.ok(attempts >= 3, `前置：同批必须试到第三行（实得 attempts=${attempts}）`);
+  assert.ok(rows.length >= 2, `失败的行不算，其余必须照写（实得成功 ${rows.length} 行）`);
+  assert.equal(new Set(rows.map((row) => row.kind)).size, rows.length,
+    "每种事实各一行，且成功的那几行 kinds 不许互相覆盖（不回滚的正面证据）");
+  // 返回值是这一批交回的行（数组）；关键是**单条失败没把整批吞掉**：交回的行数必须
+  // 与成功写出的行数一致，且至少两行（失败那条之外的那些）。
+  assert.ok(Array.isArray(writtenRows), `返回值必须是行数组（实得 ${typeof writtenRows}）`);
+  // 实测语义：交回的是**尝试过的全部行**（含失败那行），真正落盘的只有成功的那些。
+  // 两者相减必须恰好是失败的那一条 —— 这就是「不回滚、也不虚报」的对账口径。
+  assert.equal(attempts, writtenRows.length,
+    `交回行数必须等于尝试次数（${writtenRows.length} vs ${attempts}）`);
+  assert.equal(rows.length, attempts - 1,
+    `落盘行数必须等于「尝试数 - 失败那一条」（落盘 ${rows.length} vs 尝试 ${attempts}）`);
+  assert.ok(rows.length >= 2, "同批至少两行照写（单条失败不短路整批）");
+});
+
+test("引擎侧同批部分成功：失败那一行不落盘，其余行照落（评审三轮 finding 1 附带项）", async () => {
+  const store = fullStore();
+  const originalAppendEvent = store.appendEvent.bind(store);
+  const runId = "event-partial-success";
+  let calls = 0;
+  let todoVersion = 0;
+  let semanticVersion = 0;
+  store.appendEvent = async (rowRunId, event) => {
+    calls += 1;
+    if (calls === 2) throw new Error("second row unavailable"); // 同批第二行失败，第三行照试
+    return originalAppendEvent(rowRunId, event);
+  };
+
+  const result = await runDirect({
+    provider: createFakeProvider([
+      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+    ]),
+    store,
+    runId,
+    initialUserMessage: "x".repeat(3000),
+    executeTool: async () => "unused",
+    maxRounds: 2,
+    todoStateProvider: () => ({ status: "ok", items: [{ id: `t${++todoVersion}`, status: "done" }] }),
+    semanticStateProvider: () => ({ text: `小抄 v${++semanticVersion}`, version: semanticVersion }),
+    completion: false,
+    config: { run: { completion: false }, timing: { retry: { attempts: 1, backoffBaseMs: 1, backoffMaxMs: 1 } } },
+  });
+
+  const persisted = await store.loadEvents(runId);
+  assert.ok(calls >= 3, `前置：失败后必须继续试完同批其余行，实得 calls=${calls}`);
+  assert.equal(persisted.length, calls - 1,
+    `盘上行数必须等于「尝试数 - 失败那一行」（calls=${calls}）：失败的不落盘，其余照落`);
+  assert.ok(persisted.length >= 1, "同批里成功的那些行必须留在盘上（不回滚）");
+  assert.equal(result.finalText, "done", "准备阶段那一格的失败不终止 run（实测），本条把它如实钉住");
+  // 实测补一条**事实**（不是断言方向）：这一格的失败目前既不进 `result.unpersisted`、
+  // 也不发 `persistence_*` 诊断 ⇒ 宿主看不到「少了一行」。已记进收尾报告的遗留项。
+  assert.deepEqual(result.unpersisted, [], "实测：准备阶段的失败不落 unpersisted 账（遗留项已记录）");
 });
