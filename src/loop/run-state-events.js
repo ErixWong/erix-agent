@@ -350,11 +350,12 @@ export function collectRunStateEventFacts(runState, { boardEvents } = {}) {
  * 三条纪律：
  *   1. **只在值真的变了时追加**：与「上次写过的值」（内存里记一份，续跑由读侧 `seedFromEventRows`
  *      从 `loadEvents` 的最后一行初始化）比指纹，相同 ⇒ 一行都不写。
- *   2. **能力缺席 ⇒ 静默跳过**：`appendEvent` 由调用方递进来，调用方自己先探能力（frozen / notes
- *      那类宿主 store 没有这一格 ⇒ 不许报错、也不发降级事件）。
- *   3. **写失败非致命**：快照这一腿照写、且要到阶段 2-d 才退役，所以事件少一行不丢真值；
- *      失败经 `onWriteError` 记账（orchestrator 递的是 `errorLedger`，会进 `deterministic.unpersisted`），
- *      但**不抛**——否则一个辅助通道的抖动就能把整条 run 判成 `persistence_failed`。
+ *   2. **能力缺席由调用方决定怎么说**（issue #1261 评审①起不再静默）：`appendEvent` 由调用方
+ *      递进来，orchestrator 递的是 `persist()` —— 缺方法走 `notifyCapabilitySkipped` 的响亮降级诊断。
+ *   3. **写失败是致命的**（issue #1261 阶段 2-d 评审①改口）：快照那一腿已随通道删除，事件行
+ *      没有兜底者 ⇒ 少一行就是永久丢掉这件事实。失败仍经 `onWriteError` 交回调用方
+ *      （orchestrator 记进 `errorLedger` 后**原样抛出** ⇒ run 判 `persistence_failed`），
+ *      writer 自己依旧不抛（它要把同批其余行写完，不半途而废）。
  *      计数器照常前进：那一行的序号已经被用掉了，留着不前进只会让下一次写拿同键携新 payload
  *      ⇒ 撞 store 的幂等冲突口径。
  *

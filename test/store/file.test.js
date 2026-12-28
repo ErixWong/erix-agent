@@ -19,7 +19,8 @@ transcriptStoreContract("file", async () => {
 }, {
   // issue #739：同 memory store——声明内置实现提供的可选能力，删掉任一实现都会让收尾核对红。
   // issue #1255：events 通道同法声明。
-  optionalCapabilities: ["rawRows", "events"],
+  // issue #1261（阶段 2-d 评审①）：events 已升为**必需**面，不再出现在可选能力声明里。
+  optionalCapabilities: ["rawRows"],
 });
 
 // ---- 以下为 file 实现特有行为（不进契约）----

@@ -110,8 +110,29 @@ function countingView(host, calls) {
 const OPTIONAL_CAPABILITIES = Object.freeze({
   rawRows: Object.freeze(["loadRawRows"]),
   fastPathProbes: Object.freeze(["loadByDedupKey", "loadMaxRound"]),
-  events: Object.freeze(["appendEvent", "loadEvents"]),
 });
+
+/**
+ * issue #1261（store v2 阶段 2-d 评审①）：`events` 通道**升为必需契约面** —— 快照通道删除后，
+ * 它是「账本重算不出来的事实」（白板 / todo / 语义槽 / 两格一次性配额 / 折叠通道降级）的唯一
+ * durable 归宿。必需面不走「可选能力 + 格子判决账」那套（缺席不再记 `skipped` 静默放过，而是
+ * 当场红）：四格改记进 `requiredVerdicts`，既要求方法在场，也要求四格**真跑过**。
+ * 与 `src/assembly-validators.js#TRANSCRIPT_STORE_METHODS` 同一口径（那里是装配期 TypeError）。
+ */
+const REQUIRED_TRANSCRIPT_METHODS = Object.freeze([
+  "appendRound",
+  "load",
+  "appendEvent",
+  "loadEvents",
+]);
+
+/** 必需 events 通道的四格：任何一格没真跑过 ⇒ 收尾那条用例红（不许靠跳过蒙过）。 */
+const REQUIRED_EVENT_CELLS = Object.freeze([
+  "events-append-load-order",
+  "events-idempotent-replay",
+  "events-dedup-conflict",
+  "events-write-guards",
+]);
 
 /**
  * 每个可选能力的**守卫格子清单**（issue #739）：清单是判据，收尾那条 `能力守卫成对`
@@ -124,14 +145,6 @@ const OPTIONAL_CAPABILITIES = Object.freeze({
 const CAPABILITY_CELLS = Object.freeze({
   rawRows: Object.freeze(["raw-rows-same-source-as-load"]),
   fastPathProbes: Object.freeze(["probe-consistency-with-load", "probe-nullish-predicate"]),
-  // issue #1255（store v2 2-a）：events 通道的四格——追加/读出保序保真、同 key 重放幂等、
-  // 同 key 异 payload 冲突、写侧守卫（缺 eventKey / 非法 round ⇒ TypeError，被拒不落行）。
-  events: Object.freeze([
-    "events-append-load-order",
-    "events-idempotent-replay",
-    "events-dedup-conflict",
-    "events-write-guards",
-  ]),
 });
 
 const ROUND_1 = {
@@ -200,6 +213,25 @@ export function transcriptStoreContract(label, createStore, options = {}) {
   /** 断言真的跑完了（不调用 ⇒ 判决停在 `pending`，收尾用例红：守卫把「实现了」当「测过了」）。 */
   function capabilityAsserted(capability, cell) {
     recordVerdict(capability, cell, "exercised");
+  }
+
+  // issue #1261（评审①）：必需面的判决账 —— 与可选能力的 `verdicts` 分开，语义不同：
+  // 可选面缺席记 `skipped` 合法，必需面缺席**直接红**。
+  /** @type {Map<string, string>} */
+  const requiredVerdicts = new Map();
+  /** 必需 events 方法必须在场（缺一个当场红，不再 `return` 跳过整格）。 */
+  function assertRequiredEvents(store) {
+    const missing = REQUIRED_TRANSCRIPT_METHODS
+      .filter((method) => typeof store?.[method] !== "function");
+    assert.deepEqual(missing, [],
+      `${label}: 必需契约面缺方法 ${missing.join("/")} —— appendRound / load / appendEvent / `
+      + "loadEvents 都是必需面（issue #1261 起 events 不再是可选能力）");
+  }
+  /** 记一格「必需 events 守卫真跑过了」。 */
+  function requiredCell(cell) {
+    assert.ok(REQUIRED_EVENT_CELLS.includes(cell), `${label}: 未登记的必需格子 ${cell}`);
+    assert.ok(!requiredVerdicts.has(cell), `${label}: 必需格子 ${cell} 被记了第二次判决`);
+    requiredVerdicts.set(cell, "exercised");
   }
   test(`${label}: append/load 往返保真（块结构与元数据）`, async () => {
     const store = await traced();
@@ -805,7 +837,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: 可选 events 通道：追加/读出逐字段保真、落盘顺序保留、不污染其余通道（#1255）`, async () => {
     const store = await traced();
-    if (!capabilityPresent(store, "events", "events-append-load-order")) return; // 可选能力：最小实现不提供
+    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     assert.deepEqual(await store.loadEvents("events-run"), [], "没写过 ⇒ []（不是 undefined/抛错）");
     const first = eventRecord();
@@ -840,12 +872,12 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     // 多 runId 隔离：另一个 run 的同键事件各自一份。
     assert.equal(await store.appendEvent("events-run-2", eventRecord()), true);
     assert.equal((await store.loadEvents("events-run")).length, 3, "别的 run 追加不浌到这个容器");
-    capabilityAsserted("events", "events-append-load-order");
+    requiredCell("events-append-load-order");
   });
 
   test(`${label}: events 同 eventKey 重放同 payload 是幂等 no-op（ts/invocationId 漂移不算差异，#1255）`, async () => {
     const store = await traced();
-    if (!capabilityPresent(store, "events", "events-idempotent-replay")) return; // 可选能力
+    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     const first = eventRecord();
     assert.equal(await store.appendEvent("events-idem", first), true);
@@ -869,12 +901,12 @@ export function transcriptStoreContract(label, createStore, options = {}) {
       eventKey: "cancel:t2", payload: { extId: "t2", reason: "user-withdrew" },
     })), true);
     assert.equal((await store.loadEvents("events-idem")).length, 2);
-    capabilityAsserted("events", "events-idempotent-replay");
+    requiredCell("events-idempotent-replay");
   });
 
   test(`${label}: events 同 eventKey 异 payload 明确报冲突，既不覆盖也不静默丢弃（#1255）`, async () => {
     const store = await traced();
-    if (!capabilityPresent(store, "events", "events-dedup-conflict")) return; // 可选能力
+    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     const first = eventRecord();
     await store.appendEvent("events-conflict", first);
@@ -892,12 +924,12 @@ export function transcriptStoreContract(label, createStore, options = {}) {
       eventKey: "whiteboard-update:3", kind: "whiteboard-update", payload: { text: "board" },
     })), true);
     assert.equal((await store.loadEvents("events-conflict")).length, 2);
-    capabilityAsserted("events", "events-dedup-conflict");
+    requiredCell("events-dedup-conflict");
   });
 
   test(`${label}: events 写侧守卫：缺/非串/空串 eventKey 与非整数 round 当场拒收（TypeError，不落一行，#1255）`, async () => {
     const store = await traced();
-    if (!capabilityPresent(store, "events", "events-write-guards")) return; // 可选能力
+    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     // 类型是契约的一部分：宿主只把 TypeError 映射成 4xx（#811 同一纪律）。消息必须点名入口。
     const missingKey = [
@@ -936,7 +968,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
       eventKey: "governance:seed:0", kind: "governance", round: 0,
     }), true);
     assert.equal((await store.loadEvents("events-guard")).length, 2, "合法写不受影响");
-    capabilityAsserted("events", "events-write-guards");
+    requiredCell("events-write-guards");
   });
 
   // ---- issue #739：守卫成对的收尾核对 -------------------------------------------------。
@@ -1015,6 +1047,20 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     for (const method of ["saveRunState", "loadRunState", "markRunState", "loadRunStateStatus"]) {
       assert.equal(store[method], undefined,
         `${label} 仍暴露 ${method}() —— 快照通道已删，这四个写读口不该再出现在契约面上`);
+    }
+  });
+
+  // issue #1261（阶段 2-d 评审①）：events 是**必需**面 ⇒ 除了方法在场，还要求四格真跑过。
+  // 只钉方法在场不够：删掉任一 events 用例，格子从判决账上消失，而方法面照样齐全。
+  test(`${label}: events 四格必须真跑过（必需面不许被跳过，issue #1261）`, async () => {
+    assert.deepEqual(
+      REQUIRED_EVENT_CELLS.map((cell) => [cell, requiredVerdicts.get(cell) ?? "missing"]),
+      REQUIRED_EVENT_CELLS.map((cell) => [cell, "exercised"]),
+      `${label}: 必需 events 守卫格子必须逐格记 exercised（缺失/跳过 ⇒ 该通道没被真验过）`,
+    );
+    const store = await createStore();
+    for (const method of REQUIRED_TRANSCRIPT_METHODS) {
+      assert.equal(typeof store[method], "function", `${label}: 必需契约方法 ${method} 不在场`);
     }
   });
 }

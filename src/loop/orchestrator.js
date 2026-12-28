@@ -1516,24 +1516,28 @@ export async function runToolLoop(options) {
   // （`<kind>:<该 kind 单调计数>`）、以及「只在值真变了时才写」的比较，全部在
   // `src/loop/run-state-events.js`（读侧共用同一份词表）。
   //
-  // 三条与 `persist()` **不同**的口径，都是有意的：
-  //   · **能力缺席静默跳过**：`persist()` 缺方法会发一条 `persistence_capability_degraded`，而 frozen /
-  //     notes 那类宿主 store 天生没有这一格——工单要求此时不许报错、也不许发降级事件，所以这里自己
-  //     先探 `typeof store.appendEvent === "function"`，不走 `persistClassified` 的能力位分支。
-  //   · **写失败非致命**：事件这一腿是直写（快照那一腿已在 2-d 删掉）；失败记进
-  //     `errorLedger`（→ `deterministic.unpersisted`，事后查得到，不静默）但**不抛**——辅助通道的抖动
-  //     不该把整条 run 判成 `persistence_failed`。
+  // 口径与 `persist()`（即 `persistClassified`）**一致**（issue #1261 阶段 2-d 评审①）：
+  //   · **写失败致命**：走 `persist("appendEvent", …)` ⇒ 同一条重试链，耗尽即
+  //     `makePersistenceFailure`（`persistence_failed`）。快照那一腿已随通道删除，事件行没有
+  //     兜底者，少一行就是永久丢掉这件事实 ⇒ 不再「辅助通道抖动不判失败」。
+  //   · **能力缺席响亮**：缺 `appendEvent` 由 `persistClassified` 发一条
+  //     `persistence_capability_degraded`（装配期已把 events 列为必需面，这里只兜住运行中被删）。
   //   · **序号由读侧播种**：续跑时按 `loadEvents` 里该 kind 的**最大序号**接上计数（见
   //     `restoreResume` 的 `seedRunStateEvents`），否则续跑后第一行就会拿已存在的键去撞
   //     （同键异 payload ⇒ `TranscriptDedupConflictError`）。
+  let eventWriteFailure = null;
   const runStateEvents = createRunStateEventWriter({
-    appendEvent: async (record) => await store.appendEvent(runId, record),
+    // 与轮记录同一条写通道：重试、响亮降级、耗尽抛 `makePersistenceFailure`。
+    appendEvent: async (record) => { await persist("appendEvent", runId, record); },
     onWriteError: (error) => {
+      // writer 会把同批其余行写完再交回这里：先记账（→ `deterministic.unpersisted`），
+      // 再留下首个失败由 `appendRunStateEvents` 原样抛出 ⇒ 这次 run 判 `persistence_failed`。
+      eventWriteFailure ??= error;
       errorLedger.record({
         port: "transcript",
         operation: "appendEvent",
         phase: "transcript",
-        fatal: false,
+        fatal: true,
         error,
       });
     },
@@ -1543,12 +1547,18 @@ export async function runToolLoop(options) {
    * @returns {Promise<any[]>} 本次写出去的事件行（能力缺席 ⇒ `[]`）
    */
   const appendRunStateEvents = async () => {
-    if (!persistenceRequired || typeof store?.appendEvent !== "function") return [];
-    // 递进**未截断**的白板拒收列表（`deterministic.boardEvents` 是 `slice(-8)` 的窗口：8 条全一样时
+    if (!persistenceRequired) return [];
+    // 递进**未截断**的白板拒收列表（`deterministic.boardEvents` 是 `slice(-8)` 的窗口：8 条
     // 「窗口没变」与「又新增一条一样的」不可分辨，评审 P2）。
-    return await runStateEvents.syncRunState(runLoopState.currentRunState, {
+    const written = await runStateEvents.syncRunState(runLoopState.currentRunState, {
       boardEvents: runLoopState.boardEvents,
     });
+    if (eventWriteFailure !== null) {
+      const failure = eventWriteFailure;
+      eventWriteFailure = null;
+      throw failure;
+    }
+    return written;
   };
   // issue #180（方案 A）：抛错路径的终局载荷来源。fail() 在累计量声明之前也可能被调用
   // （ctx 构建的早退 catch，那时 usage/finalText 还在 TDZ），所以这里用可变槽位持有读取器，
@@ -3811,7 +3821,7 @@ export async function runToolLoop(options) {
       messages = upsertRunStateInMessages(messages, runLoopState.currentRunState.rendered);
     }
     // issue #1257（阶段 2-b）→ #1261（2-d）：这个刷新点现在只做**一条**落盘动作——把变了的事实
-    // 追成事件行。能力缺席 / 写失败都不抛（见 `appendRunStateEvents` 上方那段），所以这一句不会把
+    // 追成事件行。能力缺席走响亮降级诊断、写失败**抛** `persistence_failed`（见 `appendRunStateEvents` 上方那段），所以这一句不会把
     // `refreshRunState` 变成新的致命点。原来的第二腿（写快照）已随快照通道一起删除。
     await appendRunStateEvents();
     return runLoopState.currentRunState;

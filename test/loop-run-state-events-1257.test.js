@@ -33,6 +33,7 @@ import {
   readRunStateEvents,
 } from "../src/loop/run-state-events.js";
 import { projectDurableRunState } from "./helpers/durable-run-state.js";
+import { RUN_STATE_EVENTS_UNREADABLE } from "../src/loop/resume-manager.js";
 
 // ───────────────────────────── 公共零件 ─────────────────────────────
 
@@ -622,3 +623,40 @@ test("W15 事件行带会话累计轮号 round（asOfRound / deterministic.budge
 
 
 
+
+// issue #1261（阶段 2-d 评审①）：`loadEvents` 已从可选升为**必需**，读侧也不再「缺席就当空事件」。
+// 修前的静默会把「读不到」判成「没有」⇒ 续跑悄悄丢掉白板 / todo / 一次性配额。现在两条路径都硬
+// 终止：读抛错、以及方法缺席（装配期已拒，这里是运行中被删的那一格）。
+test("R6 读侧：`loadEvents` 抛错 ⇒ 续跑拒绝启动（run_state_events_unreadable，不静默按空恢复）", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "events-unreadable-1261";
+  await plainRun(store, runId);
+  const original = store.loadEvents.bind(store);
+  assert.ok((await original(runId)).length >= 0, "前置：账本可读");
+  store.loadEvents = async () => { throw new Error("event channel unavailable"); };
+
+  await assert.rejects(
+    plainRun(store, runId, { resume: true }),
+    (error) => error.code === RUN_STATE_EVENTS_UNREADABLE
+      && error.operation === "loadEvents"
+      && error.phase === "resume_run_state_events",
+    `必须是 ${RUN_STATE_EVENTS_UNREADABLE}（operation/phase 也要点名这一腿）`,
+  );
+});
+
+test("R7 读侧：`loadEvents` 缺席 ⇒ 装配期即拒（必需面，issue #1261 评审①）", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "events-method-absent-1261";
+  await plainRun(store, runId);
+  delete store.loadEvents;
+
+  // 缺席比读失败更早被拦：`validateTranscriptStore` 在启动期就把它判成必需面缺失（比 R6 更响亮，
+  // 也解释了为什么 KitError 那一格只覆盖「运行中读不到」）。
+  await assert.rejects(
+    plainRun(store, runId, { resume: true }),
+    (error) => error instanceof TypeError
+      && error.message.includes("required persistence store is missing methods")
+      && error.message.includes("store.loadEvents"),
+    "缺必需方法必须装配期 TypeError 并点名 store.loadEvents",
+  );
+});

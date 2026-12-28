@@ -5,16 +5,23 @@ import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 
+// issue #78 立的「必需面」 originally 只有账本追加/读出两格；issue #1261（阶段 2-d 评审①）把
+// events 通道也升为必需 —— 快照通道删除后它是「账本重算不出的事实」的唯一 durable 归宿。
+// 本文件那条「缺必需方法 ⇒ 启动期 TypeError」的钉子因此**同时**覆盖这四格。
 const REQUIRED_STORE_METHODS = [
   "appendRound",
   "load",
+  "appendEvent",
+  "loadEvents",
 ];
 
-// issue #78：run-state 为可选 capability，缺失不得在启动时报错。
-const OPTIONAL_STORE_METHODS = [
+// issue #78 时代的「可选 run-state 方法」名单：issue #1261（阶段 2-d）起这四个方法已从
+// 契约面删除，而 `events` 通道反过来升为**必需**面 ⇒ 本文件里「最小 store」的定义随之改变。
+const RETIRED_STORE_METHODS = [
   "saveRunState",
   "loadRunState",
   "markRunState",
+  "loadRunStateStatus",
 ];
 
 function fullStore() {
@@ -62,20 +69,35 @@ test("required persistence validates required store methods before provider or t
   }
 });
 
-test("missing optional run-state methods do not fail startup (issue #78)", async () => {
-  for (const missing of OPTIONAL_STORE_METHODS) {
+test("已删除的快照四方法缺席不影响启动；events 两法缺席则启动即拒（issue #78 → #1261）", async () => {
+  // 旧口径（#78）：run-state 那组是可选能力，缺席照常跑完。issue #1261 把这组方法整个删掉
+  // ⇒ 缺席仍是合法的（它们本来就不该存在），但**新增**的必需面缺席必须当场拒。
+  for (const missing of RETIRED_STORE_METHODS) {
     const store = fullStore();
     delete store[missing];
-    const provider = textProvider();
-
     const result = await runDirect({
-      provider,
+      provider: textProvider(),
       store,
-      runId: `missing-optional-${missing}`,
+      runId: `missing-retired-${missing}`,
       initialUserMessage: "validate",
       executeTool: async () => "unused",
     });
     assert.equal(result.finalText, "done", missing);
+  }
+  for (const missing of ["appendEvent", "loadEvents"]) {
+    const store = fullStore();
+    delete store[missing];
+    await assert.rejects(
+      runDirect({
+        provider: textProvider(),
+        store,
+        runId: `missing-required-${missing}`,
+        initialUserMessage: "validate",
+        executeTool: async () => "unused",
+      }),
+      (error) => error instanceof TypeError && error.message.includes(missing),
+      `缺必需方法 ${missing} 必须启动期 TypeError`,
+    );
   }
 });
 
@@ -329,11 +351,19 @@ test("happy-path result always exposes unpersisted and completionErrors", async 
   assert.ok(Object.isFrozen(Object.getPrototypeOf(result)) || Array.isArray(result.unpersisted));
 });
 
-test("minimal store (required methods only) runs to completion with one-shot capability diagnostics (issue #78)", async () => {
+test("minimal store (required surface only) runs to completion with one-shot capability diagnostics (issue #78)", async () => {
+  // issue #1261（阶段 2-d 评审①）：必需面是 appendRound/load **+ appendEvent/loadEvents**
+  // ⇒ 这个「最小 store」必须给全四格，否则装配期就拒（不再能只给两法跑到底）。
   const store = {
     appendRound: async () => {},
     load: async () => [],
+    appendEvent: async () => true,
+    loadEvents: async () => [],
   };
+  // 已删除的四个快照方法一格都不许在场（契约面守卫同口径，这里再钉一次本地事实）。
+  for (const method of RETIRED_STORE_METHODS) {
+    assert.equal(store[method], undefined, `最小 store 不该还带已删除的 ${method}`);
+  }
   const events = [];
   let executions = 0;
   const provider = createFakeProvider([
@@ -383,4 +413,102 @@ test("minimal store (required methods only) runs to completion with one-shot cap
     assert.equal(event.runId, "minimal-store-run");
     assert.match(event.detail, new RegExp(method), "detail 必须点名缺失方法");
   }
+});
+
+// ── issue #1261（阶段 2-d 评审 ①）：events 通道是**唯一**持久化面 ⇒ 写侧对齐 appendRound 纪律 ──
+// 修前的口径是「辅助通道，抖动不判失败」，理由是快照那一腿照写；快照通道已删，这个理由不
+// 存在了。下面两条把新口径钉住：写失败 ⇒ 致命；能力缺席 ⇒ 响亮降级诊断（不再静默）。
+const TODO_V1 = { status: "ok", items: [{ id: "t1", status: "done" }] };
+const TODO_V2 = { status: "ok", items: [{ id: "t1", status: "done" }, { id: "t2", status: "pending" }] };
+
+test("events 通道写失败 ⇒ 重试耗尽后判 persistence_failed（issue #1261 评审①）", async () => {
+  const store = fullStore();
+  let attempts = 0;
+  store.appendEvent = async () => {
+    attempts += 1;
+    throw new Error("event channel unavailable");
+  };
+  /** @type {any[]} */
+  const diagnostics = [];
+  const provider = createFakeProvider([
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+  ]);
+
+  await assert.rejects(
+    runDirect({
+      provider,
+      store,
+      runId: "event-write-failure",
+      initialUserMessage: "persist",
+      executeTool: async () => "unused",
+      // todo 是「账本重算不出」的事实 ⇒ 给了 provider 首轮就必有一行要写（同 1257 的写侧判据）。
+      todoStateProvider: () => TODO_V1,
+      completion: false,
+      config: { timing: { retry: { attempts: 2, backoffBaseMs: 1, backoffMaxMs: 2 } } },
+      diagnostics: { error: (event) => diagnostics.push(event) },
+    }),
+    (error) => error.termination?.reason === "persistence_failed"
+      && error.operation === "appendEvent"
+      && error.phase === "transcript",
+  );
+  assert.ok(attempts >= 2, `写失败必须走重试链（与 appendRound 同一配置），实际尝试 ${attempts} 次`);
+  assert.ok(
+    diagnostics.some((event) => event.type === "persistence_error"
+      && event.operation === "appendEvent" && event.fatal === true),
+    `必须有一条 fatal 的 appendEvent persistence_error，实得：`
+      + JSON.stringify(diagnostics.map((event) => [event.type, event.operation, event.fatal])),
+  );
+});
+
+test("运行中摘掉 appendEvent ⇒ 一条响亮的 capability 降级诊断（issue #1261 评审①）", async () => {
+  const store = fullStore();
+  const originalAppendRound = store.appendRound.bind(store);
+  let roundsSeen = 0;
+  store.appendRound = async (runId, record) => {
+    roundsSeen += 1;
+    return originalAppendRound(runId, record);
+  };
+  // 装配期已把 events 列为必需面，因此「没有 appendEvent」只能来自运行中被删（宿主自研 store
+  // 中途改形）：第一行事件落地后把能力摘掉 ⇒ 下一次有事实要写时必须发
+  // `persistence_capability_degraded`，而不是静默丢掉这一腿（修前那条就是静默 return []）。
+  const originalAppendEvent = store.appendEvent.bind(store);
+  let eventWrites = 0;
+  store.appendEvent = async (runId, event) => {
+    const written = await originalAppendEvent(runId, event);
+    if (++eventWrites === 1) delete store.appendEvent;
+    return written;
+  };
+  /** @type {any[]} */
+  const events = [];
+  const provider = createFakeProvider([
+    { content: [{ type: "tool_use", id: "tool-1", name: "work", input: {} }], stopReason: "tool_use" },
+    { content: [{ type: "tool_use", id: "tool-2", name: "work", input: {} }], stopReason: "tool_use" },
+    { content: [{ type: "text", text: "carried on" }], stopReason: "end_turn" },
+  ]);
+
+  const result = await runDirect({
+    provider,
+    store,
+    runId: "event-capability-absent",
+    initialUserMessage: "persist",
+    executeTool: async () => "unused",
+    // 每轮给一份**不同**的清单 ⇒ 每轮都确有不可重算事实要写（同 1257 的写侧判据）。
+    todoStateProvider: () => ({
+      status: "ok",
+      items: Array.from({ length: roundsSeen + 1 }, (_unused, index) => ({
+        id: `t${index + 1}`, status: index === 0 ? "done" : "pending",
+      })),
+    }),
+    completion: false,
+    capabilities: { hooks: { onEvent: (event) => events.push(event) } },
+  });
+
+  assert.equal(result.finalText, "carried on", "能力缺席只降级，不把 run 判死");
+  assert.ok(store.appendEvent === undefined, "前置：appendEvent 确实已被摘掉");
+  assert.ok(roundsSeen >= 2, `前置：至少要跑到第二轮才有「先写后缺」的窗口，实得 ${roundsSeen} 轮`);
+  const degraded = events.filter((event) => event.type === "persistence_capability_degraded");
+  assert.ok(
+    degraded.some((event) => event.method === "appendEvent"),
+    `必须点名 appendEvent 缺席，实得：${JSON.stringify(degraded.map((event) => event.method))}`,
+  );
 });

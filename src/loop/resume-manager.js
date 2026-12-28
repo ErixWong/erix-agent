@@ -56,6 +56,57 @@ import {
  * 本码自身在 `code` 上。
  */
 export const RECOVERY_ROWS_UNREADABLE = "recovery_rows_unreadable";
+// issue #1261（store v2 阶段 2-d 评审①）：快照通道删除后 `events` 是唯一持久化面，
+// `loadEvents` 随之从「可选能力」升为**必需契约方法**。续跑期读不到它 ⇒ 硬终止，不许
+// 再退化成「当没有事件、按引擎初值静默恢复」（那会把白板/todo/配额当成从没发生过）。
+export const RUN_STATE_EVENTS_UNREADABLE = "run_state_events_unreadable";
+
+/**
+ * 造 `run_state_events_unreadable`：events 这一腿**读不到**（方法缺席 / 读抛错 / 返回非数组）。
+ * 口径与 `recoveryRowsUnreadableError` 一致 —— 把「读不到」判成「没有」会让续跑丢掉事实。
+ * @param {unknown} cause @param {string} runId @returns {any}
+ */
+function runStateEventsUnreadableError(cause, runId) {
+  const failure = new KitError(
+    RUN_STATE_EVENTS_UNREADABLE,
+    `Run-state event rows could not be read for runId=${String(runId)}; refusing to treat an unreadable `
+      + "events channel as \"no events\" (since issue #1261 this channel is the only durable home of the "
+      + "board / todo / semantic slot / one-shot quotas, and `loadEvents` is a required store method)",
+    { retryable: false, cause },
+  );
+  return Object.assign(failure, {
+    operation: "loadEvents",
+    phase: "resume_run_state_events",
+    sideEffect: "not_started",
+    errorCode: terminationErrorCodeForError(cause),
+  });
+}
+
+/**
+ * 读 events 通道，读不到就**拒**（issue #1261 评审①：不再静默返回 `[]`）。
+ * @param {any} ctx @returns {Promise<any[]>}
+ */
+async function readRunStateEventsOrRefuse(ctx) {
+  if (typeof ctx.store?.loadEvents !== "function") {
+    throw runStateEventsUnreadableError(
+      new Error("store.loadEvents is missing (required TranscriptStore method since issue #1261)"),
+      ctx.runId,
+    );
+  }
+  let rows;
+  try {
+    rows = await ctx.store.loadEvents(ctx.runId);
+  } catch (error) {
+    throw runStateEventsUnreadableError(error, ctx.runId);
+  }
+  if (!Array.isArray(rows)) {
+    throw runStateEventsUnreadableError(
+      new Error(`store.loadEvents resolved a ${typeof rows}; the event read surface must resolve an array`),
+      ctx.runId,
+    );
+  }
+  return rows;
+}
 
 /**
  * 造 `recovery_rows_unreadable`（取值口径见 `RECOVERY_ROWS_UNREADABLE`）。
@@ -620,11 +671,11 @@ export async function restoreResume(ctx) {
       // 没有这一格），那时一次赋值都不发生，那一格留在引擎初值（判据：只有事件、没有快照的
       // 用例必须绿；删掉本段合并后读侧断言必须红）。
       //
-      // `loadEvents` 缺席 ⇒ **静默**跳过（不发 `persistence_capability_degraded`）：这一格在阶段
-      // 2-a 才成为可选能力，旧宿主 / 只给必需面的宿主没有它是常态（写侧同口径：能力缺席 ⇒ 静默）。
-      const runStateEventRows = typeof ctx.store?.loadEvents === "function"
-        ? await ctx.store.loadEvents(ctx.runId)
-        : [];
+      // issue #1261（阶段 2-d 评审①）：`loadEvents` 现在是**必需**方法（装配期
+      // `validateTranscriptStore` 已硬拒缺它的 store），读侧也不再「缺席就当空事件」：方法缺席 /
+      // 读抛错 / 返回非数组 ⇒ `run_state_events_unreadable` 硬终止（与恢复行读通道同一口径）。
+      // 这一腿已经没有兜底者 —— 把「读不到」判成「没有」会让续跑悄悄丢掉白板/todo/一次性配额。
+      const runStateEventRows = await readRunStateEventsOrRefuse(ctx);
       applyRunStateEventsToResumeContext(ctx, runStateEventRows);
       // 写侧的 `eventKey` 序号从这份行的**最大序号**接上（不播种 ⇒ 续跑后第一行拿已存在的键去撞，
       // 同键异 payload ⇒ `TranscriptDedupConflictError`）。空数组也递：不播种与「播了零行」等效。

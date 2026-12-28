@@ -60,6 +60,9 @@ test("#769 R5（M2）phase 面补格：清盘写失败 ⇒ 事件 / 抛出 / ter
   const store = {
     async appendRound() {},
     async load() { return []; },
+    // issue #1261（阶段 2-d 评审①）：events 是必需面 ⇒ 桩也必须给全（本用例注入的是清盘失败）。
+    async appendEvent() { return true; },
+    async loadEvents() { return []; },
     async clearRecoveryRows() {
       clearCalls += 1;
       throw injected;

@@ -29,14 +29,19 @@ export const FOLD_SUMMARIZER_CAP_NAMES = [
 ];
 
 /**
- * The required TranscriptStore surface (issue #78): only the transcript
- * append/load pair is mandatory. Run-state is an optional capability; a store
- * without those methods
- * still runs, it just cannot resume a crashed run mid-flight.
+ * The required TranscriptStore surface (issue #78, widened by issue #1261
+ * store v2 phase 2-d): the transcript append/load pair **and the events
+ * channel**. Once the `.state.json` snapshot channel is gone, `appendEvent` /
+ * `loadEvents` are the only durable home of the facts the ledger cannot
+ * recompute (the board, todo, the semantic slot, the two one-shot quotas and
+ * the two fold-channel degradations). A store without them cannot resume a run
+ * faithfully, so they are no longer an optional capability.
  */
 export const TRANSCRIPT_STORE_METHODS = [
   "appendRound",
   "load",
+  "appendEvent",
+  "loadEvents",
 ];
 
 
@@ -71,9 +76,11 @@ export function validateModelConfigResolver(modelConfig) {
 }
 
 /**
- * TranscriptStore required-method check (issue #78): only `appendRound` and
- * `load` are required; missing optional run-state methods are reported by the engine as a one-time diagnostic and the
- * corresponding persistence is skipped. Returns one `store.<method>` entry
+ * TranscriptStore required-method check (issue #78, widened by issue #1261):
+ * `appendRound`, `load`, `appendEvent` and `loadEvents` are required; a missing
+ * method is a startup `TypeError`, not a degraded-capability diagnostic, since
+ * the events channel is the only durable home of the facts the ledger cannot
+ * recompute. Returns one `store.<method>` entry
  * per missing required method. Callers own the surrounding semantics
  * (optional vs required store, error prefix).
  *

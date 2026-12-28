@@ -27,6 +27,16 @@
 2. **自己拥有终态。** 引擎不再写任何状态。请从结果派生并写进你自己的状态列：跑出结果的 run 按 `result.verification.status` 记 `succeeded` / `unverified_error` / `guard_error`；抛错的 run 按 `error.termination.reason` 记 `aborted` / `failed`。`RUN_TERMINAL_STATUSES` / `RUN_CLEANUP_SAFE_STATUSES` / `streamCleanupEligible` 作为清理判据的词汇表照旧有效——消失的只是写入方。
 3. **别再读轮记录的 `runState` / `runStateMeta`** 与 `deterministic.eventsWatermark`（不再写入）。
 4. **不要删掉还可能续跑的 run 的 `events` 通道行**：快照装的事实现在在那里。
+6. **实现 `appendEvent` / `loadEvents` —— 它们现在是必需方法**（本单评审①）。快照通道删除后，
+   events 通道是白板、todo、语义槽、两格一次性配额与折叠通道降级的**唯一** durable 归宿，因此自研
+   store 缺这一对不再静默降级：装配期就抛
+   `TypeError: required persistence store is missing methods: store.appendEvent`（缺 `loadEvents` 同理）。
+   写侧纪律与 `appendRound` 对齐：事件写失败会重试，重试耗尽判 `persistence_failed`；`loadEvents`
+   读不到时用 `run_state_events_unreadable` 拒绝续跑，而不是当成「没有事件」继续。
+7. **退役宿主侧的快照列。** `erix-station` 的 `chat_sessions.engine_run_state` 列现在既没有引擎写方
+   也没有引擎读方：停读并删掉它（`ALTER TABLE chat_sessions DROP COLUMN engine_run_state;`）。宿主自己想
+   留的 run 信息请放进宿主自己的列 —— 例如 `engine_run_status`，装第 2 条里宿主自派生的终态。引擎
+   从不打开这张表， kit 既不读也不写它。
 5. 旧档案照样能续跑：没有事件行的账本只会让那些格子留在引擎初值（与阶段 2-b 立的同一条规矩）。
 
 ## 不变的部分

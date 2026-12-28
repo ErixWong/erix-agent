@@ -1955,7 +1955,9 @@ await runToolLoop({ assemblyPort });
 传给 `createAssemblyPort` 时，`modelConfig`、`provider`、`tools`、`store`、`session`
 和 `policy` 也可以是同步的零参工厂。启动时必须具备 `modelConfig.resolve`、
 `provider.chat` 或 `provider.chatStream`、`tools.definitions`、`tools.executeTool`、
-`session.id`。若提供 `store`，它必须具备两个必需方法 `appendRound` 与 `load`；
+`session.id`。若提供 `store`，它必须具备**四个**必需方法：`appendRound`、`load`，以及（issue #1261
+store v2 阶段 2-d 评审①起）events 通道的 `appendEvent` 与 `loadEvents` —— 快照通道删除后，这一对是
+「账本重算不出的 run-state 事实」的唯一 durable 归宿，因此不再是可选能力；
 缺必需方法在 run 开始前抛 `TypeError`。`policy` **只装数据**（#545）：它的可接受键集是**派生**的——全部 `config` schema 叶子加两个容器
   `config` / `capabilities`——且每个被接受的叶子都翻译成 `config.<组>.<叶>`；显式 `policy.config` 树压过翻译
   叶，端口派生叶**只补洞**。能力名被拒时判词指向 `policy.capabilities.<组>.<叶>`；端口成员（`provider` /
@@ -1979,7 +1981,7 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 | 可选原始行锚点探针（issue #714） | `loadRawRows` | 中段补桩只在 `load()` 的**折叠后**行上找锚点，于是已完成轮的首片行寻址不到：那些桩只修本次上下文，引擎如实报 `resume_journal_skipped`，而不是写一行会落进错消息的分片。该轮载体**已带正文**时（issue #729）同样退回这一降级。**不发** `persistence_capability_degraded`——缺席由既有 `resume_journal_skipped` 通道按次恢复如实上报。issue #765 起，它还是 `appendUserTurn` 在 #157 快路径上**唯一**能读的账本来源（它那一笔悬空 `tool_use` 结清），所以只实现两根 #157 探针、没实现这根探针的宿主会继续在开着的账本上预写用户轮，每次调用以 `unsettledToolUses.reason = "ledger_probe_absent"` 如实报 |
 | 可选恢复行通道（issue #769） | `appendRecoveryRow`、`listRecoveryRows`、`clearRecoveryRows` | 缺少 `appendRecoveryRow` 时不写恢复行，缺少 `listRecoveryRows` 时不读取恢复行，缺少 `clearRecoveryRows` 时不清理恢复行；没有快照兜底。缺席不算错，但**事件面不是一条规则管三个**：缺 `appendRecoveryRow`（写侧）或缺 `clearRecoveryRows`（清盘侧）时，引擎按方法名各发一条 `persistence_capability_degraded`（整轮去重）；而缺 `listRecoveryRows`（**读侧**）是**静默**的 —— 读侧 helper 直接不返回行、也不报任何东西（`src/loop/resume-manager.js` 里的 `readRecoveryRowsOrRefuse`），所以宿主那里根本没有事件可听，要想知道就只能自己去查 store 有没有实现这个方法。那句静默是**裁决而不是忽略**：没实现读方法的 store 每次续跑都会命中这一格，每续跑一次发一条就把一个静态事实当成噪音重报。**方法在、调用失败**不是缺席：`listRecoveryRows` 失败会让本次 run 以 `recovery_rows_unreadable` 收口 |
 | 可选恢复行清除（issue #769 R3） | `clearRecoveryRows` | `resume !== true` 的新起**只在两个前提同时成立时**才清恢复行：持久化开着（`persistence` 不是 `"none"`）**且** store 实现了这个方法。缺任何一个的后果与宿主义务，在下面「恢复行」一节的 **runId 生命周期**段里只写一遍 —— 本行指过去，不在这里复述 |
-| 可选事件通道（issue #1255，store v2 阶段 2-a） | `appendEvent`、`loadEvents` | 事件行就是不落盘。**2-a 里引擎不往这条通道读也不写**——写点随 2-b（双写）才来——所以它的缺席现在不发 `persistence_capability_degraded`，也不改变任何引擎行为；形状与幂等纪律见下文事件通道一节 |
+**不再可选**（原为可选事件通道，issue #1255 阶段 2-a；**issue #1261 评审①起为必需**） | `appendEvent`、`loadEvents` | 事件行就是不落盘。**2-a 里引擎不往这条通道读也不写**——写点随 2-b（双写）才来——所以它的缺席现在不发 `persistence_capability_degraded`，也不改变任何引擎行为；形状与幂等纪律见下文事件通道一节 |
 
 **只剩历史形状**：0.42.0 之前那个现已删除的 `loadRunStateStatus` 解析为终态**字符串**
 （`(runId: string) => Promise<string | undefined>`）。0.42.0 起引擎根本不写终态字符串 —— 终态由宿主
@@ -6386,7 +6388,10 @@ issue #1250 把每次提交追加的半截正文行整条删掉了，剩下唯�
 §2.3 那张 `events` 表的落点：两个内置 store 长出了可选方法对 `appendEvent(runId, event)` /
 `loadEvents(runId)`，文件 store 把行存在新的只追侧车 `<dir>/<runId>.events.jsonl`。引擎的第一批
 写点随阶段 2-b（双写）才来；在那之前，宿主自己不写就一条也看不到，且没有引擎代码读这条通道，
-所以两个方法缺席**从不**发 `persistence_capability_degraded`。
+所以两个方法缺席**从不**发 `persistence_capability_degraded`。**这段现在是历史**：issue #1261
+的阶段 2-b / 2-c 起引擎既写也读这条通道，评审①又把这一对升为**必需**契约方法 —— 缺席在装配期就
+抛 `TypeError`（宿主运行中把它摘掉则发 `persistence_capability_degraded`），写失败重试后判
+`persistence_failed`，`loadEvents` 读不到则用 `run_state_events_unreadable` 拒绝续跑。
 
 - **事件形状（§2.3 原样）**：`{ eventKey, kind, round?, payload?, invocationId?, ts }`。store
   **不校** `kind` 闭集——那个集合是引擎侧的事，P8 定稿前不进契约——未知 `kind` 的行照常落盘、

@@ -699,8 +699,11 @@ function missingAssemblyMethods(port) {
  * @property {{definitions:object[],executeTool:Function,getToolMetadata?:Function}} tools
  *   Tool definitions and the structured ToolExecutor.
  * @property {object} [store]
- *   Optional TranscriptStore. Required: `appendRound`, `load`. Optional
- *   channels: `appendEvent` / `loadEvents` (issue #1255), `appendFold` /
+ *   Optional TranscriptStore. Required: `appendRound`, `load`, and — since
+ *   issue #1261 (store v2 phase 2-d) — the events channel `appendEvent` /
+ *   `loadEvents` (issue #1255), the only durable home of the run-state facts
+ *   the ledger cannot recompute. Optional
+ *   channels: `appendFold` /
  *   `loadFolds`, recovery rows. Missing optional channels degrade quietly,
  *   they do not fail. issue #1261 removed the four run-state contract methods
  *   (snapshot save / snapshot load / terminal-status mark / terminal-status read).

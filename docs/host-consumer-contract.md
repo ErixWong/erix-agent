@@ -2432,7 +2432,11 @@ be synchronous zero-argument factories when passed to `createAssemblyPort`.
 The required methods are checked at assembly/startup: `modelConfig.resolve`,
 either `provider.chat` or `provider.chatStream`, `tools.definitions`,
 `tools.executeTool`, and `session.id`. When supplied, `store` must implement
-the two required `TranscriptStore` methods — `appendRound` and `load`. A
+the four required `TranscriptStore` methods — `appendRound`, `load`, and (since
+issue #1261, store v2 phase 2-d review ①) the events channel `appendEvent` and
+`loadEvents`. With the `.state.json` snapshot channel gone, that pair is the only
+durable home of the run-state facts the ledger cannot recompute, so it is no
+longer an optional capability. A
 missing required method throws `TypeError` before the run starts. `policy` carries **data only** (#545): its accepted key set is
   **derived** — every `config` schema leaf plus the two containers `config` / `capabilities` — and every
   accepted leaf is translated into `config.<group>.<leaf>`, where an explicit `policy.config` tree wins over
@@ -2466,7 +2470,7 @@ TranscriptStore tiers are:
 | Optional raw-row anchor probe (issue #714) | `loadRawRows` | mid-sequence `tool_result` stubs are anchored on `load()`'s **folded** rows only, so a finished round's first-slice row is unreachable: those stubs repair the run's context and the engine reports `resume_journal_skipped` instead of journaling a row that would land in the wrong message. The same degradation applies when that round's carrier already carries its body (issue #729). No `persistence_capability_degraded` event — the absence is reported per resume on the existing `resume_journal_skipped` channel. Since issue #765 it is also the **only** ledger source `appendUserTurn` can consult on the #157 fast path (its dangling-`tool_use` settling), so a host implementing the two #157 probes but not this one keeps pre-writing user turns over a still-open ledger, reported per call as `unsettledToolUses.reason = "ledger_probe_absent"` |
 | Optional ledger recovery rows (issue #769) | `appendRecoveryRow`, `listRecoveryRows`, `clearRecoveryRows` | without `appendRecoveryRow`, recovery rows are not written; without `listRecoveryRows`, they are not read; without `clearRecoveryRows`, they are not cleared. There is no snapshot fallback. Absence is not an error, but **the event face is not one rule for the three**: a missing `appendRecoveryRow` (write side) or `clearRecoveryRows` (clear side) emits one `persistence_capability_degraded` event per method name, deduped for the whole run, while a missing `listRecoveryRows` (**read side**) is **silent** — the read helper returns no rows and reports nothing (`readRecoveryRowsOrRefuse` in `src/loop/resume-manager.js`), so a host has no event to listen for and must look up its own store for that method. That silence is the adjudication rather than an oversight: a store without the read method is hit by every resume, so one event per resume would re-report a static fact as noise. A method that **exists and then rejects** is not absence: a failed `listRecoveryRows` ends the run with `recovery_rows_unreadable` |
 | Optional ledger recovery-row clear (issue #769 R3) | `clearRecoveryRows` | the fresh (`resume !== true`) start clears recovery rows **only when two things hold**: persistence is on (the `persistence` option is not `"none"`) **and** the store implements this method. What a missing condition costs, and what the host then owes, is written once in the **runId lifecycle** paragraph of the recovery-row section below — this row points there instead of restating it |
-| Optional event channel (issue #1255, store v2 phase 2-a) | `appendEvent`, `loadEvents` | event rows are simply not persisted. **In 2-a the engine neither reads nor writes this channel** — the write sites arrive with 2-b (dual-write) — so its absence emits no `persistence_capability_degraded` today and changes no engine behaviour; the shape and idempotency discipline are in the event-channel section below |
+**Not optional any more** (was: optional event channel, issue #1255 phase 2-a; **required since issue #1261 review ①**) | `appendEvent`, `loadEvents` | a missing pair now throws `TypeError` at assembly, and a failed write terminates the run as `persistence_failed`; previously event rows were simply not persisted. **In 2-a the engine neither reads nor writes this channel** — the write sites arrive with 2-b (dual-write) — so its absence emits no `persistence_capability_degraded` today and changes no engine behaviour; the shape and idempotency discipline are in the event-channel section below |
 
 Historical shape only: before 0.42.0 the now-removed `loadRunStateStatus` resolved to a terminal status
 **string** (`(runId: string) => Promise<string | undefined>`). Since 0.42.0 the engine writes no status
@@ -8237,7 +8241,11 @@ removed the per-commit half-text rows entirely, so the only uncapped growth left
 `appendEvent(runId, event)` / `loadEvents(runId)`, and the file store keeps the rows in a new append-only
 sidecar `<dir>/<runId>.events.jsonl`. The engine's first write sites arrive with phase 2-b (dual-write); until
 then a host that does not write sees nothing, and no engine code reads this channel, so a missing pair **never**
-emits `persistence_capability_degraded`.
+emits `persistence_capability_degraded`. **That paragraph is history**: from issue #1261 phase 2-b/2-c the engine
+both writes and reads this channel, and review ① made the pair a **required** contract method — absence now throws
+`TypeError` at assembly (or emits `persistence_capability_degraded` when a host removes it mid-run), a write failure
+is retried and then terminates the run with `persistence_failed`, and an unreadable `loadEvents` refuses the resume
+with `run_state_events_unreadable`.
 
 - **Event shape (as in §2.3)**: `{ eventKey, kind, round?, payload?, invocationId?, ts }`. The store does
   **not** validate the `kind` closed set — that set is the engine's business and does not enter the contract

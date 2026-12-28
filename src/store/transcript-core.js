@@ -250,7 +250,7 @@ export function createTranscriptStore(medium) {
     },
 
     /**
-     * issue #1255（store v2 阶段 2-a，可选能力）：把一条**事实事件**写进 events 通道（§2.3 形状：
+     * issue #1255（store v2 阶段 2-a）+ #1261（2-d 评审①）：**必需**方法。把一条**事实事件**写进 events 通道（§2.3 形状：
      * `eventKey` / `kind` / `round?` / `payload?` / `invocationId?` / `ts`）。幂等与 `appendRound`
      * **同口径**（同 `eventKey` 同 payload ⇒ 跳过返 `false`；同 `eventKey` 异 payload ⇒ 抛
      * `TranscriptDedupConflictError`；新 key ⇒ 落一行返 `true`）——编排复用 `appendGuarded`，
@@ -274,7 +274,7 @@ export function createTranscriptStore(medium) {
     },
 
     /**
-     * issue #1255（store v2 阶段 2-a，可选能力）：读回该 run 的 events 通道全部行（落盘顺序，
+     * issue #1255（store v2 阶段 2-a）+ #1261（2-d 评审①）：**必需**方法。读回该 run 的 events 通道全部行（落盘顺序，
      * 与 `listRecoveryRows` 同口径）。没写过 ⇒ `[]`。读侧不认识 `kind`（§2.3 的闭集是引擎侧的
      * 事），也不折叠不排序：一行一事件，只追加、永不改写。
      * @param {string} runId @returns {Promise<object[]>}
