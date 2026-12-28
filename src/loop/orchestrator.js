@@ -1469,7 +1469,11 @@ export async function runToolLoop(options) {
           // issue #1261（store v2 阶段 2-d）：快照写 / 状态标记两个方法连同 `run_state` 这一格
           // phase 一并退役 —— 快照通道没了，`persist()` 服务的只剩账本侧的只追加通道。
           : "transcript";
-    const sideEffect = method === "appendRound"
+    // issue #1261（评审二轮 finding 1）：`appendEvent` 与 `appendRound` **同一口径**。
+    // `refreshRunState()` 的主调用点在轮记录 `appendRound` 之前（本文件 :6693 vs :6880），
+    // 所以事件写失败同样可能落在「工具副作用已发生、轮记录尚未提交」的窗口里；那时
+    // 报 `not_started` 会让宿主以为整轮可安全重放，实际工具已经跑过。
+    const sideEffect = method === "appendRound" || method === "appendEvent"
       ? (runLoopState.toolExecutedThisRound ? "executed_uncommitted" : "not_started")
       : "not_started";
     let lastError;
@@ -1526,9 +1530,16 @@ export async function runToolLoop(options) {
   //     `restoreResume` 的 `seedRunStateEvents`），否则续跑后第一行就会拿已存在的键去撞
   //     （同键异 payload ⇒ `TranscriptDedupConflictError`）。
   let eventWriteFailure = null;
+  // 本批已落盘的事件行数（写失败时挂到错误上）。writer 的语义是「捕获单条失败后继续尝试
+  // 同批其余行、整批结束后才交回首个失败」⇒ 失败时**已成功的行不回滚**，这是事实而非 bug；
+  // 但错误里必须说清「这一批有几行已经落了」，否则宿主只能靠重放幂等去猜。
+  let eventRowsWrittenThisBatch = 0;
   const runStateEvents = createRunStateEventWriter({
     // 与轮记录同一条写通道：重试、响亮降级、耗尽抛 `makePersistenceFailure`。
-    appendEvent: async (record) => { await persist("appendEvent", runId, record); },
+    appendEvent: async (record) => {
+      await persist("appendEvent", runId, record);
+      eventRowsWrittenThisBatch += 1;
+    },
     onWriteError: (error) => {
       // writer 会把同批其余行写完再交回这里：先记账（→ `deterministic.unpersisted`），
       // 再留下首个失败由 `appendRunStateEvents` 原样抛出 ⇒ 这次 run 判 `persistence_failed`。
@@ -1550,13 +1561,18 @@ export async function runToolLoop(options) {
     if (!persistenceRequired) return [];
     // 递进**未截断**的白板拒收列表（`deterministic.boardEvents` 是 `slice(-8)` 的窗口：8 条
     // 「窗口没变」与「又新增一条一样的」不可分辨，评审 P2）。
+    eventRowsWrittenThisBatch = 0;
     const written = await runStateEvents.syncRunState(runLoopState.currentRunState, {
       boardEvents: runLoopState.boardEvents,
     });
     if (eventWriteFailure !== null) {
       const failure = eventWriteFailure;
       eventWriteFailure = null;
-      throw failure;
+      const writtenBeforeFailure = eventRowsWrittenThisBatch;
+      eventRowsWrittenThisBatch = 0;
+      // 已落盘不回滚：把数字原样交给宿主（additive 字段，同 `makePersistenceFailure` 的处理，
+      // 走 `Object.assign` 以免 `--checkJs` 棘轮多背一条交叉类型）。
+      throw Object.assign(failure, { eventRowsWrittenBeforeFailure: writtenBeforeFailure });
     }
     return written;
   };

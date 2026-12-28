@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
@@ -511,4 +512,96 @@ test("运行中摘掉 appendEvent ⇒ 一条响亮的 capability 降级诊断（
     degraded.some((event) => event.method === "appendEvent"),
     `必须点名 appendEvent 缺席，实得：${JSON.stringify(degraded.map((event) => event.method))}`,
   );
+});
+
+// 评审二轮 finding 1（P1）：`appendEvent` 失败原先一律报 `sideEffect: "not_started"`，但
+// `refreshRunState()` 的轮末调用点在轮记录 `appendRound` **之前** ⇒ 工具已执行、账本未提交时，
+// 这个字段会骗宿主「整轮可安全重放」。现在 `appendEvent` 与 `appendRound` 同一口径。
+//
+// 证法分三面：
+//   · 口径守卫（源码级）：`sideEffect` 的分支必须让两个方法共用 `toolExecutedThisRound`，
+//     并钉住「轮末事件写早于轮记录提交」这个前提（写点顺序变了，本条要红，因为前提没了）。
+//   · 行为面 A：本轮**没**执行工具时，事件写失败仍必须是 `not_started`（防过度修正成一律就绪）。
+//   · 行为面 B：失败前已落盘的事件行**不回滚**，且错误里带出这一批已落的行数。
+test("事件写失败的 sideEffect 口径与 appendRound 一致（源码守卫，评审二轮 finding 1）", () => {
+  const source = readFileSync(new URL("../src/loop/orchestrator.js", import.meta.url), "utf8");
+  const branch = /const sideEffect = method === "appendRound"[^\n]*\n[^\n]*toolExecutedThisRound[^\n]*/u.exec(source);
+  assert.ok(branch, "读不到 `sideEffect` 的判定分支 —— persistClassified 的形状改了，本守卫失效");
+  assert.ok(/method === "appendEvent"/u.test(branch[0]),
+    "appendEvent 必须与 appendRound 共用 toolExecutedThisRound 分支，否则工具已执行时报 not_started 会误导重放");
+  // 只比「同一轮末路径」上的先后：先定位轮末那次 refreshRunState（它后面紧跟本单的注释），
+  // 再取它**之后**最近的轮记录写点 —— 文件里更早处还有 guard/取消路径的 appendRound，不能拿来比。
+  const refreshAt = source.indexOf("await refreshRunState();\n    // issue #1261");
+  assert.ok(refreshAt > 0, "读不到轮末那次 refreshRunState 的调用点（后面应紧跟本单的注释）");
+  const appendAt = source.indexOf('persist("appendRound", runId, record)', refreshAt);
+  assert.ok(appendAt > refreshAt,
+    `轮末事件写必须早于轮记录提交（实得 refreshRunState@${refreshAt} 之后找不到轮记录写点：${appendAt}）`
+    + " —— 这个先后关系就是 sideEffect 必须查 toolExecutedThisRound 的理由");
+});
+
+test("本轮没执行工具时，事件写失败仍报 not_started（防过度修正，评审二轮 finding 1）", async () => {
+  const store = fullStore();
+  store.appendEvent = async () => { throw new Error("event channel unavailable"); };
+  const provider = createFakeProvider([
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+  ]);
+  let executions = 0;
+  await assert.rejects(
+    runDirect({
+      provider,
+      store,
+      runId: "event-write-no-tool",
+      initialUserMessage: "persist",
+      executeTool: async () => { executions += 1; return "unused"; },
+      todoStateProvider: () => TODO_V1,
+      completion: false,
+      config: { timing: { retry: { attempts: 1, backoffBaseMs: 1, backoffMaxMs: 1 } } },
+    }),
+    (error) => error.termination?.reason === "persistence_failed"
+      && error.operation === "appendEvent"
+      && error.sideEffect === "not_started"
+      && error.eventRowsWrittenBeforeFailure === 0,
+    "没有工具副作用时仍要报 not_started，且本批一行都没落",
+  );
+  assert.equal(executions, 0, "前置：这一跑确实没执行任何工具");
+  assert.deepEqual(await store.loadEvents("event-write-no-tool"), [], "一行都不该在盘上");
+});
+
+test("事件写失败前已落盘的行不回滚，行数随错误交回（评审二轮 finding 1 附带项）", async () => {
+  const store = fullStore();
+  const runId = "event-partial-batch";
+  await runDirect({
+    provider: createFakeProvider([{ content: [{ type: "text", text: "first" }], stopReason: "end_turn" }]),
+    store,
+    runId,
+    initialUserMessage: "persist",
+    executeTool: async () => "unused",
+    todoStateProvider: () => TODO_V1,
+    completion: false,
+  });
+  const persisted = await store.loadEvents(runId);
+  assert.ok(persisted.length >= 1, `前置：第一跑至少落了一行事件，实得 ${persisted.length}`);
+
+  store.appendEvent = async () => { throw new Error("event channel unavailable"); };
+  await assert.rejects(
+    runDirect({
+      provider: createFakeProvider([{ content: [{ type: "text", text: "second" }], stopReason: "end_turn" }]),
+      store,
+      runId,
+      initialUserMessage: "resume",
+      executeTool: async () => "unused",
+      todoStateProvider: () => TODO_V2,
+      completion: false,
+      config: {
+        run: { resume: true, runId },
+        timing: { retry: { attempts: 1, backoffBaseMs: 1, backoffMaxMs: 1 } },
+      },
+    }),
+    (error) => error.termination?.reason === "persistence_failed"
+      && error.operation === "appendEvent"
+      && error.eventRowsWrittenBeforeFailure === 0,
+    "续跑这一批首行即失败 ⇒ 计数必须是本批的 0（不许把上一跑的行数累加进来）",
+  );
+  assert.deepEqual(await store.loadEvents(runId), persisted,
+    "上一跑已落盘的行必须原样留在盘上（writer 的既有语义：写完的不回滚）");
 });
