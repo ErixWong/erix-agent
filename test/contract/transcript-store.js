@@ -5,7 +5,10 @@
 //   transcriptStoreContract("mariadb", () => createMariaTranscriptStore(...));
 // 实现特有行为（崩溃恢复/连接管理/清理）由实现方自行补充测试，不进契约。
 //
-// issue #78 capability 分级：必需方法只有 appendRound/load，其余通道都是可选 capability。
+// issue #78 capability 分级（原文）：必需方法只有 appendRound/load，其余通道都是可选 capability
+// issue #1261（阶段 2-d 评审①）**改写了这一行**：必需面现在是四格
+// `appendRound` / `load` / `appendEvent` / `loadEvents` —— 快照通道删除后 events 是账本
+// 重算不出的事实的唯一归宿，缺席不再是合法降级（装配期 TypeError）。。
 // issue #1261（store v2 阶段 2-d）：run-state 四方法（快照写 / 快照读 / 终态标记 / 终态读口）
 // 连同 `<runId>.state.json` / `<runId>.status.json` 一起从契约里删除，本套件不再有那一组格子。
 // issue #157 追加成对可选快路径探针（loadByDedupKey/loadMaxRound）：宿主 store
@@ -835,7 +838,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     ...overrides,
   });
 
-  test(`${label}: 可选 events 通道：追加/读出逐字段保真、落盘顺序保留、不污染其余通道（#1255）`, async () => {
+  test(`${label}: 必需 events 通道：追加/读出逐字段保真、落盘顺序保留、不污染其余通道（#1255）`, async () => {
     const store = await traced();
     assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 

@@ -1002,3 +1002,47 @@ test("T12 分级表的范围限定不只在契约开场：契约两处 + 两份 
   };
   headerOf("src/loop/event-tiers.js", "src/loop/event-tiers.js", /\bevery emitted\b/iu, /流式片段/u);
 });
+
+// 评审二轮 finding 3：架构文档与需求文档还在描述**已退役的契约**（"两个必需方法"、
+// "run-state 与 recovery-row 方法为可选"、"实现 transcript、运行状态和 recovery-row 方法"、
+// 以及 `.state.json` / `.status.json` 侧车）。这两份是宿主读的第一手材料，说错了比代码
+// 说错更贵。这里做正反两面守卫：旧口径短语一律不许出现，新口径必须逐字出现在中英两份里。
+test("T8 架构与需求文档必须描述当前契约（四方法必需、快照已删，评审二轮 finding 3）", () => {
+  const files = [
+    "docs/architecture.md",
+    "docs/architecture_cn.md",
+    "docs/requirements.md",
+    "docs/requirements_cn.md",
+  ];
+  const stalePatterns = [
+    /the two required methods/iu,
+    /run-state and recovery-row methods are optional/iu,
+    /implement transcript, run-state, and recovery-row methods/u,
+    /restores the transcript, run state, and recovery rows/u,
+    /校验两个必需方法/u,
+    /run-state 与 recovery-row 方法为可选/u,
+    /实现 transcript、运行状态和 recovery-row 方法/u,
+    /会恢复 transcript、运行状态和 recovery rows/u,
+  ];
+  for (const file of files) {
+    const text = readFileSync(join(REPO_ROOT, file), "utf8");
+    for (const pattern of stalePatterns) {
+      assert.ok(!pattern.test(text),
+        `${file} 仍在描述旧契约（命中 ${pattern.source.slice(0, 40)}…）：契约面已是四格必需、快照通道已删`);
+    }
+    assert.match(text, /appendEvent/u, `${file} 必须点名必需方法 appendEvent`);
+    assert.match(text, /loadEvents/u, `${file} 必须点名必需方法 loadEvents`);
+    assert.match(text, /#1261/u, `${file} 必须写明这次退役来自 issue #1261`);
+  }
+  // 快照侧车的**声明式**描述必须消失：允许出现在「已删除」的说明里，但那句必须自带退役动词。
+  for (const file of files) {
+    const text = readFileSync(join(REPO_ROOT, file), "utf8");
+    for (const line of text.split("\n")) {
+      if (!/\.state\.json|\.status\.json/u.test(line)) continue;
+      assert.ok(
+        /gone|deleted|are no longer|已不存在|已删除|不再写|退役|retired|deleted outright/iu.test(line),
+        `${file} 里提到快照侧车的这一行必须自带「已删除」口径，实得：${line.slice(0, 80)}`,
+      );
+    }
+  }
+});
