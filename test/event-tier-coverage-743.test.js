@@ -675,6 +675,30 @@ test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文
   // 把 `guard_error` 从名单里删掉（终态面缩小，宿主按文档还会当它是终态）修前一路绿。
   // 抽取口径是**钉死的哨兵块**（不做全文正则猜哪些反引号算终态名）：两份指南里的
   // `<!-- terminal-status-list:start --> … :end -->` 必须与名单**互为子集**（即等价）。
+  // 评审二轮 finding 5：哨兵块必须**恰好一个**。只取首个的话，宿主复制粘贴出一段过期词表
+  // （或我们自己插第二段）时，本守卫仍在读第一段而看不见第二段 ⇒ 反向完整性会静默失焦。
+  guides.forEach((text, index) => {
+    const starts = (text.match(/<!-- terminal-status-list:start -->/gu) ?? []).length;
+    const ends = (text.match(/<!-- terminal-status-list:end -->/u) ?? []).length;
+    assert.equal(starts, 1, `升级指南第 ${index + 1} 份的 start 哨兵必须恰好一个，实得 ${starts} 个`);
+    assert.equal(ends, 1, `升级指南第 ${index + 1} 份的 end 哨兵必须恰好一个，实得 ${ends} 个`);
+    assert.ok(text.indexOf("<!-- terminal-status-list:start -->") < text.indexOf("<!-- terminal-status-list:end -->"),
+      `升级指南第 ${index + 1} 份的哨兵必须 start 在前 end 在后`);
+  });
+
+  // 评审二轮 finding 4：迁移清单的编号必须干净（连续、不重复、条目不黏连）。上一版第 4 项
+  // 末尾黏进了「5. 旧档案…」，同一说明还在第 7 项重复 ⇒ 宿主照清单走会漏一条、或以为有两条。
+  guides.forEach((text, index) => {
+    const numbers = [...text.matchAll(/^([0-9]+)\. /gmu)].map((match) => Number(match[1]));
+    assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_unused, i) => i + 1),
+      `升级指南第 ${index + 1} 份的迁移清单编号必须是 1..N 连续不重复，实得 ${JSON.stringify(numbers)}`);
+    // 剥掉行首编号后行内还剩「数字 + 点 + 空格」⇒ 两条条目挤在同一行（上一版的现场）。
+    const glued = text.split("\n").filter((line) => /^[0-9]+\. /u.test(line)
+      && /[0-9]+\.\s/u.test(line.replace(/^[0-9]+\.\s/u, "x ")));
+    assert.deepEqual(glued, [],
+      `升级指南第 ${index + 1} 份有条目黏连（一行里塞了两条编号项），实得：${JSON.stringify(glued.map((line) => line.slice(0, 40)))}`);
+  });
+
   const documentedTerminal = guides.map((text, index) => {
     const block = /<!-- terminal-status-list:start -->\n([\s\S]*?)\n<!-- terminal-status-list:end -->/u.exec(text);
     assert.ok(block,

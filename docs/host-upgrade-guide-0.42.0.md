@@ -26,7 +26,7 @@ Also removed: the slot primitives (`readSlot` / `writeSlot` / `quarantineSlot`, 
 1. **Delete the four methods** from custom stores (they are no longer part of the contract; leaving them is harmless but dead).
 2. **Own the terminal status.** The engine no longer writes any status. Derive it from the outcome and store it in your own column: a run that returned a result is `succeeded` / `unverified_error` / `guard_error` according to `result.verification.status`; a thrown run is `aborted` / `failed` according to `error.termination.reason`. `RUN_TERMINAL_STATUSES` / `RUN_CLEANUP_SAFE_STATUSES` / `streamCleanupEligible` keep their meaning as the cleanup vocabulary — only the writer disappeared.
 3. **Stop reading round records' `runState` / `runStateMeta`** and `deterministic.eventsWatermark` (they are no longer written).
-4. **Do not delete the `events` channel rows** for runs you may still resume: they now carry the facts the snapshot used to hold.5. Existing archives keep resuming: a ledger without event rows simply leaves those cells at their engine defaults (the same rule phase 2-b established).
+4. **Do not delete the `events` channel rows** for runs you may still resume: they now carry the facts the snapshot 
 5. **Implement `appendEvent` / `loadEvents` — they are required now** (review ① of this issue). Once the snapshot
    channel is gone the events channel is the *only* durable home of the whiteboard, todo, semantic slot, the two
    one-shot quotas and the fold-channel degradations, so a custom store without that pair no longer degrades
