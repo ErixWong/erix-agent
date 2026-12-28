@@ -655,43 +655,120 @@ function markedRunStatuses(files, { requireDefinitions = true } = {}) {
   return found;
 }
 
-test("T7 终态名单从 `markRunState` 写点现推：等于名单 ∪ {running}，且 `running` 不是终态", () => {
-  const writers = sourceFiles().filter((file) => file.source.includes("markRunState("));
-  const written = new Set(markedRunStatuses(writers).keys());
-  assert.deepEqual(
-    [...written].sort(),
-    [...RUN_TERMINAL_STATUSES, "running"].sort(),
-    "`markRunState` 真写出的状态名与本仓登记的终态名单（+ 非终态的 running）必须逐字相等；"
-      + "新增终态而不改名单 ⇒ 这条红并点名",
-  );
-  assert.ok(!RUN_TERMINAL_STATUSES.includes("running"), "`running` 必须是**非**终态：在飞与崩在半路的 run 都不许被清理");
-  assert.ok(!RUN_TERMINAL_STATUSES.includes("persistence_failed"), "`persistence_failed` 是 termination.reason，不是 markRunState 的状态名");
+/**
+ * 取某个 `## ` 标题下、到下一个 `## ` 之前的正文（评审三轮 finding 3）。
+ * 标题不存在 ⇒ 当场红：清单被人整节删掉时守卫必须说话，不能靠空数组通过。
+ * @param {string} text
+ * @param {RegExp} heading
+ * @param {number} which
+ * @returns {string}
+ */
+function sectionOf(text, heading, which) {
+  heading.lastIndex = 0;
+  const start = heading.exec(text);
+  assert.ok(start !== null, `升级指南第 ${which} 份找不到迁移清单的节标题 ${heading} —— 整节被删了？改名了？`);
+  const rest = text.slice(start.index + start[0].length);
+  const next = /^##\s.*$/mu.exec(rest);
+  return next === null ? rest : rest.slice(0, next.index);
+}
 
-  // 评审必修 1：「已终」与「有成型结果保证」不是同一件事，所以清理谓词读的是**子集**。子集的真值
-  // 不抄名单，从写点现推：`finish()`（`src/loop/termination.js`）里那个 `markRunState(state)` 写的
-  // 三个名，就是安全名单该有的一切；`fail()` 在另一份文件里写的 `failed` / `aborted` 必须在外面。
+test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文档逐字同步，`running` 非终态", () => {
+  // issue #1261（store v2 阶段 2-d）：`markRunState` 连同快照通道一起删除 ⇒ 终态名在引擎里
+  // **再也没有写点**，这份名单变成「宿主从结果派生 + 清理谓词」共用的词汇表（设计稿 §2.6）。
+  // 于是本条守卫从「写点抽出的名字 ⊂ 名单」换成「名单 ⊂ 文档」：名单里每个名字都必须在
+  // 升级指南中英两份里逐字出现 —— 悄悄加一个终态名而不改文档，这条照样红并点名，
+  // 旧守卫真正要保证的那件事（终态面不许无声扩张）语义不变。
+  const guides = [
+    join(REPO_ROOT, "docs", "host-upgrade-guide-0.42.0.md"),
+    join(REPO_ROOT, "docs", "host-upgrade-guide-0.42.0_cn.md"),
+  ].map((file) => readFileSync(file, "utf8"));
+  for (const status of RUN_TERMINAL_STATUSES) {
+    guides.forEach((text, index) => {
+      assert.ok(text.includes(status),
+        `${status} 没在升级指南第 ${index + 1} 份里逐字出现 —— 终态名单改了而宿主派生文档没改`);
+    });
+  }
+  // 评审③：反向完整性。上面那半只钉「名单里的名字文档里都有」，漏项方向是空的——
+  // 把 `guard_error` 从名单里删掉（终态面缩小，宿主按文档还会当它是终态）修前一路绿。
+  // 抽取口径是**钉死的哨兵块**（不做全文正则猜哪些反引号算终态名）：两份指南里的
+  // `<!-- terminal-status-list:start --> … :end -->` 必须与名单**互为子集**（即等价）。
+  // 评审二轮 finding 5：哨兵块必须**恰好一个**。只取首个的话，宿主复制粘贴出一段过期词表
+  // （或我们自己插第二段）时，本守卫仍在读第一段而看不见第二段 ⇒ 反向完整性会静默失焦。
+  guides.forEach((text, index) => {
+    const starts = (text.match(/<!-- terminal-status-list:start -->/gu) ?? []).length;
+    // `g` 不是装饰：不带 global 的 `match()` 只返回首个匹配 ⇒ 两个 end 哨兵也报 1，
+    // 「恰好一个」这条断言就形同虚设（评审三轮 finding 4）。
+    const ends = (text.match(/<!-- terminal-status-list:end -->/gu) ?? []).length;
+    assert.equal(starts, 1, `升级指南第 ${index + 1} 份的 start 哨兵必须恰好一个，实得 ${starts} 个`);
+    assert.equal(ends, 1, `升级指南第 ${index + 1} 份的 end 哨兵必须恰好一个，实得 ${ends} 个`);
+    assert.ok(text.indexOf("<!-- terminal-status-list:start -->") < text.indexOf("<!-- terminal-status-list:end -->"),
+      `升级指南第 ${index + 1} 份的哨兵必须 start 在前 end 在后`);
+  });
+
+  // 评审二轮 finding 4：迁移清单的编号必须干净（连续、不重复、条目不黏连）。上一版第 4 项
+  // 末尾黏进了「5. 旧档案…」，同一说明还在第 7 项重复 ⇒ 宿主照清单走会漏一条、或以为有两条。
+  guides.forEach((text, index) => {
+    // 只扫**迁移清单那一节**（评审三轮 finding 3）：整篇扫描会把别处合法的编号列表也算进
+    // 同一条连续序列；而清单被人整节删掉时，空数组照样「连续」⇒ 等于没守卫。
+    const section = sectionOf(text, /^## (?:What a host must do|宿主必须做什么)\s*$/mu, index + 1);
+    const numbers = [...section.matchAll(/^([0-9]+)\. /gmu)].map((match) => Number(match[1]));
+    assert.equal(numbers.length, 7,
+      `升级指南第 ${index + 1} 份的迁移清单必须恰好 7 条，实得 ${numbers.length} 条（${JSON.stringify(numbers)}）`);
+    assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_unused, i) => i + 1),
+      `升级指南第 ${index + 1} 份的迁移清单编号必须是 1..N 连续不重复，实得 ${JSON.stringify(numbers)}`);
+    // 剥掉行首编号后行内还剩「数字 + 点 + 空格」⇒ 两条条目挤在同一行（上一版的现场）。
+    const glued = section.split("\n").filter((line) => /^[0-9]+\. /u.test(line)
+      && /[0-9]+\.\s/u.test(line.replace(/^[0-9]+\.\s/u, "x ")));
+    assert.deepEqual(glued, [],
+      `升级指南第 ${index + 1} 份的迁移清单里有条目黏连（一行里塞了两条编号项），实得：${JSON.stringify(glued.map((line) => line.slice(0, 40)))}`);
+  });
+
+  const documentedTerminal = guides.map((text, index) => {
+    const block = /<!-- terminal-status-list:start -->\n([\s\S]*?)\n<!-- terminal-status-list:end -->/u.exec(text);
+    assert.ok(block,
+      `升级指南第 ${index + 1} 份没有终态词表哨兵块 ⇒ 反向完整性无从核对（评审③）`);
+    return new Set([...block[1].matchAll(/`([a-z][a-z0-9_]+)`/gu)].map((match) => match[1]));
+  });
+  documentedTerminal.forEach((documented, index) => {
+    for (const name of documented) {
+      assert.ok(RUN_TERMINAL_STATUSES.includes(name),
+        `升级指南第 ${index + 1} 份把 ${name} 当终态告诉宿主，但它不在 RUN_TERMINAL_STATUSES 里`);
+    }
+    const missing = RUN_TERMINAL_STATUSES.filter((status) => !documented.has(status));
+    assert.deepEqual(missing, [],
+      `终态名单里有 ${missing.join("/")} 却没写进升级指南第 ${index + 1} 份的终态词表 `
+      + "（终态面缩小/改名时宿主文档会滞后，评审③要拦的就是这一格）");
+  });
+
+  assert.ok(!RUN_TERMINAL_STATUSES.includes("running"),
+    "`running` 必须是**非**终态：在飞与崩在半路都还是 running");
+  assert.ok(!RUN_TERMINAL_STATUSES.includes("persistence_failed"),
+    "`persistence_failed` 是 termination.reason，不是终态名");
+
+  // 评审必修 1 的语义保留：「已终」≠「有成型结果保证」⇒ 清理谓词认的安全子集必须是**严格**
+  // 子集（原来那半从 `finish()` 的 markRunState 写点现推，写点已随快照退场 ⇒ 改成结构约束）。
   assert.ok(
-    RUN_CLEANUP_SAFE_STATUSES.length > 0 && RUN_CLEANUP_SAFE_STATUSES.length < RUN_TERMINAL_STATUSES.length,
-    `安全名单 ${RUN_CLEANUP_SAFE_STATUSES.length} 格 / 终态名单 ${RUN_TERMINAL_STATUSES.length} 格：必须是非空**真子集**（写超了就是「failed 也放行」，写空了就是「永远删不掉」）`,
+    RUN_CLEANUP_SAFE_STATUSES.length > 0
+      && RUN_CLEANUP_SAFE_STATUSES.length < RUN_TERMINAL_STATUSES.length,
+    `安全名单 ${RUN_CLEANUP_SAFE_STATUSES.length} 格 / 终态名单 ${RUN_TERMINAL_STATUSES.length} 格：必须非空且严格更小`,
   );
   for (const status of RUN_CLEANUP_SAFE_STATUSES) {
-    assert.ok(RUN_TERMINAL_STATUSES.includes(status), `${status} 不在终态名单里 —— 安全名单只能是它的子集`);
+    assert.ok(RUN_TERMINAL_STATUSES.includes(status), `${status} 不在终态名单里 —— 安全名单只能是子集`);
   }
-  const terminationSource = readFileSync(join(SRC_DIR, "loop", "termination.js"), "utf8");
-  const finishBody = functionBody(terminationSource, "finish");
-  const finishWrites = new Set(markedRunStatuses([{ path: "src/loop/termination.js", source: finishBody }], { requireDefinitions: false }).keys());
-  assert.deepEqual(
-    [...RUN_CLEANUP_SAFE_STATUSES].sort(),
-    [...finishWrites].sort(),
-    "清理谓词认的终态必须逐字等于 `finish()`（正常收尾路径）写的那几个；多一个就是在拿终态当「成型副本已落盘」的证据",
-  );
-  const orchestratorSource = readFileSync(join(SRC_DIR, "loop", "orchestrator.js"), "utf8");
-  const failWrites = new Set(markedRunStatuses([{ path: "src/loop/orchestrator.js", source: orchestratorSource }], { requireDefinitions: false }).keys());
+  // throw 路径那两格必须留在安全名单之外（provider 可能已流出碎片但没拿到成型正文）；
+  // 同时钉住它们仍在引擎代码里以字面产出，否则「留在外面」会因为名字消失而空成立。
+  // 读的是**原文**（`codeOnly` 会把字符串内容一并抹平，这里要的恰是字符串字面）。
+  // 这条只是「名字不许彻底消失」的粗守卫；真正承重的是下面那条「不许进安全名单」。
+  const engineCode = [
+    readFileSync(join(SRC_DIR, "loop", "orchestrator.js"), "utf8"),
+    readFileSync(join(SRC_DIR, "loop", "termination.js"), "utf8"),
+  ].join("\n");
   for (const status of ["failed", "aborted"]) {
-    assert.ok(failWrites.has(status), `抛错路径里读不到 \`markRunState("${status}")\` —— 本条用例的前提（它是 throw 写的）要重新核`);
+    assert.ok(engineCode.includes(`"${status}"`),
+      `引擎代码里读不到 "${status}" 字面 —— throw 路径的终态名变了，本条用例要跟着改`);
     assert.ok(
       !RUN_CLEANUP_SAFE_STATUSES.includes(status),
-      `${status} 是 throw 路径写的：provider 可能已经流出碎片但根本没拿到成型正文 ⇒ 必须不在安全名单里`,
+      `${status} 是 throw 路径写的：可能没有成型结果保证 ⇒ 不许进清理安全名单`,
     );
   }
 });

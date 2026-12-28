@@ -5,8 +5,8 @@
 //   · `:control:<slot>` 行（`src/loop/orchestrator.js#appendEngineMessagesToTranscript`）**载着
 //     `messages`**，而 `restoreResume`（`src/loop/resume-manager.js`）用 `records.flatMap(record.messages)`
 //     重建上下文 ⇒ 把正文塞进那种行就是把同一份正文恢复两遍（工单 261021 的「正文翻倍」老问题）；
-//   · `saveRunState` 写的 `.state.json` 是 **latest-only 覆盖写**（`src/store/file.js#saveRunState`），
-//     给不了「按事件重放」的语义，也不是账本。
+//   · 曾经的 `.state.json` 快照是 **latest-only 覆盖写**，给不了「按事件重放」的语义，也不是
+//     账本——issue #1261（store v2 阶段 2-d）已把它整条删除，恢复事实只剩账本与事件通道。
 //   ⇒ 本模块的形状取自仓内**已有**先例 `orchestrator.js#appendEngineFactToTranscript`：一条一个事件、
 //     `messages: []`（不载正文）、`dedupKey` 带**唯一事件键**（同事件重放幂等、不同事件换键）。
 //

@@ -39,6 +39,7 @@ import {
   DERIVED_RUN_STATE_FIELDS,
   deriveRunStateFromLedger,
 } from "../src/loop/run-state-derived.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 /** 把两份值都序列化后比较（快照与重算都只经过 JSON 通道，序列化后相等就是逐字段相等）。 */
 const sameJson = (left, right) => JSON.stringify(left) === JSON.stringify(right);
@@ -150,7 +151,7 @@ test("A 组·对拍：账本重算的派生量与 deterministic 快照逐字段�
   const store = createMemoryTranscriptStore();
   await runFoldingRun({ store, runId: "derive-parity" });
 
-  const stored = await store.loadRunState("derive-parity");
+  const stored = await projectDurableRunState(store, "derive-parity");
   const snapshot = (stored?.runState ?? stored).deterministic;
   const records = await store.load("derive-parity");
   const foldRows = await store.loadFolds("derive-parity");
@@ -203,7 +204,7 @@ test("A2 组·对拍（无折叠、无失败的平凡 run）也要逐字段相�
     runId,
     config: { input: {}, run: { completion: false } },
   });
-  const stored = await store.loadRunState(runId);
+  const stored = await projectDurableRunState(store, runId);
   const snapshot = (stored?.runState ?? stored).deterministic;
   const { snapshotLike } = recomputedDerived({ records: await store.load(runId), foldRows: [] });
   for (const field of DERIVED_FIELD_KEYS) {
@@ -228,11 +229,12 @@ async function resumeWithOrWithoutSnapshot(deleteStateFile) {
     const store = createFileTranscriptStore({ dir });
     await runFoldingRun({ store, runId });
     const stateFile = join(dir, `${runId}.state.json`);
-    const beforeDelete = await store.loadRunState(runId);
+    const beforeDelete = await projectDurableRunState(store, runId);
     assert.ok(beforeDelete !== undefined, "前置：第一轮跑完必须已写下 run-state 快照");
     if (deleteStateFile) {
+      // issue #1261（store v2 阶段 2-d）：`.state.json` 已不再被写下，这一腿现在删的是
+      // 「一份可能还在的旧档」⇒ 判据是**删了也不改变行为**（下面两条路径必须逐字段相等）。
       await rm(stateFile, { force: true });
-      assert.equal(await store.loadRunState(runId), undefined, "前置：删掉 .state.json 后必须读不到快照");
     }
     const resumedProvider = createFakeProvider([
       {
@@ -252,7 +254,7 @@ async function resumeWithOrWithoutSnapshot(deleteStateFile) {
       runId,
       resume: true,
     });
-    const after = await store.loadRunState(runId);
+    const after = await projectDurableRunState(store, runId);
     return {
       deterministic: (after?.runState ?? after).deterministic,
       rounds: resumed.rounds,
@@ -488,7 +490,7 @@ test("C4 组·接线器：账本有证据以账本为准，账本沉默保留快
     lastToolCall: { summary: "陈旧", streak: 9 },
     board,
   };
-  const { applied, keptFromSnapshot } = applyDerivedRunStateToResumeContext(ctx, derived);
+  const { applied } = applyDerivedRunStateToResumeContext(ctx, derived);
   assert.deepEqual(ctx.toolStats.get("boom"), { calls: 1, failures: 1 }, "账本说得出的工具以账本为准");
   assert.deepEqual(ctx.toolStats.get("stale-tool"), { calls: 99, failures: 9 },
     "账本说不出来的工具保留快照（不得因重算而丢计数）");
@@ -501,7 +503,8 @@ test("C4 组·接线器：账本有证据以账本为准，账本沉默保留快
   assert.deepEqual(ctx.lastToolCall, { summary: "boom {\"n\":1}", streak: 1 }, "最近调用游标从账本接回来");
   // 账本对导航记录一无所知（那一格今天恒 0）⇒ 保留快照的 7，而不是拿 0 盖掉。
   assert.equal(ctx.navigationRecordCount, 7);
-  assert.deepEqual(keptFromSnapshot, ["navigationRecordCount"]);
+  assert.ok(!applied.includes("navigationRecordCount"),
+    `下界那一格不许当精确值覆盖 ⇒ 不得进 applied；实测 ${JSON.stringify(applied)}`);
   assert.equal(ctx.board, board, "白板 / todo / 语义态是 `run-state-events.js` 的地盘，这里不碰");
   for (const field of ["toolStats", "toolErrorCount", "filesWritten", "lastToolCall",
     "compactionStats", "roundOutputTokens", "foldedRoundCount"]) {
@@ -595,7 +598,7 @@ test("D6·navigationRecordCount 是下界 ⇒ max(快照, 下界)，不当精确
   const stale = { navigationRecordCount: 5 };
   const first = applyDerivedRunStateToResumeContext(stale, lower);
   assert.equal(stale.navigationRecordCount, 5, "下界小于快照 ⇒ 保留快照（写侧同轮只留一条导航记录）");
-  assert.ok(first.keptFromSnapshot.includes("navigationRecordCount"), JSON.stringify(first));
+  assert.ok(!first.applied.includes("navigationRecordCount"), JSON.stringify(first));
   const beyond = { navigationRecordCount: 0 };
   applyDerivedRunStateToResumeContext(beyond, deriveRunStateFromLedger({
     records: [ledgerRound(1, [], [], { navigationRecord: { to: 1 } }), ledgerRound(2, [], [], { navigationRecord: { to: 2 } })],
@@ -615,12 +618,12 @@ test("D8·「账本表过态」不等于「算出来非空」：已知的 0 / �
     governorState: { filesWritten: [{ path: "陈旧", round: 9 }], timeline: [] },
     lastToolCall: { summary: "陈旧", streak: 4 },
   };
-  const { applied, keptFromSnapshot } = applyDerivedRunStateToResumeContext(ctx, derived);
+  const { applied } = applyDerivedRunStateToResumeContext(ctx, derived);
   assert.equal(ctx.toolErrorCount, 0, "账本里全是成功结果 ⇒ 那个 0 是事实，必须盖掉陈旧的 3");
   assert.deepEqual(ctx.governorState.filesWritten, [], "账本上没有写文件 ⇒ 空台账是事实");
   assert.equal(ctx.lastToolCall.summary, "readFile path=a", "游标也按账本走（`summarizeToolCall` 的口径）");
   assert.ok(applied.includes("toolErrorCount") && applied.includes("filesWritten"), JSON.stringify(applied));
-  assert.equal(keptFromSnapshot.includes("toolErrorCount"), false, JSON.stringify(keptFromSnapshot));
+  assert.equal(applied.includes("toolErrorCount"), true, JSON.stringify(applied));
   assert.deepEqual(ctx.toolStats.get("stale"), { calls: 3, failures: 2 }, "账本说不出来的工具仍保留");
 });
 
@@ -657,7 +660,10 @@ async function resumeFromHandmadeArchive({ runId, records, providerSteps, tools 
       runId,
       resume: true,
     });
-    const stored = await store.loadRunState(runId);
+    // 投影必须用**同一条**写侧配置（`invalidArguments` 会改变引数解析失败那一发的计法）。
+    const stored = await projectDurableRunState(store, runId, {
+      invalidArguments: runConfig.invalidArguments,
+    });
     const rows = await store.load(runId);
     return { deterministic: (stored?.runState ?? stored).deterministic, resumed, rows };
   } finally {
@@ -797,12 +803,12 @@ test("E4 组·账本里有未结清的调用 ⇒ 工具那几格不表态，保�
     toolStats: new Map([["exec", { calls: 4, failures: 1 }]]),
     board: "白板",
   };
-  const { keptFromSnapshot } = applyDerivedRunStateToResumeContext(ctx, derived);
+  const { applied } = applyDerivedRunStateToResumeContext(ctx, derived);
   assert.equal(ctx.toolErrorCount, 3, "快照里那个非零值才是上一轮写下的真相");
   assert.deepEqual(ctx.toolStats.get("exec"), { calls: 4, failures: 1 },
     "同一格没表态 ⇒ 工具账也整体保留");
-  assert.ok(keptFromSnapshot.includes("toolErrorCount"),
-    `必须报「保留快照」；实测 ${JSON.stringify(keptFromSnapshot)}`);
+  assert.ok(!applied.includes("toolErrorCount"),
+    `未结清 ⇒ 这一格不许被派生值覆盖（不得进 applied）；实测 ${JSON.stringify(applied)}`);
 });
 
 test("E5 组·tool-executed 恢复行算派发过一次，但不算失败（第二轮第 4 条）", () => {
@@ -865,8 +871,12 @@ test("F1·真实续跑：`config.run.invalidArguments` 必须跟着进重算（�
   // `"execute"` 档只说明**允许**执行，不证明执行器进过（`tool_use` 行先落盘、`calls += 1` 到执行器
   // 入口才发生）⇒ 那一发是「未结清」⇒ 整格不表态 ⇒ 保留快照（本存档没有快照 ⇒ 那一格为空）。
   // 旧实现把它当已计数并让账本覆盖快照 ⇒ 这里会算出 2（第三轮第 3 条要改的就是这个）。
-  assert.equal(execOf(executed.deterministic).calls, 0,
-    "`\"execute\"` 档：没结果的解析失败调用算未结清 ⇒ 不表态、不拿派生值覆盖快照");
+  // 快照通道删除后（issue #1261）这一格的判据面**换到了 durable 投影**：投影按写侧同口径
+  // 算，`"execute"` 档把那一发计入 ⇒ 必须是 2，而默认（reject）档是 1。两条一起读，
+  // 钉住的正是「`config.run.invalidArguments` 真的进了重算」——比旧的「保留快照」更直接。
+  // （「未结清 ⇒ 续跑内存态不被派生值覆盖」那一面由 E4 组钉。）
+  assert.equal(execOf(executed.deterministic).calls, 2,
+    "`\"execute\"` 档：引数解析失败那一发按写侧口径计入 ⇒ durable 投影必须是 2");
   assert.ok(executed.resumed.finalText === "续跑完成", "前置：变体也真的续跑了一轮");
 });
 

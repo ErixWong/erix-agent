@@ -40,10 +40,6 @@ import { createTranscriptStore } from "./transcript-core.js";
  * @returns {{
  *   appendRound: (runId:string, record:RoundRecord) => Promise<void>,
  *   load: (runId:string) => Promise<RoundRecord[]>,
- *   markRunState: (runId:string, state:string) => Promise<void>,
- *   saveRunState: (runId:string, snapshot:object) => Promise<void>,
- *   loadRunState: (runId:string) => Promise<object|undefined>,
- *   loadRunStateStatus: (runId:string) => Promise<string|undefined>,
  *   loadRawRows: (runId:string) => Promise<RoundRecord[]>,
  *   appendRecoveryRow: (runId:string, record:object) => Promise<boolean>,
  *   listRecoveryRows: (runId:string) => Promise<object[]>,
@@ -66,11 +62,6 @@ export function createMemoryTranscriptStore() {
   const eventRows = /** @type {Map<string, object[]>} */ (new Map());
   /** @type {Record<string, Map<string, object[]>>} */
   const channels = { round: transcripts, recovery: recoveryEvents, folds: foldRows, event: eventRows };
-  // run-state 两个 latest-only 单槽（快照 / 终态标记），与 file store 的 `.state.json` /
-  // `.status.json` 两份文件同结构。
-  const runStates = /** @type {Map<string, object>} */ (new Map());
-  const runStatuses = /** @type {Map<string, object>} */ (new Map());
-
   /**
    * 值快照 = **JSON 往返**（与 file store 落 JSON 盘同值域；见文件头判据一）。
    * `undefined` 进出都是 `undefined`（快照读口的缺键语义）。
@@ -114,15 +105,6 @@ export function createMemoryTranscriptStore() {
       return channels[channel].delete(runId);
     },
 
-    writeSlot(slot, runId, value) {
-      (slot === "status" ? runStatuses : runStates).set(runId, copy(value));
-    },
-
-    readSlot(slot, runId) {
-      const persisted = (slot === "status" ? runStatuses : runStates).get(runId);
-      // 内存介质没有「坏档」：写进去的 JSON 值读得出来，读失败只有「从没写过」。
-      return persisted === undefined ? undefined : { value: copy(persisted) };
-    },
   };
 
   return createTranscriptStore(medium);

@@ -12,12 +12,13 @@ import assert from "node:assert/strict";
 import { transcriptStoreContract } from "../contract/transcript-store.js";
 import { foldMessageRows } from "../../src/store/message-rows.js";
 import {
+  assertEventKey,
+  assertSafeRound,
   dedupConflictError,
   payloadFingerprint,
   recordKey,
 } from "../../src/store/transcript-dedup.js";
 import {
-  OPTIONAL_TRANSCRIPT_STORE_METHODS,
   TRANSCRIPT_STORE_METHODS,
   validateTranscriptStore,
 } from "../../src/assembly-validators.js";
@@ -30,6 +31,8 @@ import {
 function createMinimalTranscriptStore() {
   /** @type {Map<string, object[]>} */
   const rows = new Map();
+  /** events 通道（issue #1261 阶段 2-d 评审①起是必需契约面）：一 run 一组，只追加。 */
+  const events = new Map();
   const jsonCopy = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
   const rawRows = (runId) => (rows.get(runId) ?? []).map((record) => jsonCopy(record));
 
@@ -54,6 +57,35 @@ function createMinimalTranscriptStore() {
     async load(runId) {
       return foldMessageRows(rawRows(runId));
     },
+    // ── issue #1261（阶段 2-d 评审①）：events 通道升为必需面 ⇒ 最小参考实现也要给全，
+    //    判据与 `transcript-core` 同口径：守卫先跑、同键同 payload 幂等返 false、
+    //    同键异 payload 抛冲突、新键落一行返 true。
+    async appendEvent(runId, event) {
+      const snapshot = jsonCopy(event);
+      assertEventKey("appendEvent", { runId, record: snapshot });
+      if (snapshot?.round !== undefined) assertSafeRound("appendEvent", { runId, record: snapshot });
+      const list = events.get(runId) ?? [];
+      const key = recordKey(runId, snapshot, { eventChannel: true });
+      const existing = list.find(
+        (item) => recordKey(runId, item, { eventChannel: true }) === key,
+      );
+      if (existing !== undefined) {
+        const existingFingerprint = payloadFingerprint(existing, { eventChannel: true });
+        const incomingFingerprint = payloadFingerprint(snapshot, { eventChannel: true });
+        if (existingFingerprint !== incomingFingerprint) {
+          throw dedupConflictError({
+            runId, key, existing, incoming: snapshot, existingFingerprint, incomingFingerprint,
+          });
+        }
+        return false;
+      }
+      list.push(snapshot);
+      events.set(runId, list);
+      return true;
+    },
+    async loadEvents(runId) {
+      return (events.get(runId) ?? []).map((record) => jsonCopy(record));
+    },
   };
 }
 
@@ -61,14 +93,11 @@ function createMinimalTranscriptStore() {
 // 用例核对「一个都没被偷偷当成已验证」）。不传 `optionalCapabilities`＝什么都不声明。
 transcriptStoreContract("minimal", () => createMinimalTranscriptStore());
 
-test("minimal store: 面只有必需两方法（可选面一格都不在场，且能过装配校验）", () => {
+test("minimal store: 面恰好是必需四方法（可选面一格都不在场，且能过装配校验）", () => {
   const store = createMinimalTranscriptStore();
 
   assert.deepEqual(Object.keys(store).sort(), [...TRANSCRIPT_STORE_METHODS].sort(),
     `最小 store 暴露的面必须恰好是装配必需面 ${TRANSCRIPT_STORE_METHODS.join("/")}；实测：${Object.keys(store).join("/")}`);
-  const leaked = OPTIONAL_TRANSCRIPT_STORE_METHODS.filter((method) => typeof store[method] === "function");
-  assert.deepEqual(leaked, [],
-    `最小 store 不该带任何可选方法（漏一个就等于本用例在测一个更大的面）：${leaked.join("/")}`);
   // 「能过装配、过不了套件」就是本单的病灶；修后两侧必须同时成立。
   assert.deepEqual(validateTranscriptStore(store), [],
     "最小 store 必须过装配校验（否则本用例证明的不是『必需面』而是『装配也过不了』）");

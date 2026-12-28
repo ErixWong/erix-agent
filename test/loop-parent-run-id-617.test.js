@@ -180,7 +180,11 @@ test("E2 宿主 diagnostics 面：diagnostics.error 收到的 persistence_error 
 
 test("E3 已带 runId 的事件：persistence_capability_degraded 逐字带 parentRunId", async () => {
   const store = createMemoryTranscriptStore();
-  delete store.markRunState;
+  // issue #1261：`markRunState` 已随快照通道删除 ⇒ 改用最仍在场的可选能力（恢复行通道）
+  // 制造一条 `persistence_capability_degraded`，本单测的钉法（逐字带 parentRunId）不变。
+  // 必须挑**fresh start 必发**那一格（`clearRecoveryRows`）：`appendRecoveryRow` 只在有未结清工具执行时才写，
+  // 本用例脚本没有工具 ⇒ 换了也不会发事件。
+  delete store.clearRecoveryRows;
   const events = [];
   const result = await runDirect({
     provider: createFakeProvider([DONE, DONE, DONE, DONE]),
@@ -193,14 +197,18 @@ test("E3 已带 runId 的事件：persistence_capability_degraded 逐字带 pare
   });
   assert.equal(result.termination.reason, "end_turn");
   const degraded = events.find((event) => event.type === "persistence_capability_degraded");
-  assert.ok(degraded, "store 缺 markRunState 必须发 capability 降级事件");
+  assert.ok(degraded, "store 缺 clearRecoveryRows 必须发 capability 降级事件");
   assert.equal(degraded.runId, "child-617");
   assert.equal(degraded.parentRunId, "parent-run-9", "降级事件逐字镜像");
 });
 
 test("E4 观察者错误记账口统一注入：onObserverError 的 detail 逐字带 parentRunId", async () => {
   const store = createMemoryTranscriptStore();
-  delete store.markRunState;
+  // issue #1261：`markRunState` 已随快照通道删除 ⇒ 改用最仍在场的可选能力（恢复行通道）
+  // 制造一条 `persistence_capability_degraded`，本单测的钉法（逐字带 parentRunId）不变。
+  // 必须挑**fresh start 必发**那一格（`clearRecoveryRows`）：`appendRecoveryRow` 只在有未结清工具执行时才写，
+  // 本用例脚本没有工具 ⇒ 换了也不会发事件。
+  delete store.clearRecoveryRows;
   const contexts = [];
   const result = await runDirect({
     provider: createFakeProvider([DONE, DONE, DONE, DONE]),

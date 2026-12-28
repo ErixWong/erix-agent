@@ -23,6 +23,8 @@ import { transcriptStoreContract } from "../contract/transcript-store.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { foldMessageRows } from "../../src/store/message-rows.js";
 import {
+  assertEventKey,
+  assertSafeRound,
   dedupConflictError,
   payloadFingerprint,
   recordKey,
@@ -43,12 +45,14 @@ transcriptStoreContract("frozen-memory", () => {
   return store;
 }, {
   // 与内置注册同一份声明：冻结不改变「实现了哪些可选能力」这件事（含 #1255 的 events 组）。
-  optionalCapabilities: ["runState", "runStateStatus", "rawRows", "events"],
+  // issue #1261（阶段 2-d 评审①）：events 已升为**必需**面 ⇒ 声明里只剩 rawRows 一组。
+  optionalCapabilities: ["rawRows"],
 });
 
 /** 只有必需面 + `rawRows` 的 class 实现：方法挂在**原型**上，且实例被冻结。 */
 class ClassStore {
   #rows = new Map();
+  #events = new Map();
 
   async appendRound(runId, record) {
     const list = this.#rows.get(runId) ?? [];
@@ -72,6 +76,34 @@ class ClassStore {
 
   async loadRawRows(runId) {
     return this.#rawRows(runId);
+  }
+
+  // issue #1261（阶段 2-d 评审①）：events 是**必需**契约面 ⇒ 挂在原型上的实现也必须给全，
+  // 且被冻结的实例只改 Map 内容、不加新属性。判据与 `transcript-core` 同口径。
+  async appendEvent(runId, event) {
+    const snapshot = jsonCopy(event);
+    assertEventKey("appendEvent", { runId, record: snapshot });
+    if (snapshot?.round !== undefined) assertSafeRound("appendEvent", { runId, record: snapshot });
+    const list = this.#events.get(runId) ?? [];
+    const key = recordKey(runId, snapshot, { eventChannel: true });
+    const existing = list.find((item) => recordKey(runId, item, { eventChannel: true }) === key);
+    if (existing !== undefined) {
+      const existingFingerprint = payloadFingerprint(existing, { eventChannel: true });
+      const incomingFingerprint = payloadFingerprint(snapshot, { eventChannel: true });
+      if (existingFingerprint !== incomingFingerprint) {
+        throw dedupConflictError({
+          runId, key, existing, incoming: snapshot, existingFingerprint, incomingFingerprint,
+        });
+      }
+      return false;
+    }
+    list.push(snapshot);
+    this.#events.set(runId, list);
+    return true;
+  }
+
+  async loadEvents(runId) {
+    return (this.#events.get(runId) ?? []).map((record) => jsonCopy(record));
   }
 
   #rawRows(runId) {

@@ -7,8 +7,9 @@
 //
 // 留在本文件的只有介质特有物：路径命名（`safeRunId` 与侧车，见下面的公开面）、单写者追加锁、
 // 崩溃留下的尾部残段修复、进程内 `(size, mtimeMs)` 新鲜度的幂等 key 缓存（issue #160）、
-// 逐行 JSONL 读、latest-only 快照的原子覆盖写（tmp + rename）、以及旧 `state.json` / `status.json`
-// 损坏时的隔离存档与抛错形状。
+// 逐行 JSONL 读、崩溃留下的尾部残段修复与抛错形状。issue #1261（store v2 阶段 2-d）起本文件
+// 不再有 latest-only 单槽（`.state.json` / `.status.json` 与 `writeSlot` / `readSlot` / `quarantineSlot`
+// 一起删除）——run-state 快照通道退役后没有非追加落点需要原子覆盖写。
 //
 // **公开面一个都没动**：`safeRunId` / `transcriptPath` / `recoveryRowsPath` / `foldsPath` /
 // `readTranscriptTailLines` 仍是导出（宿主登记子 run 路径、`tail` 只读尾窗都在用它们），
@@ -151,14 +152,6 @@ export function foldsPath(dir, runId) {
  */
 export function eventsPath(dir, runId) {
   return join(dir, `${safeRunId(runId)}.events.jsonl`);
-}
-
-function statePath(dir, runId) {
-  return join(dir, `${safeRunId(runId)}.state.json`);
-}
-
-function statusPath(dir, runId) {
-  return join(dir, `${safeRunId(runId)}.status.json`);
 }
 
 /**
@@ -545,10 +538,6 @@ async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches) {
  * @returns {{
  *   appendRound: (runId:string, record:RoundRecord) => Promise<void>,
  *   load: (runId:string) => Promise<RoundRecord[]>,
- *   markRunState: (runId:string, state:string) => Promise<void>,
- *   saveRunState: (runId:string, snapshot:object) => Promise<void>,
- *   loadRunState: (runId:string) => Promise<object|undefined>,
- *   loadRunStateStatus: (runId:string) => Promise<string|undefined>,
  *   loadRawRows: (runId:string) => Promise<RoundRecord[]>,
  *   appendRecoveryRow: (runId:string, record:object) => Promise<boolean>,
  *   listRecoveryRows: (runId:string) => Promise<object[]>,
@@ -626,52 +615,6 @@ export function createFileTranscriptStore({ dir }) {
     return records;
   };
 
-  /** 单槽（`state` = 快照 / `status` = 终态标记）的原子覆盖写：tmp + rename，latest-only。 */
-  const writeSlot = async (/** @type {string} */ slot, /** @type {string} */ runId, /** @type {any} */ value) => {
-    await mkdir(dir, { recursive: true });
-    const target = slot === "status" ? statusPath(dir, runId) : statePath(dir, runId);
-    const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(value)}\n`, "utf8");
-    await rename(temporary, target);
-  };
-
-  /**
-   * 介质原语 `readSlot`：读一份单槽的**原始字节**并尝试按 JSON 解析。
-   * 返回三态——不在场 `undefined` / `{value}` / `{corrupt, raw, where}`。
-   * 「损坏了怎么办」（隔离存档、保守关门、显式 `state_unavailable`、终态标记照旧抛）是**语义**，
-   * 在 `./transcript-core.js`；本处只报事实，并留 `where` 让那条错误消息继续指认得出路径。
-   * 真 I/O 错误（EACCES / EISDIR …）照旧抛：那是盘的问题，不是数据的问题，不许吞。
-   */
-  const readSlot = async (/** @type {string} */ slot, /** @type {string} */ runId) => {
-    const target = slot === "status" ? statusPath(dir, runId) : statePath(dir, runId);
-    /** @type {Buffer|null} 原文件的**字节**（不是解码后的字符串）—— 隔离档要逐字节存档。 */
-    let raw = null;
-    try {
-      raw = await readFile(target);
-    } catch (error) {
-      if (error?.code === "ENOENT") return undefined;
-      throw error;
-    }
-    try {
-      return { value: JSON.parse(raw.toString("utf8")), where: target };
-    } catch (error) {
-      return { corrupt: true, raw, where: target, cause: error };
-    }
-  };
-
-  /**
-   * 介质原语 `quarantineSlot`：把损坏的旧档**复制**成 `<槽>.corrupt.<ts>.<uuid>` 存档。
-   *
-   * 是复制，不是改名（issue #1233 评审 P2：改名会开出「隔离后、发布前」的失败窗口——那一步崩溃后
-   * 目标文件成了 ENOENT，下一次保存会把损坏档当全新 run，保守关门失效）。原文件留在原处，直到
-   * 新状态的原子 rename 到位才被覆盖；发布没发生 ⇒ 目标仍是那份坏 JSON ⇒ 下一次保存照样走损坏分支、
-   * 照样保守关门。逐字节存原文件（评审 P3：按字符串读会把非法 UTF-8 变成 U+FFFD）。
-   */
-  const quarantineSlot = async (/** @type {string} */ slot, /** @type {string} */ runId, /** @type {Buffer} */ raw) => {
-    const target = slot === "status" ? statusPath(dir, runId) : statePath(dir, runId);
-    await writeFile(`${target}.corrupt.${Date.now()}.${randomUUID()}`, raw);
-  };
-
   /** @type {import("./transcript-core.js").TranscriptMedium} */
   const medium = {
     // 值快照 = JSON 往返（与落盘同值域，判据一的对齐口径）。
@@ -741,9 +684,6 @@ export function createFileTranscriptStore({ dir }) {
       });
     },
 
-    readSlot,
-    writeSlot,
-    quarantineSlot,
   };
 
   return createTranscriptStore(medium);

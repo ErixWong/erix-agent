@@ -17,6 +17,7 @@ import { buildFoldedFacts } from "../src/compact/fold-summary-journal.js";
 import { FOLD_RECORD_COLUMNS, mergeFoldRecords } from "../src/store/folds.js";
 import { toFoldRecord } from "../src/store/fold-record.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 // 一段含**工具清单节**的正文：buildFoldedFacts 会把它投影成结构化 `toolCalls`。
 const INVENTORY_TEXT = "TITLE LINE\n工具调用清单（机械摘要，不代表执行成功）：\n- exec ls -la\n- echo hello\n";
@@ -509,7 +510,7 @@ test("判据14（④无 listener）：不给 onEvent ⇒ run state 的 determini
       run: { completion: false },
     },
   });
-  const saved = await store.loadRunState("run-14");
+  const saved = await projectDurableRunState(store, "run-14");
   assert.ok(saved, "前提：run state 已落盘");
   assert.equal(saved?.deterministic?.storeFoldsChannelAbsent, true,
     "无 onEvent 时 run state 里仍要能查到 storeFoldsChannelAbsent（非静默降级）");

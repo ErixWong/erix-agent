@@ -223,6 +223,9 @@ test("boundary parity: minimal store (required methods only) assembles and runs 
       appendCalls.push(record);
     },
     load: async () => [],
+    // issue #1261（阶段 2-d 评审①）：events 通道升为必需面 ⇒ 「最小 store」的定义随之变宽。
+    appendEvent: async () => true,
+    loadEvents: async () => [],
   };
 
   // Shape 1a: createAssemblyPort 组装成功（缺可选方法不报错）

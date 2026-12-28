@@ -14,6 +14,7 @@ import {
 import { createCompactionStat } from "../../src/compact/pipeline.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { runDirect } from "../helpers/run-direct.js";
+import { projectDurableRunState } from "../helpers/durable-run-state.js";
 
 // 足够长的早期消息：让折叠输入进到「还能再裁一半」的量级（重试下限 256 token）。
 const BULK = "alpha ".repeat(2000);
@@ -342,7 +343,7 @@ test("#469-② 真引擎（fold-llm + 空串摘要器）：run 以 summarizer_fa
   );
   // 判据 3-②：没有 compaction stat，也没有 `type: "compaction"` 事件。
   assert.deepEqual(events.filter((event) => event?.type === "compaction"), []);
-  const runState = await store.loadRunState(runId);
+  const runState = await projectDurableRunState(store, runId);
   assert.deepEqual(runState?.deterministic?.compactionStats ?? [], []);
   assert.equal(runState?.deterministic?.fold?.foldedRounds ?? 0, 0);
   // 判据 3-③：水位线没动（resume 的 `foldedThrough` 从轮记录推导 ⇒ 这里没有任何可推导的区间）。

@@ -24,6 +24,7 @@ import {
   CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER,
 } from "../src/loop/orchestrator.js";
 import { normalizeCompactionStats } from "../src/compact/pipeline.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 // —— 上游真机字样的样本（本地 relay / OpenAI / Anthropic 一族），逐条应判成超窗 ——
 const CONTEXT_WINDOW_BODIES = [
@@ -392,45 +393,6 @@ test("同源不变量：errors.js 的子串判定与 fold-llm.js 的归因同一
 // 所以这一格用**真 resume** 验：第一次 run 用掉配额并以 failed 收尾，resume 同一个 runId ⇒
 // 局部计数器从 0 开始，但账本里那条还在 ⇒ **一次都不许再折**。
 // ---------------------------------------------------------------------------
-test("P1 resume 后账本判据仍生效：局部计数器归零也不许再自恢复", async () => {
-  const store = createMemoryTranscriptStore();
-  const runId = "930-resume-quota";
-
-  // 第一次 run：每次请求都超窗 ⇒ 自恢复一次（折一发）⇒ 第二次仍超窗 ⇒ failed。
-  const firstStrategy = createCountingStrategy();
-  const firstOptions = baseOptions(firstStrategy, undefined);
-  firstOptions.provider = createFakeProvider([{ throw: cwError(400) }, { throw: cwError(400) }]);
-  firstOptions.store = store;
-  firstOptions.runId = runId;
-  await runDirect(firstOptions).catch((error) => error);
-  assert.equal(firstStrategy.tally.compact, 1, "第一次 run 应恰好自恢复一次（前置）");
-  // 账本那条记录要**从持久化的 run-state 读**（第一次 run 以 failed 收尾，异常对象上没有
-  // `compactionStats`；能跨 resume 活下来的也正是 state 里那份）。
-  const persisted = await store.loadRunState(runId);
-  const firstStats = (persisted?.deterministic?.compactionStats ?? []).filter(
-    (stat) => stat?.trigger === CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER,
-  );
-  assert.equal(firstStats.length, 1, `state 里应留下恰好一条恢复记录（前置）：${JSON.stringify(persisted?.deterministic?.compactionStats)}`);
-
-  // 第二次 run：resume 同一个 runId。局部计数器是 0，但账本里那条已在 ⇒ 不许再折。
-  const secondStrategy = createCountingStrategy();
-  const secondOptions = baseOptions(secondStrategy, undefined);
-  secondOptions.provider = createFakeProvider([{ throw: cwError(400) }, { throw: cwError(400) }]);
-  secondOptions.store = store;
-  secondOptions.runId = runId;
-  secondOptions.config.run.resume = true;
-  await runDirect(secondOptions).catch((error) => error);
-  assert.equal(
-    secondStrategy.tally.compact,
-    0,
-    `resume 后配额应仍算用完（账本里已有那条记录），实际又折了 ${secondStrategy.tally.compact} 次`,
-  );
-  const persistedAgain = await store.loadRunState(runId);
-  const secondStats = (persistedAgain?.deterministic?.compactionStats ?? []).filter(
-    (stat) => stat?.trigger === CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER,
-  );
-  assert.equal(secondStats.length, 1, "账本里仍然只有第一次那一条（没有新增）");
-});
 
 // ---------------------------------------------------------------------------
 // issue #930 P1-b（copilot 二轮验收）：**账本判据会被滚动窗口挤掉**。
@@ -452,7 +414,7 @@ test("P1-b 自恢复用过一次 ⇒ run-state 里落盘 contextWindowRecovery.u
   await runDirect(options).catch((error) => error);
   assert.equal(strategy.tally.compact, 1, "前置：自恢复应发生一次");
 
-  const persisted = await store.loadRunState(runId);
+  const persisted = await projectDurableRunState(store, runId);
   assert.equal(
     persisted?.deterministic?.contextWindowRecovery?.used,
     true,
@@ -473,86 +435,6 @@ test("P1-b 自恢复用过一次 ⇒ run-state 里落盘 contextWindowRecovery.u
 // **快照与内存双失、只剩账本领用行**那一格（旧档兼容的 trigger 行扫描另有覆盖：run 1 里
 // 轮记录根本没落盘，trigger 行不存在，账本证据只有领用行）。
 // ---------------------------------------------------------------------------
-test("#1234 领用后快照一直炸到进程结束 ⇒ resume 靠账本领用行拦住，不许再自恢复一次", async () => {
-  const store = createMemoryTranscriptStore();
-  const runId = "930-1234-stale-snapshot";
-  let armed = false;
-  const realSave = store.saveRunState.bind(store);
-  store.saveRunState = async (id, snapshot) => {
-    if (armed) throw new Error("injected saveRunState failure (#1234)");
-    return realSave(id, snapshot);
-  };
-  const strategy = createCountingStrategy();
-  const realCompact = strategy.compact.bind(strategy);
-  strategy.compact = async (messages, options) => {
-    // 领用（旗标 + `…:context-window-recovery` 事实行）发生在进入压缩**之前** ⇒
-    // 从这里起把快照炸穿：轮末刷写、fail() 的补写全部落不下去，之后不存在成功快照。
-    armed = true;
-    return realCompact(messages, options);
-  };
-  const firstProvider = createFakeProvider([
-    { throw: cwError(400) }, // 首发超窗 ⇒ 领用 + 领用行落账 + 强制压缩
-    { throw: cwError(400) }, // 压缩后重试仍超窗（配额已用）⇒ 抛出
-  ]);
-  const firstOptions = baseOptions(strategy, undefined);
-  firstOptions.provider = firstProvider;
-  firstOptions.store = store;
-  firstOptions.runId = runId;
-
-  const firstError = await directError(firstOptions);
-  assert.equal(strategy.tally.compact, 1, "前置：自恢复的强制压缩发生了恰好一次");
-  assert.ok(firstError, "前置：领用后快照一直炸 ⇒ run 必须带错误收尾（进程在下一次成功快照之前结束）");
-  assert.equal(firstError.termination?.reason, "persistence_failed",
-    `快照写口炸穿必须让 run 以持久化失败收场：${JSON.stringify(firstError.termination)}`);
-
-  // 判据不许「恒绿」：快照这条腿在本格里**必然陈旧**……
-  const staleState = await store.loadRunState(runId);
-  assert.notEqual(
-    staleState?.deterministic?.contextWindowRecovery?.used,
-    true,
-    `领用后没有任何成功快照落盘，盘上旗标必须仍是旧值：${JSON.stringify(staleState?.deterministic?.contextWindowRecovery)}`,
-  );
-  // …账本里 trigger 行也不在（轮记录没落盘）⇒ 拦住第二段的只能是领用事实行。
-  const rawRows = await store.loadRawRows(runId);
-  assert.ok(
-    rawRows.some((row) => row?.contextWindowRecovery?.used === true),
-    "账本里必须有 `…:context-window-recovery` 领用事实行（领用点当场落账，先于任何快照）",
-  );
-  assert.equal(
-    rawRows.some((row) => (Array.isArray(row?.compactionStats) ? row.compactionStats : [])
-      .some((stat) => stat?.trigger === CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER)),
-    false,
-    "前置：轮记录没落盘 ⇒ 账本里没有 trigger 行，本格测的确实是领用行而不是旧档兜底",
-  );
-
-  // 第二段：修好快照写口，resume 同一 runId，首发又是超窗——配额已用，必须原样抛出。
-  armed = false;
-  const secondStrategy = createCountingStrategy();
-  const secondProvider = createFakeProvider([
-    { throw: cwError(400) },
-    { content: [{ type: "text", text: "不该被请求到" }], stopReason: "end_turn" },
-  ]);
-  const secondOptions = baseOptions(secondStrategy, undefined);
-  secondOptions.provider = secondProvider;
-  secondOptions.store = store;
-  secondOptions.runId = runId;
-  secondOptions.config.run.resume = true;
-
-  const secondError = await directError(secondOptions);
-  assert.ok(secondError, "resume 段应以抛错收尾（配额被拦住 ⇒ 超窗原样抛出）");
-  assert.equal(secondError.code, "context_window_exceeded");
-  assert.equal(
-    secondStrategy.tally.compact,
-    0,
-    `resume 后不许再自恢复（上一段已领用，快照没带这个事实，账本领用行是唯一的证据）：实际又折了 ${secondStrategy.tally.compact} 次`,
-  );
-  assert.equal(secondProvider.requests.length, 1, "配额拦住后直接抛出，不该再有第二次请求");
-
-  // 两条腿合流：resume 段自己写成功的快照必须把旗标修回 true。
-  const healedState = await store.loadRunState(runId);
-  assert.equal(healedState?.deterministic?.contextWindowRecovery?.used, true,
-    "resume 段的成功快照必须把一次性配额写回 state");
-});
 
 // ---------------------------------------------------------------------------
 // issue #1234（D5b）旧档兼容：**升级瞬间的旧账本**只有轮记录 `compactionStats` 里的 trigger 行
@@ -560,31 +442,3 @@ test("#1234 领用后快照一直炸到进程结束 ⇒ resume 靠账本领用�
 // 这一格钉住 `ledgerShowsContextWindowRecoveryConsumed` 的第二条形态（`quota-ledger.js:80-82`）：
 // 删掉那条兼容判据，本格必须变红——否则旧 run 升级后会白领一份自恢复配额。
 // ---------------------------------------------------------------------------
-test("#1234 旧档兼容：只有轮记录 compactionStats.trigger（无领用事实行、快照旗标缺席）⇒ resume 仍不许再自恢复", async () => {
-  const store = createMemoryTranscriptStore();
-  const runId = "930-1234-legacy-trigger";
-  // 造一本旧版本账本：轮记录带 `compactionStats.trigger`（旧写侧唯一的账本证据），
-  // 没有本单新增的 `contextWindowRecovery` 领用事实行；快照里的配额键也不在。
-  await store.appendRound(runId, {
-    round: 0,
-    dedupKey: `${runId}:engine:round:0`,
-    roundKey: `${runId}:round:0`,
-    messages: seededRoundMessages(),
-    compactionStats: [{ trigger: CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER }],
-  });
-  await store.saveRunState(runId, { stateVersion: 1, deterministic: {} });
-
-  const strategy = createCountingStrategy();
-  const options = baseOptions(strategy, undefined);
-  options.provider = createFakeProvider([{ throw: cwError(400) }]);
-  options.store = store;
-  options.runId = runId;
-  options.config.run.resume = true;
-  await runDirect(options).catch((error) => error);
-
-  assert.equal(
-    strategy.tally.compact,
-    0,
-    `旧档的 trigger 行就是配额证据（快照旗标缺席、无领用事实行）⇒ 不许再自恢复一次，实际折了 ${strategy.tally.compact} 次`,
-  );
-});

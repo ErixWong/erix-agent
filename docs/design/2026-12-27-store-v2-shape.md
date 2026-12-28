@@ -290,3 +290,8 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 - `2026-12-27-store-audit-experiments.md` —— 三个替代方案实验 + ⟲ 复核
 - `2026-11-27-context-and-fold-shape.md` —— 折叠形状设计稿（既有）
 - `docs/decisions/002|019|020|022` —— 既有 ADR
+
+> **落地状态（issue #1261，阶段 2-d 已完成）**：`<runId>.state.json` 快照通道与四个契约方法
+> (`markRunState` / `saveRunState` / `loadRunState` / `loadRunStateStatus`)、槽原语、轮记录上的
+> `runState` / `runStateMeta` 与 `deterministic.eventsWatermark` 已全部删除；宿主迁移见
+> `docs/host-upgrade-guide-0.42.0.md`（版本号待用户确认）。

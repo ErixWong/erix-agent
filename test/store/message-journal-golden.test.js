@@ -76,6 +76,44 @@ import {
 const committed = await readFixture();
 const captured = await capture();
 
+// issue #1261（store v2 阶段 2-d）：基线夹具里的引擎轮记录带 `runState` / `runStateMeta`，
+// 而现实现已经不再产出它们（快照通道删除，轮记录上那份 run-state 副本随之外迁）。
+// 这是**有意**的形状变更，不是漂移 ⇒ 与 #438/#742 那条豁免通道方向相反：那条剥**捕获侧**
+// （基线产不出的新键），这条剥**夹具侧**（现实现不再产出的退役键）。剥什么逐条记进
+// `retiredRunStateCensus` 并由下面的用例钉住：引擎若哪天重新往轮记录写 `runState`，
+// 捕获侧会带上而夹具侧已被剥 ⇒ 差异当场重现，不会悄悄吞掉。
+const RETIRED_ROUND_RECORD_KEYS = ["runState", "runStateMeta"];
+const ENGINE_ROUND_ROW = /:engine:round:\d+(?::|$)/u;
+/** @type {Array<{name: string, detail: Array<{round: number|undefined, keys: string[]}>}>} */
+const retiredRunStateCensus = [];
+function looksLikeEngineRoundRecord(record) {
+  if (Object.hasOwn(record, "response")) return true;
+  return ENGINE_ROUND_ROW.test(String(record?.dedupKey ?? record?.roundKey ?? ""));
+}
+/**
+ * 只剥引擎轮记录**顶层**的退役键（宿主自写行一个字节都不动）。
+ * 通道覆盖 `records` 与 `rawRows` 两份（后者是 raw 通道的同一批行，两个面都带这些键）；
+ * 明细带 `channel`  ⇒ 「哪个通道、哪一轮、剥了哪几个键」逐条可核对。
+ */
+function stripRetiredRunStateKeys(fixture) {
+  const clone = structuredClone(fixture);
+  for (const scenario of clone.scenarios ?? []) {
+    const detail = [];
+    for (const channel of ["records", "rawRows"]) {
+      for (const record of scenario[channel] ?? []) {
+        if (record === null || typeof record !== "object" || !looksLikeEngineRoundRecord(record)) continue;
+        const keys = RETIRED_ROUND_RECORD_KEYS.filter((key) => Object.hasOwn(record, key));
+        for (const key of keys) delete record[key];
+        if (keys.length > 0) detail.push({ channel, round: record.round, keys });
+      }
+    }
+    if (detail.length > 0) retiredRunStateCensus.push({ name: scenario.name, detail });
+  }
+  return clone;
+}
+const committedStripped = stripRetiredRunStateKeys(committed);
+
+
 const scenarioOf = (fixture, name) => {
   const found = fixture.scenarios.find((s) => s.name === name);
   assert.ok(found !== undefined, `夹具缺少场景 ${name}`);
@@ -118,7 +156,7 @@ test("261228 golden: 每个新场景条目都含 kind:\"message\" 行（message 
 });
 
 test("261021 golden: 全部场景的 store.load() 全量行、模型可见正文序列与终局元数据，与已提交夹具逐字一致", () => {
-  const differences = diffLines(committed, captured, "$");
+  const differences = diffLines(committedStripped, captured, "$");
   assert.deepEqual(differences.slice(0, 20), [], `与已提交夹具存在 ${String(differences.length)} 处差异`);
 });
 
@@ -133,7 +171,7 @@ test("261228 golden: capture() 字节级可复现（机械重放条目的硬约�
     "连跑两次 capture() 必须逐字节相等（键序 + 值）");
   // 机械重放条目（新场景）的已提交字节也必须与本次 capture 逐字节相等（同样带键序）。
   const newOf = (fixture) => JSON.stringify(fixture.scenarios.filter((s) => NEW_SCENARIO_NAMES.includes(s.name)));
-  assert.equal(newOf(committed), newOf(captured), "新场景条目的已提交字节与 capture() 不逐字节相等");
+  assert.equal(newOf(committedStripped), newOf(captured), "新场景条目的已提交字节与 capture() 不逐字节相等");
 });
 
 // issue #404：金样是「折叠层逐字一致」的对照，而恢复告示是基线代码**不可能产出**的新事实
@@ -176,48 +214,68 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
     {
       name: "single-run",
       detail: [
-        { round: 1, keys: ["usage", "runStateMeta"] },
-        { round: 2, keys: ["usage", "engineUsage", "runStateMeta"] },
-        { round: 3, keys: ["usage", "runStateMeta"] },
-        { round: 4, keys: ["usage", "engineUsage", "runStateMeta"] },
-        { round: 5, keys: ["usage", "engineUsage", "runStateMeta"] },
+        { round: 1, keys: ["usage"] },
+        { round: 2, keys: ["usage", "engineUsage"] },
+        { round: 3, keys: ["usage"] },
+        { round: 4, keys: ["usage", "engineUsage"] },
+        { round: 5, keys: ["usage", "engineUsage"] },
       ],
     },
     {
       name: "crash-resume",
       detail: [
-        { round: 1, keys: ["usage", "runStateMeta"] },
-        { round: 2, keys: ["usage", "engineUsage", "runStateMeta"] },
-        { round: 3, keys: ["usage", "runStateMeta"] },
-        { round: 4, keys: ["usage", "runStateMeta"] },
-        { round: 5, keys: ["usage", "engineUsage", "runStateMeta"] },
+        { round: 1, keys: ["usage"] },
+        { round: 2, keys: ["usage", "engineUsage"] },
+        { round: 3, keys: ["usage"] },
+        { round: 4, keys: ["usage"] },
+        { round: 5, keys: ["usage", "engineUsage"] },
       ],
     },
     {
       name: "fold-summary-hygiene",
       detail: [
-        { round: 1, keys: ["usage", "runStateMeta"] },
-        { round: 2, keys: ["usage", "runStateMeta"] },
-        { round: 3, keys: ["usage", "runStateMeta"] },
-        { round: 4, keys: ["usage", "runStateMeta"] },
-        { round: 5, keys: ["usage", "runStateMeta"] },
+        { round: 1, keys: ["usage"] },
+        { round: 2, keys: ["usage"] },
+        { round: 3, keys: ["usage"] },
+        { round: 4, keys: ["usage"] },
+        { round: 5, keys: ["usage"] },
       ],
     },
     {
       name: "settle-cancel-resume",
       detail: [
-        { round: 1, keys: ["usage", "runStateMeta"] },
-        { round: 3, keys: ["usage", "runStateMeta"] },
-        { round: 4, keys: ["usage", "runStateMeta"] },
+        { round: 1, keys: ["usage"] },
+        { round: 3, keys: ["usage"] },
+        { round: 4, keys: ["usage"] },
       ],
     },
     {
       name: "dangling-no-resume",
       detail: [
-        { round: 1, keys: ["usage", "runStateMeta"] },
+        { round: 1, keys: ["usage"] },
       ],
     },
   ]);
+  // issue #1261（store v2 阶段 2-d）的**反向**豁免面：`runState` / `runStateMeta` 从本单起引擎
+  // 不再产出 ⇒ 上面那段 `stripRetiredRunStateKeys` 从夹具侧剥掉的键必须逐条就是这些
+  // （通道 + 轮号 + 键名三样都钉）。`records` 通道只带轮记录顶层那份 `runState` 副本，
+  // `rawRows` 通道两个都带（raw 行额外带 #742 的体积账）。settle 场景缺 round 2、
+  // dangling 只有一轮，是如实的——那几轮没有载体行，与上面 #438 明细里同样的不齐。
+  // 引擎若哪天重新写这两个键，捕获侧会带上而夹具侧已被剥 ⇒ 上面那条逐字比对当场红。
+  assert.deepEqual(
+    retiredRunStateCensus.map((entry) => [
+      entry.name,
+      entry.detail.filter((row) => row.channel === "records").map((row) => [row.round, row.keys]),
+      entry.detail.filter((row) => row.channel === "rawRows").map((row) => [row.round, row.keys]),
+    ]),
+    [
+    ["single-run", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], []],
+    ["crash-resume", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], []],
+    ["fold-summary-hygiene", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], [[1, ["runState", "runStateMeta"]], [2, ["runState", "runStateMeta"]], [3, ["runState", "runStateMeta"]], [4, ["runState", "runStateMeta"]], [5, ["runState", "runStateMeta"]]]],
+    ["settle-cancel-resume", [[1, ["runState"]], [3, ["runState"]], [4, ["runState"]]], [[1, ["runState", "runStateMeta"]], [3, ["runState", "runStateMeta"]], [4, ["runState", "runStateMeta"]]]],
+    ["dangling-no-resume", [[1, ["runState"]]], [[1, ["runState", "runStateMeta"]]]],    ],
+    "退役键的剥离面（哪个场景、哪个通道、哪一轮、剥了哪几个键）必须逐字如此",
+  );
 });
 
 test("261021 golden: 基线条目本身是无消息行的老账本形状 ⇒ 折叠层对它是零改写（透传口径的实证）", () => {

@@ -34,6 +34,7 @@ import { makeTmp } from "./helpers/tmp.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { FINAL_GUARD_EXTENDABLE_REASONS } from "../src/loop/termination.js";
 import { decideRoundAction } from "../src/reflection/governor.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 const text = (value) => ({ content: [{ type: "text", text: value }], stopReason: "end_turn" });
 const toolUse = (id, name, input) => ({
@@ -264,7 +265,7 @@ test("#436 ③ 只补一次：配额写进 run-state，resume 之后不许重领
   assert.equal(first.result.termination.reason, "final_guard_unverified");
 
   // 配额在**共享的那一位**上（不是新造一个计数器）：resume 侧的权威来源是 run-state。
-  const state = await store.loadRunState(runId);
+  const state = await projectDurableRunState(store, runId);
   assert.equal(state?.deterministic?.guardExtension?.used, true,
     `配额必须进 state.json（实测 ${JSON.stringify(state?.deterministic?.guardExtension)}）`);
 

@@ -79,23 +79,21 @@ test("策略折叠的轮数与导航记录累计进 run-state 的 fold 计数（
 test("resume 恢复的 fold 计数经 ctx 写入口活着进入下一次 run-state（#177 刀5-E）", async () => {
   const runId = "fold-count-cells";
   const store = createMemoryTranscriptStore();
-  const restored = createDeterministicRunState({
-    runId,
-    stateVersion: 4,
-    rounds: 7,
-    maxRounds: 1,
-    foldedRounds: 8,
-    navigationRecords: 3,
-  });
-  await store.appendRound(runId, {
-    round: 0,
-    messages: [textMessage("seed")],
-    runState: createDeterministicRunState({ runId, stateVersion: 1, maxRounds: 1 }),
-  });
-  store.loadRunState = async () => restored;
-  // 前提：fixture 里的 fold 计数非 0（否则 `set` 不生效也只是写 0 覆盖 0，等于没钉）
-  assert.deepEqual(restored.deterministic.fold, { foldedRounds: 8, navigationRecords: 3 });
-
+  // issue #1261（store v2 阶段 2-d）：快照已删 ⇒ 「上一段折了 8 轮、留了 3 条导航记录」
+  // 这件事实的 durable 来源是**账本本身**（轮记录上的折叠统计与导航记录），
+  // 续跑由 `deriveRunStateFromLedger` 重算后经 ctx 写入口带回 —— 正是本用例要钉的那条路。
+  for (let n = 1; n <= 3; n += 1) {
+    await store.appendRound(runId, {
+      round: n,
+      messages: [textMessage(`seed ${n}`)],
+      ...(n === 1
+        ? { compactionStats: [{ round: 1, foldedRounds: 8, foldedRoundRange: { from: 1, to: 8 } }] }
+        : {}),
+      navigationRecord: { to: n },
+    });
+  }
+  // 前提：账本里确有这些事实（否则下面的 8/3 是空断言）
+  assert.equal((await store.load(runId)).length, 3, "前置：三条轮记录必须落进账本");
   const provider = createFakeProvider([
     { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
   ]);
@@ -107,6 +105,6 @@ test("resume 恢复的 fold 计数经 ctx 写入口活着进入下一次 run-sta
   });
 
   // 本段没有任何新折叠 ⇒ 终局计数必须就是恢复出来的那一份
-  assert.deepEqual(result.runState.deterministic.fold, { foldedRounds: 8, navigationRecords: 3 });
-  assert.equal(result.runState.stateVersion, 4, "同一份恢复状态（不是重新从零累计）");
+  assert.deepEqual(result.runState.deterministic.fold, { foldedRounds: 8, navigationRecords: 3 },
+    "本段没有新折叠 ⇒ 终局计数必须就是从账本重算回来的那一份");
 });

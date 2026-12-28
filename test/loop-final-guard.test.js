@@ -1,5 +1,16 @@
-import assert from "node:assert/strict";
 import test from "node:test";
+import assert from "node:assert/strict";
+// issue #1261（store v2 阶段 2-d）：`markRunState` / `loadRunStateStatus` 随快照通道删除，
+// 终态从此**由宿主从结果派生**。本夹具就是 `docs/host-upgrade-guide-0.42.0.md` 里那条
+// 派生表在仓内的可执行版本——它同时钉住「这套终态仍然可从结果得到」。
+/** @param {any} result @returns {string} */
+function hostTerminalStatusFromResult(result) {
+  const status = result?.verification?.status;
+  if (status === "unverified") return "unverified_error";
+  if (status === "error") return "guard_error";
+  return "succeeded";
+}
+
 
 import { runDirect } from "./helpers/run-direct.js";
 import { validateMessages } from "../src/messages/rounds.js";
@@ -154,10 +165,8 @@ test("finalGuard fail-closes after the retry limit without rewriting finalText",
     action: "degraded",
     reason: "max_retries",
   });
-  assert.equal(
-    await store.loadRunStateStatus("guard-unverified-state"),
-    "unverified_error",
-  );
+  assert.equal(hostTerminalStatusFromResult(result), "unverified_error",
+    "宿主必须能从结果派生出 unverified_error（状态槽已删）");
 });
 
 test("finalGuard errors fail open and emit an error event", async () => {
@@ -190,7 +199,8 @@ test("finalGuard errors fail open and emit an error event", async () => {
     action: "error",
     reason: "error",
   });
-  assert.equal(await store.loadRunStateStatus("guard-error-state"), "guard_error");
+  assert.equal(hostTerminalStatusFromResult(result), "guard_error",
+    "验证器报错也要能派生成 guard_error（fail-open 路径的终态词汇不变）");
 });
 
 test("finalGuard timeout is observable and returns an error verification", async () => {
@@ -217,7 +227,8 @@ test("finalGuard timeout is observable and returns an error verification", async
   assert.equal(result.verification.status, "error");
   assert.equal(result.verification.reason, "timeout");
   assert.equal(finalGuardEvents(events).at(-1).reason, "timeout");
-  assert.equal(await store.loadRunStateStatus("guard-timeout-state"), "guard_error");
+  assert.equal(hostTerminalStatusFromResult(result), "guard_error",
+    "超时同样派生成 guard_error");
 });
 
 test("finalGuard is called for non-continuable stop paths without another model round", async () => {

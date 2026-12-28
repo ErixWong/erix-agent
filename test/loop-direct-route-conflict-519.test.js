@@ -39,11 +39,21 @@ function providerSaying(label) {
 
 const EXECUTE_TOOL = async () => "unused";
 
-/** 合法的 transcript store（两个方法就是全部要求，见 `TRANSCRIPT_STORE_METHODS`）。 */
+/**
+ * 合法的 transcript store（必需面就是全部要求，见 `TRANSCRIPT_STORE_METHODS`）。
+ * issue #1261（阶段 2-d 评审①）：events 通道升为必需 ⇒ 这里必须一并给出
+ * `appendEvent` / `loadEvents`，否则装配期 `validateTranscriptStore` 直接拒。
+ */
 function validStore() {
   return {
     async appendRound() {},
     async load() {
+      return [];
+    },
+    async appendEvent() {
+      return true;
+    },
+    async loadEvents() {
       return [];
     },
   };

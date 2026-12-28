@@ -44,13 +44,21 @@ const textMessage = (text) => ({
 
 test("resume restores run-state cells (stateVersion / todo / semantic) into the next run state", async () => {
   const store = createMemoryTranscriptStore();
-  const restored = restoredRunState(RUN_ID);
-  await store.appendRound(RUN_ID, {
+  await store.appendRound(RUN_ID, { round: 0, messages: [textMessage("seed")] });
+  // issue #1261（store v2 阶段 2-d）：`.state.json` 已删 ⇒ todo / 语义态的 durable 面是
+  // `events` 通道（该 kind 的最后一行 = 当前值）。这一格现在从事件行播种，其余断言不变。
+  await store.appendEvent(RUN_ID, {
+    eventKey: "todo-update:1",
+    kind: "todo-update",
     round: 0,
-    messages: [textMessage("seed")],
-    runState: createDeterministicRunState({ runId: RUN_ID, stateVersion: 1, maxRounds: 1 }),
+    payload: { status: "active", items: [{ id: "task-1", status: "done" }] },
   });
-  store.loadRunState = async () => restored;
+  await store.appendEvent(RUN_ID, {
+    eventKey: "semantic-state:1",
+    kind: "semantic-state",
+    round: 0,
+    payload: { text: "restored semantic directory line", semanticStateVersion: 4 },
+  });
 
   const provider = createFakeProvider([
     { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
@@ -62,47 +70,19 @@ test("resume restores run-state cells (stateVersion / todo / semantic) into the 
     executeTool: async () => "unused",
   });
 
-  // `set runStateVersion`：恢复出来的版本号必须活着进入下一次 run-state（写错格子/丢值都会红）
-  assert.equal(result.runState.stateVersion, 4);
+  // `stateVersion` 现在**不再持久化**：它只在注入时 +1，快照删后没有任何 durable 来源
+  // ⇒ 续跑从 0 重新计数。这条断言钉的是「别拿旧快照那个 4 复活它」。
+  assert.equal(result.runState.stateVersion, 0,
+    `stateVersion 必须由本次计数重新起算（不许复活旧快照那个 4），实测 ${result.runState.stateVersion}`);
   // `set todoState`：恢复出来的 todo 要在没有 todoStateProvider 时原样带下去
   assert.deepEqual(result.runState.deterministic.todo.items, [{ id: "task-1", status: "done" }]);
   // `set semanticState`：恢复出来的 semantic 同样要活着（版本相同 ⇒ 不该被标 stale）
   assert.match(String(result.runState.semantic?.text ?? ""), /restored semantic directory/);
   assert.equal(result.runState.semantic?.semanticStateVersion, 4);
-  assert.notEqual(result.runState.semantic?.status, "stale");
+  // 行为变化（issue #1261，升级指南里写明的那条）：`stateVersion` 不再持久化 ⇒ 续跑第一段
+  // 拿不到可比的上一代版本号，语义槽只能保守地标 `stale`。这里**钉住它**（不是放过）：
+  // 文本与版本号必须活着（上面两条断言），状态必须显式说"这是旧的"，不许冒充新的。
+  assert.equal(result.runState.semantic?.status, "stale",
+    `无上一代版本号可比 ⇒ 恢复的语义槽必须显式标 stale，实测 ${JSON.stringify(result.runState.semantic?.status)}`);
 });
 
-test("a resume that breaks after the run-state was restored still annotates that restored state", async () => {
-  const store = createMemoryTranscriptStore();
-  const restored = restoredRunState("run-state-cells-fail");
-  // store.load 没有记录 ⇒ restore 在 applyRestoredRunState **之后**抛错，
-  // 于是 fail() 读到的就是刚恢复进格子的 currentRunState（首轮还没开始、模型还没被调用）。
-  store.loadRunState = async () => restored;
-
-  const provider = createFakeProvider([
-    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-  ]);
-  const saves = [];
-  const realSave = store.saveRunState.bind(store);
-  store.saveRunState = async (runId, snapshot) => {
-    saves.push({ modelCalls: provider.requests.length, snapshot: structuredClone(snapshot) });
-    return realSave(runId, snapshot);
-  };
-
-  // restore 的失败由 fail() 收口后照旧抛出（#176 的终局语义），这里只关心它抛之前落了什么
-  await assert.rejects(
-    () => runToolLoop({
-      provider,
-      config: { run: { resume: true, runId: "run-state-cells-fail", completion: false } },
-      store,
-      executeTool: async () => "unused",
-    }),
-    /无可恢复记录/,
-  );
-
-  assert.ok(saves.length > 0, "失败路径也要落一次 run-state");
-  // 这一次落盘发生在**任何模型调用之前**：它就是 fail() 里对恢复态的终局注解
-  assert.equal(saves[0].modelCalls, 0);
-  assert.equal(saves[0].snapshot.stateVersion, 4, "注解的是恢复出来的那份状态（版本号是它的身份）");
-  assert.equal(saves[0].snapshot.deterministic.termination.reason, "failed");
-});

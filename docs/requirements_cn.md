@@ -84,7 +84,7 @@
 | # | 需求 | 状态与实现 |
 |---|---|---|
 | FR-4.1 | `ModelConfigProvider` 契约，提供 static 和 JSON-file 实现；`apiKey` 可间接引用环境变量或文件 | **已交付，但实现为 duck-typed 的 `resolve(slot)` 契约，而非类或正式接口。** `createStaticModelConfigProvider` 与 `createJsonFileModelConfigProvider` 已发布，宿主在同一个 `resolve(slot)` 形状里自己读环境变量（环境变量工厂不再是公共入口）；`resolveApiKey` 支持直接值、`apiKeyEnv` 和 `apiKeyFile`。 |
-| FR-4.2 | `TranscriptStore` 契约，提供 memory 和 JSONL-file 实现，包括崩溃恢复 | **已交付。** `createMemoryTranscriptStore` 和 `createFileTranscriptStore` 实现 transcript、运行状态和 recovery-row 方法。file store 会修复或隔离损坏的末尾 JSONL 片段，`runToolLoop({ store, runId, resume: true })` 会恢复 transcript、运行状态和 recovery rows。恰好一次的副作用仍由宿主负责。 |
+| FR-4.2 | `TranscriptStore` 契约，提供 memory 和 JSONL-file 实现，包括崩溃恢复 | **已交付。** `createMemoryTranscriptStore` 和 `createFileTranscriptStore` 实现四个必需方法（`appendRound`、`load`、`appendEvent`、`loadEvents`），外加可选的 recovery-row 方法；run-state 快照方法已在 issue #1261 删除。file store 会修复或隔离损坏的末尾 JSONL 片段，`runToolLoop({ store, runId, resume: true })` 会恢复 transcript 与 recovery rows，并从账本加事件行重算 run state（事件通道读不到时用 `run_state_events_unreadable` 拒绝续跑）。恰好一次的副作用仍由宿主负责。 |
 
 ### FR-5 工具体系
 
@@ -112,7 +112,7 @@
 |  | notes 迁到宿主侧 `NotesStore`，统一保留期旋钮 |
 |  | run snapshot 更名；`TranscriptStore` 能力分级 |
 |  | run-state 终态通道 |
-|  | `markRunState` / `loadRunStateStatus` |
+|  | 终态记录：**已移除**（issue #1261） |
 |  | 工具 `replay` 声明与 `config.run.replayPolicy` |
 |  | 可选 partial 落盘；transcript 真值宿主接口 |
 |  | `projectTranscriptForDisplay` / `appendUserTurn` |

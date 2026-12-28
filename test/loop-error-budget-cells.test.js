@@ -74,24 +74,28 @@ test("低预算把 budget.lowBudgetPrompted 写成真值（不是初值的假象
 test("resume 把恢复出来的错误计数经 ctx set 带回下一次 run-state（#177 刀5-E）", async () => {
   const runId = `${RUN_ID}-resume`;
   const store = createMemoryTranscriptStore();
-  const restored = createDeterministicRunState({
-    runId,
-    stateVersion: 4,
-    rounds: 7,
-    maxRounds: 5,
-    toolErrorCount: 3,
-  });
-  restored.deterministic.errors.checkpoint = 2;
-  await store.appendRound(runId, {
-    round: 0,
-    messages: [textMessage("seed")],
-    runState: createDeterministicRunState({ runId, stateVersion: 1, maxRounds: 5 }),
-  });
-  store.loadRunState = async () => restored;
-  // 前提：恢复值非零（否则 set 坏掉也是 0 覆盖 0，等于没钉）
-  assert.equal(restored.deterministic.errors.tool, 3);
-  assert.equal(restored.deterministic.errors.checkpoint, 2, "旧档 fixture 必须带非零历史值");
-
+  // issue #1261（store v2 阶段 2-d）：快照已删 ⇒ 「上一段错了 3 次工具」的 durable 来源
+  // 是账本里那三次**结清为失败**的工具调用；续跑由 `deriveRunStateFromLedger` 重算
+  // `toolErrorCount` 后经 ctx 写入口带回 —— 本用例钉的就是这条写入口。
+  for (let n = 1; n <= 3; n += 1) {
+    await store.appendRound(runId, {
+      round: n,
+      messages: [
+        // 结清成失败的判据是 `erix.success` **有键**（`run-state-derived.js:447`）；只带 `is_error`
+        // 正文那种旧形状不算"真执行过"。
+        { role: "assistant", content: [{
+          type: "tool_use", id: `boom-${n}`, name: "exec", input: { command: "x" },
+          erix: { toolCallKey: `boom-k-${n}` },
+        }] },
+        { role: "user", content: [{
+          type: "tool_result", tool_use_id: `boom-${n}`, content: "boom", is_error: true,
+          erix: { toolCallKey: `boom-k-${n}`, success: false, executionStatus: "failed" },
+        }] },
+      ],
+    });
+  }
+  // 前提：账本里确有这三条失败调用（否则下面的 3 是空断言）
+  assert.equal((await store.load(runId)).length, 3, "前置：三条失败工具轮必须落进账本");
   const provider = createFakeProvider([
     { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
   ]);

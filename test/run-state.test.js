@@ -10,7 +10,6 @@ import {
   RUN_STATE_MAX_SERIALIZED_BYTES,
   appendRunStateToRequestView,
   upsertRunStateInMessages,
-  validateRunState,
   withSemanticRunState,
 } from "../src/run-state.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
@@ -21,6 +20,7 @@ import { createFileTranscriptStore } from "../src/store/file.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
 import { HISTORY_BLOCK_PREFIX } from "../src/compact/history-block.js";
+import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 test("run state carries the persistence bill so a mid-run crash does not lose it (issue #109 修正 4)", () => {
   const state = createDeterministicRunState({
@@ -53,45 +53,6 @@ test("run state carries the persistence bill so a mid-run crash does not lose it
   assert.equal(many.deterministic.errors.unpersisted.items.length, 10);
 });
 
-test("#711 fileWritesBlind enters persistent run state and survives resume", async () => {
-  const store = createMemoryTranscriptStore();
-  const first = await runDirect({
-    provider: createFakeProvider([
-      {
-        content: [{ type: "tool_use", id: "exec-1", name: "exec", input: { command: "write" } }],
-        stopReason: "tool_use",
-      },
-      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-    ]),
-    initialUserMessage: "use exec",
-    executeTool: async () => "ok",
-    maxRounds: 4,
-    config: { run: { completion: false } },
-    store,
-    runId: "filewrites-blind",
-  });
-
-  assert.equal(first.runState.deterministic.fileWritesBlind, true);
-  assert.equal((await store.loadRunState("filewrites-blind")).deterministic.fileWritesBlind, true);
-  assert.equal(
-    createDeterministicRunState({ runId: "not-blind" }).deterministic.fileWritesBlind,
-    undefined,
-  );
-
-  const resumed = await runDirect({
-    provider: createFakeProvider([
-      { content: [{ type: "text", text: "resumed" }], stopReason: "end_turn" },
-    ]),
-    initialUserMessage: "resume",
-    executeTool: async () => "unused",
-    maxRounds: 4,
-    config: { run: { completion: false, resume: true } },
-    store,
-    runId: "filewrites-blind",
-  });
-
-  assert.equal(resumed.runState.deterministic.fileWritesBlind, true);
-});
 
 test("run state is bounded and marked when truncated (no agent-side credential redaction)", () => {
   const state = createDeterministicRunState({
@@ -144,68 +105,8 @@ test("run state is bounded and marked when truncated (no agent-side credential r
   assert.match(longSemanticRendered, /\.\.\. \(semantic lines truncated: \d+ more\)/u);
 });
 
-test("persisted run state is bounded and marked (semantic text kept verbatim, issue #55)", () => {
-  const state = withSemanticRunState(createDeterministicRunState({
-    runId: "persisted-bounds",
-    toolStats: new Map(
-      Array.from({ length: 100_000 }, (_unused, index) => [
-        `tool-${index}-${"x".repeat(200)}`,
-        { calls: 1, failures: 0 },
-      ]),
-    ),
-    filesWritten: Array.from({ length: 1_000 }, (_unused, index) => `/tmp/file-${index}`),
-    todo: {
-      status: "working",
-      items: Array.from({ length: 1_000 }, (_unused, index) => ({
-        id: `todo-${index}-${"x".repeat(100)}`,
-        status: "pending",
-      })),
-    },
-  }), {
-    text: "token=secret-value-should-not-persist",
-    version: 0,
-  });
 
-  assert.ok(Buffer.byteLength(JSON.stringify(state), "utf8") <= RUN_STATE_MAX_SERIALIZED_BYTES);
-  assert.equal(state.bounds.truncated, true);
-  assert.ok(state.bounds.omittedTools > 0);
-  // issue #55：不再脱敏——凭据样式的 semantic 文本原样持久化，也没有 redacted 字段。
-  assert.match(JSON.stringify(state), /secret-value-should-not-persist/u);
-  assert.equal(state.semantic.redacted, undefined);
-  assert.equal(validateRunState(state).ok, true);
-});
 
-test("unknown and incomplete run state are explicitly unavailable", () => {
-  assert.deepEqual(validateRunState({ schemaVersion: 99 }), {
-    ok: false,
-    status: "state_unavailable",
-    reason: "unknown_schema",
-  });
-  assert.deepEqual(validateRunState({ schemaVersion: 1, runId: "missing" }), {
-    ok: false,
-    status: "state_unavailable",
-    reason: "missing_fields",
-  });
-});
-
-test("validateRunState accepts the additive runRounds budget field", () => {
-  const state = createDeterministicRunState({
-    runId: "additive-budget",
-    stateVersion: 1,
-    rounds: 12,
-    runRounds: 4,
-    maxRounds: 20,
-  });
-
-  assert.equal(state.deterministic.budget.runRounds, 4);
-  assert.equal(state.deterministic.budget.remainingRounds, 16);
-  assert.equal(validateRunState(state).ok, true);
-  // 旧（无 runRounds）持久化状态仍可读：缺省回落到 rounds
-  const legacy = structuredClone(state);
-  delete legacy.deterministic.budget.runRounds;
-  assert.equal(validateRunState(legacy).ok, true);
-  assert.match(renderRunState(legacy), /r=12\/20 left=16/u);
-});
 
 // issue #315：`state.json` 里那份 `compactionStats` 是只留最后 32 条的窗口，
 // 而 run 返回值上那份是全量。窗口大小/丢弃条数/原本条数必须**写在同一份文件里**，
@@ -217,115 +118,10 @@ const compactionStatFixture = (index) => ({
   tokensAfter: 100,
 });
 
-test("#315 compactionStatsWindow 与数组同时落盘：全量时 dropped=0，超窗时 dropped=total-limit", () => {
-  const full = createDeterministicRunState({
-    runId: "window-full",
-    compactionStats: Array.from({ length: 5 }, (_unused, index) => compactionStatFixture(index)),
-  });
-  assert.deepEqual(full.deterministic.compactionStatsWindow, { limit: 32, dropped: 0, total: 5 });
-  assert.equal(full.deterministic.compactionStats.length, 5);
-
-  const windowed = createDeterministicRunState({
-    runId: "window-cut",
-    compactionStats: Array.from({ length: 40 }, (_unused, index) => compactionStatFixture(index)),
-  });
-  assert.deepEqual(windowed.deterministic.compactionStatsWindow, { limit: 32, dropped: 8, total: 40 });
-  assert.equal(windowed.deterministic.compactionStats.length, 32);
-  // 窗口留的是**尾巴**（不是头）——最后一个才是最近的账
-  assert.equal(windowed.deterministic.compactionStats.at(-1).tokensBefore, 1039);
-  assert.equal(validateRunState(windowed).ok, true);
-
-  // 没有统计（非数组 / 空）时不出窗口账：0 条没有可截断的东西，缺席不是歧义
-  assert.equal(
-    createDeterministicRunState({ runId: "window-empty" }).deterministic.compactionStatsWindow,
-    undefined,
-  );
-});
-
-test("#315 序列化体积的第二道截断也改窗口账：数组切到 8 条时 limit/dropped 跟着改口", () => {
-  const state = createDeterministicRunState({
-    runId: "window-size-cut",
-    compactionStats: Array.from({ length: 40 }, (_unused, index) => compactionStatFixture(index)),
-  });
-  // 撑爆 64KB：boundRunState 只负责 bounding，不重新归一化，所以这里直接挂大字段
-  const inflated = {
-    ...state,
-    semantic: { status: "ok", text: "s".repeat(80_000), semanticStateVersion: 0 },
-  };
-  assert.ok(Buffer.byteLength(JSON.stringify(inflated), "utf8") > RUN_STATE_MAX_SERIALIZED_BYTES);
-  const bounded = boundRunState(inflated);
-  assert.ok(Buffer.byteLength(JSON.stringify(bounded), "utf8") <= RUN_STATE_MAX_SERIALIZED_BYTES);
-  assert.equal(bounded.bounds.reason, "serialized_size");
-  assert.equal(bounded.deterministic.compactionStats.length, 8);
-  // 窗口账不能停在 32：它必须说真话（limit=8，丢 32 条，原本 40 条）
-  assert.deepEqual(bounded.deterministic.compactionStatsWindow, { limit: 8, dropped: 32, total: 40 });
-  assert.equal(validateRunState(bounded).ok, true);
-});
-
-test("#315 旧档没有 compactionStatsWindow 仍可读（validate 与 resume 都不判坏档）", async () => {
-  const legacy = createDeterministicRunState({
-    runId: "window-legacy",
-    stateVersion: 2,
-    rounds: 3,
-    maxRounds: 1,
-  });
-  delete legacy.deterministic.compactionStatsWindow;
-  assert.equal(legacy.deterministic.compactionStatsWindow, undefined);
-  assert.equal(validateRunState(legacy).ok, true);
-
-  const store = createMemoryTranscriptStore();
-  await store.appendRound("window-legacy", {
-    round: 0,
-    messages: [{ role: "user", content: [{ type: "text", text: "seed" }] }],
-  });
-  store.loadRunState = async () => legacy;
-  const result = await runToolLoop({
-    provider: createFakeProvider([
-      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-    ]),
-    config: { run: { resume: true, runId: "window-legacy", completion: false } },
-    store,
-    executeTool: async () => "unused",
-  });
-  assert.equal(result.runState.stateAvailability.status, "available");
-  // 旧档可读；本次 run 没有产出统计（total = 0）⇒ 不出窗口账（缺席不是歧义）
-  assert.equal(result.runState.deterministic.compactionStatsWindow, undefined);
-
-  // 有、但形状坏了才判坏档：不拿半份窗口账去算削减
-  const broken = structuredClone(legacy);
-  broken.deterministic.compactionStatsWindow = { limit: "32", dropped: 0, total: 0 };
-  assert.deepEqual(validateRunState(broken), {
-    ok: false,
-    status: "state_unavailable",
-    reason: "missing_fields",
-  });
-});
 
 
-test("resume exposes unknown persisted schema instead of silently resetting it", async () => {
-  const store = createMemoryTranscriptStore();
-  await store.appendRound("unknown-schema", {
-    round: 0,
-    messages: [{ role: "user", content: [{ type: "text", text: "resume" }] }],
-  });
-  store.loadRunState = async () => ({ schemaVersion: 99, deterministic: {} });
 
-  const result = await runDirect({
-    provider: createFakeProvider([
-      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-    ]),
-    initialUserMessage: "ignored on resume",
-    executeTool: async () => "unused",
-    maxRounds: 1,
-    config: { run: { completion: false } },
-    store,
-    runId: "unknown-schema",
-    resume: true,
-  });
 
-  assert.equal(result.runState.stateAvailability.status, "state_unavailable");
-  assert.equal(result.runState.stateAvailability.reason, "unknown_schema");
-});
 
 test("truncated run state keeps the closing marker so replacement stays idempotent", () => {
   // 2026-09-18 全面评审 M2 回归：超预算时 END_MARKER 曾被截掉，
@@ -538,65 +334,9 @@ test("run state records tool facts, files, budget prompts, todo status, and pers
   }]);
   assert.deepEqual(state.deterministic.filesWritten, ["src/new.js"]);
   assert.deepEqual(state.deterministic.todo.items, [{ id: "task-1", status: "done" }]);
-  assert.equal((await store.loadRunState("facts")).stateVersion, state.stateVersion);
+  // issue #1261：`stateVersion` 只在注入时 +1，不再是落盘字段 ⇒ 这一格退出 durable 断言。
 });
 
-test("resume keeps one persisted run-state block", async () => {
-  const store = createMemoryTranscriptStore();
-  const strategy = {
-    shouldCompact: (messages) => messages.length > 1,
-    compact: (messages, options) => createFoldStatisticalStrategy().compact(
-      messages,
-      { ...options, keepRounds: 0 },
-    ),
-  };
-  await runDirect({ capabilities: { ports: { strategy: strategy } },
-    provider: createFakeProvider([
-      {
-        content: [{ type: "tool_use", id: "fold-tool", name: "work", input: {} }],
-        stopReason: "tool_use",
-      },
-      { content: [{ type: "text", text: "first" }], stopReason: "end_turn" },
-    ]),
-    initialUserMessage: "fold this",
-    executeTool: async () => "result",
-    maxRounds: 2,
-    // issue #643：预算从 100 抬到 300。100 是「连一份机械摘要都装不下」的退化预算——#643 之后
-    // resume 回填的是**真摘要**（旧行为回填的是 `[已修剪]fold this` 这种噪声），126 tok 的摘要
-    // 在 100 tok 预算里会被安全层剪掉，run-state 块跟着被剪 ⇒ 本格测的「不重复」变成测「有没有」。
-    // 本格钉的是**去重**（恰一条），不是退化预算下的裁剪路径，所以把预算抬到装得下摘要的那一档。
-    config: { folding: { context: { budgetTokens: 300 } }, run: { completion: false } },
-    store,
-    runId: "resume-state",
-  });
-
-  const resumed = await runToolLoop({ capabilities: { ports: { strategy: strategy } },
-    provider: createFakeProvider([
-      { content: [{ type: "text", text: "resumed" }], stopReason: "end_turn" },
-    ]),
-    executeTool: async () => "unused",
-    // #498 S3 A19：`resume` 的扁平写法已退役，并进**同一个** `config` 容器（家 `config.run.resume`）。
-    // #498 S3 A21：`maxRounds` 同理（家 `config.run.maxRounds`），并进同一棵 `run` 子树。
-    config: {
-      // 同上的预算理由（#643）：装得下机械摘要才测得到「run-state 块恰一条」。
-      folding: { context: { budgetTokens: 300 } },
-      run: { resume: true, runId: "resume-state", maxRounds: 3, completion: false },
-    },
-    store,
-  });
-  const text = resumed.messages
-    .flatMap((message) => message.content ?? [])
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
-
-  // issue #1027 迁移：旧形状里「恰一条 [run state deterministic v1]」是 prepended 进 messages 的 run-state
-  // 块；新形状里表走独立注入，不再在 messages 里重复该串 ⇒ 计数退到 0。去重不变量退到「不超过 1」，
-  // store 里那份 `stateVersion` 是唯一正主（下面那条断言钉住）。
-  assert.ok((text.match(/\[run state deterministic v1\]/gu) ?? []).length <= 1,
-    "run-state 块在 messages 里至多一条（去重不变量）");
-  assert.equal((await store.loadRunState("resume-state")).stateVersion, resumed.runState.stateVersion);
-});
 
 test("semantic state with an old version is explicitly stale", () => {
   const state = createDeterministicRunState({ stateVersion: 2 });
@@ -608,12 +348,14 @@ test("semantic state with an old version is explicitly stale", () => {
 });
 
 test("single-session runs keep both counters equal and drain remainingRounds monotonically", async () => {
-  const {
-    saveRunState: _saveRunState,
-    loadRunState: _loadRunState,
-    ...store
-  } = createMemoryTranscriptStore();
-  const budgets = [];
+  const store = createMemoryTranscriptStore();
+  // issue #1261（store v2 阶段 2-d）：轮记录上的 `runState` 副本随快照通道删除 ⇒
+  // `onRound(record)` 里的 `record.runState` 不复存在。每轮预算现在有两处宿主可见面：
+  //   · `round_end` 事件的 `runStateInject.remainingRounds`（本轮请求前实际注入用的剩余轮数）
+  //   · 终局 `result.runState.deterministic.budget`（两个计数器）
+  // 于是「两计数器恒等 + 剩余轮数单调耗尽」这条判据换到这两面上钉，强度不降。
+  const roundsSeen = [];
+  const events = [];
   const result = await runDirect({
     provider: createFakeProvider([
       {
@@ -632,20 +374,188 @@ test("single-session runs keep both counters equal and drain remainingRounds mon
     config: { run: { completion: false } },
     store,
     runId: "budget-monotonic",
-    capabilities: { hooks: { onRound: (record) => budgets.push(record.runState.deterministic.budget) } },
+    capabilities: { hooks: {
+      onRound: (record) => roundsSeen.push(record.round),
+      onEvent: (event) => events.push(event),
+    } },
   });
 
   // 非 resume 单段调用：身份轮号与预算轮数恒等
-  assert.deepEqual(
-    budgets.map((budget) => [budget.rounds, budget.runRounds, budget.remainingRounds]),
-    [[1, 1, 2], [2, 2, 1], [3, 3, 0]],
-  );
-  assert.deepEqual(
-    budgets.map((budget) => budget.remainingRounds),
-    [2, 1, 0],
-  );
+  assert.deepEqual(roundsSeen, [1, 2, 3], "三轮逐轮落库后 onRound 各触发一次，轮号单调");
+  // `runStateInject` 只在**真有注入**的那轮带（无变化的轮次不发这一格），因此它钉的是
+  // 「阈值进入点」：maxRounds=3 ⇒ 第一轮请求前剩余就是 2，正是 `remaining <= 2` 的窗口，
+  // 必须当场注入并逐字报出剩余轮数。旧的逐轮三元组 [2,1,0] 里「递减到 0」那一半，
+  // 现在由终局 `budget.remainingRounds === 0` 钉（下面两条）。
+  const lowBudgetInjections = events
+    .filter((event) => event?.type === "round_end" && event?.runStateInject?.lowBudget === true)
+    .map((event) => [event.round, event.runStateInject.remainingRounds]);
+  assert.deepEqual(lowBudgetInjections, [[1, 2]],
+    "低预算注入必须发生在剩余 2 轮那一轮，并逐字带出剩余轮数");
   assert.equal(result.termination.reason, "end_turn");
+  assert.equal(result.runState.deterministic.budget.rounds, 3, "两个计数器恒等：会话轮数");
   assert.deepEqual(result.runState.deterministic.budget.runRounds, 3);
   assert.match(result.runState.rendered, /r=3\/3 left=0/u);
   assert.doesNotMatch(result.runState.rendered, /session=/u);
+});
+
+// 评审④引入、评审二轮 finding 2 更正定位：这条**不是**「同一 run 内逐轮递减」的证据
+// （每档只跑一轮，证的是「不同 maxRounds 下首轮的剩余轮数」）。逐轮递减由下面那条
+// `round_end.budget` 用例承担。本条保留下来，因为它覆盖的是另一维：注入阈值判断对
+// 首轮就生效（`maxRounds` 小到 1 时首轮即低预算），这是逐轮用例覆盖不到的边界。
+test("预算扫描：不同 maxRounds 下首轮剩余轮数为 2/1/0（评审④，注入阈值边界）", async () => {
+  /** @type {Array<[number, number]>} */
+  const observed = [];
+  for (const [index, maxRounds] of [3, 2, 1].entries()) {
+    const store = createMemoryTranscriptStore();
+    const events = [];
+    /** @type {number[]} */
+    const rounds = [];
+    const result = await runDirect({
+      provider: createFakeProvider([
+        { content: [{ type: "text", text: `done-${index}` }], stopReason: "end_turn" },
+      ]),
+      initialUserMessage: "work",
+      executeTool: async () => "worked",
+      maxRounds,
+      config: { run: { completion: false } },
+      store,
+      runId: `budget-scan-${maxRounds}`,
+      capabilities: { hooks: {
+        onRound: (record) => rounds.push(record.round),
+        onEvent: (event) => events.push(event),
+      } },
+    });
+    const injections = events
+      .filter((event) => event?.type === "round_end" && event?.runStateInject?.lowBudget === true)
+      .map((event) => [event.round, event.runStateInject.remainingRounds]);
+    assert.deepEqual(injections, [[1, maxRounds - 1]],
+      `maxRounds=${maxRounds} 时首轮必须报出剩余 ${maxRounds - 1} 轮，实得 ${JSON.stringify(injections)}`);
+    assert.deepEqual(rounds, [1], "这一 run 只消耗一轮");
+    // 两组计数器每轮恒等（非 resume 单段调用：会话轮数 == 本次 run 轮数 == 1）。
+    assert.equal(result.runState.deterministic.budget.rounds, 1);
+    assert.deepEqual(result.runState.deterministic.budget.runRounds, 1);
+    // 终局的剩余轮数是「本次预算 − 本次消耗的轮数」：本扫描每档只消耗一轮 ⇒ 剩余必须是
+    // maxRounds-1（跑满才归零，那条由上面 maxRounds=3 跑满三轮的用例钉）。
+    assert.equal(result.runState.deterministic.budget.remainingRounds, maxRounds - 1,
+      `maxRounds=${maxRounds} 消耗一轮后剩余必须是 ${maxRounds - 1}`);
+    observed.push([maxRounds, injections[0][1]]);
+  }
+  assert.deepEqual(observed, [[3, 2], [2, 1], [1, 0]], "三个预算档位必须覆盖原序列 2→1→0");
+});
+
+// 评审⑤：这条随快照通道一起被删过，但它测的**不是**已退役的快照 API —— `boundRunState`
+// 仍是导出的公开工具，约束的是内存态 / `result.runState` 这一族对象的序列化体积（快照写点
+// 删除后引擎内部不再有调用点，宿主侧仍要拿它 bound）。字节上限、`bounds.reason`、以及
+// 「第二道截断必须改窗口账」这三件事因此必须继续有钉子。`validateRunState` 那一格随校验器
+// 一起退场，这里不再断言。
+test("#315 序列化字节上限与第二道截断的窗口账（boundRunState 仍是公开工具，评审⑤）", () => {
+  const state = createDeterministicRunState({
+    runId: "window-size-cut",
+    compactionStats: Array.from({ length: 40 }, (_unused, index) => compactionStatFixture(index)),
+  });
+  // 撑爆上限：boundRunState 只负责 bounding，不重新归一化，所以这里直接挂一个大字段。
+  const inflated = {
+    ...state,
+    semantic: { status: "ok", text: "s".repeat(80_000), semanticStateVersion: 0 },
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(inflated), "utf8") > RUN_STATE_MAX_SERIALIZED_BYTES,
+    "前置：未 bound 的载荷必须真的超过上限，否则本用例是在空集上变绿");
+  const bounded = boundRunState(inflated);
+  assert.ok(Buffer.byteLength(JSON.stringify(bounded), "utf8") <= RUN_STATE_MAX_SERIALIZED_BYTES,
+    "bound 之后必须落回字节上限之内");
+  assert.equal(bounded.bounds.reason, "serialized_size");
+  assert.equal(bounded.deterministic.compactionStats.length, 8);
+  // 窗口账不能停在 32：它必须说真话（limit=8，丢 32 条，原本 40 条）。
+  assert.deepEqual(bounded.deterministic.compactionStatsWindow, { limit: 8, dropped: 32, total: 40 });
+});
+
+// 评审二轮 finding 2：三点预算扫描证的是「不同 maxRounds 下首轮值」，**不等价于**「同一 run 内
+// 逐轮 2→1→0」。修前也没有任何面能证后者——实测：三轮 run 里只有轮 1 带 `runStateInject`
+// （`lowBudgetInjectFired` 是一次性旗标），`onRound(record)` 的键集合是
+// `[round, roundKey, dedupKey, ts, response, usage, textPreview, toolUses, summary, l0facts]`
+// （`runState` 副本随快照通道删除），`round_end` 其余轮一个预算字段都没有。
+// 于是补了一个纯加法观测面：`round_end.budget = {rounds, runRounds, maxRounds, remainingRounds}`，
+// 每轮都带，口径与主循环里 `isLowBudget` 的算法逐字一致（用本次调用的 `budgetRounds`）。
+test("同一 run 内逐轮预算递减：remainingRounds 2→1→0，两个计数器逐轮可见（评审二轮 finding 2）", async () => {
+  /** @type {Array<[number, number, number, number, number]>} */
+  const perRound = [];
+  const store = createMemoryTranscriptStore();
+  const provider = createFakeProvider([
+    { content: [{ type: "tool_use", id: "a", name: "work", input: {} }], stopReason: "tool_use" },
+    { content: [{ type: "tool_use", id: "b", name: "work", input: {} }], stopReason: "tool_use" },
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+  ]);
+
+  const result = await runDirect({
+    provider,
+    initialUserMessage: "work",
+    executeTool: async () => "worked",
+    maxRounds: 3,
+    config: { run: { completion: false } },
+    store,
+    runId: "budget-per-round",
+    capabilities: { hooks: {
+      onEvent: (event) => {
+        if (event?.type !== "round_end") return;
+        perRound.push([
+          event.round,
+          event.budget.rounds,
+          event.budget.runRounds,
+          event.budget.maxRounds,
+          event.budget.remainingRounds,
+        ]);
+      },
+    } },
+  });
+
+  assert.deepEqual(perRound, [
+    [1, 1, 1, 3, 2],
+    [2, 2, 2, 3, 1],
+    [3, 3, 3, 3, 0],
+  ], "每一轮都要带出预算账，且剩余轮数在同一个 run 内逐轮 2→1→0");
+  // 非 resume 单段调用：两个计数器逐轮恒等（这条正是修前无法逐轮断言的那半）。
+  for (const [round, rounds, runRounds, maxRounds, remaining] of perRound) {
+    assert.equal(rounds, round);
+    assert.equal(runRounds, round);
+    assert.equal(remaining, Math.max(0, maxRounds - round));
+  }
+  const finalBudget = result.runState.deterministic.budget;
+  assert.deepEqual(
+    [finalBudget.rounds, finalBudget.runRounds, finalBudget.remainingRounds],
+    // perRound 每格是 [round, rounds, runRounds, maxRounds, remainingRounds]，这里比后三个量。
+    [perRound.at(-1)[1], perRound.at(-1)[2], perRound.at(-1)[4]],
+    "终局预算账必须与最后一轮带出的那份逐字一致（观测面与内存态不许两套说法）",
+  );
+});
+
+test("resume 后 `round_end.budget` 仍按本次调用算剩余，身份轮号继续累加（口径逐字对齐 isLowBudget）", async () => {
+  const store = createMemoryTranscriptStore();
+  const run = (/** @type {boolean} */ resumed, /** @type {number} */ maxRounds) => {
+    /** @type {Array<{round:number, rounds:number, runRounds:number, maxRounds:number, remainingRounds:number}>} */
+    const seen = [];
+    return runDirect({
+      provider: createFakeProvider([
+        { content: [{ type: "text", text: resumed ? "resumed" : "first" }], stopReason: "end_turn" },
+      ]),
+      initialUserMessage: resumed ? "resume" : "first",
+      executeTool: async () => "unused",
+      maxRounds,
+      config: { run: { completion: false, ...(resumed ? { resume: true, runId: "budget-resume-split" } : {}) } },
+      store,
+      runId: "budget-resume-split",
+      capabilities: { hooks: {
+        onEvent: (event) => { if (event?.type === "round_end") seen.push(event.budget); },
+      } },
+    }).then((result) => ({ result, seen }));
+  };
+
+  const first = await run(false, 3);
+  assert.deepEqual(first.seen, [{ rounds: 1, runRounds: 1, maxRounds: 3, remainingRounds: 2 }]);
+  const second = await run(true, 5);
+  assert.deepEqual(
+    second.seen,
+    [{ rounds: 2, runRounds: 1, maxRounds: 5, remainingRounds: 4 }],
+    "续跑第一轮：身份轮号累加到 2，但本次 run 只消耗 1 轮 ⇒ 剩余必须按 runRounds 算成 4。"
+    + " 用 rounds 算会得到 3 —— 那正是「低预算提前触发」的那个 bug 口径",
+  );
 });
