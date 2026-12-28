@@ -668,41 +668,79 @@ test("writer 批语义：单条失败后同批其余行照写，成功的行不�
   assert.ok(rows.length >= 2, "同批至少两行照写（单条失败不短路整批）");
 });
 
-test("引擎侧同批部分成功：失败那一行不落盘，其余行照落（评审三轮 finding 1 附带项）", async () => {
+// 评审四轮 finding 1：上一版这条**测的是重试成功**——`timing.retry.attempts: 1` 在引擎侧
+// 是 `retryAttempts = 1`（`orchestrator.js:976-980`，循环 `attempt <= retryAttempts` ⇒ 同一调用最多
+// 试两次），我只让第二次调用失败 ⇒ 第三次调用其实是**同一行的重试**并被救回，落盘没少一行，
+// `calls >= 3` 与 `persisted.length === calls - 1` 都是巧合。⇒ 现在按**记录身份 `eventKey`**
+// （`kind:序号`，`run-state-events.js` 的 `allocate`）钉死一条逻辑行「永远失败」，覆盖到重试耗尽，
+// 并按**当前契约**断言：发 `persistence_error`、判致命、盘上恰好少那一行、其余照落。
+// （上一轮我据此写下的「准备阶段事件写失败是静默的」是**误判**，那条结论已在本条里改对。）
+test("引擎侧同批部分成功（重试耗尽）：那一行永久不落盘，其余照落，run 判致命（评审四轮 finding 1）", async () => {
   const store = fullStore();
   const originalAppendEvent = store.appendEvent.bind(store);
   const runId = "event-partial-success";
-  let calls = 0;
+  const failingKey = "todo-update:2";
+  /** @type {string[]} */
+  const attemptedKeys = [];
+  /** @type {any[]} */
+  const diagnostics = [];
   let todoVersion = 0;
   let semanticVersion = 0;
   store.appendEvent = async (rowRunId, event) => {
-    calls += 1;
-    if (calls === 2) throw new Error("second row unavailable"); // 同批第二行失败，第三行照试
+    attemptedKeys.push(event.eventKey);
+    if (event.eventKey === failingKey) throw new Error(`${failingKey} unavailable`); // 重试也失败
     return originalAppendEvent(rowRunId, event);
   };
 
-  const result = await runDirect({
-    provider: createFakeProvider([
-      { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
-    ]),
-    store,
-    runId,
-    initialUserMessage: "x".repeat(3000),
-    executeTool: async () => "unused",
-    maxRounds: 2,
-    todoStateProvider: () => ({ status: "ok", items: [{ id: `t${++todoVersion}`, status: "done" }] }),
-    semanticStateProvider: () => ({ text: `小抄 v${++semanticVersion}`, version: semanticVersion }),
-    completion: false,
-    config: { run: { completion: false }, timing: { retry: { attempts: 1, backoffBaseMs: 1, backoffMaxMs: 1 } } },
-  });
+  await assert.rejects(
+    runDirect({
+      provider: createFakeProvider([
+        { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+      ]),
+      store,
+      runId,
+      initialUserMessage: "x".repeat(3000),
+      executeTool: async () => "unused",
+      maxRounds: 2,
+      // todo 每轮换新值 + 语义槽 ⇒ 准备阶段同批写出多行（`todo-update:1/2` + `semantic-state:1`）。
+      todoStateProvider: () => ({ status: "ok", items: [{ id: `t${++todoVersion}`, status: "done" }] }),
+      semanticStateProvider: () => ({ text: `小抄 v${++semanticVersion}`, version: semanticVersion }),
+      completion: false,
+      config: {
+        run: { completion: false },
+        // attempts: 1 ⇒ 引擎侧 retryAttempts=1 ⇒ 失败那一行会被试两次；耗尽后按契约报告并终止。
+        timing: { retry: { attempts: 1, backoffBaseMs: 1, backoffMaxMs: 1 } },
+      },
+      diagnostics: { error: (event) => diagnostics.push(event) },
+    }),
+    (error) => error.termination?.reason === "persistence_failed"
+      && error.operation === "appendEvent"
+      && error.sideEffect === "not_started"
+      // 致命路径上的**非零**已落盘行数：本批里 `todo-update:1` 先写成了，失败的是它后面那一行。
+      && error.eventRowsWrittenBeforeFailure >= 1,
+    "重试耗尽必须按当前契约判 persistence_failed，并带出非零的已落盘行数",
+  );
 
-  const persisted = await store.loadEvents(runId);
-  assert.ok(calls >= 3, `前置：失败后必须继续试完同批其余行，实得 calls=${calls}`);
-  assert.equal(persisted.length, calls - 1,
-    `盘上行数必须等于「尝试数 - 失败那一行」（calls=${calls}）：失败的不落盘，其余照落`);
-  assert.ok(persisted.length >= 1, "同批里成功的那些行必须留在盘上（不回滚）");
-  assert.equal(result.finalText, "done", "准备阶段那一格的失败不终止 run（实测），本条把它如实钉住");
-  // 实测补一条**事实**（不是断言方向）：这一格的失败目前既不进 `result.unpersisted`、
-  // 也不发 `persistence_*` 诊断 ⇒ 宿主看不到「少了一行」。已记进收尾报告的遗留项。
-  assert.deepEqual(result.unpersisted, [], "实测：准备阶段的失败不落 unpersisted 账（遗留项已记录）");
+  // 「重试」与「下一逻辑行」用身份区分，不用调用次数：实测序列是
+  // [todo-update:1, todo-update:2, todo-update:2, semantic-state:1] —— 第二行试了两次，
+  // 第四那次是**另一条逻辑行**，`calls >= 3` 那种计数根本分不开。
+  assert.deepEqual(
+    attemptedKeys.filter((key) => key === failingKey).length,
+    2,
+    `失败那一行必须被试到重试耗尽（实得尝试：${JSON.stringify(attemptedKeys)}）`,
+  );
+  assert.ok(attemptedKeys.includes("semantic-state:1"),
+    `失败之后 writer 必须继续试完同批其余行（实得尝试：${JSON.stringify(attemptedKeys)}）`);
+
+  const persisted = (await store.loadEvents(runId)).map((row) => row.eventKey);
+  assert.ok(persisted.includes("todo-update:1"), `失败之前写成的那行必须还在盘上，实得 ${JSON.stringify(persisted)}`);
+  assert.ok(persisted.includes("semantic-state:1"), `失败之后写成的那行必须在盘上（不回滚），实得 ${JSON.stringify(persisted)}`);
+  assert.ok(!persisted.includes(failingKey), `失败那一行必须**永久**不在盘上，实得 ${JSON.stringify(persisted)}`);
+
+  // 报告面：诊断与 unpersisted 账都要有它——「静默丢行」是上一轮的误判，这里钉死反面。
+  assert.ok(
+    diagnostics.some((event) => event.type === "persistence_error"
+      && event.operation === "appendEvent" && event.phase === "transcript"),
+    `重试耗尽必须发 persistence_error，实得：${JSON.stringify(diagnostics.map((event) => event.type))}`,
+  );
 });

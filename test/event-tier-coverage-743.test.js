@@ -717,10 +717,10 @@ test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文
     assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_unused, i) => i + 1),
       `升级指南第 ${index + 1} 份的迁移清单编号必须是 1..N 连续不重复，实得 ${JSON.stringify(numbers)}`);
     // 剥掉行首编号后行内还剩「数字 + 点 + 空格」⇒ 两条条目挤在同一行（上一版的现场）。
-    const glued = text.split("\n").filter((line) => /^[0-9]+\. /u.test(line)
+    const glued = section.split("\n").filter((line) => /^[0-9]+\. /u.test(line)
       && /[0-9]+\.\s/u.test(line.replace(/^[0-9]+\.\s/u, "x ")));
     assert.deepEqual(glued, [],
-      `升级指南第 ${index + 1} 份有条目黏连（一行里塞了两条编号项），实得：${JSON.stringify(glued.map((line) => line.slice(0, 40)))}`);
+      `升级指南第 ${index + 1} 份的迁移清单里有条目黏连（一行里塞了两条编号项），实得：${JSON.stringify(glued.map((line) => line.slice(0, 40)))}`);
   });
 
   const documentedTerminal = guides.map((text, index) => {
