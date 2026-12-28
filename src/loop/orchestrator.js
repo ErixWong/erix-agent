@@ -3836,9 +3836,10 @@ export async function runToolLoop(options) {
     if (inject) {
       messages = upsertRunStateInMessages(messages, runLoopState.currentRunState.rendered);
     }
-    // issue #1257（阶段 2-b）→ #1261（2-d）：这个刷新点现在只做**一条**落盘动作——把变了的事实
-    // 追成事件行。能力缺席走响亮降级诊断、写失败**抛** `persistence_failed`（见 `appendRunStateEvents` 上方那段），所以这一句不会把
-    // `refreshRunState` 变成新的致命点。原来的第二腿（写快照）已随快照通道一起删除。
+    // issue #1257（阶段 2-b）→ #1261（2-d）：这个刷新点现在只做**一条**落盘动作——把变了的事实追成
+    // 事件行。它走 `persist("appendEvent", ...)` 同一条重试链：能力缺席走响亮降级诊断，**重试耗尽即抛
+    // `persistence_failed`**（见 `appendRunStateEvents` 上方那段）——也就是说它**是**一个新的致命点，
+    // 与 `appendRound` 同档。原来的第二腿（写快照）已随快照通道一起删除。
     await appendRunStateEvents();
     return runLoopState.currentRunState;
   };

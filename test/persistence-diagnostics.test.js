@@ -624,12 +624,14 @@ test("工具执行之后的那次事件写失败 ⇒ sideEffect 是真的 execut
 });
 
 // 评审三轮 finding 1 附带项：上一版只钉了「全失败 ⇒ 0」，没覆盖同批部分成功。
-// 实测（`store.appendEvent` 观察者）给出两件事，两条测试各钉一件，都不伪造：
+// 实测（`store.appendEvent` 观察者）给出两件事：
 //   · 一个 run 的**准备阶段**（事件行 `round: 0`）会有**多行同批**（`todo-update` ×2 +
 //     `semantic-state`），而**轮内**的 refresh 每批只有 1 行（`todo-update`）；
-//   · 准备阶段的写失败走的是非致命路径（不终止 run），轮内的写失败才致命。
-// ⇒ 「非零的 `eventRowsWrittenBeforeFailure`」在引擎侧只会随非致命批出现，致命批当前恒 0。
-//   批语义本身（首条失败后其余行照写、成功的不回滚）在下面的单元级用例里钉死。
+//   · 写失败走 `persist("appendEvent", ...)`：**重试耗尽即致命**（`persistence_failed`），
+//     准备阶段与轮内同一档（评审四轮订正：先前「准备阶段非致命」的结论是错的——那次测试只让
+//     第二次调用失败一次，被 `retry.attempts: 1` 的重试救回了）。
+// ⇒ 致命批上 `eventRowsWrittenBeforeFailure` 可以非零：失败行之后同批其余行仍照写（见本文件下面
+//   那条「重试耗尽」用例）。批语义本身（首条失败后其余行照写、成功的不回滚）由下面的单元级用例钉死。
 test("writer 批语义：单条失败后同批其余行照写，成功的行不回滚（评审三轮 finding 1 附带项）", async () => {
   /** @type {any[]} */
   const rows = [];
