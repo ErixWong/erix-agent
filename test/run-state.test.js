@@ -398,12 +398,11 @@ test("single-session runs keep both counters equal and drain remainingRounds mon
   assert.doesNotMatch(result.runState.rendered, /session=/u);
 });
 
-// 评审④：上面那条只能钉到「注入那一轮的剩余轮数」——低预算注入是一次性的
-// （`lowBudgetInjectFired` 旗标），所以「逐轮递减到 0」在删掉轮记录 `runState` 副本后
-// 不能再从单个 run 的轮序列里读出来。这里改用**预算扫描**把原序列 [2,1,0] 逐字钉回来：
-// 每个 run 只跑一轮，`maxRounds` 分别为 3/2/1 ⇒ 首轮请求前的剩余轮数必然是 2/1/0，
-// 三个点合起来就是修前那条「remainingRounds 逐轮 2→1→0」的同一批取值。
-test("预算扫描：首轮剩余轮数逐字为 2/1/0，两个计数器每轮恒等（评审④）", async () => {
+// 评审④引入、评审二轮 finding 2 更正定位：这条**不是**「同一 run 内逐轮递减」的证据
+// （每档只跑一轮，证的是「不同 maxRounds 下首轮的剩余轮数」）。逐轮递减由下面那条
+// `round_end.budget` 用例承担。本条保留下来，因为它覆盖的是另一维：注入阈值判断对
+// 首轮就生效（`maxRounds` 小到 1 时首轮即低预算），这是逐轮用例覆盖不到的边界。
+test("预算扫描：不同 maxRounds 下首轮剩余轮数为 2/1/0（评审④，注入阈值边界）", async () => {
   /** @type {Array<[number, number]>} */
   const observed = [];
   for (const [index, maxRounds] of [3, 2, 1].entries()) {
@@ -468,4 +467,95 @@ test("#315 序列化字节上限与第二道截断的窗口账（boundRunState �
   assert.equal(bounded.deterministic.compactionStats.length, 8);
   // 窗口账不能停在 32：它必须说真话（limit=8，丢 32 条，原本 40 条）。
   assert.deepEqual(bounded.deterministic.compactionStatsWindow, { limit: 8, dropped: 32, total: 40 });
+});
+
+// 评审二轮 finding 2：三点预算扫描证的是「不同 maxRounds 下首轮值」，**不等价于**「同一 run 内
+// 逐轮 2→1→0」。修前也没有任何面能证后者——实测：三轮 run 里只有轮 1 带 `runStateInject`
+// （`lowBudgetInjectFired` 是一次性旗标），`onRound(record)` 的键集合是
+// `[round, roundKey, dedupKey, ts, response, usage, textPreview, toolUses, summary, l0facts]`
+// （`runState` 副本随快照通道删除），`round_end` 其余轮一个预算字段都没有。
+// 于是补了一个纯加法观测面：`round_end.budget = {rounds, runRounds, maxRounds, remainingRounds}`，
+// 每轮都带，口径与主循环里 `isLowBudget` 的算法逐字一致（用本次调用的 `budgetRounds`）。
+test("同一 run 内逐轮预算递减：remainingRounds 2→1→0，两个计数器逐轮可见（评审二轮 finding 2）", async () => {
+  /** @type {Array<[number, number, number, number, number]>} */
+  const perRound = [];
+  const store = createMemoryTranscriptStore();
+  const provider = createFakeProvider([
+    { content: [{ type: "tool_use", id: "a", name: "work", input: {} }], stopReason: "tool_use" },
+    { content: [{ type: "tool_use", id: "b", name: "work", input: {} }], stopReason: "tool_use" },
+    { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+  ]);
+
+  const result = await runDirect({
+    provider,
+    initialUserMessage: "work",
+    executeTool: async () => "worked",
+    maxRounds: 3,
+    config: { run: { completion: false } },
+    store,
+    runId: "budget-per-round",
+    capabilities: { hooks: {
+      onEvent: (event) => {
+        if (event?.type !== "round_end") return;
+        perRound.push([
+          event.round,
+          event.budget.rounds,
+          event.budget.runRounds,
+          event.budget.maxRounds,
+          event.budget.remainingRounds,
+        ]);
+      },
+    } },
+  });
+
+  assert.deepEqual(perRound, [
+    [1, 1, 1, 3, 2],
+    [2, 2, 2, 3, 1],
+    [3, 3, 3, 3, 0],
+  ], "每一轮都要带出预算账，且剩余轮数在同一个 run 内逐轮 2→1→0");
+  // 非 resume 单段调用：两个计数器逐轮恒等（这条正是修前无法逐轮断言的那半）。
+  for (const [round, rounds, runRounds, maxRounds, remaining] of perRound) {
+    assert.equal(rounds, round);
+    assert.equal(runRounds, round);
+    assert.equal(remaining, Math.max(0, maxRounds - round));
+  }
+  const finalBudget = result.runState.deterministic.budget;
+  assert.deepEqual(
+    [finalBudget.rounds, finalBudget.runRounds, finalBudget.remainingRounds],
+    // perRound 每格是 [round, rounds, runRounds, maxRounds, remainingRounds]，这里比后三个量。
+    [perRound.at(-1)[1], perRound.at(-1)[2], perRound.at(-1)[4]],
+    "终局预算账必须与最后一轮带出的那份逐字一致（观测面与内存态不许两套说法）",
+  );
+});
+
+test("resume 后 `round_end.budget` 仍按本次调用算剩余，身份轮号继续累加（口径逐字对齐 isLowBudget）", async () => {
+  const store = createMemoryTranscriptStore();
+  const run = (/** @type {boolean} */ resumed, /** @type {number} */ maxRounds) => {
+    /** @type {Array<{round:number, rounds:number, runRounds:number, maxRounds:number, remainingRounds:number}>} */
+    const seen = [];
+    return runDirect({
+      provider: createFakeProvider([
+        { content: [{ type: "text", text: resumed ? "resumed" : "first" }], stopReason: "end_turn" },
+      ]),
+      initialUserMessage: resumed ? "resume" : "first",
+      executeTool: async () => "unused",
+      maxRounds,
+      config: { run: { completion: false, ...(resumed ? { resume: true, runId: "budget-resume-split" } : {}) } },
+      store,
+      runId: "budget-resume-split",
+      capabilities: { hooks: {
+        onEvent: (event) => { if (event?.type === "round_end") seen.push(event.budget); },
+      } },
+    }).then((result) => ({ result, seen }));
+  };
+
+  const first = await run(false, 3);
+  assert.deepEqual(first.seen, [{ rounds: 1, runRounds: 1, maxRounds: 3, remainingRounds: 2 }]);
+  const second = await run(true, 5);
+  assert.deepEqual(
+    second.seen,
+    [{ rounds: 2, runRounds: 1, maxRounds: 5, remainingRounds: 4 }],
+    "续跑第一轮：身份轮号累加到 2，但本次 run 只消耗 1 轮 ⇒ 剩余必须按 runRounds 算成 4。"
+    + " 用 rounds 算会得到 3 —— 那正是「低预算提前触发」的那个 bug 口径",
+  );
 });

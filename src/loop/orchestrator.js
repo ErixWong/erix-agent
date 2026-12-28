@@ -6944,6 +6944,23 @@ export async function runToolLoop(options) {
       finalText: runLoopState.finalText,
       stopReason: runLoopState.roundStopReason,
       usage: { ...runLoopState.usage },
+      // issue #1261（评审二轮 finding 2，纯加法观测面）：**每轮**的预算账。
+      // 存在的理由：`runStateInject` 受一次性旗标（`lowBudgetInjectFired` / `ttlInjectArmed`
+      // 用完即熄）控制 ⇒ 一个 run 里通常只有一轮带 `remainingRounds`，轮记录又不再携带
+      // `runState` 副本（快照通道已删），于是「同一 run 内剩余轮数逐轮递减」在修前**根本没有
+      // 观测面**（实测：三轮 run 只有轮 1 有 `runStateInject`）。宿主排障「为什么这一轮就收尾了」
+      // 只能看终局那一份，看不到过程。
+      // 口径与主循环内 `isLowBudget` 的算法**逐字一致**：用本次调用的 `budgetRounds`，
+      // 不用跨会话身份轮号 `runLoopState.rounds`（后者 resume 后继续累加，用它算会把
+      // 「还剩几轮」算成负数并提前判定低预算）。`rounds` 仍一起给出，两个计数器的关系
+      // 因此逐轮可见（非 resume 单段调用两者恒等；resume 后 `runRounds` 从 0 重算）。
+      // #835 绊线：既有四键（round/finalText/stopReason/usage）一字未动，本键是追加。
+      budget: {
+        rounds: runLoopState.rounds,
+        runRounds: budgetRounds,
+        maxRounds: governorState.effectiveMaxRounds,
+        remainingRounds: Math.max(0, governorState.effectiveMaxRounds - budgetRounds),
+      },
       // issue #872（纯加法）：本轮**真的**发生了 run-state 注入才出现；缺席 = 没注入
       // （绝不写 `false`，与 #476 `finalTextFallback` / #862 `finalTextShape` 同口径）。
       // 四个既有键（round/finalText/stopReason/usage）一字未动（#835 绊线）。

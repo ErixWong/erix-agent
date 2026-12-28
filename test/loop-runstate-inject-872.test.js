@@ -207,8 +207,11 @@ test("判据 2：预算宽松的 run，round_end 一律没有 runStateInject 键
     assert.equal("runStateInject" in event, false,
       `round ${event.round}：没注入就不许出现该键（写 false 也违规）`);
     // 键集合对账：与 base 2ad95dfa 上同场景 round_end 的键集合逐字一致（探针实测）。
-    assert.deepEqual(Object.keys(event), ["type", "round", "finalText", "stopReason", "usage"],
-      "老路径的 round_end 键集合一个字节不许动（#835 四键 + type）");
+    // 基线在 issue #1261（评审二轮 finding 2）处 **+1**：追加了每轮的 `budget`。期望集是写死的 ⇒
+    // 这条守卫比修前更严：除 `budget` 之外再多一个键，或 `budget` 自己变形，都照样红。
+    assert.deepEqual(Object.keys(event),
+      ["type", "round", "finalText", "stopReason", "usage", "budget"],
+      "老路径的 round_end 键集合 = #835 四键 + type + issue #1261 追加的 budget，不许再多一个字节");
   }
 });
 
