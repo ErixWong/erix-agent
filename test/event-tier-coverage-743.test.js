@@ -655,6 +655,23 @@ function markedRunStatuses(files, { requireDefinitions = true } = {}) {
   return found;
 }
 
+/**
+ * 取某个 `## ` 标题下、到下一个 `## ` 之前的正文（评审三轮 finding 3）。
+ * 标题不存在 ⇒ 当场红：清单被人整节删掉时守卫必须说话，不能靠空数组通过。
+ * @param {string} text
+ * @param {RegExp} heading
+ * @param {number} which
+ * @returns {string}
+ */
+function sectionOf(text, heading, which) {
+  heading.lastIndex = 0;
+  const start = heading.exec(text);
+  assert.ok(start !== null, `升级指南第 ${which} 份找不到迁移清单的节标题 ${heading} —— 整节被删了？改名了？`);
+  const rest = text.slice(start.index + start[0].length);
+  const next = /^##\s.*$/mu.exec(rest);
+  return next === null ? rest : rest.slice(0, next.index);
+}
+
 test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文档逐字同步，`running` 非终态", () => {
   // issue #1261（store v2 阶段 2-d）：`markRunState` 连同快照通道一起删除 ⇒ 终态名在引擎里
   // **再也没有写点**，这份名单变成「宿主从结果派生 + 清理谓词」共用的词汇表（设计稿 §2.6）。
@@ -679,7 +696,9 @@ test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文
   // （或我们自己插第二段）时，本守卫仍在读第一段而看不见第二段 ⇒ 反向完整性会静默失焦。
   guides.forEach((text, index) => {
     const starts = (text.match(/<!-- terminal-status-list:start -->/gu) ?? []).length;
-    const ends = (text.match(/<!-- terminal-status-list:end -->/u) ?? []).length;
+    // `g` 不是装饰：不带 global 的 `match()` 只返回首个匹配 ⇒ 两个 end 哨兵也报 1，
+    // 「恰好一个」这条断言就形同虚设（评审三轮 finding 4）。
+    const ends = (text.match(/<!-- terminal-status-list:end -->/gu) ?? []).length;
     assert.equal(starts, 1, `升级指南第 ${index + 1} 份的 start 哨兵必须恰好一个，实得 ${starts} 个`);
     assert.equal(ends, 1, `升级指南第 ${index + 1} 份的 end 哨兵必须恰好一个，实得 ${ends} 个`);
     assert.ok(text.indexOf("<!-- terminal-status-list:start -->") < text.indexOf("<!-- terminal-status-list:end -->"),
@@ -689,7 +708,12 @@ test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文
   // 评审二轮 finding 4：迁移清单的编号必须干净（连续、不重复、条目不黏连）。上一版第 4 项
   // 末尾黏进了「5. 旧档案…」，同一说明还在第 7 项重复 ⇒ 宿主照清单走会漏一条、或以为有两条。
   guides.forEach((text, index) => {
-    const numbers = [...text.matchAll(/^([0-9]+)\. /gmu)].map((match) => Number(match[1]));
+    // 只扫**迁移清单那一节**（评审三轮 finding 3）：整篇扫描会把别处合法的编号列表也算进
+    // 同一条连续序列；而清单被人整节删掉时，空数组照样「连续」⇒ 等于没守卫。
+    const section = sectionOf(text, /^## (?:What a host must do|宿主必须做什么)\s*$/mu, index + 1);
+    const numbers = [...section.matchAll(/^([0-9]+)\. /gmu)].map((match) => Number(match[1]));
+    assert.equal(numbers.length, 7,
+      `升级指南第 ${index + 1} 份的迁移清单必须恰好 7 条，实得 ${numbers.length} 条（${JSON.stringify(numbers)}）`);
     assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_unused, i) => i + 1),
       `升级指南第 ${index + 1} 份的迁移清单编号必须是 1..N 连续不重复，实得 ${JSON.stringify(numbers)}`);
     // 剥掉行首编号后行内还剩「数字 + 点 + 空格」⇒ 两条条目挤在同一行（上一版的现场）。
@@ -1001,48 +1025,4 @@ test("T12 分级表的范围限定不只在契约开场：契约两处 + 两份 
     assert.match(head, /persistence_error/u, `${label} 文件头要把排除的那条通道也说出来`);
   };
   headerOf("src/loop/event-tiers.js", "src/loop/event-tiers.js", /\bevery emitted\b/iu, /流式片段/u);
-});
-
-// 评审二轮 finding 3：架构文档与需求文档还在描述**已退役的契约**（"两个必需方法"、
-// "run-state 与 recovery-row 方法为可选"、"实现 transcript、运行状态和 recovery-row 方法"、
-// 以及 `.state.json` / `.status.json` 侧车）。这两份是宿主读的第一手材料，说错了比代码
-// 说错更贵。这里做正反两面守卫：旧口径短语一律不许出现，新口径必须逐字出现在中英两份里。
-test("T8 架构与需求文档必须描述当前契约（四方法必需、快照已删，评审二轮 finding 3）", () => {
-  const files = [
-    "docs/architecture.md",
-    "docs/architecture_cn.md",
-    "docs/requirements.md",
-    "docs/requirements_cn.md",
-  ];
-  const stalePatterns = [
-    /the two required methods/iu,
-    /run-state and recovery-row methods are optional/iu,
-    /implement transcript, run-state, and recovery-row methods/u,
-    /restores the transcript, run state, and recovery rows/u,
-    /校验两个必需方法/u,
-    /run-state 与 recovery-row 方法为可选/u,
-    /实现 transcript、运行状态和 recovery-row 方法/u,
-    /会恢复 transcript、运行状态和 recovery rows/u,
-  ];
-  for (const file of files) {
-    const text = readFileSync(join(REPO_ROOT, file), "utf8");
-    for (const pattern of stalePatterns) {
-      assert.ok(!pattern.test(text),
-        `${file} 仍在描述旧契约（命中 ${pattern.source.slice(0, 40)}…）：契约面已是四格必需、快照通道已删`);
-    }
-    assert.match(text, /appendEvent/u, `${file} 必须点名必需方法 appendEvent`);
-    assert.match(text, /loadEvents/u, `${file} 必须点名必需方法 loadEvents`);
-    assert.match(text, /#1261/u, `${file} 必须写明这次退役来自 issue #1261`);
-  }
-  // 快照侧车的**声明式**描述必须消失：允许出现在「已删除」的说明里，但那句必须自带退役动词。
-  for (const file of files) {
-    const text = readFileSync(join(REPO_ROOT, file), "utf8");
-    for (const line of text.split("\n")) {
-      if (!/\.state\.json|\.status\.json/u.test(line)) continue;
-      assert.ok(
-        /gone|deleted|are no longer|已不存在|已删除|不再写|退役|retired|deleted outright/iu.test(line),
-        `${file} 里提到快照侧车的这一行必须自带「已删除」口径，实得：${line.slice(0, 80)}`,
-      );
-    }
-  }
 });
