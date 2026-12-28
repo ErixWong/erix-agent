@@ -5991,10 +5991,11 @@ export async function runToolLoop(options) {
       contextWindowExceededRecoveries += 1;
       // 落盘配额（跨 resume 不重置的主判据）。
       governorState.contextWindowRecoveryUsed = true;
-      // issue #1234（D5b）：**领用的账本证据必须先于压缩落盘**。快照不是权威源：配额后的
-      // `refreshRunState` 要到轮末才有一次且失败非致命，而 exp4 复现的真实窗口正是「已领用、
-      // 折叠进行中」——那段时间里 `compactionStats` 的 `trigger` 行还不存在（要等折叠完成、
-      // 且轮记录落盘才进得了账本），只读快照的 resume 会把配额再领一次。
+      // issue #1234（D5b）：**领用的账本证据必须先于压缩落盘**。`refreshRunState`（事件行那一腿）
+      // 要到轮末才有一次，而 exp4 复现的真实窗口正是「已领用、折叠进行中」——那段时间里
+      // `compactionStats` 的 `trigger` 行还不存在（要等折叠完成、且轮记录落盘才进得了账本），
+      // 只读事件行的 resume 会把配额再领一次。（issue #1261 起事件写失败重试耗尽是致命的
+      // `persistence_failed`，所以这里不靠「反正轮末会写」——领用当场落账是唯一正确顺序。）
       // dedupKey = 轮号 + payload 指纹 ⇒ 崩溃重放幂等；落账失败按普通 append 纪律重试后抛
       // 持久化失败——宁可 run 以 `persistence_failed` 收场，也不让成本闸静默重置。
       await appendEngineFactToTranscript(round, CONTEXT_WINDOW_RECOVERY_LEDGER_SLOT, {
