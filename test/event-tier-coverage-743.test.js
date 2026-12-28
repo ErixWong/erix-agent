@@ -671,6 +671,27 @@ test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文
         `${status} 没在升级指南第 ${index + 1} 份里逐字出现 —— 终态名单改了而宿主派生文档没改`);
     });
   }
+  // 评审③：反向完整性。上面那半只钉「名单里的名字文档里都有」，漏项方向是空的——
+  // 把 `guard_error` 从名单里删掉（终态面缩小，宿主按文档还会当它是终态）修前一路绿。
+  // 抽取口径是**钉死的哨兵块**（不做全文正则猜哪些反引号算终态名）：两份指南里的
+  // `<!-- terminal-status-list:start --> … :end -->` 必须与名单**互为子集**（即等价）。
+  const documentedTerminal = guides.map((text, index) => {
+    const block = /<!-- terminal-status-list:start -->\n([\s\S]*?)\n<!-- terminal-status-list:end -->/u.exec(text);
+    assert.ok(block,
+      `升级指南第 ${index + 1} 份没有终态词表哨兵块 ⇒ 反向完整性无从核对（评审③）`);
+    return new Set([...block[1].matchAll(/`([a-z][a-z0-9_]+)`/gu)].map((match) => match[1]));
+  });
+  documentedTerminal.forEach((documented, index) => {
+    for (const name of documented) {
+      assert.ok(RUN_TERMINAL_STATUSES.includes(name),
+        `升级指南第 ${index + 1} 份把 ${name} 当终态告诉宿主，但它不在 RUN_TERMINAL_STATUSES 里`);
+    }
+    const missing = RUN_TERMINAL_STATUSES.filter((status) => !documented.has(status));
+    assert.deepEqual(missing, [],
+      `终态名单里有 ${missing.join("/")} 却没写进升级指南第 ${index + 1} 份的终态词表 `
+      + "（终态面缩小/改名时宿主文档会滞后，评审③要拦的就是这一格）");
+  });
+
   assert.ok(!RUN_TERMINAL_STATUSES.includes("running"),
     "`running` 必须是**非**终态：在飞与崩在半路都还是 running");
   assert.ok(!RUN_TERMINAL_STATUSES.includes("persistence_failed"),

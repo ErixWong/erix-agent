@@ -26,20 +26,33 @@ Also removed: the slot primitives (`readSlot` / `writeSlot` / `quarantineSlot`, 
 1. **Delete the four methods** from custom stores (they are no longer part of the contract; leaving them is harmless but dead).
 2. **Own the terminal status.** The engine no longer writes any status. Derive it from the outcome and store it in your own column: a run that returned a result is `succeeded` / `unverified_error` / `guard_error` according to `result.verification.status`; a thrown run is `aborted` / `failed` according to `error.termination.reason`. `RUN_TERMINAL_STATUSES` / `RUN_CLEANUP_SAFE_STATUSES` / `streamCleanupEligible` keep their meaning as the cleanup vocabulary — only the writer disappeared.
 3. **Stop reading round records' `runState` / `runStateMeta`** and `deterministic.eventsWatermark` (they are no longer written).
-4. **Do not delete the `events` channel rows** for runs you may still resume: they now carry the facts the snapshot used to hold.
-6. **Implement `appendEvent` / `loadEvents` — they are required now** (review ① of this issue). Once the snapshot
+4. **Do not delete the `events` channel rows** for runs you may still resume: they now carry the facts the snapshot used to hold.5. Existing archives keep resuming: a ledger without event rows simply leaves those cells at their engine defaults (the same rule phase 2-b established).
+5. **Implement `appendEvent` / `loadEvents` — they are required now** (review ① of this issue). Once the snapshot
    channel is gone the events channel is the *only* durable home of the whiteboard, todo, semantic slot, the two
    one-shot quotas and the fold-channel degradations, so a custom store without that pair no longer degrades
    quietly: assembly throws `TypeError: required persistence store is missing methods: store.appendEvent`
    (`store.loadEvents` likewise). Align the write discipline with `appendRound`: a failed event write is retried
    and then terminates the run as `persistence_failed`; an unreadable `loadEvents` refuses the resume with
    `run_state_events_unreadable` instead of resuming with empty facts.
-7. **Retire the host-side snapshot column.** `erix-station`'s `chat_sessions.engine_run_state` column has no engine
+6. **Retire the host-side snapshot column.** `erix-station`'s `chat_sessions.engine_run_state` column has no engine
    writer and no engine reader any more: stop reading it and drop it
    (`ALTER TABLE chat_sessions DROP COLUMN engine_run_state;`). Anything the host wants to keep about a run belongs
    in a host-owned column — e.g. an `engine_run_status` column holding the terminal status the host derives (item 2).
    The engine never opens that table, so nothing here is read or written by the kit.
-5. Existing archives keep resuming: a ledger without event rows simply leaves those cells at their engine defaults (the same rule phase 2-b established).
+7. Existing archives keep resuming: a ledger without event rows simply leaves those cells at their engine defaults (the same rule phase 2-b established).
+
+
+## Terminal status vocabulary (bidirectionally synced with `RUN_TERMINAL_STATUSES`)
+
+<!-- terminal-status-list:start -->
+`succeeded`, `unverified_error`, `guard_error`, `aborted`, `failed`
+<!-- terminal-status-list:end -->
+
+This list is checked **both ways** by `test/event-tier-coverage-743.test.js` (T7): a status added to
+`RUN_TERMINAL_STATUSES` without appearing here is red, and a status documented here without being in
+`RUN_TERMINAL_STATUSES` is red too. Derivation: `verification.status` maps to `succeeded` /
+`unverified_error` / `guard_error`; a thrown run maps to `aborted` when the signal was aborted, otherwise
+`failed`.
 
 ## Unchanged
 

@@ -348,11 +348,7 @@ test("semantic state with an old version is explicitly stale", () => {
 });
 
 test("single-session runs keep both counters equal and drain remainingRounds monotonically", async () => {
-  const {
-    saveRunState: _saveRunState,
-    loadRunState: _loadRunState,
-    ...store
-  } = createMemoryTranscriptStore();
+  const store = createMemoryTranscriptStore();
   // issue #1261（store v2 阶段 2-d）：轮记录上的 `runState` 副本随快照通道删除 ⇒
   // `onRound(record)` 里的 `record.runState` 不复存在。每轮预算现在有两处宿主可见面：
   //   · `round_end` 事件的 `runStateInject.remainingRounds`（本轮请求前实际注入用的剩余轮数）
@@ -400,4 +396,76 @@ test("single-session runs keep both counters equal and drain remainingRounds mon
   assert.deepEqual(result.runState.deterministic.budget.runRounds, 3);
   assert.match(result.runState.rendered, /r=3\/3 left=0/u);
   assert.doesNotMatch(result.runState.rendered, /session=/u);
+});
+
+// 评审④：上面那条只能钉到「注入那一轮的剩余轮数」——低预算注入是一次性的
+// （`lowBudgetInjectFired` 旗标），所以「逐轮递减到 0」在删掉轮记录 `runState` 副本后
+// 不能再从单个 run 的轮序列里读出来。这里改用**预算扫描**把原序列 [2,1,0] 逐字钉回来：
+// 每个 run 只跑一轮，`maxRounds` 分别为 3/2/1 ⇒ 首轮请求前的剩余轮数必然是 2/1/0，
+// 三个点合起来就是修前那条「remainingRounds 逐轮 2→1→0」的同一批取值。
+test("预算扫描：首轮剩余轮数逐字为 2/1/0，两个计数器每轮恒等（评审④）", async () => {
+  /** @type {Array<[number, number]>} */
+  const observed = [];
+  for (const [index, maxRounds] of [3, 2, 1].entries()) {
+    const store = createMemoryTranscriptStore();
+    const events = [];
+    /** @type {number[]} */
+    const rounds = [];
+    const result = await runDirect({
+      provider: createFakeProvider([
+        { content: [{ type: "text", text: `done-${index}` }], stopReason: "end_turn" },
+      ]),
+      initialUserMessage: "work",
+      executeTool: async () => "worked",
+      maxRounds,
+      config: { run: { completion: false } },
+      store,
+      runId: `budget-scan-${maxRounds}`,
+      capabilities: { hooks: {
+        onRound: (record) => rounds.push(record.round),
+        onEvent: (event) => events.push(event),
+      } },
+    });
+    const injections = events
+      .filter((event) => event?.type === "round_end" && event?.runStateInject?.lowBudget === true)
+      .map((event) => [event.round, event.runStateInject.remainingRounds]);
+    assert.deepEqual(injections, [[1, maxRounds - 1]],
+      `maxRounds=${maxRounds} 时首轮必须报出剩余 ${maxRounds - 1} 轮，实得 ${JSON.stringify(injections)}`);
+    assert.deepEqual(rounds, [1], "这一 run 只消耗一轮");
+    // 两组计数器每轮恒等（非 resume 单段调用：会话轮数 == 本次 run 轮数 == 1）。
+    assert.equal(result.runState.deterministic.budget.rounds, 1);
+    assert.deepEqual(result.runState.deterministic.budget.runRounds, 1);
+    // 终局的剩余轮数是「本次预算 − 本次消耗的轮数」：本扫描每档只消耗一轮 ⇒ 剩余必须是
+    // maxRounds-1（跑满才归零，那条由上面 maxRounds=3 跑满三轮的用例钉）。
+    assert.equal(result.runState.deterministic.budget.remainingRounds, maxRounds - 1,
+      `maxRounds=${maxRounds} 消耗一轮后剩余必须是 ${maxRounds - 1}`);
+    observed.push([maxRounds, injections[0][1]]);
+  }
+  assert.deepEqual(observed, [[3, 2], [2, 1], [1, 0]], "三个预算档位必须覆盖原序列 2→1→0");
+});
+
+// 评审⑤：这条随快照通道一起被删过，但它测的**不是**已退役的快照 API —— `boundRunState`
+// 仍是导出的公开工具，约束的是内存态 / `result.runState` 这一族对象的序列化体积（快照写点
+// 删除后引擎内部不再有调用点，宿主侧仍要拿它 bound）。字节上限、`bounds.reason`、以及
+// 「第二道截断必须改窗口账」这三件事因此必须继续有钉子。`validateRunState` 那一格随校验器
+// 一起退场，这里不再断言。
+test("#315 序列化字节上限与第二道截断的窗口账（boundRunState 仍是公开工具，评审⑤）", () => {
+  const state = createDeterministicRunState({
+    runId: "window-size-cut",
+    compactionStats: Array.from({ length: 40 }, (_unused, index) => compactionStatFixture(index)),
+  });
+  // 撑爆上限：boundRunState 只负责 bounding，不重新归一化，所以这里直接挂一个大字段。
+  const inflated = {
+    ...state,
+    semantic: { status: "ok", text: "s".repeat(80_000), semanticStateVersion: 0 },
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(inflated), "utf8") > RUN_STATE_MAX_SERIALIZED_BYTES,
+    "前置：未 bound 的载荷必须真的超过上限，否则本用例是在空集上变绿");
+  const bounded = boundRunState(inflated);
+  assert.ok(Buffer.byteLength(JSON.stringify(bounded), "utf8") <= RUN_STATE_MAX_SERIALIZED_BYTES,
+    "bound 之后必须落回字节上限之内");
+  assert.equal(bounded.bounds.reason, "serialized_size");
+  assert.equal(bounded.deterministic.compactionStats.length, 8);
+  // 窗口账不能停在 32：它必须说真话（limit=8，丢 32 条，原本 40 条）。
+  assert.deepEqual(bounded.deterministic.compactionStatsWindow, { limit: 8, dropped: 32, total: 40 });
 });
