@@ -3189,9 +3189,11 @@
             {
               "type": "tool_result",
               "tool_use_id": "t1",
-              "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
-              "is_error": true,
-              "erix": {}
+              "content": "done-t1",
+              "erix": {
+                "round": 2,
+                "success": true
+              }
             },
             {
               "type": "tool_result",
@@ -3370,6 +3372,10 @@
         },
         {
           "round": 2,
+          "roundKey": "golden-settle:round:2",
+          "dedupKey": "golden-settle:msg:2:1",
+          "kind": "message",
+          "seq": 1,
           "messages": [
             {
               "role": "user",
@@ -3377,10 +3383,22 @@
                 {
                   "type": "tool_result",
                   "tool_use_id": "t1",
-                  "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
-                  "is_error": true,
-                  "erix": {}
-                },
+                  "content": "done-t1",
+                  "erix": {
+                    "round": 2,
+                    "success": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "round": 2,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
                 {
                   "type": "tool_result",
                   "tool_use_id": "t2",
@@ -3391,9 +3409,10 @@
               ]
             }
           ],
-          "dedupKey": "golden-settle:settle:2:t1+t2",
+          "dedupKey": "golden-settle:settle:2:t2",
           "kind": "message",
-          "seq": 1
+          "seq": 2,
+          "partOf": "golden-settle:msg:2:1"
         },
         {
           "round": 2,
@@ -3577,27 +3596,7 @@
           }
         }
       ],
-      "recoveryRows": [
-        {
-          "round": 2,
-          "roundKey": "golden-settle:round:2",
-          "dedupKey": "golden-settle:engine:round:2:recovery:tool-result-unledgered:t1",
-          "kind": "recovery",
-          "recoveryEvent": "tool-result-unledgered",
-          "notYetLedgered": true,
-          "toolUseId": "t1",
-          "toolResult": {
-            "type": "tool_result",
-            "tool_use_id": "t1",
-            "content": "done-t1",
-            "erix": {
-              "round": 2,
-              "success": true
-            }
-          },
-          "messages": []
-        }
-      ],
+      "recoveryRows": [],
       "records": [
         {
           "round": 0,
@@ -3750,9 +3749,11 @@
                 {
                   "type": "tool_result",
                   "tool_use_id": "t1",
-                  "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
-                  "is_error": true,
-                  "erix": {}
+                  "content": "done-t1",
+                  "erix": {
+                    "round": 2,
+                    "success": true
+                  }
                 },
                 {
                   "type": "tool_result",
@@ -3763,7 +3764,7 @@
                 }
               ],
               "round_no": 2,
-              "row_key": "golden-settle:settle:2:t1+t2",
+              "row_key": "golden-settle:msg:2:1",
               "msg_seq": 1
             }
           ]
@@ -3958,9 +3959,11 @@
             {
               "type": "tool_result",
               "tool_use_id": "t1",
-              "content": "[erix] The result of this tool call is not available: the call was made, but its tool_result was never persisted to the transcript ledger, so the engine cannot replay it. Treat the outcome as unknown (it may have had side effects) and first inspect the current files and command state before deciding whether to re-issue it; do not blindly repeat the call.",
-              "is_error": true,
-              "erix": {}
+              "content": "done-t1",
+              "erix": {
+                "round": 2,
+                "success": true
+              }
             },
             {
               "type": "tool_result",
@@ -3971,7 +3974,7 @@
             }
           ],
           "round_no": 2,
-          "row_key": "golden-settle:settle:2:t1+t2",
+          "row_key": "golden-settle:msg:2:1",
           "msg_seq": 1
         },
         {

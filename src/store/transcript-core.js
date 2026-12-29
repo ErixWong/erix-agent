@@ -41,7 +41,7 @@
 // `runId` 的落盘命名（`safeRunId` 与哈希名迁移）是 file 侧的介质事实，不在原语表里；memory 的
 // runId 就是 Map 的键。
 
-import { foldMessageRows } from "./message-rows.js";
+import { foldMessageRows, mergeMessageChannelRows } from "./message-rows.js";
 import {
   assertEventKey, assertMessageRow, assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
 } from "./transcript-dedup.js";
@@ -218,6 +218,17 @@ export function createTranscriptStore(medium) {
     })
   );
 
+  // issue #1274（阶段 3-a-2）：折叠层的**未折叠输入**现在跨两个通道。一次读把轮通道的原始行与
+  // `messages` 侧车的行拼成同一批「一条消息一行」的行（拼的口径在 `message-rows.js`，这里只管读）。
+  // `load()` 与 `loadRawRows()` 共用这一条腿 ⇒ 「原始行就是 `load()` 的未折叠输入」那条契约逐字不变。
+  // 侧车没写过 ⇒ `scanRows("message")` 交回空数组 ⇒ `mergeMessageChannelRows` 原样返回轮通道的行。
+  /** @param {string} runId */
+  const readUnprojectedRows = async (runId) => {
+    const roundRows = await medium.scanRows("round", runId, keyOfFor(runId));
+    const messageRows = await medium.scanRows("message", runId, keyOfFor(runId, "message"));
+    return mergeMessageChannelRows(roundRows, messageRows, { runId });
+  };
+
   return {
     /**
      * 幂等/冲突语义（issue #326 事实①）：同 key 同 payload → 不重复写入（返回 `undefined`）；
@@ -363,21 +374,28 @@ export function createTranscriptStore(medium) {
     },
 
     /**
-     * 工单 261021：读侧折叠（`kind: "message"` 行的正文按轮拼回轮行，宿主可见形状与「一条消息一
-     * 落盘」改造前逐字一致）走介质自己的 `scanRows`——不缓存、不重读，两个 store 从此共用同一条
-     * 读链。没有消息行的老账本由 `foldMessageRows` 原样透传。
+     * 工单 261021 → issue #1274（阶段 3-a-2）：读侧投影 = **跨两个通道的未折叠行** 过 `foldMessageRows`。
+     * `rounds` 通道给轮信封（以及**旧账本**里 `kind: "message"` 的行 —— 照旧读兼容），`messages` 侧车
+     * 给「一条消息一行」的正文；拼回的口径在 `src/store/message-rows.js#mergeMessageChannelRows`，
+     * 折叠（分组 / 载体 / R3 守卫 / 逐条 `ts` 与位置戳）仍在 `foldMessageRows`。没写过侧车的旧账本走
+     * 「同一引用透传」那一腿 ⇒ 宿主读出逐字节不变。
      */
     async load(runId) {
-      return foldMessageRows(await medium.scanRows("round", runId, keyOfFor(runId)));
+      return foldMessageRows(await readUnprojectedRows(runId));
     },
 
     /**
      * issue #714：可选**原始行读口**（anchor probe）——`load()` 的**未折叠输入**（同一批行、同一顺序、
      * 同一内容，不过 `foldMessageRows`）。宿主最小实现可以不给（缺它就退回修前口径）。
+     *
+     * issue #1274：这一串行现在**跨两个通道** —— 轮通道的原始行 + `messages` 侧车的行（归一化成旧
+     * 消息行形状后按轮落位）。交出去的是「未投影」而不是「未折叠」：一行一消息，没进载体。拿它做
+     * `seq` 播种 / 崩溃轮回灌 / 锚点探针的那些读口因此一行判据都没改；**自研 store** 的宿主也要给出
+     * 同一形状（契约「Messages channel」那一节）。
      * @param {string} runId @returns {Promise<object[]>}
      */
     async loadRawRows(runId) {
-      return await medium.scanRows("round", runId, keyOfFor(runId));
+      return await readUnprojectedRows(runId);
     },
 
     /**

@@ -1032,10 +1032,21 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     assert.deepEqual(rows[0], a, "消息行逐字段保真（message 对象逐字存）");
     assert.deepEqual(rows[1], b, "extId 在场逐字段保真");
     assert.equal(Object.hasOwn(rows[0], "extId"), false, "没写 extId 的行不得被造出 extId");
-    // 通道隔离：messages 不进轮记录 / 原始行 / 恢复行（另开侧车的存在理由 = 轮记录读口零改动）。
-    assert.deepEqual(await store.load("m-order"), [], "load() 永远看不到消息行");
+    // 通道隔离：messages **不**进轮记录、也不进恢复行（另开侧车的存在理由 = 轮记录读口零改动）。
+    // issue #1274（阶段 3-a-2）改了其中两条：读侧投影把侧车行拼回折叠层的**未折叠输入** ⇒
+    // `load()` / `loadRawRows()` **现在看得见**它们（旧消息行形状，`dedupKey` / `roundKey` 由
+    // `(round, seq)` 派生）。侧车本身仍独立（上面三条逐字保真的断言钉着），只是折叠层负责拼回来。
+    const projectedRows = await store.load("m-order");
+    assert.deepEqual(projectedRows.map((row) => `${String(row.round)}:${String(row.seq)}`),
+      ["1:0", "1:1", "2:0"], "#1274：load() 看得见侧车行，按 (round,seq) 就位");
+    assert.deepEqual(projectedRows.map((row) => row.kind), ["message", "message", "message"],
+      "投影出来的行是旧消息行形状（kind:「message」 + seq）⇒ 折叠层与所有拿原始行做判据的读口零改动");
+    assert.equal(projectedRows[0].dedupKey, "m-order:msg:1:0", "派生兼容列：行地址与旧 dedupKey 逐字同形");
+    assert.equal(projectedRows[0].roundKey, "m-order:round:1", "roundKey 同理由 (round,seq) 确定性派生");
+    assert.deepEqual(projectedRows[0].messages, [a.message], "正文逐字回落到 messages:[message]");
     if (typeof store.loadRawRows === "function") {
-      assert.deepEqual(await store.loadRawRows("m-order"), [], "loadRawRows() 也看不到消息行");
+      assert.deepEqual((await store.loadRawRows("m-order")).map((row) => `${String(row.round)}:${String(row.seq)}`),
+        ["1:0", "1:1", "2:0"], "loadRawRows() 同一条腿：原始行就是 load() 的未折叠输入");
     }
     if (typeof store.listRecoveryRows === "function") {
       assert.deepEqual(await store.listRecoveryRows("m-order"), [], "消息也不进恢复行");

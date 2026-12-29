@@ -41,6 +41,11 @@ export { createFileTranscriptStore } from "./store/file.js";
 // 为 false，深路径 `erix-agent/src/store/message-rows.js` 又是 `ERR_PACKAGE_PATH_NOT_EXPORTED`。
 // `isRoundCarrier` 是内部判据，刻意**不外露**（载体形态属于实现口径，宿主不该依赖它）。
 export { foldMessageRows } from "./store/message-rows.js";
+// issue #1274（store v2 阶段 3-a-2）：正文换道到 `messages` 通道后，`store.load()` / `store.loadRawRows()`
+// 的投影需要先把两个通道的行拼成「一条消息一行」的未折叠输入。自研 store 的宿主拿同一个函数，
+// 才不会自己拄一份归并口径（同轮 `tool_result` 归并、按 `(round, seq)` 排序、`row_key` 兼容列）。
+// 内置两个 store 走的也是这一句（`src/store/transcript-core.js`）。
+export { mergeMessageChannelRows, materializeMessageChannelRow } from "./store/message-rows.js";
 // issue #928：`projectTranscriptForDisplay` 已从公共面摘除（BREAKING）——它是**一个具体宿主**的
 // 渲染口味，不是库的契约。实现搬到了 `bin/display/projection.js`（活示例 + `erix transcript` 消费），
 // 想继续用这份投影的宿主把那个文件抄进自己项目即可（对 `src/` 只有一处 `FOLD_SUMMARY_MARKER` 依赖）。

@@ -645,6 +645,16 @@ export async function restoreResume(ctx) {
       for (const [round, nextSeq] of nextMessageSeqByRound(rawLedgerRows)) {
         ctx.messageSeqByRound.set(round, Math.max(ctx.messageSeqByRound.get(round) ?? 0, nextSeq));
       }
+      // issue #1274（阶段 3-a-2）：`messages` 通道的行**也**要进 seq 播种。内置 store 的
+      // `loadRawRows()` 已把那些行归一化成消息行并插进上面那批行里；**自研 store** 若只把通道行折进
+      // `load()` 而没有并进 `loadRawRows()`，这一腿补上——否则续跑后引擎从 0 重新发号，第一次写就撞上
+      // 已存在的 `(round, seq)`（同键异 payload ⇒ `TranscriptDedupConflictError` ⇒ `persistence_failed`）。
+      // 仍是取 `Math.max` 抬地板，不压低已有的值。
+      if (typeof ctx.store?.loadMessages === "function") {
+        for (const [round, nextSeq] of nextMessageSeqByRound(await ctx.store.loadMessages(ctx.runId))) {
+          ctx.messageSeqByRound.set(round, Math.max(ctx.messageSeqByRound.get(round) ?? 0, nextSeq));
+        }
+      }
       if (records.length === 0) throw new Error("resume: 无可恢复记录");
       // issue #326（wo-C）：**恢复不得重算折叠摘要**——把已入账的那份灌回引擎的复用账本，
       // 于是本次进程里同一折叠输入直接命中，不再调摘要器，也不会重复落账。

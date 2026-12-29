@@ -1482,7 +1482,10 @@ export async function runToolLoop(options) {
       return false;
     }
     const phase = method === "appendRound"
-      ? "transcript"
+      // issue #1274（阶段 3-a-2）：`appendMessage` 与轮记录同属账本侧的只追加通道（正文换了个
+      // 容器，排障现场没变）⇒ phase 同走 `transcript`。
+      || method === "appendMessage"
+        ? "transcript"
       // issue #769：恢复行与轮记录同属账本侧的只追加通道 ⇒ phase 同走 `transcript`。
       // issue #769 R4：`clearRecoveryRows` **另开一格** —— 它发生在 fresh start，坏的是「清盘」这一步，
       // 与「账本少写了一行」是两种排障现场；phase 仍点名当前失败的账本操作。
@@ -1497,7 +1500,9 @@ export async function runToolLoop(options) {
     // `refreshRunState()` 的主调用点在轮记录 `appendRound` 之前（本文件 :6693 vs :6880），
     // 所以事件写失败同样可能落在「工具副作用已发生、轮记录尚未提交」的窗口里；那时
     // 报 `not_started` 会让宿主以为整轮可安全重放，实际工具已经跑过。
-    const sideEffect = method === "appendRound" || method === "appendEvent"
+    // issue #1274：`appendMessage` 同一条判据——正文行正是落在那个窗口里（工具执行期逐条成型），
+    // 拿 `not_started` 报出去会把「工具已跑、轮未提交」误报成整轮可重放。
+    const sideEffect = method === "appendRound" || method === "appendEvent" || method === "appendMessage"
       ? (runLoopState.toolExecutedThisRound ? "executed_uncommitted" : "not_started")
       : "not_started";
     let lastError;
@@ -3530,16 +3535,33 @@ export async function runToolLoop(options) {
     return persisted;
   };
 
-  // 工单 261021（第二刀·写侧）：**一条消息一成型就落盘**——补齐上面那条先例没覆盖的那一半：
+  // 工单 261021（第二刀·写侧）→ issue #1274（阶段 3-a-2·换道）：**一条消息一成型就落盘**。
   // 轮记录原本把整轮正文（`messages.slice(roundStart)`）留到轮末才写，于是「模型已经看到、
   // 档案里还没有」的窗口覆盖整轮（工具执行期崩溃 ⇒ 本轮 assistant 正文与已完成的工具结果全丢）。
-  // 行形状与读侧折叠层（`src/store/message-rows.js`）逐字对齐，否则正文折不回去：
-  //   · `dedupKey = <runId>:msg:<round>:<seq>`，`seq` 轮内从 0 单调递增（计数器在 `runLoopState`）
-  //     ⇒ 崩溃重跑同 `(round, seq)` 同内容 = 同 key 同 payload = `appendRound` 幂等跳过（不产生第二行）；
-  //   · `kind: "message"` + `seq` 是折叠的两把钥匙（无 `seq` 的引擎控制文本行不参与折叠，原样透传）；
-  //   · `partOf` = 同一逻辑消息首片行的 `dedupKey`：一轮的多个 `tool_result` 改造前是同一条 user
-  //     消息的多个 content block，现在每个结果单独成行，靠 `partOf` 接回同一条消息。
-  /** @param {any} message @param {number} roundNumber @param {{ partOf?: string }} [options] */
+  //
+  // **换道（设计稿 §12.2）**：这一行不再走 `appendRound`（轮通道），而是走 `store.appendMessage`
+  // （messages 通道，侧车 `<runId>.messages.jsonl`），行形状是 §2.1 的
+  // `{ round, seq, role, origin, message, extId?, ts }`：
+  //   · `seq` 轮内从 0 单调递增（计数器仍在 `runLoopState`）⇒ 通道的幂等键就是 `(round, seq)`：
+  //     崩溃重跑同 `(round, seq)` 同正文 = 同 payload = 幂等跳过（返 `false`）；同 `(round, seq)`
+  //     异正文 = `TranscriptDedupConflictError`（与换道前拿 `dedupKey` 当键的口径等价）；
+  //   · `role` 取消息自己的 `role`（闭集 system/user/assistant）；`origin` **由写入方逐点声明**
+  //     （`host`/`model`/`tool`/`engine`/`judge`），**不从内容反推**——写侧知道自己是谁产的文，
+  //     读侧不需要猜；
+  //   · **不再写** `dedupKey = <runId>:msg:<round>:<seq>` 与 `partOf`（§12.3）：分片拼接职责由
+  //     `(round, seq)` + 「同轮 `tool_result` 归并」接管（§3 第 2 条，实现在
+  //     `src/store/message-rows.js#mergeMessageChannelRows`）；
+  //   · 返回值仍是那个**派生行地址** `<runId>:msg:<round>:<seq>`：它不再落盘，只给调用方做锚点
+  //     簿记（中段补桩的「有锚才写」判据、崩溃轮的 `resumeToolResultRowKey`），与读侧投影为通道行
+  //     派生的 `row_key` 兼容列**逐字同形**（`message-rows.js#materializeMessageChannelRow`）⇒ 旧账本
+  //     的锚与新账本的锚在簿记里同一口径；写被拒（幂等跳过 / 冲突）仍返 `undefined`。
+  /**
+   * @param {any} message
+   * @param {number} roundNumber
+   * @param {{ partOf?: string, origin?: "host"|"model"|"tool"|"engine"|"judge", extId?: string }} [options]
+   *   `origin` 是**声明**不是推导；`partOf` 换道后不再落盘，只留作调用方「该轮已有聚合首片」的
+   *   锚点簿记（§12.3：`partOf` 写点 0）。
+   */
   const appendMessageRowToTranscript = async (message, roundNumber, options = {}) => {
     if (message === undefined || message === null) return undefined;
     // 轮号不可用 ⇒ 不写这一行（返回 `undefined` = 调用方自己报「那一写没落盘」）。
@@ -3553,20 +3575,41 @@ export async function runToolLoop(options) {
     if (!Number.isSafeInteger(roundNumber)) return undefined;
     const seq = runLoopState.messageSeqByRound.get(roundNumber) ?? 0;
     runLoopState.messageSeqByRound.set(roundNumber, seq + 1);
-    const dedupKey = `${String(runId)}:msg:${String(roundNumber)}:${String(seq)}`;
-    const partOf = typeof options.partOf === "string" ? options.partOf : "";
-    const persisted = await persist("appendRound", runId, {
+    // 派生行地址（P4 的兼容列：不落盘，只供锚点簿记与读侧 `row_key` 同形）。
+    const rowAddress = `${String(runId)}:msg:${String(roundNumber)}:${String(seq)}`;
+    const extId = typeof options.extId === "string" && options.extId !== "" ? options.extId : undefined;
+    // **能力回落**（换道期唯一允许的分支）：`appendMessage` 是这一轮新开的通道，宿主的 store 可以只
+    // 实现换道前那一半。正文「模型看到过的一行，账本里必须有一行」是改造前后都成立的第一判据，
+    // 不许因为换了容器就丢 ⇒ 这里探测能力：
+    //   · 有 `appendMessage` ⇒ 走 messages 侧车（§12.2 的新形状，`origin` 由调用方声明）；
+    //   · 没有 ⇒ 原样回落成换道前那条**轮通道**的 `kind:"message"` 行（`dedupKey` / `roundKey` /
+    //     `partOf` 一个不少）⇒ 旧宿主读到的账本与换道前逐字相同，也不发「能力缺席」诊断（没丢事）。
+    // 一个 run 用的是同一个 store 实例 ⇒ 同一本账本只会有一种形状，不存在半本混写。
+    if (typeof store?.appendMessage !== "function") {
+      const legacyPartOf = typeof options.partOf === "string" ? options.partOf : "";
+      const persistedLegacy = await persist("appendRound", runId, {
+        round: roundNumber,
+        roundKey: `${String(runId)}:round:${String(roundNumber)}`,
+        dedupKey: rowAddress,
+        kind: MESSAGE_ROW_KIND,
+        seq,
+        messages: cloneState([message]),
+        ts: new Date().toISOString(),
+        ...(legacyPartOf === "" ? {} : { partOf: legacyPartOf }),
+      });
+      return persistedLegacy ? rowAddress : undefined;
+    }
+    const persisted = await persist("appendMessage", runId, {
       round: roundNumber,
-      roundKey: `${String(runId)}:round:${String(roundNumber)}`,
-      dedupKey,
-      kind: MESSAGE_ROW_KIND,
       seq,
-      messages: cloneState([message]),
+      role: message?.role,
+      origin: options.origin,
+      message: cloneState(message),
+      ...(extId === undefined ? {} : { extId }),
       ts: new Date().toISOString(),
-      ...(partOf === "" ? {} : { partOf }),
     });
     if (!persisted) return undefined;
-    return dedupKey;
+    return rowAddress;
   };
 
   // ── issue #753 C1：宿主的**轮边界注入口** ──────────────────────────────────────────────
@@ -3630,7 +3673,9 @@ export async function runToolLoop(options) {
     messages.push(steerMessage);
     messageRounds.set(steerMessage, roundNumber);
     // 入账与其余正文同一条写侧：失败语义（`persist` 的持久化账本）与 `seq` 计数器只有一处。
-    await appendMessageRowToTranscript(steerMessage, roundNumber);
+    // `origin: "host"` 是**声明**：这条正文是宿主在轮边界递进来的（`meta.source === "host-steer"`），
+    // 不是引擎从内容里猜出来的（§12.2：origin 由写入方声明）。
+    await appendMessageRowToTranscript(steerMessage, roundNumber, { origin: "host" });
     // `injected` 记的是「模型看得见」这一事实（消息已进 `messages`），不是「盘上那一行写成了」：
     // 存储故障走的是持久化那条既有终局路（与所有正文行同口径），不在本计数里降级。
     steerMetrics.injected += 1;
@@ -3710,7 +3755,10 @@ export async function runToolLoop(options) {
       const persistedRowKey = await appendMessageRowToTranscript(
         { role: "user", content: [entry.toolResult] },
         entry.round,
-        typeof anchor === "string" && anchor !== "" ? { partOf: anchor } : {},
+        {
+          origin: "tool",
+          ...(typeof anchor === "string" && anchor !== "" ? { partOf: anchor } : {}),
+        },
       );
       if (persistedRowKey === undefined) {
         throw new Error(`unledgered tool_result ${String(entry.toolUseId)} could not be restored to the message ledger`);
@@ -3762,7 +3810,7 @@ export async function runToolLoop(options) {
       const persistedRowKey = await appendMessageRowToTranscript(
         { role: "user", content: [stub.toolResult] },
         stub.round,
-        { partOf: stub.partOf },
+        { origin: "tool", partOf: stub.partOf },
       );
       // ④ 写被拒（返回 `undefined`）不是「无事发生」：那张桩只活在本次上下文里，下一次恢复还得再补。
       if (persistedRowKey === undefined) {
@@ -5714,7 +5762,10 @@ export async function runToolLoop(options) {
           const persistedRowKey = await appendMessageRowToTranscript(
             { role: "user", content: [toolResult] },
             runLoopState.rounds,
-            resumedResultRowKey === undefined ? {} : { partOf: resumedResultRowKey },
+            {
+              origin: "tool",
+              ...(resumedResultRowKey === undefined ? {} : { partOf: resumedResultRowKey }),
+            },
           );
           if (resumedResultRowKey === undefined && persistedRowKey !== undefined) {
             resumedResultRowKey = persistedRowKey;
@@ -6273,6 +6324,7 @@ export async function runToolLoop(options) {
       await appendMessageRowToTranscript(
         assistant?.role === "assistant" ? assistant : { role: "assistant", content },
         round,
+        { origin: "model" },
       );
     }
     runLoopState.finalText = textFromBlocks(content);
@@ -6300,7 +6352,10 @@ export async function runToolLoop(options) {
           persistedRowKey = await appendMessageRowToTranscript(
             { role: "user", content: [toolResult] },
             roundNumber,
-            toolResultRowKey === undefined ? {} : { partOf: toolResultRowKey },
+            {
+              origin: "tool",
+              ...(toolResultRowKey === undefined ? {} : { partOf: toolResultRowKey }),
+            },
           );
         } catch (error) {
           ledgerError = error;
