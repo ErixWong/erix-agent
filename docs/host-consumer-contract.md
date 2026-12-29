@@ -2544,10 +2544,18 @@ ledger rows. Three obligations, stated as a contract:
   stored row and never re-assigns `append_seq`; `append_seq` is exempt from the
   payload fingerprint, so a replay is not misjudged as a `dedup_payload_conflict`.
 - **Writes are serialized per ledger.** Number allocation and the append happen in
-  one critical section (file `withAppendLock` / memory's synchronous `appendRow`).
-  A host store must serialize the same way — allocating from a source whose order
-  differs from commit-visibility order (e.g. Postgres `nextval`) reintroduces the
-  out-of-order reads `append_seq` exists to eliminate.
+  one critical section: the core hands the medium an allocation callback and the medium
+  invokes it **inside its own per-run write lock** right before it writes the row (file
+  `withAppendLock` / memory's `appendRow`, async as of the review round). That lock is
+  **per store instance** and in-process — as with `appendRound` / `appendEvent`, two store
+  instances (or two processes) pointing at the same files are **outside** the guarantee and
+  must be serialized externally; the engine's single-writer-per-run model relies on this one
+  lock holding. A host store must serialize the same way — allocating from a source whose
+  order differs from commit-visibility order (e.g. Postgres `nextval`) reintroduces the
+  out-of-order reads `append_seq` exists to eliminate. The per-write three-table `max` scan
+  is cached per `runId` behind a medium-provided freshness stamp (`file`: combined
+  `size` / `mtimeMs` over the three channel files; `memory`: container row counts); a missing
+  stamp (a minimal host medium) disables the cache and stays correct.
 - **Legacy backfill is approximate.** Rows without `append_seq` (upgraded ledgers,
   externally written rows) sort as “older” only when every row has one; a ledger
   where any row lacks `append_seq` is read back in **disk order** — the documented

@@ -395,14 +395,15 @@ export function foldMessageRows(records) {
       group.rows.push(index);
     } else if (isRoundCarrier(record, round)) {
       // issue #1279：同一轮可能有多个轮信封载体（如 `:round:<n>` 与 `:round:<n>:resume`）。修前认
-      // 「数组里第一个」（物理行位置）；现在认**最小 `append_seq`** 的那一条（真正最早落盘的载体）。
-      // 无 `append_seq` ⇒ 退回原口径（保留先出现的），既有账本逐字不变。
+      // 「数组里第一个」（物理行位置）。**只有两个载体都有 `append_seq`** 时才比号（取更小的，即
+      // 真正最早落盘的那一条）；任一缺号 ⇒ 退回位置口径（保留先出现的），与混合账本「按落盘位置
+      // 回退、先出现者优先」同口径，既有账本逐字不变。
       if (group.carrier === -1) {
         group.carrier = index;
       } else {
         const candidateSeq = readAppendSeq(record);
         const currentSeq = readAppendSeq(rows[group.carrier]);
-        if (candidateSeq !== undefined && (currentSeq === undefined || candidateSeq < currentSeq)) {
+        if (candidateSeq !== undefined && currentSeq !== undefined && candidateSeq < currentSeq) {
           group.carrier = index;
         }
       }
@@ -543,6 +544,15 @@ export function materializeMessageChannelRow(row, runId) {
     messages: [message],
   };
   if (typeof row.ts === "string" && row.ts !== "") materialized.ts = row.ts;
+  // issue #1279 P1：把源行的 `append_seq` 带过来，且仍以**非可枚举**落上（不改读出形状）。
+  // 无轮载体的崩溃窗口里，消息行会原样留在 `load()`/`loadRawRows()`；丢了号就会触发整批位置
+  // 回退（读侧不再按号定序），也违背「`row.append_seq` 仍可读」的承诺。携号后它参与排序、不再把整批拖回位置口径。
+  const seq = readAppendSeq(row);
+  if (seq !== undefined) {
+    Object.defineProperty(materialized, "append_seq", {
+      value: seq, enumerable: false, writable: true, configurable: true,
+    });
+  }
   return materialized;
 }
 

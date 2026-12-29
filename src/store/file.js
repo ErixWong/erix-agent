@@ -26,7 +26,7 @@
 // （事件侧车 `<runId>.events.jsonl` 的命名算子，与 `foldsPath` 同族），`.events` 进保留侧车后缀
 // （#1232 同一个坑 ⇒ 以它结尾的 runId 改走哈希名，CHANGELOG 写清）。
 
-import { createReadStream } from "node:fs";
+import { createReadStream, statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -203,6 +203,23 @@ async function statStamp(path) {
 
 function stampsMatch(a, b) {
   return a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+/**
+ * issue #1279 P2：`append_seq` 缓存的三表组合新鲜度戳（同步）。三张通道文件各取 `size:mtimeMs`，
+ * 缺失记 `0:0`。任一文件被（本实例写 / 外部 / 跨实例）改动 ⇒ 戳变 ⇒ 触发核心侧重建。
+ * @param {string} dir @param {string} runId @returns {string}
+ */
+function appendSeqStampOf3(dir, runId) {
+  const one = (/** @type {string} */ p) => {
+    try {
+      const { size, mtimeMs } = statSync(p);
+      return `${String(size)}:${String(mtimeMs)}`;
+    } catch {
+      return "0:0";
+    }
+  };
+  return `${one(transcriptPath(dir, runId))}#${one(channelPath("message", dir, runId))}#${one(channelPath("event", dir, runId))}`;
 }
 
 /**
@@ -510,9 +527,10 @@ async function findRecordByKey(path, keyOf, key) {
  * @param {(stored:any) => boolean} conflicts
  * @param {Map<string, {keys:Set<string>, size:number|null, mtimeMs:number|null}>} dedupCaches
  * @param {((rows:any[]) => {appended:boolean, existing?:any, conflictKey?:string} | null) | undefined} [precheck] issue #1270 二级判据（`extId` 唯一），锁内拿既存行跑
- * @returns {Promise<{appended:boolean, existing?:any, conflictKey?:string}>}
+ * @param {(() => any) | undefined} [allocateSeq] issue #1279 P1：`append_seq` 分配回调——持锁内、落行前调一次，回调把号 stamp 进 `record`（与落盘同临界区）
+ * @returns {Promise<{appended:boolean, existing?:any, conflictKey?:string, seqStamp?:any}>}
  */
-async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches, precheck) {
+async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches, precheck, allocateSeq) {
   const handle = await open(path, "a+");
   try {
     await repairTrailingFragment(path, handle);
@@ -548,6 +566,9 @@ async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches, pr
       if (existing !== undefined && conflicts(existing)) return { appended: false, existing };
       return { appended: false };
     }
+    // issue #1279 P1：落行前在持锁内调一次 `allocateSeq`，把 `append_seq` stamp 进 `record`——
+    // 分配（读 max + 1）与序列化落盘同处这把 `withAppendLock` ⇒ 并发写者不再读到同一个 max。
+    if (allocateSeq !== undefined) await allocateSeq();
     await handle.write(`${JSON.stringify(record)}\n`, null, "utf8");
     // 写后：新 key 入 set、刷新戳（仅当缓存条目可信；transient 条目不落缓存）
     if (!entry.transient) {
@@ -675,12 +696,20 @@ export function createFileTranscriptStore({ dir }) {
         await mkdir(dir, { recursive: true });
         // dedup 在 appendRecord 内修复尾部后判断（防无 LF 尾部绕过幂等）；issue #160：
         // 判定优先走进程内 key set 缓存（(size, mtimeMs) 校验），未命中才流式重建
-        return await appendRecord(
+        const result = await appendRecord(
           channelPath(channel, dir, runId), record, probe.key, probe.keyOf, probe.conflicts,
-          cachesFor(channel), probe.precheck,
+          cachesFor(channel), probe.precheck, probe.allocateSeq,
         );
+        // issue #1279 P2：真落了带号行 → 在**仍持锁**时算出三表写后组合戳交回核心（权威的缓存戳）。
+        if (result.appended === true && probe.allocateSeq !== undefined) {
+          result.seqStamp = appendSeqStampOf3(dir, runId);
+        }
+        return result;
       });
     },
+
+    // issue #1279 P2：三表组合新鲜度戳（同步 statSync）——供核心 `append_seq` 缓存判新鲜。
+    appendSeqStamp: (/** @type {string} */ runId) => appendSeqStampOf3(dir, runId),
 
     async scanRows(channel, runId, keyOf) {
       // 轮记录通道顺手把 dedup 缓存喂热（本来就要全量读）；两份侧车只扫不缓存。

@@ -76,16 +76,27 @@ export function createMemoryTranscriptStore() {
    */
   const copy = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
+  // issue #1279 P2：`append_seq` 缓存的三容器组合新鲜度戳（同步）。三张表各自的行数拼成戳；
+  // 本进程内没有别的写者能改这几份 Map ⇒ 只要自己记的戳对得上就是新鲜 ⇒ 命中免扫。
+  const seqStampOf3 = (/** @type {string} */ runId) => (
+    `${String(channels.round.get(runId)?.length ?? 0)}|`
+    + `${String(channels.message.get(runId)?.length ?? 0)}|`
+    + `${String(channels.event.get(runId)?.length ?? 0)}`
+  );
+
   /** @type {import("./transcript-core.js").TranscriptMedium} */
   const medium = {
     copy,
 
-    appendRow(channel, runId, record, { key, keyOf, conflicts, precheck }) {
+    async appendRow(channel, runId, record, { key, keyOf, conflicts, precheck, allocateSeq }) {
       const container = channels[channel];
       const rows = container.get(runId) ?? [];
-      // issue #1270 评审 P2：二级判据（messages 的 `extId` 唯一）。本侧整个方法体同步、不 `await` ⇒
-      // 同一次调用内不交错，`precheck` 与下面的 key 判定天然同处一个临界区（与 file 侧 `withAppendLock`
-      // 同命，于是两个内置 store 对并发同 `extId` 产出一致结果）。返回非 null 即定案（幂等/冲突）。
+      // issue #1270 评审 P2：二级判据（messages 的 `extId` 唯一）。`precheck` 与下面的 key 判定都在
+      // 本方法第一个 `await` 之前同步跑完 ⇒ 它们天然同处一个临界区（与 file 侧 `withAppendLock` 同命）。
+      // issue #1279 P1：`allocateSeq`（`append_seq` 分配）在本方法里引入一个 `await`——但核心把
+      // `appendRound`/`appendEvent`/`appendMessage` 都包进了 `withRoundLock`（本侧无 `inWriteLock`
+      // ⇒ 走本地队列按 runId 串行）⇒ 同一 run 的带号写不会在 `await` 处交错，分配与落盘仍同临界区。
+      // （不带 `allocateSeq` 的写——如恢复行——不进 `await`，保持全同步原子。）返回非 null 即定案（幂等/冲突）。
       if (precheck !== undefined) {
         const out = precheck(rows);
         if (out !== null && out !== undefined) return out;
@@ -96,10 +107,18 @@ export function createMemoryTranscriptStore() {
         // 核心去抛 `TranscriptDedupConflictError`。判据本身在核心与 `transcript-dedup.js`。
         return conflicts(existing) ? { appended: false, existing } : { appended: false };
       }
+      // issue #1279 P1：落行前调一次 `allocateSeq`——回调把 `append_seq` stamp 进 `record`，
+      // 下一行 `copy(record)` 就把号一并快照进容器 ⇒ 分配与落盘同临界区。
+      if (allocateSeq !== undefined) await allocateSeq();
       rows.push(copy(record));
       container.set(runId, rows);
+      // issue #1279 P2：真落了带号行 → 回一份三容器写后组合戳（同步）交核心刷缓存。
+      if (allocateSeq !== undefined) return { appended: true, seqStamp: seqStampOf3(runId) };
       return { appended: true };
     },
+
+    // issue #1279 P2：三容器组合新鲜度戳（同步）——供核心 `append_seq` 缓存判新鲜。
+    appendSeqStamp: seqStampOf3,
 
     scanRows(channel, runId) {
       // 返回的行归调用方所有：Map 里那份内部引用必须快照出去（file 侧天然是新解析的对象）。

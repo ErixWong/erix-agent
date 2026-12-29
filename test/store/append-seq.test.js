@@ -16,6 +16,11 @@ import {
 } from "../../src/store/append-seq.js";
 import { foldMessageRows } from "../../src/store/message-rows.js";
 import { countResumeAnchor } from "../../src/loop/resume-manager.js";
+import { createTranscriptStore } from "../../src/store/transcript-core.js";
+import { createFileTranscriptStore } from "../../src/store/file.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // ---- 纯函数口径 -----------------------------------------------------------------------------
 
@@ -111,16 +116,16 @@ test("append_seq：load() 读出顺序与无 append_seq 的旧账本逐条一致
 
 // ---- 消费点 1：续跑定锚 countResumeAnchor 改吃 append_seq（能红） ------------------------------
 
-test("countResumeAnchor：乱序但带 append_seq 的行 ⇒ 按号定尾，结果与有序输入一致（位置版会算错）", () => {
+test("countResumeAnchor：信任入参顺序定尾（append_seq 读序在 store 读路径施加，见下方 harness 用例）", () => {
   const seed = { round: 0, dedupKey: "r:engine:round:0", messages: [{ role: "user", content: "brief" }], append_seq: 1 };
   const engine1 = { round: 1, dedupKey: "r:engine:round:1", messages: [{ role: "assistant", content: "a1" }], append_seq: 2 };
-  // 崩溃之后宿主追加的输入行：追加序最后（append_seq 3），但下面故意把它排到数组最前制造物理乱序。
+  // 崩溃之后宿主追加的输入行：store 读路径按 append_seq 把它排在末尾 ⇒ 锚点不算它。
   const hostInput = { round: 1, dedupKey: "r:input:u1", messages: [{ role: "user", content: "ui" }], append_seq: 3 };
   const ordered = [seed, engine1, hostInput];
-  const scrambled = [hostInput, engine1, seed];
-  // 有序：尾部 hostInput 不算现场 ⇒ 锚点 2。乱序按 append_seq 复原 ⇒ 仍是 2。
+  // 尾部 hostInput 不算现场 ⇒ 锚点 2。
   assert.equal(countResumeAnchor(ordered), 2);
-  assert.equal(countResumeAnchor(scrambled), 2, "带号乱序必须按 append_seq 复原，位置版会得到 3（把宿主行算进现场）");
+  // 新口径：countResumeAnchor 信任入参顺序。把引擎行排到末尾 ⇒ 不再被当尾部宿主行剔除 ⇒ 三条全算现场。
+  assert.equal(countResumeAnchor([seed, hostInput, engine1]), 3, "信任入参顺序：引擎行不在尾部则全算现场");
 });
 
 test("countResumeAnchor：无 append_seq 的行退回数组位置口径（旧账本逐字不变）", () => {
@@ -163,4 +168,108 @@ test("foldMessageRows 载体：无 append_seq 的同轮多信封退回原位置�
   // 无号 ⇒ 第一个（resume）当载体，正文挂到 resume（与改造前一致）。
   assert.equal(folded.find((r) => r.dedupKey === "r:engine:round:1:resume").messages.length, 1);
   assert.equal(folded.find((r) => r.dedupKey === "r:engine:round:1").messages.length, 0);
+});
+
+// ---- P2-3：混合有号/无号载体 ⇒ 任一缺号即按位置回退、先出现者优先 ------------------------------
+
+test("P2-3 foldMessageRows 载体：先出现的无号、后出现的有号 ⇒ 不替换，先出现者为载体", () => {
+  // 先出现的 resume 信封无号（升级前旧行），后出现的主信封有号。旧实现会因候选有号而把它换成后者。
+  const resumeEnvelope = { round: 1, dedupKey: "r:engine:round:1:resume", messages: [] };
+  const mainEnvelope = { round: 1, dedupKey: "r:engine:round:1", messages: [], append_seq: 2 };
+  const messageRow = {
+    round: 1, seq: 0, kind: "message", dedupKey: "r:msg:1:0",
+    role: "assistant", origin: "model", messages: [{ role: "assistant", content: "A" }], append_seq: 3,
+  };
+  const folded = foldMessageRows([resumeEnvelope, mainEnvelope, messageRow]);
+  // 任一缺号 ⇒ 位置回退，先出现的 resume 仍为载体。
+  assert.equal(folded.find((r) => r.dedupKey === "r:engine:round:1:resume").messages.length, 1, "先出现（无号）者为载体");
+  assert.equal(folded.find((r) => r.dedupKey === "r:engine:round:1").messages.length, 0);
+});
+
+// ---- 测试介质：可控 scan 顺序 + scanRows 计数（供经 store 的锚点红与缓存命中免扫红） ----------
+
+/** @param {{ round?: any[], message?: any[], event?: any[] }} initial @param {{ countScans?: boolean }} [opts] */
+function makeHarnessMedium(initial, opts = {}) {
+  const store = {
+    round: [...(initial.round || [])], message: [...(initial.message || [])], event: [...(initial.event || [])],
+  };
+  const clone = (/** @type {any} */ v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  const stamp = () => `${String(store.round.length)}|${String(store.message.length)}|${String(store.event.length)}`;
+  let scanCount = 0;
+  const medium = {
+    copy: clone,
+    async appendRow(channel, runId, record, probe) {
+      if (probe.allocateSeq !== undefined) await probe.allocateSeq();
+      store[channel].push(clone(record));
+      return probe.allocateSeq !== undefined ? { appended: true, seqStamp: stamp() } : { appended: true };
+    },
+    scanRows(channel) {
+      if (opts.countScans === true) scanCount += 1;
+      return store[channel].map(clone);
+    },
+    appendSeqStamp: () => stamp(),
+  };
+  return { medium, get scanCount() { return scanCount; }, store };
+}
+
+test("消费点 1（经 store）：物理乱序的轮通道经读路径按 append_seq 复原，锚点正确（位置版会多算）", async () => {
+  const seed = { round: 0, dedupKey: "r:engine:round:0", messages: [{ role: "user", content: "brief" }], append_seq: 1 };
+  const engine1 = { round: 1, dedupKey: "r:engine:round:1", messages: [{ role: "assistant", content: "a1" }], append_seq: 2 };
+  const hostInput = { round: 1, dedupKey: "r:input:u1", messages: [{ role: "user", content: "ui" }], append_seq: 3 };
+  // 物理落盘顺序（乱序）：hostInput(3)、engine1(2)、seed(1)。读路径 sortByAppendSeq 复原成 seed,engine1,hostInput。
+  const h = makeHarnessMedium({ round: [hostInput, engine1, seed], message: [], event: [] });
+  const store = createTranscriptStore(h.medium);
+  const rows = await store.loadRawRows("r");
+  assert.deepEqual(rows.map((r) => readAppendSeq(r)), [1, 2, 3], "读路径按 append_seq 复原轮通道");
+  // 尾部 hostInput（append_seq 最大）被排除 ⇒ 锚点 2；若按物理位置 seed 在尾会被全算（=3）。
+  assert.equal(countResumeAnchor(rows), 2, "append_seq 读序把尾部宿主追问行排到末尾被排除");
+});
+
+test("P2-4：缓存命中路径不扫三表（连续写同一 runId，scanRows 只发生一次重建的常数开销）", async () => {
+  const h = makeHarnessMedium({ round: [], message: [], event: [] }, { countScans: true });
+  const store = createTranscriptStore(h.medium);
+  for (let i = 0; i < 5; i += 1) {
+    await store.appendRound("r", { round: i, dedupKey: `r:engine:round:${String(i)}`, messages: [{ role: "user", content: "x" }] });
+  }
+  // 首写 miss → 扫 3 表建缓存；之后 4 写命中缓存（不比表）⇒ 总共只扫 3 次（旧实现每写扫 3 次 = 15）。
+  assert.equal(h.scanCount, 3, `缓存应只在首写扫一次，实际 scanRows=${String(h.scanCount)} 次`);
+  const seqs = (await store.load("r")).map((r) => readAppendSeq(r));
+  assert.deepEqual(seqs, [1, 2, 3, 4, 5], "缓存命中仍交单调连续号");
+});
+
+test("P1-1：并发写不许出重复 append_seq（分配与落盘同临界区）", async () => {
+  /** @param {string} label @param {any} store */
+  const check = async (label, store) => {
+    await store.appendRound("c", { round: 0, dedupKey: "c:engine:round:0", messages: [{ role: "user", content: "s" }] });
+    await Promise.all([
+      store.appendMessage("c", { round: 1, seq: 0, role: "assistant", origin: "model", message: { role: "assistant", content: [] } }),
+      store.appendMessage("c", { round: 1, seq: 1, role: "user", origin: "tool", message: { role: "user", content: [] } }),
+      store.appendEvent("c", { eventKey: "c:e1", kind: "note" }),
+      store.appendRound("c", { round: 2, dedupKey: "c:engine:round:2", messages: [{ role: "assistant", content: "r2" }] }),
+    ]);
+    // loadRawRows 含轮载体 + 消息行（各一次），loadEvents 含事件行 ⇒ 每行恰好一份。
+    const rows = [...(await store.loadRawRows("c")), ...(await store.loadEvents("c"))];
+    const seqs = rows.map((r) => readAppendSeq(r)).filter((s) => s !== undefined);
+    assert.equal(seqs.length, rows.length, `${label}: 每行都该带号`);
+    assert.equal(new Set(seqs).size, seqs.length, `${label}: 并发写出现重复 append_seq: ${JSON.stringify(seqs)}`);
+  };
+  await check("memory", createMemoryTranscriptStore());
+  const dir = await mkdtemp(join(tmpdir(), "appendseq-"));
+  try {
+    await check("file", createFileTranscriptStore({ dir }));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("P1-2：无轮载体的崩溃窗口，消息行原样留在 loadRawRows 且 append_seq 仍可读（且非可枚举）", async () => {
+  const store = createMemoryTranscriptStore();
+  await store.appendMessage("r", { round: 5, seq: 0, extId: "m1", role: "assistant", origin: "model", message: { role: "assistant", content: [{ type: "text", text: "orphan" }] } });
+  const raw = await store.loadRawRows("r");
+  const orphan = raw.find((row) => row.dedupKey === "r:msg:5:0");
+  assert.ok(orphan, "崩溃窗口无载体时消息行原样留在 loadRawRows");
+  const s = readAppendSeq(orphan);
+  assert.ok(Number.isSafeInteger(s) && (s ?? 0) > 0, "重建行仍带 append_seq（旧实现丢了号）");
+  assert.equal(Object.keys(orphan).includes("append_seq"), false, "append_seq 非可枚举，形状不变");
+  assert.equal(orphan.append_seq, s, "row.append_seq 仍可读");
 });

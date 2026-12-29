@@ -2038,9 +2038,7 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 
 - **幂等重放保留原号。** 同键重放交回既存行、绝不重新分配 `append_seq`；`append_seq`
   从 payload 摘要豁免，重放不会被误判成 `dedup_payload_conflict`。
-- **按账本串行写。** 分配序号与追写在同一个临界区里完成（file `withAppendLock` /
-  memory 同步 `appendRow`）。宿主自研 store 须同序串行——从一个“分配序 ≠ 提交可见序”的源
-  分配（如 Postgres `nextval`）会重新引入 `append_seq` 本要消除的乱序读。
+- **按账本串行写。** 分配序号与追写在同一个临界区里完成：核心把分配回调交给介质，介质在**自己的每-run 写锁内**、真正落行前调它（file `withAppendLock` / memory `appendRow`，评审轮起改 async）。这把锁是**每 store 实例**、进程内的——与 `appendRound` / `appendEvent` 一样，两个 store 实例（或两个进程）指向同一批文件时**不在**保证范围内，须外部串行；引擎的单写者-per-run 模型就依赖这把锁成立。宿主自研 store 须同序串行——从一个“分配序 ≠ 提交可见序”的源分配（如 Postgres `nextval`）会重新引入 `append_seq` 本要消除的乱序读。每写一次的三表 `max` 扫描按 `runId` 缓存，靠介质提供的新鲜度戳判活（`file`：三通道文件 `size` / `mtimeMs` 组合；`memory`：容器行数）；缺戳（最小宿主介质）则不缓存仍正确。
 - **旧数据回填只能近似。** 无 `append_seq` 的行（升级前的账本、外部直写的行）只在**全部行都
   有号**时按“更旧”排；只要有一行无号，整份账本就按**落盘顺序**读出——这是写进契约的近似口径，
   不是全序。
