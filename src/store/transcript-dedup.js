@@ -55,6 +55,21 @@ export const EVENT_PAYLOAD_VOLATILE_FIELDS = Object.freeze([...PAYLOAD_VOLATILE_
 const EVENT_VOLATILE = new Set(EVENT_PAYLOAD_VOLATILE_FIELDS);
 
 /**
+ * **messages 通道**（issue #1270，store v2 3-a-1）自己的顶层豁免表（§2.1）：基础四键 + 轮内序号
+ * `seq`。为什么单独开一份、不并进 events 那份：messages 通道的幂等键是 `(round, seq)` 而不是
+ * `eventKey`——`round`（在 `PAYLOAD_VOLATILE_FIELDS` 里）与 `seq` 都是这条行的键的组成部分（身份），
+ * `ts` 是信封墙钟（重放必漂，也在 `PAYLOAD_VOLATILE_FIELDS` 里），三者都不进 payload 摘要；而
+ * `role`/`origin`/`message`/`extId` 是这条消息的内容与宿主关联号，**留在 payload 里**——同一个
+ * `(round,seq)` 槽位换 `extId` 是冲突，不是幂等跳过。`extId` 自身的唯一性另走 `ext:<extId>` 那条
+ * 独立去重判据（§2.1 的 UNIQUE `(key, ext_id)`），不靠这张表实现。
+ */
+export const MESSAGE_PAYLOAD_VOLATILE_FIELDS = Object.freeze([
+  ...PAYLOAD_VOLATILE_FIELDS, "seq",
+]);
+
+const MESSAGE_VOLATILE = new Set(MESSAGE_PAYLOAD_VOLATILE_FIELDS);
+
+/**
  * 同 key 携带不同 payload 时抛出的错误（两个内置 store 抛的是同一份实现产出的同一形状）。
  * `code` 是公开判据，`name` 与 `NotesStoreError`（`src/store/notes-port.js`）同风格。
  */
@@ -92,10 +107,13 @@ export class TranscriptDedupConflictError extends Error {
  * @param {any} record
  * @returns {string}
  */
-export function recordKey(runId, record, { eventChannel = false } = {}) {
+export function recordKey(runId, record, { eventChannel = false, messageChannel = false } = {}) {
   // `eventKey` 只在 **events 通道**里优先（评审 P2：全局优先会让带 `eventKey` 宿主字段的轮记录 /
   // 恢复行换键）。其余通道的回落链逐字不变。
   if (eventChannel) return record?.eventKey ?? "";
+  // messages 通道（issue #1270，§12.1）：幂等键就是回落链首位 `(round, seq)`，形如 `<round>:<seq>`，
+  // 由写方确定性生成、重放同值。与 events 的 `eventKey` 同档——只对本通道生效，不动其余通道的回落链。
+  if (messageChannel) return `${String(record?.round)}:${String(record?.seq)}`;
   return record?.dedupKey
     ?? record?.roundKey
     ?? `${String(runId)}:round:${String(record?.round)}`;
@@ -188,6 +206,91 @@ export function assertEventKey(entry, { runId, record }) {
   );
 }
 
+/**
+ * **messages 通道**（issue #1270，store v2 3-a-1，§2.1/§12.1）的 `role` 闭集。
+ * 写入方**声明**，不从内容反推（读兼容层对旧行才反推）。契约与守卫都引这一份。
+ */
+export const MESSAGE_ROLES = Object.freeze(["system", "user", "assistant"]);
+
+/**
+ * **messages 通道**（§2.1）的 `origin` 闭集：`host`/`model`/`tool`/`engine`/`judge`。
+ * 同样是写入方声明的闭集，不从内容反推。
+ */
+export const MESSAGE_ORIGINS = Object.freeze(["host", "model", "tool", "engine", "judge"]);
+
+/**
+ * 写侧守卫（issue #1270，store v2 3-a-1）：一条消息交进 messages 通道之前的逐字段守卫。
+ *
+ * 逐字面形状 `{ round, seq, role, origin, message, extId?, ts }`（§2.1 / §12.1）：
+ *   · `round` 必须是**安全整数**（与 `assertSafeRound` 同一条 #811 纪律：写侧响亮拒绝、读侧宽容，
+ *     值与类型都要进错误消息）；
+ *   · `seq` 必须是**非负安全整数**（轮内 0 起，写方确定性生成、重放同值）；
+ *   · `role` ∈ {system,user,assistant}、`origin` ∈ {host,model,tool,engine,judge}（闭集，越界即拒）；
+ *   · `message` 必须是**规范化消息对象**（非 `null`、非数组的对象；逐字存）；
+ *   · `extId` 若在场必须是**非空字符串**（它是 run 内唯一的宿主关联号，缺席合法）。
+ *
+ * 异常类型与 `assertSafeRound`/`assertEventKey` 同纪律：`TypeError`（宿主只把 `TypeError` 映射成 4xx），
+ * 消息点名入口、runId、以及收到的**值与类型**；一次被拒的写在落盘之前抛出，一行都不留。
+ *
+ * @param {string} entry 入口名（`appendMessage`）
+ * @param {{ runId?: any, record?: any }} at 哪一次写（`record` = 要落的行）
+ * @returns {void}
+ * @throws {TypeError} 任一字段不合形状
+ */
+export function assertMessageRow(entry, { runId, record }) {
+  if (record === null || typeof record !== "object" || Array.isArray(record)) {
+    throw new TypeError(
+      `${entry}: the message row (runId=${String(runId)}) must be a plain object`
+      + ` — received ${describeRoundValue(record)}. The messages channel (store v2 §2.1)`
+      + ` takes \`{ round, seq, role, origin, message, extId?, ts }\`.`,
+    );
+  }
+  // 行的标识用 `(round, seq)`（幂等键首位），错误消息里指认到具体是哪一行。
+  const at = `\`${String(record.round)}:${String(record.seq)}\` (runId=${String(runId)})`;
+  // `round`：安全整数（#811 同款纪律，与 `assertSafeRound` 同口径：值与类型都要在）。
+  if (!Number.isSafeInteger(record.round)) {
+    throw new TypeError(
+      `${entry}: the message row ${at} carries a \`round\` that is not a safe integer`
+      + ` — received ${describeRoundValue(record.round)}.`,
+    );
+  }
+  // `seq`：非负安全整数（轮内 0 起，写方确定性生成、重放同值）。
+  if (!Number.isSafeInteger(record.seq) || /** @type {number} */ (record.seq) < 0) {
+    throw new TypeError(
+      `${entry}: the message row ${at} carries a \`seq\` that is not a non-negative safe integer`
+      + ` — received ${describeRoundValue(record.seq)}.`,
+    );
+  }
+  // `role`：闭集（写入方声明，不从内容反推）。
+  if (!MESSAGE_ROLES.includes(record.role)) {
+    throw new TypeError(
+      `${entry}: the message row ${at} carries a \`role\` outside the closed set`
+      + ` ${MESSAGE_ROLES.join("/")} — received ${describeRoundValue(record.role)}.`,
+    );
+  }
+  // `origin`：闭集。
+  if (!MESSAGE_ORIGINS.includes(record.origin)) {
+    throw new TypeError(
+      `${entry}: the message row ${at} carries an \`origin\` outside the closed set`
+      + ` ${MESSAGE_ORIGINS.join("/")} — received ${describeRoundValue(record.origin)}.`,
+    );
+  }
+  // `message`：规范化消息对象，逐字存（非 `null`、非数组的对象）。
+  if (record.message === null || typeof record.message !== "object" || Array.isArray(record.message)) {
+    throw new TypeError(
+      `${entry}: the message row ${at} carries a \`message\` that is not a message object`
+      + ` (a non-null, non-array object) — received ${describeRoundValue(record.message)}.`,
+    );
+  }
+  // `extId`（可选）：缺席合法；在场必须是 run 内唯一的非空字符串宿主关联号。
+  if (record.extId !== undefined && !(typeof record.extId === "string" && record.extId !== "")) {
+    throw new TypeError(
+      `${entry}: the message row ${at} carries an \`extId\` that is present but not a non-empty`
+      + ` string — received ${describeRoundValue(record.extId)}.`,
+    );
+  }
+}
+
 /** @param {any} value @param {WeakSet<object>} seen @returns {string} */
 function canonicalJson(value, seen) {
   if (value === null) return "null";
@@ -222,9 +325,11 @@ function canonicalJson(value, seen) {
  * @param {any} record
  * @returns {any}
  */
-function payloadOf(record, { eventChannel = false } = {}) {
+function payloadOf(record, { eventChannel = false, messageChannel = false } = {}) {
   if (record === null || typeof record !== "object" || Array.isArray(record)) return record;
-  const volatile = eventChannel ? EVENT_VOLATILE : VOLATILE;
+  const volatile = messageChannel
+    ? MESSAGE_VOLATILE
+    : eventChannel ? EVENT_VOLATILE : VOLATILE;
   const kept = {};
   for (const [field, value] of Object.entries(record)) {
     if (volatile.has(field)) continue;
@@ -244,8 +349,8 @@ function digest(value) {
  * @param {any} record
  * @returns {string} 形如 `sha256:<24 hex>`
  */
-export function payloadFingerprint(record, { eventChannel = false } = {}) {
-  return digest(payloadOf(record, { eventChannel }));
+export function payloadFingerprint(record, { eventChannel = false, messageChannel = false } = {}) {
+  return digest(payloadOf(record, { eventChannel, messageChannel }));
 }
 
 /**
@@ -258,7 +363,8 @@ export function payloadFingerprint(record, { eventChannel = false } = {}) {
  *   incoming: any,
  *   existingFingerprint: string,
  *   incomingFingerprint: string,
- *   eventChannel?: boolean
+ *   eventChannel?: boolean,
+ *   messageChannel?: boolean
  * }} input
  * @returns {TranscriptDedupConflictError}
  */
@@ -270,14 +376,21 @@ export function dedupConflictError({
   existingFingerprint,
   incomingFingerprint,
   eventChannel = false,
+  messageChannel = false,
 }) {
-  const differingFields = differingTopLevelFields(existing, incoming, { eventChannel });
-  const volatileList = (eventChannel ? EVENT_PAYLOAD_VOLATILE_FIELDS : PAYLOAD_VOLATILE_FIELDS).join(", ");
+  const differingFields = differingTopLevelFields(existing, incoming, { eventChannel, messageChannel });
+  const volatileList = (
+    messageChannel ? MESSAGE_PAYLOAD_VOLATILE_FIELDS
+      : eventChannel ? EVENT_PAYLOAD_VOLATILE_FIELDS
+        : PAYLOAD_VOLATILE_FIELDS
+  ).join(", ");
   const where = differingFields.length > 0
     ? ` differing top-level fields: ${differingFields.join(", ")}.`
     : "";
+  // messages 通道点名 `appendMessage`（§1270）；events / 轮记录 / 恢复行的消息措辞逐字不变（仍 `appendRound`）。
+  const entryWord = messageChannel ? "appendMessage" : "appendRound";
   return new TranscriptDedupConflictError(
-    `transcript appendRound dedup conflict (runId=${runId}, key=${key}):`
+    `transcript ${entryWord} dedup conflict (runId=${runId}, key=${key}):`
       + ` a record with this key is already persisted but its payload differs`
       + ` (existingFingerprint=${existingFingerprint}, incomingFingerprint=${incomingFingerprint}).`
       + ` Same-key append with a different payload is rejected — no overwrite, no silent drop;`
@@ -302,10 +415,10 @@ export function dedupConflictError({
  * @param {any} incoming
  * @returns {string[]}
  */
-export function differingTopLevelFields(existing, incoming, { eventChannel = false } = {}) {
+export function differingTopLevelFields(existing, incoming, { eventChannel = false, messageChannel = false } = {}) {
   if (!isPlainLike(existing) || !isPlainLike(incoming)) return [];
-  const left = payloadOf(existing, { eventChannel });
-  const right = payloadOf(incoming, { eventChannel });
+  const left = payloadOf(existing, { eventChannel, messageChannel });
+  const right = payloadOf(incoming, { eventChannel, messageChannel });
   const names = new Set([...Object.keys(left), ...Object.keys(right)]);
   const differing = [];
   for (const name of [...names].sort()) {

@@ -355,13 +355,15 @@ test("happy-path result always exposes unpersisted and completionErrors", async 
 });
 
 test("minimal store (required surface only) runs to completion with one-shot capability diagnostics (issue #78)", async () => {
-  // issue #1261（阶段 2-d 评审①）：必需面是 appendRound/load **+ appendEvent/loadEvents**
-  // ⇒ 这个「最小 store」必须给全四格，否则装配期就拒（不再能只给两法跑到底）。
+  // issue #1261（阶段 2-d 评审①）+ #1270（阶段 3-a-1）：必需面是 appendRound/load **+ appendEvent/
+  // loadEvents + appendMessage/loadMessages** ⇒ 这个「最小 store」必须给全六格，否则装配期就拒。
   const store = {
     appendRound: async () => {},
     load: async () => [],
     appendEvent: async () => true,
     loadEvents: async () => [],
+    appendMessage: async () => true,
+    loadMessages: async () => [],
   };
   // 已删除的四个快照方法一格都不许在场（契约面守卫同口径，这里再钉一次本地事实）。
   for (const method of RETIRED_STORE_METHODS) {

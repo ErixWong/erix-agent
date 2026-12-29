@@ -76,7 +76,10 @@ const HASHED_RUN_ID_PREFIX = "run-h-";
 // 以 `.events` 结尾的 runId（`job.events`）的主账本 `job.events.jsonl` 就恰好是 `job` 的那份侧车
 // ——同一个别名，同一条修法（归入不安全 ⇒ 哈希名）。这也是 #1232 已告知宿主的哈希集合的**又一次
 // 路径迁移**（以 `.events` 结尾的存量 id 从本版起改走哈希名），CHANGELOG 写清。
-const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds", ".events"];
+// issue #1270（store v2 3-a-1）：`.messages` 是同款坑——messages 侧车 `<base>.messages.jsonl` 一落地，
+// 以 `.messages` 结尾的 runId（`job.messages`）的主账本 `job.messages.jsonl` 就恰好是 `job` 的那份
+// 侧车 ⇒ 与上面同一条迁移口径适用（以 `.messages` 结尾的存量 id 从本版起改走哈希名）。
+const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds", ".events", ".messages"];
 
 export function safeRunId(runId) {
   const value = String(runId);
@@ -162,6 +165,19 @@ export function eventsPath(dir, runId) {
 }
 
 /**
+ * issue #1270（store v2 阶段 3-a-1）：**messages 通道**的落盘路径 `<dir>/<safeRunId(runId)>.messages.jsonl`。
+ *
+ * 与 recovery / folds / events 侧车同款写法：一表一文件、只追加、走自己的读口 `loadMessages()`——
+ * 轮记录与恢复行的读口零改动。消息行形状见 `docs/design/2026-12-27-store-v2-shape.md` §2.1（幂等键
+ * = `(round, seq)`，写入口 `appendMessage`）。命名口径仍由 `safeRunId` 唯一实现；`.messages` 已随本刀
+ * 进保留侧车后缀（#1232 同一个坑，迁移说明见上方 `RESERVED_RUN_ID_SIDECAR_SUFFIXES`）。
+ * @param {string} dir @param {string} runId @returns {string}
+ */
+export function messagesPath(dir, runId) {
+  return join(dir, `${safeRunId(runId)}.messages.jsonl`);
+}
+
+/**
  * 通道名 → 落盘文件。`round` = 主账本，`recovery` / `folds` / `event` = 三份侧车（issue #1255
  * 加了 `event` ⇒ `<runId>.events.jsonl`，见 eventsPath）。
  * @param {string} channel @param {string} dir @param {string} runId @returns {string}
@@ -170,6 +186,7 @@ function channelPath(channel, dir, runId) {
   if (channel === "recovery") return recoveryRowsPath(dir, runId);
   if (channel === "folds") return foldsPath(dir, runId);
   if (channel === "event") return eventsPath(dir, runId);
+  if (channel === "message") return messagesPath(dir, runId);
   return transcriptPath(dir, runId);
 }
 
@@ -552,7 +569,9 @@ async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches) {
  *   appendFold: (runId:string, fold:object) => Promise<object>,
  *   loadFolds: (runId:string) => Promise<object[]>,
  *   appendEvent: (runId:string, event:object) => Promise<boolean>,
- *   loadEvents: (runId:string) => Promise<object[]>
+ *   loadEvents: (runId:string) => Promise<object[]>,
+ *   appendMessage: (runId:string, message:object) => Promise<boolean>,
+ *   loadMessages: (runId:string) => Promise<object[]>
  * }}
  */
 export function createFileTranscriptStore({ dir }) {
@@ -566,10 +585,14 @@ export function createFileTranscriptStore({ dir }) {
   // issue #1255：事件通道同款另开一份（`eventKey` 与轮记录的键共用一份缓存会互相污染）。
   const recoveryDedupCaches = new Map();
   const eventDedupCaches = new Map();
+  // issue #1270（store v2 3-a-1）：messages 通道同款另开一份（`round:seq` 键与事件/轮记录的键共用
+  // 一份缓存会互相污染）。
+  const messageDedupCaches = new Map();
   const cachesFor = (/** @type {string} */ channel) => (
     channel === "recovery" ? recoveryDedupCaches
       : channel === "event" ? eventDedupCaches
-        : dedupCaches
+        : channel === "message" ? messageDedupCaches
+          : dedupCaches
   );
 
   const withAppendLock = async (runId, operation) => {

@@ -47,7 +47,9 @@ import { createTranscriptStore } from "./transcript-core.js";
  *   appendFold: (runId:string, fold:object) => Promise<object>,
  *   loadFolds: (runId:string) => Promise<object[]>,
  *   appendEvent: (runId:string, event:object) => Promise<boolean>,
- *   loadEvents: (runId:string) => Promise<object[]>
+ *   loadEvents: (runId:string) => Promise<object[]>,
+ *   appendMessage: (runId:string, message:object) => Promise<boolean>,
+ *   loadMessages: (runId:string) => Promise<object[]>
  * }}
  */
 export function createMemoryTranscriptStore() {
@@ -60,8 +62,13 @@ export function createMemoryTranscriptStore() {
   const recoveryEvents = /** @type {Map<string, object[]>} */ (new Map());
   const foldRows = /** @type {Map<string, object[]>} */ (new Map());
   const eventRows = /** @type {Map<string, object[]>} */ (new Map());
+  // messages 通道（issue #1270，store v2 3-a-1）：与 events 同款每份通道一个容器，幂等与冲突只在
+  // 同一份容器内比（file 侧 = `<runId>.messages.jsonl`）。
+  const messageRows = /** @type {Map<string, object[]>} */ (new Map());
   /** @type {Record<string, Map<string, object[]>>} */
-  const channels = { round: transcripts, recovery: recoveryEvents, folds: foldRows, event: eventRows };
+  const channels = {
+    round: transcripts, recovery: recoveryEvents, folds: foldRows, event: eventRows, message: messageRows,
+  };
   /**
    * 值快照 = **JSON 往返**（与 file store 落 JSON 盘同值域；见文件头判据一）。
    * `undefined` 进出都是 `undefined`（快照读口的缺键语义）。

@@ -127,6 +127,9 @@ const REQUIRED_TRANSCRIPT_METHODS = Object.freeze([
   "load",
   "appendEvent",
   "loadEvents",
+  // issue #1270（store v2 阶段 3-a-1）：messages 通道升为必需面（方法对 + 五格）。
+  "appendMessage",
+  "loadMessages",
 ]);
 
 /** 必需 events 通道的四格：任何一格没真跑过 ⇒ 收尾那条用例红（不许靠跳过蒙过）。 */
@@ -135,6 +138,18 @@ const REQUIRED_EVENT_CELLS = Object.freeze([
   "events-idempotent-replay",
   "events-dedup-conflict",
   "events-write-guards",
+]);
+
+/**
+ * issue #1270（store v2 阶段 3-a-1）：必需 messages 通道的五格（幂等/冲突/`extId` 唯一/守卫/往返）。
+ * 与 events 同档——方法在场不够，五格必须逐格真跑过（删任一格子 ⇒ 收尾那条红）。
+ */
+const REQUIRED_MESSAGE_CELLS = Object.freeze([
+  "messages-append-load-order",
+  "messages-idempotent-replay",
+  "messages-dedup-conflict",
+  "messages-extid-uniqueness",
+  "messages-write-guards",
 ]);
 
 /**
@@ -233,6 +248,20 @@ export function transcriptStoreContract(label, createStore, options = {}) {
   /** 记一格「必需 events 守卫真跑过了」。 */
   function requiredCell(cell) {
     assert.ok(REQUIRED_EVENT_CELLS.includes(cell), `${label}: 未登记的必需格子 ${cell}`);
+    assert.ok(!requiredVerdicts.has(cell), `${label}: 必需格子 ${cell} 被记了第二次判决`);
+    requiredVerdicts.set(cell, "exercised");
+  }
+  /** 必需 messages 方法必须在场（缺一个当场红，与 events 同纪律，issue #1270）。 */
+  function assertRequiredMessages(store) {
+    const missing = REQUIRED_TRANSCRIPT_METHODS
+      .filter((method) => typeof store?.[method] !== "function");
+    assert.deepEqual(missing, [],
+      `${label}: 必需契约面缺方法 ${missing.join("/")} —— appendRound / load / appendEvent / ` 
+      + "loadEvents / appendMessage / loadMessages 都是必需面（issue #1270 起 messages 不再是可选能力）");
+  }
+  /** 记一格「必需 messages 守卫真跑过了」。 */
+  function requiredMessageCell(cell) {
+    assert.ok(REQUIRED_MESSAGE_CELLS.includes(cell), `${label}: 未登记的必需 messages 格子 ${cell}`);
     assert.ok(!requiredVerdicts.has(cell), `${label}: 必需格子 ${cell} 被记了第二次判决`);
     requiredVerdicts.set(cell, "exercised");
   }
@@ -974,6 +1003,160 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     requiredCell("events-write-guards");
   });
 
+  // issue #1270（store v2 3-a-1）：**messages 通道**（§2.1 形状 `{ round, seq, role, origin, message,
+  // extId?, ts }`）是**必需**面。幂等键 = `(round, seq)`（`recordKey` 回落链首位），`ts` 是墙钟信封
+  // （重放必漂）⇒ 不进 payload；`extId` 另走 UNIQUE（`ext:<extId>`）。五个格子：保真保序 / 重放幂等 /
+  // 异 payload 冲突 / `extId` 唯一 / 写侧守卫（被拒不落行，宿主拿 `TypeError` 映 4xx）。
+  const messageRecord = (overrides = {}) => ({
+    round: 1,
+    seq: 0,
+    role: "assistant",
+    origin: "model",
+    message: { role: "assistant", content: [{ type: "text", text: "hello" }] },
+    ts: "2026-12-29T00:00:00.000Z",
+    ...overrides,
+  });
+
+  test(`${label}: 必需 messages 通道：追加/读出逐字段保真、追加顺序保留、不污染其余通道（#1270）`, async () => {
+    const store = await traced();
+    assertRequiredMessages(store);
+    assert.deepEqual(await store.loadMessages("m-order"), [], "没写过 ⇒ []（不是 undefined/抛错）");
+    const a = messageRecord();
+    const b = messageRecord({
+      round: 1, seq: 1, role: "user", origin: "host",
+      message: { role: "user", content: [{ type: "text", text: "next" }] }, extId: "host-42",
+    });
+    const c = messageRecord({
+      round: 2, seq: 0, origin: "tool",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+    });
+    assert.equal(await store.appendMessage("m-order", a), true, "新 (round,seq) ⇒ 落行返 true");
+    assert.equal(await store.appendMessage("m-order", b), true);
+    assert.equal(await store.appendMessage("m-order", c), true);
+    const rows = await store.loadMessages("m-order");
+    assert.deepEqual(rows.map((r) => `${r.round}:${r.seq}`), ["1:0", "1:1", "2:0"],
+      "读出顺序 = 追加顺序（不排序、不折叠，与 loadEvents 同口径）");
+    assert.deepEqual(rows[0], a, "消息行逐字段保真（message 对象逐字存）");
+    assert.deepEqual(rows[1], b, "extId 在场逐字段保真");
+    assert.equal(Object.hasOwn(rows[0], "extId"), false, "没写 extId 的行不得被造出 extId");
+    // 通道隔离：messages 不进轮记录 / 原始行 / 恢复行（另开侧车的存在理由 = 轮记录读口零改动）。
+    assert.deepEqual(await store.load("m-order"), [], "load() 永远看不到消息行");
+    if (typeof store.loadRawRows === "function") {
+      assert.deepEqual(await store.loadRawRows("m-order"), [], "loadRawRows() 也看不到消息行");
+    }
+    if (typeof store.listRecoveryRows === "function") {
+      assert.deepEqual(await store.listRecoveryRows("m-order"), [], "消息也不进恢复行");
+    }
+    // 多 runId 隔离。
+    assert.equal(await store.appendMessage("m-order-2", messageRecord()), true);
+    assert.equal((await store.loadMessages("m-order")).length, 3, "别的 run 追加不污染这个容器");
+    requiredMessageCell("messages-append-load-order");
+  });
+
+  test(`${label}: messages 同 (round,seq) 重放同 payload 是幂等 no-op（ts 漂移不算差异，#1270）`, async () => {
+    const store = await traced();
+    assertRequiredMessages(store);
+    const first = messageRecord();
+    assert.equal(await store.appendMessage("m-idem", first), true);
+    assert.equal(await store.appendMessage("m-idem", {
+      message: first.message, seq: first.seq, round: first.round, role: first.role,
+      origin: first.origin, ts: first.ts,
+    }), false, "同 (round,seq) 同 payload ⇒ false，不落第二行");
+    assert.equal(await store.appendMessage("m-idem", messageRecord({
+      ts: "2026-12-30T09:00:00.000Z",
+    })), false, "ts 墙钟漂移仍判幂等，不得误判成冲突");
+    assert.equal((await store.loadMessages("m-idem")).length, 1, "幂等重放不得落第二行");
+    // 同轮换 seq：新键，照常落行。
+    assert.equal(await store.appendMessage("m-idem", messageRecord({ seq: 1 })), true);
+    assert.equal((await store.loadMessages("m-idem")).length, 2);
+    requiredMessageCell("messages-idempotent-replay");
+  });
+
+  test(`${label}: messages 同 (round,seq) 异 payload 明确报冲突，既不覆盖也不静默丢弃（#1270）`, async () => {
+    const store = await traced();
+    assertRequiredMessages(store);
+    const first = messageRecord();
+    await store.appendMessage("m-conflict", first);
+    await assert.rejects(
+      () => store.appendMessage("m-conflict", messageRecord({
+        message: { role: "assistant", content: [{ type: "text", text: "不同正文" }] },
+      })),
+      (error) => isDedupConflict(error) && error.key === "1:0"
+        && error.differingFields.includes("message"),
+      "冲突错必须可判定：code + key（= round:seq）+ 两份指纹 + 差异字段；消息里的 key 就是幂等键",
+    );
+    assert.deepEqual(await store.loadMessages("m-conflict"), [first], "不覆盖也不丢：盘上仍是原行");
+    assert.equal(await store.appendMessage("m-conflict", messageRecord()), false, "同 payload 重放照旧幂等");
+    assert.equal(await store.appendMessage("m-conflict", messageRecord({ round: 3, seq: 0 })), true, "新键照旧能写");
+    assert.equal((await store.loadMessages("m-conflict")).length, 2);
+    requiredMessageCell("messages-dedup-conflict");
+  });
+
+  test(`${label}: messages extId 唯一：同 extId 同 payload 幂等、异 payload 冲突（key = ext:<extId>，#1270）`, async () => {
+    const store = await traced();
+    assertRequiredMessages(store);
+    const base = messageRecord({ extId: "host-msg-1" });
+    assert.equal(await store.appendMessage("m-ext", base), true);
+    // 同 extId + 同 payload（轮/序不同也算同一宿主消息的重放）⇒ 幂等 false，不落第二行。
+    assert.equal(await store.appendMessage("m-ext", messageRecord({
+      round: 5, seq: 0, extId: "host-msg-1", ts: "2026-12-31T00:00:00.000Z",
+    })), false, "同 extId 同 payload ⇒ 幂等 false（UNIQUE (key, ext_id)）");
+    assert.equal((await store.loadMessages("m-ext")).length, 1, "extId 重放不得落第二行");
+    // 同 extId + 异 payload ⇒ 冲突，key = ext:<extId>。
+    await assert.rejects(
+      () => store.appendMessage("m-ext", messageRecord({
+        round: 6, seq: 0, extId: "host-msg-1",
+        message: { role: "assistant", content: [{ type: "text", text: "同 extId 换了正文" }] },
+      })),
+      (error) => isDedupConflict(error) && error.key === "ext:host-msg-1",
+      "同 extId 异 payload ⇒ TranscriptDedupConflictError，key = ext:<extId>",
+    );
+    assert.equal((await store.loadMessages("m-ext")).length, 1, "extId 冲突不落行");
+    // 不同 extId 的两条消息各自落行。
+    assert.equal(await store.appendMessage("m-ext", messageRecord({
+      round: 7, seq: 0, extId: "host-msg-2",
+      message: { role: "assistant", content: [{ type: "text", text: "另一条宿主消息" }] },
+    })), true);
+    assert.equal((await store.loadMessages("m-ext")).length, 2);
+    requiredMessageCell("messages-extid-uniqueness");
+  });
+
+  test(`${label}: messages 写侧守卫：round/seq/role/origin/message/extId 不合形状当场拒收（TypeError，不落一行，#1270）`, async () => {
+    const store = await traced();
+    assertRequiredMessages(store);
+    const cases = [
+      ["round 是字符串", messageRecord({ round: "3" }), /not a safe integer/u, '"3" (string)'],
+      ["seq 是负数", messageRecord({ seq: -1 }), /non-negative safe integer/u, undefined],
+      ["seq 是小数", messageRecord({ seq: 1.5 }), /non-negative safe integer/u, undefined],
+      ["role 越界", messageRecord({ role: "critic" }), /closed set/u, undefined],
+      ["origin 越界", messageRecord({ origin: "alien" }), /closed set/u, undefined],
+      ["message 非对象", messageRecord({ message: "just text" }), /not a message object/u, undefined],
+      ["extId 空串", messageRecord({ extId: "" }), /extId/u, undefined],
+    ];
+    for (const [situation, row, pattern, contains] of cases) {
+      await assert.rejects(
+        () => store.appendMessage("m-guard", row),
+        (error) => {
+          assert.ok(error instanceof TypeError, `${situation}：必须 TypeError，实得 ${String(error)}`);
+          assert.match(error.message, /^appendMessage: /u, `${situation}：必须点名入口`);
+          assert.match(error.message, pattern, `${situation}：消息要指认问题字段`);
+          if (contains !== undefined) {
+            assert.ok(error.message.includes(contains), `${situation}：要点名收到的值与类型，实得 ${error.message}`);
+          }
+          return true;
+        },
+        `${situation} 必须当场拒掉`,
+      );
+    }
+    assert.deepEqual(await store.loadMessages("m-guard"), [], "被拒的写一行都不落");
+    // 正向对照：round=0/seq=0 合法；extId 缺席合法（守卫只挡不可用值）。
+    assert.equal(await store.appendMessage("m-guard", messageRecord({
+      round: 0, seq: 0, origin: "engine", extId: undefined,
+    })), true, "round:0/seq:0 与无 extId 的合法写不受影响");
+    assert.equal((await store.loadMessages("m-guard")).length, 1);
+    requiredMessageCell("messages-write-guards");
+  });
+
   // ---- issue #739：守卫成对的收尾核对 -------------------------------------------------。
   // 单向守卫（修前 :423 那个 loadRawRows 守卫的原型）会把「内置 store 把实现删了」变成全绿隐身：
   // 缺席就 return，套件不知道这份实现**本该**提供该能力。本条把三个方向同时钉住：
@@ -1063,6 +1246,20 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     );
     const store = await createStore();
     for (const method of REQUIRED_TRANSCRIPT_METHODS) {
+      assert.equal(typeof store[method], "function", `${label}: 必需契约方法 ${method} 不在场`);
+    }
+  });
+
+  // issue #1270（store v2 阶段 3-a-1）：messages 是**必需**面 ⇒ 除了方法在场，还要求五格真跑过。
+  // 只钉方法在场不够：删掉任一 messages 用例，格子从判决账上消失，而方法面照样齐全。
+  test(`${label}: messages 五格必须真跑过（必需面不许被跳过，issue #1270）`, async () => {
+    assert.deepEqual(
+      REQUIRED_MESSAGE_CELLS.map((cell) => [cell, requiredVerdicts.get(cell) ?? "missing"]),
+      REQUIRED_MESSAGE_CELLS.map((cell) => [cell, "exercised"]),
+      `${label}: 必需 messages 守卫格子必须逐格记 exercised（缺失/跳过 ⇒ 该通道没被真验过）`,
+    );
+    const store = await createStore();
+    for (const method of ["appendMessage", "loadMessages"]) {
       assert.equal(typeof store[method], "function", `${label}: 必需契约方法 ${method} 不在场`);
     }
   });

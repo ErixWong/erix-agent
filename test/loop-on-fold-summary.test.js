@@ -226,8 +226,8 @@ test("④形状校验：assembly 入口对非函数值启动期即抛，undefine
     provider: { name: "p", chat: () => {}, chatStream: () => {} },
     tools: { definitions: [], executeTool: async () => "" },
     modelConfig: { resolve: async () => ({ model: "m", maxTokens: 1024, contextWindowTokens: 4096 }) },
-    // issue #1261（阶段 2-d 评审①）：必需面是四格（账本两格 + events 两格）。
-    store: { appendRound: async () => {}, load: async () => [], appendEvent: async () => true, loadEvents: async () => [] },
+    // issue #1261（阶段 2-d）+ #1270（阶段 3-a-1）：必需面是六格（账本两格 + events 两格 + messages 两格）。
+    store: { appendRound: async () => {}, load: async () => [], appendEvent: async () => true, loadEvents: async () => [], appendMessage: async () => true, loadMessages: async () => [] },
     session: { id: "s-470d-assembly" },
   });
   for (const bad of ["notes", {}, 1, null, false]) {

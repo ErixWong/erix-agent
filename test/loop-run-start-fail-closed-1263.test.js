@@ -333,6 +333,7 @@ test("#1263-6b 恢复行通道**三件方法全缺** ⇒ 那是宿主的声明�
   const clearOnlyStore = {
     async appendRound() {}, async load() { return []; },
     async appendEvent() { return true; }, async loadEvents() { return []; },
+    async appendMessage() { return true; }, async loadMessages() { return []; },
     async clearRecoveryRows() { clearCalls += 1; return []; },
   };
   const clearOnlyThrown = await freshError({

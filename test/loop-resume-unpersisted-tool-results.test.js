@@ -1353,6 +1353,8 @@ test("#421 宿主 store 不折叠（`load()` 原样返回落盘行）· 已完�
     // issue #1261（阶段 2-d）：快照四方法已从契约面删除；events 通道反过来是**必需**面。
     async appendEvent() { return true; },
     async loadEvents() { return []; },
+    async appendMessage() { return true; },
+    async loadMessages() { return []; },
     async loadRunStateStatus() { return undefined; },
   };
   await midSequenceDanglingScene(store, { toolUseIds: ["t1", "t2"], resultIds: ["t1"], withRoundCarrier: true });

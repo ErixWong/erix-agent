@@ -24,6 +24,7 @@ import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { foldMessageRows } from "../../src/store/message-rows.js";
 import {
   assertEventKey,
+  assertMessageRow,
   assertSafeRound,
   dedupConflictError,
   payloadFingerprint,
@@ -53,6 +54,7 @@ transcriptStoreContract("frozen-memory", () => {
 class ClassStore {
   #rows = new Map();
   #events = new Map();
+  #messages = new Map();
 
   async appendRound(runId, record) {
     const list = this.#rows.get(runId) ?? [];
@@ -104,6 +106,50 @@ class ClassStore {
 
   async loadEvents(runId) {
     return (this.#events.get(runId) ?? []).map((record) => jsonCopy(record));
+  }
+
+  // issue #1270（阶段 3-a-1）：messages 是**必需**契约面 ⇒ 挂在原型上的实现也必须给全。
+  // 幂等键 = `(round, seq)`；`extId` 另走 UNIQUE（同 extId 同 payload ⇒ 幂等 false，异 payload ⇒ 冲突
+  // key=ext:<extId>）。冻结实例只改 Map 内容、不加新属性。
+  async appendMessage(runId, message) {
+    const snapshot = jsonCopy(message);
+    assertMessageRow("appendMessage", { runId, record: snapshot });
+    const list = this.#messages.get(runId) ?? [];
+    const extId = snapshot?.extId;
+    if (typeof extId === "string" && extId !== "") {
+      const byExt = list.find((item) => item?.extId === extId);
+      if (byExt !== undefined) {
+        const existingFingerprint = payloadFingerprint(byExt, { messageChannel: true });
+        const incomingFingerprint = payloadFingerprint(snapshot, { messageChannel: true });
+        if (existingFingerprint !== incomingFingerprint) {
+          throw dedupConflictError({
+            runId, key: `ext:${extId}`, existing: byExt, incoming: snapshot,
+            existingFingerprint, incomingFingerprint, messageChannel: true,
+          });
+        }
+        return false;
+      }
+    }
+    const key = recordKey(runId, snapshot, { messageChannel: true });
+    const existing = list.find((item) => recordKey(runId, item, { messageChannel: true }) === key);
+    if (existing !== undefined) {
+      const existingFingerprint = payloadFingerprint(existing, { messageChannel: true });
+      const incomingFingerprint = payloadFingerprint(snapshot, { messageChannel: true });
+      if (existingFingerprint !== incomingFingerprint) {
+        throw dedupConflictError({
+          runId, key, existing, incoming: snapshot, existingFingerprint, incomingFingerprint,
+          messageChannel: true,
+        });
+      }
+      return false;
+    }
+    list.push(snapshot);
+    this.#messages.set(runId, list);
+    return true;
+  }
+
+  async loadMessages(runId) {
+    return (this.#messages.get(runId) ?? []).map((record) => jsonCopy(record));
   }
 
   #rawRows(runId) {

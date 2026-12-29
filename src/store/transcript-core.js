@@ -40,7 +40,7 @@
 
 import { foldMessageRows } from "./message-rows.js";
 import {
-  assertEventKey, assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
+  assertEventKey, assertMessageRow, assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
 } from "./transcript-dedup.js";
 import {
   createFoldChannelBookkeeping, foldRecordsFromRoundRecords, mergeFoldRecords,
@@ -50,7 +50,7 @@ import {
 /** 核心知道的 append-only 通道名。`round` = 轮记录账本，`recovery` = 恢复行通道，`folds` = 折叠通道，
  * `event` = 事件通道（issue #1255，store v2 阶段 2-a：事实行的幂等另开一条只追加序列，键是行自带的
  * `eventKey`，形状见 `docs/design/2026-12-27-store-v2-shape.md` §2.3）。 */
-export const TRANSCRIPT_CHANNELS = Object.freeze(["round", "recovery", "folds", "event"]);
+export const TRANSCRIPT_CHANNELS = Object.freeze(["round", "recovery", "folds", "event", "message"]);
 
 
 /**
@@ -97,14 +97,17 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
   const snapshot = medium.copy(record);
   // events 通道的键/豁免语义按通道限定（评审 P2）：`eventKey` 优先、`eventKey`/`invocationId`
   // 不进 payload 摘要，都**只**对 `channel === "event"` 生效。
+  // messages 通道（issue #1270）同档：幂等键 = `(round, seq)`，`seq` 不进 payload 摘要，都**只**对
+  // `channel === "message"` 生效（两个开关不会同时为真：通道名互斥）。
   const eventChannel = channel === "event";
-  const key = recordKey(runId, snapshot, { eventChannel });
-  const incomingFingerprint = payloadFingerprint(snapshot, { eventChannel });
+  const messageChannel = channel === "message";
+  const key = recordKey(runId, snapshot, { eventChannel, messageChannel });
+  const incomingFingerprint = payloadFingerprint(snapshot, { eventChannel, messageChannel });
   const { appended = false, existing } = await medium.appendRow(channel, runId, snapshot, {
     key,
-    keyOf: (/** @type {any} */ stored) => recordKey(runId, stored, { eventChannel }),
+    keyOf: (/** @type {any} */ stored) => recordKey(runId, stored, { eventChannel, messageChannel }),
     conflicts: (/** @type {any} */ stored) => (
-      payloadFingerprint(stored, { eventChannel }) !== incomingFingerprint
+      payloadFingerprint(stored, { eventChannel, messageChannel }) !== incomingFingerprint
     ),
   });
   if (appended !== true && existing !== undefined && existing !== null) {
@@ -113,9 +116,10 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
       key,
       existing,
       incoming: snapshot,
-      existingFingerprint: payloadFingerprint(existing, { eventChannel }),
+      existingFingerprint: payloadFingerprint(existing, { eventChannel, messageChannel }),
       incomingFingerprint,
       eventChannel,
+      messageChannel,
     });
   }
   return appended === true;
@@ -197,7 +201,9 @@ export function createTranscriptStore(medium) {
 
   /** 本 runId 的账本键派生（介质维持自己的幂等缓存时用它，不自己再派一份）。 */
   const keyOfFor = (/** @type {string} */ runId, /** @type {string} */ channel = "round") => (
-    (/** @type {any} */ stored) => recordKey(runId, stored, { eventChannel: channel === "event" })
+    (/** @type {any} */ stored) => recordKey(runId, stored, {
+      eventChannel: channel === "event", messageChannel: channel === "message",
+    })
   );
 
   return {
@@ -281,6 +287,68 @@ export function createTranscriptStore(medium) {
      */
     async loadEvents(runId) {
       return await medium.scanRows("event", runId, keyOfFor(runId, "event"));
+    },
+
+    /**
+     * issue #1270（store v2 阶段 3-a-1）：**必需**方法。把一条**消息**写进 messages 通道（§2.1 形状：
+     * `{ round, seq, role, origin, message, extId?, ts }`）。幂等与 `appendEvent`/`appendRound`
+     * **同一条纪律**（同 `(round, seq)` 同 payload ⇒ 跳过返 `false`；同 `(round, seq)` 异 payload ⇒ 抛
+     * `TranscriptDedupConflictError`，key = `<round>:<seq>`；新键 ⇒ 落一行返 `true`）——编排复用
+     * `appendGuarded`，只是幂等键是回落链首位 `(round, seq)`（`recordKey` 的 `messageChannel` 分支），
+     * `seq` 不进 payload 摘要。
+     *
+     * `extId` 唯一（§2.1 的 UNIQUE `(key, ext_id)`，`key` = runId）是**另一条**独立判据：同一个
+     * `extId` 同 payload ⇒ 幂等 `false`；同 `extId` 异 payload ⇒ `TranscriptDedupConflictError`
+     * （key = `ext:<extId>`）。它跳在 `(round, seq)` 判据之前跑（扫不到同 `extId` 行才走
+     * `appendGuarded`）。这一扫描与后续追写同跑在 per-run 串行区里（内存介质的本地锁）；文件介质
+     * 按单写者模型跑（引擎对一个 run 串行写，`appendRow` 内部的 `withAppendLock` 仍护住
+     * `(round, seq)` 那一维）。
+     *
+     * 与 events/recovery 同族：另开一份只追侧车（file 侧 = `<runId>.messages.jsonl`），**轮记录通道
+     * 的每个读口零改动**。写侧守卫（`assertMessageRow`）全部跑在落盘之前。
+     * @param {string} runId @param {object} message 消息行（`round`/`seq`/`role`/`origin`/`message` 必填）
+     * @returns {Promise<boolean>}
+     */
+    async appendMessage(runId, message) {
+      // 先固定快照，校验与落盘看**同一份值**（与 appendEvent 同纪律）。
+      const snapshot = medium.copy(message);
+      assertMessageRow("appendMessage", { runId, record: snapshot });
+      return await withRoundLock(runId, async () => {
+        const extId = /** @type {{ extId?: unknown }} */ (snapshot ?? {}).extId;
+        if (typeof extId === "string" && extId !== "") {
+          const rows = await medium.scanRows("message", runId, keyOfFor(runId, "message"));
+          const existing = rows.find(
+            (/** @type {any} */ row) => (/** @type {{ extId?: unknown }} */ (row)?.extId) === extId,
+          );
+          if (existing !== undefined) {
+            const existingFingerprint = payloadFingerprint(existing, { messageChannel: true });
+            const incomingFingerprint = payloadFingerprint(snapshot, { messageChannel: true });
+            // 同 `extId` 同 payload ⇒ 幂等跳过（不落新行）；异 payload ⇒ 冲突，key = `ext:<extId>`。
+            if (existingFingerprint === incomingFingerprint) return false;
+            throw dedupConflictError({
+              runId,
+              key: `ext:${extId}`,
+              existing,
+              incoming: snapshot,
+              existingFingerprint,
+              incomingFingerprint,
+              messageChannel: true,
+            });
+          }
+        }
+        // `(round, seq)` 幂等/冲突：与 appendEvent 同一条纪律（key = `round:seq`）。
+        return await appendGuarded(medium, "message", "appendMessage", runId, snapshot, { requireRound: false });
+      });
+    },
+
+    /**
+     * issue #1270（store v2 阶段 3-a-1）：**必需**方法。读回该 run 的 messages 通道全部行（**追加
+     * 顺序**，与 `loadEvents` 同口径）。没写过 ⇒ `[]`。不折叠不排序：一行一条消息，只追加、永不
+     * 改写；`load()` / `loadRawRows()` / `listRecoveryRows()` 都不读这份侧车。
+     * @param {string} runId @returns {Promise<object[]>}
+     */
+    async loadMessages(runId) {
+      return await medium.scanRows("message", runId, keyOfFor(runId, "message"));
     },
 
     /**
