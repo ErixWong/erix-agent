@@ -71,6 +71,14 @@ async function crashedHalfRoundLedger({ crashOnAppend = 3 } = {}) {
       if (attempts === crashOnAppend) throw new Error(`simulated crash #${String(attempts)}`);
       return store.appendRound(runId, record);
     },
+    // issue #1274（阶段 3-a-2）：正文行换到 `messages` 通道 ⇒ 崩溃计数器跟**两条腿**的真实写序
+    // （本格钉的是「第 N 次往账本上写」，不是「第 N 次叫某个方法」），于是 `crashOnAppend = 3`
+    // 落回原本那一格：正文已写、第一条结果未写 ⇒ `seq` 有空洞。
+    async appendMessage(runId, record) {
+      attempts += 1;
+      if (attempts === crashOnAppend) throw new Error(`simulated crash #${String(attempts)}`);
+      return store.appendMessage(runId, record);
+    },
   };
   try {
     await runDirect({

@@ -5,8 +5,11 @@
 // 于是「工具执行期崩溃」这一格丢掉的是本轮 assistant 正文 + 已完成的工具结果，恢复只能退回
 // run snapshot 的整坨 `messages` 副本（那份副本与档案正文会在下次恢复时各喂一遍）。
 //
-// 崩溃注入方式：包一层 store，让第 N 次 `appendRound` 抛错 ⇒ 前面的行照旧落盘、引擎随后中止，
+// 崩溃注入方式：包一层 store，让第 N 次**账本写**抛错 ⇒ 前面的行照旧落盘、引擎随后中止，
 // 于是账本恰好停在「模型消息已写 / 工具结果已写 / 轮行未写」这三种状态之一。
+// issue #1274（阶段 3-a-2）：正文行从轮通道换到 `messages` 通道 ⇒ 崩溃计数改成跟**两条腿**的真实
+// 写序（`appendRound` + `appendMessage` 共用同一个计数器），`shouldCrash` 拿到的是旧消息行形状的
+// 归一化视图（`{kind:"message", round, seq, messages:[message]}`）⇒ 三个 state 的判据表达式一字不改。
 // 断言全部读 `store.load()` 的**折叠输出**（`records.flatMap(record.messages)`，即
 // `src/loop/resume-manager.js#restoreResume` 重建上下文的唯一口径），不碰 run snapshot。
 //
@@ -50,6 +53,26 @@ function crashOnNthAppend(inner, shouldCrash) {
         throw new Error(`simulated crash recovery for ${String(record.toolUseId)}`);
       }
       return inner.appendRecoveryRow(runId, record);
+    },
+    // issue #1274：正文行的腿。计数器与轮通道**共用**（本格钉的是「第几次往账本上写」），
+    // 判据视图归一化成旧消息行形状 ⇒ 三个 state 的谓词不需要知道行换了容器。
+    async appendMessage(runId, record) {
+      attempts += 1;
+      const view = {
+        kind: "message",
+        round: record?.round,
+        seq: record?.seq,
+        messages: [record?.message],
+      };
+      if (shouldCrash(attempts, view)) {
+        for (const id of (Array.isArray(record?.message?.content) ? record.message.content : [])
+          .filter((block) => block?.type === "tool_result")
+          .map((block) => block.tool_use_id)) {
+          failedResultIds.add(id);
+        }
+        throw new Error(`simulated crash #${String(attempts)}`);
+      }
+      return inner.appendMessage(runId, record);
     },
   };
 }

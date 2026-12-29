@@ -1122,6 +1122,22 @@ async function runTwoRoundsThenResume(runId, { withRunState }) {
     rawRows.push(structuredClone(record));
     return appendRound(id, record);
   };
+  // issue #1274（阶段 3-a-2）：正文行换到 `messages` 通道 ⇒ 这份「落盘行」取证面跟着开第二条腿，
+  // 存成旧消息行形状（`dedupKey` 由 `(round,seq)` 派生）⇒ 下面「轮载体不带正文、正文在
+  // `…:msg:<round>:<seq>` 行里」那条断言钉的还是同一件事（只是那份行现在住在侧车）。
+  const appendMessage = store.appendMessage.bind(store);
+  store.appendMessage = async (id, record) => {
+    rawRows.push(structuredClone({
+      round: record?.round,
+      roundKey: `${String(id)}:round:${String(record?.round)}`,
+      dedupKey: `${String(id)}:msg:${String(record?.round)}:${String(record?.seq)}`,
+      kind: "message",
+      seq: record?.seq,
+      messages: [record?.message],
+      ts: record?.ts,
+    }));
+    return appendMessage(id, record);
+  };
   if (!withRunState) store.loadRunState = async () => undefined;
 
   await runDirect({

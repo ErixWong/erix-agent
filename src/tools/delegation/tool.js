@@ -704,6 +704,10 @@ export function createDelegateTool(options) {
       transcriptPath: record.transcriptPath,
       limit: input?.limit,
       clock: resolvedClock,
+      // issue #1274 评审 P2#1：手里就有名册记录的子 runId ⇒ 直接交下去，别让 tail 从行上前缀猜。
+      // 原始 runId 可以含 `:round:` 这类片段（`roster.js#assertSafeRunId` 不拒冒号，`file.js` 对
+      // 这类 id 取哈希名），猜错了侧车行的 `dedupKey` 就接不住主账本的 `partOf`。
+      runId,
     });
     return { ...tail, runId, state: record.state, updatedAt: record.updatedAt };
   };

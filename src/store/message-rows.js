@@ -462,6 +462,207 @@ export function nextMessageSeqByRound(records) {
   return next;
 }
 
+// ── issue #1274（store v2 阶段 3-a-2）：`messages` 通道的行 → 折叠层的**未折叠输入** ──────────
+//
+// 写侧换道之后（`orchestrator.js#appendMessageRowToTranscript` 改走 `store.appendMessage`），正文不
+// 再以 `kind: "message"` 的**轮通道**行落盘，而是落在侧车 `<runId>.messages.jsonl`，行形状是 §2.1 的
+// `{ round, seq, role, origin, message, extId?, ts }`。读侧必须在**折叠之前**把它们拼回同一批行：
+// 于是 `load()` / `loadRawRows()` 的宿主可见形状，以及所有拿原始行做判据的读口（`seq` 播种、崩溃轮
+// 回灌 `hydratePersistedMessageRows`、中段补桩的锚点探针 `firstSliceRowKeyOf`、孤儿载体修复）
+// **一行判据都不用改**——它们看见的还是「一条消息一行、按 `(round, seq)` 说话」的那种行。
+//
+// 三条口径：
+// 1. **逐字回落到旧消息行形状**：`{ round, roundKey, dedupKey, kind:"message", seq, messages:[message], ts? }`。
+//    其中 `roundKey` / `dedupKey` 是**派生的兼容列**（设计稿 §3 第 6 条 = P4：`(row_key, msg_seq)` 那个
+//    地址再留一个版本）：账本里并不存在这两个键，它们由 `(round, seq)` 确定性算出 ⇒ 同一行每次读同值，
+//    `recall` 的 `evidenceRef` 与中段补桩的锚点都仍然认得人。
+// 2. **同轮 `tool_result` 归并（设计稿 §3 第 2 条）**：同一轮里所有带 `tool_result` block 的行拼回
+//    **同一条** user 消息，锚点钉在该轮 `seq` 最小的那一条；本轮若在**轮通道**里已经有旧的消息行
+//    （升级现场：旧账本续跑，旧结果行在轮通道、新结果行在侧车），锚点改用那一条的 key ⇒ 新行接进
+//    旧的聚合消息，而不是另起一条 user 消息（另起会撞 `validateMessages` 的「tool_result 必须紧跟
+//    它的 tool_use」）。装配本身仍走 `assembleLogicalMessages` 那份 `partOf` 拼接定义，不另抄一套；
+//    但这里的 `partOf` 是**读侧派生**的，写侧不再往账本里落这个字段（§12.3：写点 0）。
+// 3. **落位**：某轮 `R` 的通道行插在「该轮最后一条**正文之前写的行**（宿主 `:seed:` 种子行、轮前折叠
+//    摘要行 `<…>:round:<n>:fold:<fp>`、升级现场的旧引擎消息行）之后」；该轮只有正文之后写的行（轮载体 /
+//    `:resume` 预落盘行、引擎 `:control:` 文本行、宿主 `:settle:` / `:input:` 行、撤回标记行）⇒ 排在它们
+//    之前；该轮一行都没有 ⇒ 排在第一个比它大的轮号之前（都没有就落在数组尾部）。判据是**反向列**的：
+//    「正文之前」那一侧会不断长新种类（折叠行、种子行、将来的轮前簿记行），默认归给它们，只把已知
+//    产生在正文之后的行认出来（`isPostBodyRoundRow`）。这与旧写序（轮前簿记行 → 正文 → 轮末控制文本 /
+//    宿主结清行 → 轮载体）同序 ⇒ 换道不改变 `load()` / `loadRawRows()` 的行序，也不改变
+//    `foldLedgerMessages` 拼出来的正文序。宿主结清行的 `seq` 是拿轮通道（或折叠视图）的行算的，那种行里
+//    看不见侧车行 ⇒ 可能与侧车行的 `seq` 撞号；这条落位规则同时钉住撞号时的相对顺序：侧车正文在前、
+//    结清桩在后（桩本来就该跟在本轮正文之后，且它会按 `aggregateKey` 同页并进聚合消息）。
+//
+// **没有通道行**（旧账本 / 从没写过 messages 侧车）⇒ 返回**入参数组本身**（同一引用、同一批对象），
+// 与 `foldMessageRows` 的「老账本原样透传」同一条纪律 ⇒ 金样夹具那两本旧账的读出逐字节不变。
+
+/** 这一行的正文里有没有 `tool_result` block（§3 第 2 条的归并判据）。 */
+function hasToolResultBlock(message) {
+  const content = message?.content;
+  const blocks = Array.isArray(content) ? content : [content];
+  return blocks.some((block) => block?.type === "tool_result");
+}
+
+/**
+ * `messages` 通道的一行 → 折叠层入参的那一行（旧消息行的逐字形状）。
+ *
+ * 只认 `(round, seq, message)` 三格齐备的行：通道行的幂等键就是 `(round, seq)`（§12.1），缺任何一格
+ * 就没有排序依据、也没有稳定地址 ⇒ 交回 `null` 让调用方**不把它当正文行**（读侧对既有档案宽容，
+ * 但一条没有地址的行没法归进任何一轮）。
+ *
+ * @param {any} row `store.loadMessages()` 交出的一行
+ * @param {string} runId 账本键（派生 `roundKey` / `dedupKey` 兼容列的前缀）
+ * @returns {{ round: number, roundKey: string, dedupKey: string, kind: string, seq: number,
+ *   messages: object[], ts?: string } | null}
+ */
+export function materializeMessageChannelRow(row, runId) {
+  const message = row?.message;
+  if (message === null || typeof message !== "object" || Array.isArray(message)) return null;
+  if (!Number.isSafeInteger(row?.round) || !Number.isSafeInteger(row?.seq)) return null;
+  const prefix = typeof runId === "string" ? runId : "";
+  /** @type {any} */
+  const materialized = {
+    round: row.round,
+    roundKey: `${prefix}:round:${String(row.round)}`,
+    dedupKey: `${prefix}:msg:${String(row.round)}:${String(row.seq)}`,
+    kind: MESSAGE_ROW_KIND,
+    seq: row.seq,
+    messages: [message],
+  };
+  if (typeof row.ts === "string" && row.ts !== "") materialized.ts = row.ts;
+  return materialized;
+}
+
+/** 该轮在**轮通道**里已有的 `tool_result` 聚合首片的行 key（升级现场的归并锚点；没有 ⇒ undefined）。 */
+function legacyToolResultAnchor(rows, round) {
+  /** @type {{ seq: number, key: string } | undefined} */
+  let best;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isFoldableMessageRow(row) || row.round !== round) continue;
+    if (typeof row.partOf === "string" && row.partOf !== "") continue; // 分片：锚点是它指认的首片
+    const [only] = Array.isArray(row.messages) ? row.messages : [];
+    if (!hasToolResultBlock(only)) continue;
+    const key = rowKey(row);
+    if (key === "") continue;
+    if (best === undefined || (row.seq ?? 0) < best.seq) best = { seq: row.seq ?? 0, key };
+  }
+  return best?.key;
+}
+
+/**
+ * 轮通道里「**本轮正文之后**才写的行」——只有这种行会把侧车行的插入点往后压。判据按写者口径列（不列
+ * 「轮次起始行」那侧，因为那边会不断长新种类：`:seed` 宿主种子行、`:fold:<fp>` 轮前折叠摘要行、将来还
+ * 会有别的轮前簿记行 ⇒ **默认归给「正文之前」**，只把已知产生在正文之后的行认出来）：
+ *  - 轮载体行（`isRoundCarrier`：`<…>:round:<n>` 与续跑预落盘的 `<…>:round:<n>:resume`）——轮末才写；
+ *  - 引擎自产控制文本行（`<…>:engine:round:<n>:control:<slot>…`，#326）——轮末/请求前才产生；
+ *  - 宿主结清行 `<key>:settle:<round>:<ids>`、宿主注入行 `<key>:input:<…>`（#753 / #765）；
+ *  - 撤回标记行（`kind === "cancel"`，#1013）。
+ * 升级现场那些旧引擎消息行（`<runId>:msg:<round>:<seq>`）**不在**这张表里 ⇒ 归「正文之前」，侧车行接在
+ * 它们后面（它们是物理上更早的写）。
+ */
+function isPostBodyRoundRow(row, round) {
+  if (row?.kind === CANCEL_ROW_KIND) return true;
+  if (isRoundCarrier(row, round)) return true;
+  const key = rowKey(row);
+  if (key === "") return false;
+  return /:(?:control|settle|input)(?::|$)/u.test(key);
+}
+
+/** 把某一轮的通道行按落位口径插进轮通道的行序列（口径 3）。 */
+function interleaveMaterializedRows(rows, groups) {
+  /** @type {Map<number, number>} 该轮最后一条「轮次起始行 / 旧引擎消息行」之后的下标 */
+  const afterPreBodyRows = new Map();
+  /** @type {Map<number, number>} 该轮第一条轮通道行的下标 */
+  const firstOfRound = new Map();
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (!Number.isSafeInteger(row?.round)) continue;
+    const round = row.round;
+    if (!firstOfRound.has(round)) firstOfRound.set(round, index);
+    if (!isPostBodyRoundRow(row, round)) afterPreBodyRows.set(round, index + 1);
+  }
+  const sortedRounds = [...firstOfRound.keys()].sort((left, right) => left - right);
+  /** @type {Array<{ at: number, round: number }>} */
+  const insertions = [];
+  for (const round of groups.keys()) {
+    // 有「本轮正文之前写的行」（宿主种子行 / 轮前折叠摘要行 / 旧引擎消息行）⇒ 接在最后一条后面；
+    // 该轮只有轮末行（载体 / 控制文本 / 宿主行）⇒ 排在它们之前；该轮一行都没有 ⇒ 排在下一个轮号之前。
+    let at = afterPreBodyRows.get(round) ?? firstOfRound.get(round);
+    if (at === undefined) {
+      const next = sortedRounds.find((candidate) => candidate > round);
+      let candidate = next === undefined ? rows.length : (firstOfRound.get(next) ?? rows.length);
+      // **宿主轮边界行的跨代写入**（换道后新增的那一类歧义）：宿主 `:input:` / `:settle:` 与 cancel
+      // 标记行盖的是**它自己那一刻的轮号**，可以比崩溃轮的正文行还小（实测：崩溃在轮 1，宿主随后
+      // 追写两条 `round:0` 的 `:input:` 行）。换道前它们在账本里就在正文行**之后** ⇒ 侧车正文不得
+      // 被插到它们后面（否则崩溃轮的悬空 `tool_use` 会变成「尾部的未结清调用」⇒ 盲目重跑）。
+      // 只认这三类宿主行，不认轮载体 / `:control:`：后两者本来就写在后面轮的正文之前。
+      // 且只在该宿主行自己那一轮**没有侧车行**时才起作用（有侧车行的那一轮走同轮规则）。
+      for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index];
+        if (!Number.isSafeInteger(row?.round) || row.round >= round) continue;
+        if (groups.has(row.round)) continue;
+        const key = rowKey(row);
+        const isHostBoundary = row?.kind === CANCEL_ROW_KIND
+          || /:(?:input|settle)(?::|$)/u.test(key);
+        if (!isHostBoundary) continue;
+        candidate = Math.min(candidate, index);
+        break;
+      }
+      at = candidate;
+    }
+    insertions.push({ at, round });
+  }
+  insertions.sort((left, right) => left.at - right.at || left.round - right.round);
+  /** @type {any[]} */
+  const merged = [];
+  let cursor = 0;
+  for (const { at, round } of insertions) {
+    while (cursor < at) merged.push(rows[cursor++]);
+    merged.push(...(groups.get(round) ?? []));
+  }
+  while (cursor < rows.length) merged.push(rows[cursor++]);
+  return merged;
+}
+
+/**
+ * 折叠层的**跨通道未折叠输入**（issue #1274，设计稿 §12.2 读侧 + §3 第 1/2 条）：
+ * `rounds` 通道的原始行 + `messages` 通道的行，拼回一批「一条消息一行」的行，交回
+ * `foldMessageRows` / `loadRawRows` 的既有口径。`load()` 就是 `foldMessageRows(本函数的返回)`。
+ *
+ * @param {any[]} roundRows `medium.scanRows("round", …)` 的原始行（旧账本的 `kind:"message"` 行也在里面）
+ * @param {any[]} messageRows `medium.scanRows("message", …)` / `store.loadMessages()` 的原始行
+ * @param {{ runId?: string }} [options] 账本键：派生 `roundKey` / `dedupKey` 兼容列的前缀
+ * @returns {any[]} 没有通道行 ⇒ **入参本身**；否则是插好通道行的新数组
+ */
+export function mergeMessageChannelRows(roundRows, messageRows, options = {}) {
+  const rows = Array.isArray(roundRows) ? roundRows : [];
+  if (!Array.isArray(messageRows) || messageRows.length === 0) return roundRows;
+  const runId = typeof options.runId === "string" ? options.runId : "";
+  /** @type {Map<number, any[]>} */
+  const groups = new Map();
+  for (const row of messageRows) {
+    const materialized = materializeMessageChannelRow(row, runId);
+    if (materialized === null) continue;
+    const bucket = groups.get(materialized.round);
+    if (bucket === undefined) groups.set(materialized.round, [materialized]);
+    else bucket.push(materialized);
+  }
+  if (groups.size === 0) return roundRows;
+  for (const [round, bucket] of groups) {
+    bucket.sort((left, right) => left.seq - right.seq);
+    let anchor = legacyToolResultAnchor(rows, round);
+    for (const row of bucket) {
+      if (!hasToolResultBlock(row.messages[0])) continue;
+      if (anchor === undefined) {
+        anchor = row.dedupKey; // 首片自己当锚点（与旧写侧「第一个结果行无 partOf」同形）
+        continue;
+      }
+      row.partOf = anchor;
+    }
+  }
+  return interleaveMaterializedRows(rows, groups);
+}
+
 /**
  * 恢复路径与**快照锚点共用的那一个口径**：把 `store.load()` 的输出拼成「一条逻辑消息一项」的序列。
  *

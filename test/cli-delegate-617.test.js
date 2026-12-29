@@ -233,7 +233,11 @@ test("会话文件互踩：派生一次后父会话文件里不出现子 run 的
   // —— 判据 ①：父会话文件里不出现子 run 的行 ——
   const parentTranscript = join(parentDir, `${parentSession}.jsonl`);
   assert.equal(existsSync(parentTranscript), true, `父会话文件应存在：${parentTranscript}`);
-  const parentText = await readFile(parentTranscript, "utf8");
+  const parentText = await readFile(parentTranscript, "utf8")
+    // issue #1274（阶段 3-a-2）：正文行（含父 run 自己的轮与 delegate 带回来的子 run 终稿）现在落在
+    // 父的 **messages 侧车**；本用例钉的是「父的**会话内容**里看得到子终稿、但看不见子自己的行」，
+    // 与行住在哪个文件无关 ⇒ 两个文件一起读。侧车不存在（回落腿/旧宿主）也不能报错。
+    + await readFile(`${parentTranscript.slice(0, -".jsonl".length)}.messages.jsonl`, "utf8").catch(() => "");
   assert.ok(parentText.includes("父 run 收尾"), "父会话文件里应有父 run 自己的轮次（反向证）");
   assert.ok(parentText.includes("子 run 收尾"), "父会话文件里应有子 run 的终稿（它是 delegate 工具结果，反向证）");
   assert.equal(

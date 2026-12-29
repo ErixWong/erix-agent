@@ -1,4 +1,10 @@
 // 工单 261021 第一刀：金样对撞——「改造前后宿主 `store.load()` 读到的形状逐字一致」。
+// ⚠ **第五次机械重放（issue #1274，阶段 3-a-2）**：引擎的正文行换道到 `messages` 侧车
+//   （`appendMessage`，`<runId>.messages.jsonl`）后，`settle-cancel-resume` 场景里 t1 的真结果行抢在
+//   abort 前落盘（`rawRows` 多出 `<run>:msg:2:1`），宿主结清行随之只覆盖 t2（`:settle:2:t2`），
+//   恢复通道的 `tool-result-unledgered` 兜底行归零 ⇒ 只重捕了 `settle-cancel-resume` 一个场景。
+//   两条基线场景（`single-run` / `crash-resume`）与 `BASELINE_FIXTURE_SHA256` 逐字未动。
+//   被同步的结构钉那三格（结清行键 / `partOf` / 兜底行清单）在断言旁都写明了「换道前钉什么、现在钉什么」。
 //
 // 夹具（test/fixtures/message-journal-golden.json）里**基线两场景**（single-run / crash-resume）
 // **必须**由改造前的基线代码（scripts/message-journal-golden.mjs 里的 BASELINE_COMMIT = 2ca60bc）
@@ -363,7 +369,7 @@ test("261228 golden: fold-summary-hygiene 钉住折叠全链（folded/foldedRoun
     "<erix-summary> 标记泄漏进了模型可见正文");
 });
 
-test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿主 :input: 夹行、cancel 标记行与投影、恢复通道事件（#1250 后无 partial-text）", () => {
+test("261228 golden: settle-cancel-resume 钉住结清行（partOf 指向侧车首片）、宿主 :input: 夹行、cancel 标记行与投影、恢复通道事件（#1250 后无 partial-text）", () => {
   const st = scenarioOf(committed, "settle-cancel-resume");
   const keyOf = (row) => String(row.dedupKey ?? row.roundKey ?? "");
   const indexOf = (suffix) => {
@@ -371,12 +377,30 @@ test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿�
     assert.ok(at >= 0, `原始账本缺 ${suffix}`);
     return at;
   };
-  // ① 结清行：轮 2 无结果行 ⇒ 结清行聚合 t1+t2、**无 partOf**、kind:"message"、seq 在本轮消息行之后。
-  const settle = st.rawRows[indexOf(":settle:2:t1+t2")];
+  // ① 结清行：轮 2 只缺 t2 的结果 ⇒ 结清行聚 t2、**无 partOf**、kind:"message"、seq 在本轮消息行之后。
+  // issue #1274（阶段 3-a-2）：换道前这一格是 `:settle:2:t1+t2`——t1 的执行结果当时还没入消息账本。
+  // 换道后结果行走 `appendMessage`（await 深度变了）⇒ t1 的**真结果**抢在 abort 前就落进了侧车
+  // ⇒ 宿主只需结清 t2（下面 ⑤ 那格随之变空）。这一格因此从「t1 靠桩」改成钉「t1 有真行、
+  // 只有 t2 靠桩」：结清面本身的形状判据（无 partOf / kind / 夹行位置）一字不改。
+  const settle = st.rawRows[indexOf(":settle:2:t2")];
   assert.equal(settle.kind, "message");
-  assert.equal(settle.partOf, undefined, "无聚合锚时结清行不得带 partOf");
+  // issue #1274：换道前这一格是 `partOf === undefined`——当时本轮**还没有任何结果行**（t1 的结果
+  // 没入消息账本）⇒ 宿主结清行只能另起一条聚合消息。换道后 t1 的真结果行在侧车、被读侧投影成
+  // 本轮首片 ⇒ 结清行拿得到锚点，`partOf` 钉到 `msg:2:1`（同一轮的结果接成**同一条** user 消息，
+  // 而不是另起一条去撞 `validateMessages` 的紧邻配对判据）。这一格从「无锚可指」改成钉「有锚且
+  // 指得对」：结清行本身的形状判据（kind / 夹行位置 / 只覆盖 t2）一字不改。
+  assert.equal(settle.partOf, `${st.runId}:msg:2:1`,
+    "#1274：侧车首片行经读侧投影可见 ⇒ 结清行必须挂到它，而不是另起一条聚合消息");
+  assert.deepEqual(
+    (settle.messages ?? []).flatMap((message) => (Array.isArray(message?.content) ? message.content : []))
+      .map((block) => block?.tool_use_id),
+    ["t2"],
+    "t1 的真结果已入账 ⇒ 结清行只覆盖 t2",
+  );
   // ② 宿主 `:input:` 夹在结果行与后续调用行之间（v2 折叠判据的 station 形状）。
-  assert.ok(indexOf(":settle:2:t1+t2") < indexOf(":input:host-q1"));
+  assert.ok(indexOf(":msg:2:1") < indexOf(":settle:2:t2"),
+    "#1274：t1 的结果行（侧车投影）必须排在宿主结清行之前");
+  assert.ok(indexOf(":settle:2:t2") < indexOf(":input:host-q1"));
   assert.ok(indexOf(":input:host-q1") < indexOf(":msg:3:0"));
   // ③ cancel：标记行在原始账本里原样存在（targetKey 指向宿主行）；折叠视图吃掉标记行、把
   //    cancelled:true 投影到目标行——两个方向都钉。
@@ -390,13 +414,14 @@ test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿�
   const wire = JSON.stringify(st.resumedModelMessages);
   assert.ok(!wire.includes("这句被撤回"), "cancelled 行泄漏进了模型上下文");
   assert.ok(wire.includes("t2 后来怎么样了"), "未撤回的宿主追问应当进模型上下文");
-  // ⑤ 恢复通道事件（#1273）：工具执行证据不再写 `tool-executed` 身份行；只剩「结果行落盘失败」
-  //    那一格由 `tool-result-unledgered` 兜底行承载（t1 的结果没能入消息账本）。
+  // ⑤ 恢复通道事件（#1273 + #1274）：工具执行证据不再写 `tool-executed` 身份行；只剩「结果行落盘
+  //    失败」那一格由 `tool-result-unledgered` 兜底行承载。issue #1274 换道后：t1 的结果行在 abort
+  //    前就落进了 messages 侧车、t2 由宿主结清 ⇒ 这一格**一行兜底都不需要**（重捕后夹具里为空）。
+  //    这一条是「换道把正文接住了」的直接证据：兜底面从 1 行变 0 行，而不是正文丢了。
   //    issue #1250 删掉了 partial 通道（`partial-text` 槽）⇒ 这里也不再有那一类行。
   const events = st.recoveryRows.map((row) => keyOf(row).split(":recovery:")[1]);
-  for (const want of ["tool-result-unledgered:t1"]) {
-    assert.ok(events.includes(want), `恢复通道缺 ${want}`);
-  }
+  assert.deepEqual(events, [],
+    `#1274：结果行换道后 t1 已入账、t2 已结清 ⇒ 不该再留兜底行（实测：${JSON.stringify(events)}）`);
   assert.ok(!events.some((e) => e.startsWith("tool-executed:")),
     "#1273：tool-executed 恢复行已删 ⇒ 恢复通道不该再有这一类行");
   assert.ok(!events.some((e) => e.startsWith("partial-text:")),

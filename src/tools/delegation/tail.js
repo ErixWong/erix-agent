@@ -38,7 +38,7 @@
  * `partial` 只在真为真时才出现（它不是 `false` 的占位）。
  */
 
-import { foldLedgerMessages } from "../../store/message-rows.js";
+import { foldLedgerMessages, mergeMessageChannelRows } from "../../store/message-rows.js";
 import { readTranscriptTailLines } from "../../store/file.js";
 
 /** 行数缺省（与工具 description 里写死的数字同源）。 */
@@ -156,6 +156,118 @@ function projectMessage(message, round, textLimit) {
 }
 
 /**
+ * issue #1274 评审 P2#1：把 `messages` 侧车的行接回主账本要用**读侧那一个**归并函数，而它需要
+ * 一个 `runId` 往 `dedupKey` 里坑——那个串正是主账本里宿主结清行 `partOf` 指的东西。
+ *
+ * **这是退路，不是正路**：正路是把 `runId` 交下来（调用点手里就有名册记录），见
+ * `mergeLedgerWithMessageChannel` 的第 4 参。本函数只在**真拿不到**时用，而且不能简单取
+ * 「第一个分隔符之前的前缀」——评审 P2#1 指出的坑：**原始 `runId` 自己就能含这些片段**（如
+ * `svc:round:7`；`roster.js#assertSafeRunId` 只拒路径字符，不拒冒号；`file.js` 对这类 id 是
+ * **哈希命名而非拒收**）。那种 id 被截短后，侧车 `dedupKey` 与主账本 `partOf` 整体错一位。
+ *
+ * 口径（不靠猜片段，靠**行上已有的数值反推**）：一行自己就能钉出它属于哪个 `runId`，因为
+ * 行上同时带着 `round` / `seq` 这些数值与由它们拼成的键：
+ *   · `roundKey` 以 `:round:<round>` 结尾 ⇒ 前缀是 `runId`；
+ *   · `dedupKey` 以 `:msg:<round>:<seq>` / `:engine:round:<round>` / `:input:<round>` /
+ *     `:settle:<round>` 结尾 ⇒ 前缀是 `runId`。
+ * 每个行可能交不出（没数值 / 手写行不合形），交得出的行**投一票**，取支持票数最多的候选（
+ * 票数相同的取更长的）——这同时就是「多行一致性校验」：`svc:round:7` 这类 id 只有完整前缀才能
+ * 同时对得上每一行的 `round`，截短的前缀只可能偶尔对上一行。全都交不出 ⇒ 退回旧的首个片段法，
+ * 再退文件名（两种退路在含标记的 id 上都可能偏，已写在这里，不假装可靠）。
+ *
+ * @param {any[]} rows
+ * @param {string} transcriptPath
+ * @returns {string}
+ */
+function deriveRunIdFromRows(rows, transcriptPath) {
+  const list = Array.isArray(rows) ? rows : [];
+  /** @type {Map<string, number>} 候选 runId → 支持它的行数 */
+  const votes = new Map();
+  const vote = (candidate) => {
+    if (typeof candidate !== "string" || candidate === "") return;
+    votes.set(candidate, (votes.get(candidate) ?? 0) + 1);
+  };
+  for (const row of list) {
+    const round = Number.isSafeInteger(row?.round) ? String(row.round) : "";
+    const seq = Number.isSafeInteger(row?.seq) ? String(row.seq) : "";
+    const roundKey = typeof row?.roundKey === "string" ? row.roundKey : "";
+    const dedupKey = typeof row?.dedupKey === "string" ? row.dedupKey : "";
+    // 尾部锚定：已知的尾巴是 `<标记><行上已有的数值>`，剔掉它剩下的就是 runId。
+    // **一行只投一票**（评审 PR #1276 第三轮）：同时带 `roundKey` 与 `dedupKey` 的行不能比只带一个键的行
+    // 权重更高——否则混合/手写账本里行数少的候选能靠「一票顶两票」翻盘。行内先按上面的次序取**第一个**
+    // 命中，那一票才算数；同一行给出的多个候选若不一致，说明这行本身不自洽，仍只认第一个。
+    /** @type {string | null} */
+    let rowVote = null;
+    const consider = (candidate) => {
+      if (rowVote === null && typeof candidate === "string" && candidate !== "") rowVote = candidate;
+    };
+    if (round !== "" && roundKey.endsWith(`:round:${round}`)) consider(roundKey.slice(0, -`:round:${round}`.length));
+    if (round !== "" && dedupKey.endsWith(`:engine:round:${round}`)) {
+      consider(dedupKey.slice(0, -`:engine:round:${round}`.length));
+    }
+    if (round !== "" && dedupKey.endsWith(`:msg:${round}:${seq}`) && seq !== "") {
+      consider(dedupKey.slice(0, -`:msg:${round}:${seq}`.length));
+    }
+    if (round !== "" && dedupKey.endsWith(`:input:${round}`)) consider(dedupKey.slice(0, -`:input:${round}`.length));
+    if (round !== "" && dedupKey.endsWith(`:settle:${round}`)) consider(dedupKey.slice(0, -`:settle:${round}`.length));
+    if (rowVote !== null) vote(rowVote);
+  }
+  let best = "";
+  let bestVotes = 0;
+  for (const [candidate, count] of votes) {
+    if (count > bestVotes || (count === bestVotes && candidate.length > best.length)) {
+      best = candidate;
+      bestVotes = count;
+    }
+  }
+  if (best !== "") return best;
+  // 退路一：行上没数值可反推（手写行）⇒ 取第一个分隔片段之前的前缀（含标记的 id 下会偏，不假装可靠）。
+  const markers = [":round:", ":msg:", ":input:", ":settle:", ":engine:"];
+  for (const row of list) {
+    for (const field of ["roundKey", "dedupKey"]) {
+      const value = row?.[field];
+      if (typeof value !== "string" || value === "") continue;
+      let at = -1;
+      for (const marker of markers) {
+        const found = value.indexOf(marker);
+        if (found > 0 && (at < 0 || found < at)) at = found;
+      }
+      if (at > 0) return value.slice(0, at);
+    }
+  }
+  // 退路二：文件名（哈希命名时与行里的 runId 不同，只在“整本账本一行带键的行都没有”时无可奈）。
+  const base = String(transcriptPath ?? "").split("/").pop() ?? "";
+  return base.endsWith(".jsonl") ? base.slice(0, -".jsonl".length) : base;
+}
+
+/**
+ * issue #1274 评审 P2#1：把两份文件的行合成一份「可折叠的行集合」——**引擎自己就这么用**（下面的
+ * 尾读走它），也**导出去**：宿主自己写尾读时应当调这一个，而不是拿文件名造 `runId`。
+ *
+ * 为什么单独开这个接缝：侧车行要落成旧消息行形状，它的 `dedupKey` 必须与主账本里宿主结清行
+ * `partOf` 指的那个串逐字相等（`<runId>:msg:<round>:<seq>`）。拿文件名造会整体对不上（哈希命名时
+ * 文件名是 `safeRunId`），而从行上猜也有坑（原始 `runId` 自己可以含 `:round:` 这类片段），
+ * 所以：**调用点手里有名册给的子 runId 就传进来**（引擎自己的尾读就是这么做的），真拿不到才
+ * 退回 `deriveRunIdFromRows` 的反推+投票。“对不上”在尾读的扁平输出上看不出来（折叠前后每个
+ * content block 都是一行）⇒ 只能这样钉。
+ *
+ * @param {any[]} ledgerRows 主账本（轮通道）的行
+ * @param {any[]} channelRows `messages` 侧车的原始行（`{round, seq, role, origin, message}`）
+ * @param {string} transcriptPath 主账本路径（仅在行上取不到 runId 时当退路）
+ * @param {string} [runId] **已知的那个 runId**（名册记录里带的子 runId）：给了就用它，不猜
+ * @returns {any[]} 归并并落好位的行集合，直接交给 `foldLedgerMessages`
+ */
+export function mergeLedgerWithMessageChannel(ledgerRows, channelRows, transcriptPath, runId) {
+  const ledger = Array.isArray(ledgerRows) ? ledgerRows : [];
+  const knownRunId = typeof runId === "string" && runId !== "" ? runId : "";
+  return mergeMessageChannelRows(
+    ledger,
+    Array.isArray(channelRows) ? channelRows : [],
+    { runId: knownRunId !== "" ? knownRunId : deriveRunIdFromRows(ledger, transcriptPath) },
+  );
+}
+
+/**
  * 读子 run 的 transcript 尾部，回答「它现在在干什么」。
  *
  * @param {Object} options
@@ -164,12 +276,17 @@ function projectMessage(message, round, textLimit) {
  * @param {number} [options.limit] 返回多少行（缺省 8，上限 20；超限夹住）
  * @param {number} [options.textLimit] 每行正文上限（缺省 300，硬上限 1000；超限夹住）
  * @param {() => number} [options.clock] 宿主时钟（缺省 `Date.now`），只用于 `readAt`
+ * @param {string} [options.runId] 子 run 的 **原始 runId**（名册记录里带的那个）。给了就用它给
+ *   侧车行建行地址；不给才从行上反推（见 `deriveRunIdFromRows`）。**该给就给**：原始 runId 可以
+ *   含 `:round:` 这类片段（`roster.js` 不拒冒号、`file.js` 对这类 id 取哈希名），那时行上的前缀
+ *   只能靠投票反推，不如手里这个直接。
  * @returns {Promise<
  *   { ok: true, transcriptPath: string, rows: Array<{seq: number, round?: number, kind: string,
  *     role?: string, tool?: string, argsDigest?: string, text: string}>,
  *     truncated: boolean, partial?: true, readAt: number }
  *   | { ok: false, reason: "no_transcript_path", transcriptPath: * }
- *   | { ok: false, reason: "no_transcript", transcriptPath: *, detail?: string }>}
+ *   | { ok: false, reason: "no_transcript", transcriptPath: *, detail?: string }
+ *   | { ok: false, reason: "sidecar_unreadable", transcriptPath: *, detail: string }>}
  *
  * `truncated: true` 表示**还有更早的行没给**（只回最近 `limit` 行）；`partial: true` 表示尾部有一行
  * 解析不了/不完整（写盘进行中的正常现象）——**两种都不抛、都不丢前面的好行**。
@@ -185,7 +302,7 @@ function projectMessage(message, round, textLimit) {
  * `no_transcript` 那条在「打不开」而非「不存在」时多带一个 `detail`（错误码/文本），因为那种失败
  * 与「子还没写」不同类，值得让宿主看见原因。
  */
-export async function tailChildTranscript({ transcriptPath, limit, textLimit, clock } = /** @type {any} */ ({})) {
+export async function tailChildTranscript({ transcriptPath, limit, textLimit, clock, runId } = /** @type {any} */ ({})) {
   const rowLimit = clampLimit(limit, TAIL_LIMIT_DEFAULT, TAIL_LIMIT_MAX);
   const textMax = clampLimit(textLimit, TAIL_TEXT_LIMIT_DEFAULT, TAIL_TEXT_LIMIT_MAX);
   const now = typeof clock === "function" ? clock : () => Date.now();
@@ -210,6 +327,41 @@ export async function tailChildTranscript({ transcriptPath, limit, textLimit, cl
     };
   }
   if (read.missing) return { ok: false, reason: "no_transcript", transcriptPath };
+
+  // issue #1274（阶段 3-a-2）：正文行现在住在 **messages 侧车**（`<safeRunId>.messages.jsonl`）。
+  // 本口子只读文件尾、不走 `load()`（上面写了为什么不能拿 `load()` 顶替）⇒ 不跟着换道就会
+  // 「子在写正文、父 tail 只看见轮次行」（真机形状：只剩种子行，工具足迹一行都看不见）。
+  // 侧车路径由主账本路径唯一派生（与 `src/store/file.js` 的 `messagesPath` 同一命名口径）；
+  // 没写过侧车（旧账本 / 子还没开正文）⇒ 缺文件不算错，照旧只看主账本。
+  let channelRead = { rows: /** @type {any[]} */ ([]), partial: false, hasMore: false, missing: true };
+  if (typeof transcriptPath === "string" && transcriptPath.endsWith(".jsonl")) {
+    try {
+      channelRead = await readTranscriptTailLines(`${transcriptPath.slice(0, -".jsonl".length)}.messages.jsonl`,
+        { lines: rowLimit + 1 });
+    } catch (error) {
+      // issue #1274 评审 P2#2：`readTranscriptTailLines` 已经把 ENOENT 发成 `missing:true` ⇒
+      // 能走到这里的只剩**真读错**（权限 / I/O / 把目录当文件读）。先前把它吞成空侧车，
+      // 最后表现成 `ok:true` + 一份缺正文的 tail（宿主会读成「子没写正文」）。
+      // 现在只留「缺文件」那条容错，其余如实报失败与原因。
+      return {
+        ok: false,
+        reason: "sidecar_unreadable",
+        transcriptPath,
+        detail: String(/** @type {any} */ (error)?.code ?? /** @type {any} */ (error)?.message ?? error),
+      };
+    }
+  }
+  // issue #1274 评审 P2#1：**不再自己造归并与落位**——直接复用读侧那一个 `mergeMessageChannelRows`
+  // （`src/store/transcript-core.js` 的 `load()` / `loadRawRows()` 用的就是它）。两个理由：
+  //   · 它落成的 `dedupKey` 是 `<runId>:msg:<round>:<seq>`，而主账本里宿主结清行的 `partOf` 指
+  //     的就是这个串 ⇒ `foldLedgerMessages` 才并得回去（先前这里造 `tail:msg:…`，锚点必然对不上，
+  //     同轮多条 `tool_result` 也合不出共享锚点）；
+  //   · 落位规则（同轮正文在前、轮末簿记/宿主行在后，以及「该轮没有侧车行时插到宿主轮边界行
+  //     之前」）也只在那一处（`interleaveMaterializedRows`）——先前按轮号排序会把「较晚写入、
+  //     轮号较小」的 `:input:` 行排到后续轮正文之前。
+  const mergedRows = mergeLedgerWithMessageChannel(read.rows ?? [], channelRead.rows ?? [], transcriptPath, runId);
+  read = { ...read, rows: mergedRows, partial: read.partial || channelRead.partial === true,
+    hasMore: read.hasMore || channelRead.hasMore === true };
 
   // 投影口径复用恢复路径那一份（`foldLedgerMessages`）：`partOf` 分片接回、消息行与老账本轮行都认。
   const entries = foldLedgerMessages(read.rows);

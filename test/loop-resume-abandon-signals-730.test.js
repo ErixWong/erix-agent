@@ -360,20 +360,48 @@ test("格2② 紧跟的 user 一条结果都没有 ⇒ detail=aggregate_has_no_t
 function storeThatRefusesOneStubWrite(inner) {
   const facade = { ...inner };
   let stubWrites = 0;
+  let messageStubWrites = 0;
   let refuseNextWrite = false;
+  // issue #1274（阶段 3-a-2）：「那一写没落盘」只有一条通道——`persistClassified` 对「方法不在场」
+  // 返 `false`（抛错 = `persistence_failed` 硬失败，返 `false` 被它忽略），而本引擎现在先探
+  // `appendMessage`、缺则回落轮通道 ⇒ 只藏一条腿会被另一条腿接住。⇒ 两条腿同时藏，同一个写
+  // 尝试内被读两次（先 `appendMessage` 后回落的 `appendRound`）即解除武装：恰好拒一张桩。
+  let absentReads = 0;
+  const hideOr = (real) => {
+    if (!refuseNextWrite) return real;
+    absentReads += 1;
+    if (absentReads >= 2) {
+      refuseNextWrite = false;
+      absentReads = 0;
+    }
+    return undefined;
+  };
   Object.defineProperty(facade, "appendRound", {
     configurable: true,
     enumerable: true,
     get() {
-      if (refuseNextWrite) {
-        refuseNextWrite = false;
-        return undefined;
-      }
+      if (refuseNextWrite) return hideOr(undefined);
       return async (runId, record) => {
         await inner.appendRound(runId, record);
         const isStubRow = JSON.stringify(record?.messages ?? []).includes(UNPERSISTED_TOOL_RESULT_TEXT);
         stubWrites += isStubRow ? 1 : 0;
         if (stubWrites === 1) refuseNextWrite = true;
+      };
+    },
+  });
+  // 正文行换道后，桩行走 `appendMessage` ⇒ 武装点也跟着搬：第一张桩落盘后武装，第二张桩那一写
+  // 被拒（口径一字未改：那一行真的不在账本里，发 `mid_sequence_stub_row_write_refused`）。
+  Object.defineProperty(facade, "appendMessage", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (refuseNextWrite) return hideOr(undefined);
+      return async (runId, record) => {
+        const landed = await inner.appendMessage(runId, record);
+        const isStubRow = JSON.stringify(record?.message ?? "").includes(UNPERSISTED_TOOL_RESULT_TEXT);
+        messageStubWrites += isStubRow ? 1 : 0;
+        if (messageStubWrites === 1) refuseNextWrite = true;
+        return landed;
       };
     },
   });

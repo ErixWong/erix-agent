@@ -133,6 +133,22 @@ function createHostStore(shape) {
     rawRows.push(structuredClone(record));
     return appendRound(runId, record);
   };
+  // issue #1274（阶段 3-a-2）：正文行在 `messages` 侧车 ⇒ 这份「宿主没折时看见的落盘行」必须
+  // 把侧车行也算进去（存成旧消息行形状，`dedupKey` 由 `(round,seq)` 派生）——内置 store 的读侧
+  // 投影对未折叠宿主交回的就是这种行 ⇒ 「未折形状下正文由消息行承载」这条前提照旧成立。
+  const appendMessage = store.appendMessage.bind(store);
+  store.appendMessage = async (runId, record) => {
+    rawRows.push(structuredClone({
+      round: record?.round,
+      roundKey: `${String(runId)}:round:${String(record?.round)}`,
+      dedupKey: `${String(runId)}:msg:${String(record?.round)}:${String(record?.seq)}`,
+      kind: "message",
+      seq: record?.seq,
+      messages: [record?.message],
+      ts: record?.ts,
+    }));
+    return appendMessage(runId, record);
+  };
   const foldedLoad = store.load.bind(store);
   store.load = async (runId) => {
     if (shape === "builtin") return foldedLoad(runId);

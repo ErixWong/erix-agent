@@ -34,6 +34,7 @@ const EXPECTED_ASSERTIONS = [
   "long-replay-completes",
   "forced-compaction-observed",
   "store-reconcile-jsonl-vs-load",
+  "store-reconcile-messages-merge-independent",
   "store-reconcile-event-stream",
   "ttl-fold-actually-applied",
   "contract-tool-result-erix-core-fields",
@@ -176,7 +177,12 @@ test("soak 假上游：退出码 0 + 每条断言都过 + 断言名单逐条相�
   assert.ok(reconcile.jsonlLines > 0);
   assert.ok(reconcile.messageRows > 0, "0 条消息行 = 写侧的逐条落盘没生效，本用例的口径就是空的");
   assert.ok(reconcile.absorbedMessageRows > 0, "一条消息行都没被折回轮行 = 读侧折叠没跑（宿主面会多出游离行）");
-  assert.equal(reconcile.jsonlLines, reconcile.loadedRoundRecords + reconcile.absorbedMessageRows);
+  //   issue #1274（阶段 3-a-2）：正文行换到 `messages` 侧车 ⇒ 等式的左端必须是**两个文件之和**
+  //   （引擎是把侧车合并进轮行集合后才交给 `load()` 的，只对主账本不成立）；并另钉一条
+  //   「侧车行数 > 0」——那才是「换道真的发生了」的反向证（侧车为空而主账本还有消息行 = 没换道）。
+  assert.ok(reconcile.messagesSidecarLines > 0,
+    "messages 侧车为空 = 写侧没换到 messages 通道（#1274 阶段 3-a-2 的定义就落空了）");
+  assert.equal(reconcile.jsonlLines + reconcile.messagesSidecarLines, reconcile.loadedRoundRecords + reconcile.absorbedMessageRows);
   assert.equal(reconcile.standaloneMessageRows, 0, "主 run 不崩 ⇒ 每条消息行都该找到自己的载体行");
   assert.equal(reconcile.foldMismatches.length, 0, JSON.stringify(reconcile.foldMismatches));
   assert.equal(reconcile.independentlyFoldedMessages, reconcile.ledgerMessages);

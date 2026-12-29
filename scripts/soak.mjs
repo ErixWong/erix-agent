@@ -17,6 +17,7 @@ import {
   estimateTokens,
   extractL0Facts,
   KitError,
+  mergeMessageChannelRows,
   runToolLoop,
   TOOL_RESULT_CONTRACT,
   validateMessages,
@@ -933,6 +934,16 @@ const EVIDENCE_DIAGNOSTICS = {
       keys: ["recordKinds", "responseContentCopies"],
       reason: "结构旁证（行分类计数、response 副本量）：行级闭合已由 jsonlLines == 记录数 + 被折消息行数决定，这两个对象只是给宿主看落盘形状",
     },
+    {
+      keys: ["messagesFile"],
+      reason: "落盘文件名字面量（#1274 换道后的正文侧车）：同一事实已由通过条件里的 messagesSidecarLines > 0 判定，名字只是给宿主看哪个文件承载了正文，不该再决定红绿",
+    },
+  ],
+  "store-reconcile-messages-merge-independent": [
+    {
+      keys: ["multiToolResultRounds", "toolResultBlocksInLedger", "explanation"],
+      reason: "形状说明面：通过条件已按「正文双向计数（含 bodiesForeign）+ 逐轮 tool_result 块数 + 每轮只落 1 条」判定；总块数只用来展示量级（逐轮比较已涵盖它），「有几个轮含 ≥2 块」只解释为什么本场景不能拿它当条件（假上游每轮只跑一个工具），两者都不该决定红绿",
+    },
   ],
   "store-reconcile-event-stream": [
     {
@@ -1079,7 +1090,7 @@ const REPORT_KEY_CLASSES = {
   ttl: { testExpr: "report.ttl.engineLayerEvents > 0" },
   requestViews: { testExpr: "report.requestViews.validationErrors, 0" },
   storeCleanup: { testExpr: "storeCleanup.removed, true" },
-  storeReconcile: { testExpr: "reconcile.jsonlLines, reconcile.loadedRoundRecords + reconcile.absorbedMessageRows" },
+  storeReconcile: { testExpr: "reconcile.jsonlLines + reconcile.messagesSidecarLines, reconcile.loadedRoundRecords + reconcile.absorbedMessageRows" },
   contract: { testExpr: "report.contract.diskKeys, report.contract.projectionKeys" },
   assertions: { testExpr: "report.assertions.length, EXPECTED_ASSERTIONS.length" },
   assertionManifest: { testExpr: "report.assertionManifest, EXPECTED_ASSERTIONS" },
@@ -1576,7 +1587,23 @@ async function main() {
   // ---------- 阶段 B：三方对账（落盘原始行 / store.load / 事件流）
   const mainRecords = await common.store.load(mainRunId);
   const mainJsonl = await countJsonlLines(storeDir, mainRunId);
-  const journal = foldLedgerFromRawRows(parseJsonlRecords(mainJsonl.text));
+  // issue #1274（阶段 3-a-2）：正文行换到 `messages` 侧车 ⇒ 本脚本的**独立复刻折叠**必须与引擎读侧
+  // 同源，否则「独立折叠」与 `store.load()` 比的不是同一批行（实测：换道后只读主账本时
+  // `messageRows=0`、`foldMismatches` 从 index 1 起，而两侧恢复出的正文序列逐字相同 ⇒ 差异全在
+  // 本脚本的取数口径）。这里用**引擎那一个**归并函数（`mergeMessageChannelRows`，与 `load()` 里
+  // 同一处）把侧车行接回轮行集合；行级闭合等式随之对**合并后的行集合**成立。
+  const messagesJsonl = await countJsonlLines(storeDir, `${mainRunId}.messages`);
+  const messagesSidecarLines = Math.max(0, messagesJsonl.lines);
+  const ledgerRowsForJournal = mergeMessageChannelRows(
+    parseJsonlRecords(mainJsonl.text),
+    parseJsonlRecords(messagesJsonl.text),
+    { runId: mainRunId },
+  );
+  const journal = foldLedgerFromRawRows(ledgerRowsForJournal);
+  const mergedLedgerLines = mainJsonl.lines + messagesSidecarLines;
+  const messagesSidecarName = messagesSidecarLines > 0
+    ? `${path.basename(mainJsonl.file, ".jsonl")}.messages.jsonl`
+    : null;
   const loadedMessages = collectMessagesFromRecords(mainRecords);
   const foldCompare = compareMessageSequences(journal.orderedMessages, loadedMessages);
   const recordKinds = tallyRecordKinds(mainRecords);
@@ -1584,8 +1611,9 @@ async function main() {
   // 旧断言是 `jsonlLines === store.load().length`（改造前一轮一行，两者相等）。
   // 逐条落盘后那个等式只能表达「本次没写消息行」，牙齿全无 ⇒ 换成两条真不变量：
   //   ① **行级闭合**：每一行要么原样出现在 load() 里，要么作为消息行被折进载体行；
-  //      所发 `jsonlLines === loadedRecords + absorbedMessageRows`（相等 = 不丢行也不多行，
-  //      任何一行被静默丢弃 / 重复暴露都会红）；
+  //      所发 `mergedLedgerLines === loadedRecords + absorbedMessageRows`（相等 = 不丢行也不多行，
+  //      任何一行被静默丢弃 / 重复暴露都会红）；#1274 起 `mergedLedgerLines` = 主账本行数 +
+  //      `messages` 侧车行数（引擎把两个文件合并后才交给 `load()`，只对合并集合成立）；
   //   ② **正文闭合**：本脚本独立复刻的折叠结果与 `store.load()` 摊平的正文**逐条相等**
   //      （少一条 = 折叠吞了正文；多一条 = 同一份正文存了两遍；错位 = 顺序变了）。
   // 并且钉住「本次真的逐条落盘了」（messageRows > 0），否则两条新不变量都会退化成空跑。
@@ -1593,10 +1621,14 @@ async function main() {
     mainJsonl.lines > 0
       && journal.counts.unparsable === 0
       && journal.counts.messageRows > 0
+      // issue #1274（阶段 3-a-2）：**正文必须真的落在 messages 侧车里**（换道的定义本身）；
+      // 主账本里还有引擎写的 `kind:"message"` 行而侧车为空 ⇒ 等于没换道，这里当场红。
+      && messagesSidecarLines > 0
       && journal.counts.engineRoundRows > 0
-      && mainJsonl.lines === mainRecords.length + journal.counts.absorbedMessageRows
+      && mergedLedgerLines === mainRecords.length + journal.counts.absorbedMessageRows
       && foldCompare.equal, {
       jsonlLines: mainJsonl.lines,
+      messagesSidecarLines,
       loadedRoundRecords: mainRecords.length,
       // 新口径的三个计数：旧等式的「行数 == 记录数」就是这两个数的合一（absorbed = 0 时退化回旧形状）。
       messageRows: journal.counts.messageRows,
@@ -1606,15 +1638,149 @@ async function main() {
       ledgerMessages: loadedMessages.length,
       independentlyFoldedMessages: journal.orderedMessages.length,
       foldMismatches: foldCompare.mismatches,
-      accounting: `jsonlLines=${mainJsonl.lines} == load() 返回 ${mainRecords.length} 条 + 被折进载体行的消息行 ${journal.counts.absorbedMessageRows} 条`,
+      accounting: `mergedLedgerLines=${mergedLedgerLines}（主账本 ${mainJsonl.lines} + messages 侧车 ${messagesSidecarLines}）== load() 返回 ${mainRecords.length} 条 + 被折进载体行的消息行 ${journal.counts.absorbedMessageRows} 条`,
       recordKinds,
       responseContentCopies: responseCopies,
       file: path.basename(mainJsonl.file),
+      messagesFile: messagesSidecarName,
     });
+  // issue #1274 评审 P3#6：上面那条现在**借用了生产读侧的** `mergeMessageChannelRows` ⇒ 万一它
+  // 的排序/分组被改坏，坏输入会同时进入本脚本与 `store.load()`，「正文逐条相等」仍可能绿；
+  // `messagesSidecarLines > 0` 只证侧车存在。这里补两条**不从那个函数推导**的期望（全部从两份
+  // 文件的原始行独立数出来）：
+  //   ① **正文完备**：每一个正文文本在 `load()` 里出现的次数必须等于它在两份原始文件里出现的
+  //      总次数（少了 = 合并吞了行；多了 = 同一份正文存了两遍）；
+  //   ② **同轮归并**（设计稿 §3 规则 2）：侧车里同一轮有 ≥2 条 `tool_result` 的那些轮，
+  //      `load()` 里承载这些结果的 user 消息必须**只有一条**。这条不看顺序，因此不会被
+  //      落位规则的合理差异误伤，它专门钉「分组/归并被改坏」。（实测本假上游场景每轮只跑一个
+  //      工具，「存在 ≥2 块的轮」会空转 ⇒ 落成了下面的「块数守恒 + 每轮只落 1 条」。）
+  const channelRowsForAudit = parseJsonlRecords(messagesJsonl.text);
+  const auditText = (value) => (typeof value === "string"
+    ? value
+    : toList(value)
+      .map((block) => (typeof block === "string" ? block : String(block?.text ?? block?.content ?? "")))
+      .join("|"));
+  /** @type {Map<string, number>} 文本 → 原始两份文件里应出现的次数 */
+  const expectedBodyCounts = new Map();
+  const bumpBody = (text) => {
+    if (text === "") return;
+    expectedBodyCounts.set(text, (expectedBodyCounts.get(text) ?? 0) + 1);
+  };
+  let auditedChannelBodyRows = 0;
+  for (const row of channelRowsForAudit) {
+    if (!row?.message) continue;
+    auditedChannelBodyRows += 1;
+    bumpBody(auditText(row.message?.content ?? row.message?.text ?? ""));
+  }
+  for (const row of parseJsonlRecords(mainJsonl.text)) {
+    for (const message of toList(row?.messages)) bumpBody(auditText(message?.content ?? message?.text ?? ""));
+  }
+  /** @type {Map<string, number>} 文本 → `load()` 里实际出现的次数 */
+  const loadedBodyCounts = new Map();
+  for (const message of loadedMessages) {
+    const text = auditText(message?.content ?? message?.text ?? "");
+    if (text === "") continue;
+    loadedBodyCounts.set(text, (loadedBodyCounts.get(text) ?? 0) + 1);
+  }
+  // **双向**比较（评审 P3#3）：不能只遍历「原始文件里已知的预期文本」——那样 `load()` 里多出来的
+  // **全新**文本（投影自己造出来的东西）永远没人查。现在遍历两份计数的**键并集**：
+  //   · 实际 < 预期 ⇒ bodiesMissing（被合并吞了）；
+  //   · 实际 > 预期 ⇒ bodiesExtra（存了两遍）；其中预期 = 0 的那批单独计 bodiesForeign（原始
+  //     两份文件里根本没出现过这个正文 ⇒ 投影无中生有）。
+  let bodiesMissing = 0;
+  let bodiesExtra = 0;
+  let bodiesForeign = 0;
+  for (const text of new Set([...expectedBodyCounts.keys(), ...loadedBodyCounts.keys()])) {
+    const expected = expectedBodyCounts.get(text) ?? 0;
+    const actual = loadedBodyCounts.get(text) ?? 0;
+    if (actual < expected) bodiesMissing += 1;
+    else if (actual > expected) {
+      bodiesExtra += 1;
+      if (expected === 0) bodiesForeign += 1;
+    }
+  }
+  /** @type {Map<number, number>} 轮 → 侧车里该轮 `tool_result` 块数 */
+  const toolResultBlocksByRound = new Map();
+  for (const row of channelRowsForAudit) {
+    if (!Number.isSafeInteger(row?.round)) continue;
+    const blocks = toList(row?.message?.content).filter((block) => block?.type === "tool_result");
+    if (blocks.length === 0) continue;
+    toolResultBlocksByRound.set(row.round, (toolResultBlocksByRound.get(row.round) ?? 0) + blocks.length);
+  }
+  const multiToolResultRounds = [...toolResultBlocksByRound.entries()].filter(([, n]) => n >= 2);
+  let toolResultBlocksInChannel = 0;
+  for (const count of toolResultBlocksByRound.values()) toolResultBlocksInChannel += count;
+  // 主账本行自己也能带 `tool_result`（宿主 `appendUserTurn` 写的结清行、旧账本的消息行）⇒
+  // 它们也是「原始侧期望」的一部分，不然按轮比块数时会误红。
+  const expectedToolResultsByRound = new Map(toolResultBlocksByRound);
+  for (const row of parseJsonlRecords(mainJsonl.text)) {
+    if (!Number.isSafeInteger(row?.round)) continue;
+    for (const message of toList(row?.messages)) {
+      const blocks = toList(message?.content).filter((block) => block?.type === "tool_result");
+      if (blocks.length === 0) continue;
+      expectedToolResultsByRound.set(row.round, (expectedToolResultsByRound.get(row.round) ?? 0) + blocks.length);
+    }
+  }
+  /** @type {Map<number, number>} 轮 → `load()` 里承载 tool_result 的 user 消息数 */
+  const toolResultCarriersByRound = new Map();
+  /** @type {Map<number, number>} 轮 → `load()` 里该轮的 tool_result 块数 */
+  const ledgerToolResultsByRound = new Map();
+  let toolResultBlocksInLedger = 0;
+  for (const record of toList(mainRecords)) {
+    if (!Number.isSafeInteger(record?.round)) continue;
+    for (const message of toList(record?.messages)) {
+      if (message?.role !== "user") continue;
+      const blocks = toList(message?.content).filter((block) => block?.type === "tool_result");
+      if (blocks.length === 0) continue;
+      toolResultBlocksInLedger += blocks.length;
+      ledgerToolResultsByRound.set(record.round, (ledgerToolResultsByRound.get(record.round) ?? 0) + blocks.length);
+      toolResultCarriersByRound.set(record.round, (toolResultCarriersByRound.get(record.round) ?? 0) + 1);
+    }
+  }
+  // **按轮**比对（评审 P3#3）：只比总块数时，「把某一轮的结果搜到另一轮去」只要每轮仍只有一条
+  // 承载消息就谁也不红。现在逐轮比（归属轮号与块数都得一致，两侧键并集都走）。
+  const roundsWhereToolResultsDiffer = [...new Set([
+    ...expectedToolResultsByRound.keys(),
+    ...ledgerToolResultsByRound.keys(),
+  ])].sort((a, b) => a - b)
+    .filter((round) => (expectedToolResultsByRound.get(round) ?? 0) !== (ledgerToolResultsByRound.get(round) ?? 0))
+    .map((round) => `round ${round}: 原始两份文件 ${expectedToolResultsByRound.get(round) ?? 0} 块 / `
+      + `load() ${ledgerToolResultsByRound.get(round) ?? 0} 块`);
+  const roundsSplitAcrossMessages = [...toolResultCarriersByRound.entries()]
+    .filter(([, carriers]) => carriers > 1)
+    .map(([round, carriers]) => `round ${round}: tool_result 落在 ${carriers} 条 user 消息上（应为 1 条）`);
+  const distinctBodyTexts = expectedBodyCounts.size;
+  ledger.check("store-reconcile-messages-merge-independent",
+    auditedChannelBodyRows > 0
+      && distinctBodyTexts > 0
+      && bodiesMissing === 0
+      && bodiesExtra === 0
+      && bodiesForeign === 0
+      && toolResultBlocksInChannel > 0
+      && roundsWhereToolResultsDiffer.length === 0
+      && roundsSplitAcrossMessages.length === 0, {
+    channelBodyRows: auditedChannelBodyRows,
+    distinctBodyTexts,
+    bodiesMissing,
+    bodiesExtra,
+    bodiesForeign,
+    toolResultBlocksInChannel,
+    toolResultBlocksInLedger,
+    roundsWhereToolResultsDiffer,
+    roundsSplitAcrossMessages,
+    multiToolResultRounds: multiToolResultRounds.length,
+    explanation: "两条期望都不从生产归并函数推导（全部由两份文件的原始行独立计数）："
+      + "① 正文完备（**双向**）——两份原始文件与 load() 的正文计数键并集逐键相等：少了 = 合并吞行，"
+      + "多了 = 存了两遍，load() 里出现原始文件没有的正文 = 无中生有（bodiesForeign）；"
+      + "② `tool_result` **按轮**比块数（原始侧 = 侧车行 + 主账本行自带的），并把某轮结果搜到另一轮、"
+      + "或把同轮拆成多条 user 消息都会红（§3 规则 2）。本场景每轮只跑一个工具，所以不要求"
+      + "「存在 ≥2 块的轮」（那会空转）。",
+  });
+
   // issue #336：这个「行级成分等式」以前只算进 evidence（`compositionMatches`），**不在条件里**——
   // 于是它算得再认真也决定不了红绿（实测那条断言在 compositionMatches=false 的年份也是绿的）。
   // 现在把它提成条件本身：行分类加起来必须等于 jsonl 行数（少一类 / 多一类都红）。
-  const compositionBalanced = mainJsonl.lines === journal.counts.engineRoundRows
+  const compositionBalanced = mergedLedgerLines === journal.counts.engineRoundRows
     + journal.counts.messageRows + journal.counts.seedRows
     + journal.counts.factRows + journal.counts.otherRows;
   ledger.check("store-reconcile-event-stream",
@@ -1625,7 +1791,8 @@ async function main() {
       toolUseEvents: counter.toolUses,
       loadedRoundRecords: mainRecords.length,
       nonEngineRoundRecords: recordKinds.nonRound,
-      composition: `jsonlLines=${mainJsonl.lines} = 引擎轮行 ${journal.counts.engineRoundRows}`
+      composition: `mergedLedgerLines=${mergedLedgerLines}（主账本 ${mainJsonl.lines}`
+        + ` + messages 侧车 ${messagesSidecarLines}） = 引擎轮行 ${journal.counts.engineRoundRows}`
         + ` + 消息行 ${journal.counts.messageRows}`
         + ` + seed 行 ${journal.counts.seedRows} + 事实/控制行 ${journal.counts.factRows + journal.counts.otherRows}`,
       compositionMatches: compositionBalanced,
@@ -2278,6 +2445,9 @@ async function main() {
     storeReconcile: {
       storeDir,
       jsonlLines: mainJsonl.lines,
+      // issue #1274（阶段 3-a-2）：正文行在侧车 ⇒ 报告要把侧车行数一并交出去（测试那侧的行级
+      // 闭合等式读它，「换道真的发生了」那条钉也读它）。
+      messagesSidecarLines,
       jsonlBytes: mainJsonl.bytes,
       loadedRoundRecords: mainRecords.length,
       // 工单 261021 写侧后的新对账口径（行级闭合 + 正文闭合），旧口径是 `jsonlLines == loadedRoundRecords`。

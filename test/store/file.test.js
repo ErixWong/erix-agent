@@ -160,7 +160,11 @@ test("file#1232: 四个侧车后缀都与 base 走不同路径；普通含点 id
     assert.equal((await store.load("job.messages")).length, 1, "job.messages 的主账本没被 base 的侧车顶掉");
     // base 清恢复行 + 清侧车，不该动到任何一个 suffixed run 的账本。
     await store.clearRecoveryRows("job");
-    assert.equal((await store.load("job")).length, 1, "base 账本不动");
+    // issue #1274（阶段 3-a-2）：上面 base 的 messages 侧车写过一条 ⇒ `load()` 现在会把它投影成一条
+    // 旧形状消息行（读侧投影）⇒ 2 行 = 1 条轮记录 + 1 条投影行；轮通道那 1 行仍不许被动。
+    assert.equal((await store.load("job")).length, 2, "base 账本不动（多的那行是侧车投影）");
+    assert.equal((await store.load("job")).filter((row) => row.kind === "message").length, 1,
+      "多的那一行正是侧车投影出来的消息行（clearRecoveryRows 不得误删 messages 侧车）");
     assert.equal((await store.loadEvents("job")).length, 1, "base 事件侧车也不被 clearRecoveryRows 误删");
     for (const suffix of [".recovery", ".partial", ".folds", ".events", ".messages"]) {
       assert.equal((await store.load(`job${suffix}`)).length, 1, `job${suffix} 账本不动`);
@@ -230,7 +234,14 @@ test("file#1270: messages 侧车——路径由 messagesPath 唯一实现、只�
     const lines = (await readFile(join(root, "msg-run.messages.jsonl"), "utf8")).split("\n").filter((l) => l !== "");
     assert.equal(lines.length, 2, "一行一消息，只追加");
     assert.deepEqual(JSON.parse(lines[0]), mk(1, 0, "e1", "A"), "落盘行逐字段等于写入形状（不注入不剥键）");
-    assert.deepEqual(await store.load(runId), [], "轮记录读口零改动");
+    // issue #1274（阶段 3-a-2）：「轮记录读口零改动」从「读不到」改钉成「**盘上**零改动 + 读侧投影」：
+    // 主账本文件仍没被造出来（上面 readdir 那条钉着），但 `load()` 会把侧车行拼回折叠层的未折叠
+    // 输入 ⇒ 读到的是旧消息行形状（`kind:"message"` + `seq`，`dedupKey` 由 `(round,seq)` 派生）。
+    const projected = await store.load(runId);
+    assert.deepEqual(projected.map((row) => `${String(row.round)}:${String(row.seq)}`), ["1:0", "1:1"],
+      "#1274：轮记录读口把侧车行投影成旧消息行（按 (round,seq) 就位）");
+    assert.deepEqual(projected.map((row) => row.dedupKey),
+      ["msg-run:msg:1:0", "msg-run:msg:1:1"], "行地址与换道前的 dedupKey 逐字同形");
 
     // ② 跨实例幂等：重开实例（新缓存）扫盘重建 ⇒ 同 (round,seq) 同 payload 返 false、异 payload 冲突 key=round:seq。
     const reopened = createFileTranscriptStore({ dir: root });

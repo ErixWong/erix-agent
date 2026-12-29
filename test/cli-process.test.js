@@ -238,11 +238,19 @@ const ONE_ROUND_CHAT_FLAGS = ["--max-rounds", "1", "--reflection", "off"];
 
 function listJsonl(dir) {
   try {
-    return readdirSync(dir).filter((name) => name.endsWith(".jsonl")).sort();
+    // issue #1274（阶段 3-a-2）：本函数在 12 处断言里代表「一个会话 = 一份主账本」。换道后每个
+    // run 多一份 `<runId>.messages.jsonl`（同以 `.jsonl` 结尾）⇒ 侧车不得被当成第二个会话；
+    // 侧车本身另钉（下面有专钉侧车配对的那条）。
+    return readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl") && !name.endsWith(".messages.jsonl"))
+      .sort();
   } catch {
     return [];
   }
 }
+
+/** 一个会话的 messages 侧车名字（#1274：正文在侧车，不在主账本）。 */
+const messagesSidecarOf = (sessionFileName) => `${sessionFileName.slice(0, -".jsonl".length)}.messages.jsonl`;
 
 function listDir(dir) {
   try {
@@ -427,6 +435,10 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     const prefix = expectedScanPrefix(sandbox.project);
     const transcripts = listJsonl(sandbox.transcriptsDir);
     assert.equal(transcripts.length, 1, `transcripts 目录应只落一个会话，实得 ${JSON.stringify(transcripts)}`);
+    // #1274：这一格钉的是落盘**布局**，所侧车必须同时在（正文只能在这一份里）。
+    assert.ok(sandbox.transcriptsDir !== undefined
+      && readdirSync(sandbox.transcriptsDir).includes(messagesSidecarOf(transcripts[0])),
+      "#1274：会话主账本旁边必须有同名的 messages 侧车");
     const sessionId = transcripts[0].replace(/\.jsonl$/u, "");
     assert.ok(
       sessionId.startsWith(`${prefix}-`),
@@ -436,8 +448,10 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       listDir(sandbox.transcriptsDir),
       // issue #1261（store v2 阶段 2-d）：run-state 快照通道删除 ⇒ 一次成功 run 只落
       // 账本 `.jsonl`（+ `outputs/`）；`.state.json` / `.status.json` 两个侧车不再产生。
-      ["outputs", `${sessionId}.jsonl`].sort(),
-      "落盘形状：账本 .jsonl + outputs/，没有 run-state 侧车（#1261 起）",
+      // issue #1274（阶段 3-a-2）：正文行换到 messages 侧车 ⇒ 会话目录多出一份
+      // `<runId>.messages.jsonl`（README 那张布局表要同步，已写进 CHANGELOG 的第（3）条）。
+      ["outputs", `${sessionId}.jsonl`, `${sessionId}.messages.jsonl`].sort(),
+      "落盘形状：轮次账本 .jsonl + 正文 .messages.jsonl + outputs/，没有 run-state 侧车（#1261 起）",
     );
     assert.deepEqual(
       listDir(join(sandbox.transcriptsDir, "outputs")),
@@ -510,6 +524,8 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     const result = await sandbox.run(["chat", "换个目录", "--dir", customDir, ...MINIMAL_CHAT_FLAGS]);
     assert.equal(result.code, EXIT_NOT_VERIFIED, `stdout=${JSON.stringify(result.stdout.slice(-300))}`);
     assert.equal(listJsonl(customDir).length, 1, "--dir 指定后 transcripts 应落在该目录");
+    assert.ok(readdirSync(customDir).some((name) => name.endsWith(".messages.jsonl")),
+      "#1274：换目录后正文侧车也得跟着落在同一个目录（不能溜回默认目录）");
     assert.equal(listDir(sandbox.transcriptsDir).length, 0, "--dir 给了就不该再创建默认的 ~/.erix/transcripts");
   });
 
@@ -852,6 +868,15 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     const real = listJsonl(sandbox.transcriptsDir)[0];
     // 手工改出一个「用户自取名字」的 transcript：形状不匹配 <目录名>-<哈希8>。
     copyFileSync(join(sandbox.transcriptsDir, real), join(sandbox.transcriptsDir, "t2-hand-named.jsonl"));
+    // issue #1274（阶段 3-a-2）：消息行换道到 `<runId>.messages.jsonl` 侧车 ⇒ 手工复制一份 transcript
+    // 必须把侧车一起复制，否则恢复出来的会话一条历史都没有（正文全在侧车里）。
+    const realSidecar = real.replace(/\.jsonl$/u, ".messages.jsonl");
+    if (existsSync(join(sandbox.transcriptsDir, realSidecar))) {
+      copyFileSync(
+        join(sandbox.transcriptsDir, realSidecar),
+        join(sandbox.transcriptsDir, "t2-hand-named.messages.jsonl"),
+      );
+    }
 
     // 换一个目录跑 -c：源会话的前缀属于 `project`，本目录看不见；手工命名的那条形状也不对，
     // 于是「目录里明明有非空 transcript，-c 却说没有」正是 README 写下的取舍。

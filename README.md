@@ -1205,7 +1205,8 @@ MCP configuration is read from the current directory's `.mcp.json` or
   sessions.json                RETIRED (issue #168): no longer read or written; safe to delete
   session-meta.json            RETIRED (issue #168): no longer read or written; safe to delete
   transcripts/
-    <safeRunId>.jsonl
+    <safeRunId>.jsonl            round records, seed rows and host rows only (issue #1274, phase 3-a-2)
+    <safeRunId>.messages.jsonl   the run's body text: assistant turns and tool results (issue #1274)
     <safeRunId>.snapshot.json    RETIRED (issue #838): the engine neither reads nor writes it; safe to delete
     <safeRunId>.checkpoint.json  RETIRED (issue #838): legacy snapshot suffix; the engine neither reads nor writes it; safe to delete
     <safeRunId>.state.json
