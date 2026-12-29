@@ -363,7 +363,7 @@ test("261228 golden: fold-summary-hygiene 钉住折叠全链（folded/foldedRoun
     "<erix-summary> 标记泄漏进了模型可见正文");
 });
 
-test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿主 :input: 夹行、cancel 标记行与投影、恢复通道事件（#1250 后无 partial-text）", () => {
+test("261228 golden: settle-cancel-resume 钉住结清行（partOf 指向侧车首片）、宿主 :input: 夹行、cancel 标记行与投影、恢复通道事件（#1250 后无 partial-text）", () => {
   const st = scenarioOf(committed, "settle-cancel-resume");
   const keyOf = (row) => String(row.dedupKey ?? row.roundKey ?? "");
   const indexOf = (suffix) => {
@@ -378,8 +378,19 @@ test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿�
   // 只有 t2 靠桩」：结清面本身的形状判据（无 partOf / kind / 夹行位置）一字不改。
   const settle = st.rawRows[indexOf(":settle:2:t2")];
   assert.equal(settle.kind, "message");
-  assert.equal(settle.partOf, undefined, "无聚合锚时结清行不得带 partOf");
-  assert.deepEqual(settle.tool_use_ids, ["t2"], "t1 的真结果已入账 ⇒ 结清行只覆盖 t2");
+  // issue #1274：换道前这一格是 `partOf === undefined`——当时本轮**还没有任何结果行**（t1 的结果
+  // 没入消息账本）⇒ 宿主结清行只能另起一条聚合消息。换道后 t1 的真结果行在侧车、被读侧投影成
+  // 本轮首片 ⇒ 结清行拿得到锚点，`partOf` 钉到 `msg:2:1`（同一轮的结果接成**同一条** user 消息，
+  // 而不是另起一条去撞 `validateMessages` 的紧邻配对判据）。这一格从「无锚可指」改成钉「有锚且
+  // 指得对」：结清行本身的形状判据（kind / 夹行位置 / 只覆盖 t2）一字不改。
+  assert.equal(settle.partOf, `${st.runId}:msg:2:1`,
+    "#1274：侧车首片行经读侧投影可见 ⇒ 结清行必须挂到它，而不是另起一条聚合消息");
+  assert.deepEqual(
+    (settle.messages ?? []).flatMap((message) => (Array.isArray(message?.content) ? message.content : []))
+      .map((block) => block?.tool_use_id),
+    ["t2"],
+    "t1 的真结果已入账 ⇒ 结清行只覆盖 t2",
+  );
   // ② 宿主 `:input:` 夹在结果行与后续调用行之间（v2 折叠判据的 station 形状）。
   assert.ok(indexOf(":msg:2:1") < indexOf(":settle:2:t2"),
     "#1274：t1 的结果行（侧车投影）必须排在宿主结清行之前");
