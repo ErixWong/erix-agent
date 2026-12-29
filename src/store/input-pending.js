@@ -129,6 +129,65 @@ export function collectUnmaterializedPending(eventRows, materializedExtIds) {
 }
 
 /**
+ * **宿主收件写**（方案 C 的宿主侧入口）：把一句输入写成一行 `input-pending` 事件，不碰 `messages`、
+ * 不碰轮号。宿主用 `store.appendEvent(runId, row)`，幂等键绑 `extId` ⇒ 同句重复收件幂等 no-op。
+ * 与 `appendUserTurn` 的旧行为不同：这里**不**结算悬空 `tool_use`（结清是引擎物化时的事，宿主看不到
+ * 引擎私有状态，也不该碰轮通道）。
+ * @param {{ appendEvent?: (runId:string, event:object)=>Promise<boolean> }} store
+ * @param {{ key: string, extId: string, message?: any, text?: string, ts?: string }} input
+ * @returns {Promise<{ key: string, eventKey: string, extId: string, written: boolean, record?: any }>}
+ */
+export async function appendUserInputPending(store, input) {
+  if (!store || typeof store.appendEvent !== "function") {
+    throw new TypeError("store.appendEvent is required to receive a pending input (issue #1277)");
+  }
+  const key = String(input.key);
+  const extId = String(input.extId);
+  const record = encodeInputPendingEvent({ extId, message: input.message, text: input.text, ts: input.ts });
+  const written = await store.appendEvent(key, record);
+  return { key, eventKey: record.eventKey, extId, written: Boolean(written), record };
+}
+
+/**
+ * **`load()` 尾部投影**（方案 C 的宿主/显示侧）：把未物化的待办接在账本行**尾部**，让宿主仍看得见
+ * 「还有一句在等」。返回**新数组**（不改 `records`）。
+ *
+ * **C3 的落点**：每条伪行带 `pending: true` 标记 + `extId`。引擎自己读账本的口（resume 锚点/结清/
+ * 补水、折叠等）必须把这些 `pending` 伪行**剥离**后再算——它们不是「已落位的消息」，混进去会让模型
+ * 看到一条还没物化的正文。所以「投影在尾部」与「引擎读口不混入」不矛盾：投影是给宿主视图的，伪行
+ * 自带可剥离的标记。
+ *
+ * 伪行形状与宿主预写行同形（单条 `user` + 纯 text），额外挂 `pending` / `extId`，轮号取
+ * 「账本最大轮 + 1」占位（不代表已开轮，仅投影显示用）。
+ * @param {any[]} records `store.load()` / `foldMessageRows` 的行序列。
+ * @param {any[]} eventRows `loadEvents(runId)` 的返回（用于挑出待办）。
+ * @param {Iterable<string>} [materializedExtIds] 已物化的 extId（已落进 messages 的）。
+ * @returns {any[]} 新数组：`records` + 尾部待办伪行。
+ */
+export function projectPendingInputs(records, eventRows, materializedExtIds) {
+  const base = Array.isArray(records) ? [...records] : [];
+  const pending = collectUnmaterializedPending(eventRows, materializedExtIds);
+  if (pending.length === 0) return base;
+  let maxRound = 0;
+  for (const row of base) {
+    if (row && Number.isSafeInteger(row.round) && row.round > maxRound) maxRound = row.round;
+  }
+  pending.forEach((item) => {
+    base.push({
+      round: maxRound + 1,
+      seq: 0,
+      messages: [item.message],
+      extId: item.extId,
+      pending: true,
+      ...(item.ts === undefined ? {} : { ts: item.ts }),
+      // roundKey 仅投影占位（宿主视图去重/显示用），不是已开轮的事实。
+      roundKey: `pending:${String(item.extId)}`,
+    });
+  });
+  return base;
+}
+
+/**
  * 收集一批 message 行里已落位的 `extId`（供 `collectUnmaterializedPending` 判「已物化」）。
  * 行形状容忍两种：messages 通道的 `{ extId }`，以及旧轮通道把 extId 藏在 message 里的
  * `messages:[{ meta:{ extId } }]`（收件改造前的行）。
