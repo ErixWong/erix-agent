@@ -590,7 +590,25 @@ function interleaveMaterializedRows(rows, groups) {
     let at = afterPreBodyRows.get(round) ?? firstOfRound.get(round);
     if (at === undefined) {
       const next = sortedRounds.find((candidate) => candidate > round);
-      at = next === undefined ? rows.length : (firstOfRound.get(next) ?? rows.length);
+      let candidate = next === undefined ? rows.length : (firstOfRound.get(next) ?? rows.length);
+      // **宿主轮边界行的跨代写入**（换道后新增的那一类歧义）：宿主 `:input:` / `:settle:` 与 cancel
+      // 标记行盖的是**它自己那一刻的轮号**，可以比崩溃轮的正文行还小（实测：崩溃在轮 1，宿主随后
+      // 追写两条 `round:0` 的 `:input:` 行）。换道前它们在账本里就在正文行**之后** ⇒ 侧车正文不得
+      // 被插到它们后面（否则崩溃轮的悬空 `tool_use` 会变成「尾部的未结清调用」⇒ 盲目重跑）。
+      // 只认这三类宿主行，不认轮载体 / `:control:`：后两者本来就写在后面轮的正文之前。
+      // 且只在该宿主行自己那一轮**没有侧车行**时才起作用（有侧车行的那一轮走同轮规则）。
+      for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index];
+        if (!Number.isSafeInteger(row?.round) || row.round >= round) continue;
+        if (groups.has(row.round)) continue;
+        const key = rowKey(row);
+        const isHostBoundary = row?.kind === CANCEL_ROW_KIND
+          || /:(?:input|settle)(?::|$)/u.test(key);
+        if (!isHostBoundary) continue;
+        candidate = Math.min(candidate, index);
+        break;
+      }
+      at = candidate;
     }
     insertions.push({ at, round });
   }

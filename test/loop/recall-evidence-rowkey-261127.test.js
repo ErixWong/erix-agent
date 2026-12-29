@@ -54,6 +54,22 @@ async function runOnceWithStore(runId) {
     rawRows.push(structuredClone(record));
     return appendRound(id, record);
   };
+  // issue #1274（阶段 3-a-2）：正文行换到 `messages` 通道 ⇒ 这份落盘行取证面开第二条腿，存成
+  // 旧消息行形状（`dedupKey = <runId>:msg:<round>:<seq>` 与读侧 `row_key` 兼容列逐字同形）
+  // ⇒ 「同轮再落一条消息行，已取出的地址仍 found」那条断言钉的还是同一个地址口径。
+  const appendMessage = store.appendMessage.bind(store);
+  store.appendMessage = async (/** @type {string} */ id, /** @type {any} */ record) => {
+    rawRows.push(structuredClone({
+      round: record?.round,
+      roundKey: `${String(id)}:round:${String(record?.round)}`,
+      dedupKey: `${String(id)}:msg:${String(record?.round)}:${String(record?.seq)}`,
+      kind: "message",
+      seq: record?.seq,
+      messages: [record?.message],
+      ts: record?.ts,
+    }));
+    return appendMessage(id, record);
+  };
   const provider = createFakeProvider([
     {
       content: [
