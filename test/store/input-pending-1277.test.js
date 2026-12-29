@@ -11,6 +11,8 @@ import {
   collectMaterializedExtIds,
   appendUserInputPending,
   projectPendingInputs,
+  planPendingMaterialization,
+  materializePendingInputs,
 } from "../../src/store/input-pending.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 
@@ -147,4 +149,66 @@ test("尾部投影：待办已物化（extId 已在 messages）⇒ 不再投影"
   const done = new Set(["a"]);
   const projected = projectPendingInputs(records, eventRows, done);
   assert.equal(projected.length, 1, "已物化不再尾部投影");
+});
+
+test("引擎物化排序：round=新轮 seq 从 0 origin=host，按追加序", () => {
+  const rows = [
+    encodeInputPendingEvent({ extId: "a", text: "一" }),
+    encodeInputPendingEvent({ extId: "b", text: "二" }),
+  ];
+  const plan = planPendingMaterialization(rows, new Set(), 7);
+  assert.deepEqual(plan.map((p) => [p.round, p.seq, p.extId, p.origin]), [
+    [7, 0, "a", "host"],
+    [7, 1, "b", "host"],
+  ]);
+});
+
+test("C4 空账本续跑不抛：newRound=1 照常排意", () => {
+  const rows = [encodeInputPendingEvent({ extId: "a", text: "x" })];
+  const plan = planPendingMaterialization(rows, new Set(), 1);
+  assert.equal(plan.length, 1);
+  assert.equal(plan[0].round, 1);
+  assert.equal(plan[0].seq, 0);
+});
+
+test("C1 物化写盘恰一次：注入回调逐条写，已物化项不再写", async () => {
+  /** @type {any[]} */
+  const calls = [];
+  const fake = async (message, round, options) => { calls.push({ round, ...options, text: message.content[0].text }); return true; };
+  const rows = [
+    encodeInputPendingEvent({ extId: "a", text: "一" }),
+    encodeInputPendingEvent({ extId: "b", text: "二" }),
+  ];
+  // 首次：a 已物化（已在 messages），只剩 b。
+  const written = await materializePendingInputs({
+    appendMessageRow: fake, eventRows: rows, materializedExtIds: new Set(["a"]), newRound: 5,
+  });
+  assert.deepEqual(written, ["b"]);
+  assert.deepEqual(calls.map((c) => [c.round, c.extId, c.origin, c.text]), [[5, "b", "host", "二"]]);
+  // 全物化：什么都不写。
+  const calls2 = [];
+  const w2 = await materializePendingInputs({
+    appendMessageRow: async (m, r, o) => { calls2.push(o.extId); return true; },
+    eventRows: rows, materializedExtIds: new Set(["a", "b"]), newRound: 5,
+  });
+  assert.deepEqual(w2, []);
+  assert.deepEqual(calls2, []);
+});
+
+test("C2 全新启动也消费：不区分 fresh/resume，同一个物化器" , async () => {
+  const calls = [];
+  const w = await materializePendingInputs({
+    appendMessageRow: async (m, r, o) => { calls.push([r, o.extId]); return true; },
+    eventRows: [encodeInputPendingEvent({ extId: "x", text: "首次提问" })],
+    newRound: 1,
+  });
+  assert.deepEqual(w, ["x"]);
+  assert.deepEqual(calls, [[1, "x"]]);
+});
+
+test("C4 物化缺 appendMessageRow ⇒ TypeError（响亮）", async () => {
+  await assert.rejects(
+    () => materializePendingInputs({ eventRows: [], newRound: 1 }),
+    TypeError,
+  );
 });

@@ -64,6 +64,8 @@ export {
   collectMaterializedExtIds,
   appendUserInputPending,
   projectPendingInputs,
+  planPendingMaterialization,
+  materializePendingInputs,
 } from "./store/input-pending.js";
 export { cancelUserTurn, CANCEL_ROW_KIND } from "./store/cancel-user-turn.js";
 // issue #1073：`projectCancelledRows` 一起放出来。契约第 5 条（`docs/host-consumer-contract.md`

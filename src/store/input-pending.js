@@ -188,6 +188,67 @@ export function projectPendingInputs(records, eventRows, materializedExtIds) {
 }
 
 /**
+ * **引擎物化：把未物化待办排成「写 message 行」的意图**（方案 C 的引擎侧）。
+ * 在「结清/补跑完崩溃现场之后、开新轮之前」调用。每条待办排成一行 message 写意：
+ *   · `round = newRound`（引擎正要开的那个新轮）；`seq` = 批内序号 0,1,2…（新轮内从 0 起，
+ *     与 orchestrator 的 `messageSeqByRound` 自然一致；若走 store 直写就用这个 seq）；
+ *   · `origin = "host"`（§12.2：origin 由写入方声明，不是从内容反推）。
+ *
+ * **C2**：本函数不区分全新启动/续跑——两条路径都调它 ⇒ 全新启动也消费待办。
+ * **C4**：空账本续跑不抛——它只看待办与新轮号，不看账本形状。
+ * @param {any[]} eventRows `loadEvents(runId)` 的返回。
+ * @param {Iterable<string>} materializedExtIds 已物化（已落进 messages）的 extId。
+ * @param {number} newRound 引擎正要开的新轮号（安全整数）。
+ * @returns {{ extId: string, message: any, round: number, seq: number, origin: "host" }[]}
+ */
+export function planPendingMaterialization(eventRows, materializedExtIds, newRound) {
+  const pending = collectUnmaterializedPending(eventRows, materializedExtIds);
+  return pending.map((item, index) => ({
+    extId: item.extId,
+    message: item.message,
+    round: newRound,
+    seq: index,
+    origin: /** @type {"host"} */ ("host"),
+  }));
+}
+
+/**
+ * **引擎物化：取待办 + 写消息**（C1 的落点）。逐条把未物化待办写成 message 行。
+ *
+ * **为什么天然恰一次（C1）**：待办事件行只追加、不删；写入走 `appendMessage`，其幂等键含
+ * `extId`（§12.1：同 extId + 同 payload ⇒ 幂等 false）。崩溃重放时：已写过的 message 行带 extId
+ * ⇒ `collectUnmaterializedPending` 把它们过滤掉（或 `appendMessage` 幂等跳过），不会重发。
+ * 不存在「撤回成功但消息照样被消费」的两步窗口——因为根本不撤回待办。
+ *
+ * `appendMessageRow` 由调用方注入（引擎传 `appendMessageRowToTranscript`；测试传假实现），
+ * 签名与它一致：`(message, round, { origin, extId }) => Promise<...>`。seq 交给注入方的轮内计数器。
+ * @param {{
+ *   appendMessageRow: (message:any, round:number, options:{ origin:string, extId:string })=>Promise<any>,
+ *   eventRows: any[],
+ *   materializedExtIds?: Iterable<string>,
+ *   newRound: number,
+ * }} deps
+ * @returns {Promise<string[]>} 本轮实际物化（写入意图已交）的 extId 列表（追加序）。
+ */
+export async function materializePendingInputs(deps) {
+  const { appendMessageRow, eventRows, newRound } = deps;
+  if (typeof appendMessageRow !== "function") {
+    throw new TypeError("materializePendingInputs requires an appendMessageRow callback (issue #1277)");
+  }
+  const intents = planPendingMaterialization(eventRows, deps.materializedExtIds, newRound);
+  /** @type {string[]} */
+  const written = [];
+  for (const intent of intents) {
+    await appendMessageRow(intent.message, intent.round, {
+      origin: intent.origin,
+      extId: intent.extId,
+    });
+    written.push(intent.extId);
+  }
+  return written;
+}
+
+/**
  * 收集一批 message 行里已落位的 `extId`（供 `collectUnmaterializedPending` 判「已物化」）。
  * 行形状容忍两种：messages 通道的 `{ extId }`，以及旧轮通道把 extId 藏在 message 里的
  * `messages:[{ meta:{ extId } }]`（收件改造前的行）。
