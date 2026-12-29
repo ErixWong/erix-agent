@@ -8156,7 +8156,7 @@ bodies included).
   shim, no back-fill — same policy as #1266's `toolOutputs`). A third event, the half-written assistant-text
   row of issue #827, was deleted by issue #1250 and is likewise unrecognized on read.
 - Which file holds the rows is part of the contract (`recoveryRowsPath` in `src/store/file.js` derives
-  the name — do not hard-code the suffix): both events go to `.recovery.jsonl`. `listRecoveryRows`
+  the name — do not hard-code the suffix): the event goes to `.recovery.jsonl`. `listRecoveryRows`
   returns that file's lines **in append order**; readers select by `recoveryEvent` and do not depend on
   the order, but a host reading the file directly does — so it may not change. Old data stays readable
   and a legacy file is never rewritten into a new shape.

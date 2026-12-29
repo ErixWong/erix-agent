@@ -6311,7 +6311,7 @@ append-only 账本在既有的 `<dir>/<runId>.jsonl` 旁边**每本 run 多写�
   （不抛错、无兼容代码、不回填，与 #1266 的 `toolOutputs` 同政策）。第三种事件——issue #827 的半截正文行——已由
   issue #1250 删除，读侧同样不认。
 - 这些行住在哪份文件里是契约的一部分（文件名由 `src/store/file.js` 里的 `recoveryRowsPath` 现场推——
-  不要把后缀写成字面量）：两种事件都进 `.recovery.jsonl`。`listRecoveryRows` 按那份文件的**落盘顺序**
+  不要把后缀写成字面量）：事件进 `.recovery.jsonl`。`listRecoveryRows` 按那份文件的**落盘顺序**
   交出各行。读侧按 `recoveryEvent` 筛、不依赖这个顺序，但直接读文件的宿主依赖 ⇒ 它不许改。
   旧数据照样读得动，而且那份旧文件不会被重写成新形状。
 - `tool-result-unledgered` 行：一条一行 = **一个事件**，只追加、永不替换也永不改写，一轮多条是常态（每个不同的
