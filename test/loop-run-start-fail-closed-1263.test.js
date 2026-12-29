@@ -327,6 +327,22 @@ test("#1263-6b 恢复行通道**三件方法全缺** ⇒ 那是宿主的声明�
   assert.match(String(refusedHalf?.termination?.detail ?? ""), /clearRecoveryRows/,
     "detail 要点名在场的方法是哪些（宿主才知道自己少实现了哪一个）");
 
+  // 端到端的**纯清盘侧**形状（真实宿主会给的桩：必需面 + 一个清盘承诺，没有恢复行读写口）。
+  // 反向证：判据面退回只认 `appendRecoveryRow` ⇒ 这种 store 被放行、清盘被调 ⇒ 下面两条红。
+  let clearCalls = 0;
+  const clearOnlyStore = {
+    async appendRound() {}, async load() { return []; },
+    async appendEvent() { return true; }, async loadEvents() { return []; },
+    async clearRecoveryRows() { clearCalls += 1; return []; },
+  };
+  const clearOnlyThrown = await freshError({
+    store: clearOnlyStore, provider: createFakeProvider([finalRound("清盘侧在场")]), runId: "p1263-clear-only-2",
+  });
+  assert.equal(clearOnlyThrown?.termination?.reason, LEDGER_OCCUPANCY_UNKNOWN_REASON,
+    "只承诺清盘、读不到那张表 ⇒ 占用未知 ⇒ 拒（「能清不能读」= 清一张自己没读过的表）");
+  assert.deepEqual(clearOnlyThrown?.termination?.unknownChannels, ["recoveryRows"]);
+  assert.equal(clearCalls, 0, "被拒 ⇒ 那句清盘承诺一次也没被兑现（旧口径正是在这里清掉看不见的表）");
+
   // 三件全缺 ⇒ 引擎看得见的方法面在说「这条通道不存在」⇒ 放行。**这是宿主的声明与义务**（契约
   // 「runId 生命周期」段）：如果同一份持久化数据上混用两种 store 形状（有恢复行 ↔ 三件全缺），
   // 引擎看不见那张表、也不会替宿主清它 —— 换新 `runId` 由宿主自己保证。
@@ -344,6 +360,32 @@ test("#1263-6b 恢复行通道**三件方法全缺** ⇒ 那是宿主的声明�
     ["call-prev-gen"],
     "宿主义务的那一半现场：那条行既看不见也清不掉，**原样留着** ⇒ 混用 store 形状时是宿主该换 runId",
   );
+});
+
+test("#1263-6c 优先级：已经看见非空 ⇒ 用 run_id_not_fresh，不退到「读不准」那一格", async () => {
+  const { store } = countedStore(createMemoryTranscriptStore(), ["listRecoveryRows"]);
+  await store.appendRound("p1263-both", { round: 1, messages: [], dedupKey: "seed-both" });
+  const thrown = await freshError({ store, provider: createFakeProvider([finalRound("x")]), runId: "p1263-both" });
+  assert.equal(
+    thrown?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+    "「看见哪张表非空」比「有张表读不准」是更强的诊断 ⇒ 非空优先（宿主看得见表名与行数）",
+  );
+  assert.deepEqual(thrown?.termination?.nonEmptyChannels, ["rounds"]);
+});
+
+test("#1263-6d 探针层：readLedgerOccupancy 把「能写不能读」与「通道不存在」分成两格", async () => {
+  const canWriteOnly = { load: async () => [], loadEvents: async () => [], appendRecoveryRow: async () => true };
+  const unknown = await readLedgerOccupancy({ store: canWriteOnly, runId: "x" });
+  assert.deepEqual(unknown.unknownChannels, ["recoveryRows"], "能写不能读 ⇒ 占用未知");
+  assert.deepEqual(unknown.skipped, [], "这张表不是「不存在」，不许混进 skipped");
+  assert.equal(unknown.counts.recoveryRows, null, "没读过的表记 null");
+  assert.deepEqual(unknown.nonEmptyChannels, []);
+
+  const neither = { load: async () => [], loadEvents: async () => [] };
+  const absent = await readLedgerOccupancy({ store: neither, runId: "x" });
+  assert.deepEqual(absent.skipped, ["recoveryRows"], "读写两端都没有 ⇒ 通道不存在");
+  assert.deepEqual(absent.unknownChannels, [], "通道不存在不是「占用未知」");
+  assert.equal(Object.hasOwn(absent.counts, "recoveryRows"), false, "不存在的通道不写键，也不冒充 null");
 });
 
 // ── 3) 探针自己读不到 ≠ 读到空 ───────────────────────────────────────────────
@@ -386,36 +428,94 @@ test("#1263-R1 反向证：orchestrator 里那次探测调用点在、且排在�
 
 // ── 5) 宿主侧（子 run）必须复用同一份占用判据（评审一轮 P3）────────────────────
 
-test("#1263-7 子 run 的自动续跑判据看三张表，不是只看轮记录", async () => {
-  const onlyEvents = {
-    load: async () => [], loadEvents: async () => [{ eventKey: "todo-update:1" }], listRecoveryRows: async () => [],
-  };
-  assert.equal(
-    await childLedgerIsContinuation(onlyEvents, "child-1"), true,
-    "只有 events 有行 ⇒ 引擎会判非空 ⇒ 宿主必须先给 resume（反向证：只看 `load` 的旧实现这里回 false 就红）",
-  );
-  const onlyRecovery = {
-    load: async () => [], loadEvents: async () => [], listRecoveryRows: async () => [{ toolUseId: "t" }],
-  };
-  assert.equal(
-    await childLedgerIsContinuation(onlyRecovery, "child-2"), true,
-    "只有上一代恢复行 ⇒ 同样算非空（否则子 run 会被 run_id_not_fresh 拒在门外）",
-  );
+test("#1263-H1 子 run 只有「有轮记录」才自动续跑（只有 events / 只有恢复行不算）", async () => {
+  // 判据**仍复用引擎那支探针**（三张表一起读，宿主侧不写第二份占用判据），但**据此设不设 `resume`**
+  // 只看轮记录（评审二轮 P2）：引擎的恢复分支要 `store.load()` 至少交出一条轮记录，否则抛
+  // `resume: 无可恢复记录` ⇒ 那两类账本递上 `resume: true` 是「进恢复分支然后失败」，比按新起走
+  // 被点名 `run_id_not_fresh` 更糟（#1263-H2 端到端钉住这件事）。
   const onlyRounds = {
     load: async () => [{ round: 1 }], loadEvents: async () => [], listRecoveryRows: async () => [],
   };
-  assert.equal(await childLedgerIsContinuation(onlyRounds, "child-3"), true);
+  assert.equal(await childLedgerIsContinuation(onlyRounds, "child-3"), true,
+    "有轮记录 ⇒ 引擎真能重建现场 ⇒ 递 resume:true（与主 CLI 同一条规则）");
+
+  const onlyEvents = {
+    load: async () => [], loadEvents: async () => [{ eventKey: "todo-update:1" }], listRecoveryRows: async () => [],
+  };
+  assert.equal(await childLedgerIsContinuation(onlyEvents, "child-1"), false,
+    "只有 events：账本非空 ⇒ 引擎会拒这次新起，但**续跑不了** ⇒ 宿主不许递 resume（反向证：判据退回「任一表非空」就红在这里）");
+  const onlyRecovery = {
+    load: async () => [], loadEvents: async () => [], listRecoveryRows: async () => [{ toolUseId: "t" }],
+  };
+  assert.equal(await childLedgerIsContinuation(onlyRecovery, "child-2"), false,
+    "只有上一代恢复行：同上（那些行是给**续跑**用的证据，可续跑本身要求有轮记录）");
+
   const empty = { load: async () => [], loadEvents: async () => [], listRecoveryRows: async () => [] };
   assert.equal(await childLedgerIsContinuation(empty, "child-4"), false, "空账本 ⇒ 合法新起");
 
-  // 读不准的两格：宿主**不猜**。这里回 false 的含义不是「当它是空的」，而是「定性交回引擎」——
-  // 引擎那侧会给出点名的 `persistence_failed`（phase=run_start_ledger_probe）或 `run_id_occupancy_unknown`。
+  // 读不准的两格：宿主**不猜**，交回引擎给点名的终局。
   const unreadable = {
     load: async () => { throw new Error("EIO"); }, loadEvents: async () => [], listRecoveryRows: async () => [],
   };
   assert.equal(await childLedgerIsContinuation(unreadable, "child-5"), false,
-    "探针读不到 ⇒ 宿主不替引擎定性（引擎会报 persistence_failed + phase）");
+    "探针读不到 ⇒ 不递 resume（引擎那侧报 persistence_failed + phase=run_start_ledger_probe）");
   const writeOnly = { load: async () => [], loadEvents: async () => [], appendRecoveryRow: async () => true };
   assert.equal(await childLedgerIsContinuation(writeOnly, "child-6"), false,
-    "恢复行能写不能读 ⇒ 占用未知 ⇒ 同样交回引擎（它会报 run_id_occupancy_unknown）");
+    "恢复行占用未知 ⇒ 同样交回引擎（它会报 run_id_occupancy_unknown）");
+  // 探针读过三张表才算「判据没重写第二份」：只调 `load` 的旧实现会漏掉后两格。
+  const counting = { load: async () => [], loadEvents: async () => [], listRecoveryRows: async () => [] };
+  let touched = 0;
+  for (const name of ["load", "loadEvents", "listRecoveryRows"]) {
+    const fn = /** @type {any} */ (counting)[name];
+    /** @type {any} */ (counting)[name] = async (/** @type {any} */ id) => { touched += 1; return fn(id); };
+  }
+  await childLedgerIsContinuation(counting, "child-7");
+  assert.equal(touched, 3, "占用判据必须还是引擎那支三表探针（宿主只改「据此设不设 resume」）");
+});
+
+test("#1263-H2 只有 events 的账本递上 resume:true 会进恢复分支再失败 ⇒ 宿主的 false 才是对的", async () => {
+  // 这条是 #1263-H1 那两格的**引擎侧根因**：`resume-manager.js` 在 `records.length === 0` 时抛
+  // 「无可恢复记录」，所以「账本非空」不等于「续跑得起来」。这里不钉它被包成哪个 reason（那是恢复分支
+  // 自己的口径），只钉两件事：**不是** `run_id_not_fresh`（说明确实走进了恢复分支）、文案点名「无可恢复记录」。
+  const store = createMemoryTranscriptStore();
+  await store.appendEvent("only-ev", { eventKey: "todo-update:1", kind: "todo-update", payload: { items: [] } });
+  const thrown = await directError(baseOptions({
+    store, provider: createFakeProvider([finalRound("不该跑完")]), runId: "only-ev", resume: true,
+  }));
+  assert.ok(thrown, "只有 events 的账本 + resume:true 必须失败（不许静默当新起接着写）");
+  assert.equal(
+    thrown?.termination?.reason === RUN_ID_NOT_FRESH_REASON, false,
+    `它已经越过 P1(b) 闸门、走进恢复分支了，实际 reason=${String(thrown?.termination?.reason)}`,
+  );
+  assert.match(`${String(thrown?.termination?.detail ?? "")} ${String(thrown?.message ?? "")}`, /无可恢复记录/,
+    "根因文案要看得见（这正是宿主不许对这种账本递 resume 的理由）");
+  assert.equal(
+    await childLedgerIsContinuation(store, "only-ev"), false,
+    "宿主的判据与引擎的能力对得上：这种账本它不递 resume ⇒ 引擎按新起走 ⇒ 点名 run_id_not_fresh",
+  );
+  const fresh = await directError(baseOptions({
+    store, provider: createFakeProvider([finalRound("也不该跑完")]), runId: "only-ev",
+  }));
+  assert.equal(fresh?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+    "同一本账本按新起走 ⇒ 被闸门点名换新 runId（两条出路都留给宿主）");
+});
+
+// ── 6) 公开类型面：运行时真会发出的 reason 必须在联合里（评审二轮 P3）────────────────
+
+test("#1263-T1 两个 run_id_* 都在公开返回类型的 reason 联合里，且枚举面没有第二处漏", async () => {
+  // 运行时发得出、类型里却没有 ⇒ 宿主按 `termination.reason` narrow 时接不住这一格（`switch` 会以为
+  // 它不可达）。这里钉两处公开面：`runToolLoop` 的 `@returns` JSDoc 联合，与 examples 那份
+  // 「引擎自己会给的终局原因」清单（它是 e2e 的断言白名单，漏了就把合法终局当成引擎不会给的）。
+  const loopSource = readFileSync(new URL("../src/loop/orchestrator.js", import.meta.url), "utf8");
+  const unionLine = loopSource.split("\n").find((line) => line.includes('reason:"end_turn"'));
+  assert.ok(unionLine, "前置：`@returns` 里那行 reason 联合必须还在（改了写法就同步改这条断言）");
+  for (const reason of [RUN_ID_NOT_FRESH_REASON, LEDGER_OCCUPANCY_UNKNOWN_REASON]) {
+    assert.ok(unionLine.includes(`"${reason}"`),
+      `公开返回类型的 reason 联合缺 ${reason}：运行时发得出、宿主的类型 narrow 接不住`);
+  }
+  const e2eList = readFileSync(new URL("../examples/pi-extension/erix-run-e2e.test.mjs", import.meta.url), "utf8");
+  const listBlock = e2eList.slice(e2eList.indexOf("const ENGINE_TERMINATIONS"), e2eList.indexOf("];", e2eList.indexOf("const ENGINE_TERMINATIONS")));
+  for (const reason of [RUN_ID_NOT_FRESH_REASON, LEDGER_OCCUPANCY_UNKNOWN_REASON]) {
+    assert.ok(listBlock.includes(`"${reason}"`), `examples 的引擎终局白名单缺 ${reason}`);
+  }
 });

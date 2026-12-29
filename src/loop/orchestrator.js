@@ -758,7 +758,12 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   rounds:number,
  *   truncated:boolean,
  *   termination:{
- *     reason:"end_turn"|"no_tool"|"stall"|"max_rounds_cap"|"judge_done"|"continuation_exhausted"|"final_guard_unverified"|"aborted"|"failed"|"run_id_not_fresh",
+ *     reason:"end_turn"|"no_tool"|"stall"|"max_rounds_cap"|"judge_done"|"continuation_exhausted"|"final_guard_unverified"|"aborted"|"failed"|"run_id_not_fresh"|"run_id_occupancy_unknown",
+ *     // issue #1263（评审二轮 P3）：`run_id_occupancy_unknown` 是运行时真会发出的第 12 个 reason（恢复行
+ *     // 那张表读不准 ⇒ 占用未知 ⇒ 新起被拒），漏在联合里 ⇒ 宿主按返回类型 narrow 时接不住。
+ *     // 两个 `run_id_*` 与 `persistence_failed` 一样**只在抛错路径**出现（`fail()` 之后还 `throw`），
+ *     // 列进来是为了让 `catch` 侧读 `error.termination.reason` 的类型也接得住；
+ *     // `persistence_failed` 至今不在这个联合里（既存缺口，本单不动，见 issue #1263 收尾报告遗留）。
  *     detail?:string,
  *     errorCode?:string,   // issue #176：仅 reason==="failed" 携带（根因 KitError.code，探不到则 "unknown"）
  *     usage?:object,       // issue #180：仅 reason==="aborted" 携带，与抛出的 error.usage 同一个对象

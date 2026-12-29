@@ -526,13 +526,17 @@ export function createCliDelegation({
  * 或只有上一代留下的恢复行」那种 `runId` 会被判成空 ⇒ 不给 `resume` ⇒ 引擎随即以 `run_id_not_fresh`
  * 拒掉这次子 run，而宿主看到的是一句「换个新 runId」——它明明什么都没写过。
  *
- * 三种结果：
- *   · 任一表非空 ⇒ `true`（给 `config.run.resume = true`，与主 CLI 同一条规则）；
- *   · 全空、或那条通道在该 store 里根本不存在 ⇒ `false`（合法新起，子 run 的终局词汇与今天逐字相同）；
- *   · **读不准**（探针抛 `ledger_probe_unreadable`，或恢复行「能写不能读」⇒ 占用未知）⇒ 也回 `false`，
- *     但含义不是「当它是空的」：这里猜错就会把上一代的恢复行清掉，所以定性交回引擎——它会给
- *     `persistence_failed`（`phase: "run_start_ledger_probe"`）或 `run_id_occupancy_unknown`，
- *     两条都比宿主的一句猜测响亮。
+ * 结果分四格（评审**二轮** P2 把「任一表非空」收紧成「有轮记录」）：
+ *   · **轮记录非空** ⇒ `true`（给 `config.run.resume = true`，与主 CLI 同一条规则）——这是唯一一种
+ *     引擎真能重建现场的账本；
+ *   · **只有 events、或只有恢复行** ⇒ `false`。这不是「当它是空的」：那两类账本递上 `resume: true`
+ *     会走进恢复分支再抛 `resume: 无可恢复记录`（`resume-manager.js` 要 `load()` 至少交出一条轮记录），
+ *     比让它按新起走、被引擎点名 `run_id_not_fresh`（「这个 runId 已有账本，换 ID 或明说续跑」）更响；
+ *   · **读不准**（探针抛 `ledger_probe_unreadable`，或恢复行占用未知）⇒ `false`，同样不是「当它是空的」：
+ *     定性交回引擎，它会给 `persistence_failed`（`phase: "run_start_ledger_probe"`）或
+ *     `run_id_occupancy_unknown`，两条都比宿主的一句猜测响亮；
+ *   · 全空 ⇒ `false`（合法新起，子 run 的终局词汇与今天逐字相同）。
+ * 三张表仍然一起读（占用判据不重写第二份），只是**据此设不设 `resume`** 只看轮记录。
  *
  * @param {any} store 子 run 的 transcript store（`assembly.store`）
  * @param {string} runId 子 run 的 runId
@@ -545,5 +549,9 @@ export async function childLedgerIsContinuation(store, runId) {
   } catch {
     return false;
   }
-  return occupancy.nonEmptyChannels.length > 0;
+  // 只有**轮记录**才算「有可恢复的现场」。引擎的恢复分支要求 `store.load()` 至少交出一条轮记录，
+  // 否则抛 `resume: 无可恢复记录`（`src/loop/resume-manager.js`，`records.length === 0` 那一支）——
+  // 于是「只有 events」或「只有恢复行」的账本递上 `resume: true` 会**进恢复分支然后失败**，
+  // 比直接让它按新起走、被引擎点名 `run_id_not_fresh` 更糟（评审二轮 P2）。
+  return (/** @type {any} */ (occupancy.counts)?.rounds ?? 0) > 0;
 }
