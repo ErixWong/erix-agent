@@ -254,6 +254,8 @@ test("file#1270: messages 侧车——路径由 messagesPath 唯一实现、只�
 
     // ④ 并发同 extId 只落一条（评审 P2 必修的反向证）：两个不同 (round,seq) 带同一 extId、同 payload 并发写
     //    ⇒ 恰一条 true、一条 false（被介质锁内的 precheck 判成幂等）。修前：file 侧 extId 扫描在锁外，两条都会落（true true）。
+    //    范围：那把锁是**每个 store 实例一把**（进程内）——本格复用同一个 `conc` 实例；两个指向同一目录的实例
+    //    不在保证范围内（契约 messages 节已写明，与 appendRound/appendEvent 同口径）。
     const conc = createFileTranscriptStore({ dir: root });
     const rr = await Promise.all([
       conc.appendMessage(runId, mk(20, 0, "conc", "C")),
