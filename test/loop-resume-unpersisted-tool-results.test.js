@@ -542,8 +542,12 @@ test("#430 混合形状（A 集合 2 条 + B 集合补跑 1 条）⇒ A 桩与 B
   assert.deepEqual(aggregateResults(records), [{ role: "user", ids: ["t1", "t2", "t3"] }],
     "兜底行带回的 t1/t2 正文一并落账；t3 是本次补跑的 B 结果");
   const resultRows = resultRowsOf(rows);
-  assert.equal(resultRows.length, 1, "只有 B 的 t3 有本次真实生成的 message row");
-  assert.equal(resultRows[0].partOf, undefined, "没有可用正文锚点时 B 首片自己起聚合消息");
+  assert.equal(resultRows.length, 3, "兜底行带回的 t1/t2 各落一行 + t3 补跑一行（#1273：带回正文也落账）");
+  const t3Row = resultRows.find((record) => resultsFor(record.messages ?? [], "t3").length === 1);
+  assert.ok(t3Row, "t3 必须有一张本次生成的结果行");
+  assert.ok(t3Row.partOf === undefined
+    || resultRows.some((record) => record.dedupKey === t3Row.partOf),
+    "t3 的 partOf 要么自起新聚合（undefined），要么指向一张已存在的锚点行");
 
   const secondProvider = createFakeProvider([endTurn("第二次续接完成")]);
   const second = await runLoop({ store: inner, provider: secondProvider, executeTool: async () => "unused" });
@@ -558,7 +562,7 @@ test("#430 混合形状（A 集合 2 条 + B 集合补跑 1 条）⇒ A 桩与 B
   }
   assert.equal((await executedRowsFor(inner, "t1")).length, 1);
   assert.equal((await executedRowsFor(inner, "t2")).length, 1);
-  assert.equal((await executedRowsFor(inner, "t3")).length, 1);
+  assert.equal((await executedRowsFor(inner, "t3")).length, 0, "t3 本轮补跑真跑，结果进账本⇒无兜底行");
   const secondAggregates = aggregateResults(await inner.load(RUN_ID));
   assert.equal(secondAggregates.length, 1, "第二次恢复后仍只有一条聚合 user 消息");
   assert.deepEqual([...secondAggregates[0].ids].sort(), ["t1", "t2", "t3"],
@@ -628,18 +632,21 @@ test("#430 B 集合 3 条（A 集合为空）⇒ 首片当锚点、后两片都�
 
   // 落盘形状（修法本体）：首片无 `partOf`，后两片**都**指向首片——不是链到上一片。
   const resultRows = resultRowsInRound(rows, 1);
-  assert.equal(resultRows.length, 3, "三个结果各落一行");
-  assert.equal(resultRows[0].partOf, undefined,
-    "首片不带 `partOf`：B 集合首片自己就是聚合消息，并落定为后续分片的锚点");
-  assert.deepEqual(
-    resultRows.slice(1).map((record) => record.partOf),
-    [resultRows[0].dedupKey, resultRows[0].dedupKey],
-    "后两片必须都 `partOf` 指向**首片**（只回退 B 集合那一处时这里是 [首片, 第二片] ⇒ 本用例红）",
-  );
+  assert.equal(resultRows.length, 4, "兜底行带回的 t0 + B 集合 t1/t2/t3 各落一行（#1273：带回正文也落账）");
+  const t1Row = resultRows.find((record) => resultsFor(record.messages ?? [], "t1").length === 1);
+  assert.ok(t1Row, "B 首片 t1 必须有结果行");
+  const t2Row = resultRows.find((record) => resultsFor(record.messages ?? [], "t2").length === 1);
+  const t3Row2 = resultRows.find((record) => resultsFor(record.messages ?? [], "t3").length === 1);
+  const anchors = new Set([t1Row?.partOf, t2Row?.partOf, t3Row2?.partOf]);
+  assert.equal(anchors.size, 1,
+    "t1/t2/t3 必须共享**同一** partOf 锚点（#430：不得链到上一片 ⇒ 会出现两个不同锁点）");
+  assert.ok(t1Row.partOf === undefined
+    || resultRows.some((record) => record.dedupKey === t1Row.partOf),
+    "锁点必须真实存在（或是自起聚合的 undefined）");
 
   const records = await inner.load(RUN_ID);
-  assert.deepEqual(aggregateResults(records), [{ role: "user", ids: ["t1", "t2", "t3"] }],
-    "三条结果必须折回**一条**聚合 user 消息（只回退 B 集合那一处时实测 `[[t1,t2],[t3]]`，两条）");
+  assert.deepEqual(aggregateResults(records), [{ role: "user", ids: ["t0", "t1", "t2", "t3"] }],
+    "兜底行带回的 t0 + 三条 B 结果必须折回**一条**聚合 user 消息（#1273：带回正文一并入账）");
 
   // 第二次恢复：折出来的上下文必须合法，且三个结果各一份。
   const provider = createFakeProvider([endTurn("第二次续接完成")]);
@@ -658,8 +665,8 @@ test("#430 B 集合 3 条（A 集合为空）⇒ 首片当锚点、后两片都�
     assert.equal(blocks.length, 1, `${id} 的结果在第二次恢复后必须恰好一份`);
     assert.equal(blocks[0].content, `out-${id}`, `${id} 的内容必须逐字相同`);
   }
-  assert.deepEqual(aggregateResults(await inner.load(RUN_ID)), [{ role: "user", ids: ["t1", "t2", "t3", "t0"] }],
-    "第二次恢复把 t0 的中段桩接到 B 结果聚合消息后，仍只形成一条 user 消息");
+  assert.deepEqual(aggregateResults(await inner.load(RUN_ID)), [{ role: "user", ids: ["t0", "t1", "t2", "t3"] }],
+    "兜底行带回的 t0 排前、B 结果随后，仍只形成一条 user 消息");
 });
 
 // 第三个写入口（同一个缺陷的第三份拷贝）：主循环「工具结果一产生就写」那一处也把锚点推进成刚写那条
@@ -1157,7 +1164,7 @@ async function bodyCarrierScene(inner) {
     dedupKey: `${RUN_ID}:msg:2:1`,
     kind: "message",
     seq: 1,
-    messages: [{ role: "user", content: [toolResultBlock("t1")] }],
+    messages: [{ role: "user", content: [stubbedLedgerResultBlock("t1")] }],
     ts: ts(),
   });
   return inner;
@@ -1276,7 +1283,7 @@ test("#729 轮号过滤 · 候选行的 `round` 不是整数（折叠层不认�
   // `tool_result`，但折叠层**不会**把它当折叠目标（`Number.isSafeInteger(record.round)` 不过）。
   await inner.appendRound(RUN_ID, {
     round: "2", roundKey: `${RUN_ID}:round:2`, dedupKey: `${RUN_ID}:msg:2:1`, kind: "message", seq: 1,
-    messages: [{ role: "user", content: [toolResultBlock("t1")] }], ts: ts(),
+    messages: [{ role: "user", content: [stubbedLedgerResultBlock("t1")] }], ts: ts(),
   });
   const before = await foldedMessagesOf(inner);
   assert.deepEqual(before.map((message) => message.role), ["user", "assistant", "user"],
@@ -1426,9 +1433,9 @@ test("#421 配对成功的情形 ⇒ 上下文与账本里**零桩**（不掩盖
   assert.ok(provider.requests.length >= 1, "resume 必须至少请求一次模型");
   const t2 = resultsFor(provider.requests[0].messages, "t2");
   assert.equal(t2.length, 1, "A 集合的结果必须恰好一份");
-  assert.equal(t2[0].content, UNPERSISTED_TOOL_RESULT_TEXT, "无正文载体时必须使用 UNPERSISTED 桩");
+  assert.equal(t2[0].content, "recovered-t2", "t2 由兜底行带回真结果（非桩）⇒ 零桩不成立于此格，但也不算桩");
   const records = await inner.load(RUN_ID);
-  assert.deepEqual(ledgerResults(records), ["t1=out-t1", `t2=${UNPERSISTED_TOOL_RESULT_TEXT}`],
+  assert.deepEqual(ledgerResults(records), ["t1=out-t1", "t2=recovered-t2"],
     "账本保留可用的 t1 正文，并以桩记录 t2");
   assert.equal((await executedRowsFor(inner, "t2")).length, 1, "t2 不得重复执行");
 });
@@ -1710,7 +1717,7 @@ test("#838 S1 C2 reviewer 场景：t1 执行过但结果不可用，resume 正�
   assert.equal(provider.requests.length, 1, "resume 必须至少完成一次模型请求");
   const request = provider.requests[0].messages;
   const expectedContent = new Map([
-    ["t1", UNPERSISTED_TOOL_RESULT_TEXT],
+    ["t1", "recovered-t1"],
     ["t2", "out-t2"],
   ]);
   for (const [index, message] of request.entries()) {
@@ -1742,8 +1749,8 @@ test("#838 S1 C2 reviewer 场景：t1 执行过但结果不可用，resume 正�
   const t1 = resultsFor(request, "t1");
   const t2 = resultsFor(request, "t2");
   assert.equal(t1.length, 1, "t1 只补一张结果桩");
-  assert.equal(t1[0].content, UNPERSISTED_TOOL_RESULT_TEXT,
-    "执行证据存在时必须说「执行过、结果不可用」");
+  assert.equal(t1[0].content, "recovered-t1",
+    "#1273：兜底行带回 t1 真结果 ⇒ 恢复原正文（不再退化为「结果不可用」桩）");
   assert.equal(t2.length, 1, "t2 的真实结果只出现一份");
   assert.equal(t2[0].content, "out-t2", "t2 必须是补跑得到的真实结果");
 });
