@@ -431,11 +431,10 @@ export function createRunSnapshotExecutor(ctx) {
     }
     toolResults.push(toolResult);
     if (block.id !== undefined) ctx.executedToolIds.add(block.id);
-    // 结果正文必须先有可恢复的持久载体，再追加「执行过」的身份事实；否则两次持久写之间崩溃
-    // 会留下只有身份、没有内容的现场。
+    // 结果正文先落成可恢复的持久载体（`journalToolResult`：写不进消息账本就退成 `tool-result-unledgered`
+    // 恢复行）。issue #1273：旧的「执行过」身份事实（`tool-executed` 恢复行）已删——执行证据即这行结果
+    // ∪ 那条兜底行，不再有第二次持久写。`?.`：执行器的 ctx 在单测里是手搓的；引擎注入处见 orchestrator。
     await ctx.journalToolResult?.(toolResult, round);
-    // `?.`：执行器的 ctx 在单测里是手搓的；引擎自己注入处见 orchestrator。
-    await ctx.appendToolExecutedRecoveryRow?.(block.id, round);
     if (block.id !== undefined) ctx.toolResultsById.set(block.id, toolResult);
     return toolResult;
   };

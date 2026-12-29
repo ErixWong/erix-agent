@@ -168,11 +168,11 @@ async function readRecoveryRowsOrRefuse(ctx) {
   }
   return rows;
 }
-// issue #769：账本恢复行保存已执行工具与未入账的工具结果（行形状和事件键见 `src/store/recovery-rows.js`）。
+// issue #769：账本恢复行保存未入账的工具结果；「执行过没有」的证据改从消息账本结果行推（#1273）。
+// 行形状与事件键见 `src/store/recovery-rows.js`。
 import {
-  readExecutedToolIdRecoveryRows,
+  readToolResultToolUseIds,
   readUnledgeredToolResultRecoveryRows,
-  RECOVERY_EVENT_TOOL_EXECUTED,
 } from "../store/recovery-rows.js";
 
 const rowKeyOf = (record) => {
@@ -682,25 +682,20 @@ export async function restoreResume(ctx) {
       ctx.seedRunStateEvents?.(runStateEventRows);
       /** @type {any[]} */
       const recoveryRows = await readRecoveryRowsOrRefuse(ctx);
-      /** @type {Set<string>} */
-      let ledgerExecutedToolIds;
       /** @type {Array<{round:number, toolUseId:string, toolResult:object}>} */
       let unledgeredToolResults;
+      // 「执行过没有」的证据（issue #1273）：消息账本结果行的 `tool_use_id` ∪ 下面并入的
+      // `tool-result-unledgered` 兜底行。旧的 `tool-executed` 恢复行已删（#1272 的等价性证明给出那份
+      // 身份事实恒是这两者的子集）。两个读口都带 #769 R5 M5 形状守卫（不合就抛、不跳过不猜），
+      // 形状不合都收进下面那个 `recovery_rows_unreadable`。
+      /** @type {Set<string>} */
+      let ledgerExecutedToolIds;
       try {
-        ledgerExecutedToolIds = readExecutedToolIdRecoveryRows(recoveryRows);
+        ledgerExecutedToolIds = readToolResultToolUseIds(records);
         unledgeredToolResults = readUnledgeredToolResultRecoveryRows(recoveryRows);
       } catch (error) {
         throw recoveryRowsUnreadableError(error, ctx.runId);
       }
-      // 「带轮号的派发证据」给派生量重算用（PR #1260 第三轮第 2 条）：`readExecutedToolIdRecoveryRows`
-      // 只还原裸 id 集合，而 `tool_use_id` 不保证 run 内唯一（issue #284）⇒ 跨轮复用同一个 id 时，
-      // 上一轮那次真执行**不能**替这一轮那条没结果的调用背书。成员资格仍由那个校验过形状的读取器
-      // 决定（形状不合它在上面已经抛错 ⇒ 走 `recovery_rows_unreadable`），这里只是把行上本来就有的
-      // `round` 带上，不改 store 语义、不新造第二份读取判据。
-      const recoveredExecutions = recoveryRows
-        .filter((row) => row?.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED
-          && typeof row?.toolUseId === "string" && ledgerExecutedToolIds.has(row.toolUseId))
-        .map((row) => ({ round: row.round, toolUseId: /** @type {string} */ (row.toolUseId) }));
       const ledgerEntries = foldLedgerMessages(records);
       const pendingRecoveryResults = [];
       for (const recovered of unledgeredToolResults) {
@@ -743,9 +738,9 @@ export async function restoreResume(ctx) {
         // 写侧的「引数解析不了 ⇒ 不执行也不计数」是配置门控的（`run-snapshot-executor.js:253`），
         // 所以这一个配置必须跟着进来：`"execute"` 那一档下解析失败也照常 `calls += 1`。
         invalidArguments: ctx.invalidArguments,
-        // 刚解析完的那两条恢复通道证据：`tool-executed` 说「派发过」（按 `tool_use_id` + 轮号匹配，
-        // 计一次调用、不算失败），`tool-result-unledgered` 直接带着那条调用的结果行本体（成败都据它判）。
-        recoveredExecutions,
+        // 恢复通道那一路额外证据：`tool-result-unledgered` 直接带着那条调用的结果行本体（成败都据它判）。
+        // issue #1273：`recoveredExecutions`（旧 `tool-executed` 派发证据）已删——派发过但没有结果的调用
+        // 如今由未结清判据处理（账本没表态 ⇒ 保留快照），计数口径不变（见 `run-state-derived.js`）。
         recoveredResults: unledgeredToolResults,
       });
       applyDerivedRunStateToResumeContext(ctx, derivedRunState);
@@ -753,22 +748,23 @@ export async function restoreResume(ctx) {
       // 于是「派生量只有一个账本入口」这条在 2-d 删快照后仍然成立。
       ctx.resumeDerivedRunState = derivedRunState;
       const ledgerMessages = ledgerEntries.map((entry) => entry.message);
-      // issue #769 ── 账本侧的「工具**执行过没有**」，**首选**来源。
-      // 为什么不能靠结果行反推（语义红线，同 `src/store/recovery-rows.js` 文件头）：
-      // 执行发生在结果行落盘**之前** ⇒「没执行」与「执行了但结果行还没落 / 被宿主拒」在账本里形状相同。
-      // 所以这里读的是**显式携带 `toolUseId` 的 `tool-executed` 恢复行**，不是「结果行在不在」；
-      // 它为后续恢复决策提供账本里的正向执行证据。
-      // issue #769：恢复行**不进** `records`（那是轮记录通道）——从它自己的读口取。store 没实现
-      // `listRecoveryRows` 时是空集，表示没有可读的恢复行；不再回落到 run snapshot。
+      // 账本侧的「工具**执行过没有**」（issue #1273）：上面 `ledgerExecutedToolIds` 已是「消息账本结果行
+      // ∪ `tool-result-unledgered` 兜底行」。结果行**在**即「执行过」（结果行只有执行过才会产生）；
+      // 语义红线（同 `src/store/recovery-rows.js` 文件头）在**反方向**仍成立：结果行**不在**推不出「没
+      // 执行」（执行先于结果行落盘）——那种调用进未结清，不冒充已执行。旧的 `tool-executed` 恢复行
+      // 恒是本集合的子集（#1272），已删；旧账本残留的行两个读口都不认，自然被忽略（不崩不抛）。
+      // issue #769：兜底行**不进** `records`（那是轮记录通道）——从它自己的读口 `listRecoveryRows` 取。
+      // store 没实现 `listRecoveryRows` 时是空集，表示没有兜底行；不再回落到 run snapshot。
       // issue #769 R3（B）：**能力缺席**与**读失败**是两件事。修前这里是 `.catch(() => [])`，把
-      // 「方法在、但读不动」（权限错 / I/O 错 / 坏行）也吞成「没有恢复行」——而上面那段
-      // 语义红线正好说明为什么这样做最贵：恢复行是唯一执行证据。
+      // 「方法在、但读不动」（权限错 / I/O 错 / 坏行）也吞成「没有恢复行」——而上面那段语义红线
+      // 说明为什么这样做最贵：读不动的那一路执行证据不能当成「没执行」。
       // 现在：方法缺席 ⇒ `[]`（合法降级，无快照兜底）；调用 reject ⇒ 抛 `recovery_rows_unreadable`，
       // 由本块的 `catch` → `ctx.fail` 收成终局（`reason: "persistence_failed"` + 同名字段）。
-      // issue #769 R5（M5）：行**解析得动但形状不合**（缺 `dedupKey` / `round: NaN`）也不许静默丢。
-      // 丢掉 = 又一次「唯一证据被当没有」：那一行说的其实是「这个 `tool_use` 执行过了」，只是它坏了；
-      // 把它当「没这回事」会让续跑重放一个副作用已经发生的工具。所以走与 reject / 非数组**同一个码**
-      // （`recovery_rows_unreadable`），底层那条 `TypeError` 把**哪个字段不合**写在 `cause.message` 里。
+      // issue #769 R5（M5）：行**解析得动但形状不合**（缺 `dedupKey` / `round: NaN`，或 `tool_result` 块
+      // 缺可用 `tool_use_id`）也不许静默丢。丢掉 = 又一次「唯一证据被当没有」：那一行说的其实是「这次
+      // 调用执行过了」，只是它坏了；把它当「没这回事」会让续跑重放一个副作用已经发生的工具。所以两个
+      // 读口（`readToolResultToolUseIds` / `readUnledgeredToolResultRecoveryRows`）都走与 reject / 非数组
+      // **同一个码**（`recovery_rows_unreadable`），底层那条 `TypeError` 把**哪个字段不合**写在 `cause.message` 里。
       // issue #790：把「执行过」的证据**无条件**另存一份到 `ctx.executedEvidenceToolIds`。
       // 为什么不能等到下面崩溃现场分支里再读那一摞恢复行：那一支的入场券是「有崩溃现场」
       // （`if (crashSiteRound || ledgerBoundary !== null)`），而 #790 要补的那一类砖化档案**没有**崩溃现场
@@ -945,7 +941,7 @@ export async function restoreResume(ctx) {
         // 崩溃现场的轮号：账本里本轮的行可能已落（逐条入账），故取两者的较大值，绝不回退轮号。
         // #811：轮号不可用时不参与取较大值（`Math.max(n, undefined)` 是 `NaN`，会把计数器带坑）。
         if (Number.isSafeInteger(crashRound)) ctx.rounds = Math.max(ctx.rounds, crashRound);
-        // 「执行过没有」只从账本的 `tool-executed` 恢复行读取。
+        // 「执行过没有」只从账本里的执行证据读（消息账本结果行 ∪ `tool-result-unledgered`，#1273）。
         for (const id of ledgerExecutedToolIds) {
           ctx.resumeExecutedToolIds.add(id);
         }
@@ -975,7 +971,7 @@ export async function restoreResume(ctx) {
         // 这半轮唯一能向前推进的动作就是把那条调用**执行一次**（`ctx.resumePendingTools` → orchestrator 的
         // 补跑，`executedToolIds` 保证主循环不会跑第二遍）。条件：
         //   · 宿主显式 `replayPolicy: "always-replay"`，或该工具声明 `replay: "safe"`；
-        //   · 且该 id 不在 `resumeExecutedToolIds`（有 `tool-executed` 正向证据 ⇒ 上面那一格已给它接上「结果未知」桩，一次都不重跑）。
+        //   · 且该 id 不在 `resumeExecutedToolIds`（有结果行/兜底行正向证据 ⇒ 上面那一格已给它接上「结果未知」桩，一次都不重跑）。
         // **仅限尾巴**：现场后面还有后续行 ⇒ 这条调用的命运已被后面的行钉死（要么真跑了、要么被 #421/#714
         // 的桩结清），引擎不能拿它当「还没跑」——#425/#421/#714/#729/#736/#833 钉的就是这个口径。
         const alwaysReplayOnResume = ctx.replayPolicy === "always-replay";
@@ -986,8 +982,14 @@ export async function restoreResume(ctx) {
         const tailToolUseIds = new Set(blocksFor(ledgerMessages.at(-1)?.content)
           .filter((block) => block?.type === "tool_use" && block.id !== undefined)
           .map((block) => block.id));
+        // 完成证据（issue #1273）：`resumeExecutedToolIds` 现在装的是结果行 id（∪ 兜底行）——同组里
+        // 早先那条有结果行的调用「已知完成」⇒ 它后面还没结果的调用没被执行器跑到 ⇒ 可重放。
         for (const group of findUnpairedToolUseGroups(ledgerMessages)) {
           if (ledgerEntries[group.assistantIndex]?.round !== crashRound) continue;
+          // issue #1273：聚合消息里混进了**别的单**的结果 id（#730 中段串味）⇒ 这条 assistant 的「执行
+          // 推进」无从判断（外来 id 不属于本批），不能据「本批早先某条有结果行」就把后面缺失的调用
+          // 提升为待重放（那会把它并进 B 集、抑制中段插页桩、丢掉 #730 的放弃诊断）。这一族走中段兜底。
+          if (group.foreignResultIds.length > 0) continue;
           let earlierCallCompleted = false;
           for (const toolUse of group.uses) {
             const missing = group.missing.includes(toolUse);

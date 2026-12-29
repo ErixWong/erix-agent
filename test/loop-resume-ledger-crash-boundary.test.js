@@ -33,7 +33,7 @@ import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { appendUserTurn } from "../src/store/append-user-turn.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import {
   NO_EVIDENCE_TOOL_RESULT_TEXT,
   PENDING_TOOL_RESULT_TEXT,
@@ -330,8 +330,9 @@ test("#736 判据 3：账本识别出的崩溃现场 ⇒ 补跑（B 集合）与
   const store = createMemoryTranscriptStore();
   await seedCrashLedger(store, RUN_ID, ["t0", "t1"]);
   // t0 的执行证据在恢复行里，结果没有入账；同批的 t1 尚未执行，是可补跑的 B 集合。
-  await store.appendRecoveryRow(RUN_ID, buildToolExecutedRecoveryRow({
+  await store.appendRecoveryRow(RUN_ID, buildUnledgeredToolResultRecoveryRow({
     runId: RUN_ID, round: 1, toolUseId: "t0",
+    toolResult: { type: "tool_result", tool_use_id: "t0", content: "t0-evidence" },
   }));
   await appendUserTurn(store, { key: RUN_ID, text: "怎么样了？", messageId: "m1" });
 
@@ -386,10 +387,11 @@ test("#736 评审补格：崩溃行带**两个** tool_use（`t1` 已入账、`t2
     messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "out-t1" }] }],
     ts: new Date().toISOString(),
   });
-  await store.appendRecoveryRow(RUN_ID, buildToolExecutedRecoveryRow({
+  await store.appendRecoveryRow(RUN_ID, buildUnledgeredToolResultRecoveryRow({
     runId: RUN_ID,
     round: 1,
     toolUseId: "t1",
+    toolResult: { type: "tool_result", tool_use_id: "t1", content: "out-t1" },
   }));
   const executed = [];
   const { provider, outcome } = await resumeOnce({

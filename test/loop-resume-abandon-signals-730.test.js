@@ -60,11 +60,12 @@ import {
   RESUME_JOURNAL_SKIP_DETAIL_ROW_NOT_IN_LEDGER,
   NO_EVIDENCE_TOOL_RESULT_TEXT,
   UNPERSISTED_TOOL_RESULT_TEXT,
+  PENDING_TOOL_RESULT_TEXT,
 } from "../src/loop/pending-tool-result.js";
 import { validateMessages } from "../src/messages/rounds.js";
 import { foldLedgerMessages } from "../src/store/message-rows.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { withUnvalidatedAppends } from "./helpers/unvalidated-store.js";
 import { withSeed } from "./helpers/run-direct.js";
@@ -75,6 +76,13 @@ const TOOLS = [{ name: "work", replay: "safe", inputSchema: { type: "object" } }
 const text = (value) => ({ type: "text", text: value });
 const toolUse = (id) => ({ type: "tool_use", id, name: "work", input: { step: id } });
 const toolResultBlock = (id) => ({ type: "tool_result", tool_use_id: id, content: `out-${String(id)}` });
+// issue #1273：**结算桩不是完成证据**。夹具里把「前一个兄弟调用的结果」写成一张引擎结算桩，
+// 表示「这张结果是上一轮 settle 写的、不是真跑出来的」——于是 `readToolResultToolUseIds` 不把它当
+// 完成证据，同批后面那张悬空调用不会被提升为重放（`resume-manager` 的 `earlierCallCompleted`），
+// 中段插页桩照旧要写——本格测的还是那格中段放弃诊断。
+const stubbedResultBlock = (id) => ({
+  type: "tool_result", tool_use_id: id, content: PENDING_TOOL_RESULT_TEXT, is_error: true,
+});
 const endTurn = (value) => ({ content: [text(value)], stopReason: "end_turn" });
 
 /** 一条消息行（写侧形状：`kind:"message"` + 轮内 `seq`，折叠层的两把钥匙都在）。 */
@@ -117,7 +125,8 @@ const blocksOf = (messages) => messages
   .flatMap((message) => (Array.isArray(message?.content) ? message.content : []));
 
 const stubBlocks = (messages) => blocksOf(messages)
-  .filter((block) => block?.type === "tool_result" && block?.content === UNPERSISTED_TOOL_RESULT_TEXT)
+  .filter((block) => block?.type === "tool_result"
+    && (block?.content === UNPERSISTED_TOOL_RESULT_TEXT || block?.content === NO_EVIDENCE_TOOL_RESULT_TEXT))
   .map((block) => String(block.tool_use_id));
 
 /** 本次 run 发过的 `resume_journal_skipped`（按 `reason` 过滤；`detail` 一并交出）。 */
@@ -386,11 +395,11 @@ async function twoMidSequencePairsScene(store) {
   await store.appendRound(RUN_ID, messageRow(2, 0, {
     role: "assistant", content: [text("先跑工具"), toolUse("t1"), toolUse("t2")],
   }));
-  await store.appendRound(RUN_ID, messageRow(2, 1, { role: "user", content: [toolResultBlock("t1")] }));
+  await store.appendRound(RUN_ID, messageRow(2, 1, { role: "user", content: [stubbedResultBlock("t1")] }));
   await store.appendRound(RUN_ID, messageRow(3, 0, {
     role: "assistant", content: [text("又跑了一刀"), toolUse("t1"), toolUse("t9")],
   }));
-  await store.appendRound(RUN_ID, messageRow(3, 1, { role: "user", content: [toolResultBlock("t1")] }));
+  await store.appendRound(RUN_ID, messageRow(3, 1, { role: "user", content: [stubbedResultBlock("t1")] }));
   return store;
 }
 
@@ -461,12 +470,9 @@ async function danglingWithRoundString(inner, { aggregateRound = 2 }) {
   await inner.appendRound(RUN_ID, messageRow(2, 0, {
     role: "assistant", content: [text("先跑工具"), toolUse("t1"), toolUse("t2")],
   }));
-  await inner.appendRound(RUN_ID, messageRow(aggregateRound, 1, { role: "user", content: [toolResultBlock("t1")] }));
-  await inner.appendRecoveryRow(RUN_ID, buildToolExecutedRecoveryRow({
-    runId: RUN_ID,
-    round: 2,
-    toolUseId: "t2",
-  }));
+  await inner.appendRound(RUN_ID, messageRow(aggregateRound, 1, { role: "user", content: [stubbedResultBlock("t1")] }));
+  // t2 全程悬空（无任何证据）⇒ #1273 下它是「结局未知」，中段插页补一张 NO_EVIDENCE 结算桩；
+  // 本格测的是这张桩的**落盘机制**（写被拒 / 锚点缺失 / 载体已带正文），与措辞无关。
   return inner;
 }
 
@@ -547,13 +553,13 @@ test("重叠语义：该轮载体已带正文 ⇒ detail=round_carrier_has_body�
     ts: new Date().toISOString(),
     messages: [
       { role: "assistant", content: [text("先跑工具"), toolUse("t1"), toolUse("t2")] },
-      { role: "user", content: [toolResultBlock("t1")] },
+      { role: "user", content: [stubbedResultBlock("t1")] },
     ],
   });
   await inner.appendRound(RUN_ID, messageRow(2, 0, {
     role: "assistant", content: [text("先跑工具"), toolUse("t1"), toolUse("t2")],
   }));
-  await inner.appendRound(RUN_ID, messageRow(2, 1, { role: "user", content: [toolResultBlock("t1")] }));
+  await inner.appendRound(RUN_ID, messageRow(2, 1, { role: "user", content: [stubbedResultBlock("t1")] }));
 
   const events = [];
   const resumed = await runLoop({ store: inner, events, provider: createFakeProvider([endTurn("续")]) });

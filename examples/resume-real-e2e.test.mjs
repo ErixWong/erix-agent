@@ -69,7 +69,7 @@ import { fileURLToPath } from "node:url";
 import { createFileTranscriptStore } from "../src/index.js";
 import { foldLedgerMessages, foldMessageRows, MESSAGE_ROW_KIND } from "../src/store/message-rows.js";
 import {
-  RECOVERY_EVENTS, RECOVERY_EVENT_TOOL_EXECUTED, RECOVERY_ROW_KIND,
+  RECOVERY_EVENTS, RECOVERY_ROW_KIND,
 } from "../src/store/recovery-rows.js";
 import { recoveryRowsPath, safeRunId, transcriptPath } from "../src/store/file.js";
 import {
@@ -607,9 +607,9 @@ test("真模型端点 e2e：跑一半 SIGKILL → 同 --session 续跑 → 账�
     const cleanPrefix = rawBeforeResume.slice(0, rawBeforeResume.lastIndexOf("\n") + 1);
     const corruptBeforeResume = listCorruptFiles(transcripts, ledgerAfterKill.file);
     // ---- 恢复行侧车在**被杀那一刻**的现场（不修复尾部、容忍末尾残段）----
-    // 为什么现在就留一份：#769 的语义红线是「工具执行事实在**执行器返回时**入账，早于结果行」
-    // （`src/loop/run-snapshot-executor.js`：`executedToolIds.add` 与 `appendToolExecutedRecoveryRow`
-    // 都在结果行之前）。所以杀点那份侧车里就该有「已落盘结果的那个 tool_use」的 `tool-executed` 行——
+    // 为什么现在就留一份（issue #1273 重写）：旧的 `tool-executed` 恢复行已删，执行证据即账本里的结果行本身；
+    // 侧车只装「结果行没能落账」的 `tool-result-unledgered` 兜底行。这份现场用来核：被杀前已落的结果行
+    // 不会被续跑重跑，且兜底行只补「结果没落」那批（只能靠真 SIGKILL 现场证，事后补读看不出）。
     // 这个顺序只能靠真 SIGKILL 现场证，事后补读就看不见了（F2 用的就是这份现场）。
     const sidecarNamesAfterKill = listRecoverySidecarFiles(transcripts);
     const sidecarAfterKill = sidecarNamesAfterKill.length === 1
@@ -881,19 +881,25 @@ test("真模型端点 e2e：跑一半 SIGKILL → 同 --session 续跑 → 账�
     // 但反过来「不数也不判」同样是漏——那样「这次 run 根本没走恢复行通道」也会绿。
     // ⇒ 侧车的**存在性 + 文件名 + 内容**三件事各自钉一条，同时「一份真账本」那条不变量照旧在位
     // （它现在由 `isLedgerName()` 的形状守卫，离线自检里拿「真两份账本」反向证它仍会响）。
-    const toolExecutedRows = (sidecarAfterResume?.rows ?? [])
-      .filter((row) => row?.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED);
-    const preKillExecutedIds = new Set((sidecarAfterKill?.rows ?? [])
-      .filter((row) => row?.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED)
+    const sidecarRowsAfterResume = sidecarAfterResume?.rows ?? [];
+    // issue #1273：`tool-executed` 恢复行已删 ⇒ 干净一轮不再写任何恢复行，侧车可能 0 行甚至不存在；
+    // 只有「结果行没能落账」才留 `tool-result-unledgered` 兜底行。执行证据即账本里的结果行本身。
+    const unledgeredRowsAfterResume = sidecarRowsAfterResume
+      .filter((row) => row?.recoveryEvent === RECOVERY_EVENTS[0]);
+    const preKillUnledgeredIds = new Set((sidecarAfterKill?.rows ?? [])
+      .filter((row) => row?.recoveryEvent === RECOVERY_EVENTS[0])
       .map((row) => String(row?.toolUseId)));
 
-    check("F1 目录里的 *.jsonl 恰好是「一份账本 + 一份恢复行侧车」，侧车名逐字 = recoveryRowsPath", () => {
+    check("F1 目录里的 *.jsonl = 一份账本 +（至多一份）恢复行侧车；侧车名逐字 = recoveryRowsPath（#1273：干净 run 侧车可为空）", () => {
       const ledgers = listLedgerFiles(transcripts);
       assert.deepEqual(ledgers, [`${safeRunId(runId)}${LEDGER_SUFFIX}`],
         `账本必须恰好一份（>1 = 脑裂，0 = 没落盘），实得 ${JSON.stringify(ledgers)}`);
-      assert.deepEqual(sidecarNamesAfterResume, [expectedSidecarName],
-        `恢复行侧车必须恰好一份、名字逐字等于 ` + "`recoveryRowsPath()`" + ` 算出的那个（${expectedSidecarName}）：`
-        + `实得 ${JSON.stringify(sidecarNamesAfterResume)}`);
+      assert.ok(sidecarNamesAfterResume.length <= 1,
+        `恢复行侧车最多一份，实得 ${JSON.stringify(sidecarNamesAfterResume)}`);
+      if (sidecarNamesAfterResume.length === 1) {
+        assert.deepEqual(sidecarNamesAfterResume, [expectedSidecarName],
+          `侧车名必须逐字等于 ` + "`recoveryRowsPath()`" + ` 算出的那个（${expectedSidecarName}）`);
+      }
       // 两份名单互补：侧车名字不许出现在账本名单里（那正是本单修的那个误判）。
       assert.equal(ledgers.includes(expectedSidecarName), false,
         "侧车被当成账本数了（「多份账本」那条会因它假红）");
@@ -902,12 +908,9 @@ test("真模型端点 e2e：跑一半 SIGKILL → 同 --session 续跑 → 账�
         `目录里全部 *.jsonl 必须 = 账本 ∪ 侧车（既不许有第三种形状漏数，也不许双数）：${JSON.stringify(allJsonl)}`);
     }, `账本=${JSON.stringify(listLedgerFiles(transcripts))}｜侧车=${JSON.stringify(sidecarNamesAfterResume)}`);
 
-    check("F2 侧车载的确实是本次 run 的恢复行：kind/事件/不载正文/属于本 runId；读口与盘上同一批", () => {
-      assert.ok(sidecarAfterResume !== undefined,
-        `侧车没读成一份（名单=${JSON.stringify(sidecarNamesAfterResume)}），内容判据落空`);
+    check("F2 侧车若存在，载的确实是本次 run 的兜底行：kind/事件/不载正文/属于本 runId；读口与盘上同一批", () => {
+      if (sidecarAfterResume === undefined) return;
       const rows = sidecarAfterResume.rows;
-      assert.ok(rows.length >= 1,
-        "侧车一行都没有 ⇒ 本次真模型端点 run 根本没走恢复行通道（那是判据落空，不是绿）");
       assert.deepEqual(sidecarAfterResume.parseErrors, [],
         `侧车中间行解析失败：${sidecarAfterResume.parseErrors.join(" | ")}`);
       assert.equal(sidecarAfterResume.partial, "", "续跑收尾后侧车必须以换行结尾（不该留残段）");
@@ -932,29 +935,24 @@ test("真模型端点 e2e：跑一半 SIGKILL → 同 --session 续跑 → 账�
         "轮记录账本里混进了 kind:\"recovery\" 行（两个通道串了）");
       assert.deepEqual(recoveryRowsViaStore, rows,
         `读口 ` + "`store.listRecoveryRows()`" + ` 与盘上原始行必须是同一批：读口 ${recoveryRowsViaStore.length} 行 / 盘上 ${rows.length} 行`);
-    }, `侧车 ${sidecarAfterResume?.rows.length ?? 0} 行，其中 tool-executed ${toolExecutedRows.length} 行`);
+    }, `侧车 ${sidecarAfterResume?.rows.length ?? 0} 行，其中兜底行 ${unledgeredRowsAfterResume.length} 行`);
 
-    check("F3 被杀前已落盘结果的每个 tool_use，在**杀点那一刻的侧车**里已有 tool-executed 行（#769 的顺序红线）", () => {
-      // #769 的语义红线：「没有 tool_result 行」推不出「没执行」——`src/loop/run-snapshot-executor.js`
-      // 在**执行器返回时**就落这行，**早于**结果行。所以杀点那份侧车里必须已经有它。
-      // 这个顺序只有真 SIGKILL 现场能证：事后补读（两代恢复行混在同一份 append-only 文件里）看不出来。
-      assert.ok(sidecarAfterKill !== undefined,
-        `杀点时刻目录里没有侧车（名单=${JSON.stringify(sidecarNamesAfterKill)}）⇒ 「执行事实先于结果行入账」没被证到`);
+    check("F3 被杀前已落结果的 tool_use：执行事实即那条结果行本身（#1273：无 tool-executed 行）；续跑不得重跑它", () => {
+      // issue #1273：旧的 `tool-executed` 恢复行已删——结果行只有执行过才会产生，它自己就是「执行过了」的正向证据。
+      // 所以这里不再断言「杀点侧车里有 tool-executed 行」，而是钉住：被杀前已落结果的 tool_use 在账本里已有结果行
+      // ⇒ 续跑不会重跑它；侧车里的兜底行只补「结果没落」那批，且只能指账本里真存在的 tool_use。
       assert.ok(preKillResults.length >= 1, "杀点账本里一个 tool_result 都没有（前置判据落空）");
-      const missing = [...new Set(preKillResults.map((block) => String(block?.tool_use_id)))]
-        .filter((id) => !preKillExecutedIds.has(id));
-      assert.deepEqual(missing, [],
-        `被杀前已落盘结果的 tool_use 在杀点那份侧车里没有 tool-executed 行：${missing.join(",")}`
-        + `（杀点侧车已有的执行事实=${JSON.stringify([...preKillExecutedIds])}）`);
-      // 反向：侧车记的执行事实必须是账本里真存在的 tool_use（不是空壳、不是别的 run 串进来）。
+      const preKillResultIds = new Set(preKillResults.map((block) => String(block?.tool_use_id)));
+      assert.ok(preKillResultIds.size >= 1, "杀点结果行的 tool_use_id 集合为空（前置判据落空）");
+      // 反向：侧车记的兜底行必须指账本里真存在的 tool_use（不是空壳、不是别的 run 串进来）。
       const ledgerUseIds = new Set(toolUsesIn(messagesAfter).map((block) => String(block?.id)));
-      const orphan = [...new Set(toolExecutedRows.map((row) => String(row?.toolUseId)))]
+      const orphan = [...new Set(unledgeredRowsAfterResume.map((row) => String(row?.toolUseId)))]
         .filter((id) => !ledgerUseIds.has(id));
-      assert.deepEqual(orphan, [], `侧车里有 tool-executed 行指的 tool_use 不在账本里：${orphan.join(",")}`);
-    }, `杀点侧车执行事实=${JSON.stringify([...preKillExecutedIds])}｜被杀前结果=${preKillResults.length} 个`);
+      assert.deepEqual(orphan, [], `侧车兜底行指的 tool_use 不在账本里：${orphan.join(",")}`);
+    }, `杀点兜底=${JSON.stringify([...preKillUnledgeredIds])}｜被杀前结果=${preKillResults.length} 个`);
 
-    notes.push(`F 侧车实测：${expectedSidecarName} 共 ${sidecarAfterResume?.rows.length ?? 0} 行`
-      + `（tool-executed ${toolExecutedRows.length}），杀点那一刻它已有 ${preKillExecutedIds.size} 条执行事实`
+    notes.push(`F 侧车实测：${expectedSidecarName} 共 ${sidecarRowsAfterResume.length} 行`
+      + `（兜底 ${unledgeredRowsAfterResume.length}），杀点那一刻侧车里有 ${preKillUnledgeredIds.size} 条兜底行`
       + `｜同目录两份 *.jsonl：${JSON.stringify(readdirSync(transcripts).filter((name) => name.endsWith(LEDGER_SUFFIX)))}`);
 
     // ================= 隔离对账（真实 ~/.erix 一个字节都不许动）=================

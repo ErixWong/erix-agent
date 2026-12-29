@@ -3,7 +3,7 @@ import { buildSettlementStubFor } from "../loop/pending-tool-result.js";
 import { blocksFor } from "../loop/block-helpers.js";
 import { MESSAGE_ROW_KIND, isRoundCarrier, nextMessageSeqByRound, projectCancelledRows } from "./message-rows.js";
 import {
-  readExecutedToolIdRecoveryRows,
+  readToolResultToolUseIds,
   readUnledgeredToolResultRecoveryRows,
 } from "./recovery-rows.js";
 import { assertSafeRound } from "./transcript-dedup.js";
@@ -187,17 +187,11 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
       "appendUserTurn: store contract violation — listRecoveryRows(key) must resolve to an array of recovery rows",
     );
   }
-  const executedToolIds = readExecutedToolIdRecoveryRows(recoveryRows);
+  // 执行证据（issue #1273）：消息账本结果行的 `tool_use_id` ∪ `tool-result-unledgered` 兜底行。
+  // 旧的 `tool-executed` 恢复行已删（#1272 证明它恒是这两者的子集），这里不再读它。
+  const executedToolIds = readToolResultToolUseIds(rows);
   for (const recovered of readUnledgeredToolResultRecoveryRows(recoveryRows)) {
     executedToolIds.add(recovered.toolUseId);
-  }
-  for (const message of allMessages(rows)) {
-    for (const block of blocksFor(message?.content)) {
-      if (block?.type === "tool_result"
-        && typeof block.tool_use_id === "string" && block.tool_use_id !== "") {
-        executedToolIds.add(block.tool_use_id);
-      }
-    }
   }
   const toolUseIds = [...new Set(dangling)];
   // e2e C2：结清桩的身份键从被结清那条 `tool_use` 块上**原样搬**（不另分配，分配点只有
@@ -292,8 +286,8 @@ async function maxRoundFromProbe(store, key) {
  *   那张桩；尾部已有结果页时该行带 `partOf` 同页并进聚合消息，不自起孤儿页）。
  *   没有悬空时不写这一行，返回形状与今天逐字相同；有悬空时返回值多一个 `unsettledToolUses`，
  *   `status` 只有 `settled` / `refused` 两种——**拒写也要出声**（原因在 `reason` 里），本函数不静默。
- *   探针快路径（上条）要读消息账本只能走 `loadRawRows`；执行证据另走可选 `listRecoveryRows`，其内的
- *   `tool-executed` 行与 `tool-result-unledgered` 兜底行都算正证据，消息账本里的 `tool_result` 同样算；
+ *   探针快路径（上条）要读消息账本只能走 `loadRawRows`；执行证据 = 消息账本里的 `tool_result` 行 ∪
+ *   可选 `listRecoveryRows` 里的 `tool-result-unledgered` 兜底行（issue #1273：旧 `tool-executed` 恢复行已删）；
  *   三根消息探针都没有的宿主 ⇒ `reason:
  *   "ledger_probe_absent"`，既不静默也不退回去整本读一次。
  *   **例外（issue #811）**：账本尾行的 `round` 不是安全整数时不返回 `refused`，而是**抛 `TypeError`**

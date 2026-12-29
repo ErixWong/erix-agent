@@ -13,7 +13,9 @@
 // 语义红线（本模块存在的理由，也是契约里那句话的出处）：
 //   **「`tool_use` 没有对应 `tool_result`」推不出「工具没执行」**——工具副作用先于结果行落盘；
 //   若结果行写入被拒，`tool-result-unledgered` 行会保留同一份结果内容，避免只剩身份。
-//   `tool-executed` 行继续显式携带 `toolUseId`，不许由「缺结果行」反推。
+//   issue #1273：「执行过没有」的证据即「消息账本的 `tool_result` 行 ∪ 本模块的 `tool-result-unledgered`
+//   兜底行」。旧的 `tool-executed` 恢复行恒是这两者的子集（#1272 等价性证明），已删；旧账本残留的
+//   `tool-executed` 行读侧一律忽略（不崩不抛，与 #1266 删 `toolOutputs` 同口径）。
 //
 // 宿主可见面：恢复行**侧车** `<runId>.recovery.jsonl`（路径 = `src/store/file.js#recoveryRowsPath`）里
 // 从此多一种 `kind: "recovery"` 的行——它**不进**轮记录账本 `<runId>.jsonl`，`store.load()` 也读不到它
@@ -22,22 +24,42 @@
 // 写入时机，以及**宿主遇到不认识的 `kind` 该怎么办**——在此之前契约里**没有**「未知 kind 忽略」
 // 这句承诺（现查：两份契约里 `unrecognized/未知 kind` 只出现在 provider 槽位 / notes 计数 / JSON 字段三处）。
 
-// run snapshot 退役后，这两类恢复事实只通过本模块的恢复行读写
+// run snapshot 退役后，「结果正文没能写进消息账本」这一类恢复事实只通过本模块的恢复行读写
 // （`src/loop/resume-manager.js#restoreResume`）；没有快照兜底。载荷表将其账本来源钉在上面那一行，
 // 改本模块的形状记得同步改 `scripts/cell-axes-anchors.mjs` 的登记。
 
+import { blocksFor } from "../loop/block-helpers.js";
+import {
+  PENDING_TOOL_RESULT_TEXT,
+  UNPERSISTED_TOOL_RESULT_TEXT,
+  NO_EVIDENCE_TOOL_RESULT_TEXT,
+} from "../loop/pending-tool-result.js";
+
+/**
+ * 引擎自写的三句**结算桩**正文（`src/loop/pending-tool-result.js`）：它们是给悬空 `tool_use` 补上的
+ * 「结账户」占位，不是某次调用真跑出来的结果。把结算桩当「这次调用已知完成」会让同批后面的悬空
+ * 调用被提升为重放（`src/loop/resume-manager.js` 的 `earlierCallCompleted`）——而桩恰恰只说
+ * 「没跑 / 未知 / 跑过但结果没入账」，没有任何一句支持「后面的调用没轮到」。**结算桩不是完成证据。**
+ */
+const ENGINE_SETTLEMENT_STUB_TEXTS = Object.freeze(new Set([
+  PENDING_TOOL_RESULT_TEXT,
+  UNPERSISTED_TOOL_RESULT_TEXT,
+  NO_EVIDENCE_TOOL_RESULT_TEXT,
+]));
+
+/** 这条 `tool_result` 块是不是引擎自写的结算桩（正文逐字等于三句之一）。 */
+function isEngineSettlementStub(block) {
+  return typeof block?.content === "string" && ENGINE_SETTLEMENT_STUB_TEXTS.has(block.content);
+}
+
 /** 行类型判别键（宿主过滤账本行时看的就是它）。与 `kind: "message"`（`src/store/message-rows.js`）并列。 */
 export const RECOVERY_ROW_KIND = "recovery";
-
-/** 事件：某个 `tool_use` **真的执行过了**（副作用已发生）。一格一条，事件键 = `toolUseId`。 */
-export const RECOVERY_EVENT_TOOL_EXECUTED = "tool-executed";
 
 /** 事件：结果正文尚未写入消息账本，事件键 = `toolUseId`。 */
 export const RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED = "tool-result-unledgered";
 
 /** 本模块认识的恢复事件（**不认识的 `recoveryEvent` 一律忽略**：行类型内部的扩展与行类型本身一样是 add-on）。 */
 export const RECOVERY_EVENTS = Object.freeze([
-  RECOVERY_EVENT_TOOL_EXECUTED,
   RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED,
 ]);
 
@@ -58,25 +80,6 @@ const RECOVERY_KEY_SEGMENT = "recovery";
  */
 export function recoveryEventKey(runId, round, event, discriminator) {
   return `${String(runId)}:engine:round:${String(round)}:${RECOVERY_KEY_SEGMENT}:${String(event)}:${String(discriminator)}`;
-}
-
-/**
- * `tool-executed` 恢复行：一条一个事件，**只带身份不带正文**。
- * @param {{ runId: string, round: number, toolUseId: string, ts?: string }} input
- * @returns {{round:number, roundKey:string, dedupKey:string, kind:string, recoveryEvent:string,
- *   toolUseId:string, messages: object[], ts:string}}
- */
-export function buildToolExecutedRecoveryRow({ runId, round, toolUseId, ts }) {
-  return {
-    round: Number(round),
-    roundKey: `${String(runId)}:round:${String(round)}`,
-    dedupKey: recoveryEventKey(runId, round, RECOVERY_EVENT_TOOL_EXECUTED, toolUseId),
-    kind: RECOVERY_ROW_KIND,
-    recoveryEvent: RECOVERY_EVENT_TOOL_EXECUTED,
-    toolUseId,
-    messages: [],
-    ts: ts ?? new Date().toISOString(),
-  };
 }
 
 /**
@@ -111,54 +114,56 @@ export function isRecoveryRow(row) {
 }
 
 /**
- * `tool-executed` 恢复行的**形状判据**（issue #769 R5 M5）：返回**第一个不合的字段名**，全合返 `null`。
+ * 「执行过没有」的**消息账本**侧真相（issue #1273）：全部消息行里 `tool_result` 块携带的 `tool_use_id`
+ * 集合。这是被删的 `tool-executed` 恢复行的**继任来源**——#1272 的等价性证明给出那份身份事实恒是本
+ * 集合 ∪ `tool-result-unledgered` 兜底行的子集，于是执行证据只剩这两路。恢复只读这两路，不回落到快照。
  *
- * 为什么不能只查 `toolUseId`（修前就是那样）：一行能解析不等于它能当证据。`round: NaN` 或没有
- * `dedupKey` 的行，写侧根本不可能产出（`buildToolExecutedRecoveryRow` 两者都必写）⇒ 它是宿主手写的、
- * 半截修复的或被截断的行。把这种行的 `toolUseId` 并进「执行过了」集合，等于拿一行的**身份**去坐实
- * 它自己都说不出的一次执行。
+ * 形状守卫接 `#769 R5 M5`，与 `readUnledgeredToolResultRecoveryRows` 同口径：不是 `tool_result` 块的
+ * 块（正文 / `tool_use` / 别的）**跳过**（那是别的消息，不是这条要认的证据）；但一条 `tool_result` 块
+ * 连可用的 `tool_use_id` 都拿不出时**不跳过、不猜**——它是「这次调用执行过了」的正向证据，静默丢掉
+ * 又是「唯一证据被当没有」⇒ 抛 `TypeError`，由读侧（`src/loop/resume-manager.js`）包成契约面那个
+ * `recovery_rows_unreadable`。抛的是普通 `TypeError`：本模块不造宿主可见错误码，消息里点名哪一行、
+ * 哪个字段不合（排障要知道的是字段，不是错码）。
  *
- * @param {any} row
- * @returns {string | null}
+ * @param {any[]} rows `store.load()` / `loadRawRows()` 的输出（消息账本行；恢复行 / 无 `messages` 的行原样跳过）
+ * @returns {Set<string>}
+ * @throws {TypeError} 某条 `tool_result` 块形状不合（判据见下面的 `toolResultBlockShapeProblem`）
  */
-export function toolExecutedRecoveryRowShapeProblem(row) {
-  if (typeof row?.toolUseId !== "string" || row.toolUseId === "") return "toolUseId";
-  if (!Number.isSafeInteger(row?.round)) return "round";
-  if (typeof row?.dedupKey !== "string" || row.dedupKey === "") return "dedupKey";
-  return null;
+export function readToolResultToolUseIds(rows) {
+  /** @type {Set<string>} */
+  const ids = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    for (const message of Array.isArray(row?.messages) ? row.messages : []) {
+      for (const block of blocksFor(message?.content)) {
+        if (block?.type !== "tool_result") continue;
+        const problem = toolResultBlockShapeProblem(block);
+        if (problem !== null) {
+          throw new TypeError(
+            `message-ledger tool_result block is malformed on field "${problem}" `
+            + `(row=${JSON.stringify(row?.dedupKey ?? row?.roundKey ?? null)}, `
+            + `tool_use_id=${JSON.stringify(block.tool_use_id ?? null)}): refusing to read a malformed result as "not executed"`,
+          );
+        }
+        // issue #1273：结算桩（`[erix]` 三句）是 settle 产物、不是执行证据 ⇒ **不**计入完成证据。
+        // 否则引擎自己给悬空调用补的桩会在下次续跑被当「已知完成」而把同批后面的调用误判为没轮到。
+        if (isEngineSettlementStub(block)) continue;
+        ids.add(block.tool_use_id);
+      }
+    }
+  }
+  return ids;
 }
 
 /**
- * 账本侧的「执行过没有」真相：全部 `tool-executed` 恢复行携带的 `toolUseId` 集合。
- * 这是旧快照 `executedToolIds` 格的**继任来源**；恢复只读恢复行，不再回落到快照。
- *
- * 形状守卫与 `src/store/message-rows.js` 同一口径：不是本事件类型的行**跳过**（那是「以后新增的事件」）。
- * 但 `tool-executed` 行本身形状不合时**不跳过、不猜**（issue #769 R5 M5）：这一行是「工具真的执行过了」
- * 的唯一证据，静默丢掉它就是又一次「唯一证据被当没有」⇒ 抛错，由读侧（`src/loop/resume-manager.js`）
- * 包成契约面那个 `recovery_rows_unreadable`。抛的是普通 `TypeError`：本模块不造宿主可见错误码，
- * 消息里点名**哪个字段不合**（排障要知道的是字段，不是错码）。
- *
- * @param {any[]} records `store.load()` / `loadRawRows()` 的输出（恢复行不带 `messages`，折叠层原样透传，两边同结果）
- * @returns {Set<string>}
- * @throws {TypeError} `tool-executed` 行形状不合（字段清单见 `toolExecutedRecoveryRowShapeProblem`）
+ * `tool_result` 块的形状判据（`readToolResultToolUseIds` 用它，issue #1273）：缺一个可用的 `tool_use_id`
+ * （非字符串或空串）⇒ 返回该字段名，否则 `null`。只认 `tool_use_id`——这块到底是替哪次调用结的账；
+ * 与 `readUnledgeredToolResultRecoveryRows` 对兜底行 `tool_use_id` 的判据同口径。
+ * @param {any} block
+ * @returns {string | null}
  */
-export function readExecutedToolIdRecoveryRows(records) {
-  /** @type {Set<string>} */
-  const ids = new Set();
-  for (const row of Array.isArray(records) ? records : []) {
-    if (!isRecoveryRow(row)) continue;
-    if (row.recoveryEvent !== RECOVERY_EVENT_TOOL_EXECUTED) continue;
-    const problem = toolExecutedRecoveryRowShapeProblem(row);
-    if (problem !== null) {
-      throw new TypeError(
-        `tool-executed recovery row is malformed on field "${problem}" `
-        + `(toolUseId=${JSON.stringify(row.toolUseId ?? null)}, round=${String(row.round)}, `
-        + `dedupKey=${JSON.stringify(row.dedupKey ?? null)}): refusing to read a malformed row as "no execution evidence"`,
-      );
-    }
-    ids.add(row.toolUseId);
-  }
-  return ids;
+function toolResultBlockShapeProblem(block) {
+  if (typeof block?.tool_use_id !== "string" || block.tool_use_id === "") return "tool_use_id";
+  return null;
 }
 
 /**

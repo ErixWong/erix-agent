@@ -4,13 +4,13 @@ import assert from "node:assert/strict";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { NO_EVIDENCE_TOOL_RESULT_TEXT } from "../src/loop/pending-tool-result.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 
 // issue #833：**崩溃续跑的默认语义**——不再由引擎替宿主补跑工具。
 //
 // 这条判据存在的理由（三条，写在 issue 上）：引擎无法判断重跑安不安全（工具定义里没有
-// `readOnly` 元数据）；它的判据是「没有 `tool-executed` 行」，而崩溃破坏的正是记录 ⇒
+// `readOnly` 元数据）；它的判据是「没有结果行也没有兜底行」，而崩溃破坏的正是记录 ⇒
 // 缺席不等于未发生；决定权该在模型手里，而账本缺证时只能给「未知」桩。
 //
 // 这一格专测**默认**：不传 `config.run.replayPolicy` 时的行为。其余续跑测试都显式钉
@@ -46,10 +46,11 @@ async function seedCrashSite(runId, { completedPrefix = false } = {}) {
     ts: new Date().toISOString(),
   });
   if (completedPrefix) {
-    await store.appendRecoveryRow(runId, buildToolExecutedRecoveryRow({
+    await store.appendRecoveryRow(runId, buildUnledgeredToolResultRecoveryRow({
       runId,
       round: 1,
       toolUseId: "call-0",
+      toolResult: { type: "tool_result", tool_use_id: "call-0", content: "completed before the crash" },
     }));
   }
   return store;
