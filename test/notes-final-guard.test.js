@@ -129,13 +129,26 @@ test("final guard verifies declared findings against archived captures", async (
 
 // issue #1266（D2）：全文归档键已删 ⇒ guard 的证据源只能是账本里的 `tool_result` 文本。
 // 本夹具拿超限结果的真形状（开头片段 + 桩，**没有**全文归档键）跑一遍 guard：
-// 桩里出现过的值仍能核验，桩里没有的值仍被判伪造。
+// 保留头部里的值与只在桩文本里的值都能核到；只活在被丢掉尾部里的值不再可核（判 revise）。
 test("final guard still runs on oversized results using the ledger tool_result text (stub included, #1266)", async () => {
   await withNotes(async (directory) => {
     void directory;
+    // 三个位置各自钉死（评审 finding 5：不能只测「桩之前的头部值」）：
+    //   保留头部里的值 → 可核验；只在引擎桩文本里的值 → 同样可核验（候选池扫的是整段
+    //   tool_result 文本，桩也在其中）；只在被丢掉尾部的值 → 账本里没有 ⇒ 判伪造。
+    // `stubline=…` 是一枚**探针**（真桩文本里没有 `label=value` 行）：它钉的是实现行为——
+    // 标签从行首起，而桩开头那句“（第 1 轮，共 90000 字符）”里带空格，嵌在那一行里不成立
+    //（上一轮就这么被当成未知标签而 warn+skip，看着像 accept）。
+    const stubMarker = "完整输出不再保留";
     const stubText = "count=4173\n"
-      + "…[完整输出不再保留（第 1 轮，共 90000 字符）。后续需要该值：请用只读方式复核；"
-      + "若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。]";
+      + `…[${stubMarker}（第 1 轮，共 90000 字符）。\n`
+      + "stubline=only-in-stub\n"
+      + "后续需要该值：请用只读方式复核；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。]";
+    // 反向证（机械钉住位置，不靠人眼）：头部值在桩之前，桩内探针在桩之后。
+    assert.ok(stubText.indexOf("count=4173") < stubText.indexOf(stubMarker),
+      "count=4173 必须落在保留头部里（桩之前）");
+    assert.ok(stubText.indexOf("stubline=only-in-stub") > stubText.indexOf(stubMarker),
+      "stubline=only-in-stub 必须只出现在桩文本里（桩之后）");
     const records = [{
       round: 1,
       messages: [
@@ -146,13 +159,22 @@ test("final guard still runs on oversized results using the ledger tool_result t
     // 反向证：这一条记录里根本没有任何全文归档键（旧代码会从它取全文，取不到就退回正文）。
     assert.equal(records[0].toolOutputs, undefined);
     const guard = createFinalGuard({ store: storeOf(records) });
-    assert.deepEqual(
-      await guard({ finalText: "count 已在账本里", findings: { count: "4173" } }),
-      { action: "accept" },
-      "桩文本里的值仍可作为证据",
-    );
-    const forged = await guard({ finalText: "x", findings: { count: "9999" } });
-    assert.equal(forged.action, "revise", "桩里没有的值仍是伪造信号");
+    // 头部值与桩内探针都必须核得到（后者正是评审要补的那一格）。
+    for (const findings of [{ count: "4173" }, { stubline: "only-in-stub" }]) {
+      assert.deepEqual(
+        await guard({ finalText: "值在账本文本里", findings }),
+        { action: "accept" },
+        `${Object.keys(findings)[0]} 只在${Object.keys(findings)[0] === "count" ? "保留头部" : "引擎桩"}里，仍必须核得到`,
+      );
+    }
+    // 同标签换值 ⇒ 能判 revise；这一条同时反证上面的 accept 不是“未知标签被 warn+skip”误得：
+    // 若 `stubline` 不在候选集里，这里只会 accept 而不是 revise。
+    // { stubline: "only-in-tail" } 钉的就是「只活在被丢掉尾部里的值不再可核验」。
+    for (const findings of [{ count: "9999" }, { stubline: "only-in-tail" }]) {
+      const forged = await guard({ finalText: "x", findings });
+      assert.equal(forged.action, "revise",
+        `${Object.keys(findings)[0]}=${Object.values(findings)[0]} 不在账本文本里，必须判 revise`);
+    }
   });
 });
 

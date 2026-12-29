@@ -15,7 +15,9 @@
 //   若结果行写入被拒，`tool-result-unledgered` 行会保留同一份结果内容，避免只剩身份。
 //   `tool-executed` 行继续显式携带 `toolUseId`，不许由「缺结果行」反推。
 //
-// 宿主可见面：账本 `.jsonl` 里从此多一种 `kind: "recovery"` 的行。它是**新行类型**，
+// 宿主可见面：恢复行**侧车** `<runId>.recovery.jsonl`（路径 = `src/store/file.js#recoveryRowsPath`）里
+// 从此多一种 `kind: "recovery"` 的行——它**不进**轮记录账本 `<runId>.jsonl`，`store.load()` 也读不到它
+//（issue #769 的裁决：恢复行不是一轮，挤进轮记录通道会让每一处读口都读到它）。它是**新行类型**，
 // 契约（`docs/host-consumer-contract.md` / `_cn.md` 的「Ledger recovery rows」一节）写清了形状、
 // 写入时机，以及**宿主遇到不认识的 `kind` 该怎么办**——在此之前契约里**没有**「未知 kind 忽略」
 // 这句承诺（现查：两份契约里 `unrecognized/未知 kind` 只出现在 provider 槽位 / notes 计数 / JSON 字段三处）。

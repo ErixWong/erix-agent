@@ -8,13 +8,15 @@
 // 基线两场景条目与 volatileKeys 一字不动（脚本里有守卫）。
 import { readFile, writeFile } from "node:fs/promises";
 
-import {
+// 评审 finding 6：不得依赖临时工作树。捕获脚本与本脚本**同目录**，用 `import.meta.url` 相对定位；
+// 夹具路径由被导入模块自己给出（它内部也是按 `import.meta.url` 算的），所以任何检出目录都能跑。
+const {
   BASELINE_FIXTURE_SHA256,
   BASELINE_SCENARIO_NAMES,
   baselineFingerprintOf,
   capture,
   FIXTURE,
-} from "/tmp/wt-1266/scripts/message-journal-golden.mjs";
+} = await import(new URL("./message-journal-golden.mjs", import.meta.url).href);
 
 const TARGET = "fold-summary-hygiene";
 /** #1261 起引擎不再写、但夹具侧仍保留的键（本次不洗）。 */

@@ -417,7 +417,7 @@ flowchart TB
     ORC2 -- "appendRound (idempotent dedup)" --> JSONL
     ORC2 --> ST
     CPE2 --> CK
-    CPE2 -- "large outputs → toolOutputs archive; model sees stub" --> JSONL
+    CPE2 -- "large outputs → head + stub only; full text NOT persisted (#1266)" --> JSONL
     EXB -- "note_take / note_read / note_list / note_forget<br/>(no credential interception — #55)" --> NASS
     NASS -- "createBuiltinNotesTools().executeTool → NotesStore<br/>(same store instance)" --> NOTES
     NASS -. "semanticStateProvider → run-state<br/>(notes directory injected, ADR-015)" .-> ORC2
@@ -426,9 +426,9 @@ flowchart TB
 
 ### Key points
 
-- **Large outputs don't blow up context**: `config.run.outputHygiene` (default limit = 15% of the host-provided `contextWindowTokens`, clamped to [8192, 100000]; 4096 only when no window is provided) stores oversized tool_result originals in the round record's `toolOutputs`; the model sees a stub + pointer. A per-round aggregate gate (`aggregate-budget`) backstops the total — archive intact, context unharmed.
+- **Large outputs don't blow up context**: `config.run.outputHygiene` (default limit = 15% of the host-provided `contextWindowTokens`, clamped to [8192, 100000]; 4096 only when no window is provided) keeps an oversized tool_result as its first `limit` characters plus an engine stub — **the full text is no longer persisted** (issue #1266 removed the round record's `toolOutputs` archive; the full bytes survive only inside the process, in the aggregate gate's byte buffer). A per-round aggregate gate (`aggregate-budget`) backstops the total — context can't blow up, and what is paid for it is retrievability: re-derive read-only or raise `outputHygiene.limit`.
 - **Retrieval is note-first (ADR-016 retirement supplement, issue #36)**: key facts are externalized via `note_take` while content is in context; later retrieved via `note_list → note_read`. The recall / bounded-recall protocol is retired — model-curated notes are high-signal content, superior to fuzzy search over raw archived output; values never noted and not deterministically re-derivable are omitted, not guessed (bench data: recall 2/0/6/0 across four runs; the notes loop 31 writes / 21 reads fully replaced it).
-- **The archive remains directly readable by the host**: round records / toolOutputs / recovery rows are fully persisted; hosts (DB backends) can reconcile and audit — the model simply no longer gets a recall retrieval channel.
+- **The archive remains directly readable by the host**: round records and recovery rows are fully persisted; hosts (DB backends) can reconcile and audit — the model simply no longer gets a recall retrieval channel, and since issue #1266 nobody does for the discarded tail of an over-limit tool result (the ledger holds head + stub only).
 - **The file store is a reference implementation**: one JSON record per JSONL line, repairs a missing trailing newline, isolates corrupt tail fragments; the contract assumes **a single writer** (one per runId per process) — cross-process locking is out of contract. Hosts needing concurrency/shared storage implement the same contract over a database (required `appendRound`/`load`, plus optional run-state / recovery-rows capabilities).
 
 ---
