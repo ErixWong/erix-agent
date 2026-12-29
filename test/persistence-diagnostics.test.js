@@ -175,6 +175,16 @@ test("appendRound failure after a tool preserves the result in the recovery ledg
     if (record.round === 1 && carriesToolResult) throw new Error("transcript unavailable after tool");
     return originalAppendRound(runId, record);
   };
+  // issue #1274（阶段 3-a-2）：结果行现在走 `appendMessage`（messages 侧车）⇒ 故障注入跟着换道。
+  // 本格钉的是「**工具已执行、结果行写不进账本** ⇒ 正文进恢复行 + 经 diagnostics 暴露」，
+  // 与那个行落在哪个容器无关；只注入 `appendRound` 会让故障静默不发生（那一写根本没走过那条腿）。
+  const originalAppendMessage = store.appendMessage.bind(store);
+  store.appendMessage = async (runId, record) => {
+    const carriesToolResult = (Array.isArray(record?.message?.content) ? record.message.content : [])
+      .some((block) => block?.type === "tool_result");
+    if (record?.round === 1 && carriesToolResult) throw new Error("transcript unavailable after tool");
+    return originalAppendMessage(runId, record);
+  };
   const events = [];
   let executions = 0;
 
@@ -202,7 +212,9 @@ test("appendRound failure after a tool preserves the result in the recovery ledg
   assert.equal(recovered.length, 1, "无法写消息行的结果必须恰有一条恢复行");
   assert.equal(recovered[0].toolResult.content, "executed",
     "恢复行必须保留本次执行的正文，而不是声称执行状态未知");
-  assert.ok(events.some((event) => event.operation === "appendRound"),
+  assert.ok(events.some((event) => event.operation === "appendRound" || event.operation === "appendMessage"),
+    // issue #1274：换道后那条失败写叫 `appendMessage`；两种都认（回落腿 / 旧宿主仍是 `appendRound`），
+    // 但必须有一条点名失败操作的诊断——「静默丢掉一行」不许过。
     "结果行写入失败仍必须经 diagnostics 暴露");
 });
 
