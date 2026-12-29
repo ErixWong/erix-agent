@@ -579,7 +579,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *       modelMetadata?: {contextWindowTokens?: number, maxOutputTokens?: number}},
  *   },
  *   capabilities?: { // issue #498 (S4a / S4b / S4c): the capability container. Three groups: `hooks` (17 host callbacks + 2 polymorphic knobs), `checks` (deliverables checks), `ports` (infrastructure / strategy implementations).
- *     hooks?: {onEvent?: (event: LoopEvent) => void, onObserverError?: (error: Error, context: {channel: string, runId?: string, type?: string, round?: number, toolName?: string, method?: string}) => void,
+ *     hooks?: {onEvent?: (event: LoopEvent) => void, onObserverError?: (error: Error, context: {channel: string, runId?: string, parentRunId?: string, type?: string, round?: number, toolName?: string, method?: string, reason?: string}) => void, // channel 通常是回调名；引擎主动上报的缺陷用一个自定的通道名（目前：`transcript_write` + `reason: "message_channel_capability_lost"` + `round`），字段清单见契约「onObserverError」那张表
  *       onPersistenceError?: (error: Error) => void,
  *       onRound?: (record: object) => void, onJudge?: (info: JudgeEvent) => void,
  *       onToolResult?: (name: string, result: string, metadata?: object) => any,
@@ -609,7 +609,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   onToolResult?: (name:string, result:string, metadata?:object) => any,
  *   onPersistenceError?: (error:Error) => void,
  *   onFoldSummary?: ((payload: object) => void | Promise<void>)|undefined,
- *   onObserverError?: (error:Error, context:{channel:string, runId?:string, type?:string, round?:number, toolName?:string, method?:string}) => void,
+ *   onObserverError?: (error:Error, context:{channel:string, runId?:string, parentRunId?:string, type?:string, round?:number, toolName?:string, method?:string, reason?:string}) => void, // `runId`/`parentRunId` 由记账口统一注入（没传就不编字段）；`reason` 只出现在引擎主动上报的通道上（`transcript_write`）
  *   signal?: AbortSignal,
  *   onDelta?: (chunk:string) => void,       // 观察者（issue #173 PR-B）：抛错被隔离
  *   onReasoningDelta?: (chunk:string) => void, // 同上

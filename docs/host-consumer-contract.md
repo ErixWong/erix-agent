@@ -2026,10 +2026,12 @@ observer throws synchronously, or returns a rejected promise (onRound / onToolRe
    The paths that can still end a run are the engine's own: see
    "Termination decision table (issue #170)".
 2. **Every report names its channel.** `onObserverError(error, context)` receives a
-   plain object that always carries `channel` — the callback name, or `"unknown"` if
-   the engine ever reports without one — and always carries `runId` when the host
-   supplied the `runId` option, so a host running runs in parallel can attribute the
-   failure. The extra fields below are the complete set per channel and are additive;
+   plain object that always carries `channel` — normally the callback name, `"unknown"` if
+   the engine ever reports without one, or an **engine-named channel** for a defect the
+   engine reports on its own initiative (the only one today: `transcript_write`, see the
+   table) — and always carries `runId` when the host supplied the `runId` option, plus
+   `parentRunId` when the host supplied that one, so a host running runs in parallel can
+   attribute the failure. The extra fields below are the complete set per channel and are additive;
    a host must not require anything more:
 
 | `context.channel` | Extra fields | Engine guard |
@@ -2040,6 +2042,7 @@ observer throws synchronously, or returns a rejected promise (onRound / onToolRe
 | `onToolResult` | `toolName`, `round` | `executeToolBlock` (`src/loop/run-snapshot-executor.js`) |
 | `onJudge` | `round`, `kind` | `emitJudge` (`src/loop/orchestrator.js`) |
 | `onDelta`, `onReasoningDelta`, `onToolCall`, `onUsage` | `round`, `type` (the streamed event type) | `dispatchAttemptEvent` (`src/loop/provider-runner.js`) |
+| `transcript_write` (engine-initiated, not a callback name) | `reason: "message_channel_capability_lost"`, `round` — the store had `appendMessage` when the loop started and lost it mid-run, so body text was written as the pre-swap round-channel `kind: "message"` row instead of onto the `messages` channel (issue #1274; the run keeps going, nothing is dropped) | `appendMessageRowToTranscript` (`src/loop/orchestrator.js`) |
 
    The startup diagnostics keep their exactly-once-per-run guarantee even when the
    host throws: the dedup marker is set before the callback runs.

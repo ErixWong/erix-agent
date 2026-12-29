@@ -1637,9 +1637,10 @@ promise，与经 `runToolLoop` 进来时逐字相同。
    工具结果照常送给模型；`onEvent` 抛错后引擎继续发事件（事件流不再在第一次宿主失败处
    断裂）。仍能终结 run 的只有引擎自己的路径：见「终止裁决决策表（issue #170）」。
 2. **每一笔上报都报出自己的通道。** `onObserverError(error, context)` 收到的是一个普通
-   对象，恒带 `channel`——即回调名，引擎若未给出则为 `"unknown"`；宿主传了 `runId` 选项时
-   恒带 `runId`，因此并行跑多个 run 的宿主能把错误归因到具体 run。下表列出每个通道额外的
-   字段全集，均为 additive 字段，宿主不得要求更多：
+   对象，恒带 `channel`——通常是回调名，引擎若未给出则为 `"unknown"`；而引擎**主动**上报的
+   缺陷用一个**自定的通道名**（目前只有一个：`transcript_write`，见下表）。宿主传了 `runId`
+   选项时恒带 `runId`，传了 `parentRunId` 时恒带 `parentRunId`，因此并行跑多个 run 的宿主
+   能把错误归因到具体 run。下表列出每个通道额外的字段全集，均为 additive 字段，宿主不得要求更多：
 
 | `context.channel` | 额外字段 | 引擎防护点 |
 |---|---|---|
@@ -1649,6 +1650,7 @@ promise，与经 `runToolLoop` 进来时逐字相同。
 | `onToolResult` | `toolName`、`round` | `executeToolBlock`（`src/loop/run-snapshot-executor.js`） |
 | `onJudge` | `round`、`kind` | `emitJudge`（`src/loop/orchestrator.js`） |
 | `onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage` | `round`、`type`（流式事件类型） | `dispatchAttemptEvent`（`src/loop/provider-runner.js`） |
+| `transcript_write`（引擎主动上报，不是回调名） | `reason: "message_channel_capability_lost"`、`round`——store 在循环开始时还有 `appendMessage`、跑中途丢了，于是正文被写成换道前那条轮通道 `kind: "message"` 行，而不是落到 `messages` 通道（issue #1274；run 照跑，正文一行不丢） | `appendMessageRowToTranscript`（`src/loop/orchestrator.js`） |
 
    启动期诊断事件即使宿主抛错也保持「每个 run 恰好一条」的去重承诺：去重标记在回调之前
    就已置位。
