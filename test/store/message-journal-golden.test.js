@@ -99,12 +99,12 @@ const captured = await capture();
 
 // issue #1261（store v2 阶段 2-d）：基线夹具里的引擎轮记录带 `runState` / `runStateMeta`，
 // 而现实现已经不再产出它们（快照通道删除，轮记录上那份 run-state 副本随之外迁）。
-// issue #1281（D8 剩余）：同理停写 `textPreview` / `l0facts`（均为从账本可重算的派生物）。
+// issue #1281（D8 剩余）：同理停写 `textPreview` / `l0facts` / `foldedPayload`（均为从账本可重算/冗余的派生副本）。
 // 这些都是**有意**的形状变更，不是漂移 ⇒ 与 #438/#742 那条豁免通道方向相反：那条剥**捕获侧**
 // （基线产不出的新键），这条剥**夹具侧**（现实现不再产出的退役键）。剥什么逐条记进
 // `retiredRunStateCensus` 并由下面的用例钉住：引擎若哪天重新往轮记录写这几个键，
 // 捕获侧会带上而夹具侧已被剥 ⇒ 差异当场重现，不会悄悄吞掉。
-const RETIRED_ROUND_RECORD_KEYS = ["runState", "runStateMeta", "textPreview", "l0facts"];
+const RETIRED_ROUND_RECORD_KEYS = ["runState", "runStateMeta", "textPreview", "l0facts", "foldedPayload"];
 const ENGINE_ROUND_ROW = /:engine:round:\d+(?::|$)/u;
 /** @type {Array<{name: string, detail: Array<{round: number|undefined, keys: string[]}>}>} */
 const retiredRunStateCensus = [];
@@ -293,7 +293,7 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
     [
     ["single-run", [[0, ["l0facts"]], [1, ["runState", "textPreview", "l0facts"]], [2, ["runState", "textPreview", "l0facts"]], [3, ["runState", "textPreview", "l0facts"]], [4, ["runState", "textPreview", "l0facts"]], [5, ["runState", "textPreview", "l0facts"]]], []],
     ["crash-resume", [[0, ["l0facts"]], [1, ["runState", "textPreview", "l0facts"]], [2, ["runState", "textPreview", "l0facts"]], [3, ["runState", "textPreview", "l0facts"]], [4, ["runState", "textPreview", "l0facts"]], [5, ["runState", "textPreview", "l0facts"]]], []],
-    ["fold-summary-hygiene", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]], [5, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]], [5, ["textPreview", "l0facts"]]]],
+    ["fold-summary-hygiene", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts", "foldedPayload"]], [5, ["textPreview", "l0facts", "foldedPayload"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts", "foldedPayload"]], [5, ["textPreview", "l0facts", "foldedPayload"]]]],
     ["settle-cancel-resume", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]]]],
     ["dangling-no-resume", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]]]],
     ],

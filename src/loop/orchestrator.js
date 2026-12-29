@@ -7019,9 +7019,12 @@ export async function runToolLoop(options) {
     const roundRecord = record;
     if (compaction.folded) {
       roundRecord.folded = true;
-      if (compaction.foldedPayload !== undefined) {
-        roundRecord.foldedPayload = compaction.foldedPayload;
-      }
+      // issue #1281（D8 剩余，停写）：轮记录不再写 `foldedPayload`（被折原文的咨询性归档副本）。
+      // 它是「账本已有行的逐字节复制」——被折轮次的正文早已作为消息行入 `messages` 通道（fold-archive.js
+      // #460 头注释实测：归档字节 ≈ 那些行自身 messages 字节），`resume-manager` 从不回读这一份；
+      // 需要原文时 `recall_read` 从完整账本逐字取回（见 `src/tools/recall.js` 口径）。策略/定稿处对
+      // `result.foldedPayload`（全量内存量）的依赖（摘要 / navigationRecord / stub）不依赖轮记录这一份。
+      // 夹断留痕 `foldedPayloadMeta`（§2.2 待定、有读者）照旧写；旧记录带 `foldedPayload` 时读侧照旧兼容。
       // issue #460：丢了多少要留痕，否则「归档被夹断」与「本来就没折过」在账本上同形。
       if (compaction.foldedPayloadMeta !== undefined) {
         roundRecord.foldedPayloadMeta = compaction.foldedPayloadMeta;
@@ -7113,40 +7116,11 @@ export async function runToolLoop(options) {
         }
       }
     }
-    // issue #460：宿主有权对**单条记录**定界（本站 1 MB）。归档是咨询性字段 —— 正文早已按轮
-    // 入账、resume 从不回读这一份 —— 所以「归档写不下」最多是取证面降级，不得升格成
-    // `persistence_failed` 整 run 终局（连带 `sideEffect=executed_uncommitted` 的副作用重复）。
-    // 判据：剥掉归档重试一次仍失败 ⇒ 才是真的存储故障，照旧终局。
-    let persisted;
-    try {
-      persisted = await persist("appendRound", runId, record);
-    } catch (archiveError) {
-      const droppedArchive = roundRecord.foldedPayload;
-      // 空归档不可能是尺寸元凶：剥它等于原样重试，直接交回原错（保住原始失败的判别面）。
-      if (!Array.isArray(droppedArchive) || droppedArchive.length === 0) throw archiveError;
-      /** @type {Record<string, any>} */
-      const leanRecord = { ...record };
-      leanRecord.foldedPayloadMeta = {
-        ...(roundRecord.foldedPayloadMeta ?? {}),
-        rejectedByHost: true,
-        droppedMessages: droppedArchive.length,
-        droppedBytes: payloadByteLength(droppedArchive),
-      };
-      delete leanRecord.foldedPayload;
-      // 非致命：记一笔降级事实（`fatal: false`），run 继续。
-      await reportPersistenceError(archiveError, persistenceErrorEvent({
-        operation: "appendRound",
-        phase: "transcript",
-        runId,
-        parentRunId,
-        sideEffect: runLoopState.toolExecutedThisRound
-          ? "executed_uncommitted"
-          : "not_started",
-        error: archiveError,
-        fatal: false,
-      }));
-      persisted = await persist("appendRound", runId, leanRecord);
-    }
+    // issue #1281（D8 剩余）：`#460` 的「剥归档降级」路径已移除——轮记录不再写 `foldedPayload`
+    // 归档副本，记录不会因归档撑爆而超宿主定界，旧路径的触发面（剥掉咨询性归档后重试）已不存在。
+    // 正文入 `messages` 通道、夹断留痕入 `foldedPayloadMeta`，两者都不受这一改动影响。
+    // 若轮记录因**其它**原因写不下，`persist` 自带退避重试；耗尽仍失败即抛（与其他账本写失败同口径）。
+    await persist("appendRound", runId, record);
     // 工单 261021 写侧：正文的计数已跟着消息行走（`appendMessageRowToTranscript`），轮行只剩元数据。
     for (const entry of engineTextAfterRound) {
       await appendEngineMessagesToTranscript(entry.message, round, entry.slot);

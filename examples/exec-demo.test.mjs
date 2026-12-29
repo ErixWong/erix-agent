@@ -619,10 +619,11 @@ test(
     const transcript = await loadTranscriptForAssertion(store, runId);
     const folded = transcript.filter((r) => r.folded);
     assert.ok(folded.length >= 1, "store 应有 folded 记录");
-    assert.ok(
-      folded[0].foldedPayload?.length >= 1,
-      "foldedPayload 应含被折叠轮次原文",
-    );
+    // issue #1281（D8 剩余）：轮记录不再写 `foldedPayload`（被折原文的咨询性归档副本）；
+    // 折叠仍如实记录区间，被折原文留在账本 messages 里（逐字取回由 #896 / #1046 专门钉）。
+    // 这里钉停写不变量：有区间、无归档副本。
+    assert.ok(folded[0].foldedRoundRange, "folded 记录必须带被折轮次区间");
+    assert.equal(folded[0].foldedPayload, undefined, "#1281：归档副本不得进轮记录");
   },
 );
 
@@ -915,10 +916,10 @@ test(
     const transcript = await loadTranscriptForAssertion(store, runId);
     const folded = transcript.filter((r) => r.folded);
     assert.ok(folded.length >= 1, "store 应有 folded 记录");
-    assert.ok(
-      folded[0].foldedPayload?.length >= 1,
-      "foldedPayload 应含被折叠轮次原文",
-    );
+    // issue #1281（D8 剩余）：轮记录不再写 `foldedPayload`（被折原文的咨询性归档副本）；
+    // 折叠仍如实记录区间，被折原文留在账本 messages 里（逐字取回由 #896 / #1046 专门钉）。
+    assert.ok(folded[0].foldedRoundRange, "folded 记录必须带被折轮次区间");
+    assert.equal(folded[0].foldedPayload, undefined, "#1281：归档副本不得进轮记录");
     assert.ok(
       result.compactionStats[0].tokensAfter <
         result.compactionStats[0].tokensBefore,

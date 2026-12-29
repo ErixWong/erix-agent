@@ -141,9 +141,21 @@ async function runS4(runId) {
   return { store, runId, result, afterFold, ledgerRows, windowText };
 }
 
-// 取账本里承载 foldedPayload / 折叠事实的那一行（折叠内容落在轮载体行上）。
+// 取账本里承载折叠事实的那一行（折叠元数据落在轮载体行上）。
+// issue #1281：`foldedPayload` 已从轮记录停写——被折 verbatim 的**去处**是账本的 `messages`
+// （消息行被读侧折回轮载体），不再是轮记录上的归档副本。
 function factsBearingRows(rows) {
-  return (rows ?? []).filter((r) => Array.isArray(r?.foldedPayload) && r.foldedPayload.length > 0);
+  return (rows ?? []).filter((r) => r?.folded === true && r?.foldedRoundRange);
+}
+// 把账本里每一行的正文（`messages`）拼成一个大 blob——被折 verbatim 的 durable 去处就在这。
+// 不读 `foldedPayload`（已停写）。旧账本行若仍带 `foldedPayload`，一并拼入不影响 grep 命中。
+function ledgerVerbatimBlob(rows) {
+  const parts = [];
+  for (const row of rows ?? []) {
+    if (Array.isArray(row?.messages)) parts.push(JSON.stringify(row.messages));
+    if (row?.foldedPayload !== undefined) parts.push(JSON.stringify(row.foldedPayload));
+  }
+  return parts.join("\n");
 }
 // 取账本里的 foldedFacts（可能直接挂行上，也可能挂 increment）。
 function collectFoldedFacts(rows) {
@@ -158,12 +170,14 @@ function collectFoldedFacts(rows) {
 }
 
 // ── 判据 1：拆轮折掉的哨兵进 foldedPayload 账本 ───────────────────────────────
-test("#1046 判据1：拆轮折掉的哨兵进 foldedPayload（条数>0 且哨兵可逐字 grep 到）", async () => {
+test("#1046 判据1：拆轮折掉的哨兵进**账本 messages**（条数>0 且哨兵可逐字 grep 到）", async () => {
   const { ledgerRows } = await runS4("s4-1046-c1");
-  const payloadRows = factsBearingRows(ledgerRows);
-  assert.ok(payloadRows.length > 0, "至少一条账本行带非空 foldedPayload（拆轮内容进账本），实测全空");
-  const blob = JSON.stringify(payloadRows.map((r) => r.foldedPayload));
-  assert.ok(blob.includes(SENTINEL), "哨兵必须能在 foldedPayload 里 grep 到");
+  const foldRows = factsBearingRows(ledgerRows);
+  assert.ok(foldRows.length > 0, "至少一条账本行带折叠元数据（真发生过折叠），实测全空");
+  // issue #1281：被折 verbatim 的去处是账本 `messages`（消息行折回轮载体），不再依赖轮记录上的
+  // `foldedPayload` 副本。哨兵及其附近数值必须能从账本逐字 grep 到（证明确是原文而非摘要）。
+  const blob = ledgerVerbatimBlob(ledgerRows);
+  assert.ok(blob.includes(SENTINEL), "哨兵必须能在账本正文里 grep 到");
   assert.ok(blob.includes("77193"), "哨兵附近数值也必须在（证明确是逐字原文而非摘要）");
 });
 
@@ -273,7 +287,7 @@ test("#1046 判据5：模型窗口有替代物（history 表覆盖被折轮次 1
   const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => store.load(runId) });
   const g = JSON.parse(String(await executeTool({ name: "recall_read", input: { pattern: SENTINEL, fromRound: 1, toRound: 20 } })));
   assert.equal(g.status, "found", "窗口没有 verbatim 时，账本必须仍可逐字取回（否则等于丢失）");
-  // ③ 账本确有全文（foldedPayload 落账）。
-  assert.ok(factsBearingRows(ledgerRows).some((r) => JSON.stringify(r.foldedPayload).includes(SENTINEL)),
-    "被折哨兵全文必须落在账本 foldedPayload（这是「不注入窗口也安全」的前提）");
+  // ③ 账本确有全文（issue #1281：落在账本 `messages`，不再落 `foldedPayload`）。
+  assert.ok(ledgerVerbatimBlob(ledgerRows).includes(SENTINEL),
+    "被折哨兵全文必须落在账本正文（这是「不注入窗口也安全」的前提）");
 });

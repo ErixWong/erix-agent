@@ -63,11 +63,31 @@ function makeProvider({ toolTurns = 6, tag = "" } = {}) {
 /** 折叠必然发生的那条路：`budgetTokens` 很小 + `sliding-window` 策略（零 LLM、机械替代物）。 */
 async function runFolding({ onFoldSummary, store = createMemoryTranscriptStore(), runId = "s-567-identity" } = {}) {
   const payloads = [];
+  /**
+   * issue #1281：轮记录不再写 `foldedPayload`（被折原文的咨询性归档副本）⇒ 「从账本那份归档
+   * 逐位重算 `foldId`」的旧读法失效。本夹具改为**就地捕获策略 compact() 交回的被折负载**（与折叠
+   * 同序、与 `payloads`/`factRecords` 1:1），用它重算 `foldId`——被折输入仍独立于事实记录，
+   * 等式 `foldId === fingerprint(被折负载 + 区间)` 仍是真命题（不是同义反复）。
+   */
+  /** @type {Array<{ messages: any[], range: any }>} */
+  const foldInputs = [];
+  const baseStrategy = createFoldStatisticalStrategy({ keepRounds: 1 });
+  const strategy = {
+    name: baseStrategy.name,
+    shouldCompact: (...args) => baseStrategy.shouldCompact(...args),
+    async compact(...args) {
+      const result = await baseStrategy.compact(...args);
+      if (result && result.compacted) {
+        foldInputs.push({ messages: result.foldedPayload, range: result.foldedRoundRange ?? null });
+      }
+      return result;
+    },
+  };
   const run = await runDirect({
     // 观察面走**规位**（`capabilities.hooks.*`），不用已退役的顶层扁平拼写（#499 / #498 S4c）：
     // 新写的格子不往兼容钉子的计数面添写点（清单外的扁平写点会令 `scripts/compat-pin-allowlist.mjs` 白名单判据变红）。
     capabilities: {
-      ports: { strategy: createFoldStatisticalStrategy({ keepRounds: 1 }) },
+      ports: { strategy },
       hooks: {
         onFoldSummary: (payload) => {
           payloads.push(payload);
@@ -91,6 +111,7 @@ async function runFolding({ onFoldSummary, store = createMemoryTranscriptStore()
     run,
     records,
     payloads,
+    foldInputs,
     factRecords: records.filter((record) => record[FOLDED_FACTS_RECORD_FIELD] !== undefined),
   };
 }
@@ -152,24 +173,31 @@ test("②同一折叠投递两次 ⇒ foldId / seq 都相同：身份是被折�
   assert.equal(allocator.allocate(""), undefined, "空 foldId 不占号（没事实就不写键）");
   assert.equal(allocator.allocate(undefined), undefined);
 
-  // 乙：身份是**被折输入的函数**，不是时刻 / 随机量。可证伪面：拿账本里的 `foldedPayload`
-  // + `foldedRoundRange` 重算指纹，必须逐位等于落账的 `foldId` ⇒ 同一个折叠输入重放多少次
-  // 都是同一个 id（宿主可以幂等去重，不用靠时刻）。
+  // 乙：身份是**被折输入的函数**，不是时刻 / 随机量。可证伪面：拿**被折负载 + 区间**重算指纹，
+  // 必须逐位等于落账的 `foldId` ⇒ 同一个折叠输入重放多少次都是同一个 id（宿主可幂等去重，不靠时刻）。
+  // issue #1281：轮记录已停写 `foldedPayload` ⇒ 输入改取夹具就地捕获的那份被折负载（独立于事实记录）；
+  // 若引擎当年往 `foldId` 里掺了时刻/随机量，重算就对不上 ⇒ 本格仍是有牙的反向证。
   // ⚠ 范围：机械路径（`sliding-window` / `fold-statistical`，`lastFoldSummaryOutcome === undefined`）
-  // 下指纹输入就是「被折负载 + 区间 + 恢复提示」，所以能从账本重算；摘要器路径的指纹还含
-  // 续写基底与截断后的入参（#469），那不是账本可重算的——两条路径的共同契约只是「同输入同 id」。
-  const { payloads, factRecords } = await runFolding();
+  // 下指纹输入就是「被折负载 + 区间 + 恢复提示」；摘要器路径的指纹还含续写基底与截断后入参
+  //（#469），那不是可就地重算的——两条路径的共同契约只是「同输入同 id」。本夹具走机械路径。
+  const { payloads, factRecords, foldInputs } = await runFolding();
   assert.ok(factRecords.length >= 2, `前提：这条路径必须真的折过至少两次，实测 ${factRecords.length}`);
-  for (const record of factRecords) {
+  assert.equal(foldInputs.length, factRecords.length,
+    "捕获的被折输入必须与事实记录 1:1（都按折叠发生顺序）");
+  const factsBySeq = [...factRecords].sort((a, b) => (factsOf(a).seq ?? 0) - (factsOf(b).seq ?? 0));
+  for (let index = 0; index < factsBySeq.length; index += 1) {
+    const record = factsBySeq[index];
     const fact = factsOf(record);
+    const input = foldInputs[index];
+    assert.ok(Array.isArray(input?.messages), `第 ${index} 次折叠必须捕获到被折负载`);
     assert.equal(
       fact.foldId,
       foldSummaryFingerprint({
-        messages: record.foldedPayload,
+        messages: input.messages,
         roundRange: record.foldedRoundRange ?? null,
         recoveryHint: null,
       }),
-      `foldId 必须能从账本那份被折负载逐位重算（第 ${record.round} 轮）——重放同一个折叠输入必须得到同一个 id`,
+      `foldId 必须能从被折负载逐位重算（第 ${record.round} 轮）——重放同一个折叠输入必须得到同一个 id`,
     );
   }
   // 同一 foldId 在投递里只出现一次（不重投）；一旦重投，分配器会把它映射回同一个 seq。
