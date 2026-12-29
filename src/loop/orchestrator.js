@@ -6961,10 +6961,18 @@ export async function runToolLoop(options) {
       // 这类调用；有键才写（同 `judge`/`compactionStats` 的缺省口径）。强制收尾发生在最后一条轮记录
       // 之后 ⇒ 它只出现在 run 级 `result.engineUsage` 里。
       ...(roundEngineCallCount === 0 ? {} : { engineUsage: { ...roundEngineUsage } }),
-      textPreview: textFromBlocks(content),
+      // issue #1281（D8 剩余，停写）：轮记录不再写 `textPreview`。它是 `textFromBlocks(content)`
+      // 的纯文本副本，而 `content` 本身已在 `response.content` 与 `messages` 通道里逐字入账 ⇒ 可
+      // 从账本重算，不是独立事实。读侧对旧记录兼容：`bin/display/projection.js` 仍把旧行的
+      // `textPreview` 当「无 `response` / 无 assistant 消息」时的最后一档兜底（新记录带 `response`，
+      // 投影轮不到它）。契约见 `docs/host-consumer-contract*.md` 的 `textPreview`（已改「停写/仅旧」）。
       toolUses: content.filter((block) => block?.type === "tool_use").length,
       summary: roundSummary,
-      l0facts: currentL0,
+      // issue #1281（D8 剩余，停写）：轮记录不再写 `l0facts`。它是 `extractL0Facts(currentRoundMessages)`
+      // 从本轮消息现算的派生物，可从 `messages` 通道重算 ⇒ 不是「不可重算事实」（无需按 #1257 搬
+      // events）。续跑读侧本就有一条重算兜底（`resume-manager.js` 的 `record.l0facts ?? extractL0Facts(
+      // record.messages, {seenErrors})`，是「无 l0facts 的远古记录」的既有路径）；停写后续跑恒走该路径，
+      // 逐轮以共享 `errorSeen` 重放 ⇒ 与写入时同一口径。旧记录带 `l0facts` 时读侧照旧优先用它，不抛。
       ...(compactionStats.length > compactionStatsStart
         ? { compactionStats: cloneState(compactionStats.slice(compactionStatsStart)) }
         : {}),

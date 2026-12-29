@@ -1198,7 +1198,9 @@ export async function restoreResume(ctx) {
       dedupKey: `${String(ctx.runId)}:engine:round:0:seed`,
       messages: [...ctx.messages],
       summary: "missing",
-      l0facts: extractL0Facts(ctx.messages),
+      // issue #1281（D8 剩余，停写）：种子记录不再写 `l0facts`。与轮记录同口径——它是 `extractL0Facts`
+      // 从 `messages` 现算的派生物，续跑侧可按需重算；且种子行 `round: 0` 不进 governor 历史（读侧
+      // 的 `record.round > 0` 守卫已把它排除），旧的 `l0facts` 从无人读。旧种子行带 `l0facts` 时读侧照旧兼容。
       ts: new Date().toISOString(),
     });
     if (persisted) ctx.persistedTranscriptLength += ctx.messages.length;

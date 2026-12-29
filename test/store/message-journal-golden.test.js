@@ -99,11 +99,12 @@ const captured = await capture();
 
 // issue #1261（store v2 阶段 2-d）：基线夹具里的引擎轮记录带 `runState` / `runStateMeta`，
 // 而现实现已经不再产出它们（快照通道删除，轮记录上那份 run-state 副本随之外迁）。
-// 这是**有意**的形状变更，不是漂移 ⇒ 与 #438/#742 那条豁免通道方向相反：那条剥**捕获侧**
+// issue #1281（D8 剩余）：同理停写 `textPreview` / `l0facts`（均为从账本可重算的派生物）。
+// 这些都是**有意**的形状变更，不是漂移 ⇒ 与 #438/#742 那条豁免通道方向相反：那条剥**捕获侧**
 // （基线产不出的新键），这条剥**夹具侧**（现实现不再产出的退役键）。剥什么逐条记进
-// `retiredRunStateCensus` 并由下面的用例钉住：引擎若哪天重新往轮记录写 `runState`，
+// `retiredRunStateCensus` 并由下面的用例钉住：引擎若哪天重新往轮记录写这几个键，
 // 捕获侧会带上而夹具侧已被剥 ⇒ 差异当场重现，不会悄悄吞掉。
-const RETIRED_ROUND_RECORD_KEYS = ["runState", "runStateMeta"];
+const RETIRED_ROUND_RECORD_KEYS = ["runState", "runStateMeta", "textPreview", "l0facts"];
 const ENGINE_ROUND_ROW = /:engine:round:\d+(?::|$)/u;
 /** @type {Array<{name: string, detail: Array<{round: number|undefined, keys: string[]}>}>} */
 const retiredRunStateCensus = [];
@@ -278,10 +279,11 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
     },
   ]);
   // issue #1261（store v2 阶段 2-d）的**反向**豁免面：`runState` / `runStateMeta` 引擎不再产出。
-  // 基线两场景（single-run/crash-resume）字节被 SHA 钉住，夹具里仍带着 runState 副本 ⇒ 仍逐轮被剥。
-  // issue #1273 重捕后，三个新场景（fold-summary-hygiene / settle-cancel-resume / dangling-no-resume）
-  // 由现引擎逐键重捕 ⇒ 引擎已不再往轮记录写 runState ⇒ 这三条不再贡献剥离面（普查只剩基线两条）。
-  // 引擎若哪天重新写这两个键，捕获侧会带上 ⇒ 新场景条目当场重现差异。
+  // issue #1281（D8 剩余）：同理 `textPreview` / `l0facts` 引擎不再产出（均为可重算的派生副本）。
+  // 基线两场景（single-run/crash-resume）字节被 SHA 钉住，夹具里仍带着 runState 副本 ⇒ 逐轮被剥。
+  // #1281 后五个场景都因 textPreview/l0facts 贡献剥离面（基线场景额外带 runState），
+  // round 0 的种子行只带 l0facts（无 response，但 dedupKey 命中引擎轮行正则 ⇒ 被识别并剥）。
+  // 引擎若哪天重新写这几个键，捕获侧会带上 ⇒ 当场重现差异。
   assert.deepEqual(
     retiredRunStateCensus.map((entry) => [
       entry.name,
@@ -289,8 +291,11 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
       entry.detail.filter((row) => row.channel === "rawRows").map((row) => [row.round, row.keys]),
     ]),
     [
-    ["single-run", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], []],
-    ["crash-resume", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], []],
+    ["single-run", [[0, ["l0facts"]], [1, ["runState", "textPreview", "l0facts"]], [2, ["runState", "textPreview", "l0facts"]], [3, ["runState", "textPreview", "l0facts"]], [4, ["runState", "textPreview", "l0facts"]], [5, ["runState", "textPreview", "l0facts"]]], []],
+    ["crash-resume", [[0, ["l0facts"]], [1, ["runState", "textPreview", "l0facts"]], [2, ["runState", "textPreview", "l0facts"]], [3, ["runState", "textPreview", "l0facts"]], [4, ["runState", "textPreview", "l0facts"]], [5, ["runState", "textPreview", "l0facts"]]], []],
+    ["fold-summary-hygiene", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]], [5, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]], [5, ["textPreview", "l0facts"]]]],
+    ["settle-cancel-resume", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]]]],
+    ["dangling-no-resume", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]]]],
     ],
     "退役键的剥离面（哪个场景、哪个通道、哪一轮、剥了哪几个键）必须逐字如此",
   );
