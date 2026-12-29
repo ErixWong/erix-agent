@@ -416,8 +416,10 @@ export function createCliDelegation({
       // issue #1263（store v2 **P1(b)**）：非空账本 + 不续跑的新起现在会被引擎当场拒（`run_id_not_fresh`）。
       // 子 run 的 `runId` 由发起者给定，而**同一个子 runId 可以被再次递过来**（重试、同名册项、宿主自己
       // 先预置了子账本），那时它的账本已经非空 —— 那正是「接着这条 lineage」的现场。宿主口径与主 CLI
-      // 同一条：账本非空 ⇒ 续跑（`bin/cli.js:1194`）。占用判据**复用引擎那一支探针**（三张表都看，见 `childLedgerIsContinuation`）——宿主自己另写一份「只看 `store.load`」的判据，就会在「账本里只有 events
-      // 或只有恢复行」的子 runId 上漏判，然后被引擎以 `run_id_not_fresh` 拒掉这次子 run（评审一轮 P3）。
+      // 同一条：**有轮记录**才续跑（`bin/cli.js:1194`）。占用判据**复用引擎那一支探针**（三张表都看，见
+      // `childLedgerIsContinuation`）；但**设不设 `resume` 只看轮记录** —— `resume-manager` 要求
+      // `store.load()` 至少有一条轮记录，只有 events 或只有恢复行的账本递 `resume: true` 会进恢复分支
+      // 然后报「无可恢复记录」（评审二轮 P2）⇒ 那种子账本不设 resume，交回引擎给 `run_id_not_fresh`。
       const childLedgerFilled = await childLedgerIsContinuation(assembly.store, runId);
       const result = await runToolLoop({
         provider,
@@ -433,8 +435,8 @@ export function createCliDelegation({
           },
           run: {
             runId,
-            // issue #1263：这个子 runId 的账本已有行 ⇒ 这次子 run 是续跑（理由见上面 `childLedgerFilled`）。
-            // 空账本一律不给这个键，于是子 run 的终局词汇与今天逐字相同。
+            // issue #1263：这个子 runId 的账本**有轮记录** ⇒ 这次子 run 是续跑（理由见上面
+            // `childLedgerFilled`）。空账本、以及只有 events / 只有恢复行的账本都不给这个键。
             ...(childLedgerFilled ? { resume: true } : {}),
             // issue #617 P0 的叶子：子 run 的发起者关联（opaque，引擎只镜像不解释）。
             ...(parentRunId === undefined ? {} : { parentRunId }),
