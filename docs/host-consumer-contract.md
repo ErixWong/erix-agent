@@ -8198,12 +8198,22 @@ with persistence on **reads the ledger before it writes anything**, and if that 
 
 - **What is probed, and in what order.** All three channels count: round records (`load`), events (`loadEvents`),
   recovery rows (`listRecoveryRows`). A single row in **any** one of them makes the ledger non-empty. An absent
-  method splits into **two** answers (review round 1 of #1263), because "cannot read" is not "read as empty":
-  a store that **can write** recovery rows (`appendRecoveryRow`) but cannot read them back has a channel that may
-  still hold a previous generation's `tool-executed` evidence, and nothing establishes that it is empty ⇒ the
-  start is **refused** as well (`run_id_occupancy_unknown`, below). Only when **neither end** exists (no
-  `listRecoveryRows` *and* no `appendRecoveryRow`) can that channel hold nothing ⇒ it is skipped and the start
-  proceeds; residual rows on such a store are then cleared by the start (see below).
+  **read** method does not prove the data is absent (review round 2 of #1263), so what decides "unknown" is the
+  **recovery-row surface**, not the read method alone: if the store implements `appendRecoveryRow` (it can put
+  rows there) *or* `clearRecoveryRows` (a start the engine lets through would clear rows it never read), then
+  that channel is live but unreadable ⇒ occupancy is **unknown** ⇒ the start is **refused**
+  (`run_id_occupancy_unknown`, below). The second half is the one that used to leak: "can clear, cannot read" is
+  precisely "cleared a table it never read".
+- **All three methods absent is a *host declaration*, not an engine guarantee.** With no `listRecoveryRows`, no
+  `appendRecoveryRow` **and** no `clearRecoveryRows`, the only surface the engine can see says "this store has no
+  such channel" ⇒ the channel is skipped and the start proceeds — and the engine then neither reads nor clears
+  that table, so **rows that exist anyway stay there, uncleared**. The obligation is the host's: by shipping that
+  shape it declares recovery rows not to be a channel of this store, and if the same persisted data is ever
+  opened by a store shape that *does* carry the channel (or an earlier generation wrote rows through one), the
+  host must give the new generation a **new `runId`** on its own word — the engine cannot see through methods it
+  was never given. It is deliberately not promoted to a required method: a store that truly never had this
+  channel keeps running on the documented required surface (see the capability table), at the price of this
+  paragraph being a promise the host makes rather than one the engine checks.
 - **`run_id_occupancy_unknown` — "not provably empty" is refused too.** Same family, different diagnosis, and
   deliberately a different value: `run_id_not_fresh` means the engine **saw** rows (the only exit is a new
   `runId`), while this one means a channel could not be read (the host has an extra exit: implement

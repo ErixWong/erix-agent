@@ -65,6 +65,16 @@ export const LEDGER_PROBE_UNREADABLE = "ledger_probe_unreadable";
 export const LEDGER_PROBE_PHASE = "run_start_ledger_probe";
 
 /**
+ * issue #1263（评审**二轮** P1）：能证明「恢复行这条通道在这个 store 里是活的」的方法面。
+ *
+ * 读口 `listRecoveryRows` 缺席时，只要这三件里**任何一件**在场（写侧 `appendRecoveryRow`、清盘侧
+ * `clearRecoveryRows`，读口本身缺席才会走到那个分支），就说明这张表在这个 store 里是**存在的**——
+ * 尤其是清盘侧：引擎会在被放行的新起上调它，于是「一次都没读过那张表」却把它清了。⇒ 占用**未知**，
+ * fail-closed 拒。三件**全缺**才记 `skipped`（见下面那段宿主义务）。
+ */
+export const RECOVERY_ROW_SURFACE_METHODS = Object.freeze(["appendRecoveryRow", "clearRecoveryRows"]);
+
+/**
  * 探哪三张表、各用哪个读口（顺序 = 判定优先级 = 报错优先级，固定不许改）。
  *
  * 三张都算，**不是**只挑一张：`events` 那一格最容易先撞（见文件头），而一个只写过恢复行的账本
@@ -76,7 +86,12 @@ export const LEDGER_PROBE_PHASE = "run_start_ledger_probe";
  *     「空不空」没有证据 ⇒ 记进 `unknownChannels`（占用**未知**），由调用方 fail-closed 拒掉这个新起
  *     （`LEDGER_OCCUPANCY_UNKNOWN_REASON`）。旧口径「缺席 ⇒ 当空集放行」在这里等于用「没看见」冒充
  *     「看见是空的」，也正是这条把上一代的恢复行清掉了。
- *   · 连 `appendRecoveryRow` 都没实现 ⇒ 这条通道在该 store 里根本不可能有行 ⇒ 记进 `skipped`，照常放行。
+ *   · **三件方法全缺**（读 `listRecoveryRows` / 写 `appendRecoveryRow` / 清 `clearRecoveryRows`，见
+ *     `RECOVERY_ROW_SURFACE_METHODS`）⇒ 记进 `skipped`，照常放行。这不是引擎证明了「没有行」，而是宿主在
+ *     **声明**「这条通道不在本 store 里」⇒ 契约把它写成**宿主的义务**：混用 store 形状时宿主自己换
+ *     `runId`；那张表里若真有行，引擎既不读也不清，原样留着。为什么不升成必需方法：实测会红 12 格，
+ *     其中两格是「只实现契约必需面的最小 store 必须跑得完」的契约级用例 ⇒ 等于在同一个 PR 里再改一次
+ *     必需面（`loadEvents` 那条升必需的路要单独走，见契约「runId 生命周期」段）。
  * `load` / `loadEvents` 自 issue #1261 起是**必需**方法（装配期 `validateTranscriptStore` 会拦），缺席
  * 只可能出现在直接构造 ctx 的调用里 ⇒ 按「不参与判定」处理，不另造第三种行为。
  */
@@ -91,8 +106,10 @@ export const LEDGER_PROBE_CHANNELS = Object.freeze([
  * @property {Record<string, number|null>} counts 探到的行数，**只含真读到的通道**（通道不存在 ⇒ 不写键；
  *   通道存在却读不到 ⇒ 写 `null`，表示「探针没看见」而不是「看见了且是空的」）
  * @property {string[]} probed 真读到过的通道名
- * @property {string[]} skipped 因**通道本身不存在**（读写两端都没实现）而没探的通道名
- * @property {string[]} unknownChannels 因**能写不能读**而占用未知的通道名（评审一轮 P1）
+ * @property {string[]} skipped 因**通道本身不存在**（读写清三件方法全缺）而没探的通道名
+ * @property {string[]} unknownChannels 因**读口缺席而其它面在场**而占用未知的通道名（评审一轮 P1、二轮 P1）
+ * @property {string[]} recoveryRowSurface 该 store 在恢复行通道上**实际实现**的方法名（写侧 / 清盘侧 / 读口），
+ *   只进 `detail` 供宿主排障，不进 `termination` 字段面
  * @property {string[]} nonEmptyChannels `counts` 里 > 0 的那些（顺序同 `LEDGER_PROBE_CHANNELS`）
  */
 
@@ -127,7 +144,7 @@ function ledgerProbeUnreadableError(method, cause, runId) {
 
 /**
  * 读三张表的行数。任一读口 reject（或 resolve 出非数组）⇒ **抛** `ledger_probe_unreadable`；
- * 读口缺席 ⇒ 要么记 `unknownChannels`（会写不会读，占用未知），要么记 `skipped`（读写两端都没有，
+ * 读口缺席 ⇒ 要么记 `unknownChannels`（写侧或清盘侧在场 ⇒ 这张表是活的却读不到），要么记 `skipped`（三件全缺，
  * 这条通道不可能有行）—— 见上面 `LEDGER_PROBE_CHANNELS` 那段。顺序固定：先 `load`、再 `loadEvents`、最后 `listRecoveryRows`，
  * 第一个坏掉的读口就是报出去的那个（不并发：并发会把「哪个读口坏了」变成竞态结果）。
  *
@@ -163,15 +180,24 @@ export async function readLedgerOccupancy({ store, runId }) {
     counts[channel] = rows.length;
     probed.push(channel);
   }
-  // 评审一轮 P1：可选读口 `listRecoveryRows` 缺席 ≠「那张表是空的」。只要这个 store **会写**恢复行
-  // （实现了 `appendRecoveryRow`），那张表就可能装着上一代留下的 `tool-executed` 证据，而探针没有任何
-  // 办法读到它 ⇒ 占用**未知**。这里把它从 `skipped`（通道不存在）改记进 `unknownChannels`（通道存在但
-  // 读不到），并把行数写成 `null`：`0` 会把「没看见」谎报成「看见是空的」。
+  // 评审**二轮** P1（判据从「只看写侧」扩到「任一恢复行面」）：**方法缺席证明不了持久化数据不存在**。
+  // 读口缺席时，写侧在场（会有行）或清盘侧在场（会被清）都足以说明这张表是活的；只认写侧会漏掉
+  // 「只有 `clearRecoveryRows`」那一半——那正是「一次没读却把它清了」的形状。
+  // 三件**全缺** ⇒ 记 `skipped`：这是宿主在说「这条通道在本 store 里不存在」，而引擎看得见的方法面是
+  // 它唯一能依据的证据 ⇒ 契约把它写成**宿主的声明与义务**（见 `LEDGER_PROBE_CHANNELS` 那段与契约
+  // 「runId 生命周期」段）：混用两种 store 形状（同一份持久化数据、同一 `runId`）由宿主自己保证换 ID。
   /** @type {string[]} */
   const unknownChannels = [];
   const optionalChannel = LEDGER_PROBE_CHANNELS.find((entry) => !entry.required)?.channel;
+  /** @type {string[]} */
+  const recoveryRowSurface = LEDGER_PROBE_CHANNELS
+    .find((entry) => entry.channel === optionalChannel) !== undefined && typeof store?.listRecoveryRows === "function"
+    ? ["listRecoveryRows"] : [];
+  for (const method of RECOVERY_ROW_SURFACE_METHODS) {
+    if (typeof /** @type {any} */ (store)?.[method] === "function") recoveryRowSurface.push(method);
+  }
   if (optionalChannel !== undefined && skipped.includes(optionalChannel)
-    && typeof /** @type {any} */ (store)?.appendRecoveryRow === "function") {
+    && recoveryRowSurface.length > 0) {
     counts[optionalChannel] = null;
     skipped.splice(skipped.indexOf(optionalChannel), 1);
     unknownChannels.push(optionalChannel);
@@ -179,7 +205,7 @@ export async function readLedgerOccupancy({ store, runId }) {
   const nonEmptyChannels = LEDGER_PROBE_CHANNELS
     .map((entry) => entry.channel)
     .filter((channel) => (counts[channel] ?? 0) > 0);
-  return { counts, probed, skipped, unknownChannels, nonEmptyChannels };
+  return { counts, probed, skipped, unknownChannels, recoveryRowSurface, nonEmptyChannels };
 }
 
 /** 行数那份人读的短串：`rounds=2, events=1, recoveryRows=0`（缺席的通道不写键，也不冒充 0）。 */
@@ -257,10 +283,12 @@ export function runIdNotFreshInfoFor(error) {
  */
 export function makeLedgerOccupancyUnknownFailure({ runId, occupancy }) {
   const { counts, unknownChannels } = occupancy;
+  const surface = [...new Set(occupancy.recoveryRowSurface ?? [])].filter((m) => m !== "listRecoveryRows");
   const detail = `Run start refused: the ledger occupancy of runId=${String(runId)} cannot be established — `
-    + `the store can WRITE recovery rows (appendRecoveryRow) but cannot READ them back (no listRecoveryRows), `
-    + `so the ${unknownChannels.join(", ") || "recoveryRows"} table may still hold rows left by a previous `
-    + `generation (${formatCounts(counts)}). `
+    + `this store exposes ${surface.length > 0 ? surface.join(" + ") : "recovery-row write/clear methods"} on the `
+    + `recovery-row channel but has no listRecoveryRows to READ it back, so the `
+    + `${unknownChannels.join(", ") || "recoveryRows"} table may still hold rows left by a previous `
+    + `generation (${formatCounts(counts)}) — and a start that cannot read that table must not clear it either. `
     + "A new generation on a ledger that is not provably empty is refused fail-closed (issue #1263, P1(b)). "
     + "Exits for the host: implement listRecoveryRows on the store, or start this generation under a NEW "
     + 'runId (or pass resume: true to continue this lineage). See docs/host-consumer-contract.md, '

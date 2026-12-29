@@ -24,8 +24,9 @@ import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createFileTranscriptStore, recoveryRowsPath } from "../../src/store/file.js";
 // issue #769 R3（B）：新错误码从读侧导出，测试**不**拼字面量（拼错了不会红在真正要钉的地方）。
 import { RECOVERY_ROWS_UNREADABLE } from "../../src/loop/resume-manager.js";
-// issue #1263（store v2 P1(b)）：同一 runId 上新一代新起的终局 reason（不拼字面量，同上）。
-import { RUN_ID_NOT_FRESH_REASON } from "../../src/loop/run-start-guard.js";
+// issue #1263（store v2 P1(b)）：同一 runId 上新一代新起的两个终局 reason（不拼字面量，同上）：
+// `run_id_not_fresh` = 探针**看见**了行；`run_id_occupancy_unknown` = 恢复行那张表**读不准**。
+import { LEDGER_OCCUPANCY_UNKNOWN_REASON, RUN_ID_NOT_FRESH_REASON } from "../../src/loop/run-start-guard.js";
 import {
   RECOVERY_EVENT_TOOL_EXECUTED,
   RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED,
@@ -557,33 +558,50 @@ test("#769 R3（A）代际边界：同一 runId 上第二次**非续跑**被 #12
   assert.deepEqual(await inner.load(runId), ledgerBefore,
     "轮记录账本**一行也不许多**（既没写新一代，也没动历史）");
 
-  // 第三段：P1(b) 之后 `clearRecoveryRows` 语义收敛为「**探针确认了两张表为空时**的残留恢复行」。
-  // 这里用**读写两端都没实现**恢复行通道的宿主 store（`listRecoveryRows` 与 `appendRecoveryRow` 都缺席）：
-  // 那条通道在这本账本里不可能有行 ⇒ 不参与判定 ⇒ 新起放行 ⇒ 清盘照常把上一代残留收掉。
-  // ⚠ 只缺**读口**（会写、不会读）是**另一种**缺席 ⇒ 占用未知 ⇒ fail-closed 拒（评审一轮 P1），
-  //    那一格由 `test/loop-run-start-fail-closed-1263.test.js` #1263-6 / -6b 钉着，不在这里重复。
+  // 第三段（评审**二轮** P1 之后重写）：`clearRecoveryRows` 的剩余用途只剩「**探针能证明为空**的账本上
+  // 的防御性清扫」——残留恢复行不再可能在一次新起里被清掉：那张表要么被读口**看见**非空
+  // （⇒ `run_id_not_fresh` 拒），要么**读不到而写侧/清盘侧在场**（⇒ `run_id_occupancy_unknown` 拒；
+  // 旧判据只认写侧，于是这一种会被放行并「一次没读却把它清了」，正是本段旧版本在做的事）。
   const residualRunId = "rec-gen-residual";
   await inner.appendRecoveryRow(residualRunId,
     buildToolExecutedRecoveryRow({ runId: residualRunId, round: 1, toolUseId: "stale-1" }));
-  const blindStore = { ...inner };
-  delete blindStore.listRecoveryRows;
-  delete blindStore.appendRecoveryRow;
-  assert.equal(blindStore.listRecoveryRows, undefined, "前置：可选读口真的缺席");
-  assert.equal(blindStore.appendRecoveryRow, undefined, "前置：写侧也缺席 ⇒ 占用是「没有那条通道」而非「未知」");
+  const unreadableStore = { ...inner };
+  delete unreadableStore.listRecoveryRows;
+  assert.equal(unreadableStore.listRecoveryRows, undefined, "前置：读口缺席");
+  assert.equal(typeof unreadableStore.clearRecoveryRows, "function", "前置：清盘侧在场 ⇒ 这张表是活的");
+  const refused = await directError({
+    provider: createFakeProvider([finalRound("不该被放行")]),
+    initialUserMessage: "start",
+    executeTool: async () => "ok",
+    config: { run: { completion: false } },
+    store: unreadableStore,
+    runId: residualRunId,
+  });
+  assert.ok(refused, "读口缺席而清盘侧在场 ⇒ 占用未知 ⇒ 必须拒（旧口径：放行并清掉看不见的表）");
+  assert.equal(refused?.termination?.reason, LEDGER_OCCUPANCY_UNKNOWN_REASON,
+    `点名「读不准」的那一格，实际 ${JSON.stringify(refused?.termination)}`);
+  assert.deepEqual((await inner.listRecoveryRows(residualRunId)).map((row) => row.toolUseId), ["stale-1"],
+    "上一代那条行**没被清掉**（引擎没读过它，就不许清它）");
+
+  // 三件方法全缺（读写清都没有）⇒ 那是宿主在**声明**这条通道在本 store 不存在 ⇒ 放行；而那条残留行
+  // 既看不见也清不掉，**原样留着** ⇒ 契约把「混用两种 store 形状时换新 runId」写成宿主的义务。
+  const absentStore = { ...inner };
+  delete absentStore.listRecoveryRows;
+  delete absentStore.appendRecoveryRow;
+  delete absentStore.clearRecoveryRows;
   const third = await runDirect({
     provider: createFakeProvider([finalRound("third")]),
     initialUserMessage: "start",
     executeTool: async () => "ok",
     config: { run: { completion: false } },
-    store: blindStore,
+    store: absentStore,
     runId: residualRunId,
   });
   assert.equal(third.termination?.reason, "end_turn",
-    `探针看不见的那张表不参与判定 ⇒ 新起照常跑完，实际 ${JSON.stringify(third.termination)}`);
-  assert.deepEqual(await inner.listRecoveryRows(residualRunId), [],
-    "残留恢复行被清掉了（这就是 P1(b) 之后清盘剩下的那格用途）");
+    `三件全缺 ⇒ 不参与判定 ⇒ 照常跑完，实际 ${JSON.stringify(third.termination)}`);
+  assert.deepEqual((await inner.listRecoveryRows(residualRunId)).map((row) => row.toolUseId), ["stale-1"],
+    "放行也没清它 ⇒ 这条残留行是宿主要自己处理的（换 runId 是宿主的义务）");
 });
-
 test("#769 R3（A/C1）store 没实现 clearRecoveryRows ⇒ 走能力位：一条诊断点名方法，run 照常跑完", async () => {
   const inner = createMemoryTranscriptStore();
   const store = { ...inner };
@@ -612,9 +630,12 @@ test("#769 R3（A/C1）store 没实现 clearRecoveryRows ⇒ 走能力位：一�
 
 test("#769 R5（M2）fresh start 清盘**抛错** ⇒ 终局硬终止：termination 在场且点名 persistence_failed + phase:recovery_rows_clear", async () => {
   const inner = createMemoryTranscriptStore();
-  // 上一代留下的一条 tool-executed 行：清盘失败 ⇒ 它必须**仍在场上**，而那正是脏读的来源。
-  await inner.appendRecoveryRow("rec-clear-fail",
-    buildToolExecutedRecoveryRow({ runId: "rec-clear-fail", round: 1, toolUseId: "old-1" }));
+  // 评审**二轮** P1 之后，「先给本次 runId 写一条恢复行、再把读口删掉」不再能让新起放行（清盘侧在场
+  // ⇒ 占用未知 ⇒ 直接拒，走不到清盘）。这一格要钉的是「**清盘失败 = 硬终止**」，与脏证据那一半无关，
+  // 所以把预置行放在**邻居 runId** 上：本次新起三张表都是空的（探针合法放行 ⇒ 真走到清盘），
+  // 那条邻居行用来验证「清盘失败没有连带影响别的 run 的恢复行」。
+  await inner.appendRecoveryRow("rec-clear-fail-neighbor",
+    buildToolExecutedRecoveryRow({ runId: "rec-clear-fail-neighbor", round: 1, toolUseId: "old-1" }));
   let clearAttempts = 0;
   const store = {
     ...inner,
@@ -627,11 +648,8 @@ test("#769 R5（M2）fresh start 清盘**抛错** ⇒ 终局硬终止：terminat
   // issue #1263（store v2 **P1(b)**）：新起现在**先探账本**。`listRecoveryRows` 在场 ⇒ 那条预置的
   // tool-executed 行会让本次新起先被 `run_id_not_fresh` 拒掉、清盘根本走不到（那一格由
   // `test/loop-run-start-fail-closed-1263.test.js` #1263-2b 钉）。本格要钉的是「清盘失败 = 硬终止」，
-  // 所以把恢复行通道**读写两端**都拿掉（评审一轮 P1 之后只删读口不算：那会变成「能写不能读 ⇒ 占用
-  // 未知 ⇒ `run_id_occupancy_unknown`」，探针根本走不到清盘）⇒ 那条通道不可能有行 ⇒ 新起放行 ⇒
-  // 真走到清盘。这正是 P1(b) 之后清盘语义收敛后的合法现场（「账本为空时的残留恢复行」）。
-  delete store.listRecoveryRows;
-  delete store.appendRecoveryRow;
+  // 方法面**保持完整**（三张表都读得到）：本次 runId 是干净的 ⇒ 探针放行 ⇒ 真走到清盘，而清盘这次说谎。
+  // （评审一轮时这里靠「删掉读写两端」把探针绕开，二轮 P1 之后那既是假现场也会被判成通道不存在。）
   /** @type {any[]} */
   const diagEvents = [];
   /** @type {string[]} */
@@ -659,8 +677,10 @@ test("#769 R5（M2）fresh start 清盘**抛错** ⇒ 终局硬终止：terminat
   assert.equal(clearAttempts, 1, "清盘被真试过（本 run 默认 retry.attempts 缺席 ⇒ retryAttempts=0 ⇒ 恰好一次）");
   assert.equal(provider.requests.length, 0, "终止在第一次模型请求之前 ⇒ run **没有**继续跑");
   assert.deepEqual(executedCalls, [], "工具一次都没执行");
-  assert.deepEqual((await inner.listRecoveryRows("rec-clear-fail")).map((row) => row.toolUseId), ["old-1"],
-    "旧行确实还在场上（这就是为什么不能静默继续：下一次续跑会把上一代当本代证据）");
+  assert.deepEqual((await inner.listRecoveryRows("rec-clear-fail")).map((row) => row.toolUseId), [],
+    "本次 runId 的恢复行一张也没写进来（终止发生在第一次模型请求之前）");
+  assert.deepEqual((await inner.listRecoveryRows("rec-clear-fail-neighbor")).map((row) => row.toolUseId), ["old-1"],
+    "邻居 runId 的恢复行不受这次失败的清盘牵连");
   const clearErrors = diagEvents.filter((event) => event?.type === "persistence_error"
     && event?.operation === "clearRecoveryRows");
   assert.equal(clearErrors.length, 1,

@@ -303,43 +303,47 @@ test("#1263-6 恢复行「能写却读不到」⇒ 占用未知 ⇒ 也 fail-clo
   );
 });
 
-test("#1263-6b 恢复行通道**读写两端都没有** ⇒ 那条通道不可能有行 ⇒ 照常放行（与 -6 是两种缺席）", async () => {
-  const { store, calls } = countedStore(createMemoryTranscriptStore(), ["listRecoveryRows", "appendRecoveryRow"]);
-  assert.equal(store.appendRecoveryRow, undefined, "前置：写侧也缺席 ⇒ 占用不是「未知」，是「没有那条通道」");
+test("#1263-6b 恢复行通道**三件方法全缺** ⇒ 那是宿主的声明，放行；任一面在场 ⇒ 占用未知，拒", async () => {
+  // (b) 的两半（评审二轮 P1）。判据面 = `appendRecoveryRow` / `clearRecoveryRows`（读口本身缺席才会走到
+  // 这个分支）。方法缺席**证明不了持久化数据不存在**，所以「写侧或清盘侧在场」就足够把这张表当成活的：
+  // 尤其是**只有清盘侧**那一半——引擎会在被放行的新起上调它，等于「一次都没读过那张表却把它清了」。
+  const writeOnly = { load: async () => [], loadEvents: async () => [], appendRecoveryRow: async () => true };
+  assert.equal(
+    (await readLedgerOccupancy({ store: writeOnly, runId: "x" })).unknownChannels.length, 1,
+    "前置：只有写侧 ⇒ 未知（这一半由 -6 端到端钉）",
+  );
+  const clearOnly = { load: async () => [], loadEvents: async () => [], clearRecoveryRows: async () => [] };
+  const clearOnlyOccupancy = await readLedgerOccupancy({ store: clearOnly, runId: "x" });
+  assert.deepEqual(clearOnlyOccupancy.unknownChannels, ["recoveryRows"],
+    "只有清盘侧也算「这张表是活的」⇒ 占用未知（反向证：判据只认 appendRecoveryRow 就红在这里）");
+  assert.deepEqual(clearOnlyOccupancy.skipped, [], "不许同时记成「通道不存在」");
+  assert.deepEqual(clearOnlyOccupancy.recoveryRowSurface, ["clearRecoveryRows"], "在场的面要留着写进 detail");
+  // 端到端：那种新起被拒，且**清盘一次都没发生**（旧判据只认写侧 ⇒ 这里会被放行并清掉看不见的表）。
+  const { store: halfStore, calls: halfCalls } = countedStore(createMemoryTranscriptStore(), ["listRecoveryRows"]);
+  const refusedHalf = await freshError({ store: halfStore, provider: createFakeProvider([finalRound("x")]), runId: "p1263-clear-only" });
+  assert.equal(refusedHalf?.termination?.reason, LEDGER_OCCUPANCY_UNKNOWN_REASON,
+    "内置 store 有写侧也有清盘侧、只缺读口 ⇒ 拒（这一格与 -6 的差别只在预置了行没有，判据面相同）");
+  assert.equal(halfCalls.clearRecoveryRows, 0, "被拒 ⇒ 不许调清盘（没读过的表不许清）");
+  assert.match(String(refusedHalf?.termination?.detail ?? ""), /clearRecoveryRows/,
+    "detail 要点名在场的方法是哪些（宿主才知道自己少实现了哪一个）");
+
+  // 三件全缺 ⇒ 引擎看得见的方法面在说「这条通道不存在」⇒ 放行。**这是宿主的声明与义务**（契约
+  // 「runId 生命周期」段）：如果同一份持久化数据上混用两种 store 形状（有恢复行 ↔ 三件全缺），
+  // 引擎看不见那张表、也不会替宿主清它 —— 换新 `runId` 由宿主自己保证。
+  const { store, inner, calls } = countedStore(createMemoryTranscriptStore(),
+    ["listRecoveryRows", "appendRecoveryRow", "clearRecoveryRows"]);
+  await inner.appendRecoveryRow("p1263-nochannel", seededRecoveryRow("p1263-nochannel"));
   const provider = createFakeProvider([finalRound("没有恢复行通道")]);
   const result = await freshRun({ store, provider, runId: "p1263-nochannel" });
-  assert.equal(
-    result?.finalText, "没有恢复行通道",
-    "读写两端都没实现 ⇒ 那张表不可能有行 ⇒ 不拒（反向证：把它也算成占用未知就红在这里）",
-  );
+  assert.equal(result?.finalText, "没有恢复行通道",
+    "三件全缺 ⇒ 放行（反向证：把它也算成占用未知就红在这里）");
   assert.equal(calls.listRecoveryRows, 0, "读口不存在 ⇒ 不去读");
-  assert.equal(calls.clearRecoveryRows, 1, "清盘照旧发生（能力位缺失也不影响这道闸放行）");
-});
-
-test("#1263-6c 优先级：已经看见非空 ⇒ 用 run_id_not_fresh，不退到「读不准」那一格", async () => {
-  const { store } = countedStore(createMemoryTranscriptStore(), ["listRecoveryRows"]);
-  await store.appendRound("p1263-both", { round: 1, messages: [], dedupKey: "seed-both" });
-  const thrown = await freshError({ store, provider: createFakeProvider([finalRound("x")]), runId: "p1263-both" });
-  assert.equal(
-    thrown?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
-    "「看见哪张表非空」比「有张表读不准」是更强的诊断 ⇒ 非空优先（宿主看得见表名与行数）",
+  assert.equal(calls.clearRecoveryRows, 0, "清盘侧也不存在 ⇒ 没有清盘可发生（能力位降级）");
+  assert.deepEqual(
+    (await inner.listRecoveryRows("p1263-nochannel")).map((/** @type {any} */ row) => row.toolUseId),
+    ["call-prev-gen"],
+    "宿主义务的那一半现场：那条行既看不见也清不掉，**原样留着** ⇒ 混用 store 形状时是宿主该换 runId",
   );
-  assert.deepEqual(thrown?.termination?.nonEmptyChannels, ["rounds"]);
-});
-
-test("#1263-6d 探针层：readLedgerOccupancy 把「能写不能读」与「通道不存在」分成两格", async () => {
-  const canWriteOnly = { load: async () => [], loadEvents: async () => [], appendRecoveryRow: async () => true };
-  const unknown = await readLedgerOccupancy({ store: canWriteOnly, runId: "x" });
-  assert.deepEqual(unknown.unknownChannels, ["recoveryRows"], "能写不能读 ⇒ 占用未知");
-  assert.deepEqual(unknown.skipped, [], "这张表不是「不存在」，不许混进 skipped");
-  assert.equal(unknown.counts.recoveryRows, null, "没读过的表记 null");
-  assert.deepEqual(unknown.nonEmptyChannels, []);
-
-  const neither = { load: async () => [], loadEvents: async () => [] };
-  const absent = await readLedgerOccupancy({ store: neither, runId: "x" });
-  assert.deepEqual(absent.skipped, ["recoveryRows"], "读写两端都没有 ⇒ 通道不存在");
-  assert.deepEqual(absent.unknownChannels, [], "通道不存在不是「占用未知」");
-  assert.equal(Object.hasOwn(absent.counts, "recoveryRows"), false, "不存在的通道不写键，也不冒充 null");
 });
 
 // ── 3) 探针自己读不到 ≠ 读到空 ───────────────────────────────────────────────
