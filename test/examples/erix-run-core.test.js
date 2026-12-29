@@ -744,16 +744,27 @@ test("#207 R3：传 sessionDir 时 transcript 真落盘（文件 store，路径�
   assert.equal(existsSync(transcriptPath), true, `transcript 应在 ${transcriptPath}`);
   const records = readFileSync(transcriptPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   // round 0 是引擎开跑前预落的用户轮（resume 锚点），模型轮从 1 开始。
-  // 工单 261021 写侧之后**一轮不止一行**（消息行 + 只留元数据的轮行），所以下面先按行类分开：
-  // 轮行给轮次序列，消息行钉「正文一成型就有一行」与它的 `(round, seq)` 身份。
+  // 工单 261021 写侧之后**一轮不止一行**（消息行 + 只留元数据的轮行）。
+  // issue #1274（阶段 3-a-2）：正文行从轮通道换到 **messages 侧车**（`<runId>.messages.jsonl`）
+  // ⇒ 主账本文件里只剩轮次行/种子行，正文行改成钉「在侧车里、按 (round,seq) 就位、origin 由
+  // 写入方声明」。两个文件各自读、各自钉（不是合起来看差不多就行）：主账本不许再有消息行。
   const roundRows = records.filter((record) => record.kind !== "message");
   assert.deepEqual(roundRows.map((record) => record.round), [0, 1, 2]);
   assert.deepEqual(
-    records.filter((record) => record.kind === "message")
-      .map((record) => `${record.round}:${record.seq}`),
-    ["1:0", "1:1", "2:0"],
-    "assistant 正文与工具结果各自一行，partOf 分片接在同一条消息上",
+    records.filter((record) => record.kind === "message").map((record) => `${record.round}:${record.seq}`),
+    [],
+    "#1274：主账本文件里不再有正文行（换道到侧车）",
   );
+  const messagesPath = path.join(sessionDir, `${runId}.messages.jsonl`);
+  assert.equal(existsSync(messagesPath), true, `正文必须落在 messages 侧车 ${messagesPath}`);
+  const messageRows = readFileSync(messagesPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(
+    messageRows.map((record) => `${record.round}:${record.seq}`),
+    ["1:0", "1:1", "2:0"],
+    "assistant 正文与工具结果各自一行（侧车里没有 partOf：同轮结果由读侧按 (round,seq) 归并）",
+  );
+  assert.deepEqual(messageRows.map((record) => record.origin), ["model", "tool", "model"],
+    "#1274 §12.2：origin 由写入方声明（正文 = model，工具结果 = tool），不从内容反推");
   assert.match(JSON.stringify(records.at(-1).response.content), /落了盘/u);
   // 落盘只跟 sessionDir 有关，不往 cwd / home 里渗
   assert.deepEqual(readdirSync(dir), ["nested"]);

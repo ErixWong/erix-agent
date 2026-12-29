@@ -1156,10 +1156,18 @@ test("chat creates distinct default sessions and preserves the second prompt", a
       idleTimeout: 0,
     });
 
-    const runIds = (await readdir(dir))
-      .filter((name) => name.endsWith(".jsonl"))
+    // issue #1274（阶段 3-a-2）：每个 run 除了主账本还有 **messages 侧车**（`<runId>.messages.jsonl`），
+    // 两者都以 `.jsonl` 结尾 ⇒ 不能拿后缀当 run 名单（否则一个 run 数出两个）。侧车另算一钉。
+    const names = await readdir(dir);
+    const runIds = names
+      .filter((name) => name.endsWith(".jsonl") && !name.endsWith(".messages.jsonl"))
       .map((name) => name.slice(0, -".jsonl".length));
     assert.equal(runIds.length, 2);
+    assert.deepEqual(
+      names.filter((name) => name.endsWith(".messages.jsonl")).sort(),
+      runIds.map((runId) => `${runId}.messages.jsonl`).sort(),
+      "#1274：每个落盘的 run 都有一个同名的 messages 侧车（正文不在主账本里）",
+    );
     const store = createFileTranscriptStore({ dir });
     const records = await Promise.all(runIds.map((runId) => store.load(runId)));
     assert.deepEqual(records.map((run) => run.map((record) => record.round)), [[0, 1], [0, 1]]);

@@ -211,6 +211,44 @@ export async function tailChildTranscript({ transcriptPath, limit, textLimit, cl
   }
   if (read.missing) return { ok: false, reason: "no_transcript", transcriptPath };
 
+  // issue #1274（阶段 3-a-2）：正文行现在住在 **messages 侧车**（`<safeRunId>.messages.jsonl`）。
+  // 本口子只读文件尾、不走 `load()`（上面写了为什么不能拿 `load()` 顶替）⇒ 不跟着换道就会
+  // 「子在写正文、父 tail 只看见轮次行」（真机形状：只剩种子行，工具足迹一行都看不见）。
+  // 侧车路径由主账本路径唯一派生（与 `src/store/file.js` 的 `messagesPath` 同一命名口径）；
+  // 没写过侧车（旧账本 / 子还没开正文）⇒ 缺文件不算错，照旧只看主账本。
+  let channelRead = { rows: /** @type {any[]} */ ([]), partial: false, hasMore: false, missing: true };
+  if (typeof transcriptPath === "string" && transcriptPath.endsWith(".jsonl")) {
+    try {
+      channelRead = await readTranscriptTailLines(`${transcriptPath.slice(0, -".jsonl".length)}.messages.jsonl`,
+        { lines: rowLimit + 1 });
+    } catch {
+      channelRead = { rows: [], partial: false, hasMore: false, missing: true };
+    }
+  }
+  // 侧车行归一成折叠层认得的旧消息行形状（`messages:[message]`），再与主账本的行按
+  // 「轮号升序 → 同轮内正文（带 seq）在前、轮末簿记/宿主行在后」归并——这与换道前一份文件里的
+  // 写序同构，于是尾部的 N 行仍是「子现在在干什么」那几行。
+  const channelRows = (channelRead.rows ?? [])
+    .filter((row) => Number.isSafeInteger(row?.round) && Number.isSafeInteger(row?.seq) && row?.message)
+    .map((row) => ({
+      round: row.round,
+      roundKey: `tail:round:${String(row.round)}`,
+      dedupKey: `tail:msg:${String(row.round)}:${String(row.seq)}`,
+      kind: "message",
+      seq: row.seq,
+      messages: [row.message],
+    }));
+  const mergedRows = [...(read.rows ?? []), ...channelRows].sort((left, right) => {
+    const leftRound = Number.isSafeInteger(left?.round) ? left.round : Number.MAX_SAFE_INTEGER - 1;
+    const rightRound = Number.isSafeInteger(right?.round) ? right.round : Number.MAX_SAFE_INTEGER - 1;
+    if (leftRound !== rightRound) return leftRound - rightRound;
+    const leftSeq = Number.isSafeInteger(left?.seq) ? left.seq : Number.MAX_SAFE_INTEGER;
+    const rightSeq = Number.isSafeInteger(right?.seq) ? right.seq : Number.MAX_SAFE_INTEGER;
+    return leftSeq - rightSeq;
+  });
+  read = { ...read, rows: mergedRows, partial: read.partial || channelRead.partial === true,
+    hasMore: read.hasMore || channelRead.hasMore === true };
+
   // 投影口径复用恢复路径那一份（`foldLedgerMessages`）：`partOf` 分片接回、消息行与老账本轮行都认。
   const entries = foldLedgerMessages(read.rows);
   /** @type {Array<{round?: number, kind: string, role?: string, tool?: string, argsDigest?: string, text: string}>} */
