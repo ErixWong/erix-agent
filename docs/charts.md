@@ -297,9 +297,9 @@ selected strategies, not two consecutive folds.
 | Layer (registry order) | Trigger | Granularity | Model/archive product |
 |---|---|---|---|
 | `ttl` | Every provider attempt when enabled and the estimated result reaches `minTokens`: `currentRound - erixRound >= ttl` folds it to a handle, while `age === ttl - 1` only adds a warning. Error results, `note_`/`todo_`, and old results without a round marker are conservatively retained. Its `triggered` metric counts actual folded `tool_result` blocks, not warning-only views | One `tool_result` | A request-only `【已折叠·TTL】` handle with tool/input snippet, estimated tokens, read round, and retrieval hint; optional `导航` digest and JSON `骨架`. The prior round gets a warning. `ctx.messages` and the archive retain the full result |
-| `slidingWindow` | A budget overflow with no selected whole-round strategy (including a configured strategy whose `shouldCompact()` returns false), or a local/API projection that remains over budget after the selected strategy; the fallback uses `keepRounds: 0` | Whole rounds (assistant plus paired `tool_result`) | Keeps the head/protected and recent rounds; original folded rounds become `foldedPayload`, optional `stubFor` output is put in the head, and a bounded `navigationRecord` is produced |
-| `foldStatistical` | `config.folding.context.strategy` requests compaction and its strategy name is `fold-statistical` | Whole rounds | A deterministic summary containing folded range, tool footprint, stubs, recovery hint, and navigation record; `foldedPayload` remains separate |
-| `foldLlm` | `config.folding.context.strategy` requests compaction and its strategy name is `fold-llm` | Whole rounds | An injected summarizer produces the summary; the summary first passes `enforceSize`, a summarizer failure is a terminal error (`summarizer_failed`, issue #661) instead of a statistical-summary degrade; the original remains in `foldedPayload` |
+| `slidingWindow` | A budget overflow with no selected whole-round strategy (including a configured strategy whose `shouldCompact()` returns false), or a local/API projection that remains over budget after the selected strategy; the fallback uses `keepRounds: 0` | Whole rounds (assistant plus paired `tool_result`) | Keeps the head/protected and recent rounds; the original folded rounds leave the model view (their text stays in the message ledger's `messages` rows — new round records no longer carry a `foldedPayload` archive copy), optional `stubFor` output is put in the head, and a bounded `navigationRecord` is produced |
+| `foldStatistical` | `config.folding.context.strategy` requests compaction and its strategy name is `fold-statistical` | Whole rounds | A deterministic summary containing folded range, tool footprint, stubs, recovery hint, and navigation record; the original text stays in the message ledger |
+| `foldLlm` | `config.folding.context.strategy` requests compaction and its strategy name is `fold-llm` | Whole rounds | An injected summarizer produces the summary; the summary first passes `enforceSize`, a summarizer failure is a terminal error (`summarizer_failed`, issue #661) instead of a statistical-summary degrade; the original stays in the message ledger |
 | `anchors` | A whole-round fold actually emits an anchors section; `anchors: false` disables the anchor index | Recognizable source fragments in folded rounds | `anchors.js` mechanically extracts paths, SHAs, issues, URLs, and error lines from tool results and real user text (≤20 entries/1200 chars). Zero LLM; it is not the archive navigation index |
 | `enforceSize` | Summary-size enforcement inside fold-llm, or final safety truncation after all strategy/window steps still exceed the budget | Fields/messages (the final fallback also removes complete rounds) | Low-priority fields become `[已修剪]`; images are removed, tool inputs are cleared, and protected messages may be downgraded as a last resort. `protectedDowngraded` records that downgrade; one protected message that cannot fit raises `invalid_budget` |
 
@@ -341,9 +341,10 @@ contracts:
 - A `tool_use` must stay paired with its matching `tool_result`; whole-round strategies
   operate on complete rounds, and `validateMessages` asserts the protocol again before
   every provider call.
-- `foldedPayload` is always the original archive payload; the summary is only the model
-  view. Recovery remains note-first, then `note_list`/`note_read`; values that were not
-  recorded and cannot be deterministically recomputed are not guessed.
+- The summary is only the model view; the original text stays in the message ledger (new
+  round records no longer carry a `foldedPayload` archive copy — issue #1281). Recovery
+  remains note-first, then `note_list`/`note_read`; values that were not recorded and
+  cannot be deterministically recomputed are not guessed.
 - `compactionStats` keeps the existing `compacted`, `foldedRounds`, `tokensBefore`, and
   `tokensAfter` fields and adds uniform detail for all six layers:
 

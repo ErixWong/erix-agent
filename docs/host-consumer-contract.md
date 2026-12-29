@@ -7593,8 +7593,9 @@ payload:
   `meta.foldedPayloadMessages` are provided for the host's collapsed-segment UI
   ("this span is folded, summary below", plus archive links).
 - The host must not render `foldedPayload` content in the chat stream. It is the
-  folded-away original material, kept for recovery and anchoring; showing it
-  defeats the fold and re-introduces the payload the model no longer sees.
+  folded-away original material — kept by *old* records only: new round records no
+  longer carry it (see the stop-write note below), and recovery/anchoring never read
+  it; showing it defeats the fold and re-introduces the payload the model no longer sees.
 - **The archive is stop-written (issue #1281, store v2 D8).** A round record no
   longer carries the consultative `foldedPayload` copy, so a record can no longer
   be oversized *because of the archive* — the #460 "strip-the-archive-on-host-

@@ -5877,8 +5877,9 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
   `navigationRecord` 产物计数的有界组合。
 - `meta.foldedRoundRange`、`meta.navigationRecord`、`meta.foldedPayloadMessages` 为宿主
   的折叠段 UI 提供信息（“此段已折叠，摘要如下”，外加归档链接）。
-- 宿主不得在聊天流中渲染 `foldedPayload` 内容。它是被折叠掉的原始材料，为恢复与锚点
-  保留；展示它会破坏折叠，把模型已看不到的负载重新塞回来。
+- 宿主不得在聊天流中渲染 `foldedPayload` 内容。它是被折叠掉的原始材料——只有**旧**记录还带着它
+  （新轮记录不再写，见下面的停写说明），恢复与锚定也从不读它；展示它会破坏折叠，把模型已看不到的
+  负载重新塞回来。
 - **归档已停写（issue #1281，store v2 D8）。** 轮记录不再带咨询性的 `foldedPayload` 副本，所以
   一条记录不会再**因归档**而超限——#460 的「宿主拒收时剥归档重试」兜底（剥 `foldedPayload`、重试一次、
   置 `foldedPayloadMeta.rejectedByHost: true`）因此退役：无从可剥，`rejectedByHost` 不再置位。因**其它**
