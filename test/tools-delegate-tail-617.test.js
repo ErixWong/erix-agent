@@ -24,8 +24,9 @@ import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
+import { foldLedgerMessages } from "../src/store/message-rows.js";
 import { listRecords, readRecord, writeRecord } from "../src/tools/delegation/roster.js";
-import { TAIL_LIMIT_DEFAULT, TAIL_LIMIT_MAX, TAIL_TEXT_LIMIT_MAX, tailChildTranscript } from "../src/tools/delegation/tail.js";
+import { TAIL_LIMIT_DEFAULT, TAIL_LIMIT_MAX, TAIL_TEXT_LIMIT_MAX, mergeLedgerWithMessageChannel, tailChildTranscript } from "../src/tools/delegation/tail.js";
 import { createDelegateTool } from "../src/tools/delegation/tool.js";
 
 /** 一条「消息行」——形状照 `src/loop/orchestrator.js#appendMessageRowToTranscript` 的落盘形态。 */
@@ -389,4 +390,76 @@ test("delegate tail: 返回里的 state / updatedAt 逐字等于名册记录", a
   assert.equal(tail.transcriptPath, transcriptPath);
   // 尾读是一次读：不许改写名册（不 reconcile、不推水位）
   assert.deepEqual(readRecord(dir, runId), record);
+});
+
+// issue #1274 评审 P2#1：尾读**不许自己再造一份归并/落位**。这条为什么不能在 `tail` 的返回上钉：
+// 折叠前后每个 content block 都是一行 ⇒ 「侧车行没接住主账本 `partOf`」在扁平 rows 上完全看不出来
+// （先前这里造的是 `tail:msg:<round>:<seq>`，而宿主结清行的 `partOf` 指 `<runId>:msg:<round>:<seq>`，
+// 锚点必然落空）。⇒ 在**行级**钉两件事：① 侧车行落成的 `dedupKey` 用的是**行上带的 runId**
+// （文件名是 `safeRunId`，哈希命名时与它不同，拿文件名造就整体对不上）；② 同轮多条 `tool_result`
+// 归并成**一条** user 消息，且宿主结清行的补记被并回同一条（不是多出一条独立消息）。
+test("#1274 P2#1 尾读复用读侧归并：侧车行的行地址必须接得住主账本 partOf", () => {
+  const runId = "child-real";
+  const hashed = "9f2c1a3bdeadbeef";     // 落盘名（safeRunId）：与行上的 runId 故意不同
+  const ledgerRows = [
+    {
+      round: 0,
+      roundKey: `${runId}:round:0`,
+      dedupKey: `${runId}:engine:round:0:seed`,
+      kind: "engine_round",
+      messages: [{ role: "user", content: "开工" }],
+    },
+    {
+      round: 1,
+      roundKey: `${runId}:round:1`,
+      dedupKey: `${runId}:engine:round:1`,
+      kind: "engine_round",
+      messages: [{ role: "assistant", content: [{ type: "tool_use", id: "t1", name: "probe", input: {} }] }],
+    },
+    {
+      // 宿主结清行：`partOf` 指的是**侧车首片**的行地址（换道后 `appendUserTurn` 就是这么落的）
+      round: 1,
+      roundKey: `${runId}:round:1`,
+      dedupKey: `${runId}:settle:1`,
+      kind: "message",
+      partOf: `${runId}:msg:1:1`,
+      messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "结清补记" }] }],
+    },
+  ];
+  const channelRows = [
+    { round: 1, seq: 1, role: "user", origin: "tool", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "结果一" }] } },
+    { round: 1, seq: 2, role: "user", origin: "tool", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "结果二" }] } },
+  ];
+
+  const merged = mergeLedgerWithMessageChannel(ledgerRows, channelRows, `/tmp/store/${hashed}.jsonl`);
+  assert.deepEqual(
+    merged.filter((row) => String(row?.dedupKey ?? "").includes(":msg:")).map((row) => row.dedupKey),
+    [`${runId}:msg:1:1`, `${runId}:msg:1:2`],
+    "侧车行的行地址必须由**行上的 runId** 派生（用文件名造出的 `…:msg:…` 一条也接不上）",
+  );
+
+  const hasToolResult = (message) => Array.isArray(message?.content)
+    && message.content.some((block) => block?.type === "tool_result");
+  const toolEntries = foldLedgerMessages(merged).filter((entry) => hasToolResult(entry.message));
+  assert.equal(toolEntries.length, 1,
+    `同轮 tool_result 必须归并成一条 user 消息（结清补记也要并回同一条），实际 ${toolEntries.length} 条`);
+  assert.deepEqual(toolEntries[0].message.content.map((block) => block.content),
+    ["结果一", "结果二", "结清补记"],
+    "结清补记没被并回侧车首片 ⇒ 锚点没接上，宿主面会多出一条游离的 tool_result 消息");
+});
+
+// issue #1274 评审 P2#2：`readTranscriptTailLines` 已经把 ENOENT 发成 `missing:true` ⇒ 侧车那条
+// `catch` 只剩「真读错」（权限 / I/O / 目录当文件）。先前把它吞成空侧车，最后表现成 `ok:true` +
+// 一份缺正文的 tail（宿主会读成「子没写正文」）。这里把侧车位置做成目录 ⇒ EISDIR 必须如实报出来。
+test("#1274 P2#2 侧车真读错不得当成缺文件：报 sidecar_unreadable 与原因", async () => {
+  const dir = await makeTmp("tail-sidecar-io-");
+  const runId = "child-io";
+  const transcriptPath = join(dir, `${runId}.jsonl`);
+  await writeTranscript(transcriptPath, [messageRow(runId, 1, 1, [{ role: "assistant", content: "在跑 probe" }])]);
+  await mkdir(join(dir, `${runId}.messages.jsonl`));   // 占住侧车路径 ⇒ 读它是 EISDIR，不是 ENOENT
+
+  const result = await tailChildTranscript({ transcriptPath, limit: 5 });
+  assert.equal(result.ok, false, `侧车读错必须让整次尾读失败，实际：${JSON.stringify(result)}`);
+  assert.equal(result.reason, "sidecar_unreadable");
+  assert.match(String(result.detail), /EISDIR/, "detail 要带上真实错误码，不能只说「没档案」");
 });

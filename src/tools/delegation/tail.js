@@ -38,7 +38,7 @@
  * `partial` 只在真为真时才出现（它不是 `false` 的占位）。
  */
 
-import { foldLedgerMessages } from "../../store/message-rows.js";
+import { foldLedgerMessages, mergeMessageChannelRows } from "../../store/message-rows.js";
 import { readTranscriptTailLines } from "../../store/file.js";
 
 /** 行数缺省（与工具 description 里写死的数字同源）。 */
@@ -156,6 +156,55 @@ function projectMessage(message, round, textLimit) {
 }
 
 /**
+ * issue #1274 评审 P2#1：把 `messages` 侧车的行接回主账本要用**读侧那一个**归并函数，而它需要
+ * 一个 `runId` 往 `dedupKey` 里坑——那个串正是主账本里宿主结清行 `partOf` 指的东西 ⇒ 只能取
+ * **行上带着的那个**（`roundKey` / `dedupKey` 里第一个分隔符之前的前缀），不能拿文件名——
+ * 文件名是 `safeRunId`，命中哈希命名时与行里的 runId 不同，拿它锚就整体对不上。
+ * @param {any[]} rows
+ * @param {string} transcriptPath
+ * @returns {string}
+ */
+function deriveRunIdFromRows(rows, transcriptPath) {
+  const markers = [":round:", ":msg:", ":input:", ":settle:", ":engine:"];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    for (const field of ["roundKey", "dedupKey"]) {
+      const value = row?.[field];
+      if (typeof value !== "string" || value === "") continue;
+      let at = -1;
+      for (const marker of markers) {
+        const found = value.indexOf(marker);
+        if (found > 0 && (at < 0 || found < at)) at = found;
+      }
+      if (at > 0) return value.slice(0, at);
+    }
+  }
+  const base = String(transcriptPath ?? "").split("/").pop() ?? "";
+  return base.endsWith(".jsonl") ? base.slice(0, -".jsonl".length) : base;
+}
+
+/**
+ * issue #1274 评审 P2#1：把两份文件的行合成一份「可折叠的行集合」——**引擎自己就这么用**（下面的
+ * 尾读走它），也**导出去**：宿主自己写尾读时应当调这一个，而不是拿文件名造 `runId`。
+ *
+ * 为什么单独开这个接缝：侧车行要落成旧消息行形状，它的 `dedupKey` 必须与主账本里宿主结清行
+ * `partOf` 指的那个串逐字相等（`<runId>:msg:<round>:<seq>`）。那个 `runId` 只能从**行上**取（见
+ * `deriveRunIdFromRows`）——拿文件名造会整体对不上（哈希命名时文件名是 `safeRunId`），而「对不上」
+ * 在尾读的扁平输出上看不出来（折叠前后每个 content block 都是一行）⇒ 只能这样钉。
+ *
+ * @param {any[]} ledgerRows 主账本（轮通道）的行
+ * @param {any[]} channelRows `messages` 侧车的原始行（`{round, seq, role, origin, message}`）
+ * @param {string} transcriptPath 主账本路径（仅在行上取不到 runId 时当退路）
+ * @returns {any[]} 归并并落好位的行集合，直接交给 `foldLedgerMessages`
+ */
+export function mergeLedgerWithMessageChannel(ledgerRows, channelRows, transcriptPath) {
+  return mergeMessageChannelRows(
+    Array.isArray(ledgerRows) ? ledgerRows : [],
+    Array.isArray(channelRows) ? channelRows : [],
+    { runId: deriveRunIdFromRows(Array.isArray(ledgerRows) ? ledgerRows : [], transcriptPath) },
+  );
+}
+
+/**
  * 读子 run 的 transcript 尾部，回答「它现在在干什么」。
  *
  * @param {Object} options
@@ -169,7 +218,8 @@ function projectMessage(message, round, textLimit) {
  *     role?: string, tool?: string, argsDigest?: string, text: string}>,
  *     truncated: boolean, partial?: true, readAt: number }
  *   | { ok: false, reason: "no_transcript_path", transcriptPath: * }
- *   | { ok: false, reason: "no_transcript", transcriptPath: *, detail?: string }>}
+ *   | { ok: false, reason: "no_transcript", transcriptPath: *, detail?: string }
+ *   | { ok: false, reason: "sidecar_unreadable", transcriptPath: *, detail: string }>}
  *
  * `truncated: true` 表示**还有更早的行没给**（只回最近 `limit` 行）；`partial: true` 表示尾部有一行
  * 解析不了/不完整（写盘进行中的正常现象）——**两种都不抛、都不丢前面的好行**。
@@ -221,31 +271,28 @@ export async function tailChildTranscript({ transcriptPath, limit, textLimit, cl
     try {
       channelRead = await readTranscriptTailLines(`${transcriptPath.slice(0, -".jsonl".length)}.messages.jsonl`,
         { lines: rowLimit + 1 });
-    } catch {
-      channelRead = { rows: [], partial: false, hasMore: false, missing: true };
+    } catch (error) {
+      // issue #1274 评审 P2#2：`readTranscriptTailLines` 已经把 ENOENT 发成 `missing:true` ⇒
+      // 能走到这里的只剩**真读错**（权限 / I/O / 把目录当文件读）。先前把它吞成空侧车，
+      // 最后表现成 `ok:true` + 一份缺正文的 tail（宿主会读成「子没写正文」）。
+      // 现在只留「缺文件」那条容错，其余如实报失败与原因。
+      return {
+        ok: false,
+        reason: "sidecar_unreadable",
+        transcriptPath,
+        detail: String(/** @type {any} */ (error)?.code ?? /** @type {any} */ (error)?.message ?? error),
+      };
     }
   }
-  // 侧车行归一成折叠层认得的旧消息行形状（`messages:[message]`），再与主账本的行按
-  // 「轮号升序 → 同轮内正文（带 seq）在前、轮末簿记/宿主行在后」归并——这与换道前一份文件里的
-  // 写序同构，于是尾部的 N 行仍是「子现在在干什么」那几行。
-  const channelRows = (channelRead.rows ?? [])
-    .filter((row) => Number.isSafeInteger(row?.round) && Number.isSafeInteger(row?.seq) && row?.message)
-    .map((row) => ({
-      round: row.round,
-      roundKey: `tail:round:${String(row.round)}`,
-      dedupKey: `tail:msg:${String(row.round)}:${String(row.seq)}`,
-      kind: "message",
-      seq: row.seq,
-      messages: [row.message],
-    }));
-  const mergedRows = [...(read.rows ?? []), ...channelRows].sort((left, right) => {
-    const leftRound = Number.isSafeInteger(left?.round) ? left.round : Number.MAX_SAFE_INTEGER - 1;
-    const rightRound = Number.isSafeInteger(right?.round) ? right.round : Number.MAX_SAFE_INTEGER - 1;
-    if (leftRound !== rightRound) return leftRound - rightRound;
-    const leftSeq = Number.isSafeInteger(left?.seq) ? left.seq : Number.MAX_SAFE_INTEGER;
-    const rightSeq = Number.isSafeInteger(right?.seq) ? right.seq : Number.MAX_SAFE_INTEGER;
-    return leftSeq - rightSeq;
-  });
+  // issue #1274 评审 P2#1：**不再自己造归并与落位**——直接复用读侧那一个 `mergeMessageChannelRows`
+  // （`src/store/transcript-core.js` 的 `load()` / `loadRawRows()` 用的就是它）。两个理由：
+  //   · 它落成的 `dedupKey` 是 `<runId>:msg:<round>:<seq>`，而主账本里宿主结清行的 `partOf` 指
+  //     的就是这个串 ⇒ `foldLedgerMessages` 才并得回去（先前这里造 `tail:msg:…`，锚点必然对不上，
+  //     同轮多条 `tool_result` 也合不出共享锚点）；
+  //   · 落位规则（同轮正文在前、轮末簿记/宿主行在后，以及「该轮没有侧车行时插到宿主轮边界行
+  //     之前」）也只在那一处（`interleaveMaterializedRows`）——先前按轮号排序会把「较晚写入、
+  //     轮号较小」的 `:input:` 行排到后续轮正文之前。
+  const mergedRows = mergeLedgerWithMessageChannel(read.rows ?? [], channelRead.rows ?? [], transcriptPath);
   read = { ...read, rows: mergedRows, partial: read.partial || channelRead.partial === true,
     hasMore: read.hasMore || channelRead.hasMore === true };
 
