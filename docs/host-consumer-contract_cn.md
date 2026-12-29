@@ -6582,3 +6582,22 @@ run-state 的**快照通道已删除**。`TranscriptStore` 上不再有 `markRun
 3. **宿主自己的状态**——引擎不再写任何 run 状态。请自行派生：跑出结果时按 `result.verification.status` 记 `succeeded` / `unverified_error` / `guard_error`；抛错时按 `error.termination.reason` 记 `aborted` / `failed`。`RUN_TERMINAL_STATUSES`、`RUN_CLEANUP_SAFE_STATUSES` 与 `streamCleanupEligible` 仍是流清理判据的词汇表。
 
 轮记录不再带 `runState` / `runStateMeta`，`deterministic.eventsWatermark` 一并删除。仍在实现那四个已删方法的 store 依然被接受（多出来的属性被忽略），但没人会再调它们。
+
+
+## 待办输入队列 —— 宿主「只收件」、引擎物化（issue #1277；store v2 阶段 3-b，方案 C）
+
+**调用点 opt-in、零破坏。** `appendUserTurn(store, options)` 新增 `options.mode`。缺省（`"row"`，或不传）就是 3-b 之前的旧行为，**逐字不变**——它分配 `(round, seq)`、复用 `max(round)`、先结算悬空 `tool_use`、写一条轮通道宿主行。每个既有宿主与 `crash-resume` golden 夹具都走这条缺省，分毫不动。传 `mode: "pending"` 切到**方案 C**：宿主**只收件**——经 `store.appendEvent` 往 `events` 通道追加一行 `kind: "input-pending"`，payload `{ extId, message, ts }`，**不碰 `messages`、不碰轮号、不结算悬空 `tool_use`**（结清归引擎物化步，它持有宿主看不见的轮内私有状态）。`extId` 传了 `messageId` 时是 `String(messageId)`，否则是一次性的 `anon-<uuid>`。这条腿的返回是 `{ key, dedupKey: "input-pending:<extId>", extId, pending: true, round: null, written, record }`——`round` 为 `null`，因为收件不分配轮号。store 缺 `appendEvent` 时这条腿**响亮抛 `TypeError` 点名 `appendEvent`**（落盘前就抛）。
+
+**引擎在开轮前物化。** 每个轮边界——崩溃现场结清（`restoreResume`，进圈前）之后、本轮调模型之前——引擎读 `loadEvents`、收集**未物化**的待办（其 `extId` 尚未成为 `messages` 通道行的那些），逐条写成 `messages` 行：`round = 正要开的那一轮`、`seq` 从该轮自己的计数器 `0` 起、`origin: "host"`；同时把这条消息 push 进内存 `messages`，让模型本轮看见。`persistence: "none"` 时引擎一个读口都不碰，物化自然不发生（没有 store 可物化）。无待办时物化是 no-op，普通 run 逐字节不变。
+
+**不变量（方案 C 存在的理由）。**
+- **C1 ——「取待办 + 写消息」原子 / 提问恰一次。** 待办事件行只追加、永不删除；「已消费」是**派生谓词**（该待办的 `extId` 是否已作为某条 `messages` 行的 `extId` 在场）。于是物化经 `appendMessage` 写，其 `extId` 唯一性让重放幂等——崩溃重放既不重问也不漏问。不存在「先撤回再消费」这个会出错的两步窗口。
+- **C2 —— 全新启动也消费。** 同一步物化在 fresh 与 resume 两条路径都跑；不按启动种类分支。
+- **C3 —— 引擎自己读账本的口不得混入投影。** `load()` 把未物化待办投影在**尾部**，伪行带 `pending: true` + `extId`（宿主/显示仍看得见「还有一句在等」）；但引擎重建对话前会剥离每一行 `pending: true`，且 `loadMessages()`（引擎重播种所读的 messages 原始通道）从不含伪行。投影是给宿主视图的，引擎读口保持干净。
+- **C4 —— 空账本续跑可用。** 没有已物化消息、但有未物化待办时，续跑不再抛 `resume: 无可恢复记录`（引擎把它物化进 round 1），且续跑轮号推导加了 `0` 地板，空记录集得 round 1 而非 `-Infinity`。
+
+**宿主可观察的两处行为变化（仅 `mode: "pending"` 这条腿）。**
+1. 宿主以 `mode: "pending"` 预写追问、再崩溃续跑的场景，声明 `replay: "safe"` 的工具现在跨崩溃与续跑被重放**两次**（0 → 2 次）——因为追问现在由引擎物化进续跑那一轮，而不再是首个 run 已答过的既成预写行。依赖「崩溃边界上恰执行一次」的 `replay: "safe"` 工具要重新计入这一点。
+2. **在崩溃现场、续跑之前调 `load()`，不再是一段已收口的对话。** 方案 C 下追问在引擎物化前只是 `input-pending` 事件，故续跑前的 `load()` 把它显示为尾部一条 `pending: true` 伪行，而非已与答案配好序的宿主轮。只在续跑 run 抵达收口态之后再读 `load()`（或把 `pending: true` 行当作「尚未被提问」）。
+
+**升级指南。** 不传 `mode`（保持缺省）即留在 3-b 前那条腿，零改动。要采用方案 C：给 `appendUserTurn` 传 `mode: "pending"`，读侧照旧用 `load()`/`loadMessages()`（投影与 C1/C3 剥离都替你做了）；读 `load()` 的展示/UI 代码若只要已收口的消息，就跳过 `pending: true` 伪行，也可把它们显示成「排队中、尚未回答」。`mode: "pending"` 这条腿现在要求 `store.appendEvent`。

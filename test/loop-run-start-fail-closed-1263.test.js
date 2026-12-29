@@ -33,6 +33,8 @@ import {
 } from "../src/loop/run-start-guard.js";
 // issue #1263 评审一轮 P3：子 run 的占用判据必须复用引擎那支探针（宿主侧不许写第二份）。
 import { childLedgerIsContinuation } from "../bin/delegation.js";
+// issue #1277（方案 C）评审二轮 P1：投影伪行的构造与占用判据共用同一份口径。
+import { encodeInputPendingEvent, projectPendingInputs } from "../src/store/input-pending.js";
 
 const finalRound = (/** @type {string} */ text) => ({
   content: [{ type: "text", text }],
@@ -520,4 +522,42 @@ test("#1263-T1 两个 run_id_* 都在公开返回类型的 reason 联合里，�
   for (const reason of [RUN_ID_NOT_FRESH_REASON, LEDGER_OCCUPANCY_UNKNOWN_REASON]) {
     assert.ok(listBlock.includes(`"${reason}"`), `examples 的引擎终局白名单缺 ${reason}`);
   }
+});
+
+// ── issue #1277（方案 C）评审二轮 P1：占用判据只排「可确证的投影伪行」，不排 `pending: true` ──
+
+test("#1277-P1 真实账本行带 pending:true（非投影伪行）⇒ 占用判据仍算非空，不得绕过 P1(b)", async () => {
+  // load() 返回一条**真实轮记录**形状的行：带 `pending: true`，但**没有**投影伪行才有的 Symbol 哨兵。
+  // 评审二轮 P1：内置 appendRound 不拒额外字段 ⇒ 真实行也可能带 `pending: true`；占用判据若按
+  // `pending` 排除就会把它当空账本 ⇒ 非续跑新起绕过 P1(b)。修法只排带 Symbol 哨兵的投影伪行。
+  const store = {
+    async load() {
+      return [{
+        round: 1, seq: 0, kind: "message", dedupKey: "r:1:0",
+        messages: [{ role: "user", content: [{ type: "text", text: "真实轮正文" }] }],
+        pending: true,
+      }];
+    },
+    async loadEvents() { return []; },
+    async listRecoveryRows() { return []; },
+  };
+  const occ = await readLedgerOccupancy({ store, runId: "p1277-realpending" });
+  assert.deepEqual(occ.nonEmptyChannels, ["rounds"],
+    "真实行带 pending:true 必须算占用（不得因 pending 字段被当空账本而绕过 P1(b)）");
+  assert.equal(occ.counts.rounds, 1, "占用行数必须是 1，不是被排成 0");
+});
+
+test("#1277-P1b 投影伪行（带 Symbol 哨兵）+ 其待办事件 ⇒ 占用判据判为空（C2 全新启动仍放行）", async () => {
+  // 模拟内置 store 的 load()：把未物化待办投影成尾部伪行（projectPendingInputs 挂 Symbol 哨兵）；
+  // loadEvents 里有那条 input-pending 事件。两者都不该算占用。
+  const ev = encodeInputPendingEvent({ extId: "q1", text: "预写的待办" });
+  const loadWithProjection = projectPendingInputs([], [ev], new Set());
+  const store = {
+    async load() { return loadWithProjection; },
+    async loadEvents() { return [ev]; },
+    async listRecoveryRows() { return []; },
+  };
+  const occ = await readLedgerOccupancy({ store, runId: "p1277-proj" });
+  assert.deepEqual(occ.nonEmptyChannels, [],
+    "投影伪行(Symbol 哨兵)与其待办事件都不算占用 ⇒ 宿主预写待办后全新启动放行到物化点（C2）");
 });

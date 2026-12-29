@@ -50,6 +50,23 @@ export { mergeMessageChannelRows, materializeMessageChannelRow } from "./store/m
 // 渲染口味，不是库的契约。实现搬到了 `bin/display/projection.js`（活示例 + `erix transcript` 消费），
 // 想继续用这份投影的宿主把那个文件抄进自己项目即可（对 `src/` 只有一处 `FOLD_SUMMARY_MARKER` 依赖）。
 export { appendUserTurn } from "./store/append-user-turn.js";
+// issue #1277（store v2 阶段 3-b，方案 C）：宿主预写「只收件、引擎物化」的共用原语对外开。
+// 宿主侧用 `appendUserInputPending` 把一句输入写成 `events` 通道的 `input-pending` 行（不碰轮号）；
+// 显示侧用 `projectPendingInputs` 把未物化待办投影在账本尾部（伪行带 `pending` 标记，引擎读口据此剥离，C3）。
+// 编解码/取未物化的几个纯函数一并转出来，宿主与引擎共用一份口径（自研 store 不必拄第二份）。
+export {
+  INPUT_PENDING_EVENT_KIND,
+  inputPendingEventKey,
+  encodeInputPendingEvent,
+  decodeInputPendingEvent,
+  isInputPendingEvent,
+  collectUnmaterializedPending,
+  collectMaterializedExtIds,
+  appendUserInputPending,
+  projectPendingInputs,
+  planPendingMaterialization,
+  materializePendingInputs,
+} from "./store/input-pending.js";
 export { cancelUserTurn, CANCEL_ROW_KIND } from "./store/cancel-user-turn.js";
 // issue #1073：`projectCancelledRows` 一起放出来。契约第 5 条（`docs/host-consumer-contract.md`
 // 的撤回一节）要求**读原始行（`loadRawRows`）的消费者自己投影撤回标记**——而在此之前包根只给了
