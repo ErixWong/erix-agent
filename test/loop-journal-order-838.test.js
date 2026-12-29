@@ -23,6 +23,18 @@ function createOrderRecordingStore() {
       if (toolUseIds.length > 0) ops.push({ kind: "ledger", toolUseIds });
       return inner.appendRound(runId, record);
     },
+    // issue #1274（阶段 3-a-2）：正文行换到 `messages` 通道 ⇒ **执行证据也换道**。本格钉的是
+    // 「结果正文入账的**顺序**」，不是它落在哪个容器 ⇒ 取证点从「只包 `appendRound`」扩成
+    // 「轮通道 + messages 通道」：两条腿各自把带 `tool_result` 的行记进**同一条** `ops` 序列，
+    // 于是「先落结果行、后落别的持久写」那条不变量照原样钉得住（容器换了，序没换）。
+    async appendMessage(runId, record) {
+      const toolUseIds = (Array.isArray(record?.message?.content) ? record.message.content : [])
+        .filter((block) => block?.type === "tool_result")
+        .map((block) => block.tool_use_id)
+        .filter((id) => typeof id === "string");
+      if (toolUseIds.length > 0) ops.push({ kind: "ledger", toolUseIds });
+      return inner.appendMessage(runId, record);
+    },
     async appendRecoveryRow(runId, record) {
       // issue #1273：引擎不再写 `tool-executed` 恢复行（执行证据即结果行）⇒ 不再统计 executed op。
       return inner.appendRecoveryRow(runId, record);

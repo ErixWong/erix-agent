@@ -206,6 +206,19 @@ test("#838 S1 C1：结果写失败后内容兜底，续跑再执行新工具时�
       }
       return inner.appendRound(runId, record);
     },
+    // issue #1274（阶段 3-a-2）：结果行换到 `messages` 通道 ⇒ **拒写注入点也跟着换道**。
+    // 本格钉的是「结果行写不成 ⇒ 内容进恢复行兜底」，与行落在哪个容器无关；只包 `appendRound`
+    // 会让注入静默失效（那一写根本没发生）而兜底面验不到。
+    async appendMessage(/** @type {string} */ runId, /** @type {any} */ record) {
+      const hasResult = record?.message?.content !== undefined
+        && (Array.isArray(record.message.content) ? record.message.content : [])
+          .some((/** @type {any} */ block) => block?.type === "tool_result");
+      if (hasResult && rejectResultRow) {
+        rejectResultRow = false;
+        throw new Error("simulated failure: tool_result row rejected");
+      }
+      return inner.appendMessage(runId, record);
+    },
   };
   const phaseOne = await runDirect({
     provider: createFakeProvider([toolUseRound("call-1"), finalRound("done")]),
@@ -737,6 +750,19 @@ test("#838 S1 C1：每条 tool_result 账本行先于该工具的其它持久写
       });
       return inner.appendRound(runId, record);
     },
+    // issue #1274（阶段 3-a-2）：结果行现在走 `messages` 通道 ⇒ 本格的写序记录跟着开第二条腿，
+    // `note` 口径与轮通道**逐字相同**（只有 `channel` 名字不同）⇒ 「settle 后紧邻的第一个持久写
+    // 必须是它自己的结果行」那条不变量换容器照钉，不是改成「两条腿任一条过了就算」。
+    async appendMessage(/** @type {string} */ runId, /** @type {any} */ record) {
+      const blocks = Array.isArray(record?.message?.content) ? record.message.content : [];
+      const ids = blocks.filter((/** @type {any} */ b) => b?.type === "tool_result")
+        .map((/** @type {any} */ b) => b.tool_use_id);
+      operations.push({
+        channel: "message",
+        note: ids.length > 0 ? `tool_result:${ids.join("+")}` : "no-tool-result",
+      });
+      return inner.appendMessage(runId, record);
+    },
   };
   await runDirect({
     provider: createFakeProvider([{
@@ -762,7 +788,9 @@ test("#838 S1 C1：每条 tool_result 账本行先于该工具的其它持久写
   for (const id of ["order-1", "order-2"]) {
     const settledAt = operations.findIndex((call) => call.channel === "settled" && call.note === id);
     assert.ok(settledAt >= 0, `必须真的 settle 过 ${id}，调用序列 ${JSON.stringify(operations)}`);
-    assert.equal(operations[settledAt + 1]?.channel, "round",
+    // issue #1274：结果行可以落在轮通道（换道前 / 宿主没 `appendMessage` 的回落腿）也可以落在
+    // messages 通道 ⇒ 只认「是账本侧的那条写」，不认容器名；下一行仍钉住它是**这个** id 的结果行。
+    assert.ok(["round", "message"].includes(operations[settledAt + 1]?.channel),
       `${id} settle 后紧邻的第一个持久写必须是它自己的结果行，调用序列 ${JSON.stringify(operations)}`);
     assert.equal(operations[settledAt + 1]?.note, `tool_result:${id}`,
       `${id} settle 后紧邻的那条结果行必须是它自己的（${id}），调用序列 ${JSON.stringify(operations)}`);
