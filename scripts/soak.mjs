@@ -939,6 +939,12 @@ const EVIDENCE_DIAGNOSTICS = {
       reason: "落盘文件名字面量（#1274 换道后的正文侧车）：同一事实已由通过条件里的 messagesSidecarLines > 0 判定，名字只是给宿主看哪个文件承载了正文，不该再决定红绿",
     },
   ],
+  "store-reconcile-messages-merge-independent": [
+    {
+      keys: ["multiToolResultRounds", "explanation"],
+      reason: "形状说明面：通过条件已经按「块数守恒 + 每轮只落 1 条 + 正文完备计数」判定了；「有几个轮含 ≥2 块」只解释为什么本场景不能拿它当条件（假上游每轮只跑一个工具），不该决定红绿",
+    },
+  ],
   "store-reconcile-event-stream": [
     {
       keys: ["toolUseEvents", "loadedRoundRecords", "nonEngineRoundRecords"],
@@ -1638,6 +1644,101 @@ async function main() {
       file: path.basename(mainJsonl.file),
       messagesFile: messagesSidecarName,
     });
+  // issue #1274 评审 P3#6：上面那条现在**借用了生产读侧的** `mergeMessageChannelRows` ⇒ 万一它
+  // 的排序/分组被改坏，坏输入会同时进入本脚本与 `store.load()`，「正文逐条相等」仍可能绿；
+  // `messagesSidecarLines > 0` 只证侧车存在。这里补两条**不从那个函数推导**的期望（全部从两份
+  // 文件的原始行独立数出来）：
+  //   ① **正文完备**：每一个正文文本在 `load()` 里出现的次数必须等于它在两份原始文件里出现的
+  //      总次数（少了 = 合并吞了行；多了 = 同一份正文存了两遍）；
+  //   ② **同轮归并**（设计稿 §3 规则 2）：侧车里同一轮有 ≥2 条 `tool_result` 的那些轮，
+  //      `load()` 里承载这些结果的 user 消息必须**只有一条**。这条不看顺序，因此不会被
+  //      落位规则的合理差异误伤，它专门钉「分组/归并被改坏」。（实测本假上游场景每轮只跑一个
+  //      工具，「存在 ≥2 块的轮」会空转 ⇒ 落成了下面的「块数守恒 + 每轮只落 1 条」。）
+  const channelRowsForAudit = parseJsonlRecords(messagesJsonl.text);
+  const auditText = (value) => (typeof value === "string"
+    ? value
+    : toList(value)
+      .map((block) => (typeof block === "string" ? block : String(block?.text ?? block?.content ?? "")))
+      .join("|"));
+  /** @type {Map<string, number>} 文本 → 原始两份文件里应出现的次数 */
+  const expectedBodyCounts = new Map();
+  const bumpBody = (text) => {
+    if (text === "") return;
+    expectedBodyCounts.set(text, (expectedBodyCounts.get(text) ?? 0) + 1);
+  };
+  let auditedChannelBodyRows = 0;
+  for (const row of channelRowsForAudit) {
+    if (!row?.message) continue;
+    auditedChannelBodyRows += 1;
+    bumpBody(auditText(row.message?.content ?? row.message?.text ?? ""));
+  }
+  for (const row of parseJsonlRecords(mainJsonl.text)) {
+    for (const message of toList(row?.messages)) bumpBody(auditText(message?.content ?? message?.text ?? ""));
+  }
+  /** @type {Map<string, number>} 文本 → `load()` 里实际出现的次数 */
+  const loadedBodyCounts = new Map();
+  for (const message of loadedMessages) {
+    const text = auditText(message?.content ?? message?.text ?? "");
+    if (text === "") continue;
+    loadedBodyCounts.set(text, (loadedBodyCounts.get(text) ?? 0) + 1);
+  }
+  let bodiesMissing = 0;
+  let bodiesDuplicated = 0;
+  for (const [text, expected] of expectedBodyCounts) {
+    const actual = loadedBodyCounts.get(text) ?? 0;
+    if (actual < expected) bodiesMissing += 1;
+    if (actual > expected) bodiesDuplicated += 1;
+  }
+  /** @type {Map<number, number>} 轮 → 侧车里该轮 `tool_result` 块数 */
+  const toolResultBlocksByRound = new Map();
+  for (const row of channelRowsForAudit) {
+    if (!Number.isSafeInteger(row?.round)) continue;
+    const blocks = toList(row?.message?.content).filter((block) => block?.type === "tool_result");
+    if (blocks.length === 0) continue;
+    toolResultBlocksByRound.set(row.round, (toolResultBlocksByRound.get(row.round) ?? 0) + blocks.length);
+  }
+  const multiToolResultRounds = [...toolResultBlocksByRound.entries()].filter(([, n]) => n >= 2);
+  let toolResultBlocksInChannel = 0;
+  for (const count of toolResultBlocksByRound.values()) toolResultBlocksInChannel += count;
+  /** @type {Map<number, number>} 轮 → `load()` 里承载 tool_result 的 user 消息数 */
+  const toolResultCarriersByRound = new Map();
+  let toolResultBlocksInLedger = 0;
+  for (const record of toList(mainRecords)) {
+    if (!Number.isSafeInteger(record?.round)) continue;
+    for (const message of toList(record?.messages)) {
+      if (message?.role !== "user") continue;
+      const blocks = toList(message?.content).filter((block) => block?.type === "tool_result");
+      if (blocks.length === 0) continue;
+      toolResultBlocksInLedger += blocks.length;
+      toolResultCarriersByRound.set(record.round, (toolResultCarriersByRound.get(record.round) ?? 0) + 1);
+    }
+  }
+  const roundsSplitAcrossMessages = [...toolResultCarriersByRound.entries()]
+    .filter(([, carriers]) => carriers > 1)
+    .map(([round, carriers]) => `round ${round}: tool_result 落在 ${carriers} 条 user 消息上（应为 1 条）`);
+  const distinctBodyTexts = expectedBodyCounts.size;
+  ledger.check("store-reconcile-messages-merge-independent",
+    auditedChannelBodyRows > 0
+      && distinctBodyTexts > 0
+      && bodiesMissing === 0
+      && bodiesDuplicated === 0
+      && toolResultBlocksInChannel > 0
+      && toolResultBlocksInLedger === toolResultBlocksInChannel
+      && roundsSplitAcrossMessages.length === 0, {
+    channelBodyRows: auditedChannelBodyRows,
+    distinctBodyTexts,
+    bodiesMissing,
+    bodiesDuplicated,
+    toolResultBlocksInChannel,
+    toolResultBlocksInLedger,
+    roundsSplitAcrossMessages,
+    multiToolResultRounds: multiToolResultRounds.length,
+    explanation: "两条期望都不从生产归并函数推导（全部由两份文件的原始行独立计数）："
+      + "① 正文完备——`load()` 里每条正文的出现次数必须等于两份原始文件里的总次数（合并丢行就少、"
+      + "重复暴露就多）；② `tool_result` 块数守恒且每轮只落在 1 条 user 消息上（§3 规则 2）。"
+      + "本场景每轮只跑一个工具，所以不能要求「存在 ≥2 块的轮」（那会空转），改成块数守恒。",
+  });
+
   // issue #336：这个「行级成分等式」以前只算进 evidence（`compositionMatches`），**不在条件里**——
   // 于是它算得再认真也决定不了红绿（实测那条断言在 compositionMatches=false 的年份也是绿的）。
   // 现在把它提成条件本身：行分类加起来必须等于 jsonl 行数（少一类 / 多一类都红）。

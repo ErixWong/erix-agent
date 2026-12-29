@@ -34,6 +34,7 @@ const EXPECTED_ASSERTIONS = [
   "long-replay-completes",
   "forced-compaction-observed",
   "store-reconcile-jsonl-vs-load",
+  "store-reconcile-messages-merge-independent",
   "store-reconcile-event-stream",
   "ttl-fold-actually-applied",
   "contract-tool-result-erix-core-fields",
