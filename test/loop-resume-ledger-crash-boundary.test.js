@@ -429,3 +429,62 @@ test("#736 评审补格：崩溃行带**两个** tool_use（`t1` 已入账、`t2
   assert.ok(!String(JSON.stringify(sent)).includes(PENDING_TOOL_RESULT_TEXT),
     "上下文里也不许出现**尾部**桩（「从未执行」）");
 });
+
+// 评审 PR #1275 的 P1：**只靠结果行**（没有 `tool-executed` 恢复行、也没有 `tool-result-unledgered`
+// 兜底行）推进 `earlierCallCompleted` 的那一格必须自己有回归测试。
+// issue #1273 把「执行过没有」的证据换成「消息账本里的真实 `tool_result` 行 ∪ `tool-result-unledgered`
+// 兜底行」⇒ 同批前一个兄弟有**真结果**就说明它跑过，后面的悬空调用没轮到、可以重放。
+// 反向证（同一条用例的第二半）：把那句结果换成**结算桩**（`PENDING_`「从未执行」）⇒ 桩不是完成证据
+// ⇒ 后面的悬空调用**不**重放。删掉结果行 id 的完成证据贡献 ⇒ 第一半红；把结算桩算回证据 ⇒ 第二半红。
+test("评审 PR #1275 P1：前兄弟的**真结果行**（无任何恢复行）⇒ 后面的悬空调用可重放；结算桩不算完成证据", async () => {
+  const scene = async (runId, firstResultContent) => {
+    const store = createMemoryTranscriptStore();
+    await store.appendRound(runId, {
+      round: 0, roundKey: `${runId}:round:0`, dedupKey: `${runId}:engine:round:0:seed`,
+      messages: [userText("任务")], ts: new Date().toISOString(),
+    });
+    await store.appendRound(runId, {
+      round: 1, roundKey: `${runId}:round:1`, dedupKey: `${runId}:engine:round:1`,
+      messages: [], ts: new Date().toISOString(),
+    });
+    await store.appendRound(runId, {
+      round: 1, kind: "message", seq: 0, dedupKey: `${runId}:msg:1:0`,
+      messages: [{ role: "assistant", content: [text("一次发两个"), toolUse("t1"), toolUse("t2")] }],
+      ts: new Date().toISOString(),
+    });
+    await store.appendRound(runId, {
+      round: 1, kind: "message", seq: 1, dedupKey: `${runId}:msg:1:1`,
+      messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: firstResultContent }] }],
+      ts: new Date().toISOString(),
+    });
+    return store; // 注意：**没有** appendRecoveryRow —— 证据只有那一行结果
+  };
+
+  const realStore = await scene("b1275-real-result-only", "out-t1");
+  const realExecuted = [];
+  const real = await resumeOnce({
+    store: realStore,
+    runId: "b1275-real-result-only",
+    executeTool: async ({ id }) => {
+      realExecuted.push(String(id));
+      return `replayed-${String(id)}`;
+    },
+  });
+  assert.ok(real.outcome.ok, JSON.stringify(real.outcome));
+  assert.deepEqual(realExecuted, ["t2"],
+    "前兄弟 `t1` 有真结果行（无恢复行）⇒ 它已知完成 ⇒ 悬空的 `t2` 进补跑段（这一格正是结果行 id 的贡献）");
+
+  const stubStore = await scene("b1275-stub-is-not-evidence", PENDING_TOOL_RESULT_TEXT);
+  const stubExecuted = [];
+  const stub = await resumeOnce({
+    store: stubStore,
+    runId: "b1275-stub-is-not-evidence",
+    executeTool: async ({ id }) => {
+      stubExecuted.push(String(id));
+      return `replayed-${String(id)}`;
+    },
+  });
+  assert.ok(stub.outcome.ok, JSON.stringify(stub.outcome));
+  assert.deepEqual(stubExecuted, [],
+    "前兄弟那句是**结算桩**（`PENDING_`「从未执行」）⇒ 不是完成证据 ⇒ 后面的悬空调用不重放");
+});

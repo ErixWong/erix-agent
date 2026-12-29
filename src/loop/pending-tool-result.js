@@ -426,7 +426,7 @@ export function buildUnpersistedToolResultStub(toolUseId, identity = {}) {
  */
 export const NO_EVIDENCE_TOOL_RESULT_TEXT = "[erix] The result of this tool call is missing from the "
   + "transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger "
-  + "carries no tool-executed record and no tool_result for it. Do not read that as the call having "
+  + "carries no tool_result for it and no other record that it ran. Do not read that as the call having "
   + "not run — side effects may already have happened. First inspect the current files and command "
   + "state, then decide whether re-issuing is safe; do not blindly repeat the call.";
 
