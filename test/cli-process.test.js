@@ -868,6 +868,15 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     const real = listJsonl(sandbox.transcriptsDir)[0];
     // 手工改出一个「用户自取名字」的 transcript：形状不匹配 <目录名>-<哈希8>。
     copyFileSync(join(sandbox.transcriptsDir, real), join(sandbox.transcriptsDir, "t2-hand-named.jsonl"));
+    // issue #1274（阶段 3-a-2）：消息行换道到 `<runId>.messages.jsonl` 侧车 ⇒ 手工复制一份 transcript
+    // 必须把侧车一起复制，否则恢复出来的会话一条历史都没有（正文全在侧车里）。
+    const realSidecar = real.replace(/\.jsonl$/u, ".messages.jsonl");
+    if (existsSync(join(sandbox.transcriptsDir, realSidecar))) {
+      copyFileSync(
+        join(sandbox.transcriptsDir, realSidecar),
+        join(sandbox.transcriptsDir, "t2-hand-named.messages.jsonl"),
+      );
+    }
 
     // 换一个目录跑 -c：源会话的前缀属于 `project`，本目录看不见；手工命名的那条形状也不对，
     // 于是「目录里明明有非空 transcript，-c 却说没有」正是 README 写下的取舍。
