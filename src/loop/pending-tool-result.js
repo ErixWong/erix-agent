@@ -148,6 +148,7 @@ export async function answerPendingTailToolUses(messages, options = {}) {
   const executed = options.executedToolIds instanceof Set ? options.executedToolIds : undefined;
   const toolResults = pending.map((block) => buildSettlementStubFor(block.id, {
     executed: executed?.has(block.id) === true,
+    toolCallKey: ledgeredToolCallKeyOf(block),
   }));
   const message = { role: "user", content: toolResults };
   messages.push(message);
@@ -360,6 +361,37 @@ export function pendingMidSequenceToolUses(messages) {
 }
 
 /**
+ * 被结清那条 `tool_use` **已落盘**的身份键（e2e C2 的纪律「复放必须沿用已落盘值」）。
+ *
+ * 为什么补桩也要带它：`erix.toolCallKey` 是「一次逻辑调用」的唯一键，且**只有分配点能分配**
+ * （`src/tool-fact.js#claimForBlock` 的调用点、`run-snapshot-executor.js:412` 只搬运、
+ * `orchestrator.js` 续跑复放走 `resumedToolCallKey`）。补桩是给**同一次调用**结的账，不是新一次调用：
+ * 不带 key ⇒ 派生量（`src/loop/run-state-derived.js#resultIdentityKeys`）只能退回 `tool_use_id` 那一支，
+ * 而 id 不保证 run 内唯一（issue #284）；自己分配一个新 key 更糟 —— 同一次调用裂成两个身份。
+ * 块上本来没有 key（旧档 / 更早版本写的轮）⇒ 返回 `undefined`，**整键不写**，口径与旧形状逐字相同。
+ *
+ * @param {any} block 被结清的那条 `tool_use` 块
+ * @returns {string|undefined}
+ */
+function ledgeredToolCallKeyOf(block) {
+  const key = block?.erix?.toolCallKey;
+  return typeof key === "string" && key !== "" ? key : undefined;
+}
+
+/**
+ * 桩的引擎命名空间：目前只有身份键一格。没键时返回**空对象**——`buildToolResultFact` 对空 `engine`
+ * 不写 `erix` 键，所以无键旧档补出的桩与修前逐字相同（不多一个 `erix: {}`）。
+ * @param {{toolCallKey?: string}} identity
+ * @returns {Record<string, any>}
+ */
+function stubEngineFacts(identity = {}) {
+  const key = typeof identity.toolCallKey === "string" && identity.toolCallKey !== ""
+    ? identity.toolCallKey
+    : undefined;
+  return key === undefined ? {} : { toolCallKey: key };
+}
+
+/**
  * 造一张「执行过、结果没落盘」的 `tool_result` 桩 —— **全仓唯一构造点**（上面纪律 ③ 的家），正文只有限面那一句。
  * 这次调用**跑过**、结果没进账本：wire 上「没产出可用结果」的唯一出口是 `is_error`（与尾部结清、续跑复放的
  * `interrupted` 同口径）；**不写 `executionStatus`** —— 那是闭集 `intercepted / interrupted / rejected`（
@@ -367,9 +399,16 @@ export function pendingMidSequenceToolUses(messages) {
  * 导出只为让块形状只有一份：issue #765 把结清时机前移到宿主预写用户轮**之前**（`src/store/append-user-turn.js`），
  * 那条结清行与本模块中段补桩造的是同一张桩，各自手搭块形状就是下一个 #394（两份事实）。
  * @param {string} toolUseId 悬空那个 `tool_use` 的 id；非空字符串由调用方判（#421 纪律 ⑤「不发明第三种兜底」）
+ * @param {{toolCallKey?: string}} [identity] 被结清那条 `tool_use` 已落盘的 `erix.toolCallKey`（沿用，见
+ *   `ledgeredToolCallKeyOf`）；缺省 ⇒ 不写该键
  */
-export function buildUnpersistedToolResultStub(toolUseId) {
-  return buildToolResultFact({ toolUseId, content: UNPERSISTED_TOOL_RESULT_TEXT, isError: true });
+export function buildUnpersistedToolResultStub(toolUseId, identity = {}) {
+  return buildToolResultFact({
+    toolUseId,
+    content: UNPERSISTED_TOOL_RESULT_TEXT,
+    isError: true,
+    engine: stubEngineFacts(identity),
+  });
 }
 
 /**
@@ -399,21 +438,29 @@ export const NO_EVIDENCE_TOOL_RESULT_TEXT = "[erix] The result of this tool call
  * 没证据说「未知」，一律说「没执行」会把一个副作用已经发生的工具说成没发生。
  *
  * @param {string} toolUseId 悬空那个 `tool_use` 的 id；非空字符串由调用方判（纪律 ⑤）
+ * @param {{toolCallKey?: string}} [identity] 同 `buildUnpersistedToolResultStub`：沿用已落盘的身份键，缺省不写
  */
-export function buildNoEvidenceToolResultStub(toolUseId) {
-  return buildToolResultFact({ toolUseId, content: NO_EVIDENCE_TOOL_RESULT_TEXT, isError: true });
+export function buildNoEvidenceToolResultStub(toolUseId, identity = {}) {
+  return buildToolResultFact({
+    toolUseId,
+    content: NO_EVIDENCE_TOOL_RESULT_TEXT,
+    isError: true,
+    engine: stubEngineFacts(identity),
+  });
 }
 
 /**
  * Select the honest settlement wording from positive execution evidence.
  * @param {string} toolUseId
- * @param {{executed?:boolean}} [evidence]
+ * @param {{executed?:boolean, toolCallKey?: string}} [evidence] `toolCallKey` = 被结清那条 `tool_use`
+ *   已落盘的身份键，原样搬进桩的 `erix`（措辞两种、身份一支，见 `ledgeredToolCallKeyOf`）
  * @returns {object}
  */
 export function buildSettlementStubFor(toolUseId, evidence = {}) {
+  const identity = { toolCallKey: evidence.toolCallKey };
   return evidence.executed === true
-    ? buildUnpersistedToolResultStub(toolUseId)
-    : buildNoEvidenceToolResultStub(toolUseId);
+    ? buildUnpersistedToolResultStub(toolUseId, identity)
+    : buildNoEvidenceToolResultStub(toolUseId, identity);
 }
 
 /**
@@ -473,7 +520,10 @@ export function stubUnsettledToolUsesForRequestView(messages, options = {}) {
         detail,
         executed,
       });
-      return buildSettlementStubFor(block.id, { executed });
+      return buildSettlementStubFor(block.id, {
+        executed,
+        toolCallKey: ledgeredToolCallKeyOf(block),
+      });
     });
     if (group.results.length > 0 && group.resultIndex !== undefined) {
       const current = replacements.get(group.resultIndex) ?? group.next;
@@ -571,7 +621,9 @@ export async function answerPendingMidSequenceToolUses(messages, options = {}) {
     const usable = group.missing.filter((block) => isUsableToolUseId(block)
       && !(inFlight !== undefined && inFlight.has(block.id)));
     if (usable.length === 0) continue;
-    const toolResults = usable.map((block) => buildUnpersistedToolResultStub(block.id));
+    const toolResults = usable.map((block) => buildUnpersistedToolResultStub(block.id, {
+      toolCallKey: ledgeredToolCallKeyOf(block),
+    }));
      // 定位由调用方点名（`group.assistantIndex`），**不是**「从后往前找最后一
      // 条带 tool_use 的
      // assistant」（那是 `mergeToolResultsIntoMessages` 的尾部定位，中段场景会找错

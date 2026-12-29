@@ -18,7 +18,9 @@ import { assertSafeRound } from "./transcript-dedup.js";
 // 带 `tool_use` 的 assistant），引擎侧再也看不见这笔悬空。结清行自己当尾行则顺序天然正确，不需要事后修补。
 //
 // 结清行的形状（逐条有出处，不在这里重新发明）：块走唯一选择入口 `buildSettlementStubFor`，按恢复行与账本
-// 结果的证据选择「执行过」或「未知」；`kind` / `seq` 与引擎写的消息行同口径（`MESSAGE_ROW_KIND` +
+// 结果的正证据选择「执行过」或「未知」，并**原样搬运被结清那条 `tool_use` 已落盘的 `erix.toolCallKey`**
+// （e2e C2 的纪律「复放必须沿用已落盘值」：这一行是给同一次调用结的账，不是新一次调用 ⇒ 只搬运、
+// 不分配；旧档块上本来没 key 时整键不写，形状与从前逐字相同）；`kind` / `seq` 与引擎写的消息行同口径（`MESSAGE_ROW_KIND` +
 // `nextMessageSeqByRound` 现取：不传 `seq` 就落 `seq: undefined` ⇒ `foldMessageRows` 里 `undefined < undefined` 为假
 // ⇒ 多条补行乱序，见 `src/store/message-rows.js:201`）；
 // **不写 `roundKey`** —— `isRoundCarrier` 认「无 `dedupKey` 且（无 `seq` 或有 `roundKey`）」，带 `dedupKey` 已
@@ -198,6 +200,17 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
     }
   }
   const toolUseIds = [...new Set(dangling)];
+  // e2e C2：结清桩的身份键从被结清那条 `tool_use` 块上**原样搬**（不另分配，分配点只有
+  // `src/tool-fact.js#claimForBlock` 的调用点）。同 id 多块时取首见，与上面 `toolUseIds` 的去重口径一致。
+  const toolCallKeyById = new Map();
+  for (const block of tail.toolUses) {
+    const id = block?.id;
+    const key = block?.erix?.toolCallKey;
+    if (typeof id === "string" && id !== "" && typeof key === "string" && key !== ""
+      && !toolCallKeyById.has(id)) {
+      toolCallKeyById.set(id, key);
+    }
+  }
   const dedupKey = `${key}:settle:${round}:${[...toolUseIds].sort().join("+")}`;
   const report = { status: "settled", round, toolUseIds, dedupKey };
   // 幂等：同一本账本反复预写（崩溃重跑、宿主重试）同 dedupKey ⇒ 只有一条结清行。
@@ -210,6 +223,7 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
       role: "user",
       content: toolUseIds.map((toolUseId) => buildSettlementStubFor(toolUseId, {
         executed: executedToolIds.has(toolUseId),
+        toolCallKey: toolCallKeyById.get(toolUseId),
       })),
     }],
     dedupKey,

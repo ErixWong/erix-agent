@@ -2640,6 +2640,9 @@ slot 拿预算元数据。一个确实需要换模型的 run 应当结束，随�
 - **dedupKey：** 命名空间为 `"<key>:input:<suffix>"`，每轮唯一。`appendUserTurn` 可能先追写的
   那条结清行（issue #765）用 `"<key>:settle:<round>:<tool_use id 排序后用 + 连接>"`——只由账本
   推出，不含时间戳也不含 `messageId`，所以崩溃重跑与宿主重试只结清一次，两条读路径写的行逐字相同。
+  结清桩块上带着**从已落盘的 `tool_use` 搬来的 `erix.toolCallKey`**（真机 e2e C2）：桩是给**同一次**
+  逻辑调用结的账，所以它搬运那个已落盘的值、不自分配；块上本来没 key（旧档）⇒ 桩上**连 `erix` 键都
+  不写**，与改前形状逐字相同。
   引擎自身行写在
   `"<runId>:engine:round:<n>"`、`"…:engine:round:0:seed"`（种子行）、`"…:msg:<round>:<seq>"`
   （**一条消息一行，每轮可多行**——见「档案行形状」一节）、`"…:resume"`、`"…:control:<slot>"`

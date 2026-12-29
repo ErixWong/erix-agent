@@ -3316,7 +3316,11 @@ A correct pre-written `RoundRecord` must satisfy:
   `appendUserTurn` may append first (issue #765) uses
   `"<key>:settle:<round>:<tool_use ids, sorted and joined with +>"` — derived from the ledger alone,
   with no timestamp and no `messageId`, so a crash-replay or a host retry settles exactly once and
-  both read paths write byte-identical rows.
+  both read paths write byte-identical rows. The settled stub block carries
+  **`erix.toolCallKey` copied off the ledgered `tool_use`** (real-model e2e C2): the stub settles
+  *the same* logical call, so it transports the already-persisted identity instead of allocating a
+  new one; a `tool_use` with no key (older archives) yields a stub with **no `erix` namespace at
+  all**, byte-identical to the pre-change shape.
   The engine writes its own rows under `"<runId>:engine:round:<n>"`,
   `"…:engine:round:0:seed"` (the seed row), `"…:msg:<round>:<seq>"` (**one row per
   message, several per round** — see the journal row shapes section), `"…:resume"`,

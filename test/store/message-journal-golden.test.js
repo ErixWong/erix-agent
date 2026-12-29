@@ -55,6 +55,21 @@
 //     `NO_EVIDENCE` 不是结局，是「跑没跑我不知道」⇒ 那条调用**未结清** ⇒ `evidence.tools` 为假 ⇒
 //     工具那几格**保留快照**那份 2。所以金样钉住的是「账本说不准时保守保留快照」这条行为，
 //     **不是**「`t2` 没被调用」——它确实被调用了（旧版本这里误写过「t2 从未执行」，已改正）。
+// ⚠ **第四次机械重放（真机 e2e C2，261229）**：结清桩现在从被结清那条 `tool_use` 上搬运已落盘的
+//   `erix.toolCallKey`（此前只有执行器与续跑复放搬运，补桩不搬 ⇒ e2e C2「复放必须沿用已落盘值」红在
+//   `tc_… → undefined`）。那是**纯加法**的形状变更，所以夹具又重放了一次：
+//   · 只补一类键：结清桩 `tool_result` 块上的 `erix`，共 **14 处**，全部落在机械重放条目
+//     （`settle-cancel-resume` / `dangling-no-resume` 的 `rawRows` / `records` / `messagesFlat` /
+//     `resumedModelMessages`）；
+//   · 取值来源仍是引擎自己（`capture()`），做法是**逐路径 merge**（只把夹具里缺失的叶子拷进来，
+//     其余字节不动；脚本 `/tmp/replay-golden.mjs`），不手写 JSON、不猜值；整条目 `--write` 会把
+//     #1261 起不再产出的 `runState` / `runStateMeta` 一起洗掉，那不在本次口径内；
+//   · 值本身被 `VOLATILE_KEYS` 里的 `toolCallKey` 剥掉 ⇒ 夹具里那份是 `"erix": {}`：**钉形状**
+//     （桩带身份命名空间、且与 `tool_use` 块同一份形状），**不钉**那个随机值；
+//   · 「桩必须沿用被结清那条 `tool_use` 上**那个**值」这条真判据在没做归一化的地方钉：
+//     `test/store/append-user-turn-settle-toolcallkey-261229.test.js`（含反向证：无 key ⇒ 整键不写）；
+//   · 基线两场景条目、`volatileKeys` 元数据数组、`BASELINE_FIXTURE_SHA256` 一字未动（重放脚本里
+//     有守卫：基线条目或指纹动了就直接报错退出）。
 
 import test from "node:test";
 import assert from "node:assert/strict";
