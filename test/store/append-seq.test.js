@@ -17,7 +17,7 @@ import {
 import { foldMessageRows } from "../../src/store/message-rows.js";
 import { countResumeAnchor } from "../../src/loop/resume-manager.js";
 import { createTranscriptStore } from "../../src/store/transcript-core.js";
-import { createFileTranscriptStore } from "../../src/store/file.js";
+import { createFileTranscriptStore, appendSeqStampOf3 } from "../../src/store/file.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -272,4 +272,28 @@ test("P1-2：无轮载体的崩溃窗口，消息行原样留在 loadRawRows 且
   assert.ok(Number.isSafeInteger(s) && (s ?? 0) > 0, "重建行仍带 append_seq（旧实现丢了号）");
   assert.equal(Object.keys(orphan).includes("append_seq"), false, "append_seq 非可枚举，形状不变");
   assert.equal(orphan.append_seq, s, "row.append_seq 仍可读");
+});
+
+// issue #1279 评审二轮 P2：`appendSeqStampOf3` 把**所有** stat 异常都映射成 `0:0`（当成「文件还没写」），
+// 于是缓存会存下一个看起来有效的戳；之后外部串行追加、而 stat 仍报错时命中缓存跳过三表扫描 ⇒ 复用旧号。
+// 判据：只有 `ENOENT` 才算「缺失」；其他错误（这里用 symlink 自环造 `ELOOP`）**必须抛出**。
+// 直接钉戳函数本身（不经 appendMessage —— 那条路上写本身也会 ELOOP，分不出是哪个拦的）。
+test("P2-5（评审二轮）：非 ENOENT 的 stat 错误不许当成有效缓存戳（ELOOP ⇒ 抛，不静默复用旧号）", async () => {
+  const { symlink } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "append-seq-eloop-"));
+  try {
+    const runId = "eloop-run";
+    // 三张表都不存在 ⇒ 全 ENOENT ⇒ 戳是三个 `0:0`（这是「还没写过」的合法形状）。
+    assert.equal(appendSeqStampOf3(dir, runId), "0:0#0:0#0:0");
+    // 把 messages 侧车换成一个指向自己的 symlink ⇒ statSync 抛 ELOOP（不是 ENOENT）。
+    const sidecar = join(dir, `${runId}.messages.jsonl`);
+    await symlink(sidecar, sidecar);
+    assert.throws(
+      () => appendSeqStampOf3(dir, runId),
+      (error) => error?.code === "ELOOP",
+      "非 ENOENT 的 stat 错误必须抛出（fail-closed），不能当「文件不存在」继续用缓存",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -210,13 +210,17 @@ function stampsMatch(a, b) {
  * 缺失记 `0:0`。任一文件被（本实例写 / 外部 / 跨实例）改动 ⇒ 戳变 ⇒ 触发核心侧重建。
  * @param {string} dir @param {string} runId @returns {string}
  */
-function appendSeqStampOf3(dir, runId) {
+export function appendSeqStampOf3(dir, runId) {
   const one = (/** @type {string} */ p) => {
     try {
       const { size, mtimeMs } = statSync(p);
       return `${String(size)}:${String(mtimeMs)}`;
-    } catch {
-      return "0:0";
+    } catch (error) {
+      // 只有「文件不存在」才算「还没写过」（记 `0:0`）。**其他错误一律抛出**（评审 PR #1280 二轮）：
+      // 把 EACCES / ELOOP 这类 stat 错误也当 `0:0`，缓存就会存下一个看起来有效的戳，之后外部串行
+      // 追加而 stat 仍报错时命中缓存、跳过三表扫描 ⇒ 复用旧序号。fail-closed 与写侧扫盘同口径。
+      if (/** @type {any} */ (error)?.code === "ENOENT") return "0:0";
+      throw error;
     }
   };
   return `${one(transcriptPath(dir, runId))}#${one(channelPath("message", dir, runId))}#${one(channelPath("event", dir, runId))}`;
