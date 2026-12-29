@@ -44,6 +44,8 @@
 // `loadRecords` 之后调用本模块。`loadByDedupKey` / `loadMaxRound` 两个点查探针**不折叠**
 // （它们是对原始行的探针，`appendUserTurn` 快路径要的正是「这条 key 在不在」）。
 import { isDeepStrictEqual } from "node:util";
+// issue #1279（store v2 阶段 3-c）：载体选择不再只认数组位置，多载体同轮时按 `append_seq` 决胜。
+import { readAppendSeq } from "./append-seq.js";
 
 /** 消息行的 `kind` 字面值。 */
 export const MESSAGE_ROW_KIND = "message";
@@ -391,8 +393,20 @@ export function foldMessageRows(records) {
     if (isFoldableMessageRow(record)) {
       foldable += 1;
       group.rows.push(index);
-    } else if (group.carrier === -1 && isRoundCarrier(record, round)) {
-      group.carrier = index;
+    } else if (isRoundCarrier(record, round)) {
+      // issue #1279：同一轮可能有多个轮信封载体（如 `:round:<n>` 与 `:round:<n>:resume`）。修前认
+      // 「数组里第一个」（物理行位置）。**只有两个载体都有 `append_seq`** 时才比号（取更小的，即
+      // 真正最早落盘的那一条）；任一缺号 ⇒ 退回位置口径（保留先出现的），与混合账本「按落盘位置
+      // 回退、先出现者优先」同口径，既有账本逐字不变。
+      if (group.carrier === -1) {
+        group.carrier = index;
+      } else {
+        const candidateSeq = readAppendSeq(record);
+        const currentSeq = readAppendSeq(rows[group.carrier]);
+        if (candidateSeq !== undefined && currentSeq !== undefined && candidateSeq < currentSeq) {
+          group.carrier = index;
+        }
+      }
     }
   }
   if (foldable === 0) return rows;
@@ -530,6 +544,15 @@ export function materializeMessageChannelRow(row, runId) {
     messages: [message],
   };
   if (typeof row.ts === "string" && row.ts !== "") materialized.ts = row.ts;
+  // issue #1279 P1：把源行的 `append_seq` 带过来，且仍以**非可枚举**落上（不改读出形状）。
+  // 无轮载体的崩溃窗口里，消息行会原样留在 `load()`/`loadRawRows()`；丢了号就会触发整批位置
+  // 回退（读侧不再按号定序），也违背「`row.append_seq` 仍可读」的承诺。携号后它参与排序、不再把整批拖回位置口径。
+  const seq = readAppendSeq(row);
+  if (seq !== undefined) {
+    Object.defineProperty(materialized, "append_seq", {
+      value: seq, enumerable: false, writable: true, configurable: true,
+    });
+  }
   return materialized;
 }
 

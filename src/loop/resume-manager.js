@@ -1,6 +1,9 @@
 import { cloneState } from "./budget.js";
 import { blocksFor } from "./messages.js";
 import { MESSAGE_ROW_KIND, isRoundCarrier, nextMessageSeqByRound, foldLedgerMessages, foldMessageRows } from "../store/message-rows.js";
+// issue #1279（store v2 阶段 3-c）：续跑定锚信任 store 交出的行序——内置 store 的 `load()` /
+// `loadRawRows()` 读路径已按 `append_seq` 把轮通道排好序（见 `transcript-core.js` 的
+// `readUnprojectedRows`），锚点直接吃这个序，**不再二次排序**（理由见 `countResumeAnchor`）。
 import { extractL0Facts } from "../reflection/l0.js";
 import { buildTimeline } from "../reflection/judge.js";
 import { findUnpairedToolUseGroups, pendingTailToolUses, answerPendingMidSequenceToolUses, RESUME_JOURNAL_SKIP_DETAIL_PROBE_ABSENT, RESUME_JOURNAL_SKIP_DETAIL_ROUND_CARRIER_HAS_BODY, RESUME_JOURNAL_SKIP_DETAIL_ROW_NOT_IN_LEDGER } from "./pending-tool-result.js";
@@ -313,6 +316,9 @@ function isEngineLedgerRow(record) {
  * @returns {number}
  */
 export function countResumeAnchor(records) {
+  // issue #1279：信任入参顺序——内置 store 的 `load()` / `loadRawRows()` 已按 `append_seq` 排好轮通道，
+  // 定尾队列直接用它。这里**不**再 `sortByAppendSeq`：折叠视图里宿主预写行 / 恢复重写行按 round 落在
+  // 中间，其 `append_seq`（落盘时刻）却可能更高，二次按号排会把它们甩到末尾、被当宿主追问行误删。
   const rows = Array.isArray(records) ? records : [];
   let end = rows.length;
   // `end > 1`：账本的**第一行**是这个 run 的种子（round 0，引擎在任何请求之前写的），它不是「崩溃之后

@@ -2531,6 +2531,45 @@ has to catch by reading the diff.
 
 `—` = that cell is not double-written, so there is no authority or handoff condition to state.
 
+#### Cross-table order `append_seq` (issue #1279)
+
+`appendRound` / `appendEvent` / `appendMessage` stamp a ledger-level monotonic
+`append_seq` onto the row they persist — **one sequence shared by the
+`rounds`/`messages`/`events` tables** — so the read side orders by it instead of
+trusting physical row position (design §6). A host store that keeps the persisted
+rows sees the extra field on the `messages`/`events` sidecar lines and the raw
+ledger rows. Three obligations, stated as a contract:
+
+- **Idempotent replay keeps the original number.** A same-key replay returns the
+  stored row and never re-assigns `append_seq`; `append_seq` is exempt from the
+  payload fingerprint, so a replay is not misjudged as a `dedup_payload_conflict`.
+- **Writes are serialized per ledger.** Number allocation and the append happen in
+  one critical section: the core hands the medium an allocation callback and the medium
+  invokes it **inside its own per-run write lock** right before it writes the row (file
+  `withAppendLock` / memory's `appendRow`, async as of the review round). That lock is
+  **per store instance** and in-process — as with `appendRound` / `appendEvent`, two store
+  instances (or two processes) pointing at the same files are **outside** the guarantee and
+  must be serialized externally; the engine's single-writer-per-run model relies on this one
+  lock holding. A host store must serialize the same way — allocating from a source whose
+  order differs from commit-visibility order (e.g. Postgres `nextval`) reintroduces the
+  out-of-order reads `append_seq` exists to eliminate. The per-write three-table `max` scan
+  is cached per `runId` behind a medium-provided freshness stamp (`file`: combined
+  `size` / `mtimeMs` over the three channel files; `memory`: container row counts); a missing
+  stamp (a minimal host medium) disables the cache and stays correct.
+- **Legacy backfill is approximate.** Rows without `append_seq` (upgraded ledgers,
+  externally written rows) sort as “older” only when every row has one; a ledger
+  where any row lacks `append_seq` is read back in **disk order** — the documented
+  approximation, not a total order.
+
+At the four read edges (`load` / `loadRawRows` / `loadMessages` / `loadEvents`) the
+returned order is guaranteed by `append_seq`; the column is then made
+**non-enumerable**, so it is invisible to `deepStrictEqual` / `JSON.stringify` /
+`Object.keys` (the projected row shape is byte-identical to before this change) yet
+still readable via `row.append_seq` for the consumers that previously depended on
+row position. `foldMessageRows(await store.loadRawRows(runId))` stays deep-equal to
+`await store.load(runId)` (both sides hide the column identically). No
+withdrawal / cancel semantics are introduced.
+
 #### Optional raw-row anchor probe (issue #714)
 
 `loadRawRows(runId) => Promise<RoundRecord[]>` returns **the rows `load()` reads,

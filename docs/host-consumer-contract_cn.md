@@ -2029,6 +2029,26 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 
 `—` = 该格不双写，没有权威源/交接条件可谈。
 
+#### 跨表全局序 `append_seq`（issue #1279）
+
+`appendRound` / `appendEvent` / `appendMessage` 会把一个账本级单调序号 `append_seq` 盖到
+它们落盘的那一行上——**`rounds`/`messages`/`events` 三张表共用同一个序列**——读侧据此
+排序，不再依赖物理行位置（设计稿 §6）。保留持久化行的宿主 store 会在 `messages`/`events`
+侧车行与原始账本行上看到这个多出的字段。三条义务，写成契约：
+
+- **幂等重放保留原号。** 同键重放交回既存行、绝不重新分配 `append_seq`；`append_seq`
+  从 payload 摘要豁免，重放不会被误判成 `dedup_payload_conflict`。
+- **按账本串行写。** 分配序号与追写在同一个临界区里完成：核心把分配回调交给介质，介质在**自己的每-run 写锁内**、真正落行前调它（file `withAppendLock` / memory `appendRow`，评审轮起改 async）。这把锁是**每 store 实例**、进程内的——与 `appendRound` / `appendEvent` 一样，两个 store 实例（或两个进程）指向同一批文件时**不在**保证范围内，须外部串行；引擎的单写者-per-run 模型就依赖这把锁成立。宿主自研 store 须同序串行——从一个“分配序 ≠ 提交可见序”的源分配（如 Postgres `nextval`）会重新引入 `append_seq` 本要消除的乱序读。每写一次的三表 `max` 扫描按 `runId` 缓存，靠介质提供的新鲜度戳判活（`file`：三通道文件 `size` / `mtimeMs` 组合；`memory`：容器行数）；缺戳（最小宿主介质）则不缓存仍正确。
+- **旧数据回填只能近似。** 无 `append_seq` 的行（升级前的账本、外部直写的行）只在**全部行都
+  有号**时按“更旧”排；只要有一行无号，整份账本就按**落盘顺序**读出——这是写进契约的近似口径，
+  不是全序。
+
+四个读口（`load` / `loadRawRows` / `loadMessages` / `loadEvents`）返回的顺序由 `append_seq`
+保证；随后该列被做成**非可枚举**——对 `deepStrictEqual` / `JSON.stringify` / `Object.keys`
+不可见（投影行形状与改造前逐字一致），但 `row.append_seq` 仍读得到，供过去依赖行位置的消费点
+使用。`foldMessageRows(await store.loadRawRows(runId))` 仍与 `await store.load(runId)` deepEqual
+（两侧同形地隐掉该列）。不引入撤回/取消语义。
+
 #### 可选原始行锚点探针（issue #714）
 
 `loadRawRows(runId) => Promise<RoundRecord[]>` 交出 **`load()` 读到的、尚未折叠的行**：

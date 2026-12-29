@@ -51,6 +51,9 @@ import {
 } from "./folds.js";
 // issue #1277（阶段 3-b，方案 C）：`load()` 尾部投影未物化待办（宿主/显示视图）。
 import { collectMaterializedExtIds, isInputPendingEvent, projectPendingInputs } from "./input-pending.js";
+// issue #1279（store v2 阶段 3-c）：`append_seq` 跨表全局序——三张表共用一个单调序号，写侧分配、
+// 读侧排序（纯函数口径在 `./append-seq.js`）。
+import { hideAppendSeq, nextAppendSeq, sortByAppendSeq } from "./append-seq.js";
 
 /** 核心知道的 append-only 通道名。`round` = 轮记录账本，`recovery` = 恢复行通道，`folds` = 折叠通道，
  * `event` = 事件通道（issue #1255，store v2 阶段 2-a：事实行的幂等另开一条只追加序列，键是行自带的
@@ -89,19 +92,24 @@ export class FoldSeedUnavailableError extends Error {
  * @param {object} medium
  * @param {string} channel @param {string} entry 入口名（错误消息点名它：`appendRound`/`appendRecoveryRow`/`appendEvent`）
  * @param {string} runId @param {any} record
- * @param {{ requireRound?: boolean, precheck?: ((rows:any[]) => { appended: boolean, existing?: any, conflictKey?: string } | null) }} [guards] `requireRound`（缺省 `true`）：轮号守卫是否必查。
+ * @param {{ requireRound?: boolean, precheck?: ((rows:any[]) => { appended: boolean, existing?: any, conflictKey?: string } | null), appendSeq?: { next: () => Promise<number>, commit: (appended:boolean, seqStamp?:any) => void } }} [guards] `requireRound`（缺省 `true`）：轮号守卫是否必查。
  *   events 通道的 `round` 是**可选列**（§2.3：`round | int?`）⇒ 传 `false`，由入口自己保证
  *   「在场则必是安全整数」（`appendEvent` 里直调 `assertSafeRound`，消息同口径）。
  *   `precheck`（issue #1270 评审 P2）：messages 的 `extId` 二级判据，递给介质的 `appendRow`，
  *   在介质锁内拿既存行跑（返回 `null` ⇒ 无二级命中、走正常 key 流程）。
+ *   `appendSeq`（issue #1279 评审 P1）：`append_seq` 分配句柄 `{ next }`；核心把 `next()` 包成
+ *   `probe.allocateSeq` 递给 `appendRow`，由介质在**自己的写锁内、真正落行前**调一次 ⇒ 分配与落盘同临界区。
  * @returns {Promise<boolean>} 真的落了一行才是 `true`
  */
-async function appendGuarded(medium, channel, entry, runId, record, { requireRound = true, precheck = undefined } = {}) {
+async function appendGuarded(medium, channel, entry, runId, record, { requireRound = true, precheck = undefined, appendSeq = undefined } = {}) {
   if (requireRound) assertSafeRound(entry, { runId, record });
   // 评审 P2：**先固定写入快照**，再从同一份快照算 key / 指纹，并把快照交给介质落盘。
   // 修前：key 与指纹先算、`record` 原样传给介质（文件介质在锁内才 `JSON.stringify(record)`）——
   // 调用方在 `await` 之间改了 record 的 key，就会「盘上按新 key、缓存登记旧 key」。
   const snapshot = medium.copy(record);
+  // issue #1279 P1：`append_seq` **不在这里**盖章——改由介质的写锁在真正落行前回调 `appendSeq.next()`
+  // 现场分配并 stamp 到 `snapshot`（同键重放走进 miss 分支之外、不触发回调 ⇒ 既存行原号不动）。
+  // 它已从 payload 摘要豁免、也不是 `recordKey` 的组成部分 ⇒ 晚一步 stamp 不影响 key / 指纹。
   // events 通道的键/豁免语义按通道限定（评审 P2）：`eventKey` 优先、`eventKey`/`invocationId`
   // 不进 payload 摘要，都**只**对 `channel === "event"` 生效。
   // messages 通道（issue #1270）同档：幂等键 = `(round, seq)`，`seq` 不进 payload 摘要，都**只**对
@@ -110,7 +118,7 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
   const messageChannel = channel === "message";
   const key = recordKey(runId, snapshot, { eventChannel, messageChannel });
   const incomingFingerprint = payloadFingerprint(snapshot, { eventChannel, messageChannel });
-  const { appended = false, existing, conflictKey } = await medium.appendRow(channel, runId, snapshot, {
+  const { appended = false, existing, conflictKey, seqStamp } = await medium.appendRow(channel, runId, snapshot, {
     key,
     keyOf: (/** @type {any} */ stored) => recordKey(runId, stored, { eventChannel, messageChannel }),
     conflicts: (/** @type {any} */ stored) => (
@@ -121,6 +129,13 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
     // `precheck(rows)` 在介质锁内拿既存行跑：返回 null ⇒ 无二级命中、走正常 key 流程；返回
     // `{appended:false}` ⇒ 幂等跳过；返回 `{appended:false,existing,conflictKey}` ⇒ 交回核心抛冲突。
     ...(precheck === undefined ? {} : { precheck }),
+    // issue #1279 P1：`append_seq` 分配回调递进介质——在介质写锁内、真正落行前调一次：`next()`
+    // 算出下一个号并 stamp 到同一份 `snapshot`，介质随即序列化落盘 ⇒ 分配与落盘同临界区。
+    ...(appendSeq === undefined ? {} : {
+      allocateSeq: async () => {
+        snapshot["append_seq"] = await appendSeq.next();
+      },
+    }),
   });
   if (appended !== true && existing !== undefined && existing !== null) {
     throw dedupConflictError({
@@ -135,6 +150,9 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
       messageChannel,
     });
   }
+  // issue #1279 P1/P2：真落了一行才刷缓存——用介质在**锁内算出的写后组合戳** `seqStamp`（权威）；
+  // 介质没回戳时退回现算。同键重放（`appended !== true`）不进这里 ⇒ 既存行原号不动。
+  if (appended === true && appendSeq !== undefined) appendSeq.commit(true, seqStamp);
   return appended === true;
 }
 
@@ -146,13 +164,15 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
  * @typedef {{
  *   appendRow: (channel:string, runId:string, record:any,
  *     probe:{key:string, keyOf:(stored:any)=>string, conflicts:(stored:any)=>boolean,
- *       precheck?:((rows:any[])=>{appended:boolean, existing?:any, conflictKey?:string}|null)}) => any,
+ *       precheck?:((rows:any[])=>{appended:boolean, existing?:any, conflictKey?:string}|null),
+ *       allocateSeq?:() => any}) => any,
  *   scanRows: (channel:string, runId:string, keyOf:(stored:any)=>string) => any,
  *   copy: (value:any) => any,
  *   appendRaw?: (channel:string, runId:string, record:any) => any,
  *   repairTail?: (channel:string, runId:string) => any,
  *   inWriteLock?: (runId:string, operation:() => any) => any,
  *   clearChannel?: (channel:string, runId:string) => any,
+ *   appendSeqStamp?: (runId:string) => any,
  * }} TranscriptMedium
  */
 
@@ -224,11 +244,66 @@ export function createTranscriptStore(medium) {
   // `messages` 侧车的行拼成同一批「一条消息一行」的行（拼的口径在 `message-rows.js`，这里只管读）。
   // `load()` 与 `loadRawRows()` 共用这一条腿 ⇒ 「原始行就是 `load()` 的未折叠输入」那条契约逐字不变。
   // 侧车没写过 ⇒ `scanRows("message")` 交回空数组 ⇒ `mergeMessageChannelRows` 原样返回轮通道的行。
+  // issue #1279：**账本级 `append_seq` 分配器**——`messages` / `rounds` / `events` 三张表共用同一个
+  // 单调序号，取三张表既存行的最大 `append_seq` + 1（无号旧行不计，见 `./append-seq.js`）。
+  // 只对三张表分配；`recovery` / `folds` 不参与（各自另有序列）。
+  //
+  // 评审 P1+P2：分配**不再在锁外**——`nextAppendSeqFor` 只在介质的写锁内被 `appendRow` 的
+  // `probe.allocateSeq` 回调；评审 P2 的 O(N²)：每个 runId 缓存一份 `{ seq, stamp }`，`stamp` 取
+  // `medium.appendSeqStamp(runId)`（三表组合新鲜度戳，照 `dedupCaches` 同口径：外部/跨实例写会因
+  // 戳不一致触发重建）。命中只比戳 + 加法（常数），未命中才扫三表。介质不提供 `appendSeqStamp`
+  // （宿主最小实现）⇒ `stamp` 为 `null` ⇒ 不缓存、每写扫三表（仍正确，只是不优化）。
+  /** @type {Map<string, { seq: number, stamp: any }>} */
+  const appendSeqCache = new Map();
+  /** @param {string} runId @returns {any} 三表组合新鲜度戳；介质不支持 ⇒ `null` */
+  const appendSeqStampOf = (runId) => (
+    typeof medium.appendSeqStamp === "function" ? medium.appendSeqStamp(runId) : null
+  );
+  // fail-closed 与 appendRow 同口径：扫盘遇到中间损坏行（SyntaxError）抛「malformed line」。
+  const scanForSeq = async (/** @type {() => Promise<any[]>} */ read) => {
+    try {
+      return await read();
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        throw new Error("Transcript contains a malformed line", { cause: error });
+      }
+      throw error;
+    }
+  };
+  /** 下一个 `append_seq`（在介质写锁内被调）：缓存命中→常数；否则扫三表重建。@param {string} runId @returns {Promise<number>} */
+  const nextAppendSeqFor = async (runId) => {
+    const cached = appendSeqCache.get(runId);
+    const stamp = appendSeqStampOf(runId);
+    if (cached !== undefined && stamp !== null && cached.stamp === stamp) return cached.seq + 1;
+    const roundRows = await scanForSeq(() => medium.scanRows("round", runId, keyOfFor(runId)));
+    const messageRows = await scanForSeq(() => medium.scanRows("message", runId, keyOfFor(runId, "message")));
+    const eventRows = await scanForSeq(() => medium.scanRows("event", runId, keyOfFor(runId, "event")));
+    return nextAppendSeq([roundRows, messageRows, eventRows]);
+  };
+  // 每次写一份分配句柄：`next()` 分配并记下号（在锁内）；`commit(appended)` 只在真落行后刷缓存
+  // （戳取当前，与下次预写戳一致⇒命中；有外部写则下次戳不一致⇒重建）。重放不落行⇒不 commit。
+  /** @param {string} runId */
+  const makeAppendSeqAllocation = (runId) => {
+    /** @type {number|null} */
+    let assigned = null;
+    return {
+      next: async () => { assigned = await nextAppendSeqFor(runId); return assigned; },
+      commit: (/** @type {boolean} */ appended, /** @type {any} */ seqStamp) => {
+        if (!appended || assigned === null) return;
+        // 优先用介质在锁内算出的权威写后戳；没回戳时退回现算。
+        const stamp = seqStamp !== undefined ? seqStamp : appendSeqStampOf(runId);
+        if (stamp !== null && stamp !== undefined) appendSeqCache.set(runId, { seq: assigned, stamp });
+      },
+    };
+  };
+
   /** @param {string} runId */
   const readUnprojectedRows = async (runId) => {
     const roundRows = await medium.scanRows("round", runId, keyOfFor(runId));
     const messageRows = await medium.scanRows("message", runId, keyOfFor(runId, "message"));
-    return mergeMessageChannelRows(roundRows, messageRows, { runId });
+    // issue #1279：轮通道按 `append_seq` 排序兜住 `load()` 顺序（无号旧行按落盘顺序近似在前）。
+    // 消息行折进轮载体按 `(round, seq)` 归并、与轮序无关，故只需排轮通道 ⇒ 与今天的落盘顺序逐条一致。
+    return mergeMessageChannelRows(sortByAppendSeq(roundRows), messageRows, { runId });
   };
 
   return {
@@ -242,7 +317,10 @@ export function createTranscriptStore(medium) {
       // 调用方改/删字段（如换 key、把 round 改成非安全整数）不能影响本次写。
       const snapshot = medium.copy(record);
       assertSafeRound("appendRound", { runId, record: snapshot });
-      await withRoundLock(runId, () => appendGuarded(medium, "round", "appendRound", runId, snapshot));
+      // issue #1279 P1：`append_seq` 分配经 `alloc.next()` 递进介质写锁（`appendGuarded` 包成
+      // `probe.allocateSeq`）⇒ 分配与落盘同临界区；落行成功后 `alloc.commit()` 刷缓存（评审 P2）。
+      const alloc = makeAppendSeqAllocation(runId);
+      await withRoundLock(runId, async () => appendGuarded(medium, "round", "appendRound", runId, snapshot, { appendSeq: alloc }));
     },
 
     /**
@@ -300,8 +378,12 @@ export function createTranscriptStore(medium) {
       assertEventKey("appendEvent", { runId, record: snapshot });
       // `round` 是可选列：缺席合法；在场则与轮记录同判据（非安全整数 ⇒ TypeError，#811 口径）。
       if (snapshot?.round !== undefined) assertSafeRound("appendEvent", { runId, record: snapshot });
-      return await withRoundLock(runId, () =>
-        appendGuarded(medium, "event", "appendEvent", runId, snapshot, { requireRound: false }));
+      // issue #1279 P1：事件行取三张表共用的下一个 `append_seq`，分配经回调递进写锁。
+      const alloc = makeAppendSeqAllocation(runId);
+      return await withRoundLock(runId, async () => appendGuarded(medium, "event", "appendEvent", runId, snapshot, {
+        requireRound: false,
+        appendSeq: alloc,
+      }));
     },
 
     /**
@@ -311,7 +393,9 @@ export function createTranscriptStore(medium) {
      * @param {string} runId @returns {Promise<object[]>}
      */
     async loadEvents(runId) {
-      return await medium.scanRows("event", runId, keyOfFor(runId, "event"));
+      // issue #1279：先按账本级 `append_seq` 排序（= 今天的落盘顺序），再把该列藏成非可枚举
+      // ⇒ 读出形状与改造前逐字一致（deepStrictEqual/JSON 看不见），`row.append_seq` 仍可读。
+      return hideAppendSeq(sortByAppendSeq(await medium.scanRows("event", runId, keyOfFor(runId, "event"))));
     },
 
     /**
@@ -362,7 +446,14 @@ export function createTranscriptStore(medium) {
       }
       // `(round, seq)` 幂等/冲突与 `extId` 二级判据都落进 `appendRow` 的一次调用（介质锁内）——
       // 与 appendEvent 同一条纪律（key = `round:seq`）。
-      return await appendGuarded(medium, "message", "appendMessage", runId, snapshot, { requireRound: false, precheck });
+      // issue #1279 P1：`append_seq` 分配经回调递进介质写锁（与 `precheck` 同处一个临界区）；
+      // `appendMessage` 现走 `withRoundLock`（内存介质下与其余写同序串行），不再裸调 `appendGuarded`。
+      const alloc = makeAppendSeqAllocation(runId);
+      return await withRoundLock(runId, async () => appendGuarded(medium, "message", "appendMessage", runId, snapshot, {
+        requireRound: false,
+        precheck,
+        appendSeq: alloc,
+      }));
     },
 
     /**
@@ -372,7 +463,9 @@ export function createTranscriptStore(medium) {
      * @param {string} runId @returns {Promise<object[]>}
      */
     async loadMessages(runId) {
-      return await medium.scanRows("message", runId, keyOfFor(runId, "message"));
+      // issue #1279：先按账本级 `append_seq` 排序（= 追加顺序），再把该列藏成非可枚举
+      // ⇒ 读出形状与改造前逐字一致（deepStrictEqual/JSON 看不见），`row.append_seq` 仍可读。
+      return hideAppendSeq(sortByAppendSeq(await medium.scanRows("message", runId, keyOfFor(runId, "message"))));
     },
 
     /**
@@ -391,13 +484,15 @@ export function createTranscriptStore(medium) {
       // 任何读 events/messages 的异常都退回未投影——绝不因投影而让 `load()` 抛。
       try {
         const eventRows = await medium.scanRows("event", runId, keyOfFor(runId, "event"));
-        if (!Array.isArray(eventRows) || !eventRows.some(isInputPendingEvent)) return records;
+        if (!Array.isArray(eventRows) || !eventRows.some(isInputPendingEvent)) return hideAppendSeq(records);
         const messageRows = await medium.scanRows("message", runId, keyOfFor(runId, "message"));
-        return projectPendingInputs(records, eventRows, collectMaterializedExtIds(
+        // issue #1279：`load()` 输出把 `append_seq` 藏成非可枚举（折叠已在带号行上跑完，载体下标可用号；
+        // 该列仍可通过 `row.append_seq` 读到）⇒ 投影形状与改造前逐字一致。
+        return hideAppendSeq(projectPendingInputs(records, eventRows, collectMaterializedExtIds(
           Array.isArray(messageRows) ? messageRows : [],
-        ));
+        )));
       } catch {
-        return records;
+        return hideAppendSeq(records);
       }
     },
 
@@ -412,7 +507,9 @@ export function createTranscriptStore(medium) {
      * @param {string} runId @returns {Promise<object[]>}
      */
     async loadRawRows(runId) {
-      return await readUnprojectedRows(runId);
+      // issue #1279：先按 `append_seq` 排序（在 `readUnprojectedRows` 里），再把该列藏成非可枚举
+      // ⇒ 与 `load()` 同口径（契约：`foldMessageRows(loadRawRows()) === load()`），`row.append_seq` 仍可读。
+      return hideAppendSeq(await readUnprojectedRows(runId));
     },
 
     /**
