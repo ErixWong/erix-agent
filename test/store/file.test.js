@@ -187,7 +187,10 @@ test("file#1255: events 侧车——路径由 eventsPath 唯一实现、只追�
     await store.appendEvent(runId, { eventKey: "governance:seed:1", kind: "governance", round: 1 });
     const lines = (await readFile(join(root, "evt-run.events.jsonl"), "utf8")).split("\n").filter((l) => l !== "");
     assert.equal(lines.length, 2, "一行一事件，只追加");
-    assert.deepEqual(JSON.parse(lines[0]), ev, "落盘行逐字段等于写入形状（不注入不剥键）");
+    const evLine0 = JSON.parse(lines[0]);
+    assert.ok(Number.isSafeInteger(evLine0.append_seq) && evLine0.append_seq > 0, "落盘行注入账本级 append_seq（issue #1279）");
+    delete evLine0.append_seq;
+    assert.deepEqual(evLine0, ev, "剥掉 append_seq 后，事件落盘行逐字段等于写入形状（其余不注入不剥键）");
     assert.deepEqual(await store.load(runId), [], "轮记录读口零改动");
 
     // ② 跨实例幂等：另一个 store 实例（新缓存）扫盘重建 key 集 ⇒ 同键同 payload 仍返 false，
@@ -233,7 +236,10 @@ test("file#1270: messages 侧车——路径由 messagesPath 唯一实现、只�
     assert.equal(await store.appendMessage(runId, mk(1, 1, "e2", "B")), true);
     const lines = (await readFile(join(root, "msg-run.messages.jsonl"), "utf8")).split("\n").filter((l) => l !== "");
     assert.equal(lines.length, 2, "一行一消息，只追加");
-    assert.deepEqual(JSON.parse(lines[0]), mk(1, 0, "e1", "A"), "落盘行逐字段等于写入形状（不注入不剥键）");
+    const msgLine0 = JSON.parse(lines[0]);
+    assert.ok(Number.isSafeInteger(msgLine0.append_seq) && msgLine0.append_seq > 0, "落盘行注入账本级 append_seq（issue #1279）");
+    delete msgLine0.append_seq;
+    assert.deepEqual(msgLine0, mk(1, 0, "e1", "A"), "剥掉 append_seq 后，消息落盘行逐字段等于写入形状（其余不注入不剥键）");
     // issue #1274（阶段 3-a-2）：「轮记录读口零改动」从「读不到」改钉成「**盘上**零改动 + 读侧投影」：
     // 主账本文件仍没被造出来（上面 readdir 那条钉着），但 `load()` 会把侧车行拼回折叠层的未折叠
     // 输入 ⇒ 读到的是旧消息行形状（`kind:"message"` + `seq`，`dedupKey` 由 `(round,seq)` 派生）。

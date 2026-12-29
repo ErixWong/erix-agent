@@ -39,7 +39,7 @@ test("#326 dedup: 只有顶层的身份/派生字段是噪声，嵌套层的一�
   // #1255（store v2 2-a）的两个 events 通道信封字段（`eventKey` / `invocationId`）**只**对
   // events 通道豁免（`EVENT_PAYLOAD_VOLATILE_FIELDS`，评审 P2 按通道限定）——它们不进基础表：
   // 轮记录 / 恢复行上的同名宿主字段属于 payload（契约：未知宿主字段算内容）。
-  assert.deepEqual([...PAYLOAD_VOLATILE_FIELDS], ["dedupKey", "roundKey", "round", "ts"]);
+  assert.deepEqual([...PAYLOAD_VOLATILE_FIELDS], ["dedupKey", "roundKey", "round", "ts", "append_seq"]);
   const base = { round: 1, ts: "t1", dedupKey: "k", roundKey: "k", messages: [] };
 
   // 顶层这几个字段怎么漂都不改摘要：它们是「这条记录是谁 / 哪一次写的」，不是 payload。

@@ -36,7 +36,11 @@ export const DEDUP_CONFLICT_CODE = "dedup_payload_conflict";
  *
  * 只服务**轮记录 / 恢复行**通道（既有语义逐字不动）。
  */
-export const PAYLOAD_VOLATILE_FIELDS = Object.freeze(["dedupKey", "roundKey", "round", "ts"]);
+// issue #1279（store v2 阶段 3-c）：`append_seq` 是账本级**追加序信封**（与 `ts` 同族：重放/回填
+// 都可能换号，不是内容身份），从三张表的 payload 摘要里豁免——否则幂等重放会因新分配的 `append_seq`
+// 与既存行的原号不同，把「同键同正文」误判成冲突。`PAYLOAD_VOLATILE_FIELDS` 是三张表的基础表，加
+// 在这里 ⇒ round/message/event 三条 `payloadOf` 路径都剥掉它（`EVENT_*`/`MESSAGE_*` 都 `...` 展开它）。
+export const PAYLOAD_VOLATILE_FIELDS = Object.freeze(["dedupKey", "roundKey", "round", "ts", "append_seq"]);
 
 const VOLATILE = new Set(PAYLOAD_VOLATILE_FIELDS);
 
