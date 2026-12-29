@@ -60,14 +60,19 @@ export const RECOVERY_ROWS_UNREADABLE = "recovery_rows_unreadable";
 // `loadEvents` 随之从「可选能力」升为**必需契约方法**。续跑期读不到它 ⇒ 硬终止，不许
 // 再退化成「当没有事件、按引擎初值静默恢复」（那会把白板/todo/配额当成从没发生过）。
 export const RUN_STATE_EVENTS_UNREADABLE = "run_state_events_unreadable";
+// issue #1277（方案 C，评审二轮 P2）：`run_state_events_unreadable` 的 `phase` 要**按调用场景区分**。
+// 续跑读 run-state events 用 `resume_run_state_events`；新起/物化腿读待办用 `input_pending_materialize`——
+// 别让宿主看到 `resume_*` 却其实是新起（诊断字段误导排障）。
+export const RESUME_RUN_STATE_EVENTS_PHASE = "resume_run_state_events";
+export const INPUT_PENDING_MATERIALIZE_PHASE = "input_pending_materialize";
 
 /**
  * 造 `run_state_events_unreadable`：events 这一腿**读不到**（方法缺席 / 读抛错 / 返回非数组）。
  * 口径与 `recoveryRowsUnreadableError` 一致 —— 把「读不到」判成「没有」会让续跑丢掉事实。
  * @param {unknown} cause @param {string} runId @returns {any}
  */
-/** issue #1277：导出供 orchestrator 物化腿复用同名终局（待办读 events 失败不静默降级）。 */
-export function runStateEventsUnreadableError(cause, runId) {
+/** issue #1277：导出供 orchestrator 物化腿复用同名终局（待办读 events 失败不静默降级）；`phase` 按调用场景传。 */
+export function runStateEventsUnreadableError(cause, runId, phase = RESUME_RUN_STATE_EVENTS_PHASE) {
   const failure = new KitError(
     RUN_STATE_EVENTS_UNREADABLE,
     `Run-state event rows could not be read for runId=${String(runId)}; refusing to treat an unreadable `
@@ -77,7 +82,7 @@ export function runStateEventsUnreadableError(cause, runId) {
   );
   return Object.assign(failure, {
     operation: "loadEvents",
-    phase: "resume_run_state_events",
+    phase,
     sideEffect: "not_started",
     errorCode: terminationErrorCodeForError(cause),
   });

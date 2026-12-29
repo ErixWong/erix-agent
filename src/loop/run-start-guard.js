@@ -25,8 +25,9 @@
 // 本模块不读 `resume`，只回答「这本账本是不是非空（或读不读得准）」。
 import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
-// issue #1277（方案 C）：占用判定要摘出待办收件箱（`input-pending` 行 / `pending` 伪行）。
-import { INPUT_PENDING_EVENT_KIND } from "../store/input-pending.js";
+// issue #1277（方案 C）：占用判定要摘出待办收件箱（`events` 的 `input-pending` 行 / `load()` 投影伪行）。
+// 投影伪行由 `projectPendingInputs` 挂上 Symbol 哨兵（真实 JSON 账本行不可能有 Symbol 键），占用判据只排它。
+import { INPUT_PENDING_EVENT_KIND, PENDING_PROJECTION_MARKER } from "../store/input-pending.js";
 
 /**
  * issue #1263：账本非空 + `resume !== true` 的**终局 reason**（抛错路径，与 `persistence_failed` 并列）。
@@ -145,15 +146,18 @@ function ledgerProbeUnreadableError(method, cause, runId) {
 }
 
 /**
- * issue #1277（方案 C）：占用判定要**摘出待办收件箱**。待办（`events` 通道的 `input-pending` 行，以及
- * `load()` 投影出的 `pending: true` 伪行）是**收件箱**、不是这一代账本的正文——一个只写过待办的账本
- * 对新起不算「非空」（宿主预写待办后全新启动要能走到物化点，C2）。真正的内容（round 记录 / 非待办
- * events / 恢复行）照旧算占用 ⇒ P1(b) 的 fail-closed 保证不削弱。零待办时占用行数与原始行数逐字相等⇒既有判定零回归。
+ * issue #1277（方案 C）：占用判定要**摘出待办收件箱**——但只排**可确证为投影伪行**的记录。
+ *   · `events` 通道：排 `kind === "input-pending"` 的待办事件行（收件箱，不是正文）。
+ *   · `rounds` 通道：只排带 `PENDING_PROJECTION_MARKER` Symbol 哨兵的投影伪行（`projectPendingInputs`
+ *     造的）。**不能排 `pending: true`**——内置 `appendRound` 不拒额外字段，真实账本行只要带
+ *     `pending: true` 就会被误判成空⇒绕过 P1(b)（评审二轮 P1）。真实 JSON 行不可能有 Symbol 键，
+ *     故哨兵是真实行与投影伪行之间可靠的分界。真内容（带不带 `pending`）照旧算占用⇒P1(b) 不削弱。
+ * 零待办时占用行数与原始行数逐字相等⇒既有判定零回归。事件通道本就未投影（`loadEvents`），无需再看 `load()`。
  * @param {string} channel @param {any[]} rows @returns {number}
  */
 function occupyingRowCount(channel, rows) {
   if (channel === "events") return rows.filter((row) => row?.kind !== INPUT_PENDING_EVENT_KIND).length;
-  if (channel === "rounds") return rows.filter((row) => row?.pending !== true).length;
+  if (channel === "rounds") return rows.filter((row) => row?.[PENDING_PROJECTION_MARKER] !== true).length;
   return rows.length;
 }
 

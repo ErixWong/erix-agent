@@ -233,7 +233,7 @@ import {
   createToolCallKeyRegistry,
   ensureToolCallKeyOnBlock,
 } from "../tool-fact.js";
-import { restoreResume, runStateEventsUnreadableError } from "./resume-manager.js";
+import { restoreResume, runStateEventsUnreadableError, INPUT_PENDING_MATERIALIZE_PHASE } from "./resume-manager.js";
 // issue #1234（D5b）：一次性配额的账本词表（写侧；读侧 `resume-manager` import 同一模块）。
 import {
   CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER,
@@ -3643,7 +3643,15 @@ export async function runToolLoop(options) {
     // `persistence: "none"` ⇒ 一个读口都不碰（#1263-5）：持久化关着时既不读 events、也不写正文，
     // 物化自然不发生（没有 store 可物化）。
     if (!persistenceRequired) return 0;
-    if (typeof store?.loadEvents !== "function") return 0;
+    // issue #1277（方案 C，评审二轮 P2）：`loadEvents` 自 #1261 起是**必需**方法；启动校验后若方法消失，
+    // 不能当「无待办」静默跳过——缺方法这一支也 fail-closed，phase 传物化腿名（非 resume_*）。
+    if (typeof store?.loadEvents !== "function") {
+      throw runStateEventsUnreadableError(
+        new Error("store.loadEvents is missing (required TranscriptStore method since issue #1261); refusing to skip pending inputs on the materialise leg"),
+        runId,
+        INPUT_PENDING_MATERIALIZE_PHASE,
+      );
+    }
     /** @type {any[]} */
     let eventRows;
     try {
@@ -3651,12 +3659,13 @@ export async function runToolLoop(options) {
     } catch (error) {
       // issue #1277（方案 C，评审 P2）：**读不到 ≠ 没有**。loadEvents 在物化腿报错不能当「无待办」静默
       // 降级（否则这一句可能不问就跑完、无失败面）。复用既有同名终局 `run_state_events_unreadable`。
-      throw runStateEventsUnreadableError(error, runId);
+      throw runStateEventsUnreadableError(error, runId, INPUT_PENDING_MATERIALIZE_PHASE);
     }
     if (!Array.isArray(eventRows)) {
       throw runStateEventsUnreadableError(
         new Error(`store.loadEvents resolved a ${typeof eventRows}; the event read surface must resolve an array`),
         runId,
+        INPUT_PENDING_MATERIALIZE_PHASE,
       );
     }
     if (eventRows.length === 0) return 0;

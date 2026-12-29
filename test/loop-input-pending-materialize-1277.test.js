@@ -7,6 +7,8 @@ import { createFakeProvider } from "./helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { appendUserTurn } from "../src/store/append-user-turn.js";
 import { INPUT_PENDING_EVENT_KIND } from "../src/store/input-pending.js";
+// issue #1277 评审二轮 P2：物化缺方法支的终局 code/phase 用常量，不拼字面量。
+import { RUN_STATE_EVENTS_UNREADABLE, INPUT_PENDING_MATERIALIZE_PHASE } from "../src/loop/resume-manager.js";
 
 const end = (text) => ({ content: [{ type: "text", text }] });
 
@@ -211,4 +213,39 @@ test("方案C P3：mode:pending 空 messageId 在写入口 TypeError（点名 ap
     "空 messageId 必须在写入口被拒",
   );
   assert.equal((await store.loadEvents("r3")).length, 0, "拒写：events 通道不得落任何行");
+});
+
+
+test("方案C P2：物化腿 loadEvents 方法消失 ⇒ fail-closed 抛 run_state_events_unreadable，phase 点名物化腿（非 resume_*）", async () => {
+  const base = createMemoryTranscriptStore();
+  const runId = "e2e-1277-p2miss";
+  // 包装：loadEvents 首次被调用后「消失」（get 返回 undefined）⇒ 启动校验/占用探针拿到函数，物化腿看到缺方法。
+  let armed = false;
+  const store = new Proxy(base, {
+    get(target, prop, recv) {
+      if (prop === "loadEvents") {
+        if (armed) return undefined;
+        return async (rid) => { armed = true; return target.loadEvents(rid); };
+      }
+      return Reflect.get(target, prop, recv);
+    },
+  });
+  let threw = null;
+  let outcome;
+  try {
+    outcome = await runDirect({
+      provider: createFakeProvider([end("不该被安静跑到")]), store, runId, seed: "任务",
+      maxRounds: 6, completion: false, wrapup: false, stallDetection: false, reflection: false, executeTool: async () => "",
+    });
+  } catch (error) {
+    threw = error;
+  }
+  assert.ok(armed, "前置：loadEvents 至少被调用过一次（占用探针），之后才消失");
+  assert.ok(threw !== null, "缺方法必须 fail-closed 抛出，不得静默跳过待办");
+  assert.equal(threw.code, RUN_STATE_EVENTS_UNREADABLE, "code 必须点名 run_state_events_unreadable");
+  // 评审二轮 P2：诊断字段 phase 要对得上「物化腿」，不能让宿主看到 resume_* 却其实是新起。
+  assert.equal(threw.phase, INPUT_PENDING_MATERIALIZE_PHASE, "phase 必须是物化腿名，不是 resume_run_state_events");
+  assert.notEqual(threw.phase, "resume_run_state_events");
+  // 反向证的另一半：绝不能以 end_turn 安静收口。
+  if (outcome) assert.notEqual(outcome.termination.reason, "end_turn", "缺方法不得静默跑到 end_turn");
 });

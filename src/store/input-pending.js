@@ -26,6 +26,14 @@
 export const INPUT_PENDING_EVENT_KIND = "input-pending";
 
 /**
+ * issue #1277（方案 C，评审二轮 P1）：`projectPendingInputs` 造的**投影伪行**上的专属 Symbol 哨兵。
+ * 真实 JSON 账本行经盘上往返不可能带 Symbol 键，故它是「投影伪行 vs 真实行」的可靠分界；占用判据
+ * 只排带此哨兵的行，而不排 `pending: true`（真实行也可能带 `pending`）。`pending: true` 仍供宿主显示/引擎剥离。
+ * @type {symbol}
+ */
+export const PENDING_PROJECTION_MARKER = Symbol("inputPendingProjection");
+
+/**
  * 待办事件行的幂等键（`appendEvent` 的 `eventKey`）。绑死 `extId` ⇒ 同一句重复收件 = 同键同
  * payload ⇒ 幂等 no-op（不会攒出两条待办）。`extId` 缺失时调用方应先生成一个稳定 id 再进来。
  * @param {string} extId 宿主侧 messageId（run 内唯一，对应 §2.1 的 `UNIQUE (key, ext_id)`）。
@@ -183,6 +191,8 @@ export function projectPendingInputs(records, eventRows, materializedExtIds) {
       messages: [item.message],
       extId: item.extId,
       pending: true,
+      // 专属 Symbol 哨兵：占用判据据此区分投影伪行与真实行（评审二轮 P1）。Symbol 键不进 JSON/Object.keys。
+      [PENDING_PROJECTION_MARKER]: true,
       ...(item.ts === undefined ? {} : { ts: item.ts }),
       // roundKey 仅投影占位（宿主视图去重/显示用），不是已开轮的事实。
       roundKey: `pending:${String(item.extId)}`,
