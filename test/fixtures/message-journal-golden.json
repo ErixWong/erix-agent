@@ -1735,7 +1735,7 @@
                 {
                   "type": "tool_result",
                   "tool_use_id": "big1",
-                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出不再保留（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
                   "erix": {
                     "round": 1,
                     "success": true
@@ -1835,14 +1835,7 @@
             "bytes": 978,
             "capBytes": 65536,
             "truncated": false
-          },
-          "toolOutputs": [
-            {
-              "toolUseId": "big1",
-              "name": "work",
-              "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
-            }
-          ]
+          }
         },
         {
           "round": 2,
@@ -2324,7 +2317,7 @@
             {
               "compacted": true,
               "foldedRounds": 1,
-              "tokensBefore": 2038,
+              "tokensBefore": 2034,
               "tokensAfter": 1286,
               "layers": {
                 "ttl": {
@@ -2337,7 +2330,7 @@
                 },
                 "foldStatistical": {
                   "triggered": 1,
-                  "tokensSaved": 881
+                  "tokensSaved": 877
                 },
                 "foldLlm": {
                   "triggered": 0,
@@ -2377,7 +2370,7 @@
                 {
                   "type": "tool_result",
                   "tool_use_id": "big1",
-                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出不再保留（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
                   "erix": {
                     "round": 1,
                     "success": true
@@ -2388,7 +2381,7 @@
           ],
           "foldedPayloadMeta": {
             "messages": 2,
-            "bytes": 2038,
+            "bytes": 2032,
             "capBytes": 262144,
             "droppedMessages": 0,
             "droppedBytes": 0,
@@ -2737,7 +2730,7 @@
           "fromRound": 1,
           "rounds": 1,
           "description": "【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
-          "tokensBefore": 2038,
+          "tokensBefore": 2034,
           "tokensAfter": 1286
         },
         {
@@ -2856,13 +2849,6 @@
             },
             "rendered": "[run state deterministic v1]\nrun=golden-fold v=0 r=1/8 left=7 low=0\ntools=work=1/0 files=- last=work {\"step\":\"big1\"}\ntodo=- fold=0/0\ncompact=ttl=0/0,slidingWindow=0/0,foldStatistical=0/0,foldLlm=0/0,enforceSize=0/0\ntermination=running errors=0/0/0\n[run state semantic derived]\nstatus=absent version=-\n[/run state]"
           },
-          "toolOutputs": [
-            {
-              "toolUseId": "big1",
-              "name": "work",
-              "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
-            }
-          ],
           "messages": [
             {
               "role": "assistant",
@@ -2891,7 +2877,7 @@
                 {
                   "type": "tool_result",
                   "tool_use_id": "big1",
-                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出不再保留（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
                   "erix": {
                     "round": 1,
                     "success": true
@@ -3287,7 +3273,7 @@
             {
               "compacted": true,
               "foldedRounds": 1,
-              "tokensBefore": 2038,
+              "tokensBefore": 2034,
               "tokensAfter": 1286,
               "layers": {
                 "ttl": {
@@ -3300,7 +3286,7 @@
                 },
                 "foldStatistical": {
                   "triggered": 1,
-                  "tokensSaved": 881
+                  "tokensSaved": 877
                 },
                 "foldLlm": {
                   "triggered": 0,
@@ -3340,7 +3326,7 @@
                 {
                   "type": "tool_result",
                   "tool_use_id": "big1",
-                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+                  "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出不再保留（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
                   "erix": {
                     "round": 1,
                     "success": true
@@ -3351,7 +3337,7 @@
           ],
           "foldedPayloadMeta": {
             "messages": 2,
-            "bytes": 2038,
+            "bytes": 2032,
             "capBytes": 262144,
             "droppedMessages": 0,
             "droppedBytes": 0,
@@ -3754,7 +3740,7 @@
             {
               "type": "tool_result",
               "tool_use_id": "big1",
-              "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出已由引擎归档（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
+              "content": "超限输出-big1-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n[完整输出不再保留（第 1 轮，共 310 字符）。后续需要该值：请重读源文件或改用只读方式复核；无可复原的决策记录（原因：无笔记工具）；若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。不要重跑有副作用的命令。若原命令有副作用，不要仅凭截断输出判断成败，也不要为补全输出重跑有副作用的命令；改用只读方式复核。]",
               "erix": {
                 "round": 1,
                 "success": true

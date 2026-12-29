@@ -308,7 +308,7 @@ test("261021 golden: 基线条目本身是无消息行的老账本形状 ⇒ 折
 // ── #1249：命名键覆盖断言（不数行数，逐项点名）─────────────────────────────────
 // 断言对象是**已提交夹具**（交付物本体）；「夹具 vs 现捕」的一致性由上面的逐字一致测试负责。
 
-test("261228 golden: fold-summary-hygiene 钉住折叠全链（folded/foldedRoundRange/foldedFacts/事实行/折叠通道）与真 summary、toolOutputs", () => {
+test("261228 golden: fold-summary-hygiene 钉住折叠全链（folded/foldedRoundRange/foldedFacts/事实行/折叠通道）与真 summary、超限只留桩", () => {
   const fold = scenarioOf(committed, "fold-summary-hygiene");
   // ① 折叠家族键在载体行上：folded: true + 轮区间 + 折叠账 + 被折载荷。
   const carriers = fold.records.filter((record) => record.folded === true);
@@ -334,10 +334,29 @@ test("261228 golden: fold-summary-hygiene 钉住折叠全链（folded/foldedRoun
     assert.ok(Number.isInteger(f.tokensBefore) && Number.isInteger(f.tokensAfter)
       && f.tokensBefore > f.tokensAfter, `fold seq ${String(f.seq)} 的 token 账不成立`);
   }
-  // ④ 超限输出归档：round 1 的 big1 输出超过 outputHygiene.limit(200) ⇒ 载体行带 toolOutputs。
-  const first = fold.rawRows.find((row) => String(row.dedupKey ?? "").endsWith(":engine:round:1"));
-  assert.ok(first.toolOutputs.some((o) => o.toolUseId === "big1" && o.content.length > 200),
-    "超限工具输出没有被归档进 toolOutputs");
+  // ④ 超限输出只留桩（issue #1266 D2 / P9 拍板）：round 1 的 big1 输出超 outputHygiene.limit(200)
+  //    ⇒ 落盘的那一份是「开头 200 字符 + 桩」，**全文不再保留**：
+  //    · 没有任何一行带已删的全文归档键（旧代码在这一格断言载体行带 toolOutputs）；
+  //    · 桩仍报出原文长度，且落盘内容确实比原文短（= 钉住「桩而非全文」）。
+  for (const [channel, rows] of [["rawRows", fold.rawRows], ["records", fold.records]]) {
+    assert.deepEqual(
+      rows.filter((row) => row?.toolOutputs !== undefined).map((row) => row.dedupKey ?? row.round),
+      [],
+      `${channel} 里仍有带已删全文归档键的行`);
+  }
+  const bigResult = fold.messagesFlat
+    .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+    .find((block) => block?.type === "tool_result" && block.tool_use_id === "big1");
+  assert.ok(bigResult !== undefined, "必须找到 big1 的 tool_result");
+  const stubbed = String(bigResult.content);
+  assert.match(stubbed, /完整输出不再保留（第/u, "超限桩文本必须随结果行落盘");
+  const claimed = /共 (\d+) 字符）/u.exec(stubbed);
+  assert.ok(claimed !== null, `桩必须报出原文长度（现文：${stubbed.slice(-160)}）`);
+  // 场景把 outputHygiene.limit 设为 200 ⇒ 落盘的只有「开头 200 字符 + 桩」：桩从第 200 字符
+  // 处接上，开头之外的原文当场丢弃（旧代码在这一格看到的是载体行上的全文）。
+  assert.ok(Number(claimed[1]) > 200, `原文必须确实超阈值（现文 ${claimed[1]} 字符）`);
+  assert.equal(stubbed.indexOf("\n[完整输出不再保留（第"), 200,
+    `落盘的开头片段必须恰好 200 字符（现位 ${String(stubbed.indexOf("\n[完整输出不再保留（第"))}）`);
   // ⑤ 真 summary：从 <erix-summary> 标记解析出的对象（不是 "missing" 哨兵），且标记已从
   //    模型可见正文里剥掉（hygiene）。
   const summarized = fold.records.filter((record) => record.summary !== undefined && record.summary !== "missing");

@@ -396,7 +396,7 @@ flowchart TB
     end
 
     subgraph archive["档案（每 run 一份）"]
-        JSONL["<runId>.jsonl<br/>每轮记录：消息 + foldedPayload + toolOutputs"]
+        JSONL["<runId>.jsonl<br/>每轮记录：消息 + foldedPayload（超限只留桩，#1266）"]
         ST["<runId>.state.json<br/>run-state"]
         CK["<runId>.recovery.jsonl<br/>tool-executed / tool-result-unledgered 恢复行<br/>（run snapshot 文件与 .partial.jsonl 槽已退役 RETIRED：不写不读）"]
     end
@@ -409,7 +409,7 @@ flowchart TB
     ORC2 -- "appendRound（幂等去重）" --> JSONL
     ORC2 --> ST
     CPE2 --> CK
-    CPE2 -- "大输出 → toolOutputs 归档，模型见 stub" --> JSONL
+    CPE2 -- "大输出 → 只留「开头 + 桩」，全文不保留（#1266）" --> JSONL
     EXB -- "note_take / note_read / note_list / note_forget<br/>（无凭据拦截——#55）" --> NASS
     NASS -- "createBuiltinNotesTools().executeTool → NotesStore<br/>（同一 store 实例）" --> NOTES
     NASS -. "semanticStateProvider → run-state<br/>（注入 notes 目录，ADR-015）" .-> ORC2

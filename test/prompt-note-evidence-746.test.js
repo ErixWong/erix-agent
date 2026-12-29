@@ -316,7 +316,7 @@ async function runHygieneStub({ surface, noteWrite }) {
 
 test("S2 真跑：宿主没给笔记工具 ⇒ 逐条超限桩里一个 note_* 都没有（旧行为是硬写一句）", async () => {
   const stub = await runHygieneStub({ surface: [{ name: "readFile" }, { name: "exec" }], noteWrite: false });
-  assert.match(stub, /完整输出已由引擎归档/u, "桩本身的事实不许丢");
+  assert.match(stub, /完整输出不再保留/u, "桩本身的事实不许丢");
   assertNoUnconditionalNoteHint("S2 真跑·无笔记工具面", stub);
 });
 

@@ -228,7 +228,7 @@ test("complete metadata keeps the derived output limit and budget numbers unchan
     .find((block) => block?.type === "tool_result" && block.tool_use_id === "call-1")?.content);
   assert.ok(stub.startsWith("a".repeat(19660)), "阈值应为 floor(0.15 × 131072) = 19660");
   assert.ok(!stub.startsWith("a".repeat(19661)), "阈值不得大于 19660");
-  assert.match(stub, /完整输出已由引擎归档/u);
+  assert.match(stub, /完整输出不再保留/u);
 });
 
 test("metadata reachable through modelConfig or a metadata-carrying context also silences it", async () => {

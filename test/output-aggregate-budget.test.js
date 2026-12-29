@@ -1,9 +1,13 @@
 // issue #32 #2：单轮聚合输出预算（增量准入，checkpoint 兼容）
 //
-// 覆盖：聚合临界值（含 framing / stub 开销）、CJK+emoji 归档保真、逐条与聚合两条闸门
+// 覆盖：聚合临界值（含 framing / stub 开销）、CJK+emoji 超限只留桩、逐条与聚合两条闸门
 // 独立、全 stub 化终止态（不死循环）、resume 一致性、opt-out（outputHygiene:false /
 // 无窗口预算）、intercept 不计入、
 // 失败结果保留 is_error + 错误片段、下一轮请求看到的是替换后 stub。
+//
+// issue #1266（D2 / P9 拍板）：被聚合 stub 掉的全文**不再落盘**（轮记录的全文归档键已删）。
+// 旧的「归档里能读到原文」那一类断言已改成钉新语义：① 没有任何记录带那个键；
+// ② 被 stub 掉的原文在整本账本（`loadRawRows`）里查不到。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
@@ -139,8 +143,30 @@ function aggregateEvents(events) {
   return events.filter((event) => event.type === "tool_output_aggregate");
 }
 
-function roundToolOutputs(records, round) {
-  return records.find((record) => record.round === round)?.toolOutputs ?? [];
+/** 已删的全文归档通道键（引擎不写、也没人读）。 */
+const RETIRED_ARCHIVE_KEY = "toolOutputs";
+
+function rowsCarryingArchiveKey(rows) {
+  return rows
+    .filter((row) => row?.[RETIRED_ARCHIVE_KEY] !== undefined)
+    .map((row) => row?.round);
+}
+
+/** 钉住「折叠视图与原始行两个通道里都没有已删的全文归档键」。 */
+async function assertArchiveChannelGone(store, runId, label) {
+  for (const [channel, rows] of [
+    ["load", await store.load(runId)],
+    ["loadRawRows", await store.loadRawRows(runId)],
+  ]) {
+    assert.deepEqual(rowsCarryingArchiveKey(rows), [],
+      `${label}：${channel} 里仍有带已删键 ${RETIRED_ARCHIVE_KEY} 的记录`);
+  }
+}
+
+/** 整本原始账本的字节里能不能找到这一段原文（全文不保留的反向证）。 */
+async function ledgerContains(store, runId, needle) {
+  const rows = await store.loadRawRows(runId);
+  return rows.some((row) => JSON.stringify(row).includes(needle));
 }
 
 test("computeAggregateBudgetTokens: 0.30x base with clamp(16000, 200000); undefined without a base", () => {
@@ -194,12 +220,12 @@ test("aggregate budget boundary: -1 / equal / +1 token, framing counted (issue #
       const contents = toolResultContents(result.messages);
       assert.equal(AGGREGATE_STUB.test(contents.get("c1")), false, "第一条在内，不变");
       assert.equal(AGGREGATE_STUB.test(contents.get("c2")), boundary.stubbed);
-      const outputs = roundToolOutputs(await store.load(runId), 1);
-      assert.equal(outputs.length, boundary.stubbed ? 1 : 0);
+      await assertArchiveChannelGone(store, runId, boundary.name);
       if (boundary.stubbed) {
-        // 归档的是**原文**（不是 stub）；stub 只出现在上下文视图
-        assert.equal(outputs[0].content, second);
-        assert.equal(outputs[0].toolUseId, "c2");
+        // 新语义（issue #1266）：被聚合 stub 掉的那一份**全文无处可取**——
+        // 旧世界这里断言「归档里就是原文」，现在断言原文在整本账本里查不到。
+        assert.equal(await ledgerContains(store, runId, second), false,
+          "全文不保留：被 stub 掉的原文不许出现在账本任何一行里");
         assert.deepEqual(
           aggregateEvents(events).map((event) => [event.action, event.reason]),
           [["archived", "aggregate_budget"]],
@@ -220,7 +246,7 @@ test("stub overhead is counted against the round budget", async () => {
   assert.equal(AGGREGATE_STUB.test(String(contents.get("c1"))), false);
   assert.equal(AGGREGATE_STUB.test(String(contents.get("c2"))), false);
   assert.equal(AGGREGATE_STUB.test(String(contents.get("c3"))), true);
-  assert.equal(roundToolOutputs(await store.load(runId), 1).length, 1);
+  await assertArchiveChannelGone(store, runId, "stub 开销");
   const decided = aggregateEvents(events);
   assert.deepEqual(decided.map((event) => event.toolUseId), ["c3"]);
   // 第 3 条判定时，前两条仍是原文本、第 3 条的 stub 尚未产生 → inlineTokens = 前两条之和
@@ -232,29 +258,33 @@ test("stub overhead is counted against the round budget", async () => {
   assert.ok(estimateInlineCost(contents.get("c3")) > 0, "stub 本身也计入（下一轮判定会看到）");
 });
 
-test("CJK + emoji round trip: archived text remains byte-identical", async () => {
+test("CJK + emoji oversized output: only the stub is kept, the tail is gone (#1266)", async () => {
   const marker = "尾部锚点🀄️🙂UNIQUE_TAIL";
   const huge = textOrFail(20000, { suffix: marker });
   const runId = "agg-cjk";
-  const { store } = await runRound({ runId, outputs: ["small-head", huge] });
-  const archived = roundToolOutputs(await store.load(runId), 1);
-  assert.equal(archived.length, 1);
-  assert.equal(archived[0].content, huge, "归档文本 == 原文（含 CJK/emoji）");
-  assert.equal(archived[0].content.includes(marker), true);
+  const { result, store } = await runRound({ runId, outputs: ["small-head", huge] });
+  const contents = toolResultContents(result.messages);
+  assert.match(String(contents.get("c2")), AGGREGATE_STUB, "超聚合预算 ⇒ 上下文里是桩");
+  // 旧世界这一格断言「归档文本 == 原文（含 CJK/emoji）」；现在全文不再保留，
+  // 所以钉的是：那个 CJK+emoji 尾部锚点在整本账本里一次都不出现。
+  await assertArchiveChannelGone(store, runId, "CJK 超限");
+  assert.equal(await ledgerContains(store, runId, marker), false,
+    "全文不保留：CJK/emoji 尾部锚点不许在账本里出现");
 });
 
-test("file store: aggregated archive is byte-identical", async () => {
+test("file store: only the stub reaches disk, no full text in the ledger (#1266)", async () => {
   const dir = await makeTmp("erix-agg-file-");
   try {
     const store = createFileTranscriptStore({ dir });
     const marker = "文件通道尾部锚点🔎";
     const huge = textOrFail(20000, { suffix: marker });
     await runRound({ runId: "agg-file", outputs: ["small-head", huge], store });
-    const records = await store.load("agg-file");
-    const archived = roundToolOutputs(records, 1);
-    assert.equal(archived.length, 1);
-    assert.equal(archived[0].content, huge);
-    assert.equal(archived[0].content.includes(marker), true);
+    // 全文不保留：.jsonl 里只能看到桩，看不到被 stub 掉的尾部（旧世界在这里比对归档原文）。
+    assert.equal(await ledgerContains(store, "agg-file", "本轮工具输出已超单轮聚合预算"), true,
+      "桩本身必须随结果行落盘");
+    assert.equal(await ledgerContains(store, "agg-file", marker), false,
+      "全文不保留：.jsonl 里不许出现被 stub 掉的尾部");
+    await assertArchiveChannelGone(store, "agg-file", "文件通道");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -270,10 +300,16 @@ test("per-result limit and aggregate budget are independent (no double replaceme
   });
   const contents = toolResultContents(result.messages);
   for (const id of ["c1", "c2"]) {
-    assert.match(String(contents.get(id)), /完整输出已由引擎归档/u, `${id} 由逐条闸门处理`);
+    assert.match(String(contents.get(id)), /完整输出不再保留/u, `${id} 由逐条闸门处理`);
     assert.doesNotMatch(String(contents.get(id)), AGGREGATE_STUB, "聚合层不二次替换");
   }
-  assert.equal(roundToolOutputs(await store.load(runId), 1).length, 2, "每条只归档一次");
+  // 旧世界这一格数「每条只归档一次」；现在没有归档通道 ⇒ 钉「每条只桩一次、
+  // 且没有任何记录带已删的全文键」。
+  for (const id of ["c1", "c2"]) {
+    assert.equal(String(contents.get(id)).match(/完整输出不再保留/gu).length, 1,
+      `${id} 只能被桩化一次`);
+  }
+  await assertArchiveChannelGone(store, runId, "两条闸门独立");
   assert.deepEqual(aggregateEvents(events), []);
 });
 
@@ -288,10 +324,15 @@ test("termination: an all-stub round stops shrinking (no repeated replacement)",
   });
   const contents = toolResultContents(result.messages);
   for (const id of ["c1", "c2"]) {
-    assert.match(String(contents.get(id)), /完整输出已由引擎归档/u);
+    assert.match(String(contents.get(id)), /完整输出不再保留/u);
     assert.doesNotMatch(String(contents.get(id)), AGGREGATE_STUB);
   }
-  assert.equal(roundToolOutputs(await store.load(runId), 1).length, 2, "不得重复归档/替换");
+  // 旧世界数「不得重复归档/替换」；现在钉「只桩一次 + 已删键不存在」。
+  for (const id of ["c1", "c2"]) {
+    assert.equal(String(contents.get(id)).match(/完整输出不再保留/gu).length, 1,
+      `${id} 不得被重复桩化`);
+  }
+  await assertArchiveChannelGone(store, runId, "全桩化终止态");
   const terminal = aggregateEvents(events);
   assert.deepEqual(
     terminal.map((event) => [event.action, event.reason]),
@@ -305,7 +346,9 @@ test("termination: an all-stub round stops shrinking (no repeated replacement)",
 });
 
 test("resume consistency: visible stubs after recovery match the normal path", async () => {
-  const outputs = [0, 1, 2].map(() => textOrFail(6000));
+  // 三份输出各带一个可区分的尾部标记（`textOrFail(6000)` 不参数的话三份**逐字相同**，
+  // 就无法拿其中一份去账本里搜「只有被 stub 掉的那一份不应存在」）。
+  const outputs = [0, 1, 2].map((index) => textOrFail(6000, { suffix: `RESUME-TAIL-${index}` }));
 
   const normal = await runRound({ runId: "agg-resume-normal", outputs });
   const normalContents = toolResultContents(normal.result.messages);
@@ -344,12 +387,17 @@ test("resume consistency: visible stubs after recovery match the normal path", a
       `resume 后 ${id} 的可见视图必须与正常路径一致`,
     );
   }
-  const archived = (await store.load("agg-resume-crash"))
-    .flatMap((record) => record.toolOutputs ?? []);
-  assert.ok(
-    archived.some((entry) => entry.content === outputs[2]),
-    "崩溃/续跑后归档仍按字节保真落盘",
-  );
+  const archived = await store.load("agg-resume-crash");
+  // issue #1266（D2）：旧世界这一格断言「崩溃/续跑后归档仍按字节保真落盘」；现在全文
+  // 不进入账本 ⇒ 正常路径与崩溃续跑路径都不得出现已删的全文键，且被 stub 掉的那一份
+  // 原文（outputs[2]）在续跑后的账本里查不到。
+  await assertArchiveChannelGone(store, "agg-resume-crash", "崩溃续跑");
+  assert.deepEqual(rowsCarryingArchiveKey(archived), []);
+  // 未被 stub 的两份仍在账本里（全文只丢在被桩化的那一份头上），被桩化的那份尾部查不到。
+  assert.equal(await ledgerContains(store, "agg-resume-crash", "RESUME-TAIL-0"), true,
+    "未超预算的结果全文仍在账本里");
+  assert.equal(await ledgerContains(store, "agg-resume-crash", "RESUME-TAIL-2"), false,
+    "全文不保留：续跑后也不得从旧全文键里回填出被桩化的那份原文");
 });
 
 test("opt-out: outputHygiene:false turns the aggregate layer off too", async () => {
@@ -364,7 +412,7 @@ test("opt-out: outputHygiene:false turns the aggregate layer off too", async () 
   huges.forEach((text, index) => {
     assert.equal(contents.get(`c${index + 1}`), text, "全文保留，无 stub");
   });
-  assert.deepEqual(roundToolOutputs(await store.load(runId), 1), []);
+  await assertArchiveChannelGone(store, runId, "卫生关闭（聚合层也关）");
   assert.deepEqual(aggregateEvents(events), []);
 });
 
@@ -380,7 +428,7 @@ test("opt-out: no budgetTokens (no window config) keeps the aggregate layer off"
   huges.forEach((text, index) => {
     assert.equal(contents.get(`c${index + 1}`), text);
   });
-  assert.deepEqual(roundToolOutputs(await store.load(runId), 1), []);
+  await assertArchiveChannelGone(store, runId, "无预算基准");
   assert.deepEqual(aggregateEvents(events), []);
 });
 
@@ -422,7 +470,8 @@ test("intercepted control results are neither counted nor archived", async (t) =
     const records = await store.load("agg-intercept");
     const contents = toolResultContents(records.flatMap((record) => record.messages));
     assert.match(String(contents.get("i2") ?? ""), /AUDIT INTERCEPT/u, "i2 被拦截未执行");
-    assert.equal(records.flatMap((record) => record.toolOutputs ?? []).length, 0);
+    assert.deepEqual(rowsCarryingArchiveKey(records), [],
+      "intercept 结果不进归档（旧语义）/ 全文键不存在（新语义，#1266）");
     const interceptCost = estimateInlineCost(contents.get("i2"));
     assert.ok(interceptCost > 20, `intercept 文案自身有开销（${interceptCost} token）`);
     // 若把 intercept 结果计入，i3 的 projected 会超预算而被归档；实测不超 → 证明未计入
@@ -476,7 +525,11 @@ test("the next request sees the stub, not the aggregated original", async () => 
     .join("\n");
   assert.match(secondRequestText, AGGREGATE_STUB);
   assert.doesNotMatch(secondRequestText, new RegExp(marker), "上下文里不保留被聚合的原文");
-  assert.match(roundToolOutputs(await store.load("agg-view"), 1)[0].content, new RegExp(marker));
+  // issue #1266（D2）：旧世界这一格断言「归档里仍有带原文 marker 的全文」；现在全文不保留 ⇒
+  // marker 在整本账本里查不到，也没有任何记录带已删的归档键。
+  assert.equal(await ledgerContains(store, "agg-view", marker), false,
+    "全文不保留：被聚合 stub 掉的原文 marker 不许在账本里出现");
+  await assertArchiveChannelGone(store, "agg-view", "下一轮请求视图");
 });
 
 test("round judge sees the stub (it must not misjudge the replaced original)", async () => {

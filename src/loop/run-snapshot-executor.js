@@ -368,8 +368,9 @@ export function createRunSnapshotExecutor(ctx) {
       }
     }
 
-    // 输出卫生：超限结果全量入档（round record 的 toolOutputs），上下文视图留可执行的笔记提示。
-    // 在 onToolResult 重写之后执行：宿主的改写/脱敏先行，引擎归档的是宿主最终交出的内容。
+    // 输出卫生（issue #1266 D2 之后）：超限结果**只留桩**——保留开头 `limit` 字符 + 一条桩，尾部当场丢弃。
+    // `archivedOutputs` 只是本进程的字节账（给聚合闸门算成本），**不再落盘**（旧轮记录的全文归档键已删）。
+    // 在 onToolResult 重写之后执行：宿主的改写/脱敏先行，引擎截的是宿主最终交出的内容。
     if (ctx.outputHygieneEnabled && execution.content.length > ctx.outputHygieneLimit) {
       const fullText = execution.content;
       ctx.archivedOutputs.push({

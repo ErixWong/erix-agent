@@ -1730,7 +1730,7 @@ test("#838 S1 C2 reviewer 场景：t1 执行过但结果不可用，resume 正�
   assert.equal(t2[0].content, "out-t2", "t2 必须是补跑得到的真实结果");
 });
 
-test("#838 S1 C3：resume 载体行归档本轮全部 toolOutputs", async () => {
+test("#1266 D2（原 #838 S1 C3）：旧账本里的全文归档键不被读回，:resume 行也不再写它", async () => {
   const inner = createMemoryTranscriptStore();
   const ts = new Date().toISOString();
   const archivedT2 = "out-t2".repeat(1000);
@@ -1782,17 +1782,19 @@ test("#838 S1 C3：resume 载体行归档本轮全部 toolOutputs", async () => 
   const resumeRow = (await inner.loadRawRows(RUN_ID))
     .find((record) => record?.dedupKey === `${RUN_ID}:engine:round:2:resume`);
   assert.ok(resumeRow !== undefined, "必须定位到本轮唯一的 :resume 载体行");
-  const resumeOutputs = Array.isArray(resumeRow.toolOutputs) ? resumeRow.toolOutputs : [];
-  for (const expected of [
-    { toolUseId: "t1", content: "out-t1" },
-    { toolUseId: "t2", content: archivedT2 },
-  ]) {
-    const archived = resumeOutputs.find((entry) => entry?.toolUseId === expected.toolUseId);
-    assert.ok(archived !== undefined, `${expected.toolUseId} 必须归档在 :resume 行`);
-    assert.equal(
-      archived.content,
-      expected.content,
-      `${expected.toolUseId} 的 :resume 归档必须保留全文`,
-    );
-  }
+  // 旧世界这一格断言「:resume 行归档本轮全部 toolOutputs 且保留全文」。全文归档通道已删（#1266）：
+  // ① 引擎不再写那个键 ⇒ :resume 行上它必须不存在；
+  // ② 引擎不再读它 ⇒ 种在旧行里的全文不得被回填回来（t2 的超限全文 6000 字 ≠ 桩）。
+  assert.equal(resumeRow.toolOutputs, undefined,
+    "已删的全文归档键不得由 :resume 行重新写出");
+  assert.equal(JSON.stringify(resumeRow).includes(archivedT2), false,
+    "旧轮记录里的全文不得被回填进 :resume 载体行");
+  // 种下的历史 residue 仍在原行上（引擎不重写历史行），但只有那两条：本轮新写的行一条不带。
+  const legacyRows = (await inner.loadRawRows(RUN_ID))
+    .filter((record) => record?.toolOutputs !== undefined)
+    .map((record) => String(record.dedupKey));
+  assert.deepEqual(legacyRows.sort(), [
+    `${RUN_ID}:engine:round:1`,
+    `${RUN_ID}:engine:round:2`,
+  ], "只有种下去的那两条旧行带残留键，本轮新行一个也不带");
 });

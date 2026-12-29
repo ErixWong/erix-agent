@@ -127,6 +127,35 @@ test("final guard verifies declared findings against archived captures", async (
   });
 });
 
+// issue #1266（D2）：全文归档键已删 ⇒ guard 的证据源只能是账本里的 `tool_result` 文本。
+// 本夹具拿超限结果的真形状（开头片段 + 桩，**没有**全文归档键）跑一遍 guard：
+// 桩里出现过的值仍能核验，桩里没有的值仍被判伪造。
+test("final guard still runs on oversized results using the ledger tool_result text (stub included, #1266)", async () => {
+  await withNotes(async (directory) => {
+    void directory;
+    const stubText = "count=4173\n"
+      + "…[完整输出不再保留（第 1 轮，共 90000 字符）。后续需要该值：请用只读方式复核；"
+      + "若未记录且无法确定性重算，请省略对应 findings 声明，不要猜测。]";
+    const records = [{
+      round: 1,
+      messages: [
+        { role: "assistant", content: [{ type: "tool_use", id: "big-1", name: "exec", input: { command: "deploy --all" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "big-1", content: stubText }] },
+      ],
+    }];
+    // 反向证：这一条记录里根本没有任何全文归档键（旧代码会从它取全文，取不到就退回正文）。
+    assert.equal(records[0].toolOutputs, undefined);
+    const guard = createFinalGuard({ store: storeOf(records) });
+    assert.deepEqual(
+      await guard({ finalText: "count 已在账本里", findings: { count: "4173" } }),
+      { action: "accept" },
+      "桩文本里的值仍可作为证据",
+    );
+    const forged = await guard({ finalText: "x", findings: { count: "9999" } });
+    assert.equal(forged.action, "revise", "桩里没有的值仍是伪造信号");
+  });
+});
+
 test("final guard fail-closes forged values; unknown labels are warned and skipped", async () => {
   await withNotes(async (directory) => {
     const records = [];
@@ -252,7 +281,7 @@ test("fold state marker counts captures without exposing values or keys and repl
     // issue #1027 迁移：旧形状里机械替代物被 prependSummary 拼进 `messages[0].content[0].text`；
     // 新形状里只住在策略交回的 `foldSummary.text`（进账本）。重指：读 foldSummary.text。
     const firstMarker = first.foldSummary?.text ?? "";
-    assert.match(firstMarker, /\[本 run 状态\] 已折叠 \d+ 条早期输出；其中 1 条输出已归档/u);
+    assert.match(firstMarker, /\[本 run 状态\] 已折叠 \d+ 条早期输出；其中 1 条输出可在账本里核验/u);
     assert.doesNotMatch(firstMarker, /marker-secret-value|nonce|auto-[a-f0-9]+/u);
 
     const second = await strategy.compact([

@@ -36,7 +36,9 @@ export async function buildCaptureRecoveryHint({ archiveDir, foldedPayload, stor
     ? new Set(transcriptCaptures.map((capture) => capture.artifact?.digest)).size
     : legacyManifests.length;
   const recall = noteRecallHint({ noteTools, messages: ledger.messages }).shortClause;
-  return `[本 run 状态] 已折叠 ${countFoldedOutputs(foldedPayload)} 条早期输出；其中 ${archivedOutputs} 条输出已归档。需要精确值时${recall}；若无可复原的决策记录且无法确定性重算，请省略对应 findings 声明。${captureIndex(transcriptCaptures.length > 0 ? transcriptCaptures : legacyManifests.map((manifest) => ({ display: manifest.display ?? manifest.archivePath, command: manifest.command })))}`;
+  // issue #1266（D2）：这一格以前数的是「已归档的输出全文」；全文归档键已删，现在数的是
+  // 「账本里可核验的 `tool_result` 文本」条数（超限结果也在内，只是那份 = 开头片段 + 桩）。
+  return `[本 run 状态] 已折叠 ${countFoldedOutputs(foldedPayload)} 条早期输出；其中 ${archivedOutputs} 条输出可在账本里核验。需要精确值时${recall}；若无可复原的决策记录且无法确定性重算，请省略对应 findings 声明。${captureIndex(transcriptCaptures.length > 0 ? transcriptCaptures : legacyManifests.map((manifest) => ({ display: manifest.display ?? manifest.archivePath, command: manifest.command })))}`;
 }
 function countFoldedOutputs(foldedPayload) {
   if (!Array.isArray(foldedPayload)) return 0;

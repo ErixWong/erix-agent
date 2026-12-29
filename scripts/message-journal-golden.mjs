@@ -258,7 +258,8 @@ export async function scenarioFoldSummaryHygiene() {
   const para = (n) => `第${n}段：` + "金样折叠场景的确定性正文。".repeat(26);
   const result = await runToolLoop({
     ...BASE, store,
-    // big1 的输出超过 outputHygiene.limit ⇒ 载体行上出现 toolOutputs（超限归档条目）。
+    // big1 的输出超过 outputHygiene.limit ⇒ 结果行上是「开头 + 桩」，全文不保留（issue #1266 D2
+    // 起轮记录上不再有全文归档键；旧文案在这一格写的是「载体行上出现 toolOutputs」）。
     executeTool: async ({ id }) => (id === "big1" ? `超限输出-${id}-` + "z".repeat(300) : `done-${id}`),
     // 观察者噪声兜底：折叠通道的诊断若在未来版本变响，不让它污染测试输出（金样不捕事件）。
     onObserverError: () => {},

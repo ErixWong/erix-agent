@@ -5686,7 +5686,7 @@ is preferred over a wrongful kill).
 fields on a note record other than `source` — `verified`, `toolUseId`, `round`
 — are self-reported by the caller and can be forged; they must never be used as
 an authorization input or as the basis of any guard. Ground truth about what
-the run actually did is the archived transcript (`toolOutputs`, ADR-016), not
+the run actually did is the transcript's `tool_result` text (ADR-016; since issue #1266 an
 any field on a note record.
 
 The CLI's bundled `skills/notes/skill.mjs` was retired in v0.11.0 (issue #61),
@@ -6262,11 +6262,11 @@ unparseable `before`.
 ### CLI-side provenance guard
 
 The CLI guard in `bin/final-guard.js` is a deterministic provenance checker,
-not a task-completion evaluator (ADR-016). Evidence is the run transcript's
-archived tool outputs (`toolOutputs`, byte-faithful) plus legacy capture
-manifests; there is no replayability filter — every archived output is
-evidence. The guard compares the envelope's declared `findings` against
-archived capture values by exact string equality; free prose is never parsed.
+compares the envelope's declared `findings` against capture values by exact string equality; free
+archived tool outputs, i.e. the `tool_result` text, plus legacy capture
+manifests; there is no replayability filter — every tool result is evidence. Issue #1266 (P9)
+removed the byte-faithful `toolOutputs` archive: an over-limit result keeps only its head plus the
+engine stub, so a value that lived only in the discarded tail is not recoverable. The guard
 
 - a declared label whose value matches an archived value → the entry passes;
 - a declared label that exists in the archive but whose value differs →
@@ -6730,7 +6730,7 @@ message:
 The round row itself (`<runId>:engine:round:<n>`, built as `record` in
 `src/loop/orchestrator.js#runToolLoop`) keeps **metadata only** for new runs:
 `response`, `textPreview`, `toolUses`, `summary`, `l0facts`, `runState`,
-`judge`, `wrapup`, `compactionStats`, `toolOutputs`, … — its `messages` field is
+prose is never parsed.
 gone. `src/store/message-rows.js#foldMessageRows` (called by `load()` of both
 built-in stores) folds the message rows back into that round row, so the
 host-visible shape of `load()` — and therefore
@@ -7319,10 +7319,9 @@ DELETE FROM run_events
 
 - **Final guard: no.** Its evidence source is the **transcript**, not the event stream. What it
   reads, positively — read out of `bin/final-guard-support.js`, nothing inferred:
-  - `store.load(runId)`, then per round record: `toolOutputs[].toolUseId` and `toolOutputs[].content`
-    (both must be strings to enter the map), the `messages[].content[]` blocks whose
+  - `store.load(runId)`, then per round record: the `messages[].content[]` blocks whose
+over-limit result contributes only its retained head plus the engine stub), not
     `type === "tool_result"` via `block.tool_use_id` and `block.content` (a string, or an array of
-    `{ text }` parts), and `record.round` (only when it is a safe integer — otherwise the label says
     `?` and the capture still counts);
   - the legacy compatibility source, `<archiveDir>/*.meta.json`, through `readCaptureManifests` →
     `readArtifact`, which reads and *validates* `kind` (must be `erix.tool-capture`), `schemaVersion`
@@ -7458,7 +7457,7 @@ records must remain unchanged.
 
 | Field | Channel | Host guidance |
 |---|---|---|
-| `textPreview` | display | Bounded assistant text preview. Safe to render; the projection uses it only as a fallback when `response` is absent (legacy records). |
+| `textPreview` | display | **Unbounded** assistant text preview (issue #1266 D16: the engine writes the round's full assistant text into this key via `textFromBlocks(content)` and does **not** clamp it — the earlier “Bounded” wording did not match the implementation). Safe to render; the projection uses it only as a fallback when `response` is absent (legacy records). |
 | `summary` | display | Per-round `{ action, note }` summary (or `"missing"`). Safe to render, typically as a one-line round caption. It is **not** the fold summary. |
 | `folded` / `foldedRoundRange` | display | Marks a round whose earlier context was folded, and the folded round range. Safe to render as a "this span is collapsed" banner. |
 | `foldedFacts` | display / forensics (bounded) | The mechanical stand-in for the **folded early history**: the return value of `buildFoldedFacts()` in `src/compact/fold-summary-journal.js`, `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq }`, clamped to `FOLDED_FACTS_MAX_BYTES`. `foldId` / `seq` are the fold identity (issue #567: stable identity of this fold's input, plus the run-scoped ordinal) — absent on rows written before it. Purely additive: `summary` stays *this round's own* summary and is never overwritten by it, and `source` says whether the text came from the strategy or from the summarizer. **`bytes` is a body size, not a saving (issue #657):** it counts the bytes of the stand-in body itself, never how much context the fold released; since #657 the `fold-llm` success path no longer counts the original task text in it, so a host that read this figure as "how much context this fold freed" is reading a quantity whose meaning changed across versions. **`partialRound` (issue #261201-07, split-round):** the round that was folded **only in part** — split-round folded its head into the summary while its tail is still live in `messages`. It is reported as its own separate key: it is **not** counted in `rounds`, does **not** widen `from`/`to`, and does **not** advance the `foldedThrough` watermark. Absent when no round was partially folded. On resume, `planFoldedHistoryTrim` may use it as the stand-in to drop bodies below the watermark, and reports `strategy` in `summarySource` (the model may never have seen this text) — issue #470. |
