@@ -143,6 +143,10 @@ export async function appendUserInputPending(store, input) {
   }
   const key = String(input.key);
   const extId = String(input.extId);
+  // issue #1277（评审 P3）：空 `extId` 会编出一条解码器拒收、永不物化的待办事件 ⇒ 写入口就拒（防直接调用绕过 appendUserTurn）。
+  if (extId === "") {
+    throw new TypeError("appendUserInputPending: extId must be a non-empty string (issue #1277)");
+  }
   const record = encodeInputPendingEvent({ extId, message: input.message, text: input.text, ts: input.ts });
   const written = await store.appendEvent(key, record);
   return { key, eventKey: record.eventKey, extId, written: Boolean(written), record };

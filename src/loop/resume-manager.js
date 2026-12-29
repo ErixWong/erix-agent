@@ -66,7 +66,8 @@ export const RUN_STATE_EVENTS_UNREADABLE = "run_state_events_unreadable";
  * 口径与 `recoveryRowsUnreadableError` 一致 —— 把「读不到」判成「没有」会让续跑丢掉事实。
  * @param {unknown} cause @param {string} runId @returns {any}
  */
-function runStateEventsUnreadableError(cause, runId) {
+/** issue #1277：导出供 orchestrator 物化腿复用同名终局（待办读 events 失败不静默降级）。 */
+export function runStateEventsUnreadableError(cause, runId) {
   const failure = new KitError(
     RUN_STATE_EVENTS_UNREADABLE,
     `Run-state event rows could not be read for runId=${String(runId)}; refusing to treat an unreadable `

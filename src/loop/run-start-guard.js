@@ -25,6 +25,8 @@
 // 本模块不读 `resume`，只回答「这本账本是不是非空（或读不读得准）」。
 import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
+// issue #1277（方案 C）：占用判定要摘出待办收件箱（`input-pending` 行 / `pending` 伪行）。
+import { INPUT_PENDING_EVENT_KIND } from "../store/input-pending.js";
 
 /**
  * issue #1263：账本非空 + `resume !== true` 的**终局 reason**（抛错路径，与 `persistence_failed` 并列）。
@@ -143,6 +145,19 @@ function ledgerProbeUnreadableError(method, cause, runId) {
 }
 
 /**
+ * issue #1277（方案 C）：占用判定要**摘出待办收件箱**。待办（`events` 通道的 `input-pending` 行，以及
+ * `load()` 投影出的 `pending: true` 伪行）是**收件箱**、不是这一代账本的正文——一个只写过待办的账本
+ * 对新起不算「非空」（宿主预写待办后全新启动要能走到物化点，C2）。真正的内容（round 记录 / 非待办
+ * events / 恢复行）照旧算占用 ⇒ P1(b) 的 fail-closed 保证不削弱。零待办时占用行数与原始行数逐字相等⇒既有判定零回归。
+ * @param {string} channel @param {any[]} rows @returns {number}
+ */
+function occupyingRowCount(channel, rows) {
+  if (channel === "events") return rows.filter((row) => row?.kind !== INPUT_PENDING_EVENT_KIND).length;
+  if (channel === "rounds") return rows.filter((row) => row?.pending !== true).length;
+  return rows.length;
+}
+
+/**
  * 读三张表的行数。任一读口 reject（或 resolve 出非数组）⇒ **抛** `ledger_probe_unreadable`；
  * 读口缺席 ⇒ 要么记 `unknownChannels`（写侧或清盘侧在场 ⇒ 这张表是活的却读不到），要么记 `skipped`（三件全缺，
  * 这条通道不可能有行）—— 见上面 `LEDGER_PROBE_CHANNELS` 那段。顺序固定：先 `load`、再 `loadEvents`、最后 `listRecoveryRows`，
@@ -177,7 +192,7 @@ export async function readLedgerOccupancy({ store, runId }) {
         runId,
       );
     }
-    counts[channel] = rows.length;
+    counts[channel] = occupyingRowCount(channel, rows);
     probed.push(channel);
   }
   // 评审**二轮** P1（判据从「只看写侧」扩到「任一恢复行面」）：**方法缺席证明不了持久化数据不存在**。

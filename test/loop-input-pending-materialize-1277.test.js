@@ -141,3 +141,74 @@ test("方案C 需求3：未物化待办由 load() 投影在尾部；loadMessages
   assert.equal((await store.load(runId)).filter((r) => r?.pending === true).length, 0,
     "物化后 load() 不再投影");
 });
+
+test("方案C P1/C2：预写待办 + 非续跑 ⇒ 占用守卫不误拒、走真启动路径物化（不是 helper）", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "e2e-1277-c2fresh";
+  // 账本里只有一条宿主收件事件（loadEvents 有行；load() 还会投影一条 pending 伪行）。
+  await appendUserTurn(store, { key: runId, text: "全新启动的待办", messageId: "c2q", mode: "pending" });
+  // 非续跑：旧行为 run_id_not_fresh 会拒（账本非空）；方案 C 待办是收件箱、不算占用 ⇒ 放行。
+  const outcome = await runDirect({
+    provider: createFakeProvider([end("答全新待办")]), store, runId,
+    maxRounds: 6, completion: false, wrapup: false, stallDetection: false, reflection: false, executeTool: async () => "",
+  });
+  assert.notEqual(outcome.termination.reason, "run_id_not_fresh", "预写待办不得被占用守卫误拒");
+  assert.notEqual(outcome.termination.reason, "run_id_occupancy_unknown");
+  assert.equal(outcome.termination.reason, "end_turn", `实际 ${JSON.stringify(outcome.termination)}`);
+  const rows = await messageRows(store, runId);
+  const ask = rows.filter((r) => r.text.includes("全新启动的待办"));
+  assert.equal(ask.length, 1, "待办经真启动路径被物化为恰好一行");
+  assert.equal(ask[0].origin, "host");
+  assert.ok(rows.find((r) => r.text.includes("答全新待办") && (r.round > ask[0].round || (r.round === ask[0].round && r.seq > ask[0].seq))), "问答序对");
+});
+
+test("方案C P2：物化腿 loadEvents 读失败 ⇒ 响亮失败（run_state_events_unreadable），不静默跳过待办", async () => {
+  const base = createMemoryTranscriptStore();
+  const runId = "e2e-1277-p2";
+  // 先正常跑一轮，留下已提交轮；再预写一条待办（messages 通道仍空，只有 events 里有收件）。
+  await runDirect({
+    provider: createFakeProvider([end("第一轮答")]), store: base, runId, seed: "任务",
+    maxRounds: 6, completion: false, wrapup: false, stallDetection: false, reflection: false, executeTool: async () => "",
+  });
+  await appendUserTurn(base, { key: runId, text: "续跑要问的待办", messageId: "p2q", mode: "pending" });
+  // 包装：第 1 次 loadEvents（resume 的 seedRunState）成功；第 2 次（物化腿）抛错 ⇒ 命中「读不到≠没有」。
+  let reads = 0;
+  const store = Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
+    loadEvents: async (...a) => {
+      reads += 1;
+      const rows = await base.loadEvents(...a);
+      if (reads >= 2 && rows.some((r) => r?.kind === INPUT_PENDING_EVENT_KIND)) {
+        throw new Error("simulated events read flake");
+      }
+      return rows;
+    },
+  });
+  let outcome;
+  let threw = null;
+  try {
+    outcome = await runDirect({
+      provider: createFakeProvider([end("不该被安静跑到")]), store, runId, resume: true,
+      maxRounds: 6, completion: false, wrapup: false, stallDetection: false, reflection: false, executeTool: async () => "",
+    });
+  } catch (error) {
+    threw = error;
+  }
+  const loud = threw !== null || (outcome && outcome.termination && outcome.termination.reason !== "end_turn");
+  assert.ok(loud, "loadEvents 读失败必须响亮失败，不得以 end_turn 静默收口");
+  if (threw) {
+    assert.equal(threw.code, "run_state_events_unreadable", `抛错应点名 run_state_events_unreadable，实际 ${threw.code}/${threw.message}`);
+  }
+  // 反向证：静默跳过会让这句永不进 messages；这里它确实没被物化（事件读其实失败了）。
+  const rows = await messageRows(store, runId);
+  assert.equal(rows.filter((r) => r.extId === "p2q").length, 0, "事件读失败时该待办不该被物化");
+});
+
+test("方案C P3：mode:pending 空 messageId 在写入口 TypeError（点名 appendUserTurn/messageId），不写出去", async () => {
+  const store = createMemoryTranscriptStore();
+  await assert.rejects(
+    () => appendUserTurn(store, { key: "r3", text: "空 id", messageId: "", mode: "pending" }),
+    (e) => e instanceof TypeError && /appendUserTurn/.test(e.message) && /messageId/.test(e.message),
+    "空 messageId 必须在写入口被拒",
+  );
+  assert.equal((await store.loadEvents("r3")).length, 0, "拒写：events 通道不得落任何行");
+});

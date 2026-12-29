@@ -364,6 +364,14 @@ export async function appendUserTurn(store, { key, text, messageId, ts, mode } =
         "appendUserTurn: mode \"pending\" requires store.appendEvent (input-pending events, issue #1277)",
       );
     }
+    // issue #1277（评审 P3）：空 `messageId` 会写成 `extId: ""`，而解码器拒收空 extId 的待办事件 ⇒ 这句
+    // 永不投影/物化却返回 `written:true, pending:true`。在**写入口**就拒（点名 appendUserTurn / messageId），
+    // 不写出去。一次性匿名 id 只给「未传 messageId」，不给空串。
+    if (messageId === "") {
+      throw new TypeError(
+        "appendUserTurn: messageId must not be an empty string when mode is \"pending\" (an empty extId would decode as a pending input that is never projected or materialised, issue #1277)",
+      );
+    }
     // `extId` = 宿主 messageId（run 内唯一，§2.1 的 UNIQUE (key, ext_id)）；缺省生成一次性 id。
     const extId = messageId === undefined || messageId === null
       ? `anon-${randomUUID()}`

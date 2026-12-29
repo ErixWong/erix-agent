@@ -233,7 +233,7 @@ import {
   createToolCallKeyRegistry,
   ensureToolCallKeyOnBlock,
 } from "../tool-fact.js";
-import { restoreResume } from "./resume-manager.js";
+import { restoreResume, runStateEventsUnreadableError } from "./resume-manager.js";
 // issue #1234（D5b）：一次性配额的账本词表（写侧；读侧 `resume-manager` import 同一模块）。
 import {
   CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER,
@@ -3648,10 +3648,18 @@ export async function runToolLoop(options) {
     let eventRows;
     try {
       eventRows = await store.loadEvents(runId);
-    } catch {
-      return 0;
+    } catch (error) {
+      // issue #1277（方案 C，评审 P2）：**读不到 ≠ 没有**。loadEvents 在物化腿报错不能当「无待办」静默
+      // 降级（否则这一句可能不问就跑完、无失败面）。复用既有同名终局 `run_state_events_unreadable`。
+      throw runStateEventsUnreadableError(error, runId);
     }
-    if (!Array.isArray(eventRows) || eventRows.length === 0) return 0;
+    if (!Array.isArray(eventRows)) {
+      throw runStateEventsUnreadableError(
+        new Error(`store.loadEvents resolved a ${typeof eventRows}; the event read surface must resolve an array`),
+        runId,
+      );
+    }
+    if (eventRows.length === 0) return 0;
     // 已物化判据：extId 已落进 messages（新行有 extId，旧行有 messages[].meta.extId）。
     /** @type {any[]} */
     let matRows = [];
