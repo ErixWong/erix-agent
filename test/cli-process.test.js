@@ -448,8 +448,10 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       listDir(sandbox.transcriptsDir),
       // issue #1261（store v2 阶段 2-d）：run-state 快照通道删除 ⇒ 一次成功 run 只落
       // 账本 `.jsonl`（+ `outputs/`）；`.state.json` / `.status.json` 两个侧车不再产生。
-      ["outputs", `${sessionId}.jsonl`].sort(),
-      "落盘形状：账本 .jsonl + outputs/，没有 run-state 侧车（#1261 起）",
+      // issue #1274（阶段 3-a-2）：正文行换到 messages 侧车 ⇒ 会话目录多出一份
+      // `<runId>.messages.jsonl`（README 那张布局表要同步，已写进 CHANGELOG 的第（3）条）。
+      ["outputs", `${sessionId}.jsonl`, `${sessionId}.messages.jsonl`].sort(),
+      "落盘形状：轮次账本 .jsonl + 正文 .messages.jsonl + outputs/，没有 run-state 侧车（#1261 起）",
     );
     assert.deepEqual(
       listDir(join(sandbox.transcriptsDir, "outputs")),
