@@ -371,12 +371,19 @@ test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿�
     assert.ok(at >= 0, `原始账本缺 ${suffix}`);
     return at;
   };
-  // ① 结清行：轮 2 无结果行 ⇒ 结清行聚合 t1+t2、**无 partOf**、kind:"message"、seq 在本轮消息行之后。
-  const settle = st.rawRows[indexOf(":settle:2:t1+t2")];
+  // ① 结清行：轮 2 只缺 t2 的结果 ⇒ 结清行聚 t2、**无 partOf**、kind:"message"、seq 在本轮消息行之后。
+  // issue #1274（阶段 3-a-2）：换道前这一格是 `:settle:2:t1+t2`——t1 的执行结果当时还没入消息账本。
+  // 换道后结果行走 `appendMessage`（await 深度变了）⇒ t1 的**真结果**抢在 abort 前就落进了侧车
+  // ⇒ 宿主只需结清 t2（下面 ⑤ 那格随之变空）。这一格因此从「t1 靠桩」改成钉「t1 有真行、
+  // 只有 t2 靠桩」：结清面本身的形状判据（无 partOf / kind / 夹行位置）一字不改。
+  const settle = st.rawRows[indexOf(":settle:2:t2")];
   assert.equal(settle.kind, "message");
   assert.equal(settle.partOf, undefined, "无聚合锚时结清行不得带 partOf");
+  assert.deepEqual(settle.tool_use_ids, ["t2"], "t1 的真结果已入账 ⇒ 结清行只覆盖 t2");
   // ② 宿主 `:input:` 夹在结果行与后续调用行之间（v2 折叠判据的 station 形状）。
-  assert.ok(indexOf(":settle:2:t1+t2") < indexOf(":input:host-q1"));
+  assert.ok(indexOf(":msg:2:1") < indexOf(":settle:2:t2"),
+    "#1274：t1 的结果行（侧车投影）必须排在宿主结清行之前");
+  assert.ok(indexOf(":settle:2:t2") < indexOf(":input:host-q1"));
   assert.ok(indexOf(":input:host-q1") < indexOf(":msg:3:0"));
   // ③ cancel：标记行在原始账本里原样存在（targetKey 指向宿主行）；折叠视图吃掉标记行、把
   //    cancelled:true 投影到目标行——两个方向都钉。
@@ -390,13 +397,14 @@ test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿�
   const wire = JSON.stringify(st.resumedModelMessages);
   assert.ok(!wire.includes("这句被撤回"), "cancelled 行泄漏进了模型上下文");
   assert.ok(wire.includes("t2 后来怎么样了"), "未撤回的宿主追问应当进模型上下文");
-  // ⑤ 恢复通道事件（#1273）：工具执行证据不再写 `tool-executed` 身份行；只剩「结果行落盘失败」
-  //    那一格由 `tool-result-unledgered` 兜底行承载（t1 的结果没能入消息账本）。
+  // ⑤ 恢复通道事件（#1273 + #1274）：工具执行证据不再写 `tool-executed` 身份行；只剩「结果行落盘
+  //    失败」那一格由 `tool-result-unledgered` 兜底行承载。issue #1274 换道后：t1 的结果行在 abort
+  //    前就落进了 messages 侧车、t2 由宿主结清 ⇒ 这一格**一行兜底都不需要**（重捕后夹具里为空）。
+  //    这一条是「换道把正文接住了」的直接证据：兜底面从 1 行变 0 行，而不是正文丢了。
   //    issue #1250 删掉了 partial 通道（`partial-text` 槽）⇒ 这里也不再有那一类行。
   const events = st.recoveryRows.map((row) => keyOf(row).split(":recovery:")[1]);
-  for (const want of ["tool-result-unledgered:t1"]) {
-    assert.ok(events.includes(want), `恢复通道缺 ${want}`);
-  }
+  assert.deepEqual(events, [],
+    `#1274：结果行换道后 t1 已入账、t2 已结清 ⇒ 不该再留兜底行（实测：${JSON.stringify(events)}）`);
   assert.ok(!events.some((e) => e.startsWith("tool-executed:")),
     "#1273：tool-executed 恢复行已删 ⇒ 恢复通道不该再有这一类行");
   assert.ok(!events.some((e) => e.startsWith("partial-text:")),
