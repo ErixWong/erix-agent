@@ -47,7 +47,9 @@ import { createTranscriptStore } from "./transcript-core.js";
  *   appendFold: (runId:string, fold:object) => Promise<object>,
  *   loadFolds: (runId:string) => Promise<object[]>,
  *   appendEvent: (runId:string, event:object) => Promise<boolean>,
- *   loadEvents: (runId:string) => Promise<object[]>
+ *   loadEvents: (runId:string) => Promise<object[]>,
+ *   appendMessage: (runId:string, message:object) => Promise<boolean>,
+ *   loadMessages: (runId:string) => Promise<object[]>
  * }}
  */
 export function createMemoryTranscriptStore() {
@@ -60,8 +62,13 @@ export function createMemoryTranscriptStore() {
   const recoveryEvents = /** @type {Map<string, object[]>} */ (new Map());
   const foldRows = /** @type {Map<string, object[]>} */ (new Map());
   const eventRows = /** @type {Map<string, object[]>} */ (new Map());
+  // messages 通道（issue #1270，store v2 3-a-1）：与 events 同款每份通道一个容器，幂等与冲突只在
+  // 同一份容器内比（file 侧 = `<runId>.messages.jsonl`）。
+  const messageRows = /** @type {Map<string, object[]>} */ (new Map());
   /** @type {Record<string, Map<string, object[]>>} */
-  const channels = { round: transcripts, recovery: recoveryEvents, folds: foldRows, event: eventRows };
+  const channels = {
+    round: transcripts, recovery: recoveryEvents, folds: foldRows, event: eventRows, message: messageRows,
+  };
   /**
    * 值快照 = **JSON 往返**（与 file store 落 JSON 盘同值域；见文件头判据一）。
    * `undefined` 进出都是 `undefined`（快照读口的缺键语义）。
@@ -73,9 +80,16 @@ export function createMemoryTranscriptStore() {
   const medium = {
     copy,
 
-    appendRow(channel, runId, record, { key, keyOf, conflicts }) {
+    appendRow(channel, runId, record, { key, keyOf, conflicts, precheck }) {
       const container = channels[channel];
       const rows = container.get(runId) ?? [];
+      // issue #1270 评审 P2：二级判据（messages 的 `extId` 唯一）。本侧整个方法体同步、不 `await` ⇒
+      // 同一次调用内不交错，`precheck` 与下面的 key 判定天然同处一个临界区（与 file 侧 `withAppendLock`
+      // 同命，于是两个内置 store 对并发同 `extId` 产出一致结果）。返回非 null 即定案（幂等/冲突）。
+      if (precheck !== undefined) {
+        const out = precheck(rows);
+        if (out !== null && out !== undefined) return out;
+      }
       const existing = rows.find((/** @type {any} */ stored) => keyOf(stored) === key);
       if (existing !== undefined) {
         // 命中同 key：同 payload ⇒ 幂等 no-op（不落行、不报冲突）；异 payload ⇒ 把既存正文交回

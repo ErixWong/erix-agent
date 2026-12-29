@@ -30,18 +30,25 @@ export const FOLD_SUMMARIZER_CAP_NAMES = [
 
 /**
  * The required TranscriptStore surface (issue #78, widened by issue #1261
- * store v2 phase 2-d): the transcript append/load pair **and the events
- * channel**. Once the `.state.json` snapshot channel is gone, `appendEvent` /
- * `loadEvents` are the only durable home of the facts the ledger cannot
- * recompute (the board, todo, the semantic slot, the two one-shot quotas and
- * the two fold-channel degradations). A store without them cannot resume a run
- * faithfully, so they are no longer an optional capability.
+ * store v2 phase 2-d, and again by issue #1270 store v2 phase 3-a-1): the
+ * transcript append/load pair, **the events channel**, and **the messages
+ * channel** (`appendMessage` / `loadMessages`). Once the `.state.json` snapshot
+ * channel is gone, `appendEvent` / `loadEvents` are the only durable home of
+ * the facts the ledger cannot recompute (the board, todo, the semantic slot,
+ * the two one-shot quotas and the two fold-channel degradations). The messages
+ * channel (design §12.1) is the durable home of the per-message rows
+ * (`round, seq, role, origin, message, extId?, ts`); like the events pair it is
+ * required from 3-a-1 so a store that cannot carry it fails at assembly rather
+ * than silently degrading — even though the engine does not write it yet.
+ * A missing method is an assembly `TypeError` naming the method.
  */
 export const TRANSCRIPT_STORE_METHODS = [
   "appendRound",
   "load",
   "appendEvent",
   "loadEvents",
+  "appendMessage",
+  "loadMessages",
 ];
 
 
@@ -76,11 +83,13 @@ export function validateModelConfigResolver(modelConfig) {
 }
 
 /**
- * TranscriptStore required-method check (issue #78, widened by issue #1261):
- * `appendRound`, `load`, `appendEvent` and `loadEvents` are required; a missing
+ * TranscriptStore required-method check (issue #78, widened by issue #1261 and
+ * again by issue #1270): `appendRound`, `load`, `appendEvent`, `loadEvents`,
+ * `appendMessage` and `loadMessages` are required; a missing
  * method is a startup `TypeError`, not a degraded-capability diagnostic, since
  * the events channel is the only durable home of the facts the ledger cannot
- * recompute. Returns one `store.<method>` entry
+ * recompute (and, since issue #1270, the messages channel owns the per-message
+ * rows). Returns one `store.<method>` entry
  * per missing required method. Callers own the surrounding semantics
  * (optional vs required store, error prefix).
  *

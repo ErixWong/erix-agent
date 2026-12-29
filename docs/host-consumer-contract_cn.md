@@ -1957,9 +1957,7 @@ await runToolLoop({ assemblyPort });
 传给 `createAssemblyPort` 时，`modelConfig`、`provider`、`tools`、`store`、`session`
 和 `policy` 也可以是同步的零参工厂。启动时必须具备 `modelConfig.resolve`、
 `provider.chat` 或 `provider.chatStream`、`tools.definitions`、`tools.executeTool`、
-`session.id`。若提供 `store`，它必须具备**四个**必需方法：`appendRound`、`load`，以及（issue #1261
-store v2 阶段 2-d 评审①起）events 通道的 `appendEvent` 与 `loadEvents` —— 快照通道删除后，这一对是
-「账本重算不出的 run-state 事实」的唯一 durable 归宿，因此不再是可选能力；
+`session.id`。若提供 `store`，它必须具备**六个**必需方法：`appendRound`、`load`、events 通道的 `appendEvent` 与 `loadEvents`（issue #1261 store v2 阶段 2-d 评审①起），以及 messages 通道的 `appendMessage` 与 `loadMessages`（issue #1270 store v2 阶段 3-a-1 起）—— 快照通道删除后，events 那一对是「账本重算不出的 run-state 事实」的唯一 durable 归宿，messages 通道是每条消息行的 durable 归宿（设计稿 §2.1），两对都是必需方法；
 缺必需方法在 run 开始前抛 `TypeError`。`policy` **只装数据**（#545）：它的可接受键集是**派生**的——全部 `config` schema 叶子加两个容器
   `config` / `capabilities`——且每个被接受的叶子都翻译成 `config.<组>.<叶>`；显式 `policy.config` 树压过翻译
   叶，端口派生叶**只补洞**。能力名被拒时判词指向 `policy.capabilities.<组>.<叶>`；端口成员（`provider` /
@@ -1984,6 +1982,7 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 | 可选恢复行通道（issue #769） | `appendRecoveryRow`、`listRecoveryRows`、`clearRecoveryRows` | 缺少 `appendRecoveryRow` 时不写恢复行，缺少 `listRecoveryRows` 时不读取恢复行，缺少 `clearRecoveryRows` 时不清理恢复行；没有快照兜底。缺席不算错，但**事件面不是一条规则管三个**：缺 `appendRecoveryRow`（写侧）或缺 `clearRecoveryRows`（清盘侧）时，引擎按方法名各发一条 `persistence_capability_degraded`（整轮去重）；而缺 `listRecoveryRows`（**读侧**）是**静默**的 —— 读侧 helper 直接不返回行、也不报任何东西（`src/loop/resume-manager.js` 里的 `readRecoveryRowsOrRefuse`），所以宿主那里根本没有事件可听，要想知道就只能自己去查 store 有没有实现这个方法。那句静默是**裁决而不是忽略**：没实现读方法的 store 每次续跑都会命中这一格，每续跑一次发一条就把一个静态事实当成噪音重报。**方法在、调用失败**不是缺席：`listRecoveryRows` 失败会让本次 run 以 `recovery_rows_unreadable` 收口 |
 | 可选恢复行清除（issue #769 R3） | `clearRecoveryRows` | 不续跑的新起**只在两个前提同时成立时**才清恢复行：持久化开着（`persistence` 不是 `"none"`）**且** store 实现了这个方法。issue #1263 之后，这样的新起除非账本被证明是空的，否则**先被拒**（另一张表被看见非空 ⇒ `run_id_not_fresh`；恢复行通道有方法面（`appendRecoveryRow` 或 `clearRecoveryRows`）却没有 `listRecoveryRows` ⇒ `run_id_occupancy_unknown`），所以这次清盘现在只会清掉「引擎能证明是空的账本上的**残留**行」。缺任何一个的后果与宿主义务，在下面「恢复行」一节的 **runId 生命周期**段里只写一遍 —— 本行指过去，不在这里复述 |
 **不再可选**（原为可选事件通道，issue #1255 阶段 2-a；**issue #1261 评审①起为必需**） | `appendEvent`、`loadEvents` | 事件行就是不落盘。**2-a 里引擎不往这条通道读也不写**——写点随 2-b（双写）才来——所以它的缺席现在不发 `persistence_capability_degraded`，也不改变任何引擎行为；形状与幂等纪律见下文事件通道一节 |
+| **必需**（issue #1270，store v2 阶段 3-a-1 起） | `appendMessage`、`loadMessages` | messages 通道（设计稿 §2.1）：缺这一对装配期抛 `TypeError` 点名方法。幂等键是 `(round, seq)`（回落链首位）；`extId` 唯一是第二条键（`ext:<extId>`）。形状与守卫纪律见 `docs/design/2026-12-27-store-v2-shape.md` §12.1。**3-a-1 里引擎在这条通道上不读也不写**——编排的消息写点在阶段 3-a-2 才改名到这条通道——所以它的缺席目前不改变任何引擎行为；与 events 那对同档，必需是为了让带不动这条通道的宿主 store 在装配期就失败、而不是静默降级。`loadMessages` 只返这条通道的行、按追加顺序；`load()` / `loadRawRows()` / `listRecoveryRows()` 永远看不到消息行 |
 
 **只剩历史形状**：0.42.0 之前那个现已删除的 `loadRunStateStatus` 解析为终态**字符串**
 （`(runId: string) => Promise<string | undefined>`）。0.42.0 起引擎根本不写终态字符串 —— 终态由宿主
@@ -6487,6 +6486,16 @@ issue #1250 把每次提交追加的半截正文行整条删掉了，剩下唯�
   按 issue #739 与其余组同款守卫与记账：内置 memory/file 声明它；只实现必需面的宿主 store 整组
   跳过并计入 skipped 照样全绿；半组或删掉内置实现 ⇒ 红。
 
+
+## 消息通道——每个 run 多一份 `.messages.jsonl` 侧车（issue #1270；store v2 阶段 3-a-1）
+
+**只是 store 侧能力，但出生即必需——引擎现在还不往里写。** 这是设计稿 `docs/design/2026-12-27-store-v2-shape.md` §2.1 那张 `messages` 表的落点：两个内置 store 长出了方法对 `appendMessage(runId, message)` / `loadMessages(runId)`，文件 store 把行存在新的只追侧车 `<dir>/<runId>.messages.jsonl`。与 #1261 之后的 `appendEvent`/`loadEvents` 同档，这一对是**必需**契约方法——带不动它的宿主 store 在装配期就抛 `TypeError` 点名缺的方法，而不是静默缺这条通道。**但 3-a-1 里引擎在这条通道上不读也不写**——编排的消息写点要到阶段 3-a-2 才改名到这条通道——所以今天只有宿主自己写的行会落在那里，这一对的缺席目前不改变任何引擎行为。
+
+- **消息形状（§2.1 原样）**：`{ round, seq, role, origin, message, extId?, ts? }`。`role` 与 `origin` 是写入方声明的**闭集**——`role ∈ {system, user, assistant}`、`origin ∈ {host, model, tool, engine, judge}`——store 在写侧校它（不从正文反推）。写侧守卫 `assertMessageRow` 以 `TypeError` 点名 `appendMessage`、在任何落盘动作之前拒收：非安全整数的 `round`（#811 纪律，值与类型都点名，与 `appendRound` 同式）、不是非负安全整数的 `seq`、越出闭集的 `role`/`origin`、非对象的 `message`、在场却不是非空字符串的 `extId`、以及在场却非字符串的 `ts`。被拒的写什么都不留——不落行、不建文件。
+- **`(round, seq)` 就是幂等键**（`recordKey` 回落链的首位）：同 `(round, seq)` 同 payload ⇒ 返 `false`（不落第二行）；同 `(round, seq)` 异 payload ⇒ `TranscriptDedupConflictError`（`code: "dedup_payload_conflict"`，`key` = `<round>:<seq>`，两份指纹与差异字段都在）；新 `(round, seq)` ⇒ 追加并返 `true`。`seq` 与顶层 `ts` 是信封不是 payload——墙钟漂了的崩溃续跑重放仍判幂等——而 `role`/`origin`/`message`/`extId` 留在 payload 里，所以同一 `(round, seq)` 槽位换 `extId` 是冲突、不是静默跳过。这是与 `appendEvent`/`appendRound` 同一条纪律，复用 `payloadFingerprint` / `dedupConflictError`。
+- **`extId` 唯一是第二条独立键**（设计稿 §2.1 的 `UNIQUE (key, ext_id)`，`key` = runId）：同 `extId` 同 payload ⇒ 幂等 `false`；同 `extId` 异 payload ⇒ `TranscriptDedupConflictError`，`key` = `ext:<extId>`。它**跑在介质的写锁内**、与 `(round, seq)` 判据同处一个临界区（而不是锁外的 check-then-act），于是两个内置 store 对任意写序列产出逐字节一致的结果——带同一 `extId`、不同 `(round, seq)` 的并发 `appendMessage` 只落恰好一行（评审 P2 修复）。那把锁是**每个 store 实例一把**（进程内，与其他通道的追加锁同式）——两个指向同一目录的 store 实例不在保证范围内，与 `appendRound` / `appendEvent` 完全同口径；引擎的「对一个 run 单写者」模型保持不变；代价是每个带 `extId` 的行要在锁内全量扫一遍侧车 ⇒ O(n²)（已知残留风险，未改）。
+- **一表一文件，读口互不打扰**：`load()`、`loadRawRows()`、`listRecoveryRows()` 永远看不到消息行；`loadMessages(runId)` 只返消息文件的行，**按追加顺序**（没人写过 ⇒ `[]`）。路径由 `src/store/file.js` 导出的 `messagesPath(dir, runId)` 派生（与 `eventsPath`/`foldsPath` 同列，别硬编码后缀）。`.messages` 已进保留侧车后缀（issue #1232 那个别名坑：以 `.messages` 结尾的 runId 会让自己的主账本恰好是 `job` 的 `.messages` 侧车），所以**以 `.messages` 结尾的 runId 从本版起改走哈希名**——与 `.recovery`/`.partial`/`.folds`/`.events` 同一条已告知的路径迁移口径，CHANGELOG 写清。
+- **契约**：`test/contract/transcript-store.js` 新增**必需**能力组 `messages`（五格：追加/读出保真 + 追加顺序 + 通道隔离、`(round,seq)` 重放幂等、同 `(round,seq)` 异 payload 冲突、`extId` 唯一、写侧守卫）。与可选组不同，必需组永不被跳过——任一格子没跑到，那条 label 收尾用例就红（issue #739 的守卫成对纪律，#1261/#1270 把它扩到必需档）。
 
 ## 场景存储与场景面——把场景分配给一个 agent（issue #1095）
 

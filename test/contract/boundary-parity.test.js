@@ -226,6 +226,9 @@ test("boundary parity: minimal store (required methods only) assembles and runs 
     // issue #1261（阶段 2-d 评审①）：events 通道升为必需面 ⇒ 「最小 store」的定义随之变宽。
     appendEvent: async () => true,
     loadEvents: async () => [],
+    // issue #1270（阶段 3-a-1）：messages 通道升为必需面 ⇒ 最小面再变宽到六格。
+    appendMessage: async () => true,
+    loadMessages: async () => [],
   };
 
   // Shape 1a: createAssemblyPort 组装成功（缺可选方法不报错）

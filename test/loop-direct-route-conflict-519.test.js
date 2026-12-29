@@ -56,6 +56,13 @@ function validStore() {
     async loadEvents() {
       return [];
     },
+    // issue #1270（阶段 3-a-1）：messages 通道升为必需面 ⇒ 必需面六格都要给全，否则装配期拒。
+    async appendMessage() {
+      return true;
+    },
+    async loadMessages() {
+      return [];
+    },
   };
 }
 
