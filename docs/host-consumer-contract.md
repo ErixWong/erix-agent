@@ -6753,7 +6753,7 @@ The minimum fields relevant to projection and judge correctness include:
 | `response.content`, including reasoning blocks | Assistant output, tool calls, or reasoning can disappear from the projection and from the reconstructed model context. |
 | `folded` | The folded-round banner and folded-segment treatment are omitted. |
 | `foldedRoundRange` | The banner loses the exact collapsed round range. |
-| `foldedPayload` | The archived folded messages are unavailable for recovery and anchoring. |
+| `foldedPayload` | Legacy-only (stop-written, issue #1281): new round records no longer carry it, so a store that never writes it loses nothing — the folded originals live in their own `messages` rows and `recall_read` reads them from the complete ledger. Only an *old* ledger that still carries it and drops it would lose the consultative archive copy (recovery and anchoring never depended on it; `foldedRoundRange` / `navigationRecord` are the pointers). |
 | `navigationRecord` | Fold navigation and links to archived artifacts are missing. |
 | `summary` | The composed fold summary loses its round action/note fallback. |
 | `round` | Turns lose their round number and cannot be ordered by the recorded round. |
@@ -6781,11 +6781,15 @@ message:
 
 The round row itself (`<runId>:engine:round:<n>`, built as `record` in
 `src/loop/orchestrator.js#runToolLoop`) keeps **metadata only** for new runs:
-`response`, `textPreview`, `toolUses`, `summary`, `l0facts`, `runState`,
+`response`, `toolUses`, `summary`, `runState`,
 `judge`, `wrapup`, `compactionStats`, … — its `messages` field is gone. (The archive
 key `toolOutputs` that used to sit in this list is gone too, removed by issue #1266:
 an over-limit tool result now persists only its head plus the engine stub, and those
-two live inside `messages`.)
+two live inside `messages`.) Issue #1281 additionally stopped writing three more
+entries that formerly sat in this list — `textPreview` (a text projection of
+`response.content`), `l0facts` (recomputable via `extractL0Facts(messages)`), and
+`foldedPayload` (the consultative fold archive, whose originals are in `messages`):
+new records omit them, and old records that still carry them are still read verbatim.
 `src/store/message-rows.js#foldMessageRows` (called by `load()` of both
 built-in stores) folds the message rows back into that round row, so the
 host-visible shape of `load()` — and therefore

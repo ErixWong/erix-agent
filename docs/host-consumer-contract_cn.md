@@ -5208,7 +5208,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 | `response.content`（含 reasoning 块） | assistant 输出、工具调用或推理可能从投影及重建的模型上下文中消失。 |
 | `folded` | 折叠轮横幅与折叠段呈现被省略。 |
 | `foldedRoundRange` | 横幅失去精确的折叠轮次范围。 |
-| `foldedPayload` | 恢复与锚定所需的折叠归档消息不可用。 |
+| `foldedPayload` | 仅旧记录（已停写，issue #1281）：新轮记录不再带它，所以从不写它的 store 不丢任何东西——被折原文就在其 `messages` 行里，`recall_read` 从完整账本取回。只有**旧**账本仍带它却把它丢了，才会丢那份咨询性归档副本（恢复与锚定从不依赖它；`foldedRoundRange` / `navigationRecord` 才是指针）。 |
 | `navigationRecord` | 折叠导航及归档产物链接丢失。 |
 | `summary` | 组合折叠摘要失去轮次 action/note 兜底内容。 |
 | `round` | 轮次丢失轮号，无法按记录的轮号排序。 |
@@ -5232,8 +5232,8 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 ```
 
 轮行本身（`<runId>:engine:round:<n>`，在 `src/loop/orchestrator.js#runToolLoop` 里以 `record`
-构造）对新 run **只留元数据**：`response`、`textPreview`、`toolUses`、`summary`、`l0facts`、
-`runState`、`judge`、`wrapup`、`compactionStats` … —— `messages` 字段已消失（旧的那个全文归档键 `toolOutputs` 已于 issue #1266 删除，引擎既不写也没人读）。
+构造）对新 run **只留元数据**：`response`、`toolUses`、`summary`、
+`runState`、`judge`、`wrapup`、`compactionStats` … —— `messages` 字段已消失（旧的那个全文归档键 `toolOutputs` 已于 issue #1266 删除，引擎既不写也没人读）。issue #1281 又停写了从前也在这个列表里的三键——`textPreview`（`response.content` 的文本投影）、`l0facts`（`extractL0Facts(messages)` 可重算）、`foldedPayload`（咨询性折叠归档，原文在 `messages`）：新记录不带它们，仍带它们的旧记录照旧逐字读回。
 `src/store/message-rows.js#foldMessageRows`（两个内置 store 的 `load()` 都会调它）把消息行
 折回那条轮行，因此 `load()` 的宿主可见形状——以及
 `records.flatMap((record) => record.messages ?? [])` 这条口径——与改造前写出的账本**除 #439 新增的

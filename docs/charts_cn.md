@@ -43,7 +43,7 @@ flowchart LR
 
 - **五个注入点全部显式**：`provider`（模型 I/O）、`executeTool`（工具边界）、`store`（持久化）、`modelConfig`（模型配置）、`finalGuard`（终稿核验）。引擎不发现工具、不实现工具、不读凭据——库源码零密钥
 - **单向数据流**：任务进、事件出。`runToolLoop` 只拥有**一个**任务生命周期（start/run/stop/resume/event stream）；队列、仲裁、重试调度、收割都属于宿主（ADR-012）
-- **模型视图 ≠ 档案源**：compaction 只改写发给模型的上下文；`foldedPayload` 随 round 记录入档案。折叠改变"模型看到什么"，不改"档案存了什么"
+- **模型视图 ≠ 档案源**：compaction 只改写发给模型的上下文。折叠改变"模型看到什么"，不改"档案存了什么"——被折轮原文作为其自身的 `messages` 行留在账本里（`load()` 折回）。轮记录上旧的那个 `foldedPayload` 副本已于 issue #1281 停写；恢复读的是持久的 `messages`，不是那份副本。
 - **治理在环内、策略在环外**：judge/governor 是引擎内可选层（做“建议与纠偏”），但**执行什么策略**（哪个项目跑哪个 agent、什么操作要确认、网络与写权限）由宿主负责（ADR-009）
 - **缓存对账**：OpenAI 响应里的 `cached_tokens` 归一化为 `usage.cacheRead`（`src/messages/openai-normalization.js`）；OpenAI 的前缀缓存是自动的，库**不打任何断点**（`config.input.cacheStablePrefix` 随 Anthropic 适配器一并退役，issue #926）。`config.tuning.cacheCapable` 端点下工具结果 TTL 默认取 0（显式 `config.folding.toolResultTtl` 始终优先），保住 provider 前缀缓存命中率
 
@@ -253,8 +253,8 @@ sequenceDiagram
 ## 机制解析 1 · 上下文塑形管道（compaction ladder）
 
 > 心智模型：**TTL 管“单结果生命周期”，整轮策略管“预算超限应急”**。TTL
-> 不改变规范消息、不写档案；整轮折叠才改变下一次请求的模型视图，并把原文
-> `foldedPayload` 随轮档案保存。六层的有序声明集中在
+> 不改变规范消息、不写档案；整轮折叠才改变下一次请求的模型视图，并把被折原文作为其自身的
+> `messages` 行留在档案里（issue #1281 起不再把 `foldedPayload` 副本写进轮记录；账本仍存原文）。六层的有序声明集中在
 > `src/compact/pipeline.js`，本文描述的是该声明驱动的运行时行为。
 
 ```mermaid
@@ -396,7 +396,7 @@ flowchart TB
     end
 
     subgraph archive["档案（每 run 一份）"]
-        JSONL["<runId>.jsonl<br/>每轮记录：消息 + foldedPayload（超限只留桩，#1266）"]
+        JSONL["<runId>.jsonl<br/>元数据轮行 + 每条消息一行<br/>(kind:\"message\", seq / partOf?)；load() 折回"]
         ST["<runId>.state.json<br/>run-state"]
         CK["<runId>.recovery.jsonl<br/>tool-executed / tool-result-unledgered 恢复行<br/>（run snapshot 文件与 .partial.jsonl 槽已退役 RETIRED：不写不读）"]
     end

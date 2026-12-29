@@ -828,6 +828,16 @@ export async function restoreResume(ctx) {
       for (const entry of ledgerEntries) {
         ctx.messageRounds.set(entry.message, entry.round);
       }
+      // issue #1281 finding-1：把恢复侧车里「消息通道写失败、但 tool-result-unledgered
+      // 恢复行写成功」的 tool_result 按轮分桶，供下面的 l0facts 重算并入（恢复行不进 records）。
+      /** @type {Map<number, Array<{round:number, toolUseId:string, toolResult:object}>}} */
+      const recoveredByRound = new Map();
+      for (const recovered of unledgeredToolResults) {
+        const key = Number(recovered.round);
+        const bucket = recoveredByRound.get(key);
+        if (bucket) bucket.push(recovered);
+        else recoveredByRound.set(key, [recovered]);
+      }
       for (const record of records) {
         // issue #326（wo-C）：**引擎事实行不进治理历史**。`…:engine:round:<n>:fold:<fp>` /
         // `…:ttl:<fp>` 这类补充记录带轮号但没有轮正文（`messages: []`），照旧走下面的分支就会给同一轮
@@ -843,10 +853,26 @@ export async function restoreResume(ctx) {
           // 历史里不会再出现一串它没法判别真假的占位文本。条目**本身**照旧生成：governor 的历史条数
           // 与 `stalled` 的输入逐字不变，上面 `isEngineFactRow`（#326）的守卫也不动。
           const summary = record.summary === "missing" ? undefined : record.summary;
+          // issue #1281 finding-1：被折的 `record.messages` 里没有「消息通道写失败、恢复行
+          // 写成功」的那条 tool_result（恢复行不进 records）⇒ 旧写法 `extractL0Facts(record.messages)`
+          // 漏计它的错误 ⇒ errorSeen 偏低 ⇒ 后续同一错误的 errorRepeat 偏低 ⇒ governor 重复错误判定失真。
+          // 按 tool_use_id 去重后并入恢复结果：消息通道里已有同 id 的 tool_result 时只算一次，
+          // 使 errorSeen/errorRepeat 与「写消息通道成功」那条路径逐字一致（既在通道又在侧车也不双计）。
+          const messagesForFacts = Array.isArray(record.messages) ? [...record.messages] : [];
+          for (const recovered of recoveredByRound.get(Number(record.round)) ?? []) {
+            const alreadyLedgered = messagesForFacts.some((message) => (
+              blocksFor(message?.content).some((block) => (
+                block?.type === "tool_result" && block.tool_use_id === recovered.toolUseId
+              ))
+            ));
+            if (!alreadyLedgered) {
+              messagesForFacts.push({ role: "user", content: [recovered.toolResult] });
+            }
+          }
           const l0facts = record.l0facts
             // 无 l0facts 的远古记录：用共享 errorSeen 重新提取（跨记录累计；
             // 随后 restoreErrorSeen 的 Math.max 幂等，不会双计）
-            ?? extractL0Facts(record.messages ?? [], {
+            ?? extractL0Facts(messagesForFacts, {
               seenErrors: ctx.governorState.errorSeen,
             });
           const restoreErrorSeen = ctx.restoreErrorSeen;

@@ -43,7 +43,7 @@ flowchart LR
 
 - **All five injection points are explicit**: `provider` (model I/O), `executeTool` (tool boundary), `store` (persistence), `modelConfig` (model configuration), `finalGuard` (final verification). The engine never discovers tools, never implements tools, never reads credentials — zero secrets in library source.
 - **One-directional data flow**: tasks in, events out. `runToolLoop` owns exactly **one** task lifecycle (start/run/stop/resume/event stream); queues, arbitration, retry scheduling, and reapers belong to the host (ADR-012).
-- **Model view ≠ archive source**: compaction only rewrites what is sent to the model; `foldedPayload` is persisted with the round record. Folding changes "what the model sees", never "what the archive stores".
+- **Model view ≠ archive source**: compaction only rewrites what is sent to the model. Folding changes "what the model sees", never "what the archive stores" — the folded rounds' originals stay in the ledger as their own `messages` rows (`load()` folds them back). The old `foldedPayload` copy on the round record was stopped in issue #1281; recovery reads the durable `messages`, not that copy.
 - **Governance in the loop, policy outside it**: judge/governor is an optional in-engine layer (suggestions and corrections), but **which policy to enforce** (which project runs which agent, which operations need confirmation, network and write access) is the host's responsibility (ADR-009).
 - **Cache accounting**: the OpenAI response's `cached_tokens` is normalized into `usage.cacheRead` (`src/messages/openai-normalization.js`); OpenAI caches prefixes automatically, so the library places no breakpoints (`config.input.cacheStablePrefix` was retired with the Anthropic adapter, issue #926). For `config.tuning.cacheCapable` endpoints the tool-result TTL defaults to 0 (explicit `config.folding.toolResultTtl` always wins), keeping the provider prefix cache effective.
 
@@ -255,7 +255,8 @@ sequenceDiagram
 > Mental model: **TTL owns the lifecycle of one result; whole-round strategies own
 > budget-overflow emergency handling**. TTL does not mutate canonical messages or write
 > the archive. Whole-round folding changes the next request's model view and keeps the
-> original `foldedPayload` in the round archive. The ordered six-layer declaration lives
+> folded originals in the archive as their own `messages` rows (issue #1281 stopped writing the
+> `foldedPayload` copy onto the round record; the durable ledger still holds the text). The ordered six-layer declaration lives
 > in `src/compact/pipeline.js`; this section describes its runtime behavior.
 
 ```mermaid
