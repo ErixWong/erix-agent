@@ -193,15 +193,24 @@ function deriveRunIdFromRows(rows, transcriptPath) {
     const roundKey = typeof row?.roundKey === "string" ? row.roundKey : "";
     const dedupKey = typeof row?.dedupKey === "string" ? row.dedupKey : "";
     // 尾部锚定：已知的尾巴是 `<标记><行上已有的数值>`，剔掉它剩下的就是 runId。
-    if (round !== "" && roundKey.endsWith(`:round:${round}`)) vote(roundKey.slice(0, -`:round:${round}`.length));
+    // **一行只投一票**（评审 PR #1276 第三轮）：同时带 `roundKey` 与 `dedupKey` 的行不能比只带一个键的行
+    // 权重更高——否则混合/手写账本里行数少的候选能靠「一票顶两票」翻盘。行内先按上面的次序取**第一个**
+    // 命中，那一票才算数；同一行给出的多个候选若不一致，说明这行本身不自洽，仍只认第一个。
+    /** @type {string | null} */
+    let rowVote = null;
+    const consider = (candidate) => {
+      if (rowVote === null && typeof candidate === "string" && candidate !== "") rowVote = candidate;
+    };
+    if (round !== "" && roundKey.endsWith(`:round:${round}`)) consider(roundKey.slice(0, -`:round:${round}`.length));
     if (round !== "" && dedupKey.endsWith(`:engine:round:${round}`)) {
-      vote(dedupKey.slice(0, -`:engine:round:${round}`.length));
+      consider(dedupKey.slice(0, -`:engine:round:${round}`.length));
     }
     if (round !== "" && dedupKey.endsWith(`:msg:${round}:${seq}`) && seq !== "") {
-      vote(dedupKey.slice(0, -`:msg:${round}:${seq}`.length));
+      consider(dedupKey.slice(0, -`:msg:${round}:${seq}`.length));
     }
-    if (round !== "" && dedupKey.endsWith(`:input:${round}`)) vote(dedupKey.slice(0, -`:input:${round}`.length));
-    if (round !== "" && dedupKey.endsWith(`:settle:${round}`)) vote(dedupKey.slice(0, -`:settle:${round}`.length));
+    if (round !== "" && dedupKey.endsWith(`:input:${round}`)) consider(dedupKey.slice(0, -`:input:${round}`.length));
+    if (round !== "" && dedupKey.endsWith(`:settle:${round}`)) consider(dedupKey.slice(0, -`:settle:${round}`.length));
+    if (rowVote !== null) vote(rowVote);
   }
   let best = "";
   let bestVotes = 0;

@@ -515,6 +515,27 @@ test("#1274 P2#1(二轮) runId 本身含保留片段：反推必须靠行上的 
     ["结果一", "结果二", "结清补记"]);
 });
 
+// issue #1274 评审第三轮 P3：派生投票必须**每行一票**。修前 `roundKey` 与 `dedupKey` 各投一票 ⇒
+// 同时带两种键的行权重是单键行的两倍 ⇒ 混合/手写账本里行数更少的候选能靠「一票顶两票」翻盘。
+// 本格：`xxxx` 一行两键（旧=2 票）、`yy` 两行单键（2 票）⇒ 旧版平票后取更长 ⇒ 选 `xxxx`（错）；
+// 每行一票后 `yy` 得 2 票、`xxxx` 得 1 票 ⇒ 选 `yy`。
+test("#1274 P3(三轮) 派生投票每行一票：两键行不得比单键行权重更高", () => {
+  const ledgerRows = [
+    { round: 1, roundKey: "xxxx:round:1", dedupKey: "xxxx:engine:round:1", kind: "engine_round", messages: [] },
+    { round: 2, dedupKey: "yy:input:2", kind: "message", messages: [{ role: "user", content: "二" }] },
+    { round: 3, dedupKey: "yy:input:3", kind: "message", messages: [{ role: "user", content: "三" }] },
+  ];
+  const channelRows = [
+    { round: 3, seq: 1, role: "tool", origin: "tool", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "结果" }] } },
+  ];
+  const merged = mergeLedgerWithMessageChannel(ledgerRows, channelRows, "/tmp/store/0a1b2c3d.jsonl");
+  assert.deepEqual(
+    merged.filter((row) => String(row?.dedupKey ?? "").includes(":msg:")).map((row) => row.dedupKey),
+    ["yy:msg:3:1"],
+    "每行只该投一票：`yy` 两行各一票胜出；修前两键行投两票 ⇒ 平票取更长 ⇒ 选成 `xxxx`",
+  );
+});
+
 test("#1274 P2#1(二轮) 名册给的 runId 必须优先：显式传入时连一个行键都不需要", () => {
   const runId = "svc:msg:9";            // 显式 id 自己含 `:msg:` 也不受影响
   // 行上不带 roundKey / dedupKey（手写账本、或宿主自己的 store 不落这两个键）⇒ 反推无从下手，
