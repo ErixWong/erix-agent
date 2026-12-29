@@ -396,7 +396,7 @@ flowchart TB
     end
 
     subgraph archive["档案（每 run 一份）"]
-        JSONL["<runId>.jsonl<br/>每轮记录：消息 + foldedPayload + toolOutputs"]
+        JSONL["<runId>.jsonl<br/>每轮记录：消息 + foldedPayload（超限只留桩，#1266）"]
         ST["<runId>.state.json<br/>run-state"]
         CK["<runId>.recovery.jsonl<br/>tool-executed / tool-result-unledgered 恢复行<br/>（run snapshot 文件与 .partial.jsonl 槽已退役 RETIRED：不写不读）"]
     end
@@ -409,7 +409,7 @@ flowchart TB
     ORC2 -- "appendRound（幂等去重）" --> JSONL
     ORC2 --> ST
     CPE2 --> CK
-    CPE2 -- "大输出 → toolOutputs 归档，模型见 stub" --> JSONL
+    CPE2 -- "大输出 → 只留「开头 + 桩」，全文不保留（#1266）" --> JSONL
     EXB -- "note_take / note_read / note_list / note_forget<br/>（无凭据拦截——#55）" --> NASS
     NASS -- "createBuiltinNotesTools().executeTool → NotesStore<br/>（同一 store 实例）" --> NOTES
     NASS -. "semanticStateProvider → run-state<br/>（注入 notes 目录，ADR-015）" .-> ORC2
@@ -418,9 +418,9 @@ flowchart TB
 
 ### 要点
 
-- **大输出不爆上下文**：`config.run.outputHygiene`（默认 limit = 宿主 `contextWindowTokens` 的 15%，夹在 [8192, 100000]；无窗口时才 4096）把超长 tool_result 原文存进 round 记录的 `toolOutputs`，模型只见 stub + 指针；单轮合计还有聚合闸门（`aggregate-budget`）兜底——档案在，上下文不炸
+- **大输出不爆上下文**：`config.run.outputHygiene`（默认 limit = 宿主 `contextWindowTokens` 的 15%，夹在 [8192, 100000]；无窗口时才 4096）把超长 tool_result 收成「开头 `limit` 字符 + 引擎桩」，**全文不再持久化**（issue #1266 删了轮记录的 `toolOutputs` 归档；全文只在**进程内**的单轮聚合闸门字节缓冲里活到进程结束）；单轮合计还有聚合闸门（`aggregate-budget`）兜底——上下文不炸，代价是可取回性：要么用只读工具重算，要么调高 `outputHygiene.limit`
 - **取回走 note-first（ADR-016 退休补充，issue #36）**：要点趁在场 `note_take` 外置；之后 `note_list → note_read` 取回。recall / bounded-recall 协议已退役——笔记是模型策划的高信号内容，优于对归档原文的模糊检索；未记录且无法确定性重算的值，正确动作是省略而非猜测（bench 实测：四 run 中 recall 2/0/6/0 次，笔记闭环 31 写/21 读完全替代）
-- **档案仍可由宿主直接读**：round 记录 / toolOutputs / 恢复行 完整落盘，宿主（DB 后端）可对账与审计——只是不再向模型暴露 recall 取回通道
+- **档案仍可由宿主直接读**：round 记录 / 恢复行 完整落盘，宿主（DB 后端）可对账与审计——只是不再向模型暴露 recall 取回通道；而且 issue #1266 起，超限工具结果被丢掉那段尾部**谁也读不到**（账本里只有 head + 桩）
 - **file store 是参考实现**：JSONL 每行一条记录、修复缺尾换行、隔离残缺尾部片段；约定**单写者**（每 runId 每进程一份），跨进程锁在契约之外——DB 后端（touwaka 等宿主）实现同一套契约即可替换（必需 `appendRound`/`load` + 可选 run-state / 恢复行 capability）
 
 ---

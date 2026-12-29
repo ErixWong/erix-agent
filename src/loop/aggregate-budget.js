@@ -61,10 +61,14 @@ export const NO_RERUN_SIDE_EFFECT_CLAUSE =
 export const FINDINGS_OMISSION_CLAUSE = "若未记录且无法确定性重算，请省略对应 findings 声明";
 
 /**
- * 「完整输出已由引擎归档（第 N 轮，共 M 字符）。」这个形状（逐条卫生桩与聚合桩共用，261126-45 抽出）。
+ * 「完整输出不再保留（第 N 轮，共 M 字符）。」这个形状（逐条卫生桩与聚合桩共用，261126-45 抽出）。
  * 只抽文案，数字仍由各调用方填；输出逐字不变。
+ *
+ * issue #1266（D2 / P9 拍板）：文案从「完整输出**已由引擎归档**」改成「完整输出**不再保留**」。
+ * 旧的全文归档通道（旧轮记录上的那一个键）已删——超限全文既不落轮记录也不落盘，桩不再承诺「可取回全文」。
+ * 常量名沿用 `ARCHIVED_*`（改名只是拼写噪音），语义以本注释为准。
  */
-export const ARCHIVED_HEAD = "完整输出已由引擎归档（第 ";
+export const ARCHIVED_HEAD = "完整输出不再保留（第 ";
 export const ARCHIVED_INFIX = " 轮，共 ";
 export const ARCHIVED_SUFFIX = " 字符）。";
 /** 聚合桩比逐条桩多说的开头一句（超的是**单轮聚合**预算，不是一条的预算）。 */
@@ -164,7 +168,7 @@ export function aggregateUnrecoverableStubText({ round, length, reason, errorSni
  *
  * @param {{
  *   budgetTokens?: number,
- *   archivedOutputs?: object[],      // 既有归档通道（round record 的 toolOutputs 来源）
+ *   archivedOutputs?: object[],      // 本进程内的超限输出缓冲（issue #1266 起不再落盘，只用于本轮字节账）
  *   listRoundResults?: () => object[] // 本轮已落定的 tool_result（声明顺序）
  * }} options
  */

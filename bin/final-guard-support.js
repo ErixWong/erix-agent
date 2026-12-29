@@ -215,7 +215,9 @@ async function readArtifact(reference, archiveDir, manifestPath) {
 }
 
 /**
- * ADR-015 4b：transcript capture 采集器——证据源 = record.toolOutputs（字节保真）。
+ * ADR-015 4b / ADR-016（issue #1266 改口径）：transcript capture 采集器——证据源 = 账本里的
+ * `tool_result` 文本本身。曾经的「字节保真全文」（轮记录上的全文归档键）已删：超限输出只留
+ * 开头片段 + 桩，所以**桩文本也是候选值**，而非超限结果仍是全文。
  * 返回 capture 形状与 legacy manifest 采集一致（label/value/display/round/key/artifact）。
  */
 function blockContentText(content) {
@@ -234,16 +236,14 @@ export function collectTranscriptCaptures(records) {
   const warnings = [];
   let readable = 0;
   for (const record of Array.isArray(records) ? records : []) {
-    const outputs = new Map(
-      (Array.isArray(record?.toolOutputs) ? record.toolOutputs : [])
-        .filter((entry) => typeof entry?.toolUseId === "string" && typeof entry?.content === "string")
-        .map((entry) => [entry.toolUseId, entry.content]),
-    );
     for (const message of Array.isArray(record?.messages) ? record.messages : []) {
       for (const block of Array.isArray(message?.content) ? message.content : []) {
         // ADR-016：全部 tool_result 都进核验证据面（不再区分可重放/不可重放）
         if (block?.type !== "tool_result") continue;
-        const output = outputs.get(block.tool_use_id) ?? blockContentText(block.content);
+        // issue #1266（D2）：证据 = 账本里的 `tool_result` 文本，不再查轮记录的全文归档键（该
+        // 通道已删）。超限结果的这一份就是「开头片段 + 桩」：从它抽取到的候选值仍字节保真，
+        // 只是桩里不会提供被丢掉那些字节。
+        const output = blockContentText(block.content);
         readable += 1;
         const candidates = candidateLines(output);
         if (candidates.length === 0) {
@@ -312,7 +312,7 @@ export async function inspectRun({ archiveDir, store, runId }) {
   let readableArtifacts = 0;
   const seenEvidence = new Set();
 
-  // 主证据源：transcript（toolOutputs 字节保真）。这一份记录**同时**是取回指引的账本证据，所以它必须
+  // 主证据源：transcript（账本里的 `tool_result` 文本；issue #1266 起全文归档键已删）。这一份记录**同时**是取回指引的账本证据，所以它必须
   // 是三态的（读到 / 读到空 / 读不出来）：以前两个失败分支都折成 `[]`，「读不出来」就在下游被当成
   // **已知**的「没写过笔记」——三态口径见 `readLedger`。同一层不读第二遍：guard 复用这里返回的 `ledger`。
   const ledger = await readLedger(store, runId);

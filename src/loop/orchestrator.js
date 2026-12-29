@@ -640,10 +640,14 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   explicit wrapup:true — either off disables the whole protocol.
  *
  * `config.run.outputHygiene`:
- *   When enabled, tool results larger than `limit` characters are archived in full into
- *   the round record
- *   (toolOutputs) and stubbed in the context view. Requires a
- *   transcript store (the archive lives in the record). Defaults to enabled when a
+ *   When enabled, tool results larger than `limit` characters are **stubbed in the context
+ *   view and the full text is not retained anywhere** (issue #1266, P9): the result keeps its
+ *   first `limit` characters plus an engine stub saying how long the output was, and the tail is
+ *   discarded on the spot. There used to be an archive channel (a per-round record key holding
+ *   the byte-faithful full outputs, retired in issue #1266) — it is **gone**, so there is nothing
+ *   to retrieve the full text from.
+ *   A transcript store is still required (gate below): with no ledger the run keeps no auditable
+ *   trace that the truncation happened at all. Defaults to enabled when a
  *   store is present; pass false to opt out. Default limit: 15% of the host-provided
  *   contextWindowTokens clamped to [8192, 100000], else 4096; an explicit limit wins.
  *
@@ -963,7 +967,9 @@ export async function runToolLoop(options) {
   if (typeof finalGuardExtend !== "boolean") {
     throw new TypeError("finalGuardExtend must be a boolean");
   }
-  // 输出卫生：档案在 round record（toolOutputs）里，必须有 store 落盘，否则 stub 就是纯丢失。
+  // 输出卫生（issue #1266）：全文归档通道（旧轮记录上的那一个键）已删，超限尾部当场丢弃——这里保留
+  // 「必须有 store」的闸口，理由换了：没有账本就没有任何可审计的地方记下「这一条被截过」，
+  // 桩本身也只是模型上下文里一句会随会话消失的话。闸口行为不变（不静默放宽宿主契约）。
   if (outputHygiene !== undefined && outputHygiene !== false
     && (outputHygiene === null || typeof outputHygiene !== "object"
       || Array.isArray(outputHygiene))) {
@@ -978,7 +984,7 @@ export async function runToolLoop(options) {
   }
   const outputHygieneCapable = store !== undefined && persistenceMode !== "none";
   if (outputHygiene && outputHygiene !== false && !outputHygieneCapable) {
-    throw new TypeError("outputHygiene requires a transcript store (archive lives in the round record)");
+    throw new TypeError("outputHygiene requires a transcript store (the truncation has no auditable trace without one)");
   }
   const outputHygieneEnabled = outputHygiene !== false && outputHygieneCapable;
   const archivedOutputs = [];
@@ -5863,13 +5869,8 @@ export async function runToolLoop(options) {
         // transcript 只剩宿主那条近空行（issue #32 #8）。`:resume` 幂等，重启重跑不重复写。
         dedupKey: `${String(runId)}:engine:round:${String(runLoopState.rounds)}:resume`,
         messages: cloneState(resumeEngineText),
-        ...(archivedOutputs.some((entry) => entry.round === runLoopState.rounds)
-          ? {
-            toolOutputs: archivedOutputs
-              .filter((entry) => entry.round === runLoopState.rounds)
-              .map(({ toolUseId, name, content }) => ({ toolUseId, name, content })),
-          }
-          : {}),
+        // issue #1266（D2）：这里原先条件写本轮归档输出（旧键已删）。通道已删——
+        // 超限输出的全文不再落盘，续跑也从这里不回填（见 resume-manager）。
         ts: new Date().toISOString(),
       });
       runLoopState.resumeTranscriptStart = undefined;
@@ -6855,13 +6856,9 @@ export async function runToolLoop(options) {
         },
       }),
       ...(wrapupJson === null ? {} : { wrapup: wrapupJson }),
-      ...(archivedOutputs.some((entry) => entry.round === round)
-        ? {
-          toolOutputs: archivedOutputs
-            .filter((entry) => entry.round === round)
-            .map(({ toolUseId, name, content }) => ({ toolUseId, name, content })),
-        }
-        : {}),
+      // issue #1266（D2 / P9 拍板）：轮记录的全文归档通道已删——超限工具输出的全文
+      // 不再保留（只留结果行里的桩 + 开头片段）。`archivedOutputs` 仍住在内存里，只给单轮
+      // 聚合闸门算字节账，**不写进任何记录**，所以旧 transcript 里的全文键已无人读。
       // issue #785 P1 ②（新键，纯加法）：**实际写进请求体的** reasoning 相关值，由引擎自带 provider 在
       // 拼完 payload（含 GLM `none→low` 翻译与 extraBody 注入）之后交上来。`hostValue` 是宿主给的原值，
       // `sentValue` 是发出去的值——GLM 那一格两者**可以不同**（`none` vs `low`），谁都不是对方的替身。

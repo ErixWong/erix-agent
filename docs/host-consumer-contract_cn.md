@@ -4474,7 +4474,8 @@ active orphan 清理完全是宿主的事：引擎没有 liveness 知识。想�
 **note 的 provenance 是调用方自报的 metadata，不是事实。** 记录上 `source` 以外的
 `provenance` 字段——`verified`、`toolUseId`、`round`——由调用方自报、可被伪造，
 不得作为授权输入或任何 guard 的依据。run 实际做了什么，事实依据是归档 transcript
-（`toolOutputs`，ADR-016），而不是 note 记录上的任何字段。
+（账本里的 `tool_result` 文本，ADR-016）——issue #1266 起超限结果只交回「开头片段 + 引擎桩」，
+只存在于被丢掉那段尾部里的值不再可取——而不是 note 记录上的任何字段。
 
 CLI 的 bundled `skills/notes/skill.mjs` 已于 v0.11.0 退役（issue #61），与 assembler
 别名键一并移除：notes 统一经 `createBuiltinNotesTools` 工厂交付，`erix skills`
@@ -4916,7 +4917,7 @@ scope 目录数，`purged` 为删除的记录文件数）。可选 `before` 参�
 ### CLI 侧来源 guard
 
 `bin/final-guard.js` 中的 CLI guard 是确定性的来源检查器，而不是任务完成度评估器
-（ADR-016）。证据是本 run transcript 的归档工具输出（`toolOutputs`，字节保真）；没有可重放性过滤——每条归档输出都是证据。（旧 transcript 的 legacy capture manifest 仍可读，但新 run 不再写。）guard 用字符串相等
+（ADR-016）。证据是本 run transcript 里的 `tool_result` 文本（账本自身的字节）；没有可重放性过滤——每条工具结果都是证据。issue #1266（P9）删掉了字节保真的 `toolOutputs` 归档：超限结果只留开头片段 + 引擎桩，因此只存在于被丢掉尾部里的值不再可取。（旧 transcript 的 legacy capture manifest 仍可读，但新 run 不再写。）guard 用字符串相等
 比对信封声明的 `findings` 与归档捕获值；**从不解析自由散文**。
 
 - 声明的 label 命中归档值 → 该条通过；
@@ -5211,7 +5212,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 
 轮行本身（`<runId>:engine:round:<n>`，在 `src/loop/orchestrator.js#runToolLoop` 里以 `record`
 构造）对新 run **只留元数据**：`response`、`textPreview`、`toolUses`、`summary`、`l0facts`、
-`runState`、`judge`、`wrapup`、`compactionStats`、`toolOutputs` … —— `messages` 字段已消失。
+`runState`、`judge`、`wrapup`、`compactionStats` … —— `messages` 字段已消失（旧的那个全文归档键 `toolOutputs` 已于 issue #1266 删除，引擎既不写也没人读）。
 `src/store/message-rows.js#foldMessageRows`（两个内置 store 的 `load()` 都会调它）把消息行
 折回那条轮行，因此 `load()` 的宿主可见形状——以及
 `records.flatMap((record) => record.messages ?? [])` 这条口径——与改造前写出的账本**除 #439 新增的
@@ -5684,10 +5685,10 @@ DELETE FROM run_events
 
 - **终稿核验：不读。** 它的证据源是 **transcript**，不是事件流。它读的东西逐条列出 ——
   下面这份是从 `bin/final-guard-support.js` 里逐字读出来的，不是推测：
-  - `store.load(runId)`，然后逐条轮记录：`toolOutputs[].toolUseId` 与 `toolOutputs[].content`
-    （两个都得是字符串才能进那张表）、`messages[].content[]` 中 `type === "tool_result"` 的那些块，
+  - `store.load(runId)`，然后逐条轮记录：`messages[].content[]` 中 `type === "tool_result"` 的那些块，
     经 `block.tool_use_id` 与 `block.content`（一个字符串，或一组 `{ text }` 块），以及 `record.round`
-    （只有当它是安全整数才用；否则标签里写成 `?`，但这条取证仍然计数）；
+    （只有当它是安全整数才用；否则标签里写成 `?`，但这条取证仍然计数）。issue #1266 起**没有
+    `toolOutputs` 归档可读**：超限结果是以「开头片段 + 引擎桩」的形状进候选池的；
   - 兼容源：归档目录下的 `<archiveDir>/*.meta.json`，走 `readCaptureManifests` → `readArtifact`，
     它读**并校验** `kind`（必为 `erix.tool-capture`）、`schemaVersion`（必为 `1`）、`truncated`
     （必为 `false`）、`digest`（对工件重算 sha256 对比）、`archivePath`（必为清单同名的 `.txt`、
@@ -5789,11 +5790,20 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
 `meta.judge`、`meta.wrapup`）与输入共享引用。若需保持源 record 不变，宿主应把这些共享值
 视为不可变。
 
+### 文件 transcript store 的耐久级别（issue #1266 D13）
+
+文件 store 的追加写完即返回，**不做 `fsync`/`fdatasync`**。因此保证止于「已交给内核」：
+**进程崩溃**（含 `kill`）不丢任何已经返回的追加——字节已在 page cache，内核会写完剩下的；
+但**掉电 / 内核崩溃可能丢尾部**（最后几行）。这正是 `repairTail` 负责编的残段：它把一个
+被剖开的尾部残段修成不拆行，**不是**把从未落盘的字节找回来。宿主需要「返回即耐久」就得
+在本介质之外自己加 `fsync`；store 既不提供这个强度，也不假装提供。同样的句子写在
+`src/store/file.js` 的头注释里。
+
 ### 宿主可渲染哪些 `RoundRecord` 字段
 
 | 字段 | 通道 | 宿主指引 |
 |---|---|---|
-| `textPreview` | 展示 | 有界的 assistant 文本预览。可安全渲染；投影仅在 `response` 缺失（旧记录）时用它兜底。 |
+| `textPreview` | 展示 | 无界的 assistant 文本预览（issue #1266 D16：引擎把整轮 assistant 全文写进这个键，**不做截断**——旧文案写「有界」与实现不符）。可安全渲染；投影仅在 `response` 缺失（旧记录）时用它兜底。 |
 | `summary` | 展示 | 每轮的 `{ action, note }` 摘要（或 `"missing"`）。可安全渲染，通常作单行轮次注解。它**不是**折叠摘要。 |
 | `folded` / `foldedRoundRange` | 展示 | 标记早期上下文被折叠的轮次及被折叠的 round 区间。可安全渲染为“此段已折叠”横幅。 |
 | `foldedFacts` | 展示 / 取证（有界） | 被折掉的**早期历史**的机械替代物：`src/compact/fold-summary-journal.js` 的 `buildFoldedFacts()` 返回值 `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq }`，按 `FOLDED_FACTS_MAX_BYTES` 夹断。`foldId` / `seq` 是折叠身份（issue #567：本次折叠输入的稳定身份 + run 作用域序号）——在它之前写的行上没有这两个键。**`partialRound`（issue #261201-07、拆轮）——只折了一部分的那一轮：** 拆轮把它的前半折进了摘要，尾部仍然活在 `messages` 里；它单列一个键分开表达——既**不**计入 `rounds`，也**不**扩 `from`/`to`，也**不**推进 `foldedThrough` 水位线；没有被部分折的轮时不写此键。纯加法：`summary` 仍是**本轮自身**摘要，不被它覆盖；`source` 交代文本出自策略还是摘要器。**`bytes` 是正文尺寸、不是省下的量（issue #657）：** 它计的是替代物正文自身的字节数，从来不是这一折释放了多少上下文；#657 起 `fold-llm` 成功路径不再把任务正文算进去，所以把这一格读成「本折释放了多少上下文」的宿主，读到的是一个跨版本变了含义的量。resume 侧 `planFoldedHistoryTrim` 会拿它当替代物，按水位线把正文从重建的上下文里摘掉，并在 `summarySource` 里如实标 `strategy`（模型未必见过这份文本）——issue #470。 |
@@ -5821,7 +5831,7 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
 | `messages[].meta` | 模型 / 引擎 | 保留该对象及未知键。`meta.source` 是引擎保留标记，投影分类与 judge 可见性依赖它；不得复用它承载宿主自己的来源信息。 |
 | `response` | 模型 | 完整的 provider 响应内容（`text`、`reasoning`、`tool_use` 块）、`stopReason`、`usage`。投影展示的正文与块取自 `messages`，不再取自这里；只有 `stopReason`/`usage` 会被抄进投影的 `meta`。其块形状是模型面向的，可能变化。**它的 `usage` 只含本轮最后一发响应**——本轮的完整逐轮账是同级键 `record.usage`（见「用量分账：逐轮账 vs 引擎开销（issue #438）」）。 |
 | `sentRequestParams` | 模型 / 取证 | **纯加法（issue #785 P1）。**本轮 reasoning 相关参数**实际写进请求体**的值：`{ reasoningEffort: { hostValue, sentValue, source, translated? } }`——`hostValue` 是宿主给的值（**取在 payload 翻译之前**），`sentValue` 是真正发出进程的值（GLM `none → low`，ADR-017；两者可以不同，谁也不顶替谁），`source` 是供值通道（`request` / `slotDefault` / `providerOptions` / `extraBody`）。可以当诊断小标题渲染，绝不当模型正文渲染。**没事实就没键**：没有 reasoning 相关键的轮不带这格，而且**只有本包自带的 OpenAI provider 会交**：宿主自建 provider 交不出（引擎看不见它的 wire body）——缺席要读成*未观测*，不是*没发*。见「`reasoning_effort` 是 provider 自由字符串，它外面四层各自独立（issue #785 P1）」。 |
-| `l0facts`、`runState`、`runStateMeta`、`compactionStats`、`judge`、`wrapup`、`toolOutputs`、`dedupKey`、`roundKey` | 模型 / 引擎内部 | 给 governor、resume、诊断用的事实。只有 `judge`/`wrapup`/`summary`/`stopReason`/`usage`/`toolUses`/`dedupKey` 被拷进投影的 `meta` 供可选标注；其余不属于展示表面。**`runState` 是按能力保留的恢复载体（#843）：** 除非 `saveRunState` 与 `loadRunState` 都可调用，否则轮记录会保留副本；只有独立通道能闭合读写时才省掉每轮副本。缺少任一方法的 store 会保留副本，独立 state 缺席时可从最新 record 回退；两方法齐备的 store 依赖独立 state，加载结果缺席时没有新轮记录副本可回退，已存在但无效时也不回退。**`runStateMeta`** `{ bytes, capBytes, truncated }` 是本轮刷新的 run-state 快照体积观测，与存储通道无关；它不表示外层轮记录或独立状态文件的字节数。两方法齐备的 store 上，该键可能与**没有** `runState` 兄弟键的记录同时出现；逐轮体积增长已转移到独立 state 通道。`bytes` 使用夹断同一把尺 `Buffer.byteLength(JSON.stringify(copy), "utf8")`，`capBytes` 来自 `RUN_STATE_MAX_SERIALIZED_BYTES`，`truncated` 是超上限或快照带 `bounds.truncated`（夹断后的快照也可能低于上限；实测 64,893 B / 65,536 B）。无可测状态就不写键；缺席表示未知，不是 `truncated: false`。引擎不读取该元数据，也不影响 resume 或停门；账本节省来自省掉重复的 `runState` 副本。 |
+| `l0facts`、`runState`、`runStateMeta`、`compactionStats`、`judge`、`wrapup`、`dedupKey`、`roundKey` | 模型 / 引擎内部 | 给 governor、resume、诊断用的事实。**`toolOutputs` 已删（issue #1266，P9）：** 超限工具结果只留开头片段 + 引擎桩，账本里没有全文可回读（旧账本可能仍带着个键，但没人读它）。只有 `judge`/`wrapup`/`summary`/`stopReason`/`usage`/`toolUses`/`dedupKey` 被拷进投影的 `meta` 供可选标注；其余不属于展示表面。**`runState` 是按能力保留的恢复载体（#843）：** 除非 `saveRunState` 与 `loadRunState` 都可调用，否则轮记录会保留副本；只有独立通道能闭合读写时才省掉每轮副本。缺少任一方法的 store 会保留副本，独立 state 缺席时可从最新 record 回退；两方法齐备的 store 依赖独立 state，加载结果缺席时没有新轮记录副本可回退，已存在但无效时也不回退。**`runStateMeta`** `{ bytes, capBytes, truncated }` 是本轮刷新的 run-state 快照体积观测，与存储通道无关；它不表示外层轮记录或独立状态文件的字节数。两方法齐备的 store 上，该键可能与**没有** `runState` 兄弟键的记录同时出现；逐轮体积增长已转移到独立 state 通道。`bytes` 使用夹断同一把尺 `Buffer.byteLength(JSON.stringify(copy), "utf8")`，`capBytes` 来自 `RUN_STATE_MAX_SERIALIZED_BYTES`，`truncated` 是超上限或快照带 `bounds.truncated`（夹断后的快照也可能低于上限；实测 64,893 B / 65,536 B）。无可测状态就不写键；缺席表示未知，不是 `truncated: false`。引擎不读取该元数据，也不影响 resume 或停门；账本节省来自省掉重复的 `runState` 副本。 |
 
 ### 稳定性承诺
 

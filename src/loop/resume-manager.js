@@ -958,22 +958,9 @@ export async function restoreResume(ctx) {
             }
           }
         }
-        // 崩溃前已归档的全量输出回填引擎缓冲，保持证据的字节保真。
-        // 归档输出只从账本的轮记录恢复。
-        const ledgerOutputs = records
-          .filter((record) => record?.round === crashRound && Array.isArray(record.toolOutputs))
-          .flatMap((record) => record.toolOutputs)
-          .filter((entry) => entry !== null && typeof entry === "object");
-        for (const output of ledgerOutputs) {
-          if (typeof output?.content === "string" && output.content.length > 0) {
-            ctx.archivedOutputs.push({
-              toolUseId: output.toolUseId,
-              name: output.name,
-              round: crashRound,
-              content: output.content,
-            });
-          }
-        }
+        // issue #1266（D2）：这里原先从账本轮记录的全文归档键回填 `ctx.archivedOutputs`，
+        // 以保持「崩溃前已归档全文」的字节保真。归档通道已删（全文不再落盘）⇒ **旧 transcript
+        // 里残留的那个键也不再被读**：续跑看到的就是结果行里的桩 + 开头片段。
         pendingTail = pendingTailToolUses(ctx.messages);
         // issue #328 A3：此处原先有 `.filter((block) => block?.type === "tool_use")`，已删。
         // `pendingTools` 的唯一消费者是下面的 `pendingTools.filter((toolUse) => replayableToolUses.has(toolUse))`，

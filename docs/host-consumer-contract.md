@@ -5686,8 +5686,10 @@ is preferred over a wrongful kill).
 fields on a note record other than `source` — `verified`, `toolUseId`, `round`
 — are self-reported by the caller and can be forged; they must never be used as
 an authorization input or as the basis of any guard. Ground truth about what
-the run actually did is the archived transcript (`toolOutputs`, ADR-016), not
-any field on a note record.
+the run actually did is the `tool_result` text in the ledger (ADR-016) — never any
+field on a note record. Since issue #1266 an over-limit result contributes only its
+retained head plus the engine stub to that text, so a value that lived only in the
+discarded tail is no longer verifiable from the ledger.
 
 The CLI's bundled `skills/notes/skill.mjs` was retired in v0.11.0 (issue #61),
 together with the assembler's alias keys: notes are delivered exclusively
@@ -6262,11 +6264,16 @@ unparseable `before`.
 ### CLI-side provenance guard
 
 The CLI guard in `bin/final-guard.js` is a deterministic provenance checker,
-not a task-completion evaluator (ADR-016). Evidence is the run transcript's
-archived tool outputs (`toolOutputs`, byte-faithful) plus legacy capture
-manifests; there is no replayability filter — every archived output is
-evidence. The guard compares the envelope's declared `findings` against
-archived capture values by exact string equality; free prose is never parsed.
+not a task-completion evaluator (ADR-016). Its evidence is the `tool_result` text
+in the run transcript — the ledger's own bytes — plus the legacy capture manifests.
+There is no replayability filter: every tool result is evidence, and every
+`label=value` line inside one (the engine's own stub text included) is a candidate
+value. Issue #1266 (P9) removed the byte-faithful `toolOutputs` archive, so an
+over-limit result contributes only its retained head plus that stub, and a value
+that lived only in the discarded tail can no longer be verified — it must be
+omitted, or re-derived with a read-only tool. The guard compares the envelope's
+declared `findings` against those candidate values by exact string equality; free
+prose is never parsed.
 
 - a declared label whose value matches an archived value → the entry passes;
 - a declared label that exists in the archive but whose value differs →
@@ -6730,8 +6737,11 @@ message:
 The round row itself (`<runId>:engine:round:<n>`, built as `record` in
 `src/loop/orchestrator.js#runToolLoop`) keeps **metadata only** for new runs:
 `response`, `textPreview`, `toolUses`, `summary`, `l0facts`, `runState`,
-`judge`, `wrapup`, `compactionStats`, `toolOutputs`, … — its `messages` field is
-gone. `src/store/message-rows.js#foldMessageRows` (called by `load()` of both
+`judge`, `wrapup`, `compactionStats`, … — its `messages` field is gone. (The archive
+key `toolOutputs` that used to sit in this list is gone too, removed by issue #1266:
+an over-limit tool result now persists only its head plus the engine stub, and those
+two live inside `messages`.)
+`src/store/message-rows.js#foldMessageRows` (called by `load()` of both
 built-in stores) folds the message rows back into that round row, so the
 host-visible shape of `load()` — and therefore
 `records.flatMap((record) => record.messages ?? [])` — is byte-identical to a
@@ -7319,11 +7329,12 @@ DELETE FROM run_events
 
 - **Final guard: no.** Its evidence source is the **transcript**, not the event stream. What it
   reads, positively — read out of `bin/final-guard-support.js`, nothing inferred:
-  - `store.load(runId)`, then per round record: `toolOutputs[].toolUseId` and `toolOutputs[].content`
-    (both must be strings to enter the map), the `messages[].content[]` blocks whose
-    `type === "tool_result"` via `block.tool_use_id` and `block.content` (a string, or an array of
-    `{ text }` parts), and `record.round` (only when it is a safe integer — otherwise the label says
-    `?` and the capture still counts);
+  - `store.load(runId)`, then per round record: the `messages[].content[]` blocks whose
+    `type === "tool_result"`, read via `block.tool_use_id` and `block.content` (a string, or an
+    array of `{ text }` parts), and `record.round` (only when it is a safe integer — otherwise the
+    label says `?` and the capture still counts). Since issue #1266 there is **no `toolOutputs`
+    archive to read**: an over-limit result enters the candidate pool as the very head-plus-stub
+    text the model saw, so anything that lived only in the discarded tail is not a candidate;
   - the legacy compatibility source, `<archiveDir>/*.meta.json`, through `readCaptureManifests` →
     `readArtifact`, which reads and *validates* `kind` (must be `erix.tool-capture`), `schemaVersion`
     (must be `1`), `truncated` (must be `false`), `digest` (re-hashed against the artifact),
@@ -7454,11 +7465,24 @@ is new, while nested values such as `meta.usage`, `meta.navigationRecord`,
 shared references when present. Treat shared values as immutable if the source
 records must remain unchanged.
 
+### Durability level of the file transcript store (issue #1266 D13)
+
+The file store's `append` returns as soon as the bytes are handed to the OS: there is
+**no `fsync`/`fdatasync`** on that path. The guarantee therefore stops at “handed to the
+kernel”. A **process crash** (including `kill`) loses nothing that an append already
+returned — the bytes sit in the page cache and the kernel finishes writing them — while a
+**power loss or kernel crash can lose the tail** (the last few lines). That residue is
+exactly what `repairTail` is for: it turns a torn tail fragment into something that never
+splits a row, it does **not** pull back bytes that never reached the disk. A host that
+needs “returned means durable” must add its own `fsync` outside this medium; the store
+neither offers that level nor pretends to. The same paragraph sits in the header comment
+of `src/store/file.js`, and the Chinese contract carries the matching section.
+
 ### Which `RoundRecord` fields a host may render
 
 | Field | Channel | Host guidance |
 |---|---|---|
-| `textPreview` | display | Bounded assistant text preview. Safe to render; the projection uses it only as a fallback when `response` is absent (legacy records). |
+| `textPreview` | display | **Unbounded** assistant text preview (issue #1266 D16: the engine writes the round's full assistant text into this key via `textFromBlocks(content)` and does **not** clamp it — the earlier “Bounded” wording did not match the implementation). Safe to render; the projection uses it only as a fallback when `response` is absent (legacy records). |
 | `summary` | display | Per-round `{ action, note }` summary (or `"missing"`). Safe to render, typically as a one-line round caption. It is **not** the fold summary. |
 | `folded` / `foldedRoundRange` | display | Marks a round whose earlier context was folded, and the folded round range. Safe to render as a "this span is collapsed" banner. |
 | `foldedFacts` | display / forensics (bounded) | The mechanical stand-in for the **folded early history**: the return value of `buildFoldedFacts()` in `src/compact/fold-summary-journal.js`, `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq }`, clamped to `FOLDED_FACTS_MAX_BYTES`. `foldId` / `seq` are the fold identity (issue #567: stable identity of this fold's input, plus the run-scoped ordinal) — absent on rows written before it. Purely additive: `summary` stays *this round's own* summary and is never overwritten by it, and `source` says whether the text came from the strategy or from the summarizer. **`bytes` is a body size, not a saving (issue #657):** it counts the bytes of the stand-in body itself, never how much context the fold released; since #657 the `fold-llm` success path no longer counts the original task text in it, so a host that read this figure as "how much context this fold freed" is reading a quantity whose meaning changed across versions. **`partialRound` (issue #261201-07, split-round):** the round that was folded **only in part** — split-round folded its head into the summary while its tail is still live in `messages`. It is reported as its own separate key: it is **not** counted in `rounds`, does **not** widen `from`/`to`, and does **not** advance the `foldedThrough` watermark. Absent when no round was partially folded. On resume, `planFoldedHistoryTrim` may use it as the stand-in to drop bodies below the watermark, and reports `strategy` in `summarySource` (the model may never have seen this text) — issue #470. |
@@ -7486,7 +7510,7 @@ records must remain unchanged.
 | `messages[].meta` | model / engine | Preserve this object, including unknown keys. `meta.source` is an engine-reserved marker used by projection classification and judge visibility; do not reuse it for host-owned source information. |
 | `response` | model | Full provider response content (`text`, `reasoning`, `tool_use` blocks), `stopReason`, `usage`. Projected display text/blocks come from `messages`, not from here; only `stopReason`/`usage` are copied into the projection's `meta`. Its block shape is model-facing and may change. **Its `usage` is the last response of the round only** — the round's complete ledger is the sibling key `record.usage` (see "Usage accounting: the round ledger vs engine overhead (issue #438)"). |
 | `sentRequestParams` | model / forensics | **Additive (issue #785 P1).** What the engine actually wrote into the request body for the reasoning parameters of this round: `{ reasoningEffort: { hostValue, sentValue, source, translated? } }` — `hostValue` is what the host supplied **before** payload translation, `sentValue` the value that left the process (GLM `none → low`, ADR-017; the two differ and neither replaces the other), `source` the channel that supplied it (`request` / `slotDefault` / `providerOptions` / `extraBody`). Safe to render as a diagnostic caption; never render it as model content. **No fact, no key**: a round with no reasoning-related key carries no such cell, and a **host-authored provider** does not produce one (the engine cannot see the latter's wire body) — read absence as *not observed*, not as *not sent*. See "`reasoning_effort` is a provider string, and the four layers around it are separate (issue #785 P1)". |
-| `l0facts`, `runState`, `runStateMeta`, `compactionStats`, `judge`, `wrapup`, `toolOutputs`, `dedupKey`, `roundKey` | model / engine internals | Facts for the governor, resume, and diagnostics. Only `judge`/`wrapup`/`summary`/`stopReason`/`usage`/`toolUses`/`dedupKey` are copied into the projection's `meta` for optional labelling; the rest is not part of the display surface. **`runState` is a conditional recovery carrier (#843):** it is written to a round record unless both `saveRunState` and `loadRunState` are callable; only then does the independent run-state channel close its write/read loop and omit the per-round copy. Stores missing either method retain the copy for fallback when independent state is absent; a paired store relies on its independent state path, has no new round-copy fallback when that load is absent, and does not fall back from a present-but-invalid state. **`runStateMeta`** `{ bytes, capBytes, truncated }` is an observation of this round's refreshed run-state snapshot, regardless of its storage route; it is not the byte size of the containing record or of the independent state file. On a paired store, it may appear on a record with no sibling `runState`; per-round size growth has moved to the independent state channel. `bytes` uses the clamp's `Buffer.byteLength(JSON.stringify(copy), "utf8")` ruler, `capBytes` is `RUN_STATE_MAX_SERIALIZED_BYTES`, and `truncated` is true when the snapshot is over cap or carries `bounds.truncated` (including a clamped snapshot below the cap; measured 64,893 B / 65,536 B). No measurable state means no key; absence means unknown, never `truncated: false`. The metadata has no in-engine reader and does not affect resume or stop gates; transcript savings come from omitting the duplicate `runState` copy. |
+| `l0facts`, `runState`, `runStateMeta`, `compactionStats`, `judge`, `wrapup`, `dedupKey`, `roundKey` | model / engine internals | Facts for the governor, resume, and diagnostics. (`toolOutputs` used to be listed here; issue #1266 removed it — an over-limit result persists only head + stub, and resume ignores the key when an old ledger still carries it.) Only `judge`/`wrapup`/`summary`/`stopReason`/`usage`/`toolUses`/`dedupKey` are copied into the projection's `meta` for optional labelling; the rest is not part of the display surface. **`runState` is a conditional recovery carrier (#843):** it is written to a round record unless both `saveRunState` and `loadRunState` are callable; only then does the independent run-state channel close its write/read loop and omit the per-round copy. Stores missing either method retain the copy for fallback when independent state is absent; a paired store relies on its independent state path, has no new round-copy fallback when that load is absent, and does not fall back from a present-but-invalid state. **`runStateMeta`** `{ bytes, capBytes, truncated }` is an observation of this round's refreshed run-state snapshot, regardless of its storage route; it is not the byte size of the containing record or of the independent state file. On a paired store, it may appear on a record with no sibling `runState`; per-round size growth has moved to the independent state channel. `bytes` uses the clamp's `Buffer.byteLength(JSON.stringify(copy), "utf8")` ruler, `capBytes` is `RUN_STATE_MAX_SERIALIZED_BYTES`, and `truncated` is true when the snapshot is over cap or carries `bounds.truncated` (including a clamped snapshot below the cap; measured 64,893 B / 65,536 B). No measurable state means no key; absence means unknown, never `truncated: false`. The metadata has no in-engine reader and does not affect resume or stop gates; transcript savings come from omitting the duplicate `runState` copy. |
 
 ### Stability promise
 
