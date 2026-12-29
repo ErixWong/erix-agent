@@ -24,6 +24,8 @@ import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createFileTranscriptStore, recoveryRowsPath } from "../../src/store/file.js";
 // issue #769 R3（B）：新错误码从读侧导出，测试**不**拼字面量（拼错了不会红在真正要钉的地方）。
 import { RECOVERY_ROWS_UNREADABLE } from "../../src/loop/resume-manager.js";
+// issue #1263（store v2 P1(b)）：同一 runId 上新一代新起的终局 reason（不拼字面量，同上）。
+import { RUN_ID_NOT_FRESH_REASON } from "../../src/loop/run-start-guard.js";
 import {
   RECOVERY_EVENT_TOOL_EXECUTED,
   RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED,
@@ -499,7 +501,7 @@ test("#769 R3（C1）两个 store 的 clearRecoveryRows：删的是恢复行通�
     "file：清盘后同 key 必须能再落一行（旧键集已随文件一起作废）");
 });
 
-test("#769 R3（A）代际边界：同一 runId 上第二次**非续跑**先把上一代恢复行清掉（轮记录历史不动）", async () => {
+test("#769 R3（A）代际边界：同一 runId 上第二次**非续跑**被 #1263 fail-closed 拒掉（清盘不发生、证据留在盘上）", async () => {
   const dir = await makeTmp("erix-769-r3-gen-");
   const inner = createFileTranscriptStore({ dir });
   /** @type {string[]} */
@@ -529,7 +531,11 @@ test("#769 R3（A）代际边界：同一 runId 上第二次**非续跑**先把�
     "前置：第一代留下了一条 tool-executed 行");
   const ledgerBefore = await inner.load(runId);
 
-  // 第二段：**同 runId + 显式 resume:false**（新逻辑 run 复用旧 ID 的最坏现场）
+  // 第二段：**同 runId + 显式 resume:false**（新逻辑 run 复用旧 ID 的最坏现场）。
+  // issue #1263（store v2 **P1(b)**）改掉了这一段的结局：修前它会继续跑、然后撞既存的消息行 dedup 冲突
+  // （报错说「store 写坏了」，真相是宿主复用了一个已有账本的 runId），现在**开跑前**就被 fail-closed 拒掉。
+  // 「清盘发生了」这一格也跟着搬走：探测排在清盘**之前**，被拒的 run 连清盘都不做（第三段钉清盘
+  // 剩下的那一格用途；清盘本身的实现在本文件「两个 store 的 clearRecoveryRows」与「#1250（c）」两格钉）。
   const second = await directError({
     provider: createFakeProvider([finalRound("second")]),
     initialUserMessage: "start",
@@ -539,17 +545,39 @@ test("#769 R3（A）代际边界：同一 runId 上第二次**非续跑**先把�
     runId,
     resume: false,
   });
-  if (second !== null) {
-    // 既存问题（与本切片无关）：同 runId 重跑会撞 round 1 消息行的 dedup 冲突。它发生在**清盘之后**，
-    // 所以不影响本格的判据；但只允许这一条既存冲突，换成别的失败说明本切片弄坏了 fresh start 路径。
-    assert.match(String(second.message ?? ""), /dedup conflict/u,
-      `第二次非续跑只允许撞既存的「消息行 dedup 冲突」，实际 ${String(second.message ?? "").slice(0, 200)}`);
-  }
-  assert.deepEqual(await inner.listRecoveryRows(runId), [],
-    "第二段开始时上一代的 tool-executed 行必须已被清掉 ⇒ 下一次续跑不会把上一代的执行事实当成本代的");
-  assert.equal(existsSync(file), false, "file：恢复行文件确实被删了（不是只清了进程内缓存）");
+  assert.ok(second !== null, "第二次同 runId 非续跑必须被拒（不是继续跑进 dedup 冲突）");
+  assert.equal(second.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+    `终局 reason 点名「这个 runId 不新鲜」（不是 persistence_failed），实际 ${JSON.stringify(second.termination)}`);
+  assert.match(String(second.termination?.detail ?? second.message ?? ""), /NEW runId/u,
+    "detail 要直接告诉宿主唯一的出路是换一个新生 runId");
+  assert.equal(clearCalls.length, 1, "探测排在清盘之前 ⇒ 被拒的 run 一次清盘也不做");
+  assert.deepEqual((await inner.listRecoveryRows(runId)).map((row) => row.toolUseId), ["call-1"],
+    "上一代的 tool-executed 行必须**原样留在场上**（被拒的 run 不许动盘：宿主要么换新 runId，要么 resume:true 接着用这些证据）");
+  assert.ok(existsSync(file), "file：恢复行侧车没被删（清盘没发生）");
   assert.deepEqual(await inner.load(runId), ledgerBefore,
-    "轮记录账本的历史行**一条都不动**（契约：resume:false 清恢复行，不清 <runId>.jsonl 历史）");
+    "轮记录账本**一行也不许多**（既没写新一代，也没动历史）");
+
+  // 第三段：P1(b) 之后 `clearRecoveryRows` 语义收敛为「**探针能看见的两张表为空时**的残留恢复行」。
+  // 这里用**没实现可选读口** `listRecoveryRows` 的宿主 store：那张表不参与判定 ⇒ 新起放行 ⇒ 清盘
+  // 照常把上一代残留收掉（与契约「runId 生命周期」段同口径）。
+  const residualRunId = "rec-gen-residual";
+  await inner.appendRecoveryRow(residualRunId,
+    buildToolExecutedRecoveryRow({ runId: residualRunId, round: 1, toolUseId: "stale-1" }));
+  const blindStore = { ...inner };
+  delete blindStore.listRecoveryRows;
+  assert.equal(blindStore.listRecoveryRows, undefined, "前置：可选读口真的缺席");
+  const third = await runDirect({
+    provider: createFakeProvider([finalRound("third")]),
+    initialUserMessage: "start",
+    executeTool: async () => "ok",
+    config: { run: { completion: false } },
+    store: blindStore,
+    runId: residualRunId,
+  });
+  assert.equal(third.termination?.reason, "end_turn",
+    `探针看不见的那张表不参与判定 ⇒ 新起照常跑完，实际 ${JSON.stringify(third.termination)}`);
+  assert.deepEqual(await inner.listRecoveryRows(residualRunId), [],
+    "残留恢复行被清掉了（这就是 P1(b) 之后清盘剩下的那格用途）");
 });
 
 test("#769 R3（A/C1）store 没实现 clearRecoveryRows ⇒ 走能力位：一条诊断点名方法，run 照常跑完", async () => {
@@ -592,6 +620,12 @@ test("#769 R5（M2）fresh start 清盘**抛错** ⇒ 终局硬终止：terminat
       throw Object.assign(new Error("simulated I/O failure while clearing recovery rows"), { code: "EIO" });
     },
   };
+  // issue #1263（store v2 **P1(b)**）：新起现在**先探账本**。`listRecoveryRows` 在场 ⇒ 那条预置的
+  // tool-executed 行会让本次新起先被 `run_id_not_fresh` 拒掉、清盘根本走不到（那一格由
+  // `test/loop-run-start-fail-closed-1263.test.js` #1263-2b 钉）。本格要钉的是「清盘失败 = 硬终止」，
+  // 所以把那个**可选**读口拿掉：探针看不见恢复行那张表 ⇒ 新起放行 ⇒ 真走到清盘。这正是 P1(b) 之后
+  // 清盘语义收敛后的合法现场（「账本为空时的残留恢复行」）。
+  delete store.listRecoveryRows;
   /** @type {any[]} */
   const diagEvents = [];
   /** @type {string[]} */

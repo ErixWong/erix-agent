@@ -121,9 +121,22 @@ function makeDeps({ provider, lib = fakeLib(), slot = fakeSlot(), captured, prog
     createProvider: () => provider,
     createAssembly: () => ({ tools: [], executeTool: async () => "tool-ok" }),
     createStore: () => createMemoryTranscriptStore(),
-    runLoop: (options) => {
-      if (captured) captured.options = options;
-      return runToolLoop(options);
+    // issue #1263（store v2 **P1(b)**）：不续跑的新起现在会先探账本，非空就当场拒（`run_id_not_fresh`）。
+    // 本文件的 #797 那一组先把账本 `seed797Store()` 预置成非空、再跑 run（finalGuard 要从这本账本取证），
+    // 而那在契约里正是「接着这条 lineage」的现场 ⇒ 测试宿主按 CLI 同一条规则处理（账本非空 ⇒ 自动续跑，
+    // `bin/cli.js:1194`）；空账本一律逐字透传（不给这个键，于是所有不预置账本的用例行为一字不改）。
+    runLoop: async (options) => {
+      const runId = options?.config?.run?.runId ?? options?.runId;
+      let resolved = options;
+      if (runId !== undefined && typeof options?.store?.load === "function"
+        && (await options.store.load(runId)).length > 0) {
+        resolved = {
+          ...options,
+          config: { ...options.config, run: { ...options.config?.run, resume: true } },
+        };
+      }
+      if (captured) captured.options = resolved;
+      return runToolLoop(resolved);
     },
     ...(progress === undefined ? {} : { onProgress: progress }),
     ...extra,

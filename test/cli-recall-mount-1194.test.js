@@ -47,6 +47,21 @@ function surfaceNames(options) {
   return (tools ?? []).map((tool) => tool.name);
 }
 
+/**
+ * issue #1263（store v2 **P1(b)**）：给一个「账本已被预置成非空」的 options 补上续跑。
+ *
+ * 本文件几处用例先用 `seedLedgerRound` 把账本预置成非空、再直接跑引擎（recall 工具要从这本账本取证）。
+ * 而 #1263 之后「非空账本 + 不续跑」是新起，会被引擎当场拒（`run_id_not_fresh`）；那几格要的现场正是
+ * 「接着这本已有账本跑并读它」，即契约里的续跑出路 —— 测试宿主与 CLI 同一条规则（账本非空 ⇒ 续跑，
+ * `bin/cli.js:1194`）。只动 `config.run.resume`，其余选项逐字透传（不许干扰装配断言）。
+ */
+function withResumeLedger(options) {
+  return {
+    ...options,
+    config: { ...options.config, run: { ...options.config?.run, resume: true } },
+  };
+}
+
 /** 统一的 loop 桩（只捕获 options，不真跑引擎）。 */
 function captureLoop(onCapture) {
   return async (options) => {
@@ -238,7 +253,9 @@ test("B1 recall_ask 走真装配：真 runToolLoop 展平 capabilities.ports.rec
     });
     const store = await seedLedgerRound(dir, runId, 2, marker);
     // 真跑引擎：capabilities.ports.recallProvider 由引擎自己展平进工具上下文（不手工塞 context）。
-    await runToolLoop(captured);
+    // issue #1263（P1(b)）：上面那一步把账本预置成非空 ⇒ 不续跑的新起现在被当场拒（`run_id_not_fresh`）；
+    // 本格要的就是「在这本已有账本上跑并读它」⇒ 按 CLI 同一条宿主规则补上续跑（`bin/cli.js:1194`）。
+    await runToolLoop(withResumeLedger(captured));
     assert.ok(provider.recallRequests.length >= 2,
       "recall_ask 必须真经端口发出回忆请求（端口没接上 ⇒ 工具直接回 unavailable、一次 provider 都不调）");
     assert.ok(!JSON.stringify(provider.recallRequests[0]?.messages ?? []).includes(marker),
@@ -277,7 +294,8 @@ test("B1 recall_ask 走真装配：真 runToolLoop 展平 capabilities.ports.rec
     input.end("hi\n/exit\n");
     await run;
     const store = await seedLedgerRound(dir, runId, 2, marker);
-    await runToolLoop(captured);
+    // issue #1263（P1(b)）：账本已被预置 ⇒ 接着它跑就是续跑（同上一条用例的理由）。
+    await runToolLoop(withResumeLedger(captured));
     assert.ok(provider.recallRequests.length >= 2, "repl 侧 recall_ask 也必须真经端口发出回忆请求");
     assert.ok(!JSON.stringify(provider.recallRequests[0]?.messages ?? []).includes(marker),
       "repl 第 1 次回忆请求不应含账本标记串");
@@ -538,7 +556,8 @@ test("③ chat：--tools recall_ask 单独在面时真跑引擎，recall_ask 不
   });
   assert.equal(captured.capabilities?.ports?.recallProvider, provider, "--tools recall_ask 单独在面 ⇒ 必须接端口");
   const store = await seedLedgerRound(dir, runId, 2, marker);
-  await runToolLoop(captured);
+  // issue #1263（P1(b)）：账本已被预置 ⇒ 接着它跑就是续跑（同 #1263 上面那两条用例的理由）。
+  await runToolLoop(withResumeLedger(captured));
   assert.ok(provider.recallRequests.length >= 2, "recall_ask 必须真经端口发出回忆请求");
   assert.ok(!JSON.stringify(provider.recallRequests[0]?.messages ?? []).includes(marker),
     "--tools recall_ask：第 1 次回忆请求不应含标记串");

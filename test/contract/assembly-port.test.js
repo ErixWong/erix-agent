@@ -95,13 +95,20 @@ test("assembly port supports default and explicit modelConfig paths", async () =
 
   const explicitResult = await runToolLoop({
     assemblyPort: port,
+    // issue #1263（store v2 **P1(b)**）：同一个 port 的第二次 run 用的是同一个 `session.id` ⇒ 同一个
+    // `runId`，而第一趟已经把账本写非空了。新起（没给 `resume`）现在被 fail-closed 拒掉，而本格测的是
+    // `modelConfig` 覆盖通道、不是代际 ⇒ 按契约的出路给它一个**新的** `runId`（新一代换新 ID；
+    // `runId` 的规位是 `config.run.runId`，扁平拼写已被 #498 退役）。
     modelConfig: {
       async resolve() {
         return { contextWindowTokens: 100000, maxOutputTokens: 1000 };
       },
     },
     // #498 S3 A21: `maxRounds` retired its flat spelling; its home is `config.run.maxRounds`.
-    config: { input: { wrapup: false }, run: { maxRounds: 1, completion: false } },
+    config: {
+      input: { wrapup: false },
+      run: { maxRounds: 1, completion: false, runId: `assembly-precedence-${process.pid}-second` },
+    },
   });
   assert.equal(explicitResult.termination.reason, "end_turn");
   assert.equal(resolveCount, 0);

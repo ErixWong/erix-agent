@@ -1980,7 +1980,7 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 | 可选预写快路径探针（issue #157） | `loadByDedupKey`、`loadMaxRound` | `appendUserTurn` 回退全量 `load`（成对生效：只实现其一等同全不实现） |
 | 可选原始行锚点探针（issue #714） | `loadRawRows` | 中段补桩只在 `load()` 的**折叠后**行上找锚点，于是已完成轮的首片行寻址不到：那些桩只修本次上下文，引擎如实报 `resume_journal_skipped`，而不是写一行会落进错消息的分片。该轮载体**已带正文**时（issue #729）同样退回这一降级。**不发** `persistence_capability_degraded`——缺席由既有 `resume_journal_skipped` 通道按次恢复如实上报。issue #765 起，它还是 `appendUserTurn` 在 #157 快路径上**唯一**能读的账本来源（它那一笔悬空 `tool_use` 结清），所以只实现两根 #157 探针、没实现这根探针的宿主会继续在开着的账本上预写用户轮，每次调用以 `unsettledToolUses.reason = "ledger_probe_absent"` 如实报 |
 | 可选恢复行通道（issue #769） | `appendRecoveryRow`、`listRecoveryRows`、`clearRecoveryRows` | 缺少 `appendRecoveryRow` 时不写恢复行，缺少 `listRecoveryRows` 时不读取恢复行，缺少 `clearRecoveryRows` 时不清理恢复行；没有快照兜底。缺席不算错，但**事件面不是一条规则管三个**：缺 `appendRecoveryRow`（写侧）或缺 `clearRecoveryRows`（清盘侧）时，引擎按方法名各发一条 `persistence_capability_degraded`（整轮去重）；而缺 `listRecoveryRows`（**读侧**）是**静默**的 —— 读侧 helper 直接不返回行、也不报任何东西（`src/loop/resume-manager.js` 里的 `readRecoveryRowsOrRefuse`），所以宿主那里根本没有事件可听，要想知道就只能自己去查 store 有没有实现这个方法。那句静默是**裁决而不是忽略**：没实现读方法的 store 每次续跑都会命中这一格，每续跑一次发一条就把一个静态事实当成噪音重报。**方法在、调用失败**不是缺席：`listRecoveryRows` 失败会让本次 run 以 `recovery_rows_unreadable` 收口 |
-| 可选恢复行清除（issue #769 R3） | `clearRecoveryRows` | `resume !== true` 的新起**只在两个前提同时成立时**才清恢复行：持久化开着（`persistence` 不是 `"none"`）**且** store 实现了这个方法。缺任何一个的后果与宿主义务，在下面「恢复行」一节的 **runId 生命周期**段里只写一遍 —— 本行指过去，不在这里复述 |
+| 可选恢复行清除（issue #769 R3） | `clearRecoveryRows` | 不续跑的新起**只在两个前提同时成立时**才清恢复行：持久化开着（`persistence` 不是 `"none"`）**且** store 实现了这个方法。issue #1263 之后，这样的新起在那本账本非空时**先被拒**（`run_id_not_fresh`），所以这次清盘现在只会清掉「引擎读为空的账本上的**残留**行」。缺任何一个的后果与宿主义务，在下面「恢复行」一节的 **runId 生命周期**段里只写一遍 —— 本行指过去，不在这里复述 |
 **不再可选**（原为可选事件通道，issue #1255 阶段 2-a；**issue #1261 评审①起为必需**） | `appendEvent`、`loadEvents` | 事件行就是不落盘。**2-a 里引擎不往这条通道读也不写**——写点随 2-b（双写）才来——所以它的缺席现在不发 `persistence_capability_degraded`，也不改变任何引擎行为；形状与幂等纪律见下文事件通道一节 |
 
 **只剩历史形状**：0.42.0 之前那个现已删除的 `loadRunStateStatus` 解析为终态**字符串**
@@ -3315,7 +3315,8 @@ provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二
 行号引用是实现真相；代码与本表不一致时，代码是对的，本表就是 bug。
 
 返回路径上可枚举的 reason 共 9 个（`runToolLoop`，`src/loop/orchestrator.js`）；
-`persistence_failed` 是第十个，只在抛错路径上出现，所以也列出。`truncated` 恰好
+`persistence_failed` 是第十个、`run_id_not_fresh` 是第十一个（issue #1263，见「runId 生命周期」段），
+两个都只在抛错路径上出现，所以也列出。`truncated` 恰好
 对 `max_rounds_cap`、`continuation_exhausted`、`stall`、`final_guard_unverified` 为
 `true`——这条成员判定就是 `TRUNCATED_TERMINATION_REASONS`（`src/loop/termination.js`）。
 
@@ -3331,6 +3332,7 @@ provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二
 | `aborted` | 终局 `fail`（`src/loop/orchestrator.js`）路径且宿主 signal 已 abort | 在抛错路径上压过失败分类——信号先被检查。issue #173 之后，宿主回调无法靠抛错抵达本行：`signal.abort()` 是回调侧唯一的触发器，上面那条 issue #180 载荷规则对它照常生效。issue #282 之后，同一个检查也跑到终局 `stop` 分支的入口以及 `finish(reason)` 之前，因此「终局前的增值调用」（end-turn judge / finalGuard）再也不能把用户的中止改写成 `judge_done` 或 `final_guard_unverified`——见「终局前的增值调用在中止时的行为（issue #282）」 | 没有可关项：触发者是宿主自己的 `AbortSignal` | **记账，不自建重跑**：读 `error.usage` / `error.rounds` / `error.finalText`（issue #180）与 `termination.partial`；是用户要停的。**静默** run 不再必然落到这一行：issue #441 之后 CLI 接上了引擎的可重试相位截止，静默在重试用尽后以 `failed` / `errorCode: "timeout"` 收尾（见「静默是一条可重试的截止」）；本行现在的含义是「信号真的被 abort 了」——宿主动的手，或者没有任何相位截止能先响时 idle 看门狗动的手；看门狗动的手时，载荷仍以 `code: "idle_timeout"` 挂在抛出的错误上（issue #440，见「CLI 的 idle 判死保留载荷」） |
 | `failed` | run 生命周期内抛出的任意错误，经 `fail`（`src/loop/orchestrator.js`），汇进 `fail` 的那个轮循环 catch，并透传 `termination.errorCode`（由 `withErrorCode`（`src/loop/termination.js`）挂上）；宿主观察者抛错不再是它的来源之一（issue #173） | 兜底：轮根本没跑完，因此压过任何尚未完成的治理决策 | `retry:{attempts, backoffBaseMs, backoffMaxMs}` 决定到这步前重试多少（`src/loop/orchestrator.js`）；reason 本身不可关 | **按 `termination.errorCode` 分流**（issue #176）：可重试（`timeout`、`rate_limited`、`server`）→ 退避重试；`auth` → 告警并停；`invalid_request` / `not_found` / `conflict`（issue #179）→ 去修请求体、模型名或冲突的资源，重发同一份 payload 帮不上忙；`unknown` → 转去查 `termination.detail` |
 | `persistence_failed` | 同一个 `fail`（`src/loop/orchestrator.js`）路径，在错误携带持久化信息时被选中，并额外挂上 `operation` / `phase` / `sideEffect`（`src/loop/orchestrator.js`） | 替换 `failed`，不会反向发生；不带 `errorCode`（该字段为 `failed` 专属） | `persistence:"none"` 直接移除 transcript 写入路径；可选 store 能力是降级而非失败（见能力分级） | **告警**：副作用被跟踪过，所以这是完整性信号（ADR-013），不是重试候选 |
+| `run_id_not_fresh` | 在第一轮之前、也在任何写入之前抛出（`src/loop/run-start-guard.js`，经 `src/loop/orchestrator.js` 同一个 `fail` 路由），在**不续跑**的新起发现该 `runId` 的账本非空时被选中；额外挂 `runId` / `nonEmptyChannels` / `ledgerRowCounts`，错误自己的 `code` 重复同一个值 | 是对 **runId 的拒绝**，不是 store 故障：store 把每个读都答上了，所以它故意**不带** `operation` / `phase` / `sideEffect`（那三格为 `persistence_failed` 专属） | `resume` 为真值时永不出现；`persistence:"none"` 时永不出现；空账本上永不出现；被跳过的通道（方法缺席）上永不出现 | **改身份**：要么递 `resume: true` 接着这条 lineage，要么给新一代换一个**新 `runId`** —— 同一个组合重试只会再拒一次，而期间盘上什么都没写 |
 
 **空的 `content` 数组在轮的两侧不是同一个事实。** **user** 侧 `content: []` 是**块数组**里唯一一种
 没有文字、却仍算真 user 轮的形状——字符串一律算（空字符串、全空白也算）——而纯
@@ -6312,7 +6314,8 @@ append-only 账本在既有的 `<dir>/<runId>.jsonl` 旁边**每本 run 多写�
   **tail `.recovery.jsonl`** 不需要什么特别小心：没有任何东西重写它，一条行出现过就一直在那儿，
   直到 run 起跑那次清除。
 
-写入时机：`tool-executed` 行在**执行器返回的那一刻**追加 —— 比 `tool_result` 行落盘更早，因此也比本轮任何快照写更早。
+写入时机：`tool-executed` 行在**执行器返回的那一刻**追加 —— 比 `tool_result` 行落盘更早，因此也比本轮其余任何写入
+更早（已没有快照写可赛跑 —— latest-only 快照通道已被 issue #1250 删除）。
 这正是它的存在理由：**「有 `tool_use` 但没有 `tool_result`」推不出「工具没执行」**，所以「执行过没有」由这一行
 **显式携带**，绝不靠「另一行在不在」去猜。
 
@@ -6321,7 +6324,8 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 不在场返 `false`。三者都是**可选能力**，而「没有」与「失败」是两件事：
 
 - **方法缺席**（store 上根本没有这个方法）是合法降级：引擎跳过这一步，不再回落到 run snapshot；
-  只能使用 transcript 与 run-state 中已经存在的事实。**恢复行专属事实不会从快照补回**。
+  只能使用 transcript 与 run-state 中已经存在的事实。**恢复行专属事实不会从快照补回**（已没有快照通道可补 ——
+  issue #1250 删了它）。
   但**它响多大声取决于缺的是哪一侧** —— 宿主不要假定三个方法走同一条通道：
   - 缺**写侧**的 `appendRecoveryRow`，或缺**清盘侧**的 `clearRecoveryRows`：引擎按方法名各发一条
     `persistence_capability_degraded`（`{type, runId, method, detail}`，与其余可选能力一样整轮去重）；
@@ -6346,9 +6350,39 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
   明确拆成三格：`transcript`（恢复行写不进去）、`resume_recovery_rows`（在这里读不出来）、`recovery_rows_clear`（fresh-start
   清盘失败）。宿主不得把这三格合成一桶。
 
-**runId 生命周期。** `runId` 命名的是**一条持久化 run lineage**，不是一个逻辑 run。复用同一个 `runId` 的新起
-（`resume !== true`）会在第一轮写入之前清掉这条 lineage 的恢复行——而这句是**有条件的**，两个条件都得宿主自己
-查，不能当默认成立：
+**runId 生命周期。** `runId` 命名的是**一条持久化 run lineage**，不是一个逻辑 run。issue #1263（store v2
+**P1(b)**）之后这句话是**被强制的**，不只是一句措辞：一个**不续跑**的新起（且持久化开着）在写任何东西之前
+**先把账本读一遍**；只要那本账本**非空**，这个新起就**当场被拒** —— 它不会往上一代账本里续写。
+
+- **探什么、按什么顺序。** 三张表都算：轮记录（`load`）、events（`loadEvents`）、恢复行（`listRecoveryRows`）。
+  **任一张**有一行就算非空。store **没实现**的那张表**不计入、也不报告**（可选能力缺席既不是证据也不发任何诊断）——
+  所以在没有 `listRecoveryRows` 的 store 上，残留的恢复行不挡新起；它们随后被这次新起清掉（见下面）。
+- **不先写任何东西。** 探测排在 `clearRecoveryRows` **之前**、也排在第一个 provider 请求**之前**，因此被拒的新起
+  在盘上留下**零**行新内容，上一代的行（含它的 `tool-executed` 证据）原样不动。正是这一点让两条出路事后仍然都可用。
+- **终局字段面。** `termination.reason: "run_id_not_fresh"`，并且抛出的错误自己的 `code` 也是同一个值，
+  所以下游只 `catch` 也能分流，不必解析文案。该 termination 上的机读字段：`runId`、`nonEmptyChannels`
+  （`"rounds" | "events" | "recoveryRows"` 里**真的有行**的那几个）与 `ledgerRowCounts`；`detail` 把两条出路都点名。
+  也要说清这个 reason **不是**什么：它**不是** `persistence_failed`，因为 store 把每个读请求都答上了 ——
+  不合法的是「复用了这个 `runId`」加上「不续跑」这个组合。看见 `persistence_failed` 的宿主该查自己的 store；
+  看见 `run_id_not_fresh` 的宿主该改它递的 `runId`（或者改成续跑）。
+- **「什么算不续跑」**用引擎自己那条真值判断（`src/loop/resume-manager.js`），与「要不要从账本重建现场」同一条：
+  假值（`undefined` / `false` / `null` / `0` / 空串）是新起；**任何真值**意味着引擎将接着这条 lineage 跑，
+  因此**不**被拒。两个内置宿主都递真布尔。
+- **三条「照旧」。** `resume` 为真值（那正是 lineage 延续的方式）；`persistence: "none"`
+  （`persistenceRequired === false` —— 根本没有 store 可探，而且**不发**任何诊断，所以没开持久化的宿主也不能从
+  本段读出「被拒过」）；以及**空账本** —— 在一个新容器上用一个新 `runId` 是正常路径，不花一分钱。
+- **读不到 ≠ 「是空的」。** 那三个读口任何一个抛错、或答的是一个非数组，本次新起以硬终止收口：
+  `reason: "persistence_failed"`、`operation` 点名坏掉的那个方法（`load` / `loadEvents` / `listRecoveryRows`）、
+  `phase: "run_start_ledger_probe"`、`sideEffect: "not_started"`（本进程什么都没做，整体重试不欠外部副作用），
+  另有 `errorCode` 携带根因。把「读不到」当成「那里没东西」，就会让一个新起续写进一本它根本没看过的账本。
+
+为什么不跑而是拒：把新一代续写进既存账本会撞去重键 —— events 通道最硬，它的键是 `<kind>:<序号>`，而新起不会读
+`loadEvents` 给计数器播种，于是第一次写 `todo-update:1` 就撞一个已存在的键。issue #769 之后那个冲突是致命的，
+而它递到宿主手里是一条读不懂的 `persistence_failed`，看上去像「我的 store 坏了」。
+
+**P1(b) 之后的恢复行清盘。** 不续跑的新起仍在第一轮写入之前清掉这条 lineage 的恢复行，但上面那条规则意味着
+它现在只会遇上「探针读为空的那本账本上的**残留**行」（即 store 没实现 `listRecoveryRows` 那一格）。这次清盘仍
+**只在两个前提同时成立时**发生，两个前提都得宿主自己查，不能当默认成立：
 
 - **持久化开着**。`persistenceRequired === false` 时，写通道在碰到 store 之前就返回了
   （`src/loop/orchestrator.js` 里的 `persistClassified`）：既不清盘，也**不发**任何诊断，所以上了持久化开关的
@@ -6357,7 +6391,9 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
   ——上一个进程留下的行**还在场上**。能力表里已记了这项缺席；下面那句生命周期断言只在方法在场时成立。
 
 两个条件都成立时，一个进程留下的行不可能被当成另一个进程的证据。这一清只清恢复行：轮记录账本的历史不动
-（append-only，它的事件键带轮号），latest-only 快照也不删——它的下一次写入就是覆盖。**清盘被调了而失败是硬终止**：
+（append-only，它的事件键带轮号），而且**已经没有快照通道可清** —— issue #1250 删掉了 latest-only 的
+`.state.json` / `.status.json` 单槽，所以「清盘顺手把快照也处理了」这句不必再驳——根本没有快照可清。
+**清盘被调了而失败是硬终止**：
 实现了 `clearRecoveryRows` 却抛错的 store，本次新起以 `reason: "persistence_failed"`、`operation: "clearRecoveryRows"`、
 `phase: "recovery_rows_clear"`、`sideEffect: "not_started"` 收口。这条不对称的理由是一个承诺，不是一条堆栈：
 **方法缺席** = 宿主**从未承诺**这项能力（契约对这种宿主要求的就是换新 `runId`）；**方法在而失败** = 承诺了，
@@ -6376,8 +6412,9 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 
 实测成本（本树，一轮一次工具执行；`node --test test/store/ledger-recovery-rows-769.test.js` 的字节用例会打印）：
 载体行 `tool-executed` **约 226 B**，`tool-result-unledgered` 那条兜底行只在结果没能进消息账本时才多花
-**约 290 B**；结果行正常落地的一轮只写**一条**（实测约 **234 B**）。这里**没有省下写放大**：latest-only 的 `.state.json` 通道（`saveRunState`，
-`src/loop/orchestrator.js` 两处写点）该多大还多大，所以任何「省了字节」的说法都必须把那条通道一起报出来。
+**约 290 B**；结果行正常落地的一轮只写**一条**（实测约 **234 B**）。“这里没有省下写放大”那句已改口：
+latest-only 的 `.state.json` 通道（`saveRunState`，`src/loop/orchestrator.js` 那两处写点）已被 issue #1250 **删除**，
+所以它不再是个要一起报的体量；任何「省了字节」的说法只能报它真的删掉的那些行，不能报一条已不存在的通道。
 这两个数字有两个引用限制：兜底行那份是**样例实测**，它的 `toolResult` 里本来就含一段短样例正文
 ——那行载的是**完整结果内容**，所以真实开销随它增长（同一个文件里的字节用例钉住了「把结果正文挖空就少
 一段字节」）。而「每轮」那格算的是**不同事件**：一轮里 `K` 个不同的 `tool_use_id` 就是 `K` 行。

@@ -44,6 +44,8 @@ import {
 } from "../src/loop/option-normalization.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
+// issue #1263（store v2 P1(b)）：非空账本上新起的终局 reason（不拼字面量）。
+import { RUN_ID_NOT_FRESH_REASON } from "../src/loop/run-start-guard.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { withSeed } from "./helpers/run-direct.js";
 
@@ -142,11 +144,25 @@ test(`G1 闸口二矩阵（${KEY}）：数据取值规位侧全 ACCEPT，扁平�
     + " the flat spelling is rejected)";
   for (const value of shapes) {
     const label = `${KEY}=${JSON.stringify(value)}`;
+    // issue #1263（store v2 **P1(b)**）：假值那一格（只有 `false`）= **新起** ⇒ 在**非空**账本上现在会被
+    // fail-closed 拒掉。本格的判据是「取值面没被闸口收紧」，所以它改用新起真实现场的那份账本（空）跑
+    // exit 0，并在下面额外钉一条：同一个值递到**非空**账本上抛的是引擎终局 `run_id_not_fresh`，
+    // **不是** intake 的 TypeError——取值面依旧没被收紧，只是引擎多了一条语义判据。
+    const isFreshStart = !value;
     const nested = await exitCode(base({
       config: { run: { [KEY]: value, runId: "a19-nested" } },
-      store: await seededStore("a19-nested"),
+      store: isFreshStart ? createMemoryTranscriptStore() : await seededStore("a19-nested"),
     }));
     assert.equal(nested, 0, `${label}：规位必须可达（exit 0，取值面没被收紧）`);
+    if (isFreshStart) {
+      const refused = await rawError(base({
+        config: { run: { [KEY]: value, runId: "a19-nested" } },
+        store: await seededStore("a19-nested"),
+      }));
+      assert.equal(refused?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+        `${label}：非空账本上的新起现在被 #1263 fail-closed 拒掉（终局，不是 intake 拒收）`);
+      assert.equal(refused instanceof TypeError, false, `${label}：不是闸口拒收——取值面没被收紧`);
+    }
     const flat = await rawError(base({ [KEY]: value }));
     assert.equal(flat instanceof TypeError, true, `${label}：扁平拼写已退役 ⇒ 必须当场拒`);
     assert.equal(flat.message, nameGate, `${label}：扁平侧拒在名称闸口（逐字）`);
@@ -193,13 +209,25 @@ test(`R1 真 run：规位 ${KEY}: true 仍然真的续跑（从账本重建）�
   assert.equal(resumed.termination.reason, "end_turn");
   assert.equal(resumed.finalText, "续上了", "规位拼写必须真的走到续跑分支（不是被静默忽略）");
 
-  const plainStore = await seededStore("a19-read-plain");
+  const plainStore = createMemoryTranscriptStore();
+  // issue #1263（P1(b)）：`false` = 新起 ⇒ 它在**空**账本上才是「普通 run」；递到**非空**账本上现在被
+  // fail-closed 拒掉（下面额外钉那一条）。原来的 `seededStore` 现场恰好就是后者，直接换上去会把
+  // 「false 仍是普通 run」这句读成假话。
   const plain = await runToolLoop(base({
     provider: createFakeProvider([{ content: [{ type: "text", text: "普通 run" }], stopReason: "end_turn" }]),
     config: { run: { [KEY]: false, runId: "a19-read-plain" } },
     store: plainStore,
   }));
   assert.equal(plain.finalText, "普通 run", "`false` 仍是普通 run（缺省值语义一字未改）");
+
+  // 同一条真值判断的另一半（#1263）：`false` + **非空**账本 ⇒ 终局 `run_id_not_fresh`（不是 intake 拒收）。
+  const reused = await runToolLoop(base({
+    provider: createFakeProvider([{ content: [{ type: "text", text: "复用旧账本" }], stopReason: "end_turn" }]),
+    config: { run: { [KEY]: false, runId: "a19-read-resume" } },
+    store: await seededStore("a19-read-resume"),
+  })).then(() => null, (error) => error);
+  assert.equal(reused?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+    "`false` 在非空账本上不再是「默默续写旧账本」的通行证（issue #1263 P1(b)）");
 });
 
 test(`R2 读侧唯一的两次读法：真值判断，从不调用（grep 可复现）`, async () => {

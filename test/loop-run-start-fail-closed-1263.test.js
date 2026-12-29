@@ -1,0 +1,286 @@
+// @ts-check
+// issue #1263（store v2 **P1(b)**）：账本非空 + `resume !== true` ⇒ 明确拒绝（fail-closed）。
+//
+// 设计稿 `docs/design/2026-12-27-store-v2-shape.md` §4 的裁决是「不用 `epoch`，新一代必须换新 `runId`」，
+// 本文件钉的就是它那条**实现落点①**：
+//   1) 非空账本 + 新起 ⇒ 终局点名「换新 runId」，**且盘上一行都不许多**（探测排在 `clearRecoveryRows` 之前）；
+//   2) **三张表都算**：`load` / `loadEvents` / `listRecoveryRows` 任一有行即算非空（不是只挑轮记录）；
+//   3) 空账本的新起照旧、`resume === true` 照旧、`persistence: "none"` 不探；
+//   4) 探针自己读不到 ≠「读到空」⇒ 仍响亮（`persistence_failed` + `phase` 点名这一步）；
+//   5) 可选能力缺席（`listRecoveryRows`）不参与判定 ⇒ 清盘收敛为「账本为空时的残留恢复行」那条语义。
+//
+// 判据 reason/字段**不拼字面量**（与 `test/store/ledger-recovery-rows-769.test.js` 同纪律）：全部从
+// `src/loop/run-start-guard.js` 导入，拼错了会红在导入处而不是断言处。
+//
+// 零 npm 依赖：只用 `node:` 内置 + 相对路径。
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { makeTmp } from "./helpers/tmp.js";
+import { runDirect, directError } from "./helpers/run-direct.js";
+import { createFakeProvider } from "./helpers/fake-provider.js";
+import { createMemoryTranscriptStore } from "../src/store/memory.js";
+import { createFileTranscriptStore } from "../src/store/file.js";
+import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import {
+  LEDGER_PROBE_PHASE,
+  RUN_ID_NOT_FRESH_REASON,
+} from "../src/loop/run-start-guard.js";
+
+const finalRound = (/** @type {string} */ text) => ({
+  content: [{ type: "text", text }],
+  stopReason: "end_turn",
+});
+
+const baseOptions = (/** @type {any} */ extra) => ({
+  // 最小跑法与 `test/store/ledger-recovery-rows-769.test.js` 逐字同形（fake provider 直接当 `provider` 递，
+  // `executeTool` 是扁平选项名，`completion: false` 把收尾那一折关掉，省一格无关的模型调用）。
+  initialUserMessage: "开一个问题",
+  executeTool: async () => "ok",
+  config: { run: { completion: false } },
+  ...extra,
+});
+
+/** 跑一次「新起」（不给 `resume`）。 */
+const freshRun = (/** @type {any} */ extra) => runDirect(baseOptions(extra));
+/** 同上，但取抛出的错误（不抛 ⇒ `null`）。 */
+const freshError = (/** @type {any} */ extra) => directError(baseOptions(extra));
+
+/**
+ * 包一层 store：数四个读口/清盘口各被调了几次（「不探」与「清盘不发生」两格要用），语义逐字透传
+ * （包裹法与 `test/store/ledger-recovery-rows-769.test.js` 同形）。`omit` 用来测**可选能力缺席**那一格。
+ *
+ * @param {any} inner
+ * @param {string[]} [omit] 要删掉的方法名（模拟宿主没实现那项可选能力）
+ */
+function countedStore(inner, omit = []) {
+  const calls = { load: 0, loadEvents: 0, listRecoveryRows: 0, clearRecoveryRows: 0 };
+  const store = {
+    ...inner,
+    async load(/** @type {string} */ runId) { calls.load += 1; return await inner.load(runId); },
+    async loadEvents(/** @type {string} */ runId) { calls.loadEvents += 1; return await inner.loadEvents(runId); },
+    async listRecoveryRows(/** @type {string} */ runId) {
+      calls.listRecoveryRows += 1;
+      return await inner.listRecoveryRows(runId);
+    },
+    async clearRecoveryRows(/** @type {string} */ runId) {
+      calls.clearRecoveryRows += 1;
+      return await inner.clearRecoveryRows(runId);
+    },
+  };
+  for (const name of omit) delete store[name];
+  return { store, inner, calls };
+}
+
+/** file store 那份目录的「盘上现状」：文件名 → 非空行数（清盘是删文件，所以文件集合本身也算现状）。 */
+function diskSnapshot(/** @type {string} */ dir) {
+  /** @type {Record<string, number>} */
+  const snapshot = {};
+  for (const name of readdirSync(dir)) {
+    snapshot[name] = readFileSync(join(dir, name), "utf8")
+      .split("\n").filter((line) => line !== "").length;
+  }
+  return snapshot;
+}
+
+const seededRecoveryRow = (/** @type {string} */ runId) => buildToolExecutedRecoveryRow({
+  runId, round: 1, toolUseId: "call-prev-gen",
+});
+
+// ── 1) 非空账本 + 新起 ⇒ 拒，且盘上一行都不许多 ────────────────────────────────
+
+test("#1263-1 同 runId 账本非空 + 新起 ⇒ 终局点名「换新 runId」，且盘上一行都不许多", async () => {
+  const dir = await makeTmp("erix-1263-disk-");
+  const store = createFileTranscriptStore({ dir });
+  await freshRun({
+    store, provider: createFakeProvider([finalRound("第一代")]),
+    runId: "p1263-gen", initialUserMessage: "第一代问题",
+  });
+  const before = diskSnapshot(dir);
+  assert.ok((before["p1263-gen.jsonl"] ?? 0) > 0, `前置：第一代确实落了轮记录（账本非空），实际 ${JSON.stringify(before)}`);
+
+  const secondProvider = createFakeProvider([finalRound("第二代")]);
+  const thrown = await freshError({
+    store, provider: secondProvider, runId: "p1263-gen", initialUserMessage: "第二代问题",
+  });
+  assert.ok(thrown, "非空账本上的新起必须抛错（不能跑完）");
+  assert.equal(
+    thrown?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+    `终局 reason 必须是专门的 "${RUN_ID_NOT_FRESH_REASON}"，不能是 persistence_failed（那样宿主会以为 store 坏了）`,
+  );
+  // detail 要一眼看懂：点名「非空」+ 哪个 `runId` + 宿主的出路。
+  const detail = String(thrown?.termination?.detail ?? "");
+  assert.match(detail, /not empty/, "detail 要点名「这个 runId 的账本非空」");
+  assert.match(detail, /runId=p1263-gen/, "detail 要点名是哪个 runId");
+  assert.match(detail, /requires a NEW runId/, "detail 要点名宿主唯一出路：换一个新 runId");
+  assert.match(detail, /resume: true/, "detail 要点名另一条路：要接着这本账本就 resume: true");
+  assert.match(String(thrown?.message ?? ""), /NEW runId/, "抛出的 message 与 termination.detail 同源（只读 message 的宿主也看得见）");
+  assert.equal(thrown?.code, RUN_ID_NOT_FRESH_REASON, "错误自己的 code 与 termination.reason 同名（catch 里两条路都能分流）");
+  // 机读字段：哪张表非空、各几行 ⇒ 宿主不必解析文案。
+  assert.equal(thrown?.termination?.runId, "p1263-gen", "termination 直接带 runId");
+  assert.deepEqual(thrown?.termination?.nonEmptyChannels, ["rounds"], "nonEmptyChannels 只点名真非空的那张表");
+  assert.equal(
+    thrown?.termination?.ledgerRowCounts?.rounds, (await store.load("p1263-gen")).length,
+    "报出的行数与引擎读口一致（就是 `load()` 那个折叠后的轮数，不是裸文件行数）",
+  );
+  // 不是持久化故障 ⇒ `persistence_failed` 家族那三个字段一个都不许出现。
+  for (const key of ["operation", "phase", "sideEffect"]) {
+    assert.equal(thrown?.termination?.[key], undefined, `${key} 是 persistence_failed 的面，本格不许写`);
+  }
+  // **盘上一行都不许多**：探测排在 `clearRecoveryRows` 之前 ⇒ 连清盘都没发生。
+  assert.deepEqual(diskSnapshot(dir), before, "被拒的 run 在盘上一行都不许多（连清盘都不许先做）");
+  assert.equal(secondProvider.requests.length, 0, "被拒的 run 一个请求也不发");
+});
+
+test("#1263-2 三张表都算：只有 events 有行 ⇒ 也拒（不是只挑轮记录）", async () => {
+  const store = createMemoryTranscriptStore();
+  await store.appendEvent("p1263-events", {
+    eventKey: "todo-update:1", kind: "todo-update", payload: { items: [] },
+  });
+  assert.equal((await store.load("p1263-events")).length, 0, "前置：轮记录是空的（只有 events 非空）");
+
+  const thrown = await freshError({ store, provider: createFakeProvider([finalRound("x")]), runId: "p1263-events" });
+  assert.equal(thrown?.termination?.reason, RUN_ID_NOT_FRESH_REASON, "events 单独非空也算账本非空");
+  assert.deepEqual(thrown?.termination?.nonEmptyChannels, ["events"]);
+  assert.equal(thrown?.termination?.ledgerRowCounts?.events, 1);
+});
+
+test("#1263-2b 只有恢复行有行 ⇒ 也算非空 ⇒ 拒，且那几行不清掉（判据的证据还在）", async () => {
+  const { store, calls } = countedStore(createMemoryTranscriptStore());
+  await store.appendRecoveryRow("p1263-rec", seededRecoveryRow("p1263-rec"));
+  const thrown = await freshError({ store, provider: createFakeProvider([finalRound("x")]), runId: "p1263-rec" });
+  assert.equal(thrown?.termination?.reason, RUN_ID_NOT_FRESH_REASON, "恢复行单独非空也算账本非空");
+  assert.deepEqual(thrown?.termination?.nonEmptyChannels, ["recoveryRows"]);
+  assert.equal(calls.clearRecoveryRows, 0, "被拒之后不许再清盘（否则判据把自己看到的证据擦掉）");
+  assert.deepEqual(
+    (await store.listRecoveryRows("p1263-rec")).map((/** @type {any} */ row) => row.toolUseId),
+    ["call-prev-gen"],
+    "上一代的恢复行必须原样留在盘上（宿主接下来要 resume 的就是它）",
+  );
+});
+
+test("#1263-3 resume 缺省与 resume:false 都算「新起」⇒ 都拒；resume:true 照旧续跑", async () => {
+  const store = createMemoryTranscriptStore();
+  await freshRun({ store, provider: createFakeProvider([finalRound("第一代")]), runId: "p1263-resume" });
+
+  for (const resume of [undefined, false]) {
+    const thrown = await freshError({
+      store, provider: createFakeProvider([finalRound("x")]), runId: "p1263-resume",
+      ...(resume === undefined ? {} : { resume }),
+    });
+    assert.equal(
+      thrown?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+      `resume=${String(resume)} 与「新起」同义，必须被拒`,
+    );
+  }
+
+  // `resume === true` 照旧：非空账本是它的正常工作面，不许被这道闸拦下。
+  const resumedProvider = createFakeProvider([finalRound("续跑终稿")]);
+  const resumed = await runDirect(baseOptions({
+    store, provider: resumedProvider, runId: "p1263-resume", resume: true,
+  }));
+  assert.equal(resumed?.finalText, "续跑终稿", "resume:true 照旧跑完");
+  assert.equal(resumed?.termination?.reason, "end_turn");
+  assert.ok(resumedProvider.requests.length > 0, "续跑确实发了请求");
+
+  // **非布尔真值**（`'yes'`）：引擎按「这次在续跑」处理（`resume-manager.js` 的真值判断，
+  // `test/loop-run-slice-498s3a19.test.js` R2 钉着它）⇒ 这道闸用的是**同一条**真值判断，**不**拒它。
+  // （为什么不照抄字面的 `resume !== true`：那会一面收下宿主的「我在接着跑」、一面判它「新一代」。）
+  const truthy = await runDirect(baseOptions({
+    store, provider: createFakeProvider([finalRound("truthy 照旧续跑")]),
+    runId: "p1263-resume", resume: "yes",
+  }));
+  assert.equal(truthy?.finalText, "truthy 照旧续跑", "非布尔真值仍按续跑放行（不被 fail-closed 误拒）");
+});
+
+// ── 2) 三条「照旧」 ──────────────────────────────────────────────────────────
+
+test("#1263-4 空账本的新起照旧（探测放行，该写的照常写、该清的照常清）", async () => {
+  const { store, calls } = countedStore(createMemoryTranscriptStore());
+  const provider = createFakeProvider([finalRound("空账本新起")]);
+  const result = await freshRun({ store, provider, runId: "p1263-empty" });
+  assert.equal(result?.finalText, "空账本新起", "空账本的新起不许被拒");
+  assert.ok(
+    calls.load > 0 && calls.loadEvents > 0 && calls.listRecoveryRows > 0,
+    `空账本也要真探过三张表，实际 ${JSON.stringify(calls)}`,
+  );
+  assert.equal(calls.clearRecoveryRows, 1, "探测放行后照旧清恢复行（顺序：先探后清）");
+  assert.ok((await store.load("p1263-empty")).length > 0, "轮记录照常写");
+});
+
+test('#1263-5 persistence:"none" 不探（一个读口都不碰，也不发任何诊断）', async () => {
+  const { store, calls } = countedStore(createMemoryTranscriptStore());
+  await store.appendRound("p1263-none", { round: 1, messages: [], dedupKey: "seed-none" });
+  /** @type {any[]} */
+  const events = [];
+  const provider = createFakeProvider([finalRound("没开持久化")]);
+  const result = await freshRun({
+    store, provider, runId: "p1263-none", persistence: "none",
+    onEvent: (/** @type {any} */ event) => events.push(event),
+  });
+  assert.equal(result?.finalText, "没开持久化", "没开持久化时账本非空也不拒（根本没有 store 可探）");
+  assert.deepEqual(
+    calls,
+    { load: 0, loadEvents: 0, listRecoveryRows: 0, clearRecoveryRows: 0 },
+    "持久化关着 ⇒ 探针与清盘都不许碰 store",
+  );
+  assert.equal(
+    events.filter((event) => event?.type === "persistence_error").length, 0,
+    "不许发持久化错误事件（与「没清盘也不发诊断」同一条口径）",
+  );
+});
+
+test("#1263-6 可选能力 listRecoveryRows 缺席 ⇒ 那张表不参与判定（清盘收敛为「账本为空时的残留恢复行」）", async () => {
+  const { store, inner, calls } = countedStore(createMemoryTranscriptStore(), ["listRecoveryRows"]);
+  assert.equal(store.listRecoveryRows, undefined, "前置：读口必须真的缺席（可选能力）");
+  await store.appendRecoveryRow("p1263-omit", seededRecoveryRow("p1263-omit"));
+  const provider = createFakeProvider([finalRound("残留恢复行")]);
+  const result = await freshRun({ store, provider, runId: "p1263-omit" });
+  assert.equal(result?.finalText, "残留恢复行", "轮记录与 events 都空 ⇒ 残留恢复行不挡新起（探针看不见那张表）");
+  assert.equal(calls.clearRecoveryRows, 1, "清盘照旧发生，把上一代残留的恢复行收掉");
+  assert.deepEqual(
+    await inner.listRecoveryRows("p1263-omit"), [],
+    "残留恢复行确实被收掉了（这正是 P1(b) 之后 clearRecoveryRows 剩下的那一格用途）",
+  );
+});
+
+// ── 3) 探针自己读不到 ≠ 读到空 ───────────────────────────────────────────────
+
+test("#1263-7 探针读不到（load reject）⇒ 响亮终止：persistence_failed + phase 点名这一步", async () => {
+  const inner = createMemoryTranscriptStore();
+  await inner.appendRound("p1263-bad", { round: 1, messages: [], dedupKey: "seed-bad" });
+  const store = {
+    ...inner,
+    load: async () => { throw new Error("EIO: simulated read failure"); },
+  };
+  const provider = createFakeProvider([finalRound("不该被调用")]);
+  const thrown = await freshError({ store, provider, runId: "p1263-bad" });
+  assert.ok(thrown, "读不到必须抛（把「读不到」当「空」就会放行这本非空账本）");
+  assert.equal(thrown?.termination?.reason, "persistence_failed", "读不到说的是「store 没答上」，不是 runId 不新鲜");
+  assert.equal(thrown?.termination?.operation, "load", "operation 点名坏掉的那个读口");
+  assert.equal(thrown?.termination?.phase, LEDGER_PROBE_PHASE, "phase 另开一格点名「开跑前的账本探测」");
+  assert.equal(thrown?.termination?.sideEffect, "not_started", "此时本进程一个副作用也没发生");
+  assert.equal(thrown?.errorCode, "unknown", "根因（裸 Error）没有分类码 ⇒ unknown");
+  assert.equal(provider.requests.length, 0, "终止发生在发请求之前");
+});
+
+// ── 4) 反向证 ────────────────────────────────────────────────────────────────
+
+test("#1263-R1 反向证：orchestrator 里那次探测调用点在、且排在清盘之前", () => {
+  // 探测是**无条件**的（不是一个可关的选项），所以反向证靠源码：把那一次调用去掉（或删掉整段），
+  // #1263-1 / -2 / -2b / -3 就会变红——实测：去掉后第二次新起真的跑起来，并撞在 events 通道的
+  // dedup 冲突上（`persistence_failed`），见 issue #1263 报告。
+  const source = readFileSync(new URL("../src/loop/orchestrator.js", import.meta.url), "utf8");
+  assert.equal(
+    source.split("readLedgerOccupancy({ store, runId })").length - 1, 1,
+    "orchestrator 必须恰有一处 readLedgerOccupancy 调用：0 处 = 探测被删（本单的反向证），2 处 = 探测被复制",
+  );
+  const probeAt = source.indexOf("readLedgerOccupancy({ store, runId })");
+  const clearAt = source.indexOf('await persist("clearRecoveryRows", runId)');
+  assert.ok(probeAt > 0 && clearAt > 0, "两处调用点都要在");
+  assert.ok(probeAt < clearAt, "探测必须排在 clearRecoveryRows 之前（不许先写/先清任何东西）");
+  assert.ok(existsSync(new URL("../src/loop/run-start-guard.js", import.meta.url)));
+});

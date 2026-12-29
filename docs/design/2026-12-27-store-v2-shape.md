@@ -139,6 +139,19 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 （fail-closed）；新一代必须换新 key。`events` 直接读整个 key，`messages` / `rounds` / `events` / `folds`
 主键都不带代际号。
 
+> **已落地（issue #1263，P1(b) 的实现落点）。** 引擎侧 fail-closed 已实装在 `src/loop/run-start-guard.js`（由
+> `orchestrator.js` 在 `clearRecoveryRows` **之前**调用）：新起先把三张表各读一遍（`load` / `loadEvents` /
+> `listRecoveryRows`，**任一**有行即算非空；方法缺席的那张不计入也不报告），非空就当场拒绝，终局
+> `termination.reason: "run_id_not_fresh"`（错误自己的 `code` 同名，另带 `runId` / `nonEmptyChannels` /
+> `ledgerRowCounts`）。**为什么不复用 `persistence_failed`**：store 把每个读都答上了，不合法的是「复用已有账本的
+> `runId` + 不续跑」这个组合——把两者混成一格，宿主就会去查自己的磁盘与权限，而该改的是它递的 `runId`。
+> 被拒的新起盘上**一行都不许多**（探测在任何写之前）。**一处有意偏离本段措辞**：「什么算新起」用的是引擎自己
+> 那条真值判断 `!resume`（与 `resume-manager.js` 同一条），不是字面的 `resume !== true` —— 否则 `resume: 'yes'` / `1`
+> 这类「引擎本来就会从账本重建现场」的写法会被这道闸误拒（`test/loop-run-slice-498s3a19.test.js` 的 G1/R2 钉着
+> 它们今天就是 exit 0）；两个内置宿主都递真布尔 ⇒ 两种写法同值。`clearRecoveryRows` 的语义随之收敛为
+> 「探针读为空的账本上的**残留**恢复行」。契约面已同步：`docs/host-consumer-contract.md` / `_cn.md` 的
+> 「runId 生命周期」段与终止裁决表。
+
 **为什么不是 `epoch`**：这个场景（同 key 全新启动）在仓内两个宿主里走不到（CLI 账本非空自动
 `resume=true`，`bin/cli.js:1194`；station 只在账本空时 `resume:false`），契约本来就把 `runId` 定义为
 一条持久化 lineage（`docs/host-consumer-contract_cn.md:6323`），而且**今天它本来就是坏的**：账本非空 +
