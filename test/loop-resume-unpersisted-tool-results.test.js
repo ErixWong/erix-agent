@@ -387,11 +387,59 @@ test("#424 守卫精度 · assistant 已落盘时给已执行但无正文的调�
 /** 把 `appendRound` 的入参抄一份（用来断言**落盘形状**：分片行的 `partOf` 链到哪）。 */
 function recordRoundWrites(inner) {
   const rows = [];
+  // issue #1274（阶段 3-a-2）：正文行换到 `messages` 通道 ⇒ 本格的取证面从「只拄 `appendRound`」
+  // 扩成两条腿同一条 `rows` 序列。`messages` 通道的行里没有 `partOf`（分片拼接换由 `(round, seq)`
+  // + 「同轮 `tool_result` 归并」接管）⇒ 这里按读侧**同一个口径**补上派生兼容列：锚点 = 该轮
+  // **首个**带 `tool_result` 的行（只在首片落定一次，不链式）⇒ 「不链式」那条断言钉的还是同一件事，
+  // 而真正负责「折回一条聚合 user 消息」的是下面那些读 `load()` 的断言（不是这份派生列）。
+  const firstResultKeyByRound = new Map();
   const store = {
     ...inner,
     async appendRound(runId, record) {
+      // 升级现场：旧消息行在轮通道、新行在侧车 ⇒ 轮通道那条带 `tool_result` 的消息行也得当锚点
+      // （读侧 `legacyToolResultAnchor` 同一个口径），否则补桩行找不到首片、`partOf` 落空。
+      if (record?.kind === "message" && (record.messages ?? []).some((message) =>
+        (Array.isArray(message?.content) ? message.content : [])
+          .some((block) => block?.type === "tool_result"))) {
+        if (!firstResultKeyByRound.has(record?.round)) {
+          firstResultKeyByRound.set(record?.round, String(record?.dedupKey ?? ""));
+        }
+      }
       rows.push(record);
       return inner.appendRound(runId, record);
+    },
+    async appendMessage(runId, record) {
+      const blocks = Array.isArray(record?.message?.content) ? record.message.content : [];
+      const dedupKey = `${String(runId)}:msg:${String(record?.round)}:${String(record?.seq)}`;
+      const roundKey = `${String(runId)}:round:${String(record?.round)}`;
+      const carriesResult = blocks.some((block) => block?.type === "tool_result");
+      // 锚点从**账本本身**取（seed 阶段那些旧行是直接写 `inner` 的，spy 没经手；升级现场旧行在
+      // 轮通道、新行在侧车）：取该轮 `seq` 最小的那条带 `tool_result` 的行——读侧同一个口径。
+      let anchor = firstResultKeyByRound.get(record?.round);
+      if (carriesResult && anchor === undefined && typeof inner.loadRawRows === "function") {
+        const existing = await inner.loadRawRows(runId);
+        const first = existing
+          .filter((row) => row?.round === record?.round && (row?.messages ?? []).some((message) =>
+            (Array.isArray(message?.content) ? message.content : [])
+              .some((block) => block?.type === "tool_result")))
+          .sort((left, right) => (left?.seq ?? 0) - (right?.seq ?? 0))[0];
+        if (first !== undefined) anchor = String(first?.dedupKey ?? "");
+      }
+      if (carriesResult && firstResultKeyByRound.get(record?.round) === undefined) {
+        firstResultKeyByRound.set(record?.round, anchor ?? dedupKey);
+      }
+      const anchored = anchor !== undefined && anchor !== dedupKey;
+      rows.push({
+        round: record?.round,
+        roundKey,
+        dedupKey,
+        kind: "message",
+        seq: record?.seq,
+        messages: [record?.message],
+        ts: record?.ts,
+        ...(anchored ? { partOf: firstResultKeyByRound.get(record?.round) } : {}),
+      });
+      return inner.appendMessage(runId, record);
     },
   };
   return { store, rows };
@@ -1359,6 +1407,12 @@ test("#421 宿主 store 不折叠（`load()` 原样返回落盘行）· 已完�
   //   ② 该轮的 `seq` 地板被抬到「落盘行里最大 seq + 1」（重号 ⇒ 内置 store 会抛 `dedup_payload_conflict`）。
   const rows = [];
   const seen = new Map();
+  // issue #1274（阶段 3-a-2）：这格模拟的是「宿主自研 store、**不折叠**」。换道后它必须把
+  // `appendMessage` 的通道行**真的留下来**（丢掉等于这个宿主根本没收到正文），并按内置 store 读侧
+  // 同一个口径存成旧消息行形状（`dedupKey` 由 `(round,seq)` 派生、同轮 `tool_result` 的锚点 =
+  // 该轮 `seq` 最小的那条）⇒ 「桩落进账本 + `partOf` 指向首片 + `seq` 接在最大 seq 之后」三件
+  // 事一字不改照钉（钉的还是同一件事，只是行从轮通道换到了侧车）。
+  const channelRows = [];
   const store = {
     async appendRound(runId, record) {
       const key = record?.dedupKey ?? record?.roundKey;
@@ -1375,8 +1429,38 @@ test("#421 宿主 store 不折叠（`load()` 原样返回落盘行）· 已完�
     // issue #1261（阶段 2-d）：快照四方法已从契约面删除；events 通道反过来是**必需**面。
     async appendEvent() { return true; },
     async loadEvents() { return []; },
-    async appendMessage() { return true; },
-    async loadMessages() { return []; },
+    async appendMessage(runId, record) {
+      const row = {
+        round: record?.round,
+        roundKey: `${String(runId)}:round:${String(record?.round)}`,
+        dedupKey: `${String(runId)}:msg:${String(record?.round)}:${String(record?.seq)}`,
+        kind: "message",
+        seq: record?.seq,
+        messages: [record?.message],
+        ts: record?.ts,
+      };
+      const carriesResult = (Array.isArray(record?.message?.content) ? record.message.content : [])
+        .some((block) => block?.type === "tool_result");
+      if (carriesResult) {
+        const first = rows
+          .filter((row2) => row2?.round === record?.round && row2?.kind === "message"
+            && (row2.messages ?? []).some((message) => (Array.isArray(message?.content)
+              ? message.content : []).some((block) => block?.type === "tool_result")))
+          .sort((left, right) => (left?.seq ?? 0) - (right?.seq ?? 0))[0];
+        if (first !== undefined && first.dedupKey !== row.dedupKey) row.partOf = first.dedupKey;
+      }
+      const key = row.dedupKey;
+      const payload = JSON.stringify(row);
+      if (seen.has(key)) {
+        if (seen.get(key) !== payload) throw new Error(`dedup_payload_conflict: ${key}`);
+        return false;
+      }
+      seen.set(key, payload);
+      rows.push(structuredClone(row));
+      channelRows.push(structuredClone(record));
+      return true;
+    },
+    async loadMessages() { return channelRows.map((row) => structuredClone(row)); },
     async loadRunStateStatus() { return undefined; },
   };
   await midSequenceDanglingScene(store, { toolUseIds: ["t1", "t2"], resultIds: ["t1"], withRoundCarrier: true });
@@ -1637,6 +1721,17 @@ test("#838 S1 C1：结果行拒写时将同一结果存入恢复行，resume 后
         throw new Error("simulated appendRound rejection for t1");
       }
       return inner.appendRound(runId, record);
+    },
+    // issue #1274：结果行现在走 `appendMessage` ⇒ 拒写注入点跟着换道（只包 `appendRound` 会让
+    // 故障静默不发生，本格就验不到「同一结果落进恢复行」那条兜底）。
+    async appendMessage(runId, record) {
+      const target = (Array.isArray(record?.message?.content) ? record.message.content : [])
+        .some((block) => block?.type === "tool_result" && block.tool_use_id === "t1");
+      if (target && !rejected) {
+        rejected = true;
+        throw new Error("simulated appendMessage rejection for t1");
+      }
+      return inner.appendMessage(runId, record);
     },
   };
   const first = await runLoop({
