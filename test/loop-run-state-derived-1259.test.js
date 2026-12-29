@@ -811,13 +811,19 @@ test("E4 组·账本里有未结清的调用 ⇒ 工具那几格不表态，保�
     `未结清 ⇒ 这一格不许被派生值覆盖（不得进 applied）；实测 ${JSON.stringify(applied)}`);
 });
 
-test("E5 组·tool-executed 恢复行算派发过一次，但不算失败（第二轮第 4 条）", () => {
+test("E5 组·恢复通道的兜底结果算派发过一次、但不算失败（#1273：tool-executed 已删）", () => {
   const records = [ledgerRound(1, [use("u-e", "scan", { q: 1 })], [])];
-  const derived = deriveRunStateFromLedger({ records, recoveredExecutions: [{ round: 1, toolUseId: "u-e" }] });
+  // #1273：旧的「派发身份」入参已删——执行证据只剩「结果行 ∪ `tool-result-unledgered` 兜底行」。
+  // 这条 `u-e` 账本里没有结果行，但恢复通道带回了它的结果（兜底行）⇒ 算派发过一次、不算失败、不再未结清。
+  const recovered = [{
+    round: 1, toolUseId: "u-e",
+    toolResult: { type: "tool_result", tool_use_id: "u-e", content: "recovered-e", erix: { success: true } },
+  }];
+  const derived = deriveRunStateFromLedger({ records, recoveredResults: recovered });
   assert.deepEqual(derived.toolStats.get("scan"), { calls: 1, failures: 0 },
-    "执行发生在结果行落盘之前 ⇒ 「派发过」计一次调用，成败仍说不出");
-  assert.equal(derived.diagnostics.recoveredExecutions, 1);
-  assert.equal(derived.diagnostics.unsettledToolUses, 0, "恢复行说它跑过 ⇒ 不再算未结清");
+    "兜底行带回真结果 ⇒ 计一次调用，成功不算失败");
+  assert.equal(derived.diagnostics.recoveredToolResults, 1);
+  assert.equal(derived.diagnostics.unsettledToolUses, 0, "兜底行带回结果 ⇒ 不再算未结清");
   assert.equal(derived.evidence.tools, true);
 });
 
@@ -974,16 +980,20 @@ test("E8 组·跨轮复用 tool_use_id 时，派发证据必须同轮才认（�
     ledgerRound(6, [use("dup-id", "scan", { q: 2 })], []),
   ];
   // 恢复行只说 round 5 那次执行过 ⇒ 不能替 round 6 那条没结果的调用背书。
-  const stale = deriveRunStateFromLedger({ records, recoveredExecutions: [{ round: 5, toolUseId: "dup-id" }] });
+  const stale = deriveRunStateFromLedger({ records,
+    recoveredResults: [{ round: 5, toolUseId: "dup-id",
+      toolResult: { type: "tool_result", tool_use_id: "dup-id", content: "out-5", erix: { success: true } } }] });
   assert.equal(stale.diagnostics.unsettledToolUses, 1, "旧轮的执行证据不算到这一轮头上");
   assert.equal(stale.evidence.tools, false, "不许冒充已表态（旧实现只认裸 id ⇒ 这里会变成 true）");
   const ctx = { toolErrorCount: 4, board: "白板" };
   applyDerivedRunStateToResumeContext(ctx, stale);
   assert.equal(ctx.toolErrorCount, 4, "快照失败数保留（旧实现在这里会被重算清成 0）");
   // **对照**：恢复行带的正是这一轮 ⇒ 认。
-  const fresh = deriveRunStateFromLedger({ records, recoveredExecutions: [{ round: 6, toolUseId: "dup-id" }] });
+  const fresh = deriveRunStateFromLedger({ records,
+    recoveredResults: [{ round: 6, toolUseId: "dup-id",
+      toolResult: { type: "tool_result", tool_use_id: "dup-id", content: "out-6", erix: { success: true } } }] });
   assert.equal(fresh.diagnostics.unsettledToolUses, 0);
-  assert.equal(fresh.diagnostics.recoveredExecutions, 1);
+  assert.equal(fresh.diagnostics.recoveredToolResults, 1);
   assert.equal(fresh.evidence.tools, true);
 });
 
