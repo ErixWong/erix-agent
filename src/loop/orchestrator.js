@@ -988,6 +988,12 @@ export async function runToolLoop(options) {
   const outputHygieneEnabled = outputHygiene !== false && outputHygieneCapable;
   const archivedOutputs = [];
   const persistenceRequired = persistenceMode === "required";
+  // issue #1274 评审 P2#4：`appendMessage` 是**必需**方法（`validateTranscriptStore` 在
+  // `persistence:"required"` 下于循环开始前就拦），所以下面那条「缺能力回落」只服务**绕过装配
+  // 校验手注 store + 可选持久化**那一格。这里记下**循环开始时**的能力面，是为了把另一种情形
+  // 分开：方法**跑中途消失**（同一个 store 实例上被删 / 换了原型）不是「宿主本来就带不动」，
+  // 而是一种缺陷 ⇒ 仍写旧形状行（一行正文不丢）**并且**报出来，不静默退回轮通道。
+  const messageChannelCapableAtStart = typeof store?.appendMessage === "function";
   if (persistenceRequired) {
     const missingMethods = validateTranscriptStore(store);
     if (missingMethods.length > 0) {
@@ -3586,6 +3592,17 @@ export async function runToolLoop(options) {
     //     `partOf` 一个不少）⇒ 旧宿主读到的账本与换道前逐字相同，也不发「能力缺席」诊断（没丢事）。
     // 一个 run 用的是同一个 store 实例 ⇒ 同一本账本只会有一种形状，不存在半本混写。
     if (typeof store?.appendMessage !== "function") {
+      if (messageChannelCapableAtStart) {
+        // 开始时在场、现在不在 ⇒ 不是「带不动」而是能力**掉了**：正文照旧落一条（不丢），
+        // 但必须让宿主看得见——静默换通道会让同一个 run 的账本出现两种形状而无人知晓。
+        reportObserverError(new Error(
+          "transcript store lost appendMessage mid-run: body text fell back to the pre-swap round-channel message row",
+        ), {
+          channel: "transcript_write",
+          reason: "message_channel_capability_lost",
+          round: roundNumber,
+        });
+      }
       const legacyPartOf = typeof options.partOf === "string" ? options.partOf : "";
       const persistedLegacy = await persist("appendRound", runId, {
         round: roundNumber,
