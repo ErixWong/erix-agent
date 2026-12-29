@@ -1,0 +1,155 @@
+// @ts-check
+// issue #1277（阶段 3-b，方案 C）：**宿主预写只「收件」，引擎物化**的待办队列原语。
+//
+// 背景（为什么要换分工，见 docs/design/2026-12-27-store-v2-shape.md §5）：今天宿主经
+// `appendUserTurn` 自己决定 `(round, seq)` 并把正文直接写进 `messages`（复用 `max(round)`）。
+// 宿主看不到引擎私有状态 ⇒ 三种崩法都对不上号（crash1 问答序错、读到写之间引擎又开一轮号过期、
+// #1192 作废轮撞 `rounds (key, round)` 主键 ⇒ `persistence_failed`）。
+//
+// 方案 C 把分工改成：
+//   · 宿主**只收件**：`appendUserTurn` 不再写 `(round, seq)` 的 message 行，而是往 `events` 通道
+//     追加一行 `kind: "input-pending"`（`ext_id` + 正文 + `ts`）。宿主不碰 `messages`、不碰轮号。
+//   · 引擎**物化**：在「结清/补跑完崩溃现场之后、开新轮之前」把待办写成 message 行
+//     （`round = 新轮, seq = 0, origin: "host"`）。
+//   · 未物化的待办由 `load()` 投影在**尾部**（宿主/显示仍看得见「还有一句在等」）。
+//
+// 本模块只放**数据形状 + 编解码 + 取未物化**这一层纯函数（不含写盘/读盘、不含轮号），
+// 这样宿主侧（appendUserTurn 收件）与引擎侧（物化）共用同一份口径，且能单测。
+//
+// **C1「取待办 + 写消息」原子的落点**：待办事件行**只追加、永不删除**（与所有 events 行同命）。
+// 「已消费」是一个**派生谓词**——待办的 `extId` 是否已作为 message 行的 `extId` 落进账本。于是
+// 物化 = 「读未物化待办 → 按 `extId` 写一条 message 行（其幂等键绑死 `extId`）」：重放时同一
+// `extId` 的 message 行已在场 ⇒ `appendMessage` 幂等跳过 ⇒ **提问恰一次**，无需「先撤回待办」。
+// 把「撤回成功但消息照样被消费」这个分两步的坑消在结构里，而不是靠调用顺序。
+
+/** `events` 通道里待办输入行的 `kind`（宿主写、引擎读）。 */
+export const INPUT_PENDING_EVENT_KIND = "input-pending";
+
+/**
+ * 待办事件行的幂等键（`appendEvent` 的 `eventKey`）。绑死 `extId` ⇒ 同一句重复收件 = 同键同
+ * payload ⇒ 幂等 no-op（不会攒出两条待办）。`extId` 缺失时调用方应先生成一个稳定 id 再进来。
+ * @param {string} extId 宿主侧 messageId（run 内唯一，对应 §2.1 的 `UNIQUE (key, ext_id)`）。
+ * @returns {string}
+ */
+export function inputPendingEventKey(extId) {
+  return `${INPUT_PENDING_EVENT_KIND}:${String(extId)}`;
+}
+
+/**
+ * 把一句宿主输入编成待办 payload 里的**正文消息对象**。
+ * 优先用调用方给的规范化 `message`（逐字保留，含 `meta.source` 等）；只给 `text` 时兜底成一条
+ * 普通 user 文本消息。引擎物化时原样写这条 message，保证「宿主递进来的话」不丢形状。
+ * @param {{ message?: any, text?: string }} source
+ * @param {string} extId
+ * @returns {any} 规范化消息对象（`role: "user"`）。
+ */
+export function pendingUserMessage(source, extId) {
+  if (source && source.message !== undefined && source.message !== null) {
+    // 逐字存：不反推 origin、不改 meta（§12.2：origin 由写入方声明，正文逐字存）。
+    return source.message;
+  }
+  const text = typeof source?.text === "string" ? source.text : "";
+  return {
+    role: "user",
+    meta: { source: "host-input", extId },
+    content: [{ type: "text", text }],
+  };
+}
+
+/**
+ * 编一条待办事件行（交给 `store.appendEvent(runId, row)`）。
+ * @param {{ extId: string, message?: any, text?: string, ts?: string }} input
+ * @returns {{ eventKey: string, kind: string, payload: { extId: string, message: any, ts?: string }, ts?: string }}
+ */
+export function encodeInputPendingEvent(input) {
+  const extId = String(input.extId);
+  const message = pendingUserMessage(input, extId);
+  const payload = /** @type {{ extId: string, message: any, ts?: string }} */ ({
+    extId,
+    message,
+    ...(input.ts === undefined ? {} : { ts: input.ts }),
+  });
+  return {
+    eventKey: inputPendingEventKey(extId),
+    kind: INPUT_PENDING_EVENT_KIND,
+    payload,
+    ...(input.ts === undefined ? {} : { ts: input.ts }),
+  };
+}
+
+/**
+ * 这行是不是待办事件行（读侧过滤用；store 侧不校 kind 闭集，所以读侧自己认）。
+ * @param {any} row `loadEvents` 返回的一行。
+ * @returns {boolean}
+ */
+export function isInputPendingEvent(row) {
+  return Boolean(row) && row.kind === INPUT_PENDING_EVENT_KIND;
+}
+
+/**
+ * 解一条待办事件行。形状不对（非该 kind / 缺 payload / 缺 extId）⇒ `null`（读侧跳过，不抛）。
+ * @param {any} row
+ * @returns {{ extId: string, message: any, ts?: string } | null}
+ */
+export function decodeInputPendingEvent(row) {
+  if (!isInputPendingEvent(row)) return null;
+  const payload = row.payload;
+  if (!payload || typeof payload !== "object") return null;
+  if (typeof payload.extId !== "string" || payload.extId === "") return null;
+  if (payload.message === undefined || payload.message === null) return null;
+  return {
+    extId: payload.extId,
+    message: payload.message,
+    ...(typeof payload.ts === "string" ? { ts: payload.ts } : {}),
+  };
+}
+
+/**
+ * 取**未物化**的待办（按 `loadEvents` 的追加顺序）。
+ * 「已物化」判据：该待办的 `extId` 已作为 message 行的 `extId` 在场。`materializedExtIds` 由调用方
+ * 从账本里已落位的 message 行收集（引擎物化侧 / `load()` 投影侧各自提供）。
+ * @param {any[]} eventRows `loadEvents(runId)` 的返回。
+ * @param {Iterable<string>} [materializedExtIds] 已落进 `messages` 的 `extId` 集合。
+ * @returns {{ extId: string, message: any, ts?: string }[]} 未物化待办，追加序。
+ */
+export function collectUnmaterializedPending(eventRows, materializedExtIds) {
+  const done = new Set(materializedExtIds ? [...materializedExtIds] : []);
+  /** @type {{ extId: string, message: any, ts?: string }[]} */
+  const out = [];
+  const seen = new Set();
+  for (const row of Array.isArray(eventRows) ? eventRows : []) {
+    const item = decodeInputPendingEvent(row);
+    if (item === null) continue;
+    // 同 extId 去重（正常不会重，appendEvent 已幂等；这里防读侧拿到重复行时投影两次）。
+    if (done.has(item.extId) || seen.has(item.extId)) continue;
+    seen.add(item.extId);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * 收集一批 message 行里已落位的 `extId`（供 `collectUnmaterializedPending` 判「已物化」）。
+ * 行形状容忍两种：messages 通道的 `{ extId }`，以及旧轮通道把 extId 藏在 message 里的
+ * `messages:[{ meta:{ extId } }]`（收件改造前的行）。
+ * @param {any[]} rows `loadMessages` / `load` 的行。
+ * @returns {Set<string>}
+ */
+export function collectMaterializedExtIds(rows) {
+  /** @type {Set<string>} */
+  const ids = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== "object") continue;
+    if (typeof row.extId === "string" && row.extId !== "") {
+      ids.add(row.extId);
+      continue;
+    }
+    if (Array.isArray(row.messages)) {
+      for (const msg of row.messages) {
+        const id = msg && msg.meta && msg.meta.extId;
+        if (typeof id === "string" && id !== "") ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
