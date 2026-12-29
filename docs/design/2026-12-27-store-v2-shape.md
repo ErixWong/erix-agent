@@ -145,10 +145,11 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 > `termination.reason: "run_id_not_fresh"`（错误自己的 `code` 同名，另带 `runId` / `nonEmptyChannels` /
 > `ledgerRowCounts`）。**为什么不复用 `persistence_failed`**：store 把每个读都答上了，不合法的是「复用已有账本的
 > `runId` + 不续跑」这个组合——把两者混成一格，宿主就会去查自己的磁盘与权限，而该改的是它递的 `runId`。
-> 被拒的新起盘上**一行都不许多**（探测在任何写之前）。**一处有意偏离本段措辞**：「什么算新起」用的是引擎自己
-> 那条真值判断 `!resume`（与 `resume-manager.js` 同一条），不是字面的 `resume !== true` —— 否则 `resume: 'yes'` / `1`
-> 这类「引擎本来就会从账本重建现场」的写法会被这道闸误拒（`test/loop-run-slice-498s3a19.test.js` 的 G1/R2 钉着
-> 它们今天就是 exit 0）；两个内置宿主都递真布尔 ⇒ 两种写法同值。`clearRecoveryRows` 的语义随之收敛为
+> 被拒的新起盘上**一行都不许多**（探测在任何写之前）。**「什么算新起」= 严格拼写 `resume !== true`**（评审一轮 P2 后与那次 `clearRecoveryRows` **同一条**）：
+> 只有 `resume === true` 算续跑，`'yes'` / `1` 这类非布尔真值算新起。曾经闸门用 `!resume`、清盘用严格拼写
+> ⇒ `'yes'` 跳过探针（被当成续跑）却被清盘（被当成新起），同一个函数里两道判据互相打脸；两处统一后，
+> 一个不等于 `true` 的值不可能再靠真值绕过 P1(b)。`resume-manager.js:619` 那条真值判断回答的是「要不要
+> 从账本重建现场」，与本判据无关。两个内置宿主都递真布尔。`clearRecoveryRows` 的语义随之收敛为
 > 「探针读为空的账本上的**残留**恢复行」。契约面已同步：`docs/host-consumer-contract.md` / `_cn.md` 的
 > 「runId 生命周期」段与终止裁决表。
 

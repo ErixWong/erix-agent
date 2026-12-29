@@ -18,9 +18,11 @@
 // 而本格 store 好好地答了读请求、只是答案让这次新起不合法。把两者混成一格，宿主就会去查自己的磁盘
 // 与权限，而该改的是它传的 `runId`。
 //
-// 「什么算新起」由**调用方**（`orchestrator.js`）定：它用引擎自己那条「这次到底续不续跑」的真值判断
-// （`!resume`，与 `resume-manager.js` 同一条），于是「引擎会去账本重建现场」的那些写法不会反过来
-// 被这道闸拒掉。本模块不读 `resume`，只回答「这本账本是不是非空」。
+// 「什么算新起」由**调用方**（`orchestrator.js`）定：它用**严格拼写** `resume !== true`，与同一个函数里
+// 那次 `clearRecoveryRows` **同一条判据**（评审一轮 P2）——只有 `resume === true` 算续跑，`'yes'` / `1`
+// 那类非布尔真值算新起。曾经调用方用真值判断 `!resume` 而清盘用严格拼写 ⇒ `'yes'` 跳过探针却被清盘，
+// 两道判据互相打脸。`resume-manager.js:619` 那条真值判断回答的是另一个问题（会不会去读账本）。
+// 本模块不读 `resume`，只回答「这本账本是不是非空（或读不读得准）」。
 import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
 

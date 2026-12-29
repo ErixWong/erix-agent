@@ -1161,7 +1161,9 @@ undefined) return "absent";` 与 `if (ctx.resume && ctx.store && ctx.runId !== u
 | 0.28.0 及以后（issue #498 S3，第十九片） | **当场拒**——改写 `config.run.resume`。名称闸口抛 `unknown runToolLoop option: "resume" (its canonical home is config.run.resume; the flat spelling is rejected)` |
 
 **取值面没动，动的只有拼写。** `resume` 仍然没有值校验器：`true` / `false` / 字符串 / 快照对象都逐字到达
-`effectiveOptions.resume`，照旧只参与那两处真值判断——所以非布尔的真值仍然会续跑（`R2` 钉住）。
+`effectiveOptions.resume`，照旧只参与 `resume-manager.js` 里那一条真值判断（读侧要不要去账本重建现场）。
+**⚠ issue #1263（P1(b)）之后要分开读**：「这次算不算续跑」由严格拼写 `resume !== true` 判定 ⇒ 非布尔真值
+**不再等于**「这次是续跑」，它按新起处理（`R2` 已改钉这个新现场）。
 夹具（`test/helpers/run-direct.js` 的 `withRunFamily`）同样一行新代码都没加——键加进
 `RUN_FAMILY_FIXTURE_KEYS` 即可，这正是本片没有变成 51 个文件改写的全部原因。实测红格：单删 **98**、
 夹具翻译拼写之后 **60**、迁完手写点 **0**（`test/loop-resume.test.js` 18 处、`test/loop-resume-notice.test.js`
@@ -6365,10 +6367,12 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
   也要说清这个 reason **不是**什么：它**不是** `persistence_failed`，因为 store 把每个读请求都答上了 ——
   不合法的是「复用了这个 `runId`」加上「不续跑」这个组合。看见 `persistence_failed` 的宿主该查自己的 store；
   看见 `run_id_not_fresh` 的宿主该改它递的 `runId`（或者改成续跑）。
-- **「什么算不续跑」**用引擎自己那条真值判断（`src/loop/resume-manager.js`），与「要不要从账本重建现场」同一条：
-  假值（`undefined` / `false` / `null` / `0` / 空串）是新起；**任何真值**意味着引擎将接着这条 lineage 跑，
-  因此**不**被拒。两个内置宿主都递真布尔。
-- **三条「照旧」。** `resume` 为真值（那正是 lineage 延续的方式）；`persistence: "none"`
+- **「什么算不续跑」**只有一条严格拼写 `resume !== true`，开跑闸门与其后那次恢复行清盘**共用它**（评审
+  一轮 P2）：只有 `resume === true` 算续跑。`undefined` / `false` / `null` / `0` / 空串，以及 `"yes"` / `1`
+  这类**非布尔真值**，都算新起 —— 探测与清盘同口径，于是没有一个值会「被上一行说成接着跑、被下一行说成
+  新一代」。`src/loop/resume-manager.js` 保留它的真值判断，但它回答的是另一个问题（要不要从账本重建
+  现场），不能让一个不等于 `true` 的值绕过这道闸。两个内置宿主都递真布尔。
+- **三条「照旧」。** `resume === true`（那正是 lineage 延续的方式）；`persistence: "none"`
   （`persistenceRequired === false` —— 根本没有 store 可探，而且**不发**任何诊断，所以没开持久化的宿主也不能从
   本段读出「被拒过」）；以及**空账本** —— 在一个新容器上用一个新 `runId` 是正常路径，不花一分钱。
 - **读不到 ≠ 「是空的」。** 那三个读口任何一个抛错、或答的是一个非数组，本次新起以硬终止收口：

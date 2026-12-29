@@ -186,14 +186,22 @@ test("#1263-3 resume 缺省与 resume:false 都算「新起」⇒ 都拒；resum
   assert.equal(resumed?.termination?.reason, "end_turn");
   assert.ok(resumedProvider.requests.length > 0, "续跑确实发了请求");
 
-  // **非布尔真值**（`'yes'`）：引擎按「这次在续跑」处理（`resume-manager.js` 的真值判断，
-  // `test/loop-run-slice-498s3a19.test.js` R2 钉着它）⇒ 这道闸用的是**同一条**真值判断，**不**拒它。
-  // （为什么不照抄字面的 `resume !== true`：那会一面收下宿主的「我在接着跑」、一面判它「新一代」。）
-  const truthy = await runDirect(baseOptions({
-    store, provider: createFakeProvider([finalRound("truthy 照旧续跑")]),
-    runId: "p1263-resume", resume: "yes",
-  }));
-  assert.equal(truthy?.finalText, "truthy 照旧续跑", "非布尔真值仍按续跑放行（不被 fail-closed 误拒）");
+  // **非布尔真值（`'yes'` / `1`）按新起处理**（评审一轮 P2）：这道闸与下面那次 `clearRecoveryRows` 必须
+  // 是同一条判据，而清盘那条是严格拼写 `resume !== true`。留在真值判断上会自相矛盾：`'yes'` 跳过探针
+  // （被当成续跑）、随后却被 `resume !== true` 清掉恢复行 —— 清掉的正是它声称要接着用的那一代证据。
+  // ⇒ 非空账本 + `'yes'` / `1` 现在**拒**（反向证：判据退回 `!resume`，这两条就红）。
+  for (const truthyResume of ["yes", 1]) {
+    const truthyThrown = await freshError({
+      store, provider: createFakeProvider([finalRound(`truthy ${String(truthyResume)} 不该被放行`)]),
+      runId: "p1263-resume", resume: truthyResume,
+    });
+    assert.ok(truthyThrown, `resume=${JSON.stringify(truthyResume)} 在空/非空账本上的新起必须抛（不许跑完）`);
+    assert.equal(
+      truthyThrown?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+      `resume=${JSON.stringify(truthyResume)} 与清盘同口径算新起 ⇒ 非空账本必须拒`,
+    );
+    assert.equal(truthyThrown?.code, RUN_ID_NOT_FRESH_REASON, "错误自己的 code 与终局 reason 同名");
+  }
 });
 
 // ── 2) 三条「照旧」 ──────────────────────────────────────────────────────────
@@ -209,6 +217,24 @@ test("#1263-4 空账本的新起照旧（探测放行，该写的照常写、该
   );
   assert.equal(calls.clearRecoveryRows, 1, "探测放行后照旧清恢复行（顺序：先探后清）");
   assert.ok((await store.load("p1263-empty")).length > 0, "轮记录照常写");
+
+  // 同一口径的**源码面**（评审一轮 P2）：这道闸与下面那次 `clearRecoveryRows` 必须写**同一条严格拼写**。
+  // 行为面已由 #1263-3 钉住（`'yes'` / `1` + 非空账本 ⇒ 拒）；「`'yes'` 也要清盘」这一半在行为面上跑不出
+  // 成功路径（真值 resume 会走读侧重建，空账本上报「无可恢复记录」），所以它与「先探后清」一样靠源码钉：
+  // 两处判据都必须是 `resume !== true`，且闸门里不许留 `!resume`（反向证：任一处退回真值判断就红）。
+  const gateSource = readFileSync(new URL("../src/loop/orchestrator.js", import.meta.url), "utf8");
+  assert.ok(
+    gateSource.includes("if (resume !== true && persistenceRequired) {"),
+    "开跑闸门必须用严格拼写 `resume !== true`（与清盘同一条判据）",
+  );
+  assert.ok(
+    gateSource.includes("  if (resume !== true) {\n    try {\n      await persist(\"clearRecoveryRows\", runId);"),
+    "清盘那一处仍是严格拼写，且与闸门逐字同一条",
+  );
+  assert.equal(
+    gateSource.includes("if (!resume && persistenceRequired)"), false,
+    "闸门里不许留真值判断 `!resume`（那会与清盘判据分叉：`'yes'` 跳探针却被清盘）",
+  );
 });
 
 test('#1263-5 persistence:"none" 不探（一个读口都不碰，也不发任何诊断）', async () => {

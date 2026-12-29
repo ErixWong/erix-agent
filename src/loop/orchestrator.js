@@ -2612,14 +2612,16 @@ export async function runToolLoop(options) {
   // `persistenceRequired === false`（`persistence: "none"`，没有 store 可探，与上面那次清盘同一短路条件，
   // 宿主同样收不到任何诊断）；探针里**方法缺席**的那一张表不参与判定（`listRecoveryRows` 是契约里的可选能力）。
   //
-  // **判据是 `!resume`（真值判断）——与引擎自己「这次到底续不续跑」用的同一条**（`resume-manager.js` 的
-  // `if (!ctx.resume || ...)`，`test/loop-run-slice-498s3a19.test.js` 的 R2 钉的就是那条）。缺省 / `false` /
-  // `null` / `0` / 空串 ⇒ 新起 ⇒ 探；任何**真值**（`true`，也包括 `'yes'` / `1` 那类非布尔真值）⇒ 引擎本来
-  // 就会从账本重建现场 ⇒ 不探。为什么不照抄字面的 `resume !== true`：那会让 `resume: 'yes'` 这种「引擎按
-  // 续跑处理」的写法被这道闸拒掉（宿主一面说「我在接着这本账本跑」、一面被判定成「这是新一代」），而同一个
-  // 文件的 G1/R2 钉着那些真值今天就是 exit 0。**两个内置宿主都递布尔 ⇒ 两种写法同值**，差别只在非布尔真值。
-  // 旁边那次清盘保留它自己的严格拼写（`resume !== true`）：那是既存口径，本单不动它。
-  if (!resume && persistenceRequired) {
+  // **判据是严格拼写 `resume !== true`，与下面那次清盘同一条**（评审一轮 P2）：只有 `resume === true`
+  // 才算续跑。这里曾经是 `!resume`（真值判断，想收下 `resume: 'yes'` 那类写法），于是同一个函数里并存
+  // 两条判据：`'yes'` / `1` 会**跳过探针**（被当成续跑），随后却因 `resume !== true` **把恢复行清掉** ——
+  // 一道闸说「这是接着这本账本跑」、下一行说「这是新一代」，清掉的正是它声称要接着用的那一代证据。
+  // 统一后：缺省 / `false` / `null` / `0` / 空串 / `'yes'` / `1` ⇒ 新起 ⇒ 先探（非空即拒）再清，两处
+  // 同口径；只有 `resume === true` 放行且不清盘。`resume-manager.js:619` 那条「要不要从账本重建现场」
+  // 仍是真值判断（它回答的是另一个问题：会不会去读账本），但它改变不了这里的判定 —— `resume: 'yes'`
+  // 加非空账本现在在**第一次写之前**就被拒，不会再出现「一边重建现场一边清掉上一代恢复行」。
+  // 两个内置宿主都递真布尔 ⇒ 对它们两种写法同值，差别只在非布尔真值。
+  if (resume !== true && persistenceRequired) {
     try {
       const occupancy = await readLedgerOccupancy({ store, runId });
       if (occupancy.nonEmptyChannels.length > 0) {

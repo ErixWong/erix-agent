@@ -8210,11 +8210,14 @@ with persistence on **reads the ledger before it writes anything**, and if that 
   `persistence_failed`, because the store answered every read successfully — what was illegal was the combination
   of a reused `runId` and a non-resuming start. A host that sees `persistence_failed` should look at its store;
   a host that sees `run_id_not_fresh` has to change the `runId` it passed (or resume).
-- **What counts as “does not resume”** is the engine's own truthiness test (`src/loop/resume-manager.js`), the same
-  one that decides whether to rebuild context from the ledger: falsy (`undefined` / `false` / `null` / `0` / empty
-  string) is a new start; **any truthy value** means the engine will continue this lineage and is therefore not
-  refused. Both built-in hosts pass a real boolean.
-- **The three “carry on as before” cases.** `resume` truthy (that is how a lineage continues); `persistence: "none"`
+- **What counts as “does not resume”** is one strict test, `resume !== true`, shared by this gate and the
+  recovery-row clear that follows it (review round 1 of #1263): only `resume === true` continues a lineage.
+  `undefined` / `false` / `null` / `0` / empty string **and truthy non-booleans such as `"yes"` or `1`** are
+  all new starts — probed and cleared under the same rule, so no value can be told “you are continuing” by
+  one line and “you are a new generation” by the next. `src/loop/resume-manager.js` keeps its truthiness
+  test, but it answers a different question (whether to rebuild context from the ledger) and cannot let a
+  value that is not exactly `true` bypass this gate. Both built-in hosts pass a real boolean.
+- **The three “carry on as before” cases.** `resume === true` (that is how a lineage continues); `persistence: "none"`
   (`persistenceRequired === false` — there is no store to probe, and **no** diagnostic is emitted, so a host with
   persistence off must not read a refusal out of this paragraph either); and an **empty** ledger — a new `runId` on
   a fresh container is the normal path and costs nothing.

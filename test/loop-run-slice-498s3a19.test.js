@@ -30,6 +30,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   CONFIG_NAMESPACE_SCHEMA,
@@ -144,16 +145,35 @@ test(`G1 闸口二矩阵（${KEY}）：数据取值规位侧全 ACCEPT，扁平�
     + " the flat spelling is rejected)";
   for (const value of shapes) {
     const label = `${KEY}=${JSON.stringify(value)}`;
-    // issue #1263（store v2 **P1(b)**）：假值那一格（只有 `false`）= **新起** ⇒ 在**非空**账本上现在会被
-    // fail-closed 拒掉。本格的判据是「取值面没被闸口收紧」，所以它改用新起真实现场的那份账本（空）跑
-    // exit 0，并在下面额外钉一条：同一个值递到**非空**账本上抛的是引擎终局 `run_id_not_fresh`，
-    // **不是** intake 的 TypeError——取值面依旧没被收紧，只是引擎多了一条语义判据。
-    const isFreshStart = !value;
-    const nested = await exitCode(base({
-      config: { run: { [KEY]: value, runId: "a19-nested" } },
-      store: isFreshStart ? createMemoryTranscriptStore() : await seededStore("a19-nested"),
-    }));
-    assert.equal(nested, 0, `${label}：规位必须可达（exit 0，取值面没被收紧）`);
+    // issue #1263（store v2 **P1(b)**，评审一轮 P2 后统一为严格拼写）：**除 `resume === true` 之外**的
+    // 每一格（`false` / `"yes"` / 快照对象 / `1`）都算**新起** ⇒ 在**非空**账本上会被 fail-closed 拒掉。
+    // 本格的判据是「取值面没被闸口收紧」，所以这些格子改用新起真实现场的那份账本（空）跑 exit 0，
+    // 并在下面额外钉一条：同一个值递到**非空**账本上抛的是引擎终局 `run_id_not_fresh`，**不是** intake
+    // 的 TypeError —— 取值面依旧没被收紧，只是引擎多了一条语义判据（且与清盘同口径）。
+    const isFreshStart = value !== true;
+    if (value === true) {
+      const nested = await exitCode(base({
+        config: { run: { [KEY]: true, runId: "a19-nested" } },
+        store: await seededStore("a19-nested"),
+      }));
+      assert.equal(nested, 0, `${label}：规位必须可达（exit 0，取值面没被收紧）`);
+    } else if (value) {
+      // **真值但不是 `true`**（`"yes"` / 快照对象 / `1`）：#1263 统一判据后它算**新起**，而引擎读侧那条
+      // 真值判断仍会去账本找现场 ⇒ 空账本上报「无可恢复记录」、非空账本上报 `run_id_not_fresh`，
+      // 两条都**不是** intake 的 TypeError ⇒ 本格判据（取值面没被闸口收紧）照旧成立。
+      const truthyNotTrue = await rawError(base({
+        config: { run: { [KEY]: value, runId: "a19-nested-empty" } },
+        store: createMemoryTranscriptStore(),
+      }));
+      assert.equal(truthyNotTrue instanceof TypeError, false,
+        `${label}：不是闸口拒收——取值面没被收紧（这是引擎读侧的取值语义，不是 intake 校验）`);
+    } else {
+      const nested = await exitCode(base({
+        config: { run: { [KEY]: value, runId: "a19-nested" } },
+        store: createMemoryTranscriptStore(),
+      }));
+      assert.equal(nested, 0, `${label}：规位必须可达（exit 0，取值面没被收紧）`);
+    }
     if (isFreshStart) {
       const refused = await rawError(base({
         config: { run: { [KEY]: value, runId: "a19-nested" } },
@@ -237,13 +257,25 @@ test(`R2 读侧唯一的两次读法：真值判断，从不调用（grep 可复
   // 全仓没有 `typeof <x>resume` 的函数判定、没有 `resume(` / `resume.call` / `resume.apply`。
   // 这里用行为钉住那句话：一个**非布尔真值**（字符串）仍然被当成 `true` 走续跑分支——
   // 退役没有替引擎做布尔化，也没有给它加校验器。
+  // #1263（评审一轮 P2）之后，「非布尔真值仍走续跑分支」这件事**不再能从外面跑到**：闸门与清盘统一成
+  // 严格拼写 `resume !== true` ⇒ `"yes"` 在**非空**账本上是新起，会在到达续跑分支之前被终局拒掉
+  // （下面这条钉它）。而读侧**没有**替宿主做布尔化这条原意照旧成立，改由两条一起钉：
+  //   · 源码面：`resume-manager.js` 里那条仍是真值判断（`if (!ctx.resume …` / `ctx.resume && …`），
+  //     全仓没有对 resume 的 `typeof` 布尔化；
+  //   · 取值面：`normalizeRunToolLoopOptions` 把 `"yes"` 逐字写回（下面那一读）。
+  const guardSource = readFileSync(new URL("../src/loop/resume-manager.js", import.meta.url), "utf8");
+  assert.ok(/if \(ctx\.resume &&/.test(guardSource), "resume-manager 那条必须仍是真值判断（本切片不改它）");
+  assert.equal(/typeof [A-Za-z_.$]*resume\b/.test(guardSource), false, "没有对 resume 做 typeof 布尔化");
   const store = await seededStore("a19-truthy");
-  const result = await runToolLoop(base({
+  const truthyOnFilledLedger = await runToolLoop(base({
     provider: createFakeProvider([{ content: [{ type: "text", text: "truthy 也续跑" }], stopReason: "end_turn" }]),
     config: { run: { [KEY]: "yes", runId: "a19-truthy" } },
     store,
-  }));
-  assert.equal(result.finalText, "truthy 也续跑", "真值判断照旧：非布尔真值仍走续跑分支");
+  })).then(() => null, (/** @type {any} */ error) => error);
+  assert.equal(
+    truthyOnFilledLedger?.termination?.reason, RUN_ID_NOT_FRESH_REASON,
+    "非布尔真值 + 非空账本 ⇒ 按新起被终局拒（与清盘同口径；反向证：闸门退回 !resume 就红）",
+  );
   const { effectiveOptions } = await normalizeRunToolLoopOptions({ config: { run: { [KEY]: "yes" } } });
   assert.equal(effectiveOptions[KEY], "yes", "读侧拿到的是宿主原值（本片不替它做布尔化）");
 });
