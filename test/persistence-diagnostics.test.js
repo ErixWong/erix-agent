@@ -10,12 +10,14 @@ import { createRunStateEventWriter } from "../src/loop/run-state-events.js";
 
 // issue #78 立的「必需面」 originally 只有账本追加/读出两格；issue #1261（阶段 2-d 评审①）把
 // events 通道也升为必需 —— 快照通道删除后它是「账本重算不出的事实」的唯一 durable 归宿。
-// 本文件那条「缺必需方法 ⇒ 启动期 TypeError」的钉子因此**同时**覆盖这四格。
+// issue #1270（阶段 3-a-1）把 messages 通道也升为必需 ⇒ 本文件那条「缺必需方法 ⇒ 启动期 TypeError」的钉子**同时**覆盖这六格。
 const REQUIRED_STORE_METHODS = [
   "appendRound",
   "load",
   "appendEvent",
   "loadEvents",
+  "appendMessage",
+  "loadMessages",
 ];
 
 // issue #78 时代的「可选 run-state 方法」名单：issue #1261（阶段 2-d）起这四个方法已从
@@ -72,7 +74,7 @@ test("required persistence validates required store methods before provider or t
   }
 });
 
-test("已删除的快照四方法缺席不影响启动；events 两法缺席则启动即拒（issue #78 → #1261）", async () => {
+test("已删除的快照四方法缺席不影响启动；必需六法逐个缺席则启动即拒（issue #78 → #1261 → #1270）", async () => {
   // 旧口径（#78）：run-state 那组是可选能力，缺席照常跑完。issue #1261 把这组方法整个删掉
   // ⇒ 缺席仍是合法的（它们本来就不该存在），但**新增**的必需面缺席必须当场拒。
   for (const missing of RETIRED_STORE_METHODS) {
@@ -87,7 +89,7 @@ test("已删除的快照四方法缺席不影响启动；events 两法缺席则�
     });
     assert.equal(result.finalText, "done", missing);
   }
-  for (const missing of ["appendEvent", "loadEvents"]) {
+  for (const missing of REQUIRED_STORE_METHODS) {
     const store = fullStore();
     delete store[missing];
     await assert.rejects(

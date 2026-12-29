@@ -509,12 +509,32 @@ async function findRecordByKey(path, keyOf, key) {
  * @param {(stored:any) => string} keyOf
  * @param {(stored:any) => boolean} conflicts
  * @param {Map<string, {keys:Set<string>, size:number|null, mtimeMs:number|null}>} dedupCaches
- * @returns {Promise<{appended:boolean, existing?:any}>}
+ * @param {((rows:any[]) => {appended:boolean, existing?:any, conflictKey?:string} | null) | undefined} [precheck] issue #1270 二级判据（`extId` 唯一），锁内拿既存行跑
+ * @returns {Promise<{appended:boolean, existing?:any, conflictKey?:string}>}
  */
-async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches) {
+async function appendRecord(path, record, key, keyOf, conflicts, dedupCaches, precheck) {
   const handle = await open(path, "a+");
   try {
     await repairTrailingFragment(path, handle);
+    // issue #1270 评审 P2：二级判据（messages 的 `extId` 唯一）——在持锁内扫既存行跑 `precheck`。
+    // 与下面的 key 流程同一次锁内完成 ⇒ 并发同 `extId` 不会各扫各的再各落一条（修前：核心在锁外
+    // `scanRows`、锁内才追写，两次 await 之间会插进另一写者）。命中就交回核心（`{appended:false}` 幂等 /
+    // `{appended:false,existing,conflictKey}` 冲突），不动 key 缓存（没落行）。无 `precheck`（轮/事件/恢复行）零改动。
+    if (typeof precheck === "function") {
+      const rows = [];
+      try {
+        for await (const existing of readRecords(path)) {
+          if (isRecordShaped(existing)) rows.push(existing);
+        }
+      } catch (error) {
+        if (error instanceof SyntaxError) {
+          throw new Error(`Transcript contains a malformed line: ${path}`, { cause: error });
+        }
+        throw error;
+      }
+      const out = precheck(rows);
+      if (out !== null && out !== undefined) return out;
+    }
     // 幂等判定（防无 LF 尾部绕过幂等检查——审计发现）：issue #160 起优先用进程内
     // dedup key 缓存（修复尾部后 stat 戳一致即命中，O(1)，不再全文读）；不一致时
     // 流式重建（见 dedupKeysFor）
@@ -657,7 +677,7 @@ export function createFileTranscriptStore({ dir }) {
         // 判定优先走进程内 key set 缓存（(size, mtimeMs) 校验），未命中才流式重建
         return await appendRecord(
           channelPath(channel, dir, runId), record, probe.key, probe.keyOf, probe.conflicts,
-          cachesFor(channel),
+          cachesFor(channel), probe.precheck,
         );
       });
     },

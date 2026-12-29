@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  createFileTranscriptStore, eventsPath, foldsPath, recoveryRowsPath, safeRunId, transcriptPath,
+  createFileTranscriptStore, eventsPath, foldsPath, messagesPath, recoveryRowsPath, safeRunId, transcriptPath,
 } from "../../src/store/file.js";
 import { transcriptStoreContract } from "../contract/transcript-store.js";
 import { makeTmp } from "../helpers/tmp.js";
@@ -106,7 +106,7 @@ test("file#1232: 侧车后缀 id 不再与 base 撞名——base 清恢复行不
 test("file#1232: 四个侧车后缀都与 base 走不同路径；普通含点 id 仍不哈希", async () => {
   const root = await makeTempDir();
   try {
-    // ① 四个后缀：safeRunId 不再原样，且主账本路径与「base 侧车」分开。
+    // ① 五个后缀：safeRunId 不再原样，且主账本路径与「base 侧车」分开。
     //    （评审修正：侧车路径要拿真正的路径算子来比 —— 以前写成
     //    `transcriptPath(root, "job") + suffix + ".jsonl"` 得到的是 `job.jsonl.partial.jsonl`，
     //    那个式子修前修后都不相等，是恒绿的假断言。）
@@ -115,8 +115,8 @@ test("file#1232: 四个侧车后缀都与 base 走不同路径；普通含点 id
     //    从哈希名改回可读名（第二次路径迁移）。路径在此现拼，不再从引擎 helper 推。
     //    `.events` 是 issue #1255 新侧车：同一个坑的第四次重复，哈希规则同式。
     const legacyPartialSidecar = (dir, runId) => join(dir, `${safeRunId(runId)}.partial.jsonl`);
-    const sidecarPathOf = { ".recovery": recoveryRowsPath, ".partial": legacyPartialSidecar, ".folds": foldsPath, ".events": eventsPath };
-    for (const suffix of [".recovery", ".partial", ".folds", ".events"]) {
+    const sidecarPathOf = { ".recovery": recoveryRowsPath, ".partial": legacyPartialSidecar, ".folds": foldsPath, ".events": eventsPath, ".messages": messagesPath };
+    for (const suffix of [".recovery", ".partial", ".folds", ".events", ".messages"]) {
       const suffixed = `job${suffix}`;
       assert.notEqual(safeRunId(suffixed), suffixed, `${suffix} 结尾应走哈希名`);
       assert.match(safeRunId(suffixed), /^run-h-[0-9a-f]{24}$/u, `${suffix} 应产出哈希名`);
@@ -135,10 +135,10 @@ test("file#1232: 四个侧车后缀都与 base 走不同路径；普通含点 id
     for (const dotted of ["a.b", "run-2.partial.7", "v1.2.3"]) {
       assert.equal(safeRunId(dotted), dotted, `${dotted} 应原样保留`);
     }
-    // ③ 落盘层面再验一次：四个后缀各自与 base 的账本互不干扰。
+    // ③ 落盘层面再验一次：五个后缀各自与 base 的账本互不干扰。
     const store = createFileTranscriptStore({ dir: root });
     await store.appendRound("job", { round: 1, dedupKey: "b1", messages: [] });
-    for (const suffix of [".recovery", ".partial", ".folds", ".events"]) {
+    for (const suffix of [".recovery", ".partial", ".folds", ".events", ".messages"]) {
       await store.appendRound(`job${suffix}`, { round: 1, dedupKey: "s1", messages: [] });
     }
     // `.folds`/`.events` 的隔离用真写侧车来验（评审：只写主账本验不出侧车那条路）：
@@ -152,11 +152,17 @@ test("file#1232: 四个侧车后缀都与 base 走不同路径；普通含点 id
     assert.equal((await store.loadEvents("job")).length, 1, "base 事件通道有一条");
     assert.equal((await store.loadEvents("job.events")).length, 0, "job.events 的事件容器不共享 base 的侧车");
     assert.equal((await store.load("job.events")).length, 1, "job.events 的主账本没被 base 的侧车顶掉");
+    // #1270：messages 侧车同理——base 写一条消息落在 `messagesPath(root, "job")`；runId `job.messages`
+    // 的主账本与自己的 messages 容器都在别处，互不可见（`.messages` 进保留后缀 ⇒ 它走哈希名，不撞 base 的 `.messages.jsonl`）。
+    await store.appendMessage("job", { round: 1, seq: 0, role: "assistant", origin: "model", message: { role: "assistant", content: [] } });
+    assert.equal((await store.loadMessages("job")).length, 1, "base messages 通道有一条");
+    assert.equal((await store.loadMessages("job.messages")).length, 0, "job.messages 的 messages 容器不共享 base 的侧车");
+    assert.equal((await store.load("job.messages")).length, 1, "job.messages 的主账本没被 base 的侧车顶掉");
     // base 清恢复行 + 清侧车，不该动到任何一个 suffixed run 的账本。
     await store.clearRecoveryRows("job");
     assert.equal((await store.load("job")).length, 1, "base 账本不动");
     assert.equal((await store.loadEvents("job")).length, 1, "base 事件侧车也不被 clearRecoveryRows 误删");
-    for (const suffix of [".recovery", ".partial", ".folds", ".events"]) {
+    for (const suffix of [".recovery", ".partial", ".folds", ".events", ".messages"]) {
       assert.equal((await store.load(`job${suffix}`)).length, 1, `job${suffix} 账本不动`);
     }
   } finally {
@@ -205,6 +211,66 @@ test("file#1255: events 侧车——路径由 eventsPath 唯一实现、只追�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("file#1270: messages 侧车——路径由 messagesPath 唯一实现、只追加、跨实例幂等、extId 唯一(含并发只落一条)、崩溃残尾可修", async () => {
+  const root = await makeTempDir();
+  try {
+    const store = createFileTranscriptStore({ dir: root });
+    const runId = "msg-run";
+    const mk = (round, seq, extId, text) => ({
+      round, seq, role: "assistant", origin: "model",
+      message: { role: "assistant", content: [{ type: "text", text }] },
+      extId, ts: "2026-12-31T00:00:00.000Z",
+    });
+    // ① 命名口径：路径只由 `messagesPath`/`safeRunId` 派生；消息不碰主账本。
+    assert.equal(messagesPath(root, runId), join(root, "msg-run.messages.jsonl"));
+    assert.equal(await store.appendMessage(runId, mk(1, 0, "e1", "A")), true);
+    assert.deepEqual(await readdir(root), ["msg-run.messages.jsonl"], "只建 messages 侧车，不碰主账本");
+    assert.equal(await store.appendMessage(runId, mk(1, 1, "e2", "B")), true);
+    const lines = (await readFile(join(root, "msg-run.messages.jsonl"), "utf8")).split("\n").filter((l) => l !== "");
+    assert.equal(lines.length, 2, "一行一消息，只追加");
+    assert.deepEqual(JSON.parse(lines[0]), mk(1, 0, "e1", "A"), "落盘行逐字段等于写入形状（不注入不剥键）");
+    assert.deepEqual(await store.load(runId), [], "轮记录读口零改动");
+
+    // ② 跨实例幂等：重开实例（新缓存）扫盘重建 ⇒ 同 (round,seq) 同 payload 返 false、异 payload 冲突 key=round:seq。
+    const reopened = createFileTranscriptStore({ dir: root });
+    assert.equal(await reopened.appendMessage(runId, mk(1, 0, "e1", "A")), false, "重放同 (round,seq) 同 payload ⇒ 幂等 false");
+    // 不带 extId 的同 (round,seq) 异 payload 记录：extId precheck 缺席 ⇒ 走 (round,seq) 判据 ⇒ key=round:seq。
+    const { extId: _drop, ...noExtConflict } = { ...mk(1, 0, "e1", "异体"), extId: undefined };
+    await assert.rejects(
+      reopened.appendMessage(runId, noExtConflict),
+      (error) => error?.code === "dedup_payload_conflict" && error.key === "1:0",
+      "同 (round,seq) 异 payload（无 extId）⇒ 冲突，key 就是 round:seq",
+    );
+
+    // ③ extId 唯一（第二条独立键）：同 extId 同 payload ⇒ 幂等 false；同 extId 异 payload ⇒ 冲突 key=ext:<extId>。跨实例同样成立。
+    assert.equal(await reopened.appendMessage(runId, { ...mk(9, 0, "e1", "A"), round: 9 }), false,
+      "同 extId 同 payload（新 round:seq）⇒ 幂等 false，不落第二行");
+    await assert.rejects(
+      reopened.appendMessage(runId, mk(10, 0, "e2", "换正文")),
+      (error) => error?.code === "dedup_payload_conflict" && error.key === "ext:e2",
+      "同 extId 异 payload ⇒ 冲突，key = ext:<extId>",
+    );
+
+    // ④ 并发同 extId 只落一条（评审 P2 必修的反向证）：两个不同 (round,seq) 带同一 extId、同 payload 并发写
+    //    ⇒ 恰一条 true、一条 false（被介质锁内的 precheck 判成幂等）。修前：file 侧 extId 扫描在锁外，两条都会落（true true）。
+    const conc = createFileTranscriptStore({ dir: root });
+    const rr = await Promise.all([
+      conc.appendMessage(runId, mk(20, 0, "conc", "C")),
+      conc.appendMessage(runId, mk(21, 0, "conc", "C")),
+    ]);
+    assert.deepEqual(rr.slice().sort(), [false, true], "并发同 extId ⇒ 恰一条落行、一条幂等");
+    assert.equal((await conc.loadMessages(runId)).filter((r) => r.extId === "conc").length, 1, "并发同 extId 只落一条");
+
+    // ⑤ 崩溃残尾：messages 侧车尾半行是写盘进行中的正常形状，下一次追加前先修尾，不粘成残骸。
+    await appendFile(join(root, "msg-run.messages.jsonl"), '{"round":99,');
+    assert.equal(await conc.appendMessage(runId, mk(30, 0, "e9", "tail")), true);
+    assert.equal((await conc.loadMessages(runId)).filter((r) => r.extId === "conc").length, 1, "修尾不破坏既存行");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 
 
 test("file: load 保留无尾换行的完整记录（读不改盘：不替它补 LF）", async () => {

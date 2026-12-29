@@ -21,11 +21,14 @@
 // 两边的共性只到「一条 append-only 序列 + 按 key 找回既有的那一行」与「一个可整份替换的单槽」为止。
 // 再往上就是语义（在下面这些方法里），再往下就两边不同（file 要修尾/戳/key 缓存/追加锁，memory 只要
 // 一份 Map 副本），所以原语表停在：
-//   · `appendRow(channel, runId, record, { key, keyOf, conflicts })` → `{appended, existing?}`：
+//   · `appendRow(channel, runId, record, { key, keyOf, conflicts, precheck? })` → `{appended, existing?, conflictKey?}`：
 //     **一次调用给齐**「这次到底落没落新行」与「冲突时既存那一行的正文」。必须同一次给：冲突判定要
 //     落在写者的临界区里（file 侧原本就是「修尾 → 判 key → 取既存正文 → 比对 → 落行」在追加锁内，
 //     拆成两次调用就会在两次之间插进另一个写者）。`keyOf(stored)` 是核心的键派生、`conflicts(stored)`
-//     是核心的指纹比对——介质**不许**自己判「算不算同一份」。
+//     是核心的指纹比对——介质**不许**自己判「算不算同一份」。`precheck?(rows)` 是可选的**二级判据**
+//     （messages 的 `extId` 唯一），同样必须在介质锁内拿既存行跑（与 `conflicts` 同命）：返回 `null` ⇒
+//     无二级命中、走正常 key 流程；返回 `{appended:false}` ⇒ 幂等跳过；返回 `{appended:false,existing,conflictKey}`
+//     ⇒ 交回核心按 `conflictKey` 抛冲突。介质对无 `precheck` 的调用（轮/事件/恢复行）行为逐字不变。
 //   · `scanRows(channel, runId, keyOf)`：只读逐行读口；**返回的行归调用方所有**（memory 侧必须出
 //     副本，file 侧天然是新解析的对象）。「什么算一行记录」是介质事实（file 丢非对象行与尾部残段）。
 //   · `appendRaw(channel, runId, record)` / `repairTail(channel, runId)` / `inWriteLock(runId, fn)`：
@@ -84,12 +87,14 @@ export class FoldSeedUnavailableError extends Error {
  * @param {object} medium
  * @param {string} channel @param {string} entry 入口名（错误消息点名它：`appendRound`/`appendRecoveryRow`/`appendEvent`）
  * @param {string} runId @param {any} record
- * @param {{ requireRound?: boolean }} [guards] `requireRound`（缺省 `true`）：轮号守卫是否必查。
+ * @param {{ requireRound?: boolean, precheck?: ((rows:any[]) => { appended: boolean, existing?: any, conflictKey?: string } | null) }} [guards] `requireRound`（缺省 `true`）：轮号守卫是否必查。
  *   events 通道的 `round` 是**可选列**（§2.3：`round | int?`）⇒ 传 `false`，由入口自己保证
  *   「在场则必是安全整数」（`appendEvent` 里直调 `assertSafeRound`，消息同口径）。
+ *   `precheck`（issue #1270 评审 P2）：messages 的 `extId` 二级判据，递给介质的 `appendRow`，
+ *   在介质锁内拿既存行跑（返回 `null` ⇒ 无二级命中、走正常 key 流程）。
  * @returns {Promise<boolean>} 真的落了一行才是 `true`
  */
-async function appendGuarded(medium, channel, entry, runId, record, { requireRound = true } = {}) {
+async function appendGuarded(medium, channel, entry, runId, record, { requireRound = true, precheck = undefined } = {}) {
   if (requireRound) assertSafeRound(entry, { runId, record });
   // 评审 P2：**先固定写入快照**，再从同一份快照算 key / 指纹，并把快照交给介质落盘。
   // 修前：key 与指纹先算、`record` 原样传给介质（文件介质在锁内才 `JSON.stringify(record)`）——
@@ -103,17 +108,23 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
   const messageChannel = channel === "message";
   const key = recordKey(runId, snapshot, { eventChannel, messageChannel });
   const incomingFingerprint = payloadFingerprint(snapshot, { eventChannel, messageChannel });
-  const { appended = false, existing } = await medium.appendRow(channel, runId, snapshot, {
+  const { appended = false, existing, conflictKey } = await medium.appendRow(channel, runId, snapshot, {
     key,
     keyOf: (/** @type {any} */ stored) => recordKey(runId, stored, { eventChannel, messageChannel }),
     conflicts: (/** @type {any} */ stored) => (
       payloadFingerprint(stored, { eventChannel, messageChannel }) !== incomingFingerprint
     ),
+    // issue #1270 评审 P2：messages 通道的 `extId` 唯一是**第二条**幂等判据，必须与 `(round,seq)`
+    // 那一条同跑在介质的临界区里（否则 file 侧 scan 与 append 分属两个 await ⇒ 并发同 extId 会落两条）。
+    // `precheck(rows)` 在介质锁内拿既存行跑：返回 null ⇒ 无二级命中、走正常 key 流程；返回
+    // `{appended:false}` ⇒ 幂等跳过；返回 `{appended:false,existing,conflictKey}` ⇒ 交回核心抛冲突。
+    ...(precheck === undefined ? {} : { precheck }),
   });
   if (appended !== true && existing !== undefined && existing !== null) {
     throw dedupConflictError({
       runId,
-      key,
+      // 二级判据（`extId`）抛的冲突要点名 `ext:<extId>`；一级 `(round,seq)` 冲突仍用 `key`。
+      key: conflictKey ?? key,
       existing,
       incoming: snapshot,
       existingFingerprint: payloadFingerprint(existing, { eventChannel, messageChannel }),
@@ -132,7 +143,8 @@ async function appendGuarded(medium, channel, entry, runId, record, { requireRou
  *
  * @typedef {{
  *   appendRow: (channel:string, runId:string, record:any,
- *     probe:{key:string, keyOf:(stored:any)=>string, conflicts:(stored:any)=>boolean}) => any,
+ *     probe:{key:string, keyOf:(stored:any)=>string, conflicts:(stored:any)=>boolean,
+ *       precheck?:((rows:any[])=>{appended:boolean, existing?:any, conflictKey?:string}|null)}) => any,
  *   scanRows: (channel:string, runId:string, keyOf:(stored:any)=>string) => any,
  *   copy: (value:any) => any,
  *   appendRaw?: (channel:string, runId:string, record:any) => any,
@@ -299,10 +311,12 @@ export function createTranscriptStore(medium) {
      *
      * `extId` 唯一（§2.1 的 UNIQUE `(key, ext_id)`，`key` = runId）是**另一条**独立判据：同一个
      * `extId` 同 payload ⇒ 幂等 `false`；同 `extId` 异 payload ⇒ `TranscriptDedupConflictError`
-     * （key = `ext:<extId>`）。它跳在 `(round, seq)` 判据之前跑（扫不到同 `extId` 行才走
-     * `appendGuarded`）。这一扫描与后续追写同跑在 per-run 串行区里（内存介质的本地锁）；文件介质
-     * 按单写者模型跑（引擎对一个 run 串行写，`appendRow` 内部的 `withAppendLock` 仍护住
-     * `(round, seq)` 那一维）。
+     * （key = `ext:<extId>`）。它与 `(round, seq)` 那一条同跑在**介质的临界区里**（评审 P2）：核心不
+     * 自己 `scanRows` 后再追写（那是锁外的 check-then-act），而是把一个 `precheck` 闭包递给 `appendRow`，
+     * 由两个介质在各自的写锁内调用它（memory 是同步原子的 appendRow，file 是 `withAppendLock`）——于是
+     * 两个内置 store 对任意写序列产出一致结果（file 并发同 `extId` 不会落两条）。
+     * 代价：每个带 `extId` 的 `appendMessage` 都要在锁内全量扫一遍侧车找同 `extId` 行 ⇒ 单 run 内
+     * O(n²)（已知残留风险，未改：引擎写量下可接受，真要改得给侧车加一份 extId 索引）。
      *
      * 与 events/recovery 同族：另开一份只追侧车（file 侧 = `<runId>.messages.jsonl`），**轮记录通道
      * 的每个读口零改动**。写侧守卫（`assertMessageRow`）全部跑在落盘之前。
@@ -313,32 +327,29 @@ export function createTranscriptStore(medium) {
       // 先固定快照，校验与落盘看**同一份值**（与 appendEvent 同纪律）。
       const snapshot = medium.copy(message);
       assertMessageRow("appendMessage", { runId, record: snapshot });
-      return await withRoundLock(runId, async () => {
-        const extId = /** @type {{ extId?: unknown }} */ (snapshot ?? {}).extId;
-        if (typeof extId === "string" && extId !== "") {
-          const rows = await medium.scanRows("message", runId, keyOfFor(runId, "message"));
+      // `extId` 唯一是**第二条**独立判据，评审 P2 要求它与 `(round,seq)` 同跑在介质临界区内 ⇒ 不再
+      // 在核心里 `scanRows` 后再 `appendGuarded`（那是锁外的 check-then-act：file 侧两次 await 之间会
+      // 插进另一写者，并发同 extId 会落两条）。改把一个 `precheck` 闭包递给 `appendRow`，由介质在
+      // 自己的锁里调用它（与 `conflicts` 同形状：判据在核心、执行点落在介质的临界区里）。
+      const extId = /** @type {{ extId?: unknown }} */ (snapshot ?? {}).extId;
+      /** @type {((rows: any[]) => { appended: boolean, existing?: any, conflictKey?: string } | null) | undefined} */
+      let precheck;
+      if (typeof extId === "string" && extId !== "") {
+        precheck = (rows) => {
           const existing = rows.find(
             (/** @type {any} */ row) => (/** @type {{ extId?: unknown }} */ (row)?.extId) === extId,
           );
-          if (existing !== undefined) {
-            const existingFingerprint = payloadFingerprint(existing, { messageChannel: true });
-            const incomingFingerprint = payloadFingerprint(snapshot, { messageChannel: true });
-            // 同 `extId` 同 payload ⇒ 幂等跳过（不落新行）；异 payload ⇒ 冲突，key = `ext:<extId>`。
-            if (existingFingerprint === incomingFingerprint) return false;
-            throw dedupConflictError({
-              runId,
-              key: `ext:${extId}`,
-              existing,
-              incoming: snapshot,
-              existingFingerprint,
-              incomingFingerprint,
-              messageChannel: true,
-            });
-          }
-        }
-        // `(round, seq)` 幂等/冲突：与 appendEvent 同一条纪律（key = `round:seq`）。
-        return await appendGuarded(medium, "message", "appendMessage", runId, snapshot, { requireRound: false });
-      });
+          if (existing === undefined) return null;
+          // 同 `extId` 同 payload ⇒ 幂等跳过（不落新行）；异 payload ⇒ 冲突（key = `ext:<extId>`）。
+          const existingFingerprint = payloadFingerprint(existing, { messageChannel: true });
+          const incomingFingerprint = payloadFingerprint(snapshot, { messageChannel: true });
+          if (existingFingerprint === incomingFingerprint) return { appended: false };
+          return { appended: false, existing, conflictKey: `ext:${extId}` };
+        };
+      }
+      // `(round, seq)` 幂等/冲突与 `extId` 二级判据都落进 `appendRow` 的一次调用（介质锁内）——
+      // 与 appendEvent 同一条纪律（key = `round:seq`）。
+      return await appendGuarded(medium, "message", "appendMessage", runId, snapshot, { requireRound: false, precheck });
     },
 
     /**

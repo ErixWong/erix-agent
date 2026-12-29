@@ -80,9 +80,16 @@ export function createMemoryTranscriptStore() {
   const medium = {
     copy,
 
-    appendRow(channel, runId, record, { key, keyOf, conflicts }) {
+    appendRow(channel, runId, record, { key, keyOf, conflicts, precheck }) {
       const container = channels[channel];
       const rows = container.get(runId) ?? [];
+      // issue #1270 评审 P2：二级判据（messages 的 `extId` 唯一）。本侧整个方法体同步、不 `await` ⇒
+      // 同一次调用内不交错，`precheck` 与下面的 key 判定天然同处一个临界区（与 file 侧 `withAppendLock`
+      // 同命，于是两个内置 store 对并发同 `extId` 产出一致结果）。返回非 null 即定案（幂等/冲突）。
+      if (precheck !== undefined) {
+        const out = precheck(rows);
+        if (out !== null && out !== undefined) return out;
+      }
       const existing = rows.find((/** @type {any} */ stored) => keyOf(stored) === key);
       if (existing !== undefined) {
         // 命中同 key：同 payload ⇒ 幂等 no-op（不落行、不报冲突）；异 payload ⇒ 把既存正文交回

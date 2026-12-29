@@ -237,27 +237,20 @@ export function transcriptStoreContract(label, createStore, options = {}) {
   // 可选面缺席记 `skipped` 合法，必需面缺席**直接红**。
   /** @type {Map<string, string>} */
   const requiredVerdicts = new Map();
-  /** 必需 events 方法必须在场（缺一个当场红，不再 `return` 跳过整格）。 */
-  function assertRequiredEvents(store) {
+  /** 必需方法必须在场（缺一个当场红，不再 `return` 跳过整格）：events（#1261 起）与 messages
+   *  （#1270 起）都是必需面，二者同一份账、同一条判决 ⇒ 合并成一个断言（评审 P3）。 */
+  function assertRequiredMethods(store) {
     const missing = REQUIRED_TRANSCRIPT_METHODS
       .filter((method) => typeof store?.[method] !== "function");
     assert.deepEqual(missing, [],
       `${label}: 必需契约面缺方法 ${missing.join("/")} —— appendRound / load / appendEvent / `
-      + "loadEvents 都是必需面（issue #1261 起 events 不再是可选能力）");
+      + "loadEvents / appendMessage / loadMessages 都是必需面（#1261 起 events、#1270 起 messages 不再是可选能力）");
   }
   /** 记一格「必需 events 守卫真跑过了」。 */
   function requiredCell(cell) {
     assert.ok(REQUIRED_EVENT_CELLS.includes(cell), `${label}: 未登记的必需格子 ${cell}`);
     assert.ok(!requiredVerdicts.has(cell), `${label}: 必需格子 ${cell} 被记了第二次判决`);
     requiredVerdicts.set(cell, "exercised");
-  }
-  /** 必需 messages 方法必须在场（缺一个当场红，与 events 同纪律，issue #1270）。 */
-  function assertRequiredMessages(store) {
-    const missing = REQUIRED_TRANSCRIPT_METHODS
-      .filter((method) => typeof store?.[method] !== "function");
-    assert.deepEqual(missing, [],
-      `${label}: 必需契约面缺方法 ${missing.join("/")} —— appendRound / load / appendEvent / ` 
-      + "loadEvents / appendMessage / loadMessages 都是必需面（issue #1270 起 messages 不再是可选能力）");
   }
   /** 记一格「必需 messages 守卫真跑过了」。 */
   function requiredMessageCell(cell) {
@@ -869,7 +862,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: 必需 events 通道：追加/读出逐字段保真、落盘顺序保留、不污染其余通道（#1255）`, async () => {
     const store = await traced();
-    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
+    assertRequiredMethods(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     assert.deepEqual(await store.loadEvents("events-run"), [], "没写过 ⇒ []（不是 undefined/抛错）");
     const first = eventRecord();
@@ -909,7 +902,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: events 同 eventKey 重放同 payload 是幂等 no-op（ts/invocationId 漂移不算差异，#1255）`, async () => {
     const store = await traced();
-    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
+    assertRequiredMethods(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     const first = eventRecord();
     assert.equal(await store.appendEvent("events-idem", first), true);
@@ -938,7 +931,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: events 同 eventKey 异 payload 明确报冲突，既不覆盖也不静默丢弃（#1255）`, async () => {
     const store = await traced();
-    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
+    assertRequiredMethods(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     const first = eventRecord();
     await store.appendEvent("events-conflict", first);
@@ -961,7 +954,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: events 写侧守卫：缺/非串/空串 eventKey 与非整数 round 当场拒收（TypeError，不落一行，#1255）`, async () => {
     const store = await traced();
-    assertRequiredEvents(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
+    assertRequiredMethods(store); // 必需面：缺席当场红（issue #1261 评审①，不再 return 跳过）
 
     // 类型是契约的一部分：宿主只把 TypeError 映射成 4xx（#811 同一纪律）。消息必须点名入口。
     const missingKey = [
@@ -1019,7 +1012,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: 必需 messages 通道：追加/读出逐字段保真、追加顺序保留、不污染其余通道（#1270）`, async () => {
     const store = await traced();
-    assertRequiredMessages(store);
+    assertRequiredMethods(store);
     assert.deepEqual(await store.loadMessages("m-order"), [], "没写过 ⇒ []（不是 undefined/抛错）");
     const a = messageRecord();
     const b = messageRecord({
@@ -1055,7 +1048,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: messages 同 (round,seq) 重放同 payload 是幂等 no-op（ts 漂移不算差异，#1270）`, async () => {
     const store = await traced();
-    assertRequiredMessages(store);
+    assertRequiredMethods(store);
     const first = messageRecord();
     assert.equal(await store.appendMessage("m-idem", first), true);
     assert.equal(await store.appendMessage("m-idem", {
@@ -1074,7 +1067,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: messages 同 (round,seq) 异 payload 明确报冲突，既不覆盖也不静默丢弃（#1270）`, async () => {
     const store = await traced();
-    assertRequiredMessages(store);
+    assertRequiredMethods(store);
     const first = messageRecord();
     await store.appendMessage("m-conflict", first);
     await assert.rejects(
@@ -1094,7 +1087,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
 
   test(`${label}: messages extId 唯一：同 extId 同 payload 幂等、异 payload 冲突（key = ext:<extId>，#1270）`, async () => {
     const store = await traced();
-    assertRequiredMessages(store);
+    assertRequiredMethods(store);
     const base = messageRecord({ extId: "host-msg-1" });
     assert.equal(await store.appendMessage("m-ext", base), true);
     // 同 extId + 同 payload（轮/序不同也算同一宿主消息的重放）⇒ 幂等 false，不落第二行。
@@ -1121,9 +1114,9 @@ export function transcriptStoreContract(label, createStore, options = {}) {
     requiredMessageCell("messages-extid-uniqueness");
   });
 
-  test(`${label}: messages 写侧守卫：round/seq/role/origin/message/extId 不合形状当场拒收（TypeError，不落一行，#1270）`, async () => {
+  test(`${label}: messages 写侧守卫：round/seq/role/origin/message/extId/ts 不合形状当场拒收（TypeError，不落一行，#1270）`, async () => {
     const store = await traced();
-    assertRequiredMessages(store);
+    assertRequiredMethods(store);
     const cases = [
       ["round 是字符串", messageRecord({ round: "3" }), /not a safe integer/u, '"3" (string)'],
       ["seq 是负数", messageRecord({ seq: -1 }), /non-negative safe integer/u, undefined],
@@ -1132,6 +1125,7 @@ export function transcriptStoreContract(label, createStore, options = {}) {
       ["origin 越界", messageRecord({ origin: "alien" }), /closed set/u, undefined],
       ["message 非对象", messageRecord({ message: "just text" }), /not a message object/u, undefined],
       ["extId 空串", messageRecord({ extId: "" }), /extId/u, undefined],
+      ["ts 非串（数字）", messageRecord({ ts: 1700000000000 }), /present but not a string/u, undefined],
     ];
     for (const [situation, row, pattern, contains] of cases) {
       await assert.rejects(

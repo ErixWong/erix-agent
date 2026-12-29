@@ -289,6 +289,15 @@ export function assertMessageRow(entry, { runId, record }) {
       + ` string — received ${describeRoundValue(record.extId)}.`,
     );
   }
+  // `ts`（可选）：设计稿 §2.1 把 `ts` 列为 `text` 列 ⇒ 缺席合法，在场必是字符串（不校内容格式，
+  // 只钉住值域：写方给的是 ISO 串或别的字符串都行，但不能是数字/对象）。与 `seq`/`ts` 不进
+  // payload 摘要（信封不是 payload）同口径：它是写方自报的时间戳，校形不校语义。
+  if (record.ts !== undefined && typeof record.ts !== "string") {
+    throw new TypeError(
+      `${entry}: the message row ${at} carries a \`ts\` that is present but not a string`
+      + ` — received ${describeRoundValue(record.ts)}.`,
+    );
+  }
 }
 
 /** @param {any} value @param {WeakSet<object>} seen @returns {string} */
@@ -387,8 +396,9 @@ export function dedupConflictError({
   const where = differingFields.length > 0
     ? ` differing top-level fields: ${differingFields.join(", ")}.`
     : "";
-  // messages 通道点名 `appendMessage`（§1270）；events / 轮记录 / 恢复行的消息措辞逐字不变（仍 `appendRound`）。
-  const entryWord = messageChannel ? "appendMessage" : "appendRound";
+  // 冲突消息点名真实入口（评审 P3）：messages 点名 `appendMessage`（§1270）、events 点名 `appendEvent`
+  // （§1255）；轮记录 / 恢复行仍说 `appendRound`。
+  const entryWord = eventChannel ? "appendEvent" : messageChannel ? "appendMessage" : "appendRound";
   return new TranscriptDedupConflictError(
     `transcript ${entryWord} dedup conflict (runId=${runId}, key=${key}):`
       + ` a record with this key is already persisted but its payload differs`
