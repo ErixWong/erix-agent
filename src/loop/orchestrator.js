@@ -72,6 +72,9 @@ import {
   RESUME_JOURNAL_SKIP_DETAIL_APPEND_SKIPPED,
 } from "./pending-tool-result.js";
 import { MESSAGE_ROW_KIND, isFoldableMessageRow, isRoundCarrier } from "../store/message-rows.js";
+// issue #1277（阶段 3-b，方案 C）：引擎物化宿主收件。每轮开轮前把未物化的 `input-pending`
+// 写成 message 行（`round = 本轮, seq = 0, origin: "host"`）。无待办⇒no-op（现有 run 零回归）。
+import { materializePendingInputs, collectMaterializedExtIds } from "../store/input-pending.js";
 // issue #769：执行结果的 append-only 恢复行载体（行形状与事件键的单一定义在 `src/store/recovery-rows.js`）。
 import {
   buildUnledgeredToolResultRecoveryRow,
@@ -3629,6 +3632,49 @@ export async function runToolLoop(options) {
     return rowAddress;
   };
 
+  // ── issue #1277（阶段 3-b，方案 C）：引擎侧**物化宿主收件** ─────────────────────
+  // 把账本里**未物化**的 `input-pending` 事件写成 message 行，并 push 进内存 `messages`（模型本轮要看见）。
+  // 姿势与 `injectHostSteerTurn` 同构（宿主注入的一条真用户轮）：走同一条 `appendMessageRowToTranscript`
+  // 写侧（seq 由其轮内计数器给，0 起），origin 声明为 `host`。每轮开轮前调：新一轮里新到的待办下一轮会被
+  // 接住；已物化的 extId 不再写（C1 恰一次，靠 `appendMessage` 的 extId 幂等）。fresh/resume 同走循环⇒C2。
+  // 无 `loadEvents` / 无待办 ⇒ 直接返回 0（现有 run 零回归）。返回本轮实际物化的条数。
+  /** @param {number} roundNumber @returns {Promise<number>} */
+  const materializePendingInputsIntoRound = async (roundNumber) => {
+    // `persistence: "none"` ⇒ 一个读口都不碰（#1263-5）：持久化关着时既不读 events、也不写正文，
+    // 物化自然不发生（没有 store 可物化）。
+    if (!persistenceRequired) return 0;
+    if (typeof store?.loadEvents !== "function") return 0;
+    /** @type {any[]} */
+    let eventRows;
+    try {
+      eventRows = await store.loadEvents(runId);
+    } catch {
+      return 0;
+    }
+    if (!Array.isArray(eventRows) || eventRows.length === 0) return 0;
+    // 已物化判据：extId 已落进 messages（新行有 extId，旧行有 messages[].meta.extId）。
+    /** @type {any[]} */
+    let matRows = [];
+    if (typeof store?.loadMessages === "function") {
+      try { matRows = await store.loadMessages(runId); } catch { matRows = []; }
+    }
+    if (matRows.length === 0) {
+      try { matRows = await store.load(runId); } catch { matRows = []; }
+    }
+    const materialized = collectMaterializedExtIds(matRows);
+    const writtenExtIds = await materializePendingInputs({
+      appendMessageRow: async (message, round, options) => {
+        messages.push(message);
+        if (Number.isSafeInteger(round)) messageRounds.set(message, round);
+        return appendMessageRowToTranscript(message, round, options);
+      },
+      eventRows,
+      materializedExtIds: materialized,
+      newRound: roundNumber,
+    });
+    return writtenExtIds.length;
+  };
+
   // ── issue #753 C1：宿主的**轮边界注入口** ──────────────────────────────────────────────
   // 病根（#753 正文现验）：`task` 起跑给死之后宿主**零注入口**，跑偏了只能弃单——引擎内部早就有
   // 「在安全点注入一条 user 文本」的机器件（judge nudge / 扩轮提示 / finalGuard revise / 强制收尾），
@@ -6076,6 +6122,11 @@ export async function runToolLoop(options) {
           + ` repeatStreak=${belowRepeatStreak}`,
       );
     }
+    // issue #1277（阶段 3-b，方案 C）：**开轮前物化宿主收件**（与宿主 steer 同构的宿主注入轮）。
+    //   · 在崩溃现场结清（`restoreResume`，进圈前）之后、本轮 `callProvider` 之前 ⇒ 待办成为本轮的输入；
+    //   · 在 `const roundStart = messages.length` 之前 ⇒ 这条宿主话术折进**本轮**账、不算本轮输出（同 steer）。
+    // 无待办⇒no-op；已物化 extId 不再写（C1 恰一次）。fresh/resume 同走循环⇒C2。
+    await materializePendingInputsIntoRound(round);
     // issue #753 C1：宿主 steer 的**消费点**（每轮至多一条）。位置的两半都是判据：
     //   · 圈顶 `throwIfAborted(signal)` **之后** ⇒ 已中止的 run 不再注入（中止优先，#282 口径）；
     //   · `const roundStart = messages.length` **之前** ⇒ 这条真用户轮不在 `messages.slice(roundStart)`
