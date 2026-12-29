@@ -121,22 +121,14 @@ function makeDeps({ provider, lib = fakeLib(), slot = fakeSlot(), captured, prog
     createProvider: () => provider,
     createAssembly: () => ({ tools: [], executeTool: async () => "tool-ok" }),
     createStore: () => createMemoryTranscriptStore(),
-    // issue #1263（store v2 **P1(b)**）：不续跑的新起现在会先探账本，非空就当场拒（`run_id_not_fresh`）。
-    // 本文件的 #797 那一组先把账本 `seed797Store()` 预置成非空、再跑 run（finalGuard 要从这本账本取证），
-    // 而那在契约里正是「接着这条 lineage」的现场 ⇒ 测试宿主按 CLI 同一条规则处理（账本非空 ⇒ 自动续跑，
-    // `bin/cli.js:1194`）；空账本一律逐字透传（不给这个键，于是所有不预置账本的用例行为一字不改）。
-    runLoop: async (options) => {
-      const runId = options?.config?.run?.runId ?? options?.runId;
-      let resolved = options;
-      if (runId !== undefined && typeof options?.store?.load === "function"
-        && (await options.store.load(runId)).length > 0) {
-        resolved = {
-          ...options,
-          config: { ...options.config, run: { ...options.config?.run, resume: true } },
-        };
-      }
-      if (captured) captured.options = resolved;
-      return runToolLoop(resolved);
+    // issue #1263（store v2 P1(b)）：这里**不**注入 `resume`。#797 那组要的现场是「本轮自己的早期轮次
+    // 产了证据、随后被折叠掉，终稿在折叠之后」⇒ 预置行改由 `seed797Store()` **延迟到引擎第一次写入之后**
+    // 才放出来：开跑探针读到空账本（合法新起、不续跑），存活窗口里确实没有那个值，而终稿守卫读账本时
+    // 又真能看到它们。早先在这里自动补 `resume:true` 会把预置行经续跑拉回存活消息 ⇒ 守卫把出处记成
+    // `messages`，正是这组用例要否掉的那条降级。
+    runLoop: (options) => {
+      if (captured) captured.options = options;
+      return runToolLoop(options);
     },
     ...(progress === undefined ? {} : { onProgress: progress }),
     ...extra,
@@ -2330,10 +2322,53 @@ const H797_DRAFT = {
  * 预置账本：一条折叠行（最后一次压缩折到第 `H797_FOLD_TO` 轮）+ 一条取证行
  * （round < 折叠上界，`tool_result` 逐字含 `H797_SHA`）。dedupKey 显式给，避开本次 run 自己的行键。
  */
-async function seed797Store({ fold = true, withEvidence = true } = {}) {
-  const store = createMemoryTranscriptStore();
+/**
+ * issue #1263（store v2 **P1(b)**）：把一本**预置好的**账本延迟到「引擎第一次写入之后」才放出来。
+ *
+ * 为什么需要：#1263 之后，不续跑的新起在开跑前会探这本账本（`load` / `loadEvents` /
+ * `listRecoveryRows` 任一有行即非空 ⇒ 当场拒，`run_id_not_fresh`，`src/loop/run-start-guard.js`）。
+ * 而 #797 这一组要的现场是「**这一轮 run 自己的**早期轮次产了证据、随后被折叠掉、终稿在折叠之后」：
+ * 预置行既必须在终稿守卫读账本时真在场（出处要记 `ledger`），又不能在场到让引擎以为这是上一代留下的
+ * 账本。于是这里给一个**普通对象门面**（不是 Proxy —— 用例会把 `load` / `loadRawRows` 换成桩或删掉来测
+ * 「读口缺席」那几格，Proxy 的 `get` 会把那些覆盖吃掉）：开跑探针读到空账本（合法新起、**不**注入
+ * `resume`），引擎第一次 `appendRound` 时把 fixture 的原始行**逐行重放**进自己的账本（带原 `dedupKey`
+ * / `kind` / `folded` ⇒ `load` 与 `loadRawRows` 两侧的投影都由 store 自己算，不在测试里手工拼）。
+ *
+ * 早先在 `makeDeps` 的 `runLoop` 里自动补 `resume:true` 能让这几格过，但那是把预置行经**续跑**拉回
+ * 存活消息 ⇒ 守卫把出处记成 `messages`，正是这组用例要否掉的那条降级。
+ *
+ * @param {any} fixture 已经预置好的 store（`deferred:false` 时调用方直接拿它）
+ * @param {string} key 这些行所在的 runId
+ * @returns {Record<string, any>} 门面 store
+ */
+function deferredLedgerStore(fixture, key) {
+  const inner = createMemoryTranscriptStore();
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    for (const row of await fixture.loadRawRows(key)) {
+      await inner.appendRound(key, row);
+    }
+  };
+  /** @type {Record<string, any>} */
+  const facade = {};
+  for (const name of Object.keys(inner)) {
+    const value = /** @type {any} */ (inner)[name];
+    facade[name] = typeof value === "function" ? value.bind(inner) : value;
+  }
+  facade.appendRound = async (/** @type {string} */ runId, /** @type {any} */ record) => {
+    await release();
+    return inner.appendRound(runId, record);
+  };
+  return facade;
+}
+
+async function seed797Store({ fold = true, withEvidence = true, deferred = true } = {}) {
+  // issue #1263：`deferred`（默认开）= 预置行延迟到引擎第一次写入之后才可见，见 `deferredLedgerStore`。
+  const fixture = createMemoryTranscriptStore();
   if (withEvidence) {
-    await store.appendRound(H797_RUN_ID, {
+    await fixture.appendRound(H797_RUN_ID, {
       round: 23,
       dedupKey: "fixture:797:evidence",
       messages: [
@@ -2343,7 +2378,7 @@ async function seed797Store({ fold = true, withEvidence = true } = {}) {
     });
   }
   if (fold) {
-    await store.appendRound(H797_RUN_ID, {
+    await fixture.appendRound(H797_RUN_ID, {
       round: H797_FOLD_TO,
       dedupKey: "fixture:797:fold",
       folded: true,
@@ -2351,7 +2386,7 @@ async function seed797Store({ fold = true, withEvidence = true } = {}) {
       messages: [],
     });
   }
-  return store;
+  return deferred ? deferredLedgerStore(fixture, H797_RUN_ID) : fixture;
 }
 
 test("#797 H1（判据 ① 主格）取证在折叠前、终稿在折叠后 ⇒ 接上账本即 accept，终局 verified", async () => {
@@ -2937,18 +2972,19 @@ function draft797c(base) {
  * 「观察到压缩」成立。真实 helper **只接受**「无 `kind`、恰好 1 条、`role:"user"`、`content` 全是
  * `text` 块」的预写行（`src/store/cancel-user-turn.js:26-35`），造不出指向 `tool_result` 行的形状。
  */
-async function seed797CancelStore() {
-  const store = createMemoryTranscriptStore();
-  await appendUserTurn(store, { key: H797_RUN_ID, messageId: "m1", text: `基点是 ${H797C_WITHDRAWN_SHA}` });
-  await cancelUserTurn(store, { key: H797_RUN_ID, messageId: "m1" });
-  await store.appendRound(H797_RUN_ID, {
+async function seed797CancelStore({ deferred = true } = {}) {
+  // issue #1263：`deferred`（默认开）见 `deferredLedgerStore`；`{ deferred: false }` 给「直接取证那一读」用。
+  const fixture = createMemoryTranscriptStore();
+  await appendUserTurn(fixture, { key: H797_RUN_ID, messageId: "m1", text: `基点是 ${H797C_WITHDRAWN_SHA}` });
+  await cancelUserTurn(fixture, { key: H797_RUN_ID, messageId: "m1" });
+  await fixture.appendRound(H797_RUN_ID, {
     round: H797_FOLD_TO,
     dedupKey: "fixture:797c:fold",
     folded: true,
     foldedRoundRange: { from: 1, to: H797_FOLD_TO },
     messages: [],
   });
-  return store;
+  return deferred ? deferredLedgerStore(fixture, H797_RUN_ID) : fixture;
 }
 
 /**
@@ -2957,10 +2993,11 @@ async function seed797CancelStore() {
  * **引擎将来若允许撤回任意行，这条路径才有对象；现在真实 helper 造不出这个形状。** 保留它是为了
  * 钉「不滤行 ⇒ 被撤回那行的 `tool_result` 正文仍逐字留在文本池，只是不再算『完整』」这条口径。
  */
-async function seed797CancelStoreManual() {
-  const store = createMemoryTranscriptStore();
+async function seed797CancelStoreManual({ deferred = true } = {}) {
+  // issue #1263：`deferred`（默认开）见 `deferredLedgerStore`；`{ deferred: false }` 给「直接取证那一读」用。
+  const fixture = createMemoryTranscriptStore();
   const targetKey = "fixture:797c:input:m1";
-  await store.appendRound(H797_RUN_ID, {
+  await fixture.appendRound(H797_RUN_ID, {
     round: 23,
     dedupKey: targetKey,
     messages: [
@@ -2968,27 +3005,29 @@ async function seed797CancelStoreManual() {
       { role: "user", content: [{ type: "tool_result", tool_use_id: "fx1c", content: `HEAD detached at ${H797C_WITHDRAWN_SHA}\n` }] },
     ],
   });
-  await store.appendRound(H797_RUN_ID, {
+  await fixture.appendRound(H797_RUN_ID, {
     round: 23,
     messages: [],
     kind: CANCEL_ROW_KIND,
     dedupKey: `${targetKey}:cancel:m1`,
     targetKey,
   });
-  await store.appendRound(H797_RUN_ID, {
+  await fixture.appendRound(H797_RUN_ID, {
     round: H797_FOLD_TO,
     dedupKey: "fixture:797c:fold",
     folded: true,
     foldedRoundRange: { from: 1, to: H797_FOLD_TO },
     messages: [],
   });
-  return store;
+  return deferred ? deferredLedgerStore(fixture, H797_RUN_ID) : fixture;
 }
 
 test("#797 H7b：观察到撤回标记 ⇒ 证据不完整 ⇒ 不许下 not_in_ledger（不滤行）", async () => {
   // ① 证据面（真实形状主 fixture）：标记行与被撤回的行**不滤**（本层不许重写第二份投影），
   //    但必须把「观察到撤回标记」记下来并因此判不完整；真实 user `text` 块不进文本池。
-  const evidence = await core.readLedgerEvidence({ store: await seed797CancelStore(), runId: H797_RUN_ID });
+  const evidence = await core.readLedgerEvidence({
+    store: await seed797CancelStore({ deferred: false }), runId: H797_RUN_ID,
+  });
   assert.equal(evidence.source, "loadRawRows", "读的是原始行探针（标记行与被撤回的行都不经过投影）");
   assert.ok(evidence.rows.length >= 2, `不滤行：撤回标记行与目标行都还在证据面里：${JSON.stringify(evidence.rows)}`);
   assert.ok(!evidence.rows.map((row) => row?.text ?? "").join("\n").includes(H797C_WITHDRAWN_SHA),
@@ -2998,7 +3037,9 @@ test("#797 H7b：观察到撤回标记 ⇒ 证据不完整 ⇒ 不许下 not_in_
   assert.equal(evidence.ledgerComplete, false, "观察到撤回标记 ⇒ 证据不完整");
   // 前瞻格（手工形状，真实 helper 造不出）：钉「不滤行 ⇒ 被撤回那行的 tool_result 正文仍逐字
   // 留在文本池，只是不再算『完整』」。引擎将来若允许撤回任意行，这条路径才有对象。
-  const manualEvidence = await core.readLedgerEvidence({ store: await seed797CancelStoreManual(), runId: H797_RUN_ID });
+  const manualEvidence = await core.readLedgerEvidence({
+    store: await seed797CancelStoreManual({ deferred: false }), runId: H797_RUN_ID,
+  });
   assert.equal(manualEvidence.source, "loadRawRows");
   assert.equal(manualEvidence.rows.length, 3, `不滤行：被撤回的行与标记行都还在证据面里：${JSON.stringify(manualEvidence.rows)}`);
   assert.match(manualEvidence.rows.map((row) => row?.text ?? "").join("\n"), new RegExp(`HEAD detached at ${H797C_WITHDRAWN_SHA}`, "u"),
@@ -3111,8 +3152,12 @@ test("#797 H7b-注入（阻塞 3）：注入方自报 truncated:true（行数未
 test("#797 H7b-判据（阻塞 1）：kind 判据不可得 ⇒ fail-closed（ledgerComplete:false），不许下 not_in_ledger", async () => {
   // `deps.cancelRowKind === false` 是显式声明「判据不可得」的缝（模拟 README `cp -r` 部署里
   // 模块级 import 解不到 ⇒ undefined）。判据取不到时报 0 标记 ≠ 完整：这条证据必须判不完整。
+  // issue #1263：证据面那一读必须**看得见**预置行，而随后的 run 必须是合法新起（探针读到空账本）
+  // ⇒ 两个实例：未延迟的 fixture 给证据面读，延迟的那个交给 run（引擎第一次写入后才重放进它自己的账本）。
+  const kindEv = await core.readLedgerEvidence({
+    store: await seed797CancelStore({ deferred: false }), runId: H797_RUN_ID, deps: { cancelRowKind: false },
+  });
   const kindStore = await seed797CancelStore();
-  const kindEv = await core.readLedgerEvidence({ store: kindStore, runId: H797_RUN_ID, deps: { cancelRowKind: false } });
   assert.equal(kindEv.source, "loadRawRows");
   assert.deepEqual(kindEv.cancelled, { markers: 0, targets: 0, projected: 0, kindResolved: false },
     "判据不可得 ⇒ 计数全 0 但 kindResolved:false（不是『0 标记所以完整』）");

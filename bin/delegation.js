@@ -411,6 +411,11 @@ export function createCliDelegation({
           ? (request) => (/** @type {any} */ (provider)).chatStream({ ...request, onDelta: () => {} })
           : undefined);
       const recallAskMounted = childToolNames.includes("recall_ask");
+      // issue #1263（store v2 **P1(b)**）：非空账本 + 不续跑的新起现在会被引擎当场拒（`run_id_not_fresh`）。
+      // 子 run 的 `runId` 由发起者给定，而**同一个子 runId 可以被再次递过来**（重试、同名册项、宿主自己
+      // 先预置了子账本），那时它的账本已经非空 —— 那正是「接着这条 lineage」的现场。宿主口径与主 CLI
+      // 同一条：账本非空 ⇒ 续跑（`bin/cli.js:1194`）。读不到一律按「空」处理（见 `childLedgerHasRows`）。
+      const childLedgerFilled = await childLedgerHasRows(assembly.store, runId);
       const result = await runToolLoop({
         provider,
         store: assembly.store,
@@ -425,6 +430,9 @@ export function createCliDelegation({
           },
           run: {
             runId,
+            // issue #1263：这个子 runId 的账本已有行 ⇒ 这次子 run 是续跑（理由见上面 `childLedgerFilled`）。
+            // 空账本一律不给这个键，于是子 run 的终局词汇与今天逐字相同。
+            ...(childLedgerFilled ? { resume: true } : {}),
             // issue #617 P0 的叶子：子 run 的发起者关联（opaque，引擎只镜像不解释）。
             ...(parentRunId === undefined ? {} : { parentRunId }),
             cwd: root,
@@ -488,7 +496,6 @@ export function createCliDelegation({
     // 否则父 run 的 `tail` 恒报 `no_transcript_path`（真机缺陷现场）。路径必须走 store 自己的命名
     // 口径（`safeRunId` 会把不安全 id 哈希成 `run-h-<sha256>`，手拼 `${runId}.jsonl` 对那类 id 恒错）。
     transcriptPathFor: (runId) => transcriptPath(childTranscriptDir, runId),
-    // issue #630 S1（B）：名册里的 `cwd` 必须是**实际生效**的那个路径。库不知道宿主把相对路径
     // 解析到哪、也不猜缺省目录是谁，所以策略由宿主给：这里解析成绝对路径（不给 cwd 就用父 cwd），
     // 库用同一个值**既写名册、又交给 `runChild`**。以前名册里 `cwd` 缺省（`null`），而子实际在父树
     // 里跑——真机复现过：不传 cwd 时子把文件写进了父工作树，名册却什么都没说。
@@ -506,4 +513,27 @@ export function createCliDelegation({
     rosterDir: resolvedRosterDir,
     runChild,
   };
+}
+
+/**
+ * issue #1263（store v2 **P1(b)**）：子 run 的账本是否已有行 —— 宿主侧自动续跑的判据，与主 CLI
+ * 同一条规则（`bin/cli.js:1194`：账本非空 ⇒ `resume=true`）。
+ *
+ * 只有「读到数组且非空」才算非空。**读口缺席或抛错都回 `false`**：那是可选能力，真正的读失败由
+ * 引擎自己的开跑探针报成 `persistence_failed`（带 `phase: "run_start_ledger_probe"`），宿主不在这里
+ * 替它定性 —— 否则一次瞬时读错误会被宿主的静默 `false` 伪装成「账本是空的」。
+ *
+ * @param {any} store 子 run 的 transcript store（`assembly.store`）
+ * @param {string} runId 子 run 的 runId
+ * @returns {Promise<boolean>}
+ */
+async function childLedgerHasRows(store, runId) {
+  const load = /** @type {any} */ (store)?.load;
+  if (typeof load !== "function") return false;
+  try {
+    const rows = await load.call(store, runId);
+    return Array.isArray(rows) && rows.length > 0;
+  } catch {
+    return false;
+  }
 }
