@@ -44,6 +44,8 @@
 // `loadRecords` 之后调用本模块。`loadByDedupKey` / `loadMaxRound` 两个点查探针**不折叠**
 // （它们是对原始行的探针，`appendUserTurn` 快路径要的正是「这条 key 在不在」）。
 import { isDeepStrictEqual } from "node:util";
+// issue #1279（store v2 阶段 3-c）：载体选择不再只认数组位置，多载体同轮时按 `append_seq` 决胜。
+import { readAppendSeq } from "./append-seq.js";
 
 /** 消息行的 `kind` 字面值。 */
 export const MESSAGE_ROW_KIND = "message";
@@ -391,8 +393,19 @@ export function foldMessageRows(records) {
     if (isFoldableMessageRow(record)) {
       foldable += 1;
       group.rows.push(index);
-    } else if (group.carrier === -1 && isRoundCarrier(record, round)) {
-      group.carrier = index;
+    } else if (isRoundCarrier(record, round)) {
+      // issue #1279：同一轮可能有多个轮信封载体（如 `:round:<n>` 与 `:round:<n>:resume`）。修前认
+      // 「数组里第一个」（物理行位置）；现在认**最小 `append_seq`** 的那一条（真正最早落盘的载体）。
+      // 无 `append_seq` ⇒ 退回原口径（保留先出现的），既有账本逐字不变。
+      if (group.carrier === -1) {
+        group.carrier = index;
+      } else {
+        const candidateSeq = readAppendSeq(record);
+        const currentSeq = readAppendSeq(rows[group.carrier]);
+        if (candidateSeq !== undefined && (currentSeq === undefined || candidateSeq < currentSeq)) {
+          group.carrier = index;
+        }
+      }
     }
   }
   if (foldable === 0) return rows;
