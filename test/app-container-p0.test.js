@@ -260,14 +260,16 @@ test("includes the canonical response summary in onRound records", async () => {
     stopReason: "tool_use",
     usage: { input_tokens: 2, output_tokens: 3 },
   });
-  assert.equal(records[0].textPreview, "plan");
+  // issue #1281（D8 剩余）：`textPreview` 已停写——轮记录不再带这一派生副本（正文在 `response.content`），
+  // 新记录这一格恒为 undefined（同时钉住写点 0 命中）。
+  assert.equal(records[0].textPreview, undefined);
   assert.equal(records[0].toolUses, 1);
   assert.deepEqual(records[1].response, {
     content: [{ type: "text", text: "done" }],
     stopReason: "end_turn",
     usage: { input_tokens: 4, output_tokens: 1 },
   });
-  assert.equal(records[1].textPreview, "done");
+  assert.equal(records[1].textPreview, undefined);
   assert.equal(records[1].toolUses, 0);
 });
 

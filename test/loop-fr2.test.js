@@ -350,7 +350,8 @@ test("compacts context before the second round and records its payload and stats
   const roundRecord = records.find((record) => record.dedupKey === "fr2:engine:round:2");
   assert.ok(roundRecord !== undefined, `轮记录必须在（实测 ${JSON.stringify(records.map((record) => record.dedupKey))}）`);
   assert.equal(roundRecord.folded, true);
-  assert.deepEqual(roundRecord.foldedPayload, foldedPayload);
+  // issue #1281（D8 剩余）：轮记录不再写 `foldedPayload`（策略内存态那份不往记录落）。
+  assert.equal(roundRecord.foldedPayload, undefined, "#1281：归档副本不得进轮记录");
   const foldFactRow = records.find((record) => String(record.dedupKey ?? "").includes(":fold:"));
   assert.ok(foldFactRow !== undefined, "折叠摘要事实行必须与轮记录同时存在");
   assert.deepEqual(foldFactRow.messages, [], "事实行不带轮正文（宿主不得当正文渲染）");

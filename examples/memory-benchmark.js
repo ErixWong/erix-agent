@@ -1,6 +1,7 @@
 // memory-benchmark —— ADR-007 决策六：摘要保真度夹具
 // 管道：构造含已知事实的长对话 → fold-statistical 确定性折叠
-//      → 检查摘要足迹与 transcript 的 foldedPayload 档案完整性。
+//      → 检查摘要足迹与被折原文的档案完整性（注：issue #1281 起引擎不再把 `foldedPayload`
+//        写进轮记录，下文手工写入的是旧归档形状演示，现行机制把被折原文各自成 `messages` 行）。
 //
 // 这是发布前 E2E 集合中的确定性检查：不依赖模型是否使用笔记，
 // 但仍读取 relay 配置，确保发布环境的配置入口可用。
@@ -9,7 +10,7 @@ import { createMemoryTranscriptStore } from "../src/index.js";
 import { createFoldStatisticalStrategy } from "../test/helpers/fold-statistical-strategy.js";
 import { loadRelayConfig } from "./exec-demo.js";
 
-/** 植入的事实：特意不可猜，便于确认 foldedPayload 保存的是原文。 */
+/** 植入的事实：特意不可猜，便于确认被折原文的归档（旧形状演示里写进 `foldedPayload`，现行机制则留在 `messages` 行）。 */
 export const FACT = {
   keyword: "遥测服务告警阈值",
   text: "遥测服务的告警阈值定为 42.5%，这是 2026-08-20 评审会上定的，写进了运维手册第 7 节。",
@@ -74,6 +75,8 @@ export async function runMemoryBenchmark() {
     roundKey: `${runId}:round:1`,
     messages: result.messages,
     folded: result.compacted,
+    // 旧归档形状演示：issue #1281 起引擎不再把折叠副本写进轮记录（`foldedPayload` 停写），
+    // 被折原文改各自成 `messages` 行、由账本永久保存。这里手工写入只为演示旧形状，不是引擎写点。
     foldedPayload: result.foldedPayload,
     foldedRoundRange: result.foldedRoundRange,
   };
@@ -110,5 +113,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const folded = (await store.load(runId)).find((record) => record.folded);
   console.log(`model=${model} strategy=${result.strategy}`);
   console.log(`compacted=${result.compactionStats[0].compacted} foldedRounds=${result.compactionStats[0].foldedRounds}`);
-  console.log(`foldedPayload=${folded?.foldedPayload?.length ?? 0} ${folded ? "✅ 档案完整" : "❌ 缺少档案"}`);
+  console.log(`foldedPayload=${folded?.foldedPayload?.length ?? 0} ${folded ? "✅ 演示手写的旧形状归档（非引擎写点，#1281 已停写）" : "❌ 缺少档案"}`);
 }

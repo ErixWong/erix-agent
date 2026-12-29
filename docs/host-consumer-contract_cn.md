@@ -5208,7 +5208,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 | `response.content`（含 reasoning 块） | assistant 输出、工具调用或推理可能从投影及重建的模型上下文中消失。 |
 | `folded` | 折叠轮横幅与折叠段呈现被省略。 |
 | `foldedRoundRange` | 横幅失去精确的折叠轮次范围。 |
-| `foldedPayload` | 恢复与锚定所需的折叠归档消息不可用。 |
+| `foldedPayload` | 仅旧记录（已停写，issue #1281）：新轮记录不再带它，所以从不写它的 store 不丢任何东西——被折原文就在其 `messages` 行里，`recall_read` 从完整账本取回。只有**旧**账本仍带它却把它丢了，才会丢那份咨询性归档副本（恢复与锚定从不依赖它；`foldedRoundRange` / `navigationRecord` 才是指针）。 |
 | `navigationRecord` | 折叠导航及归档产物链接丢失。 |
 | `summary` | 组合折叠摘要失去轮次 action/note 兜底内容。 |
 | `round` | 轮次丢失轮号，无法按记录的轮号排序。 |
@@ -5232,8 +5232,8 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
 ```
 
 轮行本身（`<runId>:engine:round:<n>`，在 `src/loop/orchestrator.js#runToolLoop` 里以 `record`
-构造）对新 run **只留元数据**：`response`、`textPreview`、`toolUses`、`summary`、`l0facts`、
-`runState`、`judge`、`wrapup`、`compactionStats` … —— `messages` 字段已消失（旧的那个全文归档键 `toolOutputs` 已于 issue #1266 删除，引擎既不写也没人读）。
+构造）对新 run **只留元数据**：`response`、`toolUses`、`summary`、
+`runState`、`judge`、`wrapup`、`compactionStats` … —— `messages` 字段已消失（旧的那个全文归档键 `toolOutputs` 已于 issue #1266 删除，引擎既不写也没人读）。issue #1281 又停写了从前也在这个列表里的三键——`textPreview`（`response.content` 的文本投影）、`l0facts`（`extractL0Facts(messages)` 可重算）、`foldedPayload`（咨询性折叠归档，原文在 `messages`）：新记录不带它们，仍带它们的旧记录照旧逐字读回。
 `src/store/message-rows.js#foldMessageRows`（两个内置 store 的 `load()` 都会调它）把消息行
 折回那条轮行，因此 `load()` 的宿主可见形状——以及
 `records.flatMap((record) => record.messages ?? [])` 这条口径——与改造前写出的账本**除 #439 新增的
@@ -5824,11 +5824,11 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
 
 | 字段 | 通道 | 宿主指引 |
 |---|---|---|
-| `textPreview` | 展示 | 无界的 assistant 文本预览（issue #1266 D16：引擎把整轮 assistant 全文写进这个键，**不做截断**——旧文案写「有界」与实现不符）。可安全渲染；投影仅在 `response` 缺失（旧记录）时用它兜底。 |
+| `textPreview` | 展示（仅旧记录） | **已停写（issue #1281，store v2 D8）。** 新轮记录不再带这个键：它本是 `response.content` 的纯文本投影（`textFromBlocks(content)`），而正文完整地在 `response.content` 与 `messages` 通道里，纯属重复。仍带它的旧记录照旧被读：投影对无 `response` 的旧行保留 `textPreview` 兜底，旧账本仍能渲染。新轮正文从 `response.content`（或投影辅助）渲染，不从这个键。 |
 | `summary` | 展示 | 每轮的 `{ action, note }` 摘要（或 `"missing"`）。可安全渲染，通常作单行轮次注解。它**不是**折叠摘要。 |
 | `folded` / `foldedRoundRange` | 展示 | 标记早期上下文被折叠的轮次及被折叠的 round 区间。可安全渲染为“此段已折叠”横幅。 |
 | `foldedFacts` | 展示 / 取证（有界） | 被折掉的**早期历史**的机械替代物：`src/compact/fold-summary-journal.js` 的 `buildFoldedFacts()` 返回值 `{ text, source, strategy, from, to, rounds, partialRound?, bytes, truncated?, degradeReason?, foldId, seq }`，按 `FOLDED_FACTS_MAX_BYTES` 夹断。`foldId` / `seq` 是折叠身份（issue #567：本次折叠输入的稳定身份 + run 作用域序号）——在它之前写的行上没有这两个键。**`partialRound`（issue #261201-07、拆轮）——只折了一部分的那一轮：** 拆轮把它的前半折进了摘要，尾部仍然活在 `messages` 里；它单列一个键分开表达——既**不**计入 `rounds`，也**不**扩 `from`/`to`，也**不**推进 `foldedThrough` 水位线；没有被部分折的轮时不写此键。纯加法：`summary` 仍是**本轮自身**摘要，不被它覆盖；`source` 交代文本出自策略还是摘要器。**`bytes` 是正文尺寸、不是省下的量（issue #657）：** 它计的是替代物正文自身的字节数，从来不是这一折释放了多少上下文；#657 起 `fold-llm` 成功路径不再把任务正文算进去，所以把这一格读成「本折释放了多少上下文」的宿主，读到的是一个跨版本变了含义的量。resume 侧 `planFoldedHistoryTrim` 会拿它当替代物，按水位线把正文从重建的上下文里摘掉，并在 `summarySource` 里如实标 `strategy`（模型未必见过这份文本）——issue #470。 |
-| `foldedPayload` | 展示（有界） | 被折叠移除的原始消息，**仅含本轮新折走的那部分**：引擎会对着本会话已归档的内容去重，并把归档夹到一个字节预算（默认 262144 字节，`context.maxFoldedPayloadBytes` > 环境变量 `ERIX_FOLD_ARCHIVE_MAX_BYTES` > 默认值，`0` = 只留指针）——issue #460。它仍然是归档而不是展示文本：**不要**倒进聊天视图。投影只报 `meta.foldedPayloadMessages`（计数）。 |
+| `foldedPayload` | 展示（仅旧记录） | **已停写（issue #1281，store v2 D8）。** 新轮记录不再带这个键：它是折叠的咨询性逐字归档，而被折轮次的正文已作为 `messages` 行落盘（被 `load()` 折回轮载体），所以归档是逐字节副本；`resume` 从不回读它，`recall_read` 从完整账本（不是这份副本）逐字取回。仍带它的旧记录照旧逐字加载。被折轮从投影的 `role: "system"` 轮 + `foldedRoundRange` 展示（绝不把归档倒进聊天视图）；被折轮 verbatim 从 `recall_read` / `messages` 通道取。归档的夹断账目（计数/字节）仍落在兄弟键 `foldedPayloadMeta`（仍在写）。 |
 > **resume 会按折叠水位线裁正文（#462）。** 恢复时引擎从轮行推导水位线（`foldedRoundRange.to`），把水位线及以下的那些轮从重建的上下文里摘掉，再把一份**覆盖到水位线**的折叠替代物接回头部。可当替代物的有两个键：模型本来就在看的 `record.foldedSummary`（事实行，区间嵌套在 `foldedRoundRange.{from,to}`），以及 #470 之后同样可用的 `record.foldedFacts`（轮记录键，区间是**平铺**的 `{from,to}`，见上表）——后者让**不调 LLM 摘要器**的宿主策略（`sliding-window` 预算兜底；机械的 `fold-statistical` 已在 issue #261130-02 从公开面退役）续跑时不再从第 1 轮重折；用它回填时 `summarySource` 如实标 `strategy`（模型未必见过这份文本）。于是宿主在续跑后看到的重放正文会变少——账本本身不改写，被摘掉的正文各自那一行都还在。**两个键都挑不出覆盖水位线的事实**时（升版前的老账本，或折走来自预算兜底那条既无摘要也无替代物的路径），续跑上下文与今天逐字一致，所有正文保持可见。规划与回填在 `src/compact/resume-fold-trim.js` 的 `planFoldedHistoryTrim` / `injectFoldSummaryIntoHead`，两个键的形状差异（嵌套 vs 平铺）由 `pickCoveringFoldAlternative` 显式适配。**注意 #470 之后「预算兜底折走」不再等于「逐字一致」**：那条路现在也带 `foldedFacts` 替代物，水位线以下的正文同样会被裁掉。
 
 > **投递出口 `onFoldSummary`（#470）。** 折叠替代物是**宿主侧的数据**，所以宿主不该自己去轮询账本、也不该反过来猜 `record.foldedFacts` 的语义。`onFoldSummary?.(payload)` 在**替代物定稿处**被调用，**一次折叠一次**，递的是**落进轮记录的那一份**的克隆再加 `round`（`{ ...foldedFacts, round }`：`text`、`source`、`strategy`、`from`、`to`、`rounds`、`bytes`，以及有值时才带的 `truncated` / `degradeReason`。**additive（issue #479）：** 载荷还带宿主写「折走第 a–b 轮」所需的三个数，全部由引擎算好、宿主不必二次推导——`foldedRoundRange {from, to}`（本次折叠的区间，与轮记录同形）、`foldedThrough`（**折叠之后**的 run 作用域水位线）、`foldedRoundCount`（run 内累计折过的轮数）。两者都是 run 作用域，且 **resume 的 run 从持久化值（`deterministic.fold` / 轮记录）续起、不归零**——所以「run 内累计」不等于「本进程启动以来」。三者都不替换既有键；忽略它们的老宿主看到的形状逐字不变）。四条边界属于契约：**无 `text` ⇒ 不调用**（既不投递，也不造空横幅）；钩子抛错/reject **不走** `reportObserverError`，而是走 `reportHostPersistenceFailure`，即一条 `port: "notes"`、`operation: "onFoldSummary"`、`phase: "fold_summary_delivery"`、`fatal: false` 的 `persistence_error`（账本 + `diagnostics.error` + `onPersistenceError`）；这类失败**绝不改写 run 的终局**，也拖不死循环；不传这个钩子时行为逐字不变。两个形状都校，但**机制是两套**（issue #554——本节从前引用的那两句，引擎根本不打印）：`onFoldSummary` 是**能力**（#499、#545），所以 `capabilities.hooks.onFoldSummary` 给非函数值会抛 `capabilities.hooks.onFoldSummary must be a function (or omitted)`；把它扁平写进 `policy` 则按「policy 只装数据」拒（`unknown assembly policy option: "onFoldSummary" (policy carries data only: …)`）。字节上界旋钮 `config.folding.context.maxFoldedFactsBytes` **从不抛**：不是安全正整数的取值在 `buildFoldedFacts` 内部退回默认（默认值不变 = `FOLDED_FACTS_MAX_BYTES` 2048，于是宿主的「输入上限 / 输出预算 / 容器上限」可以同一个来源）。
@@ -5846,13 +5846,13 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
 > **折叠摘要的形状契约（issue #469，宿主审计 C 片；现行形状自 issue #1195 起）：** 摘要提示词只要三样东西——`标题：`（≤60 字符）、`描述：`（≤500 token，必含四样：改动要点 + 验证结论 + 2–4 个原文里出现过的字面词（同时是后续检索的检索面）+ 不写依赖上下文的指代）、以及末尾的 `白板：` 块（下一版白板的整块全文，≤ 窗口派生的白板上限 `clamp(floor(窗口 × 0.5%), 300, 4000)` token，没有窗口配置时为 `1500`）。**不再要求任何 `## ` 内容小节**：`## 行动` / `## 遗留` / `## 关键词` 已由 issue #1195 裁掉（引擎从来不解析小节——`parseSummarizerMeta` 只切 `标题：` / `描述：` / `白板：`），它们的硬要求改归 `描述：`（必含四样：改动要点 + 验证结论 + 字面词 + 不写依赖上下文的指代）以及白板的 `## 待办`（未完成项 +「已完成项禁止重做」）。issue #1198 也去掉了白板推荐结构里的 `## 事实`，并禁止把细节抄进白板：文件计数、模块清单、常量表、类名列表属于描述、笔记或原文，不属于白板。`## 教训与坑` 更早已删（issue #261128-05）：「踩过的坑」回答的是「现在是什么」，住白板（`runs.board` 的 `## 教训`）——折叠日志是过去时、白板是现在时，两边都写就是让模型维护同一件事的两套不一致描述。`maxSummaryTokens` 因此默认是「已知窗口时 `max(1400, 白板上限 + 700)`（256k → 2010、512k → 3321），没有窗口时 `1400`」；宿主显式传 `context.maxSummaryTokens` 时逐字权威。**若摘要仍然带 `## ` 小节**（宿主自备提示词、旧提示词、或模型自己坚持写），`enforceSummarySize` 照旧**从最低档开始剪且保留标题**（`## 标题` + `[已修剪]` 正文）——`## 遗留` / `## 恢复提示` 与 `## 关键词` 同列第一档，然后 `## 行动`；而**一个内容小节都没有**的摘要（现行默认形状，唯一的 `## ` 抬头是引擎追加的 `## 恢复提示`）改走**整体截断**——按预算保前缀 + `[摘要已整体截断]` 标记——保住描述前缀，而不是让整段正文塌成 `[已修剪]`。**`foldSummary.finishReason` 的值域：** 按 provider 归一后原样透出（`end_turn`、`max_tokens`、`stop_sequence` …）；`max_tokens` 表示摘要本身被模型输出预算截断、**不是完整摘要**。宿主遇到未知值必须按「未知」处理，不得当「正常」。
 >
 > **摘要调用本身（issue #469 ①②③，erix-station 2026-10-26 裁决）。** 三条边界属于契约、不是可调默认值。**①思考显式关：** 请求同时带 `reasoning_effort: "none"`、`enable_thinking: false`、`chat_template_kwargs: {"thinking": false}`——绝不靠模型默认值（真机只带前者仍产出 584 个 `reasoning_token`）；不接受未知字段的上游可用 `thinkingMode: "inherit"` 退回旧形状。**②30 s 是整条摘要步骤的死线、不是每次尝试的：** 剩余预算按 `timeoutMs` 下发给每一次尝试，所以超窗自愈重试与首发共享同一条 30 s；剩余不足 2 s 就不再重试并记 `budgetExhausted`。**超时永不重试。** **③输入范围固定：** 只喂**被折走的轮次** + **上一份折叠摘要**（续写基底，单独计 24 KB，超了从头部截并标记 `priorSummaryTruncated`）；未折走的活上下文一概不喂（那是重复付费，而且会诱导摘要去复述模型仍看得见的东西）。被折窗口本身以**字节**为上限（那个上限的**下限**是 48 KB；宿主没配 `maxSummarizerInputBytes` 时实际上限按窗口派生，见上一段的四旋钮派生注记），按**整轮**从旧到新截，绝不截断单轮中部；另有一层由 `budgetTokens` 同源推出的 **token 护栏**作为模型窗口的最后一道防线，它**可能**丢单条最旧消息，所以「48 KB 那顶帽子」不能读成「轮永远不会被切开」。注意缺省分块路径的先后顺序：**先**按事务边界切块（块内再按上面的口径逐块 / 逐码点细分）、**后**才跑 token 守卫，一条逐块切过之后仍然切不开的事务（`tool_use` opener 自身超界、不可文本化的块、上界小到装不下一个码点）会在切块这一步就以 `fold_chunk_oversized` 失败，根本到不了守卫。两层都留省略注。
-| `foldedPayloadMeta` | 展示 / 取证 | `{ messages, bytes, capBytes, droppedMessages, droppedBytes, dedupedMessages, dedupedBytes }`——这份归档实际携带了本次折叠的多少，外加 `rejectedByHost: true`（宿主对单条记录定界、引擎剥掉归档重试后拿下的那条）。咨询性字段；可渲染为“归档已夹断”的标注。 |
+| `foldedPayloadMeta` | 展示 / 取证 | **仍在写（issue #1281）。** `{ messages, bytes, capBytes, droppedMessages, droppedBytes, dedupedMessages, dedupedBytes }`——本次折叠的有界归档实际携带/夹断了多少。咨询性字段；可渲染为“归档已夹断”的标注。`rejectedByHost` **永不再置位**（issue #1281 删了 #460 的「宿主拒收时剥归档重试」兜底：归档停写后轮记录不会再因归档尺寸被拒）。 |
 | `navigationRecord` | 展示 | 有界归档指针 `{ roundFrom, roundTo, artifacts[], truncated? }`，指向被恢复的工具输出。渲染为导航链接/指针，绝不作为消息内容。 |
 | `messages` | 模型 | 精确的模型上下文切片，含 `tool_use`/`tool_result` 块与折叠占位符。不要裸渲染；投影从中提取可展示文本与工具调用摘要。issue #335 起，投影里 assistant 条目的**正文正本也以这里为准**（消息一成型就落盘）；`response.content` 只是老账本与宿主手写行的回退。 |
 | `messages[].meta` | 模型 / 引擎 | 保留该对象及未知键。`meta.source` 是引擎保留标记，投影分类与 judge 可见性依赖它；不得复用它承载宿主自己的来源信息。 |
 | `response` | 模型 | 完整的 provider 响应内容（`text`、`reasoning`、`tool_use` 块）、`stopReason`、`usage`。投影展示的正文与块取自 `messages`，不再取自这里；只有 `stopReason`/`usage` 会被抄进投影的 `meta`。其块形状是模型面向的，可能变化。**它的 `usage` 只含本轮最后一发响应**——本轮的完整逐轮账是同级键 `record.usage`（见「用量分账：逐轮账 vs 引擎开销（issue #438）」）。 |
 | `sentRequestParams` | 模型 / 取证 | **纯加法（issue #785 P1）。**本轮 reasoning 相关参数**实际写进请求体**的值：`{ reasoningEffort: { hostValue, sentValue, source, translated? } }`——`hostValue` 是宿主给的值（**取在 payload 翻译之前**），`sentValue` 是真正发出进程的值（GLM `none → low`，ADR-017；两者可以不同，谁也不顶替谁），`source` 是供值通道（`request` / `slotDefault` / `providerOptions` / `extraBody`）。可以当诊断小标题渲染，绝不当模型正文渲染。**没事实就没键**：没有 reasoning 相关键的轮不带这格，而且**只有本包自带的 OpenAI provider 会交**：宿主自建 provider 交不出（引擎看不见它的 wire body）——缺席要读成*未观测*，不是*没发*。见「`reasoning_effort` 是 provider 自由字符串，它外面四层各自独立（issue #785 P1）」。 |
-| `l0facts`、`runState`、`runStateMeta`、`compactionStats`、`judge`、`wrapup`、`dedupKey`、`roundKey` | 模型 / 引擎内部 | 给 governor、resume、诊断用的事实。**`toolOutputs` 已删（issue #1266，P9）：** 超限工具结果只留开头片段 + 引擎桩，账本里没有全文可回读（旧账本可能仍带着个键，但没人读它）。只有 `judge`/`wrapup`/`summary`/`stopReason`/`usage`/`toolUses`/`dedupKey` 被拷进投影的 `meta` 供可选标注；其余不属于展示表面。**`runState` 是按能力保留的恢复载体（#843）：** 除非 `saveRunState` 与 `loadRunState` 都可调用，否则轮记录会保留副本；只有独立通道能闭合读写时才省掉每轮副本。缺少任一方法的 store 会保留副本，独立 state 缺席时可从最新 record 回退；两方法齐备的 store 依赖独立 state，加载结果缺席时没有新轮记录副本可回退，已存在但无效时也不回退。**`runStateMeta`** `{ bytes, capBytes, truncated }` 是本轮刷新的 run-state 快照体积观测，与存储通道无关；它不表示外层轮记录或独立状态文件的字节数。两方法齐备的 store 上，该键可能与**没有** `runState` 兄弟键的记录同时出现；逐轮体积增长已转移到独立 state 通道。`bytes` 使用夹断同一把尺 `Buffer.byteLength(JSON.stringify(copy), "utf8")`，`capBytes` 来自 `RUN_STATE_MAX_SERIALIZED_BYTES`，`truncated` 是超上限或快照带 `bounds.truncated`（夹断后的快照也可能低于上限；实测 64,893 B / 65,536 B）。无可测状态就不写键；缺席表示未知，不是 `truncated: false`。引擎不读取该元数据，也不影响 resume 或停门；账本节省来自省掉重复的 `runState` 副本。 |
+| `l0facts`、`runState`、`runStateMeta`、`compactionStats`、`judge`、`wrapup`、`dedupKey`、`roundKey` | 模型 / 引擎内部 | 给 governor、resume、诊断用的事实。**`toolOutputs` 已删（issue #1266，P9）：** 超限工具结果只留开头片段 + 引擎桩，账本里没有全文可回读（旧账本可能仍带着个键，但没人读它）。**`l0facts` 已停写（issue #1281）：** 新轮记录不带它；它是 `extractL0Facts(roundMessages)`，从本轮消息即可重算，续跑用共享 `errorSeen` map 重放该提取器（与写入侧同一算法）重建 governor 的累计错误态。仍带 `l0facts` 的旧记录续跑时照旧优先逐字采用。只有 `judge`/`wrapup`/`summary`/`stopReason`/`usage`/`toolUses`/`dedupKey` 被拷进投影的 `meta` 供可选标注；其余不属于展示表面。**`runState` 是按能力保留的恢复载体（#843）：** 除非 `saveRunState` 与 `loadRunState` 都可调用，否则轮记录会保留副本；只有独立通道能闭合读写时才省掉每轮副本。缺少任一方法的 store 会保留副本，独立 state 缺席时可从最新 record 回退；两方法齐备的 store 依赖独立 state，加载结果缺席时没有新轮记录副本可回退，已存在但无效时也不回退。**`runStateMeta`** `{ bytes, capBytes, truncated }` 是本轮刷新的 run-state 快照体积观测，与存储通道无关；它不表示外层轮记录或独立状态文件的字节数。两方法齐备的 store 上，该键可能与**没有** `runState` 兄弟键的记录同时出现；逐轮体积增长已转移到独立 state 通道。`bytes` 使用夹断同一把尺 `Buffer.byteLength(JSON.stringify(copy), "utf8")`，`capBytes` 来自 `RUN_STATE_MAX_SERIALIZED_BYTES`，`truncated` 是超上限或快照带 `bounds.truncated`（夹断后的快照也可能低于上限；实测 64,893 B / 65,536 B）。无可测状态就不写键；缺席表示未知，不是 `truncated: false`。引擎不读取该元数据，也不影响 resume 或停门；账本节省来自省掉重复的 `runState` 副本。 |
 
 ### 稳定性承诺
 
@@ -5877,14 +5877,15 @@ const turns = projectTranscriptForDisplay(await store.load(runId));
   `navigationRecord` 产物计数的有界组合。
 - `meta.foldedRoundRange`、`meta.navigationRecord`、`meta.foldedPayloadMessages` 为宿主
   的折叠段 UI 提供信息（“此段已折叠，摘要如下”，外加归档链接）。
-- 宿主不得在聊天流中渲染 `foldedPayload` 内容。它是被折叠掉的原始材料，为恢复与锚点
-  保留；展示它会破坏折叠，把模型已看不到的负载重新塞回来。
-- **归档是咨询性的、且有界（issue #460）。** 宿主有权对**单条记录**定界（本站 1 MB）。
-  宿主对超限记录回 `400` **不得**被换算成令 run 终局的 `persistence_failed`：引擎会剥掉
-  `foldedPayload`、重试一次 `appendRound`，并记一条非致命（`fatal: false`）的持久化事实；
-  降级那条记录带 `foldedPayloadMeta.rejectedByHost: true`。只有剥完仍失败才终局。宿主
-  不得把「归档缺失或被夹断」当成数据丢失：正文早已在各自那一行轮记录里，而
-  `foldedRoundRange` 与 `navigationRecord` 仍是那份有界指针。
+- 宿主不得在聊天流中渲染 `foldedPayload` 内容。它是被折叠掉的原始材料——只有**旧**记录还带着它
+  （新轮记录不再写，见下面的停写说明），恢复与锚定也从不读它；展示它会破坏折叠，把模型已看不到的
+  负载重新塞回来。
+- **归档已停写（issue #1281，store v2 D8）。** 轮记录不再带咨询性的 `foldedPayload` 副本，所以
+  一条记录不会再**因归档**而超限——#460 的「宿主拒收时剥归档重试」兜底（剥 `foldedPayload`、重试一次、
+  置 `foldedPayloadMeta.rejectedByHost: true`）因此退役：无从可剥，`rejectedByHost` 不再置位。因**其它**
+  原因导致的轮记录写失败就是真正的存储故障，与其他账本写同口径传播（`persist` 已自带退避重试）。宿主
+  不得把「归档缺失」当成数据丢失：被折原文已在各自消息行里、被 `load()` 折回，且 `foldedRoundRange`
+  与 `navigationRecord` 仍是有界指针；被折轮 verbatim 从 `recall_read` / `messages` 通道取。
 
 ### 推理文本
 

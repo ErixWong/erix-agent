@@ -39,6 +39,10 @@ export { FoldSeedUnavailableError } from "./transcript-core.js";
 const HASHED_RUN_ID_PREFIX = "run-h-";
 
 /**
+ * 轮记录形状（store v2 #1281 口径）：`textPreview` / `l0facts` / `foldedPayload` 已从引擎
+ * 停写（均为从账本可重算/冗余的派生副本），但仍作为**可选字段**保留——旧账本行可能带它们，
+ * `load()` 需原样读回（读侧兼容）。新写入的记录不再带这三个键。`foldedPayloadMeta` 仍在写。
+ *
  * @typedef {{
  *   round:number,
  *   messages: object[],

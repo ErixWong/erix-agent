@@ -90,8 +90,11 @@ test("#460 去重：同一份正文只归档一次，跨 run 从账本预入账�
   assert.deepEqual(third.payload, []);
 });
 
-// 判据 C：宿主对**单条记录**定界（本站 1 MB）时，剥掉咨询性归档重试一次，run 继续。
-test("#460 宿主拒超限记录：剥掉归档重试，run 不终局为 persistence_failed（判据 C）", async () => {
+// issue #1281（D8 剩余）：轮记录不再写 `foldedPayload` 归档副本，`#460` 的「剥归档降级」路径随之移除。
+// 新不变量：即便策略交回一个很大的归档、宿主又对单条记录定得很紧，轮记录也不会因归档撑爆——
+// 它从来就没带归档 ⇒ 首写即入库（宿主一次都不拒）、run 照常完成。钉住：rejections===0、
+// foldedPayload 恒 undefined、meta 不带 rejectedByHost（旧的剥归档降级旗标已无写家）。
+test("#1281 停写归档后：宿主定界不会因归档触发，轮记录首写即入库、run 不终局", async () => {
   const provider = createFakeProvider([
     {
       content: [{ type: "tool_use", id: "work-1", name: "work", input: {} }],
@@ -141,37 +144,31 @@ test("#460 宿主拒超限记录：剥掉归档重试，run 不终局为 persist
     initialUserMessage: "start",
     executeTool: async () => "worked",
     completion: false,
-    // #498 S3 (`input` slice A): `cacheStablePrefix` moved into the config tree (same key, new home).
     config: { input: {}, folding: { context: { budgetTokens: 99, keepRounds: 4, maxFoldedPayloadBytes: 1_000_000 } } },
     store,
     runId: "issue-460",
     diagnostics: { error: (event) => diagnostics.push(event) },
   });
 
-  assert.equal(result.finalText, "complete", "超限归档只能降级，不能改写 run 终局");
-  // `persist()` 自身带退避重试，所以宿主被拒的次数 >= 1（不是恰好 1）；
-  // 真正要钉的是：剥归档那一次重试**成功**了，于是 run 继续。
-  assert.ok(rejections >= 1);
+  assert.equal(result.finalText, "complete", "run 必须正常完成");
+  // 停写归档后轮记录不含归档，不会因归档撑爆 ⇒ 宿主一次都不该拒。
+  assert.equal(rejections, 0,
+    `轮记录不得因归档被宿主拒（归档已不入记录），实测被拒 ${String(rejections)} 次`);
 
   const roundRecord = records.find((record) => record.dedupKey === "issue-460:engine:round:2");
-  assert.ok(roundRecord !== undefined, "剥掉归档后轮记录必须入库");
+  assert.ok(roundRecord !== undefined, "轮记录必须首写即入库");
   assert.equal(roundRecord.folded, true);
-  assert.equal(roundRecord.foldedPayload, undefined, "咨询性归档不得进这条记录");
-  assert.equal(roundRecord.foldedPayloadMeta.rejectedByHost, true);
-  assert.equal(roundRecord.foldedPayloadMeta.droppedMessages, archive.length);
-  assert.ok(payloadByteLength(roundRecord) <= HOST_LIMIT);
-
-  const degraded = diagnostics.filter((event) => event.operation === "appendRound");
-  // 两条事实：① 带归档那次 persist 自身耗尽重试的 fatal:true；② 剥归档降级的 fatal:false。
-  // 要钉的是：降级事实恰好一条，且 run 没有因此终局。
+  assert.equal(roundRecord.foldedPayload, undefined, "#1281：归档副本不得进轮记录");
+  // 旧的剥归档降级旗标已无写家（lean 路径已删）：meta 里不得出现 rejectedByHost。
+  assert.equal(roundRecord.foldedPayloadMeta?.rejectedByHost, undefined,
+    "rejectedByHost 只属旧 lean 降级路径，停写后不得再出现");
+  assert.ok(payloadByteLength(roundRecord) <= HOST_LIMIT,
+    "轮记录（不含归档）必须远小于宿主上限");
+  // 没有降级事实（没有因归档被拒 ⇒ 没有 fatal:false 的 appendRound 降级事件）。
   assert.equal(
-    degraded.filter((event) => event.fatal === false).length,
-    1,
-    `降级事实必须恰好一条 fatal:false，实测事件：${JSON.stringify(degraded.map((event) => event.fatal))}`,
-  );
-  assert.ok(
-    degraded.every((event) => event.phase === "transcript"),
-    "降级事实的 phase 仍是 transcript",
+    diagnostics.filter((event) => event.operation === "appendRound" && event.fatal === false).length,
+    0,
+    "停写后不得再有剥归档的降级事实",
   );
 });
 

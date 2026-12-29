@@ -11,7 +11,6 @@ import { estimateTokens } from "../../src/tokens.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { runDirect } from "../helpers/run-direct.js";
 import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
-import { reconstructRoundsFromBoundary } from "../../src/messages/rounds.js";
 
 // ─── 夹具：内置 sliding-window 跑一次真折叠，单次覆盖 round 1..11 ──────────────
 // maxFoldedPayloadBytes 刻意压小 ⇒ foldedPayload 被有界截断、明显小于轮数（复现
@@ -73,7 +72,10 @@ async function buildRealFold() {
   });
 
   const rows = await store.load(runId);
-  const fold = rows.find((r) => r.folded && r.foldedRoundRange && Array.isArray(r.foldedPayload) && r.foldedPayload.length > 0);
+  // issue #1281：`foldedPayload` 已从轮记录停写（它是账本已有行的逐字节副本）⇒ 折叠的**真实信号**是
+  // `folded` 旗标 + `foldedRoundRange`，不再靠归档副本探测。下方断言钉的是「被折轮原文从**账本**逐字
+  // 取回」（`ledgerMessagesFor` 读消息行，不读 foldedPayload）——那才是折叠载荷真正的去处。
+  const fold = rows.find((r) => r.folded && r.foldedRoundRange);
 
   const ledgerMessagesFor = (n) => {
     const msgRows = rows
@@ -138,27 +140,26 @@ test("#896-2 多轮真折叠（≥5 轮）：逐轮各取一次，每轮都与�
   }
 });
 
-// ─── 格 3（关键）：真折叠 foldedPayload 明显小于轮数 ⇒ 被折轮仍逐字取回 ─────────
-// 旧实现读 foldedPayload：payload 被有界截断 ⇒ 还原轮数 ≠ to-from+1 ⇒ unmappable、取不到；
-// 账本直读：每轮正文完整 ⇒ 逐字取回。这一格钉死数据源换对了。
+// ─── 格 3（关键）：`foldedPayload` 已停写 ⇒ 被折轮仍从账本逐字取回 ─────────
+// 旧实现读轮记录上的 `foldedPayload`（有界去重快照）；账本直读：每轮正文完整。
+// issue #1281 停写 foldedPayload 后，“payload ≪ 轮数”的旧对比前提不再存在于记录上（无归档可采）；
+// 本格改为：轮记录**不带** foldedPayload（停写坐实），而 recall_read 仍从**账本**逐字取回完整该轮
+// （旧实现读归档会取不到，账本直读不受影响 ⇒ 数据源确已是账本）。
 
-test("#896-3 关键：foldedPayload ≪ 轮数时，被折轮仍从账本逐字取回（旧实现在此红）", async () => {
+test("#896-3 关键：轮记录不带 foldedPayload（已停写），被折轮仍从账本逐字取回", async () => {
   const { store, runId, fold, ledgerMessagesFor } = await buildRealFold();
   const expected = fold.foldedRoundRange.to - fold.foldedRoundRange.from + 1;
-  const payloadMsgs = fold.foldedPayload.length;
-  const reconstructed = reconstructRoundsFromBoundary(fold.foldedPayload).length;
-
-  // 前提：payload 明显小于轮数，且按 payload 还原不出轮（⇒ 读 payload 的旧实现会 unmappable）
-  assert.ok(payloadMsgs < expected, `payload(${payloadMsgs}) 必须明显小于轮数(${expected})`);
-  assert.notEqual(reconstructed, expected, "按 foldedPayload 还原的轮数 ≠ 期望轮数（旧实现据此报 unmappable）");
+  // 停写坐实：载体行不再带归档副本（旧实现会拿它当数据源 ⇒ 现在为 undefined）。
+  assert.equal(fold.foldedPayload, undefined, "#1281：轮记录不得再带 foldedPayload");
+  assert.ok(expected >= 2, `折叠区间至少 2 轮（夹具前提），实测 ${expected}`);
 
   const { executeTool } = createBuiltinRecallTools({ readLedgerRows: () => store.load(runId) });
   const r = JSON.parse(await executeTool({ name: "recall_read", input: { round: 6 } }));
 
-  // 账本直读照样取回完整该轮，且逐字相等
+  // 账本直读照样取回完整该轮，且逐字相等（数据源不依赖已停写的 foldedPayload）
   assert.equal(r.status, "found");
   assert.deepEqual(r.messages, ledgerMessagesFor(6));
-  // 取回的是完整的 2 条该轮消息（而非被截断到 1 条的 payload）——旧实现给不出
+  // 取回的是完整的 2 条该轮消息（旧读归档的实现给不出）
   assert.equal(r.messageCount, 2, "取回必须是完整该轮正文，不是被有界截断的 payload");
   assert.ok(JSON.stringify(r.messages).includes("MARKER_R6_"));
 });
