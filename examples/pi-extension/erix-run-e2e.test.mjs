@@ -61,6 +61,9 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const ENGINE_TERMINATIONS = [
   "end_turn", "judge_done", "no_tool", "stall", "max_rounds_cap", "continuation_exhausted",
   "final_guard_unverified", "aborted", "failed", "persistence_failed",
+  // issue #1263（P1(b)，评审二轮 P3 一并补）：对 `runId` 的两类拒绝，都只在抛错路径出现。
+  // 漏在这里的后果是「引擎给了一个合法终局、这条 e2e 却说它不是引擎会给的」。
+  "run_id_not_fresh", "run_id_occupancy_unknown",
 ];
 
 // ---------------------------------------------------------------------------

@@ -2469,7 +2469,7 @@ TranscriptStore tiers are:
 | Optional fast-path pre-write probes (issue #157) | `loadByDedupKey`, `loadMaxRound` | `appendUserTurn` falls back to full `load` (paired: implementing one without the other behaves exactly like implementing neither) |
 | Optional raw-row anchor probe (issue #714) | `loadRawRows` | mid-sequence `tool_result` stubs are anchored on `load()`'s **folded** rows only, so a finished round's first-slice row is unreachable: those stubs repair the run's context and the engine reports `resume_journal_skipped` instead of journaling a row that would land in the wrong message. The same degradation applies when that round's carrier already carries its body (issue #729). No `persistence_capability_degraded` event — the absence is reported per resume on the existing `resume_journal_skipped` channel. Since issue #765 it is also the **only** ledger source `appendUserTurn` can consult on the #157 fast path (its dangling-`tool_use` settling), so a host implementing the two #157 probes but not this one keeps pre-writing user turns over a still-open ledger, reported per call as `unsettledToolUses.reason = "ledger_probe_absent"` |
 | Optional ledger recovery rows (issue #769) | `appendRecoveryRow`, `listRecoveryRows`, `clearRecoveryRows` | without `appendRecoveryRow`, recovery rows are not written; without `listRecoveryRows`, they are not read; without `clearRecoveryRows`, they are not cleared. There is no snapshot fallback. Absence is not an error, but **the event face is not one rule for the three**: a missing `appendRecoveryRow` (write side) or `clearRecoveryRows` (clear side) emits one `persistence_capability_degraded` event per method name, deduped for the whole run, while a missing `listRecoveryRows` (**read side**) is **silent** — the read helper returns no rows and reports nothing (`readRecoveryRowsOrRefuse` in `src/loop/resume-manager.js`), so a host has no event to listen for and must look up its own store for that method. That silence is the adjudication rather than an oversight: a store without the read method is hit by every resume, so one event per resume would re-report a static fact as noise. A method that **exists and then rejects** is not absence: a failed `listRecoveryRows` ends the run with `recovery_rows_unreadable` |
-| Optional ledger recovery-row clear (issue #769 R3) | `clearRecoveryRows` | the fresh (`resume !== true`) start clears recovery rows **only when two things hold**: persistence is on (the `persistence` option is not `"none"`) **and** the store implements this method. What a missing condition costs, and what the host then owes, is written once in the **runId lifecycle** paragraph of the recovery-row section below — this row points there instead of restating it |
+| Optional ledger recovery-row clear (issue #769 R3) | `clearRecoveryRows` | a non-resuming start clears recovery rows **only when two things hold**: persistence is on (the `persistence` option is not `"none"`) **and** the store implements this method. Since issue #1263 such a start is **refused first** (`run_id_not_fresh` when a channel was seen non-empty, `run_id_occupancy_unknown` when the recovery-row channel has a method surface (`appendRecoveryRow` or `clearRecoveryRows`) but no `listRecoveryRows`) unless the ledger is provably empty, so this clear now only ever removes **residual** rows on a ledger the engine could prove empty. What a missing condition costs, and what the host then owes, is written once in the **runId lifecycle** paragraph of the recovery-row section below — this row points there instead of restating it |
 **Not optional any more** (was: optional event channel, issue #1255 phase 2-a; **required since issue #1261 review ①**) | `appendEvent`, `loadEvents` | a missing pair now throws `TypeError` at assembly, and a failed write terminates the run as `persistence_failed`; previously event rows were simply not persisted. **In 2-a the engine neither reads nor writes this channel** — the write sites arrive with 2-b (dual-write) — so its absence emits no `persistence_capability_degraded` today and changes no engine behaviour; the shape and idempotency discipline are in the event-channel section below |
 
 Historical shape only: before 0.42.0 the now-removed `loadRunStateStatus` resolved to a terminal status
@@ -4230,8 +4230,9 @@ mutually exclusive. Line references are the implementation truth; if code and
 table disagree, the code is right and this table is a bug.
 
 Nine reasons are enumerable on the return path (`runToolLoop` at `src/loop/orchestrator.js`);
-`persistence_failed` is a tenth that only ever appears on the throw path, so it
-is listed too. `truncated` is `true` exactly for `max_rounds_cap`,
+`persistence_failed` is a tenth that only ever appears on the throw path, together with an eleventh
+(`run_id_not_fresh`) and a twelfth (`run_id_occupancy_unknown`), both issue #1263 — see the runId lifecycle
+paragraph), so they are listed too. `truncated` is `true` exactly for `max_rounds_cap`,
 `continuation_exhausted`, `stall`, and `final_guard_unverified` — the membership test is
 `TRUNCATED_TERMINATION_REASONS` (`src/loop/termination.js`).
 
@@ -4247,6 +4248,8 @@ is listed too. `truncated` is `true` exactly for `max_rounds_cap`,
 | `aborted` | the terminal `fail` (`src/loop/orchestrator.js`) path while the host signal is aborted | overrides failure classification on the throw path — the signal is checked first. Since issue #173 a host callback cannot reach this row by throwing: `signal.abort()` is the only callback-side trigger, and the issue #180 payload rule above still applies to it. Since issue #282 the same check also runs at the head of the terminal `stop` branch and again before `finish(reason)`, so a pre-terminal value-added call (round judge / final guard) can no longer rewrite a user abort into `judge_done` or `final_guard_unverified` — see "Value-added calls before the terminal decision (issue #282)" | nothing to disable: the trigger is the host's own `AbortSignal` | **bill, do not auto-retry**: read `error.usage` / `error.rounds` / `error.finalText` (issue #180) and `termination.partial`; the user asked for this stop. A **silent** run is no longer guaranteed to land here: since issue #441 the CLI wires the engine's retryable phase deadlines, so silence ends `failed` / `errorCode: "timeout"` once the retries are exhausted (see "Silence is a retryable deadline"); this row now means the signal was really aborted — by the host, or by the idle watchdog when no phase deadline could fire. When the watchdog is the one that fired, the payload still rides on the thrown error under `code: "idle_timeout"` (issue #440, see "The CLI's idle kill keeps the payload") |
 | `failed` | any error thrown inside the run lifecycle, via `fail` (`src/loop/orchestrator.js`), the round-loop catch that funnels into `fail`, with `termination.errorCode` passed through by `withErrorCode` (`src/loop/termination.js`). A host observer throw is no longer one of those sources (issue #173) | catch-all: it outranks every pending governance decision because the round never completed | `retry:{attempts, backoffBaseMs, backoffMaxMs}` decides how much is retried before this reason appears (`src/loop/orchestrator.js`); the reason itself is not disableable | **branch on `termination.errorCode`** (issue #176): retryable (`timeout`, `rate_limited`, `server`) → backoff retry; `auth` → alert and stop; `invalid_request` / `not_found` / `conflict` (issue #179) → fix the request, the model name, or the colliding resource — re-sending the same payload cannot help; `unknown` → inspect `termination.detail` |
 | `persistence_failed` | same `fail` (`src/loop/orchestrator.js`) path, selected when the error carries persistence info, which also adds `operation` / `phase` / `sideEffect` (`src/loop/orchestrator.js`) | replaces `failed`, never the reverse; carries no `errorCode` (that field is `failed`-only) | `persistence:"none"` removes the transcript write path entirely; optional store capabilities degrade instead of failing (see capability tiers) | **alert**: side effects were tracked, so this is an integrity signal (ADR-013), not a retry candidate |
+| `run_id_not_fresh` | thrown before the first round and before any write (`src/loop/run-start-guard.js`, routed through the same `fail` in `src/loop/orchestrator.js`), selected when a **non-resuming** start finds that `runId`'s ledger non-empty; adds `runId` / `nonEmptyChannels` / `ledgerRowCounts`, and the error's own `code` repeats the value | a **refusal of the runId**, not a store fault: the store answered every read, so it deliberately carries **no** `operation` / `phase` / `sideEffect` (those three are `persistence_failed`-only) | never when `resume === true`; never with `persistence:"none"`; never on an empty ledger; the recovery-row channel is simply skipped when all three of its methods are absent (`appendRecoveryRow` / `listRecoveryRows` / `clearRecoveryRows`) — it then contributes nothing to `nonEmptyChannels`, while `load` / `loadEvents` still count on their own | **fix the identity**: either pass `resume: true` to continue this lineage or give the new generation a **new `runId`** — retrying the same combination repeats the refusal, and nothing was written meanwhile |
+| `run_id_occupancy_unknown` | thrown at the same point, selected when a **non-resuming** start can establish that the recovery-row channel has a **method surface but no reader** (`listRecoveryRows` missing while `appendRecoveryRow` **or** `clearRecoveryRows` is present): occupancy is unknown, which is not the same as empty; adds `runId` / `unknownChannels` / `ledgerRowCounts` (unread channel reports `null`, never `0`) | also a **refusal of the runId**, not a store fault — no `operation` / `phase` / `sideEffect`. Non-empty **wins** over unknown: if another channel was seen non-empty, the value above is used instead | **two exits**: implement `listRecoveryRows` on the store, or start this generation under a **new `runId`** (`resume: true` is the third: say out loud that this run continues the lineage) |
 
 **An empty `content` array is not the same fact on the two sides of a turn.** On the **user**
 side `content: []` is the only **block-array** shape with no text that still counts as a real
@@ -8144,7 +8147,8 @@ bodies included).
   run-start clear.
 
 Write timing: the `tool-executed` row is appended **the moment the executor returns** — before the `tool_result` row
-lands, and therefore before any snapshot write of that round. That ordering is the whole point: *"`tool_use` with no
+lands, and therefore before anything else of that round is persisted (there is no snapshot write to race — the
+latest-only snapshot channel was removed by issue #1250). That ordering is the whole point: *"`tool_use` with no
 `tool_result`" does not imply "the tool did not run"*, so "did it run" is carried explicitly by this row and is never
 inferred from the absence of another row.
 
@@ -8154,7 +8158,8 @@ that file's rows in append order, `clearRecoveryRows(runId)` → removes **the f
 and absence and failure are two different things:
 
 - **Absent** (the method is not on the store) is a legal degradation: the engine skips that step; the
-  corresponding recovery row is unavailable, with no run-snapshot fallback. Other transcript and run-state facts
+  corresponding recovery row is unavailable, with no snapshot fallback — there is no snapshot channel left to fall
+  back to (issue #1250 removed it). Other transcript and run-state facts
   remain available through their own channels. **How loudly it degrades depends on which side is missing** — a
   host must not expect one channel for all three:
   - a missing **write** method `appendRecoveryRow`, or a missing **clear** method `clearRecoveryRows`, emits one
@@ -8186,9 +8191,73 @@ and absence and failure are two different things:
   `transcript` (a recovery row could not be written), `resume_recovery_rows` (the rows could not be read here) and
   `recovery_rows_clear` (the fresh-start clear failed). A host must not collapse those three into one bucket.
 
-**runId lifecycle.** `runId` names one **persisted run lineage**, not one logical run. A fresh start
-(`resume !== true`) that reuses a `runId` clears that lineage's recovery rows before the first round writes — and
-that clear is **conditional on two things**, both of which a host has to check rather than assume:
+**runId lifecycle.** `runId` names one **persisted run lineage**, not one logical run. Since issue #1263
+(store v2 **P1(b)**) that sentence is **enforced**, not merely phrased: a start that does **not** resume and runs
+with persistence on **reads the ledger before it writes anything**, and if that ledger is **not empty** the start is
+**refused on the spot** — it does not append into the previous lineage.
+
+- **What is probed, and in what order.** All three channels count: round records (`load`), events (`loadEvents`),
+  recovery rows (`listRecoveryRows`). A single row in **any** one of them makes the ledger non-empty. An absent
+  **read** method does not prove the data is absent (review round 2 of #1263), so what decides "unknown" is the
+  **recovery-row surface**, not the read method alone: if the store implements `appendRecoveryRow` (it can put
+  rows there) *or* `clearRecoveryRows` (a start the engine lets through would clear rows it never read), then
+  that channel is live but unreadable ⇒ occupancy is **unknown** ⇒ the start is **refused**
+  (`run_id_occupancy_unknown`, below). The second half is the one that used to leak: "can clear, cannot read" is
+  precisely "cleared a table it never read".
+- **All three methods absent is a *host declaration*, not an engine guarantee.** With no `listRecoveryRows`, no
+  `appendRecoveryRow` **and** no `clearRecoveryRows`, the only surface the engine can see says "this store has no
+  such channel" ⇒ the channel is skipped and the start proceeds — and the engine then neither reads nor clears
+  that table, so **rows that exist anyway stay there, uncleared**. The obligation is the host's: by shipping that
+  shape it declares recovery rows not to be a channel of this store, and if the same persisted data is ever
+  opened by a store shape that *does* carry the channel (or an earlier generation wrote rows through one), the
+  host must give the new generation a **new `runId`** on its own word — the engine cannot see through methods it
+  was never given. It is deliberately not promoted to a required method: a store that truly never had this
+  channel keeps running on the documented required surface (see the capability table), at the price of this
+  paragraph being a promise the host makes rather than one the engine checks.
+- **`run_id_occupancy_unknown` — "not provably empty" is refused too.** Same family, different diagnosis, and
+  deliberately a different value: `run_id_not_fresh` means the engine **saw** rows (the only exit is a new
+  `runId`), while this one means a channel could not be read (the host has an extra exit: implement
+  `listRecoveryRows`). Shape matches its sibling: `termination.reason` equals the error's own `code`, plus
+  `runId` / `unknownChannels` / `ledgerRowCounts` — where a channel that was never read reports `null`, **not**
+  `0`, because `0` would report "looked, and it was empty". Like the refusal above it carries **no**
+  `operation` / `phase` / `sideEffect`, and non-empty still wins over unknown (a stronger diagnosis beats a
+  weaker one).
+- **Nothing is written first.** The probe runs **before** `clearRecoveryRows` and **before** the first provider
+  request, so a refused start leaves **zero** new rows on disk and leaves the previous lineage's rows — including
+  its `tool-executed` evidence — untouched. That is what keeps both exits available afterwards.
+- **Terminal shape.** `termination.reason: "run_id_not_fresh"`, and the same value as the thrown error's own
+  `code`, so a host that only catches can branch without parsing prose. Machine-readable fields on that
+  termination: `runId`, `nonEmptyChannels` (the subset of `"rounds" | "events" | "recoveryRows"` that actually had
+  rows) and `ledgerRowCounts`. The `detail` names both exits. Note what the reason is **not**: it is **not**
+  `persistence_failed`, because the store answered every read successfully — what was illegal was the combination
+  of a reused `runId` and a non-resuming start. A host that sees `persistence_failed` should look at its store;
+  a host that sees `run_id_not_fresh` has to change the `runId` it passed (or resume).
+- **What counts as “does not resume”** is one strict test, `resume !== true`, shared by this gate and the
+  recovery-row clear that follows it (review round 1 of #1263): only `resume === true` continues a lineage.
+  `undefined` / `false` / `null` / `0` / empty string **and truthy non-booleans such as `"yes"` or `1`** are
+  all new starts — probed and cleared under the same rule, so no value can be told “you are continuing” by
+  one line and “you are a new generation” by the next. `src/loop/resume-manager.js` keeps its truthiness
+  test, but it answers a different question (whether to rebuild context from the ledger) and cannot let a
+  value that is not exactly `true` bypass this gate. Both built-in hosts pass a real boolean.
+- **The three “carry on as before” cases.** `resume === true` (that is how a lineage continues); `persistence: "none"`
+  (`persistenceRequired === false` — there is no store to probe, and **no** diagnostic is emitted, so a host with
+  persistence off must not read a refusal out of this paragraph either); and an **empty** ledger — a new `runId` on
+  a fresh container is the normal path and costs nothing.
+- **A probe that cannot read is not “empty”.** If one of those three reads throws or answers with a non-array, the
+  start ends terminally with `reason: "persistence_failed"`, `operation` naming the failing method
+  (`load` / `loadEvents` / `listRecoveryRows`), `phase: "run_start_ledger_probe"`, `sideEffect: "not_started"`
+  (this process has done nothing yet, so a full retry owes no external side effect) plus `errorCode` with the root
+  cause. Treating “could not read” as “nothing there” would let a new start append into a ledger it never looked at.
+
+Why refuse instead of running: appending a new generation into an existing ledger collides on dedup keys — the
+events channel hardest, because its keys are `<kind>:<sequence>` and a new start does not read `loadEvents` to seed
+those counters, so the first `todo-update:1` hits a key that already exists. Since issue #769 that conflict is
+fatal, and it reached hosts as an unexplainable `persistence_failed` that read like “my store is broken”.
+
+The recovery-row clear, after #1263. A non-resuming start still clears that lineage's recovery rows before the
+first round writes, but the rule above means it now only ever meets **residual** rows on a ledger the probe read as
+empty (the store lacking `listRecoveryRows` case). The clear stays **conditional on two things**, both of which a
+host has to check rather than assume:
 
 - **persistence is on.** When `persistenceRequired === false` the write helper returns before it ever touches the
   store (`persistClassified` in `src/loop/orchestrator.js`): nothing is cleared and **no** diagnostic is emitted, so
@@ -8199,9 +8268,10 @@ that clear is **conditional on two things**, both of which a host has to check r
   exists.
 
 Where both hold, rows from an earlier process cannot be mistaken for evidence of this one. That clear removes
-recovery rows only: the round-record ledger keeps its history (append-only, its event keys carry the round), and the
-latest-only snapshot is not deleted — its next write overwrites it. **A clear that is attempted and fails is
-terminal**: a store that implements `clearRecoveryRows` and throws ends the fresh start with
+recovery rows only: the round-record ledger keeps its history (append-only, its event keys carry the round), and
+there is **no** snapshot channel left to clean up — issue #1250 removed the latest-only `.state.json` /
+`.status.json` slots, so “the clear also handles the snapshot” is no longer true because there is no snapshot.
+**A clear that is attempted and fails is terminal**: a store that implements `clearRecoveryRows` and throws ends the fresh start with
 `reason: "persistence_failed"`, `operation: "clearRecoveryRows"`, `phase: "recovery_rows_clear"`,
 `sideEffect: "not_started"`. The reason for that asymmetry is a promise, not a stack trace: **absence** means the
 host never promised this capability (and this contract asks such a host to move to a new `runId`), while
@@ -8228,8 +8298,9 @@ Measured cost, this tree, one tool execution per round (`node --test test/store/
 byte test prints these): a `tool-executed` carrier row is **~226 B**, and the `tool-result-unledgered` fallback adds
 **~290 B** only when a result could not be committed to the message ledger. A round in which the result row landed
 writes **one row** (~234 B measured). No write
-amplification is saved by this slice: the now-removed latest-only `.state.json` channel (two write sites in
-`src/loop/orchestrator.js`) stays exactly as big as it is, so any "we saved bytes" claim has to name that channel too.
+amplification is saved by this slice: the latest-only `.state.json` channel (its two write sites in
+`src/loop/orchestrator.js`) is **gone** — removed by issue #1250 — so a "we saved bytes" claim has to name the rows
+it actually removed, and must not count a channel that no longer exists.
 Two limits on how those figures may be quoted: the fallback row's number is a **sample measurement** whose
 `toolResult` already carries a short sample body — the row holds the **whole result content**, so the real cost grows
 with it (the byte test in that same file asserts that emptying the result body shrinks the line). And the per-round

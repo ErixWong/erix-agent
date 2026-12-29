@@ -53,6 +53,8 @@ import {
 import { createDelegateTool } from "../src/tools/index.js";
 import { transcriptPath } from "../src/store/file.js";
 import { createCliAssemblyRoot } from "./assembly-root.js";
+// issue #1263（评审一轮 P3）：子 run 的「账本占用」判据复用引擎那一支探针，不在宿主侧写第二份。
+import { readLedgerOccupancy } from "../src/loop/run-start-guard.js";
 import { buildCompactionContext, resolveCompactionBudget, splitCompactionContext } from "./config.js";
 import { buildCaptureRecoveryHint, buildCaptureStub } from "./final-guard.js";
 // issue #746（评审必修 2 → 第 3 轮必修①）：子的提示词必须跟**子的真工具面**，口径与父侧同一份。
@@ -411,6 +413,14 @@ export function createCliDelegation({
           ? (request) => (/** @type {any} */ (provider)).chatStream({ ...request, onDelta: () => {} })
           : undefined);
       const recallAskMounted = childToolNames.includes("recall_ask");
+      // issue #1263（store v2 **P1(b)**）：非空账本 + 不续跑的新起现在会被引擎当场拒（`run_id_not_fresh`）。
+      // 子 run 的 `runId` 由发起者给定，而**同一个子 runId 可以被再次递过来**（重试、同名册项、宿主自己
+      // 先预置了子账本），那时它的账本已经非空 —— 那正是「接着这条 lineage」的现场。宿主口径与主 CLI
+      // 同一条：**有轮记录**才续跑（`bin/cli.js:1194`）。占用判据**复用引擎那一支探针**（三张表都看，见
+      // `childLedgerIsContinuation`）；但**设不设 `resume` 只看轮记录** —— `resume-manager` 要求
+      // `store.load()` 至少有一条轮记录，只有 events 或只有恢复行的账本递 `resume: true` 会进恢复分支
+      // 然后报「无可恢复记录」（评审二轮 P2）⇒ 那种子账本不设 resume，交回引擎给 `run_id_not_fresh`。
+      const childLedgerFilled = await childLedgerIsContinuation(assembly.store, runId);
       const result = await runToolLoop({
         provider,
         store: assembly.store,
@@ -425,6 +435,9 @@ export function createCliDelegation({
           },
           run: {
             runId,
+            // issue #1263：这个子 runId 的账本**有轮记录** ⇒ 这次子 run 是续跑（理由见上面
+            // `childLedgerFilled`）。空账本、以及只有 events / 只有恢复行的账本都不给这个键。
+            ...(childLedgerFilled ? { resume: true } : {}),
             // issue #617 P0 的叶子：子 run 的发起者关联（opaque，引擎只镜像不解释）。
             ...(parentRunId === undefined ? {} : { parentRunId }),
             cwd: root,
@@ -488,7 +501,6 @@ export function createCliDelegation({
     // 否则父 run 的 `tail` 恒报 `no_transcript_path`（真机缺陷现场）。路径必须走 store 自己的命名
     // 口径（`safeRunId` 会把不安全 id 哈希成 `run-h-<sha256>`，手拼 `${runId}.jsonl` 对那类 id 恒错）。
     transcriptPathFor: (runId) => transcriptPath(childTranscriptDir, runId),
-    // issue #630 S1（B）：名册里的 `cwd` 必须是**实际生效**的那个路径。库不知道宿主把相对路径
     // 解析到哪、也不猜缺省目录是谁，所以策略由宿主给：这里解析成绝对路径（不给 cwd 就用父 cwd），
     // 库用同一个值**既写名册、又交给 `runChild`**。以前名册里 `cwd` 缺省（`null`），而子实际在父树
     // 里跑——真机复现过：不传 cwd 时子把文件写进了父工作树，名册却什么都没说。
@@ -506,4 +518,42 @@ export function createCliDelegation({
     rosterDir: resolvedRosterDir,
     runChild,
   };
+}
+
+/**
+ * issue #1263（store v2 **P1(b)**，评审一轮 P3）：这次子 run 是不是「接着这条 lineage」。
+ *
+ * 判据**不重写第二份**：直接调引擎那支探针 `readLedgerOccupancy`（`src/loop/run-start-guard.js`），
+ * 三张表一起看（轮记录 / events / 恢复行）。这里以前只调 `store.load`，于是「子账本里只有 events、
+ * 或只有上一代留下的恢复行」那种 `runId` 会被判成空 ⇒ 不给 `resume` ⇒ 引擎随即以 `run_id_not_fresh`
+ * 拒掉这次子 run，而宿主看到的是一句「换个新 runId」——它明明什么都没写过。
+ *
+ * 结果分四格（评审**二轮** P2 把「任一表非空」收紧成「有轮记录」）：
+ *   · **轮记录非空** ⇒ `true`（给 `config.run.resume = true`，与主 CLI 同一条规则）——这是唯一一种
+ *     引擎真能重建现场的账本；
+ *   · **只有 events、或只有恢复行** ⇒ `false`。这不是「当它是空的」：那两类账本递上 `resume: true`
+ *     会走进恢复分支再抛 `resume: 无可恢复记录`（`resume-manager.js` 要 `load()` 至少交出一条轮记录），
+ *     比让它按新起走、被引擎点名 `run_id_not_fresh`（「这个 runId 已有账本，换 ID 或明说续跑」）更响；
+ *   · **读不准**（探针抛 `ledger_probe_unreadable`，或恢复行占用未知）⇒ `false`，同样不是「当它是空的」：
+ *     定性交回引擎，它会给 `persistence_failed`（`phase: "run_start_ledger_probe"`）或
+ *     `run_id_occupancy_unknown`，两条都比宿主的一句猜测响亮；
+ *   · 全空 ⇒ `false`（合法新起，子 run 的终局词汇与今天逐字相同）。
+ * 三张表仍然一起读（占用判据不重写第二份），只是**据此设不设 `resume`** 只看轮记录。
+ *
+ * @param {any} store 子 run 的 transcript store（`assembly.store`）
+ * @param {string} runId 子 run 的 runId
+ * @returns {Promise<boolean>} 这次子 run 该不该按续跑起
+ */
+export async function childLedgerIsContinuation(store, runId) {
+  let occupancy;
+  try {
+    occupancy = await readLedgerOccupancy({ store, runId });
+  } catch {
+    return false;
+  }
+  // 只有**轮记录**才算「有可恢复的现场」。引擎的恢复分支要求 `store.load()` 至少交出一条轮记录，
+  // 否则抛 `resume: 无可恢复记录`（`src/loop/resume-manager.js`，`records.length === 0` 那一支）——
+  // 于是「只有 events」或「只有恢复行」的账本递上 `resume: true` 会**进恢复分支然后失败**，
+  // 比直接让它按新起走、被引擎点名 `run_id_not_fresh` 更糟（评审二轮 P2）。
+  return (/** @type {any} */ (occupancy.counts)?.rounds ?? 0) > 0;
 }

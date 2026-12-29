@@ -991,21 +991,33 @@ test("engine round records are not deduped away by a host row with the same roun
     initialUserMessage: "engine task",
     executeTool: async () => "tool-out",
     maxRounds: 2,
+    // issue #1263（store v2 **P1(b)**）：宿主预置过历史行 ⇒ 这本账本已非空 ⇒ **不续跑的新起会被当场拒**
+    // （`run_id_not_fresh`，`src/loop/run-start-guard.js`）。宿主在「自己预置的账本上跑」的合法写法就是续跑
+    // （CLI 也是这条规则：账本非空 ⇒ `resume=true`，`bin/cli.js:1194`），本格随之走这条路 —— 去重键命名空间
+    // 分离这件事在续跑现场同样成立（引擎每一行都带自己的 `:engine:round:` 前缀，撞不上宿主的默认键）。
     config: { run: { completion: false } },
     store,
     runId,
+    resume: true,
   });
 
   assert.equal(result.finalText, "engine-answer");
   const records = await store.load(runId);
-  // 宿主行 + 引擎 round 1 行并存（修复前引擎行被同键去重吃掉，transcript 只剩宿主那行）
-  assert.deepEqual(records.map((record) => record.round), [1, 0, 1, 2]);
-  const engineRoundOne = records.filter((record) => record.round === 1
-    && (record.messages ?? []).some((message) => message.role === "assistant"));
-  assert.equal(engineRoundOne.length, 1);
-  assert.ok((engineRoundOne[0].messages ?? []).some((message) => (
+  const keyOf = (/** @type {any} */ record) => record.dedupKey ?? record.roundKey;
+  // 宿主行 + 引擎行并存（修复前引擎行被同键去重吃掉，transcript 只剩宿主那行）：
+  // 序是「宿主预置轮 1 → 引擎在同一个轮号上写的续跑提示行 → 引擎轮 2（工具）→ 轮 3（终稿）」。
+  assert.deepEqual(records.map((record) => record.round), [1, 1, 2, 3]);
+  assert.equal(keyOf(records[0]), undefined, "第一条是宿主预置行：它走默认键（既无 dedupKey 也无 roundKey）");
+  assert.deepEqual(records.slice(1).map((record) => String(keyOf(record)).startsWith(`${runId}:engine:round:`)),
+    [true, true, true], "引擎自己写的每一行都带 `:engine:round:` 命名空间");
+  assert.equal(records.filter((record) => record.round === 1 && keyOf(record) !== undefined).length, 1,
+    "与宿主行同一个轮号上，引擎那一行没被同键去重吃掉");
+  const engineToolRound = records.filter((record) => (record.messages ?? []).some((message) => (
     message.content?.some((block) => block?.type === "tool_result")
   )));
+  assert.equal(engineToolRound.length, 1);
+  assert.ok(String(keyOf(engineToolRound[0])).startsWith(`${runId}:engine:round:`),
+    "带 tool_result 的那行也是引擎自己的命名空间行（不拿宿主键写）");
   assert.ok(records.some((record) => (record.messages ?? []).some((message) => (
     message.content?.some((block) => block?.text === "engine-answer")
   ))));

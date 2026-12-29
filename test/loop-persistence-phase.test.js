@@ -63,6 +63,10 @@ test("#769 R5（M2）phase 面补格：清盘写失败 ⇒ 事件 / 抛出 / ter
     // issue #1261（阶段 2-d 评审①）：events 是必需面 ⇒ 桩也必须给全（本用例注入的是清盘失败）。
     async appendEvent() { return true; },
     async loadEvents() { return []; },
+    // issue #1263（评审二轮 P1）：这个桩**承诺了清盘**（`clearRecoveryRows` 在）却没给读口 ⇒ 恢复行那张表
+    // 是「活的但读不到」⇒ 引擎判占用未知、当场拒掉这次新起（不许清一张自己从没读过的表），根本走不到
+    // 清盘。本用例注入的正是清盘失败 ⇒ 桩要把读口给全（那也是 `run_id_occupancy_unknown` 点名的出路）。
+    async listRecoveryRows() { return []; },
     async clearRecoveryRows() {
       clearCalls += 1;
       throw injected;
