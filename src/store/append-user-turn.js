@@ -7,6 +7,9 @@ import {
   readUnledgeredToolResultRecoveryRows,
 } from "./recovery-rows.js";
 import { assertSafeRound } from "./transcript-dedup.js";
+// issue #1277（阶段 3-b，方案 C）：宿主预写「只收件」路径。`appendUserTurn` 带 `mode: "pending"` 时
+// 不写 `(round, seq)` 的 message 行，而是往 `events` 通道追加一行 `input-pending`（引擎在开新轮前物化）。
+import { appendUserInputPending } from "./input-pending.js";
 
 // ── issue #765：宿主预写用户轮**落盘之前**先结清账本尾部的悬空 `tool_use`──────────────
 //
@@ -312,7 +315,9 @@ async function maxRoundFromProbe(store, key) {
  *   key: string,               // transcript key (runId / session id)
  *   text: string,              // user message text
  *   messageId?: string|number, // stable id → stable dedupKey → idempotent reruns
- *   ts?: string                // ISO timestamp override (defaults to now)
+ *   ts?: string,               // ISO timestamp override (defaults to now)
+ *   mode?: "row"|"pending"     // 缺省 "row"（旧行为：写 `(round,seq)` 的 message 行，复用 max round）；
+ *                              // "pending" = 方案 C 收件（写 input-pending 事件，不碰轮号，需 store.appendEvent）
  * }} options
  * @returns {Promise<{
  *   key: string,
@@ -330,7 +335,7 @@ async function maxRoundFromProbe(store, key) {
  *   }
  * }>
  */
-export async function appendUserTurn(store, { key, text, messageId, ts } = {}) {
+export async function appendUserTurn(store, { key, text, messageId, ts, mode } = {}) {
   if (store === null || typeof store !== "object"
     || typeof store.load !== "function"
     || typeof store.appendRound !== "function") {
@@ -346,6 +351,34 @@ export async function appendUserTurn(store, { key, text, messageId, ts } = {}) {
   if (messageId !== undefined && messageId !== null
     && typeof messageId !== "string" && typeof messageId !== "number") {
     throw new TypeError("appendUserTurn: messageId must be a string, a number, or omitted");
+  }
+
+  // ── issue #1277（阶段 3-b，方案 C）：宿主**只收件**分支 ────────────────────────────────
+  // `mode: "pending"` ⇒ 不分配 `(round, seq)`、不碰 `messages`、不结算悬空 `tool_use`（结清是引擎物化
+  // 时的事，宿主看不到引擎私有状态），只往 `events` 通道追加一行 `input-pending`（幂等键绑 `extId`）。
+  // 引擎在「结清崩溃现场之后、开新轮之前」把它物化成 message 行（`round = 新轮, seq = 0, origin: "host"`）。
+  // 缺省（`"row"` / 未传）走下方旧行为，逐字不变 ⇒ golden 基线与既有宿主零回归。
+  if (mode === "pending") {
+    if (typeof store.appendEvent !== "function") {
+      throw new TypeError(
+        "appendUserTurn: mode \"pending\" requires store.appendEvent (input-pending events, issue #1277)",
+      );
+    }
+    // `extId` = 宿主 messageId（run 内唯一，§2.1 的 UNIQUE (key, ext_id)）；缺省生成一次性 id。
+    const extId = messageId === undefined || messageId === null
+      ? `anon-${randomUUID()}`
+      : String(messageId);
+    const received = await appendUserInputPending(store, { key, extId, text, ts });
+    // `round` 无轮号可报（收件不碰轮号）⇒ `null`；`dedupKey` 复用事件键供宿主去重；新增 `pending`/`extId`。
+    return {
+      key,
+      dedupKey: received.eventKey,
+      extId: received.extId,
+      pending: true,
+      round: null,
+      written: received.written,
+      record: received.record,
+    };
   }
 
   // dedupKey 派生不依赖 store，快/慢路径共用（#157：快路径须先于任何读取算出）。
