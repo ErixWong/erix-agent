@@ -25,7 +25,7 @@
 3. **自定义 store**：`appendMessage` / `loadMessages` 自 3-a-1 起就是必需方法（装配期抛 `TypeError`），所以本来就能装配的宿主已经有这一对。若你的实现是测试里那种**把行吞掉**的桩，现在必须真的把行留下来：引擎的正文只写在这一处，吞掉的桩会让每一轮 assistant 正文静默消失。
 4. **确实带不动这一对的 store**：引擎在写入时发现 `appendMessage` 不在场，就回落成换道前那条轮通道 `kind: "message"` 行（`dedupKey` / `roundKey` / `partOf` 全留），于是一行正文都不会丢、旧账本逐字可用。这条回落**只服务「绕过装配校验、在可选持久化模式下手注 store」那一格**（`persistence: "optional"` 且 store 只有换道前那一半）：`persistence: "required"` 下 `appendMessage` 不在场会在循环开始前就抛 `TypeError`（`validateTranscriptStore`），根本走不到这条腿。若方法**跑中途消失**（循环开始时还在），引擎仍写旧形状行（一行正文不丢）**并且**报出来（`reason: "message_channel_capability_lost"`）——静默退回轮通道不是可接受的结果。这条腿计划在本版之后的一版撤除——请把这一对补上。
 5. **读 `partOf` / 三段 `dedupKey` 的宿主**：本版把它们当**派生兼容列**，别再当落盘事实依赖；下一版撤除。身份请从 `(round, seq)` 推。
-6. **追读别人账本的宿主**：`src/tools/delegation/tail.js` 现在两份文件都读（侧车路径由名册里的 `transcriptPath` 派生）。自己写了「只读 `<runId>.jsonl` 尾部」的宿主必须照做，否则只会看到轮次行，从而**误判**成「那个 run 什么也没干」。
+6. **追读别人账本的宿主**：`src/tools/delegation/tail.js` 现在两份文件都读（侧车路径由名册里的 `transcriptPath` 派生）。自己写了「只读 `<runId>.jsonl` 尾部」的宿主必须照做，否则只会看到轮次行，从而**误判**成「那个 run 什么也没干」。别再造第二份归并：请复用 `tail.js` 导出的 `mergeLedgerWithMessageChannel(rows, channelRows, transcriptPath)`——它就是读侧那一个 `mergeMessageChannelRows`，侧车行以它落成的地址正好是结清行 `partOf` 指的 `<runId>:msg:<round>:<seq>`，落位规则也只留一处。侧车**缺文件**仍容忍（旧账本）；**真读错**不容忍：`tail` 返 `ok: false, reason: "sidecar_unreadable"` 并带 `detail`。
 
 ## 怎么验宿主升对了
 
