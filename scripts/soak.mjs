@@ -941,8 +941,8 @@ const EVIDENCE_DIAGNOSTICS = {
   ],
   "store-reconcile-messages-merge-independent": [
     {
-      keys: ["multiToolResultRounds", "explanation"],
-      reason: "形状说明面：通过条件已经按「块数守恒 + 每轮只落 1 条 + 正文完备计数」判定了；「有几个轮含 ≥2 块」只解释为什么本场景不能拿它当条件（假上游每轮只跑一个工具），不该决定红绿",
+      keys: ["multiToolResultRounds", "toolResultBlocksInLedger", "explanation"],
+      reason: "形状说明面：通过条件已按「正文双向计数（含 bodiesForeign）+ 逐轮 tool_result 块数 + 每轮只落 1 条」判定；总块数只用来展示量级（逐轮比较已涵盖它），「有几个轮含 ≥2 块」只解释为什么本场景不能拿它当条件（假上游每轮只跑一个工具），两者都不该决定红绿",
     },
   ],
   "store-reconcile-event-stream": [
@@ -1682,12 +1682,22 @@ async function main() {
     if (text === "") continue;
     loadedBodyCounts.set(text, (loadedBodyCounts.get(text) ?? 0) + 1);
   }
+  // **双向**比较（评审 P3#3）：不能只遍历「原始文件里已知的预期文本」——那样 `load()` 里多出来的
+  // **全新**文本（投影自己造出来的东西）永远没人查。现在遍历两份计数的**键并集**：
+  //   · 实际 < 预期 ⇒ bodiesMissing（被合并吞了）；
+  //   · 实际 > 预期 ⇒ bodiesExtra（存了两遍）；其中预期 = 0 的那批单独计 bodiesForeign（原始
+  //     两份文件里根本没出现过这个正文 ⇒ 投影无中生有）。
   let bodiesMissing = 0;
-  let bodiesDuplicated = 0;
-  for (const [text, expected] of expectedBodyCounts) {
+  let bodiesExtra = 0;
+  let bodiesForeign = 0;
+  for (const text of new Set([...expectedBodyCounts.keys(), ...loadedBodyCounts.keys()])) {
+    const expected = expectedBodyCounts.get(text) ?? 0;
     const actual = loadedBodyCounts.get(text) ?? 0;
     if (actual < expected) bodiesMissing += 1;
-    if (actual > expected) bodiesDuplicated += 1;
+    else if (actual > expected) {
+      bodiesExtra += 1;
+      if (expected === 0) bodiesForeign += 1;
+    }
   }
   /** @type {Map<number, number>} 轮 → 侧车里该轮 `tool_result` 块数 */
   const toolResultBlocksByRound = new Map();
@@ -1700,8 +1710,21 @@ async function main() {
   const multiToolResultRounds = [...toolResultBlocksByRound.entries()].filter(([, n]) => n >= 2);
   let toolResultBlocksInChannel = 0;
   for (const count of toolResultBlocksByRound.values()) toolResultBlocksInChannel += count;
+  // 主账本行自己也能带 `tool_result`（宿主 `appendUserTurn` 写的结清行、旧账本的消息行）⇒
+  // 它们也是「原始侧期望」的一部分，不然按轮比块数时会误红。
+  const expectedToolResultsByRound = new Map(toolResultBlocksByRound);
+  for (const row of parseJsonlRecords(mainJsonl.text)) {
+    if (!Number.isSafeInteger(row?.round)) continue;
+    for (const message of toList(row?.messages)) {
+      const blocks = toList(message?.content).filter((block) => block?.type === "tool_result");
+      if (blocks.length === 0) continue;
+      expectedToolResultsByRound.set(row.round, (expectedToolResultsByRound.get(row.round) ?? 0) + blocks.length);
+    }
+  }
   /** @type {Map<number, number>} 轮 → `load()` 里承载 tool_result 的 user 消息数 */
   const toolResultCarriersByRound = new Map();
+  /** @type {Map<number, number>} 轮 → `load()` 里该轮的 tool_result 块数 */
+  const ledgerToolResultsByRound = new Map();
   let toolResultBlocksInLedger = 0;
   for (const record of toList(mainRecords)) {
     if (!Number.isSafeInteger(record?.round)) continue;
@@ -1710,9 +1733,19 @@ async function main() {
       const blocks = toList(message?.content).filter((block) => block?.type === "tool_result");
       if (blocks.length === 0) continue;
       toolResultBlocksInLedger += blocks.length;
+      ledgerToolResultsByRound.set(record.round, (ledgerToolResultsByRound.get(record.round) ?? 0) + blocks.length);
       toolResultCarriersByRound.set(record.round, (toolResultCarriersByRound.get(record.round) ?? 0) + 1);
     }
   }
+  // **按轮**比对（评审 P3#3）：只比总块数时，「把某一轮的结果搜到另一轮去」只要每轮仍只有一条
+  // 承载消息就谁也不红。现在逐轮比（归属轮号与块数都得一致，两侧键并集都走）。
+  const roundsWhereToolResultsDiffer = [...new Set([
+    ...expectedToolResultsByRound.keys(),
+    ...ledgerToolResultsByRound.keys(),
+  ])].sort((a, b) => a - b)
+    .filter((round) => (expectedToolResultsByRound.get(round) ?? 0) !== (ledgerToolResultsByRound.get(round) ?? 0))
+    .map((round) => `round ${round}: 原始两份文件 ${expectedToolResultsByRound.get(round) ?? 0} 块 / `
+      + `load() ${ledgerToolResultsByRound.get(round) ?? 0} 块`);
   const roundsSplitAcrossMessages = [...toolResultCarriersByRound.entries()]
     .filter(([, carriers]) => carriers > 1)
     .map(([round, carriers]) => `round ${round}: tool_result 落在 ${carriers} 条 user 消息上（应为 1 条）`);
@@ -1721,22 +1754,27 @@ async function main() {
     auditedChannelBodyRows > 0
       && distinctBodyTexts > 0
       && bodiesMissing === 0
-      && bodiesDuplicated === 0
+      && bodiesExtra === 0
+      && bodiesForeign === 0
       && toolResultBlocksInChannel > 0
-      && toolResultBlocksInLedger === toolResultBlocksInChannel
+      && roundsWhereToolResultsDiffer.length === 0
       && roundsSplitAcrossMessages.length === 0, {
     channelBodyRows: auditedChannelBodyRows,
     distinctBodyTexts,
     bodiesMissing,
-    bodiesDuplicated,
+    bodiesExtra,
+    bodiesForeign,
     toolResultBlocksInChannel,
     toolResultBlocksInLedger,
+    roundsWhereToolResultsDiffer,
     roundsSplitAcrossMessages,
     multiToolResultRounds: multiToolResultRounds.length,
     explanation: "两条期望都不从生产归并函数推导（全部由两份文件的原始行独立计数）："
-      + "① 正文完备——`load()` 里每条正文的出现次数必须等于两份原始文件里的总次数（合并丢行就少、"
-      + "重复暴露就多）；② `tool_result` 块数守恒且每轮只落在 1 条 user 消息上（§3 规则 2）。"
-      + "本场景每轮只跑一个工具，所以不能要求「存在 ≥2 块的轮」（那会空转），改成块数守恒。",
+      + "① 正文完备（**双向**）——两份原始文件与 load() 的正文计数键并集逐键相等：少了 = 合并吞行，"
+      + "多了 = 存了两遍，load() 里出现原始文件没有的正文 = 无中生有（bodiesForeign）；"
+      + "② `tool_result` **按轮**比块数（原始侧 = 侧车行 + 主账本行自带的），并把某轮结果搜到另一轮、"
+      + "或把同轮拆成多条 user 消息都会红（§3 规则 2）。本场景每轮只跑一个工具，所以不要求"
+      + "「存在 ≥2 块的轮」（那会空转）。",
   });
 
   // issue #336：这个「行级成分等式」以前只算进 evidence（`compositionMatches`），**不在条件里**——
