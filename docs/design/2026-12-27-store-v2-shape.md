@@ -318,3 +318,51 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 > (`markRunState` / `saveRunState` / `loadRunState` / `loadRunStateStatus`)、槽原语、轮记录上的
 > `runState` / `runStateMeta` 与 `deterministic.eventsWatermark` 已全部删除；宿主迁移见
 > `docs/host-upgrade-guide-0.42.0.md`（版本号待用户确认）。
+
+---
+
+## 12. 阶段 3 的 port 形状（3-a 起，2026-12-29 主 agent 拟定）
+
+设计稿 §2.1/§2.2 给了 `messages` / `rounds` 两张表的**列**，没给**方法面**。这一节把 port 定死，
+3-a 起按它实现（口径照抄 2-a/2-d 的先例）。
+
+### 12.1 新方法对：`appendMessage(runId, message)` / `loadMessages(runId)`
+
+- **必需**（与 `appendEvent`/`loadEvents` 同档，`TRANSCRIPT_STORE_METHODS` 四格 → 六格）：缺则装配期
+  `TypeError`，名字点名。P7 的「定版本 + 升级指南」= 与 2-d 同一条路（`docs/host-upgrade-guide-0.42.0.md`
+  起的新版指南里写迁移清单）。
+- **行形状**（`message` 实参）：
+  `{ round, seq, role, origin, message, extId?, ts }`
+  - `round` 安全整数（#811 守卫同款）；`seq` 非负整数，轮内 0 起，写方确定性生成（重放同值）；
+  - `role` ∈ `system`/`user`/`assistant`；`origin` ∈ `host`/`model`/`tool`/`engine`/`judge`（闭集，
+    **写入方声明，不从内容反推**；旧行没有 `origin` ⇒ 读兼容层反推，能确定的填、其余留空）；
+  - `message` = 规范化消息对象**逐字存**（契约要求未知字段与 `meta.source` 往返）；
+  - `extId?` = 宿主 messageId，run 内唯一；`ts` 信封时刻。
+- **幂等键** = `recordKey` 回落链首位，即 `round:seq`（与 `appendEvent` 的 `eventKey` 同一条纪律）：
+  同键同 payload ⇒ `false`；同键异 payload ⇒ `TranscriptDedupConflictError`（key = `round:seq`）。
+- **`extId` 唯一**（§2.1 的 UNIQUE `(key, ext_id)`）：同 `extId` + 同 payload ⇒ 幂等 `false`；
+  同 `extId` + 异 payload ⇒ `TranscriptDedupConflictError`（key = `ext:<extId>`）。
+- **文件介质**：另开只追侧车 `<runId>.messages.jsonl`（`messagesPath(dir, runId)` 导出，
+  `.messages` 进 `RESERVED_RUN_ID_SIDECAR_SUFFIXES`——#1232 同一个坑）；一表一文件。
+- `loadMessages(runId)` 返回该表行、**按追加顺序**（没写过 ⇒ `[]`）；`load()` / `loadRawRows()` /
+  `listRecoveryRows()` 不折叠它（折叠是引擎 `load()` 投影的事，见 §3）。
+- 契约套件 `transcriptStoreContract` 加一个**必需**能力组 `messages`（幂等/冲突/extId 唯一/守卫/往返）。
+
+### 12.2 引擎侧（3-a-2）
+
+- 写：`src/loop/orchestrator.js#appendMessageRowToTranscript` 从「写一条 `kind: "message"` 的
+  `appendRound` 行」改成 `appendMessage(runId, message)`；**不再**写 `dedupKey = <runId>:msg:<round>:<seq>`
+  与 `partOf`（`partOf` 的拼接职责由 `(round, seq)` + 同轮 `tool_result` 归并接管，见 §3 第 2 条）。
+- 读：`store.load()` 的投影 = `rounds` 提供轮信封 + `messages` 按 `(round, seq)` 分组拼回正文
+  （`foldMessageRows` 的现行口径搬过来；**旧账本**里 `kind: "message"` 的行照旧读兼容）。
+- 宿主预写（`appendUserTurn` 的 `:input:` 行）**3-b（方案 C）**才动，3-a 保持现状。
+
+### 12.3 分片
+
+| 片 | 内容 |
+|---|---|
+| **3-a-1** | store 侧 `messages` 通道（方法对 + 侧车 + 契约套件能力组）——引擎不写 |
+| **3-a-2** | 引擎改写读 + `load()` 投影 + 删 `partOf` / `dedupKey` 三段地址 |
+| **3-b** | 方案 C（预写输入：宿主收件、引擎物化）+ C1–C4 |
+| **3-c** | `append_seq` 跨表全局序 |
+| **3-d** | `folds` 通道（`foldedFacts` 停写、现场拼）——等 station |
