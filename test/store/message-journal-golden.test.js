@@ -271,12 +271,11 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
       ],
     },
   ]);
-  // issue #1261（store v2 阶段 2-d）的**反向**豁免面：`runState` / `runStateMeta` 从本单起引擎
-  // 不再产出 ⇒ 上面那段 `stripRetiredRunStateKeys` 从夹具侧剥掉的键必须逐条就是这些
-  // （通道 + 轮号 + 键名三样都钉）。`records` 通道只带轮记录顶层那份 `runState` 副本，
-  // `rawRows` 通道两个都带（raw 行额外带 #742 的体积账）。settle 场景缺 round 2、
-  // dangling 只有一轮，是如实的——那几轮没有载体行，与上面 #438 明细里同样的不齐。
-  // 引擎若哪天重新写这两个键，捕获侧会带上而夹具侧已被剥 ⇒ 上面那条逐字比对当场红。
+  // issue #1261（store v2 阶段 2-d）的**反向**豁免面：`runState` / `runStateMeta` 引擎不再产出。
+  // 基线两场景（single-run/crash-resume）字节被 SHA 钉住，夹具里仍带着 runState 副本 ⇒ 仍逐轮被剥。
+  // issue #1273 重捕后，三个新场景（fold-summary-hygiene / settle-cancel-resume / dangling-no-resume）
+  // 由现引擎逐键重捕 ⇒ 引擎已不再往轮记录写 runState ⇒ 这三条不再贡献剥离面（普查只剩基线两条）。
+  // 引擎若哪天重新写这两个键，捕获侧会带上 ⇒ 新场景条目当场重现差异。
   assert.deepEqual(
     retiredRunStateCensus.map((entry) => [
       entry.name,
@@ -286,9 +285,7 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
     [
     ["single-run", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], []],
     ["crash-resume", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], []],
-    ["fold-summary-hygiene", [[1, ["runState"]], [2, ["runState"]], [3, ["runState"]], [4, ["runState"]], [5, ["runState"]]], [[1, ["runState", "runStateMeta"]], [2, ["runState", "runStateMeta"]], [3, ["runState", "runStateMeta"]], [4, ["runState", "runStateMeta"]], [5, ["runState", "runStateMeta"]]]],
-    ["settle-cancel-resume", [[1, ["runState"]], [3, ["runState"]], [4, ["runState"]]], [[1, ["runState", "runStateMeta"]], [3, ["runState", "runStateMeta"]], [4, ["runState", "runStateMeta"]]]],
-    ["dangling-no-resume", [[1, ["runState"]]], [[1, ["runState", "runStateMeta"]]]],    ],
+    ],
     "退役键的剥离面（哪个场景、哪个通道、哪一轮、剥了哪几个键）必须逐字如此",
   );
 });
@@ -393,13 +390,15 @@ test("261228 golden: settle-cancel-resume 钉住结清行（无 partOf）、宿�
   const wire = JSON.stringify(st.resumedModelMessages);
   assert.ok(!wire.includes("这句被撤回"), "cancelled 行泄漏进了模型上下文");
   assert.ok(wire.includes("t2 后来怎么样了"), "未撤回的宿主追问应当进模型上下文");
-  // ⑤ 恢复通道事件：工具已执行（a1/t1/r1）、结果行落盘失败的兜底（tool-result-unledgered:t1）。
-  //    issue #1250 删掉了 partial 通道（`partial-text` 槽）⇒ 这里不再有那一类行。
+  // ⑤ 恢复通道事件（#1273）：工具执行证据不再写 `tool-executed` 身份行；只剩「结果行落盘失败」
+  //    那一格由 `tool-result-unledgered` 兜底行承载（t1 的结果没能入消息账本）。
+  //    issue #1250 删掉了 partial 通道（`partial-text` 槽）⇒ 这里也不再有那一类行。
   const events = st.recoveryRows.map((row) => keyOf(row).split(":recovery:")[1]);
-  for (const want of ["tool-executed:a1", "tool-executed:t1", "tool-result-unledgered:t1",
-    "tool-executed:r1"]) {
+  for (const want of ["tool-result-unledgered:t1"]) {
     assert.ok(events.includes(want), `恢复通道缺 ${want}`);
   }
+  assert.ok(!events.some((e) => e.startsWith("tool-executed:")),
+    "#1273：tool-executed 恢复行已删 ⇒ 恢复通道不该再有这一类行");
   assert.ok(!events.some((e) => e.startsWith("partial-text:")),
     "partial-text 通道已删（issue #1250）⇒ 恢复通道不该再有这一类行");
   // ⑥ `:resume` 混排行：崩溃轮（轮 2）的残行被同轮 `:resume` 载体接住——折叠视图里轮 2 只有

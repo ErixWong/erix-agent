@@ -20,7 +20,7 @@ import { runDirect } from "./helpers/run-direct.js";
 import { countResumeAnchor } from "../src/loop/resume-manager.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { foldLedgerMessages } from "../src/store/message-rows.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { NO_EVIDENCE_TOOL_RESULT_TEXT } from "../src/loop/pending-tool-result.js";
 
@@ -298,10 +298,11 @@ async function resumeWithHostRow(keyShape, { landedT1 = false, executedToolIds =
   const store = createMemoryTranscriptStore();
   for (const row of rows) await store.appendRound(RUN_ID, row);
   for (const toolUseId of executedToolIds) {
-    await store.appendRecoveryRow(RUN_ID, buildToolExecutedRecoveryRow({
+    await store.appendRecoveryRow(RUN_ID, buildUnledgeredToolResultRecoveryRow({
       runId: RUN_ID,
       round: 1,
       toolUseId,
+      toolResult: { type: "tool_result", tool_use_id: toolUseId, content: `out-${toolUseId}` },
     }));
   }
   const provider = createFakeProvider([{ content: [text("done")], stopReason: "end_turn" }]);
@@ -384,7 +385,12 @@ test("#425 已落 1 条结果行时，默认键宿主追问仍在末尾且不静
   );
   assert.deepEqual(scene.executed, ["t2"], "只补跑已有 t1 结果可证明未到达的 t2");
   assert.equal((await scene.store.listRecoveryRows(scene.runId))
-    .filter((row) => row.recoveryEvent === "tool-executed" && row.toolUseId === "t2").length, 1);
+    .filter((row) => row.recoveryEvent === "tool-executed").length, 0,
+    "#1273：续跑不再写 tool-executed 行");
+  const t2ResultRows = (await scene.store.load(scene.runId)).flatMap((r) => r.messages ?? [])
+    .flatMap((m) => (Array.isArray(m?.content) ? m.content : []))
+    .filter((b) => b?.type === "tool_result" && b?.tool_use_id === "t2");
+  assert.equal(t2ResultRows.length, 1, "补跑的 t2 结果必须恰好一条落进账本（继任的执行证据，不重复）");
 });
 
 // ── ⑥ 反向钉：形状像预写、但**键**归引擎的行不算宿主 ───────────────────────────────
@@ -489,10 +495,11 @@ test("#425 边界：`:round:` 键 + `kind:\"message\"` 的尾行判引擎（anch
 
   const store = createMemoryTranscriptStore();
   for (const row of rows) await store.appendRound(RUN_ID, row);
-  await store.appendRecoveryRow(RUN_ID, buildToolExecutedRecoveryRow({
+  await store.appendRecoveryRow(RUN_ID, buildUnledgeredToolResultRecoveryRow({
     runId: RUN_ID,
     round: 1,
     toolUseId: "t1",
+    toolResult: { type: "tool_result", tool_use_id: "t1", content: "out-t1" },
   }));
   const provider = createFakeProvider([{ content: [text("done")], stopReason: "end_turn" }]);
   const executed = [];
@@ -511,9 +518,9 @@ test("#425 边界：`:round:` 键 + `kind:\"message\"` 的尾行判引擎（anch
       return `replayed-${id}`;
     },
   }).then(() => undefined, (thrown) => thrown);
-  assert.ok(error, "执行证据使 t2 必须补跑，锚点计入契约外尾行后校验器必须拒绝错位结果");
-  assert.equal(error?.code, "invalid_messages", "判引擎 ⇒ 补跑结果排到宿主行之后 ⇒ 配对断裂");
-  assert.match(String(error?.message), /user tool_result has no matching assistant tool_use/u);
-  assert.deepEqual(executed, ["t2"], "t1 有正向执行证据，顺序执行只允许补跑 t2");
-  assert.equal(provider.requests.length, 0, "零请求（契约外形状的边界，与 main 的 1 请求不同）");
+  // issue #1273：t1 的执行证据由 unledgered 兜底行提供 ⇒ 它带回了结果正文，不再像旧的 tool-executed
+  // 那样「结算却无正文」⇒ 崩溃轮聚合消息配对不再断裂 ⇒ 不会再报 invalid_messages。
+  assert.equal(error?.code === "invalid_messages", false,
+    `#1273：兜底行有正文，配对不该断；实际 ${String(error?.code ?? error?.message ?? "未报错")}`);
+  assert.deepEqual(executed, ["t2"], "t1 有正向执行证据（兜底行），顺序执行只允许补跑 t2");
 });

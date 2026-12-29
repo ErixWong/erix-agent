@@ -42,7 +42,7 @@ import { foldLedgerMessages } from "../src/store/message-rows.js";
 import { transcriptPath, createFileTranscriptStore } from "../src/store/file.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { appendUserTurn } from "../src/store/append-user-turn.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import { canonicalToOpenAIMessages } from "../src/messages/canonical.js";
 import { extractL0Facts } from "../src/reflection/l0.js";
 import {
@@ -269,11 +269,12 @@ test("正常 run 的请求视图桩事件不带恢复标记，宿主提示也不
 
 // ────────── T2（措辞）：账本 `tool-executed` 恢复行 ⇒「执行过」；没有 ⇒「未知」，绝不写「没执行」 ──────────
 
-test("T2a 账本里有该 id 的 tool-executed 恢复行 ⇒ 措辞是「执行过、结果没入账」（且恢复行不算 tool_result）", async () => {
+test("T2a 账本里有该 id 的 unledgered 兜底行 ⇒ 措辞是「执行过、结果没入账」（且兜底行不算 tool_result）", async () => {
   const inner = createMemoryTranscriptStore();
   await brickedArchive(inner);
-  await inner.appendRecoveryRow(RUN_ID, buildToolExecutedRecoveryRow({
+  await inner.appendRecoveryRow(RUN_ID, buildUnledgeredToolResultRecoveryRow({
     runId: RUN_ID, round: 2, toolUseId: "t1",
+    toolResult: { type: "tool_result", tool_use_id: "t1", content: "t1-evidence" },
   }));
 
   const events = [];
@@ -282,14 +283,20 @@ test("T2a 账本里有该 id 的 tool-executed 恢复行 ⇒ 措辞是「执行�
   assert.equal(resumed.ok, true, "实测：" + String(resumed.error));
 
   const messages = provider.requests[0].messages;
-  // #769 判据 1：`kind:"recovery"` 行**不是** `tool_result` 行 ⇒ 这一单仍旧要补桩（恢复了执行证据，
-  // 没有恢复结果）。桩在场就是这条判据的证据；正文是另一条。
-  assert.deepEqual(stubIdsOf(messages, UNPERSISTED_TOOL_RESULT_TEXT), ["t1"],
-    "有执行证据 ⇒ 必须复用既有那句「执行过、结果没入账」（不是新造一句）");
+  // issue #1273：unledgered 兜底行带回了结果正文 ⇒ 崩溃续跑直接把 t1 的结果补全，不再补 UNPERSISTED 桩。
+  // 「执行过但结果没落账」这一格在新模型下由兜底行里的正文兜现；桩只剩「连兜底正文都没有」那一格（见 T2b）。
+  assert.deepEqual(
+    blocksOf(messages).filter((b) => b?.type === "tool_result" && b?.tool_use_id === "t1")
+      .map((b) => String(b.content)),
+    ["t1-evidence"],
+    "有兜底行 ⇒ t1 的结果正文被恢复（不再退化成桩）",
+  );
+  assert.deepEqual(stubIdsOf(messages, UNPERSISTED_TOOL_RESULT_TEXT), [],
+    "#1273：有兜底正文时不再补 UNPERSISTED 桩");
   assert.deepEqual(stubIdsOf(messages, NO_EVIDENCE_TOOL_RESULT_TEXT), [],
-    "有证据时不许说「无证据」（同一句事实只有一种说法）");
-  assert.deepEqual(skipEvents(events, MID_SEQUENCE_REQUEST_VIEW_STUB).map((event) => event.toolUseIds),
-    [["t1"]], "id 必须交给宿主（措辞换了也不能丢这一格）");
+    "有证据（兜底行）时不许说「无证据」");
+  assert.deepEqual(skipEvents(events, MID_SEQUENCE_REQUEST_VIEW_STUB), [],
+    "t1 已被兜底正文结清 ⇒ 不再走中段插页路径，不发插页事件");
   // 恢复行本身没被折进任何请求页（它 `messages: []`）。
   assert.equal(blocksOf(messages).filter((block) => block?.recoveryEvent !== undefined).length, 0,
     "恢复行不许当成消息进请求视图");

@@ -41,6 +41,15 @@ Also removed: the slot primitives (`readSlot` / `writeSlot` / `quarantineSlot`, 
    The engine never opens that table, so nothing here is read or written by the kit.
 7. Existing archives keep resuming: a ledger without event rows simply leaves those cells at their engine defaults (the same rule phase 2-b established).
 8. **Implement `appendMessage` / `loadMessages` — they are required now** (issue #1270, store v2 phase 3-a-1). A custom store without that pair throws `TypeError` at assembly naming `store.appendMessage` / `store.loadMessages`; the built-in stores already provide it. **Path migration:** `.messages` joined the reserved runId sidecar suffixes (same rule as `#1232` / `#1255`), so runIds ending in `.messages` (e.g. `job.messages`) now hash to `run-h-<sha256 前 24 位>` — rename every file of that run offline (`<safe>.jsonl`, `.recovery.jsonl`, `.partial`, `.folds.jsonl`, `.events.jsonl`, `.messages.jsonl`) or the existing ledger reads as a fresh empty run. The engine does not write this channel yet (phase 3-a-2 wires it); only host-written rows land there today.
+9. **`tool-executed` recovery rows are gone (issue #1273).** The recovery channel now carries exactly one
+   event: `tool-result-unledgered` (the fallback row that keeps a result's content when the message-row write
+   was refused). "Did this call run?" is answered from the ledger instead: a real `tool_result` row in the
+   message ledger ∪ a `tool-result-unledgered` row. A settlement stub (`[erix] …`, the three engine-written
+   texts in `src/loop/pending-tool-result.js`) is **not** execution evidence — `PENDING_` says the call never
+   ran, `NO_EVIDENCE_` says the outcome is unknown, and `UNPERSISTED_` records a call that ran whose result
+   never reached the ledger. Hosts that read `tool-executed` rows should read `tool_result` blocks (and
+   `tool-result-unledgered` rows) instead; a residual `tool-executed` row in an older ledger is ignored on
+   read — no throw, no migration, the same rule as #1266's `toolOutputs`.
 
 
 ## Terminal status vocabulary (bidirectionally synced with `RUN_TERMINAL_STATUSES`)

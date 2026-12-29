@@ -3,7 +3,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { RECOVERY_EVENT_TOOL_EXECUTED } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { runDirect } from "./helpers/run-direct.js";
 
@@ -25,10 +24,7 @@ function createOrderRecordingStore() {
       return inner.appendRound(runId, record);
     },
     async appendRecoveryRow(runId, record) {
-      if (record?.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED
-        && typeof record?.toolUseId === "string") {
-        ops.push({ kind: "executed", toolUseId: record.toolUseId });
-      }
+      // issue #1273：引擎不再写 `tool-executed` 恢复行（执行证据即结果行）⇒ 不再统计 executed op。
       return inner.appendRecoveryRow(runId, record);
     },
   };
@@ -57,31 +53,25 @@ async function runToolBatch(ids, runId) {
   return store;
 }
 
-function assertResultsPrecedeExecutedRows(store, ids) {
+function assertResultRowsRecorded(store, ids) {
+  // issue #1273：执行证据即「带结果正文的账本行」——引擎不再另写 `tool-executed` 恢复行。
   for (const id of ids) {
     const ledgerIndex = store.ops.findIndex(
       (op) => op.kind === "ledger" && op.toolUseIds.includes(id),
     );
-    const recoveryIndex = store.ops.findIndex(
-      (op) => op.kind === "executed" && op.toolUseId === id,
-    );
-    assert.ok(ledgerIndex >= 0, `${id} must have a result-bearing appendRound (ops: ${JSON.stringify(store.ops)})`);
-    assert.ok(recoveryIndex >= 0, `${id} must have an executed recovery row (ops: ${JSON.stringify(store.ops)})`);
-    assert.ok(
-      ledgerIndex < recoveryIndex,
-      `${id}: its tool_result ledger row must precede its executed recovery row (ops: ${JSON.stringify(store.ops)})`,
-    );
+    assert.ok(ledgerIndex >= 0,
+      `${id} 必须有一条带结果的 appendRound（即执行证据；ops：${JSON.stringify(store.ops)}）`);
   }
 }
 
-test("#838 写序：单个工具的结果账本行早于 executed 恢复行", async () => {
+test("#1273 写序：单个工具的结果账本行（执行证据）确实入账", async () => {
   const ids = ["t1"];
   const store = await runToolBatch(ids, "journal-order-838-single");
-  assertResultsPrecedeExecutedRows(store, ids);
+  assertResultRowsRecorded(store, ids);
 });
 
-test("#838 写序：同批每个工具的结果账本行都早于各自的 executed 恢复行", async () => {
+test("#1273 写序：同批每个工具的结果账本行（执行证据）都各自入账", async () => {
   const ids = ["t1", "t2"];
   const store = await runToolBatch(ids, "journal-order-838-batch");
-  assertResultsPrecedeExecutedRows(store, ids);
+  assertResultRowsRecorded(store, ids);
 });

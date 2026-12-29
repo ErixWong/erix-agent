@@ -28,17 +28,37 @@ import { RECOVERY_ROWS_UNREADABLE } from "../../src/loop/resume-manager.js";
 // `run_id_not_fresh` = 探针**看见**了行；`run_id_occupancy_unknown` = 恢复行那张表**读不准**。
 import { LEDGER_OCCUPANCY_UNKNOWN_REASON, RUN_ID_NOT_FRESH_REASON } from "../../src/loop/run-start-guard.js";
 import {
-  RECOVERY_EVENT_TOOL_EXECUTED,
   RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED,
   RECOVERY_EVENTS,
   RECOVERY_ROW_KIND,
-  buildToolExecutedRecoveryRow,
   buildUnledgeredToolResultRecoveryRow,
   isRecoveryRow,
-  readExecutedToolIdRecoveryRows,
+  readToolResultToolUseIds,
   readUnledgeredToolResultRecoveryRows,
   recoveryEventKey,
 } from "../../src/store/recovery-rows.js";
+
+// issue #1273 删了 `tool-executed` 的**引擎写点与读口**（`buildToolExecutedRecoveryRow` /
+// `readExecutedToolIdRecoveryRows` / `RECOVERY_EVENT_TOOL_EXECUTED`）。但 store 侧通道仍是通用的：
+// `appendRecoveryRow` 接受任意 `recoveryEvent`、`clearRecoveryRows` 照清、去重键照算（#1266 同口径：
+// 旧行残留读侧忽略，不崩不抛）。本文件大量 store 级测试只把一条 `tool-executed` 行当「盘上有恢复行」的
+// 载体，故在此**本地**补回这三件（只在本文件用，不代表 src 还导出它们）。引擎读侧继任者是
+// `readToolResultToolUseIds`（消息账本结果行）——它的 M5 守卫与续跑接线在本文末尾另有专测。
+const RECOVERY_EVENT_TOOL_EXECUTED = "tool-executed";
+const buildToolExecutedRecoveryRow = (/** @type {{runId: string, round: number, toolUseId: string, ts?: string}} */ spec) => ({
+  kind: RECOVERY_ROW_KIND,
+  recoveryEvent: RECOVERY_EVENT_TOOL_EXECUTED,
+  ...spec,
+  roundKey: `${spec.runId}:round:${spec.round}`,
+  ts: spec.ts ?? new Date().toISOString(),
+  dedupKey: recoveryEventKey(spec.runId, spec.round, RECOVERY_EVENT_TOOL_EXECUTED, spec.toolUseId),
+  messages: [],
+});
+const readExecutedToolIdRecoveryRows = (/** @type {any[]} */ rows) => new Set(
+  (Array.isArray(rows) ? rows : [])
+    .filter((row) => isRecoveryRow(row) && row.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED)
+    .map((row) => row.toolUseId),
+);
 
 const toolUseRound = (/** @type {string} */ id) => ({
   content: [{ type: "tool_use", id, name: "work", input: { step: id } }],
@@ -75,10 +95,14 @@ test("#769 载体形状：恢复行一条一个事件、messages 为空（不载
     assert.deepEqual(row.messages, [], `${name}：恢复行不使用 messages 载荷`);
     assert.equal(row.round, 3, `${name}：顶层轮号要在（读侧按轮筛）`);
     assert.equal(row.roundKey, "r1:round:3", `${name}：roundKey 与引擎其它行同形`);
-    assert.ok(RECOVERY_EVENTS.includes(row.recoveryEvent), `${name}：recoveryEvent 必须在已知事件清单里`);
+    if (name === RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED) {
+      assert.ok(RECOVERY_EVENTS.includes(row.recoveryEvent), `${name}：recoveryEvent 必须在已知事件清单里`);
+    }
     assert.ok(typeof row.ts === "string" && row.ts.length > 0, `${name}：ts 要在（宿主时间线）`);
   }
   assert.equal(executed.recoveryEvent, RECOVERY_EVENT_TOOL_EXECUTED);
+  assert.equal(RECOVERY_EVENTS.includes(RECOVERY_EVENT_TOOL_EXECUTED), false,
+    "issue #1273：`tool-executed` 已不是被认识的恢复事件（引擎不再写/读它，旧行残留只忽略）");
   assert.equal(executed.toolUseId, "call-9", "「执行过没有」必须由行**显式携带** toolUseId，不许靠推断");
   assert.equal(unledgered.recoveryEvent, RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED);
   assert.equal(unledgered.notYetLedgered, true);
@@ -121,16 +145,14 @@ test("#838 S1 C1 写点：结果账本行先落，随后出现 tool-executed 恢
     runId: "rec-run",
   });
 
-  // 本格钉的是**载体形状**与**不污染轮记录**；跨通道先后由调用序列测试证明，确保结果正文行排在
-  // `tool-executed` 身份恢复行之前。
-  // 恢复行走**自己的通道**（第 2 段换道裁决）：读口是 `listRecoveryRows()`，不在轮记录里。
-  const executed = (await store.listRecoveryRows("rec-run"))
-    .filter((row) => row.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED);
-  assert.equal(executed.length, 1, "一次执行 = 一条 tool-executed 行（一条一个事件）");
-  assert.equal(executed[0].toolUseId, "call-1");
-  assert.deepEqual(executed[0].messages, [], "引擎写的恢复行同样不载正文");
-  assert.match(executed[0].dedupKey, /^rec-run:engine:round:\d+:recovery:tool-executed:call-1$/u,
-    "引擎命名空间的事件键形状要钉住（宿主按 kind 过滤，引擎按它幂等）");
+  // issue #1273：`tool-executed` 写点已删 ⇒ 干净一轮（结果正常落账本）**不再写任何恢复行**；
+  // 执行证据即账本里那条结果行本身。本格钉「干净 run 恢复行通道为空」这条新事实，并钉轮记录不被污染。
+  const recovery = await store.listRecoveryRows("rec-run");
+  assert.deepEqual(recovery, [],
+    "干净一轮（结果落进消息账本）不写恢复行：`tool-executed` 写点已删，兜底行只在结果写不进账本时才出现");
+  // 结果行确实落进了消息账本（不是被写进恢复行通道）：执行证据在账本里读得到。
+  assert.equal([...readToolResultToolUseIds(await store.load("rec-run"))].includes("call-1"), true,
+    "`call-1` 的结果行必须在消息账本里（它就是继任的执行证据来源）");
 
   // **换道的全部意义**：轮记录通道一个字节都不许多出来。读轮记录的每一处（`load()` 的行序与索引、
   // 聚合预算、`onRound`、261021 golden 夹具）实测都被恢复行污染过 ⇒ 这里钉住「不进 load()」。
@@ -202,7 +224,7 @@ test("#838 S1 C1：结果写失败后内容兜底，续跑再执行新工具时�
   assert.equal(resultFallbacks[0].toolResult.content, "done-call-1");
   assert.deepEqual(afterFailure
     .filter((row) => row.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED)
-    .map((row) => row.toolUseId), ["call-1"], "内容兜底后仍保留执行身份行");
+    .map((row) => row.toolUseId), [], "issue #1273：引擎不再写 tool-executed 行，兜底行就是这段的恢复行");
 
   // 第二段：**真续跑**，脚本交出**下一个**工具调用（call-2）⇒ 恢复行应当变成两条、键不同。
   const resumed = await runDirect({
@@ -218,14 +240,14 @@ test("#838 S1 C1：结果写失败后内容兜底，续跑再执行新工具时�
     `续跑必须真跑完并正常收口（不是撞既存冲突当结果），实际终局 ${JSON.stringify(resumed.termination)}`);
   assert.equal(resumed.finalText, "resumed", "续跑跑到了脚本给的那条正文 ⇒ 它是**走完**的，不是中途终止");
 
-  const rows = (await inner.listRecoveryRows("rec-resume"))
-    .filter((row) => isRecoveryRow(row) && row.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED);
-  const ids = rows.map((row) => row.toolUseId);
-  const keys = rows.map((row) => row.dedupKey);
-  assert.deepEqual(ids, ["call-1", "call-2"],
-    "续跑后账本里是**两条**恢复行：第一条（call-1）既没被重放也没被再记一次，第二条是续跑里真执行的 call-2");
-  assert.equal(new Set(keys).size, 2,
-    "两条必须落在**不同**事件键上（同键会被 appendRecoveryRow 的去重吃掉第二行 ⇒ 「一条一个事件」不成立）");
+  // issue #1273：恢复行只剩「结果没落账」的兜底行。call-1 的兜底行仍在（没被重放也没再记一次）；
+  // call-2 这次结果正常落进账本 ⇒ 不产兜底行。执行证据：call-1 来自兜底行、call-2 来自账本结果行。
+  const allRows = await inner.listRecoveryRows("rec-resume");
+  assert.deepEqual(allRows.filter((row) => row.recoveryEvent === RECOVERY_EVENT_TOOL_RESULT_UNLEDGERED)
+    .map((row) => row.toolUseId), ["call-1"],
+    "续跑后兜底行仍只有一条 call-1（call-2 结果落进账本 ⇒ 不再产兜底行）");
+  assert.deepEqual(allRows.filter((row) => row.recoveryEvent === RECOVERY_EVENT_TOOL_EXECUTED), [],
+    "issue #1273：全程没有任何 tool-executed 行");
   assert.deepEqual(executedCalls, ["call-1", "call-2"],
     "executeTool 的轨迹就是幂等的判据：call-1 一次都没被重放（台账来自恢复行），call-2 真执行了（续跑真走完了）");
 });
@@ -242,22 +264,20 @@ test("#769 快照那一格会被下一轮盖掉，恢复行不会 ⇒ 账本是�
     store,
     runId: "rec-latest",
   });
-  const records = await store.listRecoveryRows("rec-latest");
-  const rows = recoveryRows(records);
-  const fromLedger = readExecutedToolIdRecoveryRows(records);
+  const ledgerRecords = await store.load("rec-latest");
+  const fromLedger = readToolResultToolUseIds(ledgerRecords);
   assert.ok(fromLedger.has("early-1") && fromLedger.has("late-2"),
-    "账本侧必须把**所有轮**执行过的 tool_use 都还在场（append-only：后面的轮不会盖掉前面的行）");
+    "消息账本必须把**所有轮**执行过的 tool_use 结果行都还在场（append-only：后面的轮不会盖掉前面的行）");
 
-  // 快照那一格是 latest-only（`runSnapshotStore` 写的是同一份文件的覆盖写，见
-  // `docs/host-consumer-contract.md` 的两轴载荷表与 `#767` 那一串停写裁决）；账本这一格是 append-only。
-  // 两者能在同一份 `records` 里对照的**可测面**就是：早期那一轮的执行事实到后面几轮之后**仍然在场**，
-  // 而且带的是**它自己那一轮**的轮号（不是被后面轮次改写后的值）。
-  const early = rows.find((row) => row.toolUseId === "early-1");
-  const late = rows.find((row) => row.toolUseId === "late-2");
-  assert.ok(early !== undefined && late !== undefined, "两条早期/晚期执行行都必须在场");
-  assert.ok(Number.isSafeInteger(early.round) && Number.isSafeInteger(late.round)
-    && early.round < late.round,
-    `恢复行必须各自带**自己那一轮**的轮号（early:${early.round} / late:${late.round}），`
+  // 快照那一格是 latest-only；账本这一格是 append-only。可测面：早期那一轮的执行事实（结果行）到后面
+  // 几轮之后**仍然在场**，而且带的是**它自己那一轮**的轮号（不是被后面轮次改写后的值）。
+  const roundOf = (/** @type {string} */ id) => ledgerRecords.find((/** @type {any} */ row) =>
+    (row.messages ?? []).some((/** @type {any} */ m) => (Array.isArray(m?.content) ? m.content : [])
+      .some((/** @type {any} */ b) => b?.type === "tool_result" && b?.tool_use_id === id)))?.round;
+  const earlyRound = roundOf("early-1");
+  const lateRound = roundOf("late-2");
+  assert.ok(Number.isSafeInteger(earlyRound) && Number.isSafeInteger(lateRound) && earlyRound < lateRound,
+    `结果行各自带**自己那一轮**的轮号（early:${String(earlyRound)} / late:${String(lateRound)}），`
     + "否则就是被后面轮次盖过——那正是快照那一格的形状");
 });
 
@@ -322,12 +342,13 @@ test("#769 字节：一次工具执行新增的账本行字节（现测，写进
   for (let i = 0; i < 50 && !readdirSync(dir).includes(liveFile); i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+  // issue #1273：干净一轮（一次工具执行、结果落进消息账本）**不再写恢复行** ⇒ 侧车文件可以不存在（0 行）。
+  // 旧断言「恰好一条 tool-executed 恢复行」随之作废；这里改钉「真跑一轮恢复行通道为空」，字节口径由上面
+  // 手工 append 的两行（executedBytes/unledgeredBytes）继续自证。
   const liveLines = readdirSync(dir).includes(liveFile)
     ? readFileSync(join(dir, liveFile), "utf8").split("\n").filter((line) => line.length > 0)
     : [];
-  assert.equal(liveLines.length, 1, `真跑一轮（一次工具执行）应当写出恰好一条恢复行，实测 ${liveLines.length} 条`);
-  const liveBytes = Buffer.byteLength(liveLines[0], "utf8") + 1;
-  assert.ok(liveBytes > 0, "真跑的恢复行字节必须是正数");
+  assert.equal(liveLines.length, 0, `干净一轮不应写任何恢复行（tool-executed 写点已删），实测 ${liveLines.length} 条`);
   // 真跑那一段的**轮记录**文件里一条恢复行都没有（宿主读轮记录时不必先滤 kind）。
   const liveRoundRows = readFileSync(join(dir, "byte-live.jsonl"), "utf8")
     .split("\n").filter((line) => line.length > 0).map((line) => JSON.parse(line));
@@ -336,11 +357,9 @@ test("#769 字节：一次工具执行新增的账本行字节（现测，写进
     "轮记录那份 .jsonl 里不许混进恢复行：它得保持「一行就是一轮」的形状");
   assert.ok(liveRoundRows.some((row) => (row.messages ?? []).length > 0),
     "轮记录仍带着本轮正文（正文没被搬到恢复行通道去）");
-  console.log(`#769 新增行字节 / 每轮：tool-executed ${executedBytes} B + tool-result-unledgered ${unledgeredBytes} B`
+  console.log(`#1273 恢复行字节口径 / 每轮：旧 tool-executed ${executedBytes} B + tool-result-unledgered ${unledgeredBytes} B`
     + ` = ${perRoundBytes} B（兜底那格**含**下面那段结果正文，不是空载体行）`);
-  console.log(`#769 真跑一轮实测：一条 tool-executed 恢复行 = ${liveBytes} B`);
   assert.ok(perRoundBytes < 4096, `每轮新增字节应当是个位数 KB 以内的小数，实测 ${perRoundBytes} B`);
-  assert.ok(liveBytes < 4096, `真跑一轮的恢复行也应当是小数，实测 ${liveBytes} B`);
 
   // issue #769 R3（C4）：**字节口径自证**。上面那个 `unledgeredBytes` 是**整行**字节，而行里就带着
   // `toolResult.content` 那段结果正文 ⇒ 这个数**不是**「不含正文的载体行」。口径错一次就够把「每轮
@@ -527,9 +546,12 @@ test("#769 R3（A）代际边界：同一 runId 上第二次**非续跑**被 #12
   });
   assert.equal(clearCalls.length, 1, "第一段是 fresh start ⇒ 引擎必须恰好调一次清盘（不多不少，别每轮都清）");
   assert.deepEqual(clearCalls, [runId], "清盘要带本次的 runId（不是别的 run 的文件）");
-  assert.ok(existsSync(file), "前置：第一段跑完，恢复行文件在场");
+  // issue #1273：引擎干净 run 不再写 `tool-executed` ⇒ 第一段跑完恢复行通道是空的。本段要证的是
+  // 「被拒的第二段不许动盘、上一代残留的恢复行原样留在场上」，故这里**手工种一条**残行当替身。
+  await inner.appendRecoveryRow(runId, buildToolExecutedRecoveryRow({ runId, round: 1, toolUseId: "call-1" }));
+  assert.ok(existsSync(file), "前置：种一条残行后，恢复行文件在场");
   assert.deepEqual((await inner.listRecoveryRows(runId)).map((row) => row.toolUseId), ["call-1"],
-    "前置：第一代留下了一条 tool-executed 行");
+    "前置：盘上有一条「上一代留下的」恢复行");
   const ledgerBefore = await inner.load(runId);
 
   // 第二段：**同 runId + 显式 resume:false**（新逻辑 run 复用旧 ID 的最坏现场）。
@@ -624,8 +646,10 @@ test("#769 R3（A/C1）store 没实现 clearRecoveryRows ⇒ 走能力位：一�
     && event?.method === "clearRecoveryRows");
   assert.equal(degraded.length, 1,
     `必须发**恰好一条**点名 clearRecoveryRows 的降级诊断，实际 ${JSON.stringify(events.filter((e) => e?.type === "persistence_capability_degraded").map((e) => e.method))}`);
-  assert.deepEqual((await inner.listRecoveryRows("rec-no-clear")).map((row) => row.toolUseId), ["call-9"],
-    "降级路径本身照常写恢复行（跳过的是清盘，不是写）");
+  assert.deepEqual((await inner.listRecoveryRows("rec-no-clear")).map((row) => row.toolUseId), [],
+    "issue #1273：干净 run 不写恢复行（跳过的是清盘，写侧本就没有恢复行可写）");
+  assert.equal([...readToolResultToolUseIds(await inner.load("rec-no-clear"))].includes("call-9"), true,
+    "结果行照常落进账本：能力缺席只降级清盘，不降级证据入账");
 });
 
 test("#769 R5（M2）fresh start 清盘**抛错** ⇒ 终局硬终止：termination 在场且点名 persistence_failed + phase:recovery_rows_clear", async () => {
@@ -731,17 +755,17 @@ test("#838 S1 C1：每条 tool_result 账本行先于该工具的其它持久写
     store,
     runId: "rec-order",
   });
+  // issue #1273：`tool-executed` 写点已删 ⇒ settle 之后只有一个持久写：那条结果行本身。
+  // 这里钉「settle → 结果行」是紧邻的两个写，且整轮再没有任何 `recovery` 写（干净 run 恢复通道为空）。
+  assert.equal(operations.some((call) => call.channel === "recovery"), false,
+    `干净一轮（两个结果都落进账本）不该有任何恢复行写点：${JSON.stringify(operations)}`);
   for (const id of ["order-1", "order-2"]) {
     const settledAt = operations.findIndex((call) => call.channel === "settled" && call.note === id);
-    const resultAt = operations.findIndex((call) => call.channel === "round" && call.note === `tool_result:${id}`);
-    const recoveryAt = operations.findIndex((call) => call.channel === "recovery"
-      && call.note === `tool-executed:${id}`);
-    assert.ok(resultAt >= 0, `必须真的写过 ${id} 的账本结果行，调用序列 ${JSON.stringify(operations)}`);
-    assert.ok(recoveryAt >= 0, `必须真的写过 ${id} 的 tool-executed 行，调用序列 ${JSON.stringify(operations)}`);
+    assert.ok(settledAt >= 0, `必须真的 settle 过 ${id}，调用序列 ${JSON.stringify(operations)}`);
     assert.equal(operations[settledAt + 1]?.channel, "round",
-      `${id} settle 后第一个持久写必须是结果行，调用序列 ${JSON.stringify(operations)}`);
-    assert.ok(resultAt < recoveryAt,
-      `${id} 结果账本行必须早于 tool-executed 恢复行，调用序列 ${JSON.stringify(operations)}`);
+      `${id} settle 后紧邻的第一个持久写必须是它自己的结果行，调用序列 ${JSON.stringify(operations)}`);
+    assert.equal(operations[settledAt + 1]?.note, `tool_result:${id}`,
+      `${id} settle 后紧邻的那条结果行必须是它自己的（${id}），调用序列 ${JSON.stringify(operations)}`);
   }
 });
 
@@ -767,38 +791,50 @@ const malformedToolExecutedRows = () => [
   } },
 ];
 
-test("#769 R5（M5）读侧形状判据：坏 `tool-executed` 行抛错并点名**哪个字段不合**（三种坏法各自点名，不静默丢）", () => {
-  for (const { label, row } of malformedToolExecutedRows()) {
-    const expectedField = label.includes("round") ? "round" : "dedupKey";
+test("#1273 结果行读口的形状守卫（#769 R5 M5）：坏 `tool_result` 块抛错并点名 `tool_use_id`（不静默丢），好块/非结果块照常", () => {
+  const rowWith = (/** @type {any} */ block) => ({
+    kind: "round", round: 1, roundKey: "rec-m5:round:1", dedupKey: "rec-m5:engine:round:1",
+    messages: [{ role: "user", content: [block] }],
+  });
+  for (const { label, block } of [
+    { label: "缺 tool_use_id", block: { type: "tool_result", content: "ok" } },
+    { label: "tool_use_id 空串", block: { type: "tool_result", tool_use_id: "", content: "ok" } },
+    { label: "tool_use_id 非字符串", block: { type: "tool_result", tool_use_id: 7, content: "ok" } },
+  ]) {
     assert.throws(
-      () => readExecutedToolIdRecoveryRows([row]),
+      () => readToolResultToolUseIds([rowWith(block)]),
       (/** @type {TypeError} */ error) => {
         assert.ok(error instanceof TypeError, `${label}：抛的必须是 TypeError（本模块不造宿主可见错误码）`);
-        assert.match(error.message, new RegExp(`malformed on field "${expectedField}"`),
-          `${label}：消息必须点名不合的那个字段，实际 ${error.message}`);
+        assert.match(error.message, /malformed on field "tool_use_id"/u,
+          `${label}：消息必须点名不合的字段，实际 ${error.message}`);
         return true;
       },
       `${label}：必须抛，不许静默跳过（丢掉就是又一次「唯一证据被当没有」）`,
     );
   }
-  // 反向：形状完整的行照旧被收进集合；**不认识的事件名**仍只是跳过（那是前向兼容，不是坏形状）。
-  const good = buildToolExecutedRecoveryRow({ runId: "rec-m5", round: 1, toolUseId: "t9" });
-  assert.deepEqual([...readExecutedToolIdRecoveryRows([good])], ["t9"], "形状完整的行照常作证");
-  assert.deepEqual([...readExecutedToolIdRecoveryRows([
-    { ...good, recoveryEvent: "future-event", toolUseId: "nope" },
-  ])], [], "未知 recoveryEvent 仍被忽略（M6 那条前向兼容承诺的运行面）");
+  // 反向：形状完整的块照旧收进集合；**非结果块**（正文 / `tool_use`）仍只是跳过（那是别的消息，不是坏形状）。
+  assert.deepEqual(
+    [...readToolResultToolUseIds([rowWith({ type: "tool_result", tool_use_id: "t9", content: "ok" })])],
+    ["t9"], "形状完整的块照常作证");
+  assert.deepEqual(
+    [...readToolResultToolUseIds([rowWith({ type: "tool_use", id: "t9", name: "w", input: {} })])],
+    [], "非 tool_result 块被跳过（不抛、不计）");
 });
 
-test("#769 R5（M5）续跑现场：坏 `tool-executed` 行 ⇒ 终局点名同一个 recovery_rows_unreadable（不重放工具）", async () => {
+test("#1273 R5（M5）续跑现场：坏 tool_result 块 ⇒ 终局点名同一个 recovery_rows_unreadable（不重放工具）", async () => {
   const inner = await r3CrashScene(createMemoryTranscriptStore());
-  // 现场：t1 的那条执行证据**在**，但它是坏的（缺 dedupKey）——写侧不可能产出这种行，宿主手写可以。
-  const brokenRow = {
-    kind: "recovery", recoveryEvent: "tool-executed", toolUseId: "t1", round: 1,
-    roundKey: `${R3_CRASH_ID}:round:1`, messages: [],
-  };
+  // issue #1273：执行证据改从消息账本结果行读 ⇒ 形状守卫现在落在结果块上。现场：账本里多出一条**能解析
+  // 但缺可用 tool_use_id** 的 tool_result 块（写侧不可能产出，宿主手写可以）⇒ readToolResultToolUseIds 抛。
+  const baseRecords = await inner.load(R3_CRASH_ID);
+  const malformedLedger = [...baseRecords, {
+    kind: "round", round: 1, roundKey: `${R3_CRASH_ID}:round:1`, dedupKey: `${R3_CRASH_ID}:engine:round:9`,
+    messages: [{ role: "user", content: [{ type: "tool_result", content: "缺 tool_use_id 的坏结果块" }] }],
+  }];
   const store = {
     ...inner,
-    listRecoveryRows: async () => [brokenRow],
+    list: async () => malformedLedger,
+    load: async () => malformedLedger,
+    listRecoveryRows: async () => [],
   };
   /** @type {string[]} */
   const executedCalls = [];
@@ -818,7 +854,7 @@ test("#769 R5（M5）续跑现场：坏 `tool-executed` 行 ⇒ 终局点名同�
   assert.equal(thrown.termination?.reason, "persistence_failed",
     `终局 reason 与读失败那格同轨，实际 ${JSON.stringify(thrown.termination)}`);
   assert.equal(thrown.termination?.phase, "resume_recovery_rows", "phase 仍走读失败那一格");
-  assert.match(String(thrown.cause?.message ?? ""), /malformed on field "dedupKey"/,
+  assert.match(String(thrown.cause?.message ?? ""), /malformed on field "tool_use_id"/u,
     `错误要说清是**形状不合**、哪个字段不合，实际 cause=${String(thrown.cause?.message)}`);
   assert.deepEqual(executedCalls, [], "工具没被执行：这不是「把坏行当没证据然后重放」那条老路");
   assert.equal(provider.requests.length, 0, "终止在第一次模型请求之前");

@@ -23,7 +23,7 @@ import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { appendUserTurn } from "../src/store/append-user-turn.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import { validateMessages } from "../src/messages/rounds.js";
 
 const RUN_ID = "resume-orphan-carrier-1237";
@@ -78,9 +78,12 @@ const CRASH2_ROWS = () => [
 
 // crash1 账本夹具：同一轮但第二条结果**没落**（有桩要补的那一族，作对照）。
 const CRASH1_ROWS = () => CRASH2_ROWS().slice(0, 3);
-// 真 crash1 现场（审计脚本的 tap）里 t1 确实跑过：账本里有它的结果行，侧道还有 `tool-executed`
-// 正证据行——后者才是「批已开跑、t2 未被串行执行器碰到」的凭据，always-replay 据此才重跑 t2。
-const CRASH1_EVIDENCE = () => [buildToolExecutedRecoveryRow({ runId: RUN_ID, round: 1, toolUseId: "t1" })];
+// 真 crash1 现场（审计脚本的 tap）里 t1 确实跑过：账本里有它的结果行（#1273：结果行就是执行证据），
+// 侧道再留一条 `tool-result-unledgered` 兜底行作同批凭据——t2 未被串行执行器碰到（无结果行），always-replay 据此才重跑 t2。
+const CRASH1_EVIDENCE = () => [buildUnledgeredToolResultRecoveryRow({
+  runId: RUN_ID, round: 1, toolUseId: "t1",
+  toolResult: { type: "tool_result", tool_use_id: "t1", content: "done-t1" },
+})];
 
 async function seededStore(rows) {
   const store = createMemoryTranscriptStore();

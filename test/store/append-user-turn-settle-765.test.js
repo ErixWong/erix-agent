@@ -34,7 +34,6 @@ import {
   UNPERSISTED_TOOL_RESULT_TEXT,
 } from "../../src/loop/pending-tool-result.js";
 import {
-  buildToolExecutedRecoveryRow,
   buildUnledgeredToolResultRecoveryRow,
 } from "../../src/store/recovery-rows.js";
 import { runDirect } from "../helpers/run-direct.js";
@@ -62,36 +61,42 @@ const messageRow = (round, seq, message, extra = {}) => ({
   ...extra,
 });
 
-test("#838 宿主预写结清：tool-executed 与 unledgered 结果恢复行都算执行证据", async () => {
-  const evidenceCases = [
-    ["tool-executed", (store) => store.appendRecoveryRow(RUN, buildToolExecutedRecoveryRow({
-      runId: RUN, round: 2, toolUseId: "t1",
-    }))],
-    ["unledgered-result", (store) => store.appendRecoveryRow(RUN, buildUnledgeredToolResultRecoveryRow({
-      runId: RUN,
-      round: 2,
-      toolUseId: "t1",
-      toolResult: toolResult("t1"),
-    }))],
-  ];
-
-  for (const [label, addEvidence] of evidenceCases) {
+test("#838 宿主预写结清：unledgered 兜底行算执行证据（#1273：残留 tool-executed 行不再算）", async () => {
+  // 正向：兜底恢复行（结果没落账）= 执行证据 ⇒ 造 UNPERSISTED 桩。
+  {
     const store = createMemoryTranscriptStore();
     await crashedLedger(store);
-    await addEvidence(store);
-    await appendUserTurn(store, { key: RUN, text: "追问", messageId: `evidence-${label}` });
-
+    await store.appendRecoveryRow(RUN, buildUnledgeredToolResultRecoveryRow({
+      runId: RUN, round: 2, toolUseId: "t1", toolResult: toolResult("t1"),
+    }));
+    await appendUserTurn(store, { key: RUN, text: "追问", messageId: "evidence-unledgered" });
     const [settleRow] = settleRowsOf(await store.load(RUN));
     assert.equal(settleRow.messages[0].content[0].content, UNPERSISTED_TOOL_RESULT_TEXT,
-      `${label} 恢复行是正执行证据`);
+      "unledgered 兜底行是正执行证据");
+  }
+  // 反向（#1273）：残留的 tool-executed 恢复行不再是证据 ⇒ 不造 UNPERSISTED 桩（否则会重跑）。
+  {
+    const store = createMemoryTranscriptStore();
+    await crashedLedger(store);
+    await store.appendRecoveryRow(RUN, {
+      kind: "recovery", recoveryEvent: "tool-executed", runId: RUN, round: 2, toolUseId: "t1",
+      roundKey: `${RUN}:round:2`, dedupKey: `${RUN}:engine:round:2:recovery:tool-executed:t1`,
+      ts: "2020-01-01T00:00:00.000Z", messages: [],
+    });
+    await appendUserTurn(store, { key: RUN, text: "追问", messageId: "evidence-tool-executed" });
+    const [stub] = settleRowsOf(await store.load(RUN));
+    assert.equal(stub.messages[0].content[0].content, NO_EVIDENCE_TOOL_RESULT_TEXT,
+      "残留 tool-executed 行不再被当执行证据 ⇒ 只能造 NO_EVIDENCE 桩（不是 UNPERSISTED），否则会被当「已执行」而永不重跑");
+    assert.notEqual(stub.messages[0].content[0].content, UNPERSISTED_TOOL_RESULT_TEXT,
+      "#1273：tool-executed 行不得再撑起 UNPERSISTED（有证据）那一格");
   }
 });
 
-test("#838 宿主预写结清：快路径也从恢复行读执行证据", async () => {
+test("#838 宿主预写结清：快路径也从恢复行读执行证据（#1273：兜底行）", async () => {
   const inner = createMemoryTranscriptStore();
   await crashedLedger(inner);
-  await inner.appendRecoveryRow(RUN, buildToolExecutedRecoveryRow({
-    runId: RUN, round: 2, toolUseId: "t1",
+  await inner.appendRecoveryRow(RUN, buildUnledgeredToolResultRecoveryRow({
+    runId: RUN, round: 2, toolUseId: "t1", toolResult: toolResult("t1"),
   }));
   const rowsOf = async (key) => inner.loadRawRows(key);
   const store = {

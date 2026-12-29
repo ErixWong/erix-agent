@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { appendLedgerMessages } from "./helpers/journal-crash-body.js";
 
@@ -268,10 +268,11 @@ test("erix.success 迁移等价：复放已完成结果 ⇒ 沿用原记录的�
       { role: "user", content: [recorded] },
     ],
   });
-  await store.appendRecoveryRow(runId, buildToolExecutedRecoveryRow({
+  await store.appendRecoveryRow(runId, buildUnledgeredToolResultRecoveryRow({
     runId,
     round: 3,
     toolUseId: "done-1",
+    toolResult: { type: "tool_result", tool_use_id: "done-1", content: "recorded before the crash" },
   }));
 
   let calls = 0;

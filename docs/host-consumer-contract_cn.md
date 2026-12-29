@@ -6294,42 +6294,46 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 ## 恢复行 —— 每本 run 多出一份 `.jsonl`（issue #769；#1250）
 
 append-only 账本在既有的 `<dir>/<runId>.jsonl` 旁边**每本 run 多写一份文件**：
-`<dir>/<runId>.recovery.jsonl`（**事件**：`tool-executed` 与 `tool-result-unledgered`，只追加、永不改写）。
+`<dir>/<runId>.recovery.jsonl`（**事件**：`tool-result-unledgered`；issue #1273 退役了旧的 `tool-executed`
+事件——执行证据现在从消息账本自身的 `tool_result` 行读出，那条只带光板 `toolUseId` 的行不再写），只追加、永不改写）。
 #827 第 3 刀曾为半截正文那个槽另拆出一份 `<dir>/<runId>.partial.jsonl`（整文件重写）；
 **issue #1250 把那条通道整条删了** ⇒ 又只剩一份文件，而且里面没有任何东西会被改写。
 **轮记录那份一个字节都没变**——仍然是一行恰好一轮，正文也还在原处，没有任何东西从它里面搬走。
 
-- `kind: "recovery"` —— 宿主就按这个字段筛。那份文件只装**恢复行**。今天有两种事件：
-  `recoveryEvent: "tool-executed"`（带 `toolUseId`）、`recoveryEvent: "tool-result-unledgered"`
-  （带 `toolUseId` 加一份完整的 `toolResult` 对象与 `notYetLedgered: true` —— 引擎在工具结果没能提交进消息账本时追加的兜底行，
-  让结果内容留下来而不只剩工具身份；由 `src/loop/orchestrator.js` 里的 `buildUnledgeredToolResultRecoveryRow` 构造、经
-  `appendRecoveryRow` 追加，再由 `readUnledgeredToolResultRecoveryRows` 读回），
-  与 `readUnledgeredToolResultRecoveryRows` 读回）。第三种事件——issue #827 的半截正文行——已由
-  issue #1250 删除；更老引擎写下的账本里可能还留着它，读侧**就是不认**（它和任何不认识的
-  `recoveryEvent` 一样被 `listRecoveryRows` 原样交出后被忽略：不抛错，也没有兼容代码）。
+- `kind: "recovery"` —— 宿主就按这个字段筛。那份文件只装**恢复行**。**今天只产出一种事件**（issue #1273）：
+  `recoveryEvent: "tool-result-unledgered"`（带 `toolUseId` 加一份完整的 `toolResult` 对象与 `notYetLedgered: true` ——
+  引擎在工具结果没能提交进消息账本时追加的兜底行，让结果内容留下来而不只剩工具身份；由 `src/loop/orchestrator.js`
+  里的 `buildUnledgeredToolResultRecoveryRow` 构造、经 `appendRecoveryRow` 追加，再由 `readUnledgeredToolResultRecoveryRows` 读回）。
+  续跑时引擎现在从消息账本的 `tool_result` 行 **并上**这些兜底行 读执行证据（引擎结算桩 `PENDING` / `UNPERSISTED` /
+  `NO_EVIDENCE` 被排除，所以上一轮的桩不会被当成真结果），且兜底行带回的 `toolResult` 会被**恢复进上下文并折回账本**。
+  `recoveryEvent: "tool-executed"` 已由 **issue #1273 删除**（它恒是账本已记内容的子集——#1272 等价性证明）；
+  更老引擎留下的 `tool-executed` 行和任何不认识的 `recoveryEvent` 一样被 `listRecoveryRows` 原样交出后被**忽略**
+  （不抛错、无兼容代码、不回填，与 #1266 的 `toolOutputs` 同政策）。第三种事件——issue #827 的半截正文行——已由
+  issue #1250 删除，读侧同样不认。
 - 这些行住在哪份文件里是契约的一部分（文件名由 `src/store/file.js` 里的 `recoveryRowsPath` 现场推——
-  不要把后缀写成字面量）：两种事件都进 `.recovery.jsonl`。`listRecoveryRows` 按那份文件的**落盘顺序**
+  不要把后缀写成字面量）：事件进 `.recovery.jsonl`。`listRecoveryRows` 按那份文件的**落盘顺序**
   交出各行。读侧按 `recoveryEvent` 筛、不依赖这个顺序，但直接读文件的宿主依赖 ⇒ 它不许改。
   旧数据照样读得动，而且那份旧文件不会被重写成新形状。
-- `tool-executed` 行：一条一行 = **一个事件**，只追加、永不替换也永不改写，一轮多条是常态（每个不同的
+- `tool-result-unledgered` 行：一条一行 = **一个事件**，只追加、永不替换也永不改写，一轮多条是常态（每个不同的
   `toolUseId` 一条）。它们住在一份**只会被追加、只会被 `rm`** 的文件里 ⇒
   落进去的行就一直在那儿，直到 `clearRecoveryRows`。
   issue #827 给半截正文行定的那套槽语义（一轮一条、整文件原子重写替换、旧轮剪枝、两条「死行不许挤掉
   活行」的守卫）随通道一起走了：**这份文件里没有任何一行会在 `clearRecoveryRows` 之前被改写或删除**。
   所有事件的 `messages` 恒为 `[]`：恢复行**从不载消息正文**，所以「transcript + 恢复行」并排读也
   不会把同一份正文数出两遍。
-- `dedupKey` 就是**事件键**，由 `recovery-rows.js` 里的 `recoveryEventKey(runId, round, event, discriminator)` 生成。形状按 store 测试自己的夹具取样：`tool-executed` 行只带光板的 `toolUseId`（`pendingToolUseIds: ["call-7f"]`、`toolUseId: "call-7f"`）。同一事件键 + 同一 payload
+- `dedupKey` 就是**事件键**，由 `recovery-rows.js` 里的 `recoveryEventKey(runId, round, event, discriminator)` 生成。形状按 store 测试自己的夹具取样：`tool-result-unledgered` 行带 `toolUseId`、保住的 `toolResult` 载荷与 `notYetLedgered: true`。同一事件键 + 同一 payload
   重放会被跳过（`appendRecoveryRow` 返回 `false`）；同键不同 payload 是**拒绝**，不是覆盖。这条通道假设
   **一个 run 一个写者**：那把追加锁挂在 store 实例上、不是目录级 ⇒ 宿主拿两个实例写同一个目录时必须在
-  宿主边界串行（与上面 notes 适配器同一条规则）。`tool-executed` 行**只在 run 起跑时**由
+  宿主边界串行（与上面 notes 适配器同一条规则）。恢复行**只在 run 起跑时**由
   `clearRecoveryRows`（整文件 `rm`，刻意不是轮起跑）清掉。
   **tail `.recovery.jsonl`** 不需要什么特别小心：没有任何东西重写它，一条行出现过就一直在那儿，
   直到 run 起跑那次清除。
 
-写入时机：`tool-executed` 行在**执行器返回的那一刻**追加 —— 比 `tool_result` 行落盘更早，因此也比本轮其余任何写入
-更早（已没有快照写可赛跑 —— latest-only 快照通道已被 issue #1250 删除）。
-这正是它的存在理由：**「有 `tool_use` 但没有 `tool_result`」推不出「工具没执行」**，所以「执行过没有」由这一行
-**显式携带**，绝不靠「另一行在不在」去猜。
+写入时机：**结果行在前** —— `journalToolResult` 写 `tool_result` 消息行，只有那一写被拒时引擎才追加一条
+`tool-result-unledgered` 恢复行保住同一份内容。issue #1273 删掉了旧的 `tool-executed` 行（它的证据恒是这两者的
+子集 —— issue #1272），于是「执行过没有」改从账本本身回答：消息账本里的真实 `tool_result` 行 ∪
+`tool-result-unledgered` 行。旧账本里残留的 `tool-executed` 行读侧忽略。老规矩换了个说法照样成立：
+**「有 `tool_use` 但没有 `tool_result`」推不出「工具没执行」** —— 结果没进账本的调用是「未知」，不是「没跑」。
 
 store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `false`（被去重跳过），`listRecoveryRows(runId)` →
 返回那份文件的行（落盘顺序），`clearRecoveryRows(runId)` → 删**那一份文件**，真删了返 `true`、
@@ -6351,7 +6355,7 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
   （`undefined` / `{}` / 字符串）是同一条坏通道，不是「没有」：引擎抛**同一个** `recovery_rows_unreadable`、
   终局字段面一模一样（**不新增第二个码**），而它的 `errorCode` 是 `unknown`——一个坏形状的返回值根本没有
   底层错误码可透出；实际收到的形状写在 `cause` 里点名。
-  一行**解析得动但形状不合**（`toolUseId` / `round` / `dedupKey` 缺或不合）也是同一条坏通道：它同样以
+  一行**解析得动但形状不合**（`tool-result-unledgered` 行的 `toolUseId` / `round` / `dedupKey` 缺或不合）也是同一条坏通道：它同样以
   **同一个** `recovery_rows_unreadable` 收口（不合的那个字段写在 `cause` 里），引擎**不**跳过它 —— 跳过
   正是本节存在的理由要防的那个错：把一次执行的唯一证据当成「没证据」。只有**不认识的 `recoveryEvent`
   事件名**才被忽略（那是前向兼容，见下面那一段）。
@@ -6386,7 +6390,7 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
   （`0` 等于报「看过了，是空的」）。与上面那条一样**不带** `operation` / `phase` / `sideEffect`；且
   「看见非空」优先于「读不准」（更强的诊断压过更弱的）。
 - **不先写任何东西。** 探测排在 `clearRecoveryRows` **之前**、也排在第一个 provider 请求**之前**，因此被拒的新起
-  在盘上留下**零**行新内容，上一代的行（含它的 `tool-executed` 证据）原样不动。正是这一点让两条出路事后仍然都可用。
+  在盘上留下**零**行新内容，上一代的行（含它的执行证据）原样不动。正是这一点让两条出路事后仍然都可用。
 - **终局字段面。** `termination.reason: "run_id_not_fresh"`，并且抛出的错误自己的 `code` 也是同一个值，
   所以下游只 `catch` 也能分流，不必解析文案。该 termination 上的机读字段：`runId`、`nonEmptyChannels`
   （`"rounds" | "events" | "recoveryRows"` 里**真的有行**的那几个）与 `ledgerRowCounts`；`detail` 把两条出路都点名。
@@ -6427,7 +6431,7 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 实现了 `clearRecoveryRows` 却抛错的 store，本次新起以 `reason: "persistence_failed"`、`operation: "clearRecoveryRows"`、
 `phase: "recovery_rows_clear"`、`sideEffect: "not_started"` 收口。这条不对称的理由是一个承诺，不是一条堆栈：
 **方法缺席** = 宿主**从未承诺**这项能力（契约对这种宿主要求的就是换新 `runId`）；**方法在而失败** = 承诺了，
-而这一次「已清理」是**假话** —— 静默继续后的一次续跑会把**上一代**的 `tool-executed` 行当成本 run 的证据。
+而这一次「已清理」是**假话** —— 静默继续后的一次续跑会把**上一代**的行当成本 run 的证据。
 宿主义务写成一条规则：实现了 `appendRecoveryRow` / `listRecoveryRows` 却**没**实现 `clearRecoveryRows` 的宿主，
 必须要么给每个新逻辑 run 换一个**新 `runId`**，要么**永不续跑**；既想复用又想续跑，就得把清盘实现出来。
 
@@ -6441,15 +6445,14 @@ store 面：`appendRecoveryRow(runId, row)` → `true`（真落了一行）/ `fa
 未知事件定自己的策略——本节不拦它拒绝，上面那句「没有总承诺」对未知 `kind` 仍然成立。
 
 实测成本（本树，一轮一次工具执行；`node --test test/store/ledger-recovery-rows-769.test.js` 的字节用例会打印）：
-载体行 `tool-executed` **约 226 B**，`tool-result-unledgered` 那条兜底行只在结果没能进消息账本时才多花
-**约 290 B**；结果行正常落地的一轮只写**一条**（实测约 **234 B**）。“这里没有省下写放大”那句已改口：
+`tool-result-unledgered` 那条兜底行 **约 290 B**，只在结果没能进消息账本时才写（issue #1273 删掉了那条约 226 B 的 `tool-executed` 载体行）；结果行正常落地的一轮只写**一条**（实测约 **234 B**）。“这里没有省下写放大”那句已改口：
 latest-only 的 `.state.json` 通道（`saveRunState`，`src/loop/orchestrator.js` 那两处写点）已被 issue #1250 **删除**，
 所以它不再是个要一起报的体量；任何「省了字节」的说法只能报它真的删掉的那些行，不能报一条已不存在的通道。
 这两个数字有两个引用限制：兜底行那份是**样例实测**，它的 `toolResult` 里本来就含一段短样例正文
 ——那行载的是**完整结果内容**，所以真实开销随它增长（同一个文件里的字节用例钉住了「把结果正文挖空就少
 一段字节」）。而「每轮」那格算的是**不同事件**：一轮里 `K` 个不同的 `tool_use_id` 就是 `K` 行。
 issue #1250 把每次提交追加的半截正文行整条删掉了，剩下唯一无上限的增长只有一轮内
-`tool-executed` 的事件数（那条已在飞侧退役的字节增长归 issue #791 记账）。
+`tool-result-unledgered` 的事件数（那条已在飞侧退役的字节增长归 issue #791 记账）。
 
 
 ## 事件通道——每个 run 多一份 `.events.jsonl` 侧车（issue #1255；store v2 阶段 2-a）

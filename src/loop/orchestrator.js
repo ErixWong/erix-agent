@@ -72,9 +72,8 @@ import {
   RESUME_JOURNAL_SKIP_DETAIL_APPEND_SKIPPED,
 } from "./pending-tool-result.js";
 import { MESSAGE_ROW_KIND, isFoldableMessageRow, isRoundCarrier } from "../store/message-rows.js";
-// issue #769：执行与部分文本的 append-only 恢复行载体（行形状与事件键的单一定义在 `src/store/recovery-rows.js`）。
+// issue #769：执行结果的 append-only 恢复行载体（行形状与事件键的单一定义在 `src/store/recovery-rows.js`）。
 import {
-  buildToolExecutedRecoveryRow,
   buildUnledgeredToolResultRecoveryRow,
 } from "../store/recovery-rows.js";
 import {
@@ -2578,12 +2577,13 @@ export async function runToolLoop(options) {
   // ⇒ 「执行过」会被说成「无证据」。而把账本恢复行无条件并进去那一格会挪到复放判据
   // （`executedToolIds.has(id) && recordedToolResult !== undefined`）与账本结算状态，超出本单范围
   // ⇒ 宁可多一个只读证据格：它**不参与**任何复放/去重判据，只决定桩的那一句怎么说。
-  // 恢复措辞只认账本 `tool-executed` 恢复行；没有账本证据时不推断工具是否执行过。
+  // 恢复措辞只认账本里的执行证据（消息账本结果行 ∪ `tool-result-unledgered` 兜底行，issue #1273）；
+  // 没有账本证据时不推断工具是否执行过。
   const executedEvidenceToolIds = new Set();
   const resumeLedgerToolResults = new Map();
   // issue #769 R3（阻断 A）：**代际边界 = 恢复行通道的生命周期**。恢复行的事件键只有
   // `runId + round + event + 判别子`（`src/store/recovery-rows.js#recoveryEventKey`），**没有** run 代际，
-  // 所以「同一个 `runId` 上第二次非续跑」如果不清盘，上一代留下的 `tool-executed` 会在下一次续跑时
+  // 所以「同一个 `runId` 上第二次非续跑」如果不清盘，上一代留下的 `tool-result-unledgered` 兜底行会在下一次续跑时
   // 进入恢复集合并参与过滤 pending 工具（`src/loop/resume-manager.js` 的 pending 过滤），
   // 后果是**跳过那次执行本该发生的副作用**。契约（`docs/host-consumer-contract.md` / `_cn.md` 的
   // 「Ledger recovery rows」）已写明 `runId` = 一条持久化 run lineage、新逻辑 run 必须换新 ID；
@@ -2595,7 +2595,7 @@ export async function runToolLoop(options) {
   //   · **方法缺席** = 宿主**从未承诺**过这项能力 ⇒ 降级合法（契约已要求这种宿主自己换新 `runId`），
   //     走上面的能力位诊断；
   //   · **方法在而调用失败** = 宿主**承诺了**，而这一次的「已清理」是**假话** ⇒ 不许静默继续：清盘没
-  //     成功而旧恢复行仍在场上，下一次续跑就会把**上一代**的 `tool-executed` 当本代证据（阻断 A 的脏读）。
+  //     成功而旧恢复行仍在场上，下一次续跑就会把**上一代**的 `tool-result-unledgered` 兜底行当本代证据（阻断 A 的脏读）。
   // 因此失败必须走 `fail()`：那才是造 `termination` 的那条路（`reason: "persistence_failed"` +
   // `operation: "clearRecoveryRows"` + `phase: "recovery_rows_clear"` + `sideEffect: "not_started"`）。
   // 修前这一行在那个 `try`/`fail()` 之外：错误对象自己带着 `code`/`phase`，**termination 却缺失**。
@@ -3822,18 +3822,6 @@ export async function runToolLoop(options) {
   // **跳过并上报一次** `persistence_capability_degraded`，**不抛**（同一方法只报一次）；恢复只信账本，
   // 不再依赖 run snapshot 兜底。
   /**
-   * 「这个 `tool_use` 真的执行过了」的身份事实；结果内容行或内容兜底行先落，再写这条恢复行。
-   * 「没有 `tool_result` 行」仍推不出「没执行」，所以读侧还需要显式执行证据。
-   * @param {string|undefined} toolUseId @param {number} roundNumber @returns {Promise<boolean>}
-   */
-  const appendToolExecutedRecoveryRow = async (toolUseId, roundNumber) => {
-    if (typeof toolUseId !== "string" || toolUseId === "") return false;
-    if (!Number.isSafeInteger(roundNumber)) return false;
-    return persist("appendRecoveryRow", runId, buildToolExecutedRecoveryRow({
-      runId, round: roundNumber, toolUseId,
-    }));
-  };
-  /**
    * Preserve the exact result when its message row is rejected.
    * @param {any} toolResult @param {number} roundNumber @returns {Promise<boolean>}
    */
@@ -4219,11 +4207,8 @@ export async function runToolLoop(options) {
     },
     executedToolIds,
     journalToolResult: async (/** @type {any} */ _toolResult, /** @type {number} */ _round) => {},
-    // issue #769：工具执行后追加 `tool-executed` 恢复行；执行器先确保结果内容行或其兜底已落盘。
-    // 它把「执行过没有」改为账本事实，而 `executedToolIds` 那一格在恢复路径上退成兜底。注入而不是在
-    // 执行器里自己拼行：入账口径（引擎命名空间、`persist` 的失败与重试分类）
-    // 住在 orchestrator，与 `appendEngineMessagesToTranscript` / `appendEngineFactToTranscript` 同一先例。
-    appendToolExecutedRecoveryRow,
+    // issue #1273：`tool-executed` 恢复行已删——执行证据即 `journalToolResult` 写下的结果行 ∪
+    // `tool-result-unledgered` 兜底行，执行器不再需要第二个「执行过」写点。
     toolResultsById,
     // 「没存上」账本（ADR-016）：聚合层 fail-closed 丢原文时必须留痕——
     // main 退役了 run-state 的 errors.archive 计数，账本是其继任通道

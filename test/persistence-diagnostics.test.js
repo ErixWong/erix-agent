@@ -405,16 +405,14 @@ test("minimal store (required surface only) runs to completion with one-shot cap
 
   // 缺失的可选 run-state 与恢复行方法各只诊断一次（不每轮刷屏）。
   const degraded = events.filter((event) => event.type === "persistence_capability_degraded");
-  // issue #769 起，恢复行通道同样是**可选能力**：最小 store 没有 `appendRecoveryRow` ⇒ 一条降级诊断。
-  // 缺席是合法的，但必须**说出来**，不许静默丢掉这一格的写入。
-  // issue #769 R3（A/C1）又加一条：fresh start（`resume !== true`）要清上一代的恢复行，而最小 store
-  // 也没有 `clearRecoveryRows` ⇒ 第五格降级诊断。它是**载重的**（不是“写了没人调”）：没实现就等于
-  // 本宿主放弃了同 runId 的代际隔离，必须能在事件流里看到这句话。
-  // issue #1261（store v2 阶段 2-d）：`saveRunState` / `markRunState` 随快照通道退场 ⇒
-  // 最小 store 现在只剩恢复行通道那两条可选能力要诊断。
-  assert.equal(degraded.length, 2, `降级诊断总数必须为 2，实际：${degraded.map((e) => e.method).join(",")}`);
+  // issue #769 R3（A/C1）：fresh start（`resume !== true`）要清上一代的恢复行，而最小 store
+  // 没有 `clearRecoveryRows` ⇒ 一条降级诊断。它是**载重的**：没实现就等于本宿主放弃了同 runId
+  // 的代际隔离，必须能在事件流里看到这句话。
+  // issue #1273：引擎不再每跑一个工具写一条 `tool-executed` 恢复行 ⇒ 干净 run 不再走 `appendRecoveryRow`；
+  // 那一格只在「结果行写失败需兜底」时才被触达（那一形的能力位降级另有测试钉住）⇒ 本场景只剩 1 格。
+  assert.equal(degraded.length, 1, `降级诊断总数必须为 1，实际：${degraded.map((e) => e.method).join(",")}`);
   const byMethod = new Map(degraded.map((event) => [event.method, event]));
-  for (const method of ["appendRecoveryRow", "clearRecoveryRows"]) {
+  for (const method of ["clearRecoveryRows"]) {
     assert.ok(byMethod.has(method), `必须诊断缺失的 ${method}`);
     const event = byMethod.get(method);
     assert.equal(event.runId, "minimal-store-run");

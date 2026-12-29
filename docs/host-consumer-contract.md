@@ -8131,30 +8131,36 @@ case is added, so recount rather than trusting the printed figure.
 ## Ledger recovery rows — one extra `.jsonl` file per run (issue #769; #1250)
 
 The append-only ledger writes **one extra file per run** next to the existing `<dir>/<runId>.jsonl`:
-`<dir>/<runId>.recovery.jsonl` (**events**: `tool-executed` and `tool-result-unledgered`, append-only,
+`<dir>/<runId>.recovery.jsonl` (**events**: `tool-result-unledgered`; issue #1273 retired the former
+`tool-executed` event — execution evidence is now read from the message ledger's own `tool_result` rows,
+so the row that only carried a bare `toolUseId` is no longer written), append-only,
 never rewritten). Issue #827 slice 3 had split off a second file, `<dir>/<runId>.partial.jsonl`, for
 the half-written assistant-text slot and its whole-file rewrite; **issue #1250 deleted that channel**,
 so there is one file again and nothing in it is ever rewritten. **The round-record file is
 byte-for-byte unchanged** — one line is still exactly one round, and nothing moved out of it (message
 bodies included).
 
-- `kind: "recovery"` — the discriminator a host filters on. Both files together carry only *recovery rows*.
-  Two events exist today:
-  `recoveryEvent: "tool-executed"` (carries `toolUseId`), `recoveryEvent: "tool-result-unledgered"`
+- `kind: "recovery"` — the discriminator a host filters on. The file carries only *recovery rows*.
+  **Only one event is produced today** (issue #1273): `recoveryEvent: "tool-result-unledgered"`
   (carries `toolUseId` plus a full `toolResult` object and `notYetLedgered: true` — the fallback row the
   engine appends when a tool result could not be committed to the message ledger, so the result content
   survives instead of only the tool identity; built by `buildUnledgeredToolResultRecoveryRow` and appended
   through `appendRecoveryRow` in `src/loop/orchestrator.js`, then read back by
-  `readUnledgeredToolResultRecoveryRows`). A third event — the half-written assistant-text row of
-  issue #827 — was deleted by issue #1250; a ledger written by an older engine may still contain one,
-  and the read side **does not recognize it** (it is returned by `listRecoveryRows` like any unknown
-  `recoveryEvent` and ignored; nothing throws, and there is no compatibility shim).
+  `readUnledgeredToolResultRecoveryRows`). On resume the engine now reads execution evidence from the
+  message ledger's `tool_result` rows **union** these fallback rows (engine settlement stubs `PENDING` /
+  `UNPERSISTED` / `NO_EVIDENCE` are excluded so a prior run's stub is never mistaken for a real result),
+  and a fallback row's `toolResult` is **restored into the context and folded back into the ledger**.
+  `recoveryEvent: "tool-executed"` was **removed by issue #1273** (it always duplicated what the ledger
+  already recorded — the #1272 equivalence proof); a leftover `tool-executed` row from an older engine is
+  returned by `listRecoveryRows` like any unknown `recoveryEvent` and **ignored** (no throw, no compatibility
+  shim, no back-fill — same policy as #1266's `toolOutputs`). A third event, the half-written assistant-text
+  row of issue #827, was deleted by issue #1250 and is likewise unrecognized on read.
 - Which file holds the rows is part of the contract (`recoveryRowsPath` in `src/store/file.js` derives
-  the name — do not hard-code the suffix): both events go to `.recovery.jsonl`. `listRecoveryRows`
+  the name — do not hard-code the suffix): the event goes to `.recovery.jsonl`. `listRecoveryRows`
   returns that file's lines **in append order**; readers select by `recoveryEvent` and do not depend on
   the order, but a host reading the file directly does — so it may not change. Old data stays readable
   and a legacy file is never rewritten into a new shape.
-- `tool-executed` rows: one row = **one event**, appended, never replaced and never rewritten — more than one per
+- `tool-result-unledgered` rows: one row = **one event**, appended, never replaced and never rewritten — more than one per
   round is normal (one per distinct `toolUseId`). They live in a file that is only ever appended to
   and `rm`'d, so a line that landed there stays put until `clearRecoveryRows`. The slot semantics
   issue #827 gave the half-text rows (one row per round, replaced by an atomic whole-file rewrite,
@@ -8163,21 +8169,23 @@ bodies included).
   `messages: []` always, for every event: a recovery row **never carries message
   bodies**, so reading the transcript and recovery rows side by side cannot double a message body.
 - `dedupKey` is the **event key**, built by `recoveryEventKey(runId, round, event, discriminator)` in `recovery-rows.js`. Exact shape, sampled from
-  the store test's own fixtures: a `tool-executed` row carries the bare `toolUseId` and nothing else
-  (`pendingToolUseIds: ["call-7f"]`, `toolUseId: "call-7f"`). Re-appending the
+  the store test's own fixtures: a `tool-result-unledgered` row carries the `toolUseId`, the saved
+  `toolResult` payload and `notYetLedgered: true`. Re-appending the
   same event key with the same payload is skipped (`appendRecoveryRow` returns `false`); a different payload under the
   same key is rejected, not overwritten. The channel assumes **one writer per run**: the append lock lives on the
   store instance, not on the directory, so a host pointing two instances at one directory must serialize at the host
-  boundary (the same rule the notes adapter states above). `tool-executed` rows are cleared **only at run start**, by
+  boundary (the same rule the notes adapter states above). Recovery rows are cleared **only at run start**, by
   `clearRecoveryRows` (it removes the file with a whole-file `rm`, deliberately not at round start).
   **Tailing** `.recovery.jsonl` needs no special care: nothing rewrites it, so a line that appeared stays until the
   run-start clear.
 
-Write timing: the `tool-executed` row is appended **the moment the executor returns** — before the `tool_result` row
-lands, and therefore before anything else of that round is persisted (there is no snapshot write to race — the
-latest-only snapshot channel was removed by issue #1250). That ordering is the whole point: *"`tool_use` with no
-`tool_result`" does not imply "the tool did not run"*, so "did it run" is carried explicitly by this row and is never
-inferred from the absence of another row.
+Write timing: the **result row comes first** — `journalToolResult` writes the `tool_result` message row, and only
+if that write is refused does the engine append a `tool-result-unledgered` recovery row carrying the same content.
+Issue #1273 deleted the old `tool-executed` row (its evidence was always a subset of those two — issue #1272), so
+"did it run" is now answered from the ledger itself: a real `tool_result` row in the message ledger ∪ a
+`tool-result-unledgered` row. A residual `tool-executed` row in an older ledger is ignored on read. The old rule
+still holds in this form: *"`tool_use` with no `tool_result`" does not imply "the tool did not run"* — a call whose
+result never reached the ledger is unknown, not "not executed".
 
 Store surface: `appendRecoveryRow(runId, row)` → `true` (appended) / `false` (deduped), `listRecoveryRows(runId)` →
 that file's rows in append order, `clearRecoveryRows(runId)` → removes **the file**,
@@ -8205,7 +8213,7 @@ and absence and failure are two different things:
   the **same** `recovery_rows_unreadable` with the same terminal fields — no second code — and its `errorCode` is
   `unknown`, because a malformed return value carries no underlying error code; the shape actually received is named
   in `cause`.
-  A row that **parses** but does not match the shape above is that same bad channel: a `tool-executed` row whose
+  A row that **parses** but does not match the shape above is that same bad channel: a `tool-result-unledgered` row whose
   `toolUseId`, `round` or `dedupKey` is missing or malformed ends the resume with the **same**
   `recovery_rows_unreadable` (the offending field is named in `cause`) — the engine does **not** skip it, because
   skipping repeats the very mistake this section exists to prevent: counting the only evidence of an execution as
@@ -8251,7 +8259,7 @@ with persistence on **reads the ledger before it writes anything**, and if that 
   weaker one).
 - **Nothing is written first.** The probe runs **before** `clearRecoveryRows` and **before** the first provider
   request, so a refused start leaves **zero** new rows on disk and leaves the previous lineage's rows — including
-  its `tool-executed` evidence — untouched. That is what keeps both exits available afterwards.
+  its execution evidence — untouched. That is what keeps both exits available afterwards.
 - **Terminal shape.** `termination.reason: "run_id_not_fresh"`, and the same value as the thrown error's own
   `code`, so a host that only catches can branch without parsing prose. Machine-readable fields on that
   termination: `runId`, `nonEmptyChannels` (the subset of `"rounds" | "events" | "recoveryRows"` that actually had
@@ -8303,7 +8311,7 @@ there is **no** snapshot channel left to clean up — issue #1250 removed the la
 `sideEffect: "not_started"`. The reason for that asymmetry is a promise, not a stack trace: **absence** means the
 host never promised this capability (and this contract asks such a host to move to a new `runId`), while
 **presence plus failure** means the promise was made and "cleared" is now a lie — resuming later would read the
-previous lineage's `tool-executed` rows as evidence for this run.
+previous lineage's rows as evidence for this run.
 Host obligation, stated as a rule: a host that implements `appendRecoveryRow` / `listRecoveryRows` but **not**
 `clearRecoveryRows` must either give every new logical run a **new `runId`** or **never resume**. Wanting both
 reuse and resume means implementing the clear.
@@ -8322,8 +8330,8 @@ own policy for unknown events — nothing here stops it from rejecting them, and
 applies to unknown `kind` values.
 
 Measured cost, this tree, one tool execution per round (`node --test test/store/ledger-recovery-rows-769.test.js`, the
-byte test prints these): a `tool-executed` carrier row is **~226 B**, and the `tool-result-unledgered` fallback adds
-**~290 B** only when a result could not be committed to the message ledger. A round in which the result row landed
+byte test prints these): a `tool-result-unledgered` fallback row is **~290 B** and is written only when a result
+could not be committed to the message ledger (issue #1273 removed the ~226 B `tool-executed` carrier row). A round in which the result row landed
 writes **one row** (~234 B measured). No write
 amplification is saved by this slice: the latest-only `.state.json` channel (its two write sites in
 `src/loop/orchestrator.js`) is **gone** — removed by issue #1250 — so a "we saved bytes" claim has to name the rows
@@ -8333,7 +8341,7 @@ Two limits on how those figures may be quoted: the fallback row's number is a **
 with it (the byte test in that same file asserts that emptying the result body shrinks the line). And the per-round
 figure is per **distinct event**: `K` different `tool_use_id` values in one round produce `K` rows. Issue #1250
 removed the per-commit half-text rows entirely, so the only uncapped growth left inside one round is the
-`tool-executed` event count.
+`tool-result-unledgered` event count.
 
 
 ## Event channel — one more `.events.jsonl` sidecar per run (issue #1255; store v2 phase 2-a)

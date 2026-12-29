@@ -24,7 +24,7 @@ import { runDirect, directError } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFileTranscriptStore } from "../src/store/file.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import {
   LEDGER_OCCUPANCY_UNKNOWN_REASON,
   LEDGER_PROBE_PHASE,
@@ -90,8 +90,9 @@ function diskSnapshot(/** @type {string} */ dir) {
   return snapshot;
 }
 
-const seededRecoveryRow = (/** @type {string} */ runId) => buildToolExecutedRecoveryRow({
+const seededRecoveryRow = (/** @type {string} */ runId) => buildUnledgeredToolResultRecoveryRow({
   runId, round: 1, toolUseId: "call-prev-gen",
+  toolResult: { type: "tool_result", tool_use_id: "call-prev-gen", content: "prev gen" },
 });
 
 // ── 1) 非空账本 + 新起 ⇒ 拒，且盘上一行都不许多 ────────────────────────────────
@@ -265,7 +266,7 @@ test('#1263-5 persistence:"none" 不探（一个读口都不碰，也不发任�
 
 test("#1263-6 恢复行「能写却读不到」⇒ 占用未知 ⇒ 也 fail-closed（不许把没看见当看见是空的）", async () => {
   // 评审一轮 P1：`listRecoveryRows` 是可选能力，但**这个 store 会写恢复行**（`appendRecoveryRow` 在）——
-  // 那张表完全可能装着上一代留下的 `tool-executed` 证据，而探针读不到它。旧口径「缺席 ⇒ 当空集放行」
+  // 那张表完全可能装着上一代留下的恢复行证据，而探针读不到它。旧口径「缺席 ⇒ 当空集放行」
   // 等于用「没看见」冒充「看见是空的」，并且随即把那份证据清掉（下面两条断言钉的就是旧现场）。
   const { store, inner, calls } = countedStore(createMemoryTranscriptStore(), ["listRecoveryRows"]);
   assert.equal(store.listRecoveryRows, undefined, "前置：读口必须真的缺席（可选能力）");

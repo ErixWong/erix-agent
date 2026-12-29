@@ -416,7 +416,8 @@ export function buildUnpersistedToolResultStub(toolUseId, identity = {}) {
  *
  * 与上面两句的分工（三句不许合并成一句，也不要拿错）：
  *   · `PENDING_TOOL_RESULT_TEXT` —— 引擎**知道**这条没跑（循环在跑之前就停了）；
- *   · `UNPERSISTED_TOOL_RESULT_TEXT` —— 引擎**有证据**说它跑过（账本里有该 id 的 `tool-executed` 恢复行，
+ *   · `UNPERSISTED_TOOL_RESULT_TEXT` —— 引擎**有证据**说它跑过（本轮真跑的 `tool_result` 行、或
+ *     `tool-result-unledgered` 兜底行带回该 id（#1273：旧 `tool-executed` 恢复行已删），
  *     或快照 `executedToolIds` 那格记着它），只是结果从没进账；
  *   · 本句 —— 两样证据都没有。这时**唯一诚实的说法是「未知」**：执行发生在结果行落盘**之前**
  *     （`src/store/recovery-rows.js` 文件头的语义红线），「没跑」与「跑了而结果行没落 / 被宿主拒」
@@ -425,7 +426,7 @@ export function buildUnpersistedToolResultStub(toolUseId, identity = {}) {
  */
 export const NO_EVIDENCE_TOOL_RESULT_TEXT = "[erix] The result of this tool call is missing from the "
   + "transcript ledger, and the engine holds no evidence either way about whether it ran: the ledger "
-  + "carries no tool-executed record and no tool_result for it. Do not read that as the call having "
+  + "carries no tool_result for it and no other record that it ran. Do not read that as the call having "
   + "not run — side effects may already have happened. First inspect the current files and command "
   + "state, then decide whether re-issuing is safe; do not blindly repeat the call.";
 
@@ -485,7 +486,7 @@ export function buildSettlementStubFor(toolUseId, evidence = {}) {
  *
  * @param {any[]} messages canonical 消息数组（**只读**）
  * @param {{executedToolIds?: Set<any>, pendingResultIds?: Set<any>}} [options]
- *   `executedToolIds` = 「执行过」的证据（账本 `tool-executed` 恢复行优先、快照那格兜底，顺位由调用方
+ *   `executedToolIds` = 「执行过」的证据（账本结果行 ∪ `tool-result-unledgered` 兜底行优先、快照那格兜底（#1273），顺位由调用方
  *   决定），命中 ⇒ 用 `UNPERSISTED_TOOL_RESULT_TEXT`；
  *   `pendingResultIds` = 本进程马上会产出真结果的 id（与 #421 的排除集同一口径），一律不补桩。
  * @returns {{messages: any[], stubs: Array<{toolUseId: any, assistantIndex: number, detail: string, executed: boolean}>}}

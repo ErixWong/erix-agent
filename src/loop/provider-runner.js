@@ -62,7 +62,7 @@ export async function callProvider(ctx, {
     // `tool_result` + `is_error`）；② `ctx.persistedTranscriptLength` 是「已落盘正文条数」（在
     // `src/loop/resume-manager.js` 里 `ctx.messages.length` 赋值），桩进去就把它虚抬。
     const requestView = stubUnsettledToolUsesForRequestView(ctx.messages, {
-      // 「执行过没有」的证据：账本 `tool-executed` 恢复行**优先**，快照那格只作兜底（顺位在
+      // 「执行过没有」的证据：账本结果行 ∪ `tool-result-unledgered` 兜底行**优先**，快照那格只作兜底（#1273；顺位在
       // `restoreResume` 里定，本层只读）；没有那一格 ⇒ 只能说「未知」（绝不猜「没执行」）。
       executedToolIds: ctx.executedEvidenceToolIds,
     });

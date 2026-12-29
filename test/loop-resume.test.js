@@ -6,7 +6,7 @@ import { renderConversation } from "../src/reflection/judge.js";
 import { createFoldStatisticalStrategy } from "./helpers/fold-statistical-strategy.js";
 import { createDeterministicRunState } from "../src/run-state.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { buildToolExecutedRecoveryRow } from "../src/store/recovery-rows.js";
+import { buildUnledgeredToolResultRecoveryRow } from "../src/store/recovery-rows.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { appendLedgerMessages } from "./helpers/journal-crash-body.js";
 import {
@@ -29,8 +29,13 @@ const withoutJournalTs = (messages) => messages
 
 async function addExecutedEvidence(store, runId, round, toolUseId) {
   const rows = await store.listRecoveryRows(runId);
-  if (rows.some((row) => row.recoveryEvent === "tool-executed" && row.toolUseId === toolUseId)) return;
-  await store.appendRecoveryRow(runId, buildToolExecutedRecoveryRow({ runId, round, toolUseId }));
+  if (rows.some((row) => row.recoveryEvent === "tool-result-unledgered" && row.toolUseId === toolUseId)) return;
+  // issue #1273：`tool-executed` 行已删 ⇒ 「执行过但结果未入账」的正向证据改由
+  // `tool-result-unledgered` 兜底行承担（引擎据此不重跑，并以 UNPERSISTED 桩入上下文）。
+  await store.appendRecoveryRow(runId, buildUnledgeredToolResultRecoveryRow({
+    runId, round, toolUseId,
+    toolResult: { type: "tool_result", tool_use_id: toolUseId, content: `evidence-${toolUseId}` },
+  }));
 }
 
 
@@ -213,7 +218,7 @@ test("resumes only provably unreached tools after a mid-turn crash", async () =>
     ["a"],
     "崩溃时只把已结清的 a 写成结果行",
   );
-  // The execute callback for b ran before abort, so seed the positive ledger evidence that its result row lacks.
+  // The execute callback for b ran before abort, so seed the unledgered-result fallback row that its result row lacks.
   await addExecutedEvidence(store, "resume-pending-tools", 1, "a");
   await addExecutedEvidence(store, "resume-pending-tools", 1, "b");
 
@@ -239,7 +244,7 @@ test("resumes only provably unreached tools after a mid-turn crash", async () =>
   });
 
   assert.deepEqual(resumedExecutions, ["c"],
-    "b 有 tool-executed 正证据，不能重跑；c 无证据时只由显式 always-replay 策略补跑");
+    "b 有 unledgered 结果兜底正证据，不能重跑；c 无证据时只由显式 always-replay 策略补跑");
   assert.ok(resumedEvents
     .filter((event) => event.type === "tool_use")
     .every((event) => !Object.hasOwn(event.toolUse, "replay")));
@@ -257,10 +262,12 @@ test("resumes only provably unreached tools after a mid-turn crash", async () =>
   const bResult = resumedProvider.requests[0].messages
     .flatMap((message) => message.content ?? [])
     .find((block) => block.type === "tool_result" && block.tool_use_id === "b");
-  assert.equal(bResult.content, UNPERSISTED_TOOL_RESULT_TEXT,
-    "b 已执行但结果正文没落账，恢复上下文必须使用 UNPERSISTED 桩");
+  // issue #1273：b 的「执行过但结果没落账」由 unledgered 兜底行作证 ⇒ 引擎直接用兜底行里的结果正文，
+  // 不再退化成 UNPERSISTED 桩（有正文就用正文；UNPERSISTED 只留给「有执行证据、但连兜底正文都没有」那种）。
+  assert.equal(bResult.content, "evidence-b",
+    "b 已执行、结果以 unledgered 兜底行在场，恢复上下文必须用它兜底的结果正文");
   const executedRows = (await store.listRecoveryRows("resume-pending-tools"))
-    .filter((row) => row.recoveryEvent === "tool-executed" && row.toolUseId === "b");
+    .filter((row) => row.recoveryEvent === "tool-result-unledgered" && row.toolUseId === "b");
   assert.equal(executedRows.length, 1, "b 的执行证据不能因恢复而重复");
   assert.match(JSON.stringify(resumedProvider.requests[0].messages.at(-1)), /【恢复运行】/u);
   assert.deepEqual(

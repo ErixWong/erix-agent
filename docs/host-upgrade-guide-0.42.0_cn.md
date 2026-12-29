@@ -39,6 +39,13 @@
    从不打开这张表， kit 既不读也不写它。
 7. 旧档案照样能续跑：没有事件行的账本只会让那些格子留在引擎初值（与阶段 2-b 立的同一条规矩）。
 8. **实现 `appendMessage` / `loadMessages` —— 它们现在是必需方法**（issue #1270，store v2 阶段 3-a-1）。自研 store 缺这一对在装配期就抛 `TypeError` 点名 `store.appendMessage` / `store.loadMessages`；内置 store 已自带。**路径迁移：** `.messages` 已进保留侧车后缀（与 `#1232` / `#1255` 同一条规矩），以 `.messages` 结尾的 runId（如 `job.messages`）从此改走哈希名 `run-h-<sha256 前 24 位>`——该 run 的每个文件都要离线改名（`<safe>.jsonl`、`.recovery.jsonl`、`.partial`、`.folds.jsonl`、`.events.jsonl`、`.messages.jsonl`），否则存量账本被读成空白新 run。引擎暂不写这条通道（阶段 3-a-2 才接线）；今天只有宿主自己写的行会落在那里。
+9. **`tool-executed` 恢复行已删（issue #1273）。** 恢复通道从此只产一种事件：`tool-result-unledgered`
+   （消息行写入被拒时保住结果正文的兜底行）。「这次调用跑过没有」改从账本回答：消息账本里的真实
+   `tool_result` 行 ∪ `tool-result-unledgered` 行。结算桩（`[erix] …`，`src/loop/pending-tool-result.js`
+   里引擎自写的三句）**不是**执行证据——`PENDING_` 说这次调用没跑、`NO_EVIDENCE_` 说结果未知、
+   `UNPERSISTED_` 记的是「跑过但结果没进账本」。读 `tool-executed` 行的宿主改读 `tool_result` 块
+   （与 `tool-result-unledgered` 行）；旧账本里残留的 `tool-executed` 行读侧一律忽略——不抛、不迁移，
+   与 #1266 的 `toolOutputs` 同一条规矩。
 
 
 ## 终态词表（与 `RUN_TERMINAL_STATUSES` 双向同步）
