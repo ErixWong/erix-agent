@@ -141,16 +141,21 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 
 > **已落地（issue #1263，P1(b) 的实现落点）。** 引擎侧 fail-closed 已实装在 `src/loop/run-start-guard.js`（由
 > `orchestrator.js` 在 `clearRecoveryRows` **之前**调用）：新起先把三张表各读一遍（`load` / `loadEvents` /
-> `listRecoveryRows`，**任一**有行即算非空；方法缺席的那张不计入也不报告），非空就当场拒绝，终局
+> `listRecoveryRows`，**任一**有行即算非空），非空就当场拒绝，终局
 > `termination.reason: "run_id_not_fresh"`（错误自己的 `code` 同名，另带 `runId` / `nonEmptyChannels` /
-> `ledgerRowCounts`）。**为什么不复用 `persistence_failed`**：store 把每个读都答上了，不合法的是「复用已有账本的
+> `ledgerRowCounts`）。**读口缺席分两种（评审一轮 P1）**：`listRecoveryRows` 缺失但 `appendRecoveryRow` 在 ⇒
+> 那张表**可能**装着上一代的证据，「读不到」不等于「读到是空的」⇒ 占用**未知**也 fail-closed，另开一个
+> `run_id_occupancy_unknown`（字段面同形，没读过的表行数记 `null` 而不是 `0`，出路多一条：把读口实现出来）；
+> 读写两端都没有 ⇒ 那条通道不可能有行 ⇒ 跳过并放行。「看见非空」优先于「读不准」。**为什么不复用 `persistence_failed`**：store 把每个读都答上了，不合法的是「复用已有账本的
 > `runId` + 不续跑」这个组合——把两者混成一格，宿主就会去查自己的磁盘与权限，而该改的是它递的 `runId`。
 > 被拒的新起盘上**一行都不许多**（探测在任何写之前）。**「什么算新起」= 严格拼写 `resume !== true`**（评审一轮 P2 后与那次 `clearRecoveryRows` **同一条**）：
 > 只有 `resume === true` 算续跑，`'yes'` / `1` 这类非布尔真值算新起。曾经闸门用 `!resume`、清盘用严格拼写
 > ⇒ `'yes'` 跳过探针（被当成续跑）却被清盘（被当成新起），同一个函数里两道判据互相打脸；两处统一后，
 > 一个不等于 `true` 的值不可能再靠真值绕过 P1(b)。`resume-manager.js:619` 那条真值判断回答的是「要不要
 > 从账本重建现场」，与本判据无关。两个内置宿主都递真布尔。`clearRecoveryRows` 的语义随之收敛为
-> 「探针读为空的账本上的**残留**恢复行」。契约面已同步：`docs/host-consumer-contract.md` / `_cn.md` 的
+> 「探针能证明为空的账本上的**残留**恢复行」。宿主侧同源：`bin/delegation.js` 的子 run 自动续跑判据
+> (`childLedgerIsContinuation`) **复用这支探针**（三张表都看），不再自己写一份只看 `store.load` 的判据 ——
+> 后者会在「子账本只有 events 或只有恢复行」时漏判，然后被引擎以 `run_id_not_fresh` 拒掉（评审一轮 P3）。契约面已同步：`docs/host-consumer-contract.md` / `_cn.md` 的
 > 「runId 生命周期」段与终止裁决表。
 
 **为什么不是 `epoch`**：这个场景（同 key 全新启动）在仓内两个宿主里走不到（CLI 账本非空自动

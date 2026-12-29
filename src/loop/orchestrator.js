@@ -276,7 +276,9 @@ import {
 // issue #1263（store v2 P1(b)）：「同一 `runId` 上开新一代」的 fail-closed 判定（探三张表的行数 +
 // 那个专门终局错误 + `fail()` 用的分类器）。判定本体在 `./run-start-guard.js`，这里只接线。
 import {
+  LEDGER_OCCUPANCY_UNKNOWN_REASON,
   RUN_ID_NOT_FRESH_REASON,
+  makeLedgerOccupancyUnknownFailure,
   makeRunIdNotFreshFailure,
   readLedgerOccupancy,
   runIdNotFreshInfoFor,
@@ -286,7 +288,7 @@ export { parseReflectionDecision };
 
 // issue #1167 之类的前例：reason 常量的**实现**可以在别的模块，导出面留在本模块（宿主与测试都从
 // orchestrator 找终局 reason，见上面 `BUDGET_BELOW_WORKING_SET_REASON` 就定义在这里）。
-export { RUN_ID_NOT_FRESH_REASON };
+export { LEDGER_OCCUPANCY_UNKNOWN_REASON, RUN_ID_NOT_FRESH_REASON };
 
 // issue #261215-04：这两个名字的**实现**已在 `./governor-history.js`，导出面留在本模块
 // （`test/tokens-estimate-hotpath.test.js:10-14` 直接从 orchestrator 导入它们，不能断）。
@@ -1641,7 +1643,7 @@ export async function runToolLoop(options) {
     const reason = signal?.aborted
       ? "aborted"
       : notFresh !== undefined
-        ? RUN_ID_NOT_FRESH_REASON
+        ? notFresh.reason
         : persistenceFailure === undefined
           ? "failed"
           : "persistence_failed";
@@ -1660,13 +1662,19 @@ export async function runToolLoop(options) {
       });
     }
     // issue #1263：那三个是 `persistence_failed` 家族的面，本格**不写**（写了宿主就会按持久化分支排障）；
-    // 这里交的是宿主能直接行动的那三份：哪个 `runId`、哪几张表非空、各几行。
+    // 这里交的是宿主能直接行动的那几份：哪个 `runId`、哪几张表非空（或哪几张读不准）、各几行。
+    // 两种拒绝（`run_id_not_fresh` / `run_id_occupancy_unknown`）共用这一处装配，reason 由载荷自己带。
     if (notFresh !== undefined) {
       Object.assign(termination, {
         runId: notFresh.runId,
-        nonEmptyChannels: [...notFresh.nonEmptyChannels],
+        nonEmptyChannels: [...(notFresh.nonEmptyChannels ?? [])],
         ledgerRowCounts: { ...notFresh.ledgerRowCounts },
       });
+      // 占用未知那一格多带一份「哪几张表读不准」；`run_id_not_fresh` 那一格不许多出这个键（棘轮：
+      // 宿主对既有终局的字段面只该看到加法，不该看到凭空的形状变化）。
+      if (notFresh.unknownChannels !== undefined) {
+        Object.assign(termination, { unknownChannels: [...notFresh.unknownChannels] });
+      }
     }
     // issue #180（方案 A）：抛错也要带已累计量——「停止」的 run 在宿主账面上不再是 0。
     // 语义不变：abort 仍然抛错，只是同一个错误对象上多了 usage/rounds/finalText，
@@ -2627,10 +2635,18 @@ export async function runToolLoop(options) {
       if (occupancy.nonEmptyChannels.length > 0) {
         throw makeRunIdNotFreshFailure({ runId, occupancy });
       }
+      // 评审一轮 P1：恢复行**能写却读不到**（store 有 `appendRecoveryRow`、没有 `listRecoveryRows`）
+      // ⇒ 那张表可能装着上一代的执行证据，而探针读不到 ⇒ 占用**未知** ≠ 空 ⇒ 同样 fail-closed。
+      // 优先级「非空 > 未知」写在调用处（上面那条先判）：已经看见非空时那条诊断更强（宿主看得见是哪张
+      // 表、各几行），不必退到「读不准」这一格。旧口径「缺席 ⇒ 当空集放行」随即会把那份证据清掉。
+      if (occupancy.unknownChannels.length > 0) {
+        throw makeLedgerOccupancyUnknownFailure({ runId, occupancy });
+      }
     } catch (error) {
       // `fail()` 必然抛出**带 termination 的**同一个错误；这里之后 run 一个轮次也没跑、盘上零新增。
-      // 两条出口共用 `fail()`：被拒（`reason: "run_id_not_fresh"`）与探针读不到（`persistence_failed` +
-      // `operation` 点名坏掉的那个读口 + `phase: "run_start_ledger_probe"`）。
+      // 三条出口共用 `fail()`：看见非空被拒（`run_id_not_fresh`）、占用读不准被拒
+      // （`run_id_occupancy_unknown`）、探针自己读不到（`persistence_failed` + `operation` 点名坏掉的
+      // 那个读口 + `phase: "run_start_ledger_probe"`）。
       await fail(error);
       throw error;
     }

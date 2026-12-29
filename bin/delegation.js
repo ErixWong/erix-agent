@@ -53,6 +53,8 @@ import {
 import { createDelegateTool } from "../src/tools/index.js";
 import { transcriptPath } from "../src/store/file.js";
 import { createCliAssemblyRoot } from "./assembly-root.js";
+// issue #1263（评审一轮 P3）：子 run 的「账本占用」判据复用引擎那一支探针，不在宿主侧写第二份。
+import { readLedgerOccupancy } from "../src/loop/run-start-guard.js";
 import { buildCompactionContext, resolveCompactionBudget, splitCompactionContext } from "./config.js";
 import { buildCaptureRecoveryHint, buildCaptureStub } from "./final-guard.js";
 // issue #746（评审必修 2 → 第 3 轮必修①）：子的提示词必须跟**子的真工具面**，口径与父侧同一份。
@@ -414,8 +416,9 @@ export function createCliDelegation({
       // issue #1263（store v2 **P1(b)**）：非空账本 + 不续跑的新起现在会被引擎当场拒（`run_id_not_fresh`）。
       // 子 run 的 `runId` 由发起者给定，而**同一个子 runId 可以被再次递过来**（重试、同名册项、宿主自己
       // 先预置了子账本），那时它的账本已经非空 —— 那正是「接着这条 lineage」的现场。宿主口径与主 CLI
-      // 同一条：账本非空 ⇒ 续跑（`bin/cli.js:1194`）。读不到一律按「空」处理（见 `childLedgerHasRows`）。
-      const childLedgerFilled = await childLedgerHasRows(assembly.store, runId);
+      // 同一条：账本非空 ⇒ 续跑（`bin/cli.js:1194`）。占用判据**复用引擎那一支探针**（三张表都看，见 `childLedgerIsContinuation`）——宿主自己另写一份「只看 `store.load`」的判据，就会在「账本里只有 events
+      // 或只有恢复行」的子 runId 上漏判，然后被引擎以 `run_id_not_fresh` 拒掉这次子 run（评审一轮 P3）。
+      const childLedgerFilled = await childLedgerIsContinuation(assembly.store, runId);
       const result = await runToolLoop({
         provider,
         store: assembly.store,
@@ -516,24 +519,31 @@ export function createCliDelegation({
 }
 
 /**
- * issue #1263（store v2 **P1(b)**）：子 run 的账本是否已有行 —— 宿主侧自动续跑的判据，与主 CLI
- * 同一条规则（`bin/cli.js:1194`：账本非空 ⇒ `resume=true`）。
+ * issue #1263（store v2 **P1(b)**，评审一轮 P3）：这次子 run 是不是「接着这条 lineage」。
  *
- * 只有「读到数组且非空」才算非空。**读口缺席或抛错都回 `false`**：那是可选能力，真正的读失败由
- * 引擎自己的开跑探针报成 `persistence_failed`（带 `phase: "run_start_ledger_probe"`），宿主不在这里
- * 替它定性 —— 否则一次瞬时读错误会被宿主的静默 `false` 伪装成「账本是空的」。
+ * 判据**不重写第二份**：直接调引擎那支探针 `readLedgerOccupancy`（`src/loop/run-start-guard.js`），
+ * 三张表一起看（轮记录 / events / 恢复行）。这里以前只调 `store.load`，于是「子账本里只有 events、
+ * 或只有上一代留下的恢复行」那种 `runId` 会被判成空 ⇒ 不给 `resume` ⇒ 引擎随即以 `run_id_not_fresh`
+ * 拒掉这次子 run，而宿主看到的是一句「换个新 runId」——它明明什么都没写过。
+ *
+ * 三种结果：
+ *   · 任一表非空 ⇒ `true`（给 `config.run.resume = true`，与主 CLI 同一条规则）；
+ *   · 全空、或那条通道在该 store 里根本不存在 ⇒ `false`（合法新起，子 run 的终局词汇与今天逐字相同）；
+ *   · **读不准**（探针抛 `ledger_probe_unreadable`，或恢复行「能写不能读」⇒ 占用未知）⇒ 也回 `false`，
+ *     但含义不是「当它是空的」：这里猜错就会把上一代的恢复行清掉，所以定性交回引擎——它会给
+ *     `persistence_failed`（`phase: "run_start_ledger_probe"`）或 `run_id_occupancy_unknown`，
+ *     两条都比宿主的一句猜测响亮。
  *
  * @param {any} store 子 run 的 transcript store（`assembly.store`）
  * @param {string} runId 子 run 的 runId
- * @returns {Promise<boolean>}
+ * @returns {Promise<boolean>} 这次子 run 该不该按续跑起
  */
-async function childLedgerHasRows(store, runId) {
-  const load = /** @type {any} */ (store)?.load;
-  if (typeof load !== "function") return false;
+export async function childLedgerIsContinuation(store, runId) {
+  let occupancy;
   try {
-    const rows = await load.call(store, runId);
-    return Array.isArray(rows) && rows.length > 0;
+    occupancy = await readLedgerOccupancy({ store, runId });
   } catch {
     return false;
   }
+  return occupancy.nonEmptyChannels.length > 0;
 }
