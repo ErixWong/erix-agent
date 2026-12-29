@@ -203,13 +203,16 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
   // e2e C2：结清桩的身份键从被结清那条 `tool_use` 块上**原样搬**（不另分配，分配点只有
   // `src/tool-fact.js#claimForBlock` 的调用点）。同 id 多块时取首见，与上面 `toolUseIds` 的去重口径一致。
   const toolCallKeyById = new Map();
+  // **首见就把 id 记上**（评审 PR #1264 P2）：同 id 多块时 `toolUseIds` 按首见去重，身份也必须跟
+  // 那条首见的块走 —— 首块没 key 就**不从后块借**（借来的是后一次调用的身份，下游按 key 优先配对
+  // 会把这次结清的结果归到后一条调用头上）。
+  const seenToolUseIds = new Set();
   for (const block of tail.toolUses) {
     const id = block?.id;
+    if (typeof id !== "string" || id === "" || seenToolUseIds.has(id)) continue;
+    seenToolUseIds.add(id);
     const key = block?.erix?.toolCallKey;
-    if (typeof id === "string" && id !== "" && typeof key === "string" && key !== ""
-      && !toolCallKeyById.has(id)) {
-      toolCallKeyById.set(id, key);
-    }
+    if (typeof key === "string" && key !== "") toolCallKeyById.set(id, key);
   }
   const dedupKey = `${key}:settle:${round}:${[...toolUseIds].sort().join("+")}`;
   const report = { status: "settled", round, toolUseIds, dedupKey };

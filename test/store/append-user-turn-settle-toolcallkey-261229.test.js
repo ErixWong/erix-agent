@@ -168,6 +168,18 @@ test("反向证 C：同 id 多条 tool_use ⇒ 取首见（与 toolUseIds 的去
   assert.equal(blocks.get("t9").erix.toolCallKey, "tc_first-seen");
 });
 
+test("反向证 C2（评审 PR #1264 P2）：首块没 key、后块有 key 的同 id ⇒ 不许从后块借", async () => {
+  const store = createMemoryTranscriptStore();
+  await store.appendRound(RUN, messageRow(1, 0, {
+    role: "assistant",
+    content: [toolUse("t9", undefined), toolUse("t9", "tc_later")],
+  }));
+  await appendUserTurn(store, { key: RUN, text: "继续", messageId: "resume-5" });
+  const { blocks } = await settleBlocks(store);
+  assert.equal(blocks.get("t9").erix?.toolCallKey, undefined,
+    "首见的块没有 key ⇒ 结清桩整键不写（借后块的 key 会把这次结清归到后一条调用头上）");
+});
+
 // ── 桩构造器：身份只有一支搬运，两种措辞共用 ────────────────────────────────
 test("桩构造器：三种入口都只搬运 key；没 key 时 buildToolResultFact 连 erix 键都不写", () => {
   assert.deepEqual(buildSettlementStubFor("t1", { executed: true, toolCallKey: "tc_a" }).erix,
