@@ -712,8 +712,8 @@ test("T7 终态名单：引擎不再写状态 ⇒ 名单必须与宿主派生文
     // 同一条连续序列；而清单被人整节删掉时，空数组照样「连续」⇒ 等于没守卫。
     const section = sectionOf(text, /^## (?:What a host must do|宿主必须做什么)\s*$/mu, index + 1);
     const numbers = [...section.matchAll(/^([0-9]+)\. /gmu)].map((match) => Number(match[1]));
-    assert.equal(numbers.length, 7,
-      `升级指南第 ${index + 1} 份的迁移清单必须恰好 7 条，实得 ${numbers.length} 条（${JSON.stringify(numbers)}）`);
+    assert.equal(numbers.length, 8,
+      `升级指南第 ${index + 1} 份的迁移清单必须恰好 8 条，实得 ${numbers.length} 条（${JSON.stringify(numbers)}）`);
     assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_unused, i) => i + 1),
       `升级指南第 ${index + 1} 份的迁移清单编号必须是 1..N 连续不重复，实得 ${JSON.stringify(numbers)}`);
     // 剥掉行首编号后行内还剩「数字 + 点 + 空格」⇒ 两条条目挤在同一行（上一版的现场）。

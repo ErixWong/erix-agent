@@ -2432,11 +2432,13 @@ be synchronous zero-argument factories when passed to `createAssemblyPort`.
 The required methods are checked at assembly/startup: `modelConfig.resolve`,
 either `provider.chat` or `provider.chatStream`, `tools.definitions`,
 `tools.executeTool`, and `session.id`. When supplied, `store` must implement
-the four required `TranscriptStore` methods — `appendRound`, `load`, and (since
-issue #1261, store v2 phase 2-d review ①) the events channel `appendEvent` and
-`loadEvents`. With the `.state.json` snapshot channel gone, that pair is the only
-durable home of the run-state facts the ledger cannot recompute, so it is no
-longer an optional capability. A
+the six required `TranscriptStore` methods — `appendRound`, `load`, the events
+channel `appendEvent` / `loadEvents` (since issue #1261, store v2 phase 2-d
+review ①), and the messages channel `appendMessage` / `loadMessages` (since
+issue #1270, store v2 phase 3-a-1). With the `.state.json` snapshot channel gone, the
+events pair is the only durable home of the run-state facts the ledger cannot recompute; the
+messages channel is the durable home of the per-message rows (design §2.1). Both pairs are
+required methods. A
 missing required method throws `TypeError` before the run starts. `policy` carries **data only** (#545): its accepted key set is
   **derived** — every `config` schema leaf plus the two containers `config` / `capabilities` — and every
   accepted leaf is translated into `config.<group>.<leaf>`, where an explicit `policy.config` tree wins over
@@ -2471,6 +2473,7 @@ TranscriptStore tiers are:
 | Optional ledger recovery rows (issue #769) | `appendRecoveryRow`, `listRecoveryRows`, `clearRecoveryRows` | without `appendRecoveryRow`, recovery rows are not written; without `listRecoveryRows`, they are not read; without `clearRecoveryRows`, they are not cleared. There is no snapshot fallback. Absence is not an error, but **the event face is not one rule for the three**: a missing `appendRecoveryRow` (write side) or `clearRecoveryRows` (clear side) emits one `persistence_capability_degraded` event per method name, deduped for the whole run, while a missing `listRecoveryRows` (**read side**) is **silent** — the read helper returns no rows and reports nothing (`readRecoveryRowsOrRefuse` in `src/loop/resume-manager.js`), so a host has no event to listen for and must look up its own store for that method. That silence is the adjudication rather than an oversight: a store without the read method is hit by every resume, so one event per resume would re-report a static fact as noise. A method that **exists and then rejects** is not absence: a failed `listRecoveryRows` ends the run with `recovery_rows_unreadable` |
 | Optional ledger recovery-row clear (issue #769 R3) | `clearRecoveryRows` | a non-resuming start clears recovery rows **only when two things hold**: persistence is on (the `persistence` option is not `"none"`) **and** the store implements this method. Since issue #1263 such a start is **refused first** (`run_id_not_fresh` when a channel was seen non-empty, `run_id_occupancy_unknown` when the recovery-row channel has a method surface (`appendRecoveryRow` or `clearRecoveryRows`) but no `listRecoveryRows`) unless the ledger is provably empty, so this clear now only ever removes **residual** rows on a ledger the engine could prove empty. What a missing condition costs, and what the host then owes, is written once in the **runId lifecycle** paragraph of the recovery-row section below — this row points there instead of restating it |
 **Not optional any more** (was: optional event channel, issue #1255 phase 2-a; **required since issue #1261 review ①**) | `appendEvent`, `loadEvents` | a missing pair now throws `TypeError` at assembly, and a failed write terminates the run as `persistence_failed`; previously event rows were simply not persisted. **In 2-a the engine neither reads nor writes this channel** — the write sites arrive with 2-b (dual-write) — so its absence emits no `persistence_capability_degraded` today and changes no engine behaviour; the shape and idempotency discipline are in the event-channel section below |
+| **Required** (since issue #1270, store v2 phase 3-a-1) | `appendMessage`, `loadMessages` | the messages channel (design §2.1): a store without the pair throws `TypeError` at assembly naming the method. The idempotency key is `(round, seq)` (the first slot of the fallback chain); `extId` uniqueness is a second key (`ext:<extId>`). The shape and guard discipline are in §12.1 of `docs/design/2026-12-27-store-v2-shape.md`. **In 3-a-1 the engine writes and reads nothing on this channel** — the orchestrator's message-write sites are renamed to it in 3-a-2 — so its absence changes no engine behaviour yet; like the events pair it is required so a host store that cannot carry it fails at assembly rather than silently degrading. `loadMessages` returns only that channel's rows in append order; `load()` / `loadRawRows()` / `listRecoveryRows()` never see message rows |
 
 Historical shape only: before 0.42.0 the now-removed `loadRunStateStatus` resolved to a terminal status
 **string** (`(runId: string) => Promise<string | undefined>`). Since 0.42.0 the engine writes no status

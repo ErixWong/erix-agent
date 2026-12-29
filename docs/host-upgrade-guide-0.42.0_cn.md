@@ -38,6 +38,7 @@
    留的 run 信息请放进宿主自己的列 —— 例如 `engine_run_status`，装第 2 条里宿主自派生的终态。引擎
    从不打开这张表， kit 既不读也不写它。
 7. 旧档案照样能续跑：没有事件行的账本只会让那些格子留在引擎初值（与阶段 2-b 立的同一条规矩）。
+8. **实现 `appendMessage` / `loadMessages` —— 它们现在是必需方法**（issue #1270，store v2 阶段 3-a-1）。自研 store 缺这一对在装配期就抛 `TypeError` 点名 `store.appendMessage` / `store.loadMessages`；内置 store 已自带。**路径迁移：** `.messages` 已进保留侧车后缀（与 `#1232` / `#1255` 同一条规矩），以 `.messages` 结尾的 runId（如 `job.messages`）从此改走哈希名 `run-h-<sha256 前 24 位>`——该 run 的每个文件都要离线改名（`<safe>.jsonl`、`.recovery.jsonl`、`.partial`、`.folds.jsonl`、`.events.jsonl`、`.messages.jsonl`），否则存量账本被读成空白新 run。引擎暂不写这条通道（阶段 3-a-2 才接线）；今天只有宿主自己写的行会落在那里。
 
 
 ## 终态词表（与 `RUN_TERMINAL_STATUSES` 双向同步）

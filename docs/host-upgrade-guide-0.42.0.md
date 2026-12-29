@@ -40,6 +40,7 @@ Also removed: the slot primitives (`readSlot` / `writeSlot` / `quarantineSlot`, 
    in a host-owned column — e.g. an `engine_run_status` column holding the terminal status the host derives (item 2).
    The engine never opens that table, so nothing here is read or written by the kit.
 7. Existing archives keep resuming: a ledger without event rows simply leaves those cells at their engine defaults (the same rule phase 2-b established).
+8. **Implement `appendMessage` / `loadMessages` — they are required now** (issue #1270, store v2 phase 3-a-1). A custom store without that pair throws `TypeError` at assembly naming `store.appendMessage` / `store.loadMessages`; the built-in stores already provide it. **Path migration:** `.messages` joined the reserved runId sidecar suffixes (same rule as `#1232` / `#1255`), so runIds ending in `.messages` (e.g. `job.messages`) now hash to `run-h-<sha256 前 24 位>` — rename every file of that run offline (`<safe>.jsonl`, `.recovery.jsonl`, `.partial`, `.folds.jsonl`, `.events.jsonl`, `.messages.jsonl`) or the existing ledger reads as a fresh empty run. The engine does not write this channel yet (phase 3-a-2 wires it); only host-written rows land there today.
 
 
 ## Terminal status vocabulary (bidirectionally synced with `RUN_TERMINAL_STATUSES`)
