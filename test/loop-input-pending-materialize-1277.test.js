@@ -91,3 +91,53 @@ test("方案C C1 幂等：二次续跑不重发已物化的提问（恰一次）
   // events 里的 input-pending 只追加一行（不攒队）。
   assert.equal((await store.loadEvents(runId)).filter((e) => e.kind === INPUT_PENDING_EVENT_KIND && e.payload?.extId === "qx").length, 1);
 });
+
+test("方案C C4：空账本 + 仅待办→续跑不抛「无可恢复」、物化成 round 1", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "e2e-1277-c4";
+  // 从未跑过：账本里只有一条宿主收件事件（messages 通道空）。
+  await appendUserTurn(store, { key: runId, text: "首问就靠收件", messageId: "c4q", mode: "pending" });
+  assert.equal((await store.loadMessages(runId)).length, 0, "前置：messages 通道为空");
+
+  const provider = createFakeProvider([end("答首问")]);
+  // 旧行为：空账本 resume 会抛「resume: 无可恢复记录」；方案 C 应放行并物化。
+  const outcome = await runDirect({
+    provider, store, runId, resume: true,
+    maxRounds: 6, completion: false, wrapup: false, stallDetection: false, reflection: false, executeTool: async () => "",
+  });
+  assert.equal(outcome.termination.reason, "end_turn", `C4 续跑应收口，实际 ${JSON.stringify(outcome.termination)}`);
+  const rows = await messageRows(store, runId);
+  const ask = rows.filter((r) => r.text.includes("首问就靠收件"));
+  assert.equal(ask.length, 1, "待办物化为恰好一行");
+  assert.equal(ask[0].round, 1, "空账本物化落在 round 1");
+  assert.equal(ask[0].origin, "host");
+  // 问答序对：作答在提问之后。
+  const answer = rows.find((r) => r.text.includes("答首问"));
+  assert.ok(answer && (answer.round > ask[0].round || (answer.round === ask[0].round && answer.seq > ask[0].seq)));
+});
+
+test("方案C 需求3：未物化待办由 load() 投影在尾部；loadMessages(引擎读侧) 不混入；物化后不再投影", async () => {
+  const store = createMemoryTranscriptStore();
+  const runId = "e2e-1277-proj";
+  await runDirect({
+    provider: createFakeProvider([end("一轮答")]),
+    store, runId, seed: "任务",
+    maxRounds: 6, completion: false, wrapup: false, stallDetection: false, reflection: false, executeTool: async () => "",
+  });
+  await appendUserTurn(store, { key: runId, text: "待投影的追问", messageId: "pq", mode: "pending" });
+  // 未物化：load() 尾部出现 pending 伪行，携带正文与 extId。
+  const projected = (await store.load(runId)).filter((r) => r?.pending === true);
+  assert.equal(projected.length, 1, "load() 尾部投影一条 pending 伪行");
+  assert.equal(projected[0].extId, "pq");
+  assert.ok(JSON.stringify(projected[0].messages).includes("待投影的追问"), "伪行带正文");
+  // C3：引擎读侧（messages 通道原始行）不混入伪行。
+  assert.equal((await store.loadMessages(runId)).filter((r) => r?.pending === true).length, 0,
+    "loadMessages 不投影伪行");
+  // 续跑物化后：load() 不再投影（extId 已落 messages）。
+  await runDirect({
+    provider: createFakeProvider([end("答完")]), store, runId, resume: true,
+    maxRounds: 6, completion: false, wrapup: false, stallDetection: false, reflection: false, executeTool: async () => "",
+  });
+  assert.equal((await store.load(runId)).filter((r) => r?.pending === true).length, 0,
+    "物化后 load() 不再投影");
+});

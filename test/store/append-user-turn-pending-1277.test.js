@@ -29,11 +29,13 @@ test("appendUserTurn mode:pending 写 input-pending 事件、不写 message 行�
   // 事件通道有这一行。
   const events = await store.loadEvents("r");
   assert.equal(events.filter((e) => e.kind === INPUT_PENDING_EVENT_KIND).length, 1);
-  // 不写 message 行（账本 records 里没有 r:input:m2 也没有新正文）。
+  // 不写 message 行（raw messages 通道无正文；`load()` 会把它当 pending 伪行投影，那是显示腿，不是已落位行）。
   const records = await store.load("r");
   assert.equal(records.find((rec) => rec.dedupKey === "input-pending:m2"), undefined);
-  assert.equal(records.find((rec) => (rec.messages || []).some((m) => m.content && JSON.stringify(m).includes("收件"))), undefined,
-    "收件不该在 messages 出现正文");
+  assert.equal((await store.loadMessages("r")).some((row) => JSON.stringify(row).includes("收件")), false,
+    "收件不该在 messages 通道落为正文行");
+  // `load()` 尾部应出现 pending 伪行（宿主可见「还有一句在等」）。
+  assert.ok(records.some((rec) => rec.pending === true && rec.extId === "m2"), "load() 尾部投影 pending");
 });
 
 test("appendUserTurn mode:pending 同 messageId 幂等（同 extId 同 payload ⇒ 第二次 written=false）", async () => {

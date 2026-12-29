@@ -49,6 +49,8 @@ import {
   createFoldChannelBookkeeping, foldRecordsFromRoundRecords, mergeFoldRecords,
   nextFoldSeq, sortFoldsBySeq,
 } from "./folds.js";
+// issue #1277（阶段 3-b，方案 C）：`load()` 尾部投影未物化待办（宿主/显示视图）。
+import { collectMaterializedExtIds, isInputPendingEvent, projectPendingInputs } from "./input-pending.js";
 
 /** 核心知道的 append-only 通道名。`round` = 轮记录账本，`recovery` = 恢复行通道，`folds` = 折叠通道，
  * `event` = 事件通道（issue #1255，store v2 阶段 2-a：事实行的幂等另开一条只追加序列，键是行自带的
@@ -381,7 +383,22 @@ export function createTranscriptStore(medium) {
      * 「同一引用透传」那一腿 ⇒ 宿主读出逐字节不变。
      */
     async load(runId) {
-      return foldMessageRows(await readUnprojectedRows(runId));
+      const records = foldMessageRows(await readUnprojectedRows(runId));
+      // issue #1277（方案 C）：未物化待办投影在**尾部**（宿主/显示仍看得见「还有一句在等」）。
+      // C3：引擎读账本的口按 `pending` 标记剥离（见 resume-manager）——伪行不是已落位的消息。
+      // 只在**确有未物化待办**时追加伪行：零待办⇒逐字返回 `records`（既有宿主 / golden 基线零回归）。
+      // 已物化判据只取 `messages` 侧车行（含 top-level `extId`），不取折叠视图 / 伪行（否则伪行 extId 会自认已物化）。
+      // 任何读 events/messages 的异常都退回未投影——绝不因投影而让 `load()` 抛。
+      try {
+        const eventRows = await medium.scanRows("event", runId, keyOfFor(runId, "event"));
+        if (!Array.isArray(eventRows) || !eventRows.some(isInputPendingEvent)) return records;
+        const messageRows = await medium.scanRows("message", runId, keyOfFor(runId, "message"));
+        return projectPendingInputs(records, eventRows, collectMaterializedExtIds(
+          Array.isArray(messageRows) ? messageRows : [],
+        ));
+      } catch {
+        return records;
+      }
     },
 
     /**

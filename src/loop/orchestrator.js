@@ -3661,6 +3661,9 @@ export async function runToolLoop(options) {
     if (matRows.length === 0) {
       try { matRows = await store.load(runId); } catch { matRows = []; }
     }
+    // 回退路拿到的 `load()` 可能已把待办投影成伪行（`pending: true`）——它们不是已物化行，
+    // 否则伪行的 extId 会被 `collectMaterializedExtIds` 自认已物化⇒该待办永远不物化。先剔伪行。
+    matRows = (Array.isArray(matRows) ? matRows : []).filter((row) => row?.pending !== true);
     const materialized = collectMaterializedExtIds(matRows);
     const writtenExtIds = await materializePendingInputs({
       appendMessageRow: async (message, round, options) => {
