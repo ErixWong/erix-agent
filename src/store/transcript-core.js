@@ -92,7 +92,7 @@ export class FoldSeedUnavailableError extends Error {
  * @param {object} medium
  * @param {string} channel @param {string} entry 入口名（错误消息点名它：`appendRound`/`appendRecoveryRow`/`appendEvent`）
  * @param {string} runId @param {any} record
- * @param {{ requireRound?: boolean, precheck?: ((rows:any[]) => { appended: boolean, existing?: any, conflictKey?: string } | null) }} [guards] `requireRound`（缺省 `true`）：轮号守卫是否必查。
+ * @param {{ requireRound?: boolean, precheck?: ((rows:any[]) => { appended: boolean, existing?: any, conflictKey?: string } | null), appendSeq?: number }} [guards] `requireRound`（缺省 `true`）：轮号守卫是否必查。
  *   events 通道的 `round` 是**可选列**（§2.3：`round | int?`）⇒ 传 `false`，由入口自己保证
  *   「在场则必是安全整数」（`appendEvent` 里直调 `assertSafeRound`，消息同口径）。
  *   `precheck`（issue #1270 评审 P2）：messages 的 `extId` 二级判据，递给介质的 `appendRow`，
