@@ -18,7 +18,9 @@ import { assertSafeRound } from "./transcript-dedup.js";
 // 带 `tool_use` 的 assistant），引擎侧再也看不见这笔悬空。结清行自己当尾行则顺序天然正确，不需要事后修补。
 //
 // 结清行的形状（逐条有出处，不在这里重新发明）：块走唯一选择入口 `buildSettlementStubFor`，按恢复行与账本
-// 结果的证据选择「执行过」或「未知」；`kind` / `seq` 与引擎写的消息行同口径（`MESSAGE_ROW_KIND` +
+// 结果的正证据选择「执行过」或「未知」，并**原样搬运被结清那条 `tool_use` 已落盘的 `erix.toolCallKey`**
+// （e2e C2 的纪律「复放必须沿用已落盘值」：这一行是给同一次调用结的账，不是新一次调用 ⇒ 只搬运、
+// 不分配；旧档块上本来没 key 时整键不写，形状与从前逐字相同）；`kind` / `seq` 与引擎写的消息行同口径（`MESSAGE_ROW_KIND` +
 // `nextMessageSeqByRound` 现取：不传 `seq` 就落 `seq: undefined` ⇒ `foldMessageRows` 里 `undefined < undefined` 为假
 // ⇒ 多条补行乱序，见 `src/store/message-rows.js:201`）；
 // **不写 `roundKey`** —— `isRoundCarrier` 认「无 `dedupKey` 且（无 `seq` 或有 `roundKey`）」，带 `dedupKey` 已
@@ -198,6 +200,20 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
     }
   }
   const toolUseIds = [...new Set(dangling)];
+  // e2e C2：结清桩的身份键从被结清那条 `tool_use` 块上**原样搬**（不另分配，分配点只有
+  // `src/tool-fact.js#claimForBlock` 的调用点）。同 id 多块时取首见，与上面 `toolUseIds` 的去重口径一致。
+  const toolCallKeyById = new Map();
+  // **首见就把 id 记上**（评审 PR #1264 P2）：同 id 多块时 `toolUseIds` 按首见去重，身份也必须跟
+  // 那条首见的块走 —— 首块没 key 就**不从后块借**（借来的是后一次调用的身份，下游按 key 优先配对
+  // 会把这次结清的结果归到后一条调用头上）。
+  const seenToolUseIds = new Set();
+  for (const block of tail.toolUses) {
+    const id = block?.id;
+    if (typeof id !== "string" || id === "" || seenToolUseIds.has(id)) continue;
+    seenToolUseIds.add(id);
+    const key = block?.erix?.toolCallKey;
+    if (typeof key === "string" && key !== "") toolCallKeyById.set(id, key);
+  }
   const dedupKey = `${key}:settle:${round}:${[...toolUseIds].sort().join("+")}`;
   const report = { status: "settled", round, toolUseIds, dedupKey };
   // 幂等：同一本账本反复预写（崩溃重跑、宿主重试）同 dedupKey ⇒ 只有一条结清行。
@@ -210,6 +226,7 @@ async function settleUnsettledToolUses(store, key, rows, ts) {
       role: "user",
       content: toolUseIds.map((toolUseId) => buildSettlementStubFor(toolUseId, {
         executed: executedToolIds.has(toolUseId),
+        toolCallKey: toolCallKeyById.get(toolUseId),
       })),
     }],
     dedupKey,
