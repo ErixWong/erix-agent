@@ -564,7 +564,8 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
   sessions.json                已退役（issue #168）：不再读写，可安全删除
   session-meta.json            已退役（issue #168）：不再读写，可安全删除
   transcripts/
-    <safeRunId>.jsonl
+    <safeRunId>.jsonl            只放轮记录、种子行与宿主行（issue #1274，阶段 3-a-2）
+    <safeRunId>.messages.jsonl   这个 run 的正文：assistant 正文与工具结果（issue #1274）
     <safeRunId>.snapshot.json    已退役（issue #838）：引擎既不读也不写，可安全删除
     <safeRunId>.checkpoint.json  已退役（issue #838）：旧快照后缀；引擎既不读也不写，可安全删除
     <safeRunId>.state.json

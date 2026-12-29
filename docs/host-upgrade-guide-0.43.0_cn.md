@@ -10,7 +10,7 @@
 | 正文住在 `<dir>/<safeRunId>.jsonl` | 正文住在 `<dir>/<safeRunId>.messages.jsonl`；主账本只剩轮记录、种子行与宿主行 |
 | `load()` / `loadRawRows()` 永远看不到消息行 | 它们在**折叠之前**把轮通道与 `loadMessages(runId)` 合并 ⇒ 消息行又看得见了，而且被归一成旧 `kind: "message"` 行形状 |
 | `partOf` 串起一条逻辑消息的分片；`dedupKey` 是落盘的三段地址 | 侧车行两者都不再写：`dedupKey` = `<runId>:msg:<round>:<seq>`、`roundKey` = `<runId>:round:<round>` 全由 `(round, seq)` **派生**，同轮 `tool_result` 的归并也由 `(round, seq)` 驱动（设计稿 §3 第 2、6 条） |
-| `origin` 只被 store 校验 | 每个引擎写入点**自己声明**：`model`（模型可见正文）/ `tool`（只给引擎看的工具结果）/ `host`（引擎生成的上下文文本），绝不从内容反推 |
+| `origin` 只被 store 校验 | 每个引擎写入点**自己声明**：`model`（模型可见正文）/ `tool`（只给引擎看的工具结果）/ `host`（宿主递进来的文本，例如 `nextUserTurnHook` 返回的那一段），绝不从内容反推 |
 
 ## 保证不变的部分
 
@@ -20,10 +20,10 @@
 
 ## 宿主必须做什么
 
-1. **只读的老宿主：什么都不用做。** 继续用 `load()` / `loadRawRows()`，投影在引擎这一侧。
+1. **用内置 store 的宿主：什么都不用做。** `createFileTranscriptStore` / 内存 store 已经在 `load()` / `loadRawRows()` 里把侧车投影好了。**自定义 store 必须自己做那道投影**：引擎是直接消费 `store.load()` / `store.loadRawRows()` 的（恢复路径也一样——`src/loop/resume-manager.js` 只拿 `loadMessages()` 补每轮 `seq` 的播种），所以你的 store 不把 `<runId>.messages.jsonl` 合进这两个读口，引擎就**看不见正文**。`src/store/message-rows.js#mergeMessageChannelRows` 就是为这件事导出的——请复用它，别再造一份归并。
 2. **直接读文件的宿主**：凡是读 `<runId>.jsonl` 取正文的，必须同时读 `<runId>.messages.jsonl`（或改用 `loadMessages`）；钉「会话目录文件名单」的断言要把多出来的侧车算进去——只要一个 run 写过正文，目录里就多出这一份。
 3. **自定义 store**：`appendMessage` / `loadMessages` 自 3-a-1 起就是必需方法（装配期抛 `TypeError`），所以本来就能装配的宿主已经有这一对。若你的实现是测试里那种**把行吞掉**的桩，现在必须真的把行留下来：引擎的正文只写在这一处，吞掉的桩会让每一轮 assistant 正文静默消失。
-4. **确实带不动这一对的 store**：引擎在写入时发现 `appendMessage` 不在场，就回落成换道前那条轮通道 `kind: "message"` 行（`dedupKey` / `roundKey` / `partOf` 全留），于是一行正文都不会丢、旧账本逐字可用。这条回落计划在本版之后的一版撤除——请把这一对补上。
+4. **确实带不动这一对的 store**：引擎在写入时发现 `appendMessage` 不在场，就回落成换道前那条轮通道 `kind: "message"` 行（`dedupKey` / `roundKey` / `partOf` 全留），于是一行正文都不会丢、旧账本逐字可用。这条回落**只服务「绕过装配校验、在可选持久化模式下手注 store」那一格**（`persistence: "optional"` 且 store 只有换道前那一半）：`persistence: "required"` 下 `appendMessage` 不在场会在循环开始前就抛 `TypeError`（`validateTranscriptStore`），根本走不到这条腿。若方法**跑中途消失**（循环开始时还在），引擎仍写旧形状行（一行正文不丢）**并且**报出来（`reason: "message_channel_capability_lost"`）——静默退回轮通道不是可接受的结果。这条腿计划在本版之后的一版撤除——请把这一对补上。
 5. **读 `partOf` / 三段 `dedupKey` 的宿主**：本版把它们当**派生兼容列**，别再当落盘事实依赖；下一版撤除。身份请从 `(round, seq)` 推。
 6. **追读别人账本的宿主**：`src/tools/delegation/tail.js` 现在两份文件都读（侧车路径由名册里的 `transcriptPath` 派生）。自己写了「只读 `<runId>.jsonl` 尾部」的宿主必须照做，否则只会看到轮次行，从而**误判**成「那个 run 什么也没干」。
 
