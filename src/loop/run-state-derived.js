@@ -21,7 +21,7 @@
 //
 // | 派生量 | 账本来源 | 写侧同源的口径 |
 // |---|---|---|
-// | `toolStats[name].calls` | 消息行里的 `tool_use` 块（`record.messages`）+ 恢复通道的 `tool-executed` 行（额外入参 `recoveredExecutions`，按轮匹配） | `src/loop/run-snapshot-executor.js:291-297` |
+// | `toolStats[name].calls` | 消息行里的 `tool_use` 块（`record.messages`）+ 本轮真跑的 `tool_result` 行 ∪ `tool-result-unledgered` 兜底行（#1273：旧 `tool-executed` 恢复行已删） | `src/store/recovery-rows.js` `readToolResultToolUseIds` |
 // | `toolStats[name].failures` | 配对的 `tool_result` 块上 `erix.success === false`，或只落在恢复行里的结果（额外入参 `recoveredResults`） | 同上 `:399`、`:427-429` |
 // | `toolErrorCount` | 同一条分支上的 `ctx.toolErrorCount += 1`（= Σ failures） | 同上 `:428` |
 // | `filesWritten` | `buildTimeline(record.messages, …).toolCalls` 里写工具那几条 | `src/loop/orchestrator.js:6438-6450` |
@@ -158,7 +158,7 @@ function stubKindOf(block) {
   const kinds = [
     // 「循环在跑之前就停了」⇒ 引擎**知道**没跑：结局说得清（不计一次调用）。
     [PENDING_TOOL_RESULT_TEXT, "pending"],
-    // 「结果没落盘」：引擎写这句的前提是**有** `tool-executed` 证据（`src/loop/pending-tool-result.js:379-387`）
+    // 「结果没落盘」：引擎写这句的前提是**有**执行证据（结果行 ∪ `tool-result-unledgered` 兜底行，#1273）
     // ⇒ 派发过说得清，只是成败说不出。
     [UNPERSISTED_TOOL_RESULT_TEXT, "unpersisted"],
     // 「账本里没有、引擎也没有任何执行证据」⇒ 跑没跑**未知**（同文件那段自述）。这一句不是「结局」，
@@ -354,7 +354,7 @@ export function deriveRunStateFromLedger({
     /** @type {number} */ round) => ({
     name,
     toolUseId,
-    // 调用**自己那一轮**：恢复通道的 `tool-executed` 证据必须同轮才认（PR #1260 第三轮第 2 条），
+    // 调用**自己那一轮**：执行证据（`tool-result-unledgered` 兜底行，#1273）必须同轮才认（PR #1260 第三轮第 2 条），
     // 跨轮复用 `tool_use_id` 时不能把上一轮的执行证据算到这一轮头上。
     round: safeInteger(round, 0),
     parseError,
@@ -616,7 +616,7 @@ export function deriveRunStateFromLedger({
     if (call.neverExecuted) continue;
     if (call.stubbed && !call.executed) {
       // 三句桩的计数口径各不相同（PR #1260 第四轮）：
-      //   · `unpersisted` = 引擎**有** `tool-executed` 证据才写的那句 ⇒ 派发过 ⇒ 写侧在执行器入口
+      //   · `unpersisted` = 引擎**有**执行证据（结果行 ∪ `tool-result-unledgered` 兜底行，#1273）才写的那句 ⇒ 派发过 ⇒ 写侧在执行器入口
       //     已 `calls += 1` ⇒ **要计一次**（修前把它和另外两句一起跳过 ⇒ 少计一次，而 `evidence.tools`
       //     仍为真 ⇒ 派生的少值盖掉快照）；
       //   · `pending` = 引擎知道**没跑** ⇒ 不计；
@@ -672,7 +672,7 @@ export function deriveRunStateFromLedger({
  * 五条口径：
  *   1. **「账本表过态」有定义，不是「算出来非空」**（PR #1260 第 8 条）：看
  *      `derived.evidence`——`tools`（见过 `tool_use` / `tool_result`，**且没有未结清的调用**。「未结清」= 账本
-      对 `tool_use` 那条调用给不出结局：没有结果行、也没有**同轮同 id** 的 `tool-executed` 恢复行；或结果是
+      对 `tool_use` 那条调用给不出结局：没有结果行、也没有**同轮同 id** 的 `tool-result-unledgered` 兜底行（#1273）；或结果是
       引擎自陈「没有任何执行证据」的 `NO_EVIDENCE` 桩；或 `execute` 档下带解析判词却没有结果行（配置只
       允许执行，不证明执行器进过）。此时算出来的数只是下界不是事实，PR #1260 第二/三轮）、`compaction`（至少一条轮
  *      记录带 `compactionStats` 键）、`toolSurface`（至少一条带 `toolSurface` 键）。表过态 ⇒

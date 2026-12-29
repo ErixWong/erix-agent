@@ -6294,19 +6294,22 @@ table-driven 各跑一遍。它们共用**同一份**端口语义实现（`src/s
 ## 恢复行 —— 每本 run 多出一份 `.jsonl`（issue #769；#1250）
 
 append-only 账本在既有的 `<dir>/<runId>.jsonl` 旁边**每本 run 多写一份文件**：
-`<dir>/<runId>.recovery.jsonl`（**事件**：`tool-executed` 与 `tool-result-unledgered`，只追加、永不改写）。
+`<dir>/<runId>.recovery.jsonl`（**事件**：`tool-result-unledgered`；issue #1273 退役了旧的 `tool-executed`
+事件——执行证据现在从消息账本自身的 `tool_result` 行读出，那条只带光板 `toolUseId` 的行不再写），只追加、永不改写）。
 #827 第 3 刀曾为半截正文那个槽另拆出一份 `<dir>/<runId>.partial.jsonl`（整文件重写）；
 **issue #1250 把那条通道整条删了** ⇒ 又只剩一份文件，而且里面没有任何东西会被改写。
 **轮记录那份一个字节都没变**——仍然是一行恰好一轮，正文也还在原处，没有任何东西从它里面搬走。
 
-- `kind: "recovery"` —— 宿主就按这个字段筛。那份文件只装**恢复行**。今天有两种事件：
-  `recoveryEvent: "tool-executed"`（带 `toolUseId`）、`recoveryEvent: "tool-result-unledgered"`
-  （带 `toolUseId` 加一份完整的 `toolResult` 对象与 `notYetLedgered: true` —— 引擎在工具结果没能提交进消息账本时追加的兜底行，
-  让结果内容留下来而不只剩工具身份；由 `src/loop/orchestrator.js` 里的 `buildUnledgeredToolResultRecoveryRow` 构造、经
-  `appendRecoveryRow` 追加，再由 `readUnledgeredToolResultRecoveryRows` 读回），
-  与 `readUnledgeredToolResultRecoveryRows` 读回）。第三种事件——issue #827 的半截正文行——已由
-  issue #1250 删除；更老引擎写下的账本里可能还留着它，读侧**就是不认**（它和任何不认识的
-  `recoveryEvent` 一样被 `listRecoveryRows` 原样交出后被忽略：不抛错，也没有兼容代码）。
+- `kind: "recovery"` —— 宿主就按这个字段筛。那份文件只装**恢复行**。**今天只产出一种事件**（issue #1273）：
+  `recoveryEvent: "tool-result-unledgered"`（带 `toolUseId` 加一份完整的 `toolResult` 对象与 `notYetLedgered: true` ——
+  引擎在工具结果没能提交进消息账本时追加的兜底行，让结果内容留下来而不只剩工具身份；由 `src/loop/orchestrator.js`
+  里的 `buildUnledgeredToolResultRecoveryRow` 构造、经 `appendRecoveryRow` 追加，再由 `readUnledgeredToolResultRecoveryRows` 读回）。
+  续跑时引擎现在从消息账本的 `tool_result` 行 **并上**这些兜底行 读执行证据（引擎结算桩 `PENDING` / `UNPERSISTED` /
+  `NO_EVIDENCE` 被排除，所以上一轮的桩不会被当成真结果），且兜底行带回的 `toolResult` 会被**恢复进上下文并折回账本**。
+  `recoveryEvent: "tool-executed"` 已由 **issue #1273 删除**（它恒是账本已记内容的子集——#1272 等价性证明）；
+  更老引擎留下的 `tool-executed` 行和任何不认识的 `recoveryEvent` 一样被 `listRecoveryRows` 原样交出后被**忽略**
+  （不抛错、无兼容代码、不回填，与 #1266 的 `toolOutputs` 同政策）。第三种事件——issue #827 的半截正文行——已由
+  issue #1250 删除，读侧同样不认。
 - 这些行住在哪份文件里是契约的一部分（文件名由 `src/store/file.js` 里的 `recoveryRowsPath` 现场推——
   不要把后缀写成字面量）：两种事件都进 `.recovery.jsonl`。`listRecoveryRows` 按那份文件的**落盘顺序**
   交出各行。读侧按 `recoveryEvent` 筛、不依赖这个顺序，但直接读文件的宿主依赖 ⇒ 它不许改。

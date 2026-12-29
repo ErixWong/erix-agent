@@ -8131,24 +8131,30 @@ case is added, so recount rather than trusting the printed figure.
 ## Ledger recovery rows — one extra `.jsonl` file per run (issue #769; #1250)
 
 The append-only ledger writes **one extra file per run** next to the existing `<dir>/<runId>.jsonl`:
-`<dir>/<runId>.recovery.jsonl` (**events**: `tool-executed` and `tool-result-unledgered`, append-only,
+`<dir>/<runId>.recovery.jsonl` (**events**: `tool-result-unledgered`; issue #1273 retired the former
+`tool-executed` event — execution evidence is now read from the message ledger's own `tool_result` rows,
+so the row that only carried a bare `toolUseId` is no longer written), append-only,
 never rewritten). Issue #827 slice 3 had split off a second file, `<dir>/<runId>.partial.jsonl`, for
 the half-written assistant-text slot and its whole-file rewrite; **issue #1250 deleted that channel**,
 so there is one file again and nothing in it is ever rewritten. **The round-record file is
 byte-for-byte unchanged** — one line is still exactly one round, and nothing moved out of it (message
 bodies included).
 
-- `kind: "recovery"` — the discriminator a host filters on. Both files together carry only *recovery rows*.
-  Two events exist today:
-  `recoveryEvent: "tool-executed"` (carries `toolUseId`), `recoveryEvent: "tool-result-unledgered"`
+- `kind: "recovery"` — the discriminator a host filters on. The file carries only *recovery rows*.
+  **Only one event is produced today** (issue #1273): `recoveryEvent: "tool-result-unledgered"`
   (carries `toolUseId` plus a full `toolResult` object and `notYetLedgered: true` — the fallback row the
   engine appends when a tool result could not be committed to the message ledger, so the result content
   survives instead of only the tool identity; built by `buildUnledgeredToolResultRecoveryRow` and appended
   through `appendRecoveryRow` in `src/loop/orchestrator.js`, then read back by
-  `readUnledgeredToolResultRecoveryRows`). A third event — the half-written assistant-text row of
-  issue #827 — was deleted by issue #1250; a ledger written by an older engine may still contain one,
-  and the read side **does not recognize it** (it is returned by `listRecoveryRows` like any unknown
-  `recoveryEvent` and ignored; nothing throws, and there is no compatibility shim).
+  `readUnledgeredToolResultRecoveryRows`). On resume the engine now reads execution evidence from the
+  message ledger's `tool_result` rows **union** these fallback rows (engine settlement stubs `PENDING` /
+  `UNPERSISTED` / `NO_EVIDENCE` are excluded so a prior run's stub is never mistaken for a real result),
+  and a fallback row's `toolResult` is **restored into the context and folded back into the ledger**.
+  `recoveryEvent: "tool-executed"` was **removed by issue #1273** (it always duplicated what the ledger
+  already recorded — the #1272 equivalence proof); a leftover `tool-executed` row from an older engine is
+  returned by `listRecoveryRows` like any unknown `recoveryEvent` and **ignored** (no throw, no compatibility
+  shim, no back-fill — same policy as #1266's `toolOutputs`). A third event, the half-written assistant-text
+  row of issue #827, was deleted by issue #1250 and is likewise unrecognized on read.
 - Which file holds the rows is part of the contract (`recoveryRowsPath` in `src/store/file.js` derives
   the name — do not hard-code the suffix): both events go to `.recovery.jsonl`. `listRecoveryRows`
   returns that file's lines **in append order**; readers select by `recoveryEvent` and do not depend on
