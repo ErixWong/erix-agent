@@ -169,6 +169,7 @@ export function pickCoveringFoldAlternative(records, foldedThrough, options = {}
       }
     }
   }
+  /** @type {{ fact: FoldSummaryFact, origin: "strategy" | "journal" }|undefined} */
   const fromRecord = best === undefined ? undefined : { fact: best, origin: "strategy" };
   if (fromRecord !== undefined) return fromRecord;
   // ── ③ issue #1284：`folds` 通道行（轮记录停写后的唯一事实源）───────────────────────────

@@ -239,7 +239,6 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
     delete facts.increment;
     converted.set(row, facts);
   }
-  /** @type {number[]} 账本里所有轮号（升序） */
   const intOf = (/** @type {unknown} */ value) => (Number.isSafeInteger(value) ? /** @type {number} */ (value) : undefined);
   /** 拆出轮记录上的折叠区间（三种落盘形状都收：单个对象、对象数组、`{from,to,ranges:[]}`）。 */
   const rangesOf = (/** @type {any} */ record) => {
