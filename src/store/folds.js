@@ -280,22 +280,32 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
       facts: converted.get(row) ?? (typeof row.text === "string" ? row : undefined),
       from: intOf(row.fromRound) ?? intOf(row.from),
       to: intOf(row.cutRound) ?? intOf(row.toRound) ?? intOf(row.to),
+      rounds: intOf(row.rounds),
     }))
     .filter((entry) => entry.facts !== undefined);
   // 三遍对号（依次放宽）：① 精确区间 `from..to` → ② 只按切点 `to` → ③ 按 `seq` 顺序配剩余载体行
   // → ④ 连载体行都没有（旧行缺区间列 / 那一轮的行没落盘）时退回「第一条 `round > 切点` 的行」，
   //   再没有就挂最后一行：**不丢事实**，只是位置不精确。
-  for (const pass of ["exact", "cut", "order", "loose"]) {
+  for (const pass of ["exact", "cut", "contain", "order", "loose"]) {
     for (const entry of entries) {
       if (assigned(entry.facts)) continue;
       /** @type {any} */
       let hit;
+      // ①② 两遍**不看 `taken`**：一个载体行可以带多个区间（一轮里连折两次，写侧把两次的区间都
+      // 留在了同一条行上），此时两折都必须落在这条行上、由 `mergeSameRoundFacts` 合成一条。
+      // 评审 P2-4 点名的错法：一旦「已占就不再匹配」，第二折会被 ③④ 的宽松回退派到**另一条**载体去。
       if (pass === "exact" && entry.from !== undefined && entry.to !== undefined) {
-        hit = carriers.find((carrier) => !taken.has(carrier.index)
-          && carrier.ranges.some((range) => range.from === entry.from && range.to === entry.to));
+        hit = carriers.find((carrier) => carrier.ranges.some(
+          (range) => range.from === entry.from && range.to === entry.to));
       } else if (pass === "cut" && entry.to !== undefined) {
-        hit = carriers.find((carrier) => !taken.has(carrier.index)
-          && carrier.ranges.some((range) => range.to === entry.to));
+        hit = carriers.find((carrier) => carrier.ranges.some((range) => range.to === entry.to));
+      } else if (pass === "contain" && entry.from !== undefined && entry.to !== undefined) {
+        // 载体行的区间**包住**这一折（一轮里连折两次 ⇒ 写侧把两次的区间并成一条，逐折的精确区间
+        // 对不上任何一条行）。评审 P2-4：这一遍必须排在「按顺序找空位」之前，否则第二折会被派到
+        // **另一条**载体上去（区间明明在它肚子里）。
+        hit = carriers.find((carrier) => carrier.ranges.some(
+          (range) => range.from <= /** @type {number} */ (entry.from)
+            && range.to >= /** @type {number} */ (entry.to)));
       } else if (pass === "order") {
         hit = carriers.find((carrier) => !taken.has(carrier.index));
       } else if (pass === "loose") {
@@ -315,15 +325,30 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
     if (record[FOLDED_FACTS_RECORD_FIELD] !== undefined) return record;   // ① 旧账本原样
     const list = byIndex.get(index);
     if (list === undefined || list.length === 0) return record;
-    return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(mergeSameRoundFacts(list)) };
+    // 合并前先按 `seq` 排一遍：上面那四遍对号是**按口径**依次派发的（精确区间 → 切点 → 包住 → 顺序），
+    // 同一行上多折时的入表顺序不等于折叠顺序（实测：切点命中的那一折会先进表）。不排序就会把
+    // 「最后被赋值的那一折」挑错，正文与 `foldId` 都会取到前一折。
+    const ordered = [...list].sort((left, right) => {
+      const leftSeq = Number.isSafeInteger(/** @type {any} */ (left).seq) ? /** @type {number} */ (left.seq) : Number.MAX_SAFE_INTEGER;
+      const rightSeq = Number.isSafeInteger(/** @type {any} */ (right).seq) ? /** @type {number} */ (right.seq) : Number.MAX_SAFE_INTEGER;
+      if (leftSeq !== rightSeq) return leftSeq - rightSeq;
+      const leftFrom = Number.isSafeInteger(/** @type {any} */ (left).from) ? /** @type {number} */ (left.from) : 0;
+      const rightFrom = Number.isSafeInteger(/** @type {any} */ (right).from) ? /** @type {number} */ (right.from) : 0;
+      return leftFrom - rightFrom;
+    });
+    return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(mergeSameRoundFacts(ordered)) };
   });
 }
 
 /**
  * 同一轮上落到多条折（一轮里折两次：拆轮、或策略折 + 预算兼底折）⇒ 合成一条，口径与停写前
  * 逐字一致：那份 `foldedFacts` 是**最后被赋值的那一条**（`roundRecord[...]` 重复赋值就是后者赢），
- * 但区间取**并**（写侧 `foldedRoundRange` 本来就是多折合并后的跨度，#326-C 钉的就是这一格），
- * `rounds` 跟着区间重算（#1046：`rounds` 等于区间覆盖轮数）。
+ * 但区间取**并**（写侧 `foldedRoundRange` 本来就是多折合并后的跨度，#326-C 钉的就是这一格）。
+ *
+ * `rounds` 是**各折自己那一条的 `rounds` 之和**，不是 `max(to) - min(from) + 1`（评审 P2-5）：
+ * 折 `1–2` 与 `4–4` 的并区间跨度是 4，真折掉的轮数只有 3——同档口径早就写明「区间可能有空档，
+ * `rounds` 不总等于区间长度」（#1046 的 `rounds` 等于**本折**覆盖轮数）。缺 `rounds` 的那一折
+ * 才退回按它自己的区间长度算；有一条缺到连自身区间都拼不出 ⇒ 不写 `rounds`（无事实不写键）。
  *
  * @param {object[]} list 按 `seq` 升序的那几折
  * @returns {object}
@@ -336,8 +361,17 @@ function mergeSameRoundFacts(list) {
   const tos = list.map((facts) => intOf(facts.to)).filter((value) => value !== undefined);
   if (froms.length > 0) last.from = Math.min(...froms);
   if (tos.length > 0) last.to = Math.max(...tos);
-  if (Number.isSafeInteger(last.from) && Number.isSafeInteger(last.to)) {
-    last.rounds = /** @type {number} */ (last.to) - /** @type {number} */ (last.from) + 1;
+  /** @type {(number|undefined)[]} 每一折各自折掉的轮数（`rounds` 列优先，缺了才按它自己的区间算） */
+  const perFold = list.map((facts) => intOf(/** @type {any} */ (facts).rounds)
+    ?? (() => {
+      const from = intOf(/** @type {any} */ (facts).from);
+      const to = intOf(/** @type {any} */ (facts).to);
+      return from !== undefined && to !== undefined && to >= from ? to - from + 1 : undefined;
+    })());
+  if (perFold.every((value) => value !== undefined)) {
+    last.rounds = /** @type {number[]} */ (perFold).reduce((total, value) => total + (value ?? 0), 0);
+  } else {
+    delete last.rounds;
   }
   return last;
 }

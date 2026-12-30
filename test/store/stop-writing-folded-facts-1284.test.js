@@ -149,3 +149,75 @@ test("#1284-④ 宿主 store 没有 loadFolds/appendFold：不抛、也不凭空
   assert.equal(records.some((record) => record?.foldedFacts !== undefined), false,
     "没有折叠通道就没有持久副本 ⇒ 不许凭空造出这一格（遗留：新折的替代物只剩内存账本）");
 });
+
+// ---- PR #1288 一轮评审补的三格能红用例（P1-1 / P2-4 / P2-5）----
+
+test("#1284-P1-1 带 `## ` 小节的模型折：正文必须完整进 `description`，投影逐字拿回原正文", async () => {
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord } = await import("../../src/store/fold-record.js");
+  // 这就是 `fold-llm` 交回**带小节**摘要时引擎递给 `buildFoldedFacts` 的形状：`text` 是正文（含三节），
+  // `summary` 只是模型那行短描述（`orchestrator` 把 `strategyFoldSummary.description` 传进 `input.summary`）。
+  // 评审 P1-1 的 bug 正是这一支：优先序拿 `summary` 当正文 ⇒ 通道只存短描述，正文再也恢复不出来。
+  const body = "## 行动\n改了 folds.js 的对号段\n## 遗留\nP1-2 的持久退路\n## 关键词\n投影 逐字";
+  const facts = /** @type {Record<string, unknown>} */ (buildFoldedFacts({
+    text: body,
+    origin: "semantic",
+    summary: "一句话短描述",
+    title: "短标题",
+    incrementText: "机械增量正文",
+    roundRange: { from: 1, to: 3 },
+    rounds: 3,
+    fingerprint: "fp-1284-p1",
+    foldId: "fold-1284-p1",
+    seq: 1,
+    source: "llm",
+    strategy: "fold-llm",
+  }));
+  assert.equal(facts.text, body, "前提：这份 facts 的正文就是带小节的 body（与短描述不同）");
+  const row = toFoldRecord(facts, { runId: "1284-p1", cutRound: 3, cutMsgSeq: 1 });
+  assert.equal(row.description, body, "description 必须存正文本体，不是短描述");
+  assert.ok(row.description.includes("## 遗留"), "三节一节都不许丢");
+  const out = projectFoldFactsOntoRoundRecords(
+    [{ round: 4, foldedRoundRange: { from: 1, to: 3 } }],
+    [row],
+  );
+  assert.equal(out[0].foldedFacts.text, body, "投影出来的 text 必须与停写前轮记录上那份逐字一致");
+  assert.equal(out[0].foldedFacts.text.includes("一句话短描述"), false,
+    "反向证：短描述没有顶替正文");
+});
+
+test("#1284-P2-4 一轮里连折两次 ⇒ 两折都挂回**同一条**载体行（合并成一条，不派到隔壁轮）", () => {
+  const records = [
+    { round: 5, foldedRoundRange: { from: 1, to: 4 } },   // 写侧把两次的区间并成了一条
+    { round: 6, foldedRoundRange: { from: 5, to: 5 } },
+  ];
+  const rows = [
+    { foldId: "a", seq: 1, fromRound: 1, cutRound: 2, rounds: 2, description: "第一折正文", bytes: 12 },
+    { foldId: "b", seq: 2, fromRound: 3, cutRound: 4, rounds: 1, description: "第二折正文", bytes: 12 },
+  ];
+  const out = projectFoldFactsOntoRoundRecords(structuredClone(records), rows);
+  assert.ok(out[0].foldedFacts !== undefined, "两折都必须落在区间包住它们的那条行（轮 5）上");
+  assert.equal(out[1].foldedFacts, undefined,
+    "轮 6 那条不该被捡走（修前：第二折被「按顺序找空位」那一遍派到这里）");
+  assert.equal(out[0].foldedFacts.foldId, "b", "正文取最后被赋值的那一折");
+  assert.deepEqual({ from: out[0].foldedFacts.from, to: out[0].foldedFacts.to }, { from: 1, to: 4 },
+    "区间取并（与写侧 foldedRoundRange 同口径）");
+});
+
+test("#1284-P2-5 合并区间的空档不算进 rounds（折 1–2 与 4–4 ⇒ rounds 3，不是 4）", () => {
+  const records = [{ round: 5, foldedRoundRange: { from: 1, to: 4 } }];
+  const withRounds = [
+    { foldId: "a", seq: 1, fromRound: 1, cutRound: 2, rounds: 2, description: "第一折" },
+    { foldId: "b", seq: 2, fromRound: 4, cutRound: 4, rounds: 1, description: "第二折" },
+  ];
+  const merged = projectFoldFactsOntoRoundRecords(structuredClone(records), withRounds)[0].foldedFacts;
+  assert.equal(merged.rounds, 3, "各折 rounds 之和（第 3 轮根本没折）");
+  assert.notEqual(merged.rounds, merged.to - merged.from + 1, "反向证：不是并区间的跨度");
+  // 旧行没有 `rounds` 列：按**各折自己的**区间长度累加，同样不数空档。
+  const legacyRows = [
+    { foldId: "a", seq: 1, fromRound: 1, cutRound: 2, description: "第一折" },
+    { foldId: "b", seq: 2, fromRound: 4, cutRound: 4, description: "第二折" },
+  ];
+  const legacy = projectFoldFactsOntoRoundRecords(structuredClone(records), legacyRows)[0].foldedFacts;
+  assert.equal(legacy.rounds, 3, "缺 rounds 列时按各折自身区间累加（2 + 1）");
+});

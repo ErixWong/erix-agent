@@ -112,8 +112,12 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     );
   }
 
-  // **只认本折的正文**，优先序 `summary` → `text` → `increment.text`（issue #1284 改定）：
-  //   · `summary`：旧语义折那一格（`buildFoldedFacts` 只在 `origin === "semantic"` 时写）。
+  // **只认本折的正文**，优先序 `text` → `summary` → `increment.text`（issue #1284 评审 P1 改定）：
+  //   · `text`：**停写前 `foldedFacts.text` 的那一份**，逐字。PR #1288 评审 P1-1 点名了反例：
+  //     模型交回的摘要**带 `## ` 小节**时，`fold-llm.js` 不会把 `body` 退成描述（issue #1195 那条
+  //     退化只在「一个小节都没有」时发生）⇒ `summary`（= 模型的短描述）与 `text`（真正文）是两份
+  //     东西，优先 `summary` 就是只存短描述，**原正文再也恢复不出来**（续跑回填与 recall 归档都丢）。
+  //     判据「现场拼出的 text 与停写前逐字一致」只有存 `text` 才成立。
   //   · `text`：**模型折的替代物本体**——`fold-llm` 交回的 `foldSummary` **没有** `summary` 键
   //     （只有 `text`/`increment`/`title`/`description`），所以改前这一折的 `description` 会退到
   //     `increment.text` = **机械**替代物 ⇒ 通道里根本没有模型写的那一份，读侧现场拼也只能拼出
@@ -126,10 +130,10 @@ export function toFoldRecord(foldedFacts, extras = {}) {
   // 机械折**字节不变**（实测：`summary` 缺席时 `textBudget = maxBytes` ⇒ `text === increment.text`，
   // 对拍用例 `test/compact/fold-text-compose-1284.test.js` 钉住）。
   const increment = /** @type {{ text?: unknown }} */ (facts.increment ?? {});
-  const description = textColumn(facts.summary) ?? textColumn(facts.text) ?? textColumn(increment.text);
+  const description = textColumn(facts.text) ?? textColumn(facts.summary) ?? textColumn(increment.text);
   if (description === undefined) {
     throw new TypeError(
-      "toFoldRecord: 缺 description（本折既没有 summary、也没有 text / increment.text）——该列 not null；"
+      "toFoldRecord: 缺 description（本折既没有 text、也没有 summary / increment.text）——该列 not null；"
         + "列里只存本折那一份替代物（写侧 `buildFoldedFacts` 已把它夹断到 FOLDED_FACTS_MAX_BYTES 内）",
     );
   }

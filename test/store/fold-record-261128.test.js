@@ -83,7 +83,8 @@ test("261128-09 判据1: 输入是 buildFoldedFacts 真跑出的对象（单次 
 });
 
 test("261128-09 判据2: toFoldRecord 的结果键集合恰好是九列里拿得到的那些（多一个少一个都红）", () => {
-  const record = toFoldRecord(/** @type {Record<string, unknown>} */ (realFacts()), {
+  const facts = /** @type {Record<string, unknown>} */ (realFacts());
+  const record = toFoldRecord(facts, {
     runId: "run-1",
     cutRound: 5,
     cutMsgSeq: 9,
@@ -100,8 +101,14 @@ test("261128-09 判据2: toFoldRecord 的结果键集合恰好是九列里拿得
   assert.equal(record.cutRound, 5);
   assert.equal(record.cutMsgSeq, 9);
   assert.equal(record.title, "模型给的短标题");
-  // description 取 `summary`（摘要器写的三节），不是累计正文 `text`。
-  assert.equal(record.description, "## 行动\n改了 fold-record.js\n## 遗留\n接线\n## 关键词\n九列");
+  // PR #1288 评审 P1-1：description 取**本折替代物本体** `text`，不是模型的短描述 `summary`。
+  // 带 `## ` 小节的模型折里这两份是不同的东西（`fold-llm.js` 只在**无**小节时才把 body 退成描述），
+  // 存短描述就是丢正文 ⇒ 续跑回填与 recall 归档再也拿回原 body。反向证在下面那条：短描述必须在
+  // 列里找不到。
+  assert.equal(record.description, facts.text,
+    "description 必须是 foldedFacts.text（停写前轮记录上那一份，逐字）");
+  assert.notEqual(record.description, "## 行动\n改了 fold-record.js\n## 遗留\n接线\n## 关键词\n九列",
+    "反向证：模型短描述（summary）不得顶替正文");
   assert.equal(record.tokensBefore, 12000);
   assert.equal(record.tokensAfter, 4100);
   assert.equal(record.createdAt, "2026-11-28T00:00:00.000Z");
@@ -188,7 +195,9 @@ test("261128-09 判据6: 往返 —— fromFoldRecords([toFoldRecord(f, …)], {
   // copilot 复审 #991 ③：来源/策略**由调用方给**，不许写死（显式 `fold-statistical` 也走这条路）。
   assert.equal(back.source, "llm");
   assert.equal(back.strategy, "fold-llm");
-  assert.equal(back.text, "## 行动\n改了 fold-record.js\n## 遗留\n接线\n## 关键词\n九列");
+  // PR #1288 评审 P1-1：往返回来的 `text` 是**本折替代物本体**（`description` 列那份），不再是短描述。
+  assert.equal(back.text, /** @type {Record<string, unknown>} */ (facts).text,
+    "fromFoldRecords 的 text 必须逐字等于列里存的那一份正文");
 });
 
 test("261128-09 判据6b: fromFoldRecords 的键集合恰好 = 契约面里能从九列导出的那些（truncated / degradeReason 缺席）", () => {
@@ -209,9 +218,9 @@ test("261128-09 判据6b: fromFoldRecords 的键集合恰好 = 契约面里能�
   // ② 累计正文是**拼接**，不是取最后一折：两折 ⇒ 两段按序连起来。
   const two = fromFoldRecords([
     toFoldRecord(facts, { cutRound: 3 }),
-    toFoldRecord(/** @type {Record<string, unknown>} */ (realFacts({ summary: "第二折正文" })), { cutRound: 5 }),
+    toFoldRecord(/** @type {Record<string, unknown>} */ (realFacts({ summary: "第二折正文", text: "第二折正文" })), { cutRound: 5 }),
   ], { previousCutRound: 2 });
-  assert.equal(two.text, `${facts.summary}\n\n第二折正文`, "累计 text 必须按 seq 拼接各折 description");
+  assert.equal(two.text, `${facts.text}\n\n第二折正文`, "累计 text 必须按 seq 拼接各折 description");
   assert.equal(two.to, 5);
   assert.equal(two.from, 3, "from = 上一折切点 + 1");
   // 上一折切点拿不到 ⇒ from / rounds 缺席，不猜 0。
