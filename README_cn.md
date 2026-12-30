@@ -635,12 +635,13 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
 ## 状态与版本历史
 
 权威的版本口径是 [`package.json`](package.json) 的 `version` 字段，
-当前发布版本：**v0.40.1**（2026-12-27；**0.27.0 从未发布**，
-已发布线是 0.26.0 → 0.30.0）。
+当前发布版本：**v0.44.0**（2026-12-31；**0.27.0 从未发布**，
+已发布线是 0.26.0 → 0.44.0）。
 完整且权威的历史见 [CHANGELOG.md](CHANGELOG.md)；下面条目只列出
 改变了宿主消费方式的发布。0.6.0 破坏窗口的迁移步骤见
 [docs/host-upgrade-guide-0.6.0.md](docs/host-upgrade-guide-0.6.0.md)。
 
+- **v0.44.0（2026-12-31）**：「transcript store v2」那一版——store 契约现为六个必需通道（`rounds` / `messages` / `events` / `folds` / `notes` / 恢复行），快照通道（`markRunState` / `saveRunState` / `loadRunState` / `loadRunStateStatus`）、`partialPersistence` 与 `toolOutputs` 删除，`appendEvent` / `loadEvents` / `appendMessage` / `loadMessages` 变为必需，轮记录停写 `foldedFacts` / `textPreview` / `l0facts` / `foldedPayload`，跨表 `append_seq` 给每次读定序，机械折叠删除（只走 LLM；宿主策略必须自报正文，否则 run 以 `fold_body_missing` fail-closed），`buildFoldNavigationRecord` / `mergeFoldNavigationRecords` 离开公共导出面。四批破坏性变更叠加——按顺序读升级指南：[0.41.0](docs/host-upgrade-guide-0.41.0_cn.md) → [0.42.0](docs/host-upgrade-guide-0.42.0_cn.md) → [0.43.0](docs/host-upgrade-guide-0.43.0_cn.md) → [0.44.0](docs/host-upgrade-guide-0.44.0_cn.md)。
 - **v0.40.1 (2026-12-27)**：「后台子可以比父活得久」那一版——`delegate` 的后台分支可以脱离父进程：`recordChildTerminal`（导出，任何进程都能调）是终态的唯一写路径，`detachedBackground: true` 把终态与租约交给宿主，`isRunAlive({runId, pid?})` 在 `reconcile` / `acquire` / `sweep` 里优先于 `isProcessAlive(pid)` 回答存活（新回收理由 `run-dead`），`cancelChild({runId})` 把本进程不持有的子的 `cancel` 转交宿主。纯加法：四个端口一个不传则行为不变。迁移步骤见 [docs/host-upgrade-guide-0.40.1.md](docs/host-upgrade-guide-0.40.1.md) / [中文](docs/host-upgrade-guide-0.40.1_cn.md)。
 - **v0.40.0 (2026-12-26)**：「扩轮决策归 judge」那一版——`reflection.maxExtensions` 缺省按 `maxRoundsCap` 派生，扩轮额度用完的 run 跑满预算而不是在 80% 提前停，终局多两个数字 `extensionCount` / `maxExtensions`，`delegate` 的 `background` 选择透给宿主 `runChild` 的 request。迁移步骤见 [docs/host-upgrade-guide-0.40.0.md](docs/host-upgrade-guide-0.40.0.md) / [中文](docs/host-upgrade-guide-0.40.0_cn.md)。
 - **v0.39.2 (2026-12-25)**：「工具提示词复审、MCP 退出模型可见面」那一版——系统提示的 recall_read 指引按真工具面条件化（不在面上时零个 recall_read 字样），工具清单补「本工具面另注册」行；recall_read / recall_ask / notes / edit / writeFile / exec / tree / mcp 描述与实现对齐，recall_read 的 evidenceRef schema 补齐必填字段，readFile 描述从 2,188 压到 760 字符（#1210）；删除 `mcp` 代理工具与 MCP 系统提示通告——每个配置的 MCP server 变成一个由普通 canonical 工具组成的场景（`srv_<server>`、`<server>__<tool>`，schema 超 2,000 token 自动 deferred），`erix mcp` 不再连接（#1211）。迁移步骤见 [docs/host-upgrade-guide-0.39.2.md](docs/host-upgrade-guide-0.39.2.md) / [中文](docs/host-upgrade-guide-0.39.2_cn.md)。
