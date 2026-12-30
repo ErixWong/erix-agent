@@ -356,6 +356,19 @@ test("#1284-P2-3b 评审二轮 P2-3：模型正文**恰好以引擎那句范围�
   const text = projectFoldFactsOntoRoundRecords(edited, [row])
     .find((record) => record?.foldedFacts !== undefined).foldedFacts.text;
   assert.equal(text, lookalike, "反向证：修前凭「范围行前缀」判机械折，会把这段模型正文换成重抽结果");
+
+  // 反向证的正面半边：**同样这份正文**只要是引擎机械写的（带哨兵），重抽就会覆盖它 ⇒ 上面那条
+  // 「纹丝不动」只可能来自来源证明，而不是「重抽没生效」。
+  const mechanicalTwin = toFoldRecord(buildFoldedFacts({
+    text: lookalike, source: "statistical", strategy: "fold-statistical",
+    roundRange: { from: 1, to: 2 }, rounds: 2, fingerprint: "tt", foldId: "tt",
+  }), { cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1 });
+  const twin = projectFoldFactsOntoRoundRecords(structuredClone(ledger).map((record, index) => (index === 1
+    ? (record.messages[0].content[0].input.text = "被宿主改写过的 R2", record)
+    : record)), [mechanicalTwin])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts;
+  assert.notEqual(twin.text, lookalike, "同一段正文：机械折会被重抽覆盖（模型折不该被覆盖）");
+  assert.ok(twin.text.includes("被宿主改写过的 R2"), "机械折的重抽确实在跑");
 });
 
 test("#1284-P2-2 评审二轮：只折了一半的那一轮，被切走的头部也要进重抽（漏了就丢工具足迹）", async () => {
