@@ -105,32 +105,106 @@ export function messagesFromRoundRecords(roundRecords, range = {}) {
  * }} input
  * @returns {string|undefined}
  */
-export function composeFoldFactsText(input = {}) {
-  const direct = textValue(input.fold?.text);
-  if (direct !== undefined) return direct;
+/**
+ * 这一折是不是**引擎自写的机械替代物**？判据不是猜来源（`origin` / `source` 从来不是列，事后
+ * 无从查起），而是**逐字复核引擎自写的那句范围行**：`summarizeFoldedPayload` 的第一句
+ * 「【上下文折叠·vN·…】早期第 X–Y 轮（共 N 轮）已折叠。」完全由 `from_round` / `cut_round` /
+ * `rounds` 三列算出，模型写的正文不会以它开头（模型折的 `text` 是摘要器交回的正文，最多带
+ * `## ` 小节）。评审 P2-3 要的正是这个区分：机械折的正文**属于被折的那些轮次**，列里那份只是
+ * 当年算好的副本，读侧应当从轮次重抽，而不是把列当成权威来源。
+ *
+ * @param {string} column 列内文本
+ * @param {any} fold 折叠行（取区间三列）
+ * @returns {boolean}
+ */
+function looksLikeEngineMechanicalText(column, fold) {
+  const from = intValue(fold?.fromRound) ?? intValue(fold?.from);
+  const to = intValue(fold?.cutRound) ?? intValue(fold?.toRound) ?? intValue(fold?.to);
+  if (from === undefined || to === undefined) return false;
+  const count = intValue(fold?.rounds) ?? (to >= from ? to - from + 1 : undefined);
+  const probe = String(summarizeFoldedPayload([], {
+    from, to, ...(count === undefined ? {} : { count }), recoveryHint: "",
+  }));
+  const marker = probe.slice(0, probe.indexOf("已折叠。") + "已折叠。".length);
+  return marker.length > 0 && column.startsWith(marker);
+}
 
-  const column = foldColumnText(input.fold);
-  if (column !== undefined) return column;
+/**
+ * 把列内文本拆成「骨架 + 引擎自写的取回提示行」。提示行**不是**从轮次能重算的东西（它取决于
+ * 折叠当时有没有笔记工具、笔记状态如何），所以重抽时要把它**原样接回去**，否则同一份账本读两次
+ * 会差那几个字（实测差异：落盘的是「原因：无笔记工具」，默认句是「原因：无笔记证据」）。
+ * 共有前缀取默认句与三种无证据变体都有的那半句；宿主自定义的提示认不出来 ⇒ 返回 `hint: undefined`，
+ * 调用方据此**退回列内原文**（宁可不重抽，也不把宿主写的句子换成默认句）。
+ */
+function splitEngineHint(column) {
+  const index = column.indexOf("\n需要原文请重读");
+  return index >= 0
+    ? { body: column.slice(0, index), hint: column.slice(index + 1) }
+    : { body: column, hint: undefined };
+}
 
+/** 从**被折轮次**重抽机械替代物（区间行 + 工具足迹 + 工具清单 + 取回提示），按 `maxBytes` 前缀夹断。 */
+function recomposeMechanicalText(input, recoveryHint) {
   const fold = input.fold ?? {};
   const from = intValue(fold.fromRound) ?? intValue(fold.from);
   const to = intValue(fold.cutRound) ?? intValue(fold.toRound) ?? intValue(fold.to);
   const messages = Array.isArray(input.rounds) ? input.rounds : [];
   if (messages.length === 0 && to === undefined) return undefined;
-  const count = intValue(fold.rounds)
-    ?? (to !== undefined ? to - (from ?? 1) + 1 : undefined);
+  const count = intValue(fold.rounds) ?? (to !== undefined ? to - (from ?? 1) + 1 : undefined);
   const raw = summarizeFoldedPayload(messages, {
     ...(from === undefined ? {} : { from }),
     ...(to === undefined ? {} : { to }),
     ...(count === undefined ? {} : { count }),
-    ...(input.recoveryHint === undefined ? {} : { recoveryHint: input.recoveryHint }),
+    ...(recoveryHint === undefined ? {} : { recoveryHint }),
     ...(input.navigationRecord === undefined ? {} : { navigationRecord: input.navigationRecord }),
   });
   const budget = Number.isSafeInteger(input.maxBytes) && /** @type {number} */ (input.maxBytes) > 0
     ? /** @type {number} */ (input.maxBytes)
     : FOLDED_FACTS_MAX_BYTES;
-  const clamped = clampFactsText(String(raw).trim(), budget);
-  return clamped.text;
+  return clampFactsText(String(raw).trim(), budget).text;
+}
+
+/**
+ * 现场拼出**这一折**的替代文本（`foldedFacts.text` 的替代物）。
+ *
+ * 优先级：
+ *   ① `fold.text` 非空 ⇒ **原样返回**（旧账本只读兼容，零重算——重算就毁了「续跑回填的字节 ==
+ *      崩溃前模型看到的字节」那条 #738 承诺）；
+ *   ② `fold.rounds`（被折轮次）在场**且**列内文本被认出是引擎自写的机械替代物 ⇒ **从轮次重抽**
+ *      （评审 P2-3：工具清单属于被折的那些轮，列里那份只是副本；轮次内容变了，拼出来就得跟着变），
+ *      提示行从列里原样接回；认不出提示行（宿主自定义）⇒ 退回列内原文，不拿默认句顶替；
+ *   ③ 列内文本是模型写的正文（`description` / `summary` / `increment.text`）⇒ 原样返回：模型折
+ *      的正文**不能**从轮次重算，列就是唯一权威；
+ *   ④ 列内根本没有文本 ⇒ 从轮次重抽（宿主自写行、被裁过的行）。
+ *
+ * 全都没有 ⇒ `undefined`：调用方自己决定是降级还是报缺，本函数不猜、不抛。
+ *
+ * @param {{
+ *   fold?: any,
+ *   rounds?: any[],
+ *   recoveryHint?: string,
+ *   maxBytes?: number,
+ *   navigationRecord?: any,
+ * }} input
+ * @returns {string|undefined}
+ */
+export function composeFoldFactsText(input = {}) {
+  const direct = textValue(input.fold?.text);
+  if (direct !== undefined) return direct;
+
+  const column = foldColumnText(input.fold);
+  const rounds = Array.isArray(input.rounds) ? input.rounds : [];
+  if (column === undefined) {
+    return recomposeMechanicalText(input, input.recoveryHint);
+  }
+  if (rounds.length > 0 && looksLikeEngineMechanicalText(column, input.fold)) {
+    const { hint } = splitEngineHint(column);
+    if (hint !== undefined || input.recoveryHint !== undefined) {
+      const recomposed = recomposeMechanicalText(input, input.recoveryHint ?? hint);
+      if (recomposed !== undefined) return recomposed;
+    }
+  }
+  return column;
 }
 
 /**

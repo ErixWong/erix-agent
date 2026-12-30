@@ -221,3 +221,64 @@ test("#1284-P2-5 合并区间的空档不算进 rounds（折 1–2 与 4–4 ⇒
   const legacy = projectFoldFactsOntoRoundRecords(structuredClone(records), legacyRows)[0].foldedFacts;
   assert.equal(legacy.rounds, 3, "缺 rounds 列时按各折自身区间累加（2 + 1）");
 });
+
+// ---- PR #1288 一轮评审 P2-3：机械折的正文必须**从被折轮次现拼**（列里那份只是当年算好的副本）----
+
+/** 引擎自写的机械替代物（同一把尺子算出来的，用来当「列里存的那一份」）。 */
+async function mechanicalText(messages, range, hint) {
+  const { summarizeFoldedPayload } = await import("../../src/compact/fold-statistical.js");
+  const { clampFactsText, FOLDED_FACTS_MAX_BYTES } = await import("../../src/compact/fold-summary-journal.js");
+  return clampFactsText(String(summarizeFoldedPayload(messages, {
+    ...range, recoveryHint: hint,
+  })).trim(), FOLDED_FACTS_MAX_BYTES).text;
+}
+
+function toolRound(round, text) {
+  return {
+    round,
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: `t${round}`, name: "echo", input: { text } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: `t${round}`, content: `out ${round}` }] },
+    ],
+  };
+}
+
+test("#1284-P2-3 机械折：投影从被折轮次重抽 ⇒ 改了被折轮次的内容，拼出来的文本跟着变", async () => {
+  const { composeFoldFactsText } = await import("../../src/compact/fold-text-compose.js");
+  const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
+  const ledger = [toolRound(1, "R1"), toolRound(2, "R2"), { round: 3, foldedRoundRange: { from: 1, to: 2 } }];
+  const stored = await mechanicalText(
+    [...ledger[0].messages, ...ledger[1].messages], { from: 1, to: 2, count: 2 }, hint);
+  const row = { foldId: "m", seq: 1, fromRound: 1, cutRound: 2, rounds: 2, description: stored, bytes: 1 };
+
+  // 挂在**载体行**上（轮 3 那条），不是账本第一条 ⇒ 逐条按下标取会取错行。
+  const projected = (records) => projectFoldFactsOntoRoundRecords(records, [row])
+    .find((record) => record?.foldedFacts !== undefined);
+  // ① 轮次没变 ⇒ 现拼与列里那份逐字相同（golden 逐字一致的机理就在这条上）。
+  const same = projected(structuredClone(ledger)).foldedFacts;
+  assert.equal(same.text, stored, "被折轮次未变 ⇒ 现场拼出的必须与当年落盘那份逐字一致");
+
+  // ② 改了被折轮次里的工具入参 ⇒ 拼出来的必须跟着变（修前：直接把列内副本 echo 回去，永远不变）。
+  const edited = structuredClone(ledger);
+  edited[1].messages[0].content[0].input.text = "被宿主改写过的 R2";
+  const changed = projected(edited).foldedFacts;
+  assert.notEqual(changed.text, stored, "反向证：列内副本不再顶替从轮次重抽的结果");
+  assert.ok(changed.text.includes("被宿主改写过的 R2"), "工具清单确实从被折轮次重抽");
+  assert.ok(changed.text.endsWith(hint), "提示行从列里原样接回（它不属于轮次，重算不出来）");
+
+  // ③ 把 `description` 清空与否，结果一致：都走同一条重抽路径。
+  const cleared = structuredClone(row);
+  cleared.description = "";
+  const fromEmpty = projectFoldFactsOntoRoundRecords(structuredClone(ledger), [cleared])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts;
+  assert.equal(composeFoldFactsText({ fold: { ...row, description: "" }, rounds: [...ledger[0].messages, ...ledger[1].messages], recoveryHint: hint }),
+    stored, "description 清空 + 显式给提示行 ⇒ 与列内那份逐字相同");
+  assert.ok(typeof fromEmpty.text === "string" && fromEmpty.text.includes("echo"),
+    "列内为空时仍从轮次重抽（区间行 + 工具清单）");
+
+  // ④ 模型折不得被重抽：列里是模型正文，轮次算不出它。
+  const modelRow = { foldId: "g", seq: 1, fromRound: 1, cutRound: 2, rounds: 2, description: "## 行动\n模型写的正文\n## 遗留\n无\n" };
+  const model = projectFoldFactsOntoRoundRecords(structuredClone(ledger), [modelRow])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts;
+  assert.equal(model.text, modelRow.description, "模型折的正文只能来自列（重抽会把它换成机械文本）");
+});

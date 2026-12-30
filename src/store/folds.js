@@ -14,6 +14,7 @@ import {
   createFoldIdentityAllocator, FOLDED_FACTS_RECORD_FIELD,
 } from "../compact/fold-summary-journal.js";
 import { fromFoldRecords } from "./fold-record.js";
+import { composeFoldFactsText, messagesFromRoundRecords } from "../compact/fold-text-compose.js";
 
 /**
  * ADR-022 §1.3 folds 记录的列集合（九列 + 幂等键 + 区间两列）。
@@ -225,12 +226,41 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
   // 已经是旧形状的行原样。两者混装时逐行分流，不让一种形状污染另一种。
   const nineCol = sorted.filter(isFoldRecord);
   const converted = new Map();
+  // （提早声明：下面的重抽要按区间列取被折轮次，循环里就得用。）
+  const intOf = (/** @type {unknown} */ value) => (Number.isSafeInteger(value) ? /** @type {number} */ (value) : undefined);
   // **逐行单独折**（不是 `foldRecordsToFacts(sorted)` 的累计 join）：`fromFoldRecords` 的 `text`
   // 是「按 `seq` 拼接」的累计体，而停写前那份轮记录上的 `foldedFacts.text` 已被
   // `buildFoldedFacts` 夹断到 `FOLDED_FACTS_MAX_BYTES`（4096）以内 ⇒ 投影必须同样给**本折那一份**。
   // 实测差异：用累计 join 时 `bytes` 逐折是 4096 / 8194 / 12292（破尺寸纪律），改成单折后回到 ≤4096。
   for (const row of nineCol) {
-    const facts = /** @type {Record<string, any>} */ (foldRecordsToFacts([row])[0]);
+    const rangeFrom = intOf(row.fromRound) ?? intOf(row.from);
+    const rangeTo = intOf(row.cutRound) ?? intOf(row.toRound) ?? intOf(row.to);
+    // 评审 P2-3（P6）：机械折的正文**从被折的那些轮次现拼**——列里那份 `description` 只是当年算好
+    // 的副本，工具清单的原料一直在账本里。`composeFoldFactsText` 自己分得出机械折与模型折（见其
+    // 注释），模型折照旧交列内原文；这里只负责把「被折区间的那批轮记录」递进去。
+    const foldedRoundMessages = messagesFromRoundRecords(records, {
+      ...(rangeFrom === undefined ? {} : { from: rangeFrom }),
+      ...(rangeTo === undefined ? {} : { to: rangeTo }),
+    });
+    const composedText = composeFoldFactsText({ fold: row, rounds: foldedRoundMessages });
+    // `description` 是 not null 列，但**宿主自写的行**或被别人裁过的行可能带空串：那种行喂给
+    // `fromFoldRecords` 会当场 TypeError（它把 description 当 `text` 的唯一来源），而这里明明还能
+    // 从被折轮次拼出正文 ⇒ 先按列搭骨架，正文交给重抽的结果。
+    const hasColumnText = typeof row.description === "string" && row.description.trim() !== "";
+    const facts = /** @type {Record<string, any>} */ (hasColumnText
+      ? foldRecordsToFacts([row])[0]
+      : {
+        ...(row.foldId === undefined ? {} : { foldId: row.foldId }),
+        ...(intOf(row.seq) === undefined ? {} : { seq: intOf(row.seq) }),
+        ...(rangeFrom === undefined ? {} : { from: rangeFrom }),
+        ...(rangeTo === undefined ? {} : { to: rangeTo }),
+        ...(rangeFrom === undefined || rangeTo === undefined
+          ? {} : { rounds: intOf(row.rounds) ?? rangeTo - rangeFrom + 1 }),
+      });
+    if (typeof composedText === "string" && composedText !== "") {
+      facts.text = composedText;
+      facts.bytes = Buffer.byteLength(composedText, "utf8");
+    }
     // **不伪造 `summary` / `increment`**：`foldRecordsToFacts` 把 `description` 同时塞进 `summary`
     // 与 `increment.text`（那是合并读给渲染层用的退路），但旧形状里这两格语义各是「模型写的三节」
     // 与「本折机械增量」——一列里猜不出这两个东西，凭一列造出来就是伪事实。
@@ -239,7 +269,6 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
     delete facts.increment;
     converted.set(row, facts);
   }
-  const intOf = (/** @type {unknown} */ value) => (Number.isSafeInteger(value) ? /** @type {number} */ (value) : undefined);
   /** 拆出轮记录上的折叠区间（三种落盘形状都收：单个对象、对象数组、`{from,to,ranges:[]}`）。 */
   const rangesOf = (/** @type {any} */ record) => {
     const raw = record?.foldedRoundRange;
