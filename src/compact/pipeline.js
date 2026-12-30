@@ -48,8 +48,14 @@ export const COMPACTION_PIPELINE = Object.freeze([
     order: 3,
     phase: "budget",
     granularity: "whole-round",
-    trigger: "configured fold-statistical strategy requests compaction",
-    output: "deterministic fold summary, tool footprint, stubs, navigationRecord, and foldedPayload",
+    // issue #1289：机械折叠（`summarizeFoldedPayload` 那族）已从产品路径整个删除——策略侧与定稿处
+    // 都不再产出机械替代物正文，折叠正文只由 LLM（`fold-llm`）写。与 `slidingWindow` 同一处置：
+    // 这个 id 只剩一个存在理由——它是 `compactionStats.layers` / `state.json` 里的**稳定键**，
+    // 删了它等于改统计形状 ⇒ 保留 id 并如实标 retired。`strategyNames` 保留 `fold-statistical`：
+    // 确定性统计折叠作为测试夹具仍以该名自报，保留名字才能让历史 compactionStats 归因照旧可寻址
+    //（产品运行时不再有任何东西跑到这一层）。
+    trigger: "retired since issue #1289: no product strategy runs here (the deterministic mechanical fold text was removed; folding text is LLM-only)",
+    output: "nothing at runtime — the mechanical fold family is no longer produced by the product; the id/name are kept only as a stable compactionStats.layers key",
     strategyNames: ["fold-statistical"],
   }),
   layer({

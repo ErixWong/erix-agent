@@ -25,6 +25,19 @@ test("261130-02-① 包入口不再导出 createFoldStatisticalStrategy（机械
   );
 });
 
+// ── 格 3（#1289）：包入口不再导出导航记录族（机械折叠退役连带）─────────────────────
+test("#1289 包入口不再导出 buildFoldNavigationRecord / mergeFoldNavigationRecords（BREAKING）", async () => {
+  const mod = await import("../../src/index.js");
+  for (const name of ["buildFoldNavigationRecord", "mergeFoldNavigationRecords"]) {
+    assert.equal(
+      name in mod,
+      false,
+      `${name} 已随 #1289 从包入口摘除，不应再出现在 src/index.js 的导出面上`,
+    );
+    assert.equal(mod[name], undefined, `${name} 的导出值应为 undefined`);
+  }
+});
+
 // ── 格 2：产品默认折叠是 LLM（不传策略 ⇒ 缺省 fold-llm 摘要器至少被调一次）────────────
 test("261130-02-② 不传策略时产品默认折叠走 LLM（缺省 fold-llm 摘要器被真实调用）", async () => {
   let summarizeCalls = 0;
