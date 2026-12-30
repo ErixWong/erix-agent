@@ -60,19 +60,21 @@
 * **读侧兼容不变**：读**旧**记录里仍带这三个键的照旧可用——投影为显示兜底用 `textPreview`，续跑优先用带着的 `l0facts`、否则重算，`recall` 从完整账本的 messages 逐字取回被折正文。`foldedPayloadMeta` 保留（它的 `rejectedByHost` 位置不再置），旧的「为塞进上限而剥掉归档」降级已退役（归档不再写，触发面消失）。
 * **宿主必须做什么**：别再依赖**新**轮记录上一定带这三个键——按「仅旧记录」防御性地读。若你靠 `foldedPayload` 归档完整被折正文，现在这份归档归你自己维护。
 
-### #1284 — 轮记录停写 `foldedFacts`，替代物改为读侧现场拼
+### #1284 — 轮记录停写 `foldedFacts`，替代物就存在 `description` 列里
 
-新的轮记录不再带 `foldedFacts`。折叠替代物的持久副本只剩 **`folds` 通道行**（一折一行，十二列）：`foldedFacts.text` 存进 `description`，读回时由 `store.load()` 把这个键补到承载该折叠的那条轮记录上。
+默认情况下——准确说：**通道的确收下这一折**的时候（下面「通道没接住时的退路」列了三条例外）——新的轮记录不再带 `foldedFacts`。折叠替代物的持久副本是 **`folds` 通道行**（一折一行，十二列）：`foldedFacts.text` 逐字存进 `description`，读回时由 `store.load()` 把这个键补到承载该折叠的那条轮记录上。
 
-* **投影出来的 `foldedFacts` 有什么**：`{ text, title?, from, to, rounds, partialRound?, bytes, foldId, seq }`——正好是那些列。`text` 与当年写进去的正文逐字相同（同一个字节上界，且仍在写侧施加）。从来就不是列的那几格——`source`、`origin`、`strategy`、`fingerprint`、`summary`、`increment`、`toolCalls`、`truncated`、`degradeReason`——**缺席**：投影不造事实。
+> **方向变更（2026-12-30，issue #1289）**：这条改动的早期版本是「`folds` 表不存正文 ⇒ 读取时现场拼」（设计稿 §10 P6）——机械折的正文从被折轮次重抽，`description` 里再落一行哨兵作来源证明。现在折叠一律走模型、机械折叠要去掉 ⇒ **列里那份就是正文**：读侧直接读、什么都不重算，也不需要再区分机械折与模型折。
+
+* **投影出来的 `foldedFacts` 有什么**：`{ text, title?, from, to, rounds, bytes, foldId, seq }`——正好是那些列。`text` 与当年写进去的正文逐字相同（同一个字节上界，且仍在写侧施加）。从来就不是列的那几格——`source`、`origin`、`strategy`、`fingerprint`、`summary`、`increment`、`toolCalls`、`truncated`、`degradeReason`——**缺席**：投影不造事实。
 * **那几格现在在哪**：引擎边界的 `onFoldSummary` 载荷里，逐字照旧（`truncated` / `degradeReason` / `source` 也仍以那里为准）。原先从轮记录上读这些键的宿主，只能在**折叠当时**订阅 `onFoldSummary`：这些键**不在十二列里**，事后回头读 `folds` 通道也取不回来。
 * **载体怎么认**：投影挂在**自身 `foldedRoundRange` 与该折 `{from, to}` 相符**的那条行上（这两个键当年就是同一条件、同一处落笔），其次按切点，再按折叠顺序。同一行落到两折时区间取并，与当年「后一次赋值赢」等价。
-* **机械折是重算的，不是回显**：机械折的 `text` 由**被折的那些轮次**现拼（`description` 列只是折叠当时算好的副本）；模型折的 `text` 只能来自列。取回提示行从列里原样接回——它取决于折叠当时的笔记状态，重算不出来。
-* **两者怎么区分（评审第二轮）**：写侧在 `description` 最前面落一行**结构化哨兵** `[erix:fold-text mechanical sig=<10 位 hex>]`，**只有**机械折才有（依据是写侧已知的 `foldedFacts.origin === "mechanical"`）。`sig` 盖的是正文本身 ⇒ 模型拿一行像哨兵的东西开头也不会被误认：`decodeFoldTextSentinel` 校验签名，对不上就整段原样交回（评审第三轮补的）。**不是**看文本长相：`src/compact/fold-llm.js` 把解析后的模型正文原样当摘要文本，模型完全可能拿引擎那句范围行开头，凭前缀判就会把真正文换成重算结果。三条读路都剥掉这行——`load()` 投影、`foldRecordsToFacts`（续跑用的合并读，含它导出的 `summary` / `increment.text`）、`foldRowToRenderInput`；宿主自己裸读 `loadFolds()` 才看得见它。哨兵之前写的行（含 golden 夹具）照列内原文读，**不**重算。
-* **被拆轮的折叠头部也算进去**：某一轮只被折走前半（尾部仍在上下文）时，重抽要把那段头部补上。边界（整条折走几条、下一条被切走多少码点）编在哨兵里（`[erix:fold-text mechanical sig=… round=7 whole=2 head=12]`）——十二列没有它的位置；少了它，**什么都没改过**的账本重读会悄悄丢掉那一轮的工具足迹。
+* **列里就是正文，不重算**：`description` 里存的是什么，读回来的 `foldedFacts.text` 就是什么，逐字一致，机械折与模型折一视同仁。两个值得知道的后果：事后改写**被折的那些轮**不再改变替代物说了什么（方向变更之前，机械折会变）；`description` 是空白的行**不给** `text` 键，而不是拿重算结果补一份——投影仍然不造事实。
+* **老行的哨兵（只读兼容）**：中间那版写侧曾在 `description` 最前面落一行 `[erix:fold-text mechanical sig=<10 位 hex>]`（必要时再带 `… round=7 whole=2 head=12`），意思是「这段正文是引擎算的，可以重算」。现在**不再写**它，但**旧账本里那些行还在**，所以三条读路仍然只剥掉这一行——`load()` 投影、`foldRecordsToFacts`（续跑用的合并读，含它导出的 `summary` / `increment.text`）、`foldRowToRenderInput`；宿主自己裸读 `loadFolds()` 才看得见它。`decodeFoldTextSentinel` 会校验 `sig`（它盖的是正文本身）⇒ 模型正文恰好以一行像哨兵的东西开头也不会被误认：签名对不上就整段原样交回，那一行照留。其余一切——哨兵之前写的行（含 golden 夹具）、方向变更之后写的行——都照列内原文读。
+* **只折了一半的那一轮**：那套「整条折走几条 + 下一条切了多少码点」的边界只有重抽在用，重抽删掉后这条 plumbing 也一起收回（`split-round` 不再输出它）。折叠当时仍照旧把那一轮的轮号记在 `foldedFacts.partialRound` 上——只是它没有对应的列，因此投影出来的 `foldedFacts` 不带这一格。
 * **通道没接住时的退路**：store 没有 `appendFold` / 有 `appendFold` 但**没有 `loadFolds`**（「写得进去」不等于「通道接住了」——续跑的合并读把这个 store 读不回来的通道当空，于是折行照写通道、**同时**留在轮记录上，诊断点名 `method: "loadFolds"`）/ 这一折 `appendFold` 写不成 / 这一折没有 `cut_round` ⇒ 引擎把该折的 `foldedFacts` 原样写回轮记录（#1284 之前那份形状），并经 `store_folds_channel_absent` 报出。停写只发生在通道确实收下这一折的时候——折叠事实不会只活在内存账本里。
 * **旧账本**：逐字不变。本来就带 `foldedFacts` 的轮记录原样返回——投影永不改写已有的键。
-* **宿主必须做什么**：(1) 不要再从**新**账本读 `record.foldedFacts.source` / `.strategy` / `.truncated`，改从 `onFoldSummary` 拿；(2) 自定义 store 要**同时**实现 `appendFold` 与 `loadFolds`——只实现一端时折叠事实照样持久（走轮记录退路），但拿不到通道那份十二列形状；重启后 `source` / `origin` 仍不可判；(3) 想自己从折叠记录现拼同一份正文，用导出的 `composeFoldFactsText({ fold, rounds, recoveryHint, maxBytes })`（`src/compact/fold-text-compose.js`），别再抄第二份规则。
+* **宿主必须做什么**：(1) 不要再从**新**账本读 `record.foldedFacts.source` / `.strategy` / `.truncated`，改从 `onFoldSummary` 拿；(2) 自定义 store 要**同时**实现 `appendFold` 与 `loadFolds`——只实现一端时折叠事实照样持久（走轮记录退路），但拿不到通道那份十二列形状；重启后 `source` / `origin` 仍不可判；(3) 想自己从折叠记录读回这份正文，用导出的 `composeFoldFactsText({ fold })`（`src/compact/fold-text-compose.js`）——它做的就是把上面两条口径过一遍（旧行的 `text` 原样；否则读列，并在那是老机械行时剥掉哨兵首行），免得你抄第二份规则。
 
 ## 怎么验宿主升对了
 
