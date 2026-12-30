@@ -20,7 +20,7 @@ const PROJECTED_KEYS = new Set([
 ]);
 
 /** 跑一条真的会折叠的链（零 LLM：`fold-statistical`），返回同一份 store。 */
-async function runFolding(runId, store, { onFoldSummary } = {}) {
+async function runFolding(runId, store, { onFoldSummary, onEvent } = {}) {
   const provider = createFakeProvider([
     ...Array.from({ length: 8 }, (_, index) => ({
       content: [{ type: "tool_use", id: `t${index}`, name: "echo", input: { text: `R${index + 1}` } }],
@@ -34,6 +34,8 @@ async function runFolding(runId, store, { onFoldSummary } = {}) {
     tools: [],
     executeTool: async ({ id }) => `out ${id} ${"z".repeat(600)}`,
     ...(onFoldSummary === undefined ? {} : { onFoldSummary }),
+    // 降级诊断走 `capabilities.hooks.onEvent`（与 `test/store-folds-channel.test.js` 同一接法）。
+    ...(onEvent === undefined ? {} : { capabilities: { hooks: { onEvent } } }),
     config: {
       run: { runId, maxRounds: 10, completion: false, reflection: false },
       input: { initialUserMessage: `start ${"y".repeat(800)}` },
@@ -162,18 +164,34 @@ test("#1284-④ 评审 P1-2：store 没有 appendFold ⇒ 轮记录那份**恢�
 
 test("#1284-④b 评审 P1-2：appendFold 这一次写不成 ⇒ 同样留持久退路，并且响亮报出", async () => {
   const base = createMemoryTranscriptStore();
-  const events = [];
   const store = Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
     appendFold: async () => { throw new Error("宿主侧写通道失败（本用例注入）"); },
     loadFolds: async () => [],
   });
-  await runFolding("1284-append-fold-throws", store, { onEvent: undefined });
+  const events = [];
+  await runFolding("1284-append-fold-throws", store, { onEvent: (/** @type {any} */ event) => events.push(event) });
   const records = await store.load("1284-append-fold-throws");
   const carriers = records.filter((record) => record?.foldedFacts !== undefined);
   assert.ok(carriers.length >= 1, "写不成不等于没发生：事实必须留在轮记录上");
   const channel = await store.loadFolds("1284-append-fold-throws");
   assert.deepEqual(channel, [], "通道里确实一行都没有（写不成）");
-  void events;
+  // 评审二轮 P3：这一格声称「响亮报出」，那就必须真断言那条诊断（修前 `onEvent` 被设成 undefined，
+  // 断言面只剩退路与空通道）。
+  const diagnostics = events.filter((event) => event?.type === "store_folds_channel_absent");
+  assert.equal(diagnostics.length, 1,
+    `整个 run 恰好一次降级诊断，实测 ${diagnostics.length}：${JSON.stringify(events.map((event) => event?.type))}`);
+  assert.equal(diagnostics[0].code, "store_folds_channel_write_failed",
+    "「这次写不成」与「宿主没实现」靠 `code` 区分（#971 口径）");
+  assert.equal(diagnostics[0].method, "appendFold");
+  assert.match(String(diagnostics[0].error), /宿主侧写通道失败/u, "错误原文要带进诊断，宿主才知道为什么");
+  assert.match(String(diagnostics[0].detail), /durable fallback on this round's record/u,
+    "文案必须说清「这一折留在轮记录上、不会进通道」");
+  // 反向证：诊断不只是事件——`onEvent` 缺席时 run state 也要留痕（判据 14 同口径）。
+  const state = await store.loadRunState?.("1284-append-fold-throws");
+  if (state !== undefined) {
+    assert.equal(state?.deterministic?.storeFoldsChannelWriteFailed, true,
+      "run state 的 deterministic 层要查得到这次降级");
+  }
 });
 
 // ---- PR #1288 一轮评审补的三格能红用例（P1-1 / P2-4 / P2-5）----
@@ -350,4 +368,47 @@ test("#1284-P1-1e 引擎级对拍：带 `## ` 小节的模型折，正文完整�
   }
   assert.equal(carriers.some((record) => record.foldedFacts.text === "一句话短描述"), false,
     "反向证：短描述没有顶替正文");
+});
+
+test("#1284-④c 评审二轮 P1：只有 appendFold、没有 loadFolds ⇒ 折行照写通道，但**同时**留轮记录退路，诊断点名缺读端", async () => {
+  const base = createMemoryTranscriptStore();
+  const store = /** @type {any} */ ({ ...base });
+  // 只删读端：写端齐全的宿主 store（评审点出的正是这个组合——修前 `orchestrator.js` 只看
+  // `appendFold` 是否存在，于是折行写进通道、轮记录不附事实，而续跑的合并读拿不到 `loadFolds`
+  // 就把通道当空 ⇒ 那份替代物永远读不回来）。
+  Object.defineProperty(store, "loadFolds", { value: undefined, enumerable: false, configurable: true });
+  assert.equal(typeof store.appendFold, "function", "前提：写端在");
+  assert.equal(typeof store.loadFolds, "undefined", "前提：读端缺席");
+  const runId = "1284-write-only-channel";
+  const events = [];
+  await runFolding(runId, store, { onEvent: (/** @type {any} */ event) => events.push(event) });
+
+  const rawRows = await store.loadRawRows(runId);
+  const carriers = rawRows.filter((row) => row?.foldedFacts !== undefined);
+  assert.ok(carriers.length >= 1,
+    "可写不可读的 store：折的事实必须留在轮记录上（修前：只有通道行，续跑读不回来）");
+  for (const row of carriers) {
+    assert.equal(typeof row.foldedFacts.text === "string" && row.foldedFacts.text.length > 0, true,
+      "退路给的是完整事实（含替代物正文）");
+    assert.equal(Object.hasOwn(row.foldedFacts, "foldId"), true, "身份键在（合并读按它去重）");
+  }
+  const channelRows = await base.loadFolds(runId);
+  assert.ok(channelRows.length >= 1, "通道那边照旧写：宿主日后补上读端就有数据");
+  assert.equal(channelRows.length < carriers.length + channelRows.length, true,
+    "两份副本并存（合并读按 foldId 去重，不会读成两折）");
+
+  const diagnostics = events.filter((event) => event?.type === "store_folds_channel_absent");
+  assert.equal(diagnostics.length, 1,
+    `恰好一次降级诊断，实测 ${diagnostics.length}：${JSON.stringify(events.map((event) => event?.type))}`);
+  assert.equal(diagnostics[0].method, "loadFolds", "诊断必须点名缺的是**读端**（不是 appendFold）");
+  assert.equal(diagnostics[0].code, undefined, "「没实现」那一族不带 write_failed 码");
+  assert.match(String(diagnostics[0].detail), /needs BOTH .appendFold./u,
+    "文案要说清「通道要可写**且**可读才算接住」");
+
+  // 反向证：读端齐全的同一份 store 上，轮记录**不该**多出这一格（停写口径没被放宽成双写）。
+  const full = createMemoryTranscriptStore();
+  await runFolding("1284-full-channel", full);
+  const fullRows = await full.loadRawRows("1284-full-channel");
+  assert.equal(fullRows.some((row) => row?.foldedFacts !== undefined), false,
+    "读写齐全的 store：轮记录仍然一个字都不带 foldedFacts");
 });
