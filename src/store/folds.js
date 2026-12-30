@@ -14,7 +14,7 @@ import {
   createFoldIdentityAllocator, FOLDED_FACTS_RECORD_FIELD,
 } from "../compact/fold-summary-journal.js";
 import { decodeFoldTextSentinel, fromFoldRecords } from "./fold-record.js";
-import { composeFoldFactsText, messagesFromRoundRecords } from "../compact/fold-text-compose.js";
+import { composeFoldFactsText } from "../compact/fold-text-compose.js";
 
 /**
  * ADR-022 §1.3 folds 记录的列集合（九列 + 幂等键 + 区间两列）。
@@ -238,26 +238,14 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
   for (const row of nineCol) {
     const rangeFrom = intOf(row.fromRound) ?? intOf(row.from);
     const rangeTo = intOf(row.cutRound) ?? intOf(row.toRound) ?? intOf(row.to);
-    // 评审 P2-3（P6）：机械折的正文**从被折的那些轮次现拼**——列里那份 `description` 只是当年算好
-    // 的副本，工具清单的原料一直在账本里。`composeFoldFactsText` 自己分得出机械折与模型折（见其
-    // 注释），模型折照旧交列内原文；这里只负责把「被折区间的那批轮记录」递进去。
-    const foldedRoundMessages = messagesFromRoundRecords(records, {
-      ...(rangeFrom === undefined ? {} : { from: rangeFrom }),
-      ...(rangeTo === undefined ? {} : { to: rangeTo }),
-    });
-    // 评审二轮 P2-2：机械替代物的正文**还含**「只折了一半」那一轮被切走的头部（写侧算正文吃的是
-    // `foldedPayload`，而 `from_round`/`cut_round`/`rounds` 只统计整轮）⇒ 那一轮的消息也要递给重抽，
-    // 边界（整几条、切多少码点）写在哨兵行里，由 `composeFoldFactsText` 自己切片。
-    const sentinel = decodeFoldTextSentinel(typeof row.description === "string" ? row.description : undefined);
-    const partialRoundMessages = sentinel.partialRound === undefined
-      ? []
-      : messagesFromRoundRecords(records, { from: sentinel.partialRound, to: sentinel.partialRound });
-    const composedText = composeFoldFactsText({
-      fold: row, rounds: foldedRoundMessages, partialRounds: partialRoundMessages,
-    });
+    // 方向变更（用户 2026-12-30 裁决，新单 #1289）：**正文就存 `description` 列，读侧直接读**——
+    // 原先那套「folds 表不存 text ⇒ 从被折轮次现场重抽 + 哨兵证明来源」（设计稿 §10 P6 那版）整块
+    // 删掉：不区分机械折与模型折，也就不需要往被折区间去取消息。旧机械行首行的哨兵由读侧剥掉
+    // （`foldRecordsToFacts` / 这里都经 `composeFoldFactsText` 走同一份剥除）。
+    const composedText = composeFoldFactsText({ fold: row });
     // `description` 是 not null 列，但**宿主自写的行**或被别人裁过的行可能带空串：那种行喂给
-    // `fromFoldRecords` 会当场 TypeError（它把 description 当 `text` 的唯一来源），而这里明明还能
-    // 从被折轮次拼出正文 ⇒ 先按列搭骨架，正文交给重抽的结果。
+    // `fromFoldRecords` 会当场 TypeError（它把 description 当 `text` 的唯一来源）⇒ 先按列搭骨架，
+    // 正文那格**不伪造**（无事实不写键；方向变更后这里也不再从被折轮次补正文）。
     const hasColumnText = typeof row.description === "string" && row.description.trim() !== "";
     const facts = /** @type {Record<string, any>} */ (hasColumnText
       ? foldRecordsToFacts([row])[0]

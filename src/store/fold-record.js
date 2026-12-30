@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 // @ts-check
 // issue 261128-09（切片 1）：今天的 `foldedFacts` 形状 ⇄ ADR-022「第二刀」九列折叠记录的**纯函数适配**。
 //
@@ -55,9 +53,6 @@ import { createHash } from "node:crypto";
  * @property {number} [tokensBefore]
  * @property {number} [tokensAfter]
  * @property {string} [createdAt]
- * @property {{ round: number, wholeMessages?: number, headChars?: number }} [partialFolded]
- *   拆轮只折了一半的那一轮的**折叠边界**（`src/compact/split-round.js` 给出）。它不是列（十二列
- *   没有它的位置），只被编进机械折的哨兵行（见 `encodeFoldTextSentinel`）。
  */
 
 /**
@@ -71,6 +66,8 @@ import { createHash } from "node:crypto";
  *   真值只有 `"llm"`（摘要器，`src/compact/fold-llm.js:459`）与 `"statistical"`（显式统计折）
  * @property {string} [strategy] 契约键 `strategy`：同上，由调用方给
  */
+
+import { createHash } from "node:crypto";
 
 /** 与 `fold-summary-journal.js#foldedFactsEncoder` 同一把尺子（`TextEncoder`，UTF-8 字节数）。 */
 const factsEncoder = new TextEncoder();
@@ -88,21 +85,18 @@ function intColumn(value, min = 0) {
 }
 
 /**
- * **机械折的哨兵行**（issue #1284 评审二轮 P2-3）：写侧显式记在 `description` 的第一行。
+ * **旧机械行的哨兵行**（issue #1284 评审二轮 P2-3 引入，评审四轮按 #1289 的新方向**停止写入**）：
+ * 当年那版写侧把它落在 `description` 的第一行，用来证明「这格正文是引擎机械算的、可以从被折轮次
+ * 重算」。方向变了（用户 2026-12-30 裁决：折叠一律走模型、正文就存列、读侧直接读）⇒ 写侧不再加这
+ * 一行，但**旧账本里那些行还在**，所以这里只留读侧的识别与剥除：
  *
- * 为什么要有它：读侧要区分「这格正文是引擎机械算的（可以从被折轮次重算）」还是「模型写的
- * （列就是唯一权威）」。第一轮的做法是**看文本前缀**（范围行「【上下文折叠·vN·…】…已折叠。」），
- * 但那是个不可靠的推断——`src/compact/fold-llm.js` 把解析后的模型正文**直接**当摘要文本，模型若
- * 恰好以那句开头就会被误判成机械折、被重算结果覆盖掉真正文。十二列里没有 `origin` 的位置，所以把
- * 这件事实落成一个**不会与模型文本混淆的结构化标记**：只有 `toFoldRecord` 会写它，只有读侧会剥它。
+ * 形状：`[erix:fold-text mechanical sig=<10 位 hex>]`，带部分轮（拆轮只折了一半的那一轮）时
+ * `[erix:fold-text mechanical sig=<10 位 hex> round=7 whole=0 head=1234]`。`sig` 盖的是**正文本身**
+ * （`sha256("<边界>|<正文>")` 前 10 位十六进制）⇒ 模型正文恰好以一行长得像哨兵的东西开头也不会被
+ * 误认：签名对不上就当普通正文整段原样交回（既不剥前缀，也不重算）。
  *
- * 形状：`[erix:fold-text mechanical sig=<10 位 hex>]`；带部分轮（拆轮只折了一半的那一轮）时
- * `[erix:fold-text mechanical sig=<10 位 hex> round=7 whole=0 head=1234]` —— `round` 是那轮的轮号，
- * `whole` 是该轮被**整条**折掉的消息条数，`head` 是紧接着那条被码点切下的头部的**码点数**（口径与
- * `src/compact/split-round.js#splitMessageTail` 一致）。
- *
- * 哨兵之前的老行（含 golden 基线夹具）没有这一行 ⇒ 读侧一律**按列内原文**读，不再重算：那些行的
- * 字节本来就是权威，重算有改字节的危险。
+ * 剥除点只有三处，都在读侧：`fromFoldRecords` 导出的 `text` / `summary` / `increment.text`
+ * （`src/store/folds.js#foldRecordsToFacts`）、`load()` 的投影、`foldRowToRenderInput` 的渲染输入。
  */
 const FOLD_TEXT_SIG_HEX = /^[0-9a-f]{10}$/u;
 // 哨兵行的**形状**里必须带一个自校验签名，否则「模型正文以哨兵开头」就会骗到读侧：
@@ -120,23 +114,6 @@ const FOLD_TEXT_SENTINEL_RE
  */
 function foldTextSignature(body, boundary) {
   return createHash("sha256").update(`${boundary}|${body}`, "utf8").digest("hex").slice(0, 10);
-}
-
-/**
- * @param {string} body 哨兵后面的正文（签名要盖它）
- * @param {{ round?: number, wholeMessages?: number, headChars?: number }|undefined} partial
- * @returns {string} 哨兵行（不含换行）
- */
-export function encodeFoldTextSentinel(body, partial) {
-  const text = typeof body === "string" ? body : "";
-  const round = Number.isSafeInteger(partial?.round) ? /** @type {number} */ (partial?.round) : undefined;
-  if (round === undefined) return `[erix:fold-text mechanical sig=${foldTextSignature(text, "")}]`;
-  const whole = Number.isSafeInteger(partial?.wholeMessages) && /** @type {number} */ (partial.wholeMessages) >= 0
-    ? /** @type {number} */ (partial.wholeMessages) : 0;
-  const head = Number.isSafeInteger(partial?.headChars) && /** @type {number} */ (partial.headChars) >= 0
-    ? /** @type {number} */ (partial.headChars) : 0;
-  const boundary = `round=${String(round)} whole=${String(whole)} head=${String(head)}`;
-  return `[erix:fold-text mechanical sig=${foldTextSignature(text, boundary)} ${boundary}]`;
 }
 
 /**
@@ -224,15 +201,9 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     );
   }
 
-  // 机械折（`origin === "mechanical"`，这个事实在写侧是**已知**的，不是事后猜的）在正文前面落一行
-  // 哨兵，读侧据此才敢重算；模型折一个字都不加（评审二轮 P2-3：别拿文本前缀当来源证明）。
-  const mechanical = facts.origin === "mechanical";
-  const partialRound = intColumn(facts.partialRound);
-  const storedDescription = mechanical
-    ? `${encodeFoldTextSentinel(description, partialRound === undefined
-      ? extras.partialFolded
-      : { round: partialRound, .../** @type {any} */ (extras.partialFolded ?? {}) })}\n${description}`
-    : description;
+  // 方向变更（#1289）：**正文就存这一列，读侧直接读**——不再按 `origin` 给机械折加哨兵行，也不再
+  // 需要「这段正文能不能重算」这件事实在列里露头（十二列本来也没有 `origin` 的位置）。旧账本里那些
+  // 带哨兵的机械行由 `decodeFoldTextSentinel` 在读侧剥掉，字节其余不动。
 
   const seq = intColumn(facts.seq, 1) ?? intColumn(extras.seq, 1);
   const cutRound = intColumn(extras.cutRound);
@@ -256,7 +227,7 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     ...(fromRound === undefined ? {} : { fromRound }),
     ...(rounds === undefined ? {} : { rounds }),
     ...(modelTitle === undefined ? {} : { title: modelTitle }),
-    description: storedDescription,
+    description,
     ...(tokensBefore === undefined ? {} : { tokensBefore }),
     ...(tokensAfter === undefined ? {} : { tokensAfter }),
     ...(createdAt === undefined ? {} : { createdAt }),

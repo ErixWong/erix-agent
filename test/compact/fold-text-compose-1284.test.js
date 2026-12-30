@@ -6,6 +6,7 @@
 //   ③ 重抽兜底：`description` 空白时从**被折轮次**重抽机械替代物（区间行 + 工具清单 + 取回提示）。
 // 全部离线：内存 store + fake summarizer，零真实 LLM。
 
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -18,7 +19,6 @@ import {
   composeFoldFacts,
   composeFoldFactsText,
   foldColumnText,
-  messagesFromRoundRecords,
 } from "../../src/compact/fold-text-compose.js";
 import { projectFoldFactsOntoRoundRecords } from "../../src/store/folds.js";
 
@@ -91,27 +91,32 @@ async function llmFold() {
   return { facts, row, foldSummary };
 }
 
-// ── ① 对拍：现场拼 == 停写前的 `foldedFacts.text`（逐字）──────────────────────────────
+// ── ① 对拍：读列内正文 == 停写前的 `foldedFacts.text`（逐字）─────────────────────────
+//
+// 方向变更（用户 2026-12-30 裁决，新单 #1289）：正文**就存 `description` 列**，读侧直接读——原先
+// 「folds 表不存 text ⇒ 读侧现场拼 + 哨兵证明来源」那套（设计稿 §10 P6 那版）整块删掉。逐字一致
+// 这条判据**照样成立**，只是理由从「重抽与写侧同形」变成「读的就是写进去的那一串字节」。
 
-test("#1284 对拍（机械折）：现场拼出的文本与停写前 foldedFacts.text 逐字一致", async () => {
+test("#1284 对拍（机械折）：读出的正文与停写前 foldedFacts.text 逐字一致（正文存列，不重算）", async () => {
   const { facts, row } = mechanicalFold();
   assert.equal(typeof facts?.text, "string", "前提：停写前的形状必须带 text");
+  assert.equal(row.description, facts.text, "写侧把这一串字节原样存进 description");
   assert.equal(composeFoldFactsText({ fold: row }), facts.text,
-    "现场拼必须逐字等于当年落进轮记录的那一份");
-  // 通道行**不存 text**（P6 拍板）：列里只有 description。
+    "读侧必须逐字等于当年落进轮记录的那一份");
+  // 通道行**不存 text**（十二列不变）：列里只有 description。
   assert.equal(Object.hasOwn(row, "text"), false, "folds 行不许带 text 列");
 });
 
-test("#1284 对拍（模型折）：description 就是模型替代物本体，现场拼逐字等于停写前 text", async () => {
+test("#1284 对拍（模型折）：description 就是模型替代物本体，读出逐字等于停写前 text", async () => {
   const { facts, row, foldSummary } = await llmFold();
   assert.ok(foldSummary?.source === "llm", "前提：这一折必须是摘要器写的（source=llm）");
   assert.equal(typeof facts?.text, "string", "前提：停写前的形状必须带 text");
   assert.equal(row.description, facts.text,
     "description 列存的必须就是模型可见的那一份替代物（改前会退到机械增量）");
-  assert.equal(composeFoldFactsText({ fold: row }), facts.text, "现场拼逐字一致");
+  assert.equal(composeFoldFactsText({ fold: row }), facts.text, "读列内正文逐字一致");
 });
 
-test("#1284 现场拼不破尺寸纪律：拼出的文本 ≤ FOLDED_FACTS_MAX_BYTES", async () => {
+test("#1284 读列不破尺寸纪律：读出的文本 ≤ FOLDED_FACTS_MAX_BYTES", async () => {
   const { row } = mechanicalFold();
   const text = composeFoldFactsText({ fold: row });
   assert.ok(new TextEncoder().encode(String(text)).length <= FOLDED_FACTS_MAX_BYTES);
@@ -177,44 +182,52 @@ test("#1284 投影是纯函数：无通道行 ⇒ 逐字返回原数组（同一
   assert.equal(projectFoldFactsOntoRoundRecords(records, [null, "x"]), records);
 });
 
-// ── ③ 重抽兜底：列里没有可用文本时从被折轮次重抽 ────────────────────────────────────
+// ── ③ 列里没有可用文本 ⇒ 不伪造（重抽兜底已随 #1289 的方向变更删掉）────────────────────
 
-test("#1284 重抽：description 空白 ⇒ 从被折轮次拼出区间行 + 工具清单 + 取回提示", () => {
-  const roundRecords = [
-    { round: 1, messages: [{ role: "user", content: [{ type: "text", text: "任务：读文件" }] }] },
-    {
-      round: 2,
-      messages: [{
-        role: "assistant",
-        content: [{ type: "tool_use", id: "t1", name: "readFile", input: { path: "a.js" } }],
-      }],
-    },
-    { round: 9, messages: [{ role: "user", content: [{ type: "text", text: "区间外，不该进来" }] }] },
-  ];
+test("#1284 列内 description 空白 ⇒ 不伪造正文：不再去被折轮次里补，也不给空串", () => {
   const row = { foldId: "f-blank", description: "   ", fromRound: 1, cutRound: 2, rounds: 2, seq: 1 };
-  const text = composeFoldFactsText({
+  assert.equal(composeFoldFactsText({ fold: row }), undefined,
+    "无事实不写键：修前这里会从被折轮次重抽出一段区间行");
+  // 被折轮次的消息即便递进来了也不该被读（签名还在，但不再起作用）。
+  assert.equal(composeFoldFactsText({
     fold: row,
-    rounds: messagesFromRoundRecords(roundRecords, { from: 1, to: 2 }),
+    rounds: [{ role: "assistant", content: [{ type: "tool_use", id: "t1", name: "readFile", input: {} }] }],
     recoveryHint: RECOVERY_HINT,
-  });
-  assert.ok(text.includes("早期第 1–2 轮（共 2 轮）已折叠。"), `区间行缺失：${text}`);
-  assert.ok(text.includes("- readFile path=a.js"), `工具清单缺失：${text}`);
-  assert.ok(text.endsWith(RECOVERY_HINT), `取回提示缺失：${text}`);
-  assert.equal(text.includes("区间外，不该进来"), false, "区间外的轮次不许混进重抽");
+  }), undefined, "入参 rounds / recoveryHint 已不被读（留着只为不改调用点形状）");
 });
 
-test("#1284 重抽与写侧同形：重抽结果 === 当年 summarizeFoldedPayload 的夹断产物", () => {
-  const rounds = messagesFromRoundRecords(
-    [{ round: 1, messages: foldedPayload() }],
-    { from: 1, to: 3 },
-  );
-  const written = summarizeFoldedPayload(foldedPayload(), { from: 1, to: 3, count: 3, recoveryHint: RECOVERY_HINT });
-  const composed = composeFoldFactsText({
-    fold: { foldId: "f", fromRound: 1, cutRound: 3, rounds: 3 },
-    rounds,
-    recoveryHint: RECOVERY_HINT,
-  });
-  assert.equal(composed, String(written).trim());
+test("#1284-P4 写侧不再落哨兵：新写的机械折 `description` 就是正文本身", async () => {
+  const { facts, row } = mechanicalFold();
+  assert.equal(row.description.startsWith("[erix:fold-text"), false,
+    "新行首行不许再带引擎哨兵（正文存列，读侧不需要来源证明）");
+  assert.equal(row.description, facts.text, "列里就是那串正文，一个前缀都不加");
+  // 旧账本里那些带哨兵的机械行仍然只读兼容：剥掉那一行，其余一字不改。签名口径自己算一份
+  // （`sha256("<边界>|<正文>")` 前 10 位十六进制，见 `src/store/fold-record.js`）——引擎写的老行
+  // 签名恒等于正文的摘要，所以这条判据在真账本上必然成立；这里显式复算，顺便钉住这个口径。
+  const sig = (boundary, body) => createHash("sha256").update(`${boundary}|${body}`, "utf8")
+    .digest("hex").slice(0, 10);
+  const legacyRow = {
+    ...row,
+    foldId: "sha256:legacy",
+    description: `[erix:fold-text mechanical sig=${sig("", facts.text)}]\n${facts.text}`,
+  };
+  assert.equal(composeFoldFactsText({ fold: legacyRow }), facts.text,
+    "旧机械行读出的 text 必须与改前逐字相同（只剥哨兵行，正文一字不动）");
+  // 哨兵行带部分轮边界的那种老行也一样。
+  const legacyPartial = {
+    ...legacyRow,
+    description: `[erix:fold-text mechanical sig=${sig("round=7 whole=2 head=12", facts.text)}`
+      + ` round=7 whole=2 head=12]\n${facts.text}`,
+  };
+  assert.equal(composeFoldFactsText({ fold: legacyPartial }), facts.text,
+    "带 round/whole/head 的老行同样只剥首行");
+  // 长得像哨兵但签名对不上（模型正文冒名）⇒ 整段原样交回。
+  const lookalike = {
+    ...legacyRow,
+    description: `[erix:fold-text mechanical sig=0000000000]\n${facts.text}`,
+  };
+  assert.ok(String(composeFoldFactsText({ fold: lookalike })).startsWith("[erix:fold-text"),
+    "签名对不上就当普通正文（那一行本来就是正文）");
 });
 
 test("#1284 三条来源都拿不到 ⇒ 不猜、不抛，返回 undefined", () => {

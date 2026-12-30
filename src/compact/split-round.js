@@ -15,13 +15,13 @@ import { DEFAULT_KEEP_RATIO } from "./helpers.js";
  * 判断一条消息是否可按码点切，并取出它的纯文本原文：**多个文本块按顺序拼**，只要有一个块不是
  * 纯文本就整体不可切。
  *
- * 导出给 `src/compact/fold-text-compose.js` 用（评审三轮 P2-3）：读侧复现「只折了一半」那轮的头部
- * 必须与这里**同口径**——读侧曾只认「恰好一个文本块」，多块消息就停在新边界、把被折走的头部漏掉。
+ * （评审三轮 P2-3 曾把它连同 `withMessageTextHead` 一起导出，给读侧复现被折头部用；那条路随 #1289
+ * 的方向变更删掉了，这里收回内部。）
  *
  * @param {any} message
  * @returns {string | undefined}
  */
-export function splittableMessageText(message) {
+function splittableMessageText(message) {
   const content = message?.content;
   if (typeof content === "string") return content;
   if (Array.isArray(content) && content.length > 0) {
@@ -46,31 +46,22 @@ function uniqueRoundNumbers(numbers) {
 }
 
 /**
- * 给拆轮结果补上**账本要的那几格**（整轮数 / 整轮轮号 / 部分折的那一轮 / 那一轮的**折叠边界**）。
+ * 给拆轮结果补上**账本要的那几格**（整轮数 / 整轮轮号 / 部分折的那一轮）。
  *
- * `partialFolded` 是评审二轮 P2-2 要的：`foldedRoundRange` / `foldedRounds` 只统计**整轮**，而机械
- * 替代物的正文是从**含**那一轮被切走的头部的 `foldedPayload` 算出来的 ⇒ 读侧只按整轮区间取消息就会
- * 少掉那几条工具足迹。边界用「整条折走几条 + 下一条切了多少码点」表达，读侧可逐字复现（写进折叠行
- * 的哨兵行，见 `src/store/fold-record.js#encodeFoldTextSentinel`）。
+ * 评审二轮 P2-2 曾在这里多交一格 `partialFolded`（那一轮的折叠边界），只为喂给机械折的哨兵行；
+ * 方向变更（#1289：正文就存列、不再重抽）之后没有消费者了 ⇒ 收回。`partialRoundNumber` 照旧交出去
+ * （它落在 `foldedFacts.partialRound`，与整轮区间分开表达）。
  *
  * @param {object} result
- * @param {{ fullRoundNumbers: number[], partialRoundNumber: number | undefined,
- *   partialFolded?: { round: number, wholeMessages: number, headChars: number }|undefined }} accounting
+ * @param {{ fullRoundNumbers: number[], partialRoundNumber: number | undefined }} accounting
  */
-function account(result, { fullRoundNumbers, partialRoundNumber, partialFolded }) {
+function account(result, { fullRoundNumbers, partialRoundNumber }) {
   return {
     ...result,
     foldedRounds: fullRoundNumbers.length,
     foldedRoundNumbers: fullRoundNumbers,
     ...(partialRoundNumber === undefined ? {} : { partialRoundNumber }),
-    ...(partialFolded === undefined ? {} : { partialFolded }),
   };
-}
-
-/** 一条消息的码点数（取不到正文 ⇒ 0）；与 `splitMessageTail` 的切分口径一致。 */
-function codePointsOf(message) {
-  const text = splittableMessageText(message);
-  return text === undefined ? 0 : Array.from(text).length;
 }
 
 /**
@@ -89,7 +80,7 @@ function codePointsOf(message) {
  * @param {string} text
  * @returns {any}
  */
-export function withMessageTextHead(message, text) {
+function withMessageTextHead(message, text) {
   return typeof message?.content === "string"
     ? { ...message, content: text }
     : { ...message, content: [{ type: "text", text }] };
@@ -191,8 +182,6 @@ export async function splitRoundForBudget(input) {
   let fullRoundNumbers = [];
   /** @type {number | undefined} 只折了一部分的轮（尾部仍在保留区） */
   let partialRoundNumber;
-  /** @type {{ round: number, wholeMessages: number, headChars: number }|undefined} 那一轮的折叠边界 */
-  let partialBoundary = undefined;
 
   if (transactions.length === 1) {
     // 只有一个事务 → 尝试码点切（该轮**只折了前半**，尾部还在 ⇒ 记为 partial）
@@ -203,11 +192,6 @@ export async function splitRoundForBudget(input) {
       finalKept = [split.kept];
       foldedMessages = [split.folded];
       partialRoundNumber = roundNumberByMessage.get(tx[0]);
-      if (Number.isSafeInteger(partialRoundNumber)) {
-        partialBoundary = {
-          round: /** @type {number} */ (partialRoundNumber), wholeMessages: 0, headChars: codePointsOf(split.folded),
-        };
-      }
     } else {
       return null; // 多消息单事务不可切
     }
@@ -234,18 +218,8 @@ export async function splitRoundForBudget(input) {
       if (split !== null) {
         // 头部进**待摘要集合**（不是只塞进 `foldedPayload` 就完事）；本轮**只折了一半** ⇒ 记 partial。
         const roundOfKept = roundNumberByMessage.get(keptTx[0]);
-        const wholeFromPartial = roundOfKept === undefined
-          ? 0
-          : foldedMessages.filter((m) => roundNumberByMessage.get(m) === roundOfKept).length;
         foldedMessages = [...foldedMessages, split.folded];
         partialRoundNumber = roundOfKept;
-        if (Number.isSafeInteger(roundOfKept)) {
-          partialBoundary = {
-            round: /** @type {number} */ (roundOfKept),
-            wholeMessages: wholeFromPartial,
-            headChars: codePointsOf(split.folded),
-          };
-        }
         resultMessages = [...head, split.kept];
         tokensAfter = estimateMessageTokens(resultMessages);
       }
@@ -289,6 +263,6 @@ export async function splitRoundForBudget(input) {
 
   return account(
     { messages: resultMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter },
-    { fullRoundNumbers, partialRoundNumber, ...(partialBoundary === undefined ? {} : { partialFolded: partialBoundary }) },
+    { fullRoundNumbers, partialRoundNumber },
   );
 }

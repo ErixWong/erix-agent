@@ -33,7 +33,7 @@ import {
   readFoldProvenance,
   FOLDED_SUMMARY_FED_TEXT_KEY,
 } from "./fold-summary-journal.js";
-import { composeFoldFactsText, messagesFromRoundRecords } from "./fold-text-compose.js";
+import { composeFoldFactsText } from "./fold-text-compose.js";
 
 /** 一条「覆盖到水位线」的折叠摘要事实。
  * `origin` 如实交代这份替代物从哪来（#462 放宽的那一格）：
@@ -182,22 +182,9 @@ export function pickCoveringFoldAlternative(records, foldedThrough, options = {}
       ? /** @type {number} */ (row.to)
       : (Number.isSafeInteger(row?.cutRound) ? /** @type {number} */ (row.cutRound) : 0);
     if (to < foldedThrough) continue;
-    const rounds = Array.isArray(options.rounds)
-      ? options.rounds
-      : messagesFromRoundRecords(
-        Array.isArray(options.roundRecords) ? options.roundRecords : [],
-        {
-          ...(Number.isSafeInteger(row?.from) ? { from: /** @type {number} */ (row.from) } : {}),
-          ...(Number.isSafeInteger(row?.fromRound) ? { from: /** @type {number} */ (row.fromRound) } : {}),
-          ...(Number.isSafeInteger(row?.to) ? { to: /** @type {number} */ (row.to) } : {}),
-          ...(Number.isSafeInteger(row?.cutRound) ? { to: /** @type {number} */ (row.cutRound) } : {}),
-        },
-      );
-    const text = composeFoldFactsText({
-      fold: row,
-      rounds,
-      ...(typeof options.recoveryHint === "string" ? { recoveryHint: options.recoveryHint } : {}),
-    });
+    // 方向变更（#1289）：正文就读列（旧行自带的 `text` 原样）⇒ 不再按区间去取被折轮次的消息。
+    // `options.rounds` / `options.roundRecords` 仍是入参形状的一部分，但这条路上不再被读。
+    const text = composeFoldFactsText({ fold: row });
     if (typeof text !== "string" || text === "") continue;
     if (to >= bestRowTo) {
       bestRow = { ...row, text, origin: "strategy" };

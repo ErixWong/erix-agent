@@ -2006,14 +2006,6 @@ export async function runToolLoop(options) {
    * @type {object[]}
    */
   let foldRecordLedger = [];
-  /**
-   * 最近一次拆轮的「**只折了一半**那一轮的折叠边界」（整条折走几条 + 下一条切了多少码点，由
-   * `src/compact/split-round.js` 给出）。评审二轮 P2-2：它不是十二列里的任何一列，只被编进机械折
-   * 的哨兵行，读侧据此把那段被切走的头部从账本里逐字复现出来。放这一层是因为写正文的 `compactBeforeRound`
-   * 与写折叠行的 `journalToolResult` 是两个函数，都要摸得到它。
-   * @type {{ round: number, wholeMessages: number, headChars: number }|undefined}
-   */
-  let splitPartialFolded = undefined;
   // issue #1032 终审②：一条缺/无效轮次范围的账本记录会在**后续每次渲染**时被 `renderInputFromFoldRecords`
   // 重新跳过 ⇒ 同一件事在每个后续渲染轮重复报。按 `seq` 去重：每个 run 每个 seq 只报一次。
   /** @type {Set<string>} */
@@ -4849,10 +4841,6 @@ export async function runToolLoop(options) {
             };
           }
           // 只折了一部分的那一轮（尾部仍在 messages 里）如实带进账本，不记成「整轮已折」。
-          if (splitResult.partialFolded !== undefined) {
-            splitPartialFolded = /** @type {{ round: number, wholeMessages: number, headChars: number }} */ (
-              splitResult.partialFolded);
-          }
           if (Number.isSafeInteger(splitResult.partialRoundNumber)) {
             splitPartialRound = splitResult.partialRoundNumber;
           }
@@ -7127,10 +7115,6 @@ export async function runToolLoop(options) {
                   ? { fromRound: compaction.foldedRoundRange.from } : {}),
                 ...(Number.isSafeInteger(compaction.foldedFacts?.rounds)
                   ? { rounds: compaction.foldedFacts.rounds } : {}),
-                // 部分折那一轮的边界（评审二轮 P2-2）：只有这一折真的动过被拆的那一轮才有。
-                ...(splitPartialFolded === undefined
-                  || compaction.foldedFacts?.partialRound !== splitPartialFolded.round
-                    ? {} : { partialFolded: splitPartialFolded }),
                 ...(foldStat?.tokensBefore !== undefined ? { tokensBefore: foldStat.tokensBefore } : {}),
                 ...(foldStat?.tokensAfter !== undefined ? { tokensAfter: foldStat.tokensAfter } : {}),
                 // `created_at` 是形状稿 §1.4 的 not null 列（copilot 复审 #993 ③）。信封时刻由**调用方**
