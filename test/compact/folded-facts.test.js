@@ -11,6 +11,7 @@
 // ⇒ 模型输入逐字不变（本文件最后一格钉这条）。
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFoldFactSink } from "../helpers/fold-fact-sink-1284.js";
 
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
@@ -114,11 +115,12 @@ test("#470-1 fold-statistical（零 LLM）：替代物落进轮记录，含范�
   // + 每轮 bigToolOutput 400z≈160 tok ⇒ est(5)≈1004 < 1050 ≤ est(6)≈1164，第 6 轮才触发）、maxRounds 抬到 10
   // ⇒ 第 6 轮真折最老那几轮（source=statistical）。零 LLM / 范围句 / 足迹等契约断言逐字不动。
   const provider = createProvider({ mainScript: [toolTurn("a"), toolTurn("b"), toolTurn("c"), toolTurn("d"), toolTurn("e"), toolTurn("f"), toolTurn("g"), endTurn("收尾结论")] });
+  const sink = createFoldFactSink();
   await runToolLoop(withSeed(runOptions("470-statistical", store, provider, {
     budgetTokens: 1050,
     keepRounds: 1,
     strategy: createFoldStatisticalStrategy(),
-  }, { maxRounds: 10 })));
+  }, { maxRounds: 10, onFoldSummary: sink.onFoldSummary })));
 
   // 前置：这条路真的没调过任何 LLM 摘要器（否则「零 LLM 也有替代物」是空断言）。
   assert.equal(provider.summaryCalls, 0, "本用例必须全程零 LLM 摘要调用");
@@ -129,7 +131,10 @@ test("#470-1 fold-statistical（零 LLM）：替代物落进轮记录，含范�
     `折叠轮的轮记录上必须出现 ${FOLDED_FACTS_RECORD_FIELD}（实测 ${JSON.stringify(
       records.map((record) => ({ round: record.round, hasFacts: record[FOLDED_FACTS_RECORD_FIELD] !== undefined })),
     )}）`);
-  const facts = withFacts[0][FOLDED_FACTS_RECORD_FIELD];
+  // issue #1284：轮记录那份改由**读侧投影**给出（只有十二列能导出的那几格），而本用例断言的
+  // `source`/`strategy` 不是列 ⇒ 旧形状取引擎边界那份（`onFoldSummary` 载荷）；上面 `withFacts`
+  // 那条前置照旧钉「投影把 foldedFacts 补回了轮记录」。
+  const facts = sink.facts()[0];
   assert.match(facts.text, /已折叠/u, "范围句在场");
   assert.match(facts.text, /工具足迹/u, "工具足迹在场");
   assert.equal(facts.source, "statistical", "零 LLM 的路子必须标成 statistical");

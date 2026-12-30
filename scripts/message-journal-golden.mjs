@@ -527,6 +527,35 @@ function stripAdditiveUsageKeys(scenario) {
   return detail;
 }
 
+/**
+ * issue #1284：轮记录上的 `foldedFacts` **已停写** ⇒ 捕获侧（现实现）出现的这一格是 `store.load()`
+ * 的**读侧投影**现场拼的（只含 folds 十二列能导出的那几键），而夹具里那份是当年引擎真写的完整旧形状
+ * （多 `source`/`origin`/`strategy`/`fingerprint`/`increment`/`toolCalls`）。两边都剥才能对拍，
+ * 剥什么由 `projectedFoldFactsCensus` 逐条交出；「投影有没有拼出同一份替代物正文」另由
+ * `projectedFoldFactsTexts` 交给 golden 用例逐字钉住（否则两边一剥就把回归力剥没了）。
+ */
+export const projectedFoldFactsCensus = [];
+/** @type {Array<{name: string, channel: string, round: number|undefined, text: string}>} */
+export const projectedFoldFactsTexts = [];
+
+function stripProjectedFoldFacts(scenario) {
+  const detail = [];
+  for (const channel of ["records", "rawRows"]) {
+    for (const record of scenario[channel] ?? []) {
+      if (record === null || typeof record !== "object" || Array.isArray(record)) continue;
+      if (!looksLikeEngineRoundRecord(record)) continue;
+      if (!Object.hasOwn(record, "foldedFacts")) continue;
+      const fact = record.foldedFacts;
+      if (fact !== null && typeof fact === "object" && typeof fact.text === "string") {
+        projectedFoldFactsTexts.push({ name: scenario.name, channel, round: record.round, text: fact.text });
+      }
+      delete record.foldedFacts;
+      detail.push({ channel, round: record.round, keys: ["foldedFacts"] });
+    }
+  }
+  return detail;
+}
+
 /** 折叠行自己的墙钟 `createdAt`（口径同 `src/store/folds.js` 的 volatile 清单）：**只在折叠行上剥**，
  *  不放进递归的 VOLATILE_KEYS（评审 P2：那样会剥掉任意位置的同名字段，把别处的漂移也一起盖住）。 */
 function stripFoldClock(rows) {
@@ -542,6 +571,8 @@ function stripFoldClock(rows) {
 export async function capture() {
   resumeNoticeCensus.length = 0;
   additiveUsageCensus.length = 0;
+  projectedFoldFactsCensus.length = 0;
+  projectedFoldFactsTexts.length = 0;
   const scenarios = [];
   for (const scenario of SCENARIOS) {
     const outcome = await scenario.run();
@@ -567,6 +598,7 @@ export async function capture() {
     };
     resumeNoticeCensus.push({ name: scenario.name, stripped: stripResumeNotice(entry) });
     additiveUsageCensus.push({ name: scenario.name, detail: stripAdditiveUsageKeys(entry) });
+    projectedFoldFactsCensus.push({ name: scenario.name, detail: stripProjectedFoldFacts(entry) });
     entry.messagesFlat = normalize(entry.records.flatMap((record) => record.messages ?? []));
     scenarios.push(entry);
   }

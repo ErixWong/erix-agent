@@ -47,7 +47,7 @@ import {
 } from "./transcript-dedup.js";
 import {
   createFoldChannelBookkeeping, foldRecordsFromRoundRecords, mergeFoldRecords,
-  nextFoldSeq, sortFoldsBySeq,
+  nextFoldSeq, projectFoldFactsOntoRoundRecords, seedFoldAllocator, sortFoldsBySeq,
 } from "./folds.js";
 // issue #1277（阶段 3-b，方案 C）：`load()` 尾部投影未物化待办（宿主/显示视图）。
 import { collectMaterializedExtIds, isInputPendingEvent, projectPendingInputs } from "./input-pending.js";
@@ -480,7 +480,20 @@ export function createTranscriptStore(medium) {
      * 「同一引用透传」那一腿 ⇒ 宿主读出逐字节不变。
      */
     async load(runId) {
-      const records = foldMessageRows(await readUnprojectedRows(runId));
+      let records = foldMessageRows(await readUnprojectedRows(runId));
+      // issue #1284（阶段 3-d）：轮记录那份 `foldedFacts` 已**停写**（设计稿 §2.2 停写清单），
+      // 事实只在 `folds` 通道一份。读侧按 §3 规则 4 把它**投影**回切点那一轮（替代文本**从
+      // `description` 列读**：旧行自带的 `text` 原样、落过哨兵的旧机械行剥掉那一行，**不重算**——
+      // §10 P6 的「读取时现场拼」已被 2026-12-30 裁决作废，见 #1289），宿主读出形状一字不变。
+      // 旧账本（行里自己带 `foldedFacts`）逐字不动；读不动通道 ⇒ 退回未投影，绝不因投影而抛。
+      try {
+        records = projectFoldFactsOntoRoundRecords(
+          records,
+          await medium.scanRows("folds", runId, keyOfFor(runId)),
+        );
+      } catch {
+        // 通道读不动（旧侧车缺失/宿主自写 store 报错）：保持未折叠视图，不静默丢内容。
+      }
       // issue #1277（方案 C）：未物化待办投影在**尾部**（宿主/显示仍看得见「还有一句在等」）。
       // C3：引擎读账本的口按 `pending` 标记剥离（见 resume-manager）——伪行不是已落位的消息。
       // 只在**确有未物化待办**时追加伪行：零待办⇒逐字返回 `records`（既有宿主 / golden 基线零回归）。

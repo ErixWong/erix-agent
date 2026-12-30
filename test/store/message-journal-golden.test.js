@@ -92,6 +92,8 @@ import {
   fixtureHasMessageRows,
   readFixture,
   resumeNoticeCensus,
+  projectedFoldFactsCensus,
+  projectedFoldFactsTexts,
 } from "../../scripts/message-journal-golden.mjs";
 
 const committed = await readFixture();
@@ -104,7 +106,11 @@ const captured = await capture();
 // （基线产不出的新键），这条剥**夹具侧**（现实现不再产出的退役键）。剥什么逐条记进
 // `retiredRunStateCensus` 并由下面的用例钉住：引擎若哪天重新往轮记录写这几个键，
 // 捕获侧会带上而夹具侧已被剥 ⇒ 差异当场重现，不会悄悄吞掉。
-const RETIRED_ROUND_RECORD_KEYS = ["runState", "runStateMeta", "textPreview", "l0facts", "foldedPayload"];
+// issue #1284：同理停写轮记录上的 `foldedFacts` —— 现实现里 `store.load()` 出现的这一格是**读侧
+// 投影**现场拼的（只有 folds 十二列能导出的那几键），夹具那份是当年引擎真写的完整旧形状。两边都剥
+// （捕获侧由 `scripts/message-journal-golden.mjs` 的 `stripProjectedFoldFacts` 剥），而「投影有没有
+// 拼出同一份替代物正文」由下面的专格逐字钉住，不在剥键里把它糊掉。
+const RETIRED_ROUND_RECORD_KEYS = ["runState", "runStateMeta", "textPreview", "l0facts", "foldedPayload", "foldedFacts"];
 const ENGINE_ROUND_ROW = /:engine:round:\d+(?::|$)/u;
 /** @type {Array<{name: string, detail: Array<{round: number|undefined, keys: string[]}>}>} */
 const retiredRunStateCensus = [];
@@ -293,12 +299,45 @@ test("261021 golden: 新增键（分账键 #438 + 体积账 #742）的豁免面�
     [
     ["single-run", [[0, ["l0facts"]], [1, ["runState", "textPreview", "l0facts"]], [2, ["runState", "textPreview", "l0facts"]], [3, ["runState", "textPreview", "l0facts"]], [4, ["runState", "textPreview", "l0facts"]], [5, ["runState", "textPreview", "l0facts"]]], []],
     ["crash-resume", [[0, ["l0facts"]], [1, ["runState", "textPreview", "l0facts"]], [2, ["runState", "textPreview", "l0facts"]], [3, ["runState", "textPreview", "l0facts"]], [4, ["runState", "textPreview", "l0facts"]], [5, ["runState", "textPreview", "l0facts"]]], []],
-    ["fold-summary-hygiene", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts", "foldedPayload"]], [5, ["textPreview", "l0facts", "foldedPayload"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts", "foldedPayload"]], [5, ["textPreview", "l0facts", "foldedPayload"]]]],
+    ["fold-summary-hygiene", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts", "foldedPayload", "foldedFacts"]], [5, ["textPreview", "l0facts", "foldedPayload", "foldedFacts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [2, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts", "foldedPayload", "foldedFacts"]], [5, ["textPreview", "l0facts", "foldedPayload", "foldedFacts"]]]],
     ["settle-cancel-resume", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]], [3, ["textPreview", "l0facts"]], [4, ["textPreview", "l0facts"]]]],
     ["dangling-no-resume", [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]]], [[0, ["l0facts"]], [1, ["textPreview", "l0facts"]]]],
     ],
     "退役键的剥离面（哪个场景、哪个通道、哪一轮、剥了哪几个键）必须逐字如此",
   );
+});
+
+// issue #1284（停写轮记录 `foldedFacts` → 读侧现场拼）。上面那格把两边的这一格都剥了 ⇒
+// 如果只到那里，「投影到底有没有拼出东西」就被剥键掩盖了（两边都空必绿）。本格把回归力补回来：
+// ① 投影面逐字钉住；② 拼出的**替代物正文**与夹具里当年引擎真写的那一份逐字相等。
+test("261021 golden · #1284: 停写之后，读侧投影必须把同一份替代物正文拼回同一批载体轮", () => {
+  // ① 只有 `fold-summary-hygiene` 的载体轮 4/5，且只出现在 `records`（折叠视图）：`rawRows` 是
+  //    **原样账本**，停写之后一个字节都不该带 `foldedFacts`（那里只有九列行）。
+  assert.deepEqual(projectedFoldFactsCensus, [
+    { name: "single-run", detail: [] },
+    { name: "crash-resume", detail: [] },
+    {
+      name: "fold-summary-hygiene",
+      detail: [
+        { channel: "records", round: 4, keys: ["foldedFacts"] },
+        { channel: "records", round: 5, keys: ["foldedFacts"] },
+      ],
+    },
+    { name: "settle-cancel-resume", detail: [] },
+    { name: "dangling-no-resume", detail: [] },
+  ], "投影面（哪个场景、哪个通道、哪一轮）必须逐字如此");
+  // ② 正文逐字：夹具里当年引擎真写的 `foldedFacts.text` 必须与今天现拼的那一份**逐字**相同。
+  //    这条红了 = 现场拼的口径与当年落盘的不一致（不是「少了一个键」，是正文变了）。
+  assert.equal(projectedFoldFactsTexts.length, 2, `实测 ${JSON.stringify(projectedFoldFactsTexts.map((e) => [e.name, e.channel, e.round]))}`);
+  for (const entry of projectedFoldFactsTexts) {
+    const scenario = scenarioOf(committed, entry.name);
+    const row = (scenario[entry.channel] ?? []).find((candidate) => (
+      candidate?.round === entry.round && Object.hasOwn(candidate ?? {}, "foldedFacts")
+    ));
+    assert.ok(row !== undefined, `夹具里 ${entry.name}/${entry.channel} 轮 ${String(entry.round)} 必须带当年的 foldedFacts`);
+    assert.equal(entry.text, row.foldedFacts.text,
+      `${entry.name} 轮 ${String(entry.round)}：现场拼的替代物正文必须与当年落盘那份逐字一致`);
+  }
 });
 
 test("261021 golden: 基线条目本身是无消息行的老账本形状 ⇒ 折叠层对它是零改写（透传口径的实证）", () => {

@@ -16,6 +16,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFoldFactSink } from "../helpers/fold-fact-sink-1284.js";
 
 import {
   estimateTokens,
@@ -201,7 +202,12 @@ async function runFixture(runId, extraContext = {}, extraOptions = {}, summaryTe
     },
   };
   provider.chatStream = (request) => provider.chat(request);
+  // issue #1284：轮记录那份 `foldedFacts` 已停写 ⇒ `title`/`summary`/`source`/`origin`/`increment`
+  // 这些「不是 folds 列」的键只在**引擎边界**那份里完整（`onFoldSummary` 载荷）。本文件的判据都是
+  // 旧形状那一份 ⇒ 取数口换成钩子（`collectFoldedFacts` 优先用它）。
+  const sink = createFoldFactSink();
   const result = await runToolLoop({
+    onFoldSummary: sink.onFoldSummary,
     provider,
     store,
     tools: [],
@@ -227,11 +233,16 @@ async function runFixture(runId, extraContext = {}, extraOptions = {}, summaryTe
     },
   });
   const ledgerRows = await store.load(runId);
-  return { result, mainRequests, summarizerCalls, ledgerRows, store };
+  lastFoldSink = sink;
+  return { result, mainRequests, summarizerCalls, ledgerRows, store, sink };
 }
+
+/** 最近一次 `runFixture` 的钩子载荷（issue #1284 起 old-shape 的唯一完整来源）。 */
+let lastFoldSink = null;
 
 /** 账本里的 foldedFacts（可能直接挂行上，也可能挂 increment）。 */
 function collectFoldedFacts(rows) {
+  if (lastFoldSink !== null && lastFoldSink.facts().length > 0) return lastFoldSink.facts();
   const out = [];
   for (const row of rows ?? []) {
     const facts = row?.foldedFacts ?? row?.__foldedFacts ?? null;

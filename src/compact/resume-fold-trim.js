@@ -33,6 +33,7 @@ import {
   readFoldProvenance,
   FOLDED_SUMMARY_FED_TEXT_KEY,
 } from "./fold-summary-journal.js";
+import { composeFoldFactsText } from "./fold-text-compose.js";
 
 /** 一条「覆盖到水位线」的折叠摘要事实。
  * `origin` 如实交代这份替代物从哪来（#462 放宽的那一格）：
@@ -133,9 +134,17 @@ export function pickCoveringFoldSummary(records, foldedThrough) {
  *
  * @param {object[]} records
  * @param {number} foldedThrough
+ * @param {{ foldRows?: object[] }} [options]
+ *   issue #1284 新增第三路（③）：`foldRows` = **`folds` 通道 / 合并读**的折叠行。轮记录那份
+ *   `foldedFacts` 自本单起停写 ⇒ 新账本的这一路只有通道行可读，其替代文本经
+ *   `composeFoldFactsText({ fold })` **从列里读**：旧行自带的 `text` 原样、否则取 `description`
+ *   （当年落过哨兵的旧机械行剥掉那一行）。**不重算**——设计稿 §10 P6 那版「表不存 text ⇒ 从被折
+ *   轮次现场重抽」已被 2026-12-30 裁决作废（#1289），它需要的 `rounds` / `roundRecords` /
+ *   `recoveryHint` 三个入参也一并删掉（第五轮 P3）。
+ *   优先级：① 事实行 > ② 轮记录 `foldedFacts`（旧账本）> ③ 通道行——旧账本行为逐字不变。
  * @returns {{ fact: FoldSummaryFact, origin: "journal"|"strategy" }|undefined}
  */
-export function pickCoveringFoldAlternative(records, foldedThrough) {
+export function pickCoveringFoldAlternative(records, foldedThrough, options = {}) {
   const journal = pickCoveringFoldSummary(records, foldedThrough);
   if (journal !== undefined) return { fact: journal, origin: "journal" };
   if (!Number.isSafeInteger(foldedThrough) || foldedThrough < 1) return undefined;
@@ -161,7 +170,29 @@ export function pickCoveringFoldAlternative(records, foldedThrough) {
       }
     }
   }
-  return best === undefined ? undefined : { fact: best, origin: "strategy" };
+  /** @type {{ fact: FoldSummaryFact, origin: "strategy" | "journal" }|undefined} */
+  const fromRecord = best === undefined ? undefined : { fact: best, origin: "strategy" };
+  if (fromRecord !== undefined) return fromRecord;
+  // ── ③ issue #1284：`folds` 通道行（轮记录停写后的唯一事实源）───────────────────────────
+  // 区间两列（`cutRound` / 平铺 `to`）两种形状都收；文本从列里读（`composeFoldFactsText`），
+  // 列里什么都没有（`description` 空白且旧行也不带 `text`）就跳过本行，不猜空串、不重算。
+  let bestRow;
+  let bestRowTo = 0;
+  for (const row of Array.isArray(options.foldRows) ? options.foldRows : []) {
+    const to = Number.isSafeInteger(row?.to)
+      ? /** @type {number} */ (row.to)
+      : (Number.isSafeInteger(row?.cutRound) ? /** @type {number} */ (row.cutRound) : 0);
+    if (to < foldedThrough) continue;
+    // 正文就读列（旧行自带的 `text` 原样）⇒ 不按区间去取被折轮次的消息；§10 P6 那版重抽专用
+    // 入参（`rounds` / `roundRecords` / `recoveryHint`）已随机制删除（第五轮 P3）。
+    const text = composeFoldFactsText({ fold: row });
+    if (typeof text !== "string" || text === "") continue;
+    if (to >= bestRowTo) {
+      bestRow = { ...row, text, origin: "strategy" };
+      bestRowTo = to;
+    }
+  }
+  return bestRow === undefined ? undefined : { fact: bestRow, origin: "strategy" };
 }
 
 /**

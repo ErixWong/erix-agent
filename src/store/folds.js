@@ -13,7 +13,8 @@ import { createHash } from "node:crypto";
 import {
   createFoldIdentityAllocator, FOLDED_FACTS_RECORD_FIELD,
 } from "../compact/fold-summary-journal.js";
-import { fromFoldRecords } from "./fold-record.js";
+import { decodeFoldTextSentinel, fromFoldRecords } from "./fold-record.js";
+import { composeFoldFactsText } from "../compact/fold-text-compose.js";
 
 /**
  * ADR-022 §1.3 folds 记录的列集合（九列 + 幂等键 + 区间两列）。
@@ -182,9 +183,12 @@ export function foldRecordsToFacts(rows) {
     // 这三个键**不是列**，是从列导出的；写进派生对象是因为旧形状的读侧就是按旧形状写的。
     const description = typeof row.description === "string" ? row.description : undefined;
     if (description !== undefined) {
-      facts.summary = description;
+      // 评审三轮 P2-2：这两格是**渲染适配器**优先吃的那两格（`history-block.js` 先读 `summary`），
+      // 哨兵行不是正文的一部分 ⇒ 合并读这条路也必须剥（`load()` 投影那条早就剥了）。
+      const body = decodeFoldTextSentinel(description).body;
+      facts.summary = body;
       facts.increment = {
-        text: description,
+        text: body,
         ...(Number.isSafeInteger(facts.from) ? { from: facts.from } : {}),
         ...(Number.isSafeInteger(facts.to) ? { to: facts.to } : {}),
         ...(Number.isSafeInteger(facts.rounds) ? { rounds: facts.rounds } : {}),
@@ -193,6 +197,212 @@ export function foldRecordsToFacts(rows) {
     results.push(facts);
   }
   return results;
+}
+
+/**
+ * issue #1284（阶段 3-d）：把 `folds` 通道的行**投影回轮记录上的 `foldedFacts`**（设计稿 §3 规则 4：
+ * 「`folds` 区间 `from_round..cut_round` → 对应轮的 `folded` / 摘要」）。
+ *
+ * 为什么需要它：轮记录那份 `foldedFacts` 自本单起**停写**（§2.2 停写清单），而 `load()` 的契约形状
+ * 不能变——宿主（erix-station）与引擎自己的续跑读口都在读 `record.foldedFacts`。于是：
+ *   · **盘上**只剩通道（写侧一份事实只存一处）；
+ *   · **读侧**把通道行经 `foldRecordsToFacts`（旧形状）+ `composeFoldFactsText`（读列内正文）补到
+ *     **切点那一轮**的轮记录上 ⇒ 宿主读出形状不变。
+ * 三条硬口径：
+ *   ① **旧账本优先**：记录自己已经带着 `foldedFacts`（停写之前落的）⇒ **一个字节都不改**，
+ *      不拿投影覆盖它（那会把「模型当时见过的那一份」换成重算值）；
+ *   ② **无九列行 ⇒ 逐字返回原数组**（零折叠的 run 一个对象都不新造 ⇒ 既有宿主与 golden 零回归）；
+ *   ③ 同一轮多条折（拆轮那一发）⇒ 取 `seq` 最大的那一条（最新那一折才是当前水位线）。
+ *
+ * 纯函数：不读时钟、不碰 IO；入参行可以乱序（内部按 `seq` 排）。
+ *
+ * @param {object[]} records `load()` 已折叠的轮记录
+ * @param {object[]} foldRows `folds` 通道的行（九列，或已经就是旧形状）
+ * @returns {object[]} 需要补键的那些记录被**浅拷贝**后替换，其余保持原引用
+ */
+export function projectFoldFactsOntoRoundRecords(records, foldRows) {
+  const rows = (Array.isArray(foldRows) ? foldRows : [])
+    .filter((row) => row !== null && typeof row === "object");
+  if (rows.length === 0 || !Array.isArray(records) || records.length === 0) return records;
+  const sorted = sortFoldsBySeq(rows);
+  // 九列行 → 旧形状（带 `text`：`foldRecordsToFacts` 里已由 `description` 导出）；
+  // 已经是旧形状的行原样。两者混装时逐行分流，不让一种形状污染另一种。
+  const nineCol = sorted.filter(isFoldRecord);
+  const converted = new Map();
+  // （提早声明：下面的重抽要按区间列取被折轮次，循环里就得用。）
+  const intOf = (/** @type {unknown} */ value) => (Number.isSafeInteger(value) ? /** @type {number} */ (value) : undefined);
+  // **逐行单独折**（不是 `foldRecordsToFacts(sorted)` 的累计 join）：`fromFoldRecords` 的 `text`
+  // 是「按 `seq` 拼接」的累计体，而停写前那份轮记录上的 `foldedFacts.text` 已被
+  // `buildFoldedFacts` 夹断到 `FOLDED_FACTS_MAX_BYTES`（4096）以内 ⇒ 投影必须同样给**本折那一份**。
+  // 实测差异：用累计 join 时 `bytes` 逐折是 4096 / 8194 / 12292（破尺寸纪律），改成单折后回到 ≤4096。
+  for (const row of nineCol) {
+    const rangeFrom = intOf(row.fromRound) ?? intOf(row.from);
+    const rangeTo = intOf(row.cutRound) ?? intOf(row.toRound) ?? intOf(row.to);
+    // 方向变更（用户 2026-12-30 裁决，新单 #1289）：**正文就存 `description` 列，读侧直接读**——
+    // 原先那套「folds 表不存 text ⇒ 从被折轮次现场重抽 + 哨兵证明来源」（设计稿 §10 P6 那版）整块
+    // 删掉：不区分机械折与模型折，也就不需要往被折区间去取消息。旧机械行首行的哨兵由读侧剥掉
+    // （`foldRecordsToFacts` / 这里都经 `composeFoldFactsText` 走同一份剥除）。
+    const composedText = composeFoldFactsText({ fold: row });
+    // `description` 是 not null 列，但**宿主自写的行**或被别人裁过的行可能带空串：那种行喂给
+    // `fromFoldRecords` 会当场 TypeError（它把 description 当 `text` 的唯一来源）⇒ 先按列搭骨架，
+    // 正文那格**不伪造**（无事实不写键；方向变更后这里也不再从被折轮次补正文）。
+    const hasColumnText = typeof row.description === "string" && row.description.trim() !== "";
+    const facts = /** @type {Record<string, any>} */ (hasColumnText
+      ? foldRecordsToFacts([row])[0]
+      : {
+        ...(row.foldId === undefined ? {} : { foldId: row.foldId }),
+        ...(intOf(row.seq) === undefined ? {} : { seq: intOf(row.seq) }),
+        ...(rangeFrom === undefined ? {} : { from: rangeFrom }),
+        ...(rangeTo === undefined ? {} : { to: rangeTo }),
+        ...(rangeFrom === undefined || rangeTo === undefined
+          ? {} : { rounds: intOf(row.rounds) ?? rangeTo - rangeFrom + 1 }),
+      });
+    if (typeof composedText === "string" && composedText !== "") {
+      facts.text = composedText;
+      facts.bytes = Buffer.byteLength(composedText, "utf8");
+    }
+    // **不伪造 `summary` / `increment`**：`foldRecordsToFacts` 把 `description` 同时塞进 `summary`
+    // 与 `increment.text`（那是合并读给渲染层用的退路），但旧形状里这两格语义各是「模型写的三节」
+    // 与「本折机械增量」——一列里猜不出这两个东西，凭一列造出来就是伪事实。
+    // 停写前后逐字对齐的只有 `text`（= 当年 `foldedFacts.text`），所以投影只交 `text` 那一格。
+    delete facts.summary;
+    delete facts.increment;
+    converted.set(row, facts);
+  }
+  /** 拆出轮记录上的折叠区间（三种落盘形状都收：单个对象、对象数组、`{from,to,ranges:[]}`）。 */
+  const rangesOf = (/** @type {any} */ record) => {
+    const raw = record?.foldedRoundRange;
+    return [
+      ...(raw && typeof raw === "object" && !Array.isArray(raw) ? [raw] : []),
+      ...(Array.isArray(raw) ? raw : []),
+      ...(Array.isArray(raw?.ranges) ? raw.ranges : []),
+    ]
+      .map((part) => ({ from: intOf(part?.from), to: intOf(part?.to) }))
+      .filter((part) => part.from !== undefined && part.to !== undefined);
+  };
+  // **载体 = 带 `foldedRoundRange` 的那一行**（按**行下标**认，不按轮号）：写侧 `foldedRoundRange`
+  // 与停写前的 `foldedFacts` 是同一个条件、同一处落笔（`orchestrator.js` 里两者都跟在 `compaction`
+  // 后面），所以那批行恰好就是「当年真挂过 `foldedFacts` 的那些行」。按轮号认会挂错：同一轮号在
+  // 账本里可以有多条行（普通轮信封 + 折叠摘要消息行），实测 facts 会挂到后一条行上去。
+  const carriers = [];
+  records.forEach((record, index) => {
+    const ranges = rangesOf(record);
+    if (ranges.length > 0) carriers.push({ index, ranges });
+  });
+  /** @type {Set<number>} 已被占的行 */
+  const taken = new Set();
+  /** @type {Map<number, object[]>} 行下标 → 落到该行的折（同一行多折时下面合并区间） */
+  const byIndex = new Map();
+  const push = (/** @type {number} */ index, /** @type {object} */ facts) => {
+    const list = byIndex.get(index) ?? [];
+    list.push(facts);
+    byIndex.set(index, list);
+  };
+  const assigned = (/** @type {object} */ facts) => {
+    for (const list of byIndex.values()) {
+      if (list.includes(facts)) return true;
+    }
+    return false;
+  };
+  const entries = sorted
+    .map((row) => ({
+      facts: converted.get(row) ?? (typeof row.text === "string" ? row : undefined),
+      from: intOf(row.fromRound) ?? intOf(row.from),
+      to: intOf(row.cutRound) ?? intOf(row.toRound) ?? intOf(row.to),
+      rounds: intOf(row.rounds),
+    }))
+    .filter((entry) => entry.facts !== undefined);
+  // 三遍对号（依次放宽）：① 精确区间 `from..to` → ② 只按切点 `to` → ③ 按 `seq` 顺序配剩余载体行
+  // → ④ 连载体行都没有（旧行缺区间列 / 那一轮的行没落盘）时退回「第一条 `round > 切点` 的行」，
+  //   再没有就挂最后一行：**不丢事实**，只是位置不精确。
+  for (const pass of ["exact", "cut", "contain", "order", "loose"]) {
+    for (const entry of entries) {
+      if (assigned(entry.facts)) continue;
+      /** @type {any} */
+      let hit;
+      // ①② 两遍**不看 `taken`**：一个载体行可以带多个区间（一轮里连折两次，写侧把两次的区间都
+      // 留在了同一条行上），此时两折都必须落在这条行上、由 `mergeSameRoundFacts` 合成一条。
+      // 评审 P2-4 点名的错法：一旦「已占就不再匹配」，第二折会被 ③④ 的宽松回退派到**另一条**载体去。
+      if (pass === "exact" && entry.from !== undefined && entry.to !== undefined) {
+        hit = carriers.find((carrier) => carrier.ranges.some(
+          (range) => range.from === entry.from && range.to === entry.to));
+      } else if (pass === "cut" && entry.to !== undefined) {
+        hit = carriers.find((carrier) => carrier.ranges.some((range) => range.to === entry.to));
+      } else if (pass === "contain" && entry.from !== undefined && entry.to !== undefined) {
+        // 载体行的区间**包住**这一折（一轮里连折两次 ⇒ 写侧把两次的区间并成一条，逐折的精确区间
+        // 对不上任何一条行）。评审 P2-4：这一遍必须排在「按顺序找空位」之前，否则第二折会被派到
+        // **另一条**载体上去（区间明明在它肚子里）。
+        hit = carriers.find((carrier) => carrier.ranges.some(
+          (range) => range.from <= /** @type {number} */ (entry.from)
+            && range.to >= /** @type {number} */ (entry.to)));
+      } else if (pass === "order") {
+        hit = carriers.find((carrier) => !taken.has(carrier.index));
+      } else if (pass === "loose") {
+        const fallback = records.findIndex((record, index) => !taken.has(index)
+          && entry.to !== undefined && intOf(record?.round) !== undefined
+          && /** @type {number} */ (record.round) > entry.to);
+        hit = { index: fallback >= 0 ? fallback : records.length - 1 };
+      }
+      if (hit === undefined) continue;   // 这一遍配不上：留给下一遍（更宽的口径）
+      taken.add(hit.index);
+      push(hit.index, entry.facts);
+    }
+  }
+  if (byIndex.size === 0) return records;
+  return records.map((record, index) => {
+    if (record === null || typeof record !== "object") return record;
+    if (record[FOLDED_FACTS_RECORD_FIELD] !== undefined) return record;   // ① 旧账本原样
+    const list = byIndex.get(index);
+    if (list === undefined || list.length === 0) return record;
+    // 合并前先按 `seq` 排一遍：上面那四遍对号是**按口径**依次派发的（精确区间 → 切点 → 包住 → 顺序），
+    // 同一行上多折时的入表顺序不等于折叠顺序（实测：切点命中的那一折会先进表）。不排序就会把
+    // 「最后被赋值的那一折」挑错，正文与 `foldId` 都会取到前一折。
+    const ordered = [...list].sort((left, right) => {
+      const leftSeq = Number.isSafeInteger(/** @type {any} */ (left).seq) ? /** @type {number} */ (left.seq) : Number.MAX_SAFE_INTEGER;
+      const rightSeq = Number.isSafeInteger(/** @type {any} */ (right).seq) ? /** @type {number} */ (right.seq) : Number.MAX_SAFE_INTEGER;
+      if (leftSeq !== rightSeq) return leftSeq - rightSeq;
+      const leftFrom = Number.isSafeInteger(/** @type {any} */ (left).from) ? /** @type {number} */ (left.from) : 0;
+      const rightFrom = Number.isSafeInteger(/** @type {any} */ (right).from) ? /** @type {number} */ (right.from) : 0;
+      return leftFrom - rightFrom;
+    });
+    return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(mergeSameRoundFacts(ordered)) };
+  });
+}
+
+/**
+ * 同一轮上落到多条折（一轮里折两次：拆轮、或策略折 + 预算兼底折）⇒ 合成一条，口径与停写前
+ * 逐字一致：那份 `foldedFacts` 是**最后被赋值的那一条**（`roundRecord[...]` 重复赋值就是后者赢），
+ * 但区间取**并**（写侧 `foldedRoundRange` 本来就是多折合并后的跨度，#326-C 钉的就是这一格）。
+ *
+ * `rounds` 是**各折自己那一条的 `rounds` 之和**，不是 `max(to) - min(from) + 1`（评审 P2-5）：
+ * 折 `1–2` 与 `4–4` 的并区间跨度是 4，真折掉的轮数只有 3——同档口径早就写明「区间可能有空档，
+ * `rounds` 不总等于区间长度」（#1046 的 `rounds` 等于**本折**覆盖轮数）。缺 `rounds` 的那一折
+ * 才退回按它自己的区间长度算；有一条缺到连自身区间都拼不出 ⇒ 不写 `rounds`（无事实不写键）。
+ *
+ * @param {object[]} list 按 `seq` 升序的那几折
+ * @returns {object}
+ */
+function mergeSameRoundFacts(list) {
+  if (list.length === 1) return list[0];
+  const last = /** @type {Record<string, any>} */ ({ ...list[list.length - 1] });
+  const intOf = (/** @type {unknown} */ value) => (Number.isSafeInteger(value) ? /** @type {number} */ (value) : undefined);
+  const froms = list.map((facts) => intOf(facts.from)).filter((value) => value !== undefined);
+  const tos = list.map((facts) => intOf(facts.to)).filter((value) => value !== undefined);
+  if (froms.length > 0) last.from = Math.min(...froms);
+  if (tos.length > 0) last.to = Math.max(...tos);
+  /** @type {(number|undefined)[]} 每一折各自折掉的轮数（`rounds` 列优先，缺了才按它自己的区间算） */
+  const perFold = list.map((facts) => intOf(/** @type {any} */ (facts).rounds)
+    ?? (() => {
+      const from = intOf(/** @type {any} */ (facts).from);
+      const to = intOf(/** @type {any} */ (facts).to);
+      return from !== undefined && to !== undefined && to >= from ? to - from + 1 : undefined;
+    })());
+  if (perFold.every((value) => value !== undefined)) {
+    last.rounds = /** @type {number[]} */ (perFold).reduce((total, value) => total + (value ?? 0), 0);
+  } else {
+    delete last.rounds;
+  }
+  return last;
 }
 
 /**

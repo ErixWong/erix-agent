@@ -169,7 +169,9 @@ test("判据4a：落盘的是九列 —— buildFoldedFacts 的退役键一个�
   await store.appendFold("run-4", nineCol);
   const [record] = await store.loadFolds("run-4");
   assert.equal(record.foldId, facts.foldId);
-  assert.equal(record.description, facts.summary, "description 必须来自本折正文（summary），不是累计 text");
+  // PR #1288 评审 P1-1：description 取**本折替代物本体** `facts.text`（写侧已夹断到上限内），
+  // 不是模型那行短描述——带 `## ` 小节的模型折里两者不同，存短描述就是丢正文。
+  assert.equal(record.description, facts.text, "description 必须来自本折正文（foldedFacts.text）");
   assert.equal(record.cutRound, 7);
   assert.equal(record.seq, 1);
   const retired = [
@@ -195,7 +197,7 @@ test("判据4b：列集合恰好是九列+幂等键；旧形状由 mergeFoldReco
   const channelRows = await store.loadFolds("run-4");
   // 边界：合并读把九列行还原成旧形状（下游四个读点因此一行都不用改）。
   const [merged] = mergeFoldRecords({ channelRows, roundFacts: [] });
-  assert.equal(merged.text, facts.summary, "text 由 description 导出");
+  assert.equal(merged.text, facts.text, "text 由 description 导出（P1-1：列里存的就是 foldedFacts.text）");
   assert.equal(merged.foldId, facts.foldId);
   assert.equal(merged.seq, 1);
   // 导不出来的仍然缺席——不写 false / null 占位。
@@ -211,19 +213,21 @@ test("判据4b：列集合恰好是九列+幂等键；旧形状由 mergeFoldReco
   assert.equal(merged.rounds, 7);
   // **`increment.text` 是单折正文**（`foldRecordSegments` 把它当 detailText 用）；父键 `text` 是
   // 累计正文。两者在单折时相等，多折时必须不同——见下一条用例。
-  assert.equal(merged.increment?.text, facts.summary, "increment.text 必须是这一折自己的正文");
-  assert.equal(merged.summary, facts.summary, "summary 由 description 导出（ledgerSummary 读它）");
+  assert.equal(merged.increment?.text, facts.text, "increment.text 必须是这一折自己的正文");
+  assert.equal(merged.summary, facts.text, "summary 由 description 导出（ledgerSummary 读它）");
   // 多折：父键 `text` 是累计拼接，`increment.text` 必须还是**那一折自己**的正文。
   const store2 = createMemoryTranscriptStore();
   const f1 = /** @type {Record<string, unknown>} */ (richFacts());
   // 第二折必须换 foldId：合并读按 foldId 去重，同 id 会被当成重投（那正是幂等要的）。
-  const f2 = /** @type {Record<string, unknown>} */ (richFacts({ summary: "第二折正文", foldId: "fold-261128-b" }));
+  const f2 = /** @type {Record<string, unknown>} */ (
+    richFacts({ summary: "第二折正文", text: "第二折正文", foldId: "fold-261128-b" })
+  );
   await store2.appendFold("run-4c", toFoldRecord(f1, { cutRound: 3 }));
   await store2.appendFold("run-4c", toFoldRecord(f2, { cutRound: 9 }));
   const twoRows = await store2.loadFolds("run-4c");
   const two = mergeFoldRecords({ channelRows: twoRows, roundFacts: [] });
   assert.equal(two.length, 2);
-  assert.equal(two[1].text, `${f1.summary}\n\n第二折正文`, "父键 text 是累计拼接");
+  assert.equal(two[1].text, `${f1.text}\n\n第二折正文`, "父键 text 是累计拼接");
   assert.equal(two[1].increment.text, "第二折正文", "increment.text 是单折正文，不是累计");
   assert.equal(two[1].from, 4, "第二折覆盖第 4..9 轮（上一折切点 3 + 1）");
   assert.equal(two[1].to, 9);

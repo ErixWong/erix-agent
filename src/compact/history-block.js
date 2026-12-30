@@ -4,6 +4,7 @@
 //   removeStrategySummaryBlocks（多重集合差整套退役，表是唯一历史文本）。
 
 import { FOLD_SUMMARY_MARKER } from "./fold-statistical.js";
+import { decodeFoldTextSentinel } from "../store/fold-record.js";
 
 /** 历史块前缀：resume 注入靠它做身份判定。 */
 export const HISTORY_BLOCK_PREFIX = "【历史层·v1】";
@@ -113,13 +114,13 @@ export function foldRowToRenderInput(row = {}, index = 0) {
   const seq = int(row.seq) ?? index + 1;
   const fromRound = int(row.fromRound) ?? int(row.from);
   const toRound = int(row.toRound) ?? int(row.cutRound) ?? int(row.to);
-  const description = stripEngineMarker(
+  const description = stripEngineMarker(decodeFoldTextSentinel(
     typeof row.description === "string" && row.description.trim() !== ""
       ? row.description
       : (typeof row.summary === "string" && row.summary.trim() !== ""
         ? row.summary
         : renderDescriptionFallback(row)),
-  );
+  ).body);
   // 设计稿 §3.4 硬前提 1：不是模型写的标题（旧账本的首行派生）⇒ 当作没有 title。
   const title = hasModelTitle(row)
     ? stripEngineMarker(

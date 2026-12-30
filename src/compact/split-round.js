@@ -12,12 +12,16 @@ import { chunkFoldPayload, rollingSummarize, groupIntoTransactions } from "./rol
 import { DEFAULT_KEEP_RATIO } from "./helpers.js";
 
 /**
- * 判断一条消息是否可按码点切，并取出它的纯文本原文。
+ * 判断一条消息是否可按码点切，并取出它的纯文本原文：**多个文本块按顺序拼**，只要有一个块不是
+ * 纯文本就整体不可切。
+ *
+ * （评审三轮 P2-3 曾把它连同 `withMessageTextHead` 一起导出，给读侧复现被折头部用；那条路随 #1289
+ * 的方向变更删掉了，这里收回内部。）
  *
  * @param {any} message
  * @returns {string | undefined}
  */
-function splittableTextOf(message) {
+function splittableMessageText(message) {
   const content = message?.content;
   if (typeof content === "string") return content;
   if (Array.isArray(content) && content.length > 0) {
@@ -42,7 +46,11 @@ function uniqueRoundNumbers(numbers) {
 }
 
 /**
- * 给拆轮结果补上**账本要的那三格**（整轮数 / 整轮轮号 / 部分折的那一轮）。
+ * 给拆轮结果补上**账本要的那几格**（整轮数 / 整轮轮号 / 部分折的那一轮）。
+ *
+ * 评审二轮 P2-2 曾在这里多交一格 `partialFolded`（那一轮的折叠边界），只为喂给机械折的哨兵行；
+ * 方向变更（#1289：正文就存列、不再重抽）之后没有消费者了 ⇒ 收回。`partialRoundNumber` 照旧交出去
+ * （它落在 `foldedFacts.partialRound`，与整轮区间分开表达）。
  *
  * @param {object} result
  * @param {{ fullRoundNumbers: number[], partialRoundNumber: number | undefined }} accounting
@@ -64,8 +72,22 @@ function account(result, { fullRoundNumbers, partialRoundNumber }) {
  * @param {number} targetTokens
  * @returns {{ kept: any, folded: any } | null}
  */
+/**
+ * 换掉一条消息的正文文本，**保持切分器认得的那两种形状**（字符串正文仍是字符串；数组正文换成
+ * 单个文本块）。写侧的 `kept` / `folded` 与读侧复现被折头部用的是同一个函数 ⇒ 逐字可复现由构造保证。
+ *
+ * @param {any} message
+ * @param {string} text
+ * @returns {any}
+ */
+function withMessageTextHead(message, text) {
+  return typeof message?.content === "string"
+    ? { ...message, content: text }
+    : { ...message, content: [{ type: "text", text }] };
+}
+
 function splitMessageTail(message, targetTokens) {
-  const text = splittableTextOf(message);
+  const text = splittableMessageText(message);
   if (text === undefined) return null;
   const codePoints = Array.from(text);
   if (codePoints.length === 0) return null;
@@ -90,12 +112,8 @@ function splitMessageTail(message, targetTokens) {
   const tail = codePoints.slice(lo).join("");
   const head = codePoints.slice(0, lo).join("");
 
-  const kept = typeof message.content === "string"
-    ? { ...message, content: tail }
-    : { ...message, content: [{ type: "text", text: tail }] };
-  const folded = typeof message.content === "string"
-    ? { ...message, content: head }
-    : { ...message, content: [{ type: "text", text: head }] };
+  const kept = withMessageTextHead(message, tail);
+  const folded = withMessageTextHead(message, head);
 
   return { kept, folded };
 }
@@ -199,8 +217,9 @@ export async function splitRoundForBudget(input) {
       const split = splitMessageTail(keptTx[0], transactionBudget);
       if (split !== null) {
         // 头部进**待摘要集合**（不是只塞进 `foldedPayload` 就完事）；本轮**只折了一半** ⇒ 记 partial。
+        const roundOfKept = roundNumberByMessage.get(keptTx[0]);
         foldedMessages = [...foldedMessages, split.folded];
-        partialRoundNumber = roundNumberByMessage.get(keptTx[0]);
+        partialRoundNumber = roundOfKept;
         resultMessages = [...head, split.kept];
         tokensAfter = estimateMessageTokens(resultMessages);
       }
@@ -242,5 +261,8 @@ export async function splitRoundForBudget(input) {
     }
   }
 
-  return account({ messages: resultMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter }, { fullRoundNumbers, partialRoundNumber });
+  return account(
+    { messages: resultMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter },
+    { fullRoundNumbers, partialRoundNumber },
+  );
 }

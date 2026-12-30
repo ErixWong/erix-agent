@@ -94,6 +94,11 @@ key 列（账本键）在文档里称 **`key`**；port 参数名沿用 `key`（`
 `rounds` · `title` · `description` · `tokensBefore` · `tokensAfter` · `createdAt`。
 **但**：12 列装不下 `foldedFacts` 的 `text` / `source` / `origin` / `truncated`（M4/E9）⇒
 「12 列不变」与「`foldedFacts` 归 folds」**不能同时成立**，见 §10 P6/P8。
+
+> **2026-12-30 裁决（#1284 落地 / 后续 #1289）已推翻这里的推论**：`text` 并不需要额外一列——
+> 折叠正文逐字存进 `description`，读侧直接读它（那一版「表里不存 `text` ⇒ 读取时现场拼 + 哨兵证来源」
+> 已整块删除）。`source` / `origin` / `truncated` 仍然没有列 ⇒ 依旧以 `onFoldSummary` 为准。
+> 本段保留为当时的推理过程，不再代表现状。
 （P1 已定 (b)：不用代际号 ⇒ `folds` 不需要按代过滤。）
 
 ### 2.5 `notes` —— PK `(scope, scope_ref, key)`：不变
@@ -365,4 +370,4 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 | **3-a-2** | 引擎改写读 + `load()` 投影 + 删 `partOf` / `dedupKey` 三段地址 |
 | **3-b** | 方案 C（预写输入：宿主收件、引擎物化）+ C1–C4 |
 | **3-c** | `append_seq` 跨表全局序 |
-| **3-d** | `folds` 通道（`foldedFacts` 停写、现场拼）——等 station |
+| **3-d** | `folds` 通道（`foldedFacts` 停写、正文存 `description` 列 ⇒ 读列；「读取时现场拼」已被 2026-12-30 裁决作废，见 #1289）——等 station |

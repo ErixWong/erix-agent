@@ -16,7 +16,8 @@
 //      `fromFoldRecords` 从九列把**能导出的那几格**原样导出，导不出的（`truncated` / `degradeReason`）
 //      仍然缺席，不写 `false` / `null` 占位。
 //
-// 纯函数纪律：不读时钟、不碰 IO、不调模型；只 import `node:` 内置与相对路径（当前一条都不需要）。
+// 纯函数纪律：不读时钟、不碰 IO、不调模型；只 import `node:` 内置（`node:crypto` 只用于哨兵签名，
+// 是纯计算）与相对路径。
 
 /**
  * 九列折叠记录（ADR-022 第二刀的列表，JS 侧驼峰名）。
@@ -66,6 +67,8 @@
  * @property {string} [strategy] 契约键 `strategy`：同上，由调用方给
  */
 
+import { createHash } from "node:crypto";
+
 /** 与 `fold-summary-journal.js#foldedFactsEncoder` 同一把尺子（`TextEncoder`，UTF-8 字节数）。 */
 const factsEncoder = new TextEncoder();
 
@@ -82,13 +85,73 @@ function intColumn(value, min = 0) {
 }
 
 /**
+ * **旧机械行的哨兵行**（issue #1284 评审二轮 P2-3 引入，评审四轮按 #1289 的新方向**停止写入**）：
+ * 当年那版写侧把它落在 `description` 的第一行，用来证明「这格正文是引擎机械算的、可以从被折轮次
+ * 重算」。方向变了（用户 2026-12-30 裁决：折叠一律走模型、正文就存列、读侧直接读）⇒ 写侧不再加这
+ * 一行，但**旧账本里那些行还在**，所以这里只留读侧的识别与剥除：
+ *
+ * 形状：`[erix:fold-text mechanical sig=<10 位 hex>]`，带部分轮（拆轮只折了一半的那一轮）时
+ * `[erix:fold-text mechanical sig=<10 位 hex> round=7 whole=0 head=1234]`。`sig` 盖的是**正文本身**
+ * （`sha256("<边界>|<正文>")` 前 10 位十六进制）⇒ 模型正文恰好以一行长得像哨兵的东西开头也不会被
+ * 误认：签名对不上就当普通正文整段原样交回（既不剥前缀，也不重算）。
+ *
+ * 剥除点只有三处，都在读侧：`fromFoldRecords` 导出的 `text` / `summary` / `increment.text`
+ * （`src/store/folds.js#foldRecordsToFacts`）、`load()` 的投影、`foldRowToRenderInput` 的渲染输入。
+ */
+const FOLD_TEXT_SIG_HEX = /^[0-9a-f]{10}$/u;
+// 哨兵行的**形状**里必须带一个自校验签名，否则「模型正文以哨兵开头」就会骗到读侧：
+// 评审三轮 P2-1 点出的正是这个——只靠首行长相，正文前缀会被误剥，甚至被重算结果顶替。
+// 签名算的是「边界 + 正文」的摘要前 10 位十六进制：模型可以照抄一行 `[erix:fold-text
+// mechanical sig=…]`，但要让它后面那段正文的摘要正好等于它写的那 10 位，概率是 16^-10；
+// 对不上就**一个字都不动**（不剥前缀、不重算），冒名的正文原样交回。
+const FOLD_TEXT_SENTINEL_RE
+  = /^\[erix:fold-text mechanical sig=([0-9a-f]{10})(?: round=(\d+) whole=(\d+) head=(\d+))?\]\n/u;
+
+/**
+ * @param {string} body 哨兵后面的正文（签名要盖它）
+ * @param {string} boundary 边界串（`round=… whole=… head=…`，没有部分折时是空串）
+ * @returns {string} 10 位十六进制签名
+ */
+function foldTextSignature(body, boundary) {
+  return createHash("sha256").update(`${boundary}|${body}`, "utf8").digest("hex").slice(0, 10);
+}
+
+/**
+ * 认出并剥掉哨兵行；**签名对不上就当普通正文**（原样返回，一个字都不动）。
+ * @param {unknown} value 列内原文
+ * @returns {{ mechanical: boolean, body: string, partialRound?: number, partialWholeMessages?: number, partialHeadChars?: number }}
+ */
+export function decodeFoldTextSentinel(value) {
+  const text = typeof value === "string" ? value : "";
+  const match = FOLD_TEXT_SENTINEL_RE.exec(text);
+  if (match === null) return { mechanical: false, body: text };
+  const [, sig, round, whole, head] = match;
+  if (!FOLD_TEXT_SIG_HEX.test(sig)) return { mechanical: false, body: text };
+  const body = text.slice(match[0].length);
+  const boundary = round === undefined ? "" : `round=${round} whole=${whole} head=${head}`;
+  if (foldTextSignature(body, boundary) !== sig) {
+    // 冒名（模型正文恰好以一行像哨兵的东西开头）⇒ 不剥、不重算，整段原样交回。
+    return { mechanical: false, body: text };
+  }
+  return {
+    mechanical: true,
+    body,
+    ...(round === undefined ? {} : {
+      partialRound: Number(round),
+      partialWholeMessages: Number(whole),
+      partialHeadChars: Number(head),
+    }),
+  };
+}
+
+/**
  * `foldedFacts`（今天 `buildFoldedFacts()` 的返回形状）→ 九列折叠记录。
  *
  * 逐格口径（判据见 `test/store/fold-record-261128.test.js`）：
  * - `foldId`：`foldedFacts.foldId ?? foldedFacts.fingerprint`（ADR：`fingerprint` **并入** `fold_id`，
  *   同一身份不是两个）。两者都没有 ⇒ `TypeError`——它是幂等键，重投去重全靠它。
- * - `description`：`summary ?? text`（`summary` 是摘要器写的三节正文，正是这一列；`text` 是今天
- *   累计正文，也是它的来源）。都没有 ⇒ `TypeError`（not null 列）。
+ * - `description`：`summary ?? text ?? increment.text`（issue #1284：模型折的替代物本体就是 `text`，
+ *   改前会退到机械增量 ⇒ 通道里没有模型摘要）。都没有 ⇒ `TypeError`（not null 列）。
  * - `title`：有非空 `facts.title` 就带（issue #1174：title 现在**只有模型写的才有**；
  *   旧行为是 `origin === "semantic"` 且 `titleFallback !== true` 才带，而首行派生已整个删除）。
  *   缺席 = `NULL` = 模型没给标题（这个折做不了「遥远的回忆」），不是空串。
@@ -112,18 +175,35 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     );
   }
 
-  // **只认本折的正文**：`summary`（模型写的三节）或 `increment.text`（本折增量）。
-  // 绝不拿 `facts.text` 顶替——那是**累计**正文，用它当 `description` 就等于「每折把整份累计文本
-  // 存一遍」，正是形状稿否掉的那个形状（实测 3.9k → 5.9k → 6.9k token，涨的全是重复）。
-  // copilot 复审 #991 抓到的第一处。
+  // **只认本折的正文**，优先序 `text` → `summary` → `increment.text`（issue #1284 评审 P1 改定）：
+  //   · `text`：**停写前 `foldedFacts.text` 的那一份**，逐字。PR #1288 评审 P1-1 点名了反例：
+  //     模型交回的摘要**带 `## ` 小节**时，`fold-llm.js` 不会把 `body` 退成描述（issue #1195 那条
+  //     退化只在「一个小节都没有」时发生）⇒ `summary`（= 模型的短描述）与 `text`（真正文）是两份
+  //     东西，优先 `summary` 就是只存短描述，**原正文再也恢复不出来**（续跑回填与 recall 归档都丢）。
+  //     判据「读出的 text 与停写前逐字一致」只有存 `text` 才成立。
+  //   · `text`：**模型折的替代物本体**——`fold-llm` 交回的 `foldSummary` **没有** `summary` 键
+  //     （只有 `text`/`increment`/`title`/`description`），所以改前这一折的 `description` 会退到
+  //     `increment.text` = **机械**替代物 ⇒ 通道里根本没有模型写的那一份，读侧也只能读出拼出
+  //     机械文本。issue #1284 的判据「读出的文本与停写前 `foldedFacts.text` 逐字一致」要求
+  //     列里存的就是 `text` 那一份（设计稿 §10 P6：模型折的 `foldedFacts.text` 就是 `description`）。
+  //   · `increment.text`：本折增量（机械折）。
+  // 关于 copilot 复审 #991 的「不许拿累计 `text` 顶替」：那条顾虑在今天的尺子下**不成立**——
+  // `buildFoldedFacts` 已经把 `text` 前缀夹断到 `FOLDED_FACTS_MAX_BYTES`（4096 字节）之内，
+  // 所以每折的 `description` 上界是 4KB，不是「整份累计正文按折存 N 份」的无界增长。
+  // 机械折**字节不变**（实测：`summary` 缺席时 `textBudget = maxBytes` ⇒ `text === increment.text`，
+  // 对拍用例 `test/compact/fold-text-compose-1284.test.js` 钉住）。
   const increment = /** @type {{ text?: unknown }} */ (facts.increment ?? {});
-  const description = textColumn(facts.summary) ?? textColumn(increment.text);
+  const description = textColumn(facts.text) ?? textColumn(facts.summary) ?? textColumn(increment.text);
   if (description === undefined) {
     throw new TypeError(
-      "toFoldRecord: 缺 description（本折既没有 summary 也没有 increment.text）——该列 not null；"
-        + "累计 text 不许顶替（那会把整份累计正文按折存 N 份）",
+      "toFoldRecord: 缺 description（本折既没有 text、也没有 summary / increment.text）——该列 not null；"
+        + "列里只存本折那一份替代物（写侧 `buildFoldedFacts` 已把它夹断到 FOLDED_FACTS_MAX_BYTES 内）",
     );
   }
+
+  // 方向变更（#1289）：**正文就存这一列，读侧直接读**——不再按 `origin` 给机械折加哨兵行，也不再
+  // 需要「这段正文能不能重算」这件事实在列里露头（十二列本来也没有 `origin` 的位置）。旧账本里那些
+  // 带哨兵的机械行由 `decodeFoldTextSentinel` 在读侧剥掉，字节其余不动。
 
   const seq = intColumn(facts.seq, 1) ?? intColumn(extras.seq, 1);
   const cutRound = intColumn(extras.cutRound);
@@ -180,7 +260,11 @@ export function fromFoldRecords(records, extras = {}) {
     if (record === null || typeof record !== "object") {
       throw new TypeError("fromFoldRecords: 每条记录必须是九列记录对象");
     }
-    const text = textColumn(record.description);
+    // 机械折的哨兵行不是正文的一部分（它只是写侧留下的来源标记）⇒ 剥掉再导出。
+    const text = (() => {
+      const column = textColumn(record.description);
+      return column === undefined ? undefined : decodeFoldTextSentinel(column).body;
+    })();
     if (text === undefined) {
       throw new TypeError("fromFoldRecords: record.description 缺失——契约键 text 由它导出，没有就没有");
     }

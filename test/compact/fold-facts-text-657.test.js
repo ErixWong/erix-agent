@@ -21,6 +21,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFoldFactSink } from "../helpers/fold-fact-sink-1284.js";
 
 import { runDirect } from "../helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
@@ -80,6 +81,7 @@ function makeProvider({ toolTurns = 7, summaryBytes = 400, failSummary = false }
 async function runChain({ runId, provider, budgetTokens = 1700, toolBytes = 600, seedBytes = 1500 }) {
   const stats = [];
   const store = createMemoryTranscriptStore();
+  const sink = createFoldFactSink();
   const result = await runDirect({
     provider,
     executeTool: async ({ id }) => `tool output ${id} ${TOOL_FILLER.repeat(toolBytes)}`,
@@ -92,12 +94,13 @@ async function runChain({ runId, provider, budgetTokens = 1700, toolBytes = 600,
     store,
     runId,
     capabilities: { hooks: { onEvent: (event) => { if (event.type === "compaction") stats.push(event.compaction); } } },
+    onFoldSummary: sink.onFoldSummary,
   });
   const records = await store.load(runId);
-  const folds = records
-    .filter((record) => record?.[FOLDED_FACTS_RECORD_FIELD] !== undefined)
-    .map((record) => ({ round: record.round, facts: record[FOLDED_FACTS_RECORD_FIELD] }));
-  return { result, folds, stats };
+  // issue #1284：轮记录那份 `foldedFacts` 停写 ⇒ 完整旧形状（`increment`/`title`/`origin` 等
+  // 「不是列」的键）取引擎边界载荷；`records` 仍返回给「投影是否补回轮记录」那类断言。
+  const folds = sink.folds();
+  return { result, folds, stats, records };
 }
 
 /** 模型**真的看见过**的那些 text 块（折叠后每一发主请求的全文）。 */
