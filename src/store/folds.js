@@ -225,8 +225,12 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
   // 已经是旧形状的行原样。两者混装时逐行分流，不让一种形状污染另一种。
   const nineCol = sorted.filter(isFoldRecord);
   const converted = new Map();
-  if (nineCol.length > 0) {
-    foldRecordsToFacts(nineCol).forEach((facts, index) => converted.set(nineCol[index], facts));
+  // **逐行单独折**（不是 `foldRecordsToFacts(sorted)` 的累计 join）：`fromFoldRecords` 的 `text`
+  // 是「按 `seq` 拼接」的累计体，而停写前那份轮记录上的 `foldedFacts.text` 已被
+  // `buildFoldedFacts` 夹断到 `FOLDED_FACTS_MAX_BYTES`（4096）以内 ⇒ 投影必须同样给**本折那一份**。
+  // 实测差异：用累计 join 时 `bytes` 逐折是 4096 / 8194 / 12292（破尺寸纪律），改成单折后回到 ≤4096。
+  for (const row of nineCol) {
+    converted.set(row, foldRecordsToFacts([row])[0]);
   }
   /** @type {Map<number, object>} 切点轮 → 该轮最新那一折 */
   const byRound = new Map();
