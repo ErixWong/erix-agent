@@ -291,6 +291,8 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
   });
   /** @type {Set<number>} 已被占的行 */
   const taken = new Set();
+  /** @type {Set<number>} 「无处可放」折被迫并入的行（收尾 map 对这些行放行旧 `foldedFacts` 跳过） */
+  const forced = new Set();
   /** @type {Map<number, object[]>} 行下标 → 落到该行的折（同一行多折时下面合并区间） */
   const byIndex = new Map();
   const push = (/** @type {number} */ index, /** @type {object} */ facts) => {
@@ -338,20 +340,45 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
       } else if (pass === "order") {
         hit = carriers.find((carrier) => !taken.has(carrier.index));
       } else if (pass === "loose") {
-        const fallback = records.findIndex((record, index) => !taken.has(index)
+        // 兜底要挑一条**能接住这一折**的行：没被本次投影占过（`!taken`）、且**没带旧 `foldedFacts`**
+        // ——收尾 map 对已带旧格的行按「旧账本原样」整行跳过 ⇒ 挂上去的折会**静默消失**（issue #1291：
+        // 老做法无脑挂 `records.length - 1`，那条恰好是带旧格的老行时，这一折既没合并也没落到别处）。
+        const receptive = (/** @type {number} */ index) => !taken.has(index)
+          && records[index] !== null && typeof records[index] === "object" && !Array.isArray(records[index])
+          && records[index][FOLDED_FACTS_RECORD_FIELD] === undefined;
+        let index = records.findIndex((record, i) => receptive(i)
           && entry.to !== undefined && intOf(record?.round) !== undefined
           && /** @type {number} */ (record.round) > entry.to);
-        hit = { index: fallback >= 0 ? fallback : records.length - 1 };
+        // 找不到 `round > 切点` 的能接行 ⇒ 退回**最靠后的一条能接的行**（贴近「挂最后一行」的旧语义），
+        // 而不是硬挂最后一行（那条可能带旧格接不住）。
+        for (let i = records.length - 1; index < 0 && i >= 0; i -= 1) {
+          if (receptive(i)) index = i;
+        }
+        // 一条能接的都没有 ⇒ 这一折留到循环后统一兜底（见 `forced`），**不静默丢**。
+        if (index < 0) continue;
+        hit = { index };
       }
       if (hit === undefined) continue;   // 这一遍配不上：留给下一遍（更宽的口径）
       taken.add(hit.index);
       push(hit.index, entry.facts);
     }
   }
+  // **无处可放的折兜底**（issue #1291）：`loose` 也挑不到一条能接的行（混合账本里全是带旧
+  // `foldedFacts` 的老行）⇒ 照本函数「不丢事实」的口径，把仍未落位的折并进**最后一行**
+  // （`mergeSameRoundFacts` 只增不丢，旧事实与新折一起留得住）。代价：那一行不再逐字等于改前——
+  // 但只在「无处可放」时发生，是两害取轻（旧行为是整折静默消失）。
+  for (const entry of entries) {
+    if (assigned(entry.facts)) continue;
+    const index = records.length - 1;
+    forced.add(index);
+    push(index, entry.facts);
+  }
   if (byIndex.size === 0) return records;
   return records.map((record, index) => {
     if (record === null || typeof record !== "object") return record;
-    if (record[FOLDED_FACTS_RECORD_FIELD] !== undefined) return record;   // ① 旧账本原样
+    // ① 旧账本原样：已带 `foldedFacts` 的行整行跳过；**除非**它是「无处可放」折被迫并入的那一行
+    // （`forced`）——那种行宁可与旧格合并也不让新折消失（issue #1291）。
+    if (record[FOLDED_FACTS_RECORD_FIELD] !== undefined && !forced.has(index)) return record;
     const list = byIndex.get(index);
     if (list === undefined || list.length === 0) return record;
     // 合并前先按 `seq` 排一遍：上面那四遍对号是**按口径**依次派发的（精确区间 → 切点 → 包住 → 顺序），
@@ -365,6 +392,27 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
       const rightFrom = Number.isSafeInteger(/** @type {any} */ (right).from) ? /** @type {number} */ (right.from) : 0;
       return leftFrom - rightFrom;
     });
+    // **forced 行**（issue #1291「无处可放」兜底）：与该行原有 `foldedFacts` 合并，且**旧正文与新折
+    // 正文都留住**（`mergeSameRoundFacts` 的 `text` 只取最后一折、会盖掉旧正文 ⇒ 这里把两段接上）。
+    if (forced.has(index) && record[FOLDED_FACTS_RECORD_FIELD] !== undefined) {
+      const prior = /** @type {Record<string, any>} */ (record[FOLDED_FACTS_RECORD_FIELD]);
+      // **先按身份去重**（评审 P2）：`prior` 是轮记录退路那份，`ordered` 是从 `foldRows` 通道匹到的折。
+      // 若前面某遍已把与 `prior` 同一条折（`foldIdentityKey` 相同）放进了 `ordered`，`mergeSameRoundFacts`
+      // 会把同一条折算两次（`rounds` 是各折自算之和 ⇒ 直接翻倍、正文重复一段）。口径同合并读
+      // `mergeFoldRecords`：按 `foldIdentityKey` 去重、**通道行赢** ⇒ `prior` 重复的那一条丢掉、只留
+      // 通道侧（`ordered`）那一份；`prior` 若有通道没匹到的旧折才保留（那才是「不丢旧事实」）。
+      const orderedKeys = new Set(ordered.map((fold) => foldIdentityKey(/** @type {any} */ (fold))));
+      const combined = orderedKeys.has(foldIdentityKey(prior)) ? [...ordered] : [prior, ...ordered];
+      const mergedForced = mergeSameRoundFacts(combined);
+      const texts = combined
+        .map((fold) => /** @type {any} */ (fold).text)
+        .filter((value) => typeof value === "string" && value.trim() !== "");
+      if (texts.length > 0) {
+        mergedForced.text = texts.join("\n");
+        mergedForced.bytes = Buffer.byteLength(mergedForced.text, "utf8");
+      }
+      return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(mergedForced) };
+    }
     return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(mergeSameRoundFacts(ordered)) };
   });
 }
@@ -465,8 +513,22 @@ export function foldIdentityKey(fold) {
   }
   // 九列行没有 from/to/text 也没有 fingerprint（只有 foldId，上面已命中）；
   // 走到这里的一定是旧形状（至少有 text）。
+  const identity = [fold?.from ?? null, fold?.to ?? null, fold?.text ?? ""];
+  // **三无行不互相碰撞**（issue #1291）：无 `foldId`/`fingerprint`、且 `from`/`to`/`text` 三格都
+  // 拿不到 ⇒ 老实现哈希输入恒为 `[null, null, ""]`，多条这种畸形行同键、`mergeFoldRecords` 去重
+  // （及 `mergeSameRoundFacts` / `seedFoldAllocator` 同一口径）时坦缩成一条。拿不到身份就别当同
+  // 一条：仅当退化成这副「三无」输入时才补**区分量**（`seq` / 轮号 / `rounds` / 列内正文），让本就
+  // 不同的行不再互撞；`from`/`to`/`text` 任一有值的行输入不变 ⇒ 既有键逐字不动。
+  if (identity[0] === null && identity[1] === null && identity[2] === "") {
+    identity.push(
+      fold?.seq ?? null,
+      fold?.round ?? fold?.cutRound ?? null,
+      fold?.rounds ?? null,
+      fold?.description ?? "",
+    );
+  }
   const digest = createHash("sha256")
-    .update(JSON.stringify([fold?.from ?? null, fold?.to ?? null, fold?.text ?? ""]))
+    .update(JSON.stringify(identity))
     .digest("hex");
   return `tx:${digest}`;
 }
