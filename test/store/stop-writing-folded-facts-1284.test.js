@@ -10,7 +10,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
-import { projectFoldFactsOntoRoundRecords } from "../../src/store/folds.js";
+import { foldIdentityKey, foldRecordsFromRoundRecords, mergeFoldRecords, projectFoldFactsOntoRoundRecords } from "../../src/store/folds.js";
+import { decodeFoldTextSentinel } from "../../src/store/fold-record.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 
@@ -479,8 +480,28 @@ test("#1284-④c 评审二轮 P1：只有 appendFold、没有 loadFolds ⇒ 折�
   }
   const channelRows = await base.loadFolds(runId);
   assert.ok(channelRows.length >= 1, "通道那边照旧写：宿主日后补上读端就有数据");
-  assert.equal(channelRows.length < carriers.length + channelRows.length, true,
-    "两份副本并存（合并读按 foldId 去重，不会读成两折）");
+  // 两份副本并存 ⇒ 必须**真调合并读**证明同一折只留一条、且赢的是通道行（评审三轮 P3：
+  // 原来那句 `channelRows.length < carriers.length + channelRows.length` 是恒真式，什么都没验）。
+  const roundFacts = foldRecordsFromRoundRecords(carriers);
+  const shared = channelRows.filter((row) => roundFacts.some(
+    (facts) => foldIdentityKey(facts) === foldIdentityKey(row)));
+  assert.ok(shared.length >= 1,
+    `两份副本必须真的重叠才谈去重（通道 ${String(channelRows.length)} 条 / 轮记录 ${String(roundFacts.length)} 条）`);
+  const merged = mergeFoldRecords({ channelRows, roundFacts });
+  const identities = merged.map((fold) => foldIdentityKey(fold));
+  assert.equal(new Set(identities).size, identities.length, "合并读不许把同一折读成两条");
+  for (const row of shared) {
+    const winner = merged.find((fold) => foldIdentityKey(fold) === foldIdentityKey(row));
+    assert.equal(Object.hasOwn(winner, "source"), false,
+      "赢的必须是**通道行**导出的那份：十二列证不出 `source`，只有轮记录退路那份带得出");
+    assert.equal(Object.hasOwn(winner, "origin"), false, "同上——`origin` 也只有退路那份有");
+    // `fromFoldRecords` 的 `text` 是**累计**正文（契约如此，`increment.text` 才是单折那一份），
+    // 而轮记录退路那份是单折的 ⇒ 这里只能验「通道那份以本折正文结尾」，两份的形状差别记进遗留。
+    assert.ok(String(winner.text).endsWith(decodeFoldTextSentinel(row.description).body),
+      "正文取通道那一列（哨兵已剥，累计正文以本折那份收尾）");
+    assert.equal(winner.increment.text, decodeFoldTextSentinel(row.description).body,
+      "单折那一份在 `increment.text`（渲染适配器吃它），且已剥哨兵");
+  }
 
   const diagnostics = events.filter((event) => event?.type === "store_folds_channel_absent");
   assert.equal(diagnostics.length, 1,
