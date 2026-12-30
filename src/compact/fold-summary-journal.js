@@ -507,7 +507,7 @@ const MIN_FACTS_TEXT_BYTES = foldedFactsEncoder.encode(FOLDED_FACTS_TRUNCATION_M
  * @param {number} budget 字节预算
  * @returns {{ text: string, truncated: boolean, bytesBefore: number }}
  */
-function clampFactsText(raw, budget) {
+export function clampFactsText(raw, budget) {
   const bytesBefore = foldedFactsEncoder.encode(raw).length;
   if (bytesBefore <= budget) return { text: raw, truncated: false, bytesBefore };
   // 二分找「前缀 + 夹断标记」还能装下的最长前缀（口径同 fold-llm 的整体截断）。

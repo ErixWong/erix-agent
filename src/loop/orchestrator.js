@@ -2071,6 +2071,10 @@ export async function runToolLoop(options) {
           runLoopState.foldedThrough >= 1
             ? runLoopState.foldedThrough
             : ledgerWatermark(resumedLedgerRecords),
+          // issue #1284：轮记录那份 `foldedFacts` 已停写 ⇒ 新账本的替代物只能从**折叠通道**拿。
+          // `foldRecordLedger` 是合并读（通道 ∪ 轮记录）的那一份，旧账本照旧命中；通道行没有
+          // `text` 时经现场拼（`description` 列 → 从被折轮次重抽）补上。
+          { foldRows: foldRecordLedger, roundRecords: resumedLedgerRecords },
         )?.fact?.text,
         ...(context?.summarizerBudgetMs === undefined
           ? {}
@@ -7041,14 +7045,21 @@ export async function runToolLoop(options) {
       if (compaction.navigationRecord !== undefined) {
         roundRecord.navigationRecord = compaction.navigationRecord;
       }
-      // issue #470（A1，纯加法）：被折掉的早期历史的**机械替代物**落进轮记录。
-      // `record.summary`（本轮自身摘要）一字不动 ⇒ 既有的横幅语义、`#326` 守卫、归档都不受影响。
+      // issue #1284（阶段 3-d，设计稿 §2.2 停写清单最后一项）：轮记录**停写 `foldedFacts`**。
+      // #470-A1 那份是「兼容期双写」，折叠事实从 #971 起就有独立通道（`store.appendFold`），
+      // 双写的代价是把同一份替代物在轮记录里存一遍（而它带 4KB 夹断，不是小键）。
+      // 从此【唯一事实源 = `folds` 通道】，模型可见的替代文本由读侧**现场拼**
+      // （`src/compact/fold-text-compose.js`：旧行原样 / `description` 列 / 从被折轮次重抽）。
+      // 旧账本（停写之前落的）仍带 `record.foldedFacts` ⇒ 读侧全部保留只读兼容：
+      //   · `mergeFoldRecords` / `foldRecordsFromRoundRecords`（合并读仍是「通道 ∪ 轮记录」）；
+      //   · `pickCoveringFoldAlternative` 的 ② 那一路（续跑裁切替代物）；
+      //   · `foldRowToRenderInput` 的 `summary`/`increment.text` 退路。
+      // ⚠ 宿主没有 `appendFold` 时折叠事实**只剩内存账本**（`foldRecordLedger` + `onFoldSummary`）
+      //   ⇒ `notifyFoldsChannelAbsent()` 必须保持可检测，不得静默（遗留项写进 issue #1284 收尾报告）。
       if (compaction.foldedFacts !== undefined) {
-        roundRecord[FOLDED_FACTS_RECORD_FIELD] = cloneState(compaction.foldedFacts);
-        // ADR-022 §1.3/§4：折叠升为**独立通道**，同时轮记录里的 `foldedFacts` 是**兼容期双写**
-        //（下一刀才撤）。账本（`foldRecordLedger`）的来源改成**通道返回的那一条**（带通道
-        // 分配的 `seq`）；store 没有 `appendFold` ⇒ 保持今天行为（只写轮记录 + 推账本）并发一次
-        // 可检测的降级诊断（不静默）。
+        // ADR-022 §1.3/§4：折叠升为**独立通道**；轮记录那份双写已于 issue #1284 停写。
+        // 账本（`foldRecordLedger`）的来源是**通道返回的那一条**（带通道分配的 `seq`）；
+        // store 没有 `appendFold` ⇒ 只推内存账本并发一次可检测的降级诊断（不静默）。
         if (typeof store?.appendFold === "function") {
           try {
             // 切片 2：持久化形状换成九列，边界仍给旧形状（由九列导出）。

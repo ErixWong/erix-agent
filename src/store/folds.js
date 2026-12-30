@@ -196,6 +196,62 @@ export function foldRecordsToFacts(rows) {
 }
 
 /**
+ * issue #1284（阶段 3-d）：把 `folds` 通道的行**投影回轮记录上的 `foldedFacts`**（设计稿 §3 规则 4：
+ * 「`folds` 区间 `from_round..cut_round` → 对应轮的 `folded` / 摘要」）。
+ *
+ * 为什么需要它：轮记录那份 `foldedFacts` 自本单起**停写**（§2.2 停写清单），而 `load()` 的契约形状
+ * 不能变——宿主（erix-station）与引擎自己的续跑读口都在读 `record.foldedFacts`。于是：
+ *   · **盘上**只剩通道（写侧一份事实只存一处）；
+ *   · **读侧**把通道行经 `foldRecordsToFacts`（旧形状）+ `composeFoldFactsText`（现场拼）补到
+ *     **切点那一轮**的轮记录上 ⇒ 宿主读出形状不变。
+ * 三条硬口径：
+ *   ① **旧账本优先**：记录自己已经带着 `foldedFacts`（停写之前落的）⇒ **一个字节都不改**，
+ *      不拿投影覆盖它（那会把「模型当时见过的那一份」换成重算值）；
+ *   ② **无九列行 ⇒ 逐字返回原数组**（零折叠的 run 一个对象都不新造 ⇒ 既有宿主与 golden 零回归）；
+ *   ③ 同一轮多条折（拆轮那一发）⇒ 取 `seq` 最大的那一条（最新那一折才是当前水位线）。
+ *
+ * 纯函数：不读时钟、不碰 IO；入参行可以乱序（内部按 `seq` 排）。
+ *
+ * @param {object[]} records `load()` 已折叠的轮记录
+ * @param {object[]} foldRows `folds` 通道的行（九列，或已经就是旧形状）
+ * @returns {object[]} 需要补键的那些记录被**浅拷贝**后替换，其余保持原引用
+ */
+export function projectFoldFactsOntoRoundRecords(records, foldRows) {
+  const rows = (Array.isArray(foldRows) ? foldRows : [])
+    .filter((row) => row !== null && typeof row === "object");
+  if (rows.length === 0 || !Array.isArray(records) || records.length === 0) return records;
+  const sorted = sortFoldsBySeq(rows);
+  // 九列行 → 旧形状（带 `text`：`foldRecordsToFacts` 里已由 `description` 导出）；
+  // 已经是旧形状的行原样。两者混装时逐行分流，不让一种形状污染另一种。
+  const nineCol = sorted.filter(isFoldRecord);
+  const converted = new Map();
+  if (nineCol.length > 0) {
+    foldRecordsToFacts(nineCol).forEach((facts, index) => converted.set(nineCol[index], facts));
+  }
+  /** @type {Map<number, object>} 切点轮 → 该轮最新那一折 */
+  const byRound = new Map();
+  for (const row of sorted) {
+    const cutRound = Number.isSafeInteger(row.cutRound)
+      ? /** @type {number} */ (row.cutRound)
+      : (Number.isSafeInteger(row.to) ? /** @type {number} */ (row.to) : undefined);
+    if (cutRound === undefined) continue;
+    const facts = converted.get(row) ?? (typeof row.text === "string" ? row : undefined);
+    if (facts === undefined) continue;
+    const existing = byRound.get(cutRound);
+    const seqOf = (/** @type {object} */ value) => (Number.isSafeInteger(value?.seq) ? value.seq : 0);
+    if (existing === undefined || seqOf(row) >= seqOf(existing)) byRound.set(cutRound, facts);
+  }
+  if (byRound.size === 0) return records;
+  return records.map((record) => {
+    if (record === null || typeof record !== "object") return record;
+    if (record[FOLDED_FACTS_RECORD_FIELD] !== undefined) return record;   // ① 旧账本原样
+    const facts = byRound.get(/** @type {number} */ (record.round));
+    if (facts === undefined) return record;
+    return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(facts) };
+  });
+}
+
+/**
  * 合并读（ADR §4）的**唯一口径**（issue #971 ②）：`folds` 通道 ∪ 轮记录 `foldedFacts`，按
  * `foldIdentityKey` 去重、**通道行优先**（轮记录先占位、通道行后入覆盖），再按 `seq` 升序。
  * 纯函数、不 clone（调用方自己决定要不要副本）。orchestrator 的 resume 合并读与两侧 store 的

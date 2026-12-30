@@ -33,6 +33,7 @@ import {
   readFoldProvenance,
   FOLDED_SUMMARY_FED_TEXT_KEY,
 } from "./fold-summary-journal.js";
+import { composeFoldFactsText, messagesFromRoundRecords } from "./fold-text-compose.js";
 
 /** 一条「覆盖到水位线」的折叠摘要事实。
  * `origin` 如实交代这份替代物从哪来（#462 放宽的那一格）：
@@ -133,9 +134,16 @@ export function pickCoveringFoldSummary(records, foldedThrough) {
  *
  * @param {object[]} records
  * @param {number} foldedThrough
+ * @param {{ foldRows?: object[], rounds?: object[], roundRecords?: object[], recoveryHint?: string }} [options]
+ *   issue #1284 新增第三路（③）：`foldRows` = **`folds` 通道 / 合并读**的折叠行。轮记录那份
+ *   `foldedFacts` 自本单起停写 ⇒ 新账本只有通道行可读，而通道行**不带 `text`**（设计稿 §10 P6：
+ *   表不存 text）⇒ 本折的替代文本经 `composeFoldFactsText` **现场拼**（旧行自带的 `text` 原样、
+ *   否则取 `description` 列、再否则从被折轮次重抽）。重抽原料：`rounds` 直接给消息列表，
+ *   或 `roundRecords` 给轮记录（本函数按本折区间自己筛）。
+ *   优先级：① 事实行 > ② 轮记录 `foldedFacts`（旧账本）> ③ 通道行——旧账本行为逐字不变。
  * @returns {{ fact: FoldSummaryFact, origin: "journal"|"strategy" }|undefined}
  */
-export function pickCoveringFoldAlternative(records, foldedThrough) {
+export function pickCoveringFoldAlternative(records, foldedThrough, options = {}) {
   const journal = pickCoveringFoldSummary(records, foldedThrough);
   if (journal !== undefined) return { fact: journal, origin: "journal" };
   if (!Number.isSafeInteger(foldedThrough) || foldedThrough < 1) return undefined;
@@ -161,7 +169,41 @@ export function pickCoveringFoldAlternative(records, foldedThrough) {
       }
     }
   }
-  return best === undefined ? undefined : { fact: best, origin: "strategy" };
+  const fromRecord = best === undefined ? undefined : { fact: best, origin: "strategy" };
+  if (fromRecord !== undefined) return fromRecord;
+  // ── ③ issue #1284：`folds` 通道行（轮记录停写后的唯一事实源）───────────────────────────
+  // 区间两列（`cutRound` / 平铺 `to`）两种形状都收；文本经现场拼，拼不出（既无 `description`
+  // 又无可重抽的轮次）就跳过本行，不猜空串。
+  let bestRow;
+  let bestRowTo = 0;
+  for (const row of Array.isArray(options.foldRows) ? options.foldRows : []) {
+    const to = Number.isSafeInteger(row?.to)
+      ? /** @type {number} */ (row.to)
+      : (Number.isSafeInteger(row?.cutRound) ? /** @type {number} */ (row.cutRound) : 0);
+    if (to < foldedThrough) continue;
+    const rounds = Array.isArray(options.rounds)
+      ? options.rounds
+      : messagesFromRoundRecords(
+        Array.isArray(options.roundRecords) ? options.roundRecords : [],
+        {
+          ...(Number.isSafeInteger(row?.from) ? { from: /** @type {number} */ (row.from) } : {}),
+          ...(Number.isSafeInteger(row?.fromRound) ? { from: /** @type {number} */ (row.fromRound) } : {}),
+          ...(Number.isSafeInteger(row?.to) ? { to: /** @type {number} */ (row.to) } : {}),
+          ...(Number.isSafeInteger(row?.cutRound) ? { to: /** @type {number} */ (row.cutRound) } : {}),
+        },
+      );
+    const text = composeFoldFactsText({
+      fold: row,
+      rounds,
+      ...(typeof options.recoveryHint === "string" ? { recoveryHint: options.recoveryHint } : {}),
+    });
+    if (typeof text !== "string" || text === "") continue;
+    if (to >= bestRowTo) {
+      bestRow = { ...row, text, origin: "strategy" };
+      bestRowTo = to;
+    }
+  }
+  return bestRow === undefined ? undefined : { fact: bestRow, origin: "strategy" };
 }
 
 /**

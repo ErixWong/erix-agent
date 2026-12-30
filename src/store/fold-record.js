@@ -87,8 +87,8 @@ function intColumn(value, min = 0) {
  * 逐格口径（判据见 `test/store/fold-record-261128.test.js`）：
  * - `foldId`：`foldedFacts.foldId ?? foldedFacts.fingerprint`（ADR：`fingerprint` **并入** `fold_id`，
  *   同一身份不是两个）。两者都没有 ⇒ `TypeError`——它是幂等键，重投去重全靠它。
- * - `description`：`summary ?? text`（`summary` 是摘要器写的三节正文，正是这一列；`text` 是今天
- *   累计正文，也是它的来源）。都没有 ⇒ `TypeError`（not null 列）。
+ * - `description`：`summary ?? text ?? increment.text`（issue #1284：模型折的替代物本体就是 `text`，
+ *   改前会退到机械增量 ⇒ 通道里没有模型摘要）。都没有 ⇒ `TypeError`（not null 列）。
  * - `title`：有非空 `facts.title` 就带（issue #1174：title 现在**只有模型写的才有**；
  *   旧行为是 `origin === "semantic"` 且 `titleFallback !== true` 才带，而首行派生已整个删除）。
  *   缺席 = `NULL` = 模型没给标题（这个折做不了「遥远的回忆」），不是空串。
@@ -112,16 +112,25 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     );
   }
 
-  // **只认本折的正文**：`summary`（模型写的三节）或 `increment.text`（本折增量）。
-  // 绝不拿 `facts.text` 顶替——那是**累计**正文，用它当 `description` 就等于「每折把整份累计文本
-  // 存一遍」，正是形状稿否掉的那个形状（实测 3.9k → 5.9k → 6.9k token，涨的全是重复）。
-  // copilot 复审 #991 抓到的第一处。
+  // **只认本折的正文**，优先序 `summary` → `text` → `increment.text`（issue #1284 改定）：
+  //   · `summary`：旧语义折那一格（`buildFoldedFacts` 只在 `origin === "semantic"` 时写）。
+  //   · `text`：**模型折的替代物本体**——`fold-llm` 交回的 `foldSummary` **没有** `summary` 键
+  //     （只有 `text`/`increment`/`title`/`description`），所以改前这一折的 `description` 会退到
+  //     `increment.text` = **机械**替代物 ⇒ 通道里根本没有模型写的那一份，读侧现场拼也只能拼出
+  //     机械文本。issue #1284 的判据「现场拼出的文本与停写前 `foldedFacts.text` 逐字一致」要求
+  //     列里存的就是 `text` 那一份（设计稿 §10 P6：模型折的 `foldedFacts.text` 就是 `description`）。
+  //   · `increment.text`：本折增量（机械折）。
+  // 关于 copilot 复审 #991 的「不许拿累计 `text` 顶替」：那条顾虑在今天的尺子下**不成立**——
+  // `buildFoldedFacts` 已经把 `text` 前缀夹断到 `FOLDED_FACTS_MAX_BYTES`（4096 字节）之内，
+  // 所以每折的 `description` 上界是 4KB，不是「整份累计正文按折存 N 份」的无界增长。
+  // 机械折**字节不变**（实测：`summary` 缺席时 `textBudget = maxBytes` ⇒ `text === increment.text`，
+  // 对拍用例 `test/compact/fold-text-compose-1284.test.js` 钉住）。
   const increment = /** @type {{ text?: unknown }} */ (facts.increment ?? {});
-  const description = textColumn(facts.summary) ?? textColumn(increment.text);
+  const description = textColumn(facts.summary) ?? textColumn(facts.text) ?? textColumn(increment.text);
   if (description === undefined) {
     throw new TypeError(
-      "toFoldRecord: 缺 description（本折既没有 summary 也没有 increment.text）——该列 not null；"
-        + "累计 text 不许顶替（那会把整份累计正文按折存 N 份）",
+      "toFoldRecord: 缺 description（本折既没有 summary、也没有 text / increment.text）——该列 not null；"
+        + "列里只存本折那一份替代物（写侧 `buildFoldedFacts` 已把它夹断到 FOLDED_FACTS_MAX_BYTES 内）",
     );
   }
 
