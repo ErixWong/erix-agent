@@ -2483,6 +2483,21 @@ Historical shape only: before 0.42.0 the now-removed `loadRunStateStatus` resolv
 string at all — the terminal status is derived by the host from the result (see the runState lifecycle
 section below and `docs/host-upgrade-guide-0.42.0.md`)
 
+**`appendRound` retirement — version deliberately not pinned yet (issue #1285, design §10 P7).** `appendRound`
+stays a **required** method for the whole of store v2 phase 3. Its role has already shrunk: since 3-a-2
+(0.43.0) the message **body** left it for the `messages` channel, so today `appendRound` carries **only the
+round envelope** (`round` / `roundKey` / `response` / `usage` / `engine_usage` / `judge` / `wrapup` /
+`summary` / …), and `load()` projects that envelope plus the message rows back into a `RoundRecord[]`. It
+cannot be deleted while it is the **only** writer of that envelope: the port has no `rounds`-channel write
+method yet (design §12 defines only `appendMessage` / `loadMessages`; a `writeRound` replacement for the
+envelope is a later phase, not shipped). Pinning a version (e.g. "removed in 0.44.0") would therefore
+promise a deletion that has no replacement to land on — the same trap the 0.42.0 snapshot removal avoided by
+shipping the recompute path first. **The exit condition, stated once:** `appendRound` retires in the same
+0.x cut that (a) ships a `rounds`-channel write method that carries the round envelope, and (b) makes
+`load()` build the envelope from that channel instead of from the round row. Until both hold, hosts must keep
+implementing `appendRound`; no date is invented ahead of the replacement. Tracked by design §10 P7 / phase 3
+(`docs/design/2026-12-27-store-v2-shape.md`).
+
 When an optional method is absent, the engine emits **one**
 `persistence_capability_degraded` event per missing method (`{type, runId,
 method, detail}`) and skips the corresponding persistence for the whole run —

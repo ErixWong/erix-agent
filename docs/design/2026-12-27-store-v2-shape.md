@@ -299,7 +299,7 @@ dedup 冲突）；② 契约「runId 生命周期」一段改写（`clearRecover
 | P4 | `recall` 地址是否换掉 `row_key`/`msg_seq` | 保留一个版本作兼容列 |
 | P5 | `tool-executed` 删不删、`exec-intent` 加不加 | 两个独立决定；先不加（实测 safe 工具重放 1→0） |
 | P6 | station 先落 folds 表，还是引擎继续写 `foldedFacts` 到轮记录 | station 先落表 |
-| P7 | 新写方法可选还是必选；legacy `appendRound` 哪个版本删 | 定版本 + 升级指南 |
+| P7 | 新写方法可选还是必选；legacy `appendRound` 哪个版本删 | **已定（#1285）**：新写方法（`appendMessage`/`loadMessages`）与 `appendEvent`/`loadEvents` 同档＝必需。**`appendRound` 暂不拍板具体删除版本**——0.43.0 后它只承载轮信封、且 port 上还没有 `rounds` 通道写方法作替代，硬拍版本＝承诺一个无替代可落的删除。退役充要条件（与同一 0.x 版一起）：(a) 落一个承载信封的 `rounds` 写方法 + (b) `load()` 改从该通道构造信封；两条成立前宿主必须继续实现。落点：`docs/host-consumer-contract.md`（+`_cn.md`）TranscriptStore 能力档一节、`docs/host-upgrade-guide-0.43.0.md`（+`_cn.md`）|
 | P8 | 折叠事实行（`foldedSummary`/`ttlDegradations`）与 `semantic` 的归处 | events 加 kind |
 | P9 | `toolOutputs` 退役后全文放哪 | **已定：删掉 `toolOutputs`，超限全文不保留（只留 stub）** |
 | P10 | 实例列叫什么 | `invocation_id` |

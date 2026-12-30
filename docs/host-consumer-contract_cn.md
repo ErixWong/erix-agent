@@ -1990,6 +1990,8 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 （`(runId: string) => Promise<string | undefined>`）。0.42.0 起引擎根本不写终态字符串 —— 终态由宿主
 从结果派生（见下面 runState 生命周期那节与 `docs/host-upgrade-guide-0.42.0_cn.md`）
 
+**`appendRound` 退役——版本号故意暂不拍板（issue #1285，设计稿 §10 P7）。** store v2 阶段 3 全程 `appendRound` 仍是**必需**方法。它的职责已经收窄：自 3-a-2（0.43.0）起消息**正文**已离它而去、进了 `messages` 通道，所以今天 `appendRound` 只承载**轮信封**（`round` / `roundKey` / `response` / `usage` / `engine_usage` / `judge` / `wrapup` / `summary` / …），`load()` 再把那层信封与消息行投影回 `RoundRecord[]`。只要它还是那层信封的**唯一**写方，就不能删：port 上还没有 `rounds` 通道的写方法（设计稿 §12 只定了 `appendMessage` / `loadMessages`；承载信封的 `writeRound` 替代是更后的阶段，尚未落地）。所以硬拍一个版本（如「0.44.0 删」）等于承诺一个没有替代可落的删除——这正是 0.42.0 快照删除靠「先落重算路径」避开的坑。**退役条件只写一次：** `appendRound` 与同一个 0.x 版一起退役，那个版本必须同时 (a) 落一个承载轮信封的 `rounds` 通道写方法，且 (b) 让 `load()` 从那条通道而不是从轮行构造信封。两条都成立之前，宿主必须继续实现 `appendRound`；不提前替尚未到来的替代臆造日期。追踪在设计稿 §10 P7 / 阶段 3（`docs/design/2026-12-27-store-v2-shape.md`）。
+
 可选方法缺失时，引擎对每个缺失方法只发**一条**
 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`），
 随后整轮 run 跳过对应持久化——不每轮刷屏。`getToolMetadata` 与 `emit` 仍是可选项。
