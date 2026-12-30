@@ -96,13 +96,13 @@ import {
   cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createFileTranscriptStore } from "../src/index.js";
-import { foldLedgerMessages, foldMessageRows, MESSAGE_ROW_KIND } from "../src/store/message-rows.js";
-import { recoveryRowsPath, safeRunId, transcriptPath } from "../src/store/file.js";
+import { foldLedgerMessages, foldMessageRows, mergeMessageChannelRows, MESSAGE_ROW_KIND } from "../src/store/message-rows.js";
+import { messagesPath, recoveryRowsPath, safeRunId, transcriptPath } from "../src/store/file.js";
 import {
   formatSkip, printableEndpoint, resolveRealUpstream, TMP_PREFIX,
 } from "./e2e-real-gate.mjs";
@@ -130,6 +130,12 @@ const LEDGER_SUFFIX = suffixFrom(transcriptPath, "transcriptPath");
  * 因为侧车只在部分文本被刷出时才落盘）。`resume-real-e2e` 在 0.32.0 修过同一形状，这里跟上。
  */
 const RECOVERY_SUFFIX = suffixFrom(recoveryRowsPath, "recoveryRowsPath");
+/**
+ * messages 通道侧车 `<safeRunId(runId)>.messages.jsonl` 的尾巴（`messagesPath`，issue #1283）。
+ * 阶段 3-a-2 起引擎正文（消息行）写在这里、不再写在主账本里 ⇒ 只读主账本就看不见正文。
+ * 同一个名字坑：它也**以 `LEDGER_SUFFIX` 结尾** ⇒ 既不能把它数成第二本账本，也不能不数。
+ */
+const MESSAGES_SUFFIX = suffixFrom(messagesPath, "messagesPath");
 /**
  * 「半截正文」那个槽的尾巴 `<safeRunId(runId)>.partial.jsonl`（issue #827 第 3 刀的形状）。
  * issue #1250 把那条通道整条删了 ⇒ **本仓的引擎不再写它**，helper 也随之没了，于是这里只能
@@ -383,34 +389,58 @@ function isLegacyPartialSlotName(name) {
   return name.endsWith(LEGACY_PARTIAL_SUFFIX);
 }
 
+/** messages 侧车的名字（`<safeRunId(runId)>.messages.jsonl`，实现见 `src/store/file.js#messagesPath`）。 */
+function isMessagesSidecarName(name) {
+  return name.endsWith(MESSAGES_SUFFIX);
+}
+
 /**
  * 「这个 `*.jsonl` 是不是一本**账本**」：以 `LEDGER_SUFFIX` 结尾，且**不是**恢复行侧车。
  * 侧车不是一本账本（一行都不是轮记录，`store.load()` / `loadRawRows()` 也读不到它）。
  * 收窄只排掉「恰好是侧车形状」的名字——多出来的任何 `*.jsonl`（另一个 run 的账本、手拼错名的
  * 第二本）仍然算第二本账本，`readLedger()` 照旧抛（离线自检 ⑦ 拿真两份反向证这一点）。
+ * issue #1283（阶段 3-a-2）：messages 侧车也不是账本（它载 `{round, seq, message}` 通道行），一并排掉。
  */
 function isLedgerName(name) {
-  return name.endsWith(LEDGER_SUFFIX) && !isRecoverySidecarName(name) && !isLegacyPartialSlotName(name);
+  return name.endsWith(LEDGER_SUFFIX)
+    && !isRecoverySidecarName(name)
+    && !isLegacyPartialSlotName(name)
+    && !isMessagesSidecarName(name);
 }
 
 function listLedgerFiles(dir) {
   return existsSync(dir) ? readdirSync(dir).filter(isLedgerName).sort() : [];
 }
 
-/** 侧车名单：与 `listLedgerFiles()` **互补**——目录里全部 `*.jsonl` = 账本 ∪ 侧车（两种），谁都不许「既不数也不判」。 */
+/** 侧车名单：与 `listLedgerFiles()` **互补**——目录里全部 `*.jsonl` = 账本 ∪ 侧车，谁都不许「既不数也不判」。 */
 function listRecoverySidecarFiles(dir) {
   return existsSync(dir)
     ? readdirSync(dir).filter((name) => isRecoverySidecarName(name) || isLegacyPartialSlotName(name)).sort()
     : [];
 }
 
+/** messages 侧车名单（issue #1283）：同样属于「侧车」那一侧，互补判据要把它数进去。 */
+function listMessagesSidecarFiles(dir) {
+  return existsSync(dir) ? readdirSync(dir).filter(isMessagesSidecarName).sort() : [];
+}
+
 function listCorruptFiles(dir) {
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.includes(CORRUPT_MARK)).sort() : [];
 }
 
+/**
+ * 读账本——**主账本 + messages 侧车合并**（issue #1283）。
+ *
+ * 阶段 3-a-2 起正文落在 `<base>.messages.jsonl` ⇒ 只读主账本就看不见 tool_result / 新形状消息行。
+ * 归并直接调引擎读侧的 `mergeMessageChannelRows()`（`src/store/message-rows.js`，`load()` 的跨通道
+ * 入参）：老账本（0.22.0 夹具，正文在主账本里）没有侧车 ⇒ 原样透传；新写的轮次从侧车接回来。
+ * `raw` / `partial` 仍只指主账本（S2 的「老行是字节前缀」判据口径逐字不变），`parseErrors` 是两本之和。
+ */
 function readLedger(dir) {
   const files = listLedgerFiles(dir);
-  if (files.length === 0) return { file: null, raw: "", rows: [], partial: "", parseErrors: [] };
+  if (files.length === 0) {
+    return { file: null, raw: "", rows: [], partial: "", parseErrors: [], sidecar: null };
+  }
   if (files.length > 1) throw new Error(`临时 --dir 下出现了多份账本（不该发生）：${files.join(",")}`);
   const file = join(dir, files[0]);
   const raw = readFileSync(file, "utf8");
@@ -426,7 +456,35 @@ function readLedger(dir) {
       parseErrors.push(`${line.slice(0, 80)}（${error?.message ?? ""}）`);
     }
   }
-  return { file, raw, rows, partial, parseErrors };
+  const sidecarPath = join(dir, `${files[0].slice(0, -LEDGER_SUFFIX.length)}${MESSAGES_SUFFIX}`);
+  if (!existsSync(sidecarPath)) return { file, raw, rows, partial, parseErrors, sidecar: null };
+  const sidecarRaw = readFileSync(sidecarPath, "utf8");
+  const sidecarLines = sidecarRaw.split("\n");
+  /** @type {any[]} */
+  const sidecarRows = [];
+  for (const line of sidecarLines.slice(0, -1)) {
+    if (line.trim() === "") continue;
+    try {
+      sidecarRows.push(JSON.parse(line));
+    } catch (error) {
+      parseErrors.push(`侧车 ${line.slice(0, 80)}（${error?.message ?? ""}）`);
+    }
+  }
+  const sidecar = {
+    file: sidecarPath,
+    raw: sidecarRaw,
+    rows: sidecarRows,
+    partial: sidecarLines[sidecarLines.length - 1],
+  };
+  // runId 只用来派生侧车行的兼容列（`dedupKey` 逐字 = `<runId>:msg:<round>:<seq>`，S3 钉的就是它）。
+  return {
+    file,
+    raw,
+    partial,
+    rows: mergeMessageChannelRows(rows, sidecarRows, { runId: resolveRunIdForTranscript(dir, files[0]) }),
+    parseErrors,
+    sidecar,
+  };
 }
 
 /**
@@ -487,7 +545,8 @@ function loadFixtureJournal() {
 /** 把夹具原样搬进一个临时 `--dir`（字节逐字拷：S2 的「老行是字节前缀」靠的就是这份字节）。 */
 function copyFixtureInto(targetDir, fixture) {
   mkdirSync(targetDir, { recursive: true });
-  for (const suffix of [LEDGER_SUFFIX, ".state.json", ".status.json", ".snapshot.json"]) {
+  // issue #1283：万一夹具日后带上 messages 侧车，它也是「老账本的一部分」，逐字同上。
+  for (const suffix of [LEDGER_SUFFIX, MESSAGES_SUFFIX, ".state.json", ".status.json", ".snapshot.json"]) {
     const from = join(fixture.dir, `${safeRunId(fixture.runId)}${suffix}`);
     if (existsSync(from)) writeFileSync(join(targetDir, `${safeRunId(fixture.runId)}${suffix}`), readFileSync(from));
   }
@@ -734,16 +793,36 @@ test("断言集自身的不变量：旧形状/新形状判据、原样透传、�
     "旧槽名也以账本后缀结尾——同一个坑（#827 第 3 刀拆文件时长出来的），判据必须建在它上面");
   assert.ok(LEDGER_SUFFIX.endsWith(".jsonl") && RECOVERY_SUFFIX.endsWith(LEDGER_SUFFIX),
     "侧车名以账本后缀结尾——这正是数成第二本账本那个坑的形状，判据必须建立在这一点上");
+  // issue #1283：messages 侧车是同一个坑的第三种名字（正文自 3-a-2 起在它里面）。
+  assert.equal(MESSAGES_SUFFIX, ".messages.jsonl", `正文侧车后缀应点名它，实测 ${MESSAGES_SUFFIX}`);
+  assert.ok(MESSAGES_SUFFIX.endsWith(LEDGER_SUFFIX),
+    "messages 侧车名也以账本后缀结尾（本单那条「多份账本」假红的根因）");
   const nameBox = mkdtempSync(join(tmpdir(), "erix-xversion-names-"));
   try {
     writeFileSync(join(nameBox, `run-a${LEDGER_SUFFIX}`), "{}\n", "utf8");
     writeFileSync(join(nameBox, `run-a${RECOVERY_SUFFIX}`), "{}\n", "utf8");
     writeFileSync(join(nameBox, `run-a${LEGACY_PARTIAL_SUFFIX}`), "{}\n", "utf8");
+    writeFileSync(join(nameBox, `run-a${MESSAGES_SUFFIX}`), JSON.stringify({
+      round: 1, seq: 0,
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "正文在侧车里" }] },
+    }) + "\n", "utf8");
     assert.deepEqual(listLedgerFiles(nameBox), [`run-a${LEDGER_SUFFIX}`],
       "侧车不许被数成第二本账本（真模型端点上随机命中，这条判据就是那条红的离线替身）");
     assert.deepEqual(listRecoverySidecarFiles(nameBox),
       [`run-a${LEGACY_PARTIAL_SUFFIX}`, `run-a${RECOVERY_SUFFIX}`].sort(),
       "侧车要被**数到**：全部 *.jsonl = 账本 ∪ 侧车，没有第三种名字");
+    assert.deepEqual(listMessagesSidecarFiles(nameBox), [`run-a${MESSAGES_SUFFIX}`],
+      "messages 侧车也要被数到（#1283：它既不算账本也不算恢复行侧车，不数就是「既不数也不判」）");
+    // 读法本身的牙齿：正文在侧车里时，`readLedger` 必须看得见那条 tool_result（只读主账本这里是 0）。
+    const mergedInBox = readLedger(nameBox);
+    const mergedMessageRows = mergedInBox.rows.filter((row) => row?.kind === MESSAGE_ROW_KIND);
+    assert.equal(mergedMessageRows.length, 1,
+      "侧车里的消息行没被合进读法（那正是本单三条红的形状）");
+    assert.equal(messagesOf(mergedMessageRows[0] ?? {})
+      .flatMap((message) => blocksOf(message)).filter((block) => block?.type === "tool_result").length, 1,
+      "合并读法必须能拿到侧车里的 tool_result 块本体");
+    assert.equal(mergedInBox.file.endsWith(`run-a${LEDGER_SUFFIX}`), true,
+      "合并后 file 仍须指向主账本（S2 字节前缀判据的口径不变）");
     writeFileSync(join(nameBox, `run-b${LEDGER_SUFFIX}`), "{}\n", "utf8");
     assert.throws(() => readLedger(nameBox), /多份账本/u,
       "真出现第二本账本（脑裂）时仍须抛——收窄不能把不变量一起关掉");
@@ -1062,15 +1141,18 @@ test("跨版本 e2e：0.22.0 夹具账本 → 0.23.0 读（原样透传/恰好�
     }
 
     const afterLedger = readLedger(transcripts);
-    // 目录里全部 `*.jsonl` 必须**恰好**分成「一本账本 + 0..n 个恢复行侧车」：侧车可以出现
-    // （续跑时部分文本被刷出就落盘），但除这两种名字外不许有第三种，也不许出现第二本账本。
+    // 目录里全部 `*.jsonl` 必须**恰好**分成「一本账本 + 0..n 个恢复行侧车 + messages 侧车」：恢复行
+    // 侧车可以出现（续跑时部分文本被刷出就落盘），messages 侧车自 #1283 起必有（本轮正文在里面）。
     {
       const allJsonl = readdirSync(transcripts).filter((name) => name.endsWith(LEDGER_SUFFIX)).sort();
       const ledgers = listLedgerFiles(transcripts);
-      const sidecars = listRecoverySidecarFiles(transcripts);
+      const sidecars = [...listRecoverySidecarFiles(transcripts), ...listMessagesSidecarFiles(transcripts)].sort();
       assert.deepEqual(allJsonl, [...ledgers, ...sidecars].sort(),
         `出现既不算账本也不算侧车的 *.jsonl（判据漏了一类文件）：${allJsonl.join(",")}`);
       assert.equal(ledgers.length, 1, `续跑后应当只有一本账本（脑裂）：${ledgers.join(",")}`);
+      // #1283：正文换道后「新形状消息行」只可能来自侧车 ⇒ 侧车必须在场且名字逐字等于 messagesPath。
+      assert.deepEqual(listMessagesSidecarFiles(transcripts), [basename(messagesPath(transcripts, runId))],
+        "续跑后必须有一份正文侧车（没它就是换道没生效，S3 的新形状判据会静默落空）");
     }
     const afterRaw = afterLedger.raw;
     const afterRows = afterLedger.rows;
@@ -1198,7 +1280,9 @@ test("跨版本 e2e：0.22.0 夹具账本 → 0.23.0 读（原样透传/恰好�
       assert.equal(hashFileIfExists(gate.configPath), configHashBefore,
         `闸门选中的配置 ${gate.configPath} 被改写了（${configHashBefore} → ${hashFileIfExists(gate.configPath)}）`);
       const leaked = [`${safeRunId(runId)}${LEDGER_SUFFIX}`, `${safeRunId(runId)}.snapshot.json`,
-        `${safeRunId(runId)}.state.json`, `${safeRunId(runId)}.status.json`]
+        `${safeRunId(runId)}.state.json`, `${safeRunId(runId)}.status.json`,
+        // #1283：正文侧车也算泄露（`--dir` 被丢掉时它同样会落进真实目录）。
+        `${safeRunId(runId)}${MESSAGES_SUFFIX}`]
         .filter((name) => existsSync(join(realTranscripts, name)));
       assert.deepEqual(leaked, [], `真实 ~/.erix/transcripts 下出现了本次 run 的文件（--dir 没生效？）：${leaked.join(",")}`);
       assert.equal(existsSync(join(realErix, "outputs", safeRunId(runId))), false,
