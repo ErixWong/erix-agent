@@ -14,6 +14,9 @@ import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
 import { injectFoldSummaryIntoHead, planFoldedHistoryTrim } from "../compact/resume-fold-trim.js";
 import { HISTORY_BLOCK_PREFIX } from "../compact/history-block.js";
+// P8（#1285）：折叠 provenance（`foldedSummary`/`ttlDegradations`）住在轮记录上，
+// 读侧统一经 `readFoldProvenance`（见 `fold-summary-journal.js#FOLD_PROVENANCE_STORAGE`），不直读字段。
+import { readFoldProvenance } from "../compact/fold-summary-journal.js";
 // issue #1257（store v2 阶段 2-b）：读侧的「快照 **OR** events」合并（kind 词表与写侧同源）。
 import { applyRunStateEventsToResumeContext } from "./run-state-events.js";
 // issue #1259（store v2 阶段 2-c）：可重算派生量的**账本重算**（纯函数 + 续跑接线）。
@@ -844,8 +847,9 @@ export async function restoreResume(ctx) {
         // 追加一条 `summary: "missing"` 的历史条目，污染 judge 看到的轮次历史。
         // issue #1234：超窗配额的领用事实行（`…:context-window-recovery:<fp>`）同形（无轮正文），
         // 同一条守卫必须认它，否则每个领用过超窗配额的 run 在 resume 后都会多一条脏历史。
+        const provenance = readFoldProvenance(record);
         const isEngineFactRow = (record?.messages?.length ?? 0) === 0
-          && (record?.foldedSummary !== undefined || record?.ttlDegradations !== undefined
+          && (provenance.foldedSummary !== undefined || provenance.ttlDegradations !== undefined
             || record?.[CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD] !== undefined);
         if ((record.round ?? 0) > 0 && !isEngineFactRow) {
           // issue #470 判据②：这一格**不再合成字面量** `"missing"`。写侧 `parseL1Summary` 的既定

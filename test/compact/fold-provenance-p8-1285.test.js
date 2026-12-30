@@ -58,3 +58,34 @@ test("gap1/P8：resume 取源确实经这条收口点读轮记录（helper 是�
   assert.equal(chosen?.text, "覆盖到3", "必须选覆盖水位线的最靠后那份 ⇒ 读的是轮记录上的 foldedSummary");
   assert.equal(pickCoveringFoldSummary(records, 4), undefined, "覆盖不到水位线 ⇒ undefined");
 });
+
+test("gap1/P8 源码钉：src 里对 foldedSummary/ttlDegradations 的直接属性读必须全经 readFoldProvenance", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const SRC = new URL("../../src/", import.meta.url).pathname;
+  const DEF_FILE = join(SRC, "compact", "fold-summary-journal.js"); // 定义/唯一入口本身，豁免
+  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) return walk(p);
+    return e.name.endsWith(".js") && !e.name.endsWith(".d.ts") ? [p] : [];
+  });
+  const fieldAccess = /\.(?:foldedSummary|ttlDegradations)\b/g;
+  const violations = [];
+  for (const file of walk(SRC)) {
+    if (file === DEF_FILE) continue;
+    const lines = readFileSync(file, "utf8").split("\n");
+    lines.forEach((raw, i) => {
+      const line = raw.replace(/\/\/.*$/, "");            // 剔行注释
+      if (line.trim().startsWith("*")) return;             // 剔 JSDoc 续行
+      for (const m of line.matchAll(fieldAccess)) {
+        const before = line.slice(0, m.index);              // 访问点之前的文本
+        // 允许：经 helper 返回值的链式访问 `…readFoldProvenance(record).foldedSummary`（紧跟 `)`）
+        //      或已经取进局部变量 `provenance` 后的 `provenance.foldedSummary`。
+        const ok = before.endsWith(")") || /\bprovenance$/.test(before.trim());
+        if (!ok) violations.push(`${file.replace(SRC, "src/")}:${i + 1}: ${raw.trim()}`);
+      }
+    });
+  }
+  assert.deepEqual(violations, [],
+    `发现直读轮记录 provenance 字段的消费者（应改走 readFoldProvenance）:\n${violations.join("\n")}`);
+});

@@ -66,6 +66,12 @@ export const FOLD_PROVENANCE_STORAGE = Object.freeze({
  * 读侧**唯一入口**：无论 resume 取源（foldedSummary 及其 `foldedRoundRange`）还是 TTL 降级，
  * 都经这里拿，将来换归处只改一处。缺字段返回 `undefined`（无事实不造默认值）。
  *
+ * 当前共用它的读侧消费者：`resume-fold-trim.js#pickCoveringFoldSummary`、
+ * `orchestrator.js`（账本水位线）、`resume-manager.js`（引擎事实行守卫）——不再直读 `record.foldedSummary`。
+ * 这一约束由 `test/compact/fold-provenance-p8-1285.test.js` 的**源码钉**强制：src 里出现
+ * 非经本函数的 `.foldedSummary`/`.ttlDegradations` 属性读就红。`FOLD_PROVENANCE_STORAGE` 是那个
+ * 归处决定的**声明式清单**（由同一测试钉住），不跑运行时路由——路由靠的是这个唯一入口。
+ *
  * @param {any} record 一条轮记录
  * @returns {{ foldedSummary: any, ttlDegradations: any }}
  */

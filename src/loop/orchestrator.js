@@ -208,6 +208,7 @@ import {
   foldSummaryFingerprint,
   pickFedSummaryTextBlock,
   pinFedSummaryBlock,
+  readFoldProvenance,
   stableFingerprint,
 } from "../compact/fold-summary-journal.js";
 import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
@@ -1989,7 +1990,8 @@ export async function runToolLoop(options) {
     for (const record of records) {
       const candidates = [
         record?.foldedRoundRange?.to,
-        record?.foldedSummary?.foldedRoundRange?.to,
+        // P8（#1285）：折叠 provenance 读侧经唯一入口 `readFoldProvenance`，不直读 `record.foldedSummary`。
+        readFoldProvenance(record).foldedSummary?.foldedRoundRange?.to,
         record?.foldedFacts?.to,
       ];
       for (const value of candidates) {
