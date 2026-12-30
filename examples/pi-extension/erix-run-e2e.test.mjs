@@ -42,6 +42,8 @@ import {
 import { assertGateNotRetired } from "../e2e-real-gate.mjs";
 // 选项名闸（`RUN_TOOL_LOOP_OPTION_NAMES` 的唯一执行点）：见下面那条「始终跑、不联网」的前置格。
 import { assertRunToolLoopOptionNames } from "../../src/loop/option-normalization.js";
+import { messagesPath, safeRunId, transcriptPath } from "../../src/store/file.js";
+import { mergeMessageChannelRows } from "../../src/store/message-rows.js";
 import * as core from "./erix-run-core.js";
 import {
   createAsyncJobRegistry,
@@ -333,6 +335,50 @@ const RUN_TASK = [
   "首行写「任务已完成」。",
 ].join("\n");
 
+/** 从落盘路径助手推出「某种文件的名字后缀」（探针 runId 是安全 id ⇒ 文件名 = `<探针><后缀>`）。 */
+function suffixFrom(pathFor, label) {
+  const probe = "probe-suffix-probe";
+  const name = path.basename(pathFor("/", probe));
+  if (!name.startsWith(safeRunId(probe)) || name === safeRunId(probe)) {
+    throw new Error(`${label} 的文件名形状不是 <safeRunId(runId)><后缀>（实得 ${name}）⇒ 后缀推不出来`);
+  }
+  return name.slice(safeRunId(probe).length);
+}
+/** 主账本后缀（`.jsonl`）；由 `transcriptPath()` 现场推，不手抄。 */
+const LEDGER_SUFFIX = suffixFrom(transcriptPath, "transcriptPath");
+/**
+ * messages 侧车后缀（`.messages.jsonl`，issue #1283）：阶段 3-a-2 起引擎正文写在那里，
+ * 它**也以 `LEDGER_SUFFIX` 结尾** ⇒ 拿 transcriptPath 换后缀就能拿到正文侧车的名。
+ */
+const MESSAGES_SUFFIX = suffixFrom(messagesPath, "messagesPath");
+
+/** 逐行 `JSON.parse` 一份 jsonl（不在场 ⇒ 空数组）；干净收尾的真 run 不会有残段。 */
+function parseJsonl(file) {
+  return existsSync(file)
+    ? readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line))
+    : [];
+}
+
+/**
+ * 读一份 transcript —— **主账本 + messages 侧车合并**（issue #1283）。
+ *
+ * 为什么必须合：阶段 3-a-2 换道后正文（带 tool_result 的消息行）落在 `<base>.messages.jsonl`，
+ * 主账本只剩轮载体与簿记行 ⇒ 只读 transcriptPath 那一份，E9/E11/E13 一个结果块也看不见。
+ * 归并不自己发明口径：直接用引擎读侧的 `mergeMessageChannelRows()`（`src/store/message-rows.js`，
+ * 即 `load()` 的跨通道入参），于是这里看见的行就是宿主 `load()` 折叠前的同一批行。
+ *
+ * @param {string} transcriptFile `payload.artifacts.transcriptPath`
+ * @returns {{ rows: any[], mainRows: any[], sidecarRows: any[] }}
+ */
+function readTranscriptRows(transcriptFile) {
+  const mainRows = parseJsonl(transcriptFile);
+  const sidecarFile = `${transcriptFile.slice(0, -LEDGER_SUFFIX.length)}${MESSAGES_SUFFIX}`;
+  const sidecarRows = parseJsonl(sidecarFile);
+  // runId 只用来派生侧车行的兼容列（roundKey/dedupKey 前缀）；E 组断言只看块本体，不依赖它。
+  const runId = path.basename(transcriptFile, LEDGER_SUFFIX);
+  return { rows: mergeMessageChannelRows(mainRows, sidecarRows, { runId }), mainRows, sidecarRows };
+}
+
 /** 把「每条 RoundRecord 只存本轮新增消息」拼回完整历史（坑 ②） */
 function collapseHistory(records) {
   const seen = new Set();
@@ -482,15 +528,18 @@ test("erix_run 真机 e2e：真 run 的终局四件套 + transcript 新形状 + 
     });
 
     // —— transcript 里 tool_result 的字段面（工单第 3 项第 3 条）——
-    const records = readFileSync(payload.artifacts.transcriptPath, "utf8")
-      .split("\n").filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line));
+    // issue #1283：正文在 messages 侧车里 ⇒ 读法改成「主账本 + 侧车合并」（下面 E9/E10/E11/E13 的
+    // 断言语义逐条不变，只是喂给它们的行不再假设只有一份文件）。
+    const transcriptRows = readTranscriptRows(payload.artifacts.transcriptPath);
+    const records = transcriptRows.rows;
     const history = collapseHistory(records);
     const results = blocksOf(history, "tool_result");
     const allowed = await allowedTopLevelKeys();
     check(`E9 transcript 里有 ≥2 个 tool_result（任务要求两次工具）`, () => {
-      assert.ok(results.length >= 2, `实际 ${results.length} 个；RoundRecord=${records.length} 条`);
-    });
+      assert.ok(results.length >= 2,
+        `实际 ${results.length} 个；合并行=${records.length}`
+        + `（主账本 ${transcriptRows.mainRows.length} + messages 侧车 ${transcriptRows.sidecarRows.length}）`);
+    }, `合并行=${records.length}（主账本 ${transcriptRows.mainRows.length} + 侧车 ${transcriptRows.sidecarRows.length}）`);
     check("E10 落盘块顶层键集合 ⊆ 契约集合（无退役名、无宿主摊平键）", () => {
       const bad = [];
       for (const block of results) {
