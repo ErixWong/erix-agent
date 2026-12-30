@@ -484,3 +484,48 @@ test("#1284-④c 评审二轮 P1：只有 appendFold、没有 loadFolds ⇒ 折�
   assert.equal(fullRows.some((row) => row?.foldedFacts !== undefined), false,
     "读写齐全的 store：轮记录仍然一个字都不带 foldedFacts");
 });
+
+test("#1284-P2-2b 引擎级闭环：真的发生码点切的那一折，哨兵带的边界能让读侧逐字复现被切走的头部", async () => {
+  const { splitRoundForBudget } = await import("../../src/compact/split-round.js");
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord } = await import("../../src/store/fold-record.js");
+  const { estimateTokens } = await import("../../src/index.js");
+  const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
+  let big = "哨兵在这轮开头 row 0 ";
+  for (let g = 1; estimateTokens(big) < 20000 && g < 20000; g += 1) big += `row ${g} xxxxxxxx\n`;
+  const messages = [{ role: "user", content: "任务" }, { role: "assistant", content: big }];
+  const split = await splitRoundForBudget({
+    messages, budgetTokens: 3000, roundOffset: 5, summarizer: async () => "拆轮摘要",
+  });
+  assert.ok(split !== null, "夹具前提：超长单轮要拆得动");
+  assert.ok(Number.isSafeInteger(split.partialRoundNumber), "夹具前提：这一折必须真的只折了一半");
+  const boundary = split.partialFolded;
+  assert.equal(boundary.round, split.partialRoundNumber, "边界要指准那一轮");
+  const foldedHead = split.foldedPayload.find((m) => m !== messages[0]);
+  assert.equal(boundary.headChars, Array.from(foldedHead.content).length,
+    "headChars 必须等于被切走那段的码点数（口径与 splitMessageTail 一致）");
+
+  // 写侧：当年 fed 进摘要器的素材 = 整轮 1–5 + 被切走的那段头部 ⇒ 算出落盘正文，写进折叠行。
+  const fullRounds = [1, 2, 3, 4, 5].map((round) => toolRound(round, `R${round}`));
+  const stored = await mechanicalText(
+    [...fullRounds.flatMap((r) => r.messages), ...split.foldedPayload], { from: 1, to: 5, count: 5 }, hint);
+  const row = toFoldRecord(buildFoldedFacts({
+    text: stored, source: "statistical", strategy: "fold-statistical",
+    roundRange: { from: 1, to: 5 }, rounds: 5, partialRound: split.partialRoundNumber,
+    foldId: "split-1", fingerprint: "split-1",
+  }), {
+    cutRound: 5, cutMsgSeq: 1, fromRound: 1, rounds: 5, seq: 1, partialFolded: boundary,
+  });
+  assert.match(row.description,
+    new RegExp(`^\\[erix:fold-text mechanical round=${String(split.partialRoundNumber)} whole=\\d+ head=${String(boundary.headChars)}\\]\\n`, "u"),
+    "哨兵行要如实带出那一轮与它的边界");
+
+  // 读侧：账本里那一轮存的是**完整**消息（折叠不改写历史）⇒ 重抽必须把头部切出来、把尾部留在外面。
+  const records = [...fullRounds, { round: split.partialRoundNumber, messages: structuredClone(messages) },
+    { round: 7, foldedRoundRange: { from: 1, to: 5 } }];
+  const facts = projectFoldFactsOntoRoundRecords(records, [row])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts;
+  assert.equal(facts.text, stored, "未修改的账本重读逐字一致（少了这段边界就会差被切走的那截）");
+  assert.equal(facts.text.includes(`row ${big.split("\n").length - 1}`), false,
+    "留在上下文里的尾部不该被算成已折");
+});
