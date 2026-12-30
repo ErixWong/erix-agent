@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import {
   createFoldIdentityAllocator, FOLDED_FACTS_RECORD_FIELD,
 } from "../compact/fold-summary-journal.js";
-import { fromFoldRecords } from "./fold-record.js";
+import { decodeFoldTextSentinel, fromFoldRecords } from "./fold-record.js";
 import { composeFoldFactsText, messagesFromRoundRecords } from "../compact/fold-text-compose.js";
 
 /**
@@ -242,7 +242,16 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
       ...(rangeFrom === undefined ? {} : { from: rangeFrom }),
       ...(rangeTo === undefined ? {} : { to: rangeTo }),
     });
-    const composedText = composeFoldFactsText({ fold: row, rounds: foldedRoundMessages });
+    // 评审二轮 P2-2：机械替代物的正文**还含**「只折了一半」那一轮被切走的头部（写侧算正文吃的是
+    // `foldedPayload`，而 `from_round`/`cut_round`/`rounds` 只统计整轮）⇒ 那一轮的消息也要递给重抽，
+    // 边界（整几条、切多少码点）写在哨兵行里，由 `composeFoldFactsText` 自己切片。
+    const sentinel = decodeFoldTextSentinel(typeof row.description === "string" ? row.description : undefined);
+    const partialRoundMessages = sentinel.partialRound === undefined
+      ? []
+      : messagesFromRoundRecords(records, { from: sentinel.partialRound, to: sentinel.partialRound });
+    const composedText = composeFoldFactsText({
+      fold: row, rounds: foldedRoundMessages, partialRounds: partialRoundMessages,
+    });
     // `description` 是 not null 列，但**宿主自写的行**或被别人裁过的行可能带空串：那种行喂给
     // `fromFoldRecords` 会当场 TypeError（它把 description 当 `text` 的唯一来源），而这里明明还能
     // 从被折轮次拼出正文 ⇒ 先按列搭骨架，正文交给重抽的结果。

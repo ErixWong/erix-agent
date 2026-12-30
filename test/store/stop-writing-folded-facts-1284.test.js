@@ -289,20 +289,28 @@ function toolRound(round, text) {
 
 test("#1284-P2-3 机械折：投影从被折轮次重抽 ⇒ 改了被折轮次的内容，拼出来的文本跟着变", async () => {
   const { composeFoldFactsText } = await import("../../src/compact/fold-text-compose.js");
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord } = await import("../../src/store/fold-record.js");
   const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
   const ledger = [toolRound(1, "R1"), toolRound(2, "R2"), { round: 3, foldedRoundRange: { from: 1, to: 2 } }];
-  const stored = await mechanicalText(
-    [...ledger[0].messages, ...ledger[1].messages], { from: 1, to: 2, count: 2 }, hint);
-  const row = { foldId: "m", seq: 1, fromRound: 1, cutRound: 2, rounds: 2, description: stored, bytes: 1 };
+  const foldedMessages = [...ledger[0].messages, ...ledger[1].messages];
+  // 当年落盘的 `foldedFacts.text`（写侧算出来的那一份，哨兵之前）。
+  const stored = await mechanicalText(foldedMessages, { from: 1, to: 2, count: 2 }, hint);
+  // **走真的写侧**造折叠行：机械折（`origin === "mechanical"`）会被落上哨兵行。
+  const row = toFoldRecord(buildFoldedFacts({
+    text: stored, source: "statistical", strategy: "fold-statistical",
+    roundRange: { from: 1, to: 2 }, rounds: 2, fingerprint: "m", foldId: "m",
+  }), { cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1 });
+  assert.match(row.description, /^\[erix:fold-text mechanical\]\n【上下文折叠·/u,
+    "机械折的正文前面必须有哨兵行——读侧只有凭它才敢重算（不再看文本长相）");
 
-  // 挂在**载体行**上（轮 3 那条），不是账本第一条 ⇒ 逐条按下标取会取错行。
   const projected = (records) => projectFoldFactsOntoRoundRecords(records, [row])
     .find((record) => record?.foldedFacts !== undefined);
   // ① 轮次没变 ⇒ 现拼与列里那份逐字相同（golden 逐字一致的机理就在这条上）。
   const same = projected(structuredClone(ledger)).foldedFacts;
   assert.equal(same.text, stored, "被折轮次未变 ⇒ 现场拼出的必须与当年落盘那份逐字一致");
 
-  // ② 改了被折轮次里的工具入参 ⇒ 拼出来的必须跟着变（修前：直接把列内副本 echo 回去，永远不变）。
+  // ② 改了被折轮次里的工具入参 ⇒ 拼出来的必须跟着变（修前：把列内副本 echo 回去，永远不变）。
   const edited = structuredClone(ledger);
   edited[1].messages[0].content[0].input.text = "被宿主改写过的 R2";
   const changed = projected(edited).foldedFacts;
@@ -315,7 +323,7 @@ test("#1284-P2-3 机械折：投影从被折轮次重抽 ⇒ 改了被折轮次�
   cleared.description = "";
   const fromEmpty = projectFoldFactsOntoRoundRecords(structuredClone(ledger), [cleared])
     .find((record) => record?.foldedFacts !== undefined).foldedFacts;
-  assert.equal(composeFoldFactsText({ fold: { ...row, description: "" }, rounds: [...ledger[0].messages, ...ledger[1].messages], recoveryHint: hint }),
+  assert.equal(composeFoldFactsText({ fold: { ...row, description: "" }, rounds: foldedMessages, recoveryHint: hint }),
     stored, "description 清空 + 显式给提示行 ⇒ 与列内那份逐字相同");
   assert.ok(typeof fromEmpty.text === "string" && fromEmpty.text.includes("echo"),
     "列内为空时仍从轮次重抽（区间行 + 工具清单）");
@@ -325,6 +333,70 @@ test("#1284-P2-3 机械折：投影从被折轮次重抽 ⇒ 改了被折轮次�
   const model = projectFoldFactsOntoRoundRecords(structuredClone(ledger), [modelRow])
     .find((record) => record?.foldedFacts !== undefined).foldedFacts;
   assert.equal(model.text, modelRow.description, "模型折的正文只能来自列（重抽会把它换成机械文本）");
+});
+
+test("#1284-P2-3b 评审二轮 P2-3：模型正文**恰好以引擎那句范围行开头** ⇒ 不被重抽覆盖（前缀判据的能红点）", async () => {
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord } = await import("../../src/store/fold-record.js");
+  const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
+  const ledger = [toolRound(1, "R1"), toolRound(2, "R2"), { round: 3, foldedRoundRange: { from: 1, to: 2 } }];
+  const foldedMessages = [...ledger[0].messages, ...ledger[1].messages];
+  // 模型这一折交回的正文，长得跟引擎的机械替代物**一模一样**（`fold-llm.js` 把解析后的模型正文
+  // 直接当摘要文本，模型完全可能复述一遍上一折的范围行）。
+  const lookalike = await mechanicalText(foldedMessages, { from: 1, to: 2, count: 2 }, hint);
+  const row = toFoldRecord(buildFoldedFacts({
+    text: lookalike, summary: "模型的短描述", source: "llm", strategy: "fold-llm", title: "模型标题",
+    roundRange: { from: 1, to: 2 }, rounds: 2, fingerprint: "mm", foldId: "mm",
+  }), { cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1 });
+  assert.equal(row.description.startsWith("[erix:fold-text"), false, "模型折**不**落哨兵：来源是模型");
+
+  // 改写被折轮次的内容：机械折会跟着变（见 P2-3），模型折必须**纹丝不动**。
+  const edited = structuredClone(ledger);
+  edited[1].messages[0].content[0].input.text = "被宿主改写过的 R2";
+  const text = projectFoldFactsOntoRoundRecords(edited, [row])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts.text;
+  assert.equal(text, lookalike, "反向证：修前凭「范围行前缀」判机械折，会把这段模型正文换成重抽结果");
+});
+
+test("#1284-P2-2 评审二轮：只折了一半的那一轮，被切走的头部也要进重抽（漏了就丢工具足迹）", async () => {
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord } = await import("../../src/store/fold-record.js");
+  const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
+  const headChars = 12;
+  const longText = "壹贰叁肆伍陆柒捌玖拾佰仟壹贰叁肆伍陆柒捌玖拾";   // 24 个码点，前 12 个被折走
+  const partialRound = {
+    round: 3,
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "t3a", name: "echo", input: { text: "P3-a" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t3a", content: "out 3a" }] },
+      { role: "assistant", content: longText },                      // 被码点切：前 12 个码点进折叠
+      { role: "assistant", content: [{ type: "tool_use", id: "t3tail", name: "echo", input: { text: "留在上下文里的尾部" } }] },
+    ],
+  };
+  const ledger = [toolRound(1, "R1"), toolRound(2, "R2"), structuredClone(partialRound),
+    { round: 4, foldedRoundRange: { from: 1, to: 2 } }];
+  // 写侧当年的素材：整轮 1–2 + 第 3 轮被折走的那三条（最后一条只剩 12 个码点）。
+  const partialFolded = [
+    partialRound.messages[0], partialRound.messages[1],
+    { ...partialRound.messages[2], content: Array.from(longText).slice(0, headChars).join("") },
+  ];
+  const stored = await mechanicalText(
+    [...ledger[0].messages, ...ledger[1].messages, ...partialFolded], { from: 1, to: 2, count: 2 }, hint);
+  const row = toFoldRecord(buildFoldedFacts({
+    text: stored, source: "statistical", strategy: "fold-statistical",
+    roundRange: { from: 1, to: 2 }, rounds: 2, partialRound: 3, fingerprint: "mp", foldId: "mp",
+  }), {
+    cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1,
+    partialFolded: { round: 3, wholeMessages: 2, headChars },
+  });
+  assert.match(row.description, /^\[erix:fold-text mechanical round=3 whole=2 head=12\]\n/u,
+    "部分折的边界要落进哨兵行（十二列没有它的位置）");
+
+  const text = projectFoldFactsOntoRoundRecords(structuredClone(ledger), [row])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts.text;
+  assert.equal(text, stored, "未修改的账本重读必须逐字一致（修前：只按整轮区间取消息 ⇒ 少了那一轮的头）");
+  assert.ok(text.includes("P3-a"), "被折那一轮的工具足迹要在（修前正是这条丢掉）");
+  assert.equal(text.includes("留在上下文里的尾部"), false, "尾部还活在上下文里 ⇒ 不该被算成已折");
 });
 
 test("#1284-P1-1e 引擎级对拍：带 `## ` 小节的模型折，正文完整落进通道并被 load() 逐字拼回", async () => {

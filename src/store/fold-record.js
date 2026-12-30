@@ -52,6 +52,9 @@
  * @property {number} [tokensBefore]
  * @property {number} [tokensAfter]
  * @property {string} [createdAt]
+ * @property {{ round: number, wholeMessages?: number, headChars?: number }} [partialFolded]
+ *   拆轮只折了一半的那一轮的**折叠边界**（`src/compact/split-round.js` 给出）。它不是列（十二列
+ *   没有它的位置），只被编进机械折的哨兵行（见 `encodeFoldTextSentinel`）。
  */
 
 /**
@@ -79,6 +82,60 @@ function intColumn(value, min = 0) {
   return Number.isSafeInteger(value) && /** @type {number} */ (value) >= min
     ? /** @type {number} */ (value)
     : undefined;
+}
+
+/**
+ * **机械折的哨兵行**（issue #1284 评审二轮 P2-3）：写侧显式记在 `description` 的第一行。
+ *
+ * 为什么要有它：读侧要区分「这格正文是引擎机械算的（可以从被折轮次重算）」还是「模型写的
+ * （列就是唯一权威）」。第一轮的做法是**看文本前缀**（范围行「【上下文折叠·vN·…】…已折叠。」），
+ * 但那是个不可靠的推断——`src/compact/fold-llm.js` 把解析后的模型正文**直接**当摘要文本，模型若
+ * 恰好以那句开头就会被误判成机械折、被重算结果覆盖掉真正文。十二列里没有 `origin` 的位置，所以把
+ * 这件事实落成一个**不会与模型文本混淆的结构化标记**：只有 `toFoldRecord` 会写它，只有读侧会剥它。
+ *
+ * 形状：`[erix:fold-text mechanical]`；带部分轮（拆轮只折了一半的那一轮）时
+ * `[erix:fold-text mechanical round=7 whole=0 head=1234]` —— `round` 是那轮的轮号，`whole` 是该轮
+ * 被**整条**折掉的消息条数，`head` 是紧接着那条被码点切下的头部的**码点数**（口径与
+ * `src/compact/split-round.js#splitMessageTail` 一致）。
+ *
+ * 哨兵之前的老行（含 golden 基线夹具）没有这一行 ⇒ 读侧一律**按列内原文**读，不再重算：那些行的
+ * 字节本来就是权威，重算有改字节的危险。
+ */
+const FOLD_TEXT_SENTINEL_RE = /^\[erix:fold-text mechanical(?: round=(\d+) whole=(\d+) head=(\d+))?\]\n?/u;
+
+/**
+ * @param {{ round?: number, wholeMessages?: number, headChars?: number }|undefined} partial
+ * @returns {string} 哨兵行（不含换行）
+ */
+export function encodeFoldTextSentinel(partial) {
+  const round = Number.isSafeInteger(partial?.round) ? /** @type {number} */ (partial?.round) : undefined;
+  if (round === undefined) return "[erix:fold-text mechanical]";
+  const whole = Number.isSafeInteger(partial?.wholeMessages) && /** @type {number} */ (partial.wholeMessages) >= 0
+    ? /** @type {number} */ (partial.wholeMessages) : 0;
+  const head = Number.isSafeInteger(partial?.headChars) && /** @type {number} */ (partial.headChars) >= 0
+    ? /** @type {number} */ (partial.headChars) : 0;
+  return `[erix:fold-text mechanical round=${String(round)} whole=${String(whole)} head=${String(head)}]`;
+}
+
+/**
+ * 认出并剥掉哨兵行。
+ * @param {unknown} value 列内原文
+ * @returns {{ mechanical: boolean, body: string, partialRound?: number, partialWholeMessages?: number, partialHeadChars?: number }}
+ */
+export function decodeFoldTextSentinel(value) {
+  const text = typeof value === "string" ? value : "";
+  const match = FOLD_TEXT_SENTINEL_RE.exec(text);
+  if (match === null) return { mechanical: false, body: text };
+  const [, round, whole, head] = match;
+  return {
+    mechanical: true,
+    body: text.slice(match[0].length),
+    ...(round === undefined ? {} : {
+      partialRound: Number(round),
+      partialWholeMessages: Number(whole),
+      partialHeadChars: Number(head),
+    }),
+  };
 }
 
 /**
@@ -138,6 +195,16 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     );
   }
 
+  // 机械折（`origin === "mechanical"`，这个事实在写侧是**已知**的，不是事后猜的）在正文前面落一行
+  // 哨兵，读侧据此才敢重算；模型折一个字都不加（评审二轮 P2-3：别拿文本前缀当来源证明）。
+  const mechanical = facts.origin === "mechanical";
+  const partialRound = intColumn(facts.partialRound);
+  const storedDescription = mechanical
+    ? `${encodeFoldTextSentinel(partialRound === undefined
+      ? extras.partialFolded
+      : { round: partialRound, .../** @type {any} */ (extras.partialFolded ?? {}) })}\n${description}`
+    : description;
+
   const seq = intColumn(facts.seq, 1) ?? intColumn(extras.seq, 1);
   const cutRound = intColumn(extras.cutRound);
   const cutMsgSeq = intColumn(extras.cutMsgSeq);
@@ -160,7 +227,7 @@ export function toFoldRecord(foldedFacts, extras = {}) {
     ...(fromRound === undefined ? {} : { fromRound }),
     ...(rounds === undefined ? {} : { rounds }),
     ...(modelTitle === undefined ? {} : { title: modelTitle }),
-    description,
+    description: storedDescription,
     ...(tokensBefore === undefined ? {} : { tokensBefore }),
     ...(tokensAfter === undefined ? {} : { tokensAfter }),
     ...(createdAt === undefined ? {} : { createdAt }),
@@ -193,7 +260,11 @@ export function fromFoldRecords(records, extras = {}) {
     if (record === null || typeof record !== "object") {
       throw new TypeError("fromFoldRecords: 每条记录必须是九列记录对象");
     }
-    const text = textColumn(record.description);
+    // 机械折的哨兵行不是正文的一部分（它只是写侧留下的来源标记）⇒ 剥掉再导出。
+    const text = (() => {
+      const column = textColumn(record.description);
+      return column === undefined ? undefined : decodeFoldTextSentinel(column).body;
+    })();
     if (text === undefined) {
       throw new TypeError("fromFoldRecords: record.description 缺失——契约键 text 由它导出，没有就没有");
     }

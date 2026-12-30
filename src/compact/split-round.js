@@ -42,18 +42,31 @@ function uniqueRoundNumbers(numbers) {
 }
 
 /**
- * 给拆轮结果补上**账本要的那三格**（整轮数 / 整轮轮号 / 部分折的那一轮）。
+ * 给拆轮结果补上**账本要的那几格**（整轮数 / 整轮轮号 / 部分折的那一轮 / 那一轮的**折叠边界**）。
+ *
+ * `partialFolded` 是评审二轮 P2-2 要的：`foldedRoundRange` / `foldedRounds` 只统计**整轮**，而机械
+ * 替代物的正文是从**含**那一轮被切走的头部的 `foldedPayload` 算出来的 ⇒ 读侧只按整轮区间取消息就会
+ * 少掉那几条工具足迹。边界用「整条折走几条 + 下一条切了多少码点」表达，读侧可逐字复现（写进折叠行
+ * 的哨兵行，见 `src/store/fold-record.js#encodeFoldTextSentinel`）。
  *
  * @param {object} result
- * @param {{ fullRoundNumbers: number[], partialRoundNumber: number | undefined }} accounting
+ * @param {{ fullRoundNumbers: number[], partialRoundNumber: number | undefined,
+ *   partialFolded?: { round: number, wholeMessages: number, headChars: number }|undefined }} accounting
  */
-function account(result, { fullRoundNumbers, partialRoundNumber }) {
+function account(result, { fullRoundNumbers, partialRoundNumber, partialFolded }) {
   return {
     ...result,
     foldedRounds: fullRoundNumbers.length,
     foldedRoundNumbers: fullRoundNumbers,
     ...(partialRoundNumber === undefined ? {} : { partialRoundNumber }),
+    ...(partialFolded === undefined ? {} : { partialFolded }),
   };
+}
+
+/** 一条消息的码点数（取不到正文 ⇒ 0）；与 `splitMessageTail` 的切分口径一致。 */
+function codePointsOf(message) {
+  const text = splittableTextOf(message);
+  return text === undefined ? 0 : Array.from(text).length;
 }
 
 /**
@@ -164,6 +177,8 @@ export async function splitRoundForBudget(input) {
   let fullRoundNumbers = [];
   /** @type {number | undefined} 只折了一部分的轮（尾部仍在保留区） */
   let partialRoundNumber;
+  /** @type {{ round: number, wholeMessages: number, headChars: number }|undefined} 那一轮的折叠边界 */
+  let partialBoundary = undefined;
 
   if (transactions.length === 1) {
     // 只有一个事务 → 尝试码点切（该轮**只折了前半**，尾部还在 ⇒ 记为 partial）
@@ -174,6 +189,11 @@ export async function splitRoundForBudget(input) {
       finalKept = [split.kept];
       foldedMessages = [split.folded];
       partialRoundNumber = roundNumberByMessage.get(tx[0]);
+      if (Number.isSafeInteger(partialRoundNumber)) {
+        partialBoundary = {
+          round: /** @type {number} */ (partialRoundNumber), wholeMessages: 0, headChars: codePointsOf(split.folded),
+        };
+      }
     } else {
       return null; // 多消息单事务不可切
     }
@@ -199,8 +219,19 @@ export async function splitRoundForBudget(input) {
       const split = splitMessageTail(keptTx[0], transactionBudget);
       if (split !== null) {
         // 头部进**待摘要集合**（不是只塞进 `foldedPayload` 就完事）；本轮**只折了一半** ⇒ 记 partial。
+        const roundOfKept = roundNumberByMessage.get(keptTx[0]);
+        const wholeFromPartial = roundOfKept === undefined
+          ? 0
+          : foldedMessages.filter((m) => roundNumberByMessage.get(m) === roundOfKept).length;
         foldedMessages = [...foldedMessages, split.folded];
-        partialRoundNumber = roundNumberByMessage.get(keptTx[0]);
+        partialRoundNumber = roundOfKept;
+        if (Number.isSafeInteger(roundOfKept)) {
+          partialBoundary = {
+            round: /** @type {number} */ (roundOfKept),
+            wholeMessages: wholeFromPartial,
+            headChars: codePointsOf(split.folded),
+          };
+        }
         resultMessages = [...head, split.kept];
         tokensAfter = estimateMessageTokens(resultMessages);
       }
@@ -242,5 +273,8 @@ export async function splitRoundForBudget(input) {
     }
   }
 
-  return account({ messages: resultMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter }, { fullRoundNumbers, partialRoundNumber });
+  return account(
+    { messages: resultMessages, foldedPayload: foldedMessages, foldedSummaryText, tokensAfter },
+    { fullRoundNumbers, partialRoundNumber, ...(partialBoundary === undefined ? {} : { partialFolded: partialBoundary }) },
+  );
 }
