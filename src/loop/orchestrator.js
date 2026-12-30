@@ -5003,7 +5003,7 @@ export async function runToolLoop(options) {
       // ── issue #898（#894 的收尾）：增量素材与区间的同源现在是**结构保证**，不再是快照 ──────
       // 两种读者的分工不变，只是不再需要拷贝：
       //   · **读者 A（本折增量）**：⓪（`budgetFallbackFoldedRounds > 0` 那一支）与 ③
-      //     （`computeFactsFallbackText()`）直接读 `foldedPayload` + `foldedRoundRange` + `foldedRounds`；
+      //     （#1289：机械兜底已删 ⇒ 增量取策略自报/模型本折正文）读 `foldedPayload` + `foldedRoundRange` + `foldedRounds`；
       //   · **读者 B（落盘归档与折叠身份）**：`buildFoldedRecordArchive` 与 `foldSummaryFingerprint`
       //     读下面现算的 `archivePayload`（= `foldedPayload` 再加安全层删掉的那几条），所以
       //     `record.foldedPayload` 的内容与 `foldedFingerprint`（= 契约上的 `foldId`）逐字不变——
@@ -5274,7 +5274,7 @@ export async function runToolLoop(options) {
         // 而它认的是**上面刚钉住的那个块对象身份**（不是文字命中，见 `fedSummaryPin` 那段）：候选串
         //（`foldSummary.text`，`fold-llm` 那一档就是 `compactedSummary`）必须逐字等于钉住的摘要块，
         // 而那块在**所有压缩层定稿之后**还得能按对象身份找回来（被截过或被重建过就证不过）。证不过 ⇒ **不写这一格**：宁可旧数据继续走今天的兼容回填，也不拿拼接投影
-        //（`fedSummaryText` 局部变量）或策略估算值（定稿处现算的 `summarizeFoldedPayload`）凑一份逐字承诺。
+        //（`fedSummaryText` 局部变量）或策略估算值（#1289：定稿处机械替代物已删）凑一份逐字承诺。
         // 读侧的选择在 `src/compact/resume-fold-trim.js#pickFoldSummaryReplay`（这一格在场 ⇒ 逐字回放）。
         const fedSummaryExactBlock = pickFedSummaryTextBlock({
           candidate: historyBlockText ?? strategyFoldSummary?.text,
@@ -5316,8 +5316,7 @@ export async function runToolLoop(options) {
       //   ⇒ **没有** `foldedSummaryText`；且那一层 `foldedRounds` 是 **0**，真正折走的轮是**后面
       //   预算兜底 / safety 兜底那两发**加进来的。所以只读策略键、或在 3109 那一层用
       //   `result.foldedRounds > 0` 当兜底闸门，都必然落空 ⇒ 必须在 `foldedPayload`/`foldedRounds`
-      //   **定稿处**就地现算。用同一份现成零件 `summarizeFoldedPayload`，如实标 `source:"strategy"`：
-      //   它是机械替代物，不是模型写的摘要。
+      //   **定稿处** fail-closed：#1289 起引擎不再就地现算机械替代物——策略/模型没交回非空正文即抛错，不再有 `source:"strategy"` 的机械兜底。
       const factsTextFromSummary = strategyFoldSummary?.text ?? fedSummaryText;
       // #1289：机械替代物（就地现算的零 LLM 正文）已从定稿处删除。本折正文只可能来自策略自报
       // （`foldSummary.text` / `foldedSummaryText`）或在途摘要（`fedSummaryText`）。

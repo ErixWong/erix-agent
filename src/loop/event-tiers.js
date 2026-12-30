@@ -117,8 +117,7 @@ export const EVENT_TIERS = Object.freeze({
   // 没有那轮的消息行（作废轮的写点被跳过了），事后无法从持久历史反推。
   max_tokens_tool_use_dropped: EVENT_TIER_FACT,
   // issue #261127-12：诊断名字形态删了，但 `compaction_strategy_fallback` 作为**契约已发布的事件类型**
-  // 仍在分级表里（契约文档中英两份仍列它）；引擎现在只在「自己退回机械 `sliding-window`
-  // 兑底」那一支真发它（见 orchestrator 折叠入口）——契约不变、发射点收窄。
+  // 仍在分级表里（契约文档中英两份仍列它）；#1289 起机械折叠兜底已删 ⇒ 这一事件的实际发射点已进一步收窄（历史旧账本可能仍有它；契约类型保留）。
   compaction_strategy_fallback: EVENT_TIER_FACT,
   // 白板第一刀（§3.7）：新白板被拒收（超 1500 token / 空板覆盖非空板）⇒ 一条可检测的降级事实，
   // 不静默（白板保持旧值），`detail` 写拒收原因。与 `compaction_strategy_fallback` 同属折叠族。

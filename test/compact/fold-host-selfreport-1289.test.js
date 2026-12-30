@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { runDirect } from "../helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
+import { buildFoldedFacts } from "../../src/compact/fold-summary-journal.js";
 
 // issue #1289 判据（R1 / 范围③）：机械折叠替代物已整个删除。宿主自带策略对象折了轮次，
 // 却既不自报 `foldSummary`、也不自报 `foldedSummaryText` ⇒ 引擎手里没有任何正文可入账。
@@ -91,4 +92,54 @@ test("#1289 反向锁：宿主策略自报了 foldSummary ⇒ 正常入账、不
   assert.ok(folded, "自报正文的那一折必须落 foldedFacts");
   assert.equal(folded.foldedFacts.text.includes("本折自报正文"), true,
     "折叠正文用的就是策略自报的那份正文");
+});
+
+// 配套测（M3）：`buildFoldedFacts` 对空 / 纯空白正文一律返 `undefined`（不造假事实）。
+// 这是「无正文 ⇒ 无折叠事实」的函数级契约；#1289 后引擎在定稿处提前 fail-closed 报错，
+// 不再拿空正文去调它，但这个函数级行为仍是旧账本读写与读侧兼容的地基。
+test("#1289 配套：buildFoldedFacts 空/纯空白正文 ⇒ 返 undefined（不造假事实）", () => {
+  assert.equal(buildFoldedFacts({ text: "" }), undefined, "空串 ⇒ undefined");
+  assert.equal(buildFoldedFacts({ text: "   \n\t " }), undefined, "纯空白 ⇒ undefined");
+  assert.equal(buildFoldedFacts({}), undefined, "没有 text 键 ⇒ undefined");
+  assert.equal(
+    buildFoldedFacts({ text: "   ", source: "llm", roundRange: { from: 1, to: 2 }, rounds: 2 }),
+    undefined,
+    "即使带了区间与来源，只要正文为空仍返 undefined",
+  );
+  const ok = buildFoldedFacts({ text: "本折有正文", source: "llm", roundRange: { from: 1, to: 2 }, rounds: 2 });
+  assert.ok(ok && typeof ok.text === "string" && ok.text.includes("本折有正文"), "非空正文 ⇒ 正常成行");
+});
+
+// 配套测（M3 / R1 另一半）：策略自报了 `foldSummary` 但正文为空 ⇒ 定稿处仍 fail-closed 抛错，
+// 不拿空正文去写折叠事实（机械兜底已删 ⇒ 宁错不盲）。
+test("#1289 策略自报了空正文的 foldSummary ⇒ 定稿处 fail-closed 抛「本折正文为空」", async () => {
+  const strategy = {
+    name: "empty-body-strategy",
+    shouldCompact: () => true,
+    async compact(messages) {
+      return {
+        messages: [{ role: "user", content: [{ type: "text", text: "compacted context" }] }],
+        compacted: true,
+        foldedRounds: 1,
+        foldedRoundRange: { from: 1, to: 1 },
+        foldedPayload: messages.slice(0, 3),
+        tokensBefore: 4000,
+        tokensAfter: 120,
+        foldSummary: { source: "strategy", text: "   " },
+      };
+    },
+  };
+  await assert.rejects(
+    runDirect({
+      capabilities: { ports: { strategy }, hooks: { onObserverError: () => {} } },
+      provider: seededProvider(),
+      initialUserMessage: "开工",
+      executeTool: async () => "done",
+      store: createMemoryTranscriptStore(),
+      runId: "1289-empty-body",
+      config: { input: {}, folding: { context: { budgetTokens: 100_000, keepRounds: 4 } }, run: { completion: false } },
+    }),
+    /本折正文为空[\s\S]*#1289[\s\S]*fail-closed/u,
+    "自报的 foldSummary 正文为空 ⇒ 定稿处必须 fail-closed 抛错，不能落空正文的折叠事实",
+  );
 });

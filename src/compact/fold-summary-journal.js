@@ -556,7 +556,7 @@ export const FOLDED_FACT_ORIGINS = Object.freeze(["mechanical", "semantic", "hos
  * `source` → `origin` 的映射（`source` 的既有取值一字未改，这里只是读它）。
  *
  * 口径：
- *   · `statistical` / `strategy` —— 零 LLM 的机械替代物（`fold-statistical`、`sliding-window`，
+ *   · `statistical` —— 零 LLM 的机械替代物（**#1289 起 `strategy` 不再算机械**，见下条）（`fold-statistical`、`sliding-window`，
  *     以及 **#661 之前** `fold-llm` 的降级兜底）⇒ `mechanical`；那条降级路径 issue #661 起已被删、
  *     引擎不再产出这类正文，但 #661 之前写下的旧账本行仍可能带着它 ⇒ 映射照旧要认（历史来源，仍需可读）；
  *   · `llm` —— 摘要器真的写了正文 ⇒ `semantic`；
@@ -566,7 +566,7 @@ export const FOLDED_FACT_ORIGINS = Object.freeze(["mechanical", "semantic", "hos
  */
 const ORIGIN_BY_SOURCE = Object.freeze({
   statistical: "mechanical",
-  strategy: "mechanical",
+  strategy: "host",
   llm: "semantic",
   host: "host",
 });
