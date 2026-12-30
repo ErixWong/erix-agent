@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 // @ts-check
 // issue 261128-09（切片 1）：今天的 `foldedFacts` 形状 ⇄ ADR-022「第二刀」九列折叠记录的**纯函数适配**。
 //
@@ -16,7 +18,8 @@
 //      `fromFoldRecords` 从九列把**能导出的那几格**原样导出，导不出的（`truncated` / `degradeReason`）
 //      仍然缺席，不写 `false` / `null` 占位。
 //
-// 纯函数纪律：不读时钟、不碰 IO、不调模型；只 import `node:` 内置与相对路径（当前一条都不需要）。
+// 纯函数纪律：不读时钟、不碰 IO、不调模型；只 import `node:` 内置（`node:crypto` 只用于哨兵签名，
+// 是纯计算）与相对路径。
 
 /**
  * 九列折叠记录（ADR-022 第二刀的列表，JS 侧驼峰名）。
@@ -93,32 +96,51 @@ function intColumn(value, min = 0) {
  * 恰好以那句开头就会被误判成机械折、被重算结果覆盖掉真正文。十二列里没有 `origin` 的位置，所以把
  * 这件事实落成一个**不会与模型文本混淆的结构化标记**：只有 `toFoldRecord` 会写它，只有读侧会剥它。
  *
- * 形状：`[erix:fold-text mechanical]`；带部分轮（拆轮只折了一半的那一轮）时
- * `[erix:fold-text mechanical round=7 whole=0 head=1234]` —— `round` 是那轮的轮号，`whole` 是该轮
- * 被**整条**折掉的消息条数，`head` 是紧接着那条被码点切下的头部的**码点数**（口径与
+ * 形状：`[erix:fold-text mechanical sig=<10 位 hex>]`；带部分轮（拆轮只折了一半的那一轮）时
+ * `[erix:fold-text mechanical sig=<10 位 hex> round=7 whole=0 head=1234]` —— `round` 是那轮的轮号，
+ * `whole` 是该轮被**整条**折掉的消息条数，`head` 是紧接着那条被码点切下的头部的**码点数**（口径与
  * `src/compact/split-round.js#splitMessageTail` 一致）。
  *
  * 哨兵之前的老行（含 golden 基线夹具）没有这一行 ⇒ 读侧一律**按列内原文**读，不再重算：那些行的
  * 字节本来就是权威，重算有改字节的危险。
  */
-const FOLD_TEXT_SENTINEL_RE = /^\[erix:fold-text mechanical(?: round=(\d+) whole=(\d+) head=(\d+))?\]\n?/u;
+const FOLD_TEXT_SIG_HEX = /^[0-9a-f]{10}$/u;
+// 哨兵行的**形状**里必须带一个自校验签名，否则「模型正文以哨兵开头」就会骗到读侧：
+// 评审三轮 P2-1 点出的正是这个——只靠首行长相，正文前缀会被误剥，甚至被重算结果顶替。
+// 签名算的是「边界 + 正文」的摘要前 10 位十六进制：模型可以照抄一行 `[erix:fold-text
+// mechanical sig=…]`，但要让它后面那段正文的摘要正好等于它写的那 10 位，概率是 16^-10；
+// 对不上就**一个字都不动**（不剥前缀、不重算），冒名的正文原样交回。
+const FOLD_TEXT_SENTINEL_RE
+  = /^\[erix:fold-text mechanical sig=([0-9a-f]{10})(?: round=(\d+) whole=(\d+) head=(\d+))?\]\n/u;
 
 /**
+ * @param {string} body 哨兵后面的正文（签名要盖它）
+ * @param {string} boundary 边界串（`round=… whole=… head=…`，没有部分折时是空串）
+ * @returns {string} 10 位十六进制签名
+ */
+function foldTextSignature(body, boundary) {
+  return createHash("sha256").update(`${boundary}|${body}`, "utf8").digest("hex").slice(0, 10);
+}
+
+/**
+ * @param {string} body 哨兵后面的正文（签名要盖它）
  * @param {{ round?: number, wholeMessages?: number, headChars?: number }|undefined} partial
  * @returns {string} 哨兵行（不含换行）
  */
-export function encodeFoldTextSentinel(partial) {
+export function encodeFoldTextSentinel(body, partial) {
+  const text = typeof body === "string" ? body : "";
   const round = Number.isSafeInteger(partial?.round) ? /** @type {number} */ (partial?.round) : undefined;
-  if (round === undefined) return "[erix:fold-text mechanical]";
+  if (round === undefined) return `[erix:fold-text mechanical sig=${foldTextSignature(text, "")}]`;
   const whole = Number.isSafeInteger(partial?.wholeMessages) && /** @type {number} */ (partial.wholeMessages) >= 0
     ? /** @type {number} */ (partial.wholeMessages) : 0;
   const head = Number.isSafeInteger(partial?.headChars) && /** @type {number} */ (partial.headChars) >= 0
     ? /** @type {number} */ (partial.headChars) : 0;
-  return `[erix:fold-text mechanical round=${String(round)} whole=${String(whole)} head=${String(head)}]`;
+  const boundary = `round=${String(round)} whole=${String(whole)} head=${String(head)}`;
+  return `[erix:fold-text mechanical sig=${foldTextSignature(text, boundary)} ${boundary}]`;
 }
 
 /**
- * 认出并剥掉哨兵行。
+ * 认出并剥掉哨兵行；**签名对不上就当普通正文**（原样返回，一个字都不动）。
  * @param {unknown} value 列内原文
  * @returns {{ mechanical: boolean, body: string, partialRound?: number, partialWholeMessages?: number, partialHeadChars?: number }}
  */
@@ -126,10 +148,17 @@ export function decodeFoldTextSentinel(value) {
   const text = typeof value === "string" ? value : "";
   const match = FOLD_TEXT_SENTINEL_RE.exec(text);
   if (match === null) return { mechanical: false, body: text };
-  const [, round, whole, head] = match;
+  const [, sig, round, whole, head] = match;
+  if (!FOLD_TEXT_SIG_HEX.test(sig)) return { mechanical: false, body: text };
+  const body = text.slice(match[0].length);
+  const boundary = round === undefined ? "" : `round=${round} whole=${whole} head=${head}`;
+  if (foldTextSignature(body, boundary) !== sig) {
+    // 冒名（模型正文恰好以一行像哨兵的东西开头）⇒ 不剥、不重算，整段原样交回。
+    return { mechanical: false, body: text };
+  }
   return {
     mechanical: true,
-    body: text.slice(match[0].length),
+    body,
     ...(round === undefined ? {} : {
       partialRound: Number(round),
       partialWholeMessages: Number(whole),
@@ -200,7 +229,7 @@ export function toFoldRecord(foldedFacts, extras = {}) {
   const mechanical = facts.origin === "mechanical";
   const partialRound = intColumn(facts.partialRound);
   const storedDescription = mechanical
-    ? `${encodeFoldTextSentinel(partialRound === undefined
+    ? `${encodeFoldTextSentinel(description, partialRound === undefined
       ? extras.partialFolded
       : { round: partialRound, .../** @type {any} */ (extras.partialFolded ?? {}) })}\n${description}`
     : description;

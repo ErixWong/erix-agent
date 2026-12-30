@@ -2344,7 +2344,7 @@
           "cutMsgSeq": 2,
           "fromRound": 1,
           "rounds": 1,
-          "description": "[erix:fold-text mechanical]\n【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+          "description": "[erix:fold-text mechanical sig=6c16f92f6c]\n【上下文折叠·v1·erix-9f6e2c】早期第 1–1 轮（共 1 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"big1\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
           "tokensBefore": 2034,
           "tokensAfter": 1286
         },
@@ -2356,7 +2356,7 @@
           "cutMsgSeq": 2,
           "fromRound": 2,
           "rounds": 2,
-          "description": "[erix:fold-text mechanical]\n【上下文折叠·v1·erix-9f6e2c】早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
+          "description": "[erix:fold-text mechanical sig=47ecb65fe7]\n【上下文折叠·v1·erix-9f6e2c】早期第 2–2 轮（共 2 轮）已折叠。工具足迹：work×1。\n工具调用清单（机械摘要，不代表执行成功）：\n- work {\"step\":\"b2\"}\n需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）",
           "tokensBefore": 1964,
           "tokensAfter": 1392
         }

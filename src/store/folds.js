@@ -183,9 +183,12 @@ export function foldRecordsToFacts(rows) {
     // 这三个键**不是列**，是从列导出的；写进派生对象是因为旧形状的读侧就是按旧形状写的。
     const description = typeof row.description === "string" ? row.description : undefined;
     if (description !== undefined) {
-      facts.summary = description;
+      // 评审三轮 P2-2：这两格是**渲染适配器**优先吃的那两格（`history-block.js` 先读 `summary`），
+      // 哨兵行不是正文的一部分 ⇒ 合并读这条路也必须剥（`load()` 投影那条早就剥了）。
+      const body = decodeFoldTextSentinel(description).body;
+      facts.summary = body;
       facts.increment = {
-        text: description,
+        text: body,
         ...(Number.isSafeInteger(facts.from) ? { from: facts.from } : {}),
         ...(Number.isSafeInteger(facts.to) ? { to: facts.to } : {}),
         ...(Number.isSafeInteger(facts.rounds) ? { rounds: facts.rounds } : {}),

@@ -301,7 +301,7 @@ test("#1284-P2-3 机械折：投影从被折轮次重抽 ⇒ 改了被折轮次�
     text: stored, source: "statistical", strategy: "fold-statistical",
     roundRange: { from: 1, to: 2 }, rounds: 2, fingerprint: "m", foldId: "m",
   }), { cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1 });
-  assert.match(row.description, /^\[erix:fold-text mechanical\]\n【上下文折叠·/u,
+  assert.match(row.description, /^\[erix:fold-text mechanical sig=[0-9a-f]{10}\]\n【上下文折叠·/u,
     "机械折的正文前面必须有哨兵行——读侧只有凭它才敢重算（不再看文本长相）");
 
   const projected = (records) => projectFoldFactsOntoRoundRecords(records, [row])
@@ -402,7 +402,7 @@ test("#1284-P2-2 评审二轮：只折了一半的那一轮，被切走的头部
     cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1,
     partialFolded: { round: 3, wholeMessages: 2, headChars },
   });
-  assert.match(row.description, /^\[erix:fold-text mechanical round=3 whole=2 head=12\]\n/u,
+  assert.match(row.description, /^\[erix:fold-text mechanical sig=[0-9a-f]{10} round=3 whole=2 head=12\]\n/u,
     "部分折的边界要落进哨兵行（十二列没有它的位置）");
 
   const text = projectFoldFactsOntoRoundRecords(structuredClone(ledger), [row])
@@ -530,7 +530,7 @@ test("#1284-P2-2b 引擎级闭环：真的发生码点切的那一折，哨兵�
     cutRound: 5, cutMsgSeq: 1, fromRound: 1, rounds: 5, seq: 1, partialFolded: boundary,
   });
   assert.match(row.description,
-    new RegExp(`^\\[erix:fold-text mechanical round=${String(split.partialRoundNumber)} whole=\\d+ head=${String(boundary.headChars)}\\]\\n`, "u"),
+    new RegExp(`^\\[erix:fold-text mechanical sig=[0-9a-f]{10} round=${String(split.partialRoundNumber)} whole=\\d+ head=${String(boundary.headChars)}\\]\\n`, "u"),
     "哨兵行要如实带出那一轮与它的边界");
 
   // 读侧：账本里那一轮存的是**完整**消息（折叠不改写历史）⇒ 重抽必须把头部切出来、把尾部留在外面。
@@ -541,4 +541,86 @@ test("#1284-P2-2b 引擎级闭环：真的发生码点切的那一折，哨兵�
   assert.equal(facts.text, stored, "未修改的账本重读逐字一致（少了这段边界就会差被切走的那截）");
   assert.equal(facts.text.includes(`row ${big.split("\n").length - 1}`), false,
     "留在上下文里的尾部不该被算成已折");
+});
+
+test("#1284-P2-1a 评审三轮 P2-1：模型正文**以哨兵开头** ⇒ 不剥前缀、也不被重算顶替（签名自校验）", async () => {
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord, encodeFoldTextSentinel, decodeFoldTextSentinel } = await import("../../src/store/fold-record.js");
+  const { foldRecordsToFacts } = await import("../../src/store/folds.js");
+  const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
+  const ledger = [toolRound(1, "R1"), toolRound(2, "R2"), { round: 3, foldedRoundRange: { from: 1, to: 2 } }];
+  const stored = await mechanicalText(
+    [...ledger[0].messages, ...ledger[1].messages], { from: 1, to: 2, count: 2 }, hint);
+  const cases = [
+    ["旧式无签名那一行", "[erix:fold-text mechanical]\n模型写的正文：这一行本来就是正文"],
+    ["伪造签名", `[erix:fold-text mechanical sig=${"0".repeat(10)} round=9 whole=1 head=2]\n模型写的正文：签名对不上`],
+    ["格式真但签名属于别的正文", `${encodeFoldTextSentinel("别的正文", undefined)}\n模型写的正文：签名不是这段的`],
+  ];
+  for (const [label, body] of cases) {
+    const row = toFoldRecord(buildFoldedFacts({
+      text: body, source: "llm", strategy: "fold-llm", title: "模型标题",
+      roundRange: { from: 1, to: 2 }, rounds: 2, fingerprint: `f-${label}`, foldId: `f-${label}`,
+    }), { cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1 });
+    assert.equal(row.description, body, `${label}：模型折不该被添上引擎哨兵`);
+    assert.equal(decodeFoldTextSentinel(row.description).mechanical, false,
+      `${label}：读侧必须认得出这不是引擎写的（签名自校验）`);
+    // 改写被折轮次 ⇒ 一旦被误判成机械折，正文就会被重抽结果换掉。
+    const edited = structuredClone(ledger);
+    edited[1].messages[0].content[0].input.text = "被宿主改写过的 R2";
+    const projected = projectFoldFactsOntoRoundRecords(edited, [row])
+      .find((record) => record?.foldedFacts !== undefined).foldedFacts;
+    assert.equal(projected.text, body,
+      `${label}：正文逐字交回（修前：首行被当哨兵剥掉，还可能被机械重算顶替）`);
+    const merged = foldRecordsToFacts([row])[0];
+    assert.equal(merged.summary, body, `${label}：合并读的 summary 也逐字（这一行是正文）`);
+    assert.equal(merged.increment.text, body, `${label}：合并读的 increment.text 也逐字`);
+  }
+
+  // 对照（反向证的正面半边）：**同样这段正文**以机械折写出去时确实会被重算 ⇒ 上面那些「纹丝不动」
+  // 只可能来自签名校验，而不是重抽机制没跑。
+  const twin = toFoldRecord(buildFoldedFacts({
+    text: stored, source: "statistical", strategy: "fold-statistical",
+    roundRange: { from: 1, to: 2 }, rounds: 2, fingerprint: "twin", foldId: "twin",
+  }), { cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1 });
+  const edited = structuredClone(ledger);
+  edited[1].messages[0].content[0].input.text = "被宿主改写过的 R2";
+  const twinText = projectFoldFactsOntoRoundRecords(edited, [twin])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts.text;
+  assert.notEqual(twinText, stored, "机械折确实会被重抽覆盖（对照成立）");
+});
+
+test("#1284-P2-2r 评审三轮 P2-2：合并读与渲染适配器都不许把哨兵交给模型（resume 那条路）", async () => {
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord } = await import("../../src/store/fold-record.js");
+  const { foldRecordsToFacts, mergeFoldRecords } = await import("../../src/store/folds.js");
+  const { foldRowToRenderInput } = await import("../../src/compact/history-block.js");
+  const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
+  const ledger = [toolRound(1, "R1"), toolRound(2, "R2")];
+  const stored = await mechanicalText(
+    [...ledger[0].messages, ...ledger[1].messages], { from: 1, to: 2, count: 2 }, hint);
+  const row = toFoldRecord(buildFoldedFacts({
+    text: stored, source: "statistical", strategy: "fold-statistical",
+    roundRange: { from: 1, to: 2 }, rounds: 2, fingerprint: "render-1", foldId: "render-1",
+  }), { cutRound: 2, cutMsgSeq: 1, fromRound: 1, rounds: 2, seq: 1 });
+  assert.match(row.description, /^\[erix:fold-text mechanical sig=[0-9a-f]{10}\]\n/u,
+    "前提：通道行里确实带着哨兵（不剥就会进模型提示）");
+
+  const sources = {
+    "foldRecordsToFacts": foldRecordsToFacts([row])[0],
+    "mergeFoldRecords（resume 合并读）": mergeFoldRecords({ channelRows: [row], roundFacts: [] })[0],
+  };
+  for (const [label, facts] of Object.entries(sources)) {
+    for (const key of ["text", "summary"]) {
+      assert.equal(String(facts[key] ?? "").includes("[erix:fold-text"), false,
+        `${label} 的 ${key} 不许带哨兵（history-block 优先吃 summary）`);
+    }
+    assert.equal(String(facts.increment?.text ?? "").includes("[erix:fold-text"), false,
+      `${label} 的 increment.text 不许带哨兵（detailText 吃它）`);
+    assert.ok(String(facts.summary).includes("已折叠。"), `${label}：剥完还是那句正文`);
+  }
+  // 宿主直接把 `loadFolds()` 的行递给渲染适配器时同样不许漏。
+  const rendered = foldRowToRenderInput(row, 0);
+  assert.equal(String(rendered.description).includes("[erix:fold-text"), false,
+    "渲染输入里不许出现哨兵");
+  assert.ok(String(rendered.description).includes("已折叠。"), "渲染出来的仍是那句正文");
 });
