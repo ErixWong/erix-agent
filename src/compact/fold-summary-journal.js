@@ -70,8 +70,9 @@ export const FOLD_PROVENANCE_STORAGE = Object.freeze({
  * `orchestrator.js`（账本水位线）、`resume-manager.js`（引擎事实行守卫）、以及本文件内的
  * `readFoldSummaryFact`（`createFoldSummaryLedger.seedFromRecord` 经它取）——均不再直读
  * `record.foldedSummary` / `record[FOLD_SUMMARY_RECORD_FIELD]`。
- * 这一约束由行为用例保证（`test/compact/fold-provenance-p8-1285.test.js`）：四个消费者各有一条
- * 「经 `readFoldProvenance` 取值」的能红用例——消费者一旦读错键或改读别的字段，断言当场变红。
+ * 行为用例（`test/compact/fold-provenance-p8-1285.test.js`）给四个消费者各钉了一条**取值结果**的
+ * 能红用例：读错键或改读别的字段会当场变红。**它证明不了读取路径仍走这个唯一入口**——把某处改回
+ * 直读同一个字段，断言照样通过 ⇒「都经这里读」是**约定**，换归处时得人工同步这四个消费者。
  * #1285 第三轮起**不再用正则扫源码做闸**：零依赖没有真解析器，赋值/别名/解构/注释里的括号总能绕过，
  * 而闸只该管可机械判定的事实——即 `FOLD_PROVENANCE_STORAGE` 常量（归处决定的**声明式清单**，由同一
  * 测试钉住，不跑运行时路由——路由靠的是这个唯一入口）与 events kind 里不出现折叠 provenance 反向词。

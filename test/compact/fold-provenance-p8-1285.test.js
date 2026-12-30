@@ -64,10 +64,11 @@ test("gap1/P8：resume 取源确实经这条收口点读轮记录（helper 是�
 });
 
 // #1285 P8 第三轮：把「正则扫源码」换成「行为面」——不证「源码里没有某种写法」（零依赖没真解析器，
-// 赋值/别名/解构/注释括号总能绕过，闸不该靠文本形状证语义），只证「消费者确实经唯一入口
-// `readFoldProvenance` 取值」。每条都是能红用例：消费者一旦不从唯一入口读（读错键、改读别的字段），
-// 断言当场失败。四个消费者：resume-fold-trim（上面 test 已覆盖）/ readFoldSummaryFact /
-// seedFromRecord / orchestrator.ledgerWatermark / resume-manager.isEngineFactRow。
+// 赋值/别名/解构/注释括号总能绕过，闸不该靠文本形状证语义）。
+// ⚠ 这些用例钉的是**取值结果**（读错键、改读别的字段会当场红），**不是读取路径**：某处若改回直读
+// 同一个字段，断言照样通过 ⇒「消费者都经 `readFoldProvenance` 读」是约定，不是机器保证。
+// 覆盖的消费者：resume-fold-trim（上面 test）/ readFoldSummaryFact / seedFromRecord /
+// orchestrator.ledgerWatermark / resume-manager.isEngineFactRow。
 
 test("gap1/P8 行为：readFoldSummaryFact 从轮记录的 foldedSummary 取复用事实（经唯一入口）", () => {
   const record = {
