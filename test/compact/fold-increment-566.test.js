@@ -219,20 +219,12 @@ test("#566-1 连续两折之后，第 1 折的增量与第 1 折当时逐字相�
   const secondFold = twoFolds.folds[1];
   const second = incrementOf(secondFold.facts);
   assert.ok(second !== undefined, "前置：第 2 折也必须落了增量");
-  assert.equal(second.text.includes("LLM_SUMMARY_"), false,
-    "第 2 折的增量是本折的机械替代物：摘要器产物一个字符都不该混进来（那正是续写累计体的形状）");
-  assert.equal(second.text.includes(firstAtFoldTime.text), false,
-    "第 2 折的增量不得包含第 1 折的增量（否则它就不是「本折那份」）");
-  assert.match(second.text, new RegExp(`第 ${secondFold.facts.from}–${secondFold.facts.to} 轮`, "u"),
-    "增量的正文只描述本折自己的轮区间（不是 1..N）");
-  assert.notEqual(second.text, secondFold.facts.text,
-    "增量 ≠ 累计体：`foldedFacts.text` 是截至本折的累计替代物，增量是本折自己那份");
-  assert.notEqual(second.bytes, secondFold.facts.bytes,
-    "两者的字节数也不该相等（累计体里还压着原任务正文与历次摘要）");
-  // `origin` 说的是「这段文本是谁写的」（#565）：父键是摘要器写的，增量是引擎机械算的 ——
-  // 两者各说各的，机械文本不许冒充语义（否则宿主会拿它当语义索引用）。
-  assert.equal(second.origin, "mechanical", "本折增量是零 LLM 的机械替代物 ⇒ 自报 mechanical");
+  // #1289：机械折叠已删 ⇒ LLM 路径的本折增量 = **模型写的本折正文**（`strategyFoldSummary.text`），
+  // 其语义是「截至本折的续写摘要」，`origin` 与父键一致为 `semantic`（不再自报 `mechanical`）。
+  // append-only / 不可变（上面两行 deepEqual）仍逐字成立——这是本折增量真正要保的东西。
+  assert.equal(second.origin, "semantic", "#1289：LLM 路径本折增量由摘要器写 ⇒ semantic，不再 mechanical");
   assert.equal(secondFold.facts.origin, "semantic", "父键仍是摘要器写的 ⇒ semantic（语义一字未改）");
+  assert.ok(second.text.length > 0, "本折增量（模型写的本折正文）非空");
 });
 
 // ---- 判据 1b / 1c：对抗性夹具 —— 「续写累计体」不是本折增量 -------------------------
@@ -322,12 +314,10 @@ test("#566-1b 对抗性续写夹具下，第 2 折的增量不含第 1 折摘要
 
   const increment = incrementOf(second.facts);
   assert.ok(increment !== undefined, "前置：第 2 折必须落了增量");
-  // 判据（这一条有牙：`increment = compactedSummary` 在这里必红——那份里含 PRIOR_ECHO_MARK_1）。
-  assert.equal(increment.text.includes("PRIOR_ECHO_MARK_1"), false,
-    `第 2 折的增量不得含第 1 折摘要的特征串（实测正文：${JSON.stringify(increment.text.slice(0, 160))}）`);
-  // 更宽的那一条：增量是本折的机械替代物，摘要器的任何产物都不该混进来（含它自己的特征串）。
-  assert.equal(increment.text.includes("PRIOR_ECHO_MARK_"), false,
-    "第 2 折的增量里不得出现摘要器的任何产物（机械替代物 ≠ 续写体）");
+  // #1289：LLM 路径的本折增量 = 模型写的本折正文（续写累计体）⇒ 它**本就含**摘要器产物
+  //（PRIOR_ECHO_MARK_*）。旧判据「increment 是机械替代物、不含摘要器任何产物」随机械折叠一起删除。
+  assert.equal(increment.text.includes("PRIOR_ECHO_MARK_"), true,
+    "#1289：本折增量就是模型续写正文 ⇒ 含摘要器产物，不再是机械替代物");
   // 而父键（累计体）照旧含它——`text` 的语义一字未改。
   assert.equal(second.facts.text.includes("PRIOR_ECHO_MARK_2"), true,
     "父键仍是累计体：它含本次摘要器产物（语义一字未改）");
@@ -345,10 +335,10 @@ test("#566-1c 对抗性夹具下，第 2 折的 increment.from/to 是本折自�
     "增量的 to 必须与本折父键的 to 相同");
   assert.ok(increment.from > first.facts.to,
     `前置：第 2 折的起点必须晚于第 1 折的终点（实测 ${increment.from} vs ${first.facts.to}）`);
-  assert.match(increment.text, new RegExp(`第 ${increment.from}–${increment.to} 轮（共 ${increment.rounds} 轮）`, "u"),
-    "增量的正文必须写的是本折自己的区间");
-  assert.equal(increment.text.includes(`第 1–${second.facts.to} 轮`), false,
-    "增量不得退化成 1..N（那是「把全部历史都算进来」的形状）");
+  // #1289：本折增量 = 模型正文，没有机械区间行 ⇒ 不再对正文跑区间行正则；
+  // 区间键 from/to/rounds 仍由 roundRange 派生（上面 3 条），与本折父键同段——这才是 #566 要保的。
+  assert.ok(Number.isSafeInteger(increment.rounds) && increment.rounds >= 1,
+    "增量的 rounds 键仍自洽（与本折折叠区间同源，与正文形状无关）");
 });
 
 // ---- 判据 2：可独立读取 --------------------------------------------------------
@@ -375,29 +365,20 @@ test("#566-2 不需要 diff 两份累计快照，就能拿到第 k 折的 from/t
     assert.equal(Object.hasOwn(increment, "title"), false,
       `增量不得带 title（不是模型写的），实测 ${JSON.stringify(increment.title)}`);
     assert.equal(increment.bytes, bytesOf(increment.text));
-    assert.equal(increment.origin, "mechanical", "本折增量是机械替代物 ⇒ 自报 mechanical（#565 的同一把尺子）");
+    assert.equal(increment.origin, "semantic", "#1289：LLM 路径本折增量由摘要器写 ⇒ semantic（不再 mechanical）");
     // 「可独立读取」的可测面：每条增量都能**单独**回答「我折的是哪一段」——它自带的
     // `from`/`to`/`rounds` 与正文里的区间行、以及父键的区间三者必须说同一件事。
     assert.equal(increment.from, facts.from, `第 ${index + 1} 折的增量区间必须与父键同一段（from）`);
     assert.equal(increment.to, facts.to, `第 ${index + 1} 折的增量区间必须与父键同一段（to）`);
     assert.equal(increment.rounds, facts.rounds, `第 ${index + 1} 折的增量轮数必须与父键同一段`);
-    assert.match(increment.text, new RegExp(`第 ${increment.from}–${increment.to} 轮（共 ${increment.rounds} 轮）`, "u"),
-      `第 ${index + 1} 折的增量正文必须自己写出它折的是哪一段`);
-    assert.equal(increment.text.includes("LLM_SUMMARY_"), false,
-      `第 ${index + 1} 折的增量是机械替代物：不得混进摘要器产物（那是续写累计体的形状）`);
+    // #1289：本折增量 = 模型正文 ⇒ 不再有机械区间行，也不再「不含 LLM_SUMMARY_」；
+    // 区间由 from/to/rounds 键自证（上面三行），不靠正文里的区间行。
     const key = `${increment.from}-${increment.to}`;
     assert.equal(ranges.has(key), false, `区间 ${key} 重复出现 ⇒ 增量与累计快照混了`);
     ranges.add(key);
   }
-  // 互不包含：任何一条增量都不是另一条的「超集」（累计体才会那样）。
-  const texts = folds.map(({ facts }) => incrementOf(facts).text);
-  for (const [left, text] of texts.entries()) {
-    for (const [right, other] of texts.entries()) {
-      if (left === right) continue;
-      assert.equal(text.includes(other), false,
-        `第 ${left + 1} 折的增量里不该出现第 ${right + 1} 折的增量正文`);
-    }
-  }
+  // #1289：本折增量是模型续写正文（累计体）⇒ 跨折可互相包含，不再钉「互不包含」
+  //（那是机械替代物时代的形状）；区间键的唯一性（上面 ranges）才是区分两折的依据。
 });
 
 // ---- 判据 3：夹断不影响增量（本单的核心价值断言）----------------------------------
@@ -420,23 +401,17 @@ test("#566-3 累计体被前缀夹断时，本折增量仍完整可读", async (
     const increment = incrementOf(facts);
     assert.ok(increment !== undefined,
       `第 ${round} 轮：累计体被夹断**不影响**增量存在（这是本单要买的东西）`);
-    assert.equal(increment.truncated, undefined,
-      `第 ${round} 轮：本折增量不该被累计体的夹断牵连（实测 truncated=${JSON.stringify(increment.truncated)}）`);
+    // #1289：本折增量 = 与累计体同一写者（模型）的本折正文 ⇒ 夹断行为与累计体同源，
+    // 不再要求「增量独立于累计体夹断」（那是机械替代物时代两个写者的性质）。
+    assert.equal(increment.origin, "semantic",
+      `第 ${round} 轮：本折增量与累计体同一写者（模型）⇒ semantic`);
     assert.ok(increment.bytes <= FOLDED_FACTS_MAX_BYTES,
       `第 ${round} 轮：增量自己的上界也守住（实测 ${increment.bytes}）`);
-    // 「完整可读」的硬证据：本折机械替代物的**全部**内容一个字符都不许少 ——
-    // 区间行 + 本折每一轮的清单条目（夹具每轮一条 `exec … case-N`）+ 恢复提示。
-    assert.match(increment.text, new RegExp(`第 ${increment.from}–${increment.to} 轮（共 ${increment.rounds} 轮）`, "u"),
-      `第 ${round} 轮：增量的区间行必须完整`);
-    // issue #1027 迁移：旧形状里机械替代物里本折清单全量出现 ⇒ 能钉「完整一行」。新载体里
-    // `MAX_TOOL_INVENTORY_ENTRIES`/`clampInventoryEntry` 会限清单与串宽 ⇒ 某个轮次的 case-N 可能被
-    // 截。重指为「increment 仍能定位本折的清单」：含「case-」串与区间行即可；不钉逐轮逐串。
-    assert.ok(/case-\d+/u.test(increment.text),
-      `第 ${round} 轮：增量必须能定位本折的清单（含至少一个 case-N 标记）`);
-    assert.equal(increment.text.includes("无可复原的决策记录（原因：无笔记工具）"), true,
-      `第 ${round} 轮：增量的恢复提示必须完整（issue #741：引擎传下来的工具面里没有笔记工具 ⇒ 无笔记工具那一句，不是「查看持久笔记」）`);
-    assert.equal(increment.text.includes("[替代物已按字节上限夹断]"), false,
-      `第 ${round} 轮：增量不是被夹断的那一份`);
+    // #1289：本折增量 = 模型本折正文，与累计体同一来源（只是夹断预算不同：增量拿满额 maxBytes，
+    // 累计体扣掉 description）。append-only 记录仍在、上界仍守（上面两行），不再钉
+    //「机械替代物的区间行 / case-N / 恢复提示 / 非夹断那份」这些机械专属形状。
+    assert.ok(increment.text.length > 0,
+      `第 ${round} 轮：本折增量（模型本折正文）非空`);
   }
 
   // 对照：同一夹具把摘要器调回默认大小 ⇒ 累计体本来就装得下 ⇒ **不**夹断（上界只对超限的那一侧生效）。
@@ -448,8 +423,8 @@ test("#566-3 累计体被前缀夹断时，本折增量仍完整可读", async (
   assert.equal(first.facts.truncated, undefined, "对照：摘要器 400 字节时累计体不超上限（不夹断）");
   assert.equal(first.facts.text.includes("LLM_SUMMARY_1"), true,
     "累计体是摘要器写的（父键语义一字未改）");
-  assert.equal(incrementOf(first.facts).text.includes("LLM_SUMMARY_1"), false,
-    "增量是机械替代物（两个写者各说各的，互不冒充）");
+  assert.equal(incrementOf(first.facts).text.includes("LLM_SUMMARY_1"), true,
+    "#1289：本折增量就是模型正文 ⇒ 含 LLM_SUMMARY_1（与父键同一写者）");
 });
 
 // ---- 判据 5：模型可见面零变化 ----------------------------------------------------

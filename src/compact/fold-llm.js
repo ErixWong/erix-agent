@@ -5,17 +5,14 @@ import { estimateMessageTokens, estimateTokens } from "../tokens.js";
 import { terminationErrorCodeForError } from "../loop/termination.js";
 import { KitError } from "../providers/errors.js";
 import { enforceSize } from "./enforce-size.js";
-import {
-  buildFoldNavigationRecord,
-  summarizeFoldedPayload,
-} from "./fold-statistical.js";
+// #1289：机械替代物文本入口（`summarizeFoldedPayload`）与导航记录已从折叠策略侧撤除——
+// 折叠正文一律由摘要器（模型）写，策略不再自报机械正文。
 import {
   cloneFoldPayload,
   foldOptions,
   optionValue,
   roundRangeForIndexes,
   resolveFoldRecoveryHint,
-  resolveFoldStubs,
   resolveRecoveryHint,
   runFoldHook,
   selectFoldedRounds,
@@ -412,10 +409,7 @@ export function createFoldLlmStrategy({
       let foldSummary = undefined;
       if (folded.length > 0) {
         const range = roundRange ?? { from: 1, to: folded.length };
-        // 机械替代物（stub / 导航记录）与摘要器无关，先算好；它们只是**账本**的一份，
-        // 不是摘要失败时的替代物（issue #661 已删掉那条替代路径）。
-        const foldedStubs = await resolveFoldStubs(foldedPayload, settings.stubFor);
-        const navigationRecord = buildFoldNavigationRecord(foldedPayload, range);
+        // #1289：导航记录 / 机械替代物随机械折叠一起从策略侧删除（正文只由模型写）。
         // issue #661：`callSummarizerWithBound` **失败即抛**（`KitError("summarizer_failed")`）。
         // 改前它返回一份「降级为统计摘要」的替代物（issue #33 D 的旧语义），于是摘要器挂了
         // 的 run 与摘要器正常的 run 在终局上长得一样——用户永远不知道质量掉了。
@@ -511,19 +505,7 @@ export function createFoldLlmStrategy({
           boardMaxTokens: boardTokenLimit,
         });
         const droppedInputMessages = summarizerOutcome.droppedMessages;
-        // issue #566：本折的机械替代物总是算（零 LLM）。
-        // `compactedSummary` 是续写累计体（prior 会被续写进输出），
-        // 不是本折增量。
-        const mechanicalSummaryText = summarizeFoldedPayload(foldedPayload, {
-          from: range.from,
-          to: range.to,
-          // issue #1046：机械替代物正文的「共 N 轮」必须与 `foldedFacts.rounds`（=同一集合基数）同源，
-          // 否则元数据说 4 轮、正文说 5 轮（区间 5–8 本就 4 轮，旧 `folded.length` 是被放大的块数）。
-          count: foldedRoundNumbers.size,
-          recoveryHint,
-          stubs: foldedStubs,
-          ...(navigationRecord === undefined ? {} : { navigationRecord }),
-        });
+        // #1289：机械替代物（零 LLM 的本折正文）不再产出。本折增量改由定稿处取模型正文。
         // issue #873（copilot 拦下的第 ① 条）：最终进消息的摘要（模型正文 + 恢复提示）
         // 整体受同一个 `summaryBudget` 约束 ⇒ 本函数上面传给 `selectFoldedRounds` 的
         // `summaryOverheadTokens: summaryBudget` 是真上界。
@@ -539,9 +521,7 @@ export function createFoldLlmStrategy({
           // issue #661：`fold-llm` 只有一条成功路径（失败即抛），所以 `source` 恒为 `"llm"`。
           // 改前失败分支写 `"statistical"`——那是被删掉的「降级为统计摘要」替代物的自报。
           source: "llm",
-          // issue #566：本折那份 = 机械替代物 ⇒ 自报 mechanical。
-          increment: mechanicalSummaryText,
-          incrementOrigin: "mechanical",
+          // #1289：策略不再自报机械增量；本折增量在定稿处取 `strategyFoldSummary.text`（模型正文）。
           // #470：`text` 说清「交给模型的那份」是什么。
           // issue #657（缺陷二）：**成功分支也交 `text`** = 已存进 `lastFoldSummaryText` 的累计摘要（不重算）。
           // 改前它不给这个键 ⇒ 引擎落回 `fedSummaryText`（折叠后那条消息**全文** = 摘要 + 原任务正文）

@@ -299,6 +299,8 @@ test("compacts context before the second round and records its payload and stats
         tokensBefore: 17,
         tokensAfter: 10,
         foldedPayload,
+        // #1289：宿主策略必须自报本折正文（机械替代物已删 ⇒ 不自报即 fail-closed）。
+        foldSummary: { source: "strategy", text: "已折 1 轮（自报正文）" },
       };
     },
   };

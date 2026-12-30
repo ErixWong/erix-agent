@@ -454,6 +454,8 @@ const compactsOnce = async ({
         foldedRounds: 1,
         foldedPayload: structuredClone(messages.slice(0, 2)),
         foldedRoundRange: { from: 1, to: 1 },
+        // #1289：宿主策略必须自报本折正文（机械替代物已删 ⇒ 不自报即 fail-closed）。
+        foldSummary: { source: "strategy", text: "已折第 1 轮（自报正文）" },
       };
     },
   };
