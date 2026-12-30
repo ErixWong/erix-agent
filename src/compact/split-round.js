@@ -12,12 +12,16 @@ import { chunkFoldPayload, rollingSummarize, groupIntoTransactions } from "./rol
 import { DEFAULT_KEEP_RATIO } from "./helpers.js";
 
 /**
- * 判断一条消息是否可按码点切，并取出它的纯文本原文。
+ * 判断一条消息是否可按码点切，并取出它的纯文本原文：**多个文本块按顺序拼**，只要有一个块不是
+ * 纯文本就整体不可切。
+ *
+ * 导出给 `src/compact/fold-text-compose.js` 用（评审三轮 P2-3）：读侧复现「只折了一半」那轮的头部
+ * 必须与这里**同口径**——读侧曾只认「恰好一个文本块」，多块消息就停在新边界、把被折走的头部漏掉。
  *
  * @param {any} message
  * @returns {string | undefined}
  */
-function splittableTextOf(message) {
+export function splittableMessageText(message) {
   const content = message?.content;
   if (typeof content === "string") return content;
   if (Array.isArray(content) && content.length > 0) {
@@ -65,7 +69,7 @@ function account(result, { fullRoundNumbers, partialRoundNumber, partialFolded }
 
 /** 一条消息的码点数（取不到正文 ⇒ 0）；与 `splitMessageTail` 的切分口径一致。 */
 function codePointsOf(message) {
-  const text = splittableTextOf(message);
+  const text = splittableMessageText(message);
   return text === undefined ? 0 : Array.from(text).length;
 }
 
@@ -77,8 +81,22 @@ function codePointsOf(message) {
  * @param {number} targetTokens
  * @returns {{ kept: any, folded: any } | null}
  */
+/**
+ * 换掉一条消息的正文文本，**保持切分器认得的那两种形状**（字符串正文仍是字符串；数组正文换成
+ * 单个文本块）。写侧的 `kept` / `folded` 与读侧复现被折头部用的是同一个函数 ⇒ 逐字可复现由构造保证。
+ *
+ * @param {any} message
+ * @param {string} text
+ * @returns {any}
+ */
+export function withMessageTextHead(message, text) {
+  return typeof message?.content === "string"
+    ? { ...message, content: text }
+    : { ...message, content: [{ type: "text", text }] };
+}
+
 function splitMessageTail(message, targetTokens) {
-  const text = splittableTextOf(message);
+  const text = splittableMessageText(message);
   if (text === undefined) return null;
   const codePoints = Array.from(text);
   if (codePoints.length === 0) return null;
@@ -103,12 +121,8 @@ function splitMessageTail(message, targetTokens) {
   const tail = codePoints.slice(lo).join("");
   const head = codePoints.slice(0, lo).join("");
 
-  const kept = typeof message.content === "string"
-    ? { ...message, content: tail }
-    : { ...message, content: [{ type: "text", text: tail }] };
-  const folded = typeof message.content === "string"
-    ? { ...message, content: head }
-    : { ...message, content: [{ type: "text", text: head }] };
+  const kept = withMessageTextHead(message, tail);
+  const folded = withMessageTextHead(message, head);
 
   return { kept, folded };
 }

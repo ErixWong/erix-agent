@@ -624,3 +624,42 @@ test("#1284-P2-2r 评审三轮 P2-2：合并读与渲染适配器都不许把哨
     "渲染输入里不许出现哨兵");
   assert.ok(String(rendered.description).includes("已折叠。"), "渲染出来的仍是那句正文");
 });
+
+test("#1284-P2-3c 评审三轮 P2-3：被折那条消息有**多个文本块** ⇒ 读侧与写侧同口径，头部不许漏", async () => {
+  const { buildFoldedFacts } = await import("../../src/compact/fold-summary-journal.js");
+  const { toFoldRecord } = await import("../../src/store/fold-record.js");
+  const { splittableMessageText } = await import("../../src/compact/split-round.js");
+  const hint = "需要原文请重读文件；无可复原的决策记录（原因：无笔记工具）";
+  const wholeText = "壹贰叁肆伍陆柒捌";           // 8 个码点，分属两个文本块
+  const multi = { role: "assistant", content: [{ type: "text", text: "壹贰叁肆" }, { type: "text", text: "伍陆柒捌" }] };
+  assert.equal(splittableMessageText(multi), wholeText,
+    "前提：写侧（拆轮）把**多个**文本块按顺序拼起来当作可切文本");
+
+  const headChars = 5;
+  const foldedHead = { ...multi, content: [{ type: "text", text: Array.from(wholeText).slice(0, headChars).join("") }] };
+  const ledger = [
+    toolRound(1, "R1"),
+    { round: 2, messages: [structuredClone(multi)] },
+    { round: 3, foldedRoundRange: { from: 1, to: 1 } },
+  ];
+  // 当年落盘的正文：整轮 1 + 第 2 轮被切走的头部（两个文本块拼起来的前 5 个码点）。
+  const stored = await mechanicalText([...ledger[0].messages, foldedHead], { from: 1, to: 1, count: 1 }, hint);
+  // 为什么这里要直接看「被喂进去的那几条消息」：被码点切走的那条按定义是**纯文本**的（掺任何非文本块
+  // 就切不动），而机械摘要正文只反映工具足迹 ⇒ 光比对最终文本，漏不漏都一个样，测不出来。
+  const { slicePartialFoldedHead } = await import("../../src/compact/fold-text-compose.js");
+  assert.deepEqual(slicePartialFoldedHead(structuredClone(ledger[1].messages), 0, headChars),
+    [foldedHead],
+    "读侧必须与写侧同口径：多文本块也拼起来切（修前在这里停住、整段头部漏掉）");
+
+  const row = toFoldRecord(buildFoldedFacts({
+    text: stored, source: "statistical", strategy: "fold-statistical",
+    roundRange: { from: 1, to: 1 }, rounds: 1, partialRound: 2, fingerprint: "multi-block", foldId: "multi-block",
+  }), {
+    cutRound: 1, cutMsgSeq: 1, fromRound: 1, rounds: 1, seq: 1,
+    partialFolded: { round: 2, wholeMessages: 0, headChars },
+  });
+  const text = projectFoldFactsOntoRoundRecords(structuredClone(ledger), [row])
+    .find((record) => record?.foldedFacts !== undefined).foldedFacts.text;
+  assert.equal(text, stored,
+    "未修改的账本重读逐字一致（修前：读侧只认「恰好一个文本块」⇒ 在这条消息前停住、整段头部丢掉）");
+});

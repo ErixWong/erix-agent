@@ -22,6 +22,7 @@
 
 import { clampFactsText, FOLDED_FACTS_MAX_BYTES } from "./fold-summary-journal.js";
 import { summarizeFoldedPayload } from "./fold-statistical.js";
+import { splittableMessageText, withMessageTextHead } from "./split-round.js";
 import { decodeFoldTextSentinel } from "../store/fold-record.js";
 
 /** 非空（trim 后非空）字符串：与 `fold-record.js#textColumn` 同一把尺子。 */
@@ -84,22 +85,9 @@ export function messagesFromRoundRecords(roundRecords, range = {}) {
   return messages;
 }
 
-/**
- * 取一条消息的纯文本（与 `src/compact/split-round.js#splitMessageTail` 同两种形状）；取不到 ⇒ `undefined`。
- */
-function textOfMessage(message) {
-  if (typeof message?.content === "string") return message.content;
-  const only = Array.isArray(message?.content) && message.content.length === 1
-    ? message.content[0] : undefined;
-  return only?.type === "text" && typeof only.text === "string" ? only.text : undefined;
-}
-
-/** 按码点换掉消息正文（同样与 `splitMessageTail` 的 `folded` 同形 ⇒ 逐字可复现）。 */
-function withMessageText(message, text) {
-  return typeof message?.content === "string"
-    ? { ...message, content: text }
-    : { ...message, content: [{ type: "text", text }] };
-}
+// 消息正文的「可切文本」与「换掉正文」两个形状**直接用 `split-round.js` 那一份**（评审三轮 P2-3）：
+// 读侧曾经自己抄了一份、且只认「恰好一个文本块」，于是多个文本块的消息在这里停住、把被折走的头部
+// 漏掉。口径只许有一处。
 
 /**
  * 把「只折了一半」的那一轮换算成**当年真正被折走的那几条消息**（评审二轮 P2-2）。
@@ -109,12 +97,16 @@ function withMessageText(message, text) {
  * 取消息，就会在**什么都没改过的账本**上少掉那一轮的工具足迹。哨兵行里的 `whole` / `head` 就是
  * 那段边界：先整条取 `whole` 条，再把下一条按码点切到 `head`。
  *
+ * 导出是为了让这条口径能被**逐字检验**（`test/store/stop-writing-folded-facts-1284.test.js` 的
+ * `#1284-P2-3c`）：被码点切走的那条消息按定义是纯文本的（含任何非文本块就切不动），而机械摘要正文
+ * 只反映工具足迹 ⇒ 光比对最终文本看不出「头部漏没漏」，必须直接看被喂进去的那几条消息。
+ *
  * @param {any[]} messages 那一轮在账本里的全部消息（顺序 = 上下文顺序）
  * @param {number} wholeCount 被整条折走的消息条数
  * @param {number} headChars 紧接着那条被切下的头部的码点数
  * @returns {any[]}
  */
-function slicePartialFoldedHead(messages, wholeCount, headChars) {
+export function slicePartialFoldedHead(messages, wholeCount, headChars) {
   const whole = Number.isSafeInteger(wholeCount) && wholeCount > 0 ? wholeCount : 0;
   let budget = Number.isSafeInteger(headChars) && headChars > 0 ? headChars : 0;
   /** @type {any[]} */
@@ -125,7 +117,7 @@ function slicePartialFoldedHead(messages, wholeCount, headChars) {
       continue;
     }
     if (budget <= 0) break;
-    const text = textOfMessage(message);
+    const text = splittableMessageText(message);
     if (text === undefined) break;   // 不是可切的纯文本消息 ⇒ 保守收在这里，不猜
     const codePoints = Array.from(text);
     if (codePoints.length <= budget) {
@@ -133,7 +125,7 @@ function slicePartialFoldedHead(messages, wholeCount, headChars) {
       budget -= codePoints.length;
       continue;
     }
-    taken.push(withMessageText(message, codePoints.slice(0, budget).join("")));
+    taken.push(withMessageTextHead(message, codePoints.slice(0, budget).join("")));
     budget = 0;
     break;
   }
