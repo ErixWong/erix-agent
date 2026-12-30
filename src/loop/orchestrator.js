@@ -4876,10 +4876,15 @@ export async function runToolLoop(options) {
               // description 时历史层回退到 `increment`（`history-block` 的 `renderDescriptionFallback`）
               // ⇒ 拆轮正文压根不出现。策略没给 `increment` 时本来就走 `text` 退路（已含拆轮正文），
               // 不改口径（既有对拍逐字不变）。
-              ...(splitBody === "" || priorFoldIncrement.trim() === ""
+              // #1289 评审（P1）：拆轮这一发的 LLM 正文（`splitBody`）是**真实的本折增量** ⇒
+              // 恒写入 `increment`（不再只在旧 `increment` 存在时才有，因为 `fold-llm` 已不再
+              // 自报 increment）。宿主策略若自带 increment 则并上拆轮正文，否则增量即本次 `splitBody`。
+              ...(splitBody === ""
                 ? {}
                 : {
-                  increment: `${priorFoldIncrement}\n\n${splitBody}`,
+                  increment: priorFoldIncrement.trim() === ""
+                    ? splitBody
+                    : `${priorFoldIncrement}\n\n${splitBody}`,
                   incrementOrigin: "semantic",
                 }),
               source: "llm",
@@ -5342,23 +5347,27 @@ export async function runToolLoop(options) {
       //     自己写出它折的是哪一段」红）。这种一格必须用**定稿处全量 `foldedPayload`** 就地重算，
       //     它天然覆盖并集区间。`#873` 之前策略总是折到够预算 ⇒ 兜底不接手 ⇒ 从不触发；本单把
       //     折的目标改成 `0.65×budget` 后策略常够不着预算 ⇒ 兜底接手变常见，这条不一致才暴露。
-      //   ① `strategyFoldSummary.increment` —— 策略自己报的本次产物（`fold-llm` 的摘要器输出）；
-      //   ② `strategyFoldSummary.text` —— 策略带出的机械替代物 / 宿主注入正文（它们本来就只讲本折）；
-      //   ③ 就地现算的机械替代物（同上）。
+      //   ① `strategyFoldSummary.increment` —— 策略显式自报的本折产物（宿主策略自报，或拆轮路径
+      //     写入的 `splitBody`）；
+      //   #1289 评审（P1）：删去旧 ②（`strategyFoldSummary.text` 回退）与 ③（机械替代物）——
+      //     `text` 是累计体、不能当本折增量；机械替代物已整体删除。没有真实本折增量⇒不写。
       // ⚠ 故意**不**用 `fedSummaryText`：那是「折叠后那条 user 消息的全文」= 累计体 + 原任务正文，
       // 拿它当增量就等于把「本折删掉了什么」重新变成「截至本折的历史长什么样」——本单要消灭的正是这个。
       // issue #894 / #898：⓪ 与 ③ 是**两个产生点**，形状相同（都读折叠层素材 + 同一份区间与轮数），
       // 两处必须读**同一份** `foldedPayload` / `foldedRoundRange` / `foldedRounds`。安全层逐条删掉的那
       // 几条不在这份素材里（#898 起改道 `safetyRemovedPayload`，只喂归档与 `foldId`），所以增量正文
       // 结构上盖不过自己声明的那段区间——旧版靠快照 + 一份专门判据钉这件事，现在是数据形状本身。
-      // #1289：删掉了「就地现算的机械替代物」这第三优先级——增量只可能来自策略自报的
-      // `increment`（本折产物）或 `text`（模型正文 / 宿主注入正文，本来就只讲本折）。
+      // #1289：删掉了「就地现算的机械替代物」与「回退到 `text`」两档——增量只可能来自策略显式
+      // 自报的 `increment`（本折产物）；`text` 是累计体，不再充当增量。
+      // #1289 评审（P1）：本折增量**只**取策略显式自报的 `increment`（宿主自报，或拆轮路径写入的
+      // `splitBody`）——绝不回退到 `text`：`fold-llm` 的 `text` 是带续写基底的**累计体**，拿它填
+      // `increment` 会把「之前的摘要」带进标着本折区间的增量里，违背增量约定（见
+      // `fold-summary-journal.js` 的 `#566` 第四条）。没有真实的本折增量就**不写 `increment`**
+      //（键缺席，照「无事实不写键」口径），不拿累计体冒充。
       const incrementText = typeof strategyFoldSummary?.increment === "string"
         && strategyFoldSummary.increment.trim() !== ""
         ? strategyFoldSummary.increment
-        : (typeof strategyFoldSummary?.text === "string" && strategyFoldSummary.text.trim() !== ""
-          ? strategyFoldSummary.text
-          : "");
+        : "";
       // issue #567：**给这次折叠一个 run 内单调的 `seq`**（`foldId` 就是上面那个指纹）。
       // 只有**真的会产出替代物**时才占号：没有正文 ⇒ `buildFoldedFacts()` 返回 `undefined`、
       // 既不投递也不落账，让它占号只会在 seq 上留一个「查无此折」的空洞（判据「严格递增」仍绿，

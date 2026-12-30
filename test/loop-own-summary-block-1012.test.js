@@ -196,7 +196,10 @@ test("#1012-1 策略折完已装得下（机械兜底没跑）⇒ 前缀块恰�
 test("#1012-2 连折 ⇒ 前缀块仍恰好一块，覆盖到最后一折的 to（旧块被前缀替换、不堆）", async () => {
   // refactor-261201-07 / issue #1027：新形状下 messages 变短 ⇒ 同一预算会多触发一折。
   // 契约不变（「不堆」与「覆盖到 to」）；只把硬计数的「9/11」改成「≥ 9、最后一折 to」。A 类。
-  const { provider, rows } = await runFold({ budgetTokens: 1750, rounds: 16, keepRounds: 5 });
+  // #1289：拆轮那一折现在把模型本折正文（`splitBody`）带进 `increment`/description（见拆轮
+  // 镜像测），历史块因此更胖 ⇒ 1750 的紧预算下会降级成 CANNOT_FIT 不插入（块数 0）。预算抬到 2600
+  // ⇒ 块重新装得下（仍 ≥ 2 折、仍验「不堆 + 覆盖 to」），与判据无关的绝对预算数字，A 类。
+  const { provider, rows } = await runFold({ budgetTokens: 2600, rounds: 16, keepRounds: 5 });
   const ranges = foldRangesOf(rows);
   assert.ok(
     ranges.length >= 1,
