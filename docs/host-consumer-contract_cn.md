@@ -34,6 +34,15 @@
 机械摘要文本与 LLM 原文仍在账本里：`record.foldedSummary.text` 是渲染出来的那块，
 `record.foldedSummary.summary` 是摘要器原文。
 
+**折叠 provenance 留在轮记录上（issue #1285，设计稿 §10 P8）。** `foldedSummary` 与
+`ttlDegradations` 是**轮记录上的字段**，不是 `events` 通道的 kind。宿主可直接从 `load()` 交回的
+轮记录上读它们；它们**不**作为 run-state 事件外发（`RUN_STATE_EVENT_KIND` 只承载 run-state 变更流——
+board / todo / semantic / quota / governance）。不迁 `events` 的理由：`events` 是 run-state 流，与折叠
+provenance 正交；`foldedSummary` 已在折叠通道有镜像（`folds.rows[].foldedSummary`），轮记录那一份是
+resume 取源（`resume-fold-trim#pickCoveringFoldSummary`，按被折轮区间键控）；`ttlDegradations` 条目已
+自带 `origin`。决策钉在代码 `src/compact/fold-summary-journal.js#FOLD_PROVENANCE_STORAGE`。
+**旧**轮记录本就带着这些字段，**新**记录同形带着——宿主无形状需迁移。
+
 # 宿主消费者契约
 
 > 英文版：[host-consumer-contract.md](host-consumer-contract.md)

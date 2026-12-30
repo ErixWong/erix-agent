@@ -58,6 +58,19 @@ summary text and the LLM's verbatim summary remain in the journal: `record.folde
 holds the rendered block, and `record.foldedSummary.summary` holds the summarizer's original
 output.
 
+**Fold provenance stays on the round record (issue #1285, design §10 P8).** `foldedSummary` and
+`ttlDegradations` are **round-record fields**, not `events`-channel kinds. Hosts may rely on reading
+them straight off the round records returned by `load()`; they are **not** emitted as run-state
+events (`RUN_STATE_EVENT_KIND` carries only the run-state change stream — board / todo / semantic /
+quota / governance). The reason they are not migrated to `events`: `events` is the run-state stream
+and is orthogonal to fold provenance; `foldedSummary` is already mirrored on the fold channel
+(`folds.rows[].foldedSummary`) and its round-record copy is the resume read source
+(`resume-fold-trim#pickCoveringFoldSummary`, keyed by the folded round range); and `ttlDegradations`
+entries already carry their own `origin`. The decision is pinned in code at
+`src/compact/fold-summary-journal.js#FOLD_PROVENANCE_STORAGE`. A **legacy** round record that
+predates this still carries these fields; a **new** record carries them the same way — there is no
+shape change for hosts to migrate.
+
 
 ## `runToolLoop` options
 

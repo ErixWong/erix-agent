@@ -30,7 +30,7 @@
 
 import {
   FOLDED_FACTS_RECORD_FIELD,
-  FOLD_SUMMARY_RECORD_FIELD,
+  readFoldProvenance,
   FOLDED_SUMMARY_FED_TEXT_KEY,
 } from "./fold-summary-journal.js";
 
@@ -101,7 +101,8 @@ export function pickCoveringFoldSummary(records, foldedThrough) {
   let best;
   let bestTo = 0;
   for (const record of Array.isArray(records) ? records : []) {
-    const fact = record?.[FOLD_SUMMARY_RECORD_FIELD];
+    // P8（#1285）：折叠 provenance 就住在轮记录上；读侧经唯一入口 `readFoldProvenance`。
+    const fact = readFoldProvenance(record).foldedSummary;
     if (typeof fact?.text !== "string" || fact.text === "") continue;
     const to = Number.isSafeInteger(fact?.foldedRoundRange?.to)
       ? /** @type {number} */ (fact.foldedRoundRange.to)

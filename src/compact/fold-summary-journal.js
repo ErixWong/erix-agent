@@ -40,6 +40,47 @@ export const FOLD_SUMMARY_RECORD_FIELD = "foldedSummary";
 export const TTL_DEGRADATION_RECORD_FIELD = "ttlDegradations";
 
 /**
+ * P8（#1285）**已定**：折叠 provenance（`foldedSummary` / `ttlDegradations`）**留在轮记录上**，
+ * 不迁 `events` 通道。这一格是那个决定的**代码化落点**：它是唯一声明这两条事实住在哪的常量，
+ * 读侧一律经它定位（见 `readFoldProvenance`），将来真要迁 events 就改这里 + 改钉它的红用例。
+ *
+ * 为什么留而不迁（与 P6「折叠事实先落 folds/station」同向）：
+ *   · `events` 通道（`RUN_STATE_EVENT_KIND`）是 **run-state 变更流**（board/todo/semantic/quota/
+ *     governance/折叠通道诊断），与折叠 provenance 是两个正交的词表；把折叠 provenance 塞进去
+ *     会把两套语义掺成一锅。
+ *   · `foldedSummary` 已在 **folds 通道**有镜像（`folds.rows[].foldedSummary`，可查），轮记录那一份是
+ *     resume 取源（`resume-fold-trim#pickCoveringFoldSummary`），按轮区间键控；搬到 events 不带来
+ *     额外可查性，反而打断 resume 的 provenance 身份（复用指纹）。
+ *   · `ttlDegradations` 条目**已自带 `origin`**（provenance 已分类），且是逐轮的 TTL 事实，不是
+ *     append-only 事件流。
+ * 于是 P8 的「events 加 kind」被**有理由地否掉**（不是两头都不做）。
+ */
+export const FOLD_PROVENANCE_STORAGE = Object.freeze({
+  foldedSummary: "roundRecord",
+  ttlDegradations: "roundRecord",
+});
+
+/**
+ * 从一条轮记录上读出折叠 provenance 两条事实（P8：它们就住在轮记录上）。
+ *
+ * 读侧**唯一入口**：无论 resume 取源（foldedSummary 及其 `foldedRoundRange`）还是 TTL 降级，
+ * 都经这里拿，将来换归处只改一处。缺字段返回 `undefined`（无事实不造默认值）。
+ *
+ * @param {any} record 一条轮记录
+ * @returns {{ foldedSummary: any, ttlDegradations: any }}
+ */
+export function readFoldProvenance(record) {
+  if (record === null || typeof record !== "object") {
+    return { foldedSummary: undefined, ttlDegradations: undefined };
+  }
+  return {
+    foldedSummary: record[FOLD_SUMMARY_RECORD_FIELD],
+    ttlDegradations: record[TTL_DEGRADATION_RECORD_FIELD],
+  };
+}
+
+
+/**
  * `foldedSummary` 事实行里承载**实际插入上下文的那一串字节**的子键名（issue #738 第一步）。
  *
  * 与同一条事实行上另外两格的分工（三格是三个不同的东西，不能互相「复用」）：

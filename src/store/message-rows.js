@@ -518,6 +518,55 @@ function hasToolResultBlock(message) {
 }
 
 /**
+ * 旧行 `origin` 的**读兼容反推**（issue #1285 gap 2，设计稿 §2.1 第 3 条 / §10 P11）。
+ *
+ * `origin` 的正式来源是**写入方逐点声明**（`appendMessage` 在写侧校闭集），本函数只在**声明缺席**时兜底：
+ * 读旧账本里那条 `kind: "message"` 行时，从行**自带的**事实（`role` + 有没有 `tool_result` 块）反推，
+ * 判据逐条对齐 `src/loop/orchestrator.js` 的写入点——只有这三类正文行会被写成 `kind: "message"`：
+ *   · 带 `tool_result` 块 ⇒ `tool`（引擎记录工具输出，`origin: "tool"`）；
+ *   · `role === "assistant"` ⇒ `model`（引擎可见正文，`origin: "model"`）；
+ *   · `role === "user"` 且无 `tool_result` ⇒ `host`（宿主在轮边界递进来的文本，`origin: "host"`）。
+ * 其余（`system` 角色、行里没有可判的 message）→ `undefined`：**推不出就留空，不承诺可还原**
+ * （§2.1 明文）。这是「能确定的填、其余留空」的读侧口径，不是把闭集当默认值硬填。
+ *
+ * @param {any} row 一条 `kind: "message"` 行（旧形状：`{ kind, messages: [message] }`）
+ * @returns {"tool" | "model" | "host" | undefined}
+ */
+export function inferLegacyMessageOrigin(row) {
+  if (row?.kind !== MESSAGE_ROW_KIND) return undefined;
+  const [only] = Array.isArray(row.messages) ? row.messages : [];
+  if (hasToolResultBlock(only)) return "tool";
+  const role = only?.role;
+  if (role === "assistant") return "model";
+  if (role === "user") return "host";
+  return undefined;
+}
+
+/**
+ * 读兼容层：给一批**已合并**的未折叠行就地补上缺失的 `origin`（issue #1285 gap 2）。
+ *
+ * 只动 `kind: "message"` 且**当前没有** `origin` 的行——即换道前旧引擎写在轮通道的那批行，以及
+ * 能力回落路径写的旧形状行（都不带 origin）。新通道行的 `origin` 已由 `materializeMessageChannelRow`
+ * 从声明处带过来，这里不再覆盖。就地写（不 `{...row}` 复制）以保住 `append_seq` 那条**非可枚举**
+ * 列（复制会把它降级成丢失，破坏「`row.append_seq` 仍可读」）。介质每次读都 `JSON.parse` 出全新对象
+ * ⇒ 就地改不污染共享缓存。`load()` 的折叠层随后把这些行吸进载体 ⇒ origin 不外溢到宿主可见的
+ * `RoundRecord[]`，基线两场景逐字不变。
+ *
+ * @param {any[]} rows `mergeMessageChannelRows` 的产物（轮通道行 + 已物化通道行）
+ * @returns {any[]} 同一引用（就地补号）
+ */
+export function annotateMessageRowOrigins(rows) {
+  if (!Array.isArray(rows)) return rows;
+  for (const row of rows) {
+    if (row === null || typeof row !== "object" || row.kind !== MESSAGE_ROW_KIND) continue;
+    if (typeof row.origin === "string" && row.origin !== "") continue;
+    const inferred = inferLegacyMessageOrigin(row);
+    if (inferred !== undefined) row.origin = inferred;
+  }
+  return rows;
+}
+
+/**
  * `messages` 通道的一行 → 折叠层入参的那一行（旧消息行的逐字形状）。
  *
  * 只认 `(round, seq, message)` 三格齐备的行：通道行的幂等键就是 `(round, seq)`（§12.1），缺任何一格
@@ -544,6 +593,12 @@ export function materializeMessageChannelRow(row, runId) {
     messages: [message],
   };
   if (typeof row.ts === "string" && row.ts !== "") materialized.ts = row.ts;
+  // issue #1285 gap 2：`origin` 是**声明**——通道行自带（`appendMessage` 写侧校闭集）就逐字带过来；
+  // 万一没带（异常/外部直写）才退到读兼容反推。推不出就**不写这一格**，不把闭集当默认值硬填。
+  const declaredOrigin = typeof row.origin === "string" && row.origin !== ""
+    ? row.origin
+    : inferLegacyMessageOrigin(materialized);
+  if (declaredOrigin !== undefined) materialized.origin = declaredOrigin;
   // issue #1279 P1：把源行的 `append_seq` 带过来，且仍以**非可枚举**落上（不改读出形状）。
   // 无轮载体的崩溃窗口里，消息行会原样留在 `load()`/`loadRawRows()`；丢了号就会触发整批位置
   // 回退（读侧不再按号定序），也违背「`row.append_seq` 仍可读」的承诺。携号后它参与排序、不再把整批拖回位置口径。
