@@ -556,7 +556,7 @@ export const FOLDED_FACT_ORIGINS = Object.freeze(["mechanical", "semantic", "hos
  * `source` → `origin` 的映射（`source` 的既有取值一字未改，这里只是读它）。
  *
  * 口径：
- *   · `statistical` / `strategy` —— 零 LLM 的机械替代物（`fold-statistical`、`sliding-window`，
+ *   · `statistical` —— 零 LLM 的机械替代物（**#1289 起 `strategy` 不再算机械**，见下条）（`fold-statistical`、`sliding-window`，
  *     以及 **#661 之前** `fold-llm` 的降级兜底）⇒ `mechanical`；那条降级路径 issue #661 起已被删、
  *     引擎不再产出这类正文，但 #661 之前写下的旧账本行仍可能带着它 ⇒ 映射照旧要认（历史来源，仍需可读）；
  *   · `llm` —— 摘要器真的写了正文 ⇒ `semantic`；
@@ -566,7 +566,7 @@ export const FOLDED_FACT_ORIGINS = Object.freeze(["mechanical", "semantic", "hos
  */
 const ORIGIN_BY_SOURCE = Object.freeze({
   statistical: "mechanical",
-  strategy: "mechanical",
+  strategy: "host",
   llm: "semantic",
   host: "host",
 });
@@ -657,8 +657,9 @@ function foldedFactsToolCalls(text) {
  *     于是「第 k 折的增量」不需要 diff 两份累计快照就能独立读出来。
  *   · 空增量（没给 / 全是空白）⇒ **不写该键**（与 A2「不写占位字面量」同口径）。
  *
- * issue #566 修复（`incrementOrigin`）：增量的正文不一定是**同一个写者**写的——`fold-llm` 的
- * `text` 是摘要器写的（`semantic`），而它的增量现在是**本折的机械替代物**（`mechanical`）。
+ * issue #566 修复（`incrementOrigin`）：增量的正文不一定是**同一个写者**写的——父键 `text` 是摘要器
+ * 写的（`semantic`）。#1289 起 `fold-llm` 不再自报增量：增量只来自宿主策略显式自报的 `increment`（`host`）
+ * 或拆轮路径写入的 LLM `splitBody`（`semantic`）——都是真实本折产物，不再拿累计 `text` 或机械替代物当增量。
  * `origin` 的语义就是「这段文本是谁写的」（#565），所以增量允许自带 `incrementOrigin`；
  * 不给 ⇒ 沿用父键的 `origin`（既有口径，逐字不变）。机械文本**不得**冒充语义。
  *

@@ -120,6 +120,8 @@ test("#1281 停写归档后：宿主定界不会因归档触发，轮记录首�
         tokensBefore: 400_087,
         tokensAfter: 4_025,
         foldedPayload: archive,
+        // #1289：宿主策略必须自报本折正文（机械替代物已删 ⇒ 不自报即 fail-closed）。
+        foldSummary: { source: "strategy", text: "已折 1 轮（自报正文）" },
       };
     },
   };
@@ -245,6 +247,8 @@ test("#460 默认上限：折叠记录不带无界归档（判据 A，默认配�
         tokensBefore: 400_087,
         tokensAfter: 4_025,
         foldedPayload: bigArchive(600, 900), // ≈ 560 KB 原文，超过默认 256 KiB
+        // #1289：宿主策略必须自报本折正文（机械替代物已删 ⇒ 不自报即 fail-closed）。
+        foldSummary: { source: "strategy", text: "已折 1 轮（自报正文）" },
       };
     },
   };

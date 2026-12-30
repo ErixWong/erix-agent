@@ -29,10 +29,12 @@ export {
   MESSAGE_OVERHEAD,
 } from "./tokens.js";
 export { computeBudget } from "./compact/budget.js";
-export {
-  buildFoldNavigationRecord,
-  mergeFoldNavigationRecords,
-} from "./compact/fold-statistical.js";
+// issue #1289（BREAKING，走 minor + 升级指南）：`buildFoldNavigationRecord` / `mergeFoldNavigationRecords`
+// 从包入口摘除。导航记录不再由引擎在折叠时自报（`fold-llm` 已删 `navigationRecord`），
+// 机械折叠也整体退役 ⇒ 这两个名字不再是公开契约的一部分。实现仍留在
+// `src/compact/fold-statistical.js`（`mergeFoldNavigationRecords` 仍被 orchestrator 深路径消费——
+// 导航计数的合并属产品决策），只是不再从 `.` 可达；包外拿到的宿主见
+// `docs/host-upgrade-guide-0.44.0.md`（+ `_cn.md`）。
 export { enforceSize } from "./compact/enforce-size.js";
 export { createMemoryTranscriptStore } from "./store/memory.js";
 export { createFileTranscriptStore } from "./store/file.js";

@@ -52,6 +52,8 @@ test("策略折叠的轮数与导航记录累计进 run-state 的 fold 计数（
         tokensBefore: 4000,
         tokensAfter: 120,
         foldedPayload: [{ round: 1, text: "folded away" }],
+        // #1289：宿主策略必须自报本折正文（机械替代物已删 ⇒ 不自报即 fail-closed）。
+        foldSummary: { source: "strategy", text: "已折 1–3 轮（自报正文）" },
       };
     },
   };

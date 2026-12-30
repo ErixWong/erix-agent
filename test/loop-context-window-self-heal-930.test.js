@@ -122,6 +122,12 @@ function createCountingStrategy() {
         foldedRoundRange: { from: offset + 1, to: offset + folded.length },
         tokensBefore,
         tokensAfter: estimateMessageTokens(compactedMessages),
+        // #1289：宿主自带策略对象必须自报本折正文（机械替代物已删 ⇒ 不自报即 fail-closed）。
+        foldSummary: {
+          source: "strategy",
+          strategy: "counting-llm-strategy",
+          text: `已折叠第 ${offset + 1} 轮（自报正文）`,
+        },
       };
     },
   };

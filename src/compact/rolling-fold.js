@@ -24,7 +24,7 @@
 //     **拼接后文本**的码点区间、会丢 block 结构，`tool_result` 切的 `partRange` 是**那块正文**的
 //     码点区间；切片只喂摘要器，永不作为协议消息回放。
 // 仍**不做**的（S2 的事）：不动 `sliding-window` 兜底 / `safeTruncateMessages` 安全层 /
-// `degradeReason`，也不删任何既有判据。
+// `degradeReason`，也不删任何既有判据。（#1289 续：机械折叠兜底与 `summarizeFoldedPayload` 那族已从产品路径删除。）
 import {
   estimateMessageTokens,
   estimateTokens,

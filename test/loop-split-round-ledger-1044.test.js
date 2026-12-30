@@ -92,6 +92,8 @@ test("#1044 拆轮账本：rounds 与区间自洽，部分折轮单独记 partia
         foldedRounds: 1,
         foldedPayload: foldedRound.messages,
         foldedRoundRange: { from: offset + 1, to: offset + 1 },
+        // #1289：宿主策略必须自报本折正文（机械替代物已删 ⇒ 不自报即 fail-closed）。
+        foldSummary: { source: "strategy", text: `已折第 ${offset + 1} 轮（自报正文）` },
       };
     },
   };

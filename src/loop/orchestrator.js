@@ -241,7 +241,7 @@ export function ledgerWatermark(records) {
 // 与读侧（`resume-manager.js`）同源，都在这一个模块里。
 import { createRunStateEventWriter } from "./run-state-events.js";
 import { toFoldRecord } from "../store/fold-record.js";
-import { FOLD_SUMMARY_MARKER, summarizeFoldedPayload } from "../compact/fold-statistical.js";
+import { FOLD_SUMMARY_MARKER } from "../compact/fold-statistical.js";
 // issue #1012：摘要块的**唯一插入点**（折叠层定稿后、安全层之前）所用的纯函数与四层渲染器。
 import {
   foldRowToRenderInput,
@@ -4734,24 +4734,19 @@ export async function runToolLoop(options) {
             strategy: typeof strategy?.name === "string" ? strategy.name : "unknown",
           }
           : undefined);
-      // issue #470（判据②）就地兜底：引擎的折叠链路（TTL / 预算兜底 / 宿主策略包装）会把策略返回值
-      // **重新组对象**，`foldedSummaryText` 在这一层就被丢掉（实测 onAfterFold 看到的 result 只有 7 个键）
-      // ⇒ 只读策略键仍然等于没有消费者。这里用**同一份现成零件**就地现算机械替代物，并如实标
-      // `source: "strategy"`：它是机械替代物，不是模型写的摘要。
+      // #1289（R1）：机械替代物已删 ⇒ 策略折了轮次却既不自报 `foldSummary`、也不自报
+      // `foldedSummaryText` 时，引擎手里没有任何正文可入账。照 #661「失败即终局」先例 fail-closed
+      // 报错——宿主自带策略对象必须自报本折正文，引擎不再就地拼机械替代物。
       if (strategyFoldSummary === undefined
         && Array.isArray(foldedPayload) && foldedPayload.length > 0
         && Number.isSafeInteger(result.foldedRounds) && result.foldedRounds > 0) {
-        const foldRangeForFacts = result.foldedRoundRange ?? undefined;
-        strategyFoldSummary = {
-          text: summarizeFoldedPayload(foldedPayload, {
-            from: foldRangeForFacts?.from ?? 1,
-            to: foldRangeForFacts?.to ?? result.foldedRounds,
-            count: result.foldedRounds,
-            recoveryHint: compactionContext.recoveryHint,
-          }),
-          source: "strategy",
-          strategy: typeof strategy?.name === "string" ? strategy.name : "unknown",
-        };
+        throw new KitError(
+          "fold_body_missing",
+          `折叠策略「${typeof strategy?.name === "string" ? strategy.name : "unknown"}」折了 `
+          + `${result.foldedRounds} 轮，却未自报本折正文（result 既无 foldSummary 也无 foldedSummaryText）`
+          + "——机械替代物已删除（#1289），宿主自带策略对象必须自报本折正文（fail-closed）。",
+          { retryable: false },
+        );
       }
       // 白板（第一刀）：把本折的 board 决策落进 run 状态。`boardRejected` ⇒ 保留旧板 +
       // 记一条 `board_rejected` 事件；`board`（含显式清空的空串）⇒ 整块覆盖；`boardMissing`
@@ -4883,10 +4878,15 @@ export async function runToolLoop(options) {
               // description 时历史层回退到 `increment`（`history-block` 的 `renderDescriptionFallback`）
               // ⇒ 拆轮正文压根不出现。策略没给 `increment` 时本来就走 `text` 退路（已含拆轮正文），
               // 不改口径（既有对拍逐字不变）。
-              ...(splitBody === "" || priorFoldIncrement.trim() === ""
+              // #1289 评审（P1）：拆轮这一发的 LLM 正文（`splitBody`）是**真实的本折增量** ⇒
+              // 恒写入 `increment`（不再只在旧 `increment` 存在时才有，因为 `fold-llm` 已不再
+              // 自报 increment）。宿主策略若自带 increment 则并上拆轮正文，否则增量即本次 `splitBody`。
+              ...(splitBody === ""
                 ? {}
                 : {
-                  increment: `${priorFoldIncrement}\n\n${splitBody}`,
+                  increment: priorFoldIncrement.trim() === ""
+                    ? splitBody
+                    : `${priorFoldIncrement}\n\n${splitBody}`,
                   incrementOrigin: "semantic",
                 }),
               source: "llm",
@@ -5010,7 +5010,7 @@ export async function runToolLoop(options) {
       // ── issue #898（#894 的收尾）：增量素材与区间的同源现在是**结构保证**，不再是快照 ──────
       // 两种读者的分工不变，只是不再需要拷贝：
       //   · **读者 A（本折增量）**：⓪（`budgetFallbackFoldedRounds > 0` 那一支）与 ③
-      //     （`computeFactsFallbackText()`）直接读 `foldedPayload` + `foldedRoundRange` + `foldedRounds`；
+      //     （#1289：机械兜底已删 ⇒ 增量取策略自报/模型本折正文）读 `foldedPayload` + `foldedRoundRange` + `foldedRounds`；
       //   · **读者 B（落盘归档与折叠身份）**：`buildFoldedRecordArchive` 与 `foldSummaryFingerprint`
       //     读下面现算的 `archivePayload`（= `foldedPayload` 再加安全层删掉的那几条），所以
       //     `record.foldedPayload` 的内容与 `foldedFingerprint`（= 契约上的 `foldId`）逐字不变——
@@ -5281,7 +5281,7 @@ export async function runToolLoop(options) {
         // 而它认的是**上面刚钉住的那个块对象身份**（不是文字命中，见 `fedSummaryPin` 那段）：候选串
         //（`foldSummary.text`，`fold-llm` 那一档就是 `compactedSummary`）必须逐字等于钉住的摘要块，
         // 而那块在**所有压缩层定稿之后**还得能按对象身份找回来（被截过或被重建过就证不过）。证不过 ⇒ **不写这一格**：宁可旧数据继续走今天的兼容回填，也不拿拼接投影
-        //（`fedSummaryText` 局部变量）或策略估算值（定稿处现算的 `summarizeFoldedPayload`）凑一份逐字承诺。
+        //（`fedSummaryText` 局部变量）或策略估算值（#1289：定稿处机械替代物已删）凑一份逐字承诺。
         // 读侧的选择在 `src/compact/resume-fold-trim.js#pickFoldSummaryReplay`（这一格在场 ⇒ 逐字回放）。
         const fedSummaryExactBlock = pickFedSummaryTextBlock({
           candidate: historyBlockText ?? strategyFoldSummary?.text,
@@ -5323,30 +5323,25 @@ export async function runToolLoop(options) {
       //   ⇒ **没有** `foldedSummaryText`；且那一层 `foldedRounds` 是 **0**，真正折走的轮是**后面
       //   预算兜底 / safety 兜底那两发**加进来的。所以只读策略键、或在 3109 那一层用
       //   `result.foldedRounds > 0` 当兜底闸门，都必然落空 ⇒ 必须在 `foldedPayload`/`foldedRounds`
-      //   **定稿处**就地现算。用同一份现成零件 `summarizeFoldedPayload`，如实标 `source:"strategy"`：
-      //   它是机械替代物，不是模型写的摘要。
+      //   **定稿处** fail-closed：#1289 起引擎不再就地现算机械替代物——策略/模型没交回非空正文即抛错，不再有 `source:"strategy"` 的机械兜底。
       const factsTextFromSummary = strategyFoldSummary?.text ?? fedSummaryText;
-      // 就地现算的机械替代物（定稿处）：**这一份天然就是「本折自己那份」**——它只描述本次
-      // `foldedPayload` 的那些轮，不包含任何历史折叠文本。抽成闭包是为了让下面 #566 的增量
-      // 与 `factsText` 的第三优先级**共用同一次计算**（不重跑、也不改变 `factsText` 的求值时机）。
-      // issue #894 / #898：这一支同时喂 ③ 与累计体 `factsText`，读的是 `foldedPayload` 那份**折叠层
-      // 素材**——它与 `foldedRoundRange` / `foldedRounds` 由同两发射进、此刻已经定稿，所以素材与区间
-      // 天然同源（#894 早年靠一份三元组快照做到这件事；#898 把安全层的删除改道
-      // `safetyRemovedPayload` 之后快照不再需要，见上面定稿点那一段）。归档与折叠身份是另一种读者。
-      const computeFactsFallbackText = () => (compacted && foldedRounds > 0
-        && foldedPayload.length > 0
-        ? summarizeFoldedPayload(foldedPayload, {
-          from: foldedRoundRange?.from ?? 1,
-          to: foldedRoundRange?.to ?? foldedRounds,
-          count: foldedRounds,
-          recoveryHint: compactionContext.recoveryHint,
-        })
-        : "");
-      // 评审 nit（空白 body）：按 **trim 后**是否为空决定回退——纯空白摘要正文若当成非空候选，
-      // `buildFoldedFacts` 再 trim 会返回 `undefined`，机械回退被整个绕过（既无摘要也无替代物）。
-      const factsText = factsTextFromSummary !== undefined && factsTextFromSummary.trim() !== ""
+      // #1289：机械替代物（就地现算的零 LLM 正文）已从定稿处删除。本折正文只可能来自策略自报
+      // （`foldSummary.text` / `foldedSummaryText`）或在途摘要（`fedSummaryText`）。
+      // 评审 nit（空白 body）：按 **trim 后**是否为空判定——纯空白正文等同没有正文。
+      const factsText = typeof factsTextFromSummary === "string" && factsTextFromSummary.trim() !== ""
         ? factsTextFromSummary
-        : computeFactsFallbackText();
+        : "";
+      // #1289（R1）：折叠真发生了（compacted 且折了轮）却没有任何正文可入账 ⇒ fail-closed。
+      // 这是 Region A（策略连自报对象都没有）之外的另一半：策略自报了正文为空的 foldSummary，
+      // 或在途摘要也为空。照 #661「失败即终局」先例报错，不再由引擎就地拼机械替代物。
+      if (compacted && Number.isSafeInteger(foldedRounds) && foldedRounds > 0 && factsText === "") {
+        throw new KitError(
+          "fold_body_missing",
+          "折叠已发生（compacted 且 foldedRounds>0），但本折正文为空——机械兜底已删除（#1289），"
+          + "策略必须自报非空的本折正文（fail-closed）。",
+          { retryable: false },
+        );
+      }
       // issue #566：**本折增量**（append-only 记录，只进账本，不进模型上下文）。
       // 取源优先级（全部是「本折那份」，**没有**一条是「累计体」）：
       //   ⓪ issue #873 回归修复：预算兜底**真的追加折了轮**（`budgetFallbackFoldedRounds > 0`）时，
@@ -5356,21 +5351,27 @@ export async function runToolLoop(options) {
       //     自己写出它折的是哪一段」红）。这种一格必须用**定稿处全量 `foldedPayload`** 就地重算，
       //     它天然覆盖并集区间。`#873` 之前策略总是折到够预算 ⇒ 兜底不接手 ⇒ 从不触发；本单把
       //     折的目标改成 `0.65×budget` 后策略常够不着预算 ⇒ 兜底接手变常见，这条不一致才暴露。
-      //   ① `strategyFoldSummary.increment` —— 策略自己报的本次产物（`fold-llm` 的摘要器输出）；
-      //   ② `strategyFoldSummary.text` —— 策略带出的机械替代物 / 宿主注入正文（它们本来就只讲本折）；
-      //   ③ 就地现算的机械替代物（同上）。
+      //   ① `strategyFoldSummary.increment` —— 策略显式自报的本折产物（宿主策略自报，或拆轮路径
+      //     写入的 `splitBody`）；
+      //   #1289 评审（P1）：删去旧 ②（`strategyFoldSummary.text` 回退）与 ③（机械替代物）——
+      //     `text` 是累计体、不能当本折增量；机械替代物已整体删除。没有真实本折增量⇒不写。
       // ⚠ 故意**不**用 `fedSummaryText`：那是「折叠后那条 user 消息的全文」= 累计体 + 原任务正文，
       // 拿它当增量就等于把「本折删掉了什么」重新变成「截至本折的历史长什么样」——本单要消灭的正是这个。
       // issue #894 / #898：⓪ 与 ③ 是**两个产生点**，形状相同（都读折叠层素材 + 同一份区间与轮数），
       // 两处必须读**同一份** `foldedPayload` / `foldedRoundRange` / `foldedRounds`。安全层逐条删掉的那
       // 几条不在这份素材里（#898 起改道 `safetyRemovedPayload`，只喂归档与 `foldId`），所以增量正文
       // 结构上盖不过自己声明的那段区间——旧版靠快照 + 一份专门判据钉这件事，现在是数据形状本身。
+      // #1289：删掉了「就地现算的机械替代物」与「回退到 `text`」两档——增量只可能来自策略显式
+      // 自报的 `increment`（本折产物）；`text` 是累计体，不再充当增量。
+      // #1289 评审（P1）：本折增量**只**取策略显式自报的 `increment`（宿主自报，或拆轮路径写入的
+      // `splitBody`）——绝不回退到 `text`：`fold-llm` 的 `text` 是带续写基底的**累计体**，拿它填
+      // `increment` 会把「之前的摘要」带进标着本折区间的增量里，违背增量约定（见
+      // `fold-summary-journal.js` 的 `#566` 第四条）。没有真实的本折增量就**不写 `increment`**
+      //（键缺席，照「无事实不写键」口径），不拿累计体冒充。
       const incrementText = typeof strategyFoldSummary?.increment === "string"
         && strategyFoldSummary.increment.trim() !== ""
         ? strategyFoldSummary.increment
-        : (typeof strategyFoldSummary?.text === "string" && strategyFoldSummary.text.trim() !== ""
-          ? strategyFoldSummary.text
-          : computeFactsFallbackText());
+        : "";
       // issue #567：**给这次折叠一个 run 内单调的 `seq`**（`foldId` 就是上面那个指纹）。
       // 只有**真的会产出替代物**时才占号：没有正文 ⇒ `buildFoldedFacts()` 返回 `undefined`、
       // 既不投递也不落账，让它占号只会在 seq 上留一个「查无此折」的空洞（判据「严格递增」仍绿，

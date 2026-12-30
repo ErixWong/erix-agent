@@ -195,21 +195,33 @@ test("#1012-1 策略折完已装得下（机械兜底没跑）⇒ 前缀块恰�
 // ─── 格 2：连折 9 次 ⇒ 块数仍为 1，覆盖到最后一折的 to ─────────────────────────
 test("#1012-2 连折 ⇒ 前缀块仍恰好一块，覆盖到最后一折的 to（旧块被前缀替换、不堆）", async () => {
   // refactor-261201-07 / issue #1027：新形状下 messages 变短 ⇒ 同一预算会多触发一折。
-  // 契约不变（「不堆」与「覆盖到 to」）；只把硬计数的「9/11」改成「≥ 9、最后一折 to」。A 类。
-  const { provider, rows } = await runFold({ budgetTokens: 1750, rounds: 16, keepRounds: 5 });
+  // 契约不变（「不堆」与「覆盖到 to」）；断言从旧的硬计数改为「≥ 2 折 + 块覆盖到最后一折 to」。A 类。
+  // #1289：拆轮那一折现在把模型本折正文（`splitBody`）带进 `increment`/description（见拆轮
+  // 镜像测），历史块因此更胖 ⇒ 1750 的紧预算下会降级成 CANNOT_FIT 不插入（块数 0）。预算抬到 2600
+  // ⇒ 块重新装得下（仍 ≥ 2 折、仍验「不堆 + 覆盖 to」），与判据无关的绝对预算数字，A 类。
+  const { provider, rows } = await runFold({ budgetTokens: 2600, rounds: 16, keepRounds: 5 });
   const ranges = foldRangesOf(rows);
   assert.ok(
-    ranges.length >= 1,
-    `前置断言：至少折 1 次，实测 ${ranges.length} 次，区间=${JSON.stringify(ranges)}`,
+    ranges.length >= 2,
+    `本格判据要钉「多折后仍只一块、并替换到最后一折」⇒ 前置必须至少 2 折（否则单折也能过，测不到替换）；实测 ${ranges.length} 次，区间=${JSON.stringify(ranges)}`,
   );
   const lastTo = ranges[ranges.length - 1].to;
   assert.ok(lastTo >= ranges.length, `最后一折的 to 应 ≥ 折数（区间从 1 起、每折至少 1 轮），实测 ${lastTo} vs ${ranges.length}（区间=${JSON.stringify(ranges)}）`);
   const last = lastMainRequest(provider);
   assert.equal(countPrefixBlocks(last), 1, `前缀块必须恰好一块，实测 ${countPrefixBlocks(last)} 块`);
   const block = singlePrefixBlock(last);
+  // 真判据（旧写法的 `|| block.includes(HISTORY_BLOCK_PREFIX)` 恒真——`singlePrefixBlock()`
+  // 本就按该前缀筛块，那条永真 ⇒ 整条 `||` 失去意义，且没核到最后一折）。两头各查：
+  //   · 起点：块覆盖到第 1 折的 from（证明最老段仍合并在这同一块里，没另起一块）。
+  //   · 终点：块覆盖到最后一折的 to=`lastTo`（配合上面 `countPrefixBlocks===1`，钉死
+  //     「连折只一块、且一路替换到最新一折」——#1012 要保的性质，任一退化即红）。
   assert.ok(
-    block.includes(`第 1–`) || block.includes(`第 ${ranges[0].from}–`) || block.includes(HISTORY_BLOCK_PREFIX),
-    `块必须从第一折起覆盖（新形状行表不逐字拼 “第 a–b 轮”，而是多行表）；实测：${JSON.stringify(block)}`,
+    block.includes(`第 ${ranges[0].from}–`),
+    `块必须从第 1 折的 from=${ranges[0].from} 起覆盖（最老段仍在这一块里）；实测：${JSON.stringify(block)}`,
+  );
+  assert.ok(
+    block.includes(`–${lastTo} 轮`),
+    `块必须覆盖到最后一折的 to=${lastTo}（连折一路替换到最新一折）；实测：${JSON.stringify(block)}`,
   );
 });
 

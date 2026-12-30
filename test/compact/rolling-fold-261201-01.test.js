@@ -407,15 +407,18 @@ test("判据 6b：策略层每发的 maxTokens 随块大小变，且不超过 ma
 // 比 `result` 整体——采下来时 `JSON.stringify(旧) === JSON.stringify(新)` 为 `true`。
 // 指纹跨进程稳定（`FOLD_SUMMARY_MARKER` 是写死的字面量，不是随机 id）。这些值是**采**的，
 // 不是手写的：判据 7 因此能挡住「旧路径顺手改了一点」。
+// ⚠ `foldSummarySha256x16` / `foldSummaryKeys` 在 issue #1289 重新采过：删掉机械折叠后
+// `fold-llm` 不再自报 `increment` / `incrementOrigin`（本折增量改到定稿处取模型正文），
+// `foldSummary` 只剩模型正文相关键；`text`/`source` 等其余字段逐字未动（messagesSha256x16 未变）。
 const BASELINE_OLD_PATH = {
   messagesSha256x16: "164c05fadd2fa2b4",
-  foldSummarySha256x16: "6f43089bf9bab726",
+  foldSummarySha256x16: "d03638f70e181645",
   tokensBefore: 7_272,
   tokensAfter: 2_424,
   droppedMessages: 5,
   retainedMarkers: ["MK-0-u", "MK-4-a", "MK-5-u", "MK-5-a"],
   foldSummaryKeys: [
-    "boardMissing", "descriptionMissing", "droppedMessages", "increment", "incrementOrigin",
+    "boardMissing", "descriptionMissing", "droppedMessages",
     "inputTruncated", "source", "text", "titleMissing",
   ],
   omissionNoteText: "（为守住摘要器输入上限，前 5 条最旧消息已省略，共 8 条）",

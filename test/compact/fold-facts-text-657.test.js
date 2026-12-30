@@ -152,28 +152,23 @@ test("#657-6 成功的 fold-llm 折叠：`foldedFacts.text` 不含任务原文�
   assert.equal(facts.bytesBefore, undefined, "没有夹断就没有 bytesBefore");
 });
 
-test("#657-7 同一折的 `increment` 逐字不变（仍是机械替代物），`title` 形状不变", async () => {
+test("#657-7 LLM 折路径不写 `increment`（不拿累计体冒充），父键 `title` 形状不变", async () => {
   const provider = makeProvider({ toolTurns: 7, summaryBytes: 400 });
   const { folds } = await runChain({ runId: "657-7-increment", provider });
   const { facts } = folds[0];
   const increment = facts[FOLDED_FACTS_INCREMENT_KEY];
-  assert.ok(increment !== undefined, "前置：这一折必须落了增量");
-  // 增量的来源是 `summarizeFoldedPayload`（零 LLM 的机械替代物）：带固定的区间句 + 工具清单。
-  assert.equal(increment.text.startsWith("【上下文折叠·v1·"), true,
-    `增量仍是机械替代物（实测 ${JSON.stringify(increment.text.slice(0, 40))}）`);
-  assert.match(increment.text, /早期第 1–\d+ 轮（共 \d+ 轮）已折叠/u, "增量的区间句在场");
-  assert.match(increment.text, /- exec case-1/u, "增量的工具清单在场");
-  assert.equal(increment.origin, "mechanical", "增量自报 mechanical（摘要器没参与它）");
-  assert.equal(increment.text.includes("LLM_SUMMARY_1"), false,
-    "增量里不许出现摘要器的产物（那是父键的写者，不是增量的）");
-  assert.notEqual(increment.text, facts.text, "增量与累计体是两个写者、两份正文");
+  // #1289 评审（P1）：`fold-llm` 不再自报本折增量、也不拿累计 `text` 冒充 ⇒ LLM 折路径**不写 `increment`**。
+  // 摘要器产物（`LLM_SUMMARY_1`）只在父键累计体 `text` 里，绝不落进一条标着本折区间的增量冒充「本折那份」。
+  assert.equal(increment, undefined,
+    "#1289：LLM 折路径不写 increment（不拿累计体冒充本折增量）");
+  assert.equal(facts.text.includes("LLM_SUMMARY_1"), true,
+    "#1289：摘要器产物只在父键累计体 text（父键语义一字未改）");
+  assert.equal(facts.text.startsWith("【上下文折叠·v1·"), false,
+    `#1289：父键是模型正文 ⇒ 不带机械摘要 marker（实测 ${JSON.stringify(facts.text.slice(0, 40))}）`);
   // issue #1174：`title` 只认**模型写的**（首行派生已整个删除）——这一格摘要器没给 `标题：`
-  // ⇒ 父键与增量都没有 `title` 键（不许拿正文首行顶替）。
-  // 反之：模型真要给了 title（`标题：` 行），它仍然夹到 60 字符上界内（#565 的同一个尺子）。
+  // ⇒ 父键没有 `title` 键（不许拿正文首行顶替）。
   assert.equal(Object.hasOwn(facts, "title"), false,
     `模型没给 title ⇒ 没有 title 键（不许首行派生），实测 ${JSON.stringify(facts.title)}`);
-  assert.equal(Object.hasOwn(increment, "title"), false,
-    `增量也不派生 title，实测 ${JSON.stringify(increment.title)}`);
   assert.equal(facts.origin, "semantic", "父键的 origin 仍是 semantic（摘要器写的）");
 });
 

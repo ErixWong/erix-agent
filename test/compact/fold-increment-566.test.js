@@ -203,35 +203,17 @@ test("#566-1 连续两折之后，第 1 折的增量与第 1 折当时逐字相�
   assert.ok(twoFolds.folds.length >= 2, `前置：长链必须折两次以上（实测 ${twoFolds.folds.length}）`);
   assert.ok(oneFold.provider.summaryCalls() >= 1, "前置：走的是真摘要器那条路（否则没有累计体）");
 
-  const firstAtFoldTime = incrementOf(oneFold.folds[0].facts);
-  const firstAfterSecondFold = incrementOf(twoFolds.folds[0].facts);
-  assert.ok(firstAtFoldTime !== undefined, "前置：第 1 折必须落了增量");
-  assert.deepEqual(firstAfterSecondFold, firstAtFoldTime,
-    "第 1 折的增量记录是 append-only 的：第 2 折不许改写它（逐字相同，含 bytes/title/origin）");
-
-  // 判据 1 的另一半（这一条才是「读累计文本」的钉子）：第 2 折的增量只讲第 2 折，
-  // **不包含**第 1 折的正文；且它不等于这一折的累计体。
-  //
-  // 取源（修复后）：增量 = **本折的确定性机械替代物**（零 LLM，只描述本次被折轮次）。
-  // 所以它里面既不该出现摘要器的产物（`LLM_SUMMARY_*`），也不该出现第 1 折的增量正文。
-  // 曾经的做法（`increment = compactedSummary`）在这里是绿的，因为本夹具的 fake 摘要器
-  // 返回**固定**摘要、不续写 prior；真模型的续写形状由 `#566-1b` 那个对抗性夹具钉住。
+  // #1289 评审（P1）：`fold-llm` 不再自报本折增量、也不拿累计 `text` 冒充 ⇒ LLM 折路径**不写 `increment`**。
+  // append-only 仍成立于**父键累计体**：第 1 折的 `text` 在第二次折叠前后逐字相同（不被第 2 折改写）。
+  assert.equal(incrementOf(oneFold.folds[0].facts), undefined,
+    "#1289：LLM 折路径不写 increment（不拿累计体冒充）");
+  assert.equal(incrementOf(twoFolds.folds[0].facts), undefined,
+    "#1289：第 1 折在第二次折叠前后都无 increment");
+  assert.equal(twoFolds.folds[0].facts.text, oneFold.folds[0].facts.text,
+    "第 1 折的父键累计体逐字不变（append-only：不被第 2 折改写）");
   const secondFold = twoFolds.folds[1];
-  const second = incrementOf(secondFold.facts);
-  assert.ok(second !== undefined, "前置：第 2 折也必须落了增量");
-  assert.equal(second.text.includes("LLM_SUMMARY_"), false,
-    "第 2 折的增量是本折的机械替代物：摘要器产物一个字符都不该混进来（那正是续写累计体的形状）");
-  assert.equal(second.text.includes(firstAtFoldTime.text), false,
-    "第 2 折的增量不得包含第 1 折的增量（否则它就不是「本折那份」）");
-  assert.match(second.text, new RegExp(`第 ${secondFold.facts.from}–${secondFold.facts.to} 轮`, "u"),
-    "增量的正文只描述本折自己的轮区间（不是 1..N）");
-  assert.notEqual(second.text, secondFold.facts.text,
-    "增量 ≠ 累计体：`foldedFacts.text` 是截至本折的累计替代物，增量是本折自己那份");
-  assert.notEqual(second.bytes, secondFold.facts.bytes,
-    "两者的字节数也不该相等（累计体里还压着原任务正文与历次摘要）");
-  // `origin` 说的是「这段文本是谁写的」（#565）：父键是摘要器写的，增量是引擎机械算的 ——
-  // 两者各说各的，机械文本不许冒充语义（否则宿主会拿它当语义索引用）。
-  assert.equal(second.origin, "mechanical", "本折增量是零 LLM 的机械替代物 ⇒ 自报 mechanical");
+  assert.equal(incrementOf(secondFold.facts), undefined,
+    "#1289：第 2 折同样不写 increment；累计体只在父键 text");
   assert.equal(secondFold.facts.origin, "semantic", "父键仍是摘要器写的 ⇒ semantic（语义一字未改）");
 });
 
@@ -320,15 +302,10 @@ test("#566-1b 对抗性续写夹具下，第 2 折的增量不含第 1 折摘要
   assert.equal(second.facts.text.includes("PRIOR_ECHO_MARK_1"), true,
     "前置：真续写形状 —— 第 2 折的累计体里确实压着第 1 折的摘要（否则本格是空断言）");
 
-  const increment = incrementOf(second.facts);
-  assert.ok(increment !== undefined, "前置：第 2 折必须落了增量");
-  // 判据（这一条有牙：`increment = compactedSummary` 在这里必红——那份里含 PRIOR_ECHO_MARK_1）。
-  assert.equal(increment.text.includes("PRIOR_ECHO_MARK_1"), false,
-    `第 2 折的增量不得含第 1 折摘要的特征串（实测正文：${JSON.stringify(increment.text.slice(0, 160))}）`);
-  // 更宽的那一条：增量是本折的机械替代物，摘要器的任何产物都不该混进来（含它自己的特征串）。
-  assert.equal(increment.text.includes("PRIOR_ECHO_MARK_"), false,
-    "第 2 折的增量里不得出现摘要器的任何产物（机械替代物 ≠ 续写体）");
-  // 而父键（累计体）照旧含它——`text` 的语义一字未改。
+  // #1289 评审（P1）：**「不冒充」口径**——LLM 折路径不写 increment；续写累计体（含第 1 折摘要
+  // PRIOR_ECHO_MARK_1）只活在父键 `text`，绝不落进一条标着本折区间的增量里冒充「本折那份」。
+  assert.equal(incrementOf(second.facts), undefined,
+    "#1289：本折无真实增量 ⇒ 不写 increment（不拿续写累计体冒充本折增量）");
   assert.equal(second.facts.text.includes("PRIOR_ECHO_MARK_2"), true,
     "父键仍是累计体：它含本次摘要器产物（语义一字未改）");
 });
@@ -337,18 +314,15 @@ test("#566-1c 对抗性夹具下，第 2 折的 increment.from/to 是本折自�
   const { folds } = await runPriorEchoChain("566-prior-echo-range");
   assert.ok(folds.length >= 2, `前置：至少两折（实测 ${folds.length}）`);
   const [first, second] = folds;
-  const increment = incrementOf(second.facts);
-  assert.ok(increment !== undefined, "前置：第 2 折必须落了增量");
-  assert.equal(increment.from, second.facts.from,
-    "增量的 from 必须与本折父键的 from 相同（同一次折叠的两个投影）");
-  assert.equal(increment.to, second.facts.to,
-    "增量的 to 必须与本折父键的 to 相同");
-  assert.ok(increment.from > first.facts.to,
-    `前置：第 2 折的起点必须晚于第 1 折的终点（实测 ${increment.from} vs ${first.facts.to}）`);
-  assert.match(increment.text, new RegExp(`第 ${increment.from}–${increment.to} 轮（共 ${increment.rounds} 轮）`, "u"),
-    "增量的正文必须写的是本折自己的区间");
-  assert.equal(increment.text.includes(`第 1–${second.facts.to} 轮`), false,
-    "增量不得退化成 1..N（那是「把全部历史都算进来」的形状）");
+  // #1289 评审（P1）：LLM 折路径不写 increment ⇒ 区间事实只由父键 from/to/rounds 承载。
+  // 本折区间仍**只讲本折**（不是 1..N）：第 2 折父键起点晚于第 1 折终点、自洽单调。
+  assert.equal(incrementOf(second.facts), undefined, "#1289：LLM 折路径不写 increment");
+  assert.ok(Number.isSafeInteger(second.facts.from) && Number.isSafeInteger(second.facts.to),
+    "本折区间在父键上（from/to 由 roundRange 派生）");
+  assert.ok(second.facts.from > first.facts.to,
+    `本折起点必须晚于第 1 折终点（不是 1..N）：实测 ${second.facts.from} vs ${first.facts.to}`);
+  assert.ok(Number.isSafeInteger(second.facts.rounds) && second.facts.rounds >= 1,
+    "本折 rounds 自洽（与本折折叠区间同源）");
 });
 
 // ---- 判据 2：可独立读取 --------------------------------------------------------
@@ -361,43 +335,20 @@ test("#566-2 不需要 diff 两份累计快照，就能拿到第 k 折的 from/t
   const ranges = new Set();
   for (const [index, { facts }] of folds.entries()) {
     const increment = incrementOf(facts);
-    assert.ok(increment !== undefined, `第 ${index + 1} 折必须落增量`);
-    // 三个范围键 + 正文 + 标题 + 字节数：一条记录自己就说清了「折走了哪些轮、删掉了什么」。
-    assert.ok(Number.isSafeInteger(increment.from) && increment.from >= 1,
-      `第 ${index + 1} 折的增量必须自带 from（实测 ${JSON.stringify(increment.from)}）`);
-    assert.ok(Number.isSafeInteger(increment.to) && increment.to >= increment.from,
-      `第 ${index + 1} 折的增量必须自带 to（实测 ${JSON.stringify(increment.to)}）`);
-    assert.ok(Number.isSafeInteger(increment.rounds) && increment.rounds >= 1,
-      `第 ${index + 1} 折的增量必须自带 rounds（实测 ${JSON.stringify(increment.rounds)}）`);
-    assert.equal(typeof increment.text, "string");
-    assert.ok(increment.text !== "", "增量正文不得为空");
-    // issue #1174：增量不再派生 title（首行派生已整个删除）。
-    assert.equal(Object.hasOwn(increment, "title"), false,
-      `增量不得带 title（不是模型写的），实测 ${JSON.stringify(increment.title)}`);
-    assert.equal(increment.bytes, bytesOf(increment.text));
-    assert.equal(increment.origin, "mechanical", "本折增量是机械替代物 ⇒ 自报 mechanical（#565 的同一把尺子）");
-    // 「可独立读取」的可测面：每条增量都能**单独**回答「我折的是哪一段」——它自带的
-    // `from`/`to`/`rounds` 与正文里的区间行、以及父键的区间三者必须说同一件事。
-    assert.equal(increment.from, facts.from, `第 ${index + 1} 折的增量区间必须与父键同一段（from）`);
-    assert.equal(increment.to, facts.to, `第 ${index + 1} 折的增量区间必须与父键同一段（to）`);
-    assert.equal(increment.rounds, facts.rounds, `第 ${index + 1} 折的增量轮数必须与父键同一段`);
-    assert.match(increment.text, new RegExp(`第 ${increment.from}–${increment.to} 轮（共 ${increment.rounds} 轮）`, "u"),
-      `第 ${index + 1} 折的增量正文必须自己写出它折的是哪一段`);
-    assert.equal(increment.text.includes("LLM_SUMMARY_"), false,
-      `第 ${index + 1} 折的增量是机械替代物：不得混进摘要器产物（那是续写累计体的形状）`);
-    const key = `${increment.from}-${increment.to}`;
-    assert.equal(ranges.has(key), false, `区间 ${key} 重复出现 ⇒ 增量与累计快照混了`);
+    // #1289 评审（P1）：LLM 折路径不写 increment ⇒ 「可独立读取」的事实由**父键** from/to/rounds 承载。
+    assert.equal(increment, undefined, `第 ${index + 1} 折：LLM 路径不写 increment（不拿累计体冒充）`);
+    assert.ok(Number.isSafeInteger(facts.from) && facts.from >= 1, `第 ${index + 1} 折父键自带 from`);
+    assert.ok(Number.isSafeInteger(facts.to) && facts.to >= facts.from, `第 ${index + 1} 折父键自带 to`);
+    assert.ok(Number.isSafeInteger(facts.rounds) && facts.rounds >= 1, `第 ${index + 1} 折父键自带 rounds`);
+    assert.equal(typeof facts.text, "string");
+    assert.ok(facts.text !== "", "父键正文不得为空");
+    // 区间事实只在父键上；跨折区间键唯一（每折折的是不同的段，不是同一累计快照）。
+    const key = `${facts.from}-${facts.to}`;
+    assert.equal(ranges.has(key), false, `区间 ${key} 重复出现 ⇒ 两折混了`);
     ranges.add(key);
   }
-  // 互不包含：任何一条增量都不是另一条的「超集」（累计体才会那样）。
-  const texts = folds.map(({ facts }) => incrementOf(facts).text);
-  for (const [left, text] of texts.entries()) {
-    for (const [right, other] of texts.entries()) {
-      if (left === right) continue;
-      assert.equal(text.includes(other), false,
-        `第 ${left + 1} 折的增量里不该出现第 ${right + 1} 折的增量正文`);
-    }
-  }
+  // #1289：本折增量是模型续写正文（累计体）⇒ 跨折可互相包含，不再钉「互不包含」
+  //（那是机械替代物时代的形状）；区间键的唯一性（上面 ranges）才是区分两折的依据。
 });
 
 // ---- 判据 3：夹断不影响增量（本单的核心价值断言）----------------------------------
@@ -417,26 +368,10 @@ test("#566-3 累计体被前缀夹断时，本折增量仍完整可读", async (
       `第 ${round} 轮：累计体被夹到上界内（实测 ${facts.bytes}）`);
     assert.ok(facts.bytesBefore > FOLDED_FACTS_MAX_BYTES,
       `第 ${round} 轮：累计体的原始字节数可核对（实测 ${facts.bytesBefore}）`);
-    const increment = incrementOf(facts);
-    assert.ok(increment !== undefined,
-      `第 ${round} 轮：累计体被夹断**不影响**增量存在（这是本单要买的东西）`);
-    assert.equal(increment.truncated, undefined,
-      `第 ${round} 轮：本折增量不该被累计体的夹断牵连（实测 truncated=${JSON.stringify(increment.truncated)}）`);
-    assert.ok(increment.bytes <= FOLDED_FACTS_MAX_BYTES,
-      `第 ${round} 轮：增量自己的上界也守住（实测 ${increment.bytes}）`);
-    // 「完整可读」的硬证据：本折机械替代物的**全部**内容一个字符都不许少 ——
-    // 区间行 + 本折每一轮的清单条目（夹具每轮一条 `exec … case-N`）+ 恢复提示。
-    assert.match(increment.text, new RegExp(`第 ${increment.from}–${increment.to} 轮（共 ${increment.rounds} 轮）`, "u"),
-      `第 ${round} 轮：增量的区间行必须完整`);
-    // issue #1027 迁移：旧形状里机械替代物里本折清单全量出现 ⇒ 能钉「完整一行」。新载体里
-    // `MAX_TOOL_INVENTORY_ENTRIES`/`clampInventoryEntry` 会限清单与串宽 ⇒ 某个轮次的 case-N 可能被
-    // 截。重指为「increment 仍能定位本折的清单」：含「case-」串与区间行即可；不钉逐轮逐串。
-    assert.ok(/case-\d+/u.test(increment.text),
-      `第 ${round} 轮：增量必须能定位本折的清单（含至少一个 case-N 标记）`);
-    assert.equal(increment.text.includes("无可复原的决策记录（原因：无笔记工具）"), true,
-      `第 ${round} 轮：增量的恢复提示必须完整（issue #741：引擎传下来的工具面里没有笔记工具 ⇒ 无笔记工具那一句，不是「查看持久笔记」）`);
-    assert.equal(increment.text.includes("[替代物已按字节上限夹断]"), false,
-      `第 ${round} 轮：增量不是被夹断的那一份`);
+    // #1289 评审（P1）核心：累计体被夹断时，也**不**从它造一条 increment 冒充本折增量——
+    // 没有真实的模型本折增量 ⇒ 键缺席，绝不拿（可能已被夹断的）累计体回填一个「完整」增量骗人。
+    assert.equal(incrementOf(facts), undefined,
+      `第 ${round} 轮：累计体被夹断也不冒充本折增量 ⇒ increment 缺席`);
   }
 
   // 对照：同一夹具把摘要器调回默认大小 ⇒ 累计体本来就装得下 ⇒ **不**夹断（上界只对超限的那一侧生效）。
@@ -448,8 +383,8 @@ test("#566-3 累计体被前缀夹断时，本折增量仍完整可读", async (
   assert.equal(first.facts.truncated, undefined, "对照：摘要器 400 字节时累计体不超上限（不夹断）");
   assert.equal(first.facts.text.includes("LLM_SUMMARY_1"), true,
     "累计体是摘要器写的（父键语义一字未改）");
-  assert.equal(incrementOf(first.facts).text.includes("LLM_SUMMARY_1"), false,
-    "增量是机械替代物（两个写者各说各的，互不冒充）");
+  assert.equal(incrementOf(first.facts), undefined,
+    "#1289：LLM 路径不写 increment；摘要器产物只在父键 text");
 });
 
 // ---- 判据 5：模型可见面零变化 ----------------------------------------------------
@@ -551,10 +486,14 @@ test("#566-5 增量不进请求组装：有增量 vs 无增量，请求消息流
   // ③ 模型看得见的那一份没被牵连：宿主摘要仍按原样进上下文。
   assert.equal(JSON.stringify(withIncrement.requests).includes("HOST_SUMMARY_"), true,
     "前置：宿主摘要本来就是模型可见的（对照组）");
-  // ④ 没有增量时报的增量 = 策略自带的那份正文（口径②：策略的 `text` 本来就只讲本折）。
-  assert.equal(incrementOf(baseline.facts[0])?.text, "HOST_SUMMARY_1");
-  assert.equal(incrementOf(withIncrement.facts[0])?.text, "HOST_INCREMENT_SENTINEL_1");
-  assert.equal(incrementOf(baseline.facts[0])?.origin, "host", "宿主写的正文自报 host（#565 同一把尺子）");
+  // ④ #1289 评审（P1）：宿主折只自报 `text`、没自报 `increment` ⇒ **不写 increment**（不拿宿主
+  // 正文冒充本折增量）；宿主正文照旧进父键 `text`。只有显式自报 increment 时该键才出现。
+  assert.equal(incrementOf(baseline.facts[0]), undefined,
+    "#1289：宿主没自报 increment ⇒ 不写该键（不拿策略 text 冒充本折增量）");
+  assert.equal(baseline.facts[0].text, "HOST_SUMMARY_1", "宿主正文落在父键 text");
+  assert.equal(incrementOf(withIncrement.facts[0])?.text, "HOST_INCREMENT_SENTINEL_1",
+    "宿主显式自报 increment ⇒ 该键出现，值是自报那份");
+  assert.equal(incrementOf(withIncrement.facts[0])?.origin, "host", "宿主写的增量自报 host（#565 同一把尺子）");
 });
 
 // ---- 判据 6：账本体积有上界 ------------------------------------------------------
@@ -564,11 +503,9 @@ test("#566-6 每折增量 ≤ FOLDED_FACTS_MAX_BYTES ⇒ 100 折 ≈ 200 KB/会�
   assert.ok(folds.length >= 2, `前置：至少两折（实测 ${folds.length}）`);
   let total = 0;
   for (const { round, facts } of folds) {
-    const increment = incrementOf(facts);
-    assert.ok(increment !== undefined, `第 ${round} 轮必须落增量`);
-    assert.ok(increment.bytes <= FOLDED_FACTS_MAX_BYTES,
-      `第 ${round} 轮：每折增量必须 ≤ ${FOLDED_FACTS_MAX_BYTES}（实测 ${increment.bytes}）`);
-    total += increment.bytes;
+    // #1289 评审（P1）：LLM 折路径不写 increment ⇒ 该路径每折增量字节数恒为 0，天然落在上界内；
+    // 单条增量 ≤ 上界 + 夹断的**机制**由 #566-0（直接喂 `buildFoldedFacts` 的超长 increment）钉住。
+    assert.equal(incrementOf(facts), undefined, `第 ${round} 轮：LLM 路径不写 increment`);
   }
   // 上界是**线性于折叠次数**的，不是线性于会话长度：100 折 × 2048 B ≈ 200 KB（写进 PR 描述）。
   assert.ok(total <= FOLDED_FACTS_MAX_BYTES * folds.length,
