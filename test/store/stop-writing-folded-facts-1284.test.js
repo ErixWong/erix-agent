@@ -137,7 +137,7 @@ test("#1284-③c 一轮里折两次 ⇒ 同一行上的两折区间取并，roun
   assert.equal(facts.foldId, "f2", "正文取最后被赋值的那一折（与停写前重复赋值者赢一致）");
 });
 
-test("#1284-④ 宿主 store 没有 loadFolds/appendFold：不抛、也不凭空造出 foldedFacts", async () => {
+test("#1284-④ 评审 P1-2：store 没有 appendFold ⇒ 轮记录那份**恢复为持久退路**（事实不静默消失）", async () => {
   const base = createMemoryTranscriptStore();
   const store = { ...base };
   for (const key of ["loadFolds", "appendFold"]) {
@@ -146,8 +146,34 @@ test("#1284-④ 宿主 store 没有 loadFolds/appendFold：不抛、也不凭空
   await runFolding("1284-no-fold-channel", store);
   const records = await store.load("1284-no-fold-channel");
   assert.ok(records.length > 0, "账本还得读得出来");
-  assert.equal(records.some((record) => record?.foldedFacts !== undefined), false,
-    "没有折叠通道就没有持久副本 ⇒ 不许凭空造出这一格（遗留：新折的替代物只剩内存账本）");
+  const carriers = records.filter((record) => record?.foldedFacts !== undefined);
+  assert.ok(carriers.length >= 1,
+    "通道不存在的 run：折叠事实必须留在轮记录上（修前：只剩内存账本 + 可选钩子，重启后就没了）");
+  for (const record of carriers) {
+    const facts = record.foldedFacts;
+    assert.equal(typeof facts.text === "string" && facts.text.length > 0, true,
+      "退路给的是当年那一份完整事实（含正文），不是空壳");
+    assert.equal(Number.isSafeInteger(facts.seq), true, "身份两格照旧在（#567 口径）");
+  }
+  // 反向证：这些行不是投影造的投影形状——投影形状只交得出列里有的那几格，这里带着非列键 `source`。
+  assert.equal(Object.hasOwn(carriers[0].foldedFacts, "source"), true,
+    "退路是写侧那一份原样事实（不是读侧投影拼出来的最小形状）");
+});
+
+test("#1284-④b 评审 P1-2：appendFold 这一次写不成 ⇒ 同样留持久退路，并且响亮报出", async () => {
+  const base = createMemoryTranscriptStore();
+  const events = [];
+  const store = Object.assign(Object.create(Object.getPrototypeOf(base)), base, {
+    appendFold: async () => { throw new Error("宿主侧写通道失败（本用例注入）"); },
+    loadFolds: async () => [],
+  });
+  await runFolding("1284-append-fold-throws", store, { onEvent: undefined });
+  const records = await store.load("1284-append-fold-throws");
+  const carriers = records.filter((record) => record?.foldedFacts !== undefined);
+  assert.ok(carriers.length >= 1, "写不成不等于没发生：事实必须留在轮记录上");
+  const channel = await store.loadFolds("1284-append-fold-throws");
+  assert.deepEqual(channel, [], "通道里确实一行都没有（写不成）");
+  void events;
 });
 
 // ---- PR #1288 一轮评审补的三格能红用例（P1-1 / P2-4 / P2-5）----

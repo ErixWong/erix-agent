@@ -67,6 +67,8 @@
 * **投影出来的 `foldedFacts` 有什么**：`{ text, title?, from, to, rounds, partialRound?, bytes, foldId, seq }`——正好是那些列。`text` 与当年写进去的正文逐字相同（同一个字节上界，且仍在写侧施加）。从来就不是列的那几格——`source`、`origin`、`strategy`、`fingerprint`、`summary`、`increment`、`toolCalls`、`truncated`、`degradeReason`——**缺席**：投影不造事实。
 * **那几格现在在哪**：引擎边界的 `onFoldSummary` 载荷里，逐字照旧（`truncated` / `degradeReason` / `source` 也仍以那里为准）。原先从轮记录上读这些键的宿主，只能在**折叠当时**订阅 `onFoldSummary`：这些键**不在十二列里**，事后回头读 `folds` 通道也取不回来。
 * **载体怎么认**：投影挂在**自身 `foldedRoundRange` 与该折 `{from, to}` 相符**的那条行上（这两个键当年就是同一条件、同一处落笔），其次按切点，再按折叠顺序。同一行落到两折时区间取并，与当年「后一次赋值赢」等价。
+* **机械折是重算的，不是回显**：机械折的 `text` 由**被折的那些轮次**现拼（`description` 列只是折叠当时算好的副本）；模型折的 `text` 只能来自列。取回提示行从列里原样接回——它取决于折叠当时的笔记状态，重算不出来。
+* **通道没接住时的退路**：store 没有 `appendFold` / 这一折 `appendFold` 写不成 / 这一折没有 `cut_round` ⇒ 引擎把该折的 `foldedFacts` 原样写回轮记录（#1284 之前那份形状），并经 `store_folds_channel_absent` 报出。停写只发生在通道确实收下这一折的时候——折叠事实不会只活在内存账本里。
 * **旧账本**：逐字不变。本来就带 `foldedFacts` 的轮记录原样返回——投影永不改写已有的键。
 * **宿主必须做什么**：(1) 不要再从**新**账本读 `record.foldedFacts.source` / `.strategy` / `.truncated`，改从 `onFoldSummary` 拿；(2) 自定义 store 要实现 `appendFold` / `loadFolds`，否则新折的替代物只活在该 run 的内存折叠账本里（重启后 `source` / `origin` 也不可判）；(3) 想自己从折叠记录现拼同一份正文，用导出的 `composeFoldFactsText({ fold, rounds, recoveryHint, maxBytes })`（`src/compact/fold-text-compose.js`），别再抄第二份规则。
 

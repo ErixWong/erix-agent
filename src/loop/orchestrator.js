@@ -1462,8 +1462,10 @@ export async function runToolLoop(options) {
         runId,
         ...(parentRunId === undefined ? {} : { parentRunId }),
         method: "appendFold",
-        detail: "store does not implement appendFold/loadFolds; folds are written into the round"
-          + " record only (legacy behavior) and the dedicated folds channel is skipped for this run",
+        detail: "store does not implement appendFold/loadFolds; this run's folds therefore keep the"
+          + " durable fallback on the round record (`foldedFacts`, the pre-#1284 shape) instead of the"
+          + " dedicated folds channel — the fact stays readable after a restart, but it is one row per"
+          + " round and is not the channel's twelve-column shape",
       });
     } catch (hostError) {
       reportObserverError(hostError, {
@@ -1493,8 +1495,10 @@ export async function runToolLoop(options) {
         runId,
         ...(parentRunId === undefined ? {} : { parentRunId }),
         method: "appendFold",
-        detail: "appendFold failed closed (could not seed folds.seq from the round ledger); "
-          + "the fold was written into the round record only for this round",
+        detail: "appendFold did not persist this fold (failed closed, or the fold carries no"
+          + " cut_round); the fold keeps its durable fallback on this round's record"
+          + " (`foldedFacts`, the pre-#1284 shape) so the fact is not lost — but it never reaches the"
+          + " folds channel, so channel readers and `loadFolds()` will not see it",
         error: error instanceof Error ? error.message : String(error),
       });
     } catch (hostError) {
@@ -7054,8 +7058,25 @@ export async function runToolLoop(options) {
       //   · `mergeFoldRecords` / `foldRecordsFromRoundRecords`（合并读仍是「通道 ∪ 轮记录」）；
       //   · `pickCoveringFoldAlternative` 的 ② 那一路（续跑裁切替代物）；
       //   · `foldRowToRenderInput` 的 `summary`/`increment.text` 退路。
-      // ⚠ 宿主没有 `appendFold` 时折叠事实**只剩内存账本**（`foldRecordLedger` + `onFoldSummary`）
-      //   ⇒ `notifyFoldsChannelAbsent()` 必须保持可检测，不得静默（遗留项写进 issue #1284 收尾报告）。
+      // ⚠ 通道没接住时（无 `appendFold` / 写不成 / 缺切点）折叠事实**退回轮记录那一份**（见下面
+      //   `attachFoldedFactsFallback`），同时 `notifyFoldsChannelAbsent()` / `…WriteFailed()` 保持
+      //   可检测，不得静默。停写只发生在通道确实收下这一折的时候（评审 P1-2）。
+      // 评审 P1-2（PR #1288）：**通道没接住这一折 ⇒ 轮记录那份恢复为持久退路**。
+      // issue #1284 停写的全部前提是「`folds` 通道确实把这一折收下了」。下面三种情况它没接住：
+      //   ① 宿主 store 没有 `appendFold`（erix-station 现状）；
+      //   ② `appendFold` 这一次写不成（fail-closed / IO 失败）；
+      //   ③ 这一折拿不到 `cut_round`（九列行缺切点会把整份折叠账本读废，宁可不写）。
+      // 那时若只推内存账本，事实就只剩 `foldRecordLedger` 与**可选**钩子 `onFoldSummary`：宿主重启后
+      // 读账本、以及续跑挑裁切替代物，都会看见「折叠发生过，却没有任何替代物」——事实静默消失。
+      // 所以这三种情况把当年那份 `foldedFacts` 原样写回轮记录（读侧投影对已带这一格的行从不改写，
+      // 与旧账本口径逐字同形）。正常路径（通道收下）仍然停写，一条都不多写。
+      const attachFoldedFactsFallback = () => {
+        if (compaction.foldedFacts === undefined) return;
+        const target = /** @type {Record<string, any>} */ (record);
+        if (target[FOLDED_FACTS_RECORD_FIELD] === undefined) {
+          target[FOLDED_FACTS_RECORD_FIELD] = cloneState(compaction.foldedFacts);
+        }
+      };
       if (compaction.foldedFacts !== undefined) {
         // ADR-022 §1.3/§4：折叠升为**独立通道**；轮记录那份双写已于 issue #1284 停写。
         // 账本（`foldRecordLedger`）的来源是**通道返回的那一条**（带通道分配的 `seq`）；
@@ -7071,6 +7092,7 @@ export async function runToolLoop(options) {
             if (!Number.isSafeInteger(compaction.foldedRoundRange?.to)) {
               // 不写坏行、也不中断本轮：事实仍进账本与轮记录，只是这次不走通道。
               foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
+              attachFoldedFactsFallback();   // 退路 ③：缺切点 ⇒ 事实留在轮记录
               notifyFoldsChannelWriteFailed(new Error(
                 "appendFold skipped: this fold has no cut_round (foldedRoundRange.to 缺席) —— "
                   + "九列行必须有切点，否则 foldRecordSegments 会整份放弃",
@@ -7124,11 +7146,13 @@ export async function runToolLoop(options) {
             // PR #971 终验：`appendFold` 的 fail-closed（播种读不动轮记录 ⇒ 拒绝发出可能被占用的 seq）
             // 落到这里。**折叠本身不失败**——事实仍写轮记录，账本仍推进；只是这次不落通道，并留痕。
             foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
+            attachFoldedFactsFallback();   // 退路 ②：这次写不成 ⇒ 事实留在轮记录
             notifyFoldsChannelWriteFailed(foldChannelError);
           }
         } else {
           // issue #601：同一份事实进 run 作用域的折叠记录账本（与落盘同一条件 ⇒ 列表与账本同源）。
           foldRecordLedger.push({ ...cloneState(compaction.foldedFacts), createdAt: new Date().toISOString() });
+          attachFoldedFactsFallback();   // 退路 ①：宿主没有 `appendFold` ⇒ 事实留在轮记录
           notifyFoldsChannelAbsent();
         }
       }

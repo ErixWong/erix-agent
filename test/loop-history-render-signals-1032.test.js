@@ -171,21 +171,25 @@ test("#1032-2.3 折缺 foldedRoundRange ⇒ 报 fold_row_skipped 事件，且它
       return result;
     },
   };
-  const { provider, rows, observerErrors } = await runFold({
+  const { provider, rows, observerErrors, store, runId } = await runFold({
     budgetTokens: 2400,
     rounds: 16,
     strategy: hostStrategy,
   });
 
-  // issue #1284 改口径：**没有 `cut_round` 的那一折进不了 folds 通道**（九列行的必需列缺席就不写
-  // 坏行，见 `orchestrator.js` 的 `fold_row_skipped` 分支），而轮记录那份 `foldedFacts` 已停写
-  // ⇒ 它从此**只活在 run 内账本**（`foldRecordLedger` + `onFoldSummary`），不再落盘。
-  // 于是这里的「账本折数」只剩「有切点的那些折」；被跳过那一折的可见面是 ① 的 `fold_row_skipped`
-  // 事件与 ② 的「不在历史块里」，这两条照旧逐字钉住。
+  // issue #1284 + PR #1288 评审 P1-2：**没有 `cut_round` 的那一折进不了 `folds` 通道**（九列行的
+  // 必需列缺席就不写坏行，见 `orchestrator.js` 的 `fold_row_skipped` 分支）。但它**不是没有持久
+  // 副本**：通道没接住时写侧把那份 `foldedFacts` 退回轮记录（`attachFoldedFactsFallback`）⇒ 每一折
+  // 都还在账本里，「折叠发生过却查无替代物」这种静默消失不接受。两边同时钉：通道里**少**这一折，
+  // 账本里**不少**；被跳过那一折不进渲染面（① 的 `fold_row_skipped` 事件 + ② 的「不在历史块里」）。
   const ledgerFolds = ledgerFoldCount(rows);
-  assert.ok(ledgerFolds >= 1, `前置：至少要有能落通道的那几折进了账本，实测 ${ledgerFolds}`);
+  const channelRows = await store.loadFolds(runId);
+  assert.ok(ledgerFolds >= 1, `前置：至少要有能落账本的那几折，实测 ${ledgerFolds}`);
   assert.ok(folds >= 2, `前置：包装策略必须真的折过两次（其中一次没切点），实测 ${folds}`);
-  assert.ok(folds > ledgerFolds, `没切点那一折不许落盘（folds=${folds}, 账本=${ledgerFolds}）`);
+  assert.equal(ledgerFolds, folds,
+    `每一折都必须留下持久副本（通道或轮记录退路），实测 folds=${folds}, 账本=${ledgerFolds}`);
+  assert.ok(channelRows.length < folds,
+    `没切点那一折不许进通道（通道=${channelRows.length}, 折=${folds}）`);
 
   // ① 不许静默：必须有一条 `fold_row_skipped` 事件，且带上被跳过的 seq 与原因。
   const events = historyEvents(observerErrors, "fold_row_skipped");
