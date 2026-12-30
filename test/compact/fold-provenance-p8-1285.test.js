@@ -12,10 +12,14 @@ import {
   FOLD_PROVENANCE_STORAGE,
   FOLD_SUMMARY_RECORD_FIELD,
   TTL_DEGRADATION_RECORD_FIELD,
+  createFoldSummaryLedger,
   readFoldProvenance,
+  readFoldSummaryFact,
 } from "../../src/compact/fold-summary-journal.js";
 import { RUN_STATE_EVENT_KINDS } from "../../src/loop/run-state-events.js";
 import { pickCoveringFoldSummary } from "../../src/compact/resume-fold-trim.js";
+import { ledgerWatermark } from "../../src/loop/orchestrator.js";
+import { isEngineFactRow } from "../../src/loop/resume-manager.js";
 
 test("gap1/P8：折叠 provenance 的存储位置钉死为「轮记录」（代码化的决策落点）", () => {
   assert.equal(FOLD_PROVENANCE_STORAGE.foldedSummary, "roundRecord");
@@ -59,109 +63,44 @@ test("gap1/P8：resume 取源确实经这条收口点读轮记录（helper 是�
   assert.equal(pickCoveringFoldSummary(records, 4), undefined, "覆盖不到水位线 ⇒ undefined");
 });
 
-// 源码钉的检测器（纯函数）：找出对轮记录 provenance 字段的**直读**（点属性 /
-// 计算属性 / 解构）。唯一放行的合法读法：
-//   · 直接链 `readFoldProvenance(...).<field>` / `readFoldProvenance(...)['<field>']`
-//   · 从 `readFoldProvenance(...)` 解构 `const { <field> } = readFoldProvenance(...)`
-//   · 由 `const <var> = readFoldProvenance(...)` 赋值来的变量 `<var>.<field>`
-// 不豁免任何文件（定义文件也只因其实现用常量、自然不命中而干净）。
-function findDirectProvenanceReads(source, filename) {
-  const FIELD = "foldedSummary|ttlDegradations";
-  const rawLines = source.split("\n");
-  const helperVars = new Set();
-  for (const m of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*readFoldProvenance\s*\(/g)) {
-    helperVars.add(m[1]);
-  }
-  // readFoldProvenance 自己的函数体行（唯一豁免：它的实现就是用常量取字段）。
-  const helperBody = new Set();
-  for (let i = 0; i < rawLines.length; i++) {
-    if (/\bfunction\s+readFoldProvenance\s*\(/.test(rawLines[i])) {
-      let depth = 0, started = false, j = i;
-      for (; j < rawLines.length; j++) {
-        for (const ch of rawLines[j]) { if (ch === "{") { depth++; started = true; } else if (ch === "}") depth--; }
-        helperBody.add(j);
-        if (started && depth <= 0) break;
-      }
-      i = j;
-    }
-  }
-  const viaEntry = (/** @type {string} */ before) => {
-    if (/readFoldProvenance\s*\([^()]*\)\s*$/.test(before)) return true;
-    const ident = before.trim().match(/([A-Za-z_$][\w$]*)$/);
-    return ident != null && helperVars.has(ident[1]);
-  };
-  const dotRe = new RegExp(`\\.(?:${FIELD})\\b`, "g");
-  const computedRe = new RegExp(`\\[\\s*['"](?:${FIELD})['"]\\s*\\]`, "g");
-  const constantRe = /\[\s*(?:FOLD_SUMMARY_RECORD_FIELD|TTL_DEGRADATION_RECORD_FIELD)\s*\]/g;
-  const destructureRe = new RegExp(`\\{[^{}]*\\b(?:${FIELD})\\b[^{}]*\\}\\s*=\\s*([^;]*)`, "g");
-  const violations = [];
-  rawLines.forEach((raw, i) => {
-    const line = raw.replace(/\/\/.*$/, "");
-    const t = line.trim();
-    if (t.startsWith("*") || t.startsWith("/*")) return;
-    const add = (/** @type {string} */ why) => violations.push(`${filename}:${i + 1} [${why}] ${raw.trim()}`);
-    if (!helperBody.has(i)) {
-      for (const m of line.matchAll(dotRe)) {
-        if (!viaEntry(line.slice(0, m.index))) add("dot");
-      }
-      for (const m of line.matchAll(computedRe)) {
-        if (!viaEntry(line.slice(0, m.index))) add("computed");
-      }
-      for (const m of line.matchAll(constantRe)) {
-        add("constant");
-      }
-    }
-    for (const m of line.matchAll(destructureRe)) {
-      if (!/readFoldProvenance\s*\(/.test(m[1])) add("destructure");
-    }
-  });
-  return violations;
-}
+// #1285 P8 第三轮：把「正则扫源码」换成「行为面」——不证「源码里没有某种写法」（零依赖没真解析器，
+// 赋值/别名/解构/注释括号总能绕过，闸不该靠文本形状证语义），只证「消费者确实经唯一入口
+// `readFoldProvenance` 取值」。每条都是能红用例：消费者一旦不从唯一入口读（读错键、改读别的字段），
+// 断言当场失败。四个消费者：resume-fold-trim（上面 test 已覆盖）/ readFoldSummaryFact /
+// seedFromRecord / orchestrator.ledgerWatermark / resume-manager.isEngineFactRow。
 
-test("gap1/P8 源码钉：src 里对 provenance 字段的直接读（点/计算/解构）必须全经 readFoldProvenance", async () => {
-  const { readdirSync, readFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const SRC = new URL("../../src/", import.meta.url).pathname;
-  const walk = (/** @type {any} */ dir) => readdirSync(dir, { withFileTypes: true }).flatMap((/** @type {any} */ e) => {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) return walk(p);
-    return e.name.endsWith(".js") && !e.name.endsWith(".d.ts") ? [p] : [];
-  });
-  const violations = [];
-  for (const file of walk(SRC)) {
-    violations.push(...findDirectProvenanceReads(readFileSync(file, "utf8"), file.replace(SRC, "src/")));
-  }
-  assert.deepEqual(violations, [],
-    `发现直读轮记录 provenance 字段（应改走 readFoldProvenance）:\n${violations.join("\n")}`);
+test("gap1/P8 行为：readFoldSummaryFact 从轮记录的 foldedSummary 取复用事实（经唯一入口）", () => {
+  const record = {
+    [FOLD_SUMMARY_RECORD_FIELD]: { fingerprint: "fp1", summary: "摘要器原文", text: "对外文本" },
+  };
+  const fact = readFoldSummaryFact(record);
+  assert.ok(fact, "轮记录带 foldedSummary ⇒ 必读得出（经 readFoldProvenance）");
+  assert.equal(fact.fingerprint, "fp1");
+  assert.equal(fact.text, "摘要器原文", "复用读 summary，不是 text");
+  assert.equal(readFoldSummaryFact({}), undefined, "无 foldedSummary ⇒ 取不出（不从别的字段硬凑）");
 });
 
-test("gap1/P8 源码钉反向证：新增直读会红、合法读不红", () => {
-  // 会被判为直读的写法（任一处都足以让钉变红）。
-  for (const snippet of [
-    "const x = record.foldedSummary;",
-    "const x = record.ttlDegradations;",
-    "const x = record[\"foldedSummary\"];",
-    "const x = record['ttlDegradations'];",
-    "const { foldedSummary } = record;",
-    "const x = someCall().foldedSummary;",
-    "const x = record[FOLD_SUMMARY_RECORD_FIELD];",
-    "const x = record[TTL_DEGRADATION_RECORD_FIELD];",
-  ]) {
-    assert.ok(findDirectProvenanceReads(snippet, "synthetic.js").length > 0,
-      `应抓到直读却漏了：${snippet}`);
-  }
-  // 合法写法：均不得报。
-  for (const snippet of [
-    "return readFoldProvenance(record).foldedSummary;",
-    "return readFoldProvenance(record).ttlDegradations;",
-    "const p = readFoldProvenance(record);\nreturn p.foldedSummary;",
-    "const { foldedSummary, ttlDegradations } = readFoldProvenance(record);",
-    "export const FOLD_SUMMARY_RECORD_FIELD = \"foldedSummary\";",
-    "export const TTL_DEGRADATION_RECORD_FIELD = \"ttlDegradations\";",
-    "const fact = readFoldProvenance(record).foldedSummary?.foldedRoundRange?.to;",
-    "function readFoldProvenance(record) {\n  return { foldedSummary: record[FOLD_SUMMARY_RECORD_FIELD], ttlDegradations: record[TTL_DEGRADATION_RECORD_FIELD] };\n}",
-  ]) {
-    assert.deepEqual(findDirectProvenanceReads(snippet, "synthetic.js"), [],
-      `合法读却报红：${snippet}`);
-  }
+test("gap1/P8 行为：seedFromRecord 从轮记录 foldedSummary 播种（经唯一入口）", () => {
+  const record = { [FOLD_SUMMARY_RECORD_FIELD]: { fingerprint: "fpA", summary: "已喂出的摘要" } };
+  const ledger = createFoldSummaryLedger();
+  assert.equal(ledger.seedFromRecord(record), true, "带 foldedSummary 的行必须被 seed");
+  assert.equal(ledger.journaled("fpA"), true, "seed 同时标记已落账");
+  assert.equal(ledger.lookup("fpA"), "已喂出的摘要", "复用正文取自轮记录 foldedSummary");
+  assert.equal(ledger.seedFromRecord({ round: 1, messages: [] }), false, "无 foldedSummary ⇒ 不播种");
+});
+
+test("gap1/P8 行为：orchestrator.ledgerWatermark 的水位线经 readFoldProvenance 读 foldedSummary", () => {
+  // 只有 foldedSummary 能供出这个水位线（另两种形状都不在场）⇒ 读到 7 只能经唯一入口。
+  assert.equal(ledgerWatermark([{ [FOLD_SUMMARY_RECORD_FIELD]: { foldedRoundRange: { from: 1, to: 7 } } }]), 7,
+    "foldedSummary 的 foldedRoundRange.to 必须进水位线 ⇒ 取值经 readFoldProvenance");
+  assert.equal(ledgerWatermark([{ round: 1 }]), 0, "provenance 缺席 ⇒ 不凭空造水位线");
+});
+
+test("gap1/P8 行为：resume-manager.isEngineFactRow 经 readFoldProvenance 认折叠 provenance 事实行", () => {
+  assert.equal(isEngineFactRow({ messages: [], [FOLD_SUMMARY_RECORD_FIELD]: { fingerprint: "fp" } }), true,
+    "无轮正文 + foldedSummary ⇒ 引擎事实行（值经 readFoldProvenance）");
+  assert.equal(isEngineFactRow({ messages: [], [TTL_DEGRADATION_RECORD_FIELD]: [{ origin: "tool" }] }), true,
+    "ttlDegradations 同样经唯一入口认得");
+  assert.equal(isEngineFactRow({ messages: [{ role: "user" }] }), false, "有轮正文 ⇒ 不是事实行");
+  assert.equal(isEngineFactRow({ messages: [], round: 1 }), false, "无 provenance ⇒ 不是折叠事实行");
 });

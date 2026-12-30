@@ -33,6 +33,21 @@ import {
 } from "./quota-ledger.js";
 
 /**
+ * issue #326（wo-C）/ #1234：引擎事实行守卫——「有轮号但没有轮正文」的补充记录（折叠 provenance、
+ * TTL 降级、超窗配额领用）不进治理历史。折叠 provenance 的读取经唯一入口 `readFoldProvenance`
+ * （#1285 P8）。模块级导出仅为让行为用例直接钉「取值经 `readFoldProvenance`」（#1285 第三轮）。
+ *
+ * @param {any} record
+ * @returns {boolean}
+ */
+export function isEngineFactRow(record) {
+  const provenance = readFoldProvenance(record);
+  return (record?.messages?.length ?? 0) === 0
+    && (provenance.foldedSummary !== undefined || provenance.ttlDegradations !== undefined
+      || record?.[CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD] !== undefined);
+}
+
+/**
  * issue #769 R3（B）：恢复行**读失败**的宿主可见错误码。
  *
  * 为什么必须有它（而不是继续 `.catch(() => [])`）：恢复行是「这个 `tool_use` 真的执行过了」的唯一证据。
@@ -847,11 +862,7 @@ export async function restoreResume(ctx) {
         // 追加一条 `summary: "missing"` 的历史条目，污染 judge 看到的轮次历史。
         // issue #1234：超窗配额的领用事实行（`…:context-window-recovery:<fp>`）同形（无轮正文），
         // 同一条守卫必须认它，否则每个领用过超窗配额的 run 在 resume 后都会多一条脏历史。
-        const provenance = readFoldProvenance(record);
-        const isEngineFactRow = (record?.messages?.length ?? 0) === 0
-          && (provenance.foldedSummary !== undefined || provenance.ttlDegradations !== undefined
-            || record?.[CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD] !== undefined);
-        if ((record.round ?? 0) > 0 && !isEngineFactRow) {
+        if ((record.round ?? 0) > 0 && !isEngineFactRow(record)) {
           // issue #470 判据②：这一格**不再合成字面量** `"missing"`。写侧 `parseL1Summary` 的既定
           // 兜底串（#465 已确认它是 L1 摘要的既定形状）在这里同样归一成「无摘要」⇒ judge 看到的轮次
           // 历史里不会再出现一串它没法判别真假的占位文本。条目**本身**照旧生成：governor 的历史条数
