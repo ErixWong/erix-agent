@@ -4740,10 +4740,12 @@ export async function runToolLoop(options) {
       if (strategyFoldSummary === undefined
         && Array.isArray(foldedPayload) && foldedPayload.length > 0
         && Number.isSafeInteger(result.foldedRounds) && result.foldedRounds > 0) {
-        throw new Error(
+        throw new KitError(
+          "fold_body_missing",
           `折叠策略「${typeof strategy?.name === "string" ? strategy.name : "unknown"}」折了 `
           + `${result.foldedRounds} 轮，却未自报本折正文（result 既无 foldSummary 也无 foldedSummaryText）`
           + "——机械替代物已删除（#1289），宿主自带策略对象必须自报本折正文（fail-closed）。",
+          { retryable: false },
         );
       }
       // 白板（第一刀）：把本折的 board 决策落进 run 状态。`boardRejected` ⇒ 保留旧板 +
@@ -5333,9 +5335,11 @@ export async function runToolLoop(options) {
       // 这是 Region A（策略连自报对象都没有）之外的另一半：策略自报了正文为空的 foldSummary，
       // 或在途摘要也为空。照 #661「失败即终局」先例报错，不再由引擎就地拼机械替代物。
       if (compacted && Number.isSafeInteger(foldedRounds) && foldedRounds > 0 && factsText === "") {
-        throw new Error(
+        throw new KitError(
+          "fold_body_missing",
           "折叠已发生（compacted 且 foldedRounds>0），但本折正文为空——机械兜底已删除（#1289），"
           + "策略必须自报非空的本折正文（fail-closed）。",
+          { retryable: false },
         );
       }
       // issue #566：**本折增量**（append-only 记录，只进账本，不进模型上下文）。

@@ -4,6 +4,8 @@ import { runDirect } from "../helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 import { buildFoldedFacts } from "../../src/compact/fold-summary-journal.js";
+import { KitError } from "../../src/providers/errors.js";
+import { terminationErrorCodeForError } from "../../src/loop/termination.js";
 
 // issue #1289 判据（R1 / 范围③）：机械折叠替代物已整个删除。宿主自带策略对象折了轮次，
 // 却既不自报 `foldSummary`、也不自报 `foldedSummaryText` ⇒ 引擎手里没有任何正文可入账。
@@ -41,21 +43,22 @@ function silentFoldingStrategy() {
   };
 }
 
-test("#1289 宿主策略折轮却不自报正文 ⇒ fail-closed 抛「未自报本折正文」", async () => {
-  await assert.rejects(
-    runDirect({
-      capabilities: { ports: { strategy: silentFoldingStrategy() }, hooks: { onObserverError: () => {} } },
-      provider: seededProvider(),
-      initialUserMessage: "开工",
-      executeTool: async () => "done",
-      store: createMemoryTranscriptStore(),
-      runId: "1289-silent-strategy",
-      // 预算放大：让只有策略那一折接手，不触发安全截断 fallback 再加折。
-      config: { input: {}, folding: { context: { budgetTokens: 100_000, keepRounds: 4 } }, run: { completion: false } },
-    }),
-    /未自报本折正文[\s\S]*#1289[\s\S]*fail-closed/u,
-    "策略折了轮次却没有自报正文 ⇒ 引擎必须 fail-closed 抛错，而不是回退机械替代物",
-  );
+test("#1289 宿主策略折轮却不自报正文 ⇒ fail-closed 抛「未自报本折正文」且带稳定错误码", async () => {
+  const err = await runDirect({
+    capabilities: { ports: { strategy: silentFoldingStrategy() }, hooks: { onObserverError: () => {} } },
+    provider: seededProvider(),
+    initialUserMessage: "开工",
+    executeTool: async () => "done",
+    store: createMemoryTranscriptStore(),
+    runId: "1289-silent-strategy",
+    // 预算放大：让只有策略那一折接手，不触发安全截断 fallback 再加折。
+    config: { input: {}, folding: { context: { budgetTokens: 100_000, keepRounds: 4 } }, run: { completion: false } },
+  }).catch((error) => error);
+  assert.ok(err instanceof Error, "策略折了轮次却没有自报正文 ⇒ 引擎必须 fail-closed 抛错，而不是回退机械替代物");
+  assert.match(err.message, /未自报本折正文[\s\S]*#1289[\s\S]*fail-closed/u, "报错正文点名「未自报本折正文」");
+  // #1289 评审（P2）：必须带稳定错误码（否则终局会被标准映射记成 `unknown`，宿主无法分支）。
+  assert.equal(err.code, "fold_body_missing",
+    "抛的错误必须带稳定码 fold_body_missing（宿主可据此识别「未自报正文」）");
 });
 
 test("#1289 反向锁：宿主策略自报了 foldSummary ⇒ 正常入账、不抛错", async () => {
@@ -129,17 +132,34 @@ test("#1289 策略自报了空正文的 foldSummary ⇒ 定稿处 fail-closed �
       };
     },
   };
-  await assert.rejects(
-    runDirect({
-      capabilities: { ports: { strategy }, hooks: { onObserverError: () => {} } },
-      provider: seededProvider(),
-      initialUserMessage: "开工",
-      executeTool: async () => "done",
-      store: createMemoryTranscriptStore(),
-      runId: "1289-empty-body",
-      config: { input: {}, folding: { context: { budgetTokens: 100_000, keepRounds: 4 } }, run: { completion: false } },
-    }),
-    /本折正文为空[\s\S]*#1289[\s\S]*fail-closed/u,
-    "自报的 foldSummary 正文为空 ⇒ 定稿处必须 fail-closed 抛错，不能落空正文的折叠事实",
+  const err = await runDirect({
+    capabilities: { ports: { strategy }, hooks: { onObserverError: () => {} } },
+    provider: seededProvider(),
+    initialUserMessage: "开工",
+    executeTool: async () => "done",
+    store: createMemoryTranscriptStore(),
+    runId: "1289-empty-body",
+    config: { input: {}, folding: { context: { budgetTokens: 100_000, keepRounds: 4 } }, run: { completion: false } },
+  }).catch((error) => error);
+  assert.ok(err instanceof Error, "自报的 foldSummary 正文为空 ⇒ 定稿处必须 fail-closed 抛错，不能落空正文的折叠事实");
+  assert.match(err.message, /本折正文为空[\s\S]*#1289[\s\S]*fail-closed/u, "报错正文点名「本折正文为空」");
+  // #1289 评审（P2）：同一稳定码覆盖「未自报」与「正文为空」两半，终局不再落到 unknown。
+  assert.equal(err.code, "fold_body_missing",
+    "抛的错误必须带同一稳定码 fold_body_missing（宿主可据此识别正文缺失的两半）");
+});
+
+// 配套测（评审 P2）：fail-closed 的稳定码经标准映射进 `termination.errorCode`。
+// 有码 ⇒ 原样透出 fold_body_missing；反向证：无 `code` 的普通 Error 仍落 unknown（证明正是这个
+// `code` 把终局从 unknown 里救出来，宿主才认得出「未自报正文/正文为空」）。
+test("#1289 fail-closed 错误码经终止映射进 termination.errorCode（反向证：无码⇒unknown）", () => {
+  assert.equal(
+    terminationErrorCodeForError(new KitError("fold_body_missing", "x", { retryable: false })),
+    "fold_body_missing",
+    "带 fold_body_missing 码的 KitError ⇒ 终止码原样透出（不是 unknown）",
+  );
+  assert.equal(
+    terminationErrorCodeForError(new Error("同样正文为空但没有 code")),
+    "unknown",
+    "反向证：没有 code 的普通 Error ⇒ 记成 unknown（正是稳定码把它从 unknown 里救出来）",
   );
 });

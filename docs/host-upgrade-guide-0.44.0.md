@@ -8,7 +8,7 @@ Mechanical folding — the engine writing a **stand-in** body (`summarizeFoldedP
 
 | was | is (from #1289) |
 | --- | --- |
-| `fold-llm` emitted a mechanical per-fold **increment** (`mechanicalSummaryText` / `increment` / `incrementOrigin`) on top of the summary | the increment is gone; a fold carries **only** what the summariser wrote (`strategyFoldSummary.text`, `origin: semantic`) |
+| `fold-llm` emitted a mechanical per-fold **increment** (`mechanicalSummaryText` / `increment` / `incrementOrigin`) on top of the summary | the mechanical increment is gone; a plain fold carries **only** what the summariser wrote (`strategyFoldSummary.text`, `origin: semantic`) and writes **no** `increment` (the cumulative body is never faked as a per-fold one). On a split-round fold the `increment` is that fold's own LLM split body (`origin: semantic`), never the cumulative summary |
 | the orchestrator's strategy fallback **computed** a mechanical body in place when a host strategy folded but reported nothing | it now **throws** — a host strategy that folds **must** self-report `foldSummary.text` (or the legacy `foldedSummaryText`), else the run fails closed (`未自报本折正文`) |
 | the orchestrator's finalize fallback recomputed a mechanical body (`computeFactsFallbackText`, `source: "strategy"`) | it now **throws** when a fold happened with an empty body (`本折正文为空`) |
 | `pipeline.js` `foldStatistical` layer claimed a deterministic statistical fold ran | the id is kept (stable `compactionStats.layers` key) but marked **retired**; nothing runs there at runtime |
@@ -24,7 +24,7 @@ Mechanical folding — the engine writing a **stand-in** body (`summarizeFoldedP
 ## What a host must do
 
 1. **Custom fold strategies must self-report their fold body.** When your strategy returns `{ compacted: true, foldedRounds > 0 }` it must now also return a **non-empty** `foldSummary: { source, text, … }` (or the legacy top-level `foldedSummaryText`). If it folds but reports no body, the run **throws** instead of silently receiving an engine-computed mechanical stand-in. Strategies that never fold are unaffected.
-2. **Navigation-record exports are gone from the package entry.** `import { buildFoldNavigationRecord, mergeFoldNavigationRecords } from "erix-agent"` no longer resolves. If you used them, deep-import `erix-agent/src/compact/fold-statistical.js` or keep your own copy — the navigation record is no longer emitted by the engine on folds, so most hosts can drop it entirely.
+2. **Navigation-record exports are gone from the package entry.** `import { buildFoldNavigationRecord, mergeFoldNavigationRecords } from "erix-agent"` no longer resolves. The engine no longer emits a navigation record on folds, so most hosts can drop it entirely; if you kept your own copy of that logic, keep it in your own code — `src/compact/fold-statistical.js` is an internal module, **not** a supported public import path, so do not migrate onto it.
 
 ## How to verify a host upgraded correctly
 

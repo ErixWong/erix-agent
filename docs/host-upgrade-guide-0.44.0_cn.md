@@ -8,7 +8,7 @@
 
 | 改前 | 改后（#1289 起） |
 | --- | --- |
-| `fold-llm` 在摘要之上再产出机械**每折增量**（`mechanicalSummaryText` / `increment` / `incrementOrigin`） | 增量删除；一折只带摘要器**真正写的**那份（`strategyFoldSummary.text`，`origin: semantic`） |
+| `fold-llm` 在摘要之上再产出机械**每折增量**（`mechanicalSummaryText` / `increment` / `incrementOrigin`） | 机械增量删除；普通折只带摘要器**真正写的**那份（`strategyFoldSummary.text`，`origin: semantic`），**不写** `increment`（绝不拿累计体冒充本折增量）。拆轮那一折的 `increment` 是本折自己的 LLM 拆轮正文（`origin: semantic`），从不是累计体 |
 | 引擎策略兜底：宿主策略折了却没报正文时**就地现算**一份机械替代物 | 现改为**抛错**——宿主策略折了轮次就**必须**自报 `foldSummary.text`（或旧的顶层 `foldedSummaryText`），否则 run fail-closed（`未自报本折正文`） |
 | 引擎定稿兜底：折了轮却没正文时现算一份机械替代物（`computeFactsFallbackText`，`source: "strategy"`） | 改为**抛错**（`本折正文为空`） |
 | `pipeline.js` `foldStatistical` 层声称跑了确定性统计折叠 | 保留 id（`compactionStats.layers` 稳定键）但标 **retired**；运行时这里一次都不跑 |
@@ -24,7 +24,7 @@
 ## 宿主必须做什么
 
 1. **自带折叠策略必须自报本折正文。** 策略返回 `{ compacted: true, foldedRounds > 0 }` 时，现在必须同时返回**非空**的 `foldSummary: { source, text, … }`（或旧的顶层 `foldedSummaryText`）。折了却不报正文，run 会**抛错**，不再静默收到引擎现算的机械替代物。从不折叠的策略不受影响。
-2. **导航记录导出从包入口消失。** `import { buildFoldNavigationRecord, mergeFoldNavigationRecords } from "erix-agent"` 不再解析。用过的话，改深路径 `erix-agent/src/compact/fold-statistical.js`，或自带一份拷贝——引擎折叠时已不再发导航记录，多数宿主可直接弃用。
+2. **导航记录导出从包入口消失。** `import { buildFoldNavigationRecord, mergeFoldNavigationRecords } from "erix-agent"` 不再解析。引擎折叠时已不再发导航记录，多数宿主可直接弃用；若你保留了自己的那份逻辑就留在自己代码里——`src/compact/fold-statistical.js` 是内部模块，**不是**受支持的公开 import 路径，不要往它上面迁移。
 
 ## 如何验证宿主升级正确
 
