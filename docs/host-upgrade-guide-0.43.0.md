@@ -59,6 +59,16 @@ New round records (those written by `appendRound`) no longer carry these three k
 * **Read-side compatibility stays**: reading an **old** record that still carries them keeps working — the projection falls back to `textPreview` for display, resume prefers a present `l0facts` and otherwise recomputes it, and `recall` retrieves folded text verbatim from the full ledger's messages. `foldedPayloadMeta` is kept (its `rejectedByHost` flag is no longer set), and the old "strip the archive to fit the size cap" degradation is retired (the archive is no longer written, so the trigger is gone).
 * **What a host must do**: stop depending on these three keys being present on a **new** round record — read them defensively, as "old-record only". If you relied on `foldedPayload` to archive full folded bodies, you now own that copy.
 
+### #1284 — round records stop writing `foldedFacts`; the fold stand-in is recomposed on read
+
+A new round record no longer carries `foldedFacts`. The durable copy of the fold stand-in is the **`folds` channel row** alone (one row per fold, 12 columns): `foldedFacts.text` is stored in `description`, and `store.load()` recomposes the key onto the round record that carried the fold when you read it back.
+
+* **What a projected `foldedFacts` contains**: `{ text, title?, from, to, rounds, partialRound?, bytes, foldId, seq }` — exactly the columns. `text` is byte-identical to the body that used to be written (same byte cap, applied on the write side). Keys that were never columns — `source`, `origin`, `strategy`, `fingerprint`, `summary`, `increment`, `toolCalls`, `truncated`, `degradeReason` — are **absent**: the projection invents nothing.
+* **Where those keys live now**: the `onFoldSummary` payload, at the engine boundary, verbatim (that is also where `truncated` / `degradeReason` / `source` are still truthful). A host that read them off the round record must subscribe to the hook or read the `folds` channel.
+* **Carrier matching**: the projection attaches to the row whose own `foldedRoundRange` matches the fold's `{from, to}` (that key and the retired one were always written under the same condition), then falls back to the cut point, then to fold order. Two folds landing on one row merge their ranges, exactly as the last assignment did before.
+* **Old ledgers**: byte-for-byte. A round record that already carries `foldedFacts` is returned unchanged — the projection never overwrites an existing key.
+* **What a host must do**: (1) stop reading `record.foldedFacts.source` / `.strategy` / `.truncated` from a **new** ledger — take them from `onFoldSummary`; (2) a custom store must implement `appendFold` / `loadFolds`, otherwise a new fold's stand-in survives only in that run's in-memory fold ledger (and after a restart `source` / `origin` are no longer decidable); (3) to recompose the same text from a fold record yourself, use the exported `composeFoldFactsText({ fold, rounds, recoveryHint, maxBytes })` (`src/compact/fold-text-compose.js`) instead of writing a second copy of the rule.
+
 ## How to verify a host upgraded correctly
 
 * A finished run's main ledger contains **no** `kind: "message"` row written by the engine, while its `.messages.jsonl` contains exactly the body rows in `(round, seq)` order.

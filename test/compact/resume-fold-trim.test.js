@@ -325,15 +325,24 @@ test("#462 判据 1/2/4：续跑不从 round 1 重折，被折正文一次都不
       `${label}：增量不得改变替代物的取源（覆盖语义没被偷换）`);
     return withIncrement;
   };
-  // 前提：这份真账本确实带增量（否则「两边相同」是空断言）。
+  // issue #1284：`increment` **不是 folds 列** ⇒ 停写之后账本投影不再交出这一格（它只活在引擎边界
+  // 载荷里）。本对拍要钉的仍是「增量不参与裁切回填」⇒ 由本用例把增量**注入**对拍输入（两边同一份
+  // 输入，只有一边剥掉），语义与停写前逐字一致（当年这一格是账本自带的）。
+  const recordsWithIncrement = recordsAfterCrash.map((record) => {
+    const field = /** @type {any} */ (record?.foldedFacts);
+    if (!field || typeof field !== "object") return record;
+    const copy = structuredClone(record);
+    copy.foldedFacts.increment = { from: field.from, to: field.to, rounds: field.rounds, text: "HOST_INCREMENT_SENTINEL_566" };
+    return copy;
+  });
   assert.equal(
-    recordsAfterCrash.some((record) => record?.foldedFacts?.increment !== undefined),
+    recordsWithIncrement.some((record) => record?.foldedFacts?.increment !== undefined),
     true,
-    "前置：崩溃前的真账本必须带增量记录（否则对拍是空断言）",
+    "前置：对拍输入必须带增量记录（否则对拍是空断言）",
   );
-  assert.equal(compareTrim(recordsAfterCrash, "#566-4/journal").summarySource, "journal",
+  assert.equal(compareTrim(recordsWithIncrement, "#566-4/journal").summarySource, "journal",
     "前置：本格走的是模型见过的那份摘要");
-  const withoutJournal = recordsAfterCrash.map((record) => {
+  const withoutJournal = recordsWithIncrement.map((record) => {
     const copy = structuredClone(record);
     delete copy.foldedSummary;
     return copy;

@@ -19,6 +19,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFoldFactSink } from "../helpers/fold-fact-sink-1284.js";
 
 import { FOLDED_FACTS_RECORD_FIELD } from "../../src/compact/fold-summary-journal.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
@@ -82,11 +83,16 @@ function makeProvider(summarizeReply, { toolTurns = 7 } = {}) {
   return provider;
 }
 
-const factsOf = async (store, runId) => {
+const factsOf = async (store, runId, sink) => {
+  // issue #1284：轮记录那份 `foldedFacts` 已停写，`load()` 上只有**读侧投影**（十二列能导出的那几格）。
+  // 本文件判据的是 `title`/`summary`/`origin`/`summaryDropped` 这些**引擎边界旧形状**的键 ⇒ 取
+  // `onFoldSummary` 载荷（`buildFoldedFacts` 原样产物）；没有 sink 时仍读账本（旧形状兼容面）。
   const records = await store.load(runId);
-  const rows = records
-    .filter((record) => record?.[FOLDED_FACTS_RECORD_FIELD] !== undefined)
-    .map((record) => record[FOLDED_FACTS_RECORD_FIELD]);
+  const rows = sink
+    ? sink.facts()
+    : records
+      .filter((record) => record?.[FOLDED_FACTS_RECORD_FIELD] !== undefined)
+      .map((record) => record[FOLDED_FACTS_RECORD_FIELD]);
   assert.ok(rows.length >= 1,
     `前置：这条路径必须真的折过（否则判据是空断言）。记录形状：${JSON.stringify(
       records.map((record) => ({ round: record.round, hasFacts: record?.[FOLDED_FACTS_RECORD_FIELD] !== undefined })),
@@ -97,7 +103,9 @@ const factsOf = async (store, runId) => {
 // 一次语义折（fold-llm）。params.maxBytes 收小 foldedFacts 预算以触发挤掉。
 async function foldOnce({ runId, summarizeReply, maxBytes }) {
   const store = createMemoryTranscriptStore();
+  const sink = createFoldFactSink();
   await runDirect({
+    onFoldSummary: sink.onFoldSummary,
     provider: makeProvider(summarizeReply),
     executeTool: async () => `tool output ${"z".repeat(400)}`,
     maxRounds: 8,
@@ -116,7 +124,7 @@ async function foldOnce({ runId, summarizeReply, maxBytes }) {
     runId,
     seed: `start ${"y".repeat(600)}`,
   });
-  return factsOf(store, runId);
+  return factsOf(store, runId, sink);
 }
 
 test("#897-1 语义折的 title 是模型给的纯 title，不再是小节标题 ## 行动", async () => {

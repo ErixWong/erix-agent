@@ -147,8 +147,9 @@ test("261128-09 判据4: 既无 foldId 又无 fingerprint ⇒ TypeError（幂等
 test("261128-09 判据5: 既无 summary 又无 text ⇒ TypeError（description 是 not null 列）", () => {
   assert.throws(() => toFoldRecord({ foldId: "fold-1", source: "llm" }), TypeError);
   assert.throws(() => toFoldRecord({ foldId: "fold-1", summary: "", text: "   " }), TypeError);
-  // copilot 复审 #991 ①：**累计 text 不许当 description**——那会把整份累计正文按折存 N 份。
-  // 构造一份「只有累计 text、没有任何本折正文」的对象（`increment` 也不给，否则它才是合法来源）。
+  // issue #1284 改口径：`text` **是**合法来源（模型折的 `foldedFacts.text` 就是替代物本体，
+  // 写侧 `buildFoldedFacts` 已把它夹断到 `FOLDED_FACTS_MAX_BYTES` 内 ⇒ 不存在「按折存 N 份累计」）。
+  // copilot 复审 #991 当初否的是「未夹断的整份累计正文」，那在今天已由写侧尺子管住。
   const onlyText = /** @type {Record<string, unknown>} */ ({
     .../** @type {Record<string, unknown>} */ (buildFoldedFacts({ text: "累计正文", origin: "semantic" })),
     // 补一个幂等键：本判据要钉的是 description，不是 fold_id（后者是判据 4 的事）。
@@ -156,12 +157,19 @@ test("261128-09 判据5: 既无 summary 又无 text ⇒ TypeError（description 
   });
   assert.equal("summary" in onlyText, false);
   assert.equal("increment" in onlyText, false, "前提：这份对象确实没有本折正文");
-  assert.equal(typeof onlyText.text, "string", "前提：它确实带累计 text");
-  assert.throws(() => toFoldRecord(onlyText), TypeError,
-    "只有累计 text、没有本折正文 ⇒ 必须抛，不许把累计正文当本折日志");
-  // 本折正文的第二条合法来源是 `increment.text`（机械折的增量），不是累计 text。
+  assert.equal(typeof onlyText.text, "string", "前提：它确实带 text");
+  assert.equal(toFoldRecord(onlyText).description, onlyText.text,
+    "issue #1284：`text` 就是本折替代物 ⇒ 落 description（改前会 TypeError）");
+  // issue #1284 的优先序是 `summary` → `text` → `increment.text`：`text` 在 `increment` **之前**
+  // （模型折只有 `text` 是替代物本体，`increment` 是机械旁注）。
   const withIncrement = /** @type {Record<string, unknown>} */ ({ ...onlyText, increment: { text: "本折增量正文" } });
-  assert.equal(toFoldRecord(withIncrement).description, "本折增量正文");
+  assert.equal(toFoldRecord(withIncrement).description, onlyText.text,
+    "text 在场时优先于 increment.text");
+  // 而机械折那一腿（既无 summary 又无 text）仍然退到 `increment.text`。
+  const { text: _omitText, ...withoutText } = onlyText;
+  const incrementOnly = /** @type {Record<string, unknown>} */ ({ ...withoutText, increment: { text: "本折增量正文" } });
+  assert.equal(toFoldRecord(incrementOnly).description, "本折增量正文",
+    "没有 summary 也没有 text ⇒ 退到 increment.text（机械折那一腿）");
 });
 
 test("261128-09 判据6: 往返 —— fromFoldRecords([toFoldRecord(f, …)], {previousCutRound:2}) 得 from: 3, to: 5", () => {

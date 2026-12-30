@@ -230,29 +230,117 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
   // `buildFoldedFacts` 夹断到 `FOLDED_FACTS_MAX_BYTES`（4096）以内 ⇒ 投影必须同样给**本折那一份**。
   // 实测差异：用累计 join 时 `bytes` 逐折是 4096 / 8194 / 12292（破尺寸纪律），改成单折后回到 ≤4096。
   for (const row of nineCol) {
-    converted.set(row, foldRecordsToFacts([row])[0]);
+    const facts = /** @type {Record<string, any>} */ (foldRecordsToFacts([row])[0]);
+    // **不伪造 `summary` / `increment`**：`foldRecordsToFacts` 把 `description` 同时塞进 `summary`
+    // 与 `increment.text`（那是合并读给渲染层用的退路），但旧形状里这两格语义各是「模型写的三节」
+    // 与「本折机械增量」——一列里猜不出这两个东西，凭一列造出来就是伪事实。
+    // 停写前后逐字对齐的只有 `text`（= 当年 `foldedFacts.text`），所以投影只交 `text` 那一格。
+    delete facts.summary;
+    delete facts.increment;
+    converted.set(row, facts);
   }
-  /** @type {Map<number, object>} 切点轮 → 该轮最新那一折 */
-  const byRound = new Map();
-  for (const row of sorted) {
-    const cutRound = Number.isSafeInteger(row.cutRound)
-      ? /** @type {number} */ (row.cutRound)
-      : (Number.isSafeInteger(row.to) ? /** @type {number} */ (row.to) : undefined);
-    if (cutRound === undefined) continue;
-    const facts = converted.get(row) ?? (typeof row.text === "string" ? row : undefined);
-    if (facts === undefined) continue;
-    const existing = byRound.get(cutRound);
-    const seqOf = (/** @type {object} */ value) => (Number.isSafeInteger(value?.seq) ? value.seq : 0);
-    if (existing === undefined || seqOf(row) >= seqOf(existing)) byRound.set(cutRound, facts);
+  /** @type {number[]} 账本里所有轮号（升序） */
+  const intOf = (/** @type {unknown} */ value) => (Number.isSafeInteger(value) ? /** @type {number} */ (value) : undefined);
+  /** 拆出轮记录上的折叠区间（三种落盘形状都收：单个对象、对象数组、`{from,to,ranges:[]}`）。 */
+  const rangesOf = (/** @type {any} */ record) => {
+    const raw = record?.foldedRoundRange;
+    return [
+      ...(raw && typeof raw === "object" && !Array.isArray(raw) ? [raw] : []),
+      ...(Array.isArray(raw) ? raw : []),
+      ...(Array.isArray(raw?.ranges) ? raw.ranges : []),
+    ]
+      .map((part) => ({ from: intOf(part?.from), to: intOf(part?.to) }))
+      .filter((part) => part.from !== undefined && part.to !== undefined);
+  };
+  // **载体 = 带 `foldedRoundRange` 的那一行**（按**行下标**认，不按轮号）：写侧 `foldedRoundRange`
+  // 与停写前的 `foldedFacts` 是同一个条件、同一处落笔（`orchestrator.js` 里两者都跟在 `compaction`
+  // 后面），所以那批行恰好就是「当年真挂过 `foldedFacts` 的那些行」。按轮号认会挂错：同一轮号在
+  // 账本里可以有多条行（普通轮信封 + 折叠摘要消息行），实测 facts 会挂到后一条行上去。
+  const carriers = [];
+  records.forEach((record, index) => {
+    const ranges = rangesOf(record);
+    if (ranges.length > 0) carriers.push({ index, ranges });
+  });
+  /** @type {Set<number>} 已被占的行 */
+  const taken = new Set();
+  /** @type {Map<number, object[]>} 行下标 → 落到该行的折（同一行多折时下面合并区间） */
+  const byIndex = new Map();
+  const push = (/** @type {number} */ index, /** @type {object} */ facts) => {
+    const list = byIndex.get(index) ?? [];
+    list.push(facts);
+    byIndex.set(index, list);
+  };
+  const assigned = (/** @type {object} */ facts) => {
+    for (const list of byIndex.values()) {
+      if (list.includes(facts)) return true;
+    }
+    return false;
+  };
+  const entries = sorted
+    .map((row) => ({
+      facts: converted.get(row) ?? (typeof row.text === "string" ? row : undefined),
+      from: intOf(row.fromRound) ?? intOf(row.from),
+      to: intOf(row.cutRound) ?? intOf(row.toRound) ?? intOf(row.to),
+    }))
+    .filter((entry) => entry.facts !== undefined);
+  // 三遍对号（依次放宽）：① 精确区间 `from..to` → ② 只按切点 `to` → ③ 按 `seq` 顺序配剩余载体行
+  // → ④ 连载体行都没有（旧行缺区间列 / 那一轮的行没落盘）时退回「第一条 `round > 切点` 的行」，
+  //   再没有就挂最后一行：**不丢事实**，只是位置不精确。
+  for (const pass of ["exact", "cut", "order", "loose"]) {
+    for (const entry of entries) {
+      if (assigned(entry.facts)) continue;
+      /** @type {any} */
+      let hit;
+      if (pass === "exact" && entry.from !== undefined && entry.to !== undefined) {
+        hit = carriers.find((carrier) => !taken.has(carrier.index)
+          && carrier.ranges.some((range) => range.from === entry.from && range.to === entry.to));
+      } else if (pass === "cut" && entry.to !== undefined) {
+        hit = carriers.find((carrier) => !taken.has(carrier.index)
+          && carrier.ranges.some((range) => range.to === entry.to));
+      } else if (pass === "order") {
+        hit = carriers.find((carrier) => !taken.has(carrier.index));
+      } else if (pass === "loose") {
+        const fallback = records.findIndex((record, index) => !taken.has(index)
+          && entry.to !== undefined && intOf(record?.round) !== undefined
+          && /** @type {number} */ (record.round) > entry.to);
+        hit = { index: fallback >= 0 ? fallback : records.length - 1 };
+      }
+      if (hit === undefined) continue;   // 这一遍配不上：留给下一遍（更宽的口径）
+      taken.add(hit.index);
+      push(hit.index, entry.facts);
+    }
   }
-  if (byRound.size === 0) return records;
-  return records.map((record) => {
+  if (byIndex.size === 0) return records;
+  return records.map((record, index) => {
     if (record === null || typeof record !== "object") return record;
     if (record[FOLDED_FACTS_RECORD_FIELD] !== undefined) return record;   // ① 旧账本原样
-    const facts = byRound.get(/** @type {number} */ (record.round));
-    if (facts === undefined) return record;
-    return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(facts) };
+    const list = byIndex.get(index);
+    if (list === undefined || list.length === 0) return record;
+    return { ...record, [FOLDED_FACTS_RECORD_FIELD]: structuredClone(mergeSameRoundFacts(list)) };
   });
+}
+
+/**
+ * 同一轮上落到多条折（一轮里折两次：拆轮、或策略折 + 预算兼底折）⇒ 合成一条，口径与停写前
+ * 逐字一致：那份 `foldedFacts` 是**最后被赋值的那一条**（`roundRecord[...]` 重复赋值就是后者赢），
+ * 但区间取**并**（写侧 `foldedRoundRange` 本来就是多折合并后的跨度，#326-C 钉的就是这一格），
+ * `rounds` 跟着区间重算（#1046：`rounds` 等于区间覆盖轮数）。
+ *
+ * @param {object[]} list 按 `seq` 升序的那几折
+ * @returns {object}
+ */
+function mergeSameRoundFacts(list) {
+  if (list.length === 1) return list[0];
+  const last = /** @type {Record<string, any>} */ ({ ...list[list.length - 1] });
+  const intOf = (/** @type {unknown} */ value) => (Number.isSafeInteger(value) ? /** @type {number} */ (value) : undefined);
+  const froms = list.map((facts) => intOf(facts.from)).filter((value) => value !== undefined);
+  const tos = list.map((facts) => intOf(facts.to)).filter((value) => value !== undefined);
+  if (froms.length > 0) last.from = Math.min(...froms);
+  if (tos.length > 0) last.to = Math.max(...tos);
+  if (Number.isSafeInteger(last.from) && Number.isSafeInteger(last.to)) {
+    last.rounds = /** @type {number} */ (last.to) - /** @type {number} */ (last.from) + 1;
+  }
+  return last;
 }
 
 /**

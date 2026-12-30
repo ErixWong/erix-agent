@@ -10,6 +10,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFoldFactSink } from "../helpers/fold-fact-sink-1284.js";
 
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
@@ -185,7 +186,9 @@ test("#897-6 端到端：800 token description ⇒ 落账 foldedFacts.descriptio
 
   const store = createMemoryTranscriptStore();
   const runId = "897-e2e";
+  const sink = createFoldFactSink();
   await runToolLoop(withSeed({
+    onFoldSummary: sink.onFoldSummary,
     provider,
     executeTool: async ({ id }) => `out ${id} ${"z".repeat(600)}`,
     maxRounds: 20,
@@ -198,16 +201,14 @@ test("#897-6 端到端：800 token description ⇒ 落账 foldedFacts.descriptio
   }));
 
   assert.ok(summaryCount >= 1, `摘要器应被调用（实测 ${summaryCount}）`);
-  const records = await store.load(runId);
-  const folds = records.filter((r) => r?.[FOLDED_FACTS_RECORD_FIELD] !== undefined);
+  // issue #1284：`descriptionTruncated` / `summary` 都**不是 folds 列** ⇒ 轮记录停写后只剩
+  // 引擎边界那一份（`onFoldSummary` 载荷）；落盘面（`store.load()`）的投影不再有这两格。
+  const folds = sink.facts();
   assert.ok(folds.length >= 1, `至少一折（实测 ${folds.length}）`);
 
-  // 至少一折的 foldedFacts 应该有 descriptionTruncated: true
-  const truncatedFacts = folds
-    .map((f) => f[FOLDED_FACTS_RECORD_FIELD])
-    .filter((ff) => ff.descriptionTruncated === true);
+  const truncatedFacts = folds.filter((ff) => ff.descriptionTruncated === true);
   assert.ok(truncatedFacts.length >= 1,
-    `foldedFacts.descriptionTruncated 应存在（实测: ${JSON.stringify(folds.map((f) => ({ descTrunc: f[FOLDED_FACTS_RECORD_FIELD]?.descriptionTruncated, summary: (f[FOLDED_FACTS_RECORD_FIELD]?.summary ?? "").slice(0, 20) })))}）`);
+    `foldedFacts.descriptionTruncated 应存在（实测: ${JSON.stringify(folds.map((f) => ({ descTrunc: f.descriptionTruncated, summary: (f.summary ?? "").slice(0, 20) })))}）`);
 
   // 且落账 summary 的 estimateTokens ≤ 500
   for (const ff of truncatedFacts) {

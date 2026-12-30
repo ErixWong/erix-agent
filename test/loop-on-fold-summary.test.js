@@ -119,8 +119,15 @@ test("①投递：折叠落账处调用钩子，递的就是落进轮记录的�
   const ledgerRecord = factRecords.find((record) => Number(record.round) === round) ?? factRecords[0];
   const ledger = ledgerRecord[FOLDED_FACTS_RECORD_FIELD];
   assert.ok(Number.isSafeInteger(round), `payload 必须带轮号供宿主归档，实测 ${String(round)}`);
-  // 「递的就是那一份」= 除新增的 `round` 外逐字段相等；宿主拿到的不是另算的漂亮副本。
-  assert.deepEqual(withoutRound, ledger, "投递载荷必须与轮记录里那份逐字段相等");
+  // issue #1284：轮记录那份 `foldedFacts` 已停写，账本上出现的是**读侧投影**（只有 folds 十二列
+  // 能导出的那几格：`text`/`title`/`from`/`to`/`rounds`/`bytes`/`foldId`/`seq`）。所以「逐字段相等」
+  // 收敛成两条可机械判定的口径：① 投影的每个键都与载荷**逐字一致**（不是另算的漂亮副本）；
+  // ② 载荷是**完整旧形状**（键数不少于投影）⇒ 引擎边界那一份没有因为停写而瘦。
+  for (const [key, value] of Object.entries(ledger)) {
+    assert.deepEqual(withoutRound[key], value, `投影键 ${key} 必须与载荷逐字一致`);
+  }
+  assert.ok(Object.keys(withoutRound).length >= Object.keys(ledger).length,
+    `载荷键数不得少于账本投影：payload=${JSON.stringify(Object.keys(withoutRound))} ledger=${JSON.stringify(Object.keys(ledger))}`);
 
   // issue #479：宿主写「折走第 a–b 轮」所需的三个数由引擎算好（宿主侧只能正则解析自己那行中文摘要）。
   // 不写成 `deepEqual(range, {from: ledger.from, to: ledger.to})`：若哪天 `from` 缺失，那条会退化成
@@ -282,7 +289,12 @@ test("⑤旋钮 context.maxFoldedFactsBytes：夹断生效，且钩子与账本�
   for (const record of factRecords) {
     const fact = record[FOLDED_FACTS_RECORD_FIELD];
     assert.ok(fact.bytes <= 120, `账本那份必须被夹到旋钮值以内，实测 ${fact.bytes}`);
-    assert.equal(fact.truncated, true, "超过上界必须如实标 truncated，不许静默截断");
+    // issue #1284：`truncated` 不是 folds 列 ⇒ 投影交不出这一格；夹断的落盘证据是文本尾部的标记
+    // （写侧同一把尺子），`truncated` 键本身仍由引擎边界载荷交出（下面那条同源断言看得到）。
+    assert.ok(String(fact.text).includes("[替代物已按字节上限夹断]"),
+      "超过上界必须留下夹断标记，不许静默截断");
+    assert.equal(payloads.some((payload) => payload.truncated === true), true,
+      "载荷那份必须如实标 truncated（引擎边界仍是完整旧形状）");
     assert.ok(fact.text !== "", "非法/过小的上界不得把替代物截成空串");
   }
   assert.ok(payloads.length > 0);

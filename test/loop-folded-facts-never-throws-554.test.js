@@ -166,7 +166,10 @@ test("②对照：同一条 policy 路线换成合法小上界 ⇒ 真的夹断�
   assert.ok(facts.length > 0, "前提：对照路线也必须真的折叠");
   for (const fact of facts) {
     assert.ok(fact.bytes <= 120, `合法小上界必须真的生效，实测 ${fact.bytes}`);
-    assert.equal(fact.truncated, true, "超过上界必须如实标 truncated");
+    // issue #1284：`truncated` **不是 folds 列** ⇒ 落盘投影给不出这一格；夹断的**可见证据**是
+    // 文本尾部的夹断标记（与写侧同一把尺子），改钉它；`truncated` 键本身仍由引擎边界载荷交出。
+    assert.ok(String(fact.text).includes("[替代物已按字节上限夹断]"),
+      `超过上界必须留下夹断标记，实测 ${JSON.stringify(fact.text)}`);
     assert.ok(fact.text !== "", "夹断也不许夹成空串");
   }
 });

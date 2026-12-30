@@ -177,9 +177,15 @@ test("#1032-2.3 折缺 foldedRoundRange ⇒ 报 fold_row_skipped 事件，且它
     strategy: hostStrategy,
   });
 
+  // issue #1284 改口径：**没有 `cut_round` 的那一折进不了 folds 通道**（九列行的必需列缺席就不写
+  // 坏行，见 `orchestrator.js` 的 `fold_row_skipped` 分支），而轮记录那份 `foldedFacts` 已停写
+  // ⇒ 它从此**只活在 run 内账本**（`foldRecordLedger` + `onFoldSummary`），不再落盘。
+  // 于是这里的「账本折数」只剩「有切点的那些折」；被跳过那一折的可见面是 ① 的 `fold_row_skipped`
+  // 事件与 ② 的「不在历史块里」，这两条照旧逐字钉住。
   const ledgerFolds = ledgerFoldCount(rows);
-  assert.ok(ledgerFolds >= 2, `前置：必须至少折 2 次，实测账本折数 ${ledgerFolds}`);
-  assert.equal(folds, ledgerFolds, "前置：包装策略看到的折叠数应与账本一致");
+  assert.ok(ledgerFolds >= 1, `前置：至少要有能落通道的那几折进了账本，实测 ${ledgerFolds}`);
+  assert.ok(folds >= 2, `前置：包装策略必须真的折过两次（其中一次没切点），实测 ${folds}`);
+  assert.ok(folds > ledgerFolds, `没切点那一折不许落盘（folds=${folds}, 账本=${ledgerFolds}）`);
 
   // ① 不许静默：必须有一条 `fold_row_skipped` 事件，且带上被跳过的 seq 与原因。
   const events = historyEvents(observerErrors, "fold_row_skipped");
@@ -214,11 +220,13 @@ test("#1032-2.3 折缺 foldedRoundRange ⇒ 报 fold_row_skipped 事件，且它
   );
   // 块里必须还有别的折（不是整块没了）：至少一行「第 a–b 轮」。
   assert.ok(/第 \d+–\d+ 轮/u.test(block), `块里必须还有别的折（不是整块没了）：\n${block}`);
-  // 账本折数 > 被跳过的折数 ⇒ 「在账本里但不在渲染里」这件事被坐实（缺的就是被跳过那一折）。
-  assert.ok(
-    uniqueSkippedSeqs.length < ledgerFolds,
-    `被跳过的折数（${uniqueSkippedSeqs.length}）必须少于账本折数（${ledgerFolds}），否则「不在块里」没被证明：\n${block}`,
-  );
+  // 「在账本里但不在渲染里」的坐实方式随 issue #1284 改写：没切点那一折**不再落盘**（轮记录停写 +
+  // 九列行不许缺切点），所以不能再用「账本折数 > 被跳过折数」当代理。现在直接数块里还有几折：
+  // 被跳过那一折的签名不在块里（上面已钉）+ 块里至少还有一折 + 至少一条跳过事件 ⇒ 三件事合起来
+  // 就是「它进了账本、但没进渲染」，且账本里能落盘的那几折都进了块。
+  const blockFoldLines = (String(block).match(/第 \d+–\d+ 轮/gu) ?? []).length;
+  assert.ok(blockFoldLines >= 1, `块里必须还有别的折（实测 ${blockFoldLines} 行区间）：\n${block}`);
+  assert.ok(uniqueSkippedSeqs.length >= 1, "必须至少有一条被跳过的折");
 
   // ③ 复审④：上一段只解析了显式 `#seq` 行 ⇒ 没证明被跳过的折**没被组行覆盖**。直接构造“夹在
   //    两个有效折中间、缺范围”的那一折，小预算把它挤进组行：它的轮次（4–6）既不出现在任何一行里，

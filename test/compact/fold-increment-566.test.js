@@ -34,6 +34,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createFoldFactSink } from "../helpers/fold-fact-sink-1284.js";
 
 import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
@@ -115,7 +116,11 @@ async function runFoldLlmChain({
   provider,
 } = {}) {
   const activeProvider = provider ?? makeFoldLlmProvider({ toolTurns, summaryBytes });
+  // issue #1284：轮记录那份 `foldedFacts` 已停写 ⇒ 本折增量从**引擎边界钩子**取（载荷是
+  // `buildFoldedFacts` 的原样产物，`increment`/`source`/`origin` 这些「不是列」的键都还在）。
+  const sink = createFoldFactSink();
   await runToolLoop(withSeed({
+    onFoldSummary: sink.onFoldSummary,
     provider: activeProvider,
     executeTool: async ({ id }) => `tool output ${id} ${"z".repeat(toolBytes)}`,
     maxRounds: 20,
@@ -127,9 +132,7 @@ async function runFoldLlmChain({
     seed: `start ${"y".repeat(seedBytes)}`,
   }));
   const records = await store.load(runId);
-  const folds = records
-    .filter((record) => record?.[FOLDED_FACTS_RECORD_FIELD] !== undefined)
-    .map((record) => ({ round: record.round, facts: record[FOLDED_FACTS_RECORD_FIELD] }));
+  const folds = sink.folds();
   return { records, folds, provider: activeProvider, store };
 }
 
@@ -502,7 +505,9 @@ test("#566-5 增量不进请求组装：有增量 vs 无增量，请求消息流
   const run = async ({ runId, withIncrement }) => {
     const store = createMemoryTranscriptStore();
     const provider = createFakeProvider(script);
+    const sink = createFoldFactSink();
     await runToolLoop(withSeed({
+      onFoldSummary: sink.onFoldSummary,
       capabilities: { ports: { strategy: makeHostStrategy({ withIncrement }) } },
       provider,
       executeTool: async ({ id }) => `tool output ${id} ${"z".repeat(300)}`,
@@ -516,10 +521,8 @@ test("#566-5 增量不进请求组装：有增量 vs 无增量，请求消息流
       runId,
       seed: `start ${"y".repeat(600)}`,
     }));
-    const records = await store.load(runId);
-    const facts = records
-      .filter((record) => record?.[FOLDED_FACTS_RECORD_FIELD] !== undefined)
-      .map((record) => record[FOLDED_FACTS_RECORD_FIELD]);
+    // issue #1284：增量不再落盘（`increment` 不是列）⇒ 从引擎边界钩子取，断言口径不变。
+    const facts = sink.facts();
     return { facts, requests: provider.requests };
   };
 
