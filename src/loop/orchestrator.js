@@ -208,9 +208,35 @@ import {
   foldSummaryFingerprint,
   pickFedSummaryTextBlock,
   pinFedSummaryBlock,
+  readFoldProvenance,
   stableFingerprint,
 } from "../compact/fold-summary-journal.js";
 import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
+
+/**
+ * issue #469（裁决 A）：账本自己声明的最大已折轮号（三种落盘形状都收）。只在 run 的水位线还
+ * 没推出来时兜底——播种要的是「账本折到哪了」。折叠 provenance（`foldedSummary`）这条读侧经唯一
+ * 入口 `readFoldProvenance`（#1285 P8）。模块级导出仅为让行为用例直接钉「取值经
+ * `readFoldProvenance`」（#1285 第三轮：闸只配管可机械判定的事实，不用正则扫源码证语义）。
+ *
+ * @param {object[]|undefined} records
+ * @returns {number}
+ */
+export function ledgerWatermark(records) {
+  if (!Array.isArray(records)) return 0;
+  let watermark = 0;
+  for (const record of records) {
+    const candidates = [
+      record?.foldedRoundRange?.to,
+      readFoldProvenance(record).foldedSummary?.foldedRoundRange?.to,
+      record?.foldedFacts?.to,
+    ];
+    for (const value of candidates) {
+      if (Number.isSafeInteger(value) && value > watermark) watermark = value;
+    }
+  }
+  return watermark;
+}
 // issue #1257（store v2 阶段 2-b）：不可重算事实的 events 通道双写（写侧）；kind 词表与投影口径
 // 与读侧（`resume-manager.js`）同源，都在这一个模块里。
 import { createRunStateEventWriter } from "./run-state-events.js";
@@ -1976,28 +2002,8 @@ export async function runToolLoop(options) {
   // 重新跳过 ⇒ 同一件事在每个后续渲染轮重复报。按 `seq` 去重：每个 run 每个 seq 只报一次。
   /** @type {Set<string>} */
   const reportedFoldRowSkippedKeys = new Set();
-  /**
-   * issue #469（裁决 A）：账本自己声明的最大已折轮号（三种落盘形状都收）。
-   * 只在 run 的水位线还没推出来时兜底——播种要的是「账本折到哪了」，不是「这一轮 run 记到哪了」。
-   *
-   * @param {object[]|undefined} records
-   * @returns {number}
-   */
-  const ledgerWatermark = (records) => {
-    if (!Array.isArray(records)) return 0;
-    let watermark = 0;
-    for (const record of records) {
-      const candidates = [
-        record?.foldedRoundRange?.to,
-        record?.foldedSummary?.foldedRoundRange?.to,
-        record?.foldedFacts?.to,
-      ];
-      for (const value of candidates) {
-        if (Number.isSafeInteger(value) && value > watermark) watermark = value;
-      }
-    }
-    return watermark;
-  };
+  // `ledgerWatermark` 已上提到模块级并导出（#1285 P8 第三轮：折叠 provenance 读侧经唯一入口
+  // `readFoldProvenance`；上提后行为用例能直接钉它的取值口径，不用文本形状做闸）。定义见文件顶部。
   /** @type {{ fingerprint: string, summary: string, reused: boolean, roundRange?: any}|undefined} */
   let lastFoldSummaryOutcome = undefined;
   const reusableCompactionSummarizer = async (input = {}) => {

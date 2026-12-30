@@ -14,6 +14,9 @@ import { KitError } from "../providers/errors.js";
 import { terminationErrorCodeForError } from "./termination.js";
 import { injectFoldSummaryIntoHead, planFoldedHistoryTrim } from "../compact/resume-fold-trim.js";
 import { HISTORY_BLOCK_PREFIX } from "../compact/history-block.js";
+// P8（#1285）：折叠 provenance（`foldedSummary`/`ttlDegradations`）住在轮记录上，
+// 读侧统一经 `readFoldProvenance`（见 `fold-summary-journal.js#FOLD_PROVENANCE_STORAGE`），不直读字段。
+import { readFoldProvenance } from "../compact/fold-summary-journal.js";
 // issue #1257（store v2 阶段 2-b）：读侧的「快照 **OR** events」合并（kind 词表与写侧同源）。
 import { applyRunStateEventsToResumeContext } from "./run-state-events.js";
 // issue #1259（store v2 阶段 2-c）：可重算派生量的**账本重算**（纯函数 + 续跑接线）。
@@ -28,6 +31,21 @@ import {
   ledgerShowsContextWindowRecoveryConsumed,
   ledgerShowsGuardExtensionConsumed,
 } from "./quota-ledger.js";
+
+/**
+ * issue #326（wo-C）/ #1234：引擎事实行守卫——「有轮号但没有轮正文」的补充记录（折叠 provenance、
+ * TTL 降级、超窗配额领用）不进治理历史。折叠 provenance 的读取经唯一入口 `readFoldProvenance`
+ * （#1285 P8）。模块级导出仅为让行为用例直接钉「取值经 `readFoldProvenance`」（#1285 第三轮）。
+ *
+ * @param {any} record
+ * @returns {boolean}
+ */
+export function isEngineFactRow(record) {
+  const provenance = readFoldProvenance(record);
+  return (record?.messages?.length ?? 0) === 0
+    && (provenance.foldedSummary !== undefined || provenance.ttlDegradations !== undefined
+      || record?.[CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD] !== undefined);
+}
 
 /**
  * issue #769 R3（B）：恢复行**读失败**的宿主可见错误码。
@@ -844,10 +862,7 @@ export async function restoreResume(ctx) {
         // 追加一条 `summary: "missing"` 的历史条目，污染 judge 看到的轮次历史。
         // issue #1234：超窗配额的领用事实行（`…:context-window-recovery:<fp>`）同形（无轮正文），
         // 同一条守卫必须认它，否则每个领用过超窗配额的 run 在 resume 后都会多一条脏历史。
-        const isEngineFactRow = (record?.messages?.length ?? 0) === 0
-          && (record?.foldedSummary !== undefined || record?.ttlDegradations !== undefined
-            || record?.[CONTEXT_WINDOW_RECOVERY_LEDGER_FIELD] !== undefined);
-        if ((record.round ?? 0) > 0 && !isEngineFactRow) {
+        if ((record.round ?? 0) > 0 && !isEngineFactRow(record)) {
           // issue #470 判据②：这一格**不再合成字面量** `"missing"`。写侧 `parseL1Summary` 的既定
           // 兜底串（#465 已确认它是 L1 摘要的既定形状）在这里同样归一成「无摘要」⇒ judge 看到的轮次
           // 历史里不会再出现一串它没法判别真假的占位文本。条目**本身**照旧生成：governor 的历史条数

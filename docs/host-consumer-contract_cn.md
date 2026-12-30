@@ -34,6 +34,15 @@
 机械摘要文本与 LLM 原文仍在账本里：`record.foldedSummary.text` 是渲染出来的那块，
 `record.foldedSummary.summary` 是摘要器原文。
 
+**折叠 provenance 留在轮记录上（issue #1285，设计稿 §10 P8）。** `foldedSummary` 与
+`ttlDegradations` 是**轮记录上的字段**，不是 `events` 通道的 kind。宿主可直接从 `load()` 交回的
+轮记录上读它们；它们**不**作为 run-state 事件外发（`RUN_STATE_EVENT_KIND` 只承载 run-state 变更流——
+board / todo / semantic / quota / governance）。不迁 `events` 的理由：`events` 是 run-state 流，与折叠
+provenance 正交；`foldedSummary` 已在折叠通道有镜像（`folds.rows[].foldedSummary`），轮记录那一份是
+resume 取源（`resume-fold-trim#pickCoveringFoldSummary`，按被折轮区间键控）；`ttlDegradations` 条目已
+自带 `origin`。决策钉在代码 `src/compact/fold-summary-journal.js#FOLD_PROVENANCE_STORAGE`。
+**旧**轮记录本就带着这些字段，**新**记录同形带着——宿主无形状需迁移。
+
 # 宿主消费者契约
 
 > 英文版：[host-consumer-contract.md](host-consumer-contract.md)
@@ -1989,6 +1998,8 @@ run-snapshot 持久化不再是引擎能力。当前 TranscriptStore 分级如�
 **只剩历史形状**：0.42.0 之前那个现已删除的 `loadRunStateStatus` 解析为终态**字符串**
 （`(runId: string) => Promise<string | undefined>`）。0.42.0 起引擎根本不写终态字符串 —— 终态由宿主
 从结果派生（见下面 runState 生命周期那节与 `docs/host-upgrade-guide-0.42.0_cn.md`）
+
+**`appendRound` 退役——版本号故意暂不拍板（issue #1285，设计稿 §10 P7）。** store v2 阶段 3 全程 `appendRound` 仍是**必需**方法。它的职责已经收窄：自 3-a-2（0.43.0）起消息**正文**已离它而去、进了 `messages` 通道，所以今天 `appendRound` 只承载**轮信封**（`round` / `roundKey` / `response` / `usage` / `engine_usage` / `judge` / `wrapup` / `summary` / …），`load()` 再把那层信封与消息行投影回 `RoundRecord[]`。只要它还是那层信封的**唯一**写方，就不能删：port 上还没有 `rounds` 通道的写方法（设计稿 §12 只定了 `appendMessage` / `loadMessages`；承载信封的 `writeRound` 替代是更后的阶段，尚未落地）。所以硬拍一个版本（如「0.44.0 删」）等于承诺一个没有替代可落的删除——这正是 0.42.0 快照删除靠「先落重算路径」避开的坑。**退役条件只写一次：** `appendRound` 与同一个 0.x 版一起退役，那个版本必须同时 (a) 落一个承载轮信封的 `rounds` 通道写方法，且 (b) 让 `load()` 从那条通道而不是从轮行构造信封。两条都成立之前，宿主必须继续实现 `appendRound`；不提前替尚未到来的替代臆造日期。追踪在设计稿 §10 P7 / 阶段 3（`docs/design/2026-12-27-store-v2-shape.md`）。
 
 可选方法缺失时，引擎对每个缺失方法只发**一条**
 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`），
@@ -6517,7 +6528,7 @@ issue #1250 把每次提交追加的半截正文行整条删掉了，剩下唯�
 
 **只是 store 侧能力，但出生即必需——引擎从阶段 3-a-2 起开始写它。** 这是设计稿 `docs/design/2026-12-27-store-v2-shape.md` §2.1 那张 `messages` 表的落点：两个内置 store 长出了方法对 `appendMessage(runId, message)` / `loadMessages(runId)`，文件 store 把行存在新的只追侧车 `<dir>/<runId>.messages.jsonl`。与 #1261 之后的 `appendEvent`/`loadEvents` 同档，这一对是**必需**契约方法——带不动它的宿主 store 在装配期就抛 `TypeError` 点名缺的方法，而不是静默缺这条通道。**但 3-a-1 里引擎在这条通道上不读也不写**——编排的消息写点要到阶段 3-a-2 才改名到这条通道——所以今天只有宿主自己写的行会落在那里，这一对的缺席目前不改变任何引擎行为。
 
-- **消息形状（§2.1 原样）**：`{ round, seq, role, origin, message, extId?, ts? }`。`role` 与 `origin` 是写入方声明的**闭集**——`role ∈ {system, user, assistant}`、`origin ∈ {host, model, tool, engine, judge}`——store 在写侧校它（不从正文反推）。写侧守卫 `assertMessageRow` 以 `TypeError` 点名 `appendMessage`、在任何落盘动作之前拒收：非安全整数的 `round`（#811 纪律，值与类型都点名，与 `appendRound` 同式）、不是非负安全整数的 `seq`、越出闭集的 `role`/`origin`、非对象的 `message`、在场却不是非空字符串的 `extId`、以及在场却非字符串的 `ts`。被拒的写什么都不留——不落行、不建文件。
+- **消息形状（§2.1 原样）**：`{ round, seq, role, origin, message, extId?, ts? }`。`role` 与 `origin` 是写入方声明的**闭集**——`role ∈ {system, user, assistant}`、`origin ∈ {host, model, tool, engine, judge}`——store 在写侧校它，**写侧**不从正文反推（issue #1285 gap 2）。**读侧旧行兼容**：**新**行带声明的 `origin`；**旧**账本行（messages 通道之前写的、或能力回落行）可能没有，读层就按行自带事实反推——带 `tool_result` 块 ⇒ `tool`、`role: "assistant"` ⇒ `model`、`role: "user"` 无 `tool_result` ⇒ `host`、其余（如 `system`）⇒ **留空**（不把闭集当默认值硬填）。**声明**的 `origin` 恒赢过反推，所以上面的写侧规则不变；只填那些从来没声明过的行（见 `src/store/message-rows.js#inferLegacyMessageOrigin`）。写侧守卫 `assertMessageRow` 以 `TypeError` 点名 `appendMessage`、在任何落盘动作之前拒收：非安全整数的 `round`（#811 纪律，值与类型都点名，与 `appendRound` 同式）、不是非负安全整数的 `seq`、越出闭集的 `role`/`origin`、非对象的 `message`、在场却不是非空字符串的 `extId`、以及在场却非字符串的 `ts`。被拒的写什么都不留——不落行、不建文件。
 - **`(round, seq)` 就是幂等键**（`recordKey` 回落链的首位）：同 `(round, seq)` 同 payload ⇒ 返 `false`（不落第二行）；同 `(round, seq)` 异 payload ⇒ `TranscriptDedupConflictError`（`code: "dedup_payload_conflict"`，`key` = `<round>:<seq>`，两份指纹与差异字段都在）；新 `(round, seq)` ⇒ 追加并返 `true`。`seq` 与顶层 `ts` 是信封不是 payload——墙钟漂了的崩溃续跑重放仍判幂等——而 `role`/`origin`/`message`/`extId` 留在 payload 里，所以同一 `(round, seq)` 槽位换 `extId` 是冲突、不是静默跳过。这是与 `appendEvent`/`appendRound` 同一条纪律，复用 `payloadFingerprint` / `dedupConflictError`。
 - **`extId` 唯一是第二条独立键**（设计稿 §2.1 的 `UNIQUE (key, ext_id)`，`key` = runId）：同 `extId` 同 payload ⇒ 幂等 `false`；同 `extId` 异 payload ⇒ `TranscriptDedupConflictError`，`key` = `ext:<extId>`。它**跑在介质的写锁内**、与 `(round, seq)` 判据同处一个临界区（而不是锁外的 check-then-act），于是两个内置 store 对任意写序列产出逐字节一致的结果——带同一 `extId`、不同 `(round, seq)` 的并发 `appendMessage` 只落恰好一行（评审 P2 修复）。那把锁是**每个 store 实例一把**（进程内，与其他通道的追加锁同式）——两个指向同一目录的 store 实例不在保证范围内，与 `appendRound` / `appendEvent` 完全同口径；引擎的「对一个 run 单写者」模型保持不变；代价是每个带 `extId` 的行要在锁内全量扫一遍侧车 ⇒ O(n²)（已知残留风险，未改）。
 - **一表一文件，读侧会投影（3-a-2 改了这一条）**：`loadMessages(runId)` 仍只返消息文件的行、**按追加顺序**（没人写过 ⇒ `[]`）。改的是：`load()` 与 `loadRawRows()` 现在在**折叠之前**把轮通道与 `loadMessages(runId)` 合并 ⇒ 引擎写的消息行在那两个读口**看得见**，并被归一成旧 `kind:"message"` 行形状（`dedupKey` = `<runId>:msg:<round>:<seq>`、`roundKey` = `<runId>:round:<round>`）——两者都由 `(round, seq)` 确定性派生，并再留一个版本当**兼容列**（设计稿 §3 第 6 条 / P4，`recall` 的 `evidenceRef` 仍解得开）。同轮 `tool_result` 的归并由 `(round, seq)` 驱动（设计稿 §3 第 2 条）而不是 `partOf`：侧车行**不再写 `partOf`**。**这道投影住在哪儿**：内置 store（`createFileTranscriptStore` / 内存 store）里，实现是 `src/store/message-rows.js` 的 `mergeMessageChannelRows`。引擎是**直接**消费 `store.load()` / `store.loadRawRows()` 的——恢复路径调 `loadMessages()` 只为补每轮 `seq` 的播种——所以**自定义 store** 必须自己把侧车合进那两个读口（复用 `mergeMessageChannelRows`），否则引擎只看得到轮次行，正文全体不可见。`listRecoveryRows()` 仍看不到消息行。宿主必须接的三件事：直接读 `<runId>.jsonl` 取正文的，要同时读 `<runId>.messages.jsonl`（或改用 `loadMessages`）；钉“会话目录文件名单”的断言要把多出的侧车算进去；故意只读文件尾（不走 `load()`）的 `src/tools/delegation/tail.js` 现在两份文件都读（父 tail 重新看得见子的工具足迹）。路径由 `src/store/file.js` 导出的 `messagesPath(dir, runId)` 派生（与 `eventsPath`/`foldsPath` 同列，别硬编码后缀）。`.messages` 已进保留侧车后缀（issue #1232 那个别名坑：以 `.messages` 结尾的 runId 会让自己的主账本恰好是 `job` 的 `.messages` 侧车），所以**以 `.messages` 结尾的 runId 从本版起改走哈希名**——与 `.recovery`/`.partial`/`.folds`/`.events` 同一条已告知的路径迁移口径，CHANGELOG 写清。

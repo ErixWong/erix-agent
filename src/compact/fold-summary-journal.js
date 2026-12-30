@@ -40,6 +40,58 @@ export const FOLD_SUMMARY_RECORD_FIELD = "foldedSummary";
 export const TTL_DEGRADATION_RECORD_FIELD = "ttlDegradations";
 
 /**
+ * P8（#1285）**已定**：折叠 provenance（`foldedSummary` / `ttlDegradations`）**留在轮记录上**，
+ * 不迁 `events` 通道。这一格是那个决定的**代码化落点**：它是唯一声明这两条事实住在哪的常量，
+ * 读侧一律经它定位（见 `readFoldProvenance`），将来真要迁 events 就改这里 + 改钉它的红用例。
+ *
+ * 为什么留而不迁（与 P6「折叠事实先落 folds/station」同向）：
+ *   · `events` 通道（`RUN_STATE_EVENT_KIND`）是 **run-state 变更流**（board/todo/semantic/quota/
+ *     governance/折叠通道诊断），与折叠 provenance 是两个正交的词表；把折叠 provenance 塞进去
+ *     会把两套语义掺成一锅。
+ *   · `foldedSummary` 已在 **folds 通道**有镜像（`folds.rows[].foldedSummary`，可查），轮记录那一份是
+ *     resume 取源（`resume-fold-trim#pickCoveringFoldSummary`），按轮区间键控；搬到 events 不带来
+ *     额外可查性，反而打断 resume 的 provenance 身份（复用指纹）。
+ *   · `ttlDegradations` 条目**已自带 `origin`**（provenance 已分类），且是逐轮的 TTL 事实，不是
+ *     append-only 事件流。
+ * 于是 P8 的「events 加 kind」被**有理由地否掉**（不是两头都不做）。
+ */
+export const FOLD_PROVENANCE_STORAGE = Object.freeze({
+  foldedSummary: "roundRecord",
+  ttlDegradations: "roundRecord",
+});
+
+/**
+ * 从一条轮记录上读出折叠 provenance 两条事实（P8：它们就住在轮记录上）。
+ *
+ * 读侧**唯一入口**：无论 resume 取源（foldedSummary 及其 `foldedRoundRange`）还是 TTL 降级，
+ * 都经这里拿，将来换归处只改一处。缺字段返回 `undefined`（无事实不造默认值）。
+ *
+ * 当前共用它的读侧消费者：`resume-fold-trim.js#pickCoveringFoldSummary`、
+ * `orchestrator.js`（账本水位线）、`resume-manager.js`（引擎事实行守卫）、以及本文件内的
+ * `readFoldSummaryFact`（`createFoldSummaryLedger.seedFromRecord` 经它取）——均不再直读
+ * `record.foldedSummary` / `record[FOLD_SUMMARY_RECORD_FIELD]`。
+ * 行为用例（`test/compact/fold-provenance-p8-1285.test.js`）给四个消费者各钉了一条**取值结果**的
+ * 能红用例：读错键或改读别的字段会当场变红。**它证明不了读取路径仍走这个唯一入口**——把某处改回
+ * 直读同一个字段，断言照样通过 ⇒「都经这里读」是**约定**，换归处时得人工同步这四个消费者。
+ * #1285 第三轮起**不再用正则扫源码做闸**：零依赖没有真解析器，赋值/别名/解构/注释里的括号总能绕过，
+ * 而闸只该管可机械判定的事实——即 `FOLD_PROVENANCE_STORAGE` 常量（归处决定的**声明式清单**，由同一
+ * 测试钉住，不跑运行时路由——路由靠的是这个唯一入口）与 events kind 里不出现折叠 provenance 反向词。
+ *
+ * @param {any} record 一条轮记录
+ * @returns {{ foldedSummary: any, ttlDegradations: any }}
+ */
+export function readFoldProvenance(record) {
+  if (record === null || typeof record !== "object") {
+    return { foldedSummary: undefined, ttlDegradations: undefined };
+  }
+  return {
+    foldedSummary: record[FOLD_SUMMARY_RECORD_FIELD],
+    ttlDegradations: record[TTL_DEGRADATION_RECORD_FIELD],
+  };
+}
+
+
+/**
  * `foldedSummary` 事实行里承载**实际插入上下文的那一串字节**的子键名（issue #738 第一步）。
  *
  * 与同一条事实行上另外两格的分工（三格是三个不同的东西，不能互相「复用」）：
@@ -359,7 +411,9 @@ export function createFoldIdentityAllocator() {
  * @returns {{ text: string, fingerprint: string, strategy?: string }|undefined}
  */
 export function readFoldSummaryFact(record) {
-  const fact = record?.[FOLD_SUMMARY_RECORD_FIELD];
+  // P8（#1285）：折叠 provenance 经唯一入口 `readFoldProvenance` 取，不直读 `record[FOLD_SUMMARY_RECORD_FIELD]`。
+  // `createFoldSummaryLedger.seedFromRecord` 经本函数读 ⇒ 收口这里就同时收口了 seedFromRecord。
+  const fact = readFoldProvenance(record).foldedSummary;
   if (fact === null || typeof fact !== "object") return undefined;
   if (typeof fact.fingerprint !== "string" || fact.fingerprint === "") return undefined;
   // ⚠ 复用读的是 `summary`（引擎摘要器原文，即策略内部拿到的那份），不是 `text`（那份已经过了

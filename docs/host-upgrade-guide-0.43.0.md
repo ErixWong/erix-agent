@@ -2,6 +2,8 @@
 
 > Version number is a **candidate** pending user confirmation (`package.json` still reads `0.40.1`, and `0.41.0` / `0.42.0` already have guides). Issue #1274, epic #1238, store v2 phase 3-a-2.
 
+> **Coming from 0.40.1?** This guide is only the 0.43.0 step. Read the three guides in order — **0.41.0 → 0.42.0 → 0.43.0** — because the breaking lists **stack**: 0.41.0 deletes `partialPersistence` and the `.partial.jsonl` sidecar, 0.42.0 deletes the `.state.json` snapshot and its four store methods, and 0.43.0 moves message bodies onto the `messages` channel and additionally ships **3-b / 3-c / #1281** (below). Skipping a guide means missing a deletion; nothing here migrates an already-running process in place.
+
 ## What changed
 
 | was (through 3-a-1) | is (from 3-a-2) |
@@ -10,7 +12,7 @@
 | body text lived in `<dir>/<safeRunId>.jsonl` | body text lives in `<dir>/<safeRunId>.messages.jsonl`; the main ledger keeps only round records, seed rows and host rows |
 | `load()` / `loadRawRows()` never saw message rows | they **merge** the round channel with `loadMessages(runId)` **before** folding, so message rows are visible again — materialised into the legacy `kind: "message"` shape |
 | `partOf` linked the shards of one logical message; `dedupKey` was a stored three-segment address | neither is written for channel rows: `dedupKey` = `<runId>:msg:<round>:<seq>` and `roundKey` = `<runId>:round:<round>` are **derived** from `(round, seq)`, and same-round `tool_result` aggregation is driven by `(round, seq)` (design §3 rules 2 and 6) |
-| `origin` was only validated by the store | every engine call site **declares** it: `model` (engine-visible body text) / `tool` (engine-only tool results) / `host` (text the host hands in, e.g. what `nextUserTurnHook` returns). Never reverse-inferred from the body |
+| `origin` was only validated by the store | every engine call site **declares** it: `model` (engine-visible body text) / `tool` (engine-only tool results) / `host` (text the host hands in, e.g. what `nextUserTurnHook` returns). Never reverse-inferred from the body **on the write path**. Read-side legacy compat (#1285): an **old** row with no declared `origin` gets a fallback inference (`tool_result`⇒`tool`, `assistant`⇒`model`, `user` w/ no result⇒`host`, else blank); a declaration always wins |
 
 ## What is guaranteed unchanged
 
@@ -26,6 +28,36 @@
 4. **Stores that genuinely cannot carry the pair**: the engine detects a missing `appendMessage` at write time and falls back to the pre-swap round-channel `kind: "message"` row (same `dedupKey` / `roundKey` / `partOf`), so nothing is lost and old ledgers keep working byte-for-byte. That fallback exists only for stores **injected without assembly validation** in optional persistence mode (`persistence: "optional"` with a store that still has only the pre-3-a surface): under `persistence: "required"` a missing `appendMessage` throws a `TypeError` before the loop starts (`validateTranscriptStore`), so that path never reaches the fallback. If the method **disappears mid-run** (it was there at loop start), the engine keeps writing the legacy row so no body text is lost **and** reports it (`reason: "message_channel_capability_lost"`) — a silent downgrade back onto the round channel is not an accepted outcome. The leg is scheduled to be removed one version after this one — implement the pair.
 5. **Readers of `partOf` / the three-segment `dedupKey`**: treat them as derived compatibility columns for this version and stop depending on them as stored facts; they are removed next version. Derive identity from `(round, seq)`.
 6. **Tailing another run's ledger**: `src/tools/delegation/tail.js` now reads both files (the sidecar path is derived from the roster's `transcriptPath`). A host that built its own tail reader on `<runId>.jsonl` must do the same, or it will see round rows only and conclude — wrongly — that the child produced nothing. Do **not** write a second merge: reuse `mergeLedgerWithMessageChannel(rows, channelRows, transcriptPath, runId?)` (exported from `tail.js`) — it is the read side's own `mergeMessageChannelRows`, so sidecar rows get the same `<runId>:msg:<round>:<seq>` addresses that settlement rows' `partOf` points at, and the placement rules live in exactly one place. **Pass the child's `runId` when you have it** (the roster record carries it): the fallback that derives it from the rows reverse-derives from each row's own `round` / `seq` (suffix-anchored, majority-voted) precisely because a raw `runId` may itself contain `:round:` / `:msg:` — `roster.js` accepts colons and `file.js` hashes such ids rather than rejecting them — so truncating at the first marker mis-anchors the whole ledger. A missing sidecar is tolerated (old ledgers); a genuine read error is not: `tail` returns `ok: false, reason: "sidecar_unreadable"` with `detail`.
+ 7. **`appendRound` stays required — its removal version is deliberately NOT pinned (issue #1285, design §10 P7).** Since 3-a-2 (0.43.0) the message **body** left it for the `messages` channel, so it now carries **only the round envelope** (`round` / `roundKey` / `response` / `usage` / …), and `load()` projects that envelope back into a `RoundRecord[]`. It is still the **only** writer of that envelope — the port has no `rounds`-channel write method yet — so **keep implementing it; do not delete it on the strength of this version**. It retires in the same 0.x cut that (a) ships a `rounds`-channel write method carrying the envelope **and** (b) makes `load()` build the envelope from that channel instead of from the round row; until both hold there is no version to name (pinning one would promise a deletion with no replacement to land on, the same trap the 0.42.0 snapshot removal avoided). **Do not confuse this with the fallback row in item 4 or the `partOf` / `dedupKey` compatibility columns in item 5** — those are unrelated and do follow a "remove one version later" schedule; `appendRound` does not. Authoritative wording: `docs/host-consumer-contract.md` (TranscriptStore capability tier, `appendRound retirement`).
+
+## Additional host-visible changes in this cut (phases 3-b / 3-c, and #1281)
+
+The same 0.x cut that carries 3-a-2 also carries three other host-visible changes that, before this guide, were written down only in the CHANGELOG:
+
+### 3-b — host pre-write becomes "receive only" (Plan C)
+
+`appendUserTurn(runId, text, options?)` gains `options.mode`:
+
+* **default `"row"`** — the pre-3-b behaviour, byte-for-byte unchanged (this is what keeps the crash-resume golden baseline intact). No host change is required on this path.
+* **`mode: "pending"`** — the host **only records a receipt**: it appends one `input-pending` event to the `events` channel and touches **neither** the `messages` channel **nor** the round numbering. The idempotency key (`inputPendingEventKey`) is bound to the host `extId`, so re-receiving the same text is idempotent (one event, not two). A store without `appendEvent` throws a `TypeError` naming it.
+
+The real user `message` row is written later by the **engine** at materialisation (`materializePendingInputs`, `origin: "host"`, a fresh round). "Materialised" is a **derived predicate**: once the `extId` has landed as a message row the pending event counts as consumed — pending events are append-only and never deleted, and a crash-resume replay skips whatever already landed via `appendMessage`'s `extId` uniqueness (no "revoke succeeded but the message was still consumed" two-step window). `projectPendingInputs(rows)` returns un-materialised pending inputs as trailing pseudo-rows carrying `pending: true` + `extId`; the engine's own read strips them, and a host reader should too.
+
+**What a host must do**: nothing unless you opted into `mode: "pending"` — the default is byte-for-byte the old behaviour. If you did, stop assuming a host pre-write lands a message row immediately: look for the `input-pending` event, and treat the message row as the engine's to write.
+
+### 3-c — `append_seq`: one cross-table global order
+
+Rows on the three channels (`messages`, rounds on the main ledger, `events`) now share one ledger-level **monotonic** integer `append_seq` (`src/store/append-seq.js`). It is stamped on every write; an idempotent replay keeps the row's original number, and the field is exempt from the dedup-conflict fingerprint (so a number never reads as a payload conflict).
+
+* **Host-visible**: `load()` / `loadRawRows()` / `loadMessages()` / `loadEvents()` return rows ordered by `append_seq` when **every** row carries one; if any row lacks it (old ledgers, or rows an external writer placed directly), they fall back to on-disk order. On read the column is stamped **non-enumerable** — `row.append_seq` is readable, but `Object.keys(row)` and `JSON.stringify(row)` do not show it, so the object you receive is byte-for-byte the shape it was before.
+* **What a host must do**: nothing required. If you previously trusted array position across channels, you may now sort by `row.append_seq` when it is present and treat its absence as "use array order".
+
+### #1281 — round records stop writing `textPreview` / `l0facts` / `foldedPayload`
+
+New round records (those written by `appendRound`) no longer carry these three keys — each is a derived or duplicated copy (`textPreview` is a plain-text copy of `response.content`; `l0facts` recomputes from messages via `extractL0Facts`; `foldedPayload` was an advisory archive copy whose text already lives on the `messages` channel and which resume never read back).
+
+* **Read-side compatibility stays**: reading an **old** record that still carries them keeps working — the projection falls back to `textPreview` for display, resume prefers a present `l0facts` and otherwise recomputes it, and `recall` retrieves folded text verbatim from the full ledger's messages. `foldedPayloadMeta` is kept (its `rejectedByHost` flag is no longer set), and the old "strip the archive to fit the size cap" degradation is retired (the archive is no longer written, so the trigger is gone).
+* **What a host must do**: stop depending on these three keys being present on a **new** round record — read them defensively, as "old-record only". If you relied on `foldedPayload` to archive full folded bodies, you now own that copy.
 
 ## How to verify a host upgraded correctly
 

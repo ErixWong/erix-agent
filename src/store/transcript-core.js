@@ -41,7 +41,7 @@
 // `runId` 的落盘命名（`safeRunId` 与哈希名迁移）是 file 侧的介质事实，不在原语表里；memory 的
 // runId 就是 Map 的键。
 
-import { foldMessageRows, mergeMessageChannelRows } from "./message-rows.js";
+import { annotateMessageRowOrigins, foldMessageRows, mergeMessageChannelRows } from "./message-rows.js";
 import {
   assertEventKey, assertMessageRow, assertSafeRound, dedupConflictError, payloadFingerprint, recordKey,
 } from "./transcript-dedup.js";
@@ -303,7 +303,11 @@ export function createTranscriptStore(medium) {
     const messageRows = await medium.scanRows("message", runId, keyOfFor(runId, "message"));
     // issue #1279：轮通道按 `append_seq` 排序兜住 `load()` 顺序（无号旧行按落盘顺序近似在前）。
     // 消息行折进轮载体按 `(round, seq)` 归并、与轮序无关，故只需排轮通道 ⇒ 与今天的落盘顺序逐条一致。
-    return mergeMessageChannelRows(sortByAppendSeq(roundRows), messageRows, { runId });
+    // issue #1285 gap 2：读兼容层——给旧账本里没有 `origin` 的 `kind: "message"` 行反推补上
+    // （能确定的填、推不出的留空，见 `annotateMessageRowOrigins`）；新通道行的 origin 已在物化时带过来。
+    return annotateMessageRowOrigins(
+      mergeMessageChannelRows(sortByAppendSeq(roundRows), messageRows, { runId }),
+    );
   };
 
   return {

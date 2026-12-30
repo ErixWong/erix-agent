@@ -1720,7 +1720,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 1,
@@ -1743,7 +1744,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 1,
@@ -1803,7 +1805,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 2,
@@ -1826,7 +1829,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 2,
@@ -1886,7 +1890,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 3,
@@ -1909,7 +1914,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 3,
@@ -1985,7 +1991,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 4,
@@ -2008,7 +2015,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 4,
@@ -2181,7 +2189,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 5,
@@ -3284,7 +3293,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 1,
@@ -3307,7 +3317,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 1,
@@ -3368,7 +3379,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 2,
@@ -3391,7 +3403,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 2,
@@ -3412,7 +3425,8 @@
           "dedupKey": "golden-settle:settle:2:t2",
           "kind": "message",
           "seq": 2,
-          "partOf": "golden-settle:msg:2:1"
+          "partOf": "golden-settle:msg:2:1",
+          "origin": "tool"
         },
         {
           "round": 2,
@@ -3499,7 +3513,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 3,
@@ -3522,7 +3537,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 3,
@@ -3569,7 +3585,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 4,
@@ -4073,7 +4090,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 1,
@@ -4096,7 +4114,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "tool"
         },
         {
           "round": 1,
@@ -4157,7 +4176,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 2,
@@ -4184,7 +4204,8 @@
           ],
           "dedupKey": "golden-dangling:settle:2:t1+t2",
           "kind": "message",
-          "seq": 1
+          "seq": 1,
+          "origin": "tool"
         },
         {
           "round": 2,
@@ -4315,7 +4336,8 @@
                 }
               ]
             }
-          ]
+          ],
+          "origin": "model"
         },
         {
           "round": 2,
@@ -4342,7 +4364,8 @@
           ],
           "dedupKey": "golden-dangling:settle:2:t1+t2",
           "kind": "message",
-          "seq": 1
+          "seq": 1,
+          "origin": "tool"
         },
         {
           "round": 2,
