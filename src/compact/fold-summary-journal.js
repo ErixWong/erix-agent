@@ -67,10 +67,15 @@ export const FOLD_PROVENANCE_STORAGE = Object.freeze({
  * 都经这里拿，将来换归处只改一处。缺字段返回 `undefined`（无事实不造默认值）。
  *
  * 当前共用它的读侧消费者：`resume-fold-trim.js#pickCoveringFoldSummary`、
- * `orchestrator.js`（账本水位线）、`resume-manager.js`（引擎事实行守卫）——不再直读 `record.foldedSummary`。
- * 这一约束由 `test/compact/fold-provenance-p8-1285.test.js` 的**源码钉**强制：src 里出现
- * 非经本函数的 `.foldedSummary`/`.ttlDegradations` 属性读就红。`FOLD_PROVENANCE_STORAGE` 是那个
- * 归处决定的**声明式清单**（由同一测试钉住），不跑运行时路由——路由靠的是这个唯一入口。
+ * `orchestrator.js`（账本水位线）、`resume-manager.js`（引擎事实行守卫）、以及本文件内的
+ * `readFoldSummaryFact`（`createFoldSummaryLedger.seedFromRecord` 经它取）——均不再直读
+ * `record.foldedSummary` / `record[FOLD_SUMMARY_RECORD_FIELD]`。
+ * 这一约束由 `test/compact/fold-provenance-p8-1285.test.js` 的**源码钉**强制：src 里出现非经本函数的
+ * provenance 字段读就红——覆盖点属性（`.foldedSummary`）、字符串计算属性（`record["foldedSummary"]`）、
+ * 常量计算属性（`record[FOLD_SUMMARY_RECORD_FIELD]`）、任意 `someCall().foldedSummary` 与解构
+ * （`const { foldedSummary } = record`）；**不豁免任何文件**，唯一豁免是 `readFoldProvenance` 自己的
+ * 函数体（它的实现就是用常量取字段）。`FOLD_PROVENANCE_STORAGE` 是那个归处决定的**声明式清单**
+ * （由同一测试钉住），不跑运行时路由——路由靠的是这个唯一入口。
  *
  * @param {any} record 一条轮记录
  * @returns {{ foldedSummary: any, ttlDegradations: any }}
@@ -406,7 +411,9 @@ export function createFoldIdentityAllocator() {
  * @returns {{ text: string, fingerprint: string, strategy?: string }|undefined}
  */
 export function readFoldSummaryFact(record) {
-  const fact = record?.[FOLD_SUMMARY_RECORD_FIELD];
+  // P8（#1285）：折叠 provenance 经唯一入口 `readFoldProvenance` 取，不直读 `record[FOLD_SUMMARY_RECORD_FIELD]`。
+  // `createFoldSummaryLedger.seedFromRecord` 经本函数读 ⇒ 收口这里就同时收口了 seedFromRecord。
+  const fact = readFoldProvenance(record).foldedSummary;
   if (fact === null || typeof fact !== "object") return undefined;
   if (typeof fact.fingerprint !== "string" || fact.fingerprint === "") return undefined;
   // ⚠ 复用读的是 `summary`（引擎摘要器原文，即策略内部拿到的那份），不是 `text`（那份已经过了

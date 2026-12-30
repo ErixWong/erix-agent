@@ -59,33 +59,109 @@ test("gap1/P8：resume 取源确实经这条收口点读轮记录（helper 是�
   assert.equal(pickCoveringFoldSummary(records, 4), undefined, "覆盖不到水位线 ⇒ undefined");
 });
 
-test("gap1/P8 源码钉：src 里对 foldedSummary/ttlDegradations 的直接属性读必须全经 readFoldProvenance", async () => {
+// 源码钉的检测器（纯函数）：找出对轮记录 provenance 字段的**直读**（点属性 /
+// 计算属性 / 解构）。唯一放行的合法读法：
+//   · 直接链 `readFoldProvenance(...).<field>` / `readFoldProvenance(...)['<field>']`
+//   · 从 `readFoldProvenance(...)` 解构 `const { <field> } = readFoldProvenance(...)`
+//   · 由 `const <var> = readFoldProvenance(...)` 赋值来的变量 `<var>.<field>`
+// 不豁免任何文件（定义文件也只因其实现用常量、自然不命中而干净）。
+function findDirectProvenanceReads(source, filename) {
+  const FIELD = "foldedSummary|ttlDegradations";
+  const rawLines = source.split("\n");
+  const helperVars = new Set();
+  for (const m of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*readFoldProvenance\s*\(/g)) {
+    helperVars.add(m[1]);
+  }
+  // readFoldProvenance 自己的函数体行（唯一豁免：它的实现就是用常量取字段）。
+  const helperBody = new Set();
+  for (let i = 0; i < rawLines.length; i++) {
+    if (/\bfunction\s+readFoldProvenance\s*\(/.test(rawLines[i])) {
+      let depth = 0, started = false, j = i;
+      for (; j < rawLines.length; j++) {
+        for (const ch of rawLines[j]) { if (ch === "{") { depth++; started = true; } else if (ch === "}") depth--; }
+        helperBody.add(j);
+        if (started && depth <= 0) break;
+      }
+      i = j;
+    }
+  }
+  const viaEntry = (/** @type {string} */ before) => {
+    if (/readFoldProvenance\s*\([^()]*\)\s*$/.test(before)) return true;
+    const ident = before.trim().match(/([A-Za-z_$][\w$]*)$/);
+    return ident != null && helperVars.has(ident[1]);
+  };
+  const dotRe = new RegExp(`\\.(?:${FIELD})\\b`, "g");
+  const computedRe = new RegExp(`\\[\\s*['"](?:${FIELD})['"]\\s*\\]`, "g");
+  const constantRe = /\[\s*(?:FOLD_SUMMARY_RECORD_FIELD|TTL_DEGRADATION_RECORD_FIELD)\s*\]/g;
+  const destructureRe = new RegExp(`\\{[^{}]*\\b(?:${FIELD})\\b[^{}]*\\}\\s*=\\s*([^;]*)`, "g");
+  const violations = [];
+  rawLines.forEach((raw, i) => {
+    const line = raw.replace(/\/\/.*$/, "");
+    const t = line.trim();
+    if (t.startsWith("*") || t.startsWith("/*")) return;
+    const add = (/** @type {string} */ why) => violations.push(`${filename}:${i + 1} [${why}] ${raw.trim()}`);
+    if (!helperBody.has(i)) {
+      for (const m of line.matchAll(dotRe)) {
+        if (!viaEntry(line.slice(0, m.index))) add("dot");
+      }
+      for (const m of line.matchAll(computedRe)) {
+        if (!viaEntry(line.slice(0, m.index))) add("computed");
+      }
+      for (const m of line.matchAll(constantRe)) {
+        add("constant");
+      }
+    }
+    for (const m of line.matchAll(destructureRe)) {
+      if (!/readFoldProvenance\s*\(/.test(m[1])) add("destructure");
+    }
+  });
+  return violations;
+}
+
+test("gap1/P8 源码钉：src 里对 provenance 字段的直接读（点/计算/解构）必须全经 readFoldProvenance", async () => {
   const { readdirSync, readFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const SRC = new URL("../../src/", import.meta.url).pathname;
-  const DEF_FILE = join(SRC, "compact", "fold-summary-journal.js"); // 定义/唯一入口本身，豁免
-  const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+  const walk = (/** @type {any} */ dir) => readdirSync(dir, { withFileTypes: true }).flatMap((/** @type {any} */ e) => {
     const p = join(dir, e.name);
     if (e.isDirectory()) return walk(p);
     return e.name.endsWith(".js") && !e.name.endsWith(".d.ts") ? [p] : [];
   });
-  const fieldAccess = /\.(?:foldedSummary|ttlDegradations)\b/g;
   const violations = [];
   for (const file of walk(SRC)) {
-    if (file === DEF_FILE) continue;
-    const lines = readFileSync(file, "utf8").split("\n");
-    lines.forEach((raw, i) => {
-      const line = raw.replace(/\/\/.*$/, "");            // 剔行注释
-      if (line.trim().startsWith("*")) return;             // 剔 JSDoc 续行
-      for (const m of line.matchAll(fieldAccess)) {
-        const before = line.slice(0, m.index);              // 访问点之前的文本
-        // 允许：经 helper 返回值的链式访问 `…readFoldProvenance(record).foldedSummary`（紧跟 `)`）
-        //      或已经取进局部变量 `provenance` 后的 `provenance.foldedSummary`。
-        const ok = before.endsWith(")") || /\bprovenance$/.test(before.trim());
-        if (!ok) violations.push(`${file.replace(SRC, "src/")}:${i + 1}: ${raw.trim()}`);
-      }
-    });
+    violations.push(...findDirectProvenanceReads(readFileSync(file, "utf8"), file.replace(SRC, "src/")));
   }
   assert.deepEqual(violations, [],
-    `发现直读轮记录 provenance 字段的消费者（应改走 readFoldProvenance）:\n${violations.join("\n")}`);
+    `发现直读轮记录 provenance 字段（应改走 readFoldProvenance）:\n${violations.join("\n")}`);
+});
+
+test("gap1/P8 源码钉反向证：新增直读会红、合法读不红", () => {
+  // 会被判为直读的写法（任一处都足以让钉变红）。
+  for (const snippet of [
+    "const x = record.foldedSummary;",
+    "const x = record.ttlDegradations;",
+    "const x = record[\"foldedSummary\"];",
+    "const x = record['ttlDegradations'];",
+    "const { foldedSummary } = record;",
+    "const x = someCall().foldedSummary;",
+    "const x = record[FOLD_SUMMARY_RECORD_FIELD];",
+    "const x = record[TTL_DEGRADATION_RECORD_FIELD];",
+  ]) {
+    assert.ok(findDirectProvenanceReads(snippet, "synthetic.js").length > 0,
+      `应抓到直读却漏了：${snippet}`);
+  }
+  // 合法写法：均不得报。
+  for (const snippet of [
+    "return readFoldProvenance(record).foldedSummary;",
+    "return readFoldProvenance(record).ttlDegradations;",
+    "const p = readFoldProvenance(record);\nreturn p.foldedSummary;",
+    "const { foldedSummary, ttlDegradations } = readFoldProvenance(record);",
+    "export const FOLD_SUMMARY_RECORD_FIELD = \"foldedSummary\";",
+    "export const TTL_DEGRADATION_RECORD_FIELD = \"ttlDegradations\";",
+    "const fact = readFoldProvenance(record).foldedSummary?.foldedRoundRange?.to;",
+    "function readFoldProvenance(record) {\n  return { foldedSummary: record[FOLD_SUMMARY_RECORD_FIELD], ttlDegradations: record[TTL_DEGRADATION_RECORD_FIELD] };\n}",
+  ]) {
+    assert.deepEqual(findDirectProvenanceReads(snippet, "synthetic.js"), [],
+      `合法读却报红：${snippet}`);
+  }
 });
