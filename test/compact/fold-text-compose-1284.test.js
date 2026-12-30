@@ -246,3 +246,18 @@ test("#1284 composeFoldFacts 只补 text/bytes 两格，其余键原样带过去
   assert.equal(composed.foldId, row.foldId);
   assert.equal(composed.seq, row.seq);
 });
+
+test("#1291：composeFoldFacts 清掉口径判无效的 text（浅拷贝带进来的纯空白不算正文）", () => {
+  // `fold.text` 纯空白、列内又无正文 ⇒ `composeFoldFactsText` 正确返回 undefined，但 `{...fold}`
+  // 把那个 `"   "` 拷了进来 ⇒ 结果带一个「按口径无效却长得像有效」的 text。
+  const out = composeFoldFacts({ fold: { foldId: "f-blank", text: "   ", bytes: 3, seq: 1 } });
+  assert.ok(!("text" in out), "无效 text 不得留在结果里（老代码这里 text === \"   \" ⇒ 红）");
+  assert.ok(!("bytes" in out), "只描述它的 bytes 一并清掉");
+  assert.equal(out.foldId, "f-blank", "其余键原样带过去");
+  assert.equal(out.seq, 1);
+  assert.equal(composeFoldFactsText({ fold: out }), undefined, "反向证：结果按自己的口径读不出 text");
+  // 反向证：纯空白 `fold.text` 但列内正文有效 ⇒ 被有效列正文取代，照补 bytes。
+  const withColumn = composeFoldFacts({ fold: { foldId: "f-col", text: "   ", description: "列里的真正文" } });
+  assert.equal(withColumn.text, "列里的真正文");
+  assert.equal(withColumn.bytes, new TextEncoder().encode("列里的真正文").length);
+});

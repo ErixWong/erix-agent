@@ -12,6 +12,7 @@ import { runToolLoop } from "../../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../../src/store/memory.js";
 import { foldIdentityKey, foldRecordsFromRoundRecords, mergeFoldRecords, projectFoldFactsOntoRoundRecords } from "../../src/store/folds.js";
 import { decodeFoldTextSentinel } from "../../src/store/fold-record.js";
+import { createHash } from "node:crypto";
 import { createFakeProvider } from "../helpers/fake-provider.js";
 import { createFoldStatisticalStrategy } from "../helpers/fold-statistical-strategy.js";
 
@@ -494,5 +495,62 @@ test("#1284-P4c 合并读与渲染适配器仍不许把老行的哨兵交给模�
   const rendered = foldRowToRenderInput(row, 0);
   assert.equal(String(rendered.description).includes("[erix:fold-text"), false, "渲染输入里不许出现哨兵");
   assert.ok(String(rendered.description).includes("已折叠。"), "渲染出来的仍是那句正文");
+});
+
+// ===== issue #1291：真实 case 找出的读侧缺陷 =====
+
+test("#1291-①a：loose 兜底跳过已带 foldedFacts 的老行、挂到能接的新通道行（不静默丢折）", () => {
+  // 混合账本：index0 是没带 `foldedFacts` 的新通道行（round 4，非载体）；index1 是带旧格的老载体行，
+  // 且**排在最后**。f1 精确命中老载体（旧账本原样 ⇒ f1 被丢，是既定口径）；f2 切点在载体区间之外、
+  // 又没有别的载体 ⇒ 落到 loose。老代码 loose 兜底无脑挂 `records.length - 1`（那条带旧格的老行）⇒
+  // 收尾 map 因它带旧格整行跳过 ⇒ f2 既没合并也没落到 index0，**静默消失**。
+  const legacy = { foldId: "legacy", seq: 1, from: 1, to: 2, ranges: [{ from: 1, to: 2 }], text: "老折" };
+  const records = [
+    { round: 4 },
+    { round: 2, foldedRoundRange: { from: 1, to: 2 }, foldedFacts: structuredClone(legacy) },
+  ];
+  const rows = [
+    { foldId: "f1", seq: 1, fromRound: 1, cutRound: 2, description: "老折" },
+    { foldId: "f2", seq: 2, fromRound: 1, cutRound: 5, description: "被丢的那一折" },
+  ];
+  const out = projectFoldFactsOntoRoundRecords(structuredClone(records), rows);
+  assert.equal(out[0].foldedFacts?.text, "被丢的那一折", "loose 兜底应落到能接的新通道行（老代码这里 undefined ⇒ 红）");
+  assert.equal(out[0].foldedFacts?.foldId, "f2");
+  assert.equal(out[1].foldedFacts.foldId, "legacy", "反向证：老载体行仍逐字保留旧 foldedFacts（f1 的丢是既定口径）");
+});
+
+test("#1291-①b：所有行都带旧 foldedFacts、无处可放 ⇒ 兜底并入最后一行不丢折（反向证：旧格内容仍在）", () => {
+  // 两行都带旧 `foldedFacts` 且无 `foldedRoundRange`（无载体）⇒ 五遍对号都配不上，loose 也挑不到一条
+  // 能接的行 ⇒ 兜底并入最后一行，且该行原有 `foldedFacts` 必须一并保住（mergeSameRoundFacts 拉进旧格）。
+  const records = [
+    { round: 2, foldedFacts: { foldId: "L1", seq: 1, from: 1, to: 2, text: "老折1" } },
+    { round: 3, foldedFacts: { foldId: "L2", seq: 2, from: 3, to: 3, text: "老折2" } },
+  ];
+  const rows = [{ foldId: "far", seq: 9, fromRound: 8, cutRound: 9, description: "无处可放的新折" }];
+  const out = projectFoldFactsOntoRoundRecords(structuredClone(records), rows);
+  const last = out[out.length - 1].foldedFacts;
+  assert.ok(String(last.text).includes("无处可放的新折"), "无处可放的折被并入最后一行（老代码这里被静默丢 ⇒ 红）");
+  assert.ok(String(last.text).includes("老折2"), "反向证：该行原有 foldedFacts 内容仍在（只增不丢）");
+  assert.equal(out[0].foldedFacts.foldId, "L1", "未被选中的行不动");
+});
+
+test("#1291-③：foldIdentityKey 让无身份（三无）行不互相碰撞", () => {
+  // 三条畸形行：无 foldId/fingerprint/from/to/text，只靠 seq 区分。
+  const a = { seq: 1, rounds: 2 };
+  const b = { seq: 2, rounds: 2 };
+  const c = { seq: 3, rounds: 2 };
+  assert.notEqual(foldIdentityKey(a), foldIdentityKey(b),
+    '无身份行不得因哈希输入恒为 [null,null,""] 而碰撞（老代码这里同键 ⇒ 红）');
+  assert.equal(new Set([foldIdentityKey(a), foldIdentityKey(b), foldIdentityKey(c)]).size, 3,
+    "去重时三条各占一键（老实现会坦缩成一条）");
+  // 反向证 1：同内容仍逐次同键（可复现）。
+  assert.equal(foldIdentityKey(a), foldIdentityKey({ seq: 1, rounds: 2 }));
+  // 反向证 2：有身份的行不受影响——foldId 优先，seq 不参与。
+  assert.equal(foldIdentityKey({ foldId: "x", seq: 1 }), foldIdentityKey({ foldId: "x", seq: 2 }));
+  // 反向证 3：有 from/to/text 的旧形状行输入不变 ⇒ 既有键逐字不动。
+  assert.equal(foldIdentityKey({ from: 1, to: 2, text: "旧折" }),
+    `tx:${createHash("sha256").update(JSON.stringify([1, 2, "旧折"])).digest("hex")}`);
+  // 反向证 4：真·全同（三无且 seq/rounds 也一样）仍算同一条。
+  assert.equal(foldIdentityKey({ seq: 7 }), foldIdentityKey({ seq: 7 }));
 });
 

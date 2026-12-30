@@ -81,6 +81,13 @@ export function composeFoldFacts(input = {}) {
   if (typeof text === "string" && text !== "") {
     composed.text = text;
     composed.bytes = new TextEncoder().encode(text).length;
+  } else {
+    // **口径判无效就清掉浅拷贝带进来的 `text`**（issue #1291）：`fold.text` 为纯空白 / 非字符串、
+    // 且列内（`description` / `summary` / `increment.text`）也拿不到正文时，`composeFoldFactsText`
+    // 正确返回 `undefined` ⇒ 既不补 `bytes`，而浅拷贝里那个 `"  "` 又还在 ⇒ 结果带一个「按口径无效
+    // 却长得像有效」的 `text`，下游消费者会当它是正文。无事实不写键：删掉它，连同只描述它的 `bytes`。
+    delete composed.text;
+    delete composed.bytes;
   }
   return composed;
 }
