@@ -53,7 +53,7 @@ test("gap1/P8：readFoldProvenance 从轮记录读出两条事实（含 foldedRo
   assert.equal(nul.foldedSummary, undefined);
 });
 
-test("gap1/P8：resume 取源确实经这条收口点读轮记录（helper 是承重的，非死代码）", () => {
+test("gap1/P8：resume 取源的取值口径（覆盖水位线的最靠后那份 foldedSummary）", () => {
   const records = [
     { [FOLD_SUMMARY_RECORD_FIELD]: { text: "覆盖到1", foldedRoundRange: { from: 1, to: 1 } } },
     { [FOLD_SUMMARY_RECORD_FIELD]: { text: "覆盖到3", foldedRoundRange: { from: 1, to: 3 } } },
@@ -70,18 +70,18 @@ test("gap1/P8：resume 取源确实经这条收口点读轮记录（helper 是�
 // 覆盖的消费者：resume-fold-trim（上面 test）/ readFoldSummaryFact / seedFromRecord /
 // orchestrator.ledgerWatermark / resume-manager.isEngineFactRow。
 
-test("gap1/P8 行为：readFoldSummaryFact 从轮记录的 foldedSummary 取复用事实（经唯一入口）", () => {
+test("gap1/P8 行为：readFoldSummaryFact 从轮记录的 foldedSummary 取复用事实", () => {
   const record = {
     [FOLD_SUMMARY_RECORD_FIELD]: { fingerprint: "fp1", summary: "摘要器原文", text: "对外文本" },
   };
   const fact = readFoldSummaryFact(record);
-  assert.ok(fact, "轮记录带 foldedSummary ⇒ 必读得出（经 readFoldProvenance）");
+  assert.ok(fact, "轮记录带 foldedSummary ⇒ 必读得出");
   assert.equal(fact.fingerprint, "fp1");
   assert.equal(fact.text, "摘要器原文", "复用读 summary，不是 text");
   assert.equal(readFoldSummaryFact({}), undefined, "无 foldedSummary ⇒ 取不出（不从别的字段硬凑）");
 });
 
-test("gap1/P8 行为：seedFromRecord 从轮记录 foldedSummary 播种（经唯一入口）", () => {
+test("gap1/P8 行为：seedFromRecord 从轮记录 foldedSummary 播种", () => {
   const record = { [FOLD_SUMMARY_RECORD_FIELD]: { fingerprint: "fpA", summary: "已喂出的摘要" } };
   const ledger = createFoldSummaryLedger();
   assert.equal(ledger.seedFromRecord(record), true, "带 foldedSummary 的行必须被 seed");
@@ -90,18 +90,18 @@ test("gap1/P8 行为：seedFromRecord 从轮记录 foldedSummary 播种（经唯
   assert.equal(ledger.seedFromRecord({ round: 1, messages: [] }), false, "无 foldedSummary ⇒ 不播种");
 });
 
-test("gap1/P8 行为：orchestrator.ledgerWatermark 的水位线经 readFoldProvenance 读 foldedSummary", () => {
-  // 只有 foldedSummary 能供出这个水位线（另两种形状都不在场）⇒ 读到 7 只能经唯一入口。
+test("gap1/P8 行为：orchestrator.ledgerWatermark 从 foldedSummary 取水位线", () => {
+  // 只有 foldedSummary 能供出这个水位线（另两种形状都不在场）。
   assert.equal(ledgerWatermark([{ [FOLD_SUMMARY_RECORD_FIELD]: { foldedRoundRange: { from: 1, to: 7 } } }]), 7,
-    "foldedSummary 的 foldedRoundRange.to 必须进水位线 ⇒ 取值经 readFoldProvenance");
+    "foldedSummary 的 foldedRoundRange.to 必须进水位线");
   assert.equal(ledgerWatermark([{ round: 1 }]), 0, "provenance 缺席 ⇒ 不凭空造水位线");
 });
 
-test("gap1/P8 行为：resume-manager.isEngineFactRow 经 readFoldProvenance 认折叠 provenance 事实行", () => {
+test("gap1/P8 行为：resume-manager.isEngineFactRow 认折叠 provenance 事实行", () => {
   assert.equal(isEngineFactRow({ messages: [], [FOLD_SUMMARY_RECORD_FIELD]: { fingerprint: "fp" } }), true,
-    "无轮正文 + foldedSummary ⇒ 引擎事实行（值经 readFoldProvenance）");
+    "无轮正文 + foldedSummary ⇒ 引擎事实行");
   assert.equal(isEngineFactRow({ messages: [], [TTL_DEGRADATION_RECORD_FIELD]: [{ origin: "tool" }] }), true,
-    "ttlDegradations 同样经唯一入口认得");
+    "ttlDegradations 同样认得");
   assert.equal(isEngineFactRow({ messages: [{ role: "user" }] }), false, "有轮正文 ⇒ 不是事实行");
   assert.equal(isEngineFactRow({ messages: [], round: 1 }), false, "无 provenance ⇒ 不是折叠事实行");
 });
