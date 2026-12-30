@@ -482,8 +482,9 @@ export function createTranscriptStore(medium) {
     async load(runId) {
       let records = foldMessageRows(await readUnprojectedRows(runId));
       // issue #1284（阶段 3-d）：轮记录那份 `foldedFacts` 已**停写**（设计稿 §2.2 停写清单），
-      // 事实只在 `folds` 通道一份。读侧按 §3 规则 4 把它**投影**回切点那一轮（替代文本现场拼，
-      // `description` 列 → 从被折轮次重抽），宿主读出形状一字不变。
+      // 事实只在 `folds` 通道一份。读侧按 §3 规则 4 把它**投影**回切点那一轮（替代文本**从
+      // `description` 列读**：旧行自带的 `text` 原样、落过哨兵的旧机械行剥掉那一行，**不重算**——
+      // §10 P6 的「读取时现场拼」已被 2026-12-30 裁决作废，见 #1289），宿主读出形状一字不变。
       // 旧账本（行里自己带 `foldedFacts`）逐字不动；读不动通道 ⇒ 退回未投影，绝不因投影而抛。
       try {
         records = projectFoldFactsOntoRoundRecords(

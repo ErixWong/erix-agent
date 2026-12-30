@@ -2080,9 +2080,9 @@ export async function runToolLoop(options) {
             ? runLoopState.foldedThrough
             : ledgerWatermark(resumedLedgerRecords),
           // issue #1284：轮记录那份 `foldedFacts` 已停写 ⇒ 新账本的替代物只能从**折叠通道**拿。
-          // `foldRecordLedger` 是合并读（通道 ∪ 轮记录）的那一份，旧账本照旧命中；通道行没有
-          // `text` 时经现场拼（`description` 列 → 从被折轮次重抽）补上。
-          { foldRows: foldRecordLedger, roundRecords: resumedLedgerRecords },
+          // `foldRecordLedger` 是合并读（通道 ∪ 轮记录）的那一份，旧账本照旧命中；通道行的正文
+          // 就从 `description` 列读（旧行自带的 `text` 优先），不重算。
+          { foldRows: foldRecordLedger },
         )?.fact?.text,
         ...(context?.summarizerBudgetMs === undefined
           ? {}
@@ -7056,8 +7056,9 @@ export async function runToolLoop(options) {
       // issue #1284（阶段 3-d，设计稿 §2.2 停写清单最后一项）：轮记录**停写 `foldedFacts`**。
       // #470-A1 那份是「兼容期双写」，折叠事实从 #971 起就有独立通道（`store.appendFold`），
       // 双写的代价是把同一份替代物在轮记录里存一遍（而它带 4KB 夹断，不是小键）。
-      // 从此【唯一事实源 = `folds` 通道】，模型可见的替代文本由读侧**现场拼**
-      // （`src/compact/fold-text-compose.js`：旧行原样 / `description` 列 / 从被折轮次重抽）。
+      // 从此【唯一事实源 = `folds` 通道】，模型可见的替代文本由读侧**从列里读**
+      // （`src/compact/fold-text-compose.js`：旧行自带的 `text` 原样 / `description` 列，
+      // 当年落过哨兵的旧机械行剥掉那一行；**不重算**——§10 P6 的现场拼已被 2026-12-30 裁决作废，见 #1289）。
       // 旧账本（停写之前落的）仍带 `record.foldedFacts` ⇒ 读侧全部保留只读兼容：
       //   · `mergeFoldRecords` / `foldRecordsFromRoundRecords`（合并读仍是「通道 ∪ 轮记录」）；
       //   · `pickCoveringFoldAlternative` 的 ② 那一路（续跑裁切替代物）；

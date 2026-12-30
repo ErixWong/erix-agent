@@ -188,12 +188,14 @@ test("#1284 列内 description 空白 ⇒ 不伪造正文：不再去被折轮�
   const row = { foldId: "f-blank", description: "   ", fromRound: 1, cutRound: 2, rounds: 2, seq: 1 };
   assert.equal(composeFoldFactsText({ fold: row }), undefined,
     "无事实不写键：修前这里会从被折轮次重抽出一段区间行");
-  // 被折轮次的消息即便递进来了也不该被读（签名还在，但不再起作用）。
-  assert.equal(composeFoldFactsText({
+  // 旧调用形状里那些重抽专用入参已经删掉（第五轮 P3）：老宿主若还递过来，运行期一律忽略。
+  const legacyInputs = {
     fold: row,
     rounds: [{ role: "assistant", content: [{ type: "tool_use", id: "t1", name: "readFile", input: {} }] }],
     recoveryHint: RECOVERY_HINT,
-  }), undefined, "入参 rounds / recoveryHint 已不被读（留着只为不改调用点形状）");
+  };
+  assert.equal(composeFoldFactsText(/** @type {any} */ (legacyInputs)), undefined,
+    "多余的 rounds / recoveryHint 不参与读取（签名里已不存在）");
 });
 
 test("#1284-P4 写侧不再落哨兵：新写的机械折 `description` 就是正文本身", async () => {

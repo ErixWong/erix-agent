@@ -180,11 +180,11 @@ export function toFoldRecord(foldedFacts, extras = {}) {
   //     模型交回的摘要**带 `## ` 小节**时，`fold-llm.js` 不会把 `body` 退成描述（issue #1195 那条
   //     退化只在「一个小节都没有」时发生）⇒ `summary`（= 模型的短描述）与 `text`（真正文）是两份
   //     东西，优先 `summary` 就是只存短描述，**原正文再也恢复不出来**（续跑回填与 recall 归档都丢）。
-  //     判据「现场拼出的 text 与停写前逐字一致」只有存 `text` 才成立。
+  //     判据「读出的 text 与停写前逐字一致」只有存 `text` 才成立。
   //   · `text`：**模型折的替代物本体**——`fold-llm` 交回的 `foldSummary` **没有** `summary` 键
   //     （只有 `text`/`increment`/`title`/`description`），所以改前这一折的 `description` 会退到
-  //     `increment.text` = **机械**替代物 ⇒ 通道里根本没有模型写的那一份，读侧现场拼也只能拼出
-  //     机械文本。issue #1284 的判据「现场拼出的文本与停写前 `foldedFacts.text` 逐字一致」要求
+  //     `increment.text` = **机械**替代物 ⇒ 通道里根本没有模型写的那一份，读侧也只能读出拼出
+  //     机械文本。issue #1284 的判据「读出的文本与停写前 `foldedFacts.text` 逐字一致」要求
   //     列里存的就是 `text` 那一份（设计稿 §10 P6：模型折的 `foldedFacts.text` 就是 `description`）。
   //   · `increment.text`：本折增量（机械折）。
   // 关于 copilot 复审 #991 的「不许拿累计 `text` 顶替」：那条顾虑在今天的尺子下**不成立**——

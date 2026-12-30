@@ -44,22 +44,15 @@ export function foldColumnText(fold) {
 /**
  * 这一折的替代文本（旧 `foldedFacts.text` 的读侧替代物）。
  *
- * 优先级只有两条（方向变更 #1289 之后）：
+ * 优先级只有两条（「现场拼」那版作废之后）：
  *   ① `fold.text` 非空 ⇒ **原样返回**（旧账本只读兼容，零改写）；
  *   ② 列内正文 ⇒ **原样返回**，只在它是当年那版写侧落过哨兵的旧机械行时剥掉首行那一行。
  * 都不成立 ⇒ `undefined`。
  *
- * 入参 `rounds` / `partialRounds` / `recoveryHint` / `maxBytes` / `navigationRecord` 还留在签名里，
- * 但**不再被读**：它们是「现场拼」那版留下的调用形状，删掉要连带改一片调用点，留着不生效。
+ * 只吃 `fold` 一个入参：重抽那版需要的 `rounds` / `partialRounds` / `recoveryHint` / `maxBytes` /
+ * `navigationRecord` 已随机制一起删掉（第五轮 P3 收口，调用点同步）。
  *
- * @param {{
- *   fold?: any,
- *   rounds?: any[],
- *   partialRounds?: any[],
- *   recoveryHint?: string,
- *   maxBytes?: number,
- *   navigationRecord?: any,
- * }} input
+ * @param {{ fold?: any }} input
  * @returns {string|undefined}
  */
 export function composeFoldFactsText(input = {}) {
@@ -76,7 +69,7 @@ export function composeFoldFactsText(input = {}) {
  * 只补两格：`text`（列内那一份）与 `bytes`（它的 UTF-8 字节数，与写侧同一把尺子）；
  * 拿不到就**不加键**（无事实不写键），其余键原样带过去。
  *
- * @param {{ fold?: any, rounds?: any[], recoveryHint?: string, maxBytes?: number }} input
+ * @param {{ fold?: any }} input
  * @returns {any|undefined} 入参 `fold` 缺席时返回 `undefined`
  */
 export function composeFoldFacts(input = {}) {

@@ -206,7 +206,7 @@ export function foldRecordsToFacts(rows) {
  * 为什么需要它：轮记录那份 `foldedFacts` 自本单起**停写**（§2.2 停写清单），而 `load()` 的契约形状
  * 不能变——宿主（erix-station）与引擎自己的续跑读口都在读 `record.foldedFacts`。于是：
  *   · **盘上**只剩通道（写侧一份事实只存一处）；
- *   · **读侧**把通道行经 `foldRecordsToFacts`（旧形状）+ `composeFoldFactsText`（现场拼）补到
+ *   · **读侧**把通道行经 `foldRecordsToFacts`（旧形状）+ `composeFoldFactsText`（读列内正文）补到
  *     **切点那一轮**的轮记录上 ⇒ 宿主读出形状不变。
  * 三条硬口径：
  *   ① **旧账本优先**：记录自己已经带着 `foldedFacts`（停写之前落的）⇒ **一个字节都不改**，
