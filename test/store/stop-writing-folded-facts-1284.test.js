@@ -308,3 +308,46 @@ test("#1284-P2-3 机械折：投影从被折轮次重抽 ⇒ 改了被折轮次�
     .find((record) => record?.foldedFacts !== undefined).foldedFacts;
   assert.equal(model.text, modelRow.description, "模型折的正文只能来自列（重抽会把它换成机械文本）");
 });
+
+test("#1284-P1-1e 引擎级对拍：带 `## ` 小节的模型折，正文完整落进通道并被 load() 逐字拼回", async () => {
+  const { createFoldLlmStrategy } = await import("../../src/compact/fold-llm.js");
+  const sections = "## 行动\n改了 folds.js 的对号段\n## 遗留\nP1-2 的持久退路\n## 关键词\n投影 逐字";
+  const strategy = createFoldLlmStrategy({
+    summarizer: async () => `标题：短标题\n描述：一句话短描述\n${sections}`,
+  });
+  const runId = "1284-p1-llm";
+  const store = createMemoryTranscriptStore();
+  const provider = createFakeProvider([
+    ...Array.from({ length: 6 }, (_, index) => ({
+      content: [{ type: "tool_use", id: `m${index}`, name: "echo", input: { text: `M${index + 1}` } }],
+      stopReason: "tool_use",
+    })),
+    { content: [{ type: "text", text: "收尾" }], stopReason: "end_turn" },
+  ]);
+  await runToolLoop({
+    provider,
+    store,
+    tools: [],
+    executeTool: async ({ id }) => `out ${id} ${"q".repeat(500)}`,
+    capabilities: { ports: { strategy } },
+    config: {
+      run: { runId, maxRounds: 10, completion: false, reflection: false },
+      input: { initialUserMessage: `start ${"w".repeat(900)}` },
+      folding: { context: { budgetTokens: 900, keepRounds: 1 } },
+    },
+  });
+  const rows = (await store.loadFolds(runId)).filter((row) => typeof row.description === "string");
+  assert.ok(rows.length >= 1, `前提：模型折要落进 folds 通道，实测 ${JSON.stringify((await store.loadFolds(runId)).map((r) => Object.keys(r)))}`);
+  const records = await store.load(runId);
+  const carriers = records.filter((record) => record?.foldedFacts !== undefined);
+  assert.ok(carriers.length >= 1, "模型折的替代物必须能由 load() 拼回承载轮");
+  const withSections = rows.filter((row) => row.description.includes("## 遗留"));
+  assert.ok(withSections.length >= 1,
+    `通道里必须存着带小节的正文本体（评审 P1-1：只存短描述就是丢正文），实测：${JSON.stringify(rows.map((row) => row.description.slice(0, 40)))}`);
+  const texts = new Set(carriers.map((record) => record.foldedFacts.text));
+  for (const row of withSections) {
+    assert.equal(texts.has(row.description), true, "投影出来的 text 必须逐字等于通道里那份正文");
+  }
+  assert.equal(carriers.some((record) => record.foldedFacts.text === "一句话短描述"), false,
+    "反向证：短描述没有顶替正文");
+});
