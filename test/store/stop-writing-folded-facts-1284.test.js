@@ -534,6 +534,27 @@ test("#1291-①b：所有行都带旧 foldedFacts、无处可放 ⇒ 兜底并�
   assert.equal(out[0].foldedFacts.foldId, "L1", "未被选中的行不动");
 });
 
+test("#1291-①c：强制合并前按身份去重 ⇒ 已匹配的旧折 f1 不被重复计入（评审 P2）", () => {
+  // 老行带 `foldedFacts: f1`，通道里既有 `f1`（会被精确/包住等遍匹到这行）又有一条落不了位的 `f2`。
+  // 前面的匹配已把 `f1` 放进 `ordered`；若强制分支再把 `prior`（=f1）与 `ordered` 一起合并 ⇒ 正文
+  // 变成「f1 / f1 / f2」、`rounds` 把 f1 算两次。修后按 `foldIdentityKey` 去重、通道赢 ⇒ 只一份 f1。
+  const records = [
+    { round: 2, foldedRoundRange: { from: 1, to: 3 },
+      foldedFacts: { foldId: "f1", seq: 1, from: 1, to: 3, rounds: 3, text: "F1正文" } },
+  ];
+  const rows = [
+    { foldId: "f1", seq: 1, fromRound: 1, cutRound: 3, description: "F1正文" },
+    { foldId: "f2", seq: 2, fromRound: 5, cutRound: 6, description: "F2正文" },
+  ];
+  const out = projectFoldFactsOntoRoundRecords(structuredClone(records), rows);
+  const merged = out[out.length - 1].foldedFacts;
+  assert.equal(String(merged.text).split("F1正文").length - 1, 1,
+    "f1 只出现一次（旧代码把 prior=f1 与 ordered 里的 f1 一起并 ⇒ 两次 ⇒ 红）");
+  assert.equal(merged.text, "F1正文\nF2正文", "正文 = 去重后的两段");
+  assert.ok(String(merged.text).includes("F2正文"), "无处可放的 f2 仍在");
+  assert.equal(merged.rounds, 5, "rounds = f1(3)+f2(2)，不重复计 f1（旧代码会算成 8）");
+});
+
 test("#1291-③：foldIdentityKey 让无身份（三无）行不互相碰撞", () => {
   // 三条畸形行：无 foldId/fingerprint/from/to/text，只靠 seq 区分。
   const a = { seq: 1, rounds: 2 };

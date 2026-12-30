@@ -395,9 +395,17 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
     // **forced 行**（issue #1291「无处可放」兜底）：与该行原有 `foldedFacts` 合并，且**旧正文与新折
     // 正文都留住**（`mergeSameRoundFacts` 的 `text` 只取最后一折、会盖掉旧正文 ⇒ 这里把两段接上）。
     if (forced.has(index) && record[FOLDED_FACTS_RECORD_FIELD] !== undefined) {
-      const prior = record[FOLDED_FACTS_RECORD_FIELD];
-      const mergedForced = mergeSameRoundFacts([prior, ...ordered]);
-      const texts = [prior.text, ...ordered.map((fold) => /** @type {any} */ (fold).text)]
+      const prior = /** @type {Record<string, any>} */ (record[FOLDED_FACTS_RECORD_FIELD]);
+      // **先按身份去重**（评审 P2）：`prior` 是轮记录退路那份，`ordered` 是从 `foldRows` 通道匹到的折。
+      // 若前面某遍已把与 `prior` 同一条折（`foldIdentityKey` 相同）放进了 `ordered`，`mergeSameRoundFacts`
+      // 会把同一条折算两次（`rounds` 是各折自算之和 ⇒ 直接翻倍、正文重复一段）。口径同合并读
+      // `mergeFoldRecords`：按 `foldIdentityKey` 去重、**通道行赢** ⇒ `prior` 重复的那一条丢掉、只留
+      // 通道侧（`ordered`）那一份；`prior` 若有通道没匹到的旧折才保留（那才是「不丢旧事实」）。
+      const orderedKeys = new Set(ordered.map((fold) => foldIdentityKey(/** @type {any} */ (fold))));
+      const combined = orderedKeys.has(foldIdentityKey(prior)) ? [...ordered] : [prior, ...ordered];
+      const mergedForced = mergeSameRoundFacts(combined);
+      const texts = combined
+        .map((fold) => /** @type {any} */ (fold).text)
         .filter((value) => typeof value === "string" && value.trim() !== "");
       if (texts.length > 0) {
         mergedForced.text = texts.join("\n");
