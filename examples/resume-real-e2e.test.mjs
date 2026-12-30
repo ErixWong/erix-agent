@@ -1018,7 +1018,10 @@ test("真模型端点 e2e：跑一半 SIGKILL → 同 --session 续跑 → 账�
       + `｜正文侧车=${JSON.stringify(listMessagesSidecarFiles(transcripts))}`);
 
     check("F2 侧车若存在，载的确实是本次 run 的兜底行：kind/事件/不载正文/属于本 runId；读口与盘上同一批", () => {
-      if (sidecarAfterResume === undefined) return;
+      // #1273 之后干净一轮可以不写恢复行 ⇒ 侧车文件**不存在**是正常形状；旧守卫写的是
+      // `=== undefined`，而 `sidecarAfterResume` 给的是 `null` ⇒ #1283 把前面的「多份账本」假红修掉后，
+      // 这个潜病才露出来（之前整条用例在读账本那一步就挂了）。两种「不在场」一律当同一回事。
+      if (sidecarAfterResume === null || sidecarAfterResume === undefined) return;
       const rows = sidecarAfterResume.rows;
       assert.deepEqual(sidecarAfterResume.parseErrors, [],
         `侧车中间行解析失败：${sidecarAfterResume.parseErrors.join(" | ")}`);

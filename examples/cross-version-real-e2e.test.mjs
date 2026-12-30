@@ -815,9 +815,10 @@ test("断言集自身的不变量：旧形状/新形状判据、原样透传、�
       "messages 侧车也要被数到（#1283：它既不算账本也不算恢复行侧车，不数就是「既不数也不判」）");
     // 读法本身的牙齿：正文在侧车里时，`readLedger` 必须看得见那条 tool_result（只读主账本这里是 0）。
     const mergedInBox = readLedger(nameBox);
-    assert.equal(mergedInBox.rows.filter((row) => row?.kind === MESSAGE_ROW_KIND).length, 1,
+    const mergedMessageRows = mergedInBox.rows.filter((row) => row?.kind === MESSAGE_ROW_KIND);
+    assert.equal(mergedMessageRows.length, 1,
       "侧车里的消息行没被合进读法（那正是本单三条红的形状）");
-    assert.equal(messagesOf(mergedInBox.rows.find((row) => row?.kind === MESSAGE_ROW_KIND) ?? {})
+    assert.equal(messagesOf(mergedMessageRows[0] ?? {})
       .flatMap((message) => blocksOf(message)).filter((block) => block?.type === "tool_result").length, 1,
       "合并读法必须能拿到侧车里的 tool_result 块本体");
     assert.equal(mergedInBox.file.endsWith(`run-a${LEDGER_SUFFIX}`), true,

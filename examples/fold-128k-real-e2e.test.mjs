@@ -307,6 +307,29 @@ async function gateOrSkip(t) {
 // ---------------------------------------------------------------------------
 
 /**
+ * **宿主侧显式给整折死线**（issue #1283 的真机现象记录，不是放宽断言）。
+ *
+ * 现象（`/tmp/e2e-real-261230.log` 与 `/tmp/e2e-real-261230b.log` 两轮同形状）：
+ *   · 场景 A（116k 历史→4 块）：`剩 44460ms，还剩 3 块，按已观测平均单发 15540ms 需要 46620ms`；
+ *     重跑一次仍是同一算式（`剩 44616ms / 3 块 / 均 15384ms 需 46152ms`）；
+ *   · 场景 B（184k→3 块）上一轮绿、本轮也红（`剩 28593ms / 2 块 / 均 16407ms 需 32814ms`）。
+ *
+ * 真因（不是抖动）：没配 `summarizerBudgetMs` 时，引擎把整折死线派生成
+ * `max(30s, 块数 × 15s)`（`src/compact/fold-llm.js` 的 `DEFAULT_SUMMARIZER_CALL_ALLOWANCE_MS`，
+ * #1138 当时按「实测单发 10–12s，15s 留余量」定的）。fail-fast 的判据是「剩余额 < 剩余块数 ×
+ * 已观测均速」；单发时长近似相等时它等价于「均速 > 15s」——而 `qwen3.8-flash-next` 在这个 128k
+ * 窗口的摘要请求上实测单发 **15.4–16.4s**，稳定高于那个预留 ⇒ 只要需要 ≥2 块就必红。
+ * 两轮都红、B 从绿转红、数字只在 ±1s 里飘 ⇒ 系统性延迟-预算错配，不是偶发抖动。
+ *
+ * 处置口径：引擎注释自己给的出路是「宿主据此抬预算而不是重跑同一配置」（`rollingFailFastTimeout`），
+ * 所以抬的是**本夹具作为宿主的那份配置**（`folding.context.summarizerBudgetMs`），**不动**引擎默认、
+ * **不动**任何断言：本文件钉的是折叠后的四层渲染 / 白板恰一次 / 元信息零残留 / `source=llm` /
+ * `partialRound` 形状，不是这台端点的绝对速度。120s = 实测最坏单发 16.4s × 4 块（≈ 66s）
+ * 再留一倍余量（含超窗自愈重试与主循环那一发）。
+ */
+const REAL_FOLD_SUMMARIZER_BUDGET_MS = 120_000;
+
+/**
  * @param {string} label
  * @param {{ oldSegments: number, recentSegments: number, oldChars: number, recentChars: number,
  *           finalHugeUserChars?: number }} spec
@@ -318,7 +341,8 @@ async function runScenario(label, spec, gate) {
   assert.ok(historyTokens > BUDGET * HISTORY_OVER_BUDGET_RATIO,
     `${label}: 预置历史只有 ${historyTokens} token，没超过派生预算 ${BUDGET} 的 ${HISTORY_OVER_BUDGET_RATIO} 倍`
     + " ⇒ 构造不成立（引擎侧 normalize 后可能算不超，折叠不会发生 ⇒「没折也算过」）");
-  console.log(`[128k] ${label} 预置历史=${historyTokens} token（派生预算=${BUDGET}，窗口=${CONTEXT_WINDOW_TOKENS}）`);
+  console.log(`[128k] ${label} 预置历史=${historyTokens} token（派生预算=${BUDGET}，窗口=${CONTEXT_WINDOW_TOKENS}）`
+    + `｜整折死线=${REAL_FOLD_SUMMARIZER_BUDGET_MS}ms（#1283：实测单发 15.4–16.4s > 引擎缺省 15s/块预留）`);
 
   // 模型名/端点/凭据全部来自配置（`slots.default`），零硬编码；窗口与输出上限是本文件的判据面。
   const inner = createOpenAIProvider({
@@ -360,6 +384,9 @@ async function runScenario(label, spec, gate) {
     config: {
       input: { messages: history, wrapup: false },
       run: { runId: `e2e-128k-${label}-${randomBytes(3).toString("hex")}`, maxRounds: MAX_ROUNDS, completion: false, reflection: false },
+      // issue #1283：宿主侧抬整折死线（上面那个常量里记了实测与真因）；其余折叠旋钮一律不碰，
+      // 预算仍由引擎按窗口派生（本文件不写 `budgetTokens` 这条纪律不变）。
+      folding: { context: { summarizerBudgetMs: REAL_FOLD_SUMMARIZER_BUDGET_MS } },
     },
     capabilities: {
       hooks: {
