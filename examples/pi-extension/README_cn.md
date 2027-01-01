@@ -494,7 +494,10 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
       //（以前会说「条目没有 layers 字段」——一个条目都没有时那是假事实）。
       "layers": { "roundsObserved": 0, "entriesObserved": 0, "contextWindowExceeded": 0, "tokensBeforePeak": 0, "byLayerId": { … }, "roles": [ … ], "unattributed": [], "source": "runResult.compactionStats", "compactionStatsWindow": null, "truncationNote": "…" } },
     "model": "deepseek-flash", "configPath": "…", "cwd": "…",
-    "libSource": "ERIX_AGENT_LIB=…", "strategy": "sliding-window",
+    "libSource": "ERIX_AGENT_LIB=…",
+    // issue #1295：装载面自报——包根 + 引擎版本（解析不出就是 null，与 libSource 同族，两条终局路径同形）。
+    "libRoot": "/home/eric/projects/erix-agent", "engineVersion": "0.44.0",
+    "strategy": "sliding-window",
     "runId": "…", "maxRounds": 8, "timeoutMs": 300000, "elapsedMs": 6276,
     "sessionDir": "/home/eric/.erix/transcripts",   // 未落盘时 null
     // #207 R2：续跑坐标（顶层 resumable 是同一份事实的布尔投影）。handle 原样回传给 resume 参数即可。

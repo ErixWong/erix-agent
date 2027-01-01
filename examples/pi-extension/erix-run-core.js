@@ -927,6 +927,27 @@ export function packageRootFromEntry(moduleUrl) {
 }
 
 /**
+ * issue #1295：从包根目录的 `package.json` 读引擎版本号（结果面自报，与 `libSource` 同族）。
+ *
+ * 判据（绝不猜、绝不抛）：`libRoot` 不是非空字符串 ⇒ `null`；否则读 `<libRoot>/package.json`
+ * → `JSON.parse` → `version` 是**非空字符串**才返回它。读盘失败 / JSON 坏了 / 形状不对
+ * （缺 version、version 不是字符串或为空）一律 `null`——自报是锦上添花，任何异常都不许
+ * 把一次真花了钱的 run 拖下水（测试里的 `deps.loadLib` 桩没有 `libRoot`，必须落到 null）。
+ *
+ * @param {unknown} libRoot `loadErixAgent` 解析出的包根目录
+ * @returns {string|null}
+ */
+export function readEngineVersion(libRoot) {
+  if (typeof libRoot !== "string" || libRoot === "") return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(libRoot, "package.json"), "utf8"));
+    return typeof parsed?.version === "string" && parsed.version !== "" ? parsed.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 装载 erix-agent（runToolLoop / provider 工厂 / 配置提供者 / 内存 store）
  * 与 bin/tools.js 的内置工具装配。
  *
@@ -2732,6 +2753,10 @@ function buildDiagnostics(input, source, isFailure = false) {
     configPath: context.configPath,
     cwd: context.cwd,
     libSource: context.libSource,
+    // issue #1295：装载面的坐标自报（包根 + 引擎版本）。与 `libSource` 同一族事实，两条终局路径
+    // 共用本函数 ⇒ 成功与抛错同形；解析不出 / 桩里没有 ⇒ null（不猜一个版本号）。
+    libRoot: context.libRoot ?? null,
+    engineVersion: context.engineVersion ?? null,
     runId: context.runId,
     maxRounds: context.maxRounds,
     timeoutMs: context.timeoutMs,
@@ -2832,7 +2857,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
   // 后者只为「没进循环 ⇒ 一个事件也没收」时把计数渲染成 unknown，而不是假称 0。
   const noteToolCalls = createNoteCallTally();
   let eventStreamObserved = false;
-  /** @type {{model?:string, configPath?:string, cwd?:string, libSource?:string, runId?:string, maxRounds?:number, timeoutMs?:number, elapsedMs?:number, metadataMissing?:object}} */
+  /** @type {{model?:string, configPath?:string, cwd?:string, libSource?:string, libRoot?:string|null, engineVersion?:string|null, runId?:string, maxRounds?:number, timeoutMs?:number, elapsedMs?:number, metadataMissing?:object}} */
   const context = { cwd: textOf(rawParams?.cwd) };
 
   const recordObserverError = (error, info = {}) => {
@@ -2982,6 +3007,12 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       : await loadErixAgent({ env, home });
     const libIndex = lib?.index ?? lib;
     context.libSource = lib.source ?? lib.libEntry;
+    // issue #1295：结果面自报引擎坐标——`libRoot` 是装载面解析出的包根，`engineVersion` 是从那份
+    // `package.json` 读到的版本号。两条终局路径共用 `buildDiagnostics` ⇒ 成功与抛错自动同形；
+    // 装载失败（lib_missing）时这两格根本没赋值，buildDiagnostics 的 `?? null` 接住。
+    // 测试桩（deps.loadLib）可能不带 `libRoot` ⇒ 必须落到 null，不许抛。
+    context.libRoot = typeof lib?.libRoot === "string" ? lib.libRoot : null;
+    context.engineVersion = readEngineVersion(context.libRoot);
 
     // #391 R5/R1：声明了任何一条交付物判据时才去拿判据本体。装载面缺这一份就**当场报错**
     // （`lib_missing`），不静默降级成「没有判据」——那正是 #391 要杀的静默空转。
