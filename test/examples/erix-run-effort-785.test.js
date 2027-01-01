@@ -163,7 +163,7 @@ test("#785 接线：effort 注进 provider 收到的 request；不传 ⇒ 该键
   }
 });
 
-test("#785 接线（对象同一性）：不传 effort ⇒ 交给 buildLoopOptions 的就是原 provider 本身", async () => {
+test("#785 接线（对象同一性）：不传 effort ⇒ 交给 buildLoopOptions 的就是原 provider 本身；传了 ⇒ 是包装层且不等于原对象", async () => {
   const provider = createFakeProvider([{ content: [], stopReason: "end_turn" }]);
   const captured = {};
   await core.runErixRun(
@@ -173,11 +173,49 @@ test("#785 接线（对象同一性）：不传 effort ⇒ 交给 buildLoopOptio
   assert.equal(captured.options.provider, provider, "不传 ⇒ 不许有任何包装层");
 
   const captured2 = {};
+  const wrappedSource = createFakeProvider([{ content: [{ type: "text", text: "ok" }], stopReason: "end_turn" }]);
   await core.runErixRun(
     { task: "t", cwd: repoRoot, maxRounds: 2, effort: "low" },
-    makeDeps({ provider: createFakeProvider([{ content: [], stopReason: "end_turn" }]), captured: captured2 }),
+    makeDeps({ provider: wrappedSource, captured: captured2 }),
   );
-  assert.notEqual(captured2.options.provider, undefined);
+  assert.notEqual(captured2.options.provider, wrappedSource,
+    "传了 effort ⇒ 交给引擎的是包装层，不是原 provider（否则 request 通道注不进值）");
+  assert.ok(wrappedSource.requests.length > 0, "包装层必须真把调用转到底层 provider");
+  for (const request of wrappedSource.requests) {
+    assert.equal(request.reasoning_effort, "low", "转到底层时带着注入的值");
+  }
+});
+
+test("#785 接线（默认分支）：不注入 deps.createProvider ⇒ 走 createProviderForSlot 那一路也照样被包装", async () => {
+  const requests = [];
+  const lib = fakeLib();
+  // 默认分支：`runErixRun` 自己调 `createProviderForSlot(libIndex, slot)` ⇒ 走 `lib.index.createOpenAIProvider`。
+  // 这里把那个工厂换成一个会记 request 的 fixture，验证包装确实覆盖到了默认分支（不只是注入那条）。
+  lib.index = {
+    ...lib.index,
+    createOpenAIProvider: (config) => ({
+      ...config,
+      chat: async (request) => {
+        requests.push(request);
+        return { content: [{ type: "text", text: "ok" }], stopReason: "end_turn" };
+      },
+      chatStream: async function* (request) {
+        requests.push(request);
+        yield { type: "text", text: "ok" };
+        yield { type: "done", stopReason: "end_turn" };
+      },
+    }),
+  };
+  const payload = await core.runErixRun(
+    { task: "t", cwd: repoRoot, maxRounds: 2, effort: "high" },
+    makeDeps({ provider: undefined, lib, extra: { createProvider: undefined } }),
+  );
+  assert.equal(payload.ok, true, JSON.stringify(payload.error));
+  assert.ok(requests.length > 0, "默认分支必须真被调用");
+  for (const request of requests) {
+    assert.equal(request.reasoning_effort, "high",
+      "默认 createProviderForSlot 分支出来的 provider 也必须被包装（包装在两条分支汇合之后）");
+  }
 });
 
 // ─────────────── 判据 3/4：真引擎路径（sentRequestParams.reasoningEffort 对账） ───────────────

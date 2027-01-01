@@ -1092,8 +1092,9 @@ export async function loadErixAgent({
       }
     }
     // issue #785：per-run `effort` 的请求通道包装（`withCliReasoningEffort`）住在 `bin/reasoning-effort.js`。
-    // 也是**按需**依赖（口径照上面的 binFinalGuard）：只有传了 `effort` 的 run 才读它，装载期失败
-    // 只记一条 failures（默认路径不受影响），真要用时由 `runErixRun` 明确报 `lib_missing`。
+    // 也是**按需**依赖（口径照上面的 binFinalGuard）：装载期每次都会尝试 import 这一份，失败只记一条
+    // failures（默认路径不受影响）；真正**读它**（并包装 provider）的只有传了 `effort` 的 run，
+    // 缺导出时由 `runErixRun` 明确报 `lib_missing`。
     // 复用 bin/ 那一份而不是在本层重写包装：CLI `--effort` 与本扩展必须走同一个请求通道口径。
     const binReasoningEffortEntry = libRoot === undefined
       ? undefined
