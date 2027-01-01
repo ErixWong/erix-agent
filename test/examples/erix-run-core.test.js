@@ -209,6 +209,62 @@ test("#194：`~` 展开口径与库内文件工具同一条（只认 `~/`；`~\\
   );
 });
 
+test("#1295：budgetTokens / foldAtRatio 入参校形状、只在真传了时下发到 config.folding.context", () => {
+  // ① 合法值：原值进 params（不传就连键都没有——零回归锚的前提）。
+  assert.deepEqual(
+    core.parseRunParams({ task: "t", cwd: "/tmp", budgetTokens: 120_000, foldAtRatio: 0.5 }),
+    {
+      task: "t", cwd: "/tmp",
+      maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS,
+      recall: true, budgetTokens: 120_000, foldAtRatio: 0.5,
+    },
+  );
+  const bareParsed = core.parseRunParams({ task: "t", cwd: "/tmp" });
+  assert.equal(Object.hasOwn(bareParsed, "budgetTokens"), false, "不传 ⇒ params 里连键都没有");
+  assert.equal(Object.hasOwn(bareParsed, "foldAtRatio"), false);
+
+  // ② 非法值：当场 bad_params 点名参数，不静默回落。
+  for (const bad of [{ budgetTokens: 0 }, { budgetTokens: -1 }, { budgetTokens: 1.5 }, { budgetTokens: "12" },
+    { foldAtRatio: 0 }, { foldAtRatio: -0.1 }, { foldAtRatio: 1.5 }, { foldAtRatio: "0.5" }]) {
+    assert.throws(
+      () => core.parseRunParams({ task: "t", cwd: "/tmp", ...bad }),
+      (error) => {
+        assert.equal(error.name, "ErixRunError");
+        assert.equal(error.code, "bad_params");
+        assert.match(error.message, new RegExp(Object.keys(bad)[0], "u"), `报错要点名参数名：${JSON.stringify(bad)}`);
+        return true;
+      },
+      `expected bad_params for ${JSON.stringify(bad)}`,
+    );
+  }
+
+  // ③ 装配：不传 ⇒ `config.folding.context` 逐字只有两条时间死线（零回归锚的同款判据，
+  //    这里钉在新增旋钮的语境里）；传了 ⇒ 两个键带真值下发。
+  const baseInput = {
+    slot: fakeSlot().slot,
+    provider: { chat: async () => ({ content: [], stopReason: "end_turn" }) },
+    tools: { tools: [], executeTool: async () => "ok" },
+    store: createMemoryTranscriptStore(),
+    signal: new AbortController().signal,
+    runId: "run-1295",
+    system: "SYS",
+  };
+  const bare = core.buildLoopOptions({
+    ...baseInput,
+    params: { task: "t", cwd: "/work", maxRounds: 4, timeoutMs: 60_000 },
+  });
+  assert.deepEqual(at(bare, "config.folding"), {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000 },
+  }, "不传新旋钮 ⇒ options 逐字不变（零回归锚）");
+  const tuned = core.buildLoopOptions({
+    ...baseInput,
+    params: { task: "t", cwd: "/work", maxRounds: 4, timeoutMs: 60_000, budgetTokens: 120_000, foldAtRatio: 0.5 },
+  });
+  assert.deepEqual(at(tuned, "config.folding"), {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000, budgetTokens: 120_000, foldAtRatio: 0.5 },
+  }, "传了 ⇒ 两键带着真值下发到引擎的 config.folding.context");
+});
+
 test("resolveLibCandidates/loadErixAgent：ERIX_AGENT_LIB 优先，其次裸包名，都失败则 lib_missing", async () => {
   const { entries, tried } = core.resolveLibCandidates({ env: { ERIX_AGENT_LIB: repoRoot } });
   assert.equal(entries[0].libEntry, path.join(repoRoot, "src", "index.js"));
@@ -428,6 +484,10 @@ test("runErixRun：正常路径产出结构化载荷（finalText/rounds/usage/te
   // issue #261127-12：`strategy` 选项已删 ⇒ diagnostics 不再带 strategy 字段。
   assert.equal(Object.hasOwn(payload.diagnostics, "strategy"), false);
   assert.equal(payload.diagnostics.libSource, "fake://lib");
+  // issue #1295：既有形状的 `deps.loadLib` 桩**没有** `libRoot` ⇒ 两个新键恒在场但为 null
+  //（自报不许抛、不许猜；成功路径先钉这里，抛错路径由两条终局形状不分叉那条断言兜）。
+  assert.equal(payload.diagnostics.libRoot, null);
+  assert.equal(payload.diagnostics.engineVersion, null);
   assert.equal(payload.diagnostics.timeoutMs, core.DEFAULT_TIMEOUT_MS);
   assert.equal(payload.diagnostics.compaction.events, 0);
 
@@ -488,6 +548,51 @@ test("runErixRun：abort → 结构化终局载荷读 #180 抛错载荷（usage/
   assert.equal(payload.rounds, 1);
   assert.equal(typeof payload.finalText, "string");
   assert.match(lines.join("\n"), /erix_run 终局（抛错路径）：aborted/u);
+});
+
+test("#1295：结果面自报 libRoot/engineVersion（真 libRoot ⇒ 真版本号；桩缺格 ⇒ null 不抛）", async () => {
+  const provider = () => createFakeProvider([
+    { content: [{ type: "text", text: "任务已完成" }], stopReason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } },
+  ]);
+
+  // ① 装载面给得出 libRoot（真包根里有 package.json）⇒ 两键都给真值。
+  const rootDir = await tempDir("erix-run-1295-root-");
+  writeFileSync(path.join(rootDir, "package.json"), JSON.stringify({ name: "erix-agent", version: "0.0.1-selfreport" }), "utf8");
+  const reported = await core.runErixRun(
+    { task: "t", cwd: repoRoot, maxRounds: 4 },
+    makeDeps({ provider: provider(), lib: fakeLib({ libRoot: rootDir }), captured: {} }),
+  );
+  assert.equal(reported.ok, true);
+  assert.equal(reported.diagnostics.libRoot, rootDir, "libRoot = 装载面解析出的包根");
+  assert.equal(reported.diagnostics.engineVersion, "0.0.1-selfreport", "engineVersion = 那份 package.json 的 version");
+
+  // ② 包根里那份 package.json 坏了 / version 形状不对 ⇒ null（绝不猜、绝不抛，run 照常跑完）。
+  const brokenDir = await tempDir("erix-run-1295-broken-");
+  writeFileSync(path.join(brokenDir, "package.json"), "{not json", "utf8");
+  const broken = await core.runErixRun(
+    { task: "t", cwd: repoRoot, maxRounds: 4 },
+    makeDeps({ provider: provider(), lib: fakeLib({ libRoot: brokenDir }), captured: {} }),
+  );
+  assert.equal(broken.ok, true, "读版本号失败不得影响 run");
+  assert.equal(broken.diagnostics.libRoot, brokenDir, "libRoot 本身仍是事实，照报");
+  assert.equal(broken.diagnostics.engineVersion, null, "JSON 坏了 ⇒ null，不猜");
+
+  const shapeDir = await tempDir("erix-run-1295-shape-");
+  writeFileSync(path.join(shapeDir, "package.json"), JSON.stringify({ version: 42 }), "utf8");
+  assert.equal(core.readEngineVersion(shapeDir), null, "version 不是字符串 ⇒ null");
+  assert.equal(core.readEngineVersion(""), null);
+  assert.equal(core.readEngineVersion(undefined), null);
+  assert.equal(core.readEngineVersion("/does/not/exist-erix-run-1295"), null, "目录不存在 ⇒ null，不抛");
+
+  // ③ 抛错路径同形：装配成功但内层抛错 ⇒ 两个新键仍在（共用 buildDiagnostics）。
+  const throwing = await core.runErixRun(
+    { task: "t", cwd: repoRoot, maxRounds: 4 },
+    { ...makeDeps({ provider: provider(), lib: fakeLib({ libRoot: rootDir }), captured: {} }),
+      runLoop: async () => { throw new Error("engine exploded 1295"); } },
+  );
+  assert.equal(throwing.ok, false);
+  assert.equal(throwing.diagnostics.libRoot, rootDir, "抛错路径不许少键（两条终局形状不分叉）");
+  assert.equal(throwing.diagnostics.engineVersion, "0.0.1-selfreport");
 });
 
 test("runErixRun：timeoutMs 到点硬 abort 并标注 timeout", async () => {

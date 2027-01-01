@@ -655,7 +655,14 @@ export function jobView(job, { now = () => Date.now() } = {}) {
     runId: job.runId,
     status: job.status,
     cwd: job.cwd,
-    model: job.model ?? null,
+    // issue #1295：`model` = **本次 run 真用的模型**（终局后 = `diagnostics.model`；未终局/引擎没报
+    // 解析值 ⇒ null，**绝不拿 override 冒充**）；`modelRequested` = 派工参数里的 override（没传就是 null）。
+    // 两个名字答两个问题：旧形状把 override 塞在 `model` 里，没传 override 时盘上永远是 null，
+    // 「槽位模型叫什么」这件事实三处异步面（status/result/status.json）谁也看不到。
+    // 旧形状 job（跨 /reload 前的内存 job）没有 `modelRequested`，它的 `job.model` 记的正是 override
+    // ⇒ 迁进 `modelRequested`，而 `model` 只认 `diagnostics.model`（没解析值就是 null，不猜）。
+    model: job.payload?.diagnostics?.model ?? null,
+    modelRequested: job.modelRequested ?? job.model ?? null,
     maxRounds: job.maxRounds,
     timeoutMs: job.timeoutMs,
     sessionDir: job.sessionDir ?? null,
@@ -814,17 +821,25 @@ export function steerHookDeps(job) {
 /**
  * 立即返回的句柄（工单 R1/机制 1 的形状）。
  *
- * **它是刻意的子集（9 键），本单没动它的语义**（#276）：派工那一刻四件套还不存在，句柄只负责
- * 让宿主拿住 `runId` 去查。它**不是**终局面，所以不能拿它的字段少当「异步视图本来就可以缺字段」
- * 的借口（终局视图的覆盖规矩在 `jobView` 上面，`syncOnlyFields` 为空）。键集合由
- * `#234 R1` / `#237 R2` / `#276 R2⑤` 钉死。
+ * **它是刻意的子集（#276），但不是「旧语义的子集」**：#1295 起它是 **10 键**，新增的
+ * `modelRequested` 是派工 override 的唯一可见面（`model` 改报「本次 run 真用的模型」，派工那一刻
+ * 解析值未知 ⇒ null）。四件套在派工那一刻还不存在，句柄仍只负责让宿主拿住 `runId` 去查；
+ * 它**不是**终局面，所以不能拿它的字段少当「异步视图本来就可以缺字段」的借口
+ * （终局视图的覆盖规矩在 `jobView` 上面，`syncOnlyFields` 为空）。键集合由
+ * `#234 R1` / `#237 R2` / `#276 R2⑤` 钉死（#1295 按新契约把这四处加上了 `modelRequested`）。
  */
 export function handleOf(job) {
   return {
     runId: job.runId,
     status: job.status,
     cwd: job.cwd,
-    model: job.model ?? null,
+    // issue #1295：语义与 `jobView` 同一句话——`model` = 本次 run 真用的模型（派工那一刻终局还没
+    // 发生，解析值未知 ⇒ null，绝不拿 override 冒充）；`modelRequested` = 派工参数里的 override
+    // （没传就是 null；旧形状 job 的 `job.model` 正是 override ⇒ 迁到这里）。
+    // 句柄是**刻意的子集**，但不是「旧语义的子集」：这里多出的 `modelRequested` 是 override 的
+    // 唯一可见面（旧形状里派工文本拿 `model` 报 override，新形状不能把它弄丢）。
+    model: job.payload?.diagnostics?.model ?? null,
+    modelRequested: job.modelRequested ?? job.model ?? null,
     maxRounds: job.maxRounds,
     timeoutMs: job.timeoutMs,
     sessionDir: job.sessionDir ?? null,
@@ -1175,7 +1190,11 @@ export function createAsyncRuntime(options = {}) {
       ownerSessionError: typeof sessionOwnerError === "string" && sessionOwnerError !== ""
         ? sessionOwnerError : undefined,
       cwd: params.cwd ?? resumeTarget?.cwd,
-      model: params.model ?? null,
+      // issue #1295：`job.model` 不再拿 override 当值——它是「本次 run 真用的模型」的位置，而派工那一刻
+      // 解析值未知 ⇒ 置 null（终局面由 `jobView` 从 `payload.diagnostics.model` 投影）。
+      // override 另记 `modelRequested`：它是派工参数里的一件事实，与「真用了什么」分开报。
+      model: null,
+      modelRequested: params.model ?? null,
       maxRounds: params.maxRounds,
       timeoutMs: params.timeoutMs,
       sessionDir,
@@ -1297,7 +1316,17 @@ export function createAsyncRuntime(options = {}) {
       const disk = readStatusFile({ sessionDir: dir, runId });
       // issue #942 B1：旧 `status.json` 可能是没有 `steerLog` 键的旧版写的⇒ 账本**不完整**；这里只把它规范化成「有则原样、无则 `[]`」
       // （防读盘方缺键/崩），**不**在这里宣称 `steerPending === steerLog.filter(injected!==true)` 的同源等式成立（盘上没有活的收件箱可同源）。
-      if (disk !== undefined) return { source: "disk", job: undefined, view: { ...disk, steerLog: Array.isArray(disk.steerLog) ? disk.steerLog : [] } };
+      if (disk !== undefined) {
+        const view = { ...disk, steerLog: Array.isArray(disk.steerLog) ? disk.steerLog : [] };
+        // issue #1295：旧版 `status.json` 没有 `modelRequested`，且顶层 `model` 记的是派工 override
+        // （不是真用的模型）⇒ 读盘规范化成新语义：override 迁进 `modelRequested`，`model` 只认
+        // `diagnostics.model`（没解析值就是 null，绝不拿 override 冒充）。新形状的盘面两键都在，不动。
+        if (disk.modelRequested === undefined) {
+          view.modelRequested = disk.model ?? null;
+          view.model = disk.diagnostics?.model ?? null;
+        }
+        return { source: "disk", job: undefined, view };
+      }
     }
     return { source: "missing", job: undefined, view: undefined };
   };

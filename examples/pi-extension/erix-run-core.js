@@ -404,12 +404,14 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  * 坐标的**存在性**在 `resolveResumeTarget` 里校（要读盘）。
  *
  * @param {{task?:unknown, cwd?:unknown, maxRounds?:unknown, strategy?:unknown, timeoutMs?:unknown, model?:unknown,
+ *   budgetTokens?:unknown, foldAtRatio?:unknown,
  *   sessionDir?:unknown, transcript?:unknown, maxExtensions?:unknown, maxRoundsCap?:unknown, extensionStep?:unknown,
  *   judgeDoneAdvisory?:unknown, finalGuard?:unknown, finalGuardTimeoutMs?:unknown,
  *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown,
  *   recall?:unknown}} raw
  * @param {{home?:string}} [options]
  * @returns {{task:string, cwd?:string, maxRounds:number, strategy?:string, timeoutMs:number, model?:string,
+ *   budgetTokens?:number, foldAtRatio?:number,
  *   sessionDir?:string, maxExtensions?:number, maxRoundsCap?:number, extensionStep?:number,
  *   judgeDoneAdvisory?:boolean, finalGuard?:boolean, finalGuardTimeoutMs?:number,
  *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object,
@@ -467,6 +469,33 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
       throw new ErixRunError("bad_params", "model 传了值就不能是空白字符串");
     }
     params.model = name;
+  }
+
+  // issue #1295：成本面两个旋钮。**不传就不写进 params**（⇒ `buildLoopOptions` 不写引擎键，
+  // options 逐字不变，既有零回归锚钉的就是这个形状）；传了就校，错就 `bad_params` 当场点名
+  // 参数名，**不静默回落**（静默回落把「我设了预算」悄悄变成「没设预算」）。
+  // 非法值的判据在引擎口径上再收紧一层：`budgetTokens` 要 safe integer（浮点预算在引擎侧会被
+  // `validateBudget` 拒，但那要烧一个装配才炸）；`foldAtRatio` 要 0 < r ≤ 1 的有限数（#569）。
+  const budgetTokens = raw?.budgetTokens;
+  if (budgetTokens !== undefined && budgetTokens !== null && budgetTokens !== "") {
+    if (!Number.isSafeInteger(budgetTokens) || budgetTokens <= 0) {
+      throw new ErixRunError(
+        "bad_params",
+        `budgetTokens 必须是正整数（直传引擎 config.folding.context.budgetTokens），收到 ${JSON.stringify(budgetTokens)}`,
+      );
+    }
+    params.budgetTokens = budgetTokens;
+  }
+  const foldAtRatio = raw?.foldAtRatio;
+  if (foldAtRatio !== undefined && foldAtRatio !== null && foldAtRatio !== "") {
+    if (typeof foldAtRatio !== "number" || !Number.isFinite(foldAtRatio)
+      || foldAtRatio <= 0 || foldAtRatio > 1) {
+      throw new ErixRunError(
+        "bad_params",
+        `foldAtRatio 必须是 0 < r <= 1 的数（引擎 config.folding.context.foldAtRatio，缺省 1.0 = 到预算才折），收到 ${JSON.stringify(foldAtRatio)}`,
+      );
+    }
+    params.foldAtRatio = foldAtRatio;
   }
 
   const sessionDir = parseSessionDir(raw, { home });
@@ -924,6 +953,27 @@ export function packageRootFromEntry(moduleUrl) {
   }
   const parent = path.dirname(entryFile);
   return path.basename(parent) === "src" ? path.dirname(parent) : parent;
+}
+
+/**
+ * issue #1295：从包根目录的 `package.json` 读引擎版本号（结果面自报，与 `libSource` 同族）。
+ *
+ * 判据（绝不猜、绝不抛）：`libRoot` 不是非空字符串 ⇒ `null`；否则读 `<libRoot>/package.json`
+ * → `JSON.parse` → `version` 是**非空字符串**才返回它。读盘失败 / JSON 坏了 / 形状不对
+ * （缺 version、version 不是字符串或为空）一律 `null`——自报是锦上添花，任何异常都不许
+ * 把一次真花了钱的 run 拖下水（测试里的 `deps.loadLib` 桩没有 `libRoot`，必须落到 null）。
+ *
+ * @param {unknown} libRoot `loadErixAgent` 解析出的包根目录
+ * @returns {string|null}
+ */
+export function readEngineVersion(libRoot) {
+  if (typeof libRoot !== "string" || libRoot === "") return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(libRoot, "package.json"), "utf8"));
+    return typeof parsed?.version === "string" && parsed.version !== "" ? parsed.version : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1649,6 +1699,8 @@ export function formatLoopEvent(event) {
  * @param {{
  *   params: {task:string, cwd:string, maxRounds:number, timeoutMs:number, strategy?:string,
  *     resume?:object,
+ *     // issue #1295：两个成本旋钮（`parseRunParams` 校过形状）；**不传就不写引擎键**。
+ *     budgetTokens?:number, foldAtRatio?:number,
  *     finalGuardTimeoutMs?:number},
  *   slot: object,
  *   provider: object,
@@ -1752,10 +1804,17 @@ export function buildLoopOptions(input) {
       retry: { attempts: 2 },
     },
     // 折叠摘要的两条死线：整步 300s、单发 60s（理由见 FOLD_SUMMARIZER_TIMEOUT_MS 的注释）。
+    // issue #1295：两个成本旋钮（`budgetTokens` / `foldAtRatio`）**只在真传了时才加键**——
+    // 不传时这个 options 对象逐字不变（test/examples/erix-run-core.test.js 的 deepEqual 零回归锚
+    // 钉的就是「只有两条时间死线」这个形状）。引擎侧这两个键都是 `config.folding.context`
+    // 的**已知字段**：`budgetTokens` 走 `resolveBudgetTokens`（#682：显式值优先于窗口派生），
+    // `foldAtRatio` 走折叠触发判据（#569：0 < r ≤ 1，缺省 1.0 = 到预算才折，乘 1 是恒等）。
     folding: {
       context: {
         summarizerTimeoutMs: FOLD_SUMMARIZER_TIMEOUT_MS,
         summarizerBudgetMs: FOLD_SUMMARIZER_BUDGET_MS,
+        ...(params.budgetTokens === undefined ? {} : { budgetTokens: params.budgetTokens }),
+        ...(params.foldAtRatio === undefined ? {} : { foldAtRatio: params.foldAtRatio }),
       },
     },
     // 契约「#1.3 硬注意」/task 选项：判官/收尾的简报取显式 task，多轮宿主必须显式传。
@@ -2732,6 +2791,10 @@ function buildDiagnostics(input, source, isFailure = false) {
     configPath: context.configPath,
     cwd: context.cwd,
     libSource: context.libSource,
+    // issue #1295：装载面的坐标自报（包根 + 引擎版本）。与 `libSource` 同一族事实，两条终局路径
+    // 共用本函数 ⇒ 成功与抛错同形；解析不出 / 桩里没有 ⇒ null（不猜一个版本号）。
+    libRoot: context.libRoot ?? null,
+    engineVersion: context.engineVersion ?? null,
     runId: context.runId,
     maxRounds: context.maxRounds,
     timeoutMs: context.timeoutMs,
@@ -2832,7 +2895,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
   // 后者只为「没进循环 ⇒ 一个事件也没收」时把计数渲染成 unknown，而不是假称 0。
   const noteToolCalls = createNoteCallTally();
   let eventStreamObserved = false;
-  /** @type {{model?:string, configPath?:string, cwd?:string, libSource?:string, runId?:string, maxRounds?:number, timeoutMs?:number, elapsedMs?:number, metadataMissing?:object}} */
+  /** @type {{model?:string, configPath?:string, cwd?:string, libSource?:string, libRoot?:string|null, engineVersion?:string|null, runId?:string, maxRounds?:number, timeoutMs?:number, elapsedMs?:number, metadataMissing?:object}} */
   const context = { cwd: textOf(rawParams?.cwd) };
 
   const recordObserverError = (error, info = {}) => {
@@ -2982,6 +3045,12 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       : await loadErixAgent({ env, home });
     const libIndex = lib?.index ?? lib;
     context.libSource = lib.source ?? lib.libEntry;
+    // issue #1295：结果面自报引擎坐标——`libRoot` 是装载面解析出的包根，`engineVersion` 是从那份
+    // `package.json` 读到的版本号。两条终局路径共用 `buildDiagnostics` ⇒ 成功与抛错自动同形；
+    // 装载失败（lib_missing）时这两格根本没赋值，buildDiagnostics 的 `?? null` 接住。
+    // 测试桩（deps.loadLib）可能不带 `libRoot` ⇒ 必须落到 null，不许抛。
+    context.libRoot = typeof lib?.libRoot === "string" ? lib.libRoot : null;
+    context.engineVersion = readEngineVersion(context.libRoot);
 
     // #391 R5/R1：声明了任何一条交付物判据时才去拿判据本体。装载面缺这一份就**当场报错**
     // （`lib_missing`），不静默降级成「没有判据」——那正是 #391 要杀的静默空转。

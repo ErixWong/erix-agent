@@ -91,6 +91,8 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | `strategy` | | 引擎缺省 | **已删的扁平选项**（#261127-12 删名字形态）：传了不解析、不转发。引擎缺省即内置 `fold-llm`（注入默认 summarizer），折叠不会因此关闭；机械策略（零 LLM）仍以对象形态存在于引擎内部，但本扩展不再按名字暴露。见 `docs/host-consumer-contract.md`「Compaction strategy selection」 |
 | `timeoutMs` | | `600000`（10 分钟） | 硬超时，1000..21600000。到点 `abort` 内层 run 并在返回里标注 `timeout: true` |
 | `model` | | 槽位里的 model | 覆盖 `slots.default` 的模型名（endpoint / apiKey 仍走该槽位） |
+| `budgetTokens` | | 引擎缺省 | **#1295：压缩预算的显式值**，直传引擎 `config.folding.context.budgetTokens`。优先级（引擎 #682，单点裁决 `resolveBudgetTokens`）：`context.budgetTokens` > `modelMetadata.budgetTokens` > 窗口派生 `computeBudget` > 无窗口则关压缩。正整数；非法值（0 / 负数 / 小数 / 非数字）当场 `bad_params`（不静默回落：那会把「我设了预算」悄悄变成「没设预算」）。**不传 = 引擎缺省（递给引擎的 options 逐字不变）** |
+| `foldAtRatio` | | 引擎缺省 `1.0` | **#1295：折叠提前到预算的一个比例**（引擎 `config.folding.context.foldAtRatio`，#569：本地估算超过 `预算 × r` 就折，而不是到了预算才折）。`0 < r ≤ 1`；引擎缺省 `1.0` = 到预算才折，与不传逐字等价（乘在阈值上的就是 1）。只影响触发判据的本地估算那一侧。非法值（≤ 0 / > 1 / 非数字）当场 `bad_params`。**不传 = 引擎缺省** |
 | `sessionDir` | | 不落盘 | **过程落盘目录**（绝对路径，只认 `~/` 前缀展开；不存在则递归创建）。给了它就把内层 transcript 落到 `<sessionDir>/<runId>.jsonl`、judge 决策落到 `<sessionDir>/outputs/<runId>/judge.log`，并在返回的 `artifacts` 里给出真路径。坏目录（指到文件 / 不可写）归一成 `bad_params` 终局 |
 | `transcript` | | — | `sessionDir` 的同义写法：`"file"` → 缺省目录 `~/.erix/transcripts`；其它非空串按目录路径处理；`"memory"` / `"none"` / `"off"` → 显式不落盘。两个都给时 `sessionDir` 赢 |
 | `maxExtensions` | | 引擎缺省：**派生值**（issue #1219） | 扩轮上限，落到引擎的 `reflection.maxExtensions`（#498 S6 起装配位置是 `config.run.reflection`，见下文「参数 ⇒ 引擎选项的落点」）。**不传时不是一个固定数**：它就是引擎的 `maxRoundsCap` 真能容纳的扩轮次数——`maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，否则为 `1`（例：只传 `maxRounds: 20` ⇒ 步长 `10`、硬顶 `256` ⇒ `24`）。**扩不扩由 judge 说了算**：`maxRoundsCap` 是唯一的轮数硬顶；不能扩轮时也不再在 0.8 的 `nearLimit` 提前停；除非其他停路径先结束（`judge_done`、completion、`stall`、`no_tool`、中止），否则把 `effectiveMaxRounds` 跑满后以 `max_rounds_cap` 收轮。显式传入的值始终优先，包括 `0`。**`0` 是有效值 = 关掉扩轮**（引擎侧是 `>= 0` 判断，所以本层不能用「正整数」卡它；这种 run 同样不再在 80% 阈值提前停，若无其他停路径会把起始预算跑满）。非法值（负数 / 小数 / 非数字 / >1000）归 `bad_params` |
@@ -101,7 +103,7 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | `requireDeliverable` | | **`false`** | **#391：交付物机器判据（命名开关）。** 为 `true` 时启用一条磁盘事实判据——「本次 run 用写工具声明过的每个路径，收尾时都必须真的在盘上」（读 `fileWrites` 原始路径，不是 40 码点摘要）。判据跑在 guard **之前**：guard 说 `accept` 而判据没过 ⇒ `verification.status = "unverified"` + `reason: "deliverables_failed"`（机器证据压过 guard 意见），`termination.reason` 不变。**必须与 `finalGuard: true` 同用**（判据是拦 `accept` 的闸门，没有 guard 就没有闸门；单独开是 `bad_params`，不静默空转）。只认真布尔。判据本体复用 `bin/final-guard.js` 的 `createDeliverableChecks()`；**本工具不开放宿主自定义 `check` 函数**——跨扩展边界传函数不安全（pi 的扩展装载面与 `details`/`structuredContent` 都要求纯数据），所以这里只给「用不用」这个命名开关，不给你塞谓词。⚠ **它判的是「你说过要写的东西还在盘上」，模型什么都不声明时空集合恒真 ⇒ 一次工具都没调也能 `verified`**（#391 回帖实测）；要「这次必须交付 report.md」请用 `deliverablePaths`（见下文「交付物判据的两种语义」） |
 | `deliverablePaths` | | — | **#391：命名交付物判据（`string[]`，1..20 条）。** 每条一个判据：**这次任务必须交付的这个文件**收尾时必须在盘上。与 `requireDeliverable` 是**两种语义**（不是同一个开关的细化，见下文「交付物判据的两种语义」）：这一条不读模型说了什么，只读你声明的清单 ⇒ 模型一次工具都没调也照样判不过。相对路径按本次 run 的 `cwd` 解析（引擎不 join，它把宿主传的 `cwd` 原样放进 payload）；绝对路径不需要 `cwd`。非数组 / 空串 / 空数组 / 超 20 条 / 重复路径 ⇒ `bad_params`（**宿主侧就挡**，不等引擎 `TypeError`）；**必须与 `finalGuard: true` 同用**。成本：每条判据让每次 attempt 的上限再加一个 `finalGuardTimeoutMs` |
 | `judgeDoneAdvisory` | | **`false`** | **引擎 `reflection.judgeDoneAdvisory` 的透传口（#322）。** `true` = 中途治理（judge）判定「目标已达成」时，把它那句评审意见作为**一条普通用户文本消息**在下一个安全点递给内层模型（于是模型能知道「为什么说它已经做完了」）。**那是软提示，不是硬停止**：不打断当前轮、不拦工具调用、不提前收尾，`termination.reason` 也不因它改变（模型收到后继续干活是允许的）。只认真布尔：`"true"` / `1` 归 `bad_params`；**没传就不下发**（引擎缺省 `false`，本层不替它造默认值）。与三个扩轮参数同一条 judge 闸门，没生效时 `diagnostics.reflection.judgeDoneAdvisory` 会写清（见下方 ⚠） |
-| `async` | | `true` | **#234 / #1144：派工即返回句柄**（主会话不阻塞），内层 run 在同进程后台跑，终局经通知回到本会话。**缺省 `true`（#1144）**——要等到底的旧同步语义现在必须显式传 `false`（那次工具调用会阻塞，也没有 `action:"steer"` 通道）。句柄形状：`{runId, status:"running", cwd, model, maxRounds, timeoutMs, sessionDir, statusPath, quiet}` |
+| `async` | | `true` | **#234 / #1144：派工即返回句柄**（主会话不阻塞），内层 run 在同进程后台跑，终局经通知回到本会话。**缺省 `true`（#1144）**——要等到底的旧同步语义现在必须显式传 `false`（那次工具调用会阻塞，也没有 `action:"steer"` 通道）。句柄形状：`{runId, status:"running", cwd, model, modelRequested, maxRounds, timeoutMs, sessionDir, statusPath, quiet}`。**`model` 与 `modelRequested` 答的是两个问题（#1295）**：`model` = **本次 run 真用的模型**（终局后 = `diagnostics.model`；终局前解析值未知 ⇒ `null`，不编名字）；`modelRequested` = 派工参数里的 override（没传就是 `null`） |
 | `quiet` | | `false` | 只在 `async:true` 时有意义：**成功的完成不唤醒**父会话（只落 `status.json`），失败 / 中止仍然唤醒。一次派一批切片时用它免得把主会话打断成筛子 |
 | `action` | | — | `status`（当前状态 + 终局四件套）\| `result`（完整终局：四件套 + `artifacts` + **终稿正文 `finalText`**，#261）\| `list`（本进程已知 run 的摘要表）\| `cancel`（把 `signal` 打进内层，终局记成 `aborted`）。`status`/`result`/`cancel`/`steer` 要带 `runId`（`list` 不用）|
 | `message` | | — | 只在 `action:"steer"` 时有意义：要注入给**内层 run** 的那句话（非空字符串；缺它或只含空白 ⇒ 当场 `bad_params`）。见「轮边界转向」（issue #753 C2）|
@@ -133,6 +135,7 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | 参数 | 引擎侧看到的选项 | 本层递给引擎的位置 |
 |---|---|---|
 | `task` / `cwd` / `maxRounds` / `timeoutMs` / `strategy` | 同名扁平键 / `context.strategy` | `config.metadata.task` / `config.run.cwd` / `config.run.maxRounds` / `config.timing.timeoutMs` / `config.folding.context.strategy` |
+| `budgetTokens` / `foldAtRatio`（#1295） | `context.budgetTokens` / `context.foldAtRatio` | `config.folding.context.budgetTokens` / `config.folding.context.foldAtRatio`（**只在宿主真传了时才写**；不传 ⇒ 连这个键都没有，options 逐字不变） |
 | `maxExtensions` / `maxRoundsCap` / `extensionStep` / `judgeDoneAdvisory` | `reflection.*`（judge 闸门关着时整块不下发） | `config.run.reflection.*` |
 | `finalGuard` | `finalGuard`（回调） | `capabilities.hooks.finalGuard` |
 | `finalGuardTimeoutMs` | `finalGuardTimeoutMs` | `config.guard.finalGuardTimeoutMs` |
@@ -494,7 +497,10 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
       //（以前会说「条目没有 layers 字段」——一个条目都没有时那是假事实）。
       "layers": { "roundsObserved": 0, "entriesObserved": 0, "contextWindowExceeded": 0, "tokensBeforePeak": 0, "byLayerId": { … }, "roles": [ … ], "unattributed": [], "source": "runResult.compactionStats", "compactionStatsWindow": null, "truncationNote": "…" } },
     "model": "deepseek-flash", "configPath": "…", "cwd": "…",
-    "libSource": "ERIX_AGENT_LIB=…", "strategy": "sliding-window",
+    "libSource": "ERIX_AGENT_LIB=…",
+    // issue #1295：装载面自报——包根 + 引擎版本（解析不出就是 null，与 libSource 同族，两条终局路径同形）。
+    "libRoot": "/home/eric/projects/erix-agent", "engineVersion": "0.44.0",
+    "strategy": "sliding-window",
     "runId": "…", "maxRounds": 8, "timeoutMs": 300000, "elapsedMs": 6276,
     "sessionDir": "/home/eric/.erix/transcripts",   // 未落盘时 null
     // #207 R2：续跑坐标（顶层 resumable 是同一份事实的布尔投影）。handle 原样回传给 resume 参数即可。
