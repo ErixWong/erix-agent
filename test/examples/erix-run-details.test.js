@@ -174,7 +174,8 @@ test("#237 R1/R2：async 派工 —— jobs 层返回值本身不带活对象，
   assert.deepEqual(result.details.handle, outcome.handle);
   assert.deepEqual(
     Object.keys(result.details.handle).sort(),
-    ["cwd", "maxRounds", "model", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"],
+    // #1295：句柄子集新增 `modelRequested`（派工 override 的唯一可见面；`model` 改报解析后的真值）。
+    ["cwd", "maxRounds", "model", "modelRequested", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"],
   );
   assert.equal(result.isError, undefined, "派工成功不是错误");
   assert.match(result.content[0].text, new RegExp(outcome.handle.runId, "u"));

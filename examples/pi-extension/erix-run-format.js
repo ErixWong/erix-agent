@@ -211,7 +211,9 @@ export function formatAsyncResult(outcome) {
     details = { kind, handle };
     lines.push(
       `已派工（异步派工＝缺省，主会话不阻塞；async:false 才是同步）：runId=${handle.runId} status=${handle.status}`,
-      `cwd=${handle.cwd} model=${handle.model ?? "（配置槽位的模型）"} maxRounds=${handle.maxRounds}`
+      // issue #1295：派工那一刻解析值未知（`handle.model` 恒 null），文本要报的是派工参数里的
+      // override（`modelRequested`）；没 override 就照旧说「配置槽位的模型」，不编名字。
+      `cwd=${handle.cwd} model=${handle.model ?? handle.modelRequested ?? "（配置槽位的模型）"} maxRounds=${handle.maxRounds}`
       + ` timeoutMs=${handle.timeoutMs} quiet=${handle.quiet}`,
       handle.sessionDir === null || handle.sessionDir === undefined
         ? "sessionDir=（未落盘：查不到跨 /reload 的状态）"

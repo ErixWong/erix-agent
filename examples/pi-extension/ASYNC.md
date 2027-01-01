@@ -19,7 +19,7 @@ divergence** is the process model (see "6. Limits" below).
 ```jsonc
 // erix_run({task, cwd, sessionDir, async:true}) 的返回（实测 5ms 就回来了，见下面时间戳）
 { "runId": "erix-run-2026-10-11T04-31-06.030Z-636c52", "status": "running",
-  "cwd": "/tmp/234-e2e-work", "model": null, "maxRounds": 8, "timeoutMs": 120000,
+  "cwd": "/tmp/234-e2e-work", "model": null, "modelRequested": null, "maxRounds": 8, "timeoutMs": 120000,
   "sessionDir": "/tmp/234-e2e",
   "statusPath": "/tmp/234-e2e/outputs/<runId>/status.json", "quiet": false }
 ```
@@ -39,8 +39,12 @@ containment relation itself, "the fields of the asynchronous view ⊆ the fields
 `outputSchema`", is guarded by the anchor in `test/examples/erix-run-pi-load.test.js` (it reads back the
 derived value `SYNC_RESULT_FIELDS`, not a third hand-copied list): upstream adds a synchronous field and
 the schema is not amended, red on the spot.
-`model` is the override value the host requested; if it was not passed it is `null` (= use the model of
-the configuration slot), no name is invented.
+**`model` and `modelRequested` answer two different questions (issue #1295)**: `model` is **the model this
+run really used** — after the final result it equals `diagnostics.model`; before the final result the
+resolved value is simply unknown ⇒ `null` (no invented name; the old shape put the requested override in
+this slot, which made "what did the run actually use" unreadable whenever no override was passed).
+`modelRequested` is the override the host passed at dispatch (`null` when it was not passed) — visible on
+the handle the moment dispatch returns, and still present after the final result.
 
 ### 2. The job registry and `status.json`
 
@@ -104,8 +108,8 @@ with `syncOnlyFields`)**:
 
 | View | Fields | Why deliberately fewer |
 |---|---|---|
-| `handleOf` (the handle `async:true` returns as soon as it dispatches, **a deliberate subset**) | 9: `runId`/`status`/`cwd`/`model`/`maxRounds`/`timeoutMs`/`sessionDir`/`statusPath`/`quiet` | at dispatch time **there is no final result yet**, the four fields do not exist; the point of a handle is to hold `runId` in order to query, not to give a result. This ticket **did not touch its semantics** |
-| the summary rows of `action:"list"` | 12 (`runId`/`status`/`cwd`/`model`/`rounds`/`termination`/`ok`/`createdAt`/`finishedAt`/`elapsedMs`/`sessionDir`/`statusPath`) | one table lists every run, `diagnostics`/`finalText` would blow the context out of the water; details go through `status`/`result` |
+| `handleOf` (the handle `async:true` returns as soon as it dispatches, **a deliberate subset**) | 10: `runId`/`status`/`cwd`/`model`/`modelRequested`/`maxRounds`/`timeoutMs`/`sessionDir`/`statusPath`/`quiet` | at dispatch time **there is no final result yet**, the four fields do not exist; the point of a handle is to hold `runId` in order to query, not to give a result. #1295 **changed its semantics deliberately**: `model` is the resolved model (unknown before the final ⇒ `null`), the override moved to the new `modelRequested` key |
+| the summary rows of `action:"list"` | 12 (`runId`/`status`/`cwd`/`model`/`rounds`/`termination`/`ok`/`createdAt`/`finishedAt`/`elapsedMs`/`sessionDir`/`statusPath`) | one table lists every run, `diagnostics`/`finalText` would blow the context out of the water; details go through `status`/`result`. From #1295 its `model` follows the view's resolved value automatically (no `modelRequested` key is added — the subset stays as small as it is) |
 
 Both key sets are pinned by tests (`#234 R1` / `#234 R2` / `#237 R2` / `#276 R2⑤`), so changing them has to
 be a conscious decision.

@@ -15,7 +15,7 @@
 ```jsonc
 // erix_run({task, cwd, sessionDir, async:true}) 的返回（实测 5ms 就回来了，见下面时间戳）
 { "runId": "erix-run-2026-10-11T04-31-06.030Z-636c52", "status": "running",
-  "cwd": "/tmp/234-e2e-work", "model": null, "maxRounds": 8, "timeoutMs": 120000,
+  "cwd": "/tmp/234-e2e-work", "model": null, "modelRequested": null, "maxRounds": 8, "timeoutMs": 120000,
   "sessionDir": "/tmp/234-e2e",
   "statusPath": "/tmp/234-e2e/outputs/<runId>/status.json", "quiet": false }
 ```
@@ -29,7 +29,10 @@
 同步终局的那 15 个字段（#277 起含 `verification` 与错误路径的 `error`）全改 optional，把「同步终局一定有四件套」这条承诺改软，不值得。
 而「异步视图的字段 ⊆ `outputSchema` 声明的字段」这条包含关系本身由 `test/examples/erix-run-pi-load.test.js`
 的锚点守（它回读 `SYNC_RESULT_FIELDS` 那个派生值，不是第三份手抄清单）：上游加一个同步字段而 schema 不补，当场红。
-`model` 是宿主请求的覆盖值；没传就是 `null`（= 用配置槽位的模型），不编一个名字。
+**`model` 与 `modelRequested` 答的是两个问题（issue #1295）**：`model` = **本次 run 真用的模型**——
+终局后 = `diagnostics.model`；终局前解析值就是未知 ⇒ `null`（不编一个名字；旧形状把请求的
+覆盖值塞在这一格，导致没传覆盖值时「真用了什么」在三处异步面永远读不到）。
+`modelRequested` = 派工参数里的覆盖值（没传就是 `null`），派工即返回的句柄上当场可见，终局后仍在场。
 
 ### 2. job 注册表与 `status.json`
 
@@ -82,8 +85,8 @@
 
 | 视图 | 字段 | 为什么刻意少 |
 |---|---|---|
-| `handleOf`（`async:true` 派工即返回的句柄，**刻意子集**） | 9 个：`runId`/`status`/`cwd`/`model`/`maxRounds`/`timeoutMs`/`sessionDir`/`statusPath`/`quiet` | 派工时**还没有终局**，四件套还不存在；句柄的目的是拿住 `runId` 去查，不是给结果。本单**没动它的语义** |
-| `action:"list"` 的摘要行 | 12 个（`runId`/`status`/`cwd`/`model`/`rounds`/`termination`/`ok`/`createdAt`/`finishedAt`/`elapsedMs`/`sessionDir`/`statusPath`） | 一张表列完所有 run，`diagnostics`/`finalText` 会把上下文撑爆；细节走 `status`/`result` |
+| `handleOf`（`async:true` 派工即返回的句柄，**刻意子集**） | 10 个：`runId`/`status`/`cwd`/`model`/`modelRequested`/`maxRounds`/`timeoutMs`/`sessionDir`/`statusPath`/`quiet` | 派工时**还没有终局**，四件套还不存在；句柄的目的是拿住 `runId` 去查，不是给结果。#1295 **有意识地改了它的语义**：`model` 改报解析后的真模型（终局前未知 ⇒ `null`），覆盖值搬进新增的 `modelRequested` |
+| `action:"list"` 的摘要行 | 12 个（`runId`/`status`/`cwd`/`model`/`rounds`/`termination`/`ok`/`createdAt`/`finishedAt`/`elapsedMs`/`sessionDir`/`statusPath`） | 一张表列完所有 run，`diagnostics`/`finalText` 会把上下文撑爆；细节走 `status`/`result`。#1295 起它的 `model` 自动跟着视图的解析值走（不新增 `modelRequested` 键，子集保持小） |
 
 两者的键集合都有测试钉死（`#234 R1` / `#234 R2` / `#237 R2` / `#276 R2⑤`），改它们必须是有意识的决定。
 

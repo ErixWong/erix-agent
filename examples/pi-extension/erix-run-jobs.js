@@ -655,7 +655,13 @@ export function jobView(job, { now = () => Date.now() } = {}) {
     runId: job.runId,
     status: job.status,
     cwd: job.cwd,
-    model: job.model ?? null,
+    // issue #1295：`model` = **本次 run 真用的模型**（终局后 = `diagnostics.model`；未终局解析值
+    // 未知 ⇒ null，不替引擎编一个）；`modelRequested` = 派工参数里的 override（没传就是 null）。
+    // 两个名字答两个问题：旧形状把 override 冒充 `model`，没传 override 时盘上永远是 null，
+    // 「槽位模型叫什么」这件事实三处异步面（status/result/status.json）谁也看不到。
+    // `job.model` 的回退支是给历史 job（跨 /reload 前的旧形状）兜底，新 job 上它恒 null。
+    model: job.payload?.diagnostics?.model ?? job.model ?? null,
+    modelRequested: job.modelRequested ?? null,
     maxRounds: job.maxRounds,
     timeoutMs: job.timeoutMs,
     sessionDir: job.sessionDir ?? null,
@@ -814,17 +820,24 @@ export function steerHookDeps(job) {
 /**
  * 立即返回的句柄（工单 R1/机制 1 的形状）。
  *
- * **它是刻意的子集（9 键），本单没动它的语义**（#276）：派工那一刻四件套还不存在，句柄只负责
- * 让宿主拿住 `runId` 去查。它**不是**终局面，所以不能拿它的字段少当「异步视图本来就可以缺字段」
- * 的借口（终局视图的覆盖规矩在 `jobView` 上面，`syncOnlyFields` 为空）。键集合由
- * `#234 R1` / `#237 R2` / `#276 R2⑤` 钉死。
+ * **它是刻意的子集（#276），但不是「旧语义的子集」**：#1295 起它是 **10 键**，新增的
+ * `modelRequested` 是派工 override 的唯一可见面（`model` 改报「本次 run 真用的模型」，派工那一刻
+ * 解析值未知 ⇒ null）。四件套在派工那一刻还不存在，句柄仍只负责让宿主拿住 `runId` 去查；
+ * 它**不是**终局面，所以不能拿它的字段少当「异步视图本来就可以缺字段」的借口
+ * （终局视图的覆盖规矩在 `jobView` 上面，`syncOnlyFields` 为空）。键集合由
+ * `#234 R1` / `#237 R2` / `#276 R2⑤` 钉死（#1295 按新契约把这四处加上了 `modelRequested`）。
  */
 export function handleOf(job) {
   return {
     runId: job.runId,
     status: job.status,
     cwd: job.cwd,
-    model: job.model ?? null,
+    // issue #1295：语义与 `jobView` 同一句话——`model` = 本次 run 真用的模型（派工那一刻终局还没
+    // 发生，解析值未知 ⇒ null）；`modelRequested` = 派工参数里的 override（没传就是 null）。
+    // 句柄是**刻意的子集**，但不是「旧语义的子集」：这里多出的 `modelRequested` 是 override 的
+    // 唯一可见面（旧形状里派工文本拿 `model` 报 override，新形状不能把它弄丢）。
+    model: job.payload?.diagnostics?.model ?? job.model ?? null,
+    modelRequested: job.modelRequested ?? null,
     maxRounds: job.maxRounds,
     timeoutMs: job.timeoutMs,
     sessionDir: job.sessionDir ?? null,
@@ -1175,7 +1188,11 @@ export function createAsyncRuntime(options = {}) {
       ownerSessionError: typeof sessionOwnerError === "string" && sessionOwnerError !== ""
         ? sessionOwnerError : undefined,
       cwd: params.cwd ?? resumeTarget?.cwd,
-      model: params.model ?? null,
+      // issue #1295：`job.model` 不再拿 override 当值——它是「本次 run 真用的模型」的位置，而派工那一刻
+      // 解析值未知 ⇒ 置 null（终局面由 `jobView` 从 `payload.diagnostics.model` 投影）。
+      // override 另记 `modelRequested`：它是派工参数里的一件事实，与「真用了什么」分开报。
+      model: null,
+      modelRequested: params.model ?? null,
       maxRounds: params.maxRounds,
       timeoutMs: params.timeoutMs,
       sessionDir,

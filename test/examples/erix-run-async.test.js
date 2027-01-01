@@ -179,7 +179,7 @@ test("#234 R1 + #1144：不传 async / async:true 都是异步派工（回句柄
       // 句柄形状与下方 `async:true` 那格逐字同形：翻缺省不许顺手改句柄字段面
       assert.deepEqual(
         Object.keys(outcome.handle).sort(),
-        ["cwd", "maxRounds", "model", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"],
+        ["cwd", "maxRounds", "model", "modelRequested", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"],
         "缺省路径交出的句柄字段面必须与显式 async:true 同形",
       );
       assert.equal(runtime.registry.get(outcome.handle.runId).status, "running", "缺省派工的 job 必须进了注册表");
@@ -254,12 +254,15 @@ test("#234 R1：async:true 立即返回句柄，且返回时内层 run 还没结
   assert.equal(runtime.registry.get(outcome.handle.runId).status, "running");
   assert.deepEqual(
     Object.keys(outcome.handle).sort(),
-    ["cwd", "maxRounds", "model", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"],
+    ["cwd", "maxRounds", "model", "modelRequested", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"],
   );
   assert.equal(outcome.handle.status, "running");
   assert.equal(outcome.handle.cwd, repoRoot);
   assert.equal(outcome.handle.maxRounds, 6);
-  assert.equal(outcome.handle.model, null, "没传 model 就是「用配置槽位的模型」，不编一个名字");
+  // #1295：`model` = 本次 run 真用的模型——**终局前解析值未知 ⇒ null**（不替引擎编一个）；
+  // `modelRequested` = 派工 override，没传就是 null。
+  assert.equal(outcome.handle.model, null, "终局前解析值未知 ⇒ null，不编一个模型名");
+  assert.equal(outcome.handle.modelRequested, null, "没传 model override 就是 null");
   assert.equal(outcome.handle.timeoutMs, core.MIN_TIMEOUT_MS);
   assert.equal(outcome.handle.sessionDir, sessionDir);
   assert.equal(
@@ -1500,7 +1503,7 @@ test("#276 R2⑤：刻意只给子集的两个视图要钉死，并在 README �
   const { handle } = runtime.start({ task: "t", cwd: sessionDir, sessionDir, async: true });
 
   // 派工句柄与 list 摘要行是**终局面之外**的刻意子集（字段少 = 设计），键集合钉死。
-  assert.deepEqual(Object.keys(handle).sort(), ["cwd", "maxRounds", "model", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"]);
+  assert.deepEqual(Object.keys(handle).sort(), ["cwd", "maxRounds", "model", "modelRequested", "quiet", "runId", "sessionDir", "status", "statusPath", "timeoutMs"]);
   const summaryKeys = Object.keys(runtime.act({ action: "list" }).jobs[0]).sort();
   assert.ok(!summaryKeys.includes("diagnostics"), "list 是摘要表，不搬 diagnostics（撑爆上下文）");
 
@@ -1512,6 +1515,44 @@ test("#276 R2⑤：刻意只给子集的两个视图要钉死，并在 README �
 
   job.release();
   await waitUntil(() => runtime.act({ action: "list" }).active === 0);
+});
+
+// ---------------------------------------------------------------------------
+// issue #1295：异步面顶层 `model` 改报「本次 run 真用的模型」（终局后 = diagnostics.model，
+// 终局前解析值未知 ⇒ null）；派工参数里的 override 另起 `modelRequested`。两个名字答两个
+// 问题：旧形状把 override 冒充 model，没传 override 时三处异步面里「真用了什么」永远是 null。
+// ---------------------------------------------------------------------------
+
+test("#1295：异步面顶层 model 终局后报解析后的真值，override 另记 modelRequested", async () => {
+  // ① 不传 model：真跑一次离线 run（loadSlot 桩给 slot-model）拿真终局载荷灌进异步面。
+  const syncPayload = await offlineSyncPayload();
+  assert.equal(syncPayload.diagnostics.model, "slot-model");
+  const { runtime, runId, sessionDir } = await settledRun({ payload: syncPayload, prefix: "erix-run-1295-slot" });
+  const view = runtime.act({ action: "result", runId }).view;
+  assert.equal(view.model, "slot-model", "顶层 model = 本次 run 真用的模型（= diagnostics.model）");
+  assert.equal(view.model, view.diagnostics.model, "同源：终局面里两处的值必须是同一个");
+  assert.equal(view.modelRequested, null, "没传 override 就是 null，不编一个");
+  const disk = JSON.parse(readFileSync(statusFilePath({ sessionDir, runId }), "utf8"));
+  assert.equal(disk.model, "slot-model", "status.json（/reload 后唯一残留）也带解析后的真值");
+  assert.equal(disk.modelRequested, null);
+
+  // ② 传 model: "X"：句柄当场报 modelRequested（model 仍 null，解析值要到终局才知道）；
+  //    终局后顶层 model 跟 diagnostics.model 同源。载荷里的 diagnostics.model 由假 runJob 按
+  //    「引擎报真用了的模型」的口径给出（真面由 ① 的真 run 钉）。
+  const job = gatedJob({ payload: { ...P_OK, diagnostics: { model: "X" } } });
+  const { runtime: rt2, registry } = await makeRuntime({ job: job.job, sent: [] });
+  const started = rt2.start({ task: "t", cwd: repoRoot, async: true, model: "X" });
+  const { handle } = started;
+  assert.equal(handle.modelRequested, "X", "override 在派工那一刻就是事实，句柄直接报");
+  assert.equal(handle.model, null, "终局前解析值未知 ⇒ null，不拿 override 冒充");
+  // 文本面（模型读的那行）不许因为语义改名就把 override 弄丢：没解析值时报请求值。
+  assert.match(formatAsyncResult(started).content[0].text, /model=X/u, "派工文本仍要看得见 override");
+  job.release();
+  await waitUntil(() => registry.get(handle.runId).status === "completed");
+  const done = rt2.act({ action: "result", runId: handle.runId }).view;
+  assert.equal(done.modelRequested, "X", "override 是派工参数里的事实，终局后仍然在场");
+  assert.equal(done.model, "X", "顶层 model = 真用的模型（这里 override 被真用了）");
+  assert.equal(done.model, done.diagnostics.model, "同源等式对 override 路径同样成立");
 });
 
 // ---------------------------------------------------------------------------
