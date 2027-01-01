@@ -209,6 +209,62 @@ test("#194：`~` 展开口径与库内文件工具同一条（只认 `~/`；`~\\
   );
 });
 
+test("#1295：budgetTokens / foldAtRatio 入参校形状、只在真传了时下发到 config.folding.context", () => {
+  // ① 合法值：原值进 params（不传就连键都没有——零回归锚的前提）。
+  assert.deepEqual(
+    core.parseRunParams({ task: "t", cwd: "/tmp", budgetTokens: 120_000, foldAtRatio: 0.5 }),
+    {
+      task: "t", cwd: "/tmp",
+      maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS,
+      recall: true, budgetTokens: 120_000, foldAtRatio: 0.5,
+    },
+  );
+  const bareParsed = core.parseRunParams({ task: "t", cwd: "/tmp" });
+  assert.equal(Object.hasOwn(bareParsed, "budgetTokens"), false, "不传 ⇒ params 里连键都没有");
+  assert.equal(Object.hasOwn(bareParsed, "foldAtRatio"), false);
+
+  // ② 非法值：当场 bad_params 点名参数，不静默回落。
+  for (const bad of [{ budgetTokens: 0 }, { budgetTokens: -1 }, { budgetTokens: 1.5 }, { budgetTokens: "12" },
+    { foldAtRatio: 0 }, { foldAtRatio: -0.1 }, { foldAtRatio: 1.5 }, { foldAtRatio: "0.5" }]) {
+    assert.throws(
+      () => core.parseRunParams({ task: "t", cwd: "/tmp", ...bad }),
+      (error) => {
+        assert.equal(error.name, "ErixRunError");
+        assert.equal(error.code, "bad_params");
+        assert.match(error.message, new RegExp(Object.keys(bad)[0], "u"), `报错要点名参数名：${JSON.stringify(bad)}`);
+        return true;
+      },
+      `expected bad_params for ${JSON.stringify(bad)}`,
+    );
+  }
+
+  // ③ 装配：不传 ⇒ `config.folding.context` 逐字只有两条时间死线（零回归锚的同款判据，
+  //    这里钉在新增旋钮的语境里）；传了 ⇒ 两个键带真值下发。
+  const baseInput = {
+    slot: fakeSlot().slot,
+    provider: { chat: async () => ({ content: [], stopReason: "end_turn" }) },
+    tools: { tools: [], executeTool: async () => "ok" },
+    store: createMemoryTranscriptStore(),
+    signal: new AbortController().signal,
+    runId: "run-1295",
+    system: "SYS",
+  };
+  const bare = core.buildLoopOptions({
+    ...baseInput,
+    params: { task: "t", cwd: "/work", maxRounds: 4, timeoutMs: 60_000 },
+  });
+  assert.deepEqual(at(bare, "config.folding"), {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000 },
+  }, "不传新旋钮 ⇒ options 逐字不变（零回归锚）");
+  const tuned = core.buildLoopOptions({
+    ...baseInput,
+    params: { task: "t", cwd: "/work", maxRounds: 4, timeoutMs: 60_000, budgetTokens: 120_000, foldAtRatio: 0.5 },
+  });
+  assert.deepEqual(at(tuned, "config.folding"), {
+    context: { summarizerTimeoutMs: 60_000, summarizerBudgetMs: 300_000, budgetTokens: 120_000, foldAtRatio: 0.5 },
+  }, "传了 ⇒ 两键带着真值下发到引擎的 config.folding.context");
+});
+
 test("resolveLibCandidates/loadErixAgent：ERIX_AGENT_LIB 优先，其次裸包名，都失败则 lib_missing", async () => {
   const { entries, tried } = core.resolveLibCandidates({ env: { ERIX_AGENT_LIB: repoRoot } });
   assert.equal(entries[0].libEntry, path.join(repoRoot, "src", "index.js"));

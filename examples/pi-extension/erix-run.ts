@@ -105,6 +105,29 @@ const parameters = Type.Object({
       description: "覆盖 ~/.erix/config.json slots.default 里的 model 名（endpoint/apiKey 仍走该槽位）。",
     }),
   ),
+  // issue #1295：成本面两个旋钮。**都是加法**：不传 ⇒ 引擎缺省，下发的 options 逐字不变
+  //（既有零回归锚钉的就是这个形状）；传了就直传到 `config.folding.context` 同名叶。
+  budgetTokens: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      description:
+        "直传引擎 `config.folding.context.budgetTokens`：压缩预算的**显式值**，优先级高于窗口派生\n"
+        + "（引擎 #682 的裁决链：`context.budgetTokens` > `modelMetadata.budgetTokens` > `computeBudget`\n"
+        + "窗口派生 > 无窗口则关压缩）。正整数；非法值当场 `bad_params`（不静默回落，那会把\n"
+        + "「我设了预算」悄悄变成「没设预算」）。**不传 = 引擎缺省（现状不变）**。",
+    }),
+  ),
+  foldAtRatio: Type.Optional(
+    Type.Number({
+      exclusiveMinimum: 0,
+      maximum: 1,
+      description:
+        "折叠**提前**到预算的一个比例（引擎 `config.folding.context.foldAtRatio`，#569：\n"
+        + "本地估算超过 `预算 × r` 就折，而不是到了预算才折）。0 < r ≤ 1；引擎缺省 1.0 = 到预算才折\n"
+        + "（r=1.0 与不传逐字等价，它只乘在阈值上）。非法值（≤ 0 / > 1 / 非数字）当场 `bad_params`。\n"
+        + "**不传 = 引擎缺省（现状不变）**。",
+    }),
+  ),
   // erix-agent 0.35.0：`recall_read` / `recall_ask` **不进引擎默认工具面**，必须宿主显式挂载；
   // issue #1194 起 CLI（chat/repl 与其 --delegate 子 run）已挂，本扩展仅是为内层 erix 再显式挂一次。
   // 只认真布尔：`"true"` / `1` 归 bad_params。

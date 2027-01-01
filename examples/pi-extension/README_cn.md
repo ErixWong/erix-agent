@@ -91,6 +91,8 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | `strategy` | | 引擎缺省 | **已删的扁平选项**（#261127-12 删名字形态）：传了不解析、不转发。引擎缺省即内置 `fold-llm`（注入默认 summarizer），折叠不会因此关闭；机械策略（零 LLM）仍以对象形态存在于引擎内部，但本扩展不再按名字暴露。见 `docs/host-consumer-contract.md`「Compaction strategy selection」 |
 | `timeoutMs` | | `600000`（10 分钟） | 硬超时，1000..21600000。到点 `abort` 内层 run 并在返回里标注 `timeout: true` |
 | `model` | | 槽位里的 model | 覆盖 `slots.default` 的模型名（endpoint / apiKey 仍走该槽位） |
+| `budgetTokens` | | 引擎缺省 | **#1295：压缩预算的显式值**，直传引擎 `config.folding.context.budgetTokens`。优先级（引擎 #682，单点裁决 `resolveBudgetTokens`）：`context.budgetTokens` > `modelMetadata.budgetTokens` > 窗口派生 `computeBudget` > 无窗口则关压缩。正整数；非法值（0 / 负数 / 小数 / 非数字）当场 `bad_params`（不静默回落：那会把「我设了预算」悄悄变成「没设预算」）。**不传 = 引擎缺省（递给引擎的 options 逐字不变）** |
+| `foldAtRatio` | | 引擎缺省 `1.0` | **#1295：折叠提前到预算的一个比例**（引擎 `config.folding.context.foldAtRatio`，#569：本地估算超过 `预算 × r` 就折，而不是到了预算才折）。`0 < r ≤ 1`；引擎缺省 `1.0` = 到预算才折，与不传逐字等价（乘在阈值上的就是 1）。只影响触发判据的本地估算那一侧。非法值（≤ 0 / > 1 / 非数字）当场 `bad_params`。**不传 = 引擎缺省** |
 | `sessionDir` | | 不落盘 | **过程落盘目录**（绝对路径，只认 `~/` 前缀展开；不存在则递归创建）。给了它就把内层 transcript 落到 `<sessionDir>/<runId>.jsonl`、judge 决策落到 `<sessionDir>/outputs/<runId>/judge.log`，并在返回的 `artifacts` 里给出真路径。坏目录（指到文件 / 不可写）归一成 `bad_params` 终局 |
 | `transcript` | | — | `sessionDir` 的同义写法：`"file"` → 缺省目录 `~/.erix/transcripts`；其它非空串按目录路径处理；`"memory"` / `"none"` / `"off"` → 显式不落盘。两个都给时 `sessionDir` 赢 |
 | `maxExtensions` | | 引擎缺省：**派生值**（issue #1219） | 扩轮上限，落到引擎的 `reflection.maxExtensions`（#498 S6 起装配位置是 `config.run.reflection`，见下文「参数 ⇒ 引擎选项的落点」）。**不传时不是一个固定数**：它就是引擎的 `maxRoundsCap` 真能容纳的扩轮次数——`maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，否则为 `1`（例：只传 `maxRounds: 20` ⇒ 步长 `10`、硬顶 `256` ⇒ `24`）。**扩不扩由 judge 说了算**：`maxRoundsCap` 是唯一的轮数硬顶；不能扩轮时也不再在 0.8 的 `nearLimit` 提前停；除非其他停路径先结束（`judge_done`、completion、`stall`、`no_tool`、中止），否则把 `effectiveMaxRounds` 跑满后以 `max_rounds_cap` 收轮。显式传入的值始终优先，包括 `0`。**`0` 是有效值 = 关掉扩轮**（引擎侧是 `>= 0` 判断，所以本层不能用「正整数」卡它；这种 run 同样不再在 80% 阈值提前停，若无其他停路径会把起始预算跑满）。非法值（负数 / 小数 / 非数字 / >1000）归 `bad_params` |
@@ -133,6 +135,7 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | 参数 | 引擎侧看到的选项 | 本层递给引擎的位置 |
 |---|---|---|
 | `task` / `cwd` / `maxRounds` / `timeoutMs` / `strategy` | 同名扁平键 / `context.strategy` | `config.metadata.task` / `config.run.cwd` / `config.run.maxRounds` / `config.timing.timeoutMs` / `config.folding.context.strategy` |
+| `budgetTokens` / `foldAtRatio`（#1295） | `context.budgetTokens` / `context.foldAtRatio` | `config.folding.context.budgetTokens` / `config.folding.context.foldAtRatio`（**只在宿主真传了时才写**；不传 ⇒ 连这个键都没有，options 逐字不变） |
 | `maxExtensions` / `maxRoundsCap` / `extensionStep` / `judgeDoneAdvisory` | `reflection.*`（judge 闸门关着时整块不下发） | `config.run.reflection.*` |
 | `finalGuard` | `finalGuard`（回调） | `capabilities.hooks.finalGuard` |
 | `finalGuardTimeoutMs` | `finalGuardTimeoutMs` | `config.guard.finalGuardTimeoutMs` |

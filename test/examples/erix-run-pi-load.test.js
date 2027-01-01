@@ -92,6 +92,17 @@ test("pi 装载器能加载 erix-run.ts 并注册 erix_run（离线，不触网�
   assert.equal(schema.properties.maxExtensions.minimum, 0, "0 = 关掉扩轮是有效配置，schema 不能卡成正整数");
   assert.equal(schema.properties.maxRoundsCap.minimum, 1);
   assert.equal(schema.properties.extensionStep.minimum, 1);
+  // #1295：成本面两个旋钮的参数面。边界值必须写给 schema（exclusiveMinimum 0：r=0 不是「永不折」，
+  // 是坏参数；maximum 1：超过预算才折没有意义）；不传 = 引擎缺省这条也必须写在模型看得见处。
+  assert.equal(schema.properties.budgetTokens.type, "integer");
+  assert.equal(schema.properties.budgetTokens.minimum, 1);
+  assert.match(schema.properties.budgetTokens.description, /config\.folding\.context\.budgetTokens/u);
+  assert.match(schema.properties.budgetTokens.description, /不传 = 引擎缺省/u);
+  assert.equal(schema.properties.foldAtRatio.type, "number");
+  assert.equal(schema.properties.foldAtRatio.exclusiveMinimum, 0);
+  assert.equal(schema.properties.foldAtRatio.maximum, 1);
+  assert.match(schema.properties.foldAtRatio.description, /foldAtRatio/u);
+  assert.match(schema.properties.foldAtRatio.description, /不传 = 引擎缺省/u);
   // #314：终稿核验开关的参数面。**默认关**写在说明里（模型只有看到这一行才知道要显式开），
   // 代价与超时约束也必须写在模型眼前，不然它会以为开启是免费的。
   assert.equal(schema.properties.finalGuard.type, "boolean");
@@ -101,7 +112,7 @@ test("pi 装载器能加载 erix-run.ts 并注册 erix_run（离线，不触网�
   assert.match(schema.properties.finalGuard.description, /≤2 个模型往返/u);
   assert.match(schema.properties.finalGuardTimeoutMs.description, /只在 finalGuard: true 时有意义/u);
   for (const key of ["sessionDir", "transcript", "maxExtensions", "maxRoundsCap", "extensionStep",
-    "finalGuard", "finalGuardTimeoutMs"]) {
+    "finalGuard", "finalGuardTimeoutMs", "budgetTokens", "foldAtRatio"]) {
     assert.equal(schema.properties[key].description.length > 20, true, `${key} 要给模型看得见的说明`);
   }
   // #234：异步与查询参数面
