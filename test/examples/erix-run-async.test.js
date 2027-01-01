@@ -1555,6 +1555,70 @@ test("#1295：异步面顶层 model 终局后报解析后的真值，override �
   assert.equal(done.model, done.diagnostics.model, "同源等式对 override 路径同样成立");
 });
 
+// #1295 评审补丁（P2）：旧形状 job / 旧 status.json 的兼容——旧形状把 override 记在 `model`，
+// 新语义 `model` 只认 `diagnostics.model`（解析值）；旧值迁进 `modelRequested`，绝不让 override
+// 冒充「真用的模型」。
+test("#1295：旧形状 job/盘面——override 迁进 modelRequested，model 只认 diagnostics.model", async () => {
+  // ① 内存里的旧形状 job（没有 modelRequested，job.model 记的是 override），payload 没报解析值 ⇒
+  //    model 必须是 null（不许把 override 冒充成真用的模型）。
+  const legacyJob = {
+    runId: "erix-run-legacy-1295",
+    status: "completed",
+    cwd: repoRoot,
+    model: "X",
+    maxRounds: 8,
+    timeoutMs: 60_000,
+    sessionDir: null,
+    createdAt: 1,
+    startedAt: 2,
+    finishedAt: 3,
+    payload: { ...P_OK, diagnostics: { model: null } },
+  };
+  const legacyView = jobView(legacyJob);
+  assert.equal(legacyView.model, null, "解析值缺席 ⇒ model 是 null，不拿 override 冒充");
+  assert.equal(legacyView.modelRequested, "X", "旧 job.model 记的是 override ⇒ 迁进 modelRequested");
+  assert.equal(jobsApi.handleOf(legacyJob).model, null);
+  assert.equal(jobsApi.handleOf(legacyJob).modelRequested, "X");
+
+  // ② 盘上的旧形状 status.json（无 modelRequested，顶层 model 是 override）⇒ lookup 规范化成
+  //    新语义：model = diagnostics.model（解析值），modelRequested = 旧 model。
+  const sessionDir = await tempDir("erix-run-async-1295-legacy-");
+  const runId = "erix-run-legacy-1295-disk";
+  mkdirSync(path.join(sessionDir, "outputs", runId), { recursive: true });
+  writeFileSync(
+    path.join(sessionDir, "outputs", runId, "status.json"),
+    JSON.stringify({
+      ...P_OK, runId, status: "completed", cwd: repoRoot, model: "X",
+      maxRounds: 8, timeoutMs: 60_000, sessionDir, createdAt: 1, startedAt: 2, finishedAt: 3,
+      diagnostics: { model: "slot-model" },
+    }),
+    "utf8",
+  );
+  const registry = createAsyncJobRegistry();
+  registry.noteDir(sessionDir);
+  const runtime = createAsyncRuntime({ registry, runJob: async () => P_OK, notify: () => true });
+  const found = runtime.act({ action: "status", runId });
+  assert.equal(found.source, "disk");
+  assert.equal(found.view.model, "slot-model", "旧盘面规范化：model 取 diagnostics.model（解析值）");
+  assert.equal(found.view.modelRequested, "X", "旧盘面的 model（override）迁进 modelRequested");
+
+  // 新形状盘面（两键都在）不动：model 保持真值，modelRequested 保持 override。
+  const newRunId = "erix-run-1295-new-disk";
+  mkdirSync(path.join(sessionDir, "outputs", newRunId), { recursive: true });
+  writeFileSync(
+    path.join(sessionDir, "outputs", newRunId, "status.json"),
+    JSON.stringify({
+      ...P_OK, runId: newRunId, status: "completed", cwd: repoRoot, model: "slot-model",
+      modelRequested: null, maxRounds: 8, timeoutMs: 60_000, sessionDir,
+      createdAt: 1, startedAt: 2, finishedAt: 3, diagnostics: { model: "slot-model" },
+    }),
+    "utf8",
+  );
+  const fresh = runtime.act({ action: "status", runId: newRunId });
+  assert.equal(fresh.view.model, "slot-model");
+  assert.equal(fresh.view.modelRequested, null, "新形状盘面有 modelRequested ⇒ 不触发旧形状规范化");
+});
+
 // ---------------------------------------------------------------------------
 // feat-261204-05 ①④：新增终局事实的**异步面同形**（#276 那条性质对新字段同样成立）。
 //

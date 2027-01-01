@@ -655,13 +655,14 @@ export function jobView(job, { now = () => Date.now() } = {}) {
     runId: job.runId,
     status: job.status,
     cwd: job.cwd,
-    // issue #1295：`model` = **本次 run 真用的模型**（终局后 = `diagnostics.model`；未终局解析值
-    // 未知 ⇒ null，不替引擎编一个）；`modelRequested` = 派工参数里的 override（没传就是 null）。
-    // 两个名字答两个问题：旧形状把 override 冒充 `model`，没传 override 时盘上永远是 null，
+    // issue #1295：`model` = **本次 run 真用的模型**（终局后 = `diagnostics.model`；未终局/引擎没报
+    // 解析值 ⇒ null，**绝不拿 override 冒充**）；`modelRequested` = 派工参数里的 override（没传就是 null）。
+    // 两个名字答两个问题：旧形状把 override 塞在 `model` 里，没传 override 时盘上永远是 null，
     // 「槽位模型叫什么」这件事实三处异步面（status/result/status.json）谁也看不到。
-    // `job.model` 的回退支是给历史 job（跨 /reload 前的旧形状）兜底，新 job 上它恒 null。
-    model: job.payload?.diagnostics?.model ?? job.model ?? null,
-    modelRequested: job.modelRequested ?? null,
+    // 旧形状 job（跨 /reload 前的内存 job）没有 `modelRequested`，它的 `job.model` 记的正是 override
+    // ⇒ 迁进 `modelRequested`，而 `model` 只认 `diagnostics.model`（没解析值就是 null，不猜）。
+    model: job.payload?.diagnostics?.model ?? null,
+    modelRequested: job.modelRequested ?? job.model ?? null,
     maxRounds: job.maxRounds,
     timeoutMs: job.timeoutMs,
     sessionDir: job.sessionDir ?? null,
@@ -833,11 +834,12 @@ export function handleOf(job) {
     status: job.status,
     cwd: job.cwd,
     // issue #1295：语义与 `jobView` 同一句话——`model` = 本次 run 真用的模型（派工那一刻终局还没
-    // 发生，解析值未知 ⇒ null）；`modelRequested` = 派工参数里的 override（没传就是 null）。
+    // 发生，解析值未知 ⇒ null，绝不拿 override 冒充）；`modelRequested` = 派工参数里的 override
+    // （没传就是 null；旧形状 job 的 `job.model` 正是 override ⇒ 迁到这里）。
     // 句柄是**刻意的子集**，但不是「旧语义的子集」：这里多出的 `modelRequested` 是 override 的
     // 唯一可见面（旧形状里派工文本拿 `model` 报 override，新形状不能把它弄丢）。
-    model: job.payload?.diagnostics?.model ?? job.model ?? null,
-    modelRequested: job.modelRequested ?? null,
+    model: job.payload?.diagnostics?.model ?? null,
+    modelRequested: job.modelRequested ?? job.model ?? null,
     maxRounds: job.maxRounds,
     timeoutMs: job.timeoutMs,
     sessionDir: job.sessionDir ?? null,
@@ -1314,7 +1316,17 @@ export function createAsyncRuntime(options = {}) {
       const disk = readStatusFile({ sessionDir: dir, runId });
       // issue #942 B1：旧 `status.json` 可能是没有 `steerLog` 键的旧版写的⇒ 账本**不完整**；这里只把它规范化成「有则原样、无则 `[]`」
       // （防读盘方缺键/崩），**不**在这里宣称 `steerPending === steerLog.filter(injected!==true)` 的同源等式成立（盘上没有活的收件箱可同源）。
-      if (disk !== undefined) return { source: "disk", job: undefined, view: { ...disk, steerLog: Array.isArray(disk.steerLog) ? disk.steerLog : [] } };
+      if (disk !== undefined) {
+        const view = { ...disk, steerLog: Array.isArray(disk.steerLog) ? disk.steerLog : [] };
+        // issue #1295：旧版 `status.json` 没有 `modelRequested`，且顶层 `model` 记的是派工 override
+        // （不是真用的模型）⇒ 读盘规范化成新语义：override 迁进 `modelRequested`，`model` 只认
+        // `diagnostics.model`（没解析值就是 null，绝不拿 override 冒充）。新形状的盘面两键都在，不动。
+        if (disk.modelRequested === undefined) {
+          view.modelRequested = disk.model ?? null;
+          view.model = disk.diagnostics?.model ?? null;
+        }
+        return { source: "disk", job: undefined, view };
+      }
     }
     return { source: "missing", job: undefined, view: undefined };
   };
