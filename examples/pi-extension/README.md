@@ -354,10 +354,15 @@ Reads `slots.default` from `~/.erix/config.json` (a different path can be set wi
 - Missing `endpoint` / `model` / key ⇒ `config_invalid`; the file does not exist ⇒ `config_missing` (the
   message carries the path).
 
-### The reasoning-effort tier: the tool-parameter surface has none, **one line in a configuration slot is enough** (measured by the main agent with a packet capture on 2026-10-13)
+### The reasoning-effort tier: a per-run `effort` tool parameter (issue #785) plus **one line in a configuration slot** (measured by the main agent with a packet capture on 2026-10-13)
 
-This extension's **tool-parameter surface has no reasoning tier** (`erix-run.ts`'s parameter list does not
-contain `thinking` / `reasoning_effort`), but **any extra key in the configuration slot is passed all the way
+The tool-parameter surface now **has** an optional `effort` (issue #785): the tier for this run, sent straight
+into the engine's request channel — the round record's `sentRequestParams.reasoningEffort.source` reports
+`request`. Empty string / whitespace-only = not provided; this layer does **not** validate the value domain
+(a bad value is judged by an upstream 4xx, same ruling as the CLI's `--effort`). Precedence: the `effort`
+parameter (`request`) beats `slots.default.reasoning_effort` (`slotDefault`); **not passing it is byte-for-byte
+the pre-wiring behaviour**, and the slot path below remains valid exactly as before. Before #785 the surface
+had no reasoning tier at all, and **any extra key in the configuration slot is still passed all the way
 through into the request body** — all three places flatten, **there is no allowlist**:
 
 | Step | Location | Behaviour |

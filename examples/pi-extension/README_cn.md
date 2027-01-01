@@ -294,10 +294,13 @@ pi --extension ./examples/pi-extension/erix-run.ts
   会带引擎的 `model_metadata_missing` detail（装配自查断言点）。
 - 缺 `endpoint` / `model` / key → `config_invalid`；文件不存在 → `config_missing`（消息里带路径）。
 
-### 思考档（reasoning effort）：工具参数口子里没有，**配置槽位里一行就能设**（主 agent 2026-10-13 抓包实测）
+### 思考档（reasoning effort）：工具参数口子现在有 per-run 的 `effort`（#785），**配置槽位里一行也照样能设**（主 agent 2026-10-13 抓包实测）
 
-本扩展的**工具参数面没有思考档**（`erix-run.ts` 的参数清单里不含 `thinking` / `reasoning_effort`），
-但**配置槽位里任意额外键会一路透传到请求体**——三处都是摊平、**没有白名单**：
+工具参数面现在**有**可选的 `effort`（issue #785）：本次 run 的档位直传引擎请求通道，轮记录
+`sentRequestParams.reasoningEffort.source` 报 `request`。空串/纯空白 = 未提供；本层**不校验值域**
+（坏值由上游 4xx 判，与 CLI `--effort` 同口径）。优先级：`effort` 参数（`request`）> 槽位
+`slots.default.reasoning_effort`（`slotDefault`）；**不传则与接线前逐字一致**，下面槽位那条路照旧有效。
+在 #785 之前工具参数面没有思考档，而**配置槽位里任意额外键会一路透传到请求体**——三处都是摊平、**没有白名单**：
 
 | 环节 | 位置 | 行为 |
 |---|---|---|

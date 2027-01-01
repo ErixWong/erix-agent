@@ -105,6 +105,17 @@ const parameters = Type.Object({
       description: "覆盖 ~/.erix/config.json slots.default 里的 model 名（endpoint/apiKey 仍走该槽位）。",
     }),
   ),
+  // issue #785：per-run 的 reasoning effort 档位。**不传 ⇒ 行为与接线前逐字不变**。
+  effort: Type.Optional(
+    Type.String({
+      description:
+        "本次 run 的 reasoning effort 档位（如 `low` / `medium` / `high`）：直传引擎请求通道，"
+        + "轮记录 `sentRequestParams.reasoningEffort.source` 报 `request`。\n"
+        + "不传 / 空串 / 纯空白 = 未提供（沿用槽位 `slots.default.reasoning_effort`，source 报 `slotDefault`）；"
+        + "传了则压过槽位值。本层**不做值域校验**（坏值由上游 4xx 判，与 CLI `--effort` 同口径），"
+        + "非字符串才当场 `bad_params`。**不传 = 与没有这个参数时逐字一致**。",
+    }),
+  ),
   // issue #1295：成本面两个旋钮。**都是加法**：不传 ⇒ 引擎缺省，下发的 options 逐字不变
   //（既有零回归锚钉的就是这个形状）；传了就直传到 `config.folding.context` 同名叶。
   budgetTokens: Type.Optional(

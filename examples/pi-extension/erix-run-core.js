@@ -404,6 +404,7 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  * 坐标的**存在性**在 `resolveResumeTarget` 里校（要读盘）。
  *
  * @param {{task?:unknown, cwd?:unknown, maxRounds?:unknown, strategy?:unknown, timeoutMs?:unknown, model?:unknown,
+ *   effort?:unknown,
  *   budgetTokens?:unknown, foldAtRatio?:unknown,
  *   sessionDir?:unknown, transcript?:unknown, maxExtensions?:unknown, maxRoundsCap?:unknown, extensionStep?:unknown,
  *   judgeDoneAdvisory?:unknown, finalGuard?:unknown, finalGuardTimeoutMs?:unknown,
@@ -411,6 +412,7 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  *   recall?:unknown}} raw
  * @param {{home?:string}} [options]
  * @returns {{task:string, cwd?:string, maxRounds:number, strategy?:string, timeoutMs:number, model?:string,
+ *   effort?:string,
  *   budgetTokens?:number, foldAtRatio?:number,
  *   sessionDir?:string, maxExtensions?:number, maxRoundsCap?:number, extensionStep?:number,
  *   judgeDoneAdvisory?:boolean, finalGuard?:boolean, finalGuardTimeoutMs?:number,
@@ -469,6 +471,24 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
       throw new ErixRunError("bad_params", "model 传了值就不能是空白字符串");
     }
     params.model = name;
+  }
+
+  // issue #785：per-run 的 reasoning effort 档位。口径照 `budgetTokens` 的「不传就不写」：
+  // `undefined` / `null` / 空串 / 纯空白 ⇒ **键缺席**（⇒ `runErixRun` 不包装 provider，
+  // 行为与接线前逐字不变）。非字符串 ⇒ `bad_params` 当场点名；字符串**不做值域校验**
+  //（#788 已裁「值域归上游 4xx 判」，本层不建第二份枚举，`"banana"` 也原样透传）。
+  const effort = raw?.effort;
+  if (effort !== undefined && effort !== null && effort !== "") {
+    if (typeof effort !== "string") {
+      throw new ErixRunError(
+        "bad_params",
+        `effort 必须是字符串（reasoning effort 档位，如 "low" / "medium" / "high"），收到 ${JSON.stringify(effort)}`,
+      );
+    }
+    const trimmedEffort = effort.trim();
+    if (trimmedEffort !== "") {
+      params.effort = trimmedEffort;
+    }
   }
 
   // issue #1295：成本面两个旋钮。**不传就不写进 params**（⇒ `buildLoopOptions` 不写引擎键，
@@ -992,7 +1012,8 @@ export function readEngineVersion(libRoot) {
  * }} [options]
  * @returns {Promise<{
  *   index: any, binTools: any, libEntry: string, libRoot: string,
- *   binToolsEntry: string, binFinalGuard?: any, binFinalGuardEntry?: string, source: string,
+ *   binToolsEntry: string, binFinalGuard?: any, binFinalGuardEntry?: string,
+ *   binReasoningEffort?: any, binReasoningEffortEntry?: string, source: string,
  * }>}
  */
 export async function loadErixAgent({
@@ -1070,15 +1091,34 @@ export async function loadErixAgent({
         binFinalGuard = undefined;
       }
     }
+    // issue #785：per-run `effort` 的请求通道包装（`withCliReasoningEffort`）住在 `bin/reasoning-effort.js`。
+    // 也是**按需**依赖（口径照上面的 binFinalGuard）：装载期每次都会尝试 import 这一份，失败只记一条
+    // failures（默认路径不受影响）；真正**读它**（并包装 provider）的只有传了 `effort` 的 run，
+    // 缺导出时由 `runErixRun` 明确报 `lib_missing`。
+    // 复用 bin/ 那一份而不是在本层重写包装：CLI `--effort` 与本扩展必须走同一个请求通道口径。
+    const binReasoningEffortEntry = libRoot === undefined
+      ? undefined
+      : path.join(libRoot, "bin", "reasoning-effort.js");
+    let binReasoningEffort;
+    if (binReasoningEffortEntry !== undefined && exists(binReasoningEffortEntry)) {
+      try {
+        binReasoningEffort = await importModule(pathToFileURL(binReasoningEffortEntry).href);
+      } catch (error) {
+        failures.push(`${binReasoningEffortEntry}: ${textOf(error)}`);
+        binReasoningEffort = undefined;
+      }
+    }
 
     return {
       index,
       binTools,
       binFinalGuard,
+      binReasoningEffort,
       libEntry: candidate.libEntry,
       libRoot,
       binToolsEntry,
       binFinalGuardEntry,
+      binReasoningEffortEntry,
       source: candidate.source,
     };
   }
@@ -3101,6 +3141,23 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     const provider = deps.createProvider
       ? deps.createProvider(libIndex, slot)
       : createProviderForSlot(libIndex, slot);
+    // issue #785：传了 `effort` 才包装 provider（把 `reasoning_effort` 注进 chat/chatStream 收到的
+    // request ⇒ 引擎观测面报 `sentRequestParams.reasoningEffort.source === "request"`，压过槽位的
+    // `slotDefault`）。**不传 ⇒ 不包装，provider 逐字不变**。装载面缺这一份就**当场 `lib_missing`**
+    //（口径照 #391 的交付物判据：不许静默降级成「没设 effort」）。
+    let finalProvider = provider;
+    if (params.effort !== undefined) {
+      const binReasoningEffort = lib?.binReasoningEffort;
+      if (typeof binReasoningEffort?.withCliReasoningEffort !== "function") {
+        throw new ErixRunError(
+          "lib_missing",
+          `effort 需要 <libRoot>/bin/reasoning-effort.js 导出的 withCliReasoningEffort`
+          + `（${lib?.binReasoningEffortEntry ?? "包根目录未解析"}）。`
+          + "不静默降级成「没设 effort」：要么把它装上，要么别传 effort",
+        );
+      }
+      finalProvider = binReasoningEffort.withCliReasoningEffort(provider, params.effort);
+    }
     // runId 先算：notes 的 scope（notesDir 下的 run/<scopeRef>/）与 transcript 同一身份。
     // #207 R2：续跑**必须沿用原 runId**（账本、judge.log、status.json 都按它命名）。显式给了
     // 一个不同的 runId 就是两个身份撞在一起，当场报错而不默默盖掉其中一个。
@@ -3286,7 +3343,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     const options = buildLoopOptions({
       params,
       slot,
-      provider,
+      // issue #785：这里必须交**接线后的**那个：不传 effort 时 `finalProvider === provider`（逐字不变），
+      // 传了才是被 `withCliReasoningEffort` 包过的那一层。
+      provider: finalProvider,
       tools,
       store,
       signal: controller.signal,
