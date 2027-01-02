@@ -719,3 +719,71 @@ test("跨 server 工具名撞名：全局去重、跳过后者并点名两个 se
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// issue #1303：MCP server 死后，下一次 `tools/call` **不得打死宿主进程**。
+// 改造前只挂了 `child.on("error")`（进程级），没挂 `child.stdin` 的 `error`：server 的读端
+// 关掉后下一次写管道会在那条流上 emit EPIPE / ERR_STREAM_DESTROYED ⇒ 无人监听 ⇒ 未处理的
+// stream error 直接把跑 REPL/CLI 的进程带走。
+// 夹具 `fixtures/mock-mcp-server-dying-stdin.mjs`：`kill_stdin` 先答完再 `closeSync(0)` 关掉
+// 自己那头的读管道（子进程故意留着）⇒ 「第一次成功、第二次写撞断管道」是确定性的，
+// 也不会被 exit / stdout-close 的自动重连路径抢走。
+// ---------------------------------------------------------------------------
+const dyingStdinServerPath = fileURLToPath(
+  new URL("../fixtures/mock-mcp-server-dying-stdin.mjs", import.meta.url),
+);
+
+test("#1303：stdin 断开后后续调用给出明确错误（不再往断掉的管道写）", async () => {
+  await withTempDir(async (dir) => {
+    await withMcpCleanup(async () => {
+      const cfg = { command: "node", args: [dyingStdinServerPath] };
+      const first = await callMcpServerTool("dying", cfg, dir, "kill_stdin", {});
+      assert.match(String(first), /stdin closing/u, `第一枪要正常答完：${String(first)}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      // 第二次：写到已断的管道 ⇒ 必须拿到错误（而不是把进程带走）
+      await assert.rejects(
+        () => callMcpServerTool("dying", cfg, dir, "kill_stdin", {}),
+        /stdin 已断开|写入失败/u,
+        "第二次调用（写断管道）必须报错而不是崩",
+      );
+      // 第三次：已标为不可用 ⇒ 直接返回错误，原因体里带着真实错误信息
+      await assert.rejects(
+        () => callMcpServerTool("dying", cfg, dir, "kill_stdin", {}),
+        /stdin 已断开/u,
+        "标记不可用后，后续调用要直接拿到 stdin 断开的错误",
+      );
+      assert.equal(getMcpPoolStatus().dying, "error", "状态面要能看出这个 server 已不可用");
+    });
+  });
+});
+
+test("#1303：stdin EPIPE 不会以未捕获异常终止进程（子进程跑完整场景，退出码为 0）", async () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+  const script = [
+    'import { callMcpServerTool, closeAllMcpServers } from "./bin/mcp.js";',
+    'const cfg = { command: "node", args: ["./fixtures/mock-mcp-server-dying-stdin.mjs"] };',
+    'const call = () => callMcpServerTool("dying", cfg, process.cwd(), "kill_stdin", {});',
+    'try { console.log("first:", await call()); } catch (e) { console.log("first-error:", e.message); }',
+    'await new Promise((r) => setTimeout(r, 120));',
+    'try { console.log("second:", await call()); } catch (e) { console.log("second-error:", e.message); }',
+    'try { console.log("third:", await call()); } catch (e) { console.log("third-error:", e.message); }',
+    'await closeAllMcpServers();',
+    'console.log("SURVIVED");',
+  ].join("\n");
+  const result = await new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      ["--input-type=module", "-e", script],
+      { cwd: repoRoot, timeout: 30_000 },
+      (error, stdout, stderr) => resolve({
+        code: error?.code ?? 0,
+        stdout: String(stdout ?? ""),
+        stderr: String(stderr ?? ""),
+      }),
+    );
+  });
+  assert.equal(result.code, 0, `子进程非 0 退出（未处理的 stdin error 会把进程打死）：${result.stderr}`);
+  assert.match(result.stdout, /SURVIVED/u, `输出：${result.stdout}\nstderr：${result.stderr}`);
+  assert.match(result.stdout, /(second|third)-error:.*stdin 已断开/u, `应拿到明确错误：${result.stdout}`);
+});
