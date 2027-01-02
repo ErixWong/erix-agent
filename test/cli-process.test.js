@@ -473,7 +473,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.deepEqual(leaked, [], `真实 ~/.erix/transcripts 被写了：${JSON.stringify(leaked)}`);
   });
 
-  // issue #394：**默认关**（不传 `--final-guard`）就复现的那一格，进程级。
+  // issue #394：**默认关**（不给 `--require-deliverable`）就复现的那一格，进程级。
   // 修前的现场：`forceFinalIfNeeded` 先 push【强制收尾】指令、再 `validateMessages(..., {
   // allowPendingToolUse: true })`，而尾部是一条悬空的 `assistant[tool_use]` ⇒ 必然抛
   // `invalid_messages` ⇒ run reject ⇒ `bin/cli.js` 的 catch 把 `process.exitCode` 置成 **1**，
@@ -570,7 +570,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.match(result.stdout, /重试后片段/u);
   });
 
-  it("--final-guard + 工具调用 + findings：退出 0，且工具真的在磁盘上留了痕", async (t) => {
+  it("工具调用 + --require-deliverable：退出 0，且工具真的在磁盘上留了痕", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
         replyWithToolCall("exec", { command: "echo T2MARKER=alpha-777 && printf side > t2-tool-side-effect.txt" }, "call-1"),
@@ -582,7 +582,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
         })),
       ],
     });
-    const result = await sandbox.run(["chat", "跑个工具", "--final-guard", ...MINIMAL_CHAT_FLAGS]);
+    const result = await sandbox.run(["chat", "跑个工具", ...MINIMAL_CHAT_FLAGS]);
     assert.equal(sandbox.upstream.requestCount, 2, "一轮工具调用 + 一轮终稿，共两次模型请求");
     assert.equal(result.code, EXIT_OK, `verified 的 run 才退 0；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
     assert.match(result.stdout, /已核验/u);
@@ -597,7 +597,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   // 承诺面。这一格是 #391 报的「真空通过」在 CLI 层的反例转正：
   // guard 说 accept（findings 逐字对得上归档捕获值 ⇒ 否则它会 revise），但声明的交付物不在盘上
   // ⇒ 机器闸门拦下盖章，终局 unverified:deliverables_failed ⇒ 退出 2。
-  it("--final-guard --require-deliverable <缺失路径>：退出 2 + 输出 deliverables_failed（机器证据压过 guard accept）", async (t) => {
+  it("--require-deliverable <缺失路径>：退出 2 + 输出 deliverables_failed（机器证据压过 guard accept）", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
         replyWithToolCall("exec", { command: "echo T2MARKER=delta-391" }, "call-1"),
@@ -610,7 +610,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       ],
     });
     const result = await sandbox.run([
-      "chat", "交付 report.md", "--final-guard",
+      "chat", "交付 report.md", 
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
     assert.equal(sandbox.upstream.requestCount, 2, "一轮工具调用 + 一轮终稿");
@@ -629,7 +629,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.equal(existsSync(join(sandbox.project, "report.md")), false);
   });
 
-  it("--final-guard --require-deliverable <已写入的路径>：退出 0（判据不是恒假，写到位就放行）", async (t) => {
+  it("--require-deliverable <已写入的路径>：退出 0（判据不是恒假，写到位就放行）", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
         replyWithToolCall("exec", { command: "printf done > report.md && echo T2MARKER=epsilon-391" }, "call-1"),
@@ -642,7 +642,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       ],
     });
     const result = await sandbox.run([
-      "chat", "交付 report.md", "--final-guard",
+      "chat", "交付 report.md", 
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
     assert.equal(result.code, EXIT_OK, `stdout=${JSON.stringify(result.stdout.slice(-500))}`);
@@ -651,12 +651,21 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.equal(readFileSync(join(sandbox.project, "report.md"), "utf8"), "done");
   });
 
-  it("--require-deliverable <path> 不带 --final-guard：用法错误（exit 1），一次模型调用都不花", async (t) => {
-    const sandbox = await makeSandbox(t, { script: [replyWithText("不该被用到 T2-UNUSED-3 任务已完成")] });
-    const result = await sandbox.run(["chat", "随便", "--require-deliverable", "report.md"]);
-    assert.equal(result.code, EXIT_USAGE, `stdout=${JSON.stringify(result.stdout.slice(-300))}`);
-    assert.match(result.stderr, /--require-deliverable 必须与 --final-guard 同用/u);
-    assert.equal(sandbox.upstream.requestCount, 0);
+  // issue #1338：final guard 已撤 ⇒ 这一格从「用法错误（exit 1，一次调用都不花）」改成
+  // 「单独给就生效」：deliverables 是引擎侧独立的终局闸门，不需要任何伴侣旗标。
+  it("--require-deliverable <path> 单独给就生效：闸门真的跑，判据不过 ⇒ exit 2（#1338 前是用法错误）", async (t) => {
+    const sandbox = await makeSandbox(t, { script: [replyWithText("交付 report.md 任务已完成")] });
+    const result = await sandbox.run(["chat", "随便", "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS]);
+    assert.equal(
+      result.code,
+      EXIT_UNVERIFIED,
+      `stdout=${JSON.stringify(result.stdout.slice(-400))} stderr=${JSON.stringify(result.stderr.slice(-200))}`,
+    );
+    assert.match(result.stdout, /deliverables_failed:1/u, "命名判据没交付 ⇒ 必须留下计数（不是静默）");
+    assert.ok(
+      sandbox.upstream.requestCount >= 1,
+      "闸门独立之后，单独给旗标就会真的跑一次 run（旧行为：exit 1 且一次调用都不花）",
+    );
   });
 
   // issue #392：机器判据在 guard `skip` 下也算数——这是 #392 现场在 CLI 层的**正面对账**，
@@ -664,7 +673,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   //   · 判据不成立 ⇒ `unverified / deliverables_failed` ⇒ 退 **2**（从前也是 4）；
   //   · 判据成立   ⇒ `verified` + `reason:"machine_only"` ⇒ 退 **0**（从前是 4）。
   //
-  // 现场：`erix chat … --final-guard --require-deliverable` 的**来源 guard** 在没有归档捕获可比对时
+  // 现场：`erix chat … --require-deliverable` 的**来源 guard** 在没有归档捕获可比对时
   // 只能 `skip`（真上游实测：`skipped:1`，`no_capture_evidence` / `no_extractable_candidates`）。
   // 从前 `skip` 把机器结论整包丢掉，于是**判据跑了、判对了、结论被丢掉**：给人看的文案说判据没过，
   // 给 CI 用的退出码却说「没验」——本单要杀的就是这个自相矛盾。
@@ -679,7 +688,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   // （「你说过要写的东西还在盘上吗」）在进程边界上仍然咬得住（先写再删 ⇒ 判据不过）。
   // 删掉它等于把这个语义唯一的进程级负面证据一起丢掉，断言强度会降。
   // 正面格（命名路径）：宿主声明 `report.md`，模型**真把它写出来** ⇒ 判据成立 ⇒ machine_only ⇒ 退 0。
-  it("--final-guard --require-deliverable report.md + 模型真写出该文件：退 0（guard skip ⇒ machine_only）（issue #398-4，升级自 #392）", async (t) => {
+  it("--require-deliverable report.md + 模型真写出该文件：退 0（guard skip ⇒ machine_only）（issue #398-4，升级自 #392）", async (t) => {
     // 先拿住 script 数组的引用：交付物路径要等 `makeSandbox` 把项目目录建出来才知道。
     const script = [];
     const sandbox = await makeSandbox(t, { script });
@@ -692,7 +701,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     );
 
     const result = await sandbox.run([
-      "chat", "把 42 写进 report.md", "--final-guard",
+      "chat", "把 42 写进 report.md", 
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
 
@@ -715,7 +724,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
 
   // 负面格（命名路径）：模型**一次写工具都不调** ⇒ 判据照样不成立 ⇒ 退 2。
   // 这一格就是 #391「布尔旗标真空通过」的进程级反例：同样的脚本换成裸旗标会退 0（`fileWrites` 空集恒真）。
-  it("--final-guard --require-deliverable report.md + 模型一次写工具都不调：退 2（unverified:deliverables_failed）（issue #398-4，升级自 #392）", async (t) => {
+  it("--require-deliverable report.md + 模型一次写工具都不调：退 2（unverified:deliverables_failed）（issue #398-4，升级自 #392）", async (t) => {
     const sandbox = await makeSandbox(t, {
       // 只有一句纯文本终稿：没有 tool_use，也就没有 `fileWrites`（布尔形状下这正是「真空通过」）。
       script: [replyWithText("好的，任务已完成")],
@@ -723,7 +732,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     const reportPath = join(sandbox.project, "report.md");
 
     const result = await sandbox.run([
-      "chat", "交付 report.md", "--final-guard",
+      "chat", "交付 report.md", 
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
 
@@ -744,7 +753,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   // 布尔形状（裸旗标）保留：它钉的是 `createDeliverableChecks()` 的语义——「本 run 用写工具
   // **声明过**的每个路径都必须真的在盘上」。要让它在裸旗标下失败，只能先写再删（`fileWrites`
   // 里有路径、盘上没有）。命名形状覆盖不到这条语义，所以这一格不升级、不删。
-  it("--final-guard --require-deliverable（裸旗标）+ 写过但被删掉：退 2（unverified:deliverables_failed）（issue #392，布尔语义保留）", async (t) => {
+  it("--require-deliverable（裸旗标）+ 写过但被删掉：退 2（unverified:deliverables_failed）（issue #392，布尔语义保留）", async (t) => {
     const script = [];
     const sandbox = await makeSandbox(t, { script });
     const answerPath = join(sandbox.project, "answer.txt");
@@ -757,7 +766,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     );
 
     const result = await sandbox.run([
-      "chat", "先写再删 answer.txt", "--final-guard", "--require-deliverable", ...MINIMAL_CHAT_FLAGS,
+      "chat", "先写再删 answer.txt", "--require-deliverable", ...MINIMAL_CHAT_FLAGS,
     ]);
 
     assert.equal(existsSync(answerPath), false, `本用例的前提是交付物收尾时**不在**盘上；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
@@ -1068,14 +1077,14 @@ function guardStatsLine(stdout) {
 }
 
 describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物按它判定（issue #398-3）", () => {
-  it("① --final-guard --require-deliverable <缺失路径>：终局 unverified / deliverables_failed（统计行可见）", async (t) => {
+  it("① --require-deliverable <缺失路径>：终局 unverified / deliverables_failed（统计行可见）", async (t) => {
     if (PTY_DRIVER === null) {
       t.skip("本环境没有可用的 PTY 驱动（`script`）：repl 非交互终端会拒绝启动，进程级证据无法在此机上取");
       return;
     }
     const sandbox = await makeSandbox(t, { script: [sseResponse({ frames: sseOpenAI(openAITextChunks(["没写任何文件。任务已完成"])) })] });
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "missing-report.md", "--max-rounds", "3"],
+      args: ["repl", "--require-deliverable", "missing-report.md", "--max-rounds", "3"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "随便说一句",
@@ -1106,7 +1115,7 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "report.md", "--max-rounds", "3"],
+      args: ["repl", "--require-deliverable", "report.md", "--max-rounds", "3"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "把 42 写进 report.md",
@@ -1141,7 +1150,7 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "report.md", "--max-rounds", "3"],
+      args: ["repl", "--require-deliverable", "report.md", "--max-rounds", "3"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "把 42 写进 report.md",
@@ -1194,7 +1203,7 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "--max-rounds", "4"],
+      args: ["repl", "--require-deliverable", "--max-rounds", "4"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "把 42 写进 report.md",
@@ -1233,7 +1242,7 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "--max-rounds", "5"],
+      args: ["repl", "--require-deliverable", "--max-rounds", "5"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "先写再删 report.md",

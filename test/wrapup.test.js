@@ -266,11 +266,15 @@ test("ERIX_NO_WRAPUP_INSTRUCTION disables the complete wrapup protocol", async (
   }
 });
 
-test("LLM normalization may only transcribe: findings whose value is not verbatim in the agent text are dropped (issue #127)", async () => {
+// issue #1338：这两格原来靠 `finalGuard` 的 `findings` 载荷看「归一化器改写的值被机械校验丢掉」。
+// findings 协议与 guard 回调一起删除 ⇒ 归一化信封只剩 `{done, summary, output}`。下面两格改钉
+// 删除后仍然真的存在的那两条事实：① 内联路径只拿 `output` 改终稿，凭空的值进不了正文；
+// ② 公开入口返回的信封不再有 `findings` 格（归一化器多写的键不会被透传）。
+test("LLM normalization only transcribes: a value the normalizer invented never reaches the final text (issue #127 → #1338)", async () => {
   const provider = createFakeProvider([
     // agent 原文里是打错的值 gold-417（没有末位 3）
     { content: [{ type: "text", text: "TARGET=gold-417" }], stopReason: "end_turn" },
-    // 归一化器"好心"补全成 gold-4173——不是原文子串，必须被机械校验丢掉
+    // 归一化器“好心”补全成 gold-4173——不是原文子串，且 findings 这一通道已不存在
     {
       content: [{
         type: "text",
@@ -279,57 +283,38 @@ test("LLM normalization may only transcribe: findings whose value is not verbati
       stopReason: "end_turn",
     },
   ]);
-  const seen = [];
-  await runDirect({
+  const result = await runDirect({
     provider,
     initialUserMessage: "报出 TARGET",
     executeTool: async () => "ok",
     maxRounds: 3,
     completion: false,
     reflection: { wrapupNormalize: true, roundJudge: false, judgeIntercept: false },
-    capabilities: {
-      hooks: {
-        finalGuard: async ({ findings }) => {
-          seen.push(findings);
-          return { action: "accept" };
-        },
-      },
-    },
   });
-  // 归一化的 findings 被丢弃 → guard 看到的是"没声明"
-  assert.deepEqual(seen, [undefined]);
+  assert.equal(result.finalText, "TARGET=gold-417", "终稿只认信封的 output（逐字搬运的那一份）");
+  assert.equal(
+    JSON.stringify(result.transcript ?? []).includes("gold-4173"),
+    false,
+    "归一化器凭空补的值不许渗进 transcript",
+  );
 });
 
-test("LLM normalization keeps findings copied verbatim from the agent text", async () => {
-  const provider = createFakeProvider([
-    { content: [{ type: "text", text: "TARGET=gold-417" }], stopReason: "end_turn" },
-    {
-      content: [{
-        type: "text",
-        text: '{"done":true,"summary":"s","output":"TARGET=gold-417","findings":{"TARGET":"gold-417","note":"没有用过的值"}}',
-      }],
-      stopReason: "end_turn",
+test("the normalized envelope has no findings channel: normalizeWrapupWithLlm returns exactly {done,summary,output} (issue #1338)", async () => {
+  const requests = [];
+  const evaluator = {
+    async chat(request) {
+      requests.push(request);
+      return {
+        content: [{
+          type: "text",
+          text: '{"done":true,"summary":"s","output":"TARGET=gold-417","findings":{"TARGET":"gold-417","note":"没有用过的值"}}',
+        }],
+      };
     },
-  ]);
-  const seen = [];
-  await runDirect({
-    provider,
-    initialUserMessage: "报出 TARGET",
-    executeTool: async () => "ok",
-    maxRounds: 3,
-    completion: false,
-    reflection: { wrapupNormalize: true, roundJudge: false, judgeIntercept: false },
-    capabilities: {
-      hooks: {
-        finalGuard: async ({ findings }) => {
-          seen.push(findings);
-          return { action: "accept" };
-        },
-      },
-    },
-  });
-  // 逐字子串的保留；凭空出现的值被剔除
-  assert.deepEqual(seen, [{ TARGET: "gold-417" }]);
+  };
+  const value = await normalizeWrapupWithLlm("TARGET=gold-417", evaluator);
+  assert.deepEqual(value, { done: true, summary: "s", output: "TARGET=gold-417" },
+    "信封只有三格：归一化器多写的 findings 不许透传（findings 协议已随 guard 删除）");
 });
 
 test("normalizeWrapupWithLlm parses the evaluator response", async () => {

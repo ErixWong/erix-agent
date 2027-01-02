@@ -11,7 +11,11 @@ const GUARD_METRIC_KEYS = [
 const DELIVERABLE_METRIC_KEYS = ["deliverables_checked", "deliverables_failed"];
 
 export function formatGuardMetrics(verification) {
-  if (!verification || verification.reason === "no_final_guard") return "guard=off";
+  // issue #1338：闸门不再挂在 guard 里 ⇒「根本没跑」的理由从 `no_final_guard` 改名为 `no_checks`
+  // （没有声明任何判据）。两种写法都当「off」渲染：CLI 那一行对调用方的承诺逐字不变。
+  if (!verification || verification.reason === "no_checks" || verification.reason === "no_final_guard") {
+    return "guard=off";
+  }
 
   const metrics = verification?.metrics ?? {};
   const declared = DELIVERABLE_METRIC_KEYS.some((key) => Number.isSafeInteger(metrics[key]));

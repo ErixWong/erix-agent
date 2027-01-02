@@ -184,34 +184,24 @@ test("parseReplArgs accepts a tools allowlist", () => {
   );
 });
 
-// issue #391 R3：repl 侧补齐交付物判据旗标（与 chat 同语义，含 R2 的同用要求）。
-test("parseReplArgs：--require-deliverable 默认关、必须与 --final-guard 同用（#391 R3）", () => {
+// issue #391 R3 建了 repl 侧的交付物判据旗标；issue #1338 撤了 final guard ⇒「必须与 --final-guard
+// 同用」这条同用要求随之退役（闸门已是引擎侧独立入口）。
+test("parseReplArgs：--require-deliverable 默认关、单独给就生效（#391 R3 → #1338）", () => {
   assert.equal(parseReplArgs([], "/tmp/project").requireDeliverable, undefined, "默认必须关闭");
   assert.equal(
-    parseReplArgs(["--final-guard", "--require-deliverable"], "/tmp/project").requireDeliverable,
+    parseReplArgs(["--require-deliverable"], "/tmp/project").requireDeliverable,
     true,
-  );
-  // 单独给 = 静默空转（引擎只在 guard 存在时才核判据）⇒ 显式失败，不自动装天真 guard
-  assert.throws(
-    () => parseReplArgs(["--require-deliverable"], "/tmp/project"),
-    /--require-deliverable 必须与 --final-guard 同用/u,
+    "闸门不再住在 guard 里 ⇒ 单独给就解析成功（旧行为：usage error）",
   );
   assert.throws(
-    () => parseReplArgs(["--final-guard", "--require-deliverable", "--require-deliverable"], "/tmp/project"),
+    () => parseReplArgs(["--require-deliverable", "--require-deliverable"], "/tmp/project"),
     /参数重复/u,
   );
-  // 环境变量同样算「有 guard」
-  const saved = process.env.ERIX_FINAL_GUARD;
-  process.env.ERIX_FINAL_GUARD = "1";
-  try {
-    assert.equal(parseReplArgs(["--require-deliverable"], "/tmp/project").requireDeliverable, true);
-  } finally {
-    if (saved === undefined) delete process.env.ERIX_FINAL_GUARD;
-    else process.env.ERIX_FINAL_GUARD = saved;
-  }
+  // `--final-guard` 本身也不再是已知旗标（未知参数直接报 usage error）。
+  assert.throws(() => parseReplArgs(["--final-guard"], "/tmp/project"), /未知参数/u);
 });
 
-test("runRepl：--final-guard + --require-deliverable ⇒ loopOptions.deliverables 是默认判据（#391 R3）", async () => {
+test("runRepl：--require-deliverable ⇒ loopOptions.deliverables 是默认判据（#391 R3 → #1338）", async () => {
   const home = await makeTmp("erix-repl-deliverable-");
   const input = new PassThrough();
   input.isTTY = true;
@@ -219,7 +209,7 @@ test("runRepl：--final-guard + --require-deliverable ⇒ loopOptions.deliverabl
   let captured;
   try {
     const mcpConfigPath = await writeEmptyMcpConfig(home);
-    const run = runRepl(["--session", "repl-deliverable", "--dir", home, "--final-guard", "--require-deliverable", "--config", mcpConfigPath], {
+    const run = runRepl(["--session", "repl-deliverable", "--dir", home, "--require-deliverable", "--config", mcpConfigPath], {
       input,
       output,
       sessionDir: home,
@@ -240,7 +230,7 @@ test("runRepl：--final-guard + --require-deliverable ⇒ loopOptions.deliverabl
     });
     input.end("hi\n/exit\n");
     await run;
-    assert.equal(typeof canonicalLoopOption(captured, "capabilities.hooks.finalGuard"), "function");
+    // issue #1338：`capabilities.hooks.finalGuard` 已删（旧断言钉的是「guard 真的装上了」）。
     const replCriteria = canonicalLoopOption(captured, "capabilities.checks.deliverables");
     assert.ok(Array.isArray(replCriteria), "旗标开了却没把判据交给引擎（就是静默空转）");
     assert.deepEqual(replCriteria.map((entry) => entry.name), ["files_written_exist"]);
@@ -835,14 +825,13 @@ test("chat artifacts resume in REPL and pass the final guard", async () => {
       provider: chatProvider,
       config: { model: "fake-model", maxOutputTokens: 1000 },
       maxRounds: 2,
-      finalGuard: false,
       idleTimeout: 0,
       toolOutput: () => {},
     });
     assert.equal(chatResult.verification.status, "skipped");
 
     const run = runRepl(
-      ["--session", "assembly-e2e", "--dir", dir, "--final-guard", "--config", join(dir, "mcp.json")],
+      ["--session", "assembly-e2e", "--dir", dir, "--config", join(dir, "mcp.json")],
       {
         input,
         output,
@@ -858,7 +847,10 @@ test("chat artifacts resume in REPL and pass the final guard", async () => {
     await run;
 
     const outputText = String(output.read());
-    assert.match(outputText, /guard=\{verified:1/u);
+    // issue #1338：没声明交付物判据 ⇒ 闸门根本没跑 ⇒ 那一行是 `guard=off`（旧的
+    // `guard={verified:1` 靠 guard accept 盖章，盖章这件事已不存在）。
+    // 本格真正的证据面是下面两条：续跑的 artifact 内容真的进了 repl 的请求。
+    assert.match(outputText, /guard=off/u);
     assert.ok(replProvider.requests[0].messages.some((message) => (
       JSON.stringify(message).includes("nonce=e2e-value")
     )));
@@ -955,7 +947,7 @@ test("#326-D 只有事实行的账本：恢复行报 0 条正文而不崩", asyn
 
 // issue #391 R2/R3：repl 侧的命名交付物判据（与 chat 逐字同口径：裸用 = 布尔，带值 = 命名清单）。
 test("parseReplArgs：--require-deliverable 带值 = 命名路径（可重复，空格与 = 都收，坏值逐格报错）", () => {
-  const parse = (args) => parseReplArgs(["--final-guard", ...args], "/tmp/project", "/tmp/home");
+  const parse = (args) => parseReplArgs(args, "/tmp/project", "/tmp/home");
   assert.deepEqual(parse(["--require-deliverable", "report.md"]).deliverablePaths, ["report.md"]);
   assert.deepEqual(parse(["--require-deliverable=report.md"]).deliverablePaths, ["report.md"]);
   assert.deepEqual(
@@ -980,10 +972,10 @@ test("parseReplArgs：--require-deliverable 带值 = 命名路径（可重复，
     code(Array.from({ length: 21 }, (_, index) => `--require-deliverable=f${index}.md`)),
     /最多 20 条/u,
   );
-  // 命名路径也必须与 --final-guard 同用
-  assert.throws(
-    () => parseReplArgs(["--require-deliverable", "report.md"], "/tmp/project", "/tmp/home"),
-    /--require-deliverable 必须与 --final-guard 同用/u,
+  // issue #1338：命名路径不再需要与 `--final-guard` 同用 ⇒ 单独给必须解析成功。
+  assert.deepEqual(
+    parseReplArgs(["--require-deliverable", "report.md"], "/tmp/project", "/tmp/home").deliverablePaths,
+    ["report.md"],
   );
 });
 
@@ -996,7 +988,7 @@ test("runRepl：--require-deliverable <path> ⇒ 命名判据交给引擎（name
   try {
     const mcpConfigPath = await writeEmptyMcpConfig(home);
     const run = runRepl(
-      ["--session", "repl-named", "--dir", home, "--final-guard", "--require-deliverable", "report.md", "--config", mcpConfigPath],
+      ["--session", "repl-named", "--dir", home, "--require-deliverable", "report.md", "--config", mcpConfigPath],
       {
         input,
         output,

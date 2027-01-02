@@ -28,11 +28,14 @@ const TOOL_ROUND = {
   stopReason: "tool_use",
 };
 
-const NORMALIZED_REPLY = '{"done":true,"summary":"s","output":"TARGET=gold-417","findings":{"TARGET":"gold-4173"}}';
+// issue #1338：归一化信封只剩 `{done, summary, output}`（`findings` 协议随 guard 一起删除）。
+const NORMALIZED_REPLY = '{"done":true,"summary":"s","output":"TARGET=gold-417"}';
 
 /**
  * 跑一个「工具轮 + 非 JSON 的 end_turn 轮」的最小现场，注入独立归一化 provider。
- * `finalGuard` 收到的是归一化**之后**的自报对象与 findings，正好拿来和公开入口的返回值对拍。
+ * issue #1338 之前这里拿 `capabilities.hooks.finalGuard` 的载荷当「归一化之后的自报对象」的
+ * 观察面；回调已删 ⇒ 现在用**引擎自己的终局**对拍：内联路径的信封 `output` 会替换终稿正文，
+ * 所看的就是 `result.finalText`（公开入口那一侧看返回信封的 `output`）。
  */
 async function runInlineNormalization({ text, reply, maxRounds = 3 }) {
   const provider = createFakeProvider([
@@ -42,7 +45,6 @@ async function runInlineNormalization({ text, reply, maxRounds = 3 }) {
   const normalizer = createFakeProvider([
     { content: [{ type: "text", text: reply }], times: 8 },
   ]);
-  const guards = [];
   const result = await runDirect({
     provider,
     initialUserMessage: "工作",
@@ -55,16 +57,8 @@ async function runInlineNormalization({ text, reply, maxRounds = 3 }) {
       judgeIntercept: false,
       judge: { provider: normalizer },
     },
-    capabilities: {
-      hooks: {
-        finalGuard: async ({ findings, selfReport }) => {
-          guards.push({ findings, selfReport });
-          return { action: "accept" };
-        },
-      },
-    },
   });
-  return { result, provider, normalizer, guards };
+  return { result, provider, normalizer };
 }
 
 /** 公开入口那一侧：同一个假 evaluator 手法，把请求原样收下来。 */
@@ -82,7 +76,7 @@ async function runPublicEntry({ text, reply }) {
 
 test("#406 B2-b 先红格：引擎内联与公开入口发出**同一份**归一化请求、得到**逐字相同**的信封", async () => {
   const text = "TARGET=gold-417";
-  const { normalizer, guards } = await runInlineNormalization({ text, reply: NORMALIZED_REPLY });
+  const { normalizer, result } = await runInlineNormalization({ text, reply: NORMALIZED_REPLY });
   const inlineRequest = normalizer.requests[0];
   assert.ok(inlineRequest, "内联路径必须真的发了一次归一化请求（否则后面的对拍是空转）");
 
@@ -105,18 +99,24 @@ test("#406 B2-b 先红格：引擎内联与公开入口发出**同一份**归一
     "两条路径必须发同一份提示词（改前：内联那份带 taskBrief/轮数，公开入口带 WRAPUP_NORMALIZATION_PROMPT）",
   );
 
-  // ② 同一份回答在两条路径上得到逐字相同的信封：归一化器改写的 finding（gold-4173 不在 agent
-  //    原文里）被**同一道**闸门判掉，两条路径都不该看见它。
+  // ② 同一份回答在两条路径上得到逐字相同的信封：归一化器改写的值不在 agent 原文里，
+  //    两道闸门（现已随 findings 协议删除）都许它过，但两条路径必须给出**同一个**结果。
   assert.deepEqual(publicValue, {
     done: true,
     summary: "s",
     output: "TARGET=gold-417",
   });
-  assert.deepEqual(guards.at(-1)?.selfReport, publicValue, "引擎自报对象必须与公开入口返回值逐字相同");
-  assert.equal(guards.at(-1)?.findings, undefined, "被改写的 finding 不许到达 guard（闸门对 agent 原文判）");
+  // issue #1338：对拍面从 `finalGuard` 载荷换成引擎自己的终局——内联信封的 `output` 会替换
+  // 终稿正文，所以它必须与公开入口返回信封的 `output` 逐字相同（两条路径同一个实现）。
+  assert.equal(result.finalText, publicValue.output,
+    "引擎内联路径采用的信封必须与公开入口返回的信封逐字同形（看它真的拿去改了终稿）");
 });
 
-test("#406 B2-b 闸门：findings 对**原文**判，不对修后 / 归一化器回答判", async () => {
+// issue #1338：`findings` 协议随 guard 一起删除 ⇒ 闸门不再对 findings 记账（旧行为：返回
+// `{ok:true, dropped:["api"]}`，因为 findings 的每个值必须逐字摘自 agent 原文）。
+// 现在闸门只回答一件事：这份信封合不合形；`wrapupValue` 的输出恒为 `{done, summary, output}`，
+// 归一化器多写的 findings（无论逐字还是改写）都不再被透传。
+test("#406 B2-b 闸门：只判信封形状，findings 不再是判据对象（#127 → #1338）", async () => {
   // 动态导入：本格要钉的两个符号是 B2-b 新增的内部件；静态导入会让「改前先红」变成整文件
   // 导入失败（红的理由就不是「两条路径不是同一个实现」了）。
   const { wrapupGate, wrapupValue } = await import("../src/reflection/wrapup.js");
@@ -127,18 +127,16 @@ test("#406 B2-b 闸门：findings 对**原文**判，不对修后 / 归一化器
   const gate = wrapupGate(original);
 
   const rewritten = { done: true, findings: { api: "http.request" } };
-  // 关键：即使把**修后文本**当第二个参数递进来（它会 `includes("http.request")`），闸门也不认——
-  // 判据是闭包里的 agent 原文。
-  assert.deepEqual(gate(rewritten, repaired), { ok: true, dropped: ["api"] });
-  assert.equal(wrapupValue(rewritten, original).findings, undefined, "被改写的值必须落成「不写这个键」");
-
-  // 逐字搬运的值照常保留（反斜杠是原文字节的一部分）。
   const verbatim = { done: true, findings: { api: String.raw`http\.request` } };
-  assert.deepEqual(gate(verbatim, repaired), { ok: true });
-  assert.deepEqual(wrapupValue(verbatim, original).findings, { api: String.raw`http\.request` });
+  // 改写的值与逐字的值现在走同一条路：闸门不再逐值核原文，也不再报 `dropped`。
+  assert.deepEqual(gate(rewritten, repaired), { ok: true }, "不再报 dropped：findings 不进判据");
+  assert.deepEqual(gate(verbatim, repaired), { ok: true }, "逐字搬运也不再被单独记账");
+  // 空串过去会被专门挡掉（`"".includes` 恒真）；现在它连判据都不进。
+  assert.deepEqual(gate({ done: true, findings: { note: "" } }, repaired), { ok: true });
 
-  // 空串一律丢弃（`"".includes` 恒真，不先挡掉就会让空声明混进 guard 的核验面）。
-  assert.deepEqual(gate({ done: true, findings: { note: "" } }, repaired), { ok: true, dropped: ["note"] });
+  // 输出面：恒为三格，findings 无论逐字还是凭空都不透传（「不写这个键」成了唯一行为）。
+  assert.deepEqual(wrapupValue(rewritten, original), { done: true, summary: "", output: "" });
+  assert.deepEqual(wrapupValue(verbatim, original), { done: true, summary: "", output: "" });
 });
 
 test("#406 B2-b 思考恒关：引擎内联与公开入口两条请求都透传 reasoning_effort:\"none\"", async () => {

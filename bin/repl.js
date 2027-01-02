@@ -342,21 +342,10 @@ export function parseReplArgs(argv, cwd = process.cwd(), home = homedir()) {
     usageError(`未知参数：${argument}`);
   }
 
-  // issue #391 R2/R3：与 chat **逐字同口径**——闸门跑在 guard 之内，没有 guard 就没有闸门，
-  // 单独给 `--require-deliverable` 是静默空转，所以显式失败（不是自动装一个天真 guard：
-  // 那会把「不带 --final-guard 的 repl 会话」的既有承诺面改掉）。
-  if (
-    (options.requireDeliverable === true
-      || options.requireDeliverableContent === true
-      || (options.deliverablePaths?.length ?? 0) > 0)
-    && options.finalGuard !== true
-    && process.env.ERIX_FINAL_GUARD?.trim() !== "1"
-  ) {
-    usageError(
-      "--require-deliverable 必须与 --final-guard 同用（或设 ERIX_FINAL_GUARD=1）："
-      + "交付物判据是拦 guard accept 的**闸门**，引擎只在 guard 存在时才核它；单独用等于什么都不核",
-    );
-  }
+  // issue #1338：final guard 已撤 ⇒ issue #391 R2/R3 的「`--require-deliverable` 必须与
+  // `--final-guard` 同用（或 ERIX_FINAL_GUARD=1）」这条同用规则随之退役：deliverables 是引擎侧
+  // **独立**的终局闸门，单独给旗标就生效（与 `bin/cli.js` 同口径）。旧规则留着只会把一个
+  // 本来能工作的写法报成 usage error。
   // issue #391 R2：条数上限是**合计**的（布尔那条也占一个 `deliverables` 槽位），与 chat 同口径。
   const declaredCriteria = (options.requireDeliverable === true ? 1 : 0)
     + (options.requireDeliverableContent === true ? 1 : 0)

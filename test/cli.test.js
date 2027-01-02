@@ -275,8 +275,10 @@ test("CLI formats guard metrics and shows disabled guards explicitly", () => {
     }),
     "guard={verified:1,skipped:0,revised:1,unverified:0,guard_error:0}",
   );
+  // issue #1338：闸门不再挂在 guard 里面 ⇒ 理由从 `no_final_guard` 改名为 `no_checks`
+  // （没声明任何判据 = 「闸门根本没跑」，退出码仍是 4）。渲染面依旧逐字 `guard=off`。
   assert.equal(
-    formatGuardMetrics({ status: "skipped", reason: "no_final_guard" }),
+    formatGuardMetrics({ status: "skipped", reason: "no_checks" }),
     "guard=off",
   );
   // issue #391 R3：声明了交付物判据时（引擎才写这两个计数）多渲染两个键。
@@ -1729,19 +1731,16 @@ test("#326-D 账本里有 messages 缺失/为 null 的老行时续跑也不崩",
 
 // issue #386 切片 2：CLI 侧**默认关闭**的交付物判据（`--require-deliverable`）。
 // issue #391 R2：它必须与 `--final-guard` 同用——单独给是 usage error（不是静默空转）。
-test("parseChatArgs parses --require-deliverable, and it is off by default (issue #386 slice 2)", () => {
+test("parseChatArgs parses --require-deliverable, and it is off by default (issue #386 slice 2 → #1338)", () => {
   assert.equal(parseChatArgs(["hello"], "/tmp/project").requireDeliverable, undefined,
-    "默认必须关闭：开了它会改掉「成功 + 无 --final-guard ⇒ exit 4」的既有退出码承诺");
-  // #391 R2：这一格从「单独给也能解析」改成「必须与 --final-guard 同用」——**不是放宽**：
-  // 单独给的那一格现在由下面那条 assert.throws 钉着（闸门跑在 guard 之内，没有 guard 就没有闸门，
-  // 旧行为是静默空转：用户以为在要求交付物，实际一个字都没核）。
+    "默认必须关闭：开了它会改掉「没有判据 ⇒ exit 4」的既有退出码承诺");
+  // issue #1338：final guard 已撤，`--require-deliverable` **不再需要与谁同用**——
+  // deliverables 是引擎侧独立的终局闸门，单独给就生效（旧规则「必须与 --final-guard 同用」
+  // 随旗标一起退役）。
   assert.equal(
-    parseChatArgs(["hello", "--final-guard", "--require-deliverable"], "/tmp/project").requireDeliverable,
+    parseChatArgs(["hello", "--require-deliverable"], "/tmp/project").requireDeliverable,
     true,
-  );
-  assert.throws(
-    () => parseChatArgs(["hello", "--require-deliverable"], "/tmp/project"),
-    /--require-deliverable 必须与 --final-guard 同用/u,
+    "单独给就解析成功",
   );
   assert.throws(
     () => parseChatArgs(["hello", "--require-deliverable", "--require-deliverable"], "/tmp/project"),
@@ -1816,7 +1815,7 @@ test("createNamedDeliverableChecks：每条一个判据、name = 声明路径、
 // issue #391 R2：`--require-deliverable <path>`（可重复）＝**命名**交付物判据。
 // 裸用保持现语义（布尔判据），带值 = 「这次任务必须交付这些文件」——两种语义在 CLI 层也分开。
 test("parseChatArgs：--require-deliverable 带值 = 命名路径（可重复，空格与 = 两种写法都收）", () => {
-  const parse = (args) => parseChatArgs(["hello", "--final-guard", ...args], "/tmp/project");
+  const parse = (args) => parseChatArgs(["hello", ...args], "/tmp/project");
   // 默认：既没有布尔开关，也没有命名清单
   const bare = parseChatArgs(["hello"], "/tmp/project");
   assert.equal(bare.requireDeliverable, undefined);
@@ -1839,10 +1838,10 @@ test("parseChatArgs：--require-deliverable 带值 = 命名路径（可重复，
   assert.deepEqual(both.deliverablePaths, ["a.md"]);
 });
 
-test("parseChatArgs：--require-deliverable 的坏值逐格报 usage error（空值 / 重复 / 超限 / 缺 guard）", () => {
+test("parseChatArgs：--require-deliverable 的坏值逐格报 usage error（空值 / 重复 / 超限）", () => {
   const code = (args) => {
     try {
-      parseChatArgs(["hello", "--final-guard", ...args], "/tmp/project");
+      parseChatArgs(["hello", ...args], "/tmp/project");
       return "no-throw";
     } catch (error) {
       return error.message;
@@ -1859,14 +1858,15 @@ test("parseChatArgs：--require-deliverable 的坏值逐格报 usage error（空
     code(["--require-deliverable", ...full.flatMap((name) => ["--require-deliverable", name])]),
     /合计最多 20 条/u,
   );
-  // 命名路径同样必须与 --final-guard 同用（闸门在 guard 之内）
-  assert.throws(
-    () => parseChatArgs(["hello", "--require-deliverable", "report.md"], "/tmp/project"),
-    /--require-deliverable 必须与 --final-guard 同用/u,
+  // issue #1338：命名路径不再需要与 `--final-guard` 同用（闸门已独立）⇒ 单独给必须解析成功。
+  assert.deepEqual(
+    parseChatArgs(["hello", "--require-deliverable", "report.md"], "/tmp/project").deliverablePaths,
+    ["report.md"],
+    "单独给命名判据就生效（旧规则「必须与 --final-guard 同用」已随旗标退役）",
   );
   // 裸旗标重复仍然报重复（既有断言不动）
   assert.throws(
-    () => parseChatArgs(["hello", "--final-guard", "--require-deliverable", "--require-deliverable"], "/tmp/project"),
+    () => parseChatArgs(["hello", "--require-deliverable", "--require-deliverable"], "/tmp/project"),
     /参数重复/u,
   );
 });
