@@ -234,3 +234,42 @@ export function buildFoldedRecordArchive(options = {}) {
     },
   };
 }
+
+/**
+ * 同一轮里**多折**时的夹断留痕合并（issue #1308 返工）。
+ *
+ * 为什么不能「后一折覆盖」（修前行为）：这一格的存在理由就是上面③——「被夹断」与「没折过」
+ * 不能同形。一轮里折两次时，前一折丢了 5 条、后一折一条没丢 ⇒ 覆盖后账本上写成
+ * `droppedMessages: 0`，那个「曾经夹断」的事实又静默消失了（唯一读者 `src/tools/recall.js`
+ * 的 `archiveClamped` 就靠这两个数报 `truncated`）。
+ *
+ * 口径：**计数逐折累加**。同一会话里各折归档的正文集互不重复（`selectUnarchived` 按指纹去重），
+ * 所以 `messages` / `bytes` 可加；丢掉的去重跳过的同理。只对**存在**的键求和（无键 = 没发生，
+ * 不许造假 0）；一个键都没有 ⇒ 不写该键。`capBytes` 是配置常量不是量 ⇒ 取最后一个已知值；
+ * 不认识的键同样取最后一个已知值（不猜它的可加性）。
+ *
+ * @param {Record<string, any>[]} metas 按折叠顺序的各折 `foldedPayloadMeta`
+ * @returns {Record<string, any>|undefined} 空入参 ⇒ `undefined`
+ */
+export function mergeRoundFoldedPayloadMeta(metas) {
+  const list = (Array.isArray(metas) ? metas : []).filter(
+    (meta) => meta !== null && typeof meta === "object",
+  );
+  if (list.length === 0) return undefined;
+  if (list.length === 1) return list[0];
+  /** @type {Record<string, any>} 其余键：后者赢（与单折时的形状一致，只多不少） */
+  const merged = {};
+  for (const meta of list) {
+    for (const [key, value] of Object.entries(meta)) {
+      if (value !== undefined) merged[key] = value;
+    }
+  }
+  for (const key of ["messages", "bytes", "droppedMessages", "droppedBytes", "dedupedMessages", "dedupedBytes"]) {
+    const values = list
+      .map((meta) => meta[key])
+      .filter((value) => Number.isSafeInteger(value));
+    if (values.length === 0) continue;
+    merged[key] = values.reduce((total, value) => total + value, 0);
+  }
+  return merged;
+}
