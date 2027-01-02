@@ -48,10 +48,6 @@ import {
   MIN_TIMEOUT_MS,
 } from "./erix-run-core.js";
 import {
-  FINAL_GUARD_TIMEOUT_MS,
-  FINAL_GUARD_WORST_CASE_MS,
-} from "./erix-run-final-guard.js";
-import {
   createAsyncRuntime,
   globalAsyncJobRegistry,
   globalCompletionSendRegistry,
@@ -159,41 +155,24 @@ const parameters = Type.Object({
         + "只在工具结果里可回验，不落账本新记录。不接回忆端口 ⇒ `recall_ask` 恒 unavailable（不降级）。",
     }),
   ),
-  finalGuard: Type.Optional(
-    Type.Boolean({
-      description:
-        "**默认关**：终稿核验（finalGuard）。开启时才向 runToolLoop 透传 finalGuard 回调，"
-        + "终局 verification 才可能是 verified（默认关时恒 skipped ⇒ end_turn 不是交付证明）。\n"
-        + "代价与约束：最坏多 ≤2 个模型往返（引擎 finalGuardMaxRetries 默认 2）+ 最多 3 次 guard 等待；\n"
-        + `本层因此**显式**下发 finalGuardTimeoutMs=${FINAL_GUARD_TIMEOUT_MS}（而不是引擎默认的 30_000）：\n`
-        + "引擎只在轮边界查截止时间，stop 判定 → guard 之间没有 deadline 检查，默认 30s × 3 会被\n"
-        + "本层自己那根挂在 timeoutMs 上的硬 abort 掉 ⇒ 钱花了却拿不到 verified。开启时本层把硬 abort\n"
-        + `往后挪 ${FINAL_GUARD_WORST_CASE_MS}ms（= 3 × ${FINAL_GUARD_TIMEOUT_MS}），run 自身截止线不变。\n`
-        + "开启后终稿要依次写 ## 取证边界 / ## 基点 / ## 结论 / ## 未验证（提示词里会同步要求），\n"
-        + "其中「## 基点」声明的字面值必须在本次工具返回里逐字找得到（唯一的硬闸，对不上就 revise）。",
-    }),
-  ),
-  finalGuardTimeoutMs: Type.Optional(
-    Type.Integer({
-      minimum: 200,
-      maximum: 600_000,
-      description:
-        `单次 guard 等待上限（毫秒），默认 ${FINAL_GUARD_TIMEOUT_MS}；只在 finalGuard: true 时有意义（没开启时传了会报 bad_params）。`
-        + "⚠ 它同时是**交付物判据**的超时（引擎复用同一个旋钮）：一次 attempt 的最坏等待 = 判据条数 × 该上限 + guard 上限。",
-    }),
-  ),
+  // issue #1338：`finalGuard` / `finalGuardTimeoutMs` 两个参数已删。宿主侧的终稿谓词（finalGuard
+  // 回调 + 四段存在性 + 基点溯源）整体退役，引擎能力面（`capabilities.hooks`，16 个回调）里没有
+  // `finalGuard` 了；终局核验只剩引擎自己的**交付物闸门**（下面两个开关），
+  // `verification.status` 由闸门直接给 ⇒ 不声明判据就是 `skipped` / `no_checks`。
   // issue #391 R5：交付物机器判据的**命名开关**（不开放宿主自定义 check 函数：跨扩展边界传函数不安全）。
   requireDeliverable: Type.Optional(
     Type.Boolean({
       description:
         "**默认关**：交付物机器判据（`requireDeliverable`）。为 true 时启用一条磁盘事实判据——"
         + "「本次 run 用写工具声明过的每个路径，收尾时都必须真的在盘上」（读 `fileWrites` 原始路径，"
-        + "不是 40 码点摘要）。判据跑在 guard **之前**：guard 说 accept 而判据没过 ⇒ `verification` 变成 "
-        + "unverified + `reason: \"deliverables_failed\"`（机器证据压过 guard 意见），`termination.reason` 不变。\n"
-        + "**必须与 `finalGuard: true` 同用**：判据是拦 guard accept 的闸门，没有 guard 就没有闸门——"
-        + "单独开是 bad_params（不静默空转）。\n"
-        + "成本：判据与 guard 共享同一个 `finalGuardTimeoutMs` 预算 ⇒ 1 条判据让每次 attempt 的上限多一倍"
-        + `（默认 10s ⇒ 最坏额外 ${FINAL_GUARD_WORST_CASE_MS * 2}ms 而不是 ${FINAL_GUARD_WORST_CASE_MS}ms）。\n`
+        + "不是 40 码点摘要）。判据就是终局闸门本身（issue #1338：宿主侧 finalGuard 已退役）："
+        + "全过 ⇒ `verification.status = \"verified\"`；有不过 ⇒ `unverified` + `reason: \"deliverables_failed\"`，"
+        + "并把停机原因改写为 `termination.reason: \"deliverables_unverified\"`（机器证据是唯一验收事实）。\n"
+        + "**独立可用**（#1338：「必须与 finalGuard 同用」的配对要求已删）：不声明任何判据才是「不核验」，"
+        + "那条路落在 `skipped` + `reason: \"no_checks\"`，不是 `verified`。\n"
+        + "成本：每条判据的等待上限是引擎的 `config.guard.deliverablesTimeoutMs`（默认 30_000ms，逐条计时）；"
+        + "磁盘存在性检查是微秒级，实际上碰不到它。判不过时引擎可以补一轮去落盘（补齐轮；"
+        + "`verification.metrics.deliverable_gap_rounds` 只在真补过时才出现）。\n"
         + "只认真布尔：`\"true\"` / `1` 归 bad_params。本工具**不**接受宿主自定义的 check 函数（跨扩展边界传函数不安全）。\n"
         + "⚠ 它判的是「声明过的写路径还在盘上」，**模型什么都不声明时空集合恒真**（一次工具都没调也能 verified）。"
         + "要「这次必须交付 report.md」请用 `deliverablePaths`——那是另一个问题，不是同一个开关的细化。",
@@ -215,8 +194,8 @@ const parameters = Type.Object({
           + "没接线时判据拿到 undefined ⇒ 恒 ok:false，见 docs/host-upgrade-guide-0.24.0.md §9）；绝对路径不需要 cwd。\n"
           + `条数 1..${DELIVERABLE_PATHS_LIMIT}（引擎 DELIVERABLES_LIMIT），路径不许重复（判据名 = 路径，引擎要求唯一）；`
           + "非数组 / 空串 / 空数组 / 超限 / 重复均归 bad_params（在宿主侧就挡）。"
-          + "**必须与 `finalGuard: true` 同用**（没有 guard 就没有闸门，单独给是 bad_params）。"
-          + "判据跑在 guard 之前、与 guard 共享 `finalGuardTimeoutMs` ⇒ 每条判据让每次 attempt 的上限再加一个该上限。",
+          + "**独立可用**（issue #1338：与 `finalGuard` 的配对要求已删）：这条判据自己就是终局闸门。"
+          + "每条判据的等待上限是引擎的 `config.guard.deliverablesTimeoutMs`（默认 30_000ms，逐条计时）。",
       },
     ),
   ),
@@ -355,21 +334,27 @@ const artifactsSchema = Type.Object({
 
 /**
  * 引擎的验证结论（issue #277：此前只在真值源里、schema 没声明，模型按 schema 读就看不见它）。
- * 形状 = `runToolLoop` 返回的 `verification`（`src/loop/termination.js:271` 处组装：
- * `{...ctx.verification, metrics: {...ctx.guardMetrics}}`），口径见
+ * 形状 = `runToolLoop` 返回的 `verification`（`src/loop/termination.js` 里组装：
+ * `{...ctx.verification, metrics: {...ctx.verificationMetrics}}`），口径见
  * `docs/host-consumer-contract.md`「Final-answer verification」。
- * `status` 是**字符串而不是 enum**：契约现有四值（`verified`/`skipped`/`unverified`/`error`），
- * 但引擎加第五个值时不该让这条已发布承诺反过来变成「视图比 schema 多」的新漂移（本单修的就是这个方向）。
+ * `status` 是**字符串而不是 enum**：契约现在只有三值（`verified` / `skipped` / `unverified`），
+ * 但引擎加第四个值时不该让这条已发布承诺反过来变成「视图比 schema 多」的新漂移（本单修的就是这个方向）。
+ * issue #1338：guard 时代的第四值 `error` 已删。
  */
 const verificationSchema = Type.Object({
   status: Type.String({
     description:
-      "引擎对最终答案的验证结论：verified / skipped / unverified / error（缺 finalGuard 时是 skipped + reason=no_final_guard）。"
+      "引擎对最终答案的验证结论（交付物闸门给的）：verified / skipped / unverified。"
+      + "没声明任何判据时是 skipped + reason=no_checks（issue #1338：finalGuard 已退役，"
+      + "不声明判据就是「没核验」，不是「核验不过」）。"
       + "end_turn 不是交付证明——只有 verified 才可当已验证事实消费。",
   }),
   reason: Type.Optional(Type.String()),
   detail: Type.Optional(Type.String()),
-  // 引擎的 guardMetrics 计数（verified/skipped/revised/unverified/guard_error），键集随引擎演进，故用 Record。
+  // 引擎的交付物闸门计数（`src/loop/orchestrator.js` 的 `verificationMetrics`）：
+  // `verified` / `skipped` / `unverified` 三个状态计数恒在；`deliverables_checked` / `deliverables_failed`
+  // 只在声明了判据的 run 里出现；`deliverable_gap_rounds` 只在真补跑过补齐轮时现写。
+  // 键集随引擎演进，故用 Record；它是**计数器而不是第二个裁决**，不许当 status 读（契约同一口径）。
   metrics: Type.Optional(Type.Record(Type.String(), Type.Number())),
 });
 
@@ -440,7 +425,7 @@ export const erixRunTool = defineTool({
     "erix_run 的 cwd 必须是绝对路径，task 必须自包含（内层 run 看不到本次会话历史）。",
     "erix_run 每次调用都是一次完整多轮 run（多次模型调用）；只在任务确实需要多轮自主执行时用。",
     "erix_run 返回 ok:false 时先读 termination.reason / termination.errorCode / diagnostics 再决定下一步，别盲目重跑。",
-    "erix_run 的 verification.status 是引擎的验证结论（verified/skipped/unverified/error）：只有 verified 才可当已验证事实消费；缺 finalGuard 时恒为 skipped，end_turn 本身不是交付证明。",
+    "erix_run 的 verification.status 是引擎的验证结论（verified/skipped/unverified，issue #1338 起没有 error）：只有 verified 才可当已验证事实消费；没声明交付物判据（requireDeliverable / deliverablePaths）时恒为 skipped + no_checks，end_turn 本身不是交付证明。",
     "要过期内审内层过程时传 sessionDir：返回的 artifacts.transcriptPath / artifacts.judgeLogPath 是真路径（null = 本次没落盘）。",
     "erix_run 的 resumable 是**事实而不是承诺**：传了 sessionDir / transcript（落了盘）且 transcript 真写出来了才是 true。为 true 时 diagnostics.resume.handle 就是续跑坐标，下一次调用传 resume=<handle>（+ 原 cwd）就**接着那份账本跑**（消息历史/轮号/用量都不重置；传了 task 就当成一条新的用户轮追加）；为 false 时 diagnostics.resume.reason 会说是哪一种没有（没落盘 / 落盘失败）。扩轮只在 maxRounds ≥ 16 开了 judge 后才会发生。",
     "erix_run **缺省异步**（issue #1144）：派工即返回句柄，派工时务必带上 sessionDir（不带 = /reload 后无痕可查），拿住返回的 runId；之后用 action:\"status\" 查进度、action:\"result\" 取终局四件套 + artifacts、action:\"cancel\" 取消（终局记成 aborted）；确实要等到底才拿终局，就显式传 async:false。",

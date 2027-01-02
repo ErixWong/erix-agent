@@ -18,21 +18,10 @@ import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 
-// #314：终稿核验（finalGuard）谓词层。本文件只做「开关 + 透传 + 成本计数 + 账本读口」，
-// 谓词本体（四段存在性 / 基点溯源 / 派生结论提醒）在 erix-run-final-guard.js。
-// issue #797：证据面从「只有存活窗口」换成「存活窗口 ∪ 账本」——账本的**读**在本文件
-// （`readLedgerEvidence`：只有 store 这个注入端口，谓词层依旧不读盘），**匹配**在谓词层。
-import {
-  buildLedgerEvidence,
-  createFinalGuardTally,
-  createFinalGuardVerify,
-  finalGuardWorstCaseMs,
-  FINAL_DRAFT_PROMPT,
-  FINAL_GUARD_TIMEOUT_MS,
-  FINAL_GUARD_WORST_CASE_MS,
-  honestVerificationReason,
-  summarizeFinalGuard,
-} from "./erix-run-final-guard.js";
+// issue #1338：finalGuard（宿主侧终稿谓词层）已整体退役 —— 引擎不再接受 `hooks.finalGuard`，
+// `erix-run-final-guard.js` 连同它的「四段存在性 / 基点溯源 / 账本证据面」一起删除。
+// 终局核验现在只剩**引擎自有的交付物闸门（deliverables）**：宿主只声明判据（下面
+// `requireDeliverable` / `deliverablePaths` 编译出的 `{name, check}`），`verification` 由闸门直接给。
 
 /** erix-agent 库入口（目录或文件）的环境变量。 */
 export const LIB_ENV = "ERIX_AGENT_LIB";
@@ -407,7 +396,7 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  *   effort?:unknown,
  *   budgetTokens?:unknown, foldAtRatio?:unknown,
  *   sessionDir?:unknown, transcript?:unknown, maxExtensions?:unknown, maxRoundsCap?:unknown, extensionStep?:unknown,
- *   judgeDoneAdvisory?:unknown, finalGuard?:unknown, finalGuardTimeoutMs?:unknown,
+ *   judgeDoneAdvisory?:unknown,
  *   requireDeliverable?:unknown, deliverablePaths?:unknown, resume?:unknown,
  *   recall?:unknown}} raw
  * @param {{home?:string}} [options]
@@ -415,7 +404,7 @@ export function resolveArtifacts({ transcriptPath, judgeLogPath }) {
  *   effort?:string,
  *   budgetTokens?:number, foldAtRatio?:number,
  *   sessionDir?:string, maxExtensions?:number, maxRoundsCap?:number, extensionStep?:number,
- *   judgeDoneAdvisory?:boolean, finalGuard?:boolean, finalGuardTimeoutMs?:number,
+ *   judgeDoneAdvisory?:boolean,
  *   requireDeliverable?:boolean, deliverablePaths?:string[], resume?:object,
  *   recall?:boolean}}
  */
@@ -521,38 +510,12 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
   const sessionDir = parseSessionDir(raw, { home });
   if (sessionDir !== undefined) params.sessionDir = sessionDir;
 
-  // #314 R1：终稿核验开关，**默认关**（不往下传 ⇒ 引擎 verification 恒 `skipped`，
-  // 现有断言一条不改）。只认**真布尔 true**：`"true"` / `1` 这类脏值直接报错，
-  // 静默当成「没开」就是把用户的核验意图吞掉。
-  const finalGuardRaw = raw?.finalGuard;
-  if (finalGuardRaw !== undefined && finalGuardRaw !== null && finalGuardRaw !== "") {
-    if (typeof finalGuardRaw !== "boolean") {
-      throw new ErixRunError(
-        "bad_params",
-        `finalGuard 只能是 true | false，收到 ${JSON.stringify(finalGuardRaw)}`,
-      );
-    }
-    if (finalGuardRaw) {
-      params.finalGuard = true;
-      // 坑 ①：guard 等待发生在 stop 判定之后，而引擎只在**轮边界**看截止时间
-      //（`src/loop/orchestrator.js` 的 `remainingMs()`），本层那根 `setTimeout` 硬 abort
-      // 却在 `params.timeoutMs` 上。所以开启时**显式**下发一个比引擎默认（30s）小得多的
-      // 等待上限，并把宿主硬 abort 往后挪 `FINAL_GUARD_WORST_CASE_MS`（见 runErixRun）。
-      params.finalGuardTimeoutMs = positiveInt(raw?.finalGuardTimeoutMs, FINAL_GUARD_TIMEOUT_MS, {
-        min: 200, max: 600_000, name: "finalGuardTimeoutMs",
-      });
-    }
-  }
-  // 没开启时 `finalGuardTimeoutMs` 是个无意义的悬空值，不能让它悄悄出现在 params 里。
-  if (params.finalGuard !== true && raw?.finalGuardTimeoutMs !== undefined
-    && raw?.finalGuardTimeoutMs !== null && raw?.finalGuardTimeoutMs !== "") {
-    throw new ErixRunError(
-      "bad_params",
-      "finalGuardTimeoutMs 只在 finalGuard: true 时有意义（没开启就别传，否则容易误以为在核验）",
-    );
-  }
+  // issue #1338：`finalGuard` / `finalGuardTimeoutMs` 这两个参数**已随 guard 一起删除**。
+  // 引擎不再接受 `hooks.finalGuard`（16 个回调里没有它），判据超时改名为
+  // `config.guard.deliverablesTimeoutMs`（默认 30_000）：判据是引擎自有的终局闸门，
+  // 不再有「guard 等待 × revise」这种最坏开销，宿主也不再需要为它挪硬 abort。
 
-  // issue #391 R5：交付物判据开关，**默认关**。形状照 `finalGuard`（只认真布尔，只保留 true）。
+  // issue #391 R5 / #1338：交付物判据开关，**默认关**。只认真布尔，只保留 true。
   // 这里**只给命名判据**，不开放「宿主自定义 check 函数」入口：跨扩展边界传函数不安全
   // （pi 的扩展装载/序列化面不可控，`details` 与 `structured_output` 更是要求纯数据），
   // 所以判据本体由 `bin/final-guard.js` 的 `createDeliverableChecks()` 提供，宿主只能选「用不用」。
@@ -566,9 +529,9 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
     }
     if (requireDeliverableRaw) params.requireDeliverable = true;
   }
-  // 与 CLI 逐字同口径（#391 R2）：判据是拦 guard `accept` 的闸门，引擎只在 `finalGuard` 存在时
-  // 才核它 ⇒ 没有 `finalGuard: true` 时交付物判据是**静默空转**，必须显式失败
-  // （不替宿主自动开 guard：那会改掉「不传 finalGuard ⇒ verification 恒 skipped」这条承诺）。
+  // issue #1338：**配对要求已删** —— 交付物判据现在是引擎的独立终局闸门，不再挂在 guard 上。
+  // 单独开 `requireDeliverable` / `deliverablePaths` 就是完整可用：判据过 ⇒ `verified`，
+  // 没过 ⇒ `unverified` + `reason: "deliverables_failed"`，停机原因改写为 `deliverables_unverified`。
   //
   // issue #391 R1：**命名**交付物判据（`deliverablePaths`）——与上面那个布尔开关是**两个不同的问题**，
   // 两个都要留：
@@ -625,13 +588,6 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
   }
   const declaredCriteria = (params.requireDeliverable === true ? 1 : 0)
     + (params.deliverablePaths?.length ?? 0);
-  if (declaredCriteria > 0 && params.finalGuard !== true) {
-    throw new ErixRunError(
-      "bad_params",
-      "交付物判据（requireDeliverable / deliverablePaths）只在 finalGuard: true 时有意义："
-      + "判据是拦 guard accept 的闸门，没有 guard 就没有闸门（单独开等于什么都不核）",
-    );
-  }
   // 条数上限是**合计**的：布尔那条也占一个 `deliverables` 槽位（引擎看的是数组长度）。
   if (declaredCriteria > DELIVERABLE_PATHS_LIMIT) {
     throw new ErixRunError(
@@ -642,8 +598,8 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
   }
 
   // 0.35.0：回忆工具挂载开关，**默认开**（需要回忆的正是被折叠过的长 run，而这两个工具只在
-  // 模型真调用时才花钱）。形状照 `finalGuard`：只认真布尔，`"true"` / `1` 归 bad_params
-  // （当成「没传」就是把用户意图吞掉）。与 finalGuard 的差别只在**默认值**：这里缺省 true，
+  // 模型真调用时才花钱）。形状照 `requireDeliverable`：只认真布尔，`"true"` / `1` 归 bad_params
+  // （当成「没传」就是把用户意图吞掉）。与 requireDeliverable 的差别只在**默认值**：这里缺省 true，
   // 且**总是写进 params**（含 false），让下游 `params.recall !== false` 永远拿到真布尔。
   // 本单**不做**：不接 `recordEvidence`（见 HOST_REGISTERED_TOOL_PHRASES 上方的说明）、
   // 不新增配置面、不引入第二个模型（recallProvider 就是主 provider）。
@@ -661,9 +617,9 @@ export function parseRunParams(raw = {}, { home = homedir() } = {}) {
   }
 
   // issue #322 的宿主侧口子：评审意见回灌开关，**默认关**（没传就不写进 params，
-  // 让引擎自己的缺省 false 生效——本层不替引擎造默认值）。形状照上面的 `finalGuard`：
+  // 让引擎自己的缺省 false 生效——本层不替引擎造默认值）。形状照上面的 `requireDeliverable`：
   // 只认真布尔，`"true"` / `1` 这类脏值直接报错（当成「没传」就是把用户意图吞掉）。
-  // 与 finalGuard 的**唯一**差别：`false` 也原样保留（宿主明确说「关」，透传下去就是事实，
+  // 与 requireDeliverable 的**唯一**差别：`false` 也原样保留（宿主明确说「关」，透传下去就是事实，
   // 不是替引擎填的默认值）。
   const judgeDoneAdvisoryRaw = raw?.judgeDoneAdvisory;
   if (judgeDoneAdvisoryRaw !== undefined && judgeDoneAdvisoryRaw !== null && judgeDoneAdvisoryRaw !== "") {
@@ -1592,7 +1548,7 @@ function mentionsToolName(text, name) {
 }
 
 /** 内层 system prompt：复用 bin/tools.js 的工具提示词装配（与 CLI 同一口径）。 */
-export function buildSystemPrompt({ lib, cwd, todo = false, tools, finalDraft = false } = {}) {
+export function buildSystemPrompt({ lib, cwd, todo = false, tools } = {}) {
   // 兜底不再手抄名单（R1）：能拿到引擎装配就用它；否则用**实际注册数组**生成（优先用调用方
   // 传进来的 `tools`——那正是交给 runToolLoop 的那一个；拿不到则现场调 `createCliTools`）。
   // 两者都拿不到 ⇒ `buildToolListLine` 抛错（C4：不许出现「少两个工具的名单」）。
@@ -1619,10 +1575,10 @@ export function buildSystemPrompt({ lib, cwd, todo = false, tools, finalDraft = 
     + "\n\n交付规则：直接在工作目录里改文件（清单里的写类工具都能用），"
     + "收尾只写简短摘要——改了什么、为什么、如何验证；不要粘贴大段代码或文件全文。"
     + "\n\n任务完成时首行写「任务已完成」，再接摘要。"
-    // #314 R2：终稿四段的槽位只在**开了 finalGuard 时**写进提示词——默认关时提示词
-    // 一个字节不变（C6 的默认路径零行为变化），也不让模型去满足一个没人校验的格式。
-    // 文案与 guard 的段名常量同源：`FINAL_DRAFT_SECTIONS` / `FINAL_DRAFT_PROMPT`。
-    + (finalDraft === true ? FINAL_DRAFT_PROMPT : "")
+    // issue #1338：终稿四段（## 取证边界 / ## 基点 / ## 结论 / ## 未验证）的槽位随 finalGuard
+    // 一起删：引擎不再核验那些段，提示词里继续要求就是「让模型去满足一个没人校验的格式」。
+    // 现在宿主能递给内层模型的终局约束只有**交付物**（`requireDeliverable` / `deliverablePaths`
+    // 的闸门口径写在 erix-run.ts 的工具描述里，由工具递给内层模型）。
     // 与 `bin/system-prompt.js` 的 `PLAN_DIRECTIVE` **逐字一致**（本层拿不到 bin/ 的静态 import：
     // `lib.binTools` 只注入 `bin/tools.js` 的导出）。改一处必须同步另一处，否则两种宿主给出两种节奏。
     + "\n\n每轮开始先用一句话（≤30字）说明当前计划。互不依赖的工具调用放在同一轮一起发出"
@@ -1683,8 +1639,16 @@ export function formatLoopEvent(event) {
         + `tokens ${event.compaction?.tokensBefore ?? "?"}→${event.compaction?.tokensAfter ?? "?"}`;
     case "model_metadata_missing":
       return `⚠ model_metadata_missing：${preview(event.detail, 200)}`;
-    case "final_guard":
-      return `final_guard：${event.action ?? "?"}${event.reason ? `（${event.reason}）` : ""}`;
+    case "deliverables":
+      // issue #1338：事件名 `final_guard` → `deliverables`（宿主侧 guard 退役，这条是判据闸门自己发的）。
+      // 载荷：`{round, action: "verified"|"unverified", deliverables_failed}`（src/loop/termination.js）。
+      return `deliverables：${event.action ?? "?"}`
+        + `${event.deliverables_failed ? `（未通过 ${event.deliverables_failed} 条）` : ""}`;
+    case "final_guard_extend":
+      // 事件名**故意保留**（#1338 只改 `final_guard`，扩轮那条的名字是契约里钉住的）：
+      // 载荷现在是「交付物没过 ⇒ 补一轮」，`stop_reason` 说明这一轮是为哪个停机给的。
+      return `补齐轮（交付物未通过）：轮数上限 ${event.from_max_rounds}→${event.to_max_rounds}`
+        + `${event.stop_reason ? `（停机=${event.stop_reason}）` : ""}`;
     case "persistence_error":
       return `⚠ 持久化错误：${preview(event?.error?.message ?? event?.message ?? "")}`;
     case "recovering":
@@ -1704,8 +1668,8 @@ export function formatLoopEvent(event) {
  * `runToolLoop`；现在**数据**走 `config.*`、**回调**走 `capabilities.*`，顶层只剩引擎的端口对象 /
  * 信号 / 错误出口。⚠ 对 pi 的**工具参数面**零变化：`erix-run.ts` 的 schema（`task` / `cwd` /
  * `model` / `maxRounds` / `strategy` / `timeoutMs` / `sessionDir` / `transcript` / `maxExtensions` /
- * `maxRoundsCap` / `extensionStep` / `async` / `quiet` / `action` / `runId` / `finalGuard` /
- * `requireDeliverable` / `deliverablePaths` / `judgeDoneAdvisory` / `finalGuardTimeoutMs` /
+ * `maxRoundsCap` / `extensionStep` / `async` / `quiet` / `action` / `runId` /
+ * `requireDeliverable` / `deliverablePaths` / `judgeDoneAdvisory` /
  * `resume`）一个字节
  * 没动，返回的四件套（`finalText` / `termination` / `verification` / `artifacts`）也不变——变的只有
  * **这一层递给引擎的形状**。逐条去向（叶子名 = 顶层键名，别名表在引擎侧，本层不手抄第二套）：
@@ -1718,9 +1682,8 @@ export function formatLoopEvent(event) {
  * | `reflection`（数据半边：`enabled` / 扩轮三参数 / `judgeDoneAdvisory`） | `config.run.reflection` |
  * | `timeoutMs` / `retry` | `config.timing.*` |
  * | `context`（内置策略名是数据，不是端口实现） | `config.folding.context` |
- * | `finalGuardTimeoutMs` | `config.guard.finalGuardTimeoutMs` |
  * | `task` / `modelMetadata` | `config.metadata.*` |
- * | `onEvent` / `onObserverError` / `onPersistenceError` / `onJudge` / `finalGuard` | `capabilities.hooks.*` |
+ * | `onEvent` / `onObserverError` / `onPersistenceError` / `onJudge` | `capabilities.hooks.*` |
  * | `reflection.onReflection`（回调半边） | `capabilities.hooks.onReflection`（嵌套槽位：引擎解析回
  *   `reflection.onReflection`，容器赢） |
  * | `deliverables`（`requireDeliverable` / `deliverablePaths` 编译出的 `{name, check}`） |
@@ -1740,8 +1703,7 @@ export function formatLoopEvent(event) {
  *   params: {task:string, cwd:string, maxRounds:number, timeoutMs:number, strategy?:string,
  *     resume?:object,
  *     // issue #1295：两个成本旋钮（`parseRunParams` 校过形状）；**不传就不写引擎键**。
- *     budgetTokens?:number, foldAtRatio?:number,
- *     finalGuardTimeoutMs?:number},
+ *     budgetTokens?:number, foldAtRatio?:number},
  *   slot: object,
  *   provider: object,
  *   tools: {tools:object[], executeTool:Function},
@@ -1756,10 +1718,6 @@ export function formatLoopEvent(event) {
  *   onProgress?: (line:string)=>void,
  *   diagnostics?: {error:(event:object)=>void},
  *   reflection?: object|false,
- *   // #314 R1：终稿核验回调。引擎要的就是一个函数（载荷 `{finalText, findings, messages,
- *   //   round, rounds, signal, termination}`，见 `src/loop/termination.js` 的 `callFinalGuard`）。
- *   // **不传就是不透传** ⇒ 引擎侧 verification 保持 `skipped`。
- *   finalGuard?: (payload:object)=>Promise<{action:string, message?:string, reason?:string}>,
  *   // #391 R5：宿主声明的交付物判据（**已组装好的** `[{ name, check }]`）。本层只做「传 / 不传」，
  *   //   判据本体由 `bin/final-guard.js` 的 `createDeliverableChecks()` 给（不在这里手抄第二份口径）。
  *   //   不传 ⇒ options 上连这个键都没有（引擎「未声明 ⇒ 逐字不变」的回归锚靠的就是这个形状）。
@@ -1776,7 +1734,7 @@ export function buildLoopOptions(input) {
   const {
     params, slot, provider, tools, store, signal, runId,
     system, onEvent, onObserverError, onPersistenceError, onJudge, diagnostics,
-    reflection, finalGuard, deliverables, nextUserTurn,
+    reflection, deliverables, nextUserTurn,
     // 0.35.0：回忆开关由 `runErixRun` 传 `params.recall !== false` 这个真布尔下来；本函数不读它
     // 接线（端口改看最终工具面、与挂载同源，见下方 capabilities 组装），保留解构仅为与调用点对称。
     recall,
@@ -1803,13 +1761,13 @@ export function buildLoopOptions(input) {
   if (onObserverError !== undefined) hooks.onObserverError = onObserverError;
   if (onPersistenceError !== undefined) hooks.onPersistenceError = onPersistenceError;
   if (onJudge !== undefined) hooks.onJudge = onJudge;
-  // #314 R1 / #498 S4b：`finalGuard` 的值必须是函数 ⇒ 按判据它是行为载体，规位在能力面。
-  if (finalGuard !== undefined) hooks.finalGuard = finalGuard;
+  // issue #1338：`finalGuard` 这个钩子已从引擎能力面删除（`capabilities.hooks` 只剩 16 个回调，
+  // 里面没有它），本层也不再装它。终局裁决由 `capabilities.checks.deliverables` 那组判据直接给。
   if (onReflection !== undefined) hooks.onReflection = onReflection;
   // issue #753 C2：轮边界转向钩子（引擎面 C1 的槽位 `capabilities.hooks.nextUserTurn`）。
   // **只有调用方递了才装**（判据 2「没人 steer ⇒ 一个钩子都不装」）：没这个键时引擎的
   // `steerMetrics` 是 `undefined` ⇒ 既不数 `offered` 也不发 `diagnostics.steer`，options 对象
-  // 逐字不多一个字节（同 `finalGuard` 的「默认路径不回归」约束）。回调是**行为载体**，
+  // 逐字不多一个字节（「默认路径不回归」约束）。回调是**行为载体**，
   // 按 #498 S6 的划分规位在能力面，不新增 `config.*` 叶（C1 也刻意没加）。
   if (nextUserTurn !== undefined) hooks.nextUserTurn = nextUserTurn;
 
@@ -1831,7 +1789,7 @@ export function buildLoopOptions(input) {
       // 退役），读侧是 `src/loop/resume-manager.js` 的 `restoreResume`（它只认 `ctx.resume`
       // + `ctx.runId` + 装着账本的 `ctx.store`）。不传 ⇒ 连这个键都没有（默认行为逐字不变）。
       ...(params.resume === undefined ? {} : { resume: true }),
-      // #391 R1：`cwd` 是引擎的**纯透传**选项（只进 finalGuard / deliverables 的事实载荷）。
+      // #391 R1：`cwd` 是引擎的**纯透传**选项（只进 deliverables 判据的事实载荷）。
       // 本层早已有 `params.cwd`（绝对路径 + 存在性都已验），漏的只是往下传：不传的话
       // 升级指南 §9 的判据会拼成 `"undefined/report.md"`，每次 accept 都被判 `deliverables_failed`。
       cwd: params.cwd,
@@ -1864,12 +1822,10 @@ export function buildLoopOptions(input) {
     // 但 `folding.context` 这两个**时间**键必须显式给（见 FOLD_SUMMARIZER_TIMEOUT_MS 上方的事故账）：
     // 引擎缺省 30s/30s 在长任务上必然超，而摘要器失败 0.35 起是终态错误 ⇒ 整条 run 死。
     // 只写这两个键：`strategy` / `protectedMessage` 已退役，其余键本层不碰（引擎缺省即本站口径）。
-    // #314 R1：只有调用方给了 `finalGuard` 才下发它的超时（默认关时 options 对象上**一个字节都不多**，
-    // 这正是 C6「默认路径不回归」的硬约束）。`finalGuardTimeoutMs` 必须**显式给**：
-    // 引擎默认 30_000 × 最多 3 次等待（1 + 2 次 revise）会撑爆宿主自己那根硬 abort（坑 ①）。
-    ...(finalGuard === undefined
-      ? {}
-      : { guard: { finalGuardTimeoutMs: params.finalGuardTimeoutMs ?? FINAL_GUARD_TIMEOUT_MS } }),
+    // issue #1338：`config.guard` 只剩 `deliverablesTimeoutMs`（默认 30_000，只管判据超时）。
+    // 本层**不写这个键**：判据是磁盘存在性检查（微秒级），不再有「guard 等待 × revise」那种
+    // 与宿主硬 abort 抢时间的最坏开销 ⇒ 没理由自己压低它（原 `finalGuardTimeoutMs` 连同
+    // 坑 ① 的余量计算一起退役，见 `runErixRun` 的硬 abort 那一段）。
   };
 
   // #182：两个预算字段必须成对给（引擎跨候选不合并），缺任何一个都不如不给。
@@ -1968,7 +1924,7 @@ function sampleList(items) {
 /**
  * feat-261204-05 ②（引擎 0.34 issue #881）：交付物判据「这一次判不了」的事件名。
  *
- * 只有**配了 finalGuard / deliverables** 的 run 才可能发，且**每 run 最多一条**（引擎在
+ * 只有**声明了 deliverables 判据**的 run 才可能发，且**每 run 最多一条**（引擎在
  * final-guard 载荷构造完、宿主自己的 deliverables 检查之前发出）。含义是「判据没结论」，
  * 既不是「判了不合格」也不是「没配判据」⇒ 只记账，不参与任何终局判定。
  */
@@ -2108,187 +2064,6 @@ function decisionFacts(input) {
 }
 
 /**
- * 撤回标记行的 `kind` 判据种类：从**包根**取那一份（`CANCEL_ROW_KIND`，`src/index.js:48` 那条
- * 导出门放出来的两个撤回符号之一），本层不抄字面量。
- *
- * 装载方式照本文件下方 `createMemoryNotesStore` 那份先例（`await import(...)` 包 try/catch，
- * 解不到就是 `undefined`）：不能静态 `import "erix-agent"`——本层的装载面是「`ERIX_LIB_PATH`
- * 指向的本地 checkout → 裸包名」（见 `resolveLibCandidates`），静态 import 会让只有第一条
- * 成立的那部署在**模块加载期**就炸；README 的 `cp -r` 部署里相对路径也解不到 ⇒ 运行期由
- * guard 读口把**本次 run 已装载的 lib** 那份注进来（`deps.cancelRowKind`，与
- * `createInnerNotesTools` 优先取 `libIndex.createMemoryNotesStore` 同一口径）。
- */
-let engineCancelRowKind;
-try {
-  ({ CANCEL_ROW_KIND: engineCancelRowKind } = await import(
-    new URL("../../src/index.js", import.meta.url).href
-  ));
-} catch {
-  engineCancelRowKind = undefined;
-}
-
-/**
- * fix-261204-04 #797 H7b：**只统计、不改写**。滤行语义仍只有一份（引擎的
- * `projectCancelledRows`，`src/store/message-rows.js:71`，在包外不可达）⇒ 本层不许自己按
- * `targetKey` 再滤一次（那是第二份口径），只能把「看到多少撤回标记、被点名的行真在不在
- * 这批行里」当作**事实**递出去，由 `buildLedgerEvidence` 并进同一个 completeness 表达式。
- *
- * 行键口径（`dedupKey ?? roundKey`）与引擎那份一致，但只用做「是否真在这批行里」的比对，
- * 不改任何行、也不决任何结论。
- *
- * 撤回痕迹两类**分开数**（fix-261204-04 阻塞 2）：`markers` = `kind` 标记行数；`projected` =
- * 已被投影吃掉、只在目标行留下 `cancelled: true` 的行数（引擎给的判据，见
- * `src/store/cancel-user-turn.js:99-105`）——回落 `load` 时标记行不在、痕迹只剩这一条，数它不是
- * 第二份投影语义，仍**只统计、不滤行**。任一 > 0 ⇒ 证据不完整。
- *
- * fail-closed（fix-261204-04 阻塞 1）：`kind` 判据取不到 ⇒ `kindResolved:false`（与读失败/截断同档，
- * 不是「0 标记所以完整」）⇒ 由 `buildLedgerEvidence` 判这条证据**不完整**。
- *
- * @param {Array<object>|undefined|null} rows 从 store 读到的**原始行**
- * @param {string|undefined} kind `CANCEL_ROW_KIND`；解不到 ⇒ `kindResolved:false`
- * @returns {{markers:number, targets:number, projected:number, kindResolved:boolean}}
- */
-function countCancelMarkers(rows, kind) {
-  const kindResolved = typeof kind === "string" && kind !== "";
-  // 阻塞 1（fail-closed）：判据不可得 ⇒ 报 `kindResolved:false`，让这条证据走「不完整」而非「0 标记=完整」。
-  if (!kindResolved || !Array.isArray(rows)) {
-    return { markers: 0, targets: 0, projected: 0, kindResolved };
-  }
-  const keys = new Set();
-  const markerTargets = new Set();
-  let markers = 0;
-  let projected = 0;
-  for (const row of rows) {
-    const key = row?.dedupKey ?? row?.roundKey;
-    if (key !== undefined) keys.add(key);
-    // 阻塞 2：投影后的目标行带 `cancelled: true` = 引擎给的撤回痕迹；与 kind 标记行分档统计，不改写、不滤行。
-    if (row?.cancelled === true) projected += 1;
-    if (row?.kind !== kind) continue;
-    markers += 1;
-    const targetKey = row?.targetKey;
-    if (typeof targetKey === "string" && targetKey !== "") markerTargets.add(targetKey);
-  }
-  let targets = 0;
-  for (const targetKey of markerTargets) {
-    if (keys.has(targetKey)) targets += 1;
-  }
-  return { markers, targets, projected, kindResolved: true };
-}
-
-/**
- * issue #797：读本次 run 的**账本**并折成谓词能用的证据面。只在**开了 `finalGuard`** 时被调，
- * 且调用点在 guard 回调内部（不是装配期，也不是 run 之前）。
- *
- * 读口优先级（#714）：`store.loadRawRows`（原始行，每条 `tool_result` 逐字在账）→ 回落
- * `store.load`（折叠后的行）→ 两个都没有 = **没有账本**。三种失败形态（探针缺席 / 读抛错 /
- * 行超限截断）都**只记录事实、不改行为**：`ledgerComplete:false` ⇒ 谓词不许下 `not_in_ledger`。
- *
- * 本函数只递一个**注入端口**（store），不 `import node:fs`——谓词层依旧零依赖不读盘，读盘
- * 发生在真 store 里（文件 store 或内存 store）。
- *
- * **输出一律是 `buildLedgerEvidence` 重算出来的那份**（R2 F1）：包括注入读口返「成形证据对象」时
- * 也只取它的 `rows` 与 `source`，元数据全部重建；注入函数自己抛错被吞成 `source:"injected:error"`
- * 的不完整证据（R2 F2）——这两个口子都是为了让「不完整 ⇒ 不下 `not_in_ledger`」没法被调用方饶过。
- *
- * @param {{store?:object, runId?:string, deps?:object}} input
- * @returns {Promise<object>} `buildLedgerEvidence` 的输出（**永不抛**：读账本失败不能把 guard 带死）
- */
-export async function readLedgerEvidence({ store, runId, deps = {} } = {}) {
-  const rowLimit = Number.isSafeInteger(deps.finalGuardLedgerRowLimit) && deps.finalGuardLedgerRowLimit > 0
-    ? deps.finalGuardLedgerRowLimit
-    : undefined;
-  // fix-261204-04 #797 H7b：观察到多少条 `kind:"cancel"` 标记行。原始行里混着被宿主撤回的行，
-  // 本层没有第二份投影可滤 ⇒ 这条事实只能递到 `buildLedgerEvidence` 去降级完整性。
-  // fix-261204-04 阻塞 1（fail-closed）：`deps.cancelRowKind === false` 是显式声明「判据不可得」的测试缝
-  // ⇒ 不回落到模块级那份（区别于 `undefined` = 「用引擎那份」）；拿不到判据时 `countCancelMarkers`
-  // 报 `kindResolved:false` ⇒ 证据不完整。
-  const cancelRowKind = deps.cancelRowKind === false
-    ? undefined
-    : (typeof deps.cancelRowKind === "string" && deps.cancelRowKind !== ""
-      ? deps.cancelRowKind
-      : engineCancelRowKind);
-  // 注入缝：`deps.finalGuardLedger` 是函数时**替掉默认读口**（返行数组，或返一个「成形」的证据对象）。
-  if (typeof deps.finalGuardLedger === "function") {
-    let given;
-    try {
-      given = await deps.finalGuardLedger({ runId, store });
-    } catch (error) {
-      // R2 F2：注入函数抛错 / 拒绝不能逃出读口（上面那句 JSDoc 承诺「永不抛」）。
-      // 它与「store 探针抛错」同格：返一份**不完整**的证据，行为逐字回到今天的 `max_retries`。
-      return buildLedgerEvidence(undefined, {
-        source: "injected:error",
-        readError: textOf(error?.message ?? error),
-        ...(rowLimit === undefined ? {} : { rowLimit }),
-      });
-    }
-    // R2 F1：**不论注入的是行数组还是成形证据对象，一律重建**。成形对象只许贡献两样东西：
-    // 它的 `rows`（当那是数组时）与它的 `source` 字符串（缺省 `"injected"`）。
-    // `ledgerComplete` / `foldCeiling` / `foldRows` 这些元数据**不读注入值**——
-    // 否则调用方递 `{rows:[], truncated:true, ledgerComplete:true}` 就能把「账本不完整 ⇒ 不下结论」
-    // 这条安全纪律饶过去，`rowLimit` 也会一起被绕过（copilot 审计的 F1，主会话复现探针①②）。
-    //
-    // ⚠ **`truncated` 是这条纪律的唯一例外，别按上面那句把它删掉**（fix-261204-04 阻塞 3）：
-    // 它不参与「完整性可以由调用方自报」那条禁令，而是相反方向的事实——注入方说「我给的行已经被
-    // 截断过」时，**长度未触顶也可能已丢行**，这是它唯一能表达的信息（本层无法从行数反推）。
-    // 所以 `preformed.truncated === true` 会被采信并与内部按行数推的那份取**或**；采信的结果只会
-    // 让证据更**不**完整，永远不会把一个不完整账本说成完整。
-    const preformed = given !== null && typeof given === "object" && !Array.isArray(given) ? given : undefined;
-    const rows = Array.isArray(given)
-      ? given
-      : (Array.isArray(preformed?.rows) ? preformed.rows : undefined);
-    return buildLedgerEvidence(rows, {
-      source: typeof preformed?.source === "string" && preformed.source !== "" ? preformed.source : "injected",
-      // 注入读口也只许贡献**行数据**：撤回标记从实际取到的 `rows` 重算，不读注入值自报的那份。
-      cancelled: countCancelMarkers(rows, cancelRowKind),
-      // 阻塞 3：`truncated` 是注入方唯一能表达的事实（长度未触顶也可能已被截断）⇒ 传进去与内部取或。
-      truncated: preformed?.truncated === true,
-      ...(rowLimit === undefined ? {} : { rowLimit }),
-    });
-  }
-  if (store === null || typeof store !== "object") {
-    return buildLedgerEvidence(undefined, { source: "no_store" });
-  }
-  const probe = typeof store.loadRawRows === "function"
-    ? "loadRawRows"
-    : (typeof store.load === "function" ? "load" : "no_probe");
-  if (probe === "no_probe") {
-    // 「宿主没给探针」与「账本真的空」是两件事（#714 已把这条口径定死），必须分得开。
-    return buildLedgerEvidence(undefined, {
-      source: "no_probe",
-      readError: "store 既不提供 loadRawRows 也不提供 load ⇒ 本次没有账本可读",
-      ...(rowLimit === undefined ? {} : { rowLimit }),
-    });
-  }
-  try {
-    const rows = await store[probe](runId);
-    return buildLedgerEvidence(rows, {
-      source: probe,
-      cancelled: countCancelMarkers(rows, cancelRowKind),
-      ...(rowLimit === undefined ? {} : { rowLimit }),
-    });
-  } catch (error) {
-    return buildLedgerEvidence(undefined, {
-      source: `${probe}:error`,
-      readError: textOf(error?.message ?? error),
-      ...(rowLimit === undefined ? {} : { rowLimit }),
-    });
-  }
-}
-
-/**
- * issue #797 判据 ①：把终局 `verification` 按诚实原因改写一次（判据本体在谓词层的
- * `honestVerificationReason`，这里只做载荷装配）。
- *
- * 只在判到 `not_in_ledger` 时产出**新对象**，且只动 `reason` 一个键（`status` / `guardVerdict` /
- * `metrics` 原样），引擎原值留在 `engineReason` 供审计；其余情形**逐字递回引擎那份对象**。
- */
-function honestVerification(verification, tally) {
-  const rewritten = honestVerificationReason({ verification, tally });
-  if (rewritten === null) return verification ?? undefined;
-  return { ...verification, reason: rewritten, engineReason: verification.reason };
-}
-
-/**
  * feat-261204-05 ①（erix-agent 0.34 issue #862）：终稿形状事实的**唯一读取口径**。
  *
  * 引擎侧（`src/loop/orchestrator.js` 的 result 声明 + `src/loop/termination.js` 的 `finish`）只在
@@ -2338,10 +2113,10 @@ export function buildSuccessPayload(result, input) {
     truncated: result?.truncated === true,
     usage: result?.usage ?? zeroUsage(),
     termination: { ...termination },
-    // issue #797 判据 ①：开了 guard 且**触发过压缩**的 run，不得含糊地因 `max_retries` 落到
-    // unverified；基点真的不在账本里就报 `not_in_ledger`（只改 `reason`，引擎原值留在
-    // `engineReason`）。不成立时 `honestVerification` 原样递回引擎那份对象（载荷逐字回到今天）。
-    verification: honestVerification(result?.verification, input.finalGuardTally),
+    // issue #1338：`verification` 就是**引擎交付物闸门给的那一份**（`skipped` + `no_checks`，或
+    // `verified`，或 `unverified` + `deliverables_failed`）。宿主侧不再改写 reason：
+    // `not_in_ledger` / `engineReason` 这套 provenance 口径随 finalGuard 一起退役。
+    verification: result?.verification,
     timeout: input.timeout === true,
     aborted: input.aborted === true,
     ...decisionFacts(input),
@@ -2793,7 +2568,7 @@ function buildDiagnostics(input, source, isFailure = false) {
       unpersisted: engineUnpersistedBill,
     })),
     // feat-261204-05 ②（0.34 #881）：交付物判据判不了的事件账（见 `DELIVERABLE_BLIND_EVENT_TYPE`）。
-    // 没配 finalGuard 的 run 恒为 `{count: 0, observed: …}` —— 那是「这次没这回事」，不是「判据坏了」。
+    // 没声明判据的 run 恒为 `{count: 0, observed: …}` —— 那是「这次没这回事」，不是「判据坏了」。
     deliverableBlind: summarizeDeliverableBlind(deliverableBlindEvents, input.eventStreamObserved === true),
     compaction: {
       // ⚠ 这三个字段的**含义与取值一律不动**（#313 R2：判定语义不变，additive only）：
@@ -2852,16 +2627,9 @@ function buildDiagnostics(input, source, isFailure = false) {
       resumedFrom: context.resumedFrom,
     }),
     reflection: context.reflection ?? null,
-    // #314 R3：guard 的成本接在同一棵 diagnostics 树下（不另起顶层字段）。
-    // 未开启时也要留一行如实的话：默认关 ⇒ 引擎给的 verification 只能是 `skipped`。
-    finalGuard: input.finalGuardTally ?? {
-      enabled: false,
-      reason: "not requested（默认关；要核验就传 finalGuard: true）",
-      calls: 0,
-      elapsedMs: 0,
-      reviseRounds: 0,
-      source: "host finalGuard wrapper (erix-run-final-guard.js)",
-    },
+    // issue #1338：`diagnostics.finalGuard`（guard 调用次数 / 耗时 / revise 轮数）随 guard 一并为历史。
+    // 交付物闸门这一面的事实现在只在两处：`verification`（verified / unverified+deliverables_failed /
+    // skipped+no_checks）与 `diagnostics.deliverableBlind`（「这次判不了」）。
   };
   // issue #753 C2：内层 run 的**转向账目原样透传**（引擎 C1 的 `result.diagnostics.steer` =
   // `{offered,injected,rejected,lastRound}`）。判据：只有**装了钩子**的 run 才有这一格，没装的人
@@ -2907,12 +2675,6 @@ export function newRunId(now = () => Date.now()) {
  *   runId?:string,             // 显式 runId（异步层派工时给；与 resume 指向的 runId 必须一致）
  *   resumeTarget?:object,      // 已解析的续跑坐标（异步层先解一次，免得两边各解一份）
  *   readFile?:Function, exists?:Function, sizeOf?:Function,  // resolveResumeTarget 的注入缝
- *   finalGuardInspect?:(payload:object)=>object|Promise<object>,  // #314：guard 谓词注入缝
- *   // #797：证据面的**账本回落**。缺省 = 开（`store.loadRawRows` → 回落 `store.load`）；
- *   // `false` = 关掉回落（只留 `ctx.messages`，即修前口径，反向证第二半靠它）；
- *   // 函数 = 替掉默认读口（返行数组或已成形的证据面）。只在开了 finalGuard 时生效。
- *   finalGuardLedger?:false|((input:{runId?:string, store?:object})=>any|Promise<any>),
- *   finalGuardLedgerRowLimit?:number,  // #797：证据面行上限（缺省 LEDGER_EVIDENCE_ROW_LIMIT；截断格用小值）
  * }} [deps]
  */
 export async function runErixRun(rawParams = {}, deps = {}) {
@@ -2969,11 +2731,6 @@ export async function runErixRun(rawParams = {}, deps = {}) {
   let notesAssembler;
   /** @type {object|undefined} */
   let terminalPayload;
-  // #314：guard 计数器要活到 catch（装配期就失败的 run 也要在 diagnostics 里如实写
-  // 「没开启」而不是缺一个字段），所以与 `notesAssembler` 同一层级声明。
-  /** @type {object|undefined} */
-  let finalGuardTally;
-  let finalGuardVerify;
   const relayCancel = () => {
     cancelled = true;
     controller.abort(new Error("erix_run 被调用方取消"));
@@ -3027,58 +2784,12 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     context.maxRounds = params.maxRounds;
     context.timeoutMs = params.timeoutMs;
 
-    // #314 R1/R3：只有显式开了 finalGuard 才建计数器与回调；默认关 ⇒ 下面透传链上一个键都不多。
-    // #391 R5：交付物判据条数（0..N）。它同时决定「最坏开销」与 tally 里的说明——
-    // 判据跑在 guard **之前**且共享同一个 `finalGuardTimeoutMs`，所以每次 attempt 的上限要
-    // 加上「判据条数 × 该上限」（见 `finalGuardWorstCaseMs`）。
-    // #391 R1：布尔开关与命名清单是两种语义，条数相加（两个都给了就两条都核）。
+    // issue #391 R1/R5：交付物判据**条数**（0..N）——布尔开关与命名清单是两种语义，条数相加
+    // （两个都给了就两条都核）。它只服务一件事：决定要不要去装载判据本体（下面 `deliverableChecks`）。
+    // issue #1338：finalGuard 退役后，这个数不再参与任何「最坏开销」换算——引擎侧的判据超时是
+    // `config.guard.deliverablesTimeoutMs`（默认 30s，逐条计时），与宿主的硬 abort 不再抢同一段时间。
     const deliverableCriteria = (params.requireDeliverable === true ? 1 : 0)
       + (params.deliverablePaths?.length ?? 0);
-    finalGuardTally = params.finalGuard === true
-      ? createFinalGuardTally({
-        finalGuardTimeoutMs: params.finalGuardTimeoutMs,
-        deliverableCriteria,
-      })
-      : undefined;
-    // issue #797：guard 回调要读账本，而 store / runId 要到下面才存；读口只能拿引用，
-    // 不能拿值 ⇒ 这个 holder 与 `finalGuardVerify` 同生命周期（只在 guard 被调时读）。
-    const ledgerTarget = { store: undefined, runId: undefined };
-    finalGuardVerify = finalGuardTally === undefined
-      ? undefined
-      : createFinalGuardVerify({
-        tally: finalGuardTally,
-        now,
-        // 测试缝：谓词可注入（与 deps.loadLib / deps.runLoop 同一条纪律），用来造「guard 很慢」
-        // 这种真时钟下不好复现的场景（坑 ① 的回归用例靠它）。
-        ...(deps.finalGuardInspect === undefined
-          ? {}
-          : { inspect: deps.finalGuardInspect }),
-        // issue #797：证据面 = 存活窗口 ∪ 账本。**只在开了 finalGuard 时建这条管道**（默认关 ⇒
-        // options 面一个字节都不许多）。`deps.finalGuardLedger`：缺省 = 开；`false` = 关掉账本
-        // 回落（只留 `ctx.messages`，即修前口径）；函数 = 替掉默认读口。
-        // 读账本发生在 **guard 回调内部**，而 store 要到下面才装配 ⇒ 这里递一个**迟到绑定**的
-        // 读口：它只在 run 里被调，那时 `ledgerTarget` 两个字段都已赋上（见下方 `ledgerTarget.store = …`）。
-        ...(finalGuardTally === undefined || deps.finalGuardLedger === false
-          ? {}
-          : { readLedger: (payload) => readLedgerEvidence({
-            store: ledgerTarget.store,
-            runId: payload?.runId ?? ledgerTarget.runId,
-            // fix-261204-04 #797 H7b：撤回标记的 `kind` 优先取**本次 run 已装载的那份 lib**（与
-            // `libIndex` 同版本，两个装载面都照得到）；模块级那份只是本仓/已安装部署的兜底。
-            // `libIndex` 在上面才赋值，而 guard 回调只会在那之后被调 ⇒ 引用安全。
-            deps: { ...deps, cancelRowKind: deps.cancelRowKind ?? libIndex?.CANCEL_ROW_KIND },
-          }) }),
-      });
-    // 坑 ①：guard 的等待（最多 1 + 2 次 × `finalGuardTimeoutMs`）发生在 stop 判定之后，
-    // 而引擎只在**轮边界**查截止线（`src/loop/orchestrator.js` 的 `remainingMs()`），
-    // stop → guard 之间没有 deadline 检查。本层那根 `setTimeout` 硬 abort 若仍卡在
-    // `params.timeoutMs`，就会把「钱已花、正要把 verified 交出来」的 run 掐死（宿主自己
-    // 把核验抢掉）。以开启时把硬 abort 往后挪 `finalGuardWorstCaseMs(...)`（未声明判据 = 3 × 10s，
-    // 声明 1 条判据 = 3 × (10s + 10s)）；run 自身的截止线（下发给引擎的 `timeoutMs`）**不动**，
-    // 不拿它去掩盖额外开销。
-    const guardHeadroomMs = finalGuardTally === undefined
-      ? 0
-      : finalGuardWorstCaseMs({ deliverableCriteria });
 
     const lib = deps.loadLib
       ? await deps.loadLib()
@@ -3172,8 +2883,8 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     context.runId = runId;
     // 0.35.0：回忆工具的账本读口 holder（晚绑定，下面 store 建好后才赋字段）。
     const recallLedger = { store: undefined, runId: undefined };
-    // 顺序坑：工具在 store **之前**装配 ⇒ 账本读口只能拿引用不能拿值，写法照上面的 `ledgerTarget`
-    // （同一生命周期纪律：只在被调时读，那时两个字段都已赋上）。
+    // 顺序坑：工具在 store **之前**装配 ⇒ 账本读口只能拿引用不能拿值（同一生命周期纪律：
+    // 只在被调时读，那时两个字段都已赋上）。
     const tools = deps.createAssembly
       ? deps.createAssembly({ lib: libIndex, cwd: params.cwd, runId, sessionDir: params.sessionDir, onToolEvent: (info) => {
         if (info?.phase === "start") progress(`→ ${info.name} ${preview(info.input)}`);
@@ -3214,9 +2925,6 @@ export async function runErixRun(rawParams = {}, deps = {}) {
         },
       });
     const store = runPersistence.store;
-    // issue #797：账本证据面的读口到这才真能读到东西（上面只建了回调）。
-    ledgerTarget.store = store;
-    ledgerTarget.runId = runId;
     // 0.35.0：回忆工具的账本读口到这里才真能读到东西（上面只递了个闭包）。
     recallLedger.store = store;
     recallLedger.runId = runId;
@@ -3246,10 +2954,10 @@ export async function runErixRun(rawParams = {}, deps = {}) {
     progress(
       `erix_run 启动：model=${context.model ?? "?"} cwd=${params.cwd} maxRounds=${params.maxRounds}`
       + ` timeoutMs=${params.timeoutMs}`
-      // #314：开了 guard 就把「多给了多少硬 abort 余量」当面说出来，别让开销隐形。
-      + (guardHeadroomMs > 0
-        ? ` finalGuard=on（硬 abort 余量 +${guardHeadroomMs}ms，等待上限 ${params.finalGuardTimeoutMs}ms）`
-        : "")
+      // issue #1338：这里以前在开了 guard 时多贴一句「finalGuard=on（硬 abort 余量 +…）」：
+      // guard 的等待发生在 stop 判定之后、与宿主那根硬 abort 抢同一段时间，所以必须当面说出开销。
+      // guard 退役后没有这笔开销：交付物闸门只跑磁盘存在性检查（逐条上限 = 引擎的
+      // `guard.deliverablesTimeoutMs`），硬 abort 就卡在 `params.timeoutMs`，不再加余量。
       // #207 R2：续跑就把「从哪接着跑」当面说出来（宿主看进度就能分清「续跑」与「整单重跑」）。
       + (resumeTarget === undefined
         ? ""
@@ -3264,7 +2972,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       timedOut = true;
       progress(`⏱ 超时 ${params.timeoutMs}ms，abort 内层 run`);
       controller.abort(new Error(`erix_run 超时（${params.timeoutMs}ms）`));
-    }, params.timeoutMs + guardHeadroomMs);
+    }, params.timeoutMs);
 
     const runLoop = deps.runLoop ?? libIndex.runToolLoop;
     // #207 R1：三个扩轮参数直传引擎 `reflection:{…}`，**不碰引擎默认值**（不传就是引擎自己的）。
@@ -3360,10 +3068,9 @@ export async function runErixRun(rawParams = {}, deps = {}) {
           lib,
           cwd: params.cwd,
           tools: tools.tools,
-          finalDraft: params.finalGuard === true,
         }),
-      // #314 R1：没开启时这个键不存在（不是 `undefined`），以免被当成「传了但空」。
-      ...(finalGuardVerify === undefined ? {} : { finalGuard: finalGuardVerify }),
+      // issue #1338：`finalGuard` 回调的透传删了（引擎能力面已无这个钩子）。
+      // 交付物闸门不靠宿主递回调：只需下面那组 `deliverables` 判据。
       // issue #753 C2：钩子只在**递了**时往下传（不递 ⇒ `buildLoopOptions` 不写 `hooks.nextUserTurn`，
       // 装配出来的 options 与改前逐字一致）。引擎在 `runToolLoop` 入口一次性捕获它，所以必须在
       // 装配时就在位（这也是钩子归 jobs 层长期持有、而不是「steer 到达时才装」的原因）。
@@ -3380,7 +3087,7 @@ export async function runErixRun(rawParams = {}, deps = {}) {
           if (event?.type === "model_metadata_missing") {
             metadataEvents.push({ detail: event.detail });
           }
-          // feat-261204-05 ②（0.34 #881）：交付物判据这次判不了（只在配了 finalGuard/deliverables 的
+          // feat-261204-05 ②（0.34 #881）：交付物判据这次判不了（只在声明了 deliverables 的
           // run 里可能发，每 run 一次）。跟着上面那条 `if` 的写法走：事件名就在这一处分流，
           // 不另起一条收集管道（另起一条就多一个「事件在、账没记」的漏点）。
           if (event?.type === DELIVERABLE_BLIND_EVENT_TYPE) {
@@ -3441,7 +3148,6 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       deliverableBlindEvents,
       noteToolCalls,
       eventStreamObserved,
-      finalGuardTally,
       context,
       artifacts: resolveArtifacts(persistence),
       extensionCount,
@@ -3472,7 +3178,6 @@ export async function runErixRun(rawParams = {}, deps = {}) {
       deliverableBlindEvents,
       noteToolCalls,
       eventStreamObserved,
-      finalGuardTally,
       context,
       artifacts: resolveArtifacts(persistence ?? {}),
       extensionCount,
@@ -3593,10 +3298,12 @@ export function formatPayloadForModel(payload, { limit = 20_000 } = {}) {
         + "模型把 tool call 当正文吐出来了，终稿里没有给宿主用的交付物（不改终局，只是告警）");
     }
     lines.push(`  ↳ ${formatNoteTally(diagnostics.notes)}`);
-    // #314 R3：guard 的成本与结论（开启时是次数/累计等待/revise 轮数 + 本次 verification，
-    // 没开启时是一行 disabled，不说「已通过」）。
-    lines.push(`  ↳ ${summarizeFinalGuard(diagnostics.finalGuard)}`
-      + ` ｜ verification=${payload?.verification?.status ?? "n/a"}`
+    // issue #1338：终局核验行按**交付物闸门**的口径写（原 summarizeFinalGuard(diagnostics.finalGuard)
+    // 随 guard 一起退役：calls/elapsedMs/reviseRounds 是 guard 自己的成本）。
+    // 只报引擎给的那两个键：status = skipped / verified / unverified（已无 error），
+    // reason = deliverables_failed / no_checks（verified 不带 reason ⇒ 这一行也不带 /）。
+    // 不替引擎解释语义，也不把 end_turn 说成「已核验」。
+    lines.push(`  ↳ verification=${payload?.verification?.status ?? "n/a"}`
       + `${payload?.verification?.reason ? `/${payload.verification.reason}` : ""}`);
     // issue #753 C2：转向账目（只有装了钩子的 run 才有这一行）。口径：`injected` 是真进了内层 run
     // 消息历史条数（不是「发了几条」），`rejected` 是抛错/返回非字符串（降级不致命）。

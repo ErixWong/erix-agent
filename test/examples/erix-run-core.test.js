@@ -37,11 +37,6 @@ import * as core from "../../examples/pi-extension/erix-run-core.js";
 import { makeTmp } from "../helpers/tmp.js";
 // #391 R5/R1：交付物判据本体就在 bin/final-guard.js（宿主面只给命名开关 / 命名路径，不开放谓词）。
 import { createDeliverableChecks, createNamedDeliverableChecks } from "../../bin/final-guard.js";
-import {
-  ENGINE_FINAL_GUARD_MAX_RETRIES,
-  FINAL_DRAFT_SECTIONS,
-  FINAL_GUARD_TIMEOUT_MS,
-} from "../../examples/pi-extension/erix-run-final-guard.js";
 import { withSeed } from "./../helpers/run-direct.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -1213,7 +1208,7 @@ test("#322 judgeDoneAdvisory 只认真布尔：true/false 原样进 params，脏
     "false 不许被当成「没传」丢掉",
   );
 
-  // (b) 字符串 / 数字 / 对象 / 数组 ⇒ bad_params，文案逐字钉住（与 finalGuard 同族口径）
+  // (b) 字符串 / 数字 / 对象 / 数组 ⇒ bad_params，文案逐字钉住（与 requireDeliverable 同族口径）
   for (const value of ["true", "false", "1", 1, 0, {}, [], [true]]) {
     assert.throws(
       () => core.parseRunParams({ task: "t", cwd: "/tmp", judgeDoneAdvisory: value }),
@@ -1904,8 +1899,9 @@ test("#313 R3：notes 写/读与 model_metadata_missing 事件数从**事件流*
 });
 
 // ---------------------------------------------------------------------------
-// #314：erix_run 接 finalGuard（默认关、显式开）。全部离线（fake provider +
-// 注入的谓词），不打模型；引擎的终局裁决走真 `runToolLoop`（本单**一字没改**引擎）。
+// issue #391（R5 / R1）：交付物判据的参数面与透传。全部离线（fake provider + 注入的
+// 判据工厂），不打模型；引擎的终局裁决走真 `runToolLoop`。issue #1338：判据不再挂在
+// 宿主侧 finalGuard 上，它自己就是终局闸门（`verification` 由它给）。
 // ---------------------------------------------------------------------------
 
 const DRAFT_END_TURN = {
@@ -1917,153 +1913,19 @@ const acceptAll = () => ({ action: "accept" });
 const reviseAlways = () => ({ action: "revise", message: "缺 ## 基点，请补齐" });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("#314 R1：默认关 ⇒ 透传给引擎的 options 里一个 finalGuard 键都没有，verification 仍是 skipped", async () => {
-  const captured = {};
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 4 },
-    makeDeps({ provider: createFakeProvider([DRAFT_END_TURN]), captured }),
-  );
-  // 「默认不透传」必须是**结构上**的不透传，不是「传了个 undefined」。#498 S6 之后两个键的
-  // 规位是 `capabilities.hooks.finalGuard` / `config.guard.finalGuardTimeoutMs`。
-  assert.ok(captured.options.capabilities.hooks, "#498 S6：hooks 容器必须在场（否则下面这种「不透传」断言会被 `?? {}` 恒真掉）");
-  assert.equal(Object.hasOwn(captured.options.capabilities.hooks, "finalGuard"), false, JSON.stringify(Object.keys(captured.options.capabilities.hooks)));
-  assert.equal(Object.hasOwn(captured.options.config, "guard"), false, "默认关时连 guard 组都不该出现（超时也不下发）");
-  assert.equal(payload.termination.reason, "end_turn");
-  assert.equal(payload.verification.status, "skipped", JSON.stringify(payload.verification));
-  assert.equal(payload.verification.reason, "no_final_guard");
-  // 引擎的 guardMetrics 也在 verification 上（本层不重抄它，宿主面另记自己的墙钟成本）
-  assert.deepEqual(payload.verification.metrics, {
-    verified: 0, skipped: 0, revised: 0, unverified: 0, guard_error: 0,
-  });
-  // 观测面：没开启也要有一行如实的话（而不是缺字段），且终局面文本不假称已通过
-  assert.equal(payload.diagnostics.finalGuard.enabled, false);
-  assert.equal(payload.diagnostics.finalGuard.calls, 0);
-  const text = core.formatPayloadForModel(payload);
-  assert.match(text, /finalGuard=disabled/u);
-  assert.doesNotMatch(text, /finalGuard calls=/u);
-  assert.doesNotMatch(at(captured.options, "config.input.system"), /## 基点/u, "默认关时提示词一个字节都不许多");
-});
-
-test("#314 R1：显式开启 ⇒ 透传回调 + 显式的小 finalGuardTimeoutMs，引擎侧真的落到 verified", async () => {
-  const captured = {};
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 4, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([DRAFT_END_TURN]),
-      captured,
-      extra: { finalGuardInspect: acceptAll },
-    }),
-  );
-  assert.equal(typeof at(captured.options, "capabilities.hooks.finalGuard"), "function");
-  assert.equal(at(captured.options, "config.guard.finalGuardTimeoutMs"), FINAL_GUARD_TIMEOUT_MS);
-  assert.ok(FINAL_GUARD_TIMEOUT_MS < 30_000, "别靠引擎默认的 30s（坑 ①）");
-  assert.equal(payload.verification.status, "verified", JSON.stringify(payload.verification));
-  assert.equal(payload.diagnostics.finalGuard.enabled, true);
-  assert.equal(payload.diagnostics.finalGuard.calls, 1);
-  assert.equal(payload.diagnostics.finalGuard.reviseRounds, 0);
-  // 开启时提示词才写四段槽位（段名与 guard 的 `FINAL_DRAFT_SECTIONS` 同源，一处改两处生效）
-  for (const section of FINAL_DRAFT_SECTIONS) {
-    assert.ok(at(captured.options, "config.input.system").includes(section), `提示词缺槽位 ${section}`);
-  }
-});
-
-test("#314 R1：finalGuardTimeoutMs 可显式覆盖（调用方想更紧就自己给）", async () => {
-  const captured = {};
-  await core.runErixRun(
-    { task: "t", cwd: repoRoot, maxRounds: 3, finalGuard: true, finalGuardTimeoutMs: 1_234 },
-    makeDeps({
-      provider: createFakeProvider([DRAFT_END_TURN]),
-      captured,
-      extra: { finalGuardInspect: acceptAll },
-    }),
-  );
-  assert.equal(at(captured.options, "config.guard.finalGuardTimeoutMs"), 1_234);
-});
-
-test("#314 坑①：guard 的等待晚于 run 截止线，宿主硬 abort 必须留余量（否则钱花了拿不到 verified）", async () => {
-  // run 截止线 1s，谓词要跑 1.2s：引擎在轮边界**之后**才叫 guard，stop 判定 → guard 之间
-  // 没有 deadline 检查，所以这 1.2s 全落在「宿主说了算」的窗口里。本层那根 setTimeout 若
-  // 仍卡在 params.timeoutMs=1000，就会在谓词跑完前 abort ⇒ payload 是 aborted、verification
-  // 拿不到 verified（钱花了）。开启时把硬 abort 往后挪 FINAL_GUARD_WORST_CASE_MS 才不会红。
-  const slowInspect = async () => {
-    await sleep(1_200);
-    return acceptAll();
-  };
-  const payload = await core.runErixRun(
-    { task: "t", cwd: repoRoot, maxRounds: 3, timeoutMs: 1_000, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([DRAFT_END_TURN]),
-      extra: { finalGuardInspect: slowInspect },
-    }),
-  );
-  assert.equal(payload.timeout, false, `宿主自己把核验掐死了：${JSON.stringify(payload.termination)}`);
-  assert.equal(payload.aborted, false, JSON.stringify(payload.termination));
-  assert.ok(payload.verification, `verification 整块都没了（被硬 abort 抢掉）：${JSON.stringify(payload.termination)}`);
-  assert.equal(payload.verification.status, "verified", JSON.stringify(payload.verification));
-});
-
-test("#314 C3：重试用尽 ⇒ 终局 unverified（不是 verified），成本与 revise 轮数都进 diagnostics", async () => {
-  const captured = {};
-  const payload = await core.runErixRun(
-    { task: "t", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...DRAFT_END_TURN, times: 6 }]),
-      captured,
-      extra: { finalGuardInspect: reviseAlways },
-    }),
-  );
-  assert.equal(payload.termination.reason, "final_guard_unverified", JSON.stringify(payload.termination));
-  assert.equal(payload.verification.status, "unverified");
-  assert.equal(payload.verification.reason, "max_retries");
-  // 引擎 finalGuardMaxRetries 默认 2 ⇒ guard 被叫 1 + 2 = 3 次，一次也没 accept
-  assert.equal(payload.diagnostics.finalGuard.calls, 3);
-  assert.equal(payload.diagnostics.finalGuard.reviseRounds, 3);
-  assert.equal(payload.diagnostics.finalGuard.accepted, 0);
-  assert.equal(payload.diagnostics.finalGuard.reviseRounds <= 1 + ENGINE_FINAL_GUARD_MAX_RETRIES, true);
-  assert.equal(payload.diagnostics.finalGuard.worstCaseExtraMs, 3 * FINAL_GUARD_TIMEOUT_MS);
-  const text = core.formatPayloadForModel(payload);
-  assert.match(text, /finalGuard calls=3/u);
-  assert.match(text, /revise=3\/2/u);
-  assert.match(text, /verification=unverified\/max_retries/u);
-});
-
-test("#314 R1：finalGuard 只认真布尔；没开启时传超时是 bad_params（不静默吞掉用户意图）", () => {
+test("#391 R5：requireDeliverable 只认真布尔、独立可用（#1338 已删配对要求）、默认关时 params 里没有这个键", () => {
   for (const value of ["true", 1, "yes", {}]) {
     assert.throws(
-      () => core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: value }),
-      (error) => error.code === "bad_params",
-      `finalGuard=${JSON.stringify(value)} 该报错`,
-    );
-  }
-  assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: false }), {
-    task: "t", cwd: "/tmp", maxRounds: core.DEFAULT_MAX_ROUNDS, timeoutMs: core.DEFAULT_TIMEOUT_MS,
-    recall: true, // 0.35.0：回忆开关默认开（与 finalGuard 的「默认关 ⇒ 不写键」相反）
-  }, "finalGuard:false 必须与「没传」逐字同形（默认路径零变化）");
-  assert.equal(core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: true }).finalGuard, true);
-  assert.throws(
-    () => core.parseRunParams({ task: "t", cwd: "/tmp", finalGuardTimeoutMs: 5_000 }),
-    (error) => error.code === "bad_params" && /只在 finalGuard: true 时有意义/u.test(error.message),
-  );
-});
-
-// ---------------------------------------------------------------------------
-// #391 R5：erix_run 的参数面拿到**命名**交付物判据（`requireDeliverable`），复用
-// `bin/final-guard.js` 的 `createDeliverableChecks()`。不开放宿主自定义 `check` 函数入口
-// （跨扩展边界传函数不安全）。全部离线：真 runToolLoop + fake provider + 注入的谓词。
-// ---------------------------------------------------------------------------
-
-test("#391 R5：requireDeliverable 只认真布尔、必须与 finalGuard 同用、默认关时 params 里没有这个键", () => {
-  for (const value of ["true", 1, "yes", {}]) {
-    assert.throws(
-      () => core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: true, requireDeliverable: value }),
+      () => core.parseRunParams({ task: "t", cwd: "/tmp", requireDeliverable: value }),
       (error) => error.code === "bad_params" && /requireDeliverable 只能是 true \| false/u.test(error.message),
       `requireDeliverable=${JSON.stringify(value)} 该报错`,
     );
   }
-  // 与 CLI 逐字同口径（#391 R2）：没有 guard 就没有闸门 ⇒ 单独开是显式失败，不是静默空转。
-  assert.throws(
-    () => core.parseRunParams({ task: "t", cwd: "/tmp", requireDeliverable: true }),
-    (error) => error.code === "bad_params" && /只在 finalGuard: true 时有意义/u.test(error.message),
+  // issue #1338：判据就是引擎自己的终局闸门 ⇒ **单独开就是完整可用**，不再报错。
+  assert.equal(
+    core.parseRunParams({ task: "t", cwd: "/tmp", requireDeliverable: true }).requireDeliverable,
+    true,
+    "不传 finalGuard 也得收下 requireDeliverable（配对要求已删，报错就是旧契约）",
   );
   // 默认路径零变化：false / 没传都与既有形状逐字同形。
   const bare = {
@@ -2072,10 +1934,6 @@ test("#391 R5：requireDeliverable 只认真布尔、必须与 finalGuard 同用
   };
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp", requireDeliverable: false }), bare);
   assert.deepEqual(core.parseRunParams({ task: "t", cwd: "/tmp" }), bare);
-  assert.equal(
-    core.parseRunParams({ task: "t", cwd: "/tmp", finalGuard: true, requireDeliverable: true }).requireDeliverable,
-    true,
-  );
 });
 
 test("#391 R5：开了 requireDeliverable ⇒ options 里是 bin/final-guard.js 那条命名判据，默认关时连键都没有", async () => {
@@ -2086,15 +1944,17 @@ test("#391 R5：开了 requireDeliverable ⇒ options 里是 bin/final-guard.js 
   );
   assert.ok(captured.options.capabilities?.checks === undefined || typeof captured.options.capabilities.checks === "object", "#498 S6：checks 容器若是别的东西必须报错，不许静默当作「没透传」");
   assert.equal(Object.hasOwn(captured.options.capabilities.checks ?? {}, "deliverables"), false, "默认关时不许往 options 里塞 deliverables 键（#498 S6 的规位是 capabilities.checks.deliverables）");
-  assert.equal(payload.diagnostics.finalGuard.enabled, false);
+  // issue #1338：没声明判据 ⇒ 闸门不进 ⇒ `skipped` + `no_checks`（不是旧契约的 `skipped` + `no_final_guard`）。
+  assert.equal(payload.verification.status, "skipped", JSON.stringify(payload.verification));
+  assert.equal(payload.verification.reason, "no_checks");
+  assert.equal(payload.verification.engineReason, undefined, "宿主侧不再改写 reason ⇒ 不会多出 engineReason");
 
   const withDeliverable = {};
-  const onPayload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 4, finalGuard: true, requireDeliverable: true },
+  await core.runErixRun(
+    { task: "改一行", cwd: repoRoot, maxRounds: 4, requireDeliverable: true },
     makeDeps({
       provider: createFakeProvider([DRAFT_END_TURN]),
       captured: withDeliverable,
-      extra: { finalGuardInspect: acceptAll },
     }),
   );
   const booleanCriteria = at(withDeliverable.options, "capabilities.checks.deliverables");
@@ -2104,17 +1964,13 @@ test("#391 R5：开了 requireDeliverable ⇒ options 里是 bin/final-guard.js 
   // 判据口径必须与 CLI 那一份同源（同一个工厂函数，不是手抄第二份）
   const { createDeliverableChecks } = await import("../../bin/final-guard.js");
   assert.equal(booleanCriteria[0].name, createDeliverableChecks()[0].name);
-  // 成本口径：1 条判据与 guard 共享同一 finalGuardTimeoutMs ⇒ 每次 attempt 的上限翻倍
-  assert.equal(onPayload.diagnostics.finalGuard.deliverableCriteria, 1);
-  assert.equal(
-    onPayload.diagnostics.finalGuard.worstCaseExtraMs,
-    3 * 2 * FINAL_GUARD_TIMEOUT_MS,
-    "判据跑在 guard 之前、共用同一预算 ⇒ 最坏开销必须重算成 3 × (1 + 判据条数) × 上限",
-  );
-  assert.match(core.formatPayloadForModel(onPayload), /交付物判据 1 条/u);
+  // issue #1338：本层不再算「guard 最坏开销」，也不再下发 guard 等待上限：
+  // 判据超时是引擎的 `config.guard.deliverablesTimeoutMs`（不写就是缺省 30_000）。
+  assert.equal(at(withDeliverable.options, "config.guard"), undefined,
+    "本层不再下发 config.guard（判据超时交给引擎缺省）");
 });
 
-test("#391 R5：判据不成立 + guard accept ⇒ unverified:deliverables_failed（闸门真的在跑）", async () => {
+test("#391 R5：判据不成立 ⇒ unverified:deliverables_failed（闸门自己就能拦，#1338 后不再需要 guard）", async () => {
   const missing = path.join(repoRoot, "definitely-not-written-by-this-run.txt");
   const writeThenLie = {
     content: [{ type: "tool_use", id: "w1", name: "writeFile", input: { path: missing, content: "42" } }],
@@ -2122,11 +1978,10 @@ test("#391 R5：判据不成立 + guard accept ⇒ unverified:deliverables_faile
     usage: { input_tokens: 1, output_tokens: 1 },
   };
   const payload = await core.runErixRun(
-    { task: "写一个不存在的文件", cwd: repoRoot, maxRounds: 4, finalGuard: true, requireDeliverable: true },
+    { task: "写一个不存在的文件", cwd: repoRoot, maxRounds: 4, requireDeliverable: true },
     makeDeps({
       provider: createFakeProvider([writeThenLie, DRAFT_END_TURN]),
       extra: {
-        finalGuardInspect: acceptAll,
         // 内层工具面：声明了写路径但**不真写**（判据的判据是磁盘事实，不是模型的嘴）
         createAssembly: () => ({ tools: [], executeTool: async () => "ok" }),
       },
@@ -2143,7 +1998,7 @@ test("#391 R5：库面缺 bin/final-guard.js ⇒ lib_missing 终局（不静默�
   delete lib.binFinalGuard;
   // runErixRun 把装配期错误也转成载荷（`ok:false` + `error.code`），所以这里断言载荷而不是抛错。
   const payload = await core.runErixRun(
-    { task: "t", cwd: repoRoot, maxRounds: 3, finalGuard: true, requireDeliverable: true },
+    { task: "t", cwd: repoRoot, maxRounds: 3, requireDeliverable: true },
     makeDeps({ provider: createFakeProvider([]), lib }),
   );
   assert.equal(payload.ok, false);
@@ -2158,8 +2013,8 @@ test("#391 R5：库面缺 bin/final-guard.js ⇒ lib_missing 终局（不静默�
 // 判据本体复用 `bin/final-guard.js` 的 `createNamedDeliverableChecks()`，本层不手抄第二份口径。
 // ---------------------------------------------------------------------------
 
-test("#391 R1：deliverablePaths 逐项校验（非数组 / 空数组 / 空串 / 超限 / 重复 / 缺 finalGuard / 合计超限）", () => {
-  const base = { task: "t", cwd: "/tmp", finalGuard: true };
+test("#391 R1：deliverablePaths 逐项校验（非数组 / 空数组 / 空串 / 超限 / 重复 / 合计超限）", () => {
+  const base = { task: "t", cwd: "/tmp" };
   const code = (fn) => {
     try {
       fn();
@@ -2190,11 +2045,10 @@ test("#391 R1：deliverablePaths 逐项校验（非数组 / 空数组 / 空串 /
   assert.throws(() => core.parseRunParams({ ...base, deliverablePaths: tooMany }), /DELIVERABLES_LIMIT/u);
   // 重复路径：判据名 = 路径，引擎要求同一 run 内唯一 ⇒ 宿主侧就挡
   assert.equal(code(() => core.parseRunParams({ ...base, deliverablePaths: ["a.md", "a.md"] })), "bad_params");
-  // 必须与 finalGuard 同用（与 requireDeliverable 同一条闸门口径）
-  assert.equal(code(() => core.parseRunParams({ task: "t", cwd: "/tmp", deliverablePaths: ["a.md"] })), "bad_params");
-  assert.throws(
-    () => core.parseRunParams({ task: "t", cwd: "/tmp", deliverablePaths: ["a.md"] }),
-    /只在 finalGuard: true 时有意义/u,
+  // issue #1338：单独给就是完整可用（旧契约那句「只在 finalGuard: true 时有意义」已退役）。
+  assert.deepEqual(
+    core.parseRunParams({ task: "t", cwd: "/tmp", deliverablePaths: ["a.md"] }).deliverablePaths,
+    ["a.md"],
   );
   // 合计上限：布尔那条也占一个槽位
   const full = Array.from({ length: core.DELIVERABLE_PATHS_LIMIT }, (_, index) => `f${index}.md`);
@@ -2224,13 +2078,11 @@ test("#391 R1：命名判据交给引擎时 name = 声明路径、check 按 fact
       task: "交付 report.md",
       cwd: repoRoot,
       maxRounds: 4,
-      finalGuard: true,
       deliverablePaths: ["report.md", path.join(repoRoot, "absolute.md")],
     },
     makeDeps({
       provider: createFakeProvider([DRAFT_END_TURN]),
       captured,
-      extra: { finalGuardInspect: acceptAll },
     }),
   );
   const criteria = at(captured.options, "capabilities.checks.deliverables");
@@ -2255,24 +2107,23 @@ test("#391 R1：命名判据交给引擎时 name = 声明路径、check 按 fact
   }
   // 两个都声明 ⇒ 两条判据都在（布尔那条排在前），条数计入成本口径
   const both = {};
-  const payload = await core.runErixRun(
+  await core.runErixRun(
     {
       task: "两样都要核",
       cwd: repoRoot,
       maxRounds: 4,
-      finalGuard: true,
       requireDeliverable: true,
       deliverablePaths: ["report.md"],
     },
     makeDeps({
       provider: createFakeProvider([DRAFT_END_TURN]),
       captured: both,
-      extra: { finalGuardInspect: acceptAll },
     }),
   );
   assert.deepEqual(at(both.options, "capabilities.checks.deliverables").map((entry) => entry.name), ["files_written_exist", "report.md"]);
-  assert.equal(payload.diagnostics.finalGuard.deliverableCriteria, 2);
-  assert.equal(payload.diagnostics.finalGuard.worstCaseExtraMs, 3 * 3 * FINAL_GUARD_TIMEOUT_MS);
+  // issue #1338：两条判据都真的交给引擎就是全部事实；`diagnostics.finalGuard` 那两格成本
+  // （deliverableCriteria / worstCaseExtraMs）随 guard 退役，闸门不需要「最坏开销」换算。
+  assert.equal(both.options.capabilities.checks.deliverables.length, 2);
 });
 
 test("#391 R1：模型一次工具都没调 + 命名交付物不在盘上 ⇒ unverified:deliverables_failed（布尔那条会放它过去）", async () => {
@@ -2280,8 +2131,8 @@ test("#391 R1：模型一次工具都没调 + 命名交付物不在盘上 ⇒ un
   assert.equal(existsSync(missing), false, "这条用例要求该文件一开始就不在盘上");
   // ① 布尔那条（#391 的真空通过）：模型什么都没声明 ⇒ 空集合恒真 ⇒ 判据放行
   const booleanOnly = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 4, finalGuard: true, requireDeliverable: true },
-    makeDeps({ provider: createFakeProvider([DRAFT_END_TURN]), extra: { finalGuardInspect: acceptAll } }),
+    { task: "改一行", cwd: repoRoot, maxRounds: 4, requireDeliverable: true },
+    makeDeps({ provider: createFakeProvider([DRAFT_END_TURN]) }),
   );
   assert.equal(booleanOnly.verification.status, "verified",
     "布尔判据在「什么都没声明」时恒真——这正是 #391 报的真空通过，本条把它当**现状事实**钉住");
@@ -2291,10 +2142,9 @@ test("#391 R1：模型一次工具都没调 + 命名交付物不在盘上 ⇒ un
       task: "改一行",
       cwd: repoRoot,
       maxRounds: 4,
-      finalGuard: true,
       deliverablePaths: [path.basename(missing)],
     },
-    makeDeps({ provider: createFakeProvider([DRAFT_END_TURN]), extra: { finalGuardInspect: acceptAll } }),
+    makeDeps({ provider: createFakeProvider([DRAFT_END_TURN]) }),
   );
   assert.equal(named.verification.status, "unverified", JSON.stringify(named.verification));
   assert.equal(named.verification.reason, "deliverables_failed");
@@ -2311,10 +2161,9 @@ test("#391 R1：命名交付物真在盘上 ⇒ verified（判据不是恒假）
       task: "交付 report.md",
       cwd: dir,
       maxRounds: 4,
-      finalGuard: true,
       deliverablePaths: ["report.md"],
     },
-    makeDeps({ provider: createFakeProvider([DRAFT_END_TURN]), extra: { finalGuardInspect: acceptAll } }),
+    makeDeps({ provider: createFakeProvider([DRAFT_END_TURN]) }),
   );
   assert.equal(payload.verification.status, "verified", JSON.stringify(payload.verification));
   assert.equal(payload.verification.metrics.deliverables_checked, 1);
@@ -2324,7 +2173,7 @@ test("#391 R1：命名交付物真在盘上 ⇒ verified（判据不是恒假）
 test("#391 R1：库面缺 createNamedDeliverableChecks ⇒ lib_missing（不静默降级成「没有判据」）", async () => {
   const lib = fakeLib({ binFinalGuard: { createDeliverableChecks } });
   const payload = await core.runErixRun(
-    { task: "t", cwd: repoRoot, maxRounds: 3, finalGuard: true, deliverablePaths: ["a.md"] },
+    { task: "t", cwd: repoRoot, maxRounds: 3, deliverablePaths: ["a.md"] },
     makeDeps({ provider: createFakeProvider([]), lib }),
   );
   assert.equal(payload.ok, false);
@@ -2504,213 +2353,6 @@ async function seed797Store({ fold = true, withEvidence = true, deferred = true 
   }
   return deferred ? deferredLedgerStore(fixture, H797_RUN_ID) : fixture;
 }
-
-test("#797 H1（判据 ① 主格）取证在折叠前、终稿在折叠后 ⇒ 接上账本即 accept，终局 verified", async () => {
-  const store = await seed797Store();
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([H797_DRAFT]),
-      extra: { createStore: () => store, runId: H797_RUN_ID },
-    }),
-  );
-  // 存活窗口里确实没有那个值 —— 没有这一条，这一格测的就不是证据面。
-  const liveToolResults = JSON.stringify(payload.diagnostics.compaction ?? {});
-  assert.doesNotMatch(liveToolResults, new RegExp(H797_SHA, "u"));
-
-  assert.equal(payload.termination.reason, "end_turn", JSON.stringify(payload.termination));
-  assert.notEqual(payload.termination.reason, "final_guard_unverified");
-  assert.equal(payload.verification.status, "verified", JSON.stringify(payload.verification));
-  assert.equal(payload.diagnostics.finalGuard.reviseRounds, 0);
-  const evidence = payload.diagnostics.finalGuard.evidence;
-  const entry = evidence?.bases?.find((item) => item.literal === H797_SHA);
-  assert.ok(entry, `证据清单必须点名该值：${JSON.stringify(evidence)}`);
-  assert.equal(entry.source, "ledger", "这个值只存在于账本 ⇒ 出处必须记 ledger 而不是 messages");
-  assert.equal(entry.round, 23);
-  assert.equal(evidence.foldCeiling, H797_FOLD_TO);
-  assert.ok(evidence.foldRows >= 1);
-  assert.equal(evidence.ledgerComplete, true);
-  assert.equal(evidence.ledgerSource, "loadRawRows", "优先用 #714 的原始行读口");
-});
-
-test("#797 H2（反向证第二半）同一棵树只把账本回落关掉 ⇒ 必须重新红（证明咬的是证据面）", async () => {
-  const store = await seed797Store();
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...H797_DRAFT, times: 6 }]),
-      extra: { createStore: () => store, runId: H797_RUN_ID, finalGuardLedger: false },
-    }),
-  );
-  assert.equal(payload.termination.reason, "final_guard_unverified", JSON.stringify(payload.termination));
-  assert.equal(payload.verification.status, "unverified", JSON.stringify(payload.verification));
-  assert.equal(payload.verification.reason, "max_retries");
-  assert.equal(Object.hasOwn(payload.verification, "engineReason"), false,
-    "没观察到压缩以外的证据面时不许改口，也不许多出 engineReason");
-  assert.equal(payload.diagnostics.finalGuard.reviseRounds, 3);
-  assert.deepEqual(payload.diagnostics.finalGuard.untraceableBases, [H797_SHA]);
-  // 关掉账本 ⇒ 没有证据面这一格（不是「有账本但 0 命中」）
-  assert.equal(payload.diagnostics.finalGuard.evidence, undefined);
-  assert.match(core.formatPayloadForModel(payload), /verification=unverified\/max_retries/u);
-});
-
-test("#797 H3（判据 ②）账本有折叠行但没有任何 tool_result 含该值 ⇒ 显式 not_in_ledger，不静默 revise 到用尽", async () => {
-  const store = await seed797Store({ withEvidence: false });
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...H797_DRAFT, times: 6 }]),
-      extra: { createStore: () => store, runId: H797_RUN_ID },
-    }),
-  );
-  assert.equal(payload.verification.status, "unverified", JSON.stringify(payload.verification));
-  assert.equal(payload.verification.reason, "not_in_ledger", "全账本 0 命中就报事实，不许含糊成 max_retries");
-  assert.notEqual(payload.verification.reason, "max_retries");
-  assert.equal(payload.verification.engineReason, "max_retries", "引擎原值留着可审计");
-  assert.equal(payload.verification.guardVerdict?.action, "revise", "guardVerdict / metrics 不许被动过");
-  assert.equal(payload.termination.reason, "final_guard_unverified");
-  assert.deepEqual(payload.diagnostics.finalGuard.notInLedgerBases, [H797_SHA]);
-  assert.equal(payload.diagnostics.finalGuard.ledgerComplete, true);
-  assert.equal(payload.diagnostics.finalGuard.compactionObserved, true);
-  const text = core.formatPayloadForModel(payload);
-  assert.match(text, /verification=unverified\/not_in_ledger/u);
-});
-
-test("#797 H4（非压缩回归锚）账本有行但没折叠行 ⇒ 逐字回到今天（reason 仍是 max_retries，无 engineReason）", async () => {
-  const store = await seed797Store({ fold: false, withEvidence: false });
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...H797_DRAFT, times: 6 }]),
-      extra: { createStore: () => store, runId: H797_RUN_ID },
-    }),
-  );
-  assert.equal(payload.verification.status, "unverified");
-  assert.equal(payload.verification.reason, "max_retries", JSON.stringify(payload.verification));
-  assert.equal(Object.hasOwn(payload.verification, "engineReason"), false);
-  assert.equal(payload.diagnostics.finalGuard.compactionObserved, false);
-  assert.equal(payload.diagnostics.finalGuard.evidence.foldCeiling, null);
-  assert.deepEqual(payload.diagnostics.finalGuard.notInLedgerBases, [H797_SHA]);
-  assert.match(core.formatPayloadForModel(payload), /verification=unverified\/max_retries/u);
-});
-
-test("#797 H5（没有账本 / 读失败）行为逐字回到今天，且 diagnostics 如实留痕、不假称已核验", async () => {
-  // ① 探针缺席 ⇒ 回落 `store.load`（工单 §3.1：`loadRawRows` 没有就退回 `load`）。
-  //    ⚠ 为什么不是「两个读口都没有」：引擎自己把 `store.load` 列为**必需方法**
-  //    （`required persistence store is missing methods: store.load`）⇒ 那种 store 根本进不到 run。
-  //    「两个都没有」这一格在下面 ③ 直接探读口（宿主侧 `readLedgerEvidence`），不假称端到端跑过。
-  const noRawProbe = await seed797Store();
-  delete noRawProbe.loadRawRows;
-  const fellBack = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([H797_DRAFT]),
-      extra: { createStore: () => noRawProbe, runId: H797_RUN_ID },
-    }),
-  );
-  assert.equal(fellBack.verification.status, "verified", JSON.stringify(fellBack.verification));
-  assert.equal(fellBack.diagnostics.finalGuard.evidence.ledgerSource, "load",
-    "没探针就退回 load（折叠后的行），这条回落链必须在 diagnostics 里看得见");
-  assert.equal(fellBack.diagnostics.finalGuard.ledgerComplete, true);
-
-  // ② 探针在但读失败（抛错）⇒ 行为逐字回到今天的 `max_retries`，但**留痕说清是哪一种**。
-  const throwing = await seed797Store();
-  throwing.loadRawRows = async () => { throw new Error("ledger read exploded (fixture)"); };
-  const readFailed = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...H797_DRAFT, times: 6 }]),
-      extra: { createStore: () => throwing, runId: H797_RUN_ID },
-    }),
-  );
-  assert.equal(readFailed.verification.reason, "max_retries", JSON.stringify(readFailed.verification));
-  assert.equal(readFailed.verification.status, "unverified", "读失败绝不许当成已核验");
-  assert.equal(Object.hasOwn(readFailed.verification, "engineReason"), false);
-  assert.equal(readFailed.termination.reason, "final_guard_unverified");
-  assert.equal(readFailed.diagnostics.finalGuard.ledgerComplete, false);
-  assert.match(String(readFailed.diagnostics.finalGuard.ledgerSource), /loadRawRows:error/u);
-  assert.match(String(readFailed.diagnostics.finalGuard.ledgerReadError), /ledger read exploded/u);
-  assert.deepEqual(readFailed.diagnostics.finalGuard.notInLedgerBases, [], "账本不完整 ⇒ 不许下 0 命中的结论");
-  assert.match(core.formatPayloadForModel(readFailed), /账本不完整/u);
-  assert.match(core.formatPayloadForModel(readFailed), /verification=unverified\/max_retries/u);
-
-  // ③ 两个读口都没有 / store 缺位 ⇒ 读口自己的形状（这一格到不了 run：引擎要求 store.load）。
-  const noProbe = await core.readLedgerEvidence({ store: { appendRound: async () => {} }, runId: H797_RUN_ID });
-  assert.equal(noProbe.ledgerSource ?? noProbe.source, "no_probe");
-  assert.equal(noProbe.ledgerComplete, false);
-  assert.equal(noProbe.rows.length, 0);
-  const noStore = await core.readLedgerEvidence({ runId: H797_RUN_ID });
-  assert.equal(noStore.source, "no_store");
-  assert.equal(noStore.ledgerComplete, false);
-  // 注入读口返 `undefined` ⇒ 同一个「不完整 ⇒ 不下结论」纪律（宿主把读口换掉了也要守同一条）。
-  const injectedNothing = await core.readLedgerEvidence({ runId: H797_RUN_ID, deps: { finalGuardLedger: () => undefined } });
-  assert.equal(injectedNothing.source, "injected");
-  assert.equal(injectedNothing.ledgerComplete, false);
-  // 注入读口返**行数组** ⇒ 走同一个 `buildLedgerEvidence` 折形（不另开一份口径）。
-  const injectedRows = await core.readLedgerEvidence({
-    runId: H797_RUN_ID,
-    deps: { finalGuardLedger: () => [{ round: 1, messages: [{ role: "user", content: [{ type: "tool_result", content: "x" }] }] }] },
-  });
-  assert.equal(injectedRows.rows.length, 1);
-  assert.equal(injectedRows.ledgerComplete, true);
-});
-
-test("#797 H6：默认关（没开 finalGuard）⇒ 一条账本读口也不建，options 面与提示词零变化", async () => {
-  const store = await seed797Store();
-  const captured = {};
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 4 },
-    makeDeps({
-      provider: createFakeProvider([H797_DRAFT]),
-      captured,
-      extra: { createStore: () => store, runId: H797_RUN_ID },
-    }),
-  );
-  assert.equal(Object.hasOwn(captured.options.capabilities.hooks, "finalGuard"), false);
-  assert.equal(payload.verification.status, "skipped");
-  assert.equal(payload.diagnostics.finalGuard.enabled, false);
-  assert.equal(payload.diagnostics.finalGuard.evidence, undefined,
-    "默认关 ⇒ 不许建账本回落管道，也不许多出 evidence 键");
-  assert.match(core.formatPayloadForModel(payload), /finalGuard=disabled/u);
-});
-
-test("#797 H7（R2 F1）注入的「成形证据」自称完整 ⇒ 也不许据此说 not_in_ledger，终局仍是 max_retries", async () => {
-  // 同一棵 H1 的 fixture（折叠前取证行 + 折叠行都在），只把读口换成「返一份自称完整的成形证据」：
-  // 修前这条会被调用方的元数据饶过去（原样返回 ⇒ 自报 ledgerComplete:true + foldCeiling:62 ⇒
-  // `not_in_ledger` 落在一个其实 0 行的账本上）。修后必须重建 ⇒ 完整性只从 rows 推。
-  const store = await seed797Store();
-  const payload = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...H797_DRAFT, times: 6 }]),
-      extra: {
-        createStore: () => store,
-        runId: H797_RUN_ID,
-        finalGuardLedger: () => ({
-          rows: [], foldRows: 1, foldCeiling: 62, truncated: true, readFailed: false,
-          ledgerComplete: true, source: "injected",
-        }),
-      },
-    }),
-  );
-  assert.equal(payload.verification.status, "unverified", JSON.stringify(payload.verification));
-  assert.equal(payload.verification.reason, "max_retries",
-    `自称完整的空账本不许把 reason 改成 not_in_ledger：${JSON.stringify(payload.verification)}`);
-  assert.equal(Object.hasOwn(payload.verification, "engineReason"), false,
-    "四条判据有一条不成立就不许出现 engineReason 这个键");
-  assert.equal(payload.termination.reason, "final_guard_unverified");
-  assert.equal(payload.diagnostics.finalGuard.ledgerComplete, false, "完整性只从 rows 推，不读注入值");
-  assert.deepEqual(payload.diagnostics.finalGuard.notInLedgerBases, [], "不完整 ⇒ 一条 0 命中也不下");
-  assert.equal(payload.diagnostics.finalGuard.ledgerSource, "injected", "读口来源要如实留痕");
-  assert.match(core.formatPayloadForModel(payload), /verification=unverified\/max_retries/u);
-  assert.match(core.formatPayloadForModel(payload), /账本不完整/u);
-});
-
-// ---------------------------------------------------------------------------
-// feat-261204-05 ②③（引擎 0.34 issue #881）：`deliverable_blind` 事件与 `result.unpersisted`
-// 这两份终局事实必须落进 `diagnostics`，且成功 / 抛错两条终局形状不分叉。
-// 全部离线：注入的 runLoop 直接发事件、直接给账单，不打模型。
-// ---------------------------------------------------------------------------
 
 test("feat-261204-05 ②：deliverable_blind 事件记账进 diagnostics.deliverableBlind，并进同步文本面", async () => {
   const payload = await core.runErixRun({ task: "t", cwd: repoRoot, maxRounds: 4 }, makeDeps({
@@ -3137,157 +2779,3 @@ async function seed797CancelStoreManual({ deferred = true } = {}) {
   });
   return deferred ? deferredLedgerStore(fixture, H797_RUN_ID) : fixture;
 }
-
-test("#797 H7b：观察到撤回标记 ⇒ 证据不完整 ⇒ 不许下 not_in_ledger（不滤行）", async () => {
-  // ① 证据面（真实形状主 fixture）：标记行与被撤回的行**不滤**（本层不许重写第二份投影），
-  //    但必须把「观察到撤回标记」记下来并因此判不完整；真实 user `text` 块不进文本池。
-  const evidence = await core.readLedgerEvidence({
-    store: await seed797CancelStore({ deferred: false }), runId: H797_RUN_ID,
-  });
-  assert.equal(evidence.source, "loadRawRows", "读的是原始行探针（标记行与被撤回的行都不经过投影）");
-  assert.ok(evidence.rows.length >= 2, `不滤行：撤回标记行与目标行都还在证据面里：${JSON.stringify(evidence.rows)}`);
-  assert.ok(!evidence.rows.map((row) => row?.text ?? "").join("\n").includes(H797C_WITHDRAWN_SHA),
-    "真实 cancelUserTurn 是宿主预写 user `text` 轮，文本池只摄 tool_result ⇒ 正文不进池");
-  assert.deepEqual(evidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true },
-    "additive 键 cancelled 要记下标记条数、被点名且在账的行数、投影痕迹条数与判据是否可得");
-  assert.equal(evidence.ledgerComplete, false, "观察到撤回标记 ⇒ 证据不完整");
-  // 前瞻格（手工形状，真实 helper 造不出）：钉「不滤行 ⇒ 被撤回那行的 tool_result 正文仍逐字
-  // 留在文本池，只是不再算『完整』」。引擎将来若允许撤回任意行，这条路径才有对象。
-  const manualEvidence = await core.readLedgerEvidence({
-    store: await seed797CancelStoreManual({ deferred: false }), runId: H797_RUN_ID,
-  });
-  assert.equal(manualEvidence.source, "loadRawRows");
-  assert.equal(manualEvidence.rows.length, 3, `不滤行：被撤回的行与标记行都还在证据面里：${JSON.stringify(manualEvidence.rows)}`);
-  assert.match(manualEvidence.rows.map((row) => row?.text ?? "").join("\n"), new RegExp(`HEAD detached at ${H797C_WITHDRAWN_SHA}`, "u"),
-    "本层不滤行（滤行语义只有引擎那一份）：正文仍在池子里，只是不再算「完整」");
-  assert.deepEqual(manualEvidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
-  assert.equal(manualEvidence.ledgerComplete, false, "观察到撤回标记 ⇒ 证据不完整");
-
-  // ② 全账本 0 命中（且有折叠行 = 观察到压缩）：修前这里下 `not_in_ledger`，修后逐字回到
-  //    今天的 `max_retries`（观察到撤回标记 ⇒ 不许说「全账本 0 命中」）。
-  const absentStore = await seed797CancelStore();
-  const absentBase = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...draft797c(H797C_ABSENT_SHA), times: 6 }]),
-      extra: { createStore: () => absentStore, runId: H797_RUN_ID },
-    }),
-  );
-  assert.equal(absentBase.verification.status, "unverified", JSON.stringify(absentBase.verification));
-  assert.equal(absentBase.verification.reason, "max_retries",
-    `观察到撤回标记不许下 not_in_ledger：${JSON.stringify(absentBase.verification)}`);
-  assert.equal(Object.hasOwn(absentBase.verification, "engineReason"), false,
-    "完整性不成立 ⇒ 压根没改写，不许多出 engineReason 这个键");
-  assert.deepEqual(absentBase.diagnostics.finalGuard.notInLedgerBases, [], "不完整 ⇒ 一条 0 命中也不下");
-  assert.equal(absentBase.diagnostics.finalGuard.ledgerComplete, false);
-  assert.deepEqual(absentBase.diagnostics.finalGuard.evidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
-  assert.match(core.formatPayloadForModel(absentBase), /账本不完整/u);
-  assert.match(core.formatPayloadForModel(absentBase), /观察到 1 条撤回标记/u,
-    "尾巴要说清为什么不完整（不许只说「已截断」或默默降级）");
-
-  // ③ accept 侧不在本单：完整性不是 accept 的闸门 ⇒ 基点只在被撤回那一行时仍算 verified，
-  //    但终局面必须如实报「不完整 + 观察到几根标记」。用前瞻格（手工 tool_result 形状）：被撤回
-  //    那行的 tool_result 正文进了文本池 ⇒ accept 侧仍据此判 verified。
-  //    ⚠ 这是 accept 侧**未解决**的问题（被撤回行的正文不该再撑核验），已单独立案
-  //    ErixWong/erix-agent#1073（上游把 `projectCancelledRows` 放出来才能干净关掉）——本格钉的是**现状**。
-  const withdrawnStore = await seed797CancelStoreManual();
-  const withdrawnAsBase = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...draft797c(H797C_WITHDRAWN_SHA), times: 6 }]),
-      extra: { createStore: () => withdrawnStore, runId: H797_RUN_ID },
-    }),
-  );
-  assert.equal(withdrawnAsBase.verification.status, "verified",
-    `本单不改 accept 侧闸门：${JSON.stringify(withdrawnAsBase.verification)}`);
-  assert.deepEqual(withdrawnAsBase.diagnostics.finalGuard.notInLedgerBases, []);
-  assert.equal(withdrawnAsBase.diagnostics.finalGuard.ledgerComplete, false,
-    "但完整性要如实降级，并留下撤回标记这个事实");
-  assert.deepEqual(withdrawnAsBase.diagnostics.finalGuard.evidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
-
-  // ④ 真走 `cancelUserTurn` 的宿主预写 user 轮（`text` 块）：正文不进文本池（`collectToolResultText`
-  //    只摄 `tool_result` 块），但同样要记为「观察到撤回标记」⇒ 证据不完整。
-  const canonical = createMemoryTranscriptStore();
-  await appendUserTurn(canonical, { key: H797_RUN_ID, messageId: "m1", text: `基点是 ${H797C_WITHDRAWN_SHA}` });
-  const cancelled = await cancelUserTurn(canonical, { key: H797_RUN_ID, messageId: "m1" });
-  assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled));
-  const canonicalEvidence = await core.readLedgerEvidence({ store: canonical, runId: H797_RUN_ID });
-  assert.equal(canonicalEvidence.source, "loadRawRows");
-  assert.ok(canonicalEvidence.rows.length >= 2, JSON.stringify(canonicalEvidence.rows));
-  assert.ok(!canonicalEvidence.rows.map((row) => row?.text ?? "").join("\n").includes(H797C_WITHDRAWN_SHA),
-    "文本池只摄 tool_result：预写 user 轮的 text 块不进池子");
-  assert.deepEqual(canonicalEvidence.cancelled, { markers: 1, targets: 1, projected: 0, kindResolved: true });
-  assert.equal(canonicalEvidence.ledgerComplete, false, "全是撤回行的账本不算「完整」");
-});
-
-// ---------------------------------------------------------------------------
-// fix-261204-04 修复单：三处 fail-open 各钉一格（阻塞 1 / 阻塞 2 / 阻塞 3）
-// ---------------------------------------------------------------------------
-
-test("#797 H7b-投影（阻塞 2）：只提供 load（标记行已被投影吃掉）时，目标行的 cancelled:true 仍是撤回痕迹 ⇒ 证据不完整", async () => {
-  // 真实 store 的 load() 会把 kind 标记行投影删掉、只在目标行留下 `cancelled: true`
-  // （`src/store/cancel-user-turn.js:99-105`）。这一格 markers 观察到 0，但投影痕迹必须数到 ⇒ 不完整。
-  const projRows = [
-    { round: 23, dedupKey: "fixture:797c:proj:m1", cancelled: true,
-      messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "fx1p", content: `HEAD detached at ${H797C_WITHDRAWN_SHA}` }] }] },
-    { round: H797_FOLD_TO, dedupKey: "fixture:797c:proj:fold", folded: true, foldedRoundRange: { from: 1, to: H797_FOLD_TO }, messages: [] },
-  ];
-  const store = { load: async () => projRows };  // 只给 load，不给 loadRawRows ⇒ 走投影过的回落探针
-  const ev = await core.readLedgerEvidence({ store, runId: H797_RUN_ID, deps: { cancelRowKind: CANCEL_ROW_KIND } });
-  assert.equal(ev.source, "load", "只有 load 探针 ⇒ 读的是投影过的回落行");
-  assert.deepEqual(ev.cancelled, { markers: 0, targets: 0, projected: 1, kindResolved: true },
-    "标记行已被投影吃掉 ⇒ markers 归 0，但投影痕迹 cancelled:true 要数到");
-  assert.equal(ev.ledgerComplete, false, "任何撤回痕迹 > 0 ⇒ 证据不完整");
-});
-
-test("#797 H7b-注入（阻塞 3）：注入方自报 truncated:true（行数未触顶）⇒ 证据不完整、不许下 not_in_ledger", async () => {
-  // 注入方是「已截断」这条信息的唯一来源：长度没到上限也可能已被截断 ⇒ 必须算数，不能被行数推的 truncated 洗掉。
-  const injRows = [
-    { round: 5, dedupKey: "inj:base", messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "z", content: "无关的取证文本" }] }] },
-    { round: H797_FOLD_TO, dedupKey: "inj:fold", folded: true, foldedRoundRange: { from: 1, to: H797_FOLD_TO }, messages: [] },
-  ];
-  const injBase = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...draft797c(H797C_ABSENT_SHA), times: 6 }]),
-      extra: {
-        createStore: () => createMemoryTranscriptStore(),
-        runId: H797_RUN_ID,
-        finalGuardLedger: () => ({ rows: injRows, truncated: true }),
-      },
-    }),
-  );
-  assert.equal(injBase.verification.status, "unverified", JSON.stringify(injBase.verification));
-  assert.equal(injBase.verification.reason, "max_retries",
-    `注入方自报截断不许说 not_in_ledger：${JSON.stringify(injBase.verification)}`);
-  assert.equal(injBase.diagnostics.finalGuard.ledgerComplete, false);
-  assert.equal(injBase.diagnostics.finalGuard.evidence.ledgerTruncated, true, "注入自报的 truncated 必须进到终局面");
-  assert.deepEqual(injBase.diagnostics.finalGuard.notInLedgerBases, [], "不完整 ⇒ 一条 0 命中也不下");
-});
-
-test("#797 H7b-判据（阻塞 1）：kind 判据不可得 ⇒ fail-closed（ledgerComplete:false），不许下 not_in_ledger", async () => {
-  // `deps.cancelRowKind === false` 是显式声明「判据不可得」的缝（模拟 README `cp -r` 部署里
-  // 模块级 import 解不到 ⇒ undefined）。判据取不到时报 0 标记 ≠ 完整：这条证据必须判不完整。
-  // issue #1263：证据面那一读必须**看得见**预置行，而随后的 run 必须是合法新起（探针读到空账本）
-  // ⇒ 两个实例：未延迟的 fixture 给证据面读，延迟的那个交给 run（引擎第一次写入后才重放进它自己的账本）。
-  const kindEv = await core.readLedgerEvidence({
-    store: await seed797CancelStore({ deferred: false }), runId: H797_RUN_ID, deps: { cancelRowKind: false },
-  });
-  const kindStore = await seed797CancelStore();
-  assert.equal(kindEv.source, "loadRawRows");
-  assert.deepEqual(kindEv.cancelled, { markers: 0, targets: 0, projected: 0, kindResolved: false },
-    "判据不可得 ⇒ 计数全 0 但 kindResolved:false（不是『0 标记所以完整』）");
-  assert.equal(kindEv.ledgerComplete, false, "判据不可得 ⇒ fail-closed ⇒ 证据不完整");
-
-  const kindBase = await core.runErixRun(
-    { task: "改一行", cwd: repoRoot, maxRounds: 6, finalGuard: true },
-    makeDeps({
-      provider: createFakeProvider([{ ...draft797c(H797C_ABSENT_SHA), times: 6 }]),
-      extra: { createStore: () => kindStore, runId: H797_RUN_ID, cancelRowKind: false },
-    }),
-  );
-  assert.equal(kindBase.verification.reason, "max_retries",
-    `判据不可得不许下 not_in_ledger：${JSON.stringify(kindBase.verification)}`);
-  assert.equal(kindBase.diagnostics.finalGuard.ledgerComplete, false);
-  assert.deepEqual(kindBase.diagnostics.finalGuard.notInLedgerBases, []);
-});

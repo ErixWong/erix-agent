@@ -478,10 +478,12 @@ test("erix_run 真机 e2e：真 run 的终局四件套 + transcript 新形状 + 
       assert.ok(payload.usage?.input_tokens > 0 && payload.usage?.output_tokens > 0,
         JSON.stringify(payload.usage));
     });
-    check("E4 verification 在场且是 skipped（本层不开 finalGuard → end_turn 不是交付证明）", () => {
+    check("E4 verification 在场且是 skipped（没声明交付物判据 → end_turn 不是交付证明）", () => {
       assert.equal(typeof payload.verification?.status, "string", JSON.stringify(payload.verification));
       assert.equal(payload.verification.status, "skipped",
-        "erix_run 不接 finalGuard，承诺恒为 skipped");
+        "issue #1338：本层没声明交付物判据 ⇒ 闸门不进 ⇒ 恒 skipped");
+      assert.equal(payload.verification.reason, "no_checks",
+        "新契约的唯一 reason（旧契约的 no_final_guard 已删）");
     });
     check("E5 ok 严格等于「终局是 end_turn/judge_done」（采纳判据不被粉饰）", () => {
       const adoptable = ["end_turn", "judge_done"].includes(payload.termination.reason);
@@ -524,7 +526,7 @@ test("erix_run 真机 e2e：真 run 的终局四件套 + transcript 新形状 + 
       assert.equal(last.verification.status, payload.verification.status,
         `末行 verification.status 与载荷不一致：日志=${last.verification.status} 载荷=${payload.verification.status}`);
       assert.equal(last.verification.status, "skipped",
-        "erix_run 不开 finalGuard ⇒ 日志里的 verification 状态也必须是 skipped（与 E4 同口径）");
+        "erix_run 不声明交付物判据 ⇒ 日志里的 verification 状态也必须是 skipped（与 E4 同口径）");
     });
 
     // —— transcript 里 tool_result 的字段面（工单第 3 项第 3 条）——
@@ -585,12 +587,14 @@ test("erix_run 真机 e2e：真 run 的终局四件套 + transcript 新形状 + 
 });
 
 // ---------------------------------------------------------------------------
-// #314 R1：显式开启 finalGuard ⇒ `verification` 不再是 `skipped`（**加法**用例）。
-// 上面 E4 那条（默认关 ⇒ 恒 `skipped`）原样保留，两条一起才说明「开关真的在开关」。
+// issue #1338：声明交付物判据 ⇒ `verification` 不再是 `skipped`（**加法**用例）。
+// 上面 E4 那条（没声明 ⇒ 恒 `skipped` / `no_checks`）原样保留，两条一起才说明「闸门真的在跑」。
+// 旧用例钉的是宿主侧 finalGuard（四段提示词 + 基点溯源），它已整体退役；这里改钉**引擎自己的
+// 交付物闸门**：判据由 `deliverablePaths` 声明，裁决与计数全部来自引擎。
 // 只在真模型端点可用时跑；闸门关着 / 没配置 / 端点不可达一律 skip（不红）。
 // ---------------------------------------------------------------------------
 
-test("erix_run 真机：显式 finalGuard:true ⇒ verification 不再是 skipped，成本进 diagnostics", {
+test("erix_run 真机：声明 deliverablePaths ⇒ verification 不再是 skipped，闸门计数进 metrics", {
   timeout: 10 * 60 * 1000,
 }, async (t) => {
   const gate = await resolveRealUpstream({ probeTimeoutMs: 8_000 });
@@ -604,17 +608,16 @@ test("erix_run 真机：显式 finalGuard:true ⇒ verification 不再是 skippe
   const dir = mkdtempSync(path.join(tmpdir(), TMP_PREFIX.erixRun));
   const progressLines = [];
   try {
-    // 让内层「取一个只有本次 run 才有的值」当基点：exec 的时间戳必然出现在本次 tool_result 里，
-    // 于是谓词的硬闸有机会过；过不了也只会是 unverified，**不可能**是 skipped。
+    // 声明一条本次 run **必然不会自己落盘**的命名交付物：闸门要么把它拖到 `unverified`，
+    // 要么模型真写了文件⇒ `verified`；**不可能**是 `skipped`（那意味着判据没交给引擎）。
     const payload = await core.runErixRun(
       {
-        task: "用 exec 跑一次 `node -p process.pid`，把打印出来的数字**逐字**当成本次结论的基点。"
-          + "终稿必须依次写四段：## 取证边界 / ## 基点 / ## 结论 / ## 未验证（段名逐字照抄），"
-          + "「## 基点」里只写那个数字，「## 结论」里给一条带「文件:行」的结论。",
+        task: "用 exec 跑一次 `node -p process.pid`，把打印出来的数字写进 report.md（必须真写盘），"
+          + "终稿里给一条带「文件:行」的结论。",
         cwd: dir,
         maxRounds: 5,
         timeoutMs: 4 * 60 * 1000,
-        finalGuard: true,
+        deliverablePaths: ["report.md"],
       },
       {
         env: {
@@ -627,24 +630,28 @@ test("erix_run 真机：显式 finalGuard:true ⇒ verification 不再是 skippe
       },
     );
 
-    console.log(`[314] termination=${JSON.stringify(payload.termination)} `
-      + `verification=${JSON.stringify(payload.verification)} `
-      + `finalGuard=${JSON.stringify(payload.diagnostics?.finalGuard)}`);
+    console.log(`[1338] termination=${JSON.stringify(payload.termination)} `
+      + `verification=${JSON.stringify(payload.verification)}`);
 
     assert.notEqual(payload.verification?.status, "skipped",
-      `开了 finalGuard 还恒 skipped ⇒ 透传断了：${JSON.stringify(payload.verification)}`);
-    assert.ok(["verified", "unverified", "error"].includes(payload.verification?.status),
-      `状态必须是 guard 真裁出来的三态之一：${JSON.stringify(payload.verification)}`);
-    // 成本必须看得见（R3）：宿主计数 + 引擎 guardMetrics 两份都在，且各带来源
-    const guard = payload.diagnostics?.finalGuard;
-    assert.equal(guard?.enabled, true, JSON.stringify(guard));
-    assert.ok((guard?.calls ?? 0) >= 1, `guard 一次也没被叫到：${JSON.stringify(guard)}`);
-    assert.ok(typeof guard?.elapsedMs === "number", JSON.stringify(guard));
-    assert.match(guard.source, /erix-run-final-guard\.js/u, JSON.stringify(guard));
-    assert.ok(payload.verification.metrics, "引擎侧 guardMetrics 也该在（口径不同，两份都留）");
-    // 终局面里要读得到这一行（默认关时那一行是 disabled）
-    assert.match(core.formatPayloadForModel(payload), /finalGuard calls=\d+/u);
-    assert.match(progressLines.join("\n"), /finalGuard=on/u, "启动行要把余量与等待上限说出来");
+      `声明了 deliverablePaths 还恒 skipped ⇒ 判据没交给引擎：${JSON.stringify(payload.verification)}`);
+    // 新契约：三态闭包（guard 时代的 `error` 已删），reason 只有两种。
+    assert.ok(["verified", "unverified"].includes(payload.verification?.status),
+      `状态必须是闸门真裁出来的两态之一：${JSON.stringify(payload.verification)}`);
+    if (payload.verification.status === "unverified") {
+      assert.equal(payload.verification.reason, "deliverables_failed", JSON.stringify(payload.verification));
+    } else {
+      assert.equal(payload.verification.reason, undefined, "verified 不带 reason（契约：reason 缺席）");
+    }
+    // 闸门计数必须看得见（它是计数器，不是第二个裁决）
+    assert.ok((payload.verification.metrics?.deliverables_checked ?? 0) >= 1,
+      `闸门一次也没跑过：${JSON.stringify(payload.verification.metrics)}`);
+    // 终局面里要读得到那一行（新口径：只有 status[/reason]，没有 guard 的 calls= 尾巴）
+    assert.match(core.formatPayloadForModel(payload), /verification=(verified|unverified)/u);
+    assert.doesNotMatch(core.formatPayloadForModel(payload), /finalGuard/u,
+      "guard 的成本行已随 #1338 退役，终局面不该再出现 finalGuard");
+    assert.doesNotMatch(progressLines.join("\n"), /finalGuard=on/u,
+      "启动行的「硬 abort 余量」那一截随 guard 一起消失");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
