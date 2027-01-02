@@ -7,6 +7,8 @@
 > 路径，权威对照表见 `docs/host-consumer-contract.md`。下面正文**一字未改**，这是**有意**的：
 > 把决定记录改写成今天的拼写等于伪造历史。
 
+> **状态（2027-01-03，issue #1261 / #1270 / #1281）——本文的「保留双写 + 快照拆通道」这一决定已被推翻。** 0.42.0 删掉了 run-state 快照通道：`saveRunState` / `loadRunState` / `markRunState` / `loadRunStateStatus` 四个方法与 `<runId>.state.json` 侧车全部下线，终态改由账本 + `events` 通道读出，run-state 从账本重算；同时 `appendEvent` / `loadEvents` 与 `appendMessage` / `loadMessages` 升为**必需**方法（store v2 共六个必需方法），轮记录也不再写 `textPreview` / `l0facts` / `foldedPayload`。于是今天只剩一份权威——账本；「拒绝删除任一份拷贝」的前提不再成立。权威口径见 `docs/host-consumer-contract.md`。本文记录的是**当时**为什么保留双写。正文一字未改。
+
 - 状态：Accepted（2026-10-03）
 - 关联：issue #82（决策 C：双写收口）、#89（同源缺陷修复：损坏态回落 + 可用性棘轮）、#91（项 1/项 2 交付 + 两条备选停放处，本 ADR 落定后关闭）、#78（run snapshot / run-state 降级为可选 capability）、#83（引擎内部机制名统一为 run snapshot）
 - 依据：issue #82 三方案分析（含 touwaka store 实测：只实现 `{appendRound, load}`，不实现 run-state）；#91 评论中的 `@earendil-works/pi-durable` 对照（本机 clone `~/projects/github/pi/packages/durable`）；PR #90 / #92 / #93 / #94

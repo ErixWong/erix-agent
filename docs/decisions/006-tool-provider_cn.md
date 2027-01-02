@@ -6,6 +6,8 @@
 > 路径，权威对照表见 `docs/host-consumer-contract.md`。下面正文**一字未改**，这是**有意**的：
 > 把决定记录改写成今天的拼写等于伪造历史。
 
+> **状态（2027-01-03）——本 ADR 建立的机制已退役。** `ToolProvider` 这一层在产品里已不存在：static / json-file / composite 工具 provider 随 0.31 破坏包退役（issue #1163），`src/tools/` 下没有任何 provider 模块，`src/tools/index.js` 也不导出任何 `*ToolProvider` 工厂，今天在 `src/` 里 grep `ToolProvider` 一无所获。活下来的是本 ADR 的后半句——executor 始终由代码持有（`src/tools/registry.js`）。正文一字未改。
+
 > English version: [006-tool-provider.md](006-tool-provider.md)
 
 - 状态：已决策（2026-08-29）

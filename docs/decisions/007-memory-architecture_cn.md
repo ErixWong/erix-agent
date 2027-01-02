@@ -6,6 +6,8 @@
 > 路径，权威对照表见 `docs/host-consumer-contract.md`。下面正文**一字未改**，这是**有意**的：
 > 把决定记录改写成今天的拼写等于伪造历史。
 
+> **状态（2027-01-03）——部分被取代。** 本文写的**三态 recall** 对模型已退役（issue #36，ADR-016）：取回走 note-first——正文在场时 `note_take`，之后 `note_list` → `note_read`（`src/tools/notes.js`）。**episode** 层与冷热双环从未实现（`src/` 里不存在任何 `episode` 模块）。后来上线的是另一套确定性的**账本回忆层**（`src/tools/recall.js` / `src/tools/recall-ask.js` → `recall_read` / `recall_ask`，issue #896）：它逐字读账本，**不是**本文说的三态 recall。正文一字未改。
+
 > English version: [007-memory-architecture.md](007-memory-architecture.md)
 
 - 状态：已决策（方向性架构，v1.x/v2 设计输入；v0.2 按"后果"节对齐）2026-08-29

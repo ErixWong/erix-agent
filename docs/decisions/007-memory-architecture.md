@@ -7,6 +7,14 @@
 > same knob; the authoritative table is in `docs/host-consumer-contract.md`. The body below is left
 > **verbatim on purpose** — rewriting a decision record into today's spelling would forge history.
 
+> **Status (2027-01-03) — partly superseded.** The **three-state recall** channel described here is
+> retired for the model (issue #36, ADR-016): retrieval is note-first — `note_take` while content is in
+> context, then `note_list` → `note_read` (`src/tools/notes.js`). The **episode** layer and the hot/cold
+> dual loop were never implemented (no `episode` module exists anywhere in `src/`). A separate,
+> deterministic **ledger recall layer** shipped later (`src/tools/recall.js` / `src/tools/recall-ask.js`
+> → `recall_read` / `recall_ask`, issue #896): it reads the ledger back verbatim and is **not** the
+> three-state recall named here. Body left verbatim.
+
 > Chinese version: [007-memory-architecture_cn.md](007-memory-architecture_cn.md)
 
 - Status: Decided (directional architecture, v1.x/v2 design input; aligned with the "Consequences" section in v0.2) 2026-08-29
