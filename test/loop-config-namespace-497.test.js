@@ -403,6 +403,7 @@ test("A4 按新判据改归的四个键真被引擎读：persistence / modelMeta
 test("A5 移到配置面的 runId / cwd 真被引擎读：run_outcome 的 runId 与 finalGuard 载荷的 cwd", async () => {
   const events = [];
   let payload;
+  const captureCheck = (name) => ({ name, check: async (facts) => { payload = facts; return { ok: true }; } });
   const result = await runDirect({
     // #498 S3（`metadata` A8）：预算元数据的写点已搬进规位 `config.metadata.modelMetadata`；
     // 并进**同一个** `config` 容器（第二个 `config` 键会静默盖掉 `run.runId` / `run.cwd`）。
@@ -410,10 +411,8 @@ test("A5 移到配置面的 runId / cwd 真被引擎读：run_outcome 的 runId 
       metadata: { modelMetadata: { contextWindowTokens: 100000, maxOutputTokens: 1024 } },
       run: { runId: "config-497-runid", cwd: "/tmp/config-497-cwd" },
     },
-    finalGuard: async (captured) => {
-      payload = captured;
-      return { action: "accept" };
-    },
+    // issue #1338：final guard 已撤——用独立交付物闸门捕获引擎事实载荷。
+    deliverables: [captureCheck("capture")],
     onEvent: (event) => events.push(event),
   });
   assert.equal(result.termination.reason, "end_turn");
@@ -421,17 +420,14 @@ test("A5 移到配置面的 runId / cwd 真被引擎读：run_outcome 的 runId 
   assert.equal(outcome.length, 1, "样本自证：run_outcome 恰一条");
   assert.equal(outcome[0].runId, "config-497-runid", "config.run.runId 被读（不是死别名）");
   assert.equal(payload?.runId, "config-497-runid");
-  assert.equal(payload?.cwd, "/tmp/config-497-cwd", "config.run.cwd 进 finalGuard 载荷");
+  assert.equal(payload?.cwd, "/tmp/config-497-cwd", "config.run.cwd 进交付物事实载荷");
 
   // 对照：不给这两个键 ⇒ 两个字段都缺省（与扁平键「没给就不编造字段」同口径）。
   const bareEvents = [];
   let barePayload;
   await runDirect({
     config: { metadata: { modelMetadata: { contextWindowTokens: 100000, maxOutputTokens: 1024 } } },
-    finalGuard: async (captured) => {
-      barePayload = captured;
-      return { action: "accept" };
-    },
+    deliverables: [{ name: "capture", check: async (facts) => { barePayload = facts; return { ok: true }; } }],
     onEvent: (event) => bareEvents.push(event),
   });
   assert.equal(Object.hasOwn(bareEvents.filter((event) => event.type === "run_outcome")[0], "runId"), false);
@@ -925,8 +921,8 @@ test("C7 两个 config 源同值 / 只给一边 ⇒ 不发事件（判据与扁�
 });
 
 // ================================================================ D. 能力面不收配置覆盖（判据 3）
-test("D1 22 个能力键写进 config 顶层 ⇒ 启动即抛，点名该键，via=direct", async () => {
-  assert.equal(CAPABILITY_OPTION_NAMES.length, 22);
+test("D1 21 个能力键写进 config 顶层 ⇒ 启动即抛，点名该键，via=direct", async () => {
+  assert.equal(CAPABILITY_OPTION_NAMES.length, 21);
   // 逐条枚举（**不是抽样**）：每一条都跑一次真 run，报错点名该键、带能力面文案与 via 标签。
   const enumerated = [];
   for (const name of CAPABILITY_OPTION_NAMES) {
