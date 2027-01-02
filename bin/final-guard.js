@@ -16,8 +16,10 @@ import { noteRecallHint } from "../src/loop/note-prompt-hint.js";
 import { DELIVERABLES_LIMIT as ENGINE_DELIVERABLES_LIMIT } from "../src/loop/deliverables.js";
 
 export { buildCaptureStub };
-// issue #435：内容判据的**本体**住在 `final-guard-support.js`（ADR-013 的 300 行上限约束的是本文件，
-// 而这条判据带一整段「为什么判得这么松」的说明）。本文件只做转出，调用方 import 路径不变。
+// issue #435：内容判据的**本体**住在 `final-guard-support.js`（这条判据带一整段「为什么判得这么松」的说明，
+// 与入口的转出代码分层放）。本文件只做转出，调用方 import 路径不变。
+// 2027-01-02 issue #1334：当年拆出本 support 文件的理由写的是「ADR-013 的 300 行上限约束的是本文件」，而那条上限
+// 已撤销（见 ADR-013 修订注）；拆文件的理由自此只剩「判据本体与转出分层」，不再引用那条上限。
 export { PLACEHOLDER_MARKERS, createContentDeliverableChecks, deliverableBase } from "./final-guard-support.js";
 function warningMessage(message) {
   return `finalGuard warning: ${message}`;

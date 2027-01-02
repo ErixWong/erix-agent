@@ -86,3 +86,35 @@ ADR-015 中关于“一个档案、一个 recall 通道”的决策由本补充�
 所有折叠、归档和 final-guard 指针改为可执行的 note-first 动作：先用
 `note_list` 查找记录，再用 `note_read` 读取；若值从未记录且无法确定性重算，
 必须省略对应的 `findings` 声明，不得猜测或为补全输出重跑有副作用的命令。
+
+
+---
+
+## 修订注（2027-01-02，issue #1333）——#36 删的是存储层取回通道；今天在役的 `recall_read` / `recall_ask` 是另一个东西
+
+本注**不改动**上面记录的决定；它只把上面两句的适用范围钉清：「不再提供引擎取回通道」与「所有折叠、归档和
+final-guard 指针改为可执行的 note-first 动作」。今天 `recall_read` / `recall_ask` 存在、导出且默认挂载，看起来
+像 #36 被推翻，其实是**两件同名不同物的事**。2027-01-02 逐条对照 `src/` 与 `bin/` 核实。
+
+1. **#36 删的是存储层那条通道**：`recall` 工具、`TranscriptStore` 的 recall 能力、`bounded-recall` 游标协议及
+   其公共导出。**这条通道至今没回来**：`src/` 里没有 `bounded-recall`，也没有对 store 的 `.recall(` 调用。
+2. **在役的两个工具是另一层（账本回忆层），不是那个 recall 复活**：
+   - `recall_read`（`src/tools/recall.js`）按行主键（round_no + row_key + msg_seq）在**账本原文**上做切片取回
+     与 `pattern` 检索，并支持 evidenceRef 逐字回验；
+   - `recall_ask`（`src/tools/recall-ask.js`）起一个回忆子代理，在指定轮区间自行 grep / slice，只回答案与
+     可回验证据。
+   两者由 issue #896 引入，261202 系列把 `recall_ask` 改为子代理 + grep 并设为缺省（commit f97b9fe6，#1052）。
+   它们的读口是 `store.load(runId)` 的**全量账本行 + 引擎侧检索**（`bin/cli.js` 的 `readLedgerRows`），而不是
+   存储层的 recall 能力；因此不依赖、也不违反上面的补充决定。上面 D5「不动的东西」里的 recall 是当时那个
+   工具，它已被 #36 删除；今天是新建的另一层。
+3. **导出与挂载**：`src/index.js:165`（`createBuiltinRecallTools`）与 `src/index.js:167`（`createRecallAskTool`）
+   导出；自 issue #1194 起两者挂进 CLI **默认**工具面（`bin/cli.js:1317`）。
+4. **取回指针的现况**：从「一律 note-first」改为**按工具面条件提示**——折叠 / TTL 占位符与 `recall_ask` 的
+   退路文案只在 `recall_read` 确实存在于工具面时才指它，缺席或未知则一个字也不提（issue #1205，
+   `src/loop/recall-runner.js` 的 `SUB_NEXT_STEP_NO_RECALL` 变体；系统提示的同款条件化见 issue #1210）。
+   notes 侧仍是 note-first 优先：先 `note_list` / `note_read`，笔记没记过且工具面上有 `recall_read` 时才回
+   账本逐字检索。
+5. 因此上面「不再提供引擎取回通道」应读作：**存储层（TranscriptStore）的取回通道不再提供**；引擎另有一条
+   账本回忆通道。ADR-005 的 `recall` 条目处已加同义指引。
+
+另记：本 ADR 文件首部已声明**只有中文版、无英文对照**，故本注只落中文一条，不新增英文孪生文件。
