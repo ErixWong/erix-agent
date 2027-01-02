@@ -249,12 +249,16 @@ test("CLI tool result TTL honors explicit environment and cacheCapable config", 
   }
 });
 
-test("CLI uses distinct nonzero exits for unverified, guard errors, and skipped verification", () => {
+test("CLI uses distinct nonzero exits for unverified and skipped verification (#1338: no error status)", () => {
   assert.equal(exitCodeForVerification({ status: "verified" }), 0);
   assert.equal(exitCodeForVerification({ status: "unverified" }), 2);
-  assert.equal(exitCodeForVerification({ status: "error" }), 3);
+  // issue #1338：`error` 状态已从契约删掉 ⇒ 退出码 3 不再有生产者（抛错/挂住的判据记成
+  // 「那条没过」，走 2）。旧拼写不再单独映射，因此这里退到 0（而不是默默给一个退役值）。
+  assert.equal(exitCodeForVerification({ status: "error" }), 0,
+    "error 不再是映射表里的一档（退出码 3 已退役）");
   // skipped 不能与 verified 同为 0：调用方必须能区分"核过了"和"根本没核"
-  assert.equal(exitCodeForVerification({ status: "skipped", reason: "no_capture_evidence" }), 4);
+  assert.equal(exitCodeForVerification({ status: "skipped", reason: "no_checks" }), 4);
+  assert.equal(exitCodeForVerification(undefined), 0);
   assert.notEqual(
     exitCodeForVerification({ status: "skipped" }),
     exitCodeForVerification({ status: "verified" }),

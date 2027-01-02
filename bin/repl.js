@@ -108,7 +108,7 @@ const NON_TTY_MESSAGE =
   'repl 需要交互式终端，单次对话请用：erix chat "<prompt>"';
 
 const REPL_HELP_TEXT = `REPL 用法：
-  erix repl [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--max-rounds <n>] [--idle-timeout <seconds>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--tools <逗号分隔工具名>] [--no-agents]
+  erix repl [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--max-rounds <n>] [--idle-timeout <seconds>] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--tools <逗号分隔工具名>] [--no-agents]
   --session <id>        会话 ID（默认按工作目录自动派生）。repl 里它是**命名**：新名字直接开新会话；
                       注意 chat 的 --session 是续跑入口，id 不存在会报错（issue #168）
   --dir <path>          Transcript 存档目录（默认：~/.erix/transcripts）
@@ -116,20 +116,19 @@ const REPL_HELP_TEXT = `REPL 用法：
                         --dir 只影响 transcript，不改变笔记作用域
   --max-rounds <n>      工具循环最大轮数（默认：16）
   --idle-timeout <秒>   无进展自动中止（默认：0=不启用）
-  --final-guard         开启终稿 provenance 核验（默认关闭）
-  --no-final-guard      兼容别名（默认已关闭，no-op）
-  --require-deliverable [<path>]  交付物机器判据（默认关闭，**必须与 --final-guard 同用**）。
+  --require-deliverable [<path>]  交付物机器判据（默认关闭，**独立可用**）。
                       裸用：本会话用写工具**声明过的**每个路径收尾时都必须真的在盘上（读 fileWrites
                       原始路径）——模型什么都不声明时集合为空 ⇒ 判据恒真，它判的是「没撒谎」。
                       带值（可重复）：**这次必须交付这些文件**，每条一个判据，相对路径按会话工作目录
                       （进程目录）解析。两种写法都收：--require-deliverable report.md 与
                       --require-deliverable=report.md；值可选，裸用时别让后面紧跟非旗标 token。
-                      判据没过 ⇒ 终局 unverified:deliverables_failed。条数合计 ≤ 20，路径不许重复。
-                      没有 guard 就没有闸门 ⇒ 单独给报用法错误（issue #391 R2）
+                      判据就是**终局闸门本身**：没过 ⇒ 终局 unverified:deliverables_failed；全过 ⇒ verified。
+                      条数合计 ≤ 20，路径不许重复。**不需要与任何旗标配对**（issue #1338：
+                      旧的「必须与 --final-guard 同用」已随旗标退役）
   --require-deliverable-content  **内容判据**（默认关闭，issue #435）：声明过的每个写路径收尾时必须
                       非空、且整份不等于占位符（TBD / TODO / FIXME / <placeholder>，忽略 markdown
                       装饰与句末标点）。它不声称「内容对不对」；含但不等于占位符必须通过。
-                      同样必须与 --final-guard 同用，判据合计 ≤ 20 条
+                      同样**独立可用**（issue #1338：与 --final-guard 的配对要求已删），判据合计 ≤ 20 条
   --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
                       回忆工具名：recall_read、recall_ask
   --delegate            注册 delegate 工具（派生一个同进程子 run；**默认关闭**，issue #617）。
@@ -156,7 +155,6 @@ const REPL_HELP_TEXT = `REPL 用法：
   LLM_KIT_MODEL         初始模型名称（必填，除非配置文件或 ERIX_DEFAULT_MODEL 已提供）
   ERIX_DEFAULT_MODEL    无配置模型时使用的显式默认模型（可选）
   ERIX_EXEC_TIMEOUT_MS  exec 前台命令超时毫秒数（默认：120000）
-  ERIX_FINAL_GUARD=1   开启终稿 provenance 核验
   ERIX_NO_NOTES=1       不装配 notes 工厂（note_* 工具不再可用）
   ERIX_NO_TODO=1        彻底关闭 todo（内置 todo_* 四工具不注册、系统提示不含 todo、用户级 todo skill 一并排除）
   ERIX_DELEGATION_DIR   派生名册目录（默认：~/.erix/delegation/）；子 run 的 transcript 也在它下面
@@ -1033,8 +1031,6 @@ async function runReplInner(argv, io = {}) {
       if (Array.isArray(namedDeliverables) && namedDeliverables.length > 0) {
         deliverableCriteria.push(...createNamedDeliverableChecks(namedDeliverables));
       }
-      // issue #1338：guard 已撤——finalGuardImpl 恒 undefined（deliverables 闸门由引擎自跑）。
-      const finalGuardImpl = undefined;
       const loopOptions = {
         // —————————— 能力面：端口对象（顶层位，`capabilities` 无此成员位） ——————————
         provider,
@@ -1065,7 +1061,7 @@ async function runReplInner(argv, io = {}) {
           },
           run: {
             runId: options.session,
-            // issue #391 R1：`cwd` 是引擎的**纯透传**选项（只进 finalGuard/deliverables 的事实载荷）。
+            // issue #391 R1：`cwd` 是引擎的**纯透传**选项（只进 deliverables 判据的事实载荷）。
             // repl 没有 `--cwd`：交互会话的工作目录就是进程工作目录，工具/session 派生也都用它，
             // 再造一个「run 的 cwd 与工具的 cwd 不同」的旗标只会让磁盘判据与写入位置错位。
             cwd,
@@ -1081,7 +1077,8 @@ async function runReplInner(argv, io = {}) {
           folding: {
             ...(compactionData === undefined ? {} : { context: compactionData }),
           },
-          // `finalGuard` 自己属能力面（值必须是函数），这里只放它的预算（与迁移前形状逐字一致）。
+          // issue #1338：`guard` 组只剩引擎自己的 `deliverablesTimeoutMs`（不写 = 缺省 30_000）；
+          // 宿主侧 finalGuard 及其预算已退役，所以这里是一个空组（保持迁移后的形状）。
           guard: {},
         },
         // —————————— 能力面：宿主回调 / 交付物判据 ——————————

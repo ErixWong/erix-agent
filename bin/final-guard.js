@@ -21,9 +21,9 @@ export { buildCaptureStub };
 // 2027-01-02 issue #1334：当年拆出本 support 文件的理由写的是「ADR-013 的 300 行上限约束的是本文件」，而那条上限
 // 已撤销（见 ADR-013 修订注）；拆文件的理由自此只剩「判据本体与转出分层」，不再引用那条上限。
 export { PLACEHOLDER_MARKERS, createContentDeliverableChecks, deliverableBase } from "./final-guard-support.js";
-function warningMessage(message) {
-  return `finalGuard warning: ${message}`;
-}
+
+// issue #1338：这里原有过一个 `warningMessage()`（文案前缀 `finalGuard warning:`），唯一的读者
+// 是已删掉的宿主侧 guard；它既没被转出也没人调用，随 guard 一起删（不留旧契约的词面）。
 
 export async function buildCaptureRecoveryHint({ archiveDir, foldedPayload, store, runId, noteTools } = {}) {
   // issue #746（B2 第一处 + 必修 3）：这句「[本 run 状态]」里的取回指引以前是无条件的，而 `--no-notes` 时

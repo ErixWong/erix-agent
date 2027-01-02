@@ -114,8 +114,8 @@ const DEFAULT_MAX_ROUNDS = 64;
 const HELP_TEXT = `用法：
   erix --version, -v
   erix --help, -h
-  erix chat "<prompt>" [--stream] [--reflection <on|off>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--no-notes] [--no-todo] [--no-agents] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--timeout <ms>] [--cwd <dir>] [--config <path>] [--skills-dir <path>] [--session <id>] [-c|--continue] [-r] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--idle-retry-budget <seconds>] [--judge-log <path>] [--error-log <path>] [--tools <逗号分隔工具名>]
-  erix repl [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--tools <逗号分隔工具名>] [--no-agents]  （交互式模式）
+  erix chat "<prompt>" [--stream] [--reflection <on|off>] [--require-deliverable [<path>]] [--require-deliverable-content] [--no-notes] [--no-todo] [--no-agents] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--timeout <ms>] [--cwd <dir>] [--config <path>] [--skills-dir <path>] [--session <id>] [-c|--continue] [-r] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--idle-retry-budget <seconds>] [--judge-log <path>] [--error-log <path>] [--tools <逗号分隔工具名>]
+  erix repl [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--tools <逗号分隔工具名>] [--no-agents]  （交互式模式）
   erix skills [--skills-dir <path>]  列出已发现的技能
   erix mcp [--config <path>]       列出 MCP 配置和连接状态
   erix transcript <runId> [--dir <path>] [--json]  读取某个 run 的 transcript 并打印（--json 打投影原始结构）
@@ -132,13 +132,11 @@ const HELP_TEXT = `用法：
                       在 -c/-r 里看不见，但仍可用 --session <完整 id> 恢复
   --dir <path>          Transcript 存档目录（chat 默认：~/.erix/transcripts）
   --cwd <dir>           本次 run 的工作目录（默认：进程工作目录；必须是已存在的目录）。它同时是
-                       finalGuard / deliverables 判据拿到的 cwd——宿主侧的磁盘判据要靠它拼路径，
+                       deliverables 判据拿到的 cwd——磁盘判据要靠它拼路径，
                        不接就会拼成 "undefined/report.md"（issue #391）
   --max-rounds <n>      工具循环最大轮数（默认：64，可用 ERIX_MAX_ROUNDS 覆盖）
   --reflection <on|off> 是否启用反思驱动的自适应预算（默认：max-rounds >= 16 时启用，见 DEFAULT_REFLECTION_MIN_ROUNDS）
-  --final-guard         开启终稿 provenance 核验（默认关闭）
-  --no-final-guard      兼容别名（默认已关闭，no-op）
-  --require-deliverable [<path>]  交付物机器判据（默认关闭）。**两种语义**（issue #391）：
+  --require-deliverable [<path>]  交付物机器判据（默认关闭，**独立可用**）。**两种语义**（issue #391）：
                       · 裸用（不带值）：本 run 用写工具**声明过的**每个路径收尾时都必须真的在盘上
                         （读 fileWrites 原始路径，不是 40 码点摘要）。⚠ 模型什么都不声明时集合为空
                         ⇒ 判据恒真，所以它判的是「没撒谎」，不是「做了事」。
@@ -150,11 +148,11 @@ const HELP_TEXT = `用法：
                         只能用这一种。两种写法都收：--require-deliverable report.md 与
                         --require-deliverable=report.md；值是可选的，所以裸用时别让后面紧跟一个
                         非旗标 token（把 prompt 写最前、或把裸旗标放末尾）。
-                      判据跑在 guard 之前：guard 说 accept 而判据没过 ⇒ 终局 unverified:deliverables_failed，
-                      **exit 2**。条数合计 ≤ 20（引擎 DELIVERABLES_LIMIT），路径不许重复。
-                      ⚠ **必须与 --final-guard 同用**（或 ERIX_FINAL_GUARD=1）：判据是拦 guard accept
-                      的闸门，没有 guard 就没有闸门——单独给会直接报 usage error（exit 1），
-                      不静默空转（issue #391 R2）
+                      判据就是**终局闸门本身**（issue #1338：宿主侧 finalGuard 已退役）：判据没过
+                      ⇒ 终局 unverified:deliverables_failed，**exit 2**；全过 ⇒ verified，exit 0。
+                      条数合计 ≤ 20（引擎 DELIVERABLES_LIMIT），路径不许重复。
+                      **独立可用**：不需要与任何旗标配对（旧规则「必须与 --final-guard 同用」
+                      已随旗标删除，单独给就生效，issue #1338）
   --require-deliverable-content  **内容判据**（默认关闭，可与其他交付物判据同时用，issue #435）：
                       本 run 用写工具声明过的每个路径，收尾时都必须**非空、且整份不等于占位符**
                       （TBD / TODO / FIXME / <placeholder>，大小写不敏感、忽略 markdown 装饰与句末标点）。
@@ -162,7 +160,7 @@ const HELP_TEXT = `用法：
                       **含但不等于**占位符必须通过（"TBD: 明天补数据" 是正常内容，不是占位符）。
                       读 fileWrites 原始路径，所以与裸 --require-deliverable 同一条「没撒谎」语义；
                       要「这次必须交付 report.md」请同时给 --require-deliverable report.md。
-                      同样**必须与 --final-guard 同用**，且与其他交付物判据合计 ≤ 20 条
+                      同样**独立可用**（#1338：与 --final-guard 的配对要求已删），且与其他交付物判据合计 ≤ 20 条
   --no-notes            不装配 notes 工厂（note_* 工具不再可用），保留其他 skill
   --no-todo             彻底关闭 todo：内置 todo_* 四工具不注册、系统提示不含 todo、用户级 todo skill 一并排除
   --no-agents           不注入项目约定：默认读 <cwd>/AGENTS.md 并拼进系统提示（**只读这一层**，
@@ -216,7 +214,6 @@ const HELP_TEXT = `用法：
   ERIX_STALL_MODE      停滞检测模式（appear/consecutive，默认 consecutive；appear=窗口内出现过同一调用即判停滞）
   ERIX_TOOL_RESULT_TTL 工具结果 TTL 折叠存活轮数（默认：2，0=关闭；slot 配置 cacheCapable:true 时默认关闭（0），环境变量显式设置优先。⚠️ 实测不推荐 cacheCapable:TTL=0 在 cache 端点有效成本 +53%（issue #44），保留仅为兼容/观测）
   ERIX_TOOL_RESULT_FOLD_MIN_TOKENS 低于此体积（估算 tokens）的工具结果永不折叠（默认：4000）
-  ERIX_FINAL_GUARD=1   开启终稿 provenance 核验
   ERIX_NO_NOTES=1       不装配 notes 工厂（note_* 工具不再可用），保留其他 skill
   ERIX_NO_TODO=1        彻底关闭 todo（同 --no-todo），chat/repl 均生效
   ERIX_DELEGATION_DIR   派生名册目录（默认：~/.erix/delegation/）；子 run 的 transcript 也在它下面
@@ -231,12 +228,12 @@ const HELP_TEXT = `用法：
                       已无 config 字段 compaction / 旗标 --compaction（机械折叠退路已删）。
 
 退出码：
-  0  成功（开了 --final-guard 时为 verified）
+  0  成功且核验通过（verification=verified：声明的交付物判据全过）
   1  用法错误 / 会话不存在（--session 或 -c 找不到可续跑的 transcript；transcript 的 runId 不存在）
-  2  终稿核验未通过（unverified）
-  3  核验过程出错（error）
-  4  核验未执行（skipped：没有归档输出或归档里无可核验值）
-  5  终局失败（termination=failed，例如摘要器失败 summarizer_failed）`;
+  2  终稿核验未通过（unverified：交付物判据没过，reason=deliverables_failed）
+  4  核验未执行（skipped：没声明任何交付物判据，reason=no_checks；**不是**「答案对」的主张）
+  5  终局失败（termination=failed，例如摘要器失败 summarizer_failed）
+  （编号 3 已退役：issue #1338 删掉 error 状态后它不再有生产者）`;
 
 const MCP_HELP_TEXT = `用法：
   erix mcp [--config <path>]
@@ -298,7 +295,7 @@ function parseReflectionOption(rawValue) {
 }
 
 // issue #391 R1：`--cwd` 必须解析成**已存在的目录**（绝对化之后才算数）。它会被原样交给
-// finalGuard / deliverables 判据去拼路径（升级指南 §9 的配方就是 `path.join(cwd, "report.md")`），
+// deliverables 判据去拼路径（升级指南 §9 的配方就是 `path.join(cwd, "report.md")`），
 // 指到一个不存在/不是目录的地方等于让判据恒假——那正是 #391 报的事故形状（宿主的 cwd 缺席 ⇒
 // `"undefined/report.md"`）。所以在这里挡住，而不是让判据在收尾时才默默 `ok:false`。
 function parseCwdOption(rawValue) {
@@ -648,8 +645,8 @@ export function parseChatArgs(args, cwd = process.cwd()) {
     options.session = defaultSessionId(options.cwd, { unique: true });
   }
 
-  // issue #1338：`--require-deliverable` / `--require-deliverable-content` 不再要求与
-  // `--final-guard` 同用——deliverables 现在是引擎侧独立终局闸门，不需要 guard。
+  // issue #1338：`--require-deliverable` / `--require-deliverable-content` 不再要求与 `--final-guard` 同用
+  // ——交付物判据现在是引擎侧独立终局闸门，不需要 guard。
   // issue #391 R2：条数上限是**合计**的（布尔那条也占一个 `deliverables` 槽位，引擎看的是数组长度）。
   // 单条路径在解析时已挡过重复/空串，这里只补「合计超限」这一格。
   const declaredCriteria = (options.requireDeliverable === true ? 1 : 0)
@@ -1461,7 +1458,7 @@ async function runChatWithNotes({
       },
       run: {
         runId,
-        // issue #391 R1：`cwd` 是引擎的**纯透传**选项（只进 finalGuard/deliverables 的事实载荷）。
+        // issue #391 R1：`cwd` 是引擎的**纯透传**选项（只进 deliverables 判据的事实载荷）。
         // 不接的后果不是报错而是静默恒假：升级指南 §9 的判据 `path.join(cwd, "report.md")` 会拼成
         // `"undefined/report.md"`，每次 accept 都被闸门判成 `unverified:deliverables_failed`。
         cwd,
@@ -1676,29 +1673,25 @@ async function runChatWithNotes({
     );
     if (result.verification?.status === "unverified") {
       console.log(`\n=== 终稿（未核验，不可信） ===\n${result.finalText}`);
-      // issue #391 R2：交付物判据没过时把**原因**说出来（unverified 的两种来源完全不同：
-      // guard 打回重试用尽 vs 机器闸门拦下 guard 的 accept）。这句只在 deliverables_failed 时出现，
-      // 其它 unverified 形状（max_retries 等）的输出逐字不变。
-      if (result.verification?.reason === "deliverables_failed") {
-        const failedCount = result.verification?.metrics?.deliverables_failed;
-        console.log(
-          `⚠️ 交付物判据没过（deliverables_failed${Number.isSafeInteger(failedCount) ? `，失败 ${failedCount} 条` : ""}）：`
-          + "宿主声明的交付物不在盘上——guard 说 accept 也被机器闸门拦下，本次运行不视为成功结果。"
-          + "（声明方式：--require-deliverable <path> / requireDeliverable / deliverablePaths）",
-        );
-      } else {
-        console.log("⚠️ 该值未通过来源核验，不可信/需人工核验；本次运行不视为成功结果。");
-      }
-    } else if (result.verification?.status === "error") {
-      console.log(`\n=== 终稿（核验错误，不可信） ===\n${result.finalText}`);
+      // issue #1338：新契约下 `unverified` 只有一个生产者——**交付物闸门**（reason 只有
+      // `deliverables_failed`）。旧文案里那两种来源（guard 打回重试用尽 vs 闸门拦下 guard 的
+      // accept）已随 guard 消失，所以这里不再分「另一种 unverified」，而是把失败的条数说出来。
+      const failedCount = result.verification?.metrics?.deliverables_failed;
+      console.log(
+        `⚠️ 交付物判据没过（${result.verification?.reason ?? "deliverables_failed"}`
+        + `${Number.isSafeInteger(failedCount) ? `，失败 ${failedCount} 条` : ""}）：`
+        + "声明的交付物没真的交付（不在盘上 / 内容不合格），本次运行不视为成功结果。"
+        + "（声明方式：--require-deliverable <path> / --require-deliverable-content / deliverablePaths）",
+      );
     } else {
       const title = result.verification?.status === "verified"
         ? "=== 终稿（已核验） ==="
         : "=== 终稿 ===";
       console.log(`\n${title}\n${result.finalText}`);
-    }
-    if (result.verification?.status === "error") {
-      console.log(`⚠️ 终稿来源核验${result.verification.reason === "timeout" ? "超时" : "失败"}，不得将其当作已验证事实。`);
+      // issue #1338：`skipped` 不是「已通过」——没声明判据时闸门根本不进，得当面说出来。
+      if (result.verification?.status === "skipped") {
+        console.log("⚠️ 本次没声明交付物判据（verification=skipped / no_checks）：终稿未受任何核验，不得当已验证事实消费。");
+      }
     }
     if (protectedDowngraded > 0) {
       console.log(`⚠️ 压缩预算不足：已降级 ${protectedDowngraded} 条最旧 protected 消息；如需保留原文，请提高 compact budget 或减少保护集。`);
@@ -1868,8 +1861,9 @@ export function exitCodeForRunFailure(error) {
 
 export function exitCodeForVerification(verification) {
   if (verification?.status === "unverified") return 2;
-  if (verification?.status === "error") return 3;
-  // 核验没执行（没归档输出 / 归档里无可核验值）——不能与 verified 同为 0，
+  // issue #1338：`error` 状态已删 ⇒ 退出码 3 不再有生产者（编号只是退役保留，不新分配）。
+  // 抛错/挂住的判据被记成「那条没过」⇒ 走上面的 2。
+  // 核验没执行（没声明任何判据）——不能与 verified 同为 0，
   // 否则调用方分不清"值核过了"和"根本没核"。
   if (verification?.status === "skipped") return 4;
   return 0;
