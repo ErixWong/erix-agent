@@ -24,7 +24,6 @@ import {
   purgeInactiveNoteScopes,
   wrapExecuteTool,
 } from "../bin/tools.js";
-import { createFinalGuard } from "../bin/final-guard.js";
 import * as notes from "../src/tools/notes.js";
 import { NOTE_VALUE_MAX_CHARS } from "../src/tools/notes.js";
 import { createFileNotesStore } from "../src/store/notes.js";
@@ -190,7 +189,6 @@ async function runQuietChat({ transcriptsDir, notesDir, session }) {
       { content: [{ type: "text", text: "done" }] },
     ]),
     config: { model: "fake-model", maxOutputTokens: 1000 },
-    finalGuard: false,
     maxRounds: 1,
     idleTimeout: 0,
     toolOutput: () => {},
@@ -342,7 +340,6 @@ test("concurrent runChat calls keep explicit note scopes isolated", async () => 
           { content: [{ type: "text", text: "done" }] },
         ]),
         config: { model: "fake-model", maxOutputTokens: 1000 },
-        finalGuard: false,
         maxRounds: 2,
         idleTimeout: 0,
         toolOutput: () => {},

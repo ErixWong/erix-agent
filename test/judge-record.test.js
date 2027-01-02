@@ -329,7 +329,7 @@ test("exactly one run_outcome record per run joins the streamed decisions by run
   assert.equal(events.at(-1).type, "run_outcome");
 });
 
-test("run_outcome carries verification once a final guard ran", async () => {
+test("run_outcome carries verification once the deliverables gate ran", async () => {
   const provider = createFakeProvider([
     { content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
   ]);
@@ -341,11 +341,14 @@ test("run_outcome carries verification once a final guard ran", async () => {
     maxRounds: 2,
     completion: false,
     reflection: false,
-    runId: "run-guard",
+    runId: "run-deliverables",
     // 两个叶子必须落在**同一个** `capabilities` 容器里（并列两个 `capabilities` 键 ⇒ 后者静默胜）。
     capabilities: {
+      checks: {
+        // issue #1338：验收现在只由交付物闸门给出（finalGuard 回调已删）。
+        deliverables: [{ name: "always-pass", check: () => true }],
+      },
       hooks: {
-        finalGuard: async () => ({ action: "accept" }),
         onEvent: (event) => events.push(event),
       },
     },
@@ -355,6 +358,9 @@ test("run_outcome carries verification once a final guard ran", async () => {
   assert.deepEqual(outcome.verification, result.verification);
   assert.equal(outcome.verification.status, "verified");
   assert.deepEqual(outcome.termination, result.termination);
+  // 计数面：闸门跑过一发，且未声明失败项。
+  assert.equal(outcome.verification.metrics.deliverables_checked, 1);
+  assert.equal(outcome.verification.metrics.deliverables_failed, 0);
 });
 
 test("run_outcome is also emitted on the throwing terminal path (abort/failed)", async () => {

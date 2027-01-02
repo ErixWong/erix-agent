@@ -143,7 +143,8 @@ export function terminationReasonForAction(action, continuationExhausted) {
  *  本常量是**台账**口径（条目数），不是字节口径。 */
 export const FILE_LEDGER_LIMIT = 50;
 
-/** `finalGuard` payload 各可变长键的上限（超限截断 + 截断标记，见 `buildFinalGuardPayload`）。
+/** `finalGuard` 时代沿用下来的可变长键上限（现读者是交付物闸门的 `buildDeliverablesFacts`，
+ *  issue #1338：guard 已删，常量名与数值不改——台账口径只有一个数才是纪律）。
  *
  * 上限不是审美：`messages` 才是 payload 的字节大头（30 轮 × 4KB 工具输出 ≈ 130KB），新键必须
  * 小到可以忽略（探针 `scripts/final-guard-probe.mjs` 把「新键总字节 < messages 字节的 2%」
@@ -206,6 +207,50 @@ function plainFileWrites(fileWrites, limit) {
 }
 
 
+/** 按**码点**截断（不按 UTF-16 码元：那会把 emoji/生僻字切成半个）。
+ *  @returns {{text:string, truncated:boolean}} */
+function capCodePoints(value, limit) {
+  const chars = Array.from(String(value ?? ""));
+  if (chars.length <= limit) return { text: chars.join(""), truncated: false };
+  return { text: chars.slice(0, limit).join(""), truncated: true };
+}
+
+/** `Map` → plain object（`JSON.stringify(new Map())` 是 `{}`，宿主会读到空对象）。
+ *  保留**调用次数最多**的 `limit` 个工具（calls 降序、同数按名字升序 ⇒ 可复现）；
+ *  字段只搬引擎已有的 `calls` / `failures`，不新造统计。
+ *  @returns {{stats:Record<string,{calls:number,failures:number}>, truncated:boolean}|null} */
+function plainToolStats(toolStats, limit) {
+  if (!(toolStats instanceof Map)) return null;
+  const rows = [];
+  for (const [name, value] of toolStats) {
+    rows.push({
+      name: String(name),
+      calls: Number.isFinite(value?.calls) ? value.calls : 0,
+      failures: Number.isFinite(value?.failures) ? value.failures : 0,
+    });
+  }
+  rows.sort((a, b) => b.calls - a.calls || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const kept = rows.slice(0, limit);
+  /** @type {Record<string, {calls:number, failures:number}>} */
+  const stats = {};
+  for (const row of kept) stats[row.name] = { calls: row.calls, failures: row.failures };
+  return { stats, truncated: kept.length < rows.length };
+}
+
+/** wrap-up 对象（**已归一化**的那一份，不重新解析）→ JSON-safe 的 `{done,summary,output}`。
+ *  issue #1338：`findings` 随 final guard 一起删除，这里不再搬第 4 键。
+ *  @returns {{report:{done:boolean,summary:string,output:string}, summaryTruncated:boolean, outputTruncated:boolean}|null} */
+function plainSelfReport(raw, limit) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const summary = capCodePoints(raw.summary, limit);
+  const output = capCodePoints(raw.output, limit);
+  return {
+    report: { done: raw.done === true, summary: summary.text, output: output.text },
+    summaryTruncated: summary.truncated,
+    outputTruncated: output.truncated,
+  };
+}
+
 /**
  * 组装交付物判据（deliverables）拿到的 `facts`。
  *
@@ -214,9 +259,10 @@ function plainFileWrites(fileWrites, limit) {
  * cwd / runId、以及 exec 写形态的盲区旗与计数。判据自己写的副作用产物不在此列。
  *
  * @param {object} ctx 引擎侧终局上下文（`createTerminationManager` 的入参）
+ * @param {number} [attempt] 第几次跑这道闸门（1 起，单调递增；闸门今天每次终局只跑一发）
  * @returns {object} 可直接 `JSON.stringify` 的 facts（无 Map、无函数、无循环引用、无 Error）
  */
-export function buildDeliverablesFacts(ctx) {
+export function buildDeliverablesFacts(ctx, attempt = 1) {
   /** @type {any} */
   const facts = {};
   // 顺序固定，便于宿主与探针逐键对账。每个键「探不到就不写」。
@@ -250,14 +296,38 @@ export function buildDeliverablesFacts(ctx) {
     facts.execWriteUnresolvedCount = execWriteUnresolvedCount;
     facts.fileWritesBlindToExec = true;
   }
+  // ── run 形状面（契约：判据也收「它们一直都在读」的那几个字段，见
+  // `docs/host-consumer-contract.md` 的 "The gate's facts"）。同样遵守「探不到就不写」。
+  const stats = plainToolStats(ctx.toolStats, FINAL_GUARD_PAYLOAD_LIMITS.toolStats);
+  if (stats !== null) {
+    facts.toolStats = stats.stats;
+    if (stats.truncated) facts.toolStatsTruncated = true;
+  }
+  if (typeof ctx.taskBrief === "string" && ctx.taskBrief !== "") {
+    const brief = capCodePoints(ctx.taskBrief, FINAL_GUARD_PAYLOAD_LIMITS.taskBrief);
+    facts.taskBrief = brief.text;
+    if (brief.truncated) facts.taskBriefTruncated = true;
+  }
+  const selfReport = plainSelfReport(ctx.selfReport, FINAL_GUARD_PAYLOAD_LIMITS.selfReportText);
+  if (selfReport !== null) {
+    facts.selfReport = selfReport.report;
+    if (selfReport.summaryTruncated) facts.selfReportSummaryTruncated = true;
+    if (selfReport.outputTruncated) facts.selfReportOutputTruncated = true;
+  }
+  if (typeof ctx.finalText === "string") facts.finalText = ctx.finalText;
+  if (Number.isSafeInteger(ctx.rounds)) facts.rounds = ctx.rounds;
+  facts.attempt = Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1;
   return facts;
 }
 
 export function createTerminationManager(ctx) {
   // issue #1338：交付物闸门（deliverables）在终局前独立跑，不再需要 guard 回调 / guard payload。
+  // 闸门每次终局只跑一发，但 `attempt` 仍然单调递增地递下去（与旧 guard payload 的同一口径）。
+  let gateAttempts = 0;
   const runDeliverablesGate = async () => {
     // facts 全部来自引擎自己的 ctx 字段（见 `buildDeliverablesFacts`）。
-    const facts = buildDeliverablesFacts(ctx);
+    gateAttempts += 1;
+    const facts = buildDeliverablesFacts(ctx, gateAttempts);
     // ── issue #881（新事件，纯加法）：交付物判据这次**判不了** ⇒ 说出来 ──────────────────
     // 现场：#711 让 exec 落盘进台账，但「看不见」只写在 payload 的三个盲区键里——宿主不读 payload
     // 就只会看到「判据通过」，与「真的通过」无法区分；裸 `--require-deliverable` 命中盲区时返回

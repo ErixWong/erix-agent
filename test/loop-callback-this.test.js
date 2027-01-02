@@ -5,6 +5,7 @@ import { runDirect } from "./helpers/run-direct.js";
 
 test("invokes loop callbacks with undefined this", async () => {
   const deltas = [];
+  const rounds = [];
   const observerErrors = [];
   const responses = [
     {
@@ -34,10 +35,9 @@ test("invokes loop callbacks with undefined this", async () => {
     return `${name}:${result}`;
   }
 
-  function finalGuard(payload) {
+  function onRound(record) {
     assert.equal(this, undefined);
-    assert.equal(payload.finalText, "done");
-    return { action: "accept" };
+    rounds.push(record.round);
   }
 
   function onDelta(chunk) {
@@ -52,9 +52,9 @@ test("invokes loop callbacks with undefined this", async () => {
     capabilities: {
       hooks: {
         onToolResult,
+        onRound,
         onDelta,
         onObserverError: (error) => observerErrors.push(error),
-        finalGuard,
       },
     },
     completion: false,
@@ -62,7 +62,12 @@ test("invokes loop callbacks with undefined this", async () => {
   });
 
   assert.equal(result.finalText, "done");
-  assert.equal(result.verification.status, "verified");
+  // issue #1338：没有 final guard 可跑 ⇒ 不声明判据的 run 恒为 skipped/no_checks。
+  assert.deepEqual(
+    { status: result.verification.status, reason: result.verification.reason },
+    { status: "skipped", reason: "no_checks" },
+  );
+  assert.deepEqual(rounds, [1, 2], "onRound 必须真的被调到（否则 undefined this 那条断言是空断言）");
   assert.equal(result.messages.at(-2).content[0].is_error, undefined);
   assert.equal(result.messages.at(-2).content[0].content, "lookup:lookup:x");
   assert.deepEqual(deltas, ["delta", "delta"]);
