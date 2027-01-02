@@ -384,14 +384,7 @@ export function projectFoldFactsOntoRoundRecords(records, foldRows) {
     // 合并前先按 `seq` 排一遍：上面那四遍对号是**按口径**依次派发的（精确区间 → 切点 → 包住 → 顺序），
     // 同一行上多折时的入表顺序不等于折叠顺序（实测：切点命中的那一折会先进表）。不排序就会把
     // 「最后被赋值的那一折」挑错，正文与 `foldId` 都会取到前一折。
-    const ordered = [...list].sort((left, right) => {
-      const leftSeq = Number.isSafeInteger(/** @type {any} */ (left).seq) ? /** @type {number} */ (left.seq) : Number.MAX_SAFE_INTEGER;
-      const rightSeq = Number.isSafeInteger(/** @type {any} */ (right).seq) ? /** @type {number} */ (right.seq) : Number.MAX_SAFE_INTEGER;
-      if (leftSeq !== rightSeq) return leftSeq - rightSeq;
-      const leftFrom = Number.isSafeInteger(/** @type {any} */ (left).from) ? /** @type {number} */ (left.from) : 0;
-      const rightFrom = Number.isSafeInteger(/** @type {any} */ (right).from) ? /** @type {number} */ (right.from) : 0;
-      return leftFrom - rightFrom;
-    });
+    const ordered = sortSameRoundFoldFacts(list);
     // **forced 行**（issue #1291「无处可放」兜底）：与该行原有 `foldedFacts` 合并，且**旧正文与新折
     // 正文都留住**（`mergeSameRoundFacts` 的 `text` 只取最后一折、会盖掉旧正文 ⇒ 这里把两段接上）。
     if (forced.has(index) && record[FOLDED_FACTS_RECORD_FIELD] !== undefined) {
@@ -451,6 +444,46 @@ function mergeSameRoundFacts(list) {
     delete last.rounds;
   }
   return last;
+}
+
+/**
+ * 「同一轮上的那几折」按折叠顺序排一遍（`seq` 升序，缺 `seq` 排最后并退回比 `from`）。
+ * 上面那四遍对号是**按口径**依次派发的（精确区间 → 切点 → 包住 → 顺序），同一行上多折时的入表顺序
+ * 不等于折叠顺序（实测：切点命中的那一折会先进表）。不排序就会把「最后被赋值的那一折」挑错，
+ * 正文与 `foldId` 都会取到前一折。
+ *
+ * 读侧（`applyFoldRecordsToRoundRecords`）与写侧（`mergeSameRoundFoldFacts`）共用这一份比较器：
+ * `mergeSameRoundFacts` 的「后者赢」只有在入参是折叠顺序时才成立。
+ *
+ * @param {object[]} list
+ * @returns {object[]}
+ */
+function sortSameRoundFoldFacts(list) {
+  return [...list].sort((left, right) => {
+    const leftSeq = Number.isSafeInteger(/** @type {any} */ (left).seq) ? /** @type {number} */ (left.seq) : Number.MAX_SAFE_INTEGER;
+    const rightSeq = Number.isSafeInteger(/** @type {any} */ (right).seq) ? /** @type {number} */ (right.seq) : Number.MAX_SAFE_INTEGER;
+    if (leftSeq !== rightSeq) return leftSeq - rightSeq;
+    const leftFrom = Number.isSafeInteger(/** @type {any} */ (left).from) ? /** @type {number} */ (left.from) : 0;
+    const rightFrom = Number.isSafeInteger(/** @type {any} */ (right).from) ? /** @type {number} */ (right.from) : 0;
+    return leftFrom - rightFrom;
+  });
+}
+
+/**
+ * **写侧**（`src/loop/orchestrator.js` 的轮记录退路）复用的那一个入口（issue #1308 返工）：
+ * 一轮里折了多次 ⇒ 轮记录那格 `foldedFacts` 必须是这些折按上面契约合成的那一份
+ * （后者赢 + 区间取并 + `rounds` 求和），**不是**「第一折」或「最后一折」那一条原始事实。
+ *
+ * 存在的理由就是「口径只许有一处」：写侧不许另造第二套合并算法，读侧投影
+ * （`applyFoldRecordsToRoundRecords`）与写侧退路必须算出同一个东西。
+ * 只有一条折时原样返回那一条（单折形状逐字不变）。
+ *
+ * @param {object[]} factsList 同一轮各折自己的 `foldedFacts`（顺序不限，内部按折叠顺序排）
+ * @returns {object|undefined} 空入参 ⇒ `undefined`（没有事实可写，调用方不落键）
+ */
+export function mergeSameRoundFoldFacts(factsList) {
+  const ordered = sortSameRoundFoldFacts(Array.isArray(factsList) ? factsList : []);
+  return ordered.length === 0 ? undefined : mergeSameRoundFacts(ordered);
 }
 
 /**

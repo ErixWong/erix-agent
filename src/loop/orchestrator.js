@@ -51,8 +51,10 @@ import { mergeFoldNavigationRecords } from "../compact/fold-statistical.js";
 import {
   buildFoldedRecordArchive,
   createFoldArchiveLedger,
+  mergeRoundFoldedPayloadMeta,
   payloadByteLength,
 } from "../compact/fold-archive.js";
+import { mergeFoldedRoundRanges } from "../compact/fold-range.js";
 import {
   estimateMessageTokens,
   estimateTokens,
@@ -211,7 +213,7 @@ import {
   readFoldProvenance,
   stableFingerprint,
 } from "../compact/fold-summary-journal.js";
-import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
+import { foldRecordsFromRoundRecords, mergeFoldRecords, mergeSameRoundFoldFacts } from "../store/folds.js";
 
 /**
  * issue #469（裁决 A）：账本自己声明的最大已折轮号（三种落盘形状都收）。只在 run 的水位线还
@@ -6474,13 +6476,24 @@ export async function runToolLoop(options) {
       governorState.noToolStreak = 0;
     }
 
-    // issue #1299：非标准形状「`stopReason: "stop"` 且 content 带 tool_use」也要派发——
-    // `isEndTurn`（上方）早已为此加了 `!hasToolUse(content)` 双保险，派发侧与 `shouldContinue`
-    // 此前只认 `tool_use`，于是那一轮既不执行工具也不续轮 ⇒ run 以悬空 tool_use 收尾、账本里
-    // 没有 tool_result。⚠ 判据刻意只补 `stop` 这一族：`end_turn` + tool_use 是 #394/#1192 钉住的
-    // 「尾部悬空 ⇒ 共享结清桩」分支（`normalizeOpenAIStopReason` 把 `finish_reason=stop` 映成
-    // `end_turn`，内置适配器那条路走不到这里），本刀不改它的语义。
-    if (response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))) {
+    // issue #1299（返工）：**带 `tool_use` 的轮一律进派发**。判据只看正文，不看 `stopReason`：
+    // 上一版补的是 `stopReason === "stop" && hasToolUse(content)`，但那是条**死分支**——内建
+    // OpenAI 适配器把 `finish_reason: "stop"` 映成 `end_turn`（`src/messages/openai-normalization.js`
+    // 的 `normalizeOpenAIStopReason`，`src/providers/openai.js` 与 `src/messages/canonical.js` 都走它），
+    // 于是 `stopReason === "stop"` 永不出现，真机可达的形状是 **`end_turn` + `tool_use`**，
+    // 它仍然不进派发、仍以悬空 `tool_use` 收尾。代码自己的意图早已写在 `isEndTurn` 那两条
+    // 注释里：「tool_calls 轮即使报 stop 也是要调工具」。
+    //
+    // 保留 `stopReason === "tool_use"` 那一支（**只扩不缩**）：上游报了 `tool_use` 却没带任何
+    // `tool_use` 块那一副退化形状，修前是进派发块的，本刀不顺手改它。
+    //
+    // 不会被 #1192 绕过：`max_tokens` + `tool_use` 那一格在**上方**就已整轮作废
+    //（`maxTokensToolUseDropped` 把 `content` 清成 `[]` 并弹出那条 assistant），走到这一刻
+    // `hasToolUse(content)` 已是 `false` ⇒ 那一轮照旧走下面的 `nudge`（整轮作废 + nudge 优先于
+    // 派发，`test/loop-forced-final-pending-tool-use.test.js` 钉着）。
+    // `end_turn` 且**无** `tool_use` 的普通结清路径逐字不变：`isEndTurn`（上方）依旧为真，
+    // wrapup 归一化 / judge / 结清那几处的 `!hasToolUse(content)` 一字未动。
+    if (response?.stopReason === "tool_use" || hasToolUse(content)) {
       const toolResults = [];
       // 工单 261021 写侧：本轮 `tool_result` 聚合消息的首片行 key（后续结果靠 `partOf` 接回同一条）。
       let toolResultRowKey = undefined;
@@ -6621,7 +6634,8 @@ export async function runToolLoop(options) {
       runLoopState.lastStallSignature = null;
     }
 
-    let shouldContinue = response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))
+    // issue #1299（返工）：与上面的派发判据**同一口径**（带 `tool_use` 就续轮，不看 `stopReason`）。
+    let shouldContinue = response?.stopReason === "tool_use" || hasToolUse(content)
       || (wrapupJson !== null && wrapupJson.done === false);
     let normalizedWrapup = null;
     let completionSignalDetected = wrapupJson?.done === true
@@ -7074,6 +7088,30 @@ export async function runToolLoop(options) {
     const roundRecord = record;
     // issue #1308：逐折走这**一个**写点——轮顶那一折与轮内两折（超窗自恢复 / max_tokens 续写）
     // 都在 `foldOutcomes` 里，九列行格式、幂等与「通道没接住 ⇒ 退回轮记录」的退路完全共用。
+    // issue #1308 返工：**一轮里多折时，轮记录上的折叠元数据必须满足读侧契约**。
+    // 契约在 `src/store/folds.js#mergeSameRoundFacts` 的头注释里写死了（#326-C 钉的那一格）：
+    // 同一轮上落到多条折 ⇒ 那份 `foldedFacts` 是**最后被赋值的那一条**，但区间取**并**，
+    // `rounds` 是各折自己那一份之和。修前：`foldedRoundRange` / `foldedPayloadMeta` /
+    // `navigationRecord` 在循环里被**后一折覆盖**，而 `attachFoldedFactsFallback` 的
+    // `=== undefined` 守卫只留**第一折**的 facts ⇒ 同一轮里两折的元数据被写成两种相反的语义，
+    // 且区间与读侧 `applyFoldRecordsToRoundRecords` 的 `contain` 那遍对不上（它的注释原文：
+    // 「一轮里连折两次 ⇒ 写侧把两次的区间并成一条」）。
+    // 现在四格各自按契约合，并且**复用既有那一份口径**（不另造第二套）：
+    //   · `foldedRoundRange`：`mergeFoldedRoundRanges`（from 取小、to 取大，就是轮顶那两折用的同一个）；
+    //   · 退路那份 `foldedFacts`：`mergeSameRoundFoldFacts`（就是读侧那个 `mergeSameRoundFacts`）；
+    //   · `navigationRecord`：`mergeFoldNavigationRecords`（artifact 并集 + 同一份尺寸夹断，
+    //     `fold-statistical` 重渲染多折摘要块用的就是它）；
+    //   · `foldedPayloadMeta`：`mergeRoundFoldedPayloadMeta`（丢了多少是逐折累加的事实，
+    //     后一折「没丢」不许抹掉前一折的留痕）。
+    // 单折时四格都**逐字不变**（三个合并入口在只有一条时原样返回，区间合并也只有一条时直接返原值）。
+    /** @type {{from?: number, to?: number}|undefined} 本轮各折区间的并 */
+    let roundFoldedRangeUnion;
+    /** @type {object[]} 已退回轮记录的折事实（折叠顺序），交给读侧那一份合并逻辑 */
+    const roundFallbackFacts = [];
+    /** @type {object[]} 本轮各折的导航记录（折叠顺序） */
+    const roundNavigationRecords = [];
+    /** @type {Record<string, any>[]} 本轮各折的归档夹断留痕（折叠顺序） */
+    const roundPayloadMetas = [];
     for (const { outcome: compaction, stat: foldStat } of foldOutcomes) {
       roundRecord.folded = true;
       // issue #1281（D8 剩余，停写）：轮记录不再写 `foldedPayload`（被折原文的咨询性归档副本）。
@@ -7084,13 +7122,35 @@ export async function runToolLoop(options) {
       // 夹断留痕 `foldedPayloadMeta`（§2.2 待定、有读者）照旧写；旧记录带 `foldedPayload` 时读侧照旧兼容。
       // issue #460：丢了多少要留痕，否则「归档被夹断」与「本来就没折过」在账本上同形。
       if (compaction.foldedPayloadMeta !== undefined) {
-        roundRecord.foldedPayloadMeta = compaction.foldedPayloadMeta;
+        // 多折：留痕按「逐折累加」合（只有一条时原样，单折形状逐字不变）。
+        roundPayloadMetas.push(compaction.foldedPayloadMeta);
+        roundRecord.foldedPayloadMeta = mergeRoundFoldedPayloadMeta(roundPayloadMetas);
       }
       if (compaction.foldedRoundRange !== undefined) {
-        roundRecord.foldedRoundRange = compaction.foldedRoundRange;
+        // 区间取并：与轮顶那两折（策略折 + 预算兼底折）用的同一个合并函数。
+        roundFoldedRangeUnion = mergeFoldedRoundRanges(
+          roundFoldedRangeUnion,
+          compaction.foldedRoundRange,
+        );
+        roundRecord.foldedRoundRange = roundFoldedRangeUnion;
       }
       if (compaction.navigationRecord !== undefined) {
-        roundRecord.navigationRecord = compaction.navigationRecord;
+        roundNavigationRecords.push(compaction.navigationRecord);
+        if (roundNavigationRecords.length === 1) {
+          roundRecord.navigationRecord = compaction.navigationRecord;
+        } else {
+          // 多折 ⇒ artifact 取并（新折在前，与 `fold-statistical` 重渲染那处同序），区间取本轮各折
+          // 区间的并。合并结果为 `undefined`（artifact 全被尺子刷掉）时**不抹掉**已有的那一份。
+          const navRange = mergeFoldedRoundRanges(roundFoldedRangeUnion, {
+            from: compaction.navigationRecord?.roundFrom,
+            to: compaction.navigationRecord?.roundTo,
+          }) ?? { from: undefined, to: undefined };
+          const mergedNavigation = mergeFoldNavigationRecords(
+            [...roundNavigationRecords].reverse(),
+            navRange,
+          );
+          if (mergedNavigation !== undefined) roundRecord.navigationRecord = mergedNavigation;
+        }
       }
       // issue #1284（阶段 3-d，设计稿 §2.2 停写清单最后一项）：轮记录**停写 `foldedFacts`**。
       // #470-A1 那份是「兼容期双写」，折叠事实从 #971 起就有独立通道（`store.appendFold`），
@@ -7117,8 +7177,14 @@ export async function runToolLoop(options) {
       const attachFoldedFactsFallback = () => {
         if (compaction.foldedFacts === undefined) return;
         const target = /** @type {Record<string, any>} */ (record);
-        if (target[FOLDED_FACTS_RECORD_FIELD] === undefined) {
-          target[FOLDED_FACTS_RECORD_FIELD] = cloneState(compaction.foldedFacts);
+        // issue #1308 返工：这里不能再是「只留第一折」。本轮已退回的 facts 攢起来，每次重写
+        // **按读侧契约合成的那一份**（后者赢 + 区间取并 + rounds 求和）。
+        // 只攒「通道没接住」的那几折：通道收下的那一折事实已在 `folds` 通道里，再进轮记录会被
+        // 合并读算成两折（去重按 `foldId`，合成体与通道行不同身份）。
+        roundFallbackFacts.push(cloneState(compaction.foldedFacts));
+        const mergedFacts = mergeSameRoundFoldFacts(roundFallbackFacts);
+        if (mergedFacts !== undefined) {
+          target[FOLDED_FACTS_RECORD_FIELD] = cloneState(mergedFacts);
         }
       };
       if (compaction.foldedFacts !== undefined) {

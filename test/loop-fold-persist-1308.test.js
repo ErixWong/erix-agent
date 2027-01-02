@@ -26,6 +26,7 @@ import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { groupIntoRounds } from "../src/messages/rounds.js";
 import { estimateMessageTokens } from "../src/tokens.js";
 import { KitError } from "../src/providers/errors.js";
+import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../src/store/folds.js";
 import { CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER } from "../src/loop/orchestrator.js";
 
 /** 自报正文的记号：折叠行的 `description` / 轮记录的 `foldedFacts` 里都必须读得到它。 */
@@ -252,4 +253,167 @@ test("#1308 T4 通道没接住 ⇒ 轮内那一折同样退回轮记录 foldedFa
   assert.equal(withFacts.length, 1, `通道没接住 ⇒ 事实必须留在轮记录里，实测 ${withFacts.length}`);
   assert.equal(withFacts[0].folded, true);
   assert.match(JSON.stringify(withFacts[0].foldedFacts), new RegExp(FOLD_MARK));
+});
+
+// ---------------------------------------------------------------------------
+// issue #1308 返工（验收打回）：**一轮里折两次**时，轮记录上的折叠元数据语义被弄反了。
+//
+// `src/loop/orchestrator.js` 那个逐折写点把 `foldedRoundRange` / `foldedPayloadMeta` /
+// `navigationRecord` 都写成「后一折覆盖」，而 `attachFoldedFactsFallback()` 里的
+// `if (target[FOLDED_FACTS_RECORD_FIELD] === undefined)` 只留**第一折**的 facts ⇒ 同一轮里两折
+// 的元数据被写成两种相反的语义，且与读侧契约不符。契约在
+// `src/store/folds.js#mergeSameRoundFacts` 的头注释里写死（#326-C 钉的那一格）：
+//   同一轮上落到多条折 ⇒ 那份 `foldedFacts` 是**最后被赋值的那一条**，但区间取**并**，
+//   `rounds` 是各折自己那一条的 `rounds` 之和。
+// 读侧 `projectFoldFactsOntoRoundRecords` 的 `contain` 那遍就是照「写侧把两次的区间并成一条」
+// 对号的 ⇒ 区间取并不是新发明，而是把写侧补回读侧已经依赖的那个形状。
+//
+//   T5 通道没接住（两折都退回轮记录）⇒ 轮记录那格必须**就是**契约合成的那一份；
+//   T6 通道接住（两折各一行）⇒ 两折都读得回，且读侧投影与写侧同口径。
+
+/** 再播一轮历史 ⇒ 轮顶那一折与超窗自恢复那一折各自都还有整轮可折。 */
+function twoSeededRounds(chars) {
+  return [...seededRoundMessages(chars), ...seededRoundMessages(chars)];
+}
+
+/** 在 `optionsFor` 的基础上把播种换成两轮（其余逐字不变）。 */
+function optionsForTwoRounds(input) {
+  const options = optionsFor(input);
+  return {
+    ...options,
+    config: { ...options.config, input: { messages: twoSeededRounds(input.chars) } },
+  };
+}
+
+/** @param {any} result */
+function terminationReasonOf(result) {
+  return result?.termination?.reason ?? result?.reason ?? result?.terminationReason;
+}
+
+/**
+ * 同一轮里发生**两次**折叠：轮顶策略折（`shouldFold: () => true`）+ 超窗自恢复折
+ * （首发请求被上游拒掉）。两折的区间依次是 `1–1` 与 `2–2` ⇒ 契约要求轮记录写 `1–2`。
+ *
+ * @param {any} store @param {string} runId
+ */
+async function runTwoFoldsInOneRound(store, runId) {
+  const strategy = createStrategy({ shouldFold: () => true });
+  const provider = createFakeProvider([
+    { throw: cwError() },
+    { content: [{ type: "text", text: "收尾完成" }], stopReason: "end_turn" },
+  ]);
+  const result = await runDirect(optionsForTwoRounds({
+    strategy, provider, store, runId, chars: 200, budgetTokens: 1_200,
+  }));
+  const stats = foldedStats(result);
+  // 现场自检：本例真的在一轮里折了两次（否则下面钉的是「单折」，测不到这个回归）。
+  assert.equal(stats.length, 2,
+    `前提：同一轮里必须折两次，实测：${JSON.stringify(stats.map((stat) => stat?.trigger))}`);
+  assert.equal(stats[0].trigger, undefined, "第一折是轮顶那一折");
+  assert.equal(stats[1].trigger, CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER, "第二折是超窗自恢复那一折");
+  assert.equal(terminationReasonOf(result), "end_turn", "终局逐字不变（本例不得因折叠改终局）");
+  return { result, strategy };
+}
+
+test("#1308 返工 T5 一轮内折两次 ⇒ 轮记录那格按读侧契约合并（区间取并 + 后者赢 + rounds 求和）", async () => {
+  const runId = "1308-two-folds-round-record";
+  const inner = createMemoryTranscriptStore();
+  // 宿主 store 没有折叠通道（erix-station 现状）：写/读两端都藏起来 ⇒ 两折都退回轮记录那一份。
+  const store = new Proxy(inner, {
+    get(target, property) {
+      if (property === "appendFold" || property === "loadFolds") return undefined;
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has(target, property) {
+      if (property === "appendFold" || property === "loadFolds") return false;
+      return Reflect.has(target, property);
+    },
+  });
+
+  await runTwoFoldsInOneRound(store, runId);
+
+  const records = await inner.load(runId);
+  const roundRecord = records.find((record) => record?.folded === true);
+  assert.ok(roundRecord, "必须有一条折过的轮记录");
+
+  // ① 区间取并：`1–1` ∪ `2–2` = `1–2`。修前是「后一折覆盖」⇒ 只剩 `2–2` ⇒ 本行红。
+  assert.deepEqual(
+    roundRecord.foldedRoundRange,
+    { from: 1, to: 2 },
+    "轮记录的区间必须是各折区间的并（from 取小、to 取大）",
+  );
+
+  // ② facts 按 `mergeSameRoundFacts` 的口径合成：区间取并 + `rounds` 求和 + **后者赢**。
+  //    修前是「只留第一折」⇒ `to` 是 1、正文是「已折叠第 1 轮」⇒ 这三行都红。
+  const facts = roundRecord.foldedFacts;
+  assert.ok(facts, "通道没接住 ⇒ 折叠事实必须退回轮记录");
+  assert.equal(facts.from, 1, "合成体的 from 取各折最小");
+  assert.equal(facts.to, 2, "合成体的 to 取各折最大（修前只留第一折 ⇒ 1）");
+  assert.equal(facts.rounds, 2, "rounds 是各折自己那一条之和（1+1），不是并区间的跨度");
+  assert.match(String(facts.text), new RegExp(`已折叠第 2 轮（${FOLD_MARK}）`, "u"),
+    "那份 facts 是**最后被赋值的那一条**（后者赢）");
+  assert.equal(facts.seq, 2, "合成体带着最后一折的身份（seq）");
+
+  // ③ 夹断留痕：计数逐折累加（本例第二折的正文全被去重跳过 ⇒ `messages` 是 `3 + 0`），
+  //    关键是后一折的 0 不许把前一折的留痕抹掉。
+  const meta = roundRecord.foldedPayloadMeta;
+  assert.ok(meta, "归档留痕仍在");
+  assert.ok(Number.isSafeInteger(meta.messages) && meta.messages >= 3,
+    `留痕条数是各折累加，实测：${JSON.stringify(meta)}`);
+
+  // ④ 读侧读得回这两折：合并读里那一份退路带的就是并区间与两折的轮数之和。
+  const merged = mergeFoldRecords({
+    channelRows: [],
+    roundFacts: foldRecordsFromRoundRecords(records),
+  });
+  assert.equal(merged.length, 1, "通道缺席 ⇒ 只有轮记录那一份（两折已合成一条）");
+  assert.equal(merged[0].from, 1);
+  assert.equal(merged[0].to, 2);
+  assert.equal(merged[0].rounds, 2);
+});
+
+test("#1308 返工 T6 一轮内折两次且通道接住 ⇒ 两折都读得回，投影与写侧同口径", async () => {
+  const runId = "1308-two-folds-channel";
+  const inner = createMemoryTranscriptStore();
+
+  await runTwoFoldsInOneRound(inner, runId);
+
+  // ① 通道里**两折各一行**（并区间只进轮记录那格，折行不许被合成一行）。
+  const rows = await inner.loadFolds(runId);
+  assert.equal(rows.length, 2,
+    `两折必须各写一行，实测：${JSON.stringify(rows.map((row) => row.cutRound))}`);
+  assert.deepEqual(
+    rows.map((row) => [Number(row.seq), Number(row.fromRound), Number(row.cutRound), Number(row.rounds)]),
+    [[1, 1, 1, 1], [2, 2, 2, 1]],
+    "两折各自的身份/切点/轮数逐折保留",
+  );
+  assert.ok(rows.every((row) => String(row.description).includes(FOLD_MARK)));
+
+  // ② 通道收下 ⇒ 轮记录**仍不双写** `foldedFacts`（#1284 停写不变），但区间是并。
+  const raw = await inner.loadRawRows(runId);
+  const written = raw.find((record) => record?.folded === true);
+  assert.ok(written, "必须有一条折过的轮记录");
+  assert.equal(written.foldedFacts, undefined, "通道接住了这两折 ⇒ 轮记录不双写事实");
+  assert.deepEqual(written.foldedRoundRange, { from: 1, to: 2 }, "区间取并（与无通道那格同一口径）");
+
+  // ③ 读侧投影：两折都落到这一行上，合成后的 facts 与写侧退路算出同一个东西。
+  const projected = await inner.load(runId);
+  const carrier = projected.find((record) => record?.folded === true);
+  assert.ok(carrier?.foldedFacts, "投影必须把这两折都送回载体行");
+  assert.equal(carrier.foldedFacts.from, 1);
+  assert.equal(carrier.foldedFacts.to, 2);
+  assert.equal(carrier.foldedFacts.rounds, 2);
+  assert.match(String(carrier.foldedFacts.text), new RegExp(`已折叠第 2 轮（${FOLD_MARK}）`, "u"));
+
+  // ④ 合并读仍是「通道 ∪ 轮记录」：两折都在，且没多出同身份的重复行。
+  const merged = mergeFoldRecords({
+    channelRows: rows,
+    roundFacts: foldRecordsFromRoundRecords(raw),
+  });
+  assert.equal(merged.length, 2);
+  assert.deepEqual(
+    merged.map((fold) => [Number(fold.seq), Number(fold.from), Number(fold.to), Number(fold.rounds)]),
+    [[1, 1, 1, 1], [2, 2, 2, 1]],
+  );
 });
