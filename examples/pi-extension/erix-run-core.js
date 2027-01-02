@@ -1481,6 +1481,15 @@ export function createInnerTools({
         signal: execution.signal,
       });
       const text = typeof raw === "string" ? raw : String(raw ?? "");
+      // issue #1341：库面对未注册工具名返回**字符串** `Unknown tool: ${name}`（src/tools/registry.js，
+      // 不抛，test/tools-surface.test.js 钉死）。普通字符串会被引擎 normalizeExecutionResult 归一成
+      // success:true，于是「调错工具名」这种明确失败在账本上长得和正常结果一样。宿主在此转成
+      // **结构化失败**（{ content, success:false }），让 normalizeExecutionResult 记成 success:false。
+      // 不走抛异常那条路径（形状不同），也不改成判「字符串像不像错误」。
+      if (/^Unknown tool: /u.test(text)) {
+        onToolEvent?.({ phase: "end", name, chars: text.length, isError: true });
+        return { content: text, success: false };
+      }
       onToolEvent?.({ phase: "end", name, chars: text.length, isError: /^\s*错误[：:]/u.test(text) });
       return text;
     } catch (error) {
