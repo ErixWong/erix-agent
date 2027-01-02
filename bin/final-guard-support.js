@@ -390,16 +390,24 @@ export async function inspectRun({ archiveDir, store, runId }) {
  * @param {{exists?: (path: string) => boolean, readFile?: (path: string, encoding: string) => string}} [options]
  * @returns {{name: string, check: (facts: object) => true|{ok:false, detail:string}}[]}
  */
+/**
+ * issue #1310：交付物判据的解析基准。相对路径按 `facts.cwd` 解析，不是进程 `process.cwd()`——
+ * `--cwd` ≠ 启动 cwd 时，按进程 cwd 解析会把真实交付物报成缺失，而启动 cwd 里同名文件假通过。
+ * `facts.cwd` 缺位时退回 `process.cwd()`（保留改造前行为，不把没接线的宿主新弄坏）。
+ * 三个判据（本文件的 content、`final-guard.js` 的 exist 与 named）共用这一份。
+ * @param {any} facts @returns {string}
+ */
+export function deliverableBase(facts) {
+  return typeof facts?.cwd === "string" && facts.cwd !== "" ? facts.cwd : process.cwd();
+}
+
 export function createContentDeliverableChecks({ exists = existsSync, readFile = readFileSync } = {}) {
   return [{
     name: "files_written_content_not_placeholder",
     check: (facts) => {
       const writes = Array.isArray(facts?.fileWrites) ? facts.fileWrites : [];
-      // issue #1310：相对路径按 `facts.cwd` 解析（与 `bin/final-guard.js` 的
-      // `createDeliverableChecks` / `createNamedDeliverableChecks` 同口径），不再拿进程 cwd：
-      // `--cwd` ≠ 启动 cwd 时，按进程 cwd 解析会读错文件（真的报缺失、启动 cwd 里同名文件假通过）。
-      // `facts.cwd` 缺位时退回 `process.cwd()`（保留改造前行为）。文案仍报**声明的原值**。
-      const base = typeof facts?.cwd === "string" && facts.cwd !== "" ? facts.cwd : process.cwd();
+      // 相对路径按 `deliverableBase` 解析（issue #1310）；文案仍报**声明的原值**。
+      const base = deliverableBase(facts);
       const problems = [];
       for (const write of writes) {
         const target = typeof write?.path === "string" ? write.path : "";
