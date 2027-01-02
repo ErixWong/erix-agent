@@ -187,6 +187,7 @@ function storeErrorReason(error) {
  * 两道：① 已知宿主根目录（homedir / cwd）整串替换——连不带前导 `/` 的后缀也打掉；
  * ② 通用形状：边界（行首/空白/引号/全形冒号/开括号）后紧跟 `/…` 或 `C:\…` 的一串。
  * 不碰 URL（`https://x/y` 的前导是 ASCII 冒号，不在边界集里）也不碰 `read/write` 这类词内斜杠。
+ * `(` 作边界时**不算 `](` 形态**（Markdown 链接）——见下方复审三轮的注释。
  * @param {string} text
  * @returns {string}
  */
@@ -198,7 +199,17 @@ function scrubHostPaths(text) {
   // issue #1327 复审（major）：边界集里原本只有全角括号，没有 ASCII `(` / `[` / `{` ⇒
   // `failed (/srv/tenant/db)` 这类文案里的路径根本进不了打码分支（路径又不在 home/cwd 下时
   // 连根替换也拦不住）。边界集补上 ASCII 开括号与常见的 `,;=`（英文文案里路径前面常是它们）。
-  return out.replace(/(^|[\s"'`：(（【(\[{,;=])((?:[A-Za-z]:[\\/]|\/)[^\s"'`)）】\]]*)/g, (_all, lead) => `${lead}<path>`);
+  //
+  // issue #1327 复审三轮（minor）：上面那一改把 `(` 无条件当边界，于是 Markdown 链接
+  // `[guide](/docs/setup)` 也被打成 `[guide](<path>)` —— 那是错误文案里的**站内相对链接**，
+  // 不是宿主路径，打码只会让模型读到一句毁掉的话。故把 `(` 从字符类里拆出来，单独带一个
+  // 负向后顾：紧邻前一个字符是 `]`（`](` 形态）时 `(` **不算边界**。其它边界行为一字不动 ⇒
+  // `mount failed (/srv/tenant/db)`（`(` 前面是空格）照旧打码。
+  // 真正的宿主根目录不靠②：①的 homedir/cwd 整串替换在任何 `](` 链接上同样生效。
+  return out.replace(
+    /(^|[\s"'`：（【\[{,;=]|(?<!\])\()((?:[A-Za-z]:[\\/]|\/)[^\s"'`)）】\]]*)/g,
+    (_all, lead) => `${lead}<path>`,
+  );
 }
 
 function stable(value) {
