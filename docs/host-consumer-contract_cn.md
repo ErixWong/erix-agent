@@ -2439,7 +2439,7 @@ run 级旋钮 `config.tuning.maxTokens` / `config.tuning.temperature` / `config.
 | 载体带了 `budgetTokens` | 原样使用、绕开派生；非正 / 非整数值由 `validateBudget` 在首次请求前抛 `invalid_budget` |
 | 字段找到了但值非法（非整数、字符串、窗口 ≤ 0、`maxOutputTokens` < 0）或窗口不够大（算出的预算 ≤ 0） | `computeBudget` 在首次 provider 调用前**抛 `invalid_budget`** |
 | 宿主自己给了 `context.budgetTokens` | 完全绕开推导——压缩是否启用只看这个值，且无论探测到什么**都不发**事件；非正 / 非整数值由 `validateBudget` 抛 `invalid_budget` |
-| 宿主给了 `context.strategy` | 策略被询问时会原样拿到 `budgetTokens`，所以配了策略就能在零元数据下自己门控压缩（`stateAvailability`，`src/loop/orchestrator.js`）；注意内置 sliding-window 策略也是拿这个值去比，`undefined` 时永不触发（`shouldCompact`（`src/compact/sliding-window.js`）） |
+| 宿主给了 `context.strategy` | 策略被询问时会原样拿到 `budgetTokens`，所以配了策略就能在零元数据下自己门控压缩（`stateAvailability`，`src/loop/orchestrator.js`）；注意引擎内置策略是 `fold-llm`（在 `src/compact/strategy-resolution.js` 解析）——机械 sliding-window 策略与 `src/compact/sliding-window.js` 都已随 issue 261201-07 删除 |
 
 两种 `invalid_budget` 都是**运行前**抛错：运行生命周期尚未开始，抛出的错误不带
 `termination`、`usage`、`rounds`、`finalText`（边界见「终局载荷（issue #176 / #180）」

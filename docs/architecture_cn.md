@@ -389,7 +389,9 @@ issue 261201-07 删除了机械的 `sliding-window` 策略、`budget-fit` 与 `s
 ——没有静默截断，也没有「尽力而为的副本」。
 
 issue #898 退役了 `protectedMessage` 与 `compactionStats[].protectedDowngraded`：不再有任何消息
-豁免折叠；被折叠移除的每条消息都进 `foldedPayload`，原文留在账本里（`recall_read` 可取回，issue #896）。
+豁免折叠。被折走的内容所依赖的可取回保障来自账本本身——每条被折消息都以自己的 `messages` 行落盘，
+并可通过 `recall_read` 取回（issue #896）。那份原本附在轮记录上的 `foldedPayload` 归档副本已由
+issue #1281 停写（它重复了账本已持有的正文；仍写的只剩 `foldedPayloadMeta`）。
 
 
 #### 账本回忆层（issue #896 / #261202）
@@ -501,7 +503,7 @@ registry 那节）。下面这些结构性事实稳定、不随单个文件的�
 2. 规范工具调用轮次按完整的 assistant/tool-result 组折叠，因此正常压缩不会产生孤立的工具消息。
 3. 整轮策略会将 system 消息和首个真实 user 消息保留在头部。之后没有任何东西会为「塞得下」而裁内容：issue 261201-07 把紧急安全截断回退连同策略后的预算切分一起删了，所以超预算的请求原样发出，由 provider 报 `context_window_exceeded`（issue #898：不再有例外，也没有代为开例外的截断）。
 4. LLM 生成的折叠摘要在插入上下文前会经过确定性的尺寸强制。
-5. 上下文压缩可以返回用于持久化的 `foldedPayload`——真正落进轮记录的那一份是 issue #460 的去重且有字节上限的折叠归档，而每条被折走消息的全文仍留在账本自己的行里；tool-result TTL 折叠只改变 provider request view，账本保留完整的工具结果文本。
+5. 上下文压缩返回的 `foldedPayload` 是策略的内存契约通道；issue #1281 起轮记录完全不写这份归档副本——被折正文作为账本自己的 `messages` 行落盘，仍写的只剩 `foldedPayloadMeta`（#460 的有界归档计量，因为有活读者）；tool-result TTL 折叠只改变 provider request view，账本保留完整的工具结果文本。
 6. 库源码中不嵌入 secret。API key 可以直接提供，也可以通过 `apiKeyEnv` 和 `apiKeyFile` 间接解析。
 7. 执行器注册表由代码拥有。JSON 或其他提供器数据可以选择和约束暴露的 schema，但不能添加可执行能力。
 8. 只有 `verification.status === "verified"` 这一结果状态允许宿主将 `finalText` 当作经交付物闸门核验过的结果。`skipped` 与 `unverified` 需要宿主按自身规则处理（issue #1338 连同它所描述的 guard 一起删掉了 `error` 状态）。

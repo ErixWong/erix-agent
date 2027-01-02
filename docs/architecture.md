@@ -566,10 +566,12 @@ folded round. If the request still does not fit, the provider reports
 copy.
 
 Issue #898 retired the `protectedMessage` knob together with
-`compactionStats[].protectedDowngraded`: no message is exempt any more, and
-every message that folding removes goes into `foldedPayload`, so its original
-text stays in the ledger archive (and stays reachable through `recall_read`,
-issue #896).
+`compactionStats[].protectedDowngraded`: no message is exempt any more. What keeps
+the removed text recoverable is the ledger itself — every folded message is durable
+as its own `messages` row and stays reachable through `recall_read` (issue #896).
+The `foldedPayload` archive copy that used to ride along on the round record was
+stopped by issue #1281 (it duplicated text the ledger already holds; only
+`foldedPayloadMeta` is still written).
 
 #### Tool-result TTL folding
 
@@ -872,11 +874,12 @@ intentionally has no `src/providers/index.js`, and `src/skills/` ships
    exempting truncation either).
 4. LLM-generated fold summaries pass deterministic size enforcement before they
    are inserted into the context.
-5. Context compaction may return `foldedPayload` for persistence — the copy that
-   reaches the round record is the deduplicated, byte-capped fold archive of issue
-   #460, while the full text of every folded message stays in the ledger's own rows.
-   tool-result TTL folding changes only the provider request view; the ledger
-   retains the complete tool-result text.
+5. Context compaction returns `foldedPayload` as the strategy's in-memory contract
+   channel. Since issue #1281 the round record no longer carries that archive copy at
+   all: the folded text is durable as the ledger's own `messages` rows, and the piece
+   still written is `foldedPayloadMeta` (the #460 bounded-archive accounting), because
+   it has live readers. tool-result TTL folding changes only the provider request
+   view; the ledger retains the complete tool-result text.
 6. No secret is embedded in the library source. API keys can be supplied
    directly or resolved indirectly through `apiKeyEnv` and `apiKeyFile`.
 7. The executor registry is code-owned. JSON or other provider data can select
