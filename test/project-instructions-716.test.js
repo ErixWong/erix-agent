@@ -528,9 +528,10 @@ test("#721 今天两页实测合计（63,197 字节）在上限内 ⇒ truncated
 
 test("#1305 发现函数：AGENTS.md 是符号链接 ⇒ 不读、不注入，留痕行报 ESYMLINK", async () => {
   const dir = await makeTmp("erix-1305-symlink-");
+  // 链接目标放在目录外（就是「指向凭据文件」那个形状）：内容里放哨兵，注入与否一眼可辨。
+  // 它也走 makeTmp ⇒ 必须一并收尾（"临时目录谁建谁收尾"）。
+  const outside = await makeTmp("erix-1305-outside-");
   try {
-    // 链接目标放在目录外（就是「指向凭据文件」那个形状）：内容里放哨兵，注入与否一眼可辨。
-    const outside = await makeTmp("erix-1305-outside-");
     const target = join(outside, "credentials");
     writeFileSync(target, `SECRET-LINE ${SENTINEL}\n`, "utf8");
     const link = join(dir, PROJECT_INSTRUCTIONS_FILENAME);
@@ -554,6 +555,7 @@ test("#1305 发现函数：AGENTS.md 是符号链接 ⇒ 不读、不注入，�
     assert.equal(discoverProjectInstructions({ cwd: dir }).files.length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 

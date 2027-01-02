@@ -394,7 +394,9 @@ export async function inspectRun({ archiveDir, store, runId }) {
  * issue #1310：交付物判据的解析基准。相对路径按 `facts.cwd` 解析，不是进程 `process.cwd()`——
  * `--cwd` ≠ 启动 cwd 时，按进程 cwd 解析会把真实交付物报成缺失，而启动 cwd 里同名文件假通过。
  * `facts.cwd` 缺位时退回 `process.cwd()`（保留改造前行为，不把没接线的宿主新弄坏）。
- * 三个判据（本文件的 content、`final-guard.js` 的 exist 与 named）共用这一份。
+ * 两个判据共用这一份：本文件的 content 判据与 `final-guard.js` 的 exist 判据。
+ * （具名判据 `createNamedDeliverableChecks` **不**走它：那个对「相对路径 + 无 cwd」是
+ * fail-closed 报错，而不是回落到 `process.cwd()`，见 #391。）
  * @param {any} facts @returns {string}
  */
 export function deliverableBase(facts) {
