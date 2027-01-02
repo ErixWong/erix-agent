@@ -316,7 +316,12 @@ async function writeNote(input = {}) {
   const supplied = input.provenance ?? {};
   const provenance = {
     source: "agent",
-    verified: supplied.verified ?? contentProvided(input),
+    // issue #1322（P1）：`verified` 是「这条正文经独立核验」的**引擎侧**判据，不接受模型自证。
+    // 旧写法 `supplied.verified ?? contentProvided(input)`：模型在 `provenance` 里写一句
+    // `verified: true` 就能把未经核验的正文标成已核验（下游与宿主据此可免重读），而工具根本没
+    // 做任何验证。现在模型给的 `verified` 一律忽略，只由引擎侧判据决定（与旧缺省同一口径：
+    // 带正文即已落盘的内容；artifact-only 不算）。`source` 不接模型值（上方写死 "agent"）同理。
+    verified: contentProvided(input),
     ...(supplied.toolUseId === undefined ? {} : { toolUseId: supplied.toolUseId }),
     ...(supplied.round === undefined ? {} : { round: supplied.round }),
     ts: timestamp,
