@@ -30,6 +30,36 @@
 import { createToolRegistry } from "./registry.js";
 
 /**
+ * issue #1306：**把两种调用形态归一到位置形态**，让装配面的 `executeTool` 直接满足 assembly port 的
+ * 结构化契约（`runToolLoop` 递的是单对象 `{ id, name, input, context, signal }`）。
+ *
+ * 判据与口径原先只活在宿主的 `wrapExecuteTool`（`bin/tools.js`）里，三个宿主各抄一份；搬进库之后
+ * 库的生产者自己就是合法 port，宿主那层包装成为可选（老调用方**不用改**：位置形态原样透传）。
+ *
+ * 口径与 `createSceneSurface` / `wrapExecuteTool` 逐字一致：
+ *   · 结构化判据：第一个参数是**非数组对象**且有字符串 `name`；
+ *   · `id → context.toolUseId`、顶层 `signal → context.signal`（`signal` 没给就不造键）；
+ *   · 其余情形一律按位置形态 `(name, input, context)` 交给 `execute`。
+ *
+ * @param {(name: any, input: any, context?: any) => any} execute 位置形态的执行器（如 `createToolRegistry` 的 `executeTool`）
+ * @returns {(first: any, input?: any, context?: any) => Promise<any>} 两种形态都认的执行器
+ */
+export function normalizeExecuteTool(execute) {
+  return async function executeTool(first, input, context) {
+    const structured = first !== null && typeof first === "object"
+      && !Array.isArray(first) && typeof first.name === "string";
+    if (structured) {
+      return execute(first.name, first.input, {
+        ...(first.context ?? {}),
+        toolUseId: first.id,
+        ...(first.signal === undefined ? {} : { signal: first.signal }),
+      });
+    }
+    return execute(first, input, context);
+  };
+}
+
+/**
  * `loaded` 的合法形状：`Set<string>` / `string[]` / `{has(name)}` 这类容器 / `undefined`（= 一个都没装载）。
  * 返回一个**活的**判定函数：宿主持有的是可变集合（装载发生在 run 中途），所以不快照、只引用。
  * @param {any} loaded
@@ -145,5 +175,14 @@ export function assembleToolSurface({ parts, loaded } = {}) {
   // registry 拿的是**全量 catalog**：被模型直点的 deferred 工具必须能跑（要同时有 schema 与 executor），
   // 没有 deferred 工具时 catalog 与 definitions 逐字相同 ⇒ 行为与今天无异。
   const registry = createToolRegistry({ executors, schemas: catalog });
-  return { definitions, deferred, executeTool: registry.executeTool, executors, errors, scenes };
+  // issue #1306：返回的 `executeTool` 归一两种形态（结构化单对象 + 位置参数），于是这个面直接
+  // 可以当 `port.tools` 交给 `createAssemblyPort`；位置形态的老调用方行为逐字不变。
+  return {
+    definitions,
+    deferred,
+    executeTool: normalizeExecuteTool(registry.executeTool),
+    executors,
+    errors,
+    scenes,
+  };
 }
