@@ -441,9 +441,16 @@ export function openAIResponseToCanonical(json) {
   }
   const content = [];
 
-  if (typeof message.reasoning_content === "string") {
+  // issue #1315：**空串不算一个推理字段**。`typeof === "string"` 对 `""` 同样为真，于是
+  // `reasoning_content: ""` + `reasoning: "x"` 会拿到 `[{type:"reasoning", text:""}]`——空推理块
+  // 下一轮又被写回 `reasoning_content: ""`（`assistantToOpenAI` 的 `appendReasoning`），而
+  // `src/providers/openai.js` 的 #1189 占位补齐只能补「缺键」、盖不住「已有空串键」——
+  // 正是 #1189 实测钉死的 400 形状（带 `tools` 时 `reasoning_content: ""` 与缺键同罪）。
+  // 所以判据用**非空**：空串继续往下走 `reasoning` 分支（与 #407 在流式路径上立的同一口径
+  // 「an empty alias does not shadow a lower-priority field that has text」逐字同源）。
+  if (typeof message.reasoning_content === "string" && message.reasoning_content !== "") {
     content.push({ type: "reasoning", text: message.reasoning_content });
-  } else if (typeof message.reasoning === "string") {
+  } else if (typeof message.reasoning === "string" && message.reasoning !== "") {
     // GLM 系（智坊/Zhipu 风格）把思考放在 `reasoning` 字段（非 reasoning_content）
     content.push({ type: "reasoning", text: message.reasoning });
   }
