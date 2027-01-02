@@ -1467,6 +1467,10 @@ export function createInnerTools({
   const toolParts = [cliTools, ...(notesAssembler === undefined ? [] : [notesAssembler]), ...recallParts];
   const surface = lib.binTools.assembleToolSurface({ parts: toolParts });
   const tools = surface.definitions;
+  // issue #1341（评审）：判断「请求的工具名是不是未知名」要看它**是否在本次挂载的工具定义里**，
+  // 而不是看返回文本像不像错误——任何注册工具（如 `exec`）的合法输出也可能以 `Unknown tool: ` 开头，
+  // 用文本前缀判会误杀。名集合在 `createInnerTools` 里**只建一次**（不每次调用重算）。
+  const knownToolNames = new Set(tools.map((tool) => tool?.name));
 
   async function executeTool(execution = {}) {
     const name = typeof execution === "object" ? execution.name : execution;
@@ -1485,8 +1489,9 @@ export function createInnerTools({
       // 不抛，test/tools-surface.test.js 钉死）。普通字符串会被引擎 normalizeExecutionResult 归一成
       // success:true，于是「调错工具名」这种明确失败在账本上长得和正常结果一样。宿主在此转成
       // **结构化失败**（{ content, success:false }），让 normalizeExecutionResult 记成 success:false。
-      // 不走抛异常那条路径（形状不同），也不改成判「字符串像不像错误」。
-      if (/^Unknown tool: /u.test(text)) {
+      // 判据是「**请求的 name 不在已挂载工具定义里**」而不是「输出文本像不像错误」：后者会误杀
+      // 任何以 `Unknown tool: ` 开头的合法输出（评审 should-fix）。不走抛异常那条路径（形状不同）。
+      if (!knownToolNames.has(name)) {
         onToolEvent?.({ phase: "end", name, chars: text.length, isError: true });
         return { content: text, success: false };
       }
