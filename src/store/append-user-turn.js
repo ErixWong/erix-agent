@@ -9,7 +9,7 @@ import {
 import { assertSafeRound } from "./transcript-dedup.js";
 // issue #1277（阶段 3-b，方案 C）：宿主预写「只收件」路径。`appendUserTurn` 带 `mode: "pending"` 时
 // 不写 `(round, seq)` 的 message 行，而是往 `events` 通道追加一行 `input-pending`（引擎在开新轮前物化）。
-import { appendUserInputPending } from "./input-pending.js";
+import { appendUserInputPending, PENDING_PROJECTION_MARKER } from "./input-pending.js";
 
 // ── issue #765：宿主预写用户轮**落盘之前**先结清账本尾部的悬空 `tool_use`──────────────
 //
@@ -446,12 +446,21 @@ export async function appendUserTurn(store, { key, text, messageId, ts, mode } =
   }
 
   // 现行为（全量 load）：以下逻辑与 #157 之前逐行一致。
-  const records = await store.load(key);
-  if (!Array.isArray(records)) {
+  const loaded = await store.load(key);
+  if (!Array.isArray(loaded)) {
     throw new TypeError(
       "appendUserTurn: store contract violation — load(key) must resolve to an array of records",
     );
   }
+  // issue #1298：内置 `load()` 会把未物化待办投影成 `maxRound+1` 的**伪行**（#1277 C3，
+  // `projectPendingInputs`）。探针快路径读的是原始行（`loadMaxRound` / `loadRawRows`），伪行
+  // 天然进不来；这条全量路径不剥就连吃两处：① 伪行把 max round 抬高 ⇒ 宿主行落到 `maxRound+1`，
+  // 而引擎从 max round 续起、其自身记录要落在下一个 round ⇒ 撞车；② 尾行判据把伪行当成已落位的
+  // `user[text]` ⇒ #765 的悬空 `tool_use` 被误判成已答，不写结清行（宿主行落盘后 wire 上本地 400）。
+  // 判据与投影侧同源、也与占用判据同口径（`src/loop/run-start-guard.js`）：只排 Symbol 哨兵
+  // `PENDING_PROJECTION_MARKER`，**不排 `pending: true`**——内置 `appendRound` 不拒额外字段，
+  // 真实账本行也可能带它（排它会把真实行当伪行 ⇒ round 倒退）。
+  const records = loaded.filter((record) => record?.[PENDING_PROJECTION_MARKER] !== true);
   // 与既有 CLI 对齐：round 复用现有最大 round（引擎 resume 从最大 round 续起，
   // 其自身记录落在下一个 round）；空 store 时为 0（种子路径）。
   const round = Math.max(
