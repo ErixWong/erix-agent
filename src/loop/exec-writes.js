@@ -445,6 +445,12 @@ function resolveTargetPath(token, options) {
   if (token.expansion) return null; // `$OUT` / `$(pick.sh)` / 反引号 —— 值不在引擎眼前
   const text = token.value;
   if (text === "" || GLOB_CHARS.test(text)) return null; // 通配/花括号展开：可能是 0 个或 N 个文件
+  // issue #1320（P1）：以 `~` 开头的词同样是「值不在引擎眼前」——shell 在它自己的进程里把 `~/foo`
+  // 展成 `$HOME/foo`（`~user/…` 则是那个用户的家目录），引擎只看得见字面量。之前它走普通词的分支
+  // 按 cwd 拼成 `<cwd>/~/foo` 这种**猜出来的绝对路径** ⇒ 进了 `fileWrites` 台账，随后交付物闸门
+  // （`--require-deliverable`）就去验一条没人写过的路径（台账自己骗闸门）。
+  // 与 `$OUT` / 通配符同一处理：**不记路径**，但仍计入 `unresolvedWriteCount`（⇒ 盲区旗照举）。
+  if (text.startsWith("~")) return null;
   const cwd = typeof options.cwd === "string" ? options.cwd : "";
   let absolute;
   if (path.isAbsolute(text)) {
