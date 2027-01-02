@@ -1155,6 +1155,10 @@ async function runChatWithNotes({
   // issue #69：--no-todo / ERIX_NO_TODO=1 —— 彻底关：内置 todo 四工具不注册、
   // 系统提示不再含 todo、用户级 todo skill 经 excludeSkillIds 一并排除。
   const todoDisabled = noTodo === true || process.env.ERIX_NO_TODO?.trim() === "1";
+  // issue #1324：`notesDisabled` 必须在 `createCliDelegation` **之前**算出来——委托子 run 需要它
+  // （子权限 ⊆ 父权限：父 `--no-notes` 时子也不装配 notes）。以前它算在 delegation 装配之后，
+  // 子拿不到这个开关，无条件装配全套 `note_*`。
+  const notesDisabled = noNotes === true || process.env.ERIX_NO_NOTES?.trim() === "1";
   // issue #433 T0：exec 天花板按 idle 收口（install 档 300s 与 chat 默认 idle 300s 同值时，
   // idle 起点更早 ⇒ 那条「命令超时」事实上不可达）。口径与日志文案都在 resolveExecCeiling 里。
   // issue #433 fix 4：显式 `ERIX_EXEC_TIMEOUT_MS` 现在**也会**被收敛（`min(exec, idle − 60s)`）并打
@@ -1191,6 +1195,8 @@ async function runChatWithNotes({
       cwd,
       todo: !todoDisabled,
       notesDir,
+      // issue #1324：父的 `--no-notes` / `ERIX_NO_NOTES=1` 下传给子 run（子权限 ⊆ 父权限）。
+      notesDisabled,
       rosterDir: resolveDelegationDir(delegationDir),
       maxChildren: delegateMaxChildren ?? DEFAULT_DELEGATE_MAX_CHILDREN,
       defaultDeadlineMs: delegateTimeoutMs ?? DEFAULT_DELEGATE_TIMEOUT_MS,
@@ -1214,7 +1220,7 @@ async function runChatWithNotes({
     ...(delegateAssembly === undefined ? {} : { delegateTool: delegateAssembly }),
     execCeilingMs,
   });
-  const notesDisabled = noNotes === true || process.env.ERIX_NO_NOTES?.trim() === "1";
+  // issue #1324：`notesDisabled` 已在上面（delegation 装配之前）算出，此处直接复用。
   // 用户级 notes skill 经 excludeSkillIds 排除：notes 装配统一走工厂，否则会出现两套同名 note_* 工具
   // （bundled notes skill 已于 v0.11.0 退役，见 issue #61）。
   // todo 关闭时用户级 todo skill 同样经 excludeSkillIds 排除（内置实现与 skill 不同名共存会双份）。
