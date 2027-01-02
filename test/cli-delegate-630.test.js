@@ -461,3 +461,64 @@ test("真装配（#630 C，CLI 接线）：--tools readFile,delegate ⇒ 子的�
   assert.ok(listLine !== null);
   assert.equal(listLine.includes("exec"), false, `子提示词的工具清单行不许提 exec：${listLine}`);
 });
+
+// ── #1324：`--no-notes` 必须下传给子 run（子权限 ⊆ 父权限）────────────────────────
+const NOTE_TOOL_NAMES = ["note_take", "note_read", "note_list", "note_forget"];
+
+test("真装配（#1324）：notesDisabled 缺省 ⇒ 子工具面含 note_*（行为不变）", async () => {
+  const root = await makeTmp("erix-delegate-1324-on-");
+  const provider = createRoutingFakeProvider({
+    childScript: [{ content: [{ type: "text", text: "ok" }], stopReason: "end_turn" }],
+  });
+  const delegation = createCliDelegation({
+    buildProvider: () => provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    cwd: root,
+    todo: false,
+    notesDir: join(root, "notes"),
+    rosterDir: join(root, "delegation"),
+    maxRounds: 4,
+    notify: () => {},
+    childToolOutput: () => {},
+  });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "带笔记任务" }, { runId: "parent-1324-on" });
+  assert.equal(ran.ok, true, `前台派生应成功：${JSON.stringify(ran)}`);
+  const childRequest = provider.requests.find((r) => r.role === "child");
+  assert.ok(childRequest, "子 run 必须真的发过请求");
+  assert.ok(
+    childRequest.toolNames.includes("note_take"),
+    `缺省（父未关 notes）时子仍拿全套 note_*：${JSON.stringify(childRequest.toolNames)}`,
+  );
+});
+
+test("真装配（#1324）：notesDisabled=true ⇒ 子工具面不含任何 note_*（子权限 ⊆ 父）", async () => {
+  const root = await makeTmp("erix-delegate-1324-off-");
+  const provider = createRoutingFakeProvider({
+    childScript: [{ content: [{ type: "text", text: "ok" }], stopReason: "end_turn" }],
+  });
+  const delegation = createCliDelegation({
+    buildProvider: () => provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    cwd: root,
+    todo: false,
+    notesDir: join(root, "notes"),
+    notesDisabled: true,
+    rosterDir: join(root, "delegation"),
+    maxRounds: 4,
+    notify: () => {},
+    childToolOutput: () => {},
+  });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "无笔记任务" }, { runId: "parent-1324-off" });
+  assert.equal(ran.ok, true, `前台派生应成功：${JSON.stringify(ran)}`);
+  const childRequest = provider.requests.find((r) => r.role === "child");
+  assert.ok(childRequest, "子 run 必须真的发过请求");
+  for (const name of NOTE_TOOL_NAMES) {
+    assert.equal(
+      childRequest.toolNames.includes(name),
+      false,
+      `父 `+ "--no-notes" + ` ⇒ 子工具面不许含 ${name}：${JSON.stringify(childRequest.toolNames)}`,
+    );
+  }
+  // 子仍保留其他工具（只剥 notes，不剥整个工具面）
+  assert.ok(childRequest.toolNames.includes("readFile"), "关 notes 不该连带剥掉其他工具");
+});
