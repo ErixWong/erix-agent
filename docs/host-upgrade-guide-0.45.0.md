@@ -103,7 +103,7 @@ A** — the criteria are now an engine-side terminal gate of their own, read wit
   `verification.status === "verified"`; when the file is missing it exits **2** with
   `unverified:deliverables_failed`. The termination reason only becomes
   `deliverables_unverified` when the stop was a budget stop (`max_rounds_cap` /
-  `continuation_exhausted`); an `end_turn` / `judge_done` stop keeps its own reason. The same
+  `stall` / `continuation_exhausted`); an `end_turn` / `judge_done` stop keeps its own reason. The same
   pair **without** any guard flag is the expected shape (issue #1338 removes the usage error).
 * A run with no criterion exits **4** with `verification = { status: "skipped", reason: "no_checks" }`
   — the old `no_final_guard` / `no_capture_evidence` reasons must not appear anywhere.

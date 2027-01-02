@@ -254,7 +254,7 @@ deliverables: [
 ]
 ```
 
-`config.guard` 现在只有一个叶子：`deliverablesTimeoutMs`（issue #1338 从 `finalGuardTimeoutMs` 改名而来；取值与默认值 `30000` 不变，非正值或非有限值回落到默认值），而 `finalGuardMaxRetries` 随 revise 循环一起删除。闸门在终局判定处运行，覆盖 `end_turn`、`no_tool`、`judge_done`、`max_rounds_cap`、`stall`、`continuation_exhausted` 这些停机路径，中止优先于它。判据全过产生 `verification.status === "verified"`。任一条判据没过——包括抛错、返回非法结果、或跑过超时的那条——产生 `"unverified"`，`verification.reason === "deliverables_failed"`；只有停机是预算类停机（`max_rounds_cap` / `continuation_exhausted`）时 `termination.reason` 才会变成 `deliverables_unverified`，其余停机保留自己的 reason。一条判据都不声明产生 `"skipped"`，原因 `"no_checks"`：什么都没查，这不是「答案对」的主张。停机是 `judge_done`、`max_rounds_cap` 或 `continuation_exhausted` 时，没过的判据会先换来**一轮**补齐轮，裁决才落地。
+`config.guard` 现在只有一个叶子：`deliverablesTimeoutMs`（issue #1338 从 `finalGuardTimeoutMs` 改名而来；取值与默认值 `30000` 不变，非正值或非有限值回落到默认值），而 `finalGuardMaxRetries` 随 revise 循环一起删除。闸门在终局判定处运行，覆盖 `end_turn`、`no_tool`、`judge_done`、`max_rounds_cap`、`stall`、`continuation_exhausted` 这些停机路径，中止优先于它。判据全过产生 `verification.status === "verified"`。任一条判据没过——包括抛错、返回非法结果、或跑过超时的那条——产生 `"unverified"`，`verification.reason === "deliverables_failed"`；只有停机是预算类停机（`max_rounds_cap` / `stall` / `continuation_exhausted`）时 `termination.reason` 才会变成 `deliverables_unverified`，其余停机保留自己的 reason。一条判据都不声明产生 `"skipped"`，原因 `"no_checks"`：什么都没查，这不是「答案对」的主张。停机是 `judge_done`、`max_rounds_cap` 或 `continuation_exhausted` 时，没过的判据会先换来**一轮**补齐轮，裁决才落地。
 
 结果形状为：
 

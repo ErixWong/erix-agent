@@ -90,7 +90,7 @@ final guard 原本有两半。**A** 是来源核验：读捕获的工具证据�
   除了说明本次升级的注释之外没有命中。
 * 带 `--require-deliverable report.md` 且 `report.md` 存在时退出 **0** 且
   `verification.status === "verified"`；文件缺失时退出 **2**，`unverified:deliverables_failed`。
-  只有停机是预算类停机（`max_rounds_cap` / `continuation_exhausted`）时 `termination.reason`
+  只有停机是预算类停机（`max_rounds_cap` / `stall` / `continuation_exhausted`）时 `termination.reason`
   才会变成 `deliverables_unverified`；`end_turn` / `judge_done` 停机保留自己的 reason。
   **不带**任何 guard 旗标的这一对就是预期形态（issue #1338 删掉了那条用法错误）。
 * 一条判据都没声明的 run 退出 **4**，`verification = { status: "skipped", reason: "no_checks" }`——

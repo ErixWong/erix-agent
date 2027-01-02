@@ -556,7 +556,7 @@ cannot return a normal result.
   `reason: "deliverables_failed"`), and `skipped` (nothing declared;
   `reason: "no_checks"` — not a claim that the answer is correct).
   `verification.metrics` is a counter, not a second verdict. When the stop was a
-  budget stop (`max_rounds_cap` / `continuation_exhausted`) the failing gate also
+  budget stop (`max_rounds_cap` / `stall` / `continuation_exhausted`) the failing gate also
   rewrites `termination.reason` to `deliverables_unverified`; every other stop keeps
   its own reason (`end_turn` + a failing criterion stays `end_turn` with
   `verification.status: "unverified"`).
@@ -1176,7 +1176,8 @@ no longer lists a bundled notes skill; user and project skills can still be
 supplied from `~/.erix/skills/`, the project `.erix/skills/`, or
 `--skills-dir <path>`. `erix skills` lists discovered skills. Note `provenance` fields other than
 `source` (`verified`, `toolUseId`, `round`) are caller-reported metadata and
-never an authorization or guard basis; ground truth is the archived transcript
+never an authorization basis; the deliverables gate reads the engine's own facts,
+not note provenance, and ground truth is the archived transcript
 (ADR-016).
 
 MCP uses standard `.mcp.json` configuration and supports both stdio and HTTP
