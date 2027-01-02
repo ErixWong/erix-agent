@@ -267,7 +267,8 @@ deliverables: [
   truncated,
   termination: { reason, detail?, forcedFinal? },
   verification: {
-    status: "verified" | "unverified" | "skipped" | "error",
+    // issue #1338：guard 时代的第四档 `"error"` 已删（抛错/挂住的判据记成「那条没过」⇒ `unverified`）。
+    status: "verified" | "unverified" | "skipped",
     reason?,
     detail?,
     metrics: {

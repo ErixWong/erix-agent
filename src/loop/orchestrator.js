@@ -405,8 +405,8 @@ export const JUDGE_DONE_GAP_NUDGE_LIMIT = 1;
  *
  * 为什么不复用既有枚举（`src/loop/termination.js` 里查全过）：`max_rounds_cap` 是「轮数用完」
  * （issue 正文明确禁止把它当成本格的出口——那正是「静默打转」的形状）；`continuation_exhausted`
- * 是「续写预算用完」；`stall` 是「连续无进展」；`failed` 是「抛错」；`final_guard_unverified` 是
- * 「guard 没验过」。这一格是**请求预算小于工作集**这一件独立的事实（引擎当场算得出来，且给出
+ * 是「续写预算用完」；`stall` 是「连续无进展」；`failed` 是「抛错」；`deliverables_unverified`（旧名
+ * `final_guard_unverified`，issue #1338 改名）是「交付物判据没过」。这一格是**请求预算小于工作集**这一件独立的事实（引擎当场算得出来，且给出
  * 建议预算），任何既有 reason 都会让宿主读错根因 ⇒ 新增一个。
  *
  * ⚠ 它**不**进 `TRUNCATED_TERMINATION_REASONS`（`termination.js` 不在本单的可改范围）：于是
@@ -790,7 +790,8 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   rounds:number,
  *   truncated:boolean,
  *   termination:{
- *     reason:"end_turn"|"no_tool"|"stall"|"max_rounds_cap"|"judge_done"|"continuation_exhausted"|"final_guard_unverified"|"aborted"|"failed"|"run_id_not_fresh"|"run_id_occupancy_unknown",
+ *     reason:"end_turn"|"no_tool"|"stall"|"max_rounds_cap"|"judge_done"|"continuation_exhausted"|"deliverables_unverified"|"aborted"|"failed"|"run_id_not_fresh"|"run_id_occupancy_unknown",
+ *     // issue #1338：联合里的 `final_guard_unverified` 已改名 `deliverables_unverified`（判据不再挂在 guard 上）。
  *     // issue #1263（评审二轮 P3）：`run_id_occupancy_unknown` 是运行时真会发出的第 12 个 reason（恢复行
  *     // 那张表读不准 ⇒ 占用未知 ⇒ 新起被拒），漏在联合里 ⇒ 宿主按返回类型 narrow 时接不住。
  *     // 两个 `run_id_*` 与 `persistence_failed` 一样**只在抛错路径**出现（`fail()` 之后还 `throw`），
@@ -802,7 +803,9 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *     rounds?:number,      // issue #180：仅 reason==="aborted" 携带
  *     partial?:boolean     // issue #180：reason==="aborted" 时恒为 true
  *   },
- *   verification:{status:"verified"|"unverified"|"skipped"|"error", reason?:string, detail?:string},
+ *   verification:{status:"verified"|"unverified"|"skipped", reason?:string, detail?:string},
+ *   // issue #1338：`status` 只有三档——guard 时代的第四档 `"error"` 已删（抛错/挂住的判据被记成
+ *   // 「那条没过」⇒ `unverified`），与 docs/architecture.md 与 host-consumer-contract 的三态口径一致。
  *   runState?:object,
  *   usage:{input_tokens:number, output_tokens:number, cacheRead?:number, cacheWrite?:number},
  *   modelUsage:{input_tokens:number, output_tokens:number, cacheRead?:number, cacheWrite?:number},  // issue #438：run 累计里主模型自己的那份（含续写每一发）

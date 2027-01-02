@@ -89,9 +89,10 @@ onDelta, onReasoningDelta, onToolCall, onUsage, onEvent, deliverables, onFoldSum
 config, capabilities
 ```
 
-This list is the whitelist itself (25 names — it was 26 names since issue #530, which retired the flat
-`reflection` — the last config leaf with a flat twin; issue #498 S3 A23b had retired `completion`
-before it; issue #1338 removed `finalGuard`): every
+This list is the whitelist itself (26 names — issue #1338 removed `finalGuard`, bringing it down from
+the 27 it had been; before that, issue #530 had retired the flat `reflection` — the last config leaf
+with a flat twin, and issue #498 S3 A23b had retired `completion` before it; the count is whatever
+`RUN_TOOL_LOOP_OPTION_NAMES.length` says — never copy it by hand into a test): every
 name that has left it is rejected at the name gate with a message naming its `config.*` (or
 `capabilities.*`) home — see "Flat-spelling version policy" below. A key **may** keep a `config` leaf
 without keeping a flat spelling, which is why `config.run` still lists leaves such as `maxRounds`,

@@ -74,9 +74,9 @@ onDelta, onReasoningDelta, onToolCall, onUsage, onEvent, deliverables, onFoldSum
 config, capabilities
 ```
 
-这份清单就是白名单本身（issue #530 起 **25 个**名字（issue #1338 从这 26 个里删掉了 `finalGuard`），那一片退役了扁平的 `reflection`
-——最后一个还有扁平孪生的配置叶子；issue #498 S3 A23b 在它之前退役了扁平的
-`completion`）：凡离开它的名字都在名称闸口当场被拒，文案点名它的 `config.*`（或
+这份清单就是白名单本身（**26 个**名字——issue #1338 删掉 `finalGuard`，从原来的 27 个降下来；更早，issue #530
+退役了扁平的 `reflection`——最后一个还有扁平孪生的配置叶子，issue #498 S3 A23b 在它之前退役了扁平的
+`completion`）；这个数以 `RUN_TOOL_LOOP_OPTION_NAMES.length` 为准，测试里不许手抄：凡离开它的名字都在名称闸口当场被拒，文案点名它的 `config.*`（或
 `capabilities.*`）新家——见下文「扁平写法的版本口径」。一个键**可以**保留 `config` 叶子而不再
 保留扁平拼写，所以 `config.run` 里仍列着 `maxRounds` / `stallDetection` / `completion` 这些叶子。
 
@@ -6274,7 +6274,7 @@ run-state 的**快照通道已删除**。`TranscriptStore` 上不再有 `markRun
 
 1. **durable 账本**——轮记录、消息行、折叠行、恢复行、`events` 行。`events` 承载不可重算的事实，其余事实在续跑时从账本重算。还可能续跑的 run，请不要删它的 `events` 行。
 2. **内存态 run state**——引擎每轮重建，并以 `runState.rendered` 注入模型；同一个对象作为 `result.runState`（抛错路径上是 `error.runState`）交给宿主。它是 run 内的值，不再是落盘形状。
-3. **宿主自己的状态**——引擎不再写任何 run 状态。请自行派生：跑出结果时按 `result.verification.status` 记 `succeeded` / `unverified_error` / `guard_error`；抛错时按 `error.termination.reason` 记 `aborted` / `failed`。`RUN_TERMINAL_STATUSES`、`RUN_CLEANUP_SAFE_STATUSES` 与 `streamCleanupEligible` 仍是流清理判据的词汇表。
+3. **宿主自己的状态**——引擎不再写任何 run 状态。请自行派生：跑出结果时按 `result.verification.status` 记 `succeeded` / `unverified_error`（issue #1338：`verification.status` 只有三档——`skipped` / `verified` / `unverified`，而 `guard_error` 已**没有任何生产者**，它只为旧版本写下的行留在 `RUN_TERMINAL_STATUSES` / `RUN_CLEANUP_SAFE_STATUSES` 的名字集合里）；抛错时按 `error.termination.reason` 记 `aborted` / `failed`。`RUN_TERMINAL_STATUSES`、`RUN_CLEANUP_SAFE_STATUSES` 与 `streamCleanupEligible` 仍是流清理判据的词汇表。
 
 轮记录不再带 `runState` / `runStateMeta`，`deterministic.eventsWatermark` 一并删除。仍在实现那四个已删方法的 store 依然被接受（多出来的属性被忽略），但没人会再调它们。
 

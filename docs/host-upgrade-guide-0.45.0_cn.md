@@ -13,7 +13,7 @@ final guard 原本有两半。**A** 是来源核验：读捕获的工具证据�
 | 改前 | 改后（#1338 起） |
 | --- | --- |
 | `--final-guard` 启用 guard、`--no-final-guard` 是兼容性 no-op、`ERIX_FINAL_GUARD=1` 让两种 CLI 模式都开启 | **三者全删**。既没有 guard 旗标也没有 guard 环境变量；再传 `--no-final-guard` 是「未知道具选项」的用法错误，不再是 no-op |
-| `finalGuard`（顶层）/ `capabilities.hooks.finalGuard` 是宿主回调，收 `{ finalText, findings, messages, round, rounds, signal, termination }`，答 `accept` / `skip` / `revise` | **两个面一起删除**。回调消失后 `capabilities.hooks` 是 **16 个回调**（外加形态多态旋钮 `recoveryHint`），顶层扁平选项名单少一个名字（25 个） |
+| `finalGuard`（顶层）/ `capabilities.hooks.finalGuard` 是宿主回调，收 `{ finalText, findings, messages, round, rounds, signal, termination }`，答 `accept` / `skip` / `revise` | **两个面一起删除**。回调消失后 `capabilities.hooks` 是 **16 个回调**（外加形态多态旋钮 `recoveryHint`），顶层扁平选项名单少一个名字（26 个） |
 | `finalGuardMaxRetries`（默认 `2`）约束 revise 循环 | **删除**——没有裁决就没有可修订的东西，也没有可重试的东西 |
 | `finalGuardExtend`（默认 `false`）把 `max_rounds_cap` / `continuation_exhausted` 上没过的判据接成额外轮次 | **删除**——补齐轮（issue #435 / #436）是引擎行为、不需要 opt-in，且沿用同一套三道边界（一个 run 一次、governor 闸门、预算闸门） |
 | `config.guard.finalGuardTimeoutMs` 是每次 guard 调用的截止线 | **改名 `config.guard.deliverablesTimeoutMs`**（取值与默认值 `30000` 不变；非正/非有限值回落默认值），并且它现在约束的是**每一条判据** |
