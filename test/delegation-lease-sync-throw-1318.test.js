@@ -46,6 +46,67 @@ test("#1318 runChild 同步抛错 ⇒ 槽位当场释放，下一次派发还能
   assert.equal(second.ok, true, `槽位没被释放 ⇒ 被永久吃掉：${JSON.stringify(second)}`);
 });
 
+// issue #1318 复审三轮（minor）：上一格只钉住了「槽还了」。但抛错点在**已经写过
+// `state: "running"` 那条记录**之后 ⇒ 记录永远停在 `running`，`status` / `list` 会报一个
+// 根本没启动起来的子任务在跑（`reconcile` 在同进程 PID 还活着时还会**保留**它，不是替我们清掉）。
+// 现在 catch 里先用**同一个终态写口** `finishRun` 落终态（失败形状 `{ ok:false, error }` ⇒
+// `state: "failed"` + `errorMessage`，与异步失败逐字同一形状），再还槽。
+// 前台/后台两种都钉：后台还要证到 `background` 真的传下去了（唤醒父一次），
+// 前台照旧从不唤醒父。
+test("#1318 复审三轮：同步抛错后名册记录不是 running，而是终态（failed + errorMessage）", async () => {
+  for (const background of [true, false]) {
+    const dir = await makeTmp(`delegate-1318-roster-${background ? "bg" : "fg"}-`);
+    /** @type {string[]} */
+    const notices = [];
+    const delegate = createDelegateTool({
+      runChild: () => {
+        throw new Error("runChild 同步炸了");
+      },
+      rosterDir: dir,
+      leaseDir: dir,
+      maxConcurrent: 1,
+      notifyParent: (text) => { notices.push(text); },
+    });
+
+    await assert.rejects(
+      delegate.executeTool("delegate", { action: "run", task: "boom", background }),
+      /runChild 同步炸了/u,
+      "同步抛错仍原样上抛（本次修复不改这个）",
+    );
+
+    // `list` 会先 reconcile：同进程 PID 还活着 ⇒ 那条记录被**保留**，下面看到的就是现场。
+    const listed = await delegate.executeTool("delegate", { action: "list" });
+    assert.equal(listed.records.length, 1, `只该有一条记录：${JSON.stringify(listed.records)}`);
+    const record = listed.records[0];
+    assert.ok(!["queued", "running"].includes(record.state),
+      `同步抛错的子任务不得停在活态（修前就是 running）：${JSON.stringify(record)}`);
+    assert.equal(record.state, "failed", "失败终态（DEFAULT_TERMINATION_STATE）");
+    assert.match(String(record.errorMessage), /runChild 同步炸了/u,
+      "失败原因按既有形状进名册（异步失败同格）");
+    assert.equal(typeof record.endedAt, "number", "终态必带 endedAt（去重帐本的二元组之一）");
+    assert.ok(record.updatedAt >= record.createdAt,
+      "updatedAt 是单调水位（writeRecord 取 max），终态写不许把它往回拨");
+
+    // 宿主/模型看得见的那一格同口径。
+    const status = await delegate.executeTool("delegate", { action: "status", runId: record.runId });
+    assert.equal(status.ok, true);
+    assert.equal(status.record.state, "failed", "status 不再报一个在跑的子任务");
+    const result = await delegate.executeTool("delegate", { action: "result", runId: record.runId });
+    assert.equal(result.state, "failed", "result 不再答 still_running");
+    assert.match(String(result.error), /runChild 同步炸了/u, "终局里带失败原因");
+
+    assert.deepEqual(await liveSlots(dir), [], "租约槽仍被释放（#1318 的主保证不许被削弱）");
+
+    if (background) {
+      assert.equal(notices.length, 1,
+        `后台派发失败必须唤醒父一次（证明 background 是真变量而不是写死的 false）：${notices}`);
+      assert.ok(notices[0].includes(record.runId), `通知里带着那个 runId：${notices[0]}`);
+    } else {
+      assert.deepEqual(notices, [], "前台从不唤醒父（旧行为逐字不变）");
+    }
+  }
+});
+
 test("#1318 acquire 之后、写名册之前的同步抛错同样还槽（时钟第二次炸）", async () => {
   const dir = await makeTmp("delegate-1318-clock-");
   let ticks = 0;

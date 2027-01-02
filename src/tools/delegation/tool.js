@@ -602,7 +602,19 @@ export function createDelegateTool(options) {
       });
     } catch (error) {
       // issue #1318：同步抛错路径上没有任何会还槽的下游 ⇒ 在这里还掉再照原样抛。
-      release(resolvedLeaseDir, { runId, maxConcurrent: resolvedMax });
+      //
+      // issue #1318 复审三轮（minor）：只还槽不够。抛错点在**已经写过 `state: "running"` 那条记录**
+      // 之后（上面那次 `writeRecord`），而记录永远停在 `running` ⇒ `status` / `list` 会报一个
+      // 根本没启动起来的子任务在跑（`reconcile` 在同进程 PID 还活着时还会保留它）。现在用
+      // **同一个终态写口** `finishRun` 先落终态：失败形状 `{ ok: false, error }`，与前台/后台
+      // 失败路径逐字同一形状（`background` 在上面已求过值，catch 处可见）。租约那一句话留着：
+      // `release` 幂等且只删自己那份，多还无害，而它是 #1318 的主保证 —— 放进 `finally` 是为了
+      // 终态写自己出意外时槽照样被还掉（本次修复不许削弱上一轮那个保证）。
+      try {
+        finishRun(runId, { ok: false, error }, background);
+      } finally {
+        release(resolvedLeaseDir, { runId, maxConcurrent: resolvedMax });
+      }
       throw error;
     }
     // `controller` 在 try 里赋过值；ts 的流分析看不出「抛错已早退」，这里显式收窄。
