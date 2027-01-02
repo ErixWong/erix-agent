@@ -252,16 +252,9 @@ test("CLI tool result TTL honors explicit environment and cacheCapable config", 
 test("CLI uses distinct nonzero exits for unverified and skipped verification (#1338: no error status)", () => {
   assert.equal(exitCodeForVerification({ status: "verified" }), 0);
   assert.equal(exitCodeForVerification({ status: "unverified" }), 2);
-  // issue #1338：`error` 已从契约的 `verification.status` 词表删掉 ⇒ 退出码 3 不再有生产者
-  // （抛错/挂住的判据记成「那条没过」，走上面的 2）。
-  // 本行钉的是**实现事实**而不是契约值：`exitCodeForVerification`（`bin/cli.js:1862`）只认
-  // `unverified`/`skipped` 两档，其余一律落到兵底的 `return 0`——包括旧拼写 `error`。
-  // 所以这里的 0 **不等于**「契约说 error 该退 0」，它只钉住「没有一行映射表把 error 拾回一个
-  // 退役的 3」。下面那一行钉同一件事的另一半：未知状态同落 0，证明它走的是兵底分支。
-  assert.equal(exitCodeForVerification({ status: "error" }), 0,
-    "error 不在映射表里（它不是契约状态；退出码 3 已退役，不许被旧拼写重新拾起）");
-  assert.equal(exitCodeForVerification({ status: "error" }), exitCodeForVerification({ status: "__not_a_contract_status__" }),
-    "error 必须与任何未知状态同路（落到兵底 0），否则等于旧拼写还占着一档映射");
+  // issue #1338 第二轮：`error` **不是**契约里的 `verification.status`（它已从词表删掉，退出码 3
+  // 随之退役：抛错/挂住的判据记成「那条没过」，走上面的 2）⇒ 测试里不给它留一格。给它断言
+  // 等于替一个没有生产者的值立承诺，而且实现把未知状态一律落到兵底 0 ⇒ 意外回流也照样放行。
   // skipped 不能与 verified 同为 0：调用方必须能区分"核过了"和"根本没核"
   assert.equal(exitCodeForVerification({ status: "skipped", reason: "no_checks" }), 4);
   assert.equal(exitCodeForVerification(undefined), 0);
