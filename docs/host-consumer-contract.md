@@ -501,7 +501,7 @@ slice, and the first one that retires **three** keys at once, all of them scalar
 | --- | --- |
 | 0.26.0 and earlier (the last **published** release) | accepted at the top level — that is the only spelling those versions know |
 | 0.27.0 | **never published** (`versions` has no `0.27.0` — the published line skips it, and the gate reconciles that list live), so no host ever installed a tree in which this mattered |
-| 0.28.0 and later (issue #498 S3, sixth slice) | **rejected on the spot** — write `config.guard.finalGuardMaxRetries` / `config.guard.finalGuardTimeoutMs` / `config.guard.finalGuardExtend`. The name gate throws `unknown runToolLoop option: "finalGuardTimeoutMs" (its canonical home is config.guard.finalGuardTimeoutMs; the flat spelling is rejected)` |
+| 0.28.0 and later (issue #498 S3, sixth slice) | **rejected on the spot** — at that release write `config.guard.finalGuardMaxRetries` / `config.guard.finalGuardTimeoutMs` / `config.guard.finalGuardExtend`; of those three only the timeout still has a leaf today, and only under its **new** name (next row). The name gate throws `unknown runToolLoop option: "finalGuardTimeoutMs" (its canonical home is config.guard.deliverablesTimeoutMs; the flat spelling is rejected)` — the gate names **today's** leaf and never the 0.28.0-era spelling, because that leaf is gone and writing it is itself an unknown-name error |
 | 0.45.0 and later (issue #1338) | all three **old** names are gone as option spellings: `finalGuardMaxRetries` and `finalGuardExtend` are deleted outright (no canonical home to name) and the third is renamed `config.guard.deliverablesTimeoutMs`. The flat spellings stay rejected |
 
 Two properties hold after issue #1338, both machine-checked:

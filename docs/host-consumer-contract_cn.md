@@ -401,7 +401,7 @@ feeder **不退役**：它是端口对种子的写法（issue #513 / #544 / #550
 | --- | --- |
 | 0.26.0 及以前（最后一个**已发布**版本） | 顶层可写——那些版本只认这一种写法 |
 | 0.27.0 | **从未发布**（`versions` 里没有 `0.27.0`——发布行跳过了它，而这份名单由门禁当场对账），所以没有任何宿主装到过「这件事有影响」的树 |
-| 0.28.0 及以后（issue #498 S3 第六片） | **当场拒**——请写 `config.guard.finalGuardMaxRetries` / `config.guard.finalGuardTimeoutMs` / `config.guard.finalGuardExtend`。名称闸口抛 `unknown runToolLoop option: "finalGuardTimeoutMs" (its canonical home is config.guard.finalGuardTimeoutMs; the flat spelling is rejected)` |
+| 0.28.0 及以后（issue #498 S3 第六片） | **当场拒**——当时请写 `config.guard.finalGuardMaxRetries` / `config.guard.finalGuardTimeoutMs` / `config.guard.finalGuardExtend`；三个里今天只剩超时那一个还有叶子，而且只以**改名后**的名字存在（见下一行）。名称闸口抛 `unknown runToolLoop option: "finalGuardTimeoutMs" (its canonical home is config.guard.deliverablesTimeoutMs; the flat spelling is rejected)` ——闸口点的是**今天**的叶子，绝不是 0.28.0 当年那个拼法：那个叶子已经没了，写它本身就是一次未知名错误 |
 | 0.45.0 及以后（issue #1338） | 三个**旧名字**作为选项拼写全部消失：`finalGuardMaxRetries` 与 `finalGuardExtend` 直接删除（没有规位可指），第三个改名成 `config.guard.deliverablesTimeoutMs`。扁平写法继续被拒 |
 
 issue #1338 之后成立的两条性质，都由机器核住：
