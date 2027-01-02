@@ -365,19 +365,19 @@ stall
 max_rounds_cap
 judge_done
 continuation_exhausted
-final_guard_unverified
+deliverables_unverified
 aborted
 failed
 ```
 
 当循环无法返回正常结果时，`aborted` 和 `failed` 也会附加到抛出的错误上。
 
-### 终稿 guard 与收尾
+### 交付物闸门与收尾
 
-- `finalGuard` 是可选的。在正常停止（`end_turn`、`no_tool`、`judge_done`、completion 或不可继续的 cap）之前，它会接收 `{ finalText, findings, messages, round, rounds, signal, termination }`，其中 `findings` 是结束信封声明的 `label -> 精确值` 映射（可核验断言的权威载体，guard 不解析散文）。它可以返回 `{ action: "accept" }`、`{ action: "skip", reason }` 或 `{ action: "revise", message }`。
-- `finalGuardMaxRetries` 默认为 `2`；`finalGuardTimeoutMs` 默认为 `30000`。revise 决策会将返回的 `message` 注入为 user message，并在仍有重试次数时继续。对不可继续的停止进行 revise，或重试耗尽后仍 revise，会返回 `termination.reason === "final_guard_unverified"`，并令 `verification.status === "unverified"`。guard 错误或显式 skip 会保留原始终止原因。guard 错误和超时会报告 `verification.status === "error"`，为保证可用性而 fail open，但文本并未得到核验。
-
-没有 guard 时，verification 为 `skipped`，原因是 `no_final_guard`。
+- **交付物闸门**是引擎的终局核验：你声明的判据对着 run 自己的事实评估，结果落在 `verification` 上。issue #1338 删掉了坐在这里的来源核验 guard——`finalGuard` 回调、它的重试预算（`finalGuardMaxRetries`）、它的预算类停机补跑桥（`finalGuardExtend`）、它的 `findings` 比对，以及它回答的 `accept` / `skip` / `revise` 裁决。
+- `deliverables` 是可选的 `{ name, check }` 数组（至多 **20** 条，名字非空且唯一）。`check(facts)` 可同步可异步，`facts` 是闸门自己的引擎事实（`fileWrites`、`fileWritesBlind`、`fileWritesBlindToExec`、`execWriteCount`、`execWriteUnresolvedCount`、`cwd`，外加 `filesWritten`、`toolStats`、`taskBrief`、`selfReport`、`finalText`、`attempt`、`rounds`）。抛错、返回非法结果、或跑过 `config.guard.deliverablesTimeoutMs` 的判据一律 fail closed——坏掉的检查是拦住，不是放行。
+- `verification.status` 只有**三个**状态：`verified`（生效判据全过）、`unverified`（有判据没过或闸门超时；`reason: "deliverables_failed"`，且 `termination.reason` 变成 `deliverables_unverified`）、`skipped`（什么都没声明；`reason: "no_checks"`——这不是「答案对」的主张）。`verification.metrics` 是计数器，不是第二份裁决。
+- 停机是 `judge_done`、`max_rounds_cap` 或 `continuation_exhausted` 且有判据没过时，闸门**多给一轮**去把交付物落到盘上（补齐轮；`verification.metrics.deliverable_gap_rounds` 只在真的补过时出现）。
 
 - `wrapup` 默认为 `true`。启用后，循环可以在 `end_turn` 解释顶层 JSON 协议 `{"done":true,"summary":"...","output":"..."}`。传入 `wrapup: false` 或设置 `ERIX_NO_WRAPUP_INSTRUCTION=1`，会同时禁用指令、JSON 解析、`finalText` 替换和 LLM 规范化。
 
@@ -478,7 +478,7 @@ onFoldSummary
 onEvent
 ```
 
-流式 observer（`onDelta`、`onReasoningDelta`、`onToolCall` 和 `onUsage`）在 observer 抛出异常时通过 `onObserverError` 报告——其余 observer 回调（`onFoldSummary` 除外——它走持久化错误通道）同样如此（issue #173，详见下文）。持久化失败使用 `onPersistenceError`。`onEvent` 接收包括 `round_start`、`round_end`、`tool_use`、`tool_result`、`attempt`、`recovering`、`recovered`、`delta`、`reasoning_delta`、`tool_call`、`usage`、`forced_final`、`final_guard` 和 `persistence_capability_degraded`（按缺失的方法名各发一条、整轮去重：引擎要调用的可选 store 能力缺席时就发，恢复行的**写侧** `appendRecoveryRow` 与**清盘侧** `clearRecoveryRows` 都在其中；恢复行的**读侧** `listRecoveryRows` **不**在这些里 —— 它缺席时一声不响，想要这个答案的宿主只能自己去查 store 有没有实现这个方法）在内的结构化事件。
+流式 observer（`onDelta`、`onReasoningDelta`、`onToolCall` 和 `onUsage`）在 observer 抛出异常时通过 `onObserverError` 报告——其余 observer 回调（`onFoldSummary` 除外——它走持久化错误通道）同样如此（issue #173，详见下文）。持久化失败使用 `onPersistenceError`。`onEvent` 接收包括 `round_start`、`round_end`、`tool_use`、`tool_result`、`attempt`、`recovering`、`recovered`、`delta`、`reasoning_delta`、`tool_call`、`usage`、`forced_final`、`deliverables` 和 `persistence_capability_degraded`（按缺失的方法名各发一条、整轮去重：引擎要调用的可选 store 能力缺席时就发，恢复行的**写侧** `appendRecoveryRow` 与**清盘侧** `clearRecoveryRows` 都在其中；恢复行的**读侧** `listRecoveryRows` **不**在这些里 —— 它缺席时一声不响，想要这个答案的宿主只能自己去查 store 有没有实现这个方法）在内的结构化事件。
 
 上述九个观察者回调均已做错误隔离（issue #173）：即八条通道 `onEvent` / `onRound` / `onToolResult` / `onJudge` / `onDelta` / `onReasoningDelta` / `onToolCall` / `onUsage`，加上不承诺异步的错账户 `onObserverError` 自身。任何一个抛错都会经 `onObserverError(error, {channel, runId?, …})` 上报，并且 **run 继续跑**：抛错再也改变不了 `termination.reason`。`onPersistenceError` 不在这九个观察者里——它就是持久化错误通道；`onFoldSummary` 虽列于上方清单，同样不计入这九个：它的抛错改走持久化错误通道（`persistence_error`，`operation: "onFoldSummary"`，`fatal: false`）。观察者错误是 best-effort，不进持久化错误账本，因此宿主必须自己对 `onObserverError` 计数。要从回调里终结 run，请调 `signal.abort()`（抛出的错误携带 issue #180 载荷）；回调必须同步返回——只有被 await 的 `onRound` 与 `onToolResult` 会额外吸收 rejected Promise。`onToolResult` 是在**改写**工具结果而不是单纯观察：抛错时引擎保留自己的**原始**结果并上报，因此写在这个 hook 里的脱敏逻辑必须自己防住自己。完整契约见 `docs/host-consumer-contract_cn.md`「观察者回调抛错（issue #173）」。
 
@@ -491,15 +491,15 @@ onEvent
 ```text
 erix --version, -v
 erix --help, -h
-erix chat "<prompt>" [--stream] [--tools <names>] [--reflection <on|off>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--no-notes] [--no-todo] [--no-agents] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--timeout <ms>] [--cwd <dir>] [--config <path>] [--skills-dir <path>] [--session <id>] [-c|--continue] [-r] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--idle-retry-budget <seconds>] [--judge-log <path>] [--error-log <path>]
-erix repl [--tools <names>] [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--no-agents]
+erix chat "<prompt>" [--stream] [--tools <names>] [--reflection <on|off>] [--require-deliverable [<path>]] [--require-deliverable-content] [--no-notes] [--no-todo] [--no-agents] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--timeout <ms>] [--cwd <dir>] [--config <path>] [--skills-dir <path>] [--session <id>] [-c|--continue] [-r] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--idle-retry-budget <seconds>] [--judge-log <path>] [--error-log <path>]
+erix repl [--tools <names>] [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--no-agents]
 erix skills [--skills-dir <path>]
 erix mcp [--config <path>]
 ```
 
 不带参数运行 `erix` 会进入 `repl`。`chat` 参数由 `bin/cli.js` 实现；上面的 `repl` 参数由 `bin/repl.js` 实现。特别是，`repl` 不实现 `--stream`、`--reflection`、`--timeout`、`--no-notes` 或 `--judge-log`。
 
-`chat` 默认 64 轮、300 秒 idle timeout、在 `max-rounds >= 16` 时启用 reflection，并关闭 final guard。`repl` 默认 32 轮、无 idle timeout、`reflection: false`，并在一轮无工具轮次后完成。
+`chat` 默认 64 轮、300 秒 idle timeout、在 `max-rounds >= 16` 时启用 reflection，并且默认不带交付物判据。`repl` 默认 32 轮、无 idle timeout、`reflection: false`，并在一轮无工具轮次后完成。
 
 共享 CLI 参数包括：
 
@@ -510,14 +510,13 @@ erix mcp [--config <path>]
 - `--dir <path>` 选择 transcript 目录；`chat` 默认使用 `~/.erix/transcripts`。
 - `--max-rounds <n>` 设置工具循环轮次上限。
 - `--reflection <on|off>` 选择 chat reflection 行为。
-- `--final-guard` 启用 CLI provenance guard；`--no-final-guard` 是兼容性 no-op，因为默认已关闭。
 - `--require-deliverable [<path>]` 打开交付物机器判据。它**默认关闭**、**可重复**，且有**两种语义**（issue #391）：
   - **裸用** —— 「本 run 用写工具**声明过的**每个路径，收尾时都必须真的在盘上」（读 `fileWrites` 原始路径）。模型什么都不声明时空集合恒真 ⇒ 它判的是「没撒谎」，不是「做了事」。
   - **带值** —— 「**这次任务必须交付的这些文件**在盘上」，每条一个判据（相对路径按 `--cwd` 解析）。模型一次工具都没调也照样判不过——「必须交付 `report.md`」只能用这一种。
   两种写法都收：`--require-deliverable report.md` 与 `--require-deliverable=report.md`。值是可选的，所以裸用时后面别紧跟非旗标 token（prompt 写最前，或裸旗标放末尾）。判据合计最多 20 条（`DELIVERABLES_LIMIT`），路径不许重复。
-  它**必须与 `--final-guard` 同用**（或 `ERIX_FINAL_GUARD=1`）：判据是拦 guard `accept` 的闸门，没有 guard 就没有闸门——单独给是 usage error（exit 1），不是静默空转。判据没过 ⇒ 终局 `unverified:deliverables_failed`（exit 2）。
-- `--require-deliverable-content`（默认**关闭**，issue #435）追加一条**内容**判据：本 run 用写工具声明过的每个路径收尾时都必须非空、且**整份不等于**占位符（`TBD` / `TODO` / `FIXME` / `<placeholder>`，大小写不敏感，忽略 markdown 装饰与句末标点）。它存在的原因是「文件在盘上」一直被当成「交付物已交付」——在判完成却 0 分的实测 run 里，8 个有 7 个是**文件都在、内容错**，另有两个第 1 轮写了 `TBD` 骨架再没回去覆盖。它**不**声称内容**对**（机器判不了语义）；**含但不等于**占位符必须通过（`TBD: 明天补数据` 是正常正文）。读的是 `fileWrites`，所以与裸旗标同一条「没撒谎」语义——任务要求某个具体文件时请与 `--require-deliverable report.md` 一起用。同样**必须与 `--final-guard` 同用**，并计入 20 条判据上限。
-- `--cwd <dir>` 设置本次 run 报给 guard 与模型的工作目录（默认：进程工作目录；必须是已存在的目录）。它正是 `finalGuard` / `deliverables` 载荷里的 `cwd`，所以用 `path.join(cwd, …)` 的判据开箱即用。
+  issue #1338 之后它**独立成立**：闸门直接读判据，过去那条「必须与 `--final-guard` 同用」（单独给是 usage error，exit 1）的配对要求已作废。判据没过 ⇒ 终局 `unverified:deliverables_failed`（exit 2）。
+- `--require-deliverable-content`（默认**关闭**，issue #435）追加一条**内容**判据：本 run 用写工具声明过的每个路径收尾时都必须非空、且**整份不等于**占位符（`TBD` / `TODO` / `FIXME` / `<placeholder>`，大小写不敏感，忽略 markdown 装饰与句末标点）。它存在的原因是「文件在盘上」一直被当成「交付物已交付」——在判完成却 0 分的实测 run 里，8 个有 7 个是**文件都在、内容错**，另有两个第 1 轮写了 `TBD` 骨架再没回去覆盖。它**不**声称内容**对**（机器判不了语义）；**含但不等于**占位符必须通过（`TBD: 明天补数据` 是正常正文）。读的是 `fileWrites`，所以与裸旗标同一条「没撒谎」语义——任务要求某个具体文件时请与 `--require-deliverable report.md` 一起用。同样不再需要 guard 旗标（issue #1338），并计入 20 条判据上限。
+- `--cwd <dir>` 设置本次 run 报给交付物闸门与模型的工作目录（默认：进程工作目录；必须是已存在的目录）。它正是闸门事实里的 `cwd`，所以用 `path.join(cwd, …)` 的判据开箱即用。
 - `--no-notes`（或 `ERIX_NO_NOTES=1`）不装配 notes 工厂（`note_*` 工具不再可用），保留其他已加载的 skill。
 - `--no-todo`（或 `ERIX_NO_TODO=1`）彻底关闭 todo：内置 `todo_*` 四工具不注册、系统提示不含 todo、用户级 todo skill 一并排除。
 - `--delegate`（默认**关闭**，issue #617）注册 `delegate` 工具：子 run 是**同进程嵌套的 `runToolLoop`**（v1 不起子进程、不起守护进程）。`--delegate-max-children <n>`（默认 2）是同时在活的子 run 上限——到顶是结构化失败并点名持有者，**不排队**；`--delegate-timeout-ms <n>`（默认 600000）是单个子 run 的时间预算。子 run 的工具面**不含 `delegate`**（v1 禁止递归派生），它的 transcript 落在名册目录下（`~/.erix/delegation/`，可用 `ERIX_DELEGATION_DIR` 覆盖）且**绝不**追加进父会话文件。它是宿主侧派生契约的**可运行示例与验证器**，不是新的默认能力。工具的动作面是 `run | status | result | list | cancel | tail`：`tail` 是**子 run transcript 的有界尾读**（缺省最近 8 行、上限 20 行、每行 300 字符），回答「子现在在跑哪个工具、参数摘要是什么」——它读的是**盘上的任何子 run**，不限于本进程养的那些，所以宿主能看住不是自己起的子。`tail` 把**两种失败分开报**（这条区分本身就是判据）：`no_transcript_path` 是名册记录里没有 transcript 路径（宿主从没登记子 run 写在哪，属于**配置缺陷**），`no_transcript` 是路径在、文件不在或打不开（子还没落第一行 / 档案已清理，属于**正常时序**）。CLI 通过工厂旋钮 `transcriptPathFor` 把那个路径登记进名册，且用 store 自己的命名口径推导，所以父 run 的 `tail` 在第一次派生后就真读得到，而不是恒报 `no_transcript_path`。**`result` 直接带回子 run 的终稿**（issue #630 S1）：终态那一次名册写会存下 `resultText`（**上限 4000 字符**，超了截断并带 `truncated: true`），子 run 抛错时还存 `errorMessage`（上限 1000 字符）——所以后台派生的父 run 读到的是子的答案本身，不用拿 `tail` 猜。名册里的 cwd 字段是子 run **实际跑在**的那个目录：CLI 通过工厂旋钮 `cwdFor` 解析一次，**同一个值**既写名册又交给子 run（宿主不提供 `cwdFor` 时保持旧行为，但那时名册的 cwd 不代表子的真实工作目录）。子 run 的工具面是父的**子集**——`--tools <逗号分隔名称>` 用同一个过滤器套在子工具集上，父收窄权限绝不会让子扩权，`delegate` 本身永不下传。名册记录的状态迁移是 `queued` → `running` → 终态，而 `running` 是在库调宿主的子 run 函数**之前**就写的，所以真正在干活的子 run 不会被报成「还在排队」。**两个进程共用同一个名册目录时，谁也不许把对方养着的活子写成死的**（issue #630 S2）：名册目录缺省就是共享的 `~/.erix/delegation/`（两个并发 CLI 会话共用它），重算那一步现在会问宿主注入的 `isProcessAlive` 谓词，而不是把「活态记录但不属于我」当成「已经死了」。pid 还活着就列进 foreignOwned，记录一个字节都不动；CLI 提供的是真谓词（`process.kill(pid, 0)`：成功 ⇒ 活，`EPERM` ⇒ 活（进程在、只是没权限发信号），`ESRCH` ⇒ 死）。没有这个谓词时库拒绝判死：带 pid 的活态记录进单独的 `unverified` 桶，盘上原样不动——代价是**不接谓词的宿主拿不到陈旧清理**，这是刻意的取舍：把别人家的活子报成死的，是更糟的错。父的显式 `--compact-budget <tokens>` 现在也**下传给子 run**（不给时子照旧从配置的上下文窗口推导预算，行为不变）。**并发上限是跨进程原子的**（issue #630 S3）：配额是租约目录里一组固定的槽位文件，抢一格就是一次独占创建——判定与占位是同一次系统调用，所以两个进程抢最后一格不可能再双双成功（旧实现是「先数一遍租约、再建一个」，两者之间就有窗口，池子会静默超发）。持有者能被证明已经不在了的格子会当场被回收：租约里带 pid 时以宿主给的 `isProcessAlive` 谓词为准，只有没给谓词时才退回 30 分钟的年龄阈值（**兜底**判据，所以子 run 自己的时间预算应当明显低于它）。回收会再读一次那一格，只 unlink 它判定已死的那个确切持有者；归还只删格里记着调用方自己身份的那一格；旧版本写的租约文件不再计入配额，也永不被删。这里没有守护进程也没有定时器：只有在某个进程抢不到格子时才会发生回收。C2/C3 的 resume 与 steer **不在**本切片里。
@@ -575,7 +574,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
   todos/                         由示例 todo skill 使用
 ```
 
-`ERIX_NOTES_DIR` 会修改 notes 根目录。两种 CLI 模式都支持 `ERIX_EXEC_TIMEOUT_MS` 和 `ERIX_FINAL_GUARD`；`chat` 还支持 `ERIX_NO_TOOL_ROUNDS`、`ERIX_MAX_ROUNDS`、`ERIX_REFLECTION`、`ERIX_NO_REFLECTION`、`ERIX_NO_NOTES`、`ERIX_RETRY_ATTEMPTS`、`ERIX_TOOL_RESULT_TTL`、`ERIX_TOOL_RESULT_FOLD_MIN_TOKENS` 和 `ERIX_JUDGE_LOG`。库级控制项 `ERIX_NO_WRAPUP_INSTRUCTION`、`ERIX_NO_FORCED_FINAL` 和 `ERIX_STALL_MODE` 也会由相关循环行为使用；`ERIX_WRAPUP_NORMALIZE=1` 会启用 wrap-up LLM 规范化。
+`ERIX_NOTES_DIR` 会修改 notes 根目录。两种 CLI 模式都支持 `ERIX_EXEC_TIMEOUT_MS`；`chat` 还支持 `ERIX_NO_TOOL_ROUNDS`、`ERIX_MAX_ROUNDS`、`ERIX_REFLECTION`、`ERIX_NO_REFLECTION`、`ERIX_NO_NOTES`、`ERIX_RETRY_ATTEMPTS`、`ERIX_TOOL_RESULT_TTL`、`ERIX_TOOL_RESULT_FOLD_MIN_TOKENS` 和 `ERIX_JUDGE_LOG`。库级控制项 `ERIX_NO_WRAPUP_INSTRUCTION`、`ERIX_NO_FORCED_FINAL` 和 `ERIX_STALL_MODE` 也会由相关循环行为使用；`ERIX_WRAPUP_NORMALIZE=1` 会启用 wrap-up LLM 规范化。
 
 ## 文档
 
@@ -617,7 +616,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
   `docs/host-consumer-contract_cn.md`）、**全部** `docs/host-upgrade-guide*.md`、中英架构
   （`docs/architecture.md` / `docs/architecture_cn.md`）、中英图表（`docs/charts.md` / `docs/charts_cn.md`）、
   中英需求对照（`docs/requirements.md` / `docs/requirements_cn.md`）、`erix_run` 的 README
-  （`examples/pi-extension/README.md`，以及它拆出来的 `ASYNC.md` / `FINAL-GUARD.md`）。这就是锚点面：文件改名、符号搬走、引用解析不到，都是 bug，
+  （`examples/pi-extension/README.md`，以及它拆出来的 `ASYNC.md`——它的 `FINAL-GUARD.md` 孪生已被 issue #1338 删除）。这就是锚点面：文件改名、符号搬走、引用解析不到，都是 bug，
   而且没有任何东西会替你报红。
   其中 `erix_run` 的 README 目前只有中文版。
 - **快照档案——「首部写的那一日为真」。** `docs/v0.0-contracts*.md` / `docs/v0.1-contracts*.md` /
@@ -670,7 +669,7 @@ MCP 配置从当前目录的 `.mcp.json` 或 `~/.erix/mcp.json` 读取。本地�
   迁移见 [docs/host-upgrade-guide-0.23.0_cn.md](docs/host-upgrade-guide-0.23.0_cn.md)，覆盖 0.22.0 → 0.23.0。
 - **v0.22.0 (2026-10-21)**：持久化真相专场（issue #322 / #323 / #326）——引擎在**轮记录已经落盘之后**才注入给模型的文本（judge 评审意见、扩轮提示、guard 返工意见、强制收尾指令与它的终稿 assistant）从此在同一轮里就写进档案；折叠摘要与 TTL 降级结果同样落账，并在 resume 时**复用而不是重算**，于是「模型当时到底看见了什么」变成可以从档案里回答的问题。宿主必须处理的两处后果：同 `dedupKey` 却换内容的写入从此抛 `code === "dedup_payload_conflict"`，不再悄悄消失；`load()` 返回的**行数多于轮数**（其中一些 `messages` 为空）——按 `round` 归组、按 `dedupKey` 去重、跳过 `meta.source === "judge-control"`。新增可选 `reflection.judgeDoneAdvisory`，把「治理凭什么说目标已达成」说给模型听（默认关，终止语义一字未改）。**0.21.0 从来没发出去过**，因此本版把它一并带上：迁移见 [docs/host-upgrade-guide-0.22.0_cn.md](docs/host-upgrade-guide-0.22.0_cn.md)，那份指南是 0.20.0 → 0.22.0 一跳到位。
 - **v0.21.0 (2026-10-16)**：模型 JSON 专场——`parseModelJson`（`src/text/parse-model-json.js`，从包根导出）成为「从模型文本里抠 JSON」的唯一入口：失败三态可分（`no_candidate` / `unparsable` / `shape_mismatch`）、失败结果**不带** `value` 键、**没有任何 repair**、`topOnly` 两档扫描。`parseReflectionDecision` 不再把模型明确写下的布尔值翻向（贪婪花括号正则换成顶层平衡扫描），返回体新增 `via: "json" | "prose_fallback"`（随包声明里是字面量联合）。把 `context.budgetTokens` 配得很小的宿主从此不再收到 `400 No user query found in messages`：发给上游的请求视图始终保留一条真 user 轮（run 就是能跑了；守卫真生效时才多出两个 additive 的 `compactionStats` 键）。本版**没有任何一处会打断调用点**。迁移见 [docs/host-upgrade-guide-0.21.0.md](docs/host-upgrade-guide-0.21.0.md)。
-- **v0.20.0 (2026-10-15)**：工具事实专场——引擎拥有的每一条 `tool_result` 事实从此只落 `erix.*` 命名空间（`toolCallKey` / `round` / `durationMs` / `executionStatus` / `success`），宿主扩展只落 `metadata.*`；顶层摊平别名（`erixRound`、`duration`、`executionStatus`、`success`，以及过去被摊到顶层的任意宿主键）**停写**，升级前落盘的记录保留**一代读兼容**。「停止」从此压过 end-turn judge 与 final guard（终局 `reason` 是 `aborted`，不再是 `judge_done`），且 `termination.partial: true` 只担保终局载荷、对 store 不作断言（issue #283，裁决 = β）。`createFileTools().executeTool()` 的四种成功形态由随包契约套件逐工具钉死，并新增从 `erix-agent/tools` 导出的判别式 `classifyFileToolResult`。迁移见 [docs/host-upgrade-guide-0.20.0.md](docs/host-upgrade-guide-0.20.0.md)。
+- **v0.20.0 (2026-10-15)**：工具事实专场——引擎拥有的每一条 `tool_result` 事实从此只落 `erix.*` 命名空间（`toolCallKey` / `round` / `durationMs` / `executionStatus` / `success`），宿主扩展只落 `metadata.*`；顶层摊平别名（`erixRound`、`duration`、`executionStatus`、`success`，以及过去被摊到顶层的任意宿主键）**停写**，升级前落盘的记录保留**一代读兼容**。「停止」从此压过 end-turn judge 与 final guard（那个 guard 本身已由 issue #1338 删除；终局 `reason` 是 `aborted`，不再是 `judge_done`），且 `termination.partial: true` 只担保终局载荷、对 store 不作断言（issue #283，裁决 = β）。`createFileTools().executeTool()` 的四种成功形态由随包契约套件逐工具钉死，并新增从 `erix-agent/tools` 导出的判别式 `classifyFileToolResult`。迁移见 [docs/host-upgrade-guide-0.20.0.md](docs/host-upgrade-guide-0.20.0.md)。
 - **v0.18.0 (2026-10-09)**：宿主集成面专场——观察者回调从此杀不掉 run（九通道一律经 `onObserverError` 记账后继续，终止 run 走 `signal.abort()`，抛出的错误携带 `usage`/`rounds`/`finalText`）；failed 终局携带 `termination.errorCode`；`context.strategy` 可按名选内置策略（`"fold-llm"` 开箱自带主力 provider summarizer，每次压缩多一次调用、usage 计入总账）；新增一次性 `model_metadata_missing` 与终局 `run_outcome` 事件，judge 记录增补 `model` 归因；provider 新增 `defaultHeaders`/`extraBody` 注入口；token 估算热路径优化（逐字节同值，每轮估算 CPU 约 −88%）。0.17 宿主无必改的 API 适配，但三种宿主习惯各需要查一次——judge 的 `writeToolNames`（显式传是整体替换，`edit` 不会被并入）、被钉死的文件工具名清单（现为七项）、以及对 `rg`/`grep` 输出的逐字匹配（每次调用尾部多一行弃用提示）：见 [docs/host-upgrade-guide-0.18.0_cn.md](docs/host-upgrade-guide-0.18.0_cn.md)，全量清单见 CHANGELOG。
 - **v0.15.0–v0.16.0 (2026-10-07/08)**：「transcript 即真相」的宿主侧接口——读侧 `projectTranscriptForDisplay`、写侧 `appendUserTurn`（多轮续跑契约）、投影稳定 `key`，以及 store 保真义务（保留完整 `RoundRecord`、同轮记录按追加顺序 `load()`）。
 - **v0.14.0 (2026-10-03)**：run-state 终态改由 `markRunState`/`loadRunStateStatus` 承载（latest-only 快照不再写 `state`）、工具可声明 `replay: "safe"|"unsafe"` 并配合 `replayPolicy`、新增可选 partial 落盘，删除 `src/loop.js` 转发 shim。

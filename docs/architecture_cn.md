@@ -154,7 +154,6 @@ runToolLoop({
   modelConfig,
   session,
   runState,
-  finalGuard,
   signal,
   onRound,
   onJudge,
@@ -188,7 +187,7 @@ runToolLoop({
     tuning: { maxTokens, temperature, topP },
     timing: { timeoutMs, deadlineMs, retry = false },
     folding: { context, toolResultTtl = 2, toolResultFoldMinTokens = 4000 },
-    guard: { finalGuardMaxRetries = 2, finalGuardTimeoutMs = 30000 },
+    guard: { deliverablesTimeoutMs = 30000 },
     metadata: { modelMetadata, model, expert, user, task, requestId, toolContext },
   },
 }) => Promise<{
@@ -246,25 +245,16 @@ snapshot。
 
 解析器要求 `done` 是对象自身的布尔属性。`done: true` 会使响应完成，并用 `output` 或 `summary` 替换 `finalText`；`done: false` 会继续循环。`config.input.wrapup: false` 或 `ERIX_NO_WRAPUP_INSTRUCTION=1` 会一并禁用指令注入、JSON 解析、`finalText` 替换和收尾规范化。可选规范化由 `ERIX_WRAPUP_NORMALIZE=1` 或 `config.run.reflection.wrapupNormalize === true` 启用。
 
-`finalGuard` 是可选的、由宿主提供的 provenance 或完成检查：
+**交付物闸门**是引擎的终局核验。issue #1338 删掉了原本坐在这里的宿主 `finalGuard` 来源核验回调，连同它的 `accept` / `skip` / `revise` 裁决、重试预算与 `findings` 比对：
 
 ```js
-finalGuard({
-  finalText,
-  messages,
-  round,
-  rounds,
-  signal,
-  termination,
-  rerunDetected,
-}) => Promise<
-  {action:"accept", rerunCited?:boolean} |
-  {action:"skip", reason:string} |
-  {action:"revise", message:string}
->
+deliverables: [
+  { name: "report-exists", check: (facts) => existsSync(path.join(facts.cwd, "report.md")) },
+  … 至多 20 条、名字非空且唯一 …
+]
 ```
 
-默认 `config.guard.finalGuardMaxRetries` 为 `2`。正的 `config.guard.finalGuardTimeoutMs` 按原值使用；非正值或非有限值使用默认值 `30000` ms。对于包括 `end_turn`、`no_tool`、`judge_done`、`max_rounds_cap`、`stall`、`continuation_exhausted` 在内的非 abort 停止路径，都会运行 guard。`accept` 产生 `verification.status === "verified"`。`skip` 产生 `"skipped"`。当循环可以继续时，`revise` 会将返回的消息作为 user 消息注入。如果不可继续的停止路径无法修订，或达到重试上限，结果为 `"unverified"`，且 `termination.reason === "final_guard_unverified"`。guard 错误或超时会返回最终文本并使用 `"error"` 状态；不会将其视为已验证。未配置 guard 会产生原因是 `"no_final_guard"` 的 `"skipped"`。
+`config.guard` 现在只有一个叶子：`deliverablesTimeoutMs`（issue #1338 从 `finalGuardTimeoutMs` 改名而来；取值与默认值 `30000` 不变，非正值或非有限值回落到默认值），而 `finalGuardMaxRetries` 随 revise 循环一起删除。闸门在终局判定处运行，覆盖 `end_turn`、`no_tool`、`judge_done`、`max_rounds_cap`、`stall`、`continuation_exhausted` 这些停机路径，中止优先于它。判据全过产生 `verification.status === "verified"`。任一条判据没过——包括抛错、返回非法结果、或跑过超时的那条——产生 `"unverified"`，`verification.reason === "deliverables_failed"`，且 `termination.reason === "deliverables_unverified"`。一条判据都不声明产生 `"skipped"`，原因 `"no_checks"`：什么都没查，这不是「答案对」的主张。停机是 `judge_done`、`max_rounds_cap` 或 `continuation_exhausted` 时，没过的判据会先换来**一轮**补齐轮，裁决才落地。
 
 结果形状为：
 
@@ -474,7 +464,7 @@ createToolRegistry({ executors, schemas }) => {
 
 宿主自建的 provider 选择 `sel.set` 或 `default`；把多个 provider 按名称合并是宿主自己的组合。`erix-agent/tools` 子路径导出工具注册表、文件工具规范实现（`src/tools/file-tools.js`，issue #184）与技能包 loader（`src/skills/loader.js`，issue #197）。这些是显式选择的助手，不是安装到 `runToolLoop` 中的隐式工具集，而且它们都不在包根导出面上。两条历史事实很容易被并成一句错话：牢笼助手（`JailError` / `createJail`）与当时的 `createFileTools` 是在 **0.6.0** 破坏窗口删除的（commit `a8cd193`；0.5.1 是最后一个还带着它们的版本），而 `createFileTools` 在 **0.18.0** 以上面那个规范实现回来了；牢笼则彻底没回来——按 ADR-009，本库不提供安全边界。模型侧取回采用 note-first——**前提是确有笔记可指**：先使用 `note_list`，再使用 `note_read`；transcript recall API 已在 0.8.0 退役。issue #741 之后**折叠替代物与 TTL 占位符这两处**只在**有证据**时才这么说（工具面上有整族笔记工具，且可见账本里有一条现在还能查的 `note_take` 写入——与那个 `tool_use_id` 配对、载荷证实成功、没被后续成功的 `note_forget` 撤销）；否则这两处明说「无可复原的决策记录」并给出原因（四格之一：无笔记工具 / 无笔记写入 / 笔记已撤销 / 无笔记证据），且**这两处**的模型可见文本里一个 `note_*` 都不出现。**覆盖面到 issue #746 为止是下面这些入口，且只有这些**（#741 那句只点两处的旧写法在 #746 之后就是错的，守卫 `test/prompt-note-coverage-746.test.js` 会把退回全称话的措辞判红）。这里有两道强度不同的门，混不得：**工具面门**（整族 `note_*` 在不在装配后的真面上）与**账本证据门**（还要账本里有一条现在还能查的 `note_take` 写入）。
 
-**接完整证据门（工具面 + 账本）的取回指令**——它们说的是「现在去哪取回」：#741 的 TTL 占位符（`src/loop/tool-result-ttl.js` 的 `foldToolResultsForRequest`，每个请求视图只算一次取回判定）与折叠替代物（那句广告语的判定在 `src/compact/helpers.js` 的 `resolveFoldRecoveryHint` → `noteRecallFromMessages`，机械替代物本体由 `src/compact/fold-statistical.js` 与 `src/compact/fold-llm.js` 渲染——后者 352 行的注释就叫「本次折叠的**机械替代物**」），加上 #746 接上同一门的聚合超限桩（`src/loop/aggregate-budget.js`）、逐条超限桩（`src/loop/run-snapshot-executor.js`，与 S1 同源），以及 `bin/` 侧三处：guard 的 run 状态摘要与打回指针（`bin/final-guard.js`）、折叠桩后缀与恢复提示（`bin/final-guard-support.js` / `bin/final-guard.js` 的 `buildCaptureRecoveryHint`），以及 `bin/delegation.js` 里子 run 的两处（折叠桩、恢复提示）——它们与父侧同用**子的真工具面**这一个事实源（评审必修 2；以前子的提示词恒按「有笔记」装配，而子的折叠桩早已现推，同一个 run 的两个出口各说一套）。子 run 的系统提示本身是下面第 1 类那一段的**子侧同位点**：它只接工具面门，而它的工具面事实是**子自己的名单**（第 3 轮必修①：`notes` 从 `toolNames` 现推，不再由调用方另外递一份）。这些位的证据是**装配事实 + 账本**，不是 `--no-notes` 这个旗标——`--tools` 白名单同样能把笔记工具滤掉，只看旗标会漏。
+**接完整证据门（工具面 + 账本）的取回指令**——它们说的是「现在去哪取回」：#741 的 TTL 占位符（`src/loop/tool-result-ttl.js` 的 `foldToolResultsForRequest`，每个请求视图只算一次取回判定）与折叠替代物（那句广告语的判定在 `src/compact/helpers.js` 的 `resolveFoldRecoveryHint` → `noteRecallFromMessages`，机械替代物本体由 `src/compact/fold-statistical.js` 与 `src/compact/fold-llm.js` 渲染——后者 352 行的注释就叫「本次折叠的**机械替代物**」），加上 #746 接上同一门的聚合超限桩（`src/loop/aggregate-budget.js`）、逐条超限桩（`src/loop/run-snapshot-executor.js`，与 S1 同源），以及 `bin/` 侧曾带 guard 措辞的几处：run 状态摘要与打回指针（`bin/final-guard.js`）、折叠桩后缀与捕获恢复提示（`bin/final-guard-support.js` 与该文件的 `buildCaptureRecoveryHint`）——issue #1338 删掉了这些话所服务的 guard 裁决，所以打回指针与捕获恢复提示随它离开，而 run 状态摘要与折叠桩后缀作为交付物闸门的措辞留下，以及 `bin/delegation.js` 里子 run 的两处（折叠桩、恢复提示）——它们与父侧同用**子的真工具面**这一个事实源（评审必修 2；以前子的提示词恒按「有笔记」装配，而子的折叠桩早已现推，同一个 run 的两个出口各说一套）。子 run 的系统提示本身是下面第 1 类那一段的**子侧同位点**：它只接工具面门，而它的工具面事实是**子自己的名单**（第 3 轮必修①：`notes` 从 `toolNames` 现推，不再由调用方另外递一份）。这些位的证据是**装配事实 + 账本**，不是 `--no-notes` 这个旗标——`--tools` 白名单同样能把笔记工具滤掉，只看旗标会漏。
 
 **刻意只接工具面门、不接账本证据门的能力陈述**（逐条带理由，不是暂时没做）：
 
@@ -504,4 +494,4 @@ registry 那节）。下面这些结构性事实稳定、不随单个文件的�
 5. 上下文压缩可以返回用于持久化的 `foldedPayload`；tool-result TTL 折叠只改变 provider request view，账本保留完整的工具结果文本。
 6. 库源码中不嵌入 secret。API key 可以直接提供，也可以通过 `apiKeyEnv` 和 `apiKeyFile` 间接解析。
 7. 执行器注册表由代码拥有。JSON 或其他提供器数据可以选择和约束暴露的 schema，但不能添加可执行能力。
-8. 只有 `verification.status === "verified"` 这一结果状态允许宿主将 `finalText` 视为经过 final-guard 验证。`skipped`、`unverified` 和 `error` 需要宿主按自身规则处理。
+8. 只有 `verification.status === "verified"` 这一结果状态允许宿主将 `finalText` 当作经交付物闸门核验过的结果。`skipped` 与 `unverified` 需要宿主按自身规则处理（issue #1338 连同它所描述的 guard 一起删掉了 `error` 状态）。

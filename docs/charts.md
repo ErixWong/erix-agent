@@ -22,9 +22,9 @@ flowchart LR
     TOOLS["executeTool<br/>host tool boundary"]
     STORE[("TranscriptStore<br/>transcript archive")]
     JUDGE["Reflection governance<br/>round judge + intercept judge<br/>+ governor (optional)"]
-    GUARD["finalGuard<br/>(optional host injection)"]
+    GUARD["deliverables gate<br/>(declared criteria, engine facts)"]
 
-    HOST -- "① inject provider / executeTool /<br/>store / modelConfig / finalGuard" --> LOOP
+    HOST -- "① inject provider / executeTool /<br/>store / modelConfig / deliverables criteria" --> LOOP
     LOOP -- "② canonical messages + tool schemas" --> PROV
     PROV -- "③ HTTPS streaming request" --> LLM
     LLM -- "④ SSE / JSON stream" --> PROV
@@ -34,14 +34,14 @@ flowchart LR
     LOOP -- "⑧ per-round appendRound (ledger) + saveRunState" --> STORE
     LOOP -- "⑨ round judge on end_turn / periodic tool audit" --> JUDGE
     JUDGE -- "⑩ verdict: allow / block / correct" --> LOOP
-    LOOP -- "⑪ final-text verification" --> GUARD
-    GUARD -- "⑫ accept / revise / skip" --> LOOP
+    LOOP -- "⑪ deliverables gate: criteria vs run facts" --> GUARD
+    GUARD -- "⑫ verified / unverified / skipped" --> LOOP
     LOOP -- "⑬ result + event stream<br/>onRound/onDelta/onToolCall/onUsage/onJudge/onEvent" --> HOST
 ```
 
 ### Key points
 
-- **All five injection points are explicit**: `provider` (model I/O), `executeTool` (tool boundary), `store` (persistence), `modelConfig` (model configuration), `finalGuard` (final verification). The engine never discovers tools, never implements tools, never reads credentials — zero secrets in library source.
+- **All four injection points are explicit**: `provider` (model I/O), `executeTool` (tool boundary), `store` (persistence), `modelConfig` (model configuration). The deliverables gate is not an injection point: the host declares **criteria**, and the engine evaluates them against its own facts (issue #1338 deletes the `finalGuard` callback that used to be the fifth). The engine never discovers tools, never implements tools, never reads credentials — zero secrets in library source.
 - **One-directional data flow**: tasks in, events out. `runToolLoop` owns exactly **one** task lifecycle (start/run/stop/resume/event stream); queues, arbitration, retry scheduling, and reapers belong to the host (ADR-012).
 - **Model view ≠ archive source**: compaction only rewrites what is sent to the model. Folding changes "what the model sees", never "what the archive stores" — the folded rounds' originals stay in the ledger as their own `messages` rows (`load()` folds them back). The old `foldedPayload` copy on the round record was stopped in issue #1281; recovery reads the durable `messages`, not that copy.
 - **Governance in the loop, policy outside it**: judge/governor is an optional in-engine layer (suggestions and corrections), but **which policy to enforce** (which project runs which agent, which operations need confirmation, network and write access) is the host's responsibility (ADR-009).
@@ -116,7 +116,7 @@ flowchart TB
         CLI1["cli.js chat<br/>one-shot task entry (bench entry point)"]
         REPL["repl.js<br/>interactive TUI"]
         MCPB["mcp.js / skills.js<br/>MCP proxy tools / skill discovery"]
-        FGB["final-guard.js + guard-metrics.js<br/>provenance verification implementation"]
+        FGB["deliverable checks + verification metrics<br/>mechanical gate implementation"]
         ASMROOT["assembly-root.js<br/>composition root: file store +<br/>notesStore + archiveDir"]
     end
 
@@ -170,7 +170,7 @@ flowchart TB
 - **Pure ESM, zero npm dependencies**: only `node:` built-ins + relative paths. The orchestration core concentrates in a single `orchestrator.js` (its line count is not pinned here — run `wc -l` on it); surrounding modules are small single-responsibility files with one-directional dependencies (compact/reflection/store/tools never depend back on loop).
 - **The orchestration core (`src/loop/`) is the heart**: main loop, provider calls, checkpoint execution, budget, termination, resume, and error accounting are all assembled here; `src/reflection/` and `src/compact/` are loop-driven "decision/transformation" modules only invoked by the loop — governor/judge-prompt building are pure, while fold-llm/wrapup may call an injected summarizer/evaluator (external calls, never hardcoded).
 - **The message layer is the single adaptation point**: internally there is exactly one CanonicalMessage/Block format; the OpenAI-compatible conversion + stream assembly live in `src/messages/` + `src/providers/`. Other protocols are the host's own provider object, converted outside the package. Adding a protocol means adding one pair of adapters.
-- **The CLI is not the product**: `bin/` is a verifier/debugger (chat one-shot + repl interactive + MCP/skill/final-guard implementations). The real evaluation surface is the external erix-bench headless harness; CLI archive/output-capture behavior is outside the library contract.
+- **The CLI is not the product**: `bin/` is a verifier/debugger (chat one-shot + repl interactive + MCP/skill/deliverable-check implementations). The real evaluation surface is the external erix-bench headless harness; CLI archive/output-capture behavior is outside the library contract.
 - **`erix-agent/tools` is an optional subpath**: tool registry, file tools, notes tools, skills loader, and delegation tools (`createDelegateTool` + roster/capacity/notify bookkeeping). The former tool providers (static/json-file/composite) are RETIRED with the 0.31 bundle and are no longer a published surface (not exported from `src/tools/index.js`). The host may opt in; nothing is implicitly installed into runToolLoop (recall retired, issue #36).
 
 ---
@@ -227,9 +227,9 @@ sequenceDiagram
 
     rect rgb(255, 240, 240)
     Note over H,L: Phase 3 — termination and final verification
-    L->>H: finalGuard({finalText, messages, termination, ...})
-    H-->>L: accept → verified / revise → inject and continue / skip
-    Note over L: retry limit 2 / timeout 30s;<br/>non-continuable stop → unverified
+    L->>L: deliverables gate: declared criteria vs run facts<br/>(fileWrites / execWriteCount / cwd)
+    L-->>H: verified / unverified (deliverables_failed) / skipped (no_checks)
+    Note over L: per-criterion timeout deliverablesTimeoutMs;<br/>one gap round on judge_done / budget stops
     end
 
     rect rgb(245, 240, 255)

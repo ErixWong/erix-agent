@@ -309,7 +309,7 @@
 #### 零行为变化（为什么没 steer 的 run 不会被动到）
 
 - **同步面：一个钩子都不装。** `runErixRun` 只认 `deps.nextUserTurn` 是函数才往
-  `capabilities.hooks.nextUserTurn` 写（与 `finalGuard` 的「默认路径不回归」同一条约束）：不递 ⇒
+  `capabilities.hooks.nextUserTurn` 写（与交付物闸门的「未声明判据时一字不变」同一条约束——这个类比原本的参照物 guard 已由 #1338 删除）：不递 ⇒
   装配出来的 options 逐字不多一个字节，终局里也**不会有** `diagnostics.steer` 这个键。
 - 后台 job 一出生就带着钩子（引擎在 `runToolLoop` 入口一次性捕获它，晚装等于装不上），
   没人 steer 时每轮回 `null` ⇒ 无行、无事件、账本与不装钩子的 run 逐字一致（引擎 C1 的硬保证，
