@@ -95,6 +95,10 @@ export function assembleToolSurface({ parts, loaded } = {}) {
   /** issue #1093（F6）：id → 已建场景条目，用于同 id 去重（合并到同一条，不重复出条目）。 */
   /** @type {Map<string, { id: string, summary: string, declared: any[], deferred: any[] }>} */
   const sceneById = new Map();
+  // issue #1343 评审：汇聚各 part 声明的内部注入字段（如 notes 的 `__erix`），嗂给共享 registry。
+  // 只有真正做注入的那个 part 才声明，于是含 notes 的面才豁免 `__erix`，其余面（如纯 exec / skills）照拒。
+  /** @type {Set<string>} */
+  const internalInputFields = new Set();
   const isLoaded = createLoadedMatcher(loaded);
 
   for (const part of partList) {
@@ -124,6 +128,13 @@ export function assembleToolSurface({ parts, loaded } = {}) {
         sceneEntry = { id: part.id, summary: part.summary, declared: [], deferred: [] };
         sceneById.set(part.id, sceneEntry);
         scenes.push(sceneEntry);
+      }
+    }
+    // issue #1343 评审：收该 part 声明的内部注入字段（只有带 executeTool 且真进面的 part 才参与，
+    // 上面已对缺 executeTool 的 part continue）。
+    if (Array.isArray(part.internalInputFields)) {
+      for (const field of part.internalInputFields) {
+        if (typeof field === "string" && field.length > 0) internalInputFields.add(field);
       }
     }
     for (const definition of partDefinitions) {
@@ -174,7 +185,7 @@ export function assembleToolSurface({ parts, loaded } = {}) {
 
   // registry 拿的是**全量 catalog**：被模型直点的 deferred 工具必须能跑（要同时有 schema 与 executor），
   // 没有 deferred 工具时 catalog 与 definitions 逐字相同 ⇒ 行为与今天无异。
-  const registry = createToolRegistry({ executors, schemas: catalog });
+  const registry = createToolRegistry({ executors, schemas: catalog, internalInputFields });
   // issue #1306：返回的 `executeTool` 归一两种形态（结构化单对象 + 位置参数），于是这个面直接
   // 可以当 `port.tools` 交给 `createAssemblyPort`；位置形态的老调用方行为逐字不变。
   return {

@@ -415,6 +415,7 @@ const schemas = [
         command: { type: "string" },
         timeoutMs: {
           type: "integer",
+          minimum: 1,
           description: "optional per-call timeout in ms (clamped by the exec ceiling); default 120000 (install tier 240000)",
         },
       },

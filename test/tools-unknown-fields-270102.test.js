@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { getCommandTimeoutMs } from "../bin/tools.js";
+import { createToolRegistry } from "../src/tools/registry.js";
 import { makeTmp } from "./helpers/tmp.js";
 
 /** 显式配置（ERIX_EXEC_TIMEOUT_MS）优先级高于 requestedMs，会盖掉本用例的取值断言：进用例前摘掉。 */
@@ -70,3 +71,44 @@ test("getCommandTimeoutMs 采纳 requestedMs，但仍被 ceilingMs 收口（#134
   // 不传 requestedMs 时行为不变（普通命令 120s 档）。
   assert.equal(getCommandTimeoutMs("node --test", {}), 120000);
 }));
+
+test("exec（CLI registry）带 __erix ⇒ 也被拒（#1343 评审：豁免不再属于共享校验器）", async () => {
+  const cliTools = await cli();
+  const result = await cliTools.executeTool("exec", { command: "echo hi", __erix: { runId: "r" } }, {});
+  assert.match(result, /unknown field/u, "CLI 面不注 __erix ⇒ 必须照拒");
+  assert.match(result, /__erix/u, "错误文案要包含 __erix");
+  assert.doesNotMatch(result, /hi/, "拒绝时不得执行");
+});
+
+test("createToolRegistry 默认拒 __erix，传 internalInputFields 才豁免（#1343 评审）", async () => {
+  const schema = { name: "t", inputSchema: { type: "object", properties: { a: { type: "string" } }, additionalProperties: false } };
+  const executor = () => "ran";
+  // 默认（不传 internalInputFields）：__erix 算未知字段。
+  const plain = createToolRegistry({ executors: { t: executor }, schemas: [schema] });
+  assert.match(await plain.executeTool("t", { a: "x", __erix: { runId: "r" } }), /unknown field .*__erix/u);
+  // 显式声明内部注入键：__erix 放行、进到 executor。
+  const scoped = createToolRegistry({ executors: { t: executor }, schemas: [schema], internalInputFields: ["__erix"] });
+  assert.equal(await scoped.executeTool("t", { a: "x", __erix: { runId: "r" } }), "ran");
+  // 即便豁免了 __erix，其它多余键仍被拒。
+  assert.match(await scoped.executeTool("t", { a: "x", __erix: {}, bogus: 1 }), /unknown field .*bogus/u);
+});
+
+test("exec 带 timeoutMs 非正值 ⇒ 明确拒绝（#1343 评审）", async () => {
+  const cliTools = await cli();
+  for (const bad of [0, -5]) {
+    const result = await cliTools.executeTool("exec", { command: "echo hi", timeoutMs: bad }, {});
+    assert.match(result, /timeoutMs/u, `错误文案要点名字段（timeoutMs=${bad}）`);
+    assert.match(result, /minimum/u, `要报下界而非静默回落（timeoutMs=${bad}）`);
+    assert.doesNotMatch(result, /hi/, `非正值不得执行（timeoutMs=${bad}）`);
+  }
+});
+
+test("exec 带 timeoutMs:1 ⇒ 不被 minimum 拒（#1343 评审：minimum 边界不拦正当值）", async () => {
+  const cliTools = await cli();
+  const result = await cliTools.executeTool("exec", { command: "echo hi", timeoutMs: 1 }, {});
+  assert.equal(typeof result, "string");
+  // 下界处的正当值 1 必须过校验（不是 below-minimum / unknown-field）。
+  // 不断言回显 hi：1ms 天花板下 echo 偶尔来不及会返回超时文本，那也是「已过校验」的合法结果。
+  assert.doesNotMatch(result, /minimum/u, "下界处的正当值不得被当越界拒掉");
+  assert.doesNotMatch(result, /unknown field/u);
+});
