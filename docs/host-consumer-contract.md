@@ -82,7 +82,6 @@ must be placed in an explicit namespace such as `toolContext` or
 
 ```text
 assemblyPort, provider, tools, executeTool,
-finalGuard,
 todoStateProvider, semanticStateProvider,
 modelConfig, session, store,
 onRound, onJudge, onToolResult, onPersistenceError, diagnostics, onObserverError, signal,
@@ -90,8 +89,9 @@ onDelta, onReasoningDelta, onToolCall, onUsage, onEvent, deliverables, onFoldSum
 config, capabilities
 ```
 
-This list is the whitelist itself (26 names since issue #530, which retired the flat `reflection` —
-the last config leaf with a flat twin; issue #498 S3 A23b had retired `completion` before it): every
+This list is the whitelist itself (25 names — it was 26 names since issue #530, which retired the flat
+`reflection` — the last config leaf with a flat twin; issue #498 S3 A23b had retired `completion`
+before it; issue #1338 removed `finalGuard`): every
 name that has left it is rejected at the name gate with a message naming its `config.*` (or
 `capabilities.*`) home — see "Flat-spelling version policy" below. A key **may** keep a `config` leaf
 without keeping a flat spelling, which is why `config.run` still lists leaves such as `maxRounds`,
@@ -145,7 +145,7 @@ suffix (that suffix belongs to the top-level name allowlist alone).
 The semantic phase owns exactly these rules: `context` must be an object when present
 (omitted or `null` means "no context"); an unknown `context` key that is a **misspelled
 summarizer knob** throws; summarizer knob values must be positive safe integers; and every
-field that carries a host callback must be a function when provided — `finalGuard`,
+field that carries a host callback must be a function when provided —
   `capabilities.ports.sleepImpl` (#520: the timer left the config plane — under `config` a function is a
   startup error, not a shape check), `capabilities.hooks.onReflection` (#530 moved it out of `reflection`),
   `diagnostics.error`, `onFoldSummary` (top level), `capabilities.hooks.onBeforeFold` /
@@ -158,7 +158,7 @@ other non-function value mean "provided but wrong" and throw at startup. There i
 exception — `context: null` is verbatim identical to omitting `context`. The reason is that the
 engine already reads `undefined` and `null` identically there, so throwing would only break hosts
 that pass a nullable field straight through, and it would buy no property. Top-level callbacks
-deliberately get **no** such pass: `finalGuard: null` and `onFoldSummary: null` throw.
+deliberately get **no** such pass: `onFoldSummary: null` throws.
 `config.timing.retry.sleepImpl: null` no longer belongs to this family at all (#520): it is inert data in
 the config plane, and what throws there is a **function**. Uniform doctrine beats one fewer half-break, and "a `null` hook
 silently means no hook" is exactly the class of quiet configuration this change makes loud.
@@ -325,7 +325,7 @@ total that goes stale the next time a group moves.
 | `config.tuning` | `maxTokens`, `temperature`, `topP`, `cacheCapable` |
 | `config.timing` | `timeoutMs`, `deadlineMs`, `retry` |
 | `config.folding` | `context`, `toolResultTtl`, `toolResultFoldMinTokens` |
-| `config.guard` | `finalGuardMaxRetries`, `finalGuardTimeoutMs`, `finalGuardExtend` |
+| `config.guard` | `deliverablesTimeoutMs` — the **only** leaf of the group since issue #1338: the per-attempt deadline of the deliverables gate, formerly spelled `config.guard.finalGuardTimeoutMs`. `finalGuardMaxRetries` and `finalGuardExtend` are deleted (the guard's revise loop is gone, so there is no retry budget and no budget-stop bridge to configure) |
 | `config.metadata` | `expert`, `user`, `task`, `requestId`, `toolContext`, `model`, `modelMetadata` — **not** `session`: the identity container is a permanent top-level option, the third station (issue #531), and the opaque payload lives in `config.folding.context.session` (issue #551) |
 
 **Issue #229 took three names off that list.** `writeToolNames` (`["writeFile", "edit"]`),
@@ -501,27 +501,28 @@ slice, and the first one that retires **three** keys at once, all of them scalar
 | 0.26.0 and earlier (the last **published** release) | accepted at the top level — that is the only spelling those versions know |
 | 0.27.0 | **never published** (`versions` has no `0.27.0` — the published line skips it, and the gate reconciles that list live), so no host ever installed a tree in which this mattered |
 | 0.28.0 and later (issue #498 S3, sixth slice) | **rejected on the spot** — write `config.guard.finalGuardMaxRetries` / `config.guard.finalGuardTimeoutMs` / `config.guard.finalGuardExtend`. The name gate throws `unknown runToolLoop option: "finalGuardTimeoutMs" (its canonical home is config.guard.finalGuardTimeoutMs; the flat spelling is rejected)` |
+| 0.45.0 and later (issue #1338) | all three **old** names are gone as option spellings: `finalGuardMaxRetries` and `finalGuardExtend` are deleted outright (no canonical home to name) and the third is renamed `config.guard.deliverablesTimeoutMs`. The flat spellings stay rejected |
 
-Two properties hold, both machine-checked:
+Two properties hold after issue #1338, both machine-checked:
 
-* the expansion phase still writes each of them onto `effectiveOptions.finalGuardMaxRetries` /
-  `.finalGuardTimeoutMs` / `.finalGuardExtend`, so **the engine's read side is unchanged** — the three
-  readers are the retry limit, the per-attempt guard deadline, and the budget-stop bridge, and none of
-  them was touched. The leaf stays in `CONFIG_NAMESPACE_SCHEMA.guard` (`src/loop/config-namespace.js`)
-  even though the top-level key left `RUN_TOOL_LOOP_OPTION_NAMES`
-  (`src/loop/option-normalization.js`): deleting the flat key is **not** deleting the leaf. Retirement
-  is a *write-spelling* change only, exactly like the five slices before it;
-* the rejection message names **one station and only one**. All three values are scalars, so nothing is
+* the group has exactly **one** leaf now: `config.guard.deliverablesTimeoutMs`
+  (`CONFIG_NAMESPACE_SCHEMA.guard` (`src/loop/config-namespace.js`)) — the per-attempt deadline of the
+  deliverables gate, which is the renamed `finalGuardTimeoutMs`. `finalGuardMaxRetries` and
+  `finalGuardExtend` are **deleted**: with the provenance verdict and its revise loop gone there is no
+  retry budget and no budget-stop extension left to configure. Writing any of the three old names —
+  flat or nested — is an unknown-name error at the gate;
+* the rejection message names **one station and only one**. The value is a scalar, so nothing is
   registered for them in `CAPABILITY_SLOT_DESTINATIONS`
   (`src/loop/capabilities-namespace.js`) and the message deliberately carries **no** `capabilities.*`
   hint. Derived, not promised: a behaviour member would make the second station appear on its own.
 
-**Two names this slice does not touch, and one it must not be confused with.** `finalGuard` is a
-**hook**, not data: its value must be a function, so it has no config home at all — it lives in
-`capabilities.hooks.finalGuard` and the flat top-level spelling stays legal until **S9** retires it.
-`finalGuardVerdict` is an **engine-internal** key: a host may neither write it nor find it in the config
-tree, so writing it is still rejected and the message carries **no** canonical-home hint (there is no
-home to name). Neither name appears in `CONFIG_NAMESPACE_SCHEMA.guard`.
+**Names that left both planes (issue #1338).** `finalGuard` was a **hook**, not data: its value had to
+be a function, so it never had a config home — it lived in `capabilities.hooks.finalGuard` next to a
+flat top-level twin. Issue #1338 deleted **both** spellings together with the provenance-verdict
+mechanism they configured. `finalGuardVerdict` was an **engine-internal** key: a host can neither write
+it nor find it in the config tree, and that is unchanged — writing it is still rejected and the message
+carries **no** canonical-home hint (there is no home to name). None of these names appears in
+`CONFIG_NAMESPACE_SCHEMA.guard`.
 
 **Flat-spelling version policy for the `tuning` group** (issue #498 S3, the `tuning` slice's A5
 segment — the seventh slice, and the one that closes `config.tuning`: `cacheCapable` left in the A3
@@ -817,9 +818,9 @@ side did not change by a single line**. The assembly port's `policy.context` is 
 The `config.observers` group that 0.27.0 carried is **gone in 0.28.0** (issue #498 S4a): a callback
 is not data, and a `config` subtree that holds one cannot survive a JSON round-trip. Callbacks live
 in `capabilities.hooks` (next section). `finalGuard` left the table for the same reason — its value
-*must* be a function, so by the criterion below it is a behaviour carrier, not data; the flat
-top-level `finalGuard` is untouched, and its nested home is `capabilities.hooks.finalGuard`
-(issue #498 S4b). `deliverables` left the table in the same slice, for the same reason: every entry
+*had to* be a function, so by the criterion below it was a behaviour carrier, not data; it moved to
+`capabilities.hooks.finalGuard` (issue #498 S4b) and issue #1338 deleted the hook on **both** planes,
+so neither spelling exists any more. `deliverables` left the table in the same slice, for the same reason: every entry
 carries a function `check`, so it lives in `capabilities.checks.deliverables`. The `prompt` group
 was renamed `input` (issue #498 S4b) and now also carries `tools` — see the historical note on
 `tools` further down.
@@ -879,12 +880,13 @@ Five rules govern it:
   below. **History**: before issue #498 S4c this paragraph ended the sentence with "or the matching
   capability port slot", which pointed at a slot that did not exist yet (there was no
   `capabilities.ports`); that is why the paths above are spelled out now.
-- **Capability keys are refused** — the 22 capability options in
+- **Capability keys are refused** — the 21 capability options in
   `CAPABILITY_OPTION_NAMES` (`src/loop/config-namespace.js`) are not configuration: `provider`,
   `executeTool`, `store`, `modelConfig`, `assemblyPort`, `signal`, `todoStateProvider`,
   `semanticStateProvider`, `onEvent`, `onObserverError`, `onPersistenceError`, `diagnostics`, the
   eight observer channels (`onRound`, `onJudge`, `onToolResult`, `onDelta`, `onReasoningDelta`,
-  `onToolCall`, `onUsage`, `onFoldSummary`), `finalGuard` and `deliverables`. Writing one inside
+  `onToolCall`, `onUsage`, `onFoldSummary`) and `deliverables` — the list was 22 entries until issue
+  #1338 deleted `finalGuard` from it. Writing one inside
   `config` (at the top level or under a group) throws at startup and names the key; the message also
   names the new home when there is one (`capabilities.hooks.<name>` / `capabilities.checks.<leaf>`),
   and the error carries the same `via` tag as every other gate error (`"direct"` / `"assembly"`).
@@ -1355,8 +1357,8 @@ slice — `cwd` retired; `stream` was **returned** by that slice and retired by 
 | 0.28.0 and later (issue #498 S3, fifteenth slice) | **rejected on the spot** — write `config.run.cwd`. The name gate throws `unknown runToolLoop option: "cwd" (its canonical home is config.run.cwd; the flat spelling is rejected)` |
 
 **`cwd` is a pass-through string, and the type check survives the move.** The engine never interprets
-it (no `chdir`, no existence check, no path joins): it is forwarded to the `finalGuard` payload's `cwd`
-key, and the key is absent when the host did not pass one. Issue #386's validator runs **after**
+it (no `chdir`, no existence check, no path joins): it is forwarded to the deliverables gate's facts as
+the `cwd` key, and the key is absent when the host did not pass one. Issue #386's validator runs **after**
 expansion (`typeof cwd !== "string"` → `cwd must be a string`), so every illegal shape is still
 rejected at the canonical home with that exact sentence — the retirement does not widen the accepted
 set. Gate 2:
@@ -1712,9 +1714,9 @@ Behaviour carriers are not data, so 0.28.0 gives them their own container. It ha
 added the third one so that a behaviour carrier that used to live in a nested shell slot has a real
 destination): `capabilities.hooks` for host callbacks, `capabilities.checks` for deliverables checks,
 and `capabilities.ports` for the infrastructure / strategy implementations the engine dereferences.
-The **eighteen** host callbacks — `onEvent`, `onObserverError`, `onPersistenceError`, `onRound`,
+The **seventeen** host callbacks — `onEvent`, `onObserverError`, `onPersistenceError`, `onRound`,
 `onJudge`, `onToolResult`, `onDelta`, `onReasoningDelta`, `onToolCall`, `onUsage`, `onFoldSummary`,
-`finalGuard`, `onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`,
+`onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`,
 `nextUserTurn` — are enumerated in
 `CAPABILITY_HOOK_NAMES` (`src/loop/capabilities-namespace.js`), and the group table
 `CAPABILITIES_NAMESPACE_SCHEMA` (`src/loop/capabilities-namespace.js`) is its single hand-written
@@ -1725,7 +1727,7 @@ one registered exception described below (eleven leaves that never were top-leve
 
 | namespace | members |
 | --- | --- |
-| `capabilities.hooks` | 18 members — **17 callbacks** (listed below) **plus the polymorphic knob** `recoveryHint` (function form here, data form stays in `config.folding.context`); issue #898 retired `protectedMessage`, which was the second member of that pair, and the session continuity retirement (issues #568/#589/#598/#640) removed `continuityProvider`:  `onEvent`, `onObserverError`, `onPersistenceError`, `onRound`, `onJudge`, `onToolResult`, `onDelta`, `onReasoningDelta`, `onToolCall`, `onUsage`, `onFoldSummary`, `finalGuard`, `onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`, `nextUserTurn` — plus the **function form** of the polymorphic knob, `recoveryHint` |
+| `capabilities.hooks` | 17 members — **16 callbacks** (listed below) **plus the polymorphic knob** `recoveryHint` (function form here, data form stays in `config.folding.context`); issue #898 retired `protectedMessage`, which was the second member of that pair, and the session continuity retirement (issues #568/#589/#598/#640) removed `continuityProvider`; issue #1338 removed `finalGuard` together with the provenance guard it configured:  `onEvent`, `onObserverError`, `onPersistenceError`, `onRound`, `onJudge`, `onToolResult`, `onDelta`, `onReasoningDelta`, `onToolCall`, `onUsage`, `onFoldSummary`, `onReflection`, `onBeforeFold`, `onAfterFold`, `stubFor`, `nextUserTurn` — plus the **function form** of the polymorphic knob, `recoveryHint` |
 | `capabilities.checks` | `deliverables` (each entry `{ name, check }`; `check` is a function, `name` is a label) |
 | `capabilities.ports` | `sleepImpl`, `judgeProvider`, `strategy` — see “`capabilities.ports`” below |
 
@@ -1888,7 +1890,7 @@ answer is `configLeafNamesForBinding` (`src/loop/config-namespace.js`) — read 
 this sentence. Three of them are grey and were ruled on deliberately: `run.stream` is per-call
 because it only answers "how is **this** request transported" (the engine keeps no state across
 calls); `run.cwd` is `init` because it is the agent's environment — the tool context and the
-`finalGuard` payload read it, and one agent is one working directory; `metadata.model` /
+deliverables gate's facts read it, and one agent is one working directory; `metadata.model` /
 `metadata.modelMetadata` are per-call because they describe **which model this request goes to** (the
 window numbers decide this request's compaction budget), the same nature as `metadata.requestId`.
 
@@ -2091,8 +2093,7 @@ observer throws synchronously, or returns a rejected promise (onRound / onToolRe
 
 Nothing else is in this channel. `executeTool` errors become tool results,
 `onPersistenceError` and `diagnostics.error` report through the persistence ledger and
-`delivery_failure` (see "Persistence failure reporting"), `finalGuard` surfaces as
-`verification.status: "error"`, `reflection.onReflection` and the compaction hooks
+`delivery_failure` (see "Persistence failure reporting"), `reflection.onReflection` and the compaction hooks
 `onBeforeFold` / `onAfterFold` still let an uncaught throw reach `fail()`, and
 `todoStateProvider` / `semanticStateProvider` surface as `status: "error"` run-state
 sections. Do not extrapolate observer isolation to those callbacks.
@@ -2274,10 +2275,9 @@ Do not extrapolate it to the rest of the engine:
   (`normalizeWrapupWithLlm` at `src/reflection/wrapup.js`), and the `fold-llm` default summarizer
   (`finalPersistence` at `src/loop/orchestrator.js`). None of them consumes this budget.
 - **The run itself is never retried.** Whole-run rerun/requeue policy belongs to
-  the host (ADR-012), and `maxTokenContinuations` (engine-internal default `3`, no longer a host knob
-  since issue #229) and
-  `finalGuardMaxRetries` are separate budgets: the first continues a response
-  truncated by `max_tokens`, the second re-asks the final-answer guard. Neither
+  the host (ADR-012). `maxTokenContinuations` (engine-internal default `3`, no longer a host knob
+  since issue #229) continues a response truncated by `max_tokens`; the budget that used to be spelled
+  `finalGuardMaxRetries` is deleted together with the guard's revise loop (issue #1338). Neither
   is an error-retry budget, and neither is affected by `retry`.
 
 ### Streaming: same budget, one behaviour change to know about
@@ -2771,7 +2771,7 @@ Durable run-state facts live in the two append-only channels the engine already 
 board, todo, the semantic slot, the two one-shot quotas, and the two fold-channel degradations. The
 in-memory run-state object, `runState.rendered` (what the model sees) and `result.runState` (the
 host-facing read surface) are unchanged. Terminal status is now the host's own decision, derived from
-the result: `verification.status` → `succeeded` / `unverified_error` / `guard_error`, and a throw →
+the result: `verification.status` → `succeeded` / `unverified_error` (issue #1338 deletes the third guard-era status a `guard_error` verification used to map to — with the guard gone, no verification state can mean "the checker itself broke"), and a throw →
 `aborted` when the signal aborted, else `failed`. `stateVersion` is no longer durable (it counts from 0
 again after a resume), so a host-side semantic provider that compares versions may see `status=stale`
 once after a resume. The migration table lives in `docs/host-upgrade-guide-0.42.0.md`
@@ -3405,7 +3405,7 @@ A correct pre-written `RoundRecord` must satisfy:
   next bullet), so host `:input:` keys never collide with engine rows.
 - **Engine control rows (issue #326):** text the engine injects into the model's
   context **after** the current round record has already been written — the judge
-  advisory nudge, the extension continuation note, the final-guard revise note, and
+  advisory nudge, the extension continuation note, the deliverables gap-round note, and
   the forced-final instruction together with its final assistant message — is
   journaled **at the moment it is produced**, as an engine-namespace row keyed
   `"<runId>:engine:round:<n>:control:<slot>"` (`slot` ∈ `judge-nudge` /
@@ -3475,7 +3475,7 @@ What a host can observe, and what it must not conclude:
 
 - **It is a message in `messages`.** Shape: `{ role: "user", content: [{ type: "text", text }], meta:
   { source: "judge-control" } }` — the #323 marker, so judge input keeps skipping it while the main model
-  reads it. It is **not** a new payload key, and nothing is added to the `finalGuard` payload.
+  reads it. It is **not** a new payload key, and nothing is added to the deliverables gate's facts.
 - **It is journaled as an ordinary `:control:` row**, `dedupKey` `<runId>:engine:round:<n>:control:resume-notice:<fp>`,
   where `<fp>` is a fingerprint of the body. Same facts ⇒ same key ⇒ the crash-rerun writes no second row and
   the resumed run does not inject a second copy; different facts (e.g. the previous crash recorded
@@ -3486,7 +3486,7 @@ What a host can observe, and what it must not conclude:
   `:control:` row) than the crashed ledger did; `round` accounting, `result.messages`, and input-token
   counts all include it. A first (non-resumed) run is byte-for-byte unchanged.
 - **It is not a verification mechanism.** It is advice to the model, not a gate: `verification` still comes
-  from `finalGuard` / deliverables, and a resumed run with an `accept`ing guard is `verified` whether or
+  from the deliverables gate, and a resumed run whose criteria all pass is `verified` whether or
   not the model acted on the notice. The engine cannot make the model verify anything — so a host whose
   tools have side effects should still make those calls idempotent on its own side (a key, a lock, a
   dedupe table). See the upgrade guide's “what did not change” section.
@@ -3811,7 +3811,7 @@ counter left inside the closure — forced hosts to hardcode
 `usage: { input_tokens: 0, output_tokens: 0 }, rounds: 0` in their `catch`
 branch, so the longest (most expensive) runs were booked as zero, and summing
 the per-round `usage` events does not recover the truth: those events are only
-emitted after a provider response completes, and the closing `final_guard` /
+emitted after a provider response completes, and the closing judge /
 forced-final provider calls never emit one. Hosts must read the payload off the
 caught error; giving up on bookkeeping for a stopped run is not allowed.
 
@@ -3981,18 +3981,18 @@ Two CLI-side behaviours, no `src/` change:
 
 ### Value-added calls before the terminal decision (issue #282)
 
-The round judge and the final guard are *value-added* calls sitting between the last
-model round and the terminal decision. Each costs a real provider round trip, and
-neither of them may overwrite a user abort. The rule is one line, and since issue #282
+The round judge and the deliverables gate sit between the last model round and the terminal decision.
+The judge costs a real provider round trip; the gate is mechanical and costs none.
+Neither of them may overwrite a user abort. The rule is one line, and since issue #282
 it is enforced at the terminal decision itself instead of being patched in at each call
-site: **`aborted` outranks `judge_done` and `final_guard_*`**.
+site: **`aborted` outranks `judge_done` and `deliverables_unverified`**.
 
 | Scenario | Engine behaviour | What the host sees |
 |---|---|---|
 | `signal.abort()` was already set when the end-turn judge would start | the judge call is **skipped entirely** — the entry guard is `roundJudgeEnabled && isEndTurn && !signal?.aborted` in `src/loop/orchestrator.js` | one fewer model request than before issue #282, and stop latency drops from one LLM round trip to immediate |
 | abort while the judge request is in flight | the judge call is interrupted and the abort error reaches `fail()` | `reason: "aborted"` carrying the issue #180 payload |
 | abort after the judge returned, before the terminal reason is derived | the terminal `stop` branch checks the signal first (`throwIfAborted(signal)` at its head) and throws instead of returning the judge's verdict | `reason: "aborted"` plus `{usage, rounds, partial:true}` — **never** `judge_done` |
-| abort while `finalGuard` runs | the same checkpoint immediately before `finish(reason)` re-checks the signal | `reason: "aborted"`, never `final_guard_unverified` |
+| abort while the deliverables gate runs | the same checkpoint immediately before `finish(reason)` re-checks the signal | `reason: "aborted"`, never `deliverables_unverified` |
 
 Text the model already produced is not lost by the abort: it stays on `error.finalText`
 (issue #180). When the judge did run, its verdict is still recorded on the judge-record
@@ -4102,10 +4102,11 @@ Four things a host has to read correctly, because getting them wrong silently mi
   key is always present. Both buckets are booked at the single accounting point
   (`addUsage` (`src/loop/orchestrator.js`)) through one `account` argument, so there is no
   second ledger to drift.
-- **`finalGuard` usage is in neither bucket, and the abort payload carries no split.** The
-  guard is a **host** callback: the engine never issues that call and cannot measure it, so it
-  must not be counted as model output or as engine overhead — a host whose guard calls a model
-  books that cost itself. And an aborted run still throws with `error.usage` /
+- **The deleted `finalGuard` call used to be in neither bucket, and the abort payload carries no split.** The
+  guard was a **host** callback: the engine never issued that call and could not measure it, so it
+  was never counted as model output or as engine overhead — a host whose guard called a model
+  booked that cost itself. Issue #1338 deleted the callback, and the mechanical deliverables gate that
+  stands at the same place issues no provider call either. An aborted run still throws with `error.usage` /
   `termination.usage` only (issue #180). The two buckets are additive on the **success result**
   **only**, and there `usage` remains the sum of the two, field by field. A `RoundRecord` has no
   such key: it carries no `modelUsage`, so `record.usage` is the **model bucket alone** (the
@@ -4241,10 +4242,10 @@ and `compacted` keeps its existing meaning (it may be `false`).
 | `compaction_deferred` event | `onEvent`, one per deferred compaction | **Additive (issue #588).** `{ type: "compaction_deferred", runId?, round, reason: "pending_tool_use", detail: string }` — emitted when the compaction inside a `max_tokens` continuation is skipped because the request tail is an assistant `tool_use` whose `tool_result` has not arrived (`pendingTailToolUses` (`src/loop/pending-tool-result.js`)). Nothing is settled and no pairing rule is loosened; the next round's compaction sees the completed round. No termination semantic changes. |
 | `max_tokens_tool_use_dropped` event | `onEvent`, one per discarded round | **Additive (issue #1192).** `{ type: "max_tokens_tool_use_dropped", runId?, parentRunId?, round, maxTokens?, droppedToolCalls: [{ id?, name?, toolCallKey? }] }` — emitted when a response was truncated by `max_tokens` (`stopReason: "max_tokens"`) **and** already carried a `tool_use` (real-run shape: `writeFile` whose argument JSON was cut in half). That round is now **discarded as a whole**: the assistant message is popped from `messages` (and `messageRounds`), **no message row is written to the ledger** (so a resumed rebuild matches), the truncated `tool_calls` are never sent back upstream (no dangling `tool_calls` tail — that was the upstream 400 — and no synthesized `tool_result`), and the model gets a `nudge` control message (`meta.source: "judge-control"`) naming the dropped blocks, the actual `maxTokens` value, and asking it to re-issue in smaller batches. `toolCallKey` is the value **already bound during streaming** (`src/tool-fact.js` `peek`, never freshly allocated) so a streaming host can close the `tool_call` card it already opened; `maxTokens` is omitted when the limit cannot be resolved. Plain-text `max_tokens` truncation (no `tool_use`) still enters the continuation loop unchanged; three consecutive discarded rounds end the run with the existing `continuation_exhausted` termination. |
 | `user_turn_guard_unrecoverable` event | `onEvent`, one per request view that reaches the guard's last resort (i.e. per provider attempt) | **Additive (issue #296).** `{ type: "user_turn_guard_unrecoverable", runId?, parentRunId?, round, channel: "chat" \| "chatStream", reason: "empty_view" \| "no_user_turn" \| "invalid_view", detail: string }` — the request-view user-turn invariant ran out of fallbacks: `ensureUserTurnView` (`src/loop/request-user-view.js`) found no usable user turn in the request view **and** no donatable user turn in the unfolded source, so the request is sent **unchanged** — the engine neither fabricates a user turn nor throws. An upstream that requires a user query answers `400`; this event is emitted **before** that request goes out, so it is the join key between the failure and its cause (until #296 the case was filtered out and left no trace anywhere). `reason` names the sub-case: `empty_view` (nothing left in the view), `no_user_turn` (non-empty, no real user turn — a pure `tool_result` carrier does not count), `invalid_view` (a user turn exists but the `tool_use`/`tool_result` pairing is illegal). The first sentence of `detail` is fixed text hosts can assert on. The two other guard actions (`preserved_latest_user_turn` / `abandoned_fold`) keep landing in `compactionStats.userTurnGuard` and never emit this event; this one is deliberately **not** written into `compactionStats`, because it can fire in a round that compacted nothing and would make "did this round compact" unreadable. |
-| `host_steer_injected` event | `onEvent`, one per successful turn-boundary injection | **Additive (issue #753 C1).** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }` — `capabilities.hooks.nextUserTurn` answered with a non-empty string and the engine appended it as a real `role: "user"` turn **at the turn boundary**: after `throwIfAborted(signal)`, before the round slice (`const roundStart = messages.length`) opens. That placement is the whole contract: the injected turn sits inside the **next** round's record, so it needs no `:control:` line and a resume reads it as an ordinary user turn (`store.load()` shows its prose; the row is `kind: "message"` with a `seq`, never a `:control:` line). `round` is the boundary the hook was asked about (the text is consumed by the round that starts next, whose `round_start` carries `round + 1`); `chars` is the length of the injected text. Tier `fact` — see the event tier table. Declines are silent by design (`null` / `undefined` ⇒ no event, no row, byte-identical ledger); a throw or a non-string answer is counted in `diagnostics.steer.rejected` and reported through `reportObserverError(..., { channel: "nextUserTurn" })`, the same accounting as a `finalGuard` verification failure — **never** a different terminal state. |
-| `finalTextShape` result key + `final_text_textualized_tool_call` event | `result.finalTextShape` on every **non-throwing `finish()` path** — i.e. every terminal that finalizes via `finish()`: `end_turn` *and* `max_rounds_cap` / `final_guard_unverified` / `no_tool` / `stall` all carry the key and emit the event the same way (the test `test/loop-final-text-shape-862.test.js` pins `max_rounds_cap`); `failed` / `aborted` go through `fail()` / abort and carry **neither** the key nor the event; `onEvent` at most once per terminal (a resume re-run is a new terminal and emits one again) | **Additive (issue #862, fix A).** Some upstreams/gateways encode the tool call *into* `content`, so the engine's last round legitimately looks like "no `tool_use` + `end_turn` + non-empty text" and the run is judged `completed` while what it delivered is a textualized call, not a conclusion. `result.finalTextShape` = `{ textualizedToolCall: true, marker: string }` when the **final text** matches the shared marker set; **absence means no match** — the key is never written as `false`, the same "no fact, no key" rule as `finalTextFallback`. `marker` is the matched pattern verbatim (first hit in list order = priority). The companion event carries `{ type: "final_text_textualized_tool_call", runId?, round, marker }`. **Neither one changes any terminal semantics**: `termination.reason` stays `end_turn`, and `rounds` / `usage` / `verification` are untouched. (Refusing to *finalize* such a text was fix B, and fix B landed as issue #865 — what it refuses is the **`judge_done` stop**, not finalization: a plain `end_turn` run still accepts this text as its final text, so `termination.reason` stays `end_turn` and this key keeps its meaning.) The marker set is exported as `DEFAULT_TOOLCALL_MARKERS` (`src/loop/final-text-shape.js`, re-exported from the package root) so the host can drop **its own copy of the feature set and matching rule** — two sources of truth were the forbidden outcome of that ticket. What the host must **keep** is its `parseToolCallMarkers` (the shape gate at env-parse time) and the `TEXTUALIZED_MARKER_MAX_CHARS` upper-bound truncation: the kit version has no equivalent for either (no env surface, no 120-char cap, and `detectTextualizedToolCall` returns `string|null` rather than the host's `{ hit, marker, chars }`). `stripCode` runs before matching, so a marker quoted inside a fenced code block or `inline code` is not a hit. |
+| `host_steer_injected` event | `onEvent`, one per successful turn-boundary injection | **Additive (issue #753 C1).** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }` — `capabilities.hooks.nextUserTurn` answered with a non-empty string and the engine appended it as a real `role: "user"` turn **at the turn boundary**: after `throwIfAborted(signal)`, before the round slice (`const roundStart = messages.length`) opens. That placement is the whole contract: the injected turn sits inside the **next** round's record, so it needs no `:control:` line and a resume reads it as an ordinary user turn (`store.load()` shows its prose; the row is `kind: "message"` with a `seq`, never a `:control:` line). `round` is the boundary the hook was asked about (the text is consumed by the round that starts next, whose `round_start` carries `round + 1`); `chars` is the length of the injected text. Tier `fact` — see the event tier table. Declines are silent by design (`null` / `undefined` ⇒ no event, no row, byte-identical ledger); a throw or a non-string answer is counted in `diagnostics.steer.rejected` and reported through `reportObserverError(..., { channel: "nextUserTurn" })` — **never** a different terminal state. |
+| `finalTextShape` result key + `final_text_textualized_tool_call` event | `result.finalTextShape` on every **non-throwing `finish()` path** — i.e. every terminal that finalizes via `finish()`: `end_turn` *and* `max_rounds_cap` / `deliverables_unverified` / `no_tool` / `stall` all carry the key and emit the event the same way (the test `test/loop-final-text-shape-862.test.js` pins `max_rounds_cap`); `failed` / `aborted` go through `fail()` / abort and carry **neither** the key nor the event; `onEvent` at most once per terminal (a resume re-run is a new terminal and emits one again) | **Additive (issue #862, fix A).** Some upstreams/gateways encode the tool call *into* `content`, so the engine's last round legitimately looks like "no `tool_use` + `end_turn` + non-empty text" and the run is judged `completed` while what it delivered is a textualized call, not a conclusion. `result.finalTextShape` = `{ textualizedToolCall: true, marker: string }` when the **final text** matches the shared marker set; **absence means no match** — the key is never written as `false`, the same "no fact, no key" rule as `finalTextFallback`. `marker` is the matched pattern verbatim (first hit in list order = priority). The companion event carries `{ type: "final_text_textualized_tool_call", runId?, round, marker }`. **Neither one changes any terminal semantics**: `termination.reason` stays `end_turn`, and `rounds` / `usage` / `verification` are untouched. (Refusing to *finalize* such a text was fix B, and fix B landed as issue #865 — what it refuses is the **`judge_done` stop**, not finalization: a plain `end_turn` run still accepts this text as its final text, so `termination.reason` stays `end_turn` and this key keeps its meaning.) The marker set is exported as `DEFAULT_TOOLCALL_MARKERS` (`src/loop/final-text-shape.js`, re-exported from the package root) so the host can drop **its own copy of the feature set and matching rule** — two sources of truth were the forbidden outcome of that ticket. What the host must **keep** is its `parseToolCallMarkers` (the shape gate at env-parse time) and the `TEXTUALIZED_MARKER_MAX_CHARS` upper-bound truncation: the kit version has no equivalent for either (no env surface, no 120-char cap, and `detectTextualizedToolCall` returns `string|null` rather than the host's `{ hit, marker, chars }`). `stripCode` runs before matching, so a marker quoted inside a fenced code block or `inline code` is not a hit. |
 | `extensionCount` / `maxExtensions` result keys | `result.extensionCount` and `result.maxExtensions` on every **non-throwing `finish()` path** (including `max_rounds_cap`), only while reflection is in effect | **Additive (issue #1219).** Two top-level **numbers** reporting the round-extension quota state at the terminal: `extensionCount` is how many mid-run extensions actually landed this run (same counter the governor consumes — there is no second tally), `maxExtensions` is the configured ceiling for this run. **No fact, no key:** when reflection is not in effect (`reflection: false`, or `reflection` unset with `maxRounds` below the auto-enable threshold 16, or `reflection` unset with `ERIX_NO_REFLECTION=1` — that env var only gates the auto-enable path, an explicit `reflection: true` / `{ enabled: true }` still turns reflection on) **both keys are absent** — never written as `false` / `null`, the same rule as `finalTextShape` / `finalTextFallback`. **Neither key changes any terminal semantics**: `termination.reason`, `rounds`, `usage`, `verification` are byte-identical to before. The host's use is attribution under `termination.reason === "max_rounds_cap"`: `extensionCount >= maxExtensions` says the stop came from **the extension quota running out**, while `extensionCount < maxExtensions` says it came from something else (the judge never answered `extend`, `timeGuarded`, the budget gate, …) — a distinction that did not exist on the terminal object before this issue. `test/loop-extension-terminal-fields-1219.test.js` pins all three cells (quota exhausted / quota untouched / reflection off). |
-| `deliverable_blind` event | `onEvent`, **at most one per run** (one-shot flag `deliverableBlindEmitted` in `runLoopState`, same family as `finalTextShapeEmitted`) | **Additive (issue #881).** "The deliverable criterion could not decide this run" is now said out loud. Emitted by `callFinalGuard` (`src/loop/termination.js`) **right after** `buildFinalGuardPayload` returns and **before** the host's `deliverables` checks, with `{ type: "deliverable_blind", runId?, round, execWriteCount?, execWriteUnresolvedCount? }`. The condition reads the payload's **own** three blind-spot keys — any one of them is enough: `fileWritesBlind === true` \|\| `fileWritesBlindToExec === true` \|\| `(execWriteUnresolvedCount ?? 0) > 0` (one source of truth: the emitter does not re-derive blindness). Numeric keys are written only when the payload carries them (`0` is never written, same rule as the payload), `runId` only when the host supplied one. **The event is deliberately NOT emitted inside `buildFinalGuardPayload`**: that is an exported **pure** constructor called directly by tests, and a side-effecting emitter would leak events into a caller that only wanted the payload. **No verdict changes**: `createDeliverableChecks` still answers `ok: true` with a "cannot decide" detail (#711's semantics kept — fail-closing would judge every shell-writing run red), and `termination.reason` / exit code are untouched. Tier `fact` — the three counters live only in the payload, so this event is the fact's only durable copy. **Two boundaries, both deliberate:** (1) it can only fire when a **`finalGuard` is configured** — `callFinalGuard` is reached only behind `typeof finalGuard === "function"`, and the deliverable criterion hangs off that guard, so with no guard there is no "cannot decide" to report; (2) it does **not** cover "the model declared no write at all" — and note the precondition: that only holds when **no `exec` ran at all**. A run that ran a *read-only* `exec` (`ls -la`) still trips the coarse flag `fileWritesBlind` (#386: exec ran + empty ledger), so this event **does** fire and the payload genuinely says "cannot decide". Only a run with neither a declaration nor any `exec` has an empty ledger and an empty criterion set (vacuously true), with none of the three keys present, and it still passes **silently**; that half belongs to issue #391 and is explicitly **not** part of this one. On the human-facing side `bin/run-event-handlers.js` exports `formatDeliverableBlindLine(event)` (same shape and channel as `formatTextualizedToolCallLine`: one neutral stderr line, or `null`) naming both counts — read it as "do not mistake 'the ledger has nothing' for 'no file was written'", and declare `deliverablePaths` (or use parseable write targets) when specific files must be delivered. |
+| `deliverable_blind` event | `onEvent`, **at most one per run** (one-shot flag `deliverableBlindEmitted` in `runLoopState`, same family as `finalTextShapeEmitted`) | **Additive (issue #881).** "The deliverable criterion could not decide this run" is now said out loud. Emitted by the deliverables gate (`src/loop/termination.js`) **right after** its engine facts are assembled and **before** the host's `deliverables` checks, with `{ type: "deliverable_blind", runId?, round, execWriteCount?, execWriteUnresolvedCount? }`. The condition reads the gate facts' **own** three blind-spot keys — any one of them is enough: `fileWritesBlind === true` \|\| `fileWritesBlindToExec === true` \|\| `(execWriteUnresolvedCount ?? 0) > 0` (one source of truth: the emitter does not re-derive blindness). Numeric keys are written only when the gate facts carry them (`0` is never written, same rule as the facts), `runId` only when the host supplied one. **The event is deliberately NOT emitted inside the fact builder**: that is a **pure** constructor called directly by tests, and a side-effecting emitter would leak events into a caller that only wanted the facts. **No verdict changes**: the mechanical deliverable check still answers `ok: true` with a "cannot decide" detail (#711's semantics kept — fail-closing would judge every shell-writing run red), and `termination.reason` / exit code are untouched. Tier `fact` — the three counters live only in the gate facts, so this event is the fact's only durable copy. **Two boundaries, both deliberate:** (1) it can only fire when a deliverable criterion is **in force** — since issue #1338 the gate stands on its own, so the precondition is the criterion set (`requireDeliverable` / `deliverablePaths` / a host `deliverables` check) and not the presence of a guard callback; without a criterion there is no "cannot decide" to report; (2) it does **not** cover "the model declared no write at all" — and note the precondition: that only holds when **no `exec` ran at all**. A run that ran a *read-only* `exec` (`ls -la`) still trips the coarse flag `fileWritesBlind` (#386: exec ran + empty ledger), so this event **does** fire and the payload genuinely says "cannot decide". Only a run with neither a declaration nor any `exec` has an empty ledger and an empty criterion set (vacuously true), with none of the three keys present, and it still passes **silently**; that half belongs to issue #391 and is explicitly **not** part of this one. On the human-facing side `bin/run-event-handlers.js` exports `formatDeliverableBlindLine(event)` (same shape and channel as `formatTextualizedToolCallLine`: one neutral stderr line, or `null`) naming both counts — read it as "do not mistake 'the ledger has nothing' for 'no file was written'", and declare `deliverablePaths` (or use parseable write targets) when specific files must be delivered. |
 | `run_outcome` event | `onEvent`, exactly once per run — including runs where the judge never ran | `{ type: "run_outcome", runId?, model?, judgeModel?, rounds, judgeRecordCount, termination, verification }`. Emitted on the success path after persistence settles, and on the throwing path from `fail()`; a latch guarantees exactly one per run. `termination` / `verification` are copies of what `runToolLoop` returned (or what `fail()` built). |
 
 **Where an event lives in this document (issue #641).** The table above is the **additive** event
@@ -4260,7 +4261,7 @@ same emission sites against the **retention tier** of every name, in both direct
 that table and the cleanup predicate it feeds are “Event tiers and the cleanup predicate
 (issue #743)”. Events that are union members but documented outside this table: `tool_use` /
 `tool_result` / `tool_replay_decision_required` / `tool_output_aggregate` in “onEvent tool event
-field list”; `forced_final` in the stopping/verification section; `final_guard_extend` in the
+field list”; `forced_final` in the stopping/verification section; the extension event in the
 guard-extension sections; `context_unknown_option` in the assembly-port unknown-key section (the session continuity
 writer's `continuity_written` / `continuity_write_failed` left with issues #568/#589/#598/#640).
 The two gates stay side by side on
@@ -4310,19 +4311,19 @@ Nine reasons are enumerable on the return path (`runToolLoop` at `src/loop/orche
 `persistence_failed` is a tenth that only ever appears on the throw path, together with an eleventh
 (`run_id_not_fresh`) and a twelfth (`run_id_occupancy_unknown`), both issue #1263 — see the runId lifecycle
 paragraph), so they are listed too. `truncated` is `true` exactly for `max_rounds_cap`,
-`continuation_exhausted`, `stall`, and `final_guard_unverified` — the membership test is
+`continuation_exhausted`, `stall`, and `deliverables_unverified` — the membership test is
 `TRUNCATED_TERMINATION_REASONS` (`src/loop/termination.js`).
 
 | `termination.reason` | Triggering mechanism (file:line) | Position in the precedence chain | Host switch | Recommended host action |
 |---|---|---|---|---|
 | `end_turn` | governance stop `completion` (`src/reflection/governor.js`) or the fall-through stop `complete` (`src/reflection/governor.js`), both mapped by `terminationReasonForAction` (`src/loop/termination.js`). Inputs: `shouldContinue` (`src/loop/orchestrator.js`), `completionSignalDetected` from a wrapup envelope `done:true`, a `completion.signals` text match, or the LLM normalizer (the end-turn wrap-up block in `src/loop/orchestrator.js`, which calls `normalizeWrapupText` (`src/reflection/wrapup.js`)) | lowest-priority stop in the round chain — every other stop and nudge is evaluated first, and the round judge (`callRoundJudge` (`src/loop/judge-runner.js`)) can pre-empt it with `judge_done` (`src/loop/orchestrator.js`) | not disableable (it is the normal success exit). `wrapup:false` removes the JSON envelope path (`src/loop/orchestrator.js`); `completion:{signals:[…]}` widens keyword detection (`src/loop/orchestrator.js`) | **accept**, but only after inspecting `verification.status` — `end_turn` alone is not a delivery proof |
-| `judge_done` | round judge `done:true` with `confidence >= 0.7` on an end-turn round (`isEndTurn` (`src/loop/orchestrator.js`)), mapped at `terminationReasonForAction` (`src/loop/termination.js`). **Since issue #473** it also requires that the judged round produced a **deliverable** (`text`) block, or that the model's own envelope did not say `done:false` — see step 6 of the round chain above. **Since issue #865** a `text` block that is a textualized tool call is **not** such a deliverable block | highest stop in the round: evaluated before the governor, so it outranks stall and completion | `reflection:false`, `reflection:{roundJudge:false}`, `ERIX_NO_ROUND_JUDGE=1`, `ERIX_NO_REFLECTION=1` (`src/loop/orchestrator.js`). Note reflection auto-enables at `maxRounds >= 16` (`src/loop/orchestrator.js`, `DEFAULT_REFLECTION_MIN_ROUNDS` (`src/loop/reflection.js`)) | **accept then verify**: this is a model-side claim, not a check. Route it through `finalGuard` / CI before downstream use |
+| `judge_done` | round judge `done:true` with `confidence >= 0.7` on an end-turn round (`isEndTurn` (`src/loop/orchestrator.js`)), mapped at `terminationReasonForAction` (`src/loop/termination.js`) | **A high-confidence judge claim, not a fact**: measured precision 77% at a median confidence of 1.00 (issue #435), i.e. confidently wrong | the model ended its turn and a **value-added** judge call agreed with it — the judge itself never asks whether the deliverable is on disk | since issue #435 a failing machine criterion **grants one extra round** instead of only relabelling the stop; if it still fails the run ends with this reason and `verification.status: "unverified"`. Route it through the deliverables gate / CI before downstream use |
 | `no_tool` | governance stop `noTool` (`src/reflection/governor.js`), gated by `noToolRound` (`src/loop/orchestrator.js`) and a streak `>= maxNoToolRounds`, default 3 (`maxNoToolRounds` at `src/loop/orchestrator.js`) | below the completion stop, above the `complete` fall-through | `completion:false` makes `noToolRound` permanently false, so the reason becomes **unreachable** and the run ends `end_turn` instead; `completion:{maxNoToolRounds:n}` moves the threshold (`0` stops on the first occurrence) | **retry / re-prompt**: the run stopped with no completion claim and `truncated:false`, so nothing was truncated — it stalled in prose. Alert if it repeats |
 | `stall` | identical tool-call signature inside the detection window (`stallWindow` (`src/loop/orchestrator.js`)), streak accumulation (`stallStreak` (`src/loop/orchestrator.js`)), stop in `decideRoundAction` (`src/reflection/governor.js`) with `STALL_STREAK_LIMIT` = 3 (`src/reflection/governor.js`), mapped at `terminationReasonForAction` (`src/loop/termination.js`) | second-highest stop — only `continuation_exhausted` outranks it; deliberately ordered above the wrap-up and repeated-error nudges so it cannot be starved — the ordering lives in `decideRoundAction` (`src/reflection/governor.js`) | `stallDetection:false` makes it **unreachable** (`errorHashes` at `src/loop/orchestrator.js`); `stallDetection:{window,mode}` re-tunes it; `ERIX_STALL_MODE` overrides the mode unless the option is `false` | **alert + retry differently**: `truncated:true`, so never accept the text as an answer. The host's own repeat-guard should trip here |
 | `continuation_exhausted` | provider kept answering `max_tokens` and the continuation budget ran out (`continuationExhausted` at `src/loop/orchestrator.js`, the token-continuation loop that reads it); governance stop `cap` (`src/reflection/governor.js`) mapped to this reason **before** `max_rounds_cap` (`src/loop/termination.js`) | **first** check in both governance entry points — the top of the chain | `maxTokenContinuations` (`messageRounds` at `src/loop/orchestrator.js`, **engine-internal default 3** — since #229 the host cannot set it; `0` would make the first `max_tokens` response terminal) | **retry with more output room** (larger `maxTokens`/`maxOutputTokens`), or accept the partial text and alert; `truncated:true` |
-| `max_rounds_cap` | the round loop runs out of `effectiveMaxRounds` (`runToolLoop` at `src/loop/orchestrator.js`, its tail after the last round). Since issue #1219 this is also where a run ends when extension is **no longer allowed** (quota spent, or `effectiveMaxRounds` already at `maxRoundsCap`): `decideWithEvaluation` (`src/reflection/governor.js`) no longer stops at `nearLimit` in that case — it defers to `decideRoundAction`, so the rest of the budget is spent. The only `cap` stop left inside the governor is the `continuationExhausted` one, and `terminationReasonForAction` (`src/loop/termination.js`) maps that to `continuation_exhausted` **before** this reason | runs after the last round, before any post-stop guard verdict stands | `maxRounds` (required option); extension headroom via `reflection:{maxExtensions, maxRoundsCap, extensionStep}` (`termination` at `src/loop/orchestrator.js`); `ERIX_NO_REFLECTION=1` disables auto-reflection | **resume or accept-partial**: use the multi-turn resume contract to continue, otherwise book the partial result and alert; `truncated:true` |
-| `final_guard_unverified` | a configured `finalGuard` ran and could not certify: non-continuable stop (`FINAL_GUARD_NON_CONTINUABLE_REASONS` (`src/loop/termination.js`)), revision limit (`finalGuardRetryLimit` (`src/loop/orchestrator.js`)), or the budget-exhaustion tail (`forceFinalIfNeeded` (`src/loop/termination.js`)). Only reachable for the six guard-eligible reasons listed in `FINAL_GUARD_TERMINATION_REASONS` (`src/loop/termination.js`) and only when `finalGuard` is a function (`src/loop/orchestrator.js`) | strictly **post-stop**: it replaces the reason after forced wrap-up and guard evaluation, never during round governance | omit `finalGuard` entirely (then `verification` is `skipped` / `no_final_guard` (`src/loop/orchestrator.js`)); `finalGuardMaxRetries` moves the revision limit (default 2, `budgetRounds` at `src/loop/orchestrator.js`) | **do not consume as a verified fact**: `verification.status === "unverified"` (`non_continuable` / `max_retries`). Route to human review or the test system |
-| `aborted` | the terminal `fail` (`src/loop/orchestrator.js`) path while the host signal is aborted | overrides failure classification on the throw path — the signal is checked first. Since issue #173 a host callback cannot reach this row by throwing: `signal.abort()` is the only callback-side trigger, and the issue #180 payload rule above still applies to it. Since issue #282 the same check also runs at the head of the terminal `stop` branch and again before `finish(reason)`, so a pre-terminal value-added call (round judge / final guard) can no longer rewrite a user abort into `judge_done` or `final_guard_unverified` — see "Value-added calls before the terminal decision (issue #282)" | nothing to disable: the trigger is the host's own `AbortSignal` | **bill, do not auto-retry**: read `error.usage` / `error.rounds` / `error.finalText` (issue #180) and `termination.partial`; the user asked for this stop. A **silent** run is no longer guaranteed to land here: since issue #441 the CLI wires the engine's retryable phase deadlines, so silence ends `failed` / `errorCode: "timeout"` once the retries are exhausted (see "Silence is a retryable deadline"); this row now means the signal was really aborted — by the host, or by the idle watchdog when no phase deadline could fire. When the watchdog is the one that fired, the payload still rides on the thrown error under `code: "idle_timeout"` (issue #440, see "The CLI's idle kill keeps the payload") |
+| `max_rounds_cap` | the round loop runs out of `effectiveMaxRounds` (`runToolLoop` at `src/loop/orchestrator.js`, its tail after the last round). Since issue #883 the cap is a **round cap**, not a request cap: continuations never move it | the round that should have stopped still makes one forced wrap-up call, which only rewrites `finalText`; the deliverables gate then reads the criteria before the verdict stands | `maxRoundLimit` reached — add budget or accept truncation; when a declared deliverable is what is missing, the gap round (issue #436) has already bought one extra round | do not treat the wrap-up text as model prose: `termination.forcedFinal === true` marks it |
+| `deliverables_unverified` | the deliverables gate ran and its criteria were not satisfied: a declared criterion failed (a host `check` or a mechanical criterion such as `files_written_exist`), or the gate exceeded `config.guard.deliverablesTimeoutMs`. **Renamed from `final_guard_unverified` by issue #1338** — the guard's own failure classes (`non_continuable` / `max_retries` / `guard_error`) are gone, so a failing gate has exactly one shape | declare no criterion (the run then ends on its own reason with `verification: skipped` / `no_checks`) | do not consume the final answer as a verified fact; `verification.reason` is `deliverables_failed`, and a gap round (issue #435 / #436) has already been attempted when the stop was `judge_done` / `max_rounds_cap` / `continuation_exhausted` |
+| `aborted` | the terminal `fail` (`src/loop/orchestrator.js`) path while the host signal is aborted | overrides failure classification on the throw path — the signal is checked first. Since issue #173 a host callback cannot reach this row by throwing: `signal.abort()` is the only callback-side trigger, and the issue #180 payload rule above still applies to it. Since issue #282 the same check also runs at the head of the terminal `stop` branch and again before `finish(reason)`, so a pre-terminal value-added call (round judge / deliverables gate) can no longer rewrite a user abort into `judge_done` or `deliverables_unverified` — see "Value-added calls before the terminal decision (issue #282)" | nothing to disable: the trigger is the host's own `AbortSignal` | **bill, do not auto-retry**: read `error.usage` / `error.rounds` / `error.finalText` (issue #180) and `termination.partial`; the user asked for this stop. A **silent** run is no longer guaranteed to land here: since issue #441 the CLI wires the engine's retryable phase deadlines, so silence ends `failed` / `errorCode: "timeout"` once the retries are exhausted (see "Silence is a retryable deadline"); this row now means the signal was really aborted — by the host, or by the idle watchdog when no phase deadline could fire. When the watchdog is the one that fired, the payload still rides on the thrown error under `code: "idle_timeout"` (issue #440, see "The CLI's idle kill keeps the payload") |
 | `failed` | any error thrown inside the run lifecycle, via `fail` (`src/loop/orchestrator.js`), the round-loop catch that funnels into `fail`, with `termination.errorCode` passed through by `withErrorCode` (`src/loop/termination.js`). A host observer throw is no longer one of those sources (issue #173) | catch-all: it outranks every pending governance decision because the round never completed | `retry:{attempts, backoffBaseMs, backoffMaxMs}` decides how much is retried before this reason appears (`src/loop/orchestrator.js`); the reason itself is not disableable | **branch on `termination.errorCode`** (issue #176): retryable (`timeout`, `rate_limited`, `server`) → backoff retry; `auth` → alert and stop; `invalid_request` / `not_found` / `conflict` (issue #179) → fix the request, the model name, or the colliding resource — re-sending the same payload cannot help; `unknown` → inspect `termination.detail` |
 | `persistence_failed` | same `fail` (`src/loop/orchestrator.js`) path, selected when the error carries persistence info, which also adds `operation` / `phase` / `sideEffect` (`src/loop/orchestrator.js`) | replaces `failed`, never the reverse; carries no `errorCode` (that field is `failed`-only) | `persistence:"none"` removes the transcript write path entirely; optional store capabilities degrade instead of failing (see capability tiers) | **alert**: side effects were tracked, so this is an integrity signal (ADR-013), not a retry candidate |
 | `run_id_not_fresh` | thrown before the first round and before any write (`src/loop/run-start-guard.js`, routed through the same `fail` in `src/loop/orchestrator.js`), selected when a **non-resuming** start finds that `runId`'s ledger non-empty; adds `runId` / `nonEmptyChannels` / `ledgerRowCounts`, and the error's own `code` repeats the value | a **refusal of the runId**, not a store fault: the store answered every read, so it deliberately carries **no** `operation` / `phase` / `sideEffect` (those three are `persistence_failed`-only) | never when `resume === true`; never with `persistence:"none"`; never on an empty ledger; the recovery-row channel is simply skipped when all three of its methods are absent (`appendRecoveryRow` / `listRecoveryRows` / `clearRecoveryRows`) — it then contributes nothing to `nonEmptyChannels`, while `load` / `loadEvents` still count on their own | **fix the identity**: either pass `resume: true` to continue this lineage or give the new generation a **new `runId`** — retrying the same combination repeats the refusal, and nothing was written meanwhile |
@@ -4343,25 +4344,40 @@ real relay on that shape, so a host that forwards one owns that risk.
 
 ### Verification status and CLI exit codes
 
-`verification` is a separate axis from the termination reason: an `end_turn` can
-come back `unverified`, and a `max_rounds_cap` / `stall` /
-`continuation_exhausted` can only ever end up `skipped` or `error` — with a guard
-configured, a `verified` verdict is not available to them, because a guard
-`accept` on those three reasons still terminates as `final_guard_unverified`
-(`FINAL_GUARD_NON_CONTINUABLE_REASONS` (`src/loop/termination.js`)). The CLI mapping is
+`verification` is a separate axis from the termination reason: an `end_turn` can come back
+`unverified`. Since issue #1338 the axis has **three** states and one mechanism behind it — the
+deliverables gate — so every reason can reach `verified`: the guard-era rule that denied it to
+`max_rounds_cap` / `stall` / `continuation_exhausted` (`FINAL_GUARD_NON_CONTINUABLE_REASONS
+(`src/loop/termination.js`)) is deleted together with the guard's verdict, and what decides the
+state is whether the criteria the host declared actually passed. The CLI mapping is
 `exitCodeForVerification` (`bin/cli.js`):
 
 | `verification.status` | Meaning | `verification.reason` seen in practice | CLI exit code |
 |---|---|---|---|
-| `verified` | the configured guard accepted this final answer | — (no reason field) | `0` |
-| `skipped` | nothing was checked — **not** a claim of correctness | `no_final_guard` (`src/loop/orchestrator.js`); CLI guard `no_capture_evidence` (`bin/final-guard.js`) / `no_extractable_candidates` (`bin/final-guard.js`) | `4` |
-| `unverified` | the check ran and was not satisfied | `non_continuable` (`src/loop/orchestrator.js`), `max_retries` (the `finalGuardRetries >= finalGuardRetryLimit` branch in `src/loop/orchestrator.js`) | `2` |
-| `error` | the guard threw, decided invalidly, or timed out (fail-open for availability, never `verified`) | `timeout` or `error`, both resolved by `errorReason` (`src/loop/termination.js`) | `3` |
+| `verified` | every criterion in force passed | — (no reason field) | `0` |
+| `skipped` | nothing was checked — **not** a claim of correctness | `no_checks` | `4` |
+| `unverified` | the deliverables gate ran and its criteria were not satisfied | `deliverables_failed` | `2` |
 
-`exitCodeForVerification` returns `0` for any other status, including a missing
-`verification` object, so **exit code 0 is not by itself proof of a verified
-answer** — read `verification.status`.
+There is no `error` state any more: a throwing or hanging criterion is recorded as a failed
+criterion (`detail: "timeout"` / `"threw"`) and lands on `unverified` / `deliverables_failed`, so
+exit code `3` has no producer left and stays in the CLI's numbering only as a retired value.
 
+The `reason` field is a **two-value** vocabulary: `deliverables_failed` when a criterion did not
+pass (or the gate timed out) and `no_checks` when no criterion is in force; absent on `verified`.
+The guard-era spellings (`guard_error`, `machine_only`, `pending`, `no_final_guard`,
+`non_continuable`, `max_retries`) are deleted with the guard.
+
+`verification.metrics` is the **gate's counter**, not a second verdict, and the two buckets stay
+separate: `metrics.deliverable_gap_rounds` is written **only** when a gap round actually ran,
+and the one-shot flag the gap round claims (`governor.guardExtensionUsed`) is shared with the
+round-count extension path, so no combination of bridges can spend two extensions in one run
+(the same ledger-persisted quota `stall` never touches). The guard-era keys
+(`verified` / `skipped` / `revised` / `unverified` / `guard_error` / `guard_extensions` /
+`deliverables_machine_only`) are deleted, and the object is now built from the engine's own
+`verificationMetrics` counter. **A counter is not a verdict**: `verification.status` is the only
+field that says whether an answer may be consumed, and the ledger keeps recording the engine's
+own facts (`end_turn` still means "the model ended its turn") next to a `verification` that
+answers a different question (issue #1285).
 A **failed terminal state** has its own code since issue #661: a run that ends with
 `termination.reason === "failed"` exits **`5`** (`exitCodeForRunFailure` in
 `bin/cli.js`), which is a failure signal, not a verification outcome. Before #661
@@ -4485,20 +4501,17 @@ Within one round, exactly one mechanism gets to decide, in this order
    (`src/loop/termination.js`) is false, i.e. only when the run would otherwise
    end with no terminal text (the forced wrap-up lives in
    `forceFinalIfNeeded` (`src/loop/termination.js`)). Once that call
-   returns, `finalGuard` may accept, skip,
-   revise, or fail. A `revise` verdict is not terminal: it injects a user
-   message and governance starts over for that round
-   (`appendEngineMessagesToTranscript` (`src/loop/orchestrator.js`)). Revision retries are bounded by
-   `finalGuardMaxRetries` (default 2, `budgetRounds` at `src/loop/orchestrator.js`),
-   and the guard's own timeout defaults to 30 s
-   (`budgetRounds` at `src/loop/orchestrator.js`).
-   **Coverage is not safety (issue #475 §2)**: `FINAL_GUARD_TERMINATION_REASONS`
-   (`src/loop/termination.js`) already contains `end_turn` and `no_tool`,
-   so a host that wires a `finalGuard` has always run it on those two reasons.
-   If the guard judges by the deliverable, a silent run gets caught; if it is a
-   rubber stamp (`finalText.trim() !== ""`), it certifies that silent run as
-   `verified`. Reading "the guard covers those reasons" as "those reasons are
-   safe" is the error this clause exists to prevent.
+   returns, the deliverables gate reads the run's facts against the declared criteria: a failing
+   gate renames the stop to `deliverables_unverified`, a passing one leaves the reason alone (see
+   "Final-answer verification"). There is no verdict callback left to consult and no revise loop —
+   the guard that could answer `accept` / `skip` / `revise` is deleted (issue #1338), together with
+   `finalGuardMaxRetries` and the per-guard deadline that used to be configured here
+   (`config.guard.deliverablesTimeoutMs` is the surviving knob, and it bounds the criteria).
+   **Coverage is not safety (issue #475 §2)** still holds, now as a statement about criteria: a
+   criterion that accepts whenever `finalText.trim() !== ""` certifies a silent run as
+   `verified`, so declare criteria that read the mechanical facts (`fileWrites` /
+   `execWriteCount`), not the prose. Reading "the gate runs on those reasons" as "those reasons
+   are safe" is the error this clause exists to prevent.
    The wrap-up text is **payload-only** (issue #467): it reaches the host through
    `result.finalText`, plus one extra journal row written by
    `appendEngineMessagesToTranscript` (`src/loop/orchestrator.js`) whose
@@ -4515,9 +4528,9 @@ Within one round, exactly one mechanism gets to decide, in this order
    (`src/loop/termination.js`), which only states the fact that the wrap-up produced
    no text — and `result.finalTextFallback` is `true`, so a host can tell an engine
    fallback from model prose without matching strings. The placeholder is applied
-   **after** `finalGuard` (it never enters the guard payload or a `deliverables`
-   `check`), so it cannot improve `verification` (`skipped` without a guard,
-   `unverified` when the guard did not pass), and it is never written into
+   **after** the deliverables gate has read the model's text (it never enters a `deliverables`
+   `check`), so it cannot improve `verification` (`skipped` with no criterion declared,
+   `unverified` when a criterion failed), and it is never written into
    `messages` / the transcript: those keep exactly what the model produced.
    A third shape of "the final text is not a conclusion" is reported but **not** rewritten
    (issue #862): when the final text matches the shared textualized-tool-call marker set,
@@ -4978,7 +4991,7 @@ consequences are host-observable:
   `done` is the shape example (whose `done` is `false`), because the old inline rule ("a clear
   conclusion / the artifact is ready ⇒ `done=true`; stopped or gave up ⇒ judge whether the output is
   decidable") was deleted with that prompt, and **no test pins `done` under the unified prompt**.
-- **The gate is shared, and it judges the agent's own text.** Every `findings` value must
+- **The gate is shared, and it judges the agent's own text.** Every declared finding value must
   occur verbatim in the agent's original text; entries that do not are dropped **silently at this
   entry** — the `dropped` list is only visible one level down, on the return value of
   `normalizeModelJson` / `wrapupGate`, never on the wrap-up return value — instead of rejecting the whole envelope. The check never uses the
@@ -5007,7 +5020,9 @@ input that is already a parseable envelope, or one the L1 rules can repair, come
 is now repaired).
 
 `summary` and `output` are prose for the user, not declared facts, so they are **not**
-verbatim-checked; only `findings` is.
+verbatim-checked. The wrap-up envelope's `findings` field — the only field this gate used to have
+anything to check — is deleted by issue #1338, so the surviving `selfReport` envelope
+(`{ done, summary, output }`) has no verbatim-checked field.
 
 ## Reusable normalization primitives
 
@@ -5031,240 +5046,70 @@ response conversion.
 
 ## Final-answer verification
 
-Before consuming a `runToolLoop` result, the host must inspect
-`verification.status`:
+Before consuming a `runToolLoop` result, the host must inspect `verification.status`. Since issue
+#1338 the only mechanism behind it is the **deliverables gate**: a mechanical check of what the run
+was declared to deliver. The provenance guard that used to sit here — a host callback that read the
+captured evidence and answered `accept` / `skip` / `revise` — is deleted, together with its flags
+(`--final-guard` / `--no-final-guard` / `ERIX_FINAL_GUARD`), its callback
+(`finalGuard` / `capabilities.hooks.finalGuard`), its retry budget (`finalGuardMaxRetries`), its
+budget-stop bridge (`finalGuardExtend`), its `findings` protocol and the statuses and reasons it could
+produce. The upgrade guide carries the name-by-name mapping.
 
 | Status | Contract |
 |---|---|
-| `verified` | The only status the loop uses for a final answer accepted by the configured guard. |
-| `skipped` | There was nothing the guard could compare, or the guard was not enabled. **This does not mean that the answer is correct** and must not be rewritten as `verified`. The CLI exits with code 4, so "not checked" is distinguishable from `verified` (exit code 0). |
-| `unverified` | The required provenance check was not satisfied. The CLI exits with code 2; the host must not consume the result as a successful result. |
-| `error` | The guard threw, returned an invalid decision, or timed out. The CLI exits with code 3; the host must not consume the result as a verified fact. |
+| `verified` | Every criterion in force passed. This is the only status a downstream consumer may treat as a proven final answer. |
+| `skipped` | Nothing was checked, because no criterion was in force. **This does not mean that the answer is correct** and must not be rewritten as `verified`. `verification.reason` is `no_checks`. The CLI exits with code 4, so "not checked" stays distinguishable from `verified` (exit code 0). |
+| `unverified` | The gate ran and its criteria were not satisfied. `verification.reason` is `deliverables_failed`. The CLI exits with code 2; the host must not consume the result as a successful result. |
 
-`finalGuard` is opt-in in both `runToolLoop` and the CLI. Omitting it from
-`runToolLoop` produces `status: "skipped"` with `reason: "no_final_guard"`.
-The CLI enables it with `--final-guard` or `ERIX_FINAL_GUARD=1`; it is disabled
-by default, and `--no-final-guard` is a compatibility no-op. The default
-`finalGuardTimeoutMs` is 30000; non-positive values use that default. The
-verification exit codes above describe verification outcomes only; ordinary
-provider, tool, or loop failures follow the normal failure path.
+The vocabulary is closed on both fields: `verification.status` ∈ `skipped` / `verified` /
+`unverified`, and `verification.reason` ∈ `no_checks` / `deliverables_failed` (absent when
+`verified`). The guard-era reason values (`guard_error`, `machine_only`, `pending`, `no_final_guard`,
+`non_continuable`, `max_retries`) are deleted. A run that ends `end_turn` with no criterion declared
+is `skipped` / `no_checks`, and the host's own check must not rewrite that as a proof.
 
-`verification.metrics` is the guard's **decision counter**, not a second verdict:
-`metrics.verified` counts guard calls that returned `accept`, so a run stopped by
-`max_rounds_cap` with an `accept` verdict reads `metrics.verified: 1` while
-`verification.status` stays `unverified` (`reason: "non_continuable"`,
-`termination.reason: "final_guard_unverified"`) — the counter says "a verdict was
-rendered", the status says "nothing was accepted". To decide whether an answer was
-accepted, read `verification.status` **only**; `metrics` is observability and must never
-be read as a status.
+The gate runs on the terminal decision, and a failing gate renames the stop:
+`termination.reason: "deliverables_unverified"` (the guard-era spelling `final_guard_unverified` is
+renamed, issue #1338). `aborted` still outranks it, and `end_turn` with passing criteria stays
+`end_turn`.
 
-The loop calls a configured guard before stopping for
-`end_turn`, `no_tool`, `judge_done`, `max_rounds_cap`, `stall`,
-or `continuation_exhausted`. The guard receives
-`finalText`, `findings`, `messages`, `round`, `rounds`, `signal`, and
-`termination`. `findings` is the completion envelope's declared
-`label -> exact value` map; it is the authoritative carrier for verifiable
-claims, and `finalText` is not parsed for them. `{ action: "accept" }` permits normal
-termination. `{ action: "skip", reason }` terminates with `skipped`. A
-`{ action: "revise", message }` decision is injected as a separate user text
-message and the loop continues, up to `finalGuardMaxRetries` revision retries
-(default 2). If revision is still required at the limit, the loop keeps the
-last `finalText`, sets `verification.status` to `unverified`, and terminates
-with `termination.reason === "final_guard_unverified"` (fail-closed).
+`verification.metrics` is the gate's **counter**, not a second verdict: `deliverables_checked` /
+`deliverables_failed` count criterion evaluations across the run's gate passes, and
+`deliverable_gap_rounds` is present **only** when a gap round actually ran. The guard-era keys
+(`verified` / `skipped` / `revised` / `unverified` / `guard_error` / `guard_extensions` /
+`deliverables_machine_only`) are deleted with the guard, and the whole object is now produced by the
+engine's own `verificationMetrics` counter rather than by guard bookkeeping. To decide whether an
+answer was accepted, read `verification.status` **only**; `metrics` is observability and must never be
+read as a status.
 
-The non-continuable stop reasons `max_rounds_cap`, `stall`, and
-`continuation_exhausted` cannot become verified merely
-because a guard returns `accept`; they degrade to
-`final_guard_unverified`. A guard exception, invalid decision, or timeout is
-fail-open with respect to loop availability: the original termination reason is
-preserved, but `verification.status` is `error` and the result is never
-`verified`. Each guard outcome emits an `onEvent` event with
-`type: "final_guard"` and an `action` of `accept`, `skip`, `revise`,
-`degraded`, or `error`. The terminal status the host derives from those outcomes is
-`unverified_error` for an unverified result, `guard_error` for a guard error,
-and `succeeded` otherwise.
+One `onEvent` fact records the gate's outcome for the run: `type: "deliverables"` (issue #1338
+renames it from `final_guard`). The guard-verdict fields it used to carry (`action` of `accept` /
+`skip` / `revise`, and the degraded verdicts that followed them) left with the verdict.
 
-#### Budget-type stops: the opt-in guard bridge — `finalGuardExtend` (issue #386 slice 3)
+### Criteria: what "delivered" means
 
-`finalGuardExtend: boolean`, **default `false`** — written `config.guard.finalGuardExtend` since 0.28.0
-(the flat spelling is rejected on the spot; see the `guard` group's version policy above). Absent or
-`false`, every budget-type stop
-behaves byte-for-byte as described above. With `finalGuardExtend: true`, a `revise` verdict on
-a **budget-type** stop buys **at most one** extra round through the engine's *existing*
-mid-run extension mechanism — `extensionAllowed` (`src/reflection/governor.js`), applied by
-`applyGovernorExtension` (`src/loop/orchestrator.js`): the same counters, the same
-`meta.source: "judge-control"` user message — instead of degrading. All four conditions must
-hold:
+The host declares what delivered means, while the **engine** owns *when* the declaration is checked
+and *what a failure costs*. This is the answer to the rubber-stamp problem the guard left behind: a
+verdict that accepted whenever `finalText.trim() !== ""` could turn a missing deliverable into
+`verified`, while a machine criterion cannot.
 
-| Condition | Detail |
-|---|---|
-| stop reason ∈ `{max_rounds_cap, continuation_exhausted}` | **`stall` is never extended** — a stall *is* "no progress", so granting it rounds only burns budget. The set is `FINAL_GUARD_EXTENDABLE_REASONS` (`src/loop/termination.js`); `FINAL_GUARD_NON_CONTINUABLE_REASONS` and every `termination.reason` value are unchanged |
-| `finalGuardExtend === true` | host opt-in; `null` / numbers / strings throw `TypeError` (a `"false"` string must never switch it on) |
-| guard verdict is `revise` | `accept`, `skip`, and guard errors never extend — the bridge only serves "the guard knows what is missing" |
-| `extensionAllowed` **and** the budget gate | the same counters the mid-run extension reads (`extensionCount < reflection.maxExtensions && effectiveMaxRounds < reflection.maxRoundsCap`), plus: refuse when the last real API input already exceeded `context.budgetTokens` (`isApiInputOverBudget` (`src/loop/budget.js`)), or when the per-round aggregate output budget already archived/stubbed a tool result in this run (`src/loop/aggregate-budget.js`). Extending an over-budget run would tear the budget promise |
+Two kinds of criterion exist, and both are read by the same gate:
 
-Cost and observability:
+- **host-declared criteria** — the `deliverables` option (nested home
+  `capabilities.checks.deliverables`);
+- **mechanical criteria shipped by the CLI** — `files_written_exist` (declared through
+  `--deliverable-path <p>` / `--require-deliverable`, i.e. the `deliverablePaths` /
+  `requireDeliverable` options) and `files_written_content_not_placeholder`
+  (`--require-deliverable-content`).
 
-- **one extension per run** (`governorState.guardExtensionUsed`), independent of the
-  governor's own extension quota — the guard never gets a second "go more" budget;
-- the quota is **persisted in run state** (`deterministic.guardExtension.used`,
-  `src/run-state.js`, restored by `src/loop/resume-manager.js`) and is **not reset by
-  resume**: "run → crash → resume" must not mint a fresh quota every time. Older states
-  without the field read as "not used";
-- new event `{ type: "final_guard_extend", round, from_max_rounds, to_max_rounds, guard_extension: true }`,
-  and `verification.metrics.guard_extensions: 1` — **only** when a bridge actually ran. A run
-  that never opts in (or opts in and never bridges) keeps today's `verification` /
-  `metrics` byte for byte;
-- the extension happens **after** the forced wrap-up of the stop that triggered it, so a
-  bridged run's `termination` may carry `forcedFinal: true` even when it ends `end_turn`
-  (the forced wrap-up did run; the run then continued). The bridge never rewrites
-  `termination.reason` values and never introduces a new stop reason.
-- if that stop left a **pending `tool_use`** on the last assistant message — the forced wrap-up
-  round answered with a tool call instead of text — the bridge first closes it with an
-  engine-written `tool_result` (`is_error: true`, content is
-  `PENDING_TOOL_RESULT_TEXT` (`src/loop/pending-tool-result.js`), starting with the `[erix]` marker)
-  and only then injects the control text (issue #393). The injected user message must never
-  split a `tool_use` from its result, or the library's own message validator throws locally
-  with `invalid_messages` **before a single request leaves the process** (measured 2026-10-22:
-  zero HTTP; a stricter upstream answers 400 for this shape, while a lenient OpenAI-compatible
-  relay answers 200 and lets the model invent the outcome), and the host receives `termination: failed`. That `tool_result` reports a
-  fact ("this call never ran"), so the call itself is **not** executed; a tail whose `tool_use`
-  ids cannot be read is not repairable and is **not** extended — the run degrades exactly as
-  without the bridge.
-- **the same repair runs before every engine-written control message, not only on the bridge**
-  (issue #394). Two other injection points had the same hole: the **forced wrap-up**
-  (`forceFinalIfNeeded` (`src/loop/termination.js`), whose `【强制收尾】` instruction used to be
-  pushed *before* validating the message order) and the **`revise` continuation message**
-  (`applyGovernorExtension` (`src/loop/orchestrator.js`) covers the extension path; the
-  post-stop `revise` message is the sibling). All three now call one shared implementation,
-  `answerPendingTailToolUses` (`src/loop/pending-tool-result.js`), which reuses the pairing
-  criterion `pendingTrailingToolUses` (`src/messages/rounds.js`) and the single result builder
-  `buildToolResultFact` (`src/tool-fact.js`). So a run whose last assistant message carries an
-  unanswered `tool_use` — a **truncated tool-call round**: the provider answered
-  `max_tokens` / `finish_reason: "length"` with a `tool_calls` / `tool_use` block, and the
-  continuation budget ran out — now reaches its real terminal state instead of
-  `failed` / `invalid_messages`. **Behaviour change:** such a run used to be rejected with
-  `termination: { reason: "failed", errorCode: "invalid_messages" }` (CLI exit code **1**) and
-  **lost its final text**; it now ends `continuation_exhausted` with `finalText` populated (CLI
-  exit code **4** when no `finalGuard` is configured, because `verification` is still
-  `skipped` / `no_final_guard`), plus one extra engine-written `tool_result` and one
-  `:control:` transcript row. That `tool_result` again only states a fact — the call is **not**
-  executed, and the model may re-issue it; a tail whose `tool_use` ids cannot be read is **not**
-  settled, so the run reports `invalid_messages` exactly as before. A host that treats
-  `failed` (or exit code 1) as "retryable" must re-read those runs: they now finish.
+Since issue #1338 these criteria **stand on their own**: a declared criterion always has a reader,
+because the gate is no longer reached through a guard callback. `--require-deliverable` without
+`--final-guard` used to be a usage error (and `requireDeliverable` / `deliverablePaths` without
+`finalGuard: true` likewise); that pairing requirement is gone, and every criterion flag works alone.
+Declaring no criterion at all is the only way to ask for no verification, and it lands on
+`skipped` / `no_checks`.
 
-The engine has no separate "delivery authentication" or "completion
-authentication" layer. It reports facts such as rounds, tools, file calls,
-archives, termination, and verification. Whether the task is complete,
-whether the deliverable meets its requirements, and whether it may proceed
-automatically downstream remain decisions for the host, test system, or human
-review.
-
-### The `finalGuard` payload: 7 contract keys plus 15 additive facts (issue #386)
-
-`callFinalGuard` (`src/loop/termination.js`) assembles the payload. The seven keys listed
-above (`finalText`, `findings`, `messages`, `round`, `rounds`, `signal`, `termination`) are
-the original contract: their names, types, **order**, and values are unchanged. Fifteen
-**additive** keys follow them. Each one is written only when the engine can actually read
-that fact — absence is the "not probed / not provided" signal, and it is never faked with
-`null`, `0`, `""`, or `{}`:
-
-| Key | Type | Meaning | Bound |
-|---|---|---|---|
-| `cwd` | string | the `cwd` the host passed to `runToolLoop`, verbatim | none — the engine never interprets it (no `chdir`, no existence check, no path joins) |
-| `runId` | string | the `runId` the host passed, verbatim | none |
-| `filesWritten` | `[{ path, round }]` | write-tool calls recorded in the run's timeline ledger | **last 50** entries; older ones are dropped and `filesWrittenTruncated: true` is set |
-| `fileWrites` | `[{ path, round, tool, via? }]` | the run's write ledger (issue #388): write-tool calls with the **raw** `tool_use.input[pathKey]` value, plus — issue #711 — targets **parsed out of `exec` commands** (`heredoc` / `redirect` / `tee` / `sed -i`), which carry `tool: "exec"` and `via`. Absolute paths, safe to `stat()` | **last 50** entries (`FILE_LEDGER_LIMIT`, the same constant the engine's ledger uses); older ones are dropped and `fileWritesTruncated: true` is set |
-| `execWriteCount` | number | issue #711: how many `exec` **commands** carried a write shape (heredoc / `>` / `>>` / `tee` / `sed -i`). Counts even when the target could not be parsed — it says "there was writing here and I do not know all of it" | absent when 0 |
-| `execWriteUnresolvedCount` | number | issue #711 (blocker ④): of those write shapes, how many **targets never made it into the ledger** (target unresolvable / structure unreadable / command unexecutable / came from an opaque wrapper such as `bash -c '… > …'`). For an opaque wrapper it counts the write shapes seen **inside** the payload (occurrences of `>` / `>>` / `<<` / `tee` / `sed -i`, capped at 32), so it is a **lower bound** — "at least this many went unparsed", not an exact target count. It is the sole trigger for `fileWritesBlindToExec`, and a count of unparsed targets is more diagnosable than a bare boolean | absent when 0 |
-| `fileWritesBlindToExec` | `true` | issue #711: `execWriteUnresolvedCount > 0` ⇒ the ledger is incomplete for `exec` in this run. It no longer looks at whether any `exec`-sourced entry exists — a mixed command like `echo a > known && echo b > "$OUT"` has a known entry yet still raises this flag. A finer flag than `fileWritesBlind` (that one only fires on an empty ledger) | absent otherwise |
-| `fileWritesBlind` | `true` | the engine's `toolStats` Map recorded at least one `exec` call and the `fileWrites` ledger is empty; an empty ledger does **not** mean no files were written | absent otherwise; persisted as `deterministic.fileWritesBlind` |
-| `toolStats` | `{ [toolName]: { calls, failures } }` | the run's tool counters, as a **plain object** (`JSON.stringify(new Map())` is `{}`, so a raw `Map` would reach you empty) | **top 40** tool names by `calls`; `toolStatsTruncated: true` |
-| `taskBrief` | string | the brief `resolveTaskBrief` (`src/loop/task-brief.js`) produced for this run — the same text the judge and wrap-up see | 2000 code points; `taskBriefTruncated: true` |
-| `selfReport` | `{ done, summary, output, findings }` | the model's **last normalized** wrap-up envelope (the LLM-normalized copy when normalization ran; never re-parsed from prose) | `summary` and `output` 2000 code points each; `selfReportSummaryTruncated` / `selfReportOutputTruncated` |
-| `usage` | `{ input_tokens, output_tokens, cacheRead?, cacheWrite? }` | run-cumulative usage, the same object the result carries | none |
-| `elapsedMs` | number | wall-clock milliseconds since the loop started | none |
-| `attempt` | number | which guard call this is, **1-based and monotonic** across `revise` retries | none |
-| `guardBudget` | number | the `finalGuardMaxRetries` in force for this run | none |
-
-Four properties of this surface are worth stating explicitly, because they are the ones a
-host is most likely to get wrong:
-
-- **`selfReport.findings` is the same object as `findings`.** There is no path where
-  `findings` has a value while `selfReport` lacks the key: the builder injects the payload's
-  own `findings` into `selfReport`, so the two can never diverge. When the envelope declared
-  nothing, **neither** carries the key.
-- **`filesWritten[].path` is a summarized argument, not a canonical path.** It comes from the
-  judge timeline (`summarizeArgument`（`src/reflection/judge.js`）), which caps it at 40 code
-  points **without** a truncation marker. Treat it as a hint ("this run wrote something that
-  starts like this") and verify against the filesystem, the tool results in `messages`, or
-  `cwd`; do not use it as a join key. **Use `fileWrites[].path` when the answer must be exact**
-  (issue #388): it is the raw input value, so `stat()`/`existsSync()` on it is meaningful,
-  while the summary is not (a >40-code-point path is cut with no marker, and a criterion built
-  on it rejects runs that already did the work). Since issue #711 the ledger also carries
-  `exec`-sourced entries — those paths are **parsed from the command text** (never from a
-  declaration), always absolute (relative ones are resolved against the run's `cwd`, and are
-  **not** recorded when there is no `cwd` or the command `cd`s first), and a target the parser
-  cannot pin down (variables, `$(…)`, globs, unreadable structure, or writing hidden inside an
-  opaque wrapper like `bash -c '… > …'`) is **not guessed** — it only bumps `execWriteCount` and
-  `execWriteUnresolvedCount`, and `fileWritesBlindToExec: true` says the ledger is blind to that
-  shell for this run.
-- **`filesWritten` and `toolStats` are always present in a `runToolLoop` run** (an empty
-  array / empty object means "the run recorded nothing", which is itself a fact). `cwd`,
-  `runId`, `taskBrief`, and `selfReport` are present only when there was something to report.
-- **`fileWritesBlind` is only present when an `exec` call occurred and `fileWrites` is empty.**
-  Its absence does not prove that no files were written; it means this specific blind-ledger
-  condition was not observed. Issue #711 added the finer trio: `execWriteCount` (how many `exec`
-  commands wrote something), `execWriteUnresolvedCount` (how many of those write targets never
-  made it into the ledger) and `fileWritesBlindToExec` (that unresolved count > 0 — it fires even
-  when a mixed command left a known entry behind, because the unresolved half is still unknown).
-  Read the three together before concluding "this run wrote nothing": an empty ledger plus
-  `execWriteCount: 3` is **not** the same fact as an empty ledger with neither key.
-  30-round × 4 KB-tool-output scenario offline: `messages` is 257,618 bytes, the additive
-  keys are 4,789 bytes — **1.86%** (2,242 B before `fileWrites` was added in issue #388),
-  against a budget of < 2%. A host can therefore log or
-  queue the whole payload without a size panic, and a guard can read the facts instead of
-  re-parsing the transcript (a small run's `messages` is 611 bytes; a real one is tens of
-  KB to MB).
-
-**The terminal `verification` also carries the guard's non-accept verdict (issue #648).**
-`revise` used to leave nothing behind but `metrics.revised`, so a host could not tell "the guard
-revised, but the retry or round budget ran out" from "the guard never ran". Every non-`accept`
-verdict now writes one `guardVerdict` block onto the final `verification` object. It is additive:
-an `accept`, or a run with no guard configured, does not gain the key.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `action` | `"revise"` \| `"skip"` \| `"error"` | the verdict, spelled exactly as the `final_guard` event spells it |
-| `reason` | string | the reason category: `revise` is always `unverified`; `skip` carries the guard's own `reason`; `error` carries `timeout` or `error` |
-| `attempt` | number | which guard call produced it (1-based, the same counter as the payload's `attempt`) |
-| `message` | string | the guard's own revision text (`revise`) or the thrown error's message (`error`); absent for `skip`. Capped at 2000 code points; `messageTruncated: true` when cut |
-| `failures` | `[{ name, detail? }]` | present only when the host declared `deliverables` and at least one failed: the same `{ name, detail? }` shape the payload's `deliverables` uses |
-
-It records the **last** non-accept verdict, so `revise` → `accept` still leaves the revision evidence
-in place. Read `verification.status` for the final outcome, never this block: `max_retries` /
-`non_continuable` keep their existing meaning, and `guardVerdict` says what the guard said while the
-status says what the engine did with it.
-
-**Authority precondition: `verified` is only as strong as the guard's evidence.** An `accept`
-must rest on an **independent fact** — a file on disk, a command's exit code, a store row —
-never on `finalText` being non-empty. The probe pins the counter-example as a scenario
-(`S6a`): a guard that accepts whenever `finalText.trim() !== ""` returns `verified` for a run
-whose declared deliverable **does not exist**, while the identical lying script under a
-disk-checking guard is caught at `attempt: 1` and remediated at `attempt: 2`. The trap now has
-a second cell (`S6b`): the same rubber-stamp guard plus a declared `deliverables` criterion
-returns `unverified` / `deliverables_failed` — the machine gate, not a better prompt, is what
-zero model calls, so the trap is reproducible rather than folklore.
-
-### Deliverable checks: the host-declared machine gate (issue #386 slice 2)
-
-`deliverables` lets the **host** declare what "delivered" means, while the **engine** owns
-two things: *when* the declaration is checked, and *what a failure costs*. This is the
-answer to the rubber-stamp problem — a guard that accepts whenever `finalText.trim() !== ""`
-can no longer turn a missing deliverable into `verified`.
-
-Option shape and validation (every violation throws `TypeError` **before** the run starts,
-same convention as the other options):
+Option shape and validation (every violation throws `TypeError` **before** the run starts, same
+convention as the other options):
 
 ```text
 deliverables?: [
@@ -5276,14 +5121,11 @@ deliverables?: [
 - `deliverables` is optional; at most **20** entries; `[]` is treated as **not declared**
   (zero criteria is no criteria, so it behaves exactly like omitting the option).
 - `name` must be a non-empty string and unique within one run.
-- `check(facts)` may be sync or async. `facts` is the **same object the guard is about to
-  receive** — the `buildFinalGuardPayload` output described above, so at least `cwd`,
-  `fileWrites`, `filesWritten`, `toolStats`, `taskBrief`, `selfReport`, `findings`,
-  `finalText`, `attempt`, `rounds`. It never contains `deliverables` itself (no
+- `check(facts)` may be sync or async. `facts` is **the gate's own fact object**, assembled by the
+  engine from its run record — see the next section. It never contains `deliverables` itself (no
   self-reference).
 
-Two fail-closed rules, fixed by contract — a broken or hanging criterion must **block**, not
-pass:
+Two fail-closed rules, fixed by contract — a broken or hanging criterion must **block**, not pass:
 
 | `check` outcome | Recorded result |
 |---|---|
@@ -5292,292 +5134,156 @@ pass:
 | returns `{ ok: boolean, detail? }` | carried over verbatim |
 | returns anything else (a string, a number, `{ ok: "yes" }`, `undefined`) | `{ ok: false, detail: "invalid_result" }` |
 | throws | `{ ok: false, detail: "threw" }` |
-| runs longer than `finalGuardTimeoutMs` | `{ ok: false, detail: "timeout" }` |
+| runs longer than `config.guard.deliverablesTimeoutMs` | `{ ok: false, detail: "timeout" }` |
 
-The timeout reuses `finalGuardTimeoutMs` — there is **no** separate `deliverablesTimeoutMs`
-knob, and the timer is per criterion (one slow criterion cannot make the next one look slow).
+The timeout knob is `config.guard.deliverablesTimeoutMs` (issue #1338 renames it from
+`config.guard.finalGuardTimeoutMs`; the value and the default are unchanged, and non-positive values
+fall back to the default). The timer is per criterion, so one slow criterion cannot make the next one
+look slow.
 
-**Timing: checks run before *every* guard call**, not once per run. A `revise` decision is
-therefore followed by a fresh computation on the next `attempt`, so a model that actually
-remediates reaches `verified` and one that only re-words its claim does not.
+### The gate's facts
 
-Results reach both surfaces, and only when the host declared something:
+The gate no longer hands a payload to a host callback; it reads the **engine's own fields** and passes
+them to the criteria. The fields that decide the mechanical criteria are:
 
-- payload: `deliverables: [{ name, ok, detail? }]` plus `deliverablesAllPassed: boolean`.
-  The guard sees them, so a well-written guard can weigh machine evidence instead of prose.
-- `verification.metrics`: `deliverables_checked` / `deliverables_failed`, cumulative across
-  guard calls, next to the existing `verified` / `skipped` / `revised` / `unverified` /
-  `guard_error` counters (whose meaning is unchanged), plus `deliverables_machine_only`, which
-  appears **only** when the criteria alone produced a `verified` (guard `skip`, issue #392).
+| fact | meaning |
+|---|---|
+| `fileWrites` | the write-tool calls this run made, with the path each call named |
+| `fileWritesBlind` | the run wrote files but the write facts could not be resolved (blind spot) |
+| `fileWritesBlindToExec` | the write evidence is blind **with respect to exec writes** |
+| `execWriteCount` | writes attributed to `exec` by the ledger's exec-write rows |
+| `execWriteUnresolvedCount` | exec writes whose target could not be resolved (issue #1022) |
+| `cwd` | the `config.run.cwd` the host passed, forwarded verbatim; absent when the host passed none |
 
-The gate itself — the ruling this option exists for. It holds under **every** guard verdict, not
-only `accept` (issue #392): `skip` means "this guard could not check", never "the deliverable
-was not delivered", so the machine verdict outranks it in both directions.
+The criteria also receive the run-shape fields they have always read (`filesWritten`, `toolStats`,
+`taskBrief`, `selfReport`, `finalText`, `attempt`, `rounds`). `selfReport` keeps the completion
+envelope's `{ done, summary, output }`; the envelope's **`findings`** field is deleted (issue #1338),
+so a host that wants verifiable exact values declares a criterion that reads them off the facts
+instead of trusting a `label -> exact value` map.
 
-| Deliverable result | Guard verdict | `verification.status` |
+Three of these fields are blind-spot signals, and the `deliverable_blind` event reports them (see the
+additive-surfaces table): the mechanical criterion treats an unresolved signal as "nothing was
+written" rather than guessing a hit, so a run that wrote only through exec lands on
+`deliverable_blind` and fails `files_written_exist`.
+
+### What a verdict costs
+
+With the guard gone there is one mapping, and machine evidence is the whole of it:
+
+| criteria | `verification.status` | `termination.reason` |
 |---|---|---|
-| all passed | `accept` | `verified` — as before, plus the two counters |
-| **any failed** | `accept` | **`unverified`, `reason: "deliverables_failed"`** — machine evidence outranks the guard |
-| **any failed** | `skip` | **`unverified`, `reason: "deliverables_failed"`** — evidence outranks "I could not check" |
-| **all passed** | `skip` | **`verified`, `reason: "machine_only"`** — the machine criterion *is* the acceptance, and it is labelled as such |
-| **any failed** | guard error / timeout | **`unverified`, `reason: "deliverables_failed"`** — a decided "no" beats an unknown |
-| all passed | guard error / timeout | **`error` — deliberately not upgraded** (see the boundaries below) |
-| any failed | `revise` | `verification.status` unchanged from today (retries exhaust into `unverified`, `non_continuable` on budget stops); `verification.guardVerdict.failures` names the failed criteria (issue #648) |
-| not declared | any | **byte-for-byte unchanged**: no payload key, no metric key, no event field |
+| all passed | `verified` | whatever reason the run would have taken anyway |
+| any failed | `unverified`, `reason: "deliverables_failed"` | `deliverables_unverified` when the run's stop is one the gate can rename |
+| none declared | `skipped`, `reason: "no_checks"` | unchanged |
 
-#### The `judge_done` gap round (issue #435)
+A gate timeout is an `unverified` / `deliverables_failed` outcome too: an unproven answer is reported
+as unproven, and the run's own stop reason is never rewritten into a failure.
 
-`judge_done` is the cheapest way out of the loop, and it used to be the one place where a
-machine verdict changed nothing but a label: the criteria were checked (they always were —
-`judge_done` is in the guard's reason set) and a failure downgraded `verification` to
-`unverified` / `deliverables_failed`, but `deliverablesAllPassed` had **no reader in the
-control flow**, so the run finished anyway. Measured on the run axis, `judge_done`'s
-precision was **77%** with a median confidence of **1.00** — confidently wrong.
+### The gap round: a failed criterion buys one round (issues #435 / #436)
 
-**Behaviour change, and it is breaking for hosts that declare `deliverables`.** When all of
-the following hold, the run gets **one more round** instead of stopping:
+A machine verdict used to change only a label at two exits: `judge_done` (issue #435) and the budget
+stops `max_rounds_cap` / `continuation_exhausted` (issue #436). At both, the criteria were checked and
+a failure downgraded `verification`, but nothing in the control flow read the result, so the run
+finished with a label and nothing on disk (`judge_done`'s measured precision was **77%** at a median
+confidence of **1.00** — confidently wrong). Both exits now grant **one more round**:
 
-1. the stop reason is `judge_done`;
-2. the guard's verdict for this attempt is `accept`;
-3. at least one declared criterion failed (`deliverablesAllPassed === false`).
+1. the stop reason is `judge_done`, `max_rounds_cap`, or `continuation_exhausted`;
+2. at least one criterion failed (`deliverablesAllPassed === false`).
 
-The engine then injects one `judge-control` user message naming the failed criteria (their
-`name` and the `detail` your `check` returned — the engine never interprets a criterion), and
-the loop continues. If the model actually fixes the deliverable, the next attempt recomputes
-the criteria and can reach `verified`; if it does not, the run ends exactly as before
-(`judge_done` with `unverified` / `deliverables_failed`).
+The engine then injects one `judge-control` user message naming the failed criteria (their `name` and
+the `detail` your `check` returned — the engine never interprets a criterion), and the loop continues.
+If the model actually writes the deliverable, the next pass recomputes the criteria and can reach
+`verified`; if it does not, the run ends with the same verdict it would have had anyway. All three call
+sites (the governor's stop branch, the out-of-loop forced final, and the `judge_done` exit) run one
+closure, so the behaviour is identical on every face.
 
-Four bounds, all reused rather than invented:
+Three bounds, all reused rather than invented:
 
-- **One per run.** The gap round shares the `guardExtensionUsed` quota with the
-  budget-stop bridge (issue #386 slice 3), so a run can claim at most one extra round in
-  total, whichever mechanism asks first. The quota is persisted in run state, so a crash +
-  resume does not mint a second one. Without a bound the measured shape was "judge says done
-  forever + criteria fail forever ⇒ every remaining round is spent" (4 rounds → 8 provider
-  calls, ending `final_guard_unverified` / `non_continuable`).
-- **The governor's own extension gate** (`extensionAllowed`) and the **budget gate**
-  (`guardExtensionBudgetAllows`: context budget + aggregate output budget) apply verbatim.
-- **`skip` and `error` never trigger it.** "Nobody checked" is not "the deliverable is
-  missing"; those two cells keep their existing `unverified` / `error` outcomes.
-- **Undeclared criteria ⇒ byte-for-byte unchanged**: no extra round, no extra request, no new
-  metric key.
+- **One per run.** The gap round claims the ledger-persisted one-shot flag
+  (`deterministic.guardExtension.used` in run state, restored by `src/loop/resume-manager.js`), so a
+  run gets at most one extra round in total and a crash + resume does not mint a second one. Without a
+  bound the measured shape was "judge says done forever + criteria fail forever ⇒ every remaining
+  round is spent" (4 rounds → 8 provider calls).
+- **The governor's own extension gate** (`extensionAllowed`) and the **budget gate** (refuse when the
+  last real API input already exceeded `context.budgetTokens`, or when the per-round aggregate output
+  budget already archived/stubbed a tool result in this run) apply verbatim.
+- **`stall` never gets a gap round** — a stall *is* "no progress", so handing it rounds only burns
+  budget. Undeclared criteria are byte-for-byte unchanged: no extra round, no extra request, no new
+  metric key. A healthy run is not lectured.
 
-What a host observes: a `type: "final_guard_extend"` event with `guard_extension: false`,
-`reason: "deliverables_failed"` and `deliverables_failed: <n>` (the same event name as the
-guard bridge — it is the same "the engine granted another round" fact, and the two triggers
-stay distinguishable), and `verification.metrics.deliverable_gap_rounds` (**present only**
-when a gap round actually happened).
+**`termination.reason` is still not rewritten by the grant.** The gap round adds a round; a run that
+gets its deliverable written leaves through whatever exit it would have taken anyway (typically
+`end_turn` with `verified`).
 
-#### The budget-stop gap round (issue #436)
+**The instruction is the same sentence on every face.** The injected control text names the failed
+criteria and starts with the one instruction the ticket names as missing: **write the conclusion into
+the deliverable path first** (`落盘优先` — write tools and read-only checks only, no new computation,
+and "I already did it" in prose does not count). The governor's wrap-up nudge says the same thing,
+because that nudge is the last tool-capable round before the wall.
 
-`judge_done` was not the only stop where the machine verdict had no reader. The **budget stops**
-are the other half, and they are the ones a run hits when it worked the answer out and then ran out
-of room to write it down: the loop is cut by `max_rounds_cap` (or by `continuation_exhausted`), the
-criteria are checked, they fail, and the run ends with a label and nothing on disk. #435 wired one
-stop; this change wires the **same** landing action to `FINAL_GUARD_EXTENDABLE_REASONS` on **both**
-exits — the governor's stop branch in `src/loop/orchestrator.js` and the out-of-loop forced final.
-There is no second nudge: all three call sites run one closure, which reuses the same
-`extensionAllowed` gate, the same budget gate and the same one-shot
-`guardExtensionUsed` quota as the #386 bridge. So a run still claims at most one extra round,
-whichever mechanism asks first, and a crash + resume cannot mint another one (the flag lives in run
-state).
-
-The three cells are the whole contract:
-
-| machine evidence | stop reason | outcome |
-| --- | --- | --- |
-| `deliverablesAllPassed !== false` (no criteria declared, or all of them passed) | any | **byte-for-byte unchanged** — no extra round, no extra request, no `deliverable_gap_rounds` key. A healthy run is not lectured |
-| any criterion failed | `max_rounds_cap` / `continuation_exhausted` | **one** gap round: the engine injects one `judge-control` user message and the loop continues; if the model actually writes the deliverable, the next attempt recomputes the criteria and can reach `verified` |
-| any criterion failed | anything outside that set (`stall` included) | **no gap round** — the run ends exactly as before (`final_guard_unverified` / `non_continuable`). A stall *is* "no progress", so handing it rounds only burns budget |
-
-Three boundaries worth reading literally:
-
-- **The trigger is the machine evidence, not the guard's opinion.** The gap round reads the same
-  per-attempt `deliverablesAllPassed === false` fact #435 reads, so the `skip` / `error` cells still
-  never trigger it ("nobody checked" is not "the deliverable is missing"), and a `revise` verdict
-  keeps its own opt-in bridge — the two triggers do not replace each other.
-- **`termination.reason` is still not rewritten.** The gap round adds a round; it does not rename
-  the stop. A run that gets its deliverable written leaves through whatever exit it would have taken
-  anyway (in the measured shape: `end_turn` with `verified`); one that does not ends exactly as
-  before.
-- **The instruction is the same sentence on every face.** The injected control text names the failed
-  criteria (`name` + the `detail` your `check` returned) and starts with the one instruction the
-  ticket names as missing: **write the conclusion into the deliverable path first** (`落盘优先` — write tools and read-only checks only, no new computation, and "I already
-  did it" in prose does not count). The governor's wrap-up nudge says the same thing, because that
-  nudge is the last tool-capable round before the wall: the failure shape in the ticket is a run
-  that never got to write anything down, not a run that could not compute.
-
-What a host observes: the same `type: "final_guard_extend"` event as #435, now with a `stop_reason`
-field (`"judge_done"` / `"max_rounds_cap"` / `"continuation_exhausted"`) so the two faces stay
-distinguishable, plus `verification.metrics.deliverable_gap_rounds` (**present only** when a gap
+What a host observes: the extension event that reports "the engine granted another round" (the
+issue #435 / #436 shape, carrying the `stop_reason` that distinguishes the two faces and the failed
+criterion count), plus `verification.metrics.deliverable_gap_rounds` (**present only** when a gap
 round actually happened).
 
-#### Content criterion: `files_written_content_not_placeholder` (issue #435)
+### The shipped mechanical criteria
 
-The engine owns **no** built-in criterion and never reads the disk (the division of labour
-above). The gap that showed up on the run axis was on the **shipped** side: both factories in
-`bin/final-guard.js` only asked `exists()`, so "the file is on disk" was read as "the
-deliverable was delivered". In the measured 0-score runs that reached `judge_done`, **7 of 8
-had the files present and the content wrong**; a prompt experiment made it worse in a
-specific way — with "create the deliverable skeleton first" in the system prompt, two runs
-wrote a `TBD` skeleton in round 1 and never came back to fill it in.
+- `files_written_exist` — every declared path must exist on disk. It reads `fileWrites` /
+  `execWriteCount` / `execWriteUnresolvedCount` and treats a blind spot as "not written".
+- `files_written_content_not_placeholder` — declared with `--require-deliverable-content` (off by
+  default, counts toward the 20-criteria limit):
+  - every path in `fileWrites` must exist, be readable, be **non-empty**, and not **consist solely
+    of** `TBD` / `TODO` / `FIXME` / `<placeholder>` (case-insensitive; markdown decoration and
+    trailing punctuation are ignored, so `## TODO` and a backtick-wrapped FIXME are caught);
+  - a body that **contains** but does not **equal** a placeholder **passes on purpose**
+    (`TBD: fill in tomorrow` is ordinary prose). That reverse anchor is not politeness: a criterion
+    that failed on contained markers turned ordinary notes into failures;
+  - the gate reads a declared path only when the run's own facts say it was written. Both criteria
+    are mechanical and issue **no** model call, so the gate costs no provider round trip and cannot
+    be talked out of a verdict.
 
-`createContentDeliverableChecks()` adds one optional named criterion, exposed by the CLI as
-`--require-deliverable-content` (off by default, counts toward the 20-criteria limit, and
-requires `--final-guard` for the same reason every other criterion does):
+### Pending `tool_use` is settled before any engine-written control text (issues #393 / #394)
 
-- every path in `fileWrites` must exist, be readable, be **non-empty**, and not **consist
-  solely of** `TBD` / `TODO` / `FIXME` / `<placeholder>` (case-insensitive; markdown
-  decoration and trailing punctuation are ignored, so `## TODO` and a backtick-wrapped FIXME are caught);
-- a body that **contains** but does not **equal** a placeholder **passes on purpose**
-  (`TBD: fill in tomorrow` is ordinary prose). That reverse anchor is not politeness: a
-  criterion that misfires on real content gets switched off by its host, and a switched-off
-  gate is weaker than no gate;
-- it does **not** claim the content is *correct*. A machine cannot judge semantics, and an
-  answer that is wrong but not a placeholder still passes. Judging correctness needs your own
-  `check` or an external scorer.
+If the stop left a **pending `tool_use`** on the last assistant message — the forced wrap-up round
+answered with a tool call instead of text — the gate first closes it with an engine-written
+`tool_result` (`is_error: true`, content is `PENDING_TOOL_RESULT_TEXT`
+(`src/loop/pending-tool-result.js`), starting with the `[erix]` marker) and only then injects the
+control text. The injected user message must never split a `tool_use` from its result, or the
+library's own message validator throws locally with `invalid_messages` **before a single request
+leaves the process** (measured 2026-10-22: zero HTTP; a stricter upstream answers 400 for this shape,
+while a lenient OpenAI-compatible relay answers 200 and lets the model invent the outcome), and the
+host receives `termination: failed`. That `tool_result` reports a fact ("this call never ran"), so the
+call itself is **not** executed; a tail whose `tool_use` ids cannot be read is not repairable and the
+run degrades exactly as it would without the gap round.
 
-`reason: "machine_only"` is the one thing a host must read literally: it means **the engine
-accepted the run on the host's own criteria**, *not* that the guard judged it. If your policy
-requires the guard itself to have passed, treat `machine_only` as "my guard skipped — tighten
-the criteria or the guard", because that is exactly what happened. The counter
-`metrics.deliverables_machine_only` (present **only** in that cell) is the same fact in
-aggregate form, and `metrics.verified` deliberately does **not** move there: it counts guard
-`accept` verdicts, whose meaning is unchanged.
+**The same repair runs before every engine-written control message, not only on the gap round**
+(issue #394). Two other injection points had the same hole: the **forced wrap-up**
+(`forceFinalIfNeeded` (`src/loop/termination.js`), whose `【强制收尾】` instruction used to be pushed
+*before* validating the message order) and the **gap-round continuation message**
+(`applyGovernorExtension` (`src/loop/orchestrator.js`) covers the extension path; the post-stop
+continuation message is the sibling). All three now call one shared implementation,
+`answerPendingTailToolUses` (`src/loop/pending-tool-result.js`), which reuses the pairing criterion
+`pendingTrailingToolUses` (`src/messages/rounds.js`) and the single result builder
+`buildToolResultFact` (`src/tool-fact.js`). So a run whose last assistant message carries an
+unanswered `tool_use` — a **truncated tool-call round**: the provider answered `max_tokens` /
+`finish_reason: "length"` with a `tool_calls` / `tool_use` block, and the continuation budget ran out
+— now reaches its real terminal state instead of `failed` / `invalid_messages`. **Behaviour change:**
+such a run used to be rejected with `termination: { reason: "failed", errorCode: "invalid_messages" }`
+(CLI exit code **1**) and **lost its final text**; it now ends `continuation_exhausted` with
+`finalText` populated (CLI exit code **4** when no criterion is declared, because `verification` is
+still `skipped` / `no_checks`), plus one extra engine-written `tool_result` and one `:control:`
+transcript row. That `tool_result` again only states a fact — the call is **not** executed, and the
+model may re-issue it; a tail whose `tool_use` ids cannot be read is **not** settled, so the run
+reports `invalid_messages` exactly as before. A host that treats `failed` (or exit code 1) as
+"retryable" must re-read those runs: they now finish.
 
-Because `machine_only` is `verified`, a CLI run that declares criteria and whose guard skips
-exits **0** instead of **4** when the criteria pass, and **2** when they fail.
+### What the engine still does not claim
 
-Before this change the two surfaces contradicted each other: a run whose criteria had already
-**failed** still exited **4** ("nobody checked") and printed the plain `=== 终稿 ===` title,
-while the run's own metrics recorded `deliverables_failed: 1` — the machine had decided, and
-the exit code a CI job reads said it had not. The pair measured on this machine before the
-fix is `4` / `4` (criteria passing / failing); after it, `0` / `2`.
-
-**Hosts that do not declare `deliverables` are untouched.** Without the option there is no
-machine verdict to outrank anything: a guard `skip` still yields
-`{ status: "skipped", reason: <the guard's own skip reason> }`, the CLI still exits **4**, and
-no payload key, metric key or event field appears. That is also the class the engine's own
-asserts exit **4**; it must keep exiting 4, and it does.
-
-Four boundaries are deliberate:
-
-- **`termination.reason` is not rewritten.** The gate changes `verification` only; it
-  introduces no new stop reason, and the existing `final_guard_unverified` path (retry
-  limit, non-continuable degradation) is untouched. The one control-flow consequence the
-  criteria do have is the `judge_done` gap round described below — it adds a round, it does
-  not rename the stop.
-- **A guard error plus passing criteria stays `error`.** A guard that throws or times out is
-  an **infrastructure failure** (a broken callback, a dead dependency), and upgrading it to
-  `verified: machine_only` would let one machine criterion paper over a run whose guard face
-  never ran — the host would read "at least the machine checked it" while the failure it
-  should fix stays hidden. The asymmetry is intentional: a failing criterion still wins
-  (`unverified`), because "the machine says no" is a decided answer, while "the guard is
-  broken" is not.
-- **Non-continuable stops still check once.** For `max_rounds_cap`, `stall`, and
-  `continuation_exhausted` the criteria run once and the result is recorded, and a `revise` stop
-  keeps its existing `non_continuable` verdict. The gate adds a label, it does not invent a stop.
-  The one control-flow consequence on this face is the **budget-stop gap round** (issue #436,
-  below): when a criterion failed and the stop is one the engine is allowed to extend, the run gets
-  one round to write the answer down before it degrades.
-- **The event gains one field.** A `type: "final_guard"` event carries
-  `deliverables_failed: <n>` (present only when criteria were declared) and, in the
-  machine-only cell, `machine_only: true` — its `action` stays `"skip"` and its `reason` stays
-  the guard's own skip reason, so a host can observe the gate without reading metrics. Every
-  existing event field is unchanged.
-
-Which path key to use in a criterion: `fileWrites[].path` is the raw
-`tool_use.input[pathKey]` value (verbatim, safe to `stat()`), while `filesWritten[].path` is
-the 40-code-point judge-timeline summary (a hint only — see the payload table above). A
-criterion built on the summary will systematically reject runs that already did the work.
-
-**The hosts that ship here expose *named* criteria, not predicates (issue #391).** The CLI
-(`erix chat` / `erix repl`) has `--require-deliverable [<path>]`, and the pi extension has
-`requireDeliverable: true` plus `deliverablePaths: string[]`. Both factories live in
-`bin/final-guard.js` — `createDeliverableChecks` (`bin/final-guard.js`) produces
-`files_written_exist`, and `createNamedDeliverableChecks` (`bin/final-guard.js`) produces one
-criterion per declared path. Neither host accepts a host-supplied `check` function: a function cannot cross the extension/tool boundary safely
-(pi serializes `details` and `structuredContent`, and the extension loader is not a data
-channel), so the surface only chooses *which named criteria* run.
-
-**Two semantics, both kept on purpose.** They answer different questions, so neither is a
-refinement of the other:
-
-| Declared as | Question it answers | Criterion | Model declares nothing |
-|---|---|---|---|
-| `requireDeliverable: true` (bare `--require-deliverable`) | "is everything **you said you wrote** still on disk?" | `createDeliverableChecks()` reads `fileWrites` | **passes** for an empty set; when `fileWritesBlind` is true it still passes but includes a visible `detail` degradation, because an empty ledger is not proof that no files were written |
-| `deliverablePaths: [...]` (`--require-deliverable <path>`) | "are **the files this task demanded** on disk?" | `createNamedDeliverableChecks(paths)` reads the host's list | **fails** (the criterion never looks at what the model said) |
-
-The boolean one is a "did not lie" criterion, not a "did the work" criterion: a run that
-called **zero tools** declares no write paths, so the criterion passes and `verification`
-becomes `verified` (measured in the issue #391 reply). "This task must deliver `report.md`"
-can only be expressed by a named path. Conversely the named form cannot replace the boolean
-one — an exploratory task does not know the file names up front, yet "don't claim you wrote A
-and then lose A" still needs checking — so a host may declare both (they add up, and the
-combined count is capped at `DELIVERABLES_LIMIT`).
-
-Four consequences worth knowing:
-
-- **Neither is standalone.** A criterion gates the guard's `accept`, and the engine runs
-  criteria only when a `finalGuard` exists — so `--require-deliverable` without
-  `--final-guard` (and `requireDeliverable` / `deliverablePaths` without
-  `finalGuard: true`) is a **usage error**, not a silent no-op. In the CLI that combination
-  changed from `exit 4` to `exit 1`.
-- **`cwd` is the host's job.** A criterion that resolves a relative path against `cwd`
-  receives `undefined` unless the host passed `config.run.cwd` (flat `cwd` was retired in #498 S3, A15); the engine never fills
-  it in, never `chdir`s and never checks that it exists — the criterion then fails closed
-  (`ok:false`), which is exactly the #391 symptom. `erix chat --cwd <dir>` (default: the
-  process working directory) and `erix_run`'s required `cwd` parameter are that wiring.
-  Absolute paths do not need `cwd`.
-- **Criteria and the guard share one budget.** Both are bounded by `finalGuardTimeoutMs`,
-  and the criteria run *before* the guard on every attempt, so a host that sizes its hard
-  abort by "3 × timeout" must add one timeout per declared criterion (one criterion ⇒
-  3 × (10s + 10s) = 60s with the pi extension's 10s; N criteria ⇒ 3 × (10s + N × 10s)).
-- **Known limit of the boolean form.** `fileWrites[].path` is the raw path the model passed.
-  If it was relative and the host's `cwd` differs from the process working directory, the
-  existence check resolves against the process cwd and can false-negative. Use a named path
-  when a specific file must be on disk.
-
-### Host-side guard wiring and the deadline tail (issue #314)
-
-The pi host extension (`examples/pi-extension/erix-run-core.js`) carries a
-`finalGuard` switch. It is **off by default**: with the switch off, the
-extension hands `runToolLoop` an options object without a `finalGuard` key at
-all (not one holding `undefined`), so `verification` stays
-`{ status: "skipped", reason: "no_final_guard" }` and `end_turn` remains a claim
-rather than a proof. Pass `finalGuard: true` and the loop receives the callback
-plus an **explicitly small** `finalGuardTimeoutMs` (`FINAL_GUARD_TIMEOUT_MS`,
-10000) instead of relying on the engine default of 30000.
-
-The timeout has to be explicit because of where the guard sits. The engine only
-consults the run deadline at round boundaries (`remainingMs`（`src/loop/orchestrator.js`）); there is no deadline check between the stop
-decision and the guard call. A host sitting on top of the loop also owns a hard
-abort timer (`runErixRun`（`examples/pi-extension/erix-run-core.js`）). With the
-engine default, one guard call plus up to `finalGuardMaxRetries` revisions can
-wait `3 × 30000` ms *after* the host timer has already expired: the tokens are
-spent and the verdict is aborted away. The extension therefore both lowers the
-per-call budget (`FINAL_GUARD_TIMEOUT_MS`（`examples/pi-extension/erix-run-final-guard.js`）) and pushes its own hard abort later by
-`FINAL_GUARD_WORST_CASE_MS`（`examples/pi-extension/erix-run-final-guard.js`） (= 3 × 10000 ms), leaving the
-run deadline it hands to the engine untouched.
-
-Worst case cost of enabling it: **up to 2 extra model round trips** (the engine
-`finalGuardMaxRetries` default) plus **up to 3 guard waits** bounded by
-`finalGuardTimeoutMs`. Costs land in the host payload as
-`diagnostics.finalGuard` (calls / elapsed ms / `reviseRounds` / declared and
-untraceable bases / derived-conclusion reminders), next to the compaction and
-notes layers; the engine's own counters stay on `verification.metrics`
-(`guardMetrics`（`src/loop/orchestrator.js`）). A host must not read its own
-counters as the engine's, so both carry a `source` field.
-
-The extension's predicate (`inspectFinalDraft`（`examples/pi-extension/erix-run-final-guard.js`）) is deliberately narrow: a
-four-section terminal draft (`FINAL_DRAFT_SECTIONS`（`examples/pi-extension/erix-run-final-guard.js`）, also appended to the system
-prompt only when the switch is on), plus **one** hard gate — every literal
-declared under the base-section heading must appear verbatim in a
-`tool_result` block of *this* run (`collectToolResultText`（`examples/pi-extension/erix-run-final-guard.js`）). Anything else
-(ratios, percentages, "total" claims) is reported, never rejected. No branch
-returns `accept` when a declared base cannot be traced: at the retry limit the
-loop ends as `final_guard_unverified` with `verification.status` `unverified`
-(`max_retries`), which is a pass for the fail-closed rule, not for the answer.
+The engine has no "delivery authentication" or "completion authentication" layer. It reports facts
+such as rounds, tools, file calls, archives, termination, and verification, and it checks the
+criteria the host declared. Whether the task is complete, whether the deliverable meets its
+requirements, and whether it may proceed automatically downstream remain decisions for the host, test
+system, or human review.
 
 ### NotesStore interface, scope, and write contract (0.12.0)
 
@@ -6338,49 +6044,26 @@ contractual is `complete` (flip `active` → `done` for the whole scope) and a
 `purge` that really deletes what its clock says is expired and rejects an
 unparseable `before`.
 
-### CLI-side provenance guard
+### CLI-side deliverable checks
 
-The CLI guard in `bin/final-guard.js` is a deterministic provenance checker,
-not a task-completion evaluator (ADR-016). Its evidence is the `tool_result` text
-in the run transcript — the ledger's own bytes — plus the legacy capture manifests.
-There is no replayability filter: every tool result is evidence, and every
-`label=value` line inside one (the engine's own stub text included) is a candidate
-value. Issue #1266 (P9) removed the byte-faithful `toolOutputs` archive, so an
-over-limit result contributes only its retained head plus that stub, and a value
-that lived only in the discarded tail can no longer be verified — it must be
-omitted, or re-derived with a read-only tool. The guard compares the envelope's
-declared `findings` against those candidate values by exact string equality; free
-prose is never parsed.
+Issue #1338 deletes the CLI's provenance checker: the capture/evidence comparison
+(`bin/final-guard.js` plus `bin/final-guard-support.js`), the rule that matched the completion
+envelope's declared `findings` against archived `label=value` candidates by exact string
+equality, and the `revise` loop that drove re-asking. The `findings` field itself is deleted from
+the wrap-up envelope (only `selfReport`'s `{ done, summary, output }` survives), so there is
+nothing left to compare — a value that must hold is now declared as a criterion that reads the
+engine's facts, not as a label the guard hoped to find in an archive.
 
-- a declared label whose value matches an archived value → the entry passes;
-- a declared label that exists in the archive but whose value differs →
-`action: "revise"` (the forgery signal), including the captured values in
-the message;
-- a declared label that does not exist in the archive at all (e.g. derived
-  counts) → warned and skipped, because it can be neither verified nor
-  falsified; a revise here only provokes looping (measured);
-- captures exist but the envelope declares nothing → `action: "revise"`.
-  Having something to compare and not declaring it is the model skipping the
-  declaration step, which is not the same as "this task has no verifiable
-  values". The guard retries within `finalGuardMaxRetries` and then
-  fail-closes to `unverified`; it never silently passes.
+What survives is the mechanical half, now wired straight into the deliverables gate (see
+"Final-answer verification"): `files_written_exist` (`--deliverable-path` /
+`--require-deliverable`) and `files_written_content_not_placeholder`
+(`--require-deliverable-content`). Two consequences a host can rely on: the guard-era reasons
+`no_capture_evidence` / `no_extractable_candidates` are gone — a run with no criterion is
+`skipped` / `no_checks` — and a criterion that is not declared is still not a proof: the
+wrap-up normalizer's transcription rule (issue #406 B2-b: a normalized value must appear
+verbatim in the model's own final text or the entry is dropped) is unchanged, because it belongs
+to the envelope, not to the guard.
 
-A run with no archived outputs returns `action: "skip"` with
-`reason: "no_capture_evidence"`. Archived outputs with no extractable
-candidates return `action: "skip"` with
-`reason: "no_extractable_candidates"`. The guard does not add natural
-language inference, keyword guessing, or similarity rules. A skipped check
-is still not `verified`.
-
-When the loop has to normalize a prose final answer into the envelope with
-an LLM (`ERIX_WRAPUP_NORMALIZE=1` or `reflection.wrapupNormalize`), the
-normalizer is only allowed to transcribe: every normalized finding value
-must appear verbatim in the model's own final text, otherwise that entry is
-dropped before the guard sees it. An LLM must not be able to "repair" a
-model's value on the way to verification, which would make the check
-irreproducible. That gate is the same one the wrap-up envelope gets from
-`normalizeModelJson` (issue #406 B2-b), so the engine and the public normalizer cannot
-disagree about what counts as verbatim.
 
 ## Retrieval and request-view folding
 
@@ -6405,8 +6088,7 @@ folded result's key points were recorded, which no ledger fact can prove.
 TTL placeholder, the aggregate-limit stub and the run-snapshot per-output stub
 (`src/loop/aggregate-budget.js`, `src/loop/run-snapshot-executor.js`), and four
 model-visible `bin/` sites — the CLI system prompt's situation paragraph and its
-"exact values must come from" bullet, the archive notice, the guard's run-state summary
-and revise pointer, and the fold-stub suffix. For `bin/` the surface fact is the
+"exact values must come from" bullet, the archive notice, the deliverables gate's run-state summary, and the fold-stub suffix. For `bin/` the surface fact is the
 **assembled** tool list (a `--tools` allowlist strips the family too), not the
 `--no-notes` flag alone; hosts pass it in, the library never guesses. The memory-loss
 nudge is the low-risk tier and is only required to speak conditionally — no tool call is
@@ -6745,8 +6427,8 @@ descriptions is contractual **here** instead — the model-facing string must no
   cell diffs the full ledger rows and the full event sequence of a run with the hook answering `null`
   against a run that never passed the hook, byte for byte (clock / `toolCallKey` / `durationMs` aside).
 - **A throw or a non-string answer is never fatal.** It is counted in `diagnostics.steer.rejected` and
-  reported through `reportObserverError(..., { channel: "nextUserTurn" })` — the same accounting as a
-  `finalGuard` verification failure (count + degrade): the run's `termination`, `verification` and ledger are
+  reported through `reportObserverError(..., { channel: "nextUserTurn" })` (count + degrade): the
+  run's `termination`, `verification` and ledger are
   untouched, and nothing is injected for that boundary.
 - **Terminal diagnostics.** A run that used the hook returns
   `result.diagnostics.steer = { offered, injected, rejected, lastRound }` (`offered` = boundaries asked,
@@ -7259,8 +6941,8 @@ at the emission site, and two of them were wrong in the first draft of this sect
 | `max_tokens_tool_use_dropped` | `fact` | no | A `max_tokens`-truncated response that carried a `tool_use` was discarded with its whole round — the ledger has no message row for it, so this event is the only durable copy of which calls were dropped, which `toolCallKey` they were streaming under, and what the `maxTokens` limit was. |
 | `compaction_strategy_fallback` | `fact` | no | **Name kept, emission point gone (issue 261201-07).** The event stays in the tier table because it is a published contract name, but the mechanical budget fallback that used to emit it is deleted, so a run no longer emits it. A fold that still does not fit is handled by round splitting (`splitRoundForBudget`); if that also cannot fit, the request fails on its own (`context_window_exceeded`). |
 | `board_rejected` | `fact` | no | The new whiteboard was rejected (over the window-derived board budget — `clamp(floor(window × 0.5%), 300, 4000)` tokens, `1500` when no window is configured (issue #1195) — / empty over non-empty) and the board kept its previous value — the only record that a fold's board was dropped, not silently truncated. One special case: on a resumed run whose context window shrank (no resize within a run), the rejection is reported with `round: 0` and **clears** the board instead of keeping it (the stored board no longer fits the current window's budget; `board` is absent from the persisted run state and the `board_rejected` record is the explanation). |
-| `final_guard` | `fact` | no | The verification verdict for this run (see the verification section; `guard_error` / `unverified_error` runs are exactly the ones a host re-audits). |
-| `final_guard_extend` | `fact` | no | The extension request and its outcome. |
+| `deliverables` | `fact` | no | The deliverables gate's outcome for this run (see the verification section). Issue #1338 renames this event from `final_guard`; the guard-verdict actions (`accept` / `skip` / `revise` and the degraded verdicts behind them) left with the verdict. |
+| `final_guard_extend` | `fact` | no | The extra-round grant and its outcome (issue #435 / #436): the deliverables gap round, or a round-count extension. |
 | `forced_final` | `fact` | no | The wrap-up forced a final answer; it is part of the termination story. |
 | `run_outcome` | `fact` | no | The terminal run-level aggregate (`runOutcomeRecord()`), appended once the run outcome is settled; the host joins it to the judge records by `runId`. |
 | `judge` | `fact` | no | The decision record on the `onJudge` channel. It is **not** a `LoopEvent` type — the record carries no `type` field at all (`emitJudge` spreads `{ ...correlation, ...info }`) — so the tier is keyed by the channel name the host stores it under. |
@@ -7276,7 +6958,7 @@ at the emission site, and two of them were wrong in the first draft of this sect
 | `user_turn_guard_unrecoverable` | `fact` | no | Same. |
 | `final_text_textualized_tool_call` | `fact` | no | issue #862: the engine judged the **final text** to be a textualized tool call (the upstream encoded the call into `content`). The verdict itself is the fact — `result.finalTextShape` lives only in memory, and the round record keeps the raw bytes without recording that judgment or which `marker` hit. Deleting this event makes a silently-undelivered `completed` run unaudit able again. |
 | `host_steer_injected` | `fact` | no | issue #753（C1）: one per successful turn-boundary steer injection, carrying `round` and `chars`. The injected turn's prose is durable in the transcript, but "this user turn was host-steered, in round N" exists only here — and a host that never sees an injection cannot tell "declined" from "hook missing". |
-| `deliverable_blind` | `fact` | no | issue #881: the deliverable criterion **could not decide** this run (any of the three `finalGuard` payload blind-spot keys — `fileWritesBlind` / `fileWritesBlindToExec` / `execWriteUnresolvedCount > 0`). Those three counters live **only inside the payload** (memory; they vanish with `result`, no ledger row), and the verdict side still says `ok: true` (#711's semantics, unchanged) — so this event is the only durable copy of "it could not be decided". Deleting it makes a "criterion passed" run indistinguishable from a "never decidable" one. |
+| `deliverable_blind` | `fact` | no | issue #881: the deliverable criterion **could not decide** this run (any of the three blind-spot keys in the gate's engine facts — `fileWritesBlind` / `fileWritesBlindToExec` / `execWriteUnresolvedCount > 0`). Those three counters live **only inside the payload** (memory; they vanish with `result`, no ledger row), and the verdict side still says `ok: true` (#711's semantics, unchanged) — so this event is the only durable copy of "it could not be decided". Deleting it makes a "criterion passed" run indistinguishable from a "never decidable" one. |
 | `tool_output_aggregate` | `fact` | no | The aggregation **decision** (`action`, `reason`, `budgetTokens`, `inlineTokens`, `costTokens`, `projectedTokens`, `contentLength`). The transcript/archive keep the bytes, not these numbers — see the demotion note above. |
 | `recovering` | `fact` | no | Emitted before the retry backoff waits; aborted during the wait and no later `attempt` exists to reconstruct it from. |
 | `recovered` | `fact` | no | A **retry**-success notification (not resume). Nothing durable records “this answer was attempt N”. |
@@ -7354,8 +7036,8 @@ assert.equal(
 
 **Terminal is not the same as “the answer was persisted”.** `runStatus` is **this repo's** status
 name, the status name the host derives from the result, not a host database column. The terminal
-set is `RUN_TERMINAL_STATUSES` — `succeeded`, `unverified_error`, `guard_error` (all three chosen by
-`finish()` from the verification status), `aborted`, `failed`
+set is `RUN_TERMINAL_STATUSES` — `succeeded`, `unverified_error`, `guard_error` (the first two chosen by
+`finish()` from the verification status since issue #1338; `guard_error` stays in the name set for rows written by older builds, but nothing produces it any more — a throwing or hanging criterion is a **failed criterion**, so `unverified` is the only non-clean verification state), `aborted`, `failed`
 (`signal?.aborted ? "aborted" : "failed"` on the throwing path). The predicate accepts
 only `RUN_CLEANUP_SAFE_STATUSES` = `succeeded` / `unverified_error` / `guard_error`: those are written
 after the loop reached its normal end and produced a result. `failed` and `aborted` are excluded
@@ -7399,36 +7081,22 @@ DELETE FROM run_events
   of a deleted round shows the final text arriving at once instead of typing out.
 - Everything with a durable copy stays: the assembled `tool_use` / `tool_result` facts (same
   `toolCallKey`, same `erix`), the round boundaries and the `usage` ledger, the `attempt` retry
-  trail, and the verdicts — `judge`, `final_guard`, `run_outcome`. The run stays auditable end to
+  trail, and the verdicts — `judge`, `deliverables`, `run_outcome`. The run stays auditable end to
   end; only the "how it was typed" layer is lost.
 - `derived` is currently empty, so this predicate never has a “host's call” row: the three types that
   once sat there (`tool_output_aggregate`, `recovering`, `recovered`) are `fact` now, which is the
   conservative side of an unproven claim — a host that cannot delete them keeps bytes.
 - Deleting `fact` rows is not this predicate's business, and nothing in this section licenses it.
 
-### Do the final guard or recall read these rows? (verified, not assumed)
+### Does the deliverables gate or recall read these rows? (verified, not assumed)
 
-- **Final guard: no.** Its evidence source is the **transcript**, not the event stream. What it
-  reads, positively — read out of `bin/final-guard-support.js`, nothing inferred:
-  - `store.load(runId)`, then per round record: the `messages[].content[]` blocks whose
-    `type === "tool_result"`, read via `block.tool_use_id` and `block.content` (a string, or an
-    array of `{ text }` parts), and `record.round` (only when it is a safe integer — otherwise the
-    label says `?` and the capture still counts). Since issue #1266 there is **no `toolOutputs`
-    archive to read**: an over-limit result enters the candidate pool as the very head-plus-stub
-    text the model saw, so anything that lived only in the discarded tail is not a candidate;
-  - the legacy compatibility source, `<archiveDir>/*.meta.json`, through `readCaptureManifests` →
-    `readArtifact`, which reads and *validates* `kind` (must be `erix.tool-capture`), `schemaVersion`
-    (must be `1`), `truncated` (must be `false`), `digest` (re-hashed against the artifact),
-    `archivePath` (must be the manifest's sibling `.txt`, inside the archive root, a regular
-    non-symlink file) and `locator.lineStart` / `locator.lineEnd` (the slice it verifies), and uses
-    `display` / `round` only for labels and warning text — plus the artifact file's bytes themselves;
-  - for the deliverable checks, `facts.fileWrites[].path` resolved against `facts.cwd`, then the
-    declared files on disk (`exists`, non-empty, not placeholder-only).
-  Not read, whatever a reader might expect: `command` appears in no read path of that file, and
-  `legacy: true` is a marker the guard **writes onto its own captures** (`archiveSourceTarget` reads
-  it back off a capture, never off a manifest). There is no `delta` / `tool_call` /
-  `reasoning_delta` read anywhere in `bin/final-guard*.js`. Deleting `stream` rows cannot change a
-  verdict.
+- **Deliverables gate: no.** Its evidence is the engine's own run facts (the write-tool calls,
+  the ledger's exec-write rows, the `cwd` the host passed), never the event stream and never an
+  archived tool output. Issue #1338 deletes the provenance guard with its transcript-reading
+  evidence source (`bin/final-guard*.js`) and the `findings` comparison it drove, so the question
+  this section used to answer — whether deleting `stream` rows could move a verdict — has no
+  subject any more. What remains of the answer still holds for the gate: it reads no event row,
+  so deleting `stream` rows cannot change a verdict.
 - **Recall: nothing to read.** Bounded recall is retired in this repo — there is no recall read
   method on the store; its read surface is `load` and `loadRawRows`. (The identifier `recall` still appears in `src/` — as the note-evidence
   parameter of the tool-result TTL retrieval hint: `resolveNoteRecall` in `src/loop/note-prompt-hint.js`
@@ -7667,7 +7335,7 @@ labels them:
   assistant turns carry `meta.synthetic: false`.
 - `meta.source` names the injector when the transcript carries the marker: `judge-control`
   (engine-authored control text: round-judge direction hints and continuation nudges, the
-  extend / extend+redirect continuation text, the `finalGuard` `revise` message, the
+  extend / extend+redirect continuation text, the deliverables gap-round note, the
   forced-wrap-up instruction, and the direction hint written into the snapshot by the
   blocked intercept path — issue #323), `audit-intercept`
   (repeated-command intercept text), `system`, `fold-summary` (the fold banner),
@@ -7716,7 +7384,7 @@ fold/navigation counts, termination, and tool/checkpoint/unpersisted error
 counts. The current termination reason is exposed through the same
 termination values as the loop, including `end_turn`, `no_tool`, `stall`,
 `max_rounds_cap`, `judge_done`,
-`continuation_exhausted`, `final_guard_unverified`, `aborted`, and `failed`.
+`continuation_exhausted`, `deliverables_unverified`, `aborted`, and `failed`.
 
 `todoStateProvider` is an optional host callback for todo state.
 `semanticStateProvider` is an optional host callback that supplies bounded
@@ -8571,7 +8239,7 @@ The lifecycle now has exactly three surfaces:
 
 1. **Durable ledger** — round records, message rows, fold rows, recovery rows and `events` rows. `events` carries the facts that cannot be recomputed; everything else is recomputed from the ledger at resume. Keep the `events` rows of any run you may still resume.
 2. **In-memory run state** — rebuilt each round inside the engine and injected into the model as `runState.rendered`; the same object is handed to the host as `result.runState` (and as `error.runState` on the throwing path). It is a per-run value, never a persisted shape.
-3. **Host-owned status** — the engine no longer writes any run status. Derive it yourself: `succeeded` / `unverified_error` / `guard_error` from `result.verification.status` when a result was built, `aborted` / `failed` from `error.termination.reason` when the run threw. `RUN_TERMINAL_STATUSES`, `RUN_CLEANUP_SAFE_STATUSES` and `streamCleanupEligible` remain the vocabulary for stream cleanup decisions.
+3. **Host-owned status** — the engine no longer writes any run status. Derive it yourself: `succeeded` / `unverified_error` from `result.verification.status` when a result was built (issue #1338: `verification.status` has exactly three states — `skipped` / `verified` / `unverified` — and `guard_error` has no producer), `aborted` / `failed` from `error.termination.reason` when the run threw. `RUN_TERMINAL_STATUSES`, `RUN_CLEANUP_SAFE_STATUSES` and `streamCleanupEligible` remain the vocabulary for stream cleanup decisions.
 
 Round records no longer carry `runState` or `runStateMeta`, and `deterministic.eventsWatermark` is gone. A store that still implements the four removed methods is accepted (extra properties are ignored) but nothing calls them.
 
