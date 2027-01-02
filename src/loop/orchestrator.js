@@ -1507,6 +1507,15 @@ export async function runToolLoop(options) {
     }
   };
   /**
+   * issue #1325（P2，口径写清）：**三态而不是两态**。
+   *  · `true` = 这一行已经在账上。store 自己那个「幂等跳过 ⇒ `false`」的返回值在这里**刻意丢弃**：
+   *    同 `(round,seq)` 同正文的重复写本来就没产生第二行，而行确实在账上 ⇒ 锚点仍有效，把它
+   *    报成「没落盘」会让中段桩那条 `throw`（见 `journalResumeUnledgeredToolResults`）误报。
+   *  · `false` = 这一行**根本没碰 store**，两条通道：`persistence` 未开（下面第一行）/ store 缺这个
+   *    方法（`notifyCapabilitySkipped`）。调用方据此交出 `undefined`（「那一写没落盘」）⇒ 那两处
+   *    `if (!persisted)` 是这条通道的出口，**不是死代码**。
+   *  · 写失败（store reject，含 `TranscriptDedupConflictError`）**不走布尔**：重试到尽头就抛
+   *    `makePersistenceFailure`。
    * @param {string} method store 方法名
    * @param {...any} args 交给 store 的原样参数
    * @returns {Promise<boolean>}
@@ -3579,7 +3588,8 @@ export async function runToolLoop(options) {
   //   · 返回值仍是那个**派生行地址** `<runId>:msg:<round>:<seq>`：它不再落盘，只给调用方做锚点
   //     簿记（中段补桩的「有锚才写」判据、崩溃轮的 `resumeToolResultRowKey`），与读侧投影为通道行
   //     派生的 `row_key` 兼容列**逐字同形**（`message-rows.js#materializeMessageChannelRow`）⇒ 旧账本
-  //     的锚与新账本的锚在簿记里同一口径；写被拒（幂等跳过 / 冲突）仍返 `undefined`。
+  //     的锚与新账本的锚在簿记里同一口径。**只有「这一行根本没写」**（`persistence` 未开 / store 缺该
+  //     方法）才返 `undefined`（#1325）：幂等跳过算「行已在账上」⇒ 照旧返行地址；冲突则直接抛持久化失败。
   /**
    * @param {any} message
    * @param {number} roundNumber
@@ -3809,7 +3819,8 @@ export async function runToolLoop(options) {
   //   ③ 锚点缺失（既有那条）——现在额外带一个 `detail` 说清是哪一种（探针缺席 / 载体已带正文 /
   //      账本真没那一行），这三件事对宿主完全不同：只有第一种补上探针就能闭合。
   //   ④ 有锚点、该落账，而 `appendMessageRowToTranscript` 返回 `undefined`（轮号不是安全整数，或
-  //      写被返回 `false`）——修前这里一声不响，账本里没那一行而宿主以为已闭合。
+  //      那一行**根本没写**：`persistence` 未开 / store 缺方法，#1325）——修前这里一声不响，账本里
+  //      没那一行而宿主以为已闭合。
   /** 同一条 `resume_journal_skipped` 的形状只在这里拼一次（`detail` 缺席时**不带**那个键）。
    * issue #790：`toolUseIds` 同样「缺席就不带」⇒ 既有四条事件的字节逐字不变（纯加法）。
    * @param {{round: any, reason: string, count?: number, detail?: string, toolUseIds?: any[], resumed?: boolean}} skip */

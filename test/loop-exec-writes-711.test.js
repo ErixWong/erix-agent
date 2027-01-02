@@ -555,3 +555,26 @@ test("#711 判据6：-- 终止选项、-f 取值选项、附着式都让目标�
   assert.ok(targetPaths("sed -i --expression='s/a/b/' f.txt").some((p) => p.endsWith("/f.txt")), "--expression= 附着式：f.txt 是目标");
   assert.ok(targetPaths("tee -a out.txt").some((p) => p.endsWith("/out.txt")), "tee -a 是开关，不取值");
 });
+
+// issue #1320（P1）：`~` 展开的目标与 `$OUT` 同属「值不在引擎眼前」。
+// 旧行为：`~/x` 走普通词的分支按 cwd 拼成 `<cwd>/~/x` 这个**猜出来的绝对路径**并进 `fileWrites` 台账
+// ⇒ `--require-deliverable` 随后去验一条谁也没写过的路径。现在：不记路径、只计入未解析（盲区旗照举）。
+test("#1320 `~/x` 不进台账：shell 自己展开的 `~` 不算看得见的目标，只计未解析", () => {
+  for (const command of [
+    "echo a > ~/x",
+    "echo a >> ~/out/report.txt",
+    "echo a | tee ~/tee.txt",
+    "sed -i 's/a/b/' ~/.bashrc",
+    "echo a > ~",
+    "echo a > ~other/data.json",
+  ]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.hasWriteForm, true, `写形态照计：${command}`);
+    assert.deepEqual(parsed.targets, [], "shell 展开的路径不得猜着进台账：" + command);
+    assert.ok(parsed.unresolvedWriteCount >= 1, `目标解析不出 ⇒ 计入未解析：${command}`);
+  }
+  // 反向对照：收紧只针对 `~` 前缀，同一条命令里的字面路径照旧进台账。
+  assert.deepEqual(targetPaths("echo a > ~/x && echo b > ./x"), [`${CWD}/x`],
+    "一半解析不出不连坐：字面路径仍在台账，且只有那一条");
+});
+

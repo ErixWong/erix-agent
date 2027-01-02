@@ -18,7 +18,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runDirect } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { foldMessageRows } from "../src/store/message-rows.js";
+import { MESSAGE_ROW_KIND, foldMessageRows, mergeMessageChannelRows } from "../src/store/message-rows.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 
 const RUN_ID = "crash-matrix";
@@ -217,4 +217,98 @@ test("崩溃重跑幂等：同 (round, seq) 同内容重复写不产生第二行
   assert.equal(folded.length, 1, "消息行被折进载体行，不再单独出现");
   assert.equal(folded.flatMap((record) => record.messages ?? []).length, 1);
   assert.deepEqual(foldMessageRows([]), []);
+});
+
+// ── issue #1314（P1）：崩溃轮正文的插入点**按位置**选宿主边界行 ────────────────────
+//
+// 账本形状（换道现场）：轮 0 的正文行在轮通道（旧引擎形状 `<run>:msg:0:0`），轮 1 崩在工具执行期
+// ⇒ 轮通道里轮 1 一行都没有，它的正文只在 messages 侧车里。宿主在崩溃前后各写一条盖着**轮 0**
+// 轮号的边界行：`:input:` 物理上写在轮 0 正文行**之前**、`:settle:` 写在崩溃之后。
+// 旧口径扫到**第一条**边界行就钳制并 break ⇒ 轮 1 正文被提到下标 0，越到更早轮（轮 0）的正文之前。
+test("issue #1314: 崩溃轮正文不得越过更早轮（宿主边界行交错时按下标最大的那条钳制）", () => {
+  const hostInputRow = {
+    round: 0,
+    roundKey: `${RUN_ID}:input:0:steer`,
+    dedupKey: `${RUN_ID}:input:0:steer`,
+    kind: MESSAGE_ROW_KIND,
+    messages: [{ role: "user", content: [text("宿主追问")] }],
+  };
+  const round0BodyRow = {
+    round: 0,
+    roundKey: `${RUN_ID}:round:0`,
+    dedupKey: `${RUN_ID}:msg:0:0`,
+    kind: MESSAGE_ROW_KIND,
+    seq: 0,
+    messages: [{ role: "assistant", content: [text("轮 0 正文")] }],
+  };
+  const hostSettleRow = {
+    round: 0,
+    roundKey: `${RUN_ID}:settle:0:t1`,
+    dedupKey: `${RUN_ID}:settle:0:t1`,
+    kind: MESSAGE_ROW_KIND,
+    messages: [{ role: "user", content: [text("宿主结清 t1")] }],
+  };
+  const sidecarRows = [
+    {
+      round: 1,
+      seq: 0,
+      origin: "model",
+      message: {
+        role: "assistant",
+        content: [text("轮 1 正文"), { type: "tool_use", id: "t1", name: "work", input: {} }],
+      },
+    },
+    {
+      round: 1,
+      seq: 1,
+      origin: "tool",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "out-t1" }] },
+    },
+  ];
+
+  const merged = mergeMessageChannelRows([hostInputRow, round0BodyRow, hostSettleRow], sidecarRows, { runId: RUN_ID });
+  const indexOf = (key) => merged.findIndex((row) => row?.dedupKey === key);
+  const inputAt = indexOf(`${RUN_ID}:input:0:steer`);
+  const round0BodyAt = indexOf(`${RUN_ID}:msg:0:0`);
+  const crashedBodyAt = indexOf(`${RUN_ID}:msg:1:0`);
+  const crashedResultAt = indexOf(`${RUN_ID}:msg:1:1`);
+  const settleAt = indexOf(`${RUN_ID}:settle:0:t1`);
+
+  assert.equal(merged.length, 5, "侧车两行插进来、轮通道三行一行不少");
+  assert.ok(inputAt < round0BodyAt, "前置：宿主 `:input:` 行确实交错在更早轮正文行之前");
+  assert.ok(crashedBodyAt > round0BodyAt && crashedResultAt > round0BodyAt,
+    "崩溃轮（轮 1）的正文与工具结果都不得越过更早轮（轮 0）的正文行");
+  assert.ok(crashedResultAt < settleAt,
+    "同时不得插到最后一条宿主边界行之后（悬空 `tool_use` 不能变成「尾部的未结清调用」）");
+});
+
+// 不交错时行为必须与改前逐字相同：宿主边界行全部在更早轮正文行之后（#1279 的实测形状）。
+test("issue #1314 不回归：宿主边界行都在更早轮正文行之后时，崩溃轮正文仍排在它们之前", () => {
+  const round0BodyRow = {
+    round: 0,
+    roundKey: `${RUN_ID}:round:0`,
+    dedupKey: `${RUN_ID}:msg:0:0`,
+    kind: MESSAGE_ROW_KIND,
+    seq: 0,
+    messages: [{ role: "assistant", content: [text("轮 0 正文")] }],
+  };
+  const hostInput = (n) => ({
+    round: 0,
+    roundKey: `${RUN_ID}:input:${String(n)}`,
+    dedupKey: `${RUN_ID}:input:${String(n)}`,
+    kind: MESSAGE_ROW_KIND,
+    messages: [{ role: "user", content: [text(`宿主追问 ${String(n)}`)] }],
+  });
+  const sidecarRows = [{
+    round: 1,
+    seq: 0,
+    origin: "model",
+    message: { role: "assistant", content: [text("轮 1 正文")] },
+  }];
+
+  const merged = mergeMessageChannelRows([round0BodyRow, hostInput(1), hostInput(2)], sidecarRows, { runId: RUN_ID });
+  const indexOf = (key) => merged.findIndex((row) => row?.dedupKey === key);
+  assert.ok(indexOf(`${RUN_ID}:msg:1:0`) > indexOf(`${RUN_ID}:msg:0:0`), "正文在更早轮之后");
+  assert.ok(indexOf(`${RUN_ID}:msg:1:0`) < indexOf(`${RUN_ID}:input:1`),
+    "崩溃之后追写的宿主行仍在尾部（上界按第一条边界行，与改前一致）");
 });

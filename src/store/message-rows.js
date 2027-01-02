@@ -675,6 +675,16 @@ function interleaveMaterializedRows(rows, groups) {
       // 被插到它们后面（否则崩溃轮的悬空 `tool_use` 会变成「尾部的未结清调用」⇒ 盲目重跑）。
       // 只认这三类宿主行，不认轮载体 / `:control:`：后两者本来就写在后面轮的正文之前。
       // 且只在该宿主行自己那一轮**没有侧车行**时才起作用（有侧车行的那一轮走同轮规则）。
+      // issue #1314（P1）：钳制要**同时**看两侧的位置，不能只看宿主边界行那一边。
+      //  · 上界：下标最小的那条宿主边界行——这些行按「崩溃之后才写」处理（#1279 的实测形状：崩溃在轮 1，
+      //    宿主随后追写两条盖着 `round:0` 的 `:input:` 行），崩溃轮正文不得插到它们之后（悬空 `tool_use`
+      //    会变成「尾部的未结清调用」⇒ 盲目重跑；`test/loop-resume.test.js` 的“多条 resume tail”钉着这条）。
+      //  · 下界（#1314）：更早轮那些「正文之前写的行」（旧引擎消息行 / 轮次起始行）的最后一条之后一格。
+      //    宿主边界行与更早轮的正文行本来就可能在物理顺序上交错（`:input:` 可以写在更早轮正文行之前）
+      //    ⇒ 只按上界钳制会把崩溃轮正文提到更早轮正文**之前**（轮序倒过来）。有了下界，交错时正文落在
+      //    更早轮正文之后、最后一条宿主边界行之前；不交错时两个约束重合，行为与改前逐字相同。
+      let afterEarlierContent = 0;
+      let firstHostBoundary = -1;
       for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index];
         if (!Number.isSafeInteger(row?.round) || row.round >= round) continue;
@@ -682,11 +692,17 @@ function interleaveMaterializedRows(rows, groups) {
         const key = rowKey(row);
         const isHostBoundary = row?.kind === CANCEL_ROW_KIND
           || /:(?:input|settle)(?::|$)/u.test(key);
-        if (!isHostBoundary) continue;
-        candidate = Math.min(candidate, index);
-        break;
+        if (!isHostBoundary) {
+          // 「正文之前写的行」（种子行 / 旧引擎消息行 / 轮前折叠摘要行）⇒ 崩溃轮正文不得越到它前面。
+          if (!isPostBodyRoundRow(row, row.round)) afterEarlierContent = index + 1;
+          continue;
+        }
+        if (firstHostBoundary === -1) firstHostBoundary = index;
       }
-      at = candidate;
+      // 上界不超过原候选（下一轮起点 / 行尾），下界同样不超过：交错时以“不越过更早轮”为准。
+      const boundaryCap = firstHostBoundary === -1 ? candidate : Math.min(candidate, firstHostBoundary);
+      const earlierContentFloor = Math.min(afterEarlierContent, candidate);
+      at = Math.max(boundaryCap, earlierContentFloor);
     }
     insertions.push({ at, round });
   }
