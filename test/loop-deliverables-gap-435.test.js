@@ -259,6 +259,57 @@ test("#435 ⑤ files_written_content_not_placeholder：占位符/空文件/缺�
 });
 
 // ── ⑥ CLI 面：`--require-deliverable-content` 的解析与前置校验 ────────────────────────────
+// 上面那个 ⑥ 标题的断言在此（旗标本体，不是判据本体——那是 ⑤）。钉的是：默认关、重复拦截、
+// 与 `--require-deliverable` 的**前缀碰撞**（`--require-deliverable-content` 也满足
+// `startsWith("--require-deliverable")`，解析顺序写错就会被当成「带值写法」而把 `-content`
+// 当成路径——`bin/cli.js:433-435` 那段注释点名的就是这件事），以及合计条数的前置校验。
+test("#435 ⑥ CLI：`--require-deliverable-content` 的解析与合计条数前置校验", async () => {
+  const { parseChatArgs } = await import("../bin/cli.js");
+  const cwd = "/tmp/project";
+
+  // 默认关：没声明时必须是 `undefined`（不是 `false`）。
+  assert.equal(parseChatArgs(["hello"], cwd).requireDeliverableContent, undefined,
+    "默认必须关：开了它会改变「没有判据 ⇒ exit 4」的退出码承诺");
+
+  // 只给内容旗标 ⇒ 布尔真，且**不得**被前缀碰撞误读成 `--require-deliverable`。
+  const only = parseChatArgs(["hello", "--require-deliverable-content"], cwd);
+  assert.equal(only.requireDeliverableContent, true);
+  assert.equal(only.requireDeliverable, undefined,
+    "前缀碰撞：`-content` 被当成 `--require-deliverable` 的裸用 ⇒ 多了一条不存在的判据");
+  assert.equal(only.deliverablePaths, undefined,
+    "前缀碰撞：`-content` 被当成带值写法的路径");
+
+  // 重复给 ⇒ usage error（与其余布尔旗标同口径）。
+  assert.throws(
+    () => parseChatArgs(["hello", "--require-deliverable-content", "--require-deliverable-content"], cwd),
+    /参数重复/u,
+  );
+
+  // 可与其他判据同用（内容 + 命名路径）。
+  const both = parseChatArgs(
+    ["hello", "--require-deliverable-content", "--require-deliverable", "report.md"],
+    cwd,
+  );
+  assert.equal(both.requireDeliverableContent, true);
+  assert.deepEqual(both.deliverablePaths, ["report.md"]);
+
+  // 前置校验：上限是**合计**的（内容那条也占一个位子）：20 命名 + 1 内容 = 21 > 20。
+  const paths = Array.from({ length: 20 }, (_unused, i) => `f${i}.md`);
+  assert.throws(
+    () => parseChatArgs(
+      ["hello", "--require-deliverable-content", ...paths.flatMap((p) => ["--require-deliverable", p])],
+      cwd,
+    ),
+    /合计最多 20 条[\s\S]*内容 1 条[\s\S]*命名路径 20 条/u,
+    "内容那条必须计入合计，否则上限会被逐类各自摄到 20",
+  );
+  // 同一批路径不带内容旗标 ⇒ 正好卡在上限内（证明拒绝是内容那条触发的，不是路径个数）。
+  assert.deepEqual(
+    parseChatArgs(["hello", ...paths.flatMap((p) => ["--require-deliverable", p])], cwd).deliverablePaths,
+    paths,
+  );
+});
+
 // ── ⑧ issue #1310：交付物判据按 `facts.cwd` 解析相对路径 ──────────────────────────────
 // 改造前：`createDeliverableChecks`（bin/final-guard.js）与 `createContentDeliverableChecks`
 // （bin/final-guard-support.js）都把 `fileWrites[].path` 直接交给 `existsSync` / `readFileSync`

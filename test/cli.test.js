@@ -252,10 +252,16 @@ test("CLI tool result TTL honors explicit environment and cacheCapable config", 
 test("CLI uses distinct nonzero exits for unverified and skipped verification (#1338: no error status)", () => {
   assert.equal(exitCodeForVerification({ status: "verified" }), 0);
   assert.equal(exitCodeForVerification({ status: "unverified" }), 2);
-  // issue #1338：`error` 状态已从契约删掉 ⇒ 退出码 3 不再有生产者（抛错/挂住的判据记成
-  // 「那条没过」，走 2）。旧拼写不再单独映射，因此这里退到 0（而不是默默给一个退役值）。
+  // issue #1338：`error` 已从契约的 `verification.status` 词表删掉 ⇒ 退出码 3 不再有生产者
+  // （抛错/挂住的判据记成「那条没过」，走上面的 2）。
+  // 本行钉的是**实现事实**而不是契约值：`exitCodeForVerification`（`bin/cli.js:1862`）只认
+  // `unverified`/`skipped` 两档，其余一律落到兵底的 `return 0`——包括旧拼写 `error`。
+  // 所以这里的 0 **不等于**「契约说 error 该退 0」，它只钉住「没有一行映射表把 error 拾回一个
+  // 退役的 3」。下面那一行钉同一件事的另一半：未知状态同落 0，证明它走的是兵底分支。
   assert.equal(exitCodeForVerification({ status: "error" }), 0,
-    "error 不再是映射表里的一档（退出码 3 已退役）");
+    "error 不在映射表里（它不是契约状态；退出码 3 已退役，不许被旧拼写重新拾起）");
+  assert.equal(exitCodeForVerification({ status: "error" }), exitCodeForVerification({ status: "__not_a_contract_status__" }),
+    "error 必须与任何未知状态同路（落到兵底 0），否则等于旧拼写还占着一档映射");
   // skipped 不能与 verified 同为 0：调用方必须能区分"核过了"和"根本没核"
   assert.equal(exitCodeForVerification({ status: "skipped", reason: "no_checks" }), 4);
   assert.equal(exitCodeForVerification(undefined), 0);
@@ -1737,7 +1743,8 @@ test("#326-D 账本里有 messages 缺失/为 null 的老行时续跑也不崩",
 });
 
 // issue #386 切片 2：CLI 侧**默认关闭**的交付物判据（`--require-deliverable`）。
-// issue #391 R2：它必须与 `--final-guard` 同用——单独给是 usage error（不是静默空转）。
+// issue #1338：它是**独立可用**的——交付物判据是引擎侧的终局闸门，不再与谁同用
+// （旧规则「必须与 `--final-guard` 同用、单独给是 usage error」随旗标一起退役）。
 test("parseChatArgs parses --require-deliverable, and it is off by default (issue #386 slice 2 → #1338)", () => {
   assert.equal(parseChatArgs(["hello"], "/tmp/project").requireDeliverable, undefined,
     "默认必须关闭：开了它会改掉「没有判据 ⇒ exit 4」的既有退出码承诺");
