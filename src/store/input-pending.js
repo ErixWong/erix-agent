@@ -34,6 +34,20 @@ export const INPUT_PENDING_EVENT_KIND = "input-pending";
 export const PENDING_PROJECTION_MARKER = Symbol("inputPendingProjection");
 
 /**
+ * issue #1313：**引擎读口的统一剥离判据**——一行是否 `projectPendingInputs` 造的投影伪行。
+ * 判据与投影侧同源、与 `appendUserTurn`（`src/store/append-user-turn.js`）/ 占用判据
+ * （`src/loop/run-start-guard.js`）同一份口径：只认 Symbol 哨兵 `PENDING_PROJECTION_MARKER`，
+ * **不认 `pending: true`**——内置 `appendRound` 不拒额外字段，真实账本行也可能带它
+ * （排它会把真实行当伪行）。`load()` 把伪行投在尾部，任何遍历 `load()` 输出的引擎读口
+ * （含 recall，#1313）都必须先按本判据剥离：伪行不是已落位的账本内容。
+ * @param {any} row
+ * @returns {boolean}
+ */
+export function isPendingProjectionRow(row) {
+  return row?.[PENDING_PROJECTION_MARKER] === true;
+}
+
+/**
  * 待办事件行的幂等键（`appendEvent` 的 `eventKey`）。绑死 `extId` ⇒ 同一句重复收件 = 同键同
  * payload ⇒ 幂等 no-op（不会攒出两条待办）。`extId` 缺失时调用方应先生成一个稳定 id 再进来。
  * @param {string} extId 宿主侧 messageId（run 内唯一，对应 §2.1 的 `UNIQUE (key, ext_id)`）。

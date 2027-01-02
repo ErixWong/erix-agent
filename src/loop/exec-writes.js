@@ -59,7 +59,12 @@ const GLOB_CHARS = /[*?[\]{}]/;
 /**
  * 一个 token：`word` 是命令里的一个词（带「被引号包过」「含变量展开」两个诚实标记），
  * `op` 是控制符。**token 只在这里表达引擎读得懂的东西**，读不懂的结构直接不进 token 流。
- * @typedef {{type:"word", value:string, quoted:boolean, expansion:boolean, start:number, end:number}
+ *
+ * `quoted` 与 `headQuoted` 是**两件事**，别合并（issue #1320 复审二轮）：
+ *   * `quoted` = 词的**任何一段**来自引号/转义 ⇒ 「词里有字面量段」（`isFileDescriptorPrefix` 等还在用）；
+ *   * `headQuoted` = 词的**第一个字符**就是引号/转义产出的 ⇒ 只有它才决定 shell 会不会对该词做
+ *     波浪号展开（`~/out".txt"` 的 `quoted` 为真，但首字符 `~` 没被引用 ⇒ shell 照展）。
+ * @typedef {{type:"word", value:string, quoted:boolean, headQuoted:boolean, expansion:boolean, start:number, end:number}
  *   | {type:"op", value:string, start:number, end:number}} Token
  */
 
@@ -84,8 +89,17 @@ function tokenize(command) {
    */
   let word = /** @type {string|null} */ (null);
   let wordQuoted = false;
+  let wordHeadQuoted = false;
   let wordExpansion = false;
   let wordStart = 0;
+  /**
+   * 标记「词的**首字符**来自引号/转义」：只在词还没攒到任何字符时置真（`word === ""` 恰好等价于
+   * 「下一个产出的字符就是词首」—— 每次追加都至少写进一个字符）。`~/a`.txt` / `~/out".txt"` 这类
+   * 首字符是裸字符的词**不**会被它置真。
+   */
+  const markWordHead = () => {
+    if (word === "") wordHeadQuoted = true;
+  };
   /** 本行声明的 heredoc 定界符（一行可以有两个，按出现顺序消费正文）。 */
   /** @type {{text:string, stripTabs:boolean}[]} */
   const pending = [];
@@ -99,9 +113,18 @@ function tokenize(command) {
   /** @param {number} at 词收尾的位置（下标） */
   const flush = (at) => {
     if (word !== null) {
-      tokens.push({ type: "word", value: word, quoted: wordQuoted, expansion: wordExpansion, start: wordStart, end: at });
+      tokens.push({
+        type: "word",
+        value: word,
+        quoted: wordQuoted,
+        headQuoted: wordHeadQuoted,
+        expansion: wordExpansion,
+        start: wordStart,
+        end: at,
+      });
       word = null;
       wordQuoted = false;
+      wordHeadQuoted = false;
       wordExpansion = false;
     }
   };
@@ -159,6 +182,7 @@ function tokenize(command) {
       }
       if (i + 1 < command.length) {
         startWord();
+        markWordHead();
         word += command[i + 1];
         wordQuoted = true; // 转义出来的字符是字面量（`my\ file` 是一个词）
         i += 2;
@@ -178,6 +202,7 @@ function tokenize(command) {
     }
     if (ch === "'") {
       startWord();
+      markWordHead();
       i += 1;
       const close = command.indexOf("'", i);
       if (close === -1) {
@@ -195,6 +220,7 @@ function tokenize(command) {
     }
     if (ch === '"') {
       startWord();
+      markWordHead();
       i += 1;
       let closed = false;
       while (i < command.length) {
@@ -445,6 +471,21 @@ function resolveTargetPath(token, options) {
   if (token.expansion) return null; // `$OUT` / `$(pick.sh)` / 反引号 —— 值不在引擎眼前
   const text = token.value;
   if (text === "" || GLOB_CHARS.test(text)) return null; // 通配/花括号展开：可能是 0 个或 N 个文件
+  // issue #1320（P1）：以 `~` 开头的词同样是「值不在引擎眼前」——shell 在它自己的进程里把 `~/foo`
+  // 展成 `$HOME/foo`（`~user/…` 则是那个用户的家目录），引擎只看得见字面量。之前它走普通词的分支
+  // 按 cwd 拼成 `<cwd>/~/foo` 这种**猜出来的绝对路径** ⇒ 进了 `fileWrites` 台账，随后交付物闸门
+  // （`--require-deliverable`）就去验一条没人写过的路径（台账自己骗闸门）。
+  // 与 `$OUT` / 通配符同一处理：**不记路径**，但仍计入 `unresolvedWriteCount`（⇒ 盲区旗照举）。
+  //
+  // 但**只有词首未被引用/转义时** shell 才展开它：`'~/file'` / `"~/file"` / `\~/file` 是字面路径
+  // （落在 cwd 下），值就在引擎眼前 ⇒ 必须照常按 cwd 解析并记账。之前无条件拦截把这些**合法的
+  // 字面路径**也排除出台账 ⇒ 交付物闸门（`--require-deliverable`）转去验一条根本不存在的路径
+  // （反向的「台账骗闸门」）。`~user/…` 同样只在词首未引用时是 shell 展开，口径一致。
+  //
+  // 复审二轮（major）：判据**不能**用 `quoted` —— 它说的是「词的**任何一段**被引号包过」。
+  // `echo x > ~/out".txt"` 的 `quoted` 为真，可首字符 `~` 是裸字符 ⇒ shell 照样展成 `$HOME/out.txt`，
+  // 记成 `<cwd>/~/out.txt` 就是一条不存在的路径（台账骗闸门）。故只看**词首**那一段：`headQuoted`。
+  if (text.startsWith("~") && !token.headQuoted) return null;
   const cwd = typeof options.cwd === "string" ? options.cwd : "";
   let absolute;
   if (path.isAbsolute(text)) {

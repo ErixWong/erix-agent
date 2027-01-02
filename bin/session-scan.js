@@ -27,6 +27,22 @@ import path from "node:path";
 import { RESERVED_RUN_ID_SIDECAR_SUFFIXES } from "../src/store/file.js";
 
 export const FIRST_USER_TEXT_MAX = 80;
+
+/**
+ * issue #1328：剥掉终端控制字符（保留可打印）。
+ *
+ * transcript 正文或 cwd basename 里可能含 ESC / CSI 等控制序列（如 `[2A`），
+ * 原样拼进终端输出会让这些序列直接作用到终端（移动光标 / 清屏 / 改色），把 picker
+ * 行面打乱。这里删除 C0（\u0000-\u001F）、DEL（\u007F）与 C1（\u0080-\u009F）控制字符。
+ * 被删的是不可打印字节；CSI 的参数字节 / 终结字节是可打印 ASCII，删后只会当作普通
+ * 文本渲染（对终端无副作用）。不碰 `\s` 能匹配的空格类（\u0020 / NBSP 等），交给调用方自己折叠。
+ *
+ * @param {unknown} value 任意入参（null/undefined → 空串）
+ * @returns {string} 剥掉 C0 / DEL / C1 控制字符后的字符串
+ */
+export function stripControlChars(value) {
+  return String(value ?? "").replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
+}
 // picker 预览的读取上限：只读文件头部，绝不为「一行预览」把整个 transcript 读进内存。
 const PREVIEW_READ_BYTES = 64 * 1024;
 const TRANSCRIPT_SUFFIX = ".jsonl";
@@ -136,7 +152,14 @@ export async function resolveContinueSessionId({ home, cwd, transcriptsDir } = {
 }
 
 export function truncateFirstUserText(text) {
-  const value = String(text ?? "").replace(/\s+/g, " ").trim();
+  // issue #1328：剥掉终端控制序列（ESC/CSI 等）——否则 transcript 里的转义序列会原样进 picker
+  // 并作用到终端。但不能像 `stripControlChars` 那样把空白类控制字符（\t \n \r \v \f）一并删掉：
+  // 旧行为是把它们当空白折叠成一个空格。所以这里：空白类控制字符→空格，其余控制字符→删除，
+  // 再走 `\s+` 折叠（与旧行为逐字一致）。`stripControlChars`（全删）只用于 sessionId 这种不含空白语义的地方。
+  const value = String(text ?? "")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, (c) => (/\s/.test(c) ? " " : ""))
+    .replace(/\s+/g, " ")
+    .trim();
   return value.length > FIRST_USER_TEXT_MAX
     ? `${value.slice(0, FIRST_USER_TEXT_MAX)}…`
     : value;

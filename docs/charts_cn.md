@@ -31,7 +31,7 @@ flowchart LR
     PROV -- "⑤ 规范响应（Block + stopReason + usage）" --> LOOP
     LOOP -- "⑥ tool_use → 结构化执行对象" --> TOOLS
     TOOLS -- "⑦ tool_result（is_error 归一）" --> LOOP
-    LOOP -- "⑧ 每轮 appendRound（账本）+ saveRunState" --> STORE
+    LOOP -- "⑧ 每轮 appendRound（账本）+ appendEvent（run-state 事实）" --> STORE
     LOOP -- "⑨ round judge 评估 end_turn / 定期工具审计" --> JUDGE
     JUDGE -- "⑩ 裁决：放行 / 拦截 / 纠偏" --> LOOP
     LOOP -- "⑪ 交付物闸门：判据 vs run 事实" --> GUARD
@@ -84,11 +84,13 @@ flowchart TB
 
     subgraph cpt["compact/ 上下文塑形"]
         CB["budget.js<br/>computeBudget"]
-        SW["sliding-window.js<br/>整轮滑窗"]
-        FS["fold-statistical.js<br/>确定性折叠 + 导航记录"]
+        SW["split-round.js<br/>折不下的最新轮切分（261201-07）"]
+        FA["fold-archive.js<br/>有界折叠归档（#1281 起只剩 meta）"]
+        PSM["provider-summarizer.js<br/>引擎自带的默认 summarizer"]
+        FS["fold-statistical.js<br/>摘要/导航 helper（机械折叠已退役，#1289）"]
         FL["fold-llm.js<br/>LLM 摘要 + enforce-size"]
         ES["enforce-size.js<br/>确定性裁剪兜底"]
-        PIPE["pipeline.js<br/>六层注册表 + fallback chain<br/>+ 逐层统计（声明）"]
+        PIPE["pipeline.js<br/>五个 compactionStats 稳定键（两个还在跑）<br/>+ 逐层统计（声明）"]
     end
 
     subgraph refl["reflection/ 治理"]
@@ -99,15 +101,15 @@ flowchart TB
     end
 
     subgraph store2["store/ 档案"]
-        TS["TranscriptStore 端口<br/>必需 appendRound + load；<br/>可选 run-state / 恢复行 / 探针（ADR-002，issue #78）"]
+        TS["TranscriptStore 端口<br/>必需：appendRound、load、appendEvent、loadEvents、<br/>appendMessage、loadMessages（#1261、#1270）；<br/>可选：folds / 恢复行 / 探针（ADR-002，issue #78）"]
         MEM["memory.js<br/>进程内 Map（参考实现）"]
-        FIL["file.js<br/>JSONL + run-state + status + 恢复行（参考实现）"]
+        FIL["file.js<br/>JSONL 账本 + events/messages/folds/恢复行 侧车（参考实现）"]
         NSTORE["store/notes.js<br/>NotesStore（run 级要点）"]
     end
 
     subgraph cfg["config / tools / run-state"]
         CFG["config/<br/>static · env · json-file · api-key"]
-        TR["tools/<br/>registry（executor 代码持有）<br/>providers"]
+        TR["tools/<br/>registry（executor 代码持有）<br/>recall.js（账本回忆层）；无 providers.js（#1163）"]
         NTOOL["tools/notes.js<br/>createBuiltinNotesTools 装配器"]
         RS["run-state.js<br/>有界确定性运行状态"]
     end
@@ -171,7 +173,7 @@ flowchart TB
 - **编排核心（`src/loop/`）是心脏**：主循环、provider 调用、检查点执行、预算、终态、恢复、错误记账全部在这里被组装；`src/reflection/` 与 `src/compact/` 是由 loop 驱动的“决策/变换”模块、只被 loop 调用——governor/judge 提示构造是纯函数，fold-llm/wrapup 可调用注入的 summarizer/evaluator（外部调用，绝不硬编码）
 - **消息层是唯一适配点**：内部只有一套 CanonicalMessage/Block；OpenAI 兼容的转换 + 流式聚合在 `src/messages/` + `src/providers/`，别的协议由宿主自带 provider 对象、在库外转换，新增协议只需加一对适配器
 - **CLI 不是产品**：`bin/` 是校验器/调试器（chat 单发 + repl 交互 + MCP/技能/交付物判据实现），真正验收面是外部 erix-bench 无头 harness；CLI 的 archive/输出捕获行为不属于库契约
-- **`erix-agent/tools` 是可选子路径**：工具注册表、文件工具、笔记工具、技能 loader、以及派生工具（`createDelegateTool` + roster/capacity/notify 簿记）。旧的工具 provider（static/json-file/composite）已随 0.31 bundle 退役、不再是发布面（`src/tools/index.js` 不导出）——宿主可按需取用，不是隐式安装进 runToolLoop 的工具集（recall 已退役，issue #36）
+- **`erix-agent/tools` 是可选子路径**：工具注册表、文件工具、笔记工具、技能 loader、以及派生工具（`createDelegateTool` + roster/capacity/notify 簿记）。旧的工具 provider（static/json-file/composite）已随 0.31 bundle 退役、不再是发布面（`src/tools/index.js` 不导出）——宿主可按需取用，不是隐式安装进 runToolLoop 的工具集。issue #36 退役的是**面向模型的历史检索对**（`recall` / `bounded-recall`）；后来加的账本回忆层（`src/tools/recall.js` → `recall_read` / `recall_ask`，issue #896）是另一回事，还活着。
 
 ---
 
@@ -236,17 +238,17 @@ sequenceDiagram
     Note over H,S: 阶段 4 —— 结果与事件流
     L-->>H: result{finalText, termination, verification, usage, compactionStats}
     L-->>H: 全程事件 onRound / onDelta / onToolCall / onUsage / onJudge / onEvent
-    Note over S: 档案完整：每消息一行 + 仅元数据的轮行 + 恢复行 + run-state<br/>——宿主可对账、回放、审计
+    Note over S: 档案完整：每消息一行 + 仅元数据的轮行 + 恢复行<br/>+ events 侧车（账本重算不出的 run-state 事实）<br/>——宿主可对账、回放、审计
     end
 ```
 
 ### 要点
 
-- **阶段 0 是 fail-fast 契约**：未知选项（含拼写近似提示）、缺*必需*方法（`appendRound`/`load`）、策略键非法全部在调 provider 之前抛错——宿主集成错误不可能拖到运行期才炸。缺*可选* capability（run-state / 恢复行）不抛错：引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`），run 照常执行（issue #78）
+- **阶段 0 是 fail-fast 契约**：未知选项（含拼写近似提示）、缺*必需* store 方法（`appendRound`、`load`、`appendEvent`、`loadEvents`、`appendMessage`、`loadMessages`）、策略键非法全部在调 provider 之前抛错——宿主集成错误不可能拖到运行期才炸。缺*可选* capability（恢复行 / folds）不抛错：引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`），run 照常执行（issue #78）
 - **阶段 2 的工具路径带 judge 审计**：拦截 judge 只拦“写路径”（readFile/tree/glob/note_read/note_list 只读工具豁免）；执行前不再有 checkpoint 写盘——executeTool 之后落一条 `tool-executed` 恢复行作执行证据，尚未提交进账本的结果标记 `executed_uncommitted` 但保留
-- **max_tokens 截断在同轮内续写**：reasoning 模型推理过长触发截断时最多续 3 次（`config.run.maxTokenContinuations`），续写前若已超预算先压缩——不会把预算耗死在截断循环（issue #11）
-- **阶段 3 只有 `verified` 能当"已核验"用**：`skipped`/`unverified`/`error` 都要求宿主自行处理；guard 自身报错/超时也**不算** verified
-- **阶段 4 的 result.transcript 只是内存快照**：权威档案在 `TranscriptStore`；两者刻意分离，宿主可换 DB 后端（实现两个必需方法 + 需要的可选 capability 即可，见 ADR-002、issue #78）
+- **max_tokens 截断在同轮内续写**：reasoning 模型推理过长触发截断时最多续 3 次（这是**引擎内部默认**：`src/loop/orchestrator.js` 里的 `maxTokenContinuations = 3`；issue #229 已把 `config.run.maxTokenContinuations` 这个宿主旋钮摘掉），续写前若已超预算先压缩——不会把预算耗死在截断循环（issue #11）
+- **阶段 3 只有 `verified` 能当"已核验"用**：`skipped` 与 `unverified` 都要求宿主自行处理（issue #1338 连同它所描述的 guard 一起删掉了 `error` 状态）
+- **阶段 4 的 result.transcript 只是内存快照**：权威档案在 `TranscriptStore`；两者刻意分离，宿主可换 DB 后端（实现六个必需方法 + 需要的可选 capability 即可，见 ADR-002、issue #78）
 
 ---
 
@@ -254,24 +256,24 @@ sequenceDiagram
 
 > 心智模型：**TTL 管“单结果生命周期”，整轮策略管“预算超限应急”**。TTL
 > 不改变规范消息、不写档案；整轮折叠才改变下一次请求的模型视图，并把被折原文作为其自身的
-> `messages` 行留在档案里（issue #1281 起不再把 `foldedPayload` 副本写进轮记录；账本仍存原文）。六层的有序声明集中在
-> `src/compact/pipeline.js`，本文描述的是该声明驱动的运行时行为。
+> `messages` 行留在档案里（issue #1281 起不再把 `foldedPayload` 副本写进轮记录；账本仍存原文）。声明集中在
+> `src/compact/pipeline.js`，是**五个**稳定统计键——`ttl`、`slidingWindow`、`foldStatistical`、`foldLlm`、`enforceSize`——其中只有 `ttl` 与 `foldLlm` 还会运行（issue #1289 / 261201-07 把另两个退役成「只剩键、后面没有东西」，`enforceSize` 现在只给 fold-llm 摘要定尺寸）；本文描述的是该声明驱动的运行时行为。
 
 ```mermaid
 flowchart TD
-    subgraph reg["src/compact/pipeline.js —— 六层注册表（声明）"]
-        REG["① ttl → ② slidingWindow → ③ foldStatistical → ④ foldLlm → ⑤ anchors → ⑥ enforceSize<br/>fallback chain：slidingWindow(keepRounds:0) → enforceSize · 逐层 compactionStats"]
+    subgraph reg["src/compact/pipeline.js —— 五个统计键（声明）"]
+        REG["① ttl → ② slidingWindow（已退役）→ ③ foldStatistical（已退役）→ ④ foldLlm → ⑤ enforceSize<br/>issue 261201-07 起没有策略后的兜底 · 逐层 compactionStats"]
     end
     REG -. "orchestrator 按注册表顺序逐层调度" .-> A
     A["compactBeforeRound：<br/>策略主动触发或预算超限?"] --> B{"需要整轮链?"}
     B -- 否 --> CC{"config.tuning.cacheCapable 且<br/>未显式指定 config.folding.toolResultTtl?"}
-    B -- 是 --> C["②/③/④ 选择一个整轮策略<br/>sliding-window / fold-statistical / fold-llm"]
+    B -- 是 --> C["④ foldLlm——唯一的整轮策略<br/>（只接受策略对象，#261127-12）"]
     C --> F{"本地估算或 API 投影仍超预算?"}
     F -- 否 --> CC
-    F -- 是 --> G["② sliding-window 零保留兜底"]
+    F -- 是 --> G["拆最新一轮<br/>splitRoundForBudget（预算阶段，不是一个层）"]
     G --> H{"仍超预算?"}
     H -- 否 --> CC
-    H -- 是 --> I["⑥ enforce-size 安全截断兜底"]
+    H -- 是 --> I["原样发出 → provider 报 context_window_exceeded<br/>（安全截断随 261201-07 删除）"]
     I --> CC
     CC -- 是 --> T0["① 该请求 TTL 默认 = 0<br/>（整轮折叠不受影响）"]
     CC -- 否 --> J["① TTL：单个 tool_result<br/>只构造请求视图"]
@@ -280,12 +282,12 @@ flowchart TD
     Z --> ADAPT["usage 对账<br/>OpenAI cached_tokens → usage.cacheRead"]
 ```
 
-### 六层注册表（顺序、触发、粒度与产物）
+### 注册表键（顺序、触发、粒度与产物）
 
-注册表的顺序是稳定的六层心智模型（TTL 是包住 provider 请求的外层机制）；其中 `slidingWindow` 同时承担“无策略时的
-预算折叠”和“策略产物仍超限时的零保留兜底”，所以它在一次请求里可能出现在
-选定策略之前或之后。`foldStatistical` 与 `foldLlm` 是互斥的选定整轮策略，
-不是连续执行的两次折叠。
+注册表的顺序是稳定的心智模型（TTL 是包住 provider 调用的外层请求机制），但它**不是**六道折叠的链子。
+issue 261201-07 之后根本没有「策略之后的兜底」：`slidingWindow` 与 `foldStatistical` 都不再触发
+（它们的 id 只为 `compactionStats.layers` 保形而留），`enforceSize` 只在 `foldLlm` 内部触发；
+折叠之后仍可能执行的只有「拆最新一轮」——那属于预算阶段，不是它自己的一个层。
 
 - **`config.tuning.cacheCapable` 只改 TTL 默认值**（`resolvedToolResultTtl`（`src/loop/orchestrator.js`））：`config.tuning.cacheCapable: true`
   且未显式指定 `config.folding.toolResultTtl` 时，该请求 TTL 解析为 0（单结果折叠关闭，保住
@@ -298,23 +300,23 @@ flowchart TD
 | 层（注册表顺序） | 触发条件 | 粒度 | 进入模型/档案的产物 |
 |---|---|---|---|
 | `ttl` | 每次 provider attempt；配置允许且结果估算 token 达到 `minTokens`：`currentRound - erixRound >= ttl` 时折为句柄，`age === ttl - 1` 时只追加预警。错误结果、`note_`/`todo_`、缺少轮号的旧结果保守不折。其 `triggered` 只统计实际折叠的 `tool_result` 数量，不统计仅预警的请求 | 单个 `tool_result` | 仅请求视图中的 `【已折叠·TTL】`句柄，含工具/入参片段、估算 token、读取轮、取回提示；可附 `导航` digest 与 JSON `骨架`。临界前一轮只追加 TTL 预警。`ctx.messages`、round archive 保留全文 |
-| `slidingWindow` | 预算超限且没有选定整轮策略（包括已配置策略但其 `shouldCompact()` 返回 false），或选定策略完成后本地估算/API 输入投影仍超限；兜底使用 `keepRounds: 0` | 整轮（assistant + 配对 `tool_result`） | 保留 head/受保护轮与近期轮；被折轮原文退出模型视图（正文留在消息账本的 `messages` 行里——新轮记录不再带 `foldedPayload` 归档副本），可把 `stubFor` 结果追加到 head，并生成有界 `navigationRecord` |
-| `foldStatistical` | `config.folding.context.strategy` 主动要求压缩且策略名为 `fold-statistical` | 整轮 | 带折叠轮范围、工具足迹、存根、恢复提示、导航记录的确定性摘要；原文留在消息账本 |
-| `foldLlm` | `config.folding.context.strategy` 主动要求压缩且策略名为 `fold-llm` | 整轮 | 注入的 summarizer 生成摘要；摘要先过 `enforceSize`，失败时是**终局错误**（`summarizer_failed`，issue #661），不再降级统计摘要；原文仍在消息账本 |
-| `anchors` | 整轮折叠实际产生 anchors 段落；`anchors: false` 关闭锚点索引 | 被折整轮中的可识别原文片段 | `anchors.js` 从 tool-result 与真实 user 文本机械抽取路径、SHA、issue、URL、错误行（最多 20 条/1200 字符）。零 LLM，不承担档案导航 |
-| `enforceSize` | fold-llm 的摘要尺寸强制，或所有策略/滑窗之后仍超预算的最终安全截断 | 字段/消息（最终兜底也会按完整轮移除） | 低优先级字段替换为 `[已修剪]`，移除图片、清空 tool input，必要时降级受保护消息；`protectedDowngraded` 记录降级，单条受保护消息仍放不下则抛 `invalid_budget` |
+| `slidingWindow` | **退役键（issue 261201-07）：这里什么都不跑**——这个 id 只为 `compactionStats.layers` 保形而留 | — | 运行期什么都没有；没有策略映射到这一层，也没有策略后的预算兜底 |
+| `foldStatistical` | **退役键（issue #1289）：这里什么都不跑**——折叠正文只由 LLM 写 | — | 运行期什么都没有；产品不再产出机械折叠（测试夹具仍以 `fold-statistical` 自报） |
+| `foldLlm` | `config.folding.context.strategy` **以对象形态**要求压缩（名字形态已删除，issue #261127-12）；不配策略时拿到引擎内置的 `fold-llm`（provider 支撑的 summarizer，`src/compact/provider-summarizer.js`） | 整轮 | 注入的 summarizer 生成摘要；摘要先过 `enforceSize`，失败时是**终局错误**（`summarizer_failed`，issue #661），折不出正文则是 `fold_body_missing`（issue #1289）——两者都不降级为统计摘要；原文仍在消息账本 |
+| `enforceSize` | 只在 `fold-llm` 内部做摘要尺寸强制——最终的消息级安全截断已随安全层删除（issue 261201-07） | 折叠摘要的字段 | 低优先级字段替换为 `[已修剪]`；没有消息级截断，`protectedMessage` / `protectedDowngraded` 已由 issue #898 退役 |
 
 ### 一轮请求的精确时序
 
 1. `compactBeforeRound` 先在**原始规范消息**上估算 token；只要配置了策略，
-   就会无条件调用 `config.folding.context.strategy.shouldCompact(...)`，即使没有预算。策略钩子
-   返回真，或存在预算且本地估算/API 最近一次输入超过预算时，才启动整轮链。
-   没有选定整轮策略（包括已配置策略但其钩子返回假）时，超预算使用
-   `sliding-window`。
-2. 选定策略折叠完整轮次；system head、第一条真实 user 消息和配置的受保护轮
-   正常路径不折。整轮折叠先生成摘要/存根产物，并计算新的 token 估算。
-3. 结果仍超过预算时才执行 `sliding-window(keepRounds: 0)`；仍超过时执行
-   `safeTruncateMessages`，其中 `enforce-size.js` 是字段级确定性安全截断器。
+   就会无条件调用 `config.folding.context.strategy.shouldCompact(...)`，即使没有预算。整轮折叠在
+   该钩子返回真、或存在预算且本地估算/最近一次 API 输入超过预算时启动。
+   未配置策略时跑的是引擎内置的 `fold-llm`（provider 支撑的 summarizer）——
+   没有任何机械替身（issue #1289）。
+2. 策略折叠完整轮次；system head 与第一条真实 user 消息留在正常路径上（`protectedMessage`
+   这个开关已由 issue #898 退役）。它产出摘要/存根产物，并重算 token 估算。
+3. 结果仍超过预算时，引擎拆最新一轮（`splitRoundForBudget`），且只有当最后一笔交易是一条可拆的
+   纯文本消息时才拆；仍装不下就**什么都不截断**——请求原样发出，由 provider 报
+   `context_window_exceeded`（issue 261201-07 删了 `safeTruncateMessages` 与预算兜底）。
 4. 消息回写 `ctx.messages` 后刷新 run-state；随后 provider-runner 才按本轮 TTL
    配置构造请求副本，校验 tool_use/tool_result 配对，再发送给 provider。TTL
    只作用于这个副本，因此不会被 `foldedPayload` 或档案恢复语义混入。
@@ -337,7 +339,7 @@ flowchart TD
 - 摘要只是模型视图；被折原文留在消息账本里（新轮记录不再带 `foldedPayload` 归档副本，issue #1281）。
   恢复仍先取在场笔记，再用 `note_list`/`note_read`，不猜测未记录且不可确定性重算的值。
 - `compactionStats` 保留既有 `compacted`、`foldedRounds`、`tokensBefore`、
-  `tokensAfter` 字段，并新增六层统一明细：
+  `tokensAfter` 字段，并新增逐层（五个键）统一明细：
 
   ```js
   layers: {
@@ -345,7 +347,6 @@ flowchart TD
     slidingWindow: { triggered: 0, tokensSaved: 0 },
     foldStatistical: { triggered: 0, tokensSaved: 0 },
     foldLlm: { triggered: 0, tokensSaved: 0 },
-    anchors: { triggered: 0, tokensSaved: 0 },
     enforceSize: { triggered: 0, tokensSaved: 0 },
   }
   ```
@@ -397,12 +398,12 @@ flowchart TB
 
     subgraph archive["档案（每 run 一份）"]
         JSONL["<runId>.jsonl<br/>元数据轮行 + 每条消息一行<br/>(kind:\"message\", seq / partOf?)；load() 折回"]
-        ST["<runId>.state.json<br/>run-state"]
+        ST["run-state 由账本 +<br/><runId>.events.jsonl 事件行重算<br/>（<runId>.state.json 快照已删——#1261）"]
         CK["<runId>.recovery.jsonl<br/>tool-executed / tool-result-unledgered 恢复行<br/>（run snapshot 文件与 .partial.jsonl 槽已退役 RETIRED：不写不读）"]
     end
 
     subgraph surfaces["消费通道"]
-        NOTES["NotesStore（src/store/notes.js）<br/>note_list → note_read（note-first）<br/>recall / bounded-recall 已退役（#36）"]
+        NOTES["NotesStore（src/store/notes.js）<br/>note_list → note_read（note-first）<br/>面向模型的 recall/bounded-recall 已退役（#36）；<br/>账本回忆层（#896）是另一回事"]
         HOST2["宿主直接读 store<br/>（DB 适配器后端）"]
     end
 
@@ -420,7 +421,7 @@ flowchart TB
 
 - **大输出不爆上下文**：`config.run.outputHygiene`（默认 limit = 宿主 `contextWindowTokens` 的 15%，夹在 [8192, 100000]；无窗口时才 4096）把超长 tool_result 收成「开头 `limit` 字符 + 引擎桩」，**全文不再持久化**（issue #1266 删了轮记录的 `toolOutputs` 归档；全文只在**进程内**的单轮聚合闸门字节缓冲里活到进程结束）；单轮合计还有聚合闸门（`aggregate-budget`）兜底——上下文不炸，代价是可取回性：要么用只读工具重算，要么调高 `outputHygiene.limit`
 - **取回走 note-first（ADR-016 退休补充，issue #36）**：要点趁在场 `note_take` 外置；之后 `note_list → note_read` 取回。recall / bounded-recall 协议已退役——笔记是模型策划的高信号内容，优于对归档原文的模糊检索；未记录且无法确定性重算的值，正确动作是省略而非猜测（bench 实测：四 run 中 recall 2/0/6/0 次，笔记闭环 31 写/21 读完全替代）
-- **档案仍可由宿主直接读**：round 记录 / 恢复行 完整落盘，宿主（DB 后端）可对账与审计——只是不再向模型暴露 recall 取回通道；而且 issue #1266 起，超限工具结果被丢掉那段尾部**谁也读不到**（账本里只有 head + 桩）
+- **档案仍可由宿主直接读**：round 记录 / 恢复行 完整落盘，宿主（DB 后端）可对账与审计——只是 issue #36 退役的是**面向模型的历史检索通道**；而后来的账本回忆层（`recall_read` / `recall_ask`，issue #896）是另一套确定性机制，仍然在线；而且 issue #1266 起，超限工具结果被丢掉那段尾部**谁也读不到**（账本里只有 head + 桩）
 - **file store 是参考实现**：JSONL 每行一条记录、修复缺尾换行、隔离残缺尾部片段；约定**单写者**（每 runId 每进程一份），跨进程锁在契约之外——DB 后端（touwaka 等宿主）实现同一套契约即可替换（必需 `appendRound`/`load` + 可选 run-state / 恢复行 capability）
 
 ---
@@ -450,11 +451,11 @@ flowchart TB
 | 为什么内部要一套规范消息模型，而不是透传 wire 格式？ | wire 格式不是架构中心。规范 Block 层让 compaction/judge 只面向一种结构；新增协议 = 加一对适配器，不动引擎。`validateMessages` 在每次 provider 调用前断言协议不变量。 |
 | 为什么用恢复行记录执行证据，而不是在工具前后各打一次 checkpoint？ | 旧的工具前后双 run snapshot 已退役（0.33.0）：执行前后没有 checkpoint 写盘。改为执行后追加一条 `tool-executed` 恢复行，恢复端仍能精确区分 `not_started`（安全重放）与 `executed_uncommitted`（不可盲目重放），把幂等责任边界划清。 |
 | judge 拦截会不会拖慢/误拦正常工具调用？ | 审计有 30s 超时、错误/超时一律**降级为直接执行**（fail-open 执行、fail-closed 治理）；只读工具整类豁免；`off_track` 只提示不拦截。治理故障的路径永远回到"没有 judge 的普通循环"。 |
-| LLM 生成的折叠摘要不可信怎么办？ | 三层防守：① 摘要在进上下文前过确定性 `enforceSize`；② 锚点索引/用户输入引用是机械抽取、不经 LLM；③ 折叠预警提示趁在场 `note_take` 记录要点，之后经 note_list/note_read 取回，未记录的值不声明。摘要只损失“叙述”，不损失“事实”。 |
+| LLM 生成的折叠摘要不可信怎么办？ | 三层防守：① 摘要在进上下文前过确定性 `enforceSize`（只做字段修剪——已没有消息级截断，issue 261201-07）；② 折叠预警提示趁内容在场时 `note_take` 记录要点，之后经 note_list/note_read 取回，未记录的值不声明；③ 被折原文在账本里始终可定位，于是 `recall_read` 能逐字读回（issue #896）——轮记录本身不再带 `foldedPayload` 副本（issue #1281）。摘要只损失“叙述”，不损失“事实”。 |
 | resume 能保证副作用恰好一次吗？ | 不能，且契约明说：引擎保证顺序、记账与检查点语义；"执行了但没提交"的副作用是否重放，只有宿主知道（转账不能重放、读文件可以）。宿主须让 executeTool 幂等。把"恰好一次"包装成引擎能力是谎言，所以不做。 |
 | TranscriptStore 支持多进程并发写吗？ | 不支持，契约即"每 runId 单写者单进程"。file store 只做尾部残缺隔离与幂等去重，不做跨进程锁。需要并发/共享存储的宿主走 DB 后端，用数据库自己的事务解决。 |
 | 为什么引擎不做队列/重试调度/多角色编排？ | ADR-012：引擎边界止于单任务生命周期。吸收编排 = 把小运行时做成无头平台，零依赖与稳定契约都会被拖垮。宿主（touwaka/app_container）本来就有调度器。 |
 | 模型配额、降级到备用模型，谁管？ | 宿主。引擎纪律（AGENTS.md §8）：模型名从不硬编码、不可用时**立即失败**、绝不静默回退——用户换模型通常是成本/配额原因，静默切回是背叛。 |
-| compaction 会不会把上下文剪到任务做不完？ | 可能，所以配套：governor 检测“失忆应答”（模型说任务已完成但无工具足迹）并注入恢复提示，模型经 note_list/note_read 取回已记录要点；fold-statistical 留下确定性导航记录；引擎承认压缩有损，把“找回”做成 note-first 一等能力而不是假装无损。 |
+| compaction 会不会把上下文剪到任务做不完？ | 可能，所以配套：governor 检测“失忆应答”（模型说任务已完成但无工具足迹）并注入恢复提示；模型经 note_list/note_read 取回已记录要点，被折正文也仍可经账本回忆层（`recall_read`，issue #896）读到。引擎承认压缩有损，把“找回”做成 note-first 一等能力而不是假装无损。 |
 | 安全模型一句话？ | 引擎不执行安全策略（ADR-009）。本地运行 = 授予本地信任域；嵌入/沙箱部署由宿主隔离。CLI 工具故意允许任意路径与 shell、无 allowlist、无确认提示——"要不要拦"是宿主策略，不在库里藏半个策略。 |
-| 这份文档与 architecture.md 什么关系？ | `architecture.md` 是**接口契约**（逐字段、逐选项的规范）；本文是**架构图 + 设计动机**。两者互补；源码布局以本文图 2 为准（`src/loop/` 已目录化，新增 aggregate-budget 等模块）。 |
+| 这份文档与 architecture.md 什么关系？ | `architecture.md` 是**接口契约**（逐字段、逐选项的规范）；本文是**架构图 + 设计动机**。两者互补。源码布局是**手工维护**的（AGENTS.md §2）：`README.md` 的 **Module map** 是一份**目录级概览**（一个区域一行，随增删区域的同一个 PR 更新），**不是**从目录生成的，也不得重新长成文件清单；本文图 2 画的是依赖形状（`src/loop/` 已目录化，含 aggregate-budget 等新模块）。 |

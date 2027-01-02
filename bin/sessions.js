@@ -21,6 +21,7 @@ import {
   readFirstUserText,
   resolveContinueSessionId,
   scanSessions,
+  stripControlChars,
 } from "./session-scan.js";
 
 // picker 一次最多列出的条数：预览要逐个读 transcript 头部，给读取量一个上界；
@@ -95,7 +96,11 @@ function formatRow(entry, selected) {
   const cursor = selected ? "❯" : " ";
   // 列表已按目录筛过，再列目录名没有信息量；列完整 id——选中后照抄就能 --session <完整 id>
   // #326 之后「首行不是正文」是常态（事实行可插在任意一轮后），取不到就占位，不留空白条目
-  return `${cursor} ${formatTimestamp(entry.updatedAt)}  ${entry.sessionId}  ${entry.firstUserText || NO_PREVIEW_LABEL}`;
+  // issue #1328：sessionId 来自文件名，cwd basename 可能含 ESC/CSI 控制序列 ⇒ 渲染前剥离（与
+  // firstUserText 同口径；firstUserText 已在 truncateFirstUserText 里剥过，这里再兑一层防注入）。
+  const sessionId = stripControlChars(entry.sessionId);
+  const preview = stripControlChars(entry.firstUserText || NO_PREVIEW_LABEL);
+  return `${cursor} ${formatTimestamp(entry.updatedAt)}  ${sessionId}  ${preview || NO_PREVIEW_LABEL}`;
 }
 
 // 零依赖交互式 picker：readline emitKeypressEvents + raw mode。

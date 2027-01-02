@@ -544,48 +544,81 @@ export function createDelegateTool(options) {
       };
     }
 
-    const now = resolvedClock();
-    const queuedRecord = writeRecord(rosterDir, {
-      runId,
-      state: "queued",
-      ...(parentRunId === undefined ? {} : { parentRunId }),
-      // 名册里的 `cwd` 必须是**实际生效**的那个值（issue #630 S1 的真机缺陷：不传 cwd 时名册
-      // `cwd: null`，而子实际在父树里跑——记录与事实不符）。
-      ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
-      ...(model === undefined ? {} : { model }),
-      ...(transcriptPath === undefined ? {} : { transcriptPath }),
-      createdAt: now,
-      updatedAt: now,
-      ...(deadlineMs === undefined ? {} : { deadlineAt: now + deadlineMs }),
-      pid: process.pid,
-    });
-
     /**
-     * `queued → running`（issue #630 S2 / D）：**在调 `runChild` 之前**写，走同一条 `writeRecord`
-     * 路径（不是第二套写口），`updatedAt` 必须前移。
-     * 为什么：七状态里 `running` 以前从未被写入过——子 run 已经在跑了，名册却一直说 `queued`，
-     * 于是「卡在 queued」与「正在跑」在名册上不可区分（而这两件事对宿主是完全不同的结论）。
-     * `Math.max(clock(), queued + 1)`：`updatedAt` 是单调水位，同一个毫秒里写两次也不许不动
-     * （否则「`running` 真的被写」这件事在假时钟下不可观测）。
+     * issue #1318（P1）：`acquire` 成功之后到进入受管理完成路径之前，还是一段全部**同步**的代码：取时钟、两次名册写
+     * （`queued` 与 `running`）、`new AbortController()`、以及 `runChild` 的**同步**部分。
+     * 槽位只有两个归还者：`finishRun`（前台/后台完成）与宿主的 `recordChildTerminal`——
+     * 这一段里抛出去两者都到不了，于是**一次失败的派发永久占掉一个 `maxConcurrent` 槽位**（配额被
+     * 缓慢吃光）。异步失败不受影响：那时 promise 的 reject 会进 `finishRun`。
+     * 现在：这一段包进 try，同步抛错先还自己的槽再原样上抛（`release` 幂等且只删自己那份，
+     * 重复还无害；问题只在「一直没还」）。
      */
-    const runningAt = Math.max(resolvedClock(), queuedRecord.updatedAt + 1);
-    writeRecord(rosterDir, { ...queuedRecord, state: "running", updatedAt: runningAt });
+    /** @type {AbortController|undefined} */
+    let controller;
+    /** @type {any} */
+    let child;
+    try {
+      const now = resolvedClock();
+      const queuedRecord = writeRecord(rosterDir, {
+        runId,
+        state: "queued",
+        ...(parentRunId === undefined ? {} : { parentRunId }),
+        // 名册里的 `cwd` 必须是**实际生效**的那个值（issue #630 S1 的真机缺陷：不传 cwd 时名册
+        // `cwd: null`，而子实际在父树里跑——记录与事实不符）。
+        ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
+        ...(model === undefined ? {} : { model }),
+        ...(transcriptPath === undefined ? {} : { transcriptPath }),
+        createdAt: now,
+        updatedAt: now,
+        ...(deadlineMs === undefined ? {} : { deadlineAt: now + deadlineMs }),
+        pid: process.pid,
+      });
 
-    const controller = new AbortController();
-    /** 宿主注入的 runChild：库不知道也不关心子 run 怎么跑。 */
-    const child = runChild({
-      task,
-      // 与上面写进名册的是**同一个值**（`effectiveCwd`），不是模型原值。
-      ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
-      ...(parentRunId === undefined ? {} : { parentRunId }),
-      runId,
-      ...(model === undefined ? {} : { model }),
-      ...(deadlineMs === undefined ? {} : { deadlineMs }),
-      // issue #1221：只在后台时给（「不给的字段不写」纪律——键省略即前台）。
-      // 后台子 run 在父 abort 时是否跟着取消由宿主决定，库不替宿主选。
-      ...(background ? { background: true } : {}),
-      signal: controller.signal,
-    });
+      /**
+       * `queued → running`（issue #630 S2 / D）：**在调 `runChild` 之前**写，走同一条 `writeRecord`
+       * 路径（不是第二套写口），`updatedAt` 必须前移。
+       * 为什么：七状态里 `running` 以前从未被写入过——子 run 已经在跑了，名册却一直说 `queued`，
+       * 于是「卡在 queued」与「正在跑」在名册上不可区分（而这两件事对宿主是完全不同的结论）。
+       * `Math.max(clock(), queued + 1)`：`updatedAt` 是单调水位，同一个毫秒里写两次也不许不动
+       * （否则「`running` 真的被写」这件事在假时钟下不可观测）。
+       */
+      const runningAt = Math.max(resolvedClock(), queuedRecord.updatedAt + 1);
+      writeRecord(rosterDir, { ...queuedRecord, state: "running", updatedAt: runningAt });
+
+      controller = new AbortController();
+      /** 宿主注入的 runChild：库不知道也不关心子 run 怎么跑。 */
+      child = runChild({
+        task,
+        // 与上面写进名册的是**同一个值**（`effectiveCwd`），不是模型原值。
+        ...(effectiveCwd === undefined ? {} : { cwd: effectiveCwd }),
+        ...(parentRunId === undefined ? {} : { parentRunId }),
+        runId,
+        ...(model === undefined ? {} : { model }),
+        ...(deadlineMs === undefined ? {} : { deadlineMs }),
+        // issue #1221：只在后台时给（「不给的字段不写」纪律——键省略即前台）。
+        // 后台子 run 在父 abort 时是否跟着取消由宿主决定，库不替宿主选。
+        ...(background ? { background: true } : {}),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      // issue #1318：同步抛错路径上没有任何会还槽的下游 ⇒ 在这里还掉再照原样抛。
+      //
+      // issue #1318 复审三轮（minor）：只还槽不够。抛错点在**已经写过 `state: "running"` 那条记录**
+      // 之后（上面那次 `writeRecord`），而记录永远停在 `running` ⇒ `status` / `list` 会报一个
+      // 根本没启动起来的子任务在跑（`reconcile` 在同进程 PID 还活着时还会保留它）。现在用
+      // **同一个终态写口** `finishRun` 先落终态：失败形状 `{ ok: false, error }`，与前台/后台
+      // 失败路径逐字同一形状（`background` 在上面已求过值，catch 处可见）。租约那一句话留着：
+      // `release` 幂等且只删自己那份，多还无害，而它是 #1318 的主保证 —— 放进 `finally` 是为了
+      // 终态写自己出意外时槽照样被还掉（本次修复不许削弱上一轮那个保证）。
+      try {
+        finishRun(runId, { ok: false, error }, background);
+      } finally {
+        release(resolvedLeaseDir, { runId, maxConcurrent: resolvedMax });
+      }
+      throw error;
+    }
+    // `controller` 在 try 里赋过值；ts 的流分析看不出「抛错已早退」，这里显式收窄。
+    const abortController = /** @type {AbortController} */ (controller);
 
     if (!background) {
       // 前台：等完，把子 run 的 text 作为工具结果返回。
@@ -618,7 +651,7 @@ export function createDelegateTool(options) {
       (outcome) => { finishRun(runId, { ok: true, ...outcome }, true); },
       (error) => { finishRun(runId, { ok: false, error }, true); },
     );
-    owned.set(runId, { controller, pending });
+    owned.set(runId, { controller: abortController, pending });
     pending.finally(() => { owned.delete(runId); }).catch(() => {});
     // 返回的 `state` 与盘上记录一致：`running`（以前回 `queued`，而记录也是 `queued`——两个都是谎）。
     return { ok: true, runId, state: "running", background: true };

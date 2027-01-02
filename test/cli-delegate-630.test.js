@@ -16,7 +16,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-import { runChat } from "../bin/cli.js";
+import { parseChatArgs, runChat } from "../bin/cli.js";
 import { createCliDelegation } from "../bin/delegation.js";
 import {
   ERROR_MESSAGE_LIMIT,
@@ -460,4 +460,156 @@ test("真装配（#630 C，CLI 接线）：--tools readFile,delegate ⇒ 子的�
   const listLine = toolListLine(childRequest.system);
   assert.ok(listLine !== null);
   assert.equal(listLine.includes("exec"), false, `子提示词的工具清单行不许提 exec：${listLine}`);
+});
+
+// ── #1324：`--no-notes` 必须下传给子 run（子权限 ⊆ 父权限）────────────────────────
+const NOTE_TOOL_NAMES = ["note_take", "note_read", "note_list", "note_forget"];
+
+test("真装配（#1324）：notesDisabled 缺省 ⇒ 子工具面含 note_*（行为不变）", async () => {
+  const root = await makeTmp("erix-delegate-1324-on-");
+  const provider = createRoutingFakeProvider({
+    childScript: [{ content: [{ type: "text", text: "ok" }], stopReason: "end_turn" }],
+  });
+  const delegation = createCliDelegation({
+    buildProvider: () => provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    cwd: root,
+    todo: false,
+    notesDir: join(root, "notes"),
+    rosterDir: join(root, "delegation"),
+    maxRounds: 4,
+    notify: () => {},
+    childToolOutput: () => {},
+  });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "带笔记任务" }, { runId: "parent-1324-on" });
+  assert.equal(ran.ok, true, `前台派生应成功：${JSON.stringify(ran)}`);
+  const childRequest = provider.requests.find((r) => r.role === "child");
+  assert.ok(childRequest, "子 run 必须真的发过请求");
+  assert.ok(
+    childRequest.toolNames.includes("note_take"),
+    `缺省（父未关 notes）时子仍拿全套 note_*：${JSON.stringify(childRequest.toolNames)}`,
+  );
+});
+
+test("真装配（#1324）：notesDisabled=true ⇒ 子工具面不含任何 note_*（子权限 ⊆ 父）", async () => {
+  const root = await makeTmp("erix-delegate-1324-off-");
+  const provider = createRoutingFakeProvider({
+    childScript: [{ content: [{ type: "text", text: "ok" }], stopReason: "end_turn" }],
+  });
+  const delegation = createCliDelegation({
+    buildProvider: () => provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    cwd: root,
+    todo: false,
+    notesDir: join(root, "notes"),
+    notesDisabled: true,
+    rosterDir: join(root, "delegation"),
+    maxRounds: 4,
+    notify: () => {},
+    childToolOutput: () => {},
+  });
+  const ran = await delegation.executeTool("delegate", { action: "run", task: "无笔记任务" }, { runId: "parent-1324-off" });
+  assert.equal(ran.ok, true, `前台派生应成功：${JSON.stringify(ran)}`);
+  const childRequest = provider.requests.find((r) => r.role === "child");
+  assert.ok(childRequest, "子 run 必须真的发过请求");
+  for (const name of NOTE_TOOL_NAMES) {
+    assert.equal(
+      childRequest.toolNames.includes(name),
+      false,
+      `父 `+ "--no-notes" + ` ⇒ 子工具面不许含 ${name}：${JSON.stringify(childRequest.toolNames)}`,
+    );
+  }
+  // 子仍保留其他工具（只剥 notes，不剥整个工具面）
+  assert.ok(childRequest.toolNames.includes("readFile"), "关 notes 不该连带剥掉其他工具");
+});
+
+// ── #1324 复审（minor）：上面两格**直接**调 `createCliDelegation({ notesDisabled: true })` ⇒
+// 把 `bin/cli.js` 里那段传递（`noNotes` / `ERIX_NO_NOTES=1` → `notesDisabled` → 第 1198 行传给
+// `createCliDelegation`）回退掉，测试照样绿。下面两格改走 **CLI 入口**：旗标解析与子 run 工具面
+// 两头都钉住（对照组不给旗标 ⇒ 子仍拿全套 `note_*`），接线的哪一半被拆都会红。
+async function runChildWithDelegate({ root, noNotes, envNoNotes }) {
+  const configPath = await writeEmptyMcpConfig(join(root, "mcp"));
+  const provider = createRoutingFakeProvider({
+    parentScript: [
+      {
+        content: [{
+          type: "tool_use",
+          id: `parent-1324-${noNotes ? "off" : "on"}`,
+          name: "delegate",
+          input: { action: "run", task: "带笔记依赖的任务" },
+        }],
+        stopReason: "tool_use",
+      },
+      { content: [{ type: "text", text: "任务已完成：父 run 收尾" }], stopReason: "end_turn" },
+    ],
+    childScript: [{ content: [{ type: "text", text: "任务已完成：子 run 收尾" }], stopReason: "end_turn" }],
+  });
+  const result = await runChat({
+    prompt: "派生一个子任务",
+    session: `delegate-1324-${envNoNotes ? "env" : noNotes ? "off" : "on"}`,
+    cwd: root,
+    dir: join(root, "transcripts"),
+    notesDir: join(root, "notes"),
+    skillsDir: join(root, "skills"),
+    configPath,
+    provider,
+    config: { model: "fake-model", maxOutputTokens: 1000 },
+    maxRounds: 4,
+    idleTimeout: 0,
+    delegate: true,
+    delegationDir: join(root, "delegation"),
+    ...(noNotes === undefined ? {} : { noNotes }),
+    toolOutput: () => {},
+    idleLog: () => {},
+  });
+  assert.equal(result.termination?.reason, "end_turn", `父 run 应正常收尾：${JSON.stringify(result.termination)}`);
+  const childRequest = provider.requests.find((r) => r.role === "child");
+  assert.ok(childRequest, "子 run 必须真的被跑起来（父的 delegate 调用真的下传了）");
+  return childRequest;
+}
+
+test("CLI 接线（#1324 复审）：runChat 把 --no-notes 下传成子 run 的工具面（对照组仍全套 note_*）", async () => {
+  const offRoot = await makeTmp("erix-delegate-1324-cli-off-");
+  const off = await runChildWithDelegate({ root: offRoot, noNotes: true });
+  for (const name of NOTE_TOOL_NAMES) {
+    assert.equal(
+      off.toolNames.includes(name),
+      false,
+      `父 ` + "--no-notes" + ` 时子工具面不许含 ${name}（bin/cli.js 的 notesDisabled 传递被拆就会红）：${JSON.stringify(off.toolNames)}`,
+    );
+  }
+  assert.ok(off.toolNames.includes("readFile"), "只剥 notes，不剥整个工具面");
+
+  const onRoot = await makeTmp("erix-delegate-1324-cli-on-");
+  const on = await runChildWithDelegate({ root: onRoot, noNotes: false });
+  assert.ok(
+    on.toolNames.includes("note_take"),
+    `对照组（父未关 notes）子仍拿全套 note_*：${JSON.stringify(on.toolNames)}`,
+  );
+});
+
+test("CLI 接线（#1324 复审）：ERIX_NO_NOTES=1 的环境路径同样下传给子 run", async () => {
+  const previous = process.env.ERIX_NO_NOTES;
+  process.env.ERIX_NO_NOTES = "1";
+  try {
+    const root = await makeTmp("erix-delegate-1324-cli-env-");
+    // 不传 noNotes ⇒ 只能靠环境那一条（`notesDisabled` 的第二个分支）。
+    const childRequest = await runChildWithDelegate({ root, envNoNotes: true });
+    for (const name of NOTE_TOOL_NAMES) {
+      assert.equal(
+        childRequest.toolNames.includes(name),
+        false,
+        `ERIX_NO_NOTES=1 时子工具面不许含 ${name}：${JSON.stringify(childRequest.toolNames)}`,
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env.ERIX_NO_NOTES;
+    else process.env.ERIX_NO_NOTES = previous;
+  }
+});
+
+test("CLI 入口（#1324 复审）：parseChatArgs 把 --no-notes 解成 noNotes=true", () => {
+  assert.equal(parseChatArgs(["--no-notes", "hi"]).noNotes, true,
+    "旗标必须先被解出来，否则后面的传递无从谈起");
+  assert.notEqual(parseChatArgs(["hi"]).noNotes, true, "不给旗标 ⇒ 不得误判为关");
 });

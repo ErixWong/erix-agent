@@ -362,10 +362,10 @@ Anthropic 适配器退役之后它们只是"配了等于没配"的空转旋钮�
 如果配置了预算但没有策略，循环注入内置的 `fold-llm` 策略（issue 261127-12）；**不再有任何机械回退**。
 
 ```js
-computeBudget({ contextWindowTokens, maxOutputTokens }) => number
+computeBudget({ contextWindowTokens, maxOutputTokens, toolDefinitionTokens = 0 }) => number
 ```
 
-`computeBudget` 从 `contextWindowTokens` 中扣除 `maxOutputTokens` 和安全余量；余量取 `2000` token 与上下文窗口 10% 两者中的较大值，并向上取整。两个输入都必须是安全整数 token 数量，所得预算必须为正数。
+`computeBudget` 从 `contextWindowTokens` 中扣除 `maxOutputTokens`、安全余量与工具定义开销；余量取 `2000` token 与上下文窗口 10% 两者中的较大值，并向上取整。`toolDefinitionTokens` 是随请求一起发出的序列化工具定义的估算开销（issue #892），默认 `0`；工具面一变循环就重算它（`src/loop/tool-surface.js`），因为它既是派生预算的减项、也是窗口硬上限的减项。所有输入都必须是安全整数 token 数量，所得预算必须为正数。
 
 内置策略为：
 
@@ -389,7 +389,9 @@ issue 261201-07 删除了机械的 `sliding-window` 策略、`budget-fit` 与 `s
 ——没有静默截断，也没有「尽力而为的副本」。
 
 issue #898 退役了 `protectedMessage` 与 `compactionStats[].protectedDowngraded`：不再有任何消息
-豁免折叠；被折叠移除的每条消息都进 `foldedPayload`，原文留在账本里（`recall_read` 可取回，issue #896）。
+豁免折叠。被折走的内容所依赖的可取回保障来自账本本身——每条被折消息都以自己的 `messages` 行落盘，
+并可通过 `recall_read` 取回（issue #896）。那份原本附在轮记录上的 `foldedPayload` 归档副本已由
+issue #1281 停写（它重复了账本已持有的正文；仍写的只剩 `foldedPayloadMeta`）。
 
 
 #### 账本回忆层（issue #896 / #261202）
@@ -410,24 +412,30 @@ issue #898 退役了 `protectedMessage` 与 `compactionStats[].protectedDowngrad
 ### 3.4 模型配置提供器
 
 ```js
-createStaticModelConfigProvider(configOrSlots)
-createJsonFileModelConfigProvider({ path })
-resolveApiKey(config = {})
+// 从包入口发布的公共入口（issue #929）
+loadModelSlot(source) => slot        // 一个模型 slot，来自配置对象或 JSON 路径
+createProviderForSlot(slot) => LlmProvider
 ```
 
-`createStaticModelConfigProvider` 接受一个配置对象或 `{ slots: { default, ... } }`。其 `resolve(slot = "default")` 选择请求的槽位，找不到时回退到 `default`。**环境变量提供器不再发布**（`createEnvModelConfigProvider` 随 0.31 破坏包退役）：从环境变量读配置的宿主自己实现同一个 duck-typed 的 `resolve(slot)`。JSON-file 提供器要求一个包含 `slots` 对象的 JSON 对象，并使用相同的槽位回退。
+**issue #929 起，包入口完全不导出任何模型配置工厂。**`createStaticModelConfigProvider`、`createJsonFileModelConfigProvider`、`createModelConfigResolver`、`resolveApiKey` 与 `CONFIG_LEAF_BINDING` 都从 `.` 摘掉；模块留在 `src/config/`，`bin/` 按路径直引，但宿主不得经由 `erix-agent` 去拿它们。已发布的路径是 `loadModelSlot` → `createProviderForSlot`，或把 `endpoint` / `apiKey` / `model` 直接喂给 `createOpenAIProvider`。**环境变量提供器同样不在公共面**（`createEnvModelConfigProvider` 随 0.31 破坏包退役；`src/config/env.js` 模块只是按前缀读一份配置并忽略 slot 参数）：从环境变量读配置的宿主自己实现同一个 duck-typed 的 `resolve(slot)`。
 
-`resolveApiKey` 依次检查 `apiKey`、由 `apiKeyEnv` 指定的环境变量，以及由 `apiKeyFile` 指定的文件。凭据文件可读取但对组/其他用户可读时会发出警告，不会拒绝。解析后的配置由宿主传给提供器工厂。
+`resolveApiKey`（`src/config/api-key.js` 的模块级函数，**不是**包导出）依次检查 `apiKey`、由 `apiKeyEnv` 指定的环境变量，以及由 `apiKeyFile` 指定的文件。凭据文件可读取但对组/其他用户可读时会发出警告，不会拒绝。解析后的配置由宿主传给提供器工厂。
 
 ### 3.5 `TranscriptStore`
 
 ```js
 /**
  * @typedef {Object} TranscriptStore
- *   必需方法（issue #78）：
+ *   必需方法（issue #78，由 #1261 与 #1270 拓宽）：
  * @property {(runId:string, record:object) => Promise<void>} appendRound
  * @property {(runId:string) => Promise<object[]>} load
- *   可选 run-state capability：
+ * @property {(runId:string, event:object) => Promise<boolean|void>} appendEvent
+ * @property {(runId:string) => Promise<object[]>} loadEvents
+ * @property {(runId:string, message:object) => Promise<boolean|void>} appendMessage
+ * @property {(runId:string) => Promise<object[]>} loadMessages
+ *   可选 folds 通道（ADR-022）：
+ * @property {(runId:string, fold:object) => Promise<object>} appendFold
+ * @property {(runId:string) => Promise<object[]>} loadFolds
  *   宿主面向的可选终态读取（引擎不调用、不校验）：
  *   可选 ledger recovery-row capability（issue #769）：
  * @property {(runId:string, record:object) => Promise<boolean|void>} appendRecoveryRow
@@ -436,14 +444,14 @@ resolveApiKey(config = {})
  */
 ```
 
-内存实现是进程内 `Map` 的克隆。文件实现将每行一个 JSON 对象存储在 `<safeRunId(runId)>.jsonl` 中，并把 run-state 的**事件行**（账本重算不出的事实：白板、todo、语义槽、两格一次性配额、折叠通道降级）存储在 `<safeRunId(runId)>.events.jsonl`；recovery rows 追加到另开的单 run 文件 `<safeRunId(runId)>.recovery.jsonl`。原先的快照侧车 `<safeRunId(runId)>.state.json` 与 `<safeRunId(runId)>.status.json` 已不存在：issue #1261（store v2 阶段 2-d）把整条快照通道删掉了。`appendRound` 通过 `dedupKey`、`roundKey` 或存储器生成的 run/round key 实现幂等。
+内存实现是进程内 `Map` 的克隆。文件实现将每行一个 JSON 对象存储在 `<safeRunId(runId)>.jsonl` 中，并把 run-state 的**事件行**（账本重算不出的事实：白板、todo、语义槽、两格一次性配额、折叠通道降级）存储在 `<safeRunId(runId)>.events.jsonl`；**messages 通道**行（issue #1270，`appendMessage` / `loadMessages`）存于 `<safeRunId(runId)>.messages.jsonl`，**folds 通道**行（ADR-022，可选）存于 `<safeRunId(runId)>.folds.jsonl`；recovery rows 追加到另开的单 run 文件 `<safeRunId(runId)>.recovery.jsonl`。每张侧车都是自己的一份文件、只追加、走自己的读口，而它占用的 `.jsonl` 后缀都进保留 runId 后缀，于是一个 run 的主账本永远不会落在另一个 run 的侧车上。原先的快照侧车 `<safeRunId(runId)>.state.json` 与 `<safeRunId(runId)>.status.json` 已不存在：issue #1261（store v2 阶段 2-d）把整条快照通道删掉了。`appendRound` 通过 `dedupKey`、`roundKey` 或存储器生成的 run/round key 实现幂等。
 
 该存储器设计为每个 `runId` 和每个进程一个写入方。**写路径**上它会修复缺少末尾换行符的完整 JSONL
 记录，并隔离不完整的尾部片段（于是 `.corrupt.*` 文件是「下一次写」的痕迹，不是「有人读过」的痕迹）；
 **读路径**从不重写账本——issue #1231 起 `load()` / `loadRawRows()` 只读，读不了的尾部残段直接跳过。
 这才让「一个进程读另一个进程正在追加的 transcript」成为安全动作。跨进程锁定不属于存储器契约。
 
-`runToolLoop` 在提供 store 时默认使用 `config.run.persistence: "required"`，并在 provider 调用前校验**四个**必需方法——`appendRound`、`load`、`appendEvent`、`loadEvents`（issue #1261 评审①把 events 这一对升为必需：快照通道删除后，它是那些事实的唯一 durable 归宿）。recovery-row 方法仍是可选 capability；而 run-state 那四个方法（`saveRunState` / `loadRunState` / `markRunState` / `loadRunStateStatus`）已完全不在契约面上。可选方法缺失时，引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`，整轮 run 去重），并跳过对应持久化——run 正常跑完，仅不支持中途 crash resume。run snapshot 持久化于 0.33.0 退役（issue #838），随后在 issue #1261 被整条删除：不再写 `.state.json` / `.status.json`，续跑也不再读任何快照，更没有「回落到快照」的兜底——续跑从账本加事件行重算 run state。`config.run.persistence: "none"` 是显式的完全 no-op 模式。对 store 已实现的方法，required 写入复用 loop retry 策略，重试耗尽后通过 `diagnostics.error` 发出 `persistence_error`，并以 `persistence_failed` 终止。账本写入记录每一轮：必需写入在本轮工具执行之前失败时报告 `sideEffect: "not_started"`，在工具已执行之后失败时报告 `sideEffect: "executed_uncommitted"`（副作用已发生但未入账）。恢复会按原始顺序重放待处理的工具调用；这些待处理调用由 resume 路径上的 `resumePendingTools` 从账本推出，而非从 run snapshot 读取；宿主仍必须使有副作用的 `executeTool` 实现具备幂等性。工具 schema 可以声明 `replay: "safe" | "unsafe"`（省略即默认 unsafe），该声明在恢复待处理工具调用时生效。引擎级的 `config.run.replayPolicy` 默认取 `"per-tool-declaration"`；取 `"always-replay"` 时恢复期间忽略该声明。默认档下，safe 调用照旧重放，unsafe 调用被跳过并作为被打断的 tool result 返回给模型，可选的 `tool_replay_decision_required` 事件会把它们标记出来交给宿主裁决。
+`runToolLoop` 在提供 store 时默认使用 `config.run.persistence: "required"`，并在 provider 调用前校验**六个**必需方法——`appendRound`、`load`、`appendEvent`、`loadEvents`、`appendMessage`、`loadMessages`（issue #1261 评审①把 events 这一对升为必需：快照通道删除后，它是那些事实的唯一 durable 归宿；issue #1270 把 messages 这一对同样升为必需）。recovery-row 与 folds 方法仍是可选 capability；而 run-state 那四个方法（`saveRunState` / `loadRunState` / `markRunState` / `loadRunStateStatus`）已完全不在契约面上。可选方法缺失时，引擎对每个缺失方法只发一条 `persistence_capability_degraded` 事件（`{type, runId, method, detail}`，整轮 run 去重），并跳过对应持久化——run 正常跑完，仅不支持中途 crash resume。run snapshot 持久化于 0.33.0 退役（issue #838），随后在 issue #1261 被整条删除：不再写 `.state.json` / `.status.json`，续跑也不再读任何快照，更没有「回落到快照」的兜底——续跑从账本加事件行重算 run state。`config.run.persistence: "none"` 是显式的完全 no-op 模式。对 store 已实现的方法，required 写入复用 loop retry 策略，重试耗尽后通过 `diagnostics.error` 发出 `persistence_error`，并以 `persistence_failed` 终止。账本写入记录每一轮：必需写入在本轮工具执行之前失败时报告 `sideEffect: "not_started"`，在工具已执行之后失败时报告 `sideEffect: "executed_uncommitted"`（副作用已发生但未入账）。恢复会按原始顺序重放待处理的工具调用；这些待处理调用由 resume 路径上的 `resumePendingTools` 从账本推出，而非从 run snapshot 读取；宿主仍必须使有副作用的 `executeTool` 实现具备幂等性。工具 schema 可以声明 `replay: "safe" | "unsafe"`（省略即默认 unsafe），该声明在恢复待处理工具调用时生效。引擎级的 `config.run.replayPolicy` 默认取 `"per-tool-declaration"`；取 `"always-replay"` 时恢复期间忽略该声明。默认档下，safe 调用照旧重放，unsafe 调用被跳过并作为被打断的 tool result 返回给模型，可选的 `tool_replay_decision_required` 事件会把它们标记出来交给宿主裁决。
 
 安全文件名命名空间会让匹配 `[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*` 的简单 ID 保持可读，但 `"."`、`".."` 和保留的 `run-h-` 前缀除外。其他 ID 会变成 `run-h-` 加其 SHA-256 摘要的前 24 个十六进制字符。
 
@@ -483,7 +491,7 @@ createToolRegistry({ executors, schemas }) => {
 
 ## 4. 源码布局
 
-拿那份清单与 `src/` 对账，所以本文只留一个指针，不再画第二棵会过期的树。各区域的职责在上面的
+权威的、当前的源码树在 `README.md` 的**模块地图（Module map）**一节里：那份清单是**手工维护**的**目录级概览**（一个区域一行，随增删区域的同一个 PR 更新；AGENTS.md §2——负责对账的门已随 issue #967 删除），所以本文只留一个指针，不再画第二棵会过期的树。各区域的职责在上面的
 接口章节里描述（Providers、runToolLoop、压缩、TranscriptStore，以及 tool-provider /
 registry 那节）。下面这些结构性事实稳定、不随单个文件的增删而失效。
 
@@ -493,9 +501,9 @@ registry 那节）。下面这些结构性事实稳定、不随单个文件的�
 
 1. 工具实现属于宿主。`executeTool` 是循环使用的唯一执行边界。
 2. 规范工具调用轮次按完整的 assistant/tool-result 组折叠，因此正常压缩不会产生孤立的工具消息。
-3. 整轮策略会将 system 消息和首个真实 user 消息保留在头部。如果请求仍超出预算，紧急安全截断回退可以减少或移除内容（issue #898：不再有例外）。
+3. 整轮策略会将 system 消息和首个真实 user 消息保留在头部。之后没有任何东西会为「塞得下」而裁内容：issue 261201-07 把紧急安全截断回退连同策略后的预算切分一起删了，所以超预算的请求原样发出，由 provider 报 `context_window_exceeded`（issue #898：不再有例外，也没有代为开例外的截断）。
 4. LLM 生成的折叠摘要在插入上下文前会经过确定性的尺寸强制。
-5. 上下文压缩可以返回用于持久化的 `foldedPayload`；tool-result TTL 折叠只改变 provider request view，账本保留完整的工具结果文本。
+5. 上下文压缩返回的 `foldedPayload` 是策略的内存契约通道；issue #1281 起轮记录完全不写这份归档副本——被折正文作为账本自己的 `messages` 行落盘，仍写的只剩 `foldedPayloadMeta`（#460 的有界归档计量，因为有活读者）；tool-result TTL 折叠只改变 provider request view，账本保留完整的工具结果文本。
 6. 库源码中不嵌入 secret。API key 可以直接提供，也可以通过 `apiKeyEnv` 和 `apiKeyFile` 间接解析。
 7. 执行器注册表由代码拥有。JSON 或其他提供器数据可以选择和约束暴露的 schema，但不能添加可执行能力。
 8. 只有 `verification.status === "verified"` 这一结果状态允许宿主将 `finalText` 当作经交付物闸门核验过的结果。`skipped` 与 `unverified` 需要宿主按自身规则处理（issue #1338 连同它所描述的 guard 一起删掉了 `error` 状态）。

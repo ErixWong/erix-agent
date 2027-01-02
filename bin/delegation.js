@@ -201,6 +201,10 @@ export function buildChildSystemPrompt({ cwd, todo = true, archiveDir, toolNames
  * @param {string} options.cwd 父 run 的工作目录（子 run 未指定 `cwd` 时沿用它）。
  * @param {boolean} [options.todo] 子 run 是否带 todo 四件套（跟随父的 `--no-todo`）。
  * @param {string} [options.notesDir] notes 目录（子 run 的 scope = 子 runId，与父不共享 scope）。
+ * @param {boolean} [options.notesDisabled] 父进程是否关掉了 notes（`--no-notes` / `ERIX_NO_NOTES=1`，
+ *   issue #1324）：为真时子 run **不装配** notes 工厂（`note_*` 工具不进子工具面）。这是「子的权限
+ *   只能等于或小于父」这条原则的一部分——以前 `runChild` 无条件装配，父关了 notes 子反而拿回全套。
+ *   缺省 `false` ⇒ 行为与接线前逐字一致。
  * @param {string} [options.rosterDir] 名册目录；缺省 `resolveDelegationDir()`。
  * @param {number} [options.maxChildren] 并发配额（缺省 {@link DEFAULT_DELEGATE_MAX_CHILDREN}）。
  * @param {number} [options.defaultDeadlineMs] 模型没给 `deadlineMs` 时的默认预算。
@@ -234,6 +238,7 @@ export function createCliDelegation({
   cwd,
   todo = true,
   notesDir,
+  notesDisabled = false,
   rosterDir,
   maxChildren = DEFAULT_DELEGATE_MAX_CHILDREN,
   defaultDeadlineMs = DEFAULT_DELEGATE_TIMEOUT_MS,
@@ -288,11 +293,16 @@ export function createCliDelegation({
     });
     // 工具集：文件工具 + exec + todo（跟随父开关），**不含 delegate**（v1 禁止递归派生）。
     const childCliTools = createCliTools({ cwd: root, todo: todoEnabled, delegate: false });
-    const childNotes = createBuiltinNotesTools({
-      runId,
-      notesDir: assembly.notesDir,
-      notesStore: assembly.notesStore,
-    });
+    // issue #1324：子权限 ⊆ 父权限——父 `--no-notes` / `ERIX_NO_NOTES=1` 时子 run 也不装配 notes 工厂。
+    // 与父侧 `bin/cli.js` 的 `notesAssembler = notesDisabled ? undefined : createBuiltinNotesTools(...)` 同口径。
+    // 关掉时给一份空形状（definitions 为空 ⇒ 工具面 / `notesToolNames` / bridge 分发天然不含 `note_*`）。
+    const childNotes = notesDisabled === true
+      ? { definitions: [], executors: async () => "" }
+      : createBuiltinNotesTools({
+        runId,
+        notesDir: assembly.notesDir,
+        notesStore: assembly.notesStore,
+      });
     // issue #1194（二轮用户拍板）：子 run 也有自己的 runId 与自己的账本（`assembly.store`）⇒
     // 同样挂回忆工具，读口口径 = `() => assembly.store.load(runId)`（只读子 run 自己的账本）。
     const readLedgerRows = () => assembly.store.load(runId);

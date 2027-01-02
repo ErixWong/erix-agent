@@ -3082,7 +3082,7 @@ a budget named) and the child-run record carries `budgetSource` (`flag` / `confi
 | the carrier carries `budgetTokens` | it is used verbatim and derivation is bypassed; a non-positive / non-integer value throws `invalid_budget` from `validateBudget` before the first request |
 | fields found but malformed (non-integer, string, window ≤ 0, `maxOutputTokens` < 0) or too small (derived budget ≤ 0) | `computeBudget` **throws `invalid_budget`** before the first provider call |
 | host supplies `context.budgetTokens` | derivation is bypassed entirely — compaction is on whatever that value enables, and **no** event is emitted whatever the probe found; a non-positive / non-integer value throws `invalid_budget` from `validateBudget` |
-| host supplies `context.strategy` | the strategy is asked with `budgetTokens` as-is, so a configured strategy can gate compaction without any metadata (`stateAvailability` at `src/loop/orchestrator.js`); note the built-in sliding-window strategy compares against that value and therefore never fires on `undefined` (`shouldCompact` (`src/compact/sliding-window.js`)) |
+| host supplies `context.strategy` | the strategy is asked with `budgetTokens` as-is, so a configured strategy can gate compaction without any metadata (`stateAvailability` at `src/loop/orchestrator.js`); note the engine's built-in strategy is `fold-llm` (resolved in `src/compact/strategy-resolution.js`) — the mechanical sliding-window strategy and `src/compact/sliding-window.js` were both deleted by issue 261201-07 |
 
 Both `invalid_budget` shapes are **pre-execution** throws: the run lifecycle has
 not begun, so the thrown error carries no `termination`, `usage`, `rounds`, or

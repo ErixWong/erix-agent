@@ -7,6 +7,8 @@
 > 路径，权威对照表见 `docs/host-consumer-contract.md`。下面正文**一字未改**，这是**有意**的：
 > 把决定记录改写成今天的拼写等于伪造历史。
 
+> **状态（2027-01-03，issue #1338）——本 ADR 解耦出来的那个 guard 已被删除。** #1338 撤掉了 final guard 本体：provenance 核验、guard 重试上限与 `verification.status === "error"` 这一终态一起下线，`FINAL_GUARD_TERMINATION_REASONS` 集合也因没有读者而删除（`src/loop/termination.js` 里留着这条说明）。今天交付物判据是一个独立的终局闸门，`verification.status` 只有 `verified` / `skipped` / `unverified` 三态（`config.guard.deliverablesTimeoutMs` 是它唯一的旋钮）。本 ADR 关于「可重放概念退役」的判断仍成立。正文一字未改。
+
 - 状态：Accepted（2026-09-17）
 - 关联：修订 ADR-012（引擎真相模型）与 ADR-013（guard 宪章）中的可重放部分；承接 ADR-015（上下文卫生统一）；破坏面落在 0.6.0（#111）
 - 依据：issue #119；对照证据 docs/harness-comparison/（五家对照 + codex Goals 模式核实）

@@ -7,6 +7,13 @@
 > same knob; the authoritative table is in `docs/host-consumer-contract.md`. The body below is left
 > **verbatim on purpose** — rewriting a decision record into today's spelling would forge history.
 
+> **Status (2027-01-03) — one of its two channels has since been withdrawn.** `appendUserTurn` is still
+> the engine-sanctioned pre-write helper (it gained `options.mode` in 0.43.0). **`projectTranscriptForDisplay`
+> was removed from the public surface by issue #928 (BREAKING)** — it was one host's display projection,
+> not an engine channel, and `src/index.js` carries that note. Store v2 has since widened the required
+> surface to six methods and deleted the run-state snapshot channel (issues #1261 / #1270 / #1281);
+> `docs/host-consumer-contract.md` is authoritative. Body left verbatim.
+
 - Status: Accepted (2026-10-07) — implemented and released in 0.15.0 (GitHub PR #146 read side, PR #147 write side, audit closure PR #148)
 - Related: ADR-009 (safety layering), ADR-012 (engine truth model / host policy), ADR-019 (run-state store authority — the run-state side of the same single-store theme); Gitea issues #91 / #95 / #97, recorded by #99; GitHub-era mirror issue #135 was this line's early request before the mirror froze
 - Basis: `src/store/append-user-turn.js`, `src/display/projection.js`, `src/loop/resume-manager.js`, `test/contract/engine-api.js`; contract text in `docs/host-consumer-contract.md` ("Multi-turn resume contract", "Host display projection" → "Anti-pattern"); `CHANGELOG.md` 0.15.0; `docs/host-upgrade-guide-0.15.0.md`

@@ -1676,6 +1676,23 @@ export function createFileTools(options = {}) {
     }
   };
 
+  /**
+   * issue #1326（P2）：非普通目标的种类标签（`readFile` / `edit` 的 `isFile()` 守卫共用）。
+   * 只检查 `isDirectory()` 不够：字符设备（`/dev/zero`）不是目录，但 `size` 不返回有限值且
+   * 永远读不到 EOF；FIFO 也不是目录，却会在 `open` 上直接阻塞（无写端时整个 run 挂在那）。
+   * 文案里带真实后果与对应 errno，模型才能分辨该换路径还是换工具。
+   * @param {import("node:fs").Stats} targetStat
+   * @returns {string}
+   */
+  const nonRegularKind = (targetStat) => {
+    if (targetStat.isDirectory()) return "目录，读它是 EISDIR";
+    if (targetStat.isFIFO()) return "FIFO（命名管道），无写端时打开会一直阻塞";
+    if (targetStat.isCharacterDevice()) return "字符设备（如 /dev/zero），永远读不到 EOF";
+    if (targetStat.isBlockDevice()) return "块设备";
+    if (targetStat.isSocket()) return "socket";
+    return "非普通文件";
+  };
+
   /** 无 signal 时零让出（非中止路径行为与开销不变）；有 signal 时每 32 个条目让出 + 查中止。 */
   const createCheckpoint = (signal) => {
     if (!signal) return async () => {};
@@ -1765,6 +1782,21 @@ export function createFileTools(options = {}) {
         detail: "readFile 只读文件",
         next: `tree 传 path="${displayName(target)}"`,
       }, `错误：路径是目录：${truncateDisplayText(displayName(target), 200)}（readFile 只读文件；要看目录用 tree）`);
+    }
+    // issue #1326（P2）：目录之外还有字符设备 / FIFO / socket——它们既不是目录也不是普通文件，
+    // 而下面的有界读对它们都没有界：`/dev/zero` 一路读不到 EOF（所谓「有大小上限」在这种
+    // 目标上不成立），FIFO 直接在 `openSync` 上阻塞整个 run。读之前一并拒掉。
+    if (!targetStat.isFile()) {
+      return paramFailure(unifiedParamErrors, {
+        tool: "readFile",
+        field: "path",
+        expected: "常规文件路径（字符设备 / FIFO / socket 不可读）",
+        value: filePath,
+        received: nonRegularKind(targetStat),
+        preview: truncateDisplayText(displayName(target), 200),
+        detail: "readFile 只读常规文件：字符设备读不到 EOF，FIFO 会阻塞在打开上",
+        next: "用 tree 传 path=\".\" 确认这个路径是什么，或改读真实文件",
+      }, `错误：路径不是常规文件：${truncateDisplayText(displayName(target), 200)}（${nonRegularKind(targetStat)}；readFile 只读常规文件）`);
     }
 
     const window = readLineWindow(target, { start, count, maxBytes });
@@ -1931,14 +1963,22 @@ export function createFileTools(options = {}) {
 
     // 先 stat 再读：不先 stat 就要先把整个文件读进内存才发现它超限（几百 MB 的误用会直接 OOM，
     // 与 readFile 的有界读同一个防 OOM 口径）。
-    let size = null;
+    let targetStat;
     try {
-      size = statSync(target).size;
+      targetStat = statSync(target);
     } catch (error) {
       const code = error?.code ?? error?.name ?? "读取失败";
       return `错误：edit 读不到 ${truncateDisplayText(label, 200)}（${code}）：`
         + "edit 只改已存在的文件，新建请用 writeFile；路径不确定时用 tree 先定位";
     }
+    // issue #1326（P2）：只取 size 不判「是不是常规文件」就晚了——`/dev/zero` 的 size 是 0，
+    // 于是直接进 `readFileSync`，而字符设备永远读不到 EOF（无限读 + 无限涨内存）；FIFO 则在
+    // 打开上阻塞。目录照旧在这里就被拦（文案带 EISDIR，与旧口径同值）。
+    if (!targetStat.isFile()) {
+      return `错误：edit 的目标 ${truncateDisplayText(label, 200)} 不是常规文件（${nonRegularKind(targetStat)}）：`
+        + "edit 要对原文做整文件精确匹配，只改常规文件；新建文件请用 writeFile";
+    }
+    const size = targetStat.size;
     if (size > EDIT_MAX_FILE_BYTES) {
       return `错误：${truncateDisplayText(label, 200)} 是 ${size} 字节，超过 edit 的整文件载入上限 ${EDIT_MAX_FILE_BYTES} 字节：`
         + "edit 要对原文做整文件匹配，不适用这种体量；先用 readFile 分段确认内容，再评估是否用 writeFile 整写";

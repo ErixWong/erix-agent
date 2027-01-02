@@ -57,7 +57,6 @@ test/
 ├── governor.test.js
 ├── judge.test.js
 ├── loop-callback-this.test.js
-├── loop-final-guard.test.js
 ├── loop-fr2.test.js
 ├── loop-resume.test.js
 ├── loop-stream.test.js
@@ -70,7 +69,6 @@ test/
 ├── notes-candidates-and-scopes.test.js
 ├── notes-directory.test.js
 ├── notes-experiment-script.test.js
-├── notes-final-guard.test.js
 ├── notes.test.js
 ├── output-aggregate-budget.test.js
 ├── output-hygiene.test.js
@@ -84,12 +82,10 @@ test/
 ├── tools.test.js
 ├── wrapup.test.js
 ├── compact/
-│   ├── anchors.test.js
 │   ├── budget.test.js
 │   ├── enforce-size.test.js
 │   ├── fold-llm.test.js
 │   ├── fold-statistical.test.js
-│   ├── sliding-window.test.js
 │   └── v020-rc.test.js
 ├── config/
 │   ├── api-key.test.js
@@ -152,7 +148,7 @@ test/
 |---|---|---|
 | OpenAI 协议路径 | `test/providers/openai-stream.test.js`、`test/messages/rounds.test.js` | 非流式和 SSE 转换、流式文本与工具调用组装、usage、畸形流式输入、错误分类、工具配对和校验错误。（Anthropic 那几格随适配器一并删除，issue #926。） |
 | Loop 重试与完成 | `test/loop-fr2.test.js`、`test/loop-stream.test.js`、`test/loop-termination.test.js` | 可重试与不可重试错误、原始消息重试、退避上限、完成信号、无工具完成、`max_tokens` continuation、相邻 assistant 合并、流式 observer、流式重试、回退到 `chat` 和终止原因 |
-| 预算与压缩 | `test/compact/budget.test.js`、`test/compact/sliding-window.test.js`、`test/compact/fold-statistical.test.js`、`test/compact/enforce-size.test.js` | 预算计算、完整轮次滑动窗口、确定性的统计折叠、有界导航与恢复 stub、受保护的头部，以及确定性的字段优先级尺寸执法 |
+| 预算与压缩 | `test/compact/budget.test.js`、`test/compact/fold-archive.test.js`、`test/compact/fold-statistical.test.js`、`test/compact/enforce-size.test.js` | 预算计算（`computeBudget(messages, samplingParameters, toolDefinitionTokens)`）、有界的折叠档案及其 `foldedPayloadMeta` 记账、折叠摘要/导航 helper，以及面向 fold-llm 摘要的确定性字段优先级尺寸强制（机械滑窗与统计折叠已随 issue #1289 / 261201-07 退出产品路径，所以再没有任何测试断言消息级截断） |
 | Model 配置 | `test/config/static.test.js`、`test/config/env.test.js`、`test/config/api-key.test.js` | 静态和基于环境的 provider、数字和布尔解析、无效配置错误，以及直接/environment/file API-key 优先级 |
 
 迁移验收标准仍在仓库之外：`app_container` 完成 `runToolLoop` 迁移后，其自身的 `npm test` 必须全绿。仓库测试覆盖库的行为；它们不声称度量独立的 24 轮应用对比。
@@ -178,9 +174,9 @@ test/
 | 区域 | 文件 | 覆盖内容 |
 |---|---|---|
 | Judge 与 governor | `test/judge.test.js`、`test/governor.test.js` | 轮次和工具使用判定、透明拦截、方向提示、降级 judge 行为、进度/错误治理、反思请求、收尾提示和可观测的 judge 决策 |
-| Reflection 与最终校验 | `test/reflection.test.js`、`test/wrapup.test.js`、`test/loop-final-guard.test.js` | 反思决策、收尾解析与循环行为、final-guard 验收/修订、provenance、重试上限、超时/错误报告和 fail-closed 校验 |
-| Notes 与 capture | `test/notes.test.js`、`test/notes-candidates-and-scopes.test.js`、`test/notes-final-guard.test.js`、`test/notes-experiment-script.test.js` | 笔记生命周期和作用域、provenance、自动捕获和归档（凭据过滤已退役，#136/#55）、final-guard 集成、实验规划/成本门槛、usage 摘要和可复现性报告 |
-| 输出卫生与折叠 | `test/output-hygiene.test.js`、`test/output-aggregate-budget.test.js`、`test/persistence-diagnostics.test.js`、`test/error-ledger.test.js`、`test/capture-honesty.test.js`、`test/compact/anchors.test.js`、`test/tool-result-ttl.test.js` | checkpoint 保留完整输出、request-view TTL 占位符、warning round 的 note 提取、单轮聚合闸门、持久化诊断、重复错误记账、机械锚点和 capture 诚实性 |
+| Reflection 与最终校验 | `test/reflection.test.js`、`test/wrapup.test.js` | 反思决策、收尾解析与循环行为、交付物闸门验收/修订（issue #1338 连同 final-guard 一起删掉了 `test/loop-final-guard.test.js`）、provenance、重试上限、超时/错误报告和 fail-closed 校验 |
+| Notes 与 capture | `test/notes.test.js`、`test/notes-candidates-and-scopes.test.js`、`test/notes-experiment-script.test.js` | 笔记生命周期和作用域、provenance、自动捕获和归档（凭据过滤已退役，#136/#55）、交付物闸门集成（issue #1338 起 final-guard 已删）、实验规划/成本门槛、usage 摘要和可复现性报告 |
+| 输出卫生与折叠 | `test/output-hygiene.test.js`、`test/output-aggregate-budget.test.js`、`test/persistence-diagnostics.test.js`、`test/error-ledger.test.js`、`test/capture-honesty.test.js`、`test/compact/fold-host-selfreport-1289.test.js`、`test/tool-result-ttl.test.js` | checkpoint 保留完整输出、request-view TTL 占位符、warning round 的 note 提取、单轮聚合闸门、持久化诊断、重复错误记账、折叠无自报正文即终局（`fold_body_missing`，issue #1289）与 capture 诚实性 |
 
 这些是当前产品表面的测试，不是对上面按版本标记的回归文件的新替代；`npm test` 会将它们一起运行。
 

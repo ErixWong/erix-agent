@@ -7,6 +7,14 @@
 > same knob; the authoritative table is in `docs/host-consumer-contract.md`. The body below is left
 > **verbatim on purpose** — rewriting a decision record into today's spelling would forge history.
 
+> **Status (2027-01-02) — revised by issues #1261 / #1270 / #1281.** The adapter decision stands; the
+> required surface grew and the snapshot channel is gone. A `TranscriptStore` today implements **six**
+> required methods (`appendRound`, `load`, `appendEvent`, `loadEvents`, `appendMessage`, `loadMessages`),
+> with folds / recovery-rows / probes as optional capabilities; `saveRunState`, `loadRunState`,
+> `markRunState` and `loadRunStateStatus` were deleted (run state is recomputed from the ledger plus the
+> `events` channel), and round records no longer carry `textPreview` / `l0facts` / `foldedPayload`.
+> The authoritative statement is `docs/host-consumer-contract.md`; body left verbatim.
+
 > Chinese version: [002-transcript-store_cn.md](002-transcript-store_cn.md)
 
 - Status: Decided (2026-08-29)

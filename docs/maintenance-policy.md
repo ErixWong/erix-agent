@@ -11,7 +11,7 @@
 
 Recorded with the cost each one refuses to pay, so a later session does not relitigate them.
 
-- **Host upgrade guides stay flat in `docs/`.** `README.md` names 43 of them across 65 lines, `README_cn.md` names 43 across 62 lines, and `test/host-cwd-wiring.test.js:61` reads `docs/host-upgrade-guide-0.24.0.md` by path. Moving the 44 guide files into a subdirectory pays all three faces and buys nothing but placement, so it is not done.
+- **Host upgrade guides stay flat in `docs/`.** `README.md` names 72 distinct guide filenames, `README_cn.md` names 71, and `test/host-cwd-wiring.test.js:61` reads `docs/host-upgrade-guide-0.24.0.md` by path. Moving the 78 guide files (42 EN + 36 `_cn`) into a subdirectory pays all three faces and buys nothing but placement, so it is not done.
 - **`docs/eval/` stays even though it holds one report.** It holds runtime-behavior evaluations; `docs/harness-comparison/` holds static cross-harness code comparison. Folding the smaller directory into `docs/research/` would erase a distinction a reader needs, so it is not done.
 - **A dated measurement table lives in `docs/research/<YYYY-MM-DD>-<name>.md`, next to its `_cn` twin, and needs no inbound link** — a research note is reached by search, not by navigation. Precedent: `docs/research/2026-11-30-config-leaf-value-status.md` (+ `_cn`, issue #586), moved out of the `docs/` root on 2026-12-04 because nothing in the tracked tree referred to it.
 
@@ -45,7 +45,7 @@ Every host-facing version **after** the upgrade-guide institution starts ships a
 | 0.11.0 | exempt — no guide, not backfilled |
 | 0.13.0 | exempt — no guide, not backfilled |
 
-Checked against the tree (`ls docs/host-upgrade-guide-*.md`): the guides present are `0.3.x`, `0.6.0`, `0.12.0` and `0.14.0`…`0.40.1`; the eight versions above are exactly the gap. The list is **closed, not a precedent** — a new version without a guide is a defect, never an exemption.
+Checked against the tree (`ls docs/host-upgrade-guide-*.md`): 42 EN guides are present, spanning `0.3.x`, `0.6.0`, `0.12.0` and `0.14.0`…`0.45.0`; the eight versions above are exactly the gap. The list is **closed, not a precedent** — a new version without a guide is a defect, never an exemption.
 
 ## Which Documents Must Be Bilingual (issue #1067)
 
@@ -60,7 +60,8 @@ Notes:
 
 - `docs/delivery/` is named by `AGENTS.md` as a history location; the directory does not exist in the tree today, and this rule covers it by name the moment it does.
 - An old ADR that already has a `_cn` twin (`001`–`013`, `021`) keeps it. The exemption means "no new translation is owed", never "delete the existing twin".
-- Guides older than `0.18.0` (`0.3.x`, `0.6.0`, `0.12.0`, `0.14.0`–`0.17.0`) have no `_cn` twin and owe none — they are a record of what shipped, not a live contract. From `0.18.0` on the guides pair, and a new guide follows that.
+- Guides older than `0.18.0` have no `_cn` twin and owe none: that set is `0.6.0`, `0.12.0`, `0.14.0`–`0.17.0` — six files. `0.3.x` is **not** in it: `docs/host-upgrade-guide-0.3.x_cn.md` exists (a later backfill), so claiming it lacks a twin is wrong. They are a record of what shipped, not a live contract. From `0.18.0` on the guides pair — verified against the tree: every EN guide from `0.18.0` through `0.45.0` has its `_cn` twin — and a new guide follows that.
+- `docs/soak.md` (how to run the internal `scripts/soak.mjs` long-run observer) belongs to neither row. Run it through the one question: it is **not** a live contract — no host integration and no engine change obliges a reader to act on it — and the file's own header declares it Chinese-only (「本文件只有中文版，没有英文对照」). It is not a dated snapshot either. Verdict under the table exactly as written: **no pair owed today**; the day it becomes a procedure a host follows it joins the live-contract row and pairs like any other live doc.
 
 ## Stability Tiers and the 1.0 Exit Condition (issue #1066)
 

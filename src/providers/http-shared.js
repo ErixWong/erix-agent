@@ -196,7 +196,17 @@ export function applyExtraBody(payload, extraBody, onConflict) {
       onConflict?.(key);
       continue;
     }
-    payload[key] = value;
+    // issue #1323：`payload[key] = value` 在 `key === "__proto__"` 时**不是**添加自有属性，
+    // 而是走原型 setter：值是原始类型 ⇒ 静默丢弃（宿主注入的字段人间蒸发）；值是对象 ⇒
+    // **换掉整个 payload 的原型**，它的可枚举属性从此被 `JSON.stringify` 一并写进请求体。
+    // 上面的 `hasOwn(payload, key)` 拦不住首发（那时确实还没有这个自有键）。
+    // 与本文件 `applyDefaultHeaders` 里同一修法逐字同源（#181 独立验收就报过这一格）。
+    Object.defineProperty(payload, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return payload;
 }

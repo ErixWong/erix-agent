@@ -555,3 +555,112 @@ test("#711 判据6：-- 终止选项、-f 取值选项、附着式都让目标�
   assert.ok(targetPaths("sed -i --expression='s/a/b/' f.txt").some((p) => p.endsWith("/f.txt")), "--expression= 附着式：f.txt 是目标");
   assert.ok(targetPaths("tee -a out.txt").some((p) => p.endsWith("/out.txt")), "tee -a 是开关，不取值");
 });
+
+// issue #1320（P1）：`~` 展开的目标与 `$OUT` 同属「值不在引擎眼前」。
+// 旧行为：`~/x` 走普通词的分支按 cwd 拼成 `<cwd>/~/x` 这个**猜出来的绝对路径**并进 `fileWrites` 台账
+// ⇒ `--require-deliverable` 随后去验一条谁也没写过的路径。现在：不记路径、只计入未解析（盲区旗照举）。
+test("#1320 `~/x` 不进台账：shell 自己展开的 `~` 不算看得见的目标，只计未解析", () => {
+  for (const command of [
+    "echo a > ~/x",
+    "echo a >> ~/out/report.txt",
+    "echo a | tee ~/tee.txt",
+    "sed -i 's/a/b/' ~/.bashrc",
+    "echo a > ~",
+    "echo a > ~other/data.json",
+  ]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.hasWriteForm, true, `写形态照计：${command}`);
+    assert.deepEqual(parsed.targets, [], "shell 展开的路径不得猜着进台账：" + command);
+    assert.ok(parsed.unresolvedWriteCount >= 1, `目标解析不出 ⇒ 计入未解析：${command}`);
+  }
+  // 反向对照：收紧只针对 `~` 前缀，同一条命令里的字面路径照旧进台账。
+  assert.deepEqual(targetPaths("echo a > ~/x && echo b > ./x"), [`${CWD}/x`],
+    "一半解析不出不连坐：字面路径仍在台账，且只有那一条");
+});
+
+// issue #1320 复审（major）：上一格只钉对了**未加引号**的那一半。token 自带 `quoted` 标记：
+// 被引号包起来的 `~` **不由 shell 展开**（`'~/file'` / `"~/file"` 都是字面路径，落在 cwd 下的
+// `./~/file`），值就在引擎眼前。旧行为无条件 `startsWith("~")` 拦截，把这些**合法的字面路径**
+// 也排除出 `fileWrites` ⇒ 交付物闸门（`--require-deliverable`）转去验一条根本不存在的路径
+// （反向的「台账骗闸门」）。两个方向都钉住：带引号 ⇒ 按 cwd 解析进台账且不计未解析；
+// 不带引号 ⇒ 不记路径、只计未解析。
+test("#1320 引号包住的 `~` 是字面路径：进台账、不计未解析（对照：未引号仍是 shell 展开）", () => {
+  for (const command of [
+    "echo x > '~/file'",
+    'echo x > "~/file"',
+    "echo x >> '~/dir/file.log'",
+    "echo x > '~'",
+    "echo x | tee '~/tee.txt'",
+    "sed -i 's/a/b/' '~/.bashrc'",
+    "echo x > '~other/file'",
+  ]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.hasWriteForm, true, `写形态照计：${command}`);
+    assert.equal(parsed.targets.length, 1, `引号包住的「~」必须进台账（且只此一条）：${command}`);
+    assert.ok(parsed.targets[0].path.startsWith(`${CWD}/~`),
+      `按 cwd 解析成字面绝对路径：${command} ⇒ ${parsed.targets[0].path}`);
+    assert.equal(parsed.unresolvedWriteCount, 0, `目标看得见 ⇒ 不得计未解析：${command}`);
+  }
+  // 反向对照：未加引号时 `~`（含 `~user/…`）仍是 shell 展开 ⇒ 不记路径、只计未解析。
+  for (const command of ["echo x > ~/file", "echo x | tee ~/tee.txt", "echo x > ~other/file"]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.hasWriteForm, true, `写形态照计：${command}`);
+    assert.deepEqual(parsed.targets, [], `未引号的「~」由 shell 展开 ⇒ 不猜路径：${command}`);
+    assert.ok(parsed.unresolvedWriteCount >= 1, `未引号 ⇒ 仍计未解析（盲区旗照举）：${command}`);
+  }
+  // 两者同句不连坐：带引号的那半进台账，未引号的那半只计未解析。
+  const mixed = parseExecCommandWrites("echo a > '~/x' && echo b > ~/y", { cwd: CWD });
+  assert.deepEqual(mixed.targets.map((target) => target.path), [`${CWD}/~/x`],
+    "同一句里引号与未引号的 `~` 各按自己的口径处理");
+  assert.ok(mixed.unresolvedWriteCount >= 1, "未引号那一半仍计入未解析");
+});
+
+// issue #1320 复审二轮（major）：上一格拿 `quoted` 当「开头的 `~` 被引用」用，但 `quoted` 的语义是
+// 「词的**任何一段**来自引号/转义」。于是 `echo x > ~/out".txt"` 这类词：`quoted === true`，可首字符
+// `~` **没有**被引用 ⇒ bash 照样展成 `$HOME/out.txt`，而台账却记了一条 `<cwd>/~/out.txt`（盘上不存在，
+// 闸门去验它）。现在判据只看**词首**那一段（`headQuoted`）。四种形状逐个钉住，shell 行为写在注释里：
+//   `echo x > ~/file`        展 $HOME        ⇒ 不记（盲区）
+//   `echo x > '~/file'`      字面 `./~/file` ⇒ 记（按 cwd）
+//   `echo x > "~/file"`      字面           ⇒ 记
+//   `echo x > ~/out".txt"`   **展 $HOME**     ⇒ 不记 ← 本格的病灶
+//   `echo x > \~/file`       字面（转义）   ⇒ 记
+test("#1320 复审二轮 `~` 只看词首：`~/out\".txt\"` 的 `quoted` 为真但 shell 照展 ⇒ 不记台账", () => {
+  // 词首是裸字符（后面才出现引号/转义）：shell 展开 ⇒ 不记路径，但盲区旗照举。
+  for (const command of [
+    'echo x > ~/out".txt"',
+    "echo x > ~/out'.txt'",
+    "echo x > ~/a\"b/c",
+    "echo x > ~/out\\ q.txt",
+    "echo x >> ~/dir\"x\"",
+    "echo x | tee ~/tee\".txt\"",
+    "sed -i 's/a/b/' ~/.bash\"rc\"",
+    "echo x > ~other/\"f\"",
+  ]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.hasWriteForm, true, `写形态照计：${command}`);
+    assert.deepEqual(parsed.targets, [], `首字符未引用 ⇒ shell 展开，不得猜路径：${command}`);
+    assert.ok(parsed.unresolvedWriteCount >= 1, `盲区旗照举：${command}`);
+  }
+
+  // 词首被引号/转义包住：字面路径 ⇒ 照常按 cwd 解析进台账，不计未解析。
+  for (const command of [
+    "echo x > '~/file'",
+    'echo x > "~/file"',
+    "echo x > \\~/file",
+    'echo x > "~"/file',
+    "echo x > '~other/file'",
+  ]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.targets.length, 1, `词首被引用 ⇒ 字面路径必须进台账：${command}`);
+    assert.ok(parsed.targets[0].path.startsWith(`${CWD}/~`),
+      `按 cwd 解析成字面绝对路径：${command} ⇒ ${parsed.targets[0].path}`);
+    assert.equal(parsed.unresolvedWriteCount, 0, `目标看得见 ⇒ 不得计未解析：${command}`);
+  }
+
+  // 同句不连坐：词首被引用的那半进台账，词首裸 `~` 的那半只计未解析。
+  const mixed = parseExecCommandWrites('echo a > ~/out".txt" && echo b > \\~/lit', { cwd: CWD });
+  assert.deepEqual(mixed.targets.map((target) => target.path), [`${CWD}/~/lit`],
+    "同一句里两种 `~` 各按自己的口径处理");
+  assert.ok(mixed.unresolvedWriteCount >= 1, "展开那一半仍计入未解析");
+});
+

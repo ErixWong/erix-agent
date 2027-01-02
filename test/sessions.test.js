@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 
 import { parseChatArgs } from "../bin/cli.js";
 import { PICKER_LIMIT, pickSession, resolveChatSessionSelection } from "../bin/sessions.js";
@@ -434,4 +434,36 @@ test("#326-D -c 只认 mtime：事实行不参与选择、不算时间、不改�
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+// issue #1328：picker 渲染前必须剥掉 sessionId / firstUserText 的控制字符。
+test("pickSession 渲染前剥 sessionId / firstUserText 的控制字符，不把终端序列直接吐给终端（#1328）", async () => {
+  const input = new PassThrough();
+  input.isTTY = true;
+  input.setRawMode = () => {};
+  const chunks = [];
+  const output = new Writable({
+    write(chunk, _enc, cb) {
+      chunks.push(Buffer.from(chunk));
+      cb();
+    },
+  });
+  const sessions = [{
+    sessionId: "cwd-abc\u0007def",
+    transcriptPath: "/nope",
+    updatedAt: new Date().toISOString(),
+    firstUserText: "预览\u0000串",
+  }];
+  const picked = await new Promise((resolve) => {
+    void pickSession({ sessions, input, output }).then(resolve);
+    input.write("\x1b"); // Esc 取消，收尾
+  });
+  assert.equal(picked, null, "Esc 应取消选择");
+  const out = Buffer.concat(chunks).toString("utf8");
+  // 注入的 C0 控制字符（BEL \x07、NUL \x00）不得进终端输出（picker 自身不写这两个字节）
+  assert.equal(out.includes("\u0007"), false, `渲染输出残留 BEL：${JSON.stringify(out)}`);
+  assert.equal(out.includes("\u0000"), false, `渲染输出残留 NUL：${JSON.stringify(out)}`);
+  // 可打印部分照常渲染
+  assert.ok(out.includes("cwd-abcdef"), `剥离后 sessionId 可打印部分应仍在：${JSON.stringify(out)}`);
+  assert.ok(out.includes("预览串"), `剥离后 firstUserText 可打印部分应仍在：${JSON.stringify(out)}`);
 });

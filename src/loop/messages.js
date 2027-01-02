@@ -125,12 +125,26 @@ export function toolResultData(value) {
     : undefined;
 }
 
-export function normalizeMessages(messages) {
+/**
+ * 合并相邻 assistant 消息（就地改写数组）。
+ *
+ * issue #1312：这一步**换了消息对象**（`{ ...previous, content }`），而轮号表 `messageRounds` 是
+ * 按**对象身份**键的 `WeakMap`（`src/loop/orchestrator.js`）——不搬标签，合并之后那条 assistant
+ * 就没有轮号了，下游按轮号读的东西（续跑轮组 / 折叠记账）静默拿到「未知 / 0」。
+ * 因此判据是「谁被换掉，就把谁的轮号搬到新对象上」：取 `previous` 的轮号，缺了才退回 `current`。
+ *
+ * @param {any[]} messages
+ * @param {{get: (message: any) => any, set: (message: any, round: any) => any}} [messageRounds] 轮号表（`WeakMap`/`Map` 同形）；不传即不搬标签
+ * @returns {any[]} 同一个数组引用
+ */
+export function normalizeMessages(messages, messageRounds) {
   for (let index = 1; index < messages.length; index += 1) {
     const previous = messages[index - 1];
     const current = messages[index];
     if (previous?.role !== "assistant" || current?.role !== "assistant") continue;
 
+    // 轮号只在**换了对象**的这条路径上需要搬；两边都没有轮号时什么都不做（形状逐字不变）。
+    const round = messageRounds?.get(previous) ?? messageRounds?.get(current);
     messages[index - 1] = {
       ...previous,
       content: [
@@ -138,10 +152,41 @@ export function normalizeMessages(messages) {
         ...blocksFor(current.content),
       ],
     };
+    if (round !== undefined) messageRounds.set(messages[index - 1], round);
     messages.splice(index, 1);
     index -= 1;
   }
   return messages;
+}
+
+/**
+ * 轮号表的「克隆前留档」：按下标记下每条消息的轮号（与 `cloneState` 的结果**逐位对齐**）。
+ *
+ * issue #1312：重试把 `ctx.messages` 整批换成 `cloneState(...)` 的新对象，身份键全断。
+ * `cloneState`（`structuredClone`）保持数组顺序与长度，所以下标数组就是搬运标签所需的全部信息。
+ *
+ * @param {{get: (message: any) => any} | undefined} messageRounds
+ * @param {any[]} messages
+ * @returns {any[] | undefined} 与 `messages` 等长的轮号数组；没有轮号表时 `undefined`
+ */
+export function snapshotRoundLabels(messageRounds, messages) {
+  if (!messageRounds || !Array.isArray(messages)) return undefined;
+  return messages.map((message) => messageRounds.get(message));
+}
+
+/**
+ * 轮号表的「克隆后回填」：把 `snapshotRoundLabels` 记下的轮号按**下标**登记到新对象上。
+ *
+ * @param {{set: (message: any, round: any) => any} | undefined} messageRounds
+ * @param {any[]} messages 克隆后的新数组（与留档等长、同序）
+ * @param {any[] | undefined} labels 留档；`undefined` 或长度不符时什么都不做
+ * @returns {void}
+ */
+export function restoreRoundLabels(messageRounds, messages, labels) {
+  if (!messageRounds || !Array.isArray(labels) || !Array.isArray(messages)) return;
+  for (let index = 0; index < messages.length && index < labels.length; index += 1) {
+    if (labels[index] !== undefined) messageRounds.set(messages[index], labels[index]);
+  }
 }
 
 export function appendAssistantContent(existing, continuation) {
