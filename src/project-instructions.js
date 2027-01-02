@@ -14,8 +14,14 @@
 // 文件不存在 ⇒ **空集合、不抛**：绝大多数目录没有 AGENTS.md，这是常态，抛异常会让 CLI 起不来。
 // 读不了（EACCES / EISDIR 一类）同样不抛，进 `skipped` 让调用方自己决定要不要说出去。
 
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
+
+// issue #1305：读取上限复用同仓现成常量，不自造新数字。`MAX_FILE_BYTES` 在
+// `src/tools/file-tools.js` 里的语义就是「单文件读取上限（超过即跳过并计入排除账）」——与这里
+// 「跳过 + 记进 `skipped`」同形；它（1 MiB）比注入上限 64 KiB 大一个量级，正常约定文件的
+// **截断**行为一字不受影响（截断仍由下面的 `truncateToUtf8Boundary` 管）。
+import { MAX_FILE_BYTES } from "./tools/file-tools.js";
 
 /** 项目约定文件名（当前唯一支持的根文件）。 */
 export const PROJECT_INSTRUCTIONS_FILENAME = "AGENTS.md";
@@ -184,12 +190,20 @@ export function discoverProjectInstructions({ cwd, maxBytes = PROJECT_INSTRUCTIO
 
   let stats;
   try {
-    stats = statSync(filePath);
+    // issue #1305：用 `lstatSync` 而不是 `statSync`——后者会**跟随符号链接**，于是克隆的仓库里一句
+    // `ln -s ~/.aws/credentials AGENTS.md` 就能把凭据每轮注进 system 提示（交给了 provider）。
+    stats = lstatSync(filePath);
   } catch (error) {
     // 不存在（或 cwd 本身不是目录）⇒ 空集合。这是常态，不是错误。
     const fsCode = errorField(error, "code");
     if (fsCode === "ENOENT" || fsCode === "ENOTDIR") return emptyDiscovery(limit);
     return { ...emptyDiscovery(limit), skipped: [{ path: filePath, code: errorCode(error) }] };
+  }
+  // issue #1305：符号链接一律拒。判据写「它是不是链接」而不是「它指向哪」：realpath 校验得先
+  // 解析成功、还要定义「项目根」的边界，而 `AGENTS.md` 的本意是**本目录里那份**约定——
+  // 链接指向项目外的任何文件都有把非约定内容灌进每轮 system 的可能，一律不读更守得住。
+  if (stats.isSymbolicLink()) {
+    return { ...emptyDiscovery(limit), skipped: [{ path: filePath, code: "ESYMLINK" }] };
   }
   // 路径在、但不是普通文件（目录 / 设备 …）：算「没找到可用约定」，但把原因记进 `skipped`，
   // 免得调用方把它说成「这个目录没有 AGENTS.md」（那是另一件事）。
@@ -198,6 +212,13 @@ export function discoverProjectInstructions({ cwd, maxBytes = PROJECT_INSTRUCTIO
       ...emptyDiscovery(limit),
       skipped: [{ path: filePath, code: stats.isDirectory() ? "EISDIR" : "ENOTFILE" }],
     };
+  }
+
+  // issue #1305：读取前先看 size（口径拄 `src/tools/file-tools.js` 的 edit：先 stat 再读）。
+  // `readFileSync` 不带长度参数会把整份文件缓冲进内存，而**截断发生读完之后**，于是 1 GiB 的
+  // `AGENTS.md` 会被完整读进来并参与小节扫描——那是外部仓库（克隆来的）能牵着走的无界读。
+  if (stats.size > MAX_FILE_BYTES) {
+    return { ...emptyDiscovery(limit), skipped: [{ path: filePath, code: "EFBIG" }] };
   }
 
   let buffer;

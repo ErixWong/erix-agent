@@ -1972,7 +1972,11 @@ export function createFileTools(options = {}) {
       const hits = [];
       // 数完所有命中（不只「有没有第二处」）：错误文案要报出到底几处，模型才能决定是加上下文还是换目标。
       // 上限 EDIT_HIT_COUNT_CAP：到了这个量级肯先不是「差一点」的问题，不必在 4 MiB 里数完几百万次。
-      for (let at = source.indexOf(needle); at !== -1; at = source.indexOf(needle, at + needle.length)) {
+      // 步进用 `at + 1`（不是 `at + needle.length`）：重叠出现也是「同一处文本出现多次」的证据，
+      // 跳过它们会让 `hits.length > 1` 这条唯一性守卫在最歧义的文本上被绕过（issue #1300）。
+      // 最坏情况仍受 CAP 约束：命中数到 EDIT_HIT_COUNT_CAP 就 break，因此 indexOf 至多调用 CAP 次；
+      // 相邻两次搜索区间只重叠 needle.length，总扫描量 ≈ 文件大小 + CAP × needle.length，不会退化。
+      for (let at = source.indexOf(needle); at !== -1; at = source.indexOf(needle, at + 1)) {
         hits.push(at);
         if (hits.length >= EDIT_HIT_COUNT_CAP) break;
       }
