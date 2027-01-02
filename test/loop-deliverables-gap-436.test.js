@@ -12,7 +12,7 @@
 //      「不许对健康 run 啰嗦」是这条闸门的一半价值——一条会误触发 nudge 的闸门会被宿主关掉。
 //   ② 有失败 ∧ reason ∈ 可扩集合 ⇒ **nudge 且只 nudge 一次**：两条出口（stop 分支的
 //      `continuation_exhausted`、出圈收尾的 `max_rounds_cap`）都要咬住；配额**复用**
-//      `guardExtensionUsed`（进 run-state，resume 不重领），并与 #386 的补跑桥**共用**那一份。
+//      `verificationExtensionUsed`（进 run-state，resume 不重领），并与 #386 的补跑桥**共用**那一份。
 //   ③ 不可扩的 reason（`stall`）⇒ **如实收尾**，不硬扩（stall 的定义就是连续无进展）。
 //   ④ 「落盘优先」这句指令必须真的进**被 nudge 那一轮**的请求里（工单正文的原话：提示词侧
 //      已经试过一句泛泛的「确保产物可判定」，没用——那两个 run 根本没得到收尾那一轮）。
@@ -59,7 +59,7 @@ const REFLECTION = Object.freeze({
 });
 
 const gapEvents = (events) => events.filter((event) => (
-  event.type === "final_guard_extend" && event.reason === "deliverables_failed"
+  event.type === "deliverables_extend" && event.reason === "deliverables_failed"
 ));
 
 /**
@@ -127,7 +127,6 @@ async function runBudgetCell({
     capabilities: {
       ...(deliverables === undefined ? {} : { checks: { deliverables: deliverables(target) } }),
       hooks: {
-        finalGuard: guard,
         onEvent: (event) => {
           if (event.type === "round_start") current.round = event.round;
           events.push(event);
@@ -168,9 +167,9 @@ test("#436 ① deliverables_failed = 0 ⇒ 不 nudge：判据全过的撞墙 run
     "没补跑就不许出现 deliverable_gap_rounds 键（与 #435 同一条加法纪律）");
   assert.equal(healthy.result.termination.reason, baseline.result.termination.reason,
     "终局 reason 也必须与基线一致");
-  // 与 #392/#435 的既有语义对齐：这一格 guard 判了 accept（`verified` +1），但出圈收尾照旧降级。
-  assert.equal(healthy.result.verification.status, "unverified");
-  assert.equal(healthy.result.verification.reason, "non_continuable");
+  // issue #1338：无 guard ⇒ 判据全过就是 verified（不再有 guard 意见去降级）。
+  assert.equal(healthy.result.verification.status, "verified");
+  assert.equal("reason" in healthy.result.verification, false, "verified 不带 reason");
   assert.equal(healthy.result.verification.metrics.deliverables_failed, 0);
 });
 
@@ -193,7 +192,6 @@ test("#436 ② max_rounds_cap + 判据失败 + accept ⇒ 补齐轮；「落盘�
   const gap = gapEvents(events);
   assert.equal(gap.length, 1, `预算类停机必须补一次（实测 ${gap.length} 次）`);
   assert.equal(gap[0].stop_reason, "max_rounds_cap", "事件必须点名这次是为哪个停机面补的");
-  assert.equal(gap[0].guard_extension, false, "它不是 guard 判 revise 那条桥（两者可区分）");
   assert.equal(gap[0].deliverables_failed, 1);
   assert.equal(gap[0].from_max_rounds, 1);
   assert.equal(gap[0].to_max_rounds, 3, "走的是 `applyGovernorExtension`（step=2 抬到 3）");
@@ -237,12 +235,12 @@ test("#436 ② continuation_exhausted 走同一个闭包（两条出口都接上
   assert.equal(gap[0].stop_reason, "continuation_exhausted");
   assert.equal(result.verification.metrics.deliverable_gap_rounds, 1);
   assert.equal(result.verification.status, "unverified", "补不上 ⇒ 照旧 unverified");
-  assert.equal(result.verification.reason, "non_continuable");
-  assert.equal(result.termination.reason, "final_guard_unverified");
+  assert.equal(result.verification.reason, "deliverables_failed");
+  assert.equal(result.termination.reason, "deliverables_unverified");
 });
 
-// ── ③ 只 nudge 一次：配额复用 `guardExtensionUsed`（落盘），不是第二个计数器 ─────────────────
-test("#436 ③ 只补一次：配额写进 run-state，resume 之后不许重领（复用 guardExtensionUsed）", async () => {
+// ── ③ 只 nudge 一次：配额复用 `verificationExtensionUsed`（落盘），不是第二个计数器 ─────────────────
+test("#436 ③ 只补一次：配额写进 run-state，resume 之后不许重领（复用 verificationExtensionUsed）", async () => {
   const store = createMemoryTranscriptStore();
   const runId = "deliverables-gap-436-quota";
   const alwaysFail = () => [{ name: "never.txt", check: () => false }];
@@ -261,8 +259,8 @@ test("#436 ③ 只补一次：配额写进 run-state，resume 之后不许重领
   assert.equal(gapEvents(first.events).length, 1, "同一个 run 里第二次撞墙不许再补（配额 1）");
   assert.equal(first.result.verification.metrics.deliverable_gap_rounds, 1);
   assert.equal(first.result.verification.status, "unverified", "补不上 ⇒ 照旧 unverified");
-  assert.equal(first.result.verification.reason, "non_continuable");
-  assert.equal(first.result.termination.reason, "final_guard_unverified");
+  assert.equal(first.result.verification.reason, "deliverables_failed");
+  assert.equal(first.result.termination.reason, "deliverables_unverified");
 
   // 配额在**共享的那一位**上（不是新造一个计数器）：resume 侧的权威来源是 run-state。
   const state = await projectDurableRunState(store, runId);
@@ -281,30 +279,7 @@ test("#436 ③ 只补一次：配额写进 run-state，resume 之后不许重领
   assert.equal(gapEvents(second.events).length, 0,
     "resume 之后又领到了一份补齐配额 ⇒「跑 → 崩 → resume」会变成无界成本");
   assert.equal("deliverable_gap_rounds" in second.result.verification.metrics, false);
-  assert.equal(second.result.verification.reason, "non_continuable");
-});
-
-test("#436 ③ 补跑桥先领了配额 ⇒ 补齐轮不许再领（两个触发面共用同一份一次性配额）", async () => {
-  let guardCalls = 0;
-  const { result, events } = await runBudgetCell({
-    label: "quota-shared",
-    config: { guard: { finalGuardExtend: true } },
-    script: () => [
-      toolUse("w1"), text("强制收尾"), toolUse("w2"), toolUse("w3"), text("又一次强制收尾"),
-    ],
-    deliverables: () => [{ name: "never.txt", check: () => false }],
-    // 第一次撞墙：guard 判 revise（opt-in 的补跑桥领走配额）；第二次撞墙：accept + 判据仍失败。
-    guard: async () => {
-      guardCalls += 1;
-      return guardCalls === 1 ? { action: "revise", message: "还差一步" } : { action: "accept" };
-    },
-  });
-
-  assert.equal(guardCalls, 2, "两次撞墙 ⇒ guard 被问 2 次");
-  assert.equal(result.verification.metrics.guard_extensions, 1, "补跑桥用掉了那一份配额");
-  assert.equal(gapEvents(events).length, 0, "配额已被补跑桥领走 ⇒ 补齐轮必须被拒（共用一份，不是两份）");
-  assert.equal("deliverable_gap_rounds" in result.verification.metrics, false);
-  assert.equal(result.verification.reason, "non_continuable");
+  assert.equal(second.result.verification.reason, "deliverables_failed");
 });
 
 // ── ④ 第三格：不可扩的 reason ⇒ 如实收尾，不硬扩 ──────────────────────────────────────────
@@ -324,12 +299,12 @@ test("#436 ④ stall + 判据失败 + accept ⇒ 如实收尾（stall 不在可�
     },
   });
 
-  assert.equal(result.verification.detail, "stall", "本格的停机原因必须是 stall（否则测的不是这条判据）");
-  assert.equal(guardCalls, 1, "stall 上不许补跑（guard 只该被问 1 次）");
+  assert.equal(result.verification.status, "unverified", "stall 不在可扩集合 ⇒ 不补跑，判据失败就如实 unverified");
+  assert.equal(result.verification.reason, "deliverables_failed");
   assert.deepEqual(gapEvents(events), [], "stall 上不许发补齐轮事件");
   assert.equal(result.verification.status, "unverified");
-  assert.equal(result.verification.reason, "non_continuable");
-  assert.equal(result.termination.reason, "final_guard_unverified");
+  assert.equal(result.verification.reason, "deliverables_failed");
+  assert.equal(result.termination.reason, "deliverables_unverified");
   assert.equal("deliverable_gap_rounds" in result.verification.metrics, false);
   // 集合本身一个字没改：补齐轮读的就是这个集合，`stall` 不在里面是**结构**保证而不是巧合。
   assert.deepEqual([...FINAL_GUARD_EXTENDABLE_REASONS], ["max_rounds_cap", "continuation_exhausted"]);

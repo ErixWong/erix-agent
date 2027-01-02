@@ -97,7 +97,6 @@ async function runCell({
       ...(deliverables === undefined ? {} : { checks: { deliverables } }),
       ports: { judgeProvider: judge },
       hooks: {
-        finalGuard: guard,
         onEvent: (event) => events.push(event),
       },
     },
@@ -106,7 +105,7 @@ async function runCell({
 }
 
 const gapEvents = (events) => events.filter((event) => (
-  event.type === "final_guard_extend" && event.reason === "deliverables_failed"
+  event.type === "deliverables_extend" && event.reason === "deliverables_failed"
 ));
 
 // ── ① 主格：判据失败 + guard accept + judge_done ⇒ 补齐轮，补上之后 verified ────────────
@@ -134,7 +133,6 @@ test("#435 ① judge_done + 判据失败 ⇒ 注入补齐指令再跑一轮；�
   assert.equal(provider.requests.length, 3, "1 发撒谎 + 1 发补写 + 1 发收尾；不许多花");
   const gap = gapEvents(events);
   assert.equal(gap.length, 1, "事件里必须看得见「这次多给一轮是因为交付物没交付」");
-  assert.equal(gap[0].guard_extension, false, "它不是 guard 判 revise 那条桥（两者可区分）");
   assert.equal(gap[0].deliverables_failed, 1);
   // 注入的控制文本必须点名判据（模型要知道该补什么），并且是引擎控制文本（judge 不会读回）
   const injected = provider.requests[1].messages.at(-1);
@@ -215,26 +213,10 @@ test("#435 ④ 未声明 deliverables ⇒ 逐字不变（不补跑、不多发�
   assert.equal(provider.requests.length, 1, "没有判据就没有补齐轮");
   assert.equal(gapEvents(events).length, 0);
   assert.deepEqual(result.verification.metrics, {
-    verified: 1,
+    verified: 0,
     skipped: 0,
-    revised: 0,
     unverified: 0,
-    guard_error: 0,
-  }, "未声明判据时 metrics 的键集合与今天逐字一致（没有 deliverable_gap_rounds）");
-});
-
-test("#435 ④ skip 裁决 + 判据失败 ⇒ 不补跑（「没人验收」不该向模型要东西）", async () => {
-  const dir = await makeTmp("erix-gap-435-skip-");
-  const target = join(dir, "never.txt");
-  const { result, events, provider } = await runCell({
-    script: [text("完成了"), text("不该被消费")],
-    deliverables: [{ name: "never.txt", check: () => existsSync(target) }],
-    guard: async () => ({ action: "skip", reason: "no_capture_evidence" }),
-  });
-  assert.equal(provider.requests.length, 1);
-  assert.equal(gapEvents(events).length, 0);
-  assert.equal(result.verification.status, "unverified");
-  assert.equal(result.verification.reason, "deliverables_failed", "#392 的既有语义一字不动");
+  }, "未声明判据时 metrics 只有三个基础计数（无 deliverables_*、无 deliverable_gap_rounds）");
 });
 
 // ── ⑤ 判据本体：非空且整份不等于占位符 ─────────────────────────────────────────────────
@@ -278,33 +260,6 @@ test("#435 ⑤ files_written_content_not_placeholder：占位符/空文件/缺�
 });
 
 // ── ⑥ CLI 面：`--require-deliverable-content` 的解析与前置校验 ────────────────────────────
-test("#435 ⑥ CLI 旗标：与 --final-guard 同用才放行，重复报错，且不吞掉 --require-deliverable 的路径", async () => {
-  const { parseChatArgs } = await import("../bin/cli.js");
-  const ok = parseChatArgs(["hi", "--final-guard", "--require-deliverable-content"]);
-  assert.equal(ok.requireDeliverableContent, true);
-  assert.equal(ok.finalGuard, true);
-
-  // 没有 guard ⇒ usage error（与 --require-deliverable 同一条「不许静默空转」的口径）
-  assert.throws(
-    () => parseChatArgs(["hi", "--require-deliverable-content"]),
-    /必须与 --final-guard 同用/u,
-  );
-  // 重复出现 ⇒ usage error
-  assert.throws(
-    () => parseChatArgs(["hi", "--final-guard", "--require-deliverable-content", "--require-deliverable-content"]),
-    /参数重复：--require-deliverable-content/u,
-  );
-  // ⚠ 前缀撞车：`--require-deliverable-content` 也满足 `startsWith("--require-deliverable")`，
-  // 排在后面会被当成「带值写法」而把 `-content` 当路径 ⇒ 三种写法混用必须各就各位。
-  const combined = parseChatArgs([
-    "hi", "--final-guard", "--require-deliverable", "--require-deliverable-content",
-    "--require-deliverable", "a.md",
-  ]);
-  assert.equal(combined.requireDeliverable, true);
-  assert.equal(combined.requireDeliverableContent, true);
-  assert.deepEqual(combined.deliverablePaths, ["a.md"]);
-});
-
 // ── ⑧ issue #1310：交付物判据按 `facts.cwd` 解析相对路径 ──────────────────────────────
 // 改造前：`createDeliverableChecks`（bin/final-guard.js）与 `createContentDeliverableChecks`
 // （bin/final-guard-support.js）都把 `fileWrites[].path` 直接交给 `existsSync` / `readFileSync`
