@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildFinalGuardPayload } from "../src/loop/termination.js";
+import { buildDeliverablesFacts } from "../src/loop/termination.js";
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
 function payloadFor(toolStats, fileWrites) {
-  return buildFinalGuardPayload({
+  return buildDeliverablesFacts({
     finalText: "",
     declaredFindings: undefined,
     messages: [],
@@ -17,7 +17,7 @@ function payloadFor(toolStats, fileWrites) {
     toolSignal: undefined,
     toolStats,
     fileWrites,
-  }, "end_turn", undefined, 1);
+  });
 }
 
 test("#711 a: exec calls with an empty fileWrites ledger set fileWritesBlind", () => {

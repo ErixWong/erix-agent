@@ -20,7 +20,7 @@ import test from "node:test";
 
 import { runToolLoop } from "../src/loop/orchestrator.js";
 import { runDirect, withSeed } from "./helpers/run-direct.js";
-import { buildFinalGuardPayload, FILE_LEDGER_LIMIT } from "../src/loop/termination.js";
+import { buildDeliverablesFacts, FILE_LEDGER_LIMIT } from "../src/loop/termination.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
 
@@ -97,13 +97,13 @@ test("#388 fileWrites 与 filesWritten 共用同一个上限常量，超限只�
     round: index + 1,
     tool: "writeFile",
   }));
-  const payload = buildFinalGuardPayload({ fileWrites: many }, "end_turn", undefined, 1);
+  const payload = buildDeliverablesFacts({ fileWrites: many });
   assert.equal(payload.fileWrites.length, FILE_LEDGER_LIMIT);
   assert.equal(payload.fileWrites[0].path, "f-11.txt", "留下的必须是**最后** N 条（= 最新）");
   assert.equal(payload.fileWrites.at(-1).path, `f-${FILE_LEDGER_LIMIT + 10}.txt`);
   assert.equal(payload.fileWritesTruncated, true);
 
-  const exactly = buildFinalGuardPayload(
+  const exactly = buildDeliverablesFacts(
     { fileWrites: many.slice(10) },
     "end_turn",
     undefined,
@@ -113,7 +113,7 @@ test("#388 fileWrites 与 filesWritten 共用同一个上限常量，超限只�
   assert.equal("fileWritesTruncated" in exactly, false, "恰好 N 条不该出现截断标记");
 
   // 探不到就不写该键（与 #386 切片 1 的纪律一致）。
-  const none = buildFinalGuardPayload({}, "end_turn", undefined, 1);
+  const none = buildDeliverablesFacts({});
   assert.equal("fileWrites" in none, false);
 });
 
@@ -203,10 +203,10 @@ test("#386-2 R4-2 判据通过 + guard accept ⇒ verified，deliverables_checke
     finalGuard: capturingRubberStamp(sink),
   });
 
-  // 判据拿到的就是 `buildFinalGuardPayload` 那份事实（切片 1 的十个键都在）。
+  // 判据拿到的就是 `buildDeliverablesFacts` 那份事实（切片 1 的十个键都在）。
   assert.equal(facts.length, 1);
   for (const key of ["cwd", "fileWrites", "filesWritten", "toolStats", "taskBrief", "finalText", "attempt", "rounds"]) {
-    assert.ok(key in facts[0], `判据事实里缺 ${key}（payloadFacts 必须是 buildFinalGuardPayload 的输出）`);
+    assert.ok(key in facts[0], `判据事实里缺 ${key}（payloadFacts 必须是 buildDeliverablesFacts 的输出）`);
   }
   assert.equal(facts[0].cwd, dir);
   assert.deepEqual(facts[0].fileWrites, [{ path: target, round: 1, tool: "writeFile" }]);

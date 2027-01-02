@@ -18,7 +18,7 @@
 //      `typeof finalGuard === "function"` 那道闸）；
 //   ⑥ 边界二：「模型一个写都没声明」的 run 空集恒真、三个盲区键都不出现 ⇒ **静默通过**
 //      （那是 #391 的另一半，本单不做，钉在这里防后来者误以为已全覆盖）；
-//   ⑦ 纯度：`buildFinalGuardPayload` 是导出的**纯构造器**（测试与 `scripts/final-guard-probe.mjs`
+//   ⑦ 纯度：`buildDeliverablesFacts` 是导出的**纯构造器**（测试与 `scripts/final-guard-probe.mjs`
 //      直接当纯函数调）⇒ 它自己**不发**事件，副作用只住在 `callFinalGuard` 里。
 //
 // 刻意的写法：exec 走**真 shell**（「文件真在盘上」是磁盘事实），事件从 `capabilities.hooks.onEvent`
@@ -30,7 +30,7 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import { runToolLoop } from "../src/loop/orchestrator.js";
-import { buildFinalGuardPayload, createTerminationManager } from "../src/loop/termination.js";
+import { buildDeliverablesFacts, createTerminationManager } from "../src/loop/termination.js";
 import { EXEC_TOOL_NAME } from "../src/loop/exec-writes.js";
 import { EVENT_TIER_FACT, eventTierOf } from "../src/loop/event-tiers.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
@@ -306,7 +306,7 @@ test("#881 ⑥ 一个写都没声明的 run ⇒ 静默通过（#391 的另一半
 });
 
 // ── ⑦ 纯度与分级 ───────────────────────────────────────────────────────────────────
-test("#881 ⑦ buildFinalGuardPayload 仍是纯构造器（探针口径），事件档位是 fact", () => {
+test("#881 ⑦ buildDeliverablesFacts 仍是纯构造器（探针口径），事件档位是 fact", () => {
   /** @type {any[]} */
   const emitted = [];
   const ctx = {
@@ -316,7 +316,7 @@ test("#881 ⑦ buildFinalGuardPayload 仍是纯构造器（探针口径），事
     emitEvent: (event) => emitted.push(event),
     deliverableBlindEmitted: false,
   };
-  const payload = buildFinalGuardPayload(ctx, "end_turn", undefined, 1);
+  const payload = buildDeliverablesFacts(ctx);
   assert.equal(payload.execWriteUnresolvedCount, 2, "盲区键仍在载荷里（本单没动它）");
   assert.equal(payload.fileWritesBlindToExec, true);
   assert.deepEqual(emitted, [], "纯构造器不许有副作用：探针直接调它，不该收到事件");

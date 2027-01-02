@@ -25,7 +25,7 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import { runToolLoop } from "../src/loop/orchestrator.js";
-import { buildFinalGuardPayload } from "../src/loop/termination.js";
+import { buildDeliverablesFacts } from "../src/loop/termination.js";
 import {
   EXEC_TOOL_NAME,
   EXEC_WRITE_VIA,
@@ -239,14 +239,14 @@ test("#711 P6 tee / sed -i 的操作数：包装词、选项、脚本与 -- 都�
 
 // ── K 组：payload 两个加法键的形状 ───────────────────────────────────────────────────
 function payloadFor(extra) {
-  return buildFinalGuardPayload({
+  return buildDeliverablesFacts({
     finalText: "",
     declaredFindings: undefined,
     messages: [],
     rounds: 0,
     toolSignal: undefined,
     ...extra,
-  }, "end_turn", undefined, 1);
+  });
 }
 
 test("#711 K1 execWriteUnresolvedCount>0 ⇒ 三键都在（计数 / 未解析 / 旗），旗是真", () => {
