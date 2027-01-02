@@ -491,7 +491,7 @@ createToolRegistry({ executors, schemas }) => {
 
 ## 4. 源码布局
 
-权威的、当前的源码树在 `README.md` 的**模块地图（Module map）**一节里：那份清单是从目录本身与 `src/` 对账出来的，所以本文只留一个指针，不再画第二棵会过期的树。各区域的职责在上面的
+权威的、当前的源码树在 `README.md` 的**模块地图（Module map）**一节里：那份清单是**手工维护**的**目录级概览**（一个区域一行，随增删区域的同一个 PR 更新；AGENTS.md §2——负责对账的门已随 issue #967 删除），所以本文只留一个指针，不再画第二棵会过期的树。各区域的职责在上面的
 接口章节里描述（Providers、runToolLoop、压缩、TranscriptStore，以及 tool-provider /
 registry 那节）。下面这些结构性事实稳定、不随单个文件的增删而失效。
 

@@ -148,7 +148,7 @@ test/
 |---|---|---|
 | OpenAI 协议路径 | `test/providers/openai-stream.test.js`、`test/messages/rounds.test.js` | 非流式和 SSE 转换、流式文本与工具调用组装、usage、畸形流式输入、错误分类、工具配对和校验错误。（Anthropic 那几格随适配器一并删除，issue #926。） |
 | Loop 重试与完成 | `test/loop-fr2.test.js`、`test/loop-stream.test.js`、`test/loop-termination.test.js` | 可重试与不可重试错误、原始消息重试、退避上限、完成信号、无工具完成、`max_tokens` continuation、相邻 assistant 合并、流式 observer、流式重试、回退到 `chat` 和终止原因 |
-| 预算与压缩 | `test/compact/budget.test.js`、`test/compact/fold-archive.test.js`、`test/compact/fold-statistical.test.js`、`test/compact/enforce-size.test.js` | （机械滑窗与统计折叠已随 issue #1289 / 261201-07 退出产品路径，下面这些名字如今只是测试夹具与摘要 helper）预算计算、完整轮次滑动窗口、确定性的统计折叠、有界导航与恢复 stub、受保护的头部，以及确定性的字段优先级尺寸执法 |
+| 预算与压缩 | `test/compact/budget.test.js`、`test/compact/fold-archive.test.js`、`test/compact/fold-statistical.test.js`、`test/compact/enforce-size.test.js` | 预算计算（`computeBudget(messages, samplingParameters, toolDefinitionTokens)`）、有界的折叠档案及其 `foldedPayloadMeta` 记账、折叠摘要/导航 helper，以及面向 fold-llm 摘要的确定性字段优先级尺寸强制（机械滑窗与统计折叠已随 issue #1289 / 261201-07 退出产品路径，所以再没有任何测试断言消息级截断） |
 | Model 配置 | `test/config/static.test.js`、`test/config/env.test.js`、`test/config/api-key.test.js` | 静态和基于环境的 provider、数字和布尔解析、无效配置错误，以及直接/environment/file API-key 优先级 |
 
 迁移验收标准仍在仓库之外：`app_container` 完成 `runToolLoop` 迁移后，其自身的 `npm test` 必须全绿。仓库测试覆盖库的行为；它们不声称度量独立的 24 轮应用对比。

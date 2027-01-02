@@ -848,7 +848,10 @@ and the consequence are recorded in the issue #746 work report.
 ## 4. Source layout
 
 The authoritative, current source tree lives in the **Module map** section of
-`README.md`, so this document keeps a single pointer instead of a second tree that
+`README.md` — a hand-maintained **directory-level overview** (one line per area, updated
+in the same PR that adds or removes an area; AGENTS.md §2 — the gates that reconciled it
+are gone since issue #967, and it is not generated from the directory) — so this document
+keeps a single pointer instead of a second tree that
 would drift out of date. The responsibilities of each area are described in the
 interface sections above (Providers, runToolLoop, compaction, TranscriptStore,
 and the tool-provider / registry section). The structural facts stated below do
