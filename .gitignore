@@ -34,6 +34,13 @@ src/**/*.d.ts
 # 发布时误提交的临时产物（v0.18.0，2026-10-09）
 suggestions.zip
 
+# BMad 审查工具链（本地产物，不入库）：BMad 安装、审查脚手架与全仓 campaign 的
+# 渲染参考 / manifest / triage / deferred-work —— 审查工件不是仓库内容。
+# `.erix-sessions/` 同口径（子 agent 会话档案，运行时写入）。
+_bmad/
+_bmad-output/
+.erix-sessions/
+
 # pi 扩展的运行态目录：coach 每 10 分钟重写 <cwd>/.pi/coach.json，subagents / gg 也各写各的。
 # 它不是仓库内容，而且脏工作树会让 release:day --stage finalize 拒绝打 tag（见 16afacbe 那次误提交）。
 .pi/
