@@ -212,10 +212,24 @@ export async function callProvider(ctx, {
       // 因此交给 provider / 宿主的 `request.messages` 是**本次请求的快照**；直接递 `requestMessages`
       // 会把实时 `ctx.messages` 的引用交出去，run 在调用之后追加的 assistant 轮会回流进
       // 宿主已经拿到的视图里（#296 那格就是这样红的）。
+      // issue #1340（评审 blocking）：把下一次尝试本身封顶到剩余预算——当
+      // `ctx.remainingMs()` 返回有限数时，给该发请求的 signal 加一条 run 死线（与
+      // 宿主 signal 并联）；超时则 provider 抛无 `retryable` 的 AbortError ⇒ 不会再起一发。
+      // `remaining` 非有限或 `remainingMs` 缺席时，`signal` 逐字保持 `ctx.signal`。
+      const requestSignalBudget = typeof ctx.remainingMs === "function"
+        ? ctx.remainingMs()
+        : undefined;
+      let requestSignal = ctx.signal;
+      if (Number.isFinite(requestSignalBudget)) {
+        const deadlineSignal = AbortSignal.timeout(Math.max(1, requestSignalBudget));
+        requestSignal = ctx.signal
+          ? AbortSignal.any([ctx.signal, deadlineSignal])
+          : deadlineSignal;
+      }
       const request = {
         system: ctx.mainSystem,
         messages: requestMessages.slice(),
-        signal: ctx.signal,
+        signal: requestSignal,
       };
       request.tools = ctx.tools;
       if (ctx.maxTokens !== undefined) request.maxTokens = ctx.maxTokens;
@@ -309,12 +323,19 @@ export async function callProvider(ctx, {
       if (ctx.retryOptions === null || error?.retryable !== true) {
         throw error;
       }
-      // issue #1340：剩余 run 预算不足时不再起下一次尝试。
-      const remaining = typeof ctx.remainingMs === "function" ? ctx.remainingMs() : undefined;
-      if (Number.isFinite(remaining) && remaining <= 0) throw error;
-      // 这一发已花 attemptElapsedMs；剩余预算撑不起再来一发同等时长的尝试就收手。
+      // issue #1340（评审 blocking）：下一次尝试要先等退避 delay、再花一整发的时长；
+      // 剩余预算撑不起（连退避都等不完，或退避后装不下一次与上一发同等时长的尝试）就收手。
       const attemptElapsedMs = Date.now() - attemptStartedAt;
-      if (Number.isFinite(remaining) && remaining < attemptElapsedMs) throw error;
+      const delay = Math.min(
+        ctx.backoffBaseMs * (2 ** retryIndex),
+        ctx.backoffMaxMs,
+      );
+      const remaining = typeof ctx.remainingMs === "function" ? ctx.remainingMs() : undefined;
+      if (Number.isFinite(remaining)) {
+        if (remaining <= 0) throw error;
+        if (remaining <= delay) throw error;
+        if (remaining - delay < attemptElapsedMs) throw error;
+      }
       ctx.messages = cloneState(snapshot.messages);
       ctx.finalText = snapshot.finalText;
       ctx.usage.input_tokens = snapshot.usage.input_tokens;
@@ -329,10 +350,6 @@ export async function callProvider(ctx, {
       if (retryIndex >= ctx.retryAttempts) {
         throw error;
       }
-      const delay = Math.min(
-        ctx.backoffBaseMs * (2 ** retryIndex),
-        ctx.backoffMaxMs,
-      );
       retryIndex += 1;
       recovered = true;
       const emitEvent = ctx.emitEvent;
