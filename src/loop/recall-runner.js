@@ -1387,11 +1387,16 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
           // 轮末按偏移判可见；第一行紧跟在 `[grep …] ` 前缀之后，后续行用 `\n` 连接。
           // issue #1311：超时/故障必须在给子模型的文本里逐字说明——「没搜完」不是「没命中」。
           // （只改前缀 `head`，偏移口径不变：下面的 lineCursor 仍从 `head.length` 起算。）
+          // 返工（#1311 验收）：`patternTimedOut` 与 `status` 是**两件事**。「先命中、后超时」这一格
+          // status 是 `found`（超时前拿到的命中是真的），但扫描同样**没搜完**。旧写法只在 status 为
+          // timeout / error 时说话 ⇒ 那一格模型只看见 `→ found`，会把部分结果当成完整结果。
           const grepNote = res.status === "timeout"
             ? `（正则超时：${res.timeoutMs}ms 内没搜完 ⇒ 没命中不代表不存在，请换更安全的 pattern 或直接给子串）`
             : res.status === "error"
               ? `（正则没能跑完：${res.scanError}）`
-              : "";
+              : res.patternTimedOut === true
+                ? `（部分结果：正则超时（${res.timeoutMs}ms 内没搜完）⇒ 扫描停在半途，下面的命中只覆盖**已扫过**的那部分，后面还有没扫的，别当成完整结果）`
+                : "";
           const head = `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}]${grepNote} `;
           const hitLines = res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`);
           const blockSeq = resultBlocks.length;
