@@ -2334,9 +2334,19 @@ export function buildSuccessPayload(result, input) {
     // no_tool/stall/max_rounds_cap/… 都是要宿主再决策的终局，不粉饰成成功。
     ok: termination.reason === "end_turn" || termination.reason === "judge_done",
     finalText: typeof result?.finalText === "string" ? result.finalText : "",
+    // issue #1342：**口径范围说明键**（additive，不改既有键、不改任何数值语义）。
+    // 引擎侧 `rounds` 与 `usage` 本来就是两套口径：`rounds` 由 resume manager 从账本恢复成
+    // **身份轮号高水位**（跨 resume 累计，`src/loop/resume-manager.js:928-933`），而 `usage` 每次
+    // `runToolLoop` 从 0 起（`src/loop/orchestrator.js:1274`）⇒ 只算**本次**调用。宿主照抄进
+    // status 而不标范围，读的人就会把它当一组总量（实测样本 `261231-09-1347-7`：status 记
+    // 1.27M input / 369 轮，账本逐轮累加实为 41.4M input ⇒ 成本低估 32 倍）。
+    // 这里只标注范围、不发明数值：「本段轮数」只在逐轮事件 `round_end.budget.runRounds` 里，
+    // 「会话总成本」要读的人自己去账本逐轮累加——没有事实来源就不造键。
     rounds: Number.isFinite(result?.rounds) ? result.rounds : 0,
+    roundsScope: "identity",
     truncated: result?.truncated === true,
     usage: result?.usage ?? zeroUsage(),
+    usageScope: "lastInvocation",
     termination: { ...termination },
     // issue #797 判据 ①：开了 guard 且**触发过压缩**的 run，不得含糊地因 `max_retries` 落到
     // unverified；基点真的不在账本里就报 `not_in_ledger`（只改 `reason`，引擎原值留在
