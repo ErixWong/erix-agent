@@ -1467,11 +1467,25 @@ export function createInnerTools({
   const toolParts = [cliTools, ...(notesAssembler === undefined ? [] : [notesAssembler]), ...recallParts];
   const surface = lib.binTools.assembleToolSurface({ parts: toolParts });
   const tools = surface.definitions;
+  // issue #1341（评审）：判断「请求的工具名是不是未知名」要看它**是否在本次挂载的工具定义里**，
+  // 而不是看返回文本像不像错误——任何注册工具（如 `exec`）的合法输出也可能以 `Unknown tool: ` 开头，
+  // 用文本前缀判会误杀。名集合在 `createInnerTools` 里**只建一次**（不每次调用重算）。
+  const knownToolNames = new Set(tools.map((tool) => tool?.name));
 
   async function executeTool(execution = {}) {
     const name = typeof execution === "object" ? execution.name : execution;
     const input = typeof execution === "object" ? execution.input : undefined;
     onToolEvent?.({ phase: "start", name, input });
+    // issue #1341（二轮评审）：`name` 非字符串时**不碰 surface**——`normalizeExecuteTool`
+    // （src/tools/surface.js:47-60）会把「带字符串 `.name` 的对象」当成结构化调用去**真执行**，
+    // 于是模型传 `name: { name: "exec", input: {...} }` 时会真的跑一次 exec，随后又被
+    // `knownToolNames.has(对象)` 判成失败——真跑了却报失败。未注册的合法工具名只会是字符串，
+    // 所以非字符串 name 一律当场记结构化失败，不下发到工具面。
+    if (typeof name !== "string") {
+      const text = `Unknown tool: ${String(name)}`;
+      onToolEvent?.({ phase: "end", name, chars: text.length, isError: true });
+      return { content: text, success: false };
+    }
     try {
       // 结果**原样返回**（体积护栏是引擎 outputHygiene + aggregate-budget + exec maxBuffer 的职责，
       // 不是这里的）。context（含 toolUseId / signal）原样透传给 part 的位置形态 executeTool。
@@ -1481,6 +1495,16 @@ export function createInnerTools({
         signal: execution.signal,
       });
       const text = typeof raw === "string" ? raw : String(raw ?? "");
+      // issue #1341：库面对未注册工具名返回**字符串** `Unknown tool: ${name}`（src/tools/registry.js，
+      // 不抛，test/tools-surface.test.js 钉死）。普通字符串会被引擎 normalizeExecutionResult 归一成
+      // success:true，于是「调错工具名」这种明确失败在账本上长得和正常结果一样。宿主在此转成
+      // **结构化失败**（{ content, success:false }），让 normalizeExecutionResult 记成 success:false。
+      // 判据是「**请求的 name 不在已挂载工具定义里**」而不是「输出文本像不像错误」：后者会误杀
+      // 任何以 `Unknown tool: ` 开头的合法输出（评审 should-fix）。不走抛异常那条路径（形状不同）。
+      if (!knownToolNames.has(name)) {
+        onToolEvent?.({ phase: "end", name, chars: text.length, isError: true });
+        return { content: text, success: false };
+      }
       onToolEvent?.({ phase: "end", name, chars: text.length, isError: /^\s*错误[：:]/u.test(text) });
       return text;
     } catch (error) {
