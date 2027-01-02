@@ -450,7 +450,12 @@ function resolveTargetPath(token, options) {
   // 按 cwd 拼成 `<cwd>/~/foo` 这种**猜出来的绝对路径** ⇒ 进了 `fileWrites` 台账，随后交付物闸门
   // （`--require-deliverable`）就去验一条没人写过的路径（台账自己骗闸门）。
   // 与 `$OUT` / 通配符同一处理：**不记路径**，但仍计入 `unresolvedWriteCount`（⇒ 盲区旗照举）。
-  if (text.startsWith("~")) return null;
+  //
+  // 但**只有未加引号时** shell 才展开它：`'~/file'` / `"~/file"` 是字面路径（落在 cwd 下），
+  // 值就在引擎眼前 ⇒ 必须照常按 cwd 解析并记账。之前无条件拦截把这些**合法的字面路径**
+  // 也排除出台账 ⇒ 交付物闸门（`--require-deliverable`）转去验一条根本不存在的路径（反向的
+  // 「台账骗闸门」）。`~user/…` 同样只在未引号时是 shell 展开，口径一致。
+  if (!token.quoted && text.startsWith("~")) return null;
   const cwd = typeof options.cwd === "string" ? options.cwd : "";
   let absolute;
   if (path.isAbsolute(text)) {
