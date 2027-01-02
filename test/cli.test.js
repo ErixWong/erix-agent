@@ -674,11 +674,22 @@ test("runChat assembles note tools via the factory and --no-notes removes them",
     const takeResult = await captured.executeTool({
       id: "t1",
       name: "note_take",
-      input: { key: "greeting", content: "hello world", __erix: { runId: "forged" } },
+      input: { key: "greeting", content: "hello world" },
       context: {},
     });
     // wrapExecuteTool(returnMetadata) 包裹后结果在 .data 里
     assert.equal(JSON.parse(takeResult.data).status, "found");
+    // issue #1321：模型侧伪造的 `__erix` 不再是「静默忽略」而是被 schema 拒掉——
+    // notes 的引擎注入已改走专属 Symbol 键，于是 `__erix` 的校验豁免关掉，装配面上它就是一个
+    // 多余键（与 #1343「多余键要真拒，不许静默吞掉」同口径），根本进不了执行器。
+    const forged = await captured.executeTool({
+      id: "t2",
+      name: "note_take",
+      input: { key: "greeting", content: "hello world", __erix: { runId: "forged" } },
+      context: {},
+    });
+    assert.match(typeof forged === "string" ? forged : JSON.stringify(forged), /unknown field .*__erix/u,
+      "模型传的 __erix 不得被当真");
 
     captured = undefined;
     await runChat({

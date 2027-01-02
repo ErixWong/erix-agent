@@ -58,8 +58,34 @@ export function resolveNotesDir(notesDir) {
   return notesDir ?? process.env.ERIX_NOTES_DIR ?? path.join(homedir(), ".erix", "notes");
 }
 
+/**
+ * issue #1321（P1）：**引擎侧注入的 scope 走专属 Symbol 键**，不再占用模型可见的 `__erix` 字符串键。
+ *
+ * 为什么要换通道：`injectedNotesDir` / `injectedNotesStore` 直读 `input.__erix`，而 `__erix` 是普通
+ * 字符串键——模型只要在工具入参里拼一个 `__erix: { notesDir, notesStore }` 就能把笔记写到宿主任意
+ * 目录，或塞进一个自定义 store 让工具去调它送进来的函数。Symbol 键不进 JSON / `Object.keys`，
+ * 经 JSON 往返的模型入参**造不出它** ⇒ 引擎在场的路径上 scope 只能来自引擎注入；schema 校验也因此
+ * 不必再为 `__erix` 开例外（notes 的 registry / scene 不再声明 `internalInputFields: ["__erix"]`）。
+ *
+ * `input.__erix` 仍是**宿主直调独立执行器**（`import { note_take } from "erix-agent"`）的既有 seam
+ * （契约见 docs/host-consumer-contract）：只在**没有**引擎注入时兜底，引擎注入在场时优先且不回看。
+ * @type {symbol}
+ */
+const ERIX_ENGINE_SCOPE = Symbol("erixNotesEngineScope");
+
+/**
+ * 本次调用的 scope：引擎注入（Symbol 键，模型不可伪造）优先；无注入 ⇒ 退回宿主直调时的 `__erix`。
+ * @param {any} input
+ * @returns {any}
+ */
+function notesScope(input) {
+  const injected = input?.[ERIX_ENGINE_SCOPE];
+  if (injected && typeof injected === "object" && !Array.isArray(injected)) return injected;
+  return input?.__erix;
+}
+
 function injectedNotesDir(input) {
-  const value = input?.__erix?.notesDir;
+  const value = notesScope(input)?.notesDir;
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
@@ -68,7 +94,7 @@ function notesRoot(input) {
 }
 
 function injectedNotesStore(input) {
-  const store = input?.__erix?.notesStore;
+  const store = notesScope(input)?.notesStore;
   return store
     && typeof store.write === "function"
     && typeof store.read === "function"
@@ -96,7 +122,7 @@ function storeRequest(input, key) {
 }
 
 function injectedScopeRef(input) {
-  const erix = input?.__erix;
+  const erix = notesScope(input);
   if (typeof erix === "string" && erix.trim()) return erix.trim();
   if (!erix || typeof erix !== "object" || Array.isArray(erix)) return undefined;
   const scope = erix.scope && typeof erix.scope === "object" ? erix.scope : undefined;
@@ -132,6 +158,44 @@ function invalid(key, reason) {
     reason,
     next: "请修正输入或检查笔记存储后重试",
   });
+}
+
+/**
+ * issue #1327（P2）：store 的原始错误文本**不逐字回给模型**。
+ *
+ * `src/store/notes.js` 抛的 `NotesStoreError` 文案里嵌着宿主绝对路径（
+ * `拒绝使用符号链接目录：/home/<user>/.erix/notes/run/<id>`、`笔记路径不是普通文件：…`），
+ * 旧写法 `invalid(key, error?.message ?? String(error))` 把这些直接回显 ⇒ 宿主的目录布局、
+ * 用户名与磁盘结构泄进模型上下文，而且同一事实的文案随宿主而变，模型拿它什么都做不了。
+ *
+ * 口径：**错误码 + 路径打码后的文案**。码（`unsafe_path` / `invalid_record` …，见
+ * `NotesStoreError.code`）机器可判；非 `NotesStoreError`（宿主自研 store 抛的普通 Error）
+ * 无码 ⇒ 归 `store_error`。文案保留可读部分，但把绝对路径换成 `<path>`。
+ * @param {any} error
+ * @returns {string}
+ */
+function storeErrorReason(error) {
+  const code = typeof error?.code === "string" && error.code !== "" ? error.code : "store_error";
+  const raw = typeof error?.message === "string" && error.message !== ""
+    ? String(error.message)
+    : String(error);
+  return `${code}：${scrubHostPaths(raw)}`;
+}
+
+/**
+ * 把文本里的绝对路径打码成 `<path>`。
+ * 两道：① 已知宿主根目录（homedir / cwd）整串替换——连不带前导 `/` 的后缀也打掉；
+ * ② 通用形状：边界（行首/空白/引号/全形冒号/开括号）后紧跟 `/…` 或 `C:\…` 的一串。
+ * 不碰 URL（`https://x/y` 的前导是 ASCII 冒号，不在边界集里）也不碰 `read/write` 这类词内斜杠。
+ * @param {string} text
+ * @returns {string}
+ */
+function scrubHostPaths(text) {
+  let out = String(text);
+  for (const root of [homedir(), process.cwd()]) {
+    if (typeof root === "string" && root.length > 1) out = out.split(root).join("<path>");
+  }
+  return out.replace(/(^|[\s"'`：(（【])((?:[A-Za-z]:[\\/]|\/)[^\s"'`)）】\]]*)/g, (_all, lead) => `${lead}<path>`);
 }
 
 function stable(value) {
@@ -284,13 +348,19 @@ async function writeNote(input = {}) {
   try {
     old = await store.read(storeRequest(input, key));
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    // issue #1327：不回 store 的原始文案（里面嵌着宿主绝对路径）。
+    return invalid(key, storeErrorReason(error));
   }
   const timestamp = now();
   const supplied = input.provenance ?? {};
   const provenance = {
     source: "agent",
-    verified: supplied.verified ?? contentProvided(input),
+    // issue #1322（P1）：`verified` 是「这条正文经独立核验」的**引擎侧**判据，不接受模型自证。
+    // 旧写法 `supplied.verified ?? contentProvided(input)`：模型在 `provenance` 里写一句
+    // `verified: true` 就能把未经核验的正文标成已核验（下游与宿主据此可免重读），而工具根本没
+    // 做任何验证。现在模型给的 `verified` 一律忽略，只由引擎侧判据决定（与旧缺省同一口径：
+    // 带正文即已落盘的内容；artifact-only 不算）。`source` 不接模型值（上方写死 "agent"）同理。
+    verified: contentProvided(input),
     ...(supplied.toolUseId === undefined ? {} : { toolUseId: supplied.toolUseId }),
     ...(supplied.round === undefined ? {} : { round: supplied.round }),
     ts: timestamp,
@@ -326,7 +396,7 @@ async function writeNote(input = {}) {
       record,
     });
   } catch (error) {
-    if (error?.name === "NotesStoreError") return invalid(key, error?.message ?? String(error));
+    if (error?.name === "NotesStoreError") return invalid(key, storeErrorReason(error));
     throw error;
   }
   return json({
@@ -379,7 +449,7 @@ export async function note_read(input = {}) {
   try {
     record = await notesStoreFor(input).read(storeRequest(input, key));
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    return invalid(key, storeErrorReason(error));
   }
   if (!record) return missing(key);
   // 注入 store 不经过 file adapter 的 readRecord 统一出口：防御性 normalize。
@@ -437,7 +507,7 @@ export async function note_list(input = {}) {
       sort: "relevance",
     });
   } catch (error) {
-    return invalid(undefined, error?.message ?? String(error));
+    return invalid(undefined, storeErrorReason(error));
   }
   // 注入 store 的记录缺时间字段时 normalize 兜底（排序/展示不崩）。
   const notes = records.map((record) => listEntry(normalizeNoteRecord(record)));
@@ -459,7 +529,7 @@ export async function note_forget(input = {}) {
   try {
     record = await store.read(storeRequest(input, key));
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    return invalid(key, storeErrorReason(error));
   }
   if (!record) return missing(key);
   if (record.state === "revoked") return json({ status: "revoked", key });
@@ -468,7 +538,7 @@ export async function note_forget(input = {}) {
     const result = await store.revoke(storeRequest(input, key));
     if (result.status === "missing") return missing(key);
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    return invalid(key, storeErrorReason(error));
   }
   return json({ status: "revoked", key, next: "已写入撤销墓碑；历史 current 与 superseded 均不可作为当前值" });
 }
@@ -603,10 +673,13 @@ function scopedToolInput(input, name, scope) {
       : [],
   );
   const filtered = input && typeof input === "object" && !Array.isArray(input)
+    // issue #1321：`__erix` 不在 schema 属性里 ⇒ 到这里就被剔掉：模型传的 `__erix` 根本不进执行器，
+    // scope 只从下面的引擎注入通道拿。
     ? Object.fromEntries(Object.entries(input).filter(([key]) => properties.has(key)))
     : {};
+  // issue #1321：引擎注入用 Symbol 键（旧版是 `__erix: scope`，与模型可传键同名⇒要靠这里覆盖）。
   return Object.keys(scope).length > 0
-    ? { ...filtered, __erix: scope }
+    ? { ...filtered, [ERIX_ENGINE_SCOPE]: scope }
     : filtered;
 }
 
@@ -720,12 +793,13 @@ export function createBuiltinNotesTools(options = {}) {
   };
 
   // lifecycle 输入同样强制覆盖调用方伪造的 __erix（评审修正项）。
+  // issue #1321：同样改走 Symbol 通道，于是 lifecycle 面上模型/宿主传的 `__erix` 也进不了 scope。
   const lifecycleInput = (input) => {
     const base = input && typeof input === "object" && !Array.isArray(input)
       ? input
       : {};
     const { __erix: _discarded, ...rest } = base;
-    return { ...rest, __erix: scope };
+    return { ...rest, [ERIX_ENGINE_SCOPE]: scope };
   };
 
   const registry = createToolRegistry({
@@ -736,9 +810,8 @@ export function createBuiltinNotesTools(options = {}) {
       ]),
     ),
     schemas: TOOL_DEFINITIONS,
-    // issue #1343 评审：`__erix` 是 notes 自己在校验前注入的内部 scope 字段（scopedToolInput /
-    // lifecycleInput），只在这一处豁免；共享校验器不再为它开后门。
-    internalInputFields: ["__erix"],
+    // issue #1321：不再豁免 `__erix`。引擎注入已改走 Symbol 键（对 `Object.keys` 不可见），于是
+    // 模型侧传进来的 `__erix` 在这里被 `additionalProperties: false` 直接拒掉——豁免后门关掉。
   });
 
   // registry 位置参数形态：(name, input, context)。
@@ -832,9 +905,8 @@ export function createBuiltinNotesTools(options = {}) {
   const scene = createScene({
     id: "notes",
     summary: "记录与读回 run 作用域笔记",
-    // issue #1343 评审：`__erix` 是 notes 在校验前注入的内部 scope 字段；声明到场景上，
-    // 于是无论 notes 工具经自己的 registry还是经上层 `assembleToolSurface` 面被调用，都能豁免。
-    internalInputFields: ["__erix"],
+    // issue #1321：不在此声明 `internalInputFields: ["__erix"]`——引擎注入走 Symbol 键，
+    // 模型侧的 `__erix` 应该被 schema 校验拒掉（而不是经豁免进执行器并被当真）。
     tools: TOOL_DEFINITIONS.map((definition) => ({
       ...definition,
       execute: (input, context) => executors(definition.name, input, context),

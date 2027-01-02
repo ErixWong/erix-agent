@@ -9,6 +9,10 @@ import { createScene } from "./scene.js";
 // issue #1311：pattern 的匹配判据（子串 / 正则 / 非法回落）合并到 pattern-matcher 一份实现；
 // 正则路径的 `exec` 改跑在 worker 线程里、由硬超时兜底——同步 exec 遇灾难性回溯会挂死整个进程。
 import { compilePatternMatcher } from "./pattern-matcher.js";
+// issue #1313：`load()` 会把未物化待办投影成尾部**伪行**（#1277 C3）；recall 直接遍历 `store.load()`
+// 输出，必须先按引擎读口的同一判据剥离——否则伪行会被当成账本内容回给模型，据此生成的
+// evidenceRef（charRange/sha256 落在伪行文本上）回验必失败（伪行不落盘，指不到真实行）。
+import { isPendingProjectionRow } from "../store/input-pending.js";
 
 /** 硬顶（issue #896 §3-B 写死的数，照抄）：单段摘录 300 tok、最多 5 段、单次返回总 1500 tok、概览 500 tok。 */
 const MAX_SEGMENT_TOKENS = 300;
@@ -339,6 +343,9 @@ export function createBuiltinRecallTools(options = {}) {
       return JSON.stringify({ status: "error", reason: "无法读取账本", round });
     }
     if (!Array.isArray(rows)) rows = [];
+    // issue #1313：剥掉 pending 投影伪行（与 `load()` 读口同一判据），否则逐字模式会把
+    // 还没物化的待办正文当成第 N 轮账本内容回给模型。
+    rows = rows.filter((/** @type {any} */ row) => !isPendingProjectionRow(row));
 
     // 口径①：消息行（kind==="message"）里 round===N 的那些，按 seq 升序（含 `partOf` 分片行）
     //   （seq 相同保持落盘先后：V8 的 Array#sort 稳定，先按原序入桶再按 seq 排序即可）。
@@ -581,6 +588,9 @@ export function createBuiltinRecallTools(options = {}) {
       return JSON.stringify({ status: "error", reason: "无法读取账本" });
     }
     if (!Array.isArray(rows)) rows = [];
+    // issue #1313：剥掉 pending 投影伪行（同上：与 `load()` 读口同一判据）——伪行既不该
+    // 被 grep 命中，也不该参与「账本里有什么」的 empty / unrecoverable 分类。
+    rows = rows.filter((/** @type {any} */ row) => !isPendingProjectionRow(row));
 
     // 账本级分类（三态里的 empty / unrecoverable 是对整个 run 的判断，与检索区间无关）。
     let ledgerHasAnyMessage = false;
@@ -886,7 +896,11 @@ export function createBuiltinRecallTools(options = {}) {
  *   = 第 i 个原文 unit 在 `text` 里的 `[start,end)`（UTF-16 偏移）——grep 靠它在**单块内**匹配（#1156）。
  */
 export function collectRoundMessagesInRange(rows, fromRound, toRound) {
-  const safeRows = Array.isArray(rows) ? rows : [];
+  // issue #1313：剥掉 pending 投影伪行（与 `load()` 读口同一判据）。本函数是 evidenceRef
+  // 生成侧与回验侧共用的地址/原文口径：伪行混进来 ⇒ 生成侧会对着一段不落盘的投影文本发
+  // 指纹（charRange/sha256 对应伪行），而伪行只在待办未物化期间存在 ⇒ 回验无法稳定对上。
+  const safeRows = (Array.isArray(rows) ? rows : [])
+    .filter((/** @type {any} */ row) => !isPendingProjectionRow(row));
   /** @type {number[]} */
   const rounds = [];
   for (const /** @type {any} */ row of safeRows) {
