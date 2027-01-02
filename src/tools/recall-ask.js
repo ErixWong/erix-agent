@@ -307,6 +307,12 @@ async function runRecallSubagentEnvelope({ question, folds, context, provider, r
     maxToolCalls: posKnob(context?.recallSubagentMaxToolCalls, DEFAULT_SUBAGENT_KNOBS.recallSubagentMaxToolCalls),
     budgetTokens: posKnob(context?.recallSubagentBudgetTokens, DEFAULT_SUBAGENT_KNOBS.recallSubagentBudgetTokens),
     sliceTokens: posKnob(context?.recallSliceTokens, DEFAULT_SUBAGENT_KNOBS.recallSliceTokens),
+    // issue #1311：grep 的正则跑在 worker 里，超时预算可配——只有 context 显式给正数才覆盖
+    // 缺省（pattern-matcher 的 2000ms）；不给则 `undefined` 由下游取缺省（与上面三个旋钮不同，
+    // 这里不预先填默认值，避免两处写同一个数字）。超时 ⇒ grep 回 `→ timeout`，不混进 no_match。
+    patternTimeoutMs: Number.isFinite(context?.recallPatternTimeoutMs) && context.recallPatternTimeoutMs > 0
+      ? Math.floor(context.recallPatternTimeoutMs)
+      : undefined,
     // 261202-13：实验开关——**只给 slice、不给 grep**，用来测「顺序读全部」这条路本身
     // 能不能答语义题（此前从未被测过：grep 在噪声里永不 no_match，兜底 slice 永不触发）。
     // 实测 3/10、比 subagent+grep 贵 ~40 倍（30万+ token vs ~7k），**不接进产品缺省**；

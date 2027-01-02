@@ -44,9 +44,9 @@ The guard's output is a **state** (`verified` / `suspect` / `mismatch` / `skippe
 - Do not output judgments such as "quality/compliance/whether requirements are met" (those belong to the host, tests, or people).
 - Every new state must be **read in code or the host contract**; otherwise it must not be added.
 
-### 5. Keep it opt-in, with a code-size limit
+### 5. Keep it opt-in (the code-size limit was withdrawn — see the revision note)
 - The guard is disabled by default and explicitly enabled by the host (`--final-guard` / `ERIX_FINAL_GUARD=1` / library parameter).
-- `bin/final-guard.js` **must not exceed 300 lines** (2026-09-14 baseline ≈215 lines). Exceeding the limit first requires review under rule 3 and an update to this ADR.
+- ~~`bin/final-guard.js` **must not exceed 300 lines** (2026-09-14 baseline ≈215 lines). Exceeding the limit first requires review under rule 3 and an update to this ADR.~~ **Voided (2027-01-02, issue #1334)** — this line-count cap is withdrawn; see the revision note at the end of this file. The bullet above (opt-in by default) stands; the heading's code-size clause was withdrawn together with this bullet (heading reworded 2027-01-02, issue #1334).
 
 ## Known boundaries (explicit and not to be evaded)
 
@@ -81,3 +81,31 @@ The guard's output is a **state** (`verified` / `suspect` / `mismatch` / `skippe
   (free-floating values) must be handled by the upper layer and explicitly documented.
 - **Constraint**: every subsequent guard-related PR **must be reviewed against this charter**; violations of rules 1/2 are rejected directly,
   while violations of rules 3/4/5 require an additional record in this ADR.
+
+
+---
+
+## Revision note (2027-01-02, issue #1334) — the 300-line cap in rule 5 is withdrawn
+
+This note does **not** change the decision recorded above; it withdraws one mechanical clause of rule 5 and records why.
+
+1. **The cap was bypassed by file-splitting within a year of being written.** Commit `35143dd6` (2026-09-15) moved guard
+   bodies into a newly created `bin/final-guard-support.js`, taking `bin/final-guard.js` from **381 lines down to 251**—
+   back under the cap, with the code simply living elsewhere. Nothing about the guard got smaller.
+2. **Today the family is 767 lines** (`bin/final-guard.js` 301 + `bin/final-guard-support.js` 466), and the host side
+   (`examples/pi-extension/erix-run-final-guard.js`) is **751 lines**—about **3.6×** the ≈215-line baseline this rule
+   quoted. The cap never stopped growth; it only relocated it.
+3. **Line count is not a proxy for "must not bloat", so the cap is withdrawn rather than re-based to a family-level
+   number.** A limit that can be satisfied by opening a second file carries no information. What actually holds the
+   guard in check is rules 1–4 (no LLM in verification, no natural-language inference, ask at the source first, every
+   state must have a consumer) plus review against this charter — rule 3 is exactly the clause that asks whether the
+   need can be removed at the source instead of added here.
+4. **Rule 5's first half stands**: the guard stays disabled by default and explicitly enabled by the host
+   (`--final-guard` / `ERIX_FINAL_GUARD=1` / library parameter).
+5. **Accompanying changes**: the test that pinned the cap (`test/notes-final-guard.test.js`, *"final guard stays within
+   the ADR-013 size limit"*) is deleted, and the comment in `bin/final-guard.js` that cited "ADR-013's 300-line cap
+   constrains this file" as the reason `final-guard-support.js` exists no longer cites it.
+6. **Out of scope of this issue, still worded against the old cap**: `docs/decisions/012-engine-truth-model-efficiency-host-policy_cn.md`
+   (a restatement), `docs/design/2026-09-15-release-0.5.0-review.md` (a dated review), and
+   `docs/analysis/2027-01-02-deep-audit_cn.md` (W5-F58, which proposed re-basing the cap to file-family level; the
+   decision taken here was to withdraw it instead).

@@ -1968,7 +1968,7 @@ await runToolLoop({ assemblyPort });
 传给 `createAssemblyPort` 时，`modelConfig`、`provider`、`tools`、`store`、`session`
 和 `policy` 也可以是同步的零参工厂。启动时必须具备 `modelConfig.resolve`、
 `provider.chat` 或 `provider.chatStream`、`tools.definitions`、`tools.executeTool`、
-`session.id`。若提供 `store`，它必须具备**六个**必需方法：`appendRound`、`load`、events 通道的 `appendEvent` 与 `loadEvents`（issue #1261 store v2 阶段 2-d 评审①起），以及 messages 通道的 `appendMessage` 与 `loadMessages`（issue #1270 store v2 阶段 3-a-1 起）—— 快照通道删除后，events 那一对是「账本重算不出的 run-state 事实」的唯一 durable 归宿，messages 通道是每条消息行的 durable 归宿（设计稿 §2.1），两对都是必需方法；
+`session.id`。`tools.definitions` 认**数组**，也认**每轮重算的 thunk** `() => ToolSchema[]`（issue #1306）——与顶层 `tools` 选项同一个形状；端口把它原样交给 loop，所以「每轮重算」的宿主工具面（`createSceneSurface`）可以直接当 `port.tools` 递进去，不必只递启动时那份快照。若提供 `store`，它必须具备**六个**必需方法：`appendRound`、`load`、events 通道的 `appendEvent` 与 `loadEvents`（issue #1261 store v2 阶段 2-d 评审①起），以及 messages 通道的 `appendMessage` 与 `loadMessages`（issue #1270 store v2 阶段 3-a-1 起）—— 快照通道删除后，events 那一对是「账本重算不出的 run-state 事实」的唯一 durable 归宿，messages 通道是每条消息行的 durable 归宿（设计稿 §2.1），两对都是必需方法；
 缺必需方法在 run 开始前抛 `TypeError`。`policy` **只装数据**（#545）：它的可接受键集是**派生**的——全部 `config` schema 叶子加两个容器
   `config` / `capabilities`——且每个被接受的叶子都翻译成 `config.<组>.<叶>`；显式 `policy.config` 树压过翻译
   叶，端口派生叶**只补洞**。能力名被拒时判词指向 `policy.capabilities.<组>.<叶>`；端口成员（`provider` /

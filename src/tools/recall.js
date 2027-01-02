@@ -6,6 +6,9 @@ import { estimateTokens } from "../tokens.js";
 // issue #896 §3-C（PR #969 复审③）：2 KiB 上限验证侧也要拦，与 recall-runner 生成侧共用同一常量。recall-runner 不 import 本文件，无循环。
 import { RECALL_MAX_EVIDENCE_BYTES } from "../loop/recall-runner.js";
 import { createScene } from "./scene.js";
+// issue #1311：pattern 的匹配判据（子串 / 正则 / 非法回落）合并到 pattern-matcher 一份实现；
+// 正则路径的 `exec` 改跑在 worker 线程里、由硬超时兜底——同步 exec 遇灾难性回溯会挂死整个进程。
+import { compilePatternMatcher } from "./pattern-matcher.js";
 
 /** 硬顶（issue #896 §3-B 写死的数，照抄）：单段摘录 300 tok、最多 5 段、单次返回总 1500 tok、概览 500 tok。 */
 const MAX_SEGMENT_TOKENS = 300;
@@ -20,9 +23,6 @@ const CONTEXT_CHARS = 80;
  * 会让「段 ≤1500 + 概览 ≤500」的预算被一个超长 pattern 击穿。截断带 `patternTruncated:true`。
  */
 export const MAX_PATTERN_ECHO_CHARS = 200;
-
-/** 含这些字符 ⇒ pattern 走正则；正则非法时回落子串（不许抛）。 */
-const REGEX_META = /[.*+?()[\]{}|^$\\]/;
 
 /**
  * 计算 JSON 序列化后的 UTF-8 字节长度。
@@ -182,34 +182,8 @@ function clipPattern(pattern) {
   return { text: pattern.slice(0, MAX_PATTERN_ECHO_CHARS), truncated: true };
 }
 
-/**
- * 编译 pattern：含正则元字符则按正则（非法回落子串），否则子串。
- * @param {string} pattern
- * @returns {{ matchedBy: "substring" | "regex", match: (text: string) => { matched: boolean, start: number, end: number } }}
- */
-function compileMatcher(pattern) {
-  /** @type {(text: string) => { matched: boolean, start: number, end: number }} */
-  const substring = (text) => {
-    const i = text.indexOf(pattern);
-    return i >= 0 ? { matched: true, start: i, end: i + pattern.length } : { matched: false, start: -1, end: -1 };
-  };
-  if (!REGEX_META.test(pattern)) return { matchedBy: "substring", match: substring };
-  try {
-    // 不带 /g：exec 无状态，逐条正文重复调用不互相污染 lastIndex。
-    const re = new RegExp(pattern);
-    return {
-      matchedBy: "regex",
-      match: (text) => {
-        const m = re.exec(text);
-        return m ? { matched: true, start: m.index, end: m.index + m[0].length } : { matched: false, start: -1, end: -1 };
-      },
-    };
-  } catch {
-    // 正则非法 ⇒ 回落到子串（不许抛）。
-    return { matchedBy: "substring", match: substring };
-  }
-}
-
+// （旧版的 `compileMatcher` 已删：与 recall-runner 的 `compileSubMatcher` 是同一判据拄了两遍，
+// issue #1311 合并成一份 → `src/tools/pattern-matcher.js` 的 `compilePatternMatcher`。）
 /**
  * 从命中位置切一段逐字原文，前后各带一点上下文；整段 token 超单段硬顶则收窄上下文，
  * 连命中本身都装不下时从前缀截（此时 clamped=true ⇒ 上层据此报 truncated）。
@@ -250,8 +224,11 @@ function clampExcerpt(text, matchStart, matchEnd) {
  *   再缺省全区间）里逐字检索，返回命中段列表；`status` 为 found / no_match / truncated /
  *   unrecoverable / empty 三态之一。
  *
- * @param {{ readLedgerRows?: () => Promise<any[]> | any[] }} [options]
- *   只读访问器：返回该 run 的账本行（`store.load(runId)` 的输出）。
+ * @param {{ readLedgerRows?: () => Promise<any[]> | any[], patternTimeoutMs?: number }} [options]
+ *   `readLedgerRows`：只读访问器，返回该 run 的账本行（`store.load(runId)` 的输出）。
+ *   `patternTimeoutMs`（issue #1311）：单次正则匹配的硬超时（毫秒），缺省走
+ *   `pattern-matcher` 的 `DEFAULT_PATTERN_TIMEOUT_MS`；超时 ⇒ 结果里 `matchedBy:"regex_timeout"`
+ *   + `patternTimedOut:true`，**不会被当成「没命中」**。
  * @returns {{ definitions: object[], executeTool: (req: any) => Promise<string> }}
  */
 export function createBuiltinRecallTools(options = {}) {
@@ -259,6 +236,8 @@ export function createBuiltinRecallTools(options = {}) {
   if (typeof accessor !== "function") {
     throw new TypeError("createBuiltinRecallTools requires options.readLedgerRows to be a function");
   }
+  // issue #1311：超时预算可配（宿主/测试），不传则由 pattern-matcher 取缺省值。
+  const patternTimeoutMs = options?.patternTimeoutMs;
 
   const TOOL_DEFINITION = {
     name: "recall_read",
@@ -269,7 +248,8 @@ export function createBuiltinRecallTools(options = {}) {
       "when-to-use：首选回忆入口——确定性、逐字回账本、不花模型钱的回忆手段，优先于 recall_ask"
       + "（账本始终保留每轮正文；不做改写，摘录是原文切片）。"
       + "给 round ⇒ 取回该轮整段原始消息；给 pattern（可配 fromRound / toRound 收窄）⇒ grep 式检索："
-      + "默认子串，pattern 含正则元字符时按正则（非法回落子串）；给 evidenceRef ⇒ 按指纹切片逐字回验。"
+      + "默认子串，pattern 含正则元字符时按正则（非法回落子串；超过 500 字符按子串）；正则没跑完会如实报"
+      + " matchedBy=regex_timeout + patternTimedOut:true（未搜完 ≠ 没命中）；给 evidenceRef ⇒ 按指纹切片逐字回验。"
       + "round 与 pattern 至少给一个（都没给 ⇒ status: invalid；给了 evidenceRef 时除外）；round 是账本轮号（1 起）。"
       + "pattern 打捞策略：先猜高辨识度字面（函数名、路径、行号、错误文案等），不命中就换 pattern 或收窄"
       + " fromRound / toRound 多次尝试，不要只试一次就放弃。注意 pattern 也会搜到本轮自己的 tool_use 入参"
@@ -641,12 +621,54 @@ export function createBuiltinRecallTools(options = {}) {
     const windowFrom = fromRound ?? anchor ?? 1;
     const windowTo = toRound ?? anchor ?? Number.MAX_SAFE_INTEGER;
 
-    const { match: matcher, matchedBy } = compileMatcher(pattern);
+    // issue #1311：判据合并到 pattern-matcher；正则路径的 exec 跑在 worker 里、由硬超时兜底，
+    // 故这里必须 await，并把「没跑完」（超时 / worker 故障）当**独立结局**回报。
+    const matcher = compilePatternMatcher(pattern, { timeoutMs: patternTimeoutMs });
     // ③（copilot #964）：夹断是 **run 级事实**，扫全部行、不受检索窗口限制
     // ⇒ 宁可多报 truncated，不许漏报（变量名也从 clampedInWindow 改为 archiveClamped）。
-    const { hits, archiveClamped } = collectHits(rows, windowFrom, windowTo, matcher);
+    const { hits, archiveClamped, scan } = await collectHits(rows, windowFrom, windowTo, matcher);
+    // 回显给调用方的 matchedBy：超时是独立结局 ⇒ `regex_timeout`（不是 `regex`，更不是「没命中」）。
+    const matchedBy = scan.timedOut ? "regex_timeout" : matcher.matchedBy;
+
+    // worker 本身跑不起来（故障）⇒ 正则**一条都没扫**，报 error；绝不回一份「没命中」的假成功。
+    if (scan.error !== null) {
+      return JSON.stringify({
+        status: "error",
+        reason: `正则没能跑完（worker 匹配引擎故障：${scan.error}）——绝不把「没跑完」当成「没命中」`,
+        pattern: echo.text,
+        patternTruncated: echo.truncated,
+        matchedBy: matcher.matchedBy,
+        patternTimedOut: false,
+        patternTooLong: matcher.patternTooLong,
+        segments: [],
+        matchCount: 0,
+        segmentsOmitted: 0,
+        truncated: false,
+      });
+    }
 
     if (hits.length === 0) {
+      // issue #1311：正则超时 ⇒ **没搜完**，不能报 no_match（那句「确实没有匹配」就是谎报）。
+      // 不新增 status 枚举：复用既有 `truncated`（含义正是「结果不完整、别当全」），另带
+      // `matchedBy:"regex_timeout"` + `patternTimedOut:true` 让这个结局可被程序分辨。
+      if (scan.timedOut) {
+        return JSON.stringify({
+          status: "truncated",
+          pattern: echo.text,
+          patternTruncated: echo.truncated,
+          matchedBy,
+          fromRound: windowFrom,
+          toRound: windowTo === Number.MAX_SAFE_INTEGER ? null : windowTo,
+          message: `正则匹配在 ${matcher.timeoutMs}ms 硬超时内没跑完（未搜完 ⇒ 没命中不代表这段历史不存在；请换更安全的 pattern，或直接给子串）`,
+          segments: [],
+          matchCount: 0,
+          segmentsOmitted: 0,
+          truncated: true,
+          clamped: archiveClamped,
+          patternTimedOut: true,
+          patternTooLong: matcher.patternTooLong,
+        });
+      }
       // 无命中：本次 run 的归档曾经夹断过 ⇒ 报 truncated（比 no_match 更保守），否则 no_match。
       if (archiveClamped) {
         return JSON.stringify({
@@ -662,6 +684,8 @@ export function createBuiltinRecallTools(options = {}) {
           segmentsOmitted: 0,
           truncated: true,
           clamped: true,
+          patternTimedOut: false,
+          patternTooLong: matcher.patternTooLong,
         });
       }
       return JSON.stringify({
@@ -677,6 +701,8 @@ export function createBuiltinRecallTools(options = {}) {
         segmentsOmitted: 0,
         truncated: false,
         clamped: false,
+        patternTimedOut: false,
+        patternTooLong: matcher.patternTooLong,
       });
     }
 
@@ -704,12 +730,14 @@ export function createBuiltinRecallTools(options = {}) {
         messageIndex: hit.messageIndex,
         excerpt,
         bytes: Buffer.byteLength(excerpt, "utf8"),
-        matchedBy,
+        // 段级 matchedBy = **真的产出这条命中的匹配方式**（超上是扫描结局，不是段的匹配方式：
+        // 超时前拿到的命中确实是被 regex 命中的）。
+        matchedBy: matcher.matchedBy,
       });
     }
 
-    const truncated = segmentsOmitted > 0 || segmentClamped;
-    const overviewRaw = `pattern "${echo.text}" 在轮 [${windowFrom}, ${windowTo === Number.MAX_SAFE_INTEGER ? "∞" : windowTo}] 命中 ${hits.length} 处，返回 ${segments.length} 段（matchedBy=${matchedBy}${segmentsOmitted > 0 ? `，省略 ${segmentsOmitted} 段` : ""}）。`;
+    const truncated = segmentsOmitted > 0 || segmentClamped || scan.timedOut;
+    const overviewRaw = `pattern "${echo.text}" 在轮 [${windowFrom}, ${windowTo === Number.MAX_SAFE_INTEGER ? "∞" : windowTo}] 命中 ${hits.length} 处，返回 ${segments.length} 段（matchedBy=${matchedBy}${segmentsOmitted > 0 ? `，省略 ${segmentsOmitted} 段` : ""}${scan.timedOut ? `，正则超时（${matcher.timeoutMs}ms 内没搜完）⇒ 命中数只是已扫到的部分` : ""}）。`;
     const overview = fitPrefix(overviewRaw, MAX_OVERVIEW_TOKENS).text;
 
     // copilot #964 第三轮：上面的三个硬顶（单段 / 段数 / 总 1500）都是拿 `estimateTokens` 量**原文**的，
@@ -728,6 +756,9 @@ export function createBuiltinRecallTools(options = {}) {
       segmentsOmitted,
       truncated,
       clamped: archiveClamped,
+      // issue #1311：超时 / 超长降级都是「跟结果完整性有关」的事实，逐字回给调用方。
+      patternTimedOut: scan.timedOut,
+      patternTooLong: matcher.patternTooLong,
       overview,
     });
     // 概览是单独的一条预算（issue：概览 500 tok），整包预算 = 1500 + 500。
@@ -753,10 +784,13 @@ export function createBuiltinRecallTools(options = {}) {
    * @param {any[]} rows
    * @param {number} fromRound
    * @param {number} toRound
-   * @param {(text: string) => { matched: boolean, start: number, end: number }} matcher
-   * @returns {{ hits: { round: number, messageIndex: number, text: string, start: number, end: number }[], archiveClamped: boolean }}
+   * @param {{ matchedBy: "substring" | "regex", patternTooLong: boolean, timeoutMs: number, match: (text: string) => any }} matcher
+   *   由 `compilePatternMatcher` 产出（issue #1311：正则路径返回 Promise，故本函数改 async）。
+   * @returns {Promise<{ hits: { round: number, messageIndex: number, text: string, start: number, end: number }[], archiveClamped: boolean, scan: { timedOut: boolean, error: string | null } }>}
+   *   `scan`：本次扫描**跑完没有**——`timedOut` / `error` 都是「没跑完」，调用方必须如实回报，
+   *   绝不把它们当成「区间内确实没有匹配」。
    */
-  function collectHits(rows, fromRound, toRound, matcher) {
+  async function collectHits(rows, fromRound, toRound, matcher) {
     // 夹断检测：故意比窗口更粗（宁可多报，不许漏报）。
     let archiveClamped = false;
     for (const /** @type {any} */ row of rows) {
@@ -784,25 +818,42 @@ export function createBuiltinRecallTools(options = {}) {
 
     /** @type {{ round: number, messageIndex: number, text: string, start: number, end: number }[]} */
     const hits = [];
+    // issue #1311：正则跑在 worker 里 ⇒ 每个正文块的匹配要 await；一旦超时/故障就**停扫**并把
+    // 结局记进 `scan`。为什么不接着扫：worker 已被 terminate，剩下的块会一块接一块各自再撞一次
+    // 超时（N × timeoutMs），而「只扫了一半」这个事实本来就必须由 scan 向调用方说明。
+    let scanTimedOut = false;
+    /** @type {string | null} */
+    let scanError = null;
     const rounds = [...byRound.keys()].sort((a, b) => a - b);
+    scan:
     for (const round of rounds) {
       const entry = byRound.get(round);
       if (entry === undefined) continue;
       entry.items.sort((a, b) => a.order - b.order);
-      entry.items.forEach((/** @type {any} */ item, /** @type {number} */ messageIndex) => {
+      // `forEach` 换成 `for...of`：异步匹配要能中途 `break scan`（`messageIndex` 语义逐字不变）。
+      for (let messageIndex = 0; messageIndex < entry.items.length; messageIndex += 1) {
+        const item = entry.items[messageIndex];
         // issue #1154：逐块各报一条命中——一条逻辑消息（经 `partOf` 合并）可含多个 tool_result 块
         // （一轮并发 4 个 readFile ⇒ 一条消息 4 个块），旧版 `break` 只报第一个块，后面的命中被吞。
         // 现在每个命中的原文块各 push 一条 hit、excerpt 仍只从**自己那块**切（不跨块拼接），
         // 段数 / 单段 / 总 token 三个硬顶与 `segmentsOmitted` 逻辑照旧在装配层生效。
         for (const unit of messageTextUnits(item.message)) {
           if (unit === "") continue;
-          const m = matcher(unit);
+          const m = await matcher.match(unit);
+          if (m.timedOut === true) {
+            scanTimedOut = true;
+            break scan;
+          }
+          if (typeof m.error === "string" && m.error !== "") {
+            scanError = m.error;
+            break scan;
+          }
           if (!m.matched) continue;
           hits.push({ round, messageIndex, text: unit, start: m.start, end: m.end });
         }
-      });
+      }
     }
-    return { hits, archiveClamped };
+    return { hits, archiveClamped, scan: { timedOut: scanTimedOut, error: scanError } };
   }
 
   return createScene({
