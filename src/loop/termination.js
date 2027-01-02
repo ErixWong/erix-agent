@@ -296,11 +296,10 @@ export function createTerminationManager(ctx) {
     // facts 已在此前构好（上方 `buildDeliverablesFacts`），宿主判据看不到自己的结论——
     // 不会出现自我指涉的判据。
     const deliverables = ctx.deliverables;
-    // 未声明判据 ⇒ `skipped / no_checks`（唯一「没跑」的形状，与「跑了但没过」可区分）。
+    // 未声明判据 ⇒ `skipped / no_checks`（唯一「没跑」的形状）。**不发事件、不涨计数**：
+    // 未声明 deliverables 的 run 与今天逐字一致（一个字都不多说，metrics 键集合不变）。
     if (deliverables === undefined) {
-      ctx.verificationMetrics.skipped += 1;
       ctx.verification = { status: "skipped", reason: "no_checks" };
-      ctx.emitEvent({ type: "deliverables", round: ctx.rounds, action: "skipped" });
       return { ran: false, allPassed: true, failed: 0, failures: [] };
     }
     const outcome = await runDeliverables(deliverables, facts, {
