@@ -736,6 +736,9 @@ export function createBuiltinNotesTools(options = {}) {
       ]),
     ),
     schemas: TOOL_DEFINITIONS,
+    // issue #1343 评审：`__erix` 是 notes 自己在校验前注入的内部 scope 字段（scopedToolInput /
+    // lifecycleInput），只在这一处豁免；共享校验器不再为它开后门。
+    internalInputFields: ["__erix"],
   });
 
   // registry 位置参数形态：(name, input, context)。
@@ -829,6 +832,9 @@ export function createBuiltinNotesTools(options = {}) {
   const scene = createScene({
     id: "notes",
     summary: "记录与读回 run 作用域笔记",
+    // issue #1343 评审：`__erix` 是 notes 在校验前注入的内部 scope 字段；声明到场景上，
+    // 于是无论 notes 工具经自己的 registry还是经上层 `assembleToolSurface` 面被调用，都能豁免。
+    internalInputFields: ["__erix"],
     tools: TOOL_DEFINITIONS.map((definition) => ({
       ...definition,
       execute: (input, context) => executors(definition.name, input, context),

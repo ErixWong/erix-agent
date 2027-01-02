@@ -3347,6 +3347,8 @@ export async function runToolLoop(options) {
       return toolSurface.providerTools;
     },
     signal,
+    // issue #1340：把 run 剩余预算闭包透给 provider runner，重试前据此裁剪。
+    remainingMs,
     maxTokens,
     temperature,
     topP,

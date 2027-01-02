@@ -260,7 +260,12 @@ as not giving it: the model reads text).
 
 1. **History is not reset**: `restoreResume` rebuilds the context from the ledger, so the first request of the
    resumed run already contains the previous task / assistant body / tool results; round numbers keep
-   counting (`rounds` does not restart at 0), and usage no longer starts from zero.
+   counting (`rounds` does not restart at 0 — it is the **identity** round number, labelled
+   `roundsScope: "identity"`). **But `usage` does start from 0 again for this invocation**: the engine's loop
+   state initialises `usage: { input_tokens: 0, output_tokens: 0 }` on every `runToolLoop`, so a resumed run's
+   payload reports only the last segment (`usageScope: "lastInvocation"`, issue #1342 — measured: status said
+   1.27M input for a session whose ledger sums to 41.4M). The same goes for `elapsedMs` (`elapsedMsScope`, only
+   the current host call). Total cost across segments has to be summed from the transcript by the reader.
 2. **A new task = one new user turn**: when `task` is passed it is written into the ledger with the engine's
    public export `appendUserTurn` (`src/store/append-user-turn.js`, the same channel as the CLI's
    `-c|--continue`); not passing `task` means "purely continuing" (no host turn is appended to the ledger).
@@ -540,9 +545,11 @@ everything below verbatim in all three places, `diagnostics` included):
 {
   "ok": true,                              // termination 是 end_turn/judge_done
   "finalText": "任务已完成\n\n- 改动：…",
-  "rounds": 4,
+  "rounds": 4,                               // #1342：这是跨 resume 累计的**身份轮号**，不是本段轮数（见 roundsScope）
+  "roundsScope": "identity",
   "truncated": false,
   "usage": { "input_tokens": 6003, "output_tokens": 396, "cacheRead": 4096 },
+  "usageScope": "lastInvocation",            // #1342：只算本次调用；续跑过的会话要自己回账本逐轮累加
   "termination": { "reason": "end_turn", "errorCode": "…(仅 failed)", "detail": "…" },
   "timeout": false,
   "aborted": false,

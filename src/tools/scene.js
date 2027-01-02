@@ -33,10 +33,13 @@ function isStructuredCall(firstArg) {
 
 /**
  * 造一个场景：校验工具条目 → 产出逐字保留的 `definitions` → 单一按名分发（位置 + 结构化两形态）。
- * @param {{ id?: string, summary?: string, tools?: Array<Record<string, any>> }} [config] 校验在函数体内做（缺字段抛 TypeError），故这里收宽松形状。
+ * @param {{ id?: string, summary?: string, tools?: Array<Record<string, any>>, internalInputFields?: Set<string> | string[] }} [config] 校验在函数体内做（缺字段抛 TypeError），故这里收宽松形状。
+ *   `internalInputFields`（issue #1343 评审）：本场景在校验前会往 input 里注入、不属于模型可传字段的键名
+ *   （如 notes 的 `__erix`）。`assembleToolSurface` 会把这份声明**按工具**记进共享 registry 的豁免名单。
+ *   （只接受 `Set` 或数组；其它形状按空集处理。）
  * @returns {{ id: string, summary: string, definitions: any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any> }}
  */
-export function createScene({ id, summary, tools } = {}) {
+export function createScene({ id, summary, tools, internalInputFields } = {}) {
   if (typeof id !== "string" || id.length === 0) {
     throw new TypeError("createScene 需要非空字符串 id");
   }
@@ -137,5 +140,15 @@ export function createScene({ id, summary, tools } = {}) {
     return execute(input, context);
   }
 
-  return { id, summary, definitions, executeTool };
+  // issue #1343 评审：内部注入字段名单只在**非空**时附到返回对象上，不扰动未声明它的场景的形状（golden 逐字不变）。
+  const internal = internalInputFields instanceof Set
+    ? [...internalInputFields]
+    : Array.isArray(internalInputFields) ? [...internalInputFields] : [];
+  return {
+    id,
+    summary,
+    definitions,
+    executeTool,
+    ...(internal.length > 0 ? { internalInputFields: internal } : {}),
+  };
 }

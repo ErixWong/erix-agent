@@ -563,8 +563,14 @@ export const TERMINAL_FIELD_SHAPES = {
   ok: (payload) => payload?.ok ?? null,
   finalText: (payload) => (typeof payload?.finalText === "string" ? payload.finalText : ""),
   rounds: (payload) => payload?.rounds ?? 0,
+  // issue #1342：口径范围说明键。它们与 `rounds` / `usage` 同生命周期，但值不是「这次跑了多少」
+  // 而是「这个数是什么口径」——口径本身是恒定事实，所以未终局时数值给零值、口径照样给常量
+  // （与 `rounds: 0` / `usage: 零值` 同形：三处异步面恒在场，读的人不必分两种形状）。
+  // 不登记就会落进 `UNPROJECTED_SYNC_FIELDS`（#276 R2② 那条「恒为空」的看守）。
+  roundsScope: (payload) => payload?.roundsScope ?? "identity",
   truncated: (payload) => payload?.truncated ?? false,
   usage: (payload) => payload?.usage ?? { input_tokens: 0, output_tokens: 0 },
+  usageScope: (payload) => payload?.usageScope ?? "lastInvocation",
   termination: (payload) => payload?.termination ?? null,
   verification: (payload) => payload?.verification ?? null,
   timeout: (payload, job) => payload?.timeout === true || job?.timedOut === true,
@@ -672,6 +678,10 @@ export function jobView(job, { now = () => Date.now() } = {}) {
     startedAt: job.startedAt ?? null,
     finishedAt: job.finishedAt ?? null,
     elapsedMs: job.startedAt === undefined ? null : (job.finishedAt ?? now()) - job.startedAt,
+    // issue #1342：`elapsedMs` 只计**本次宿主调用**（起表在派工、停表在结算），跨 resume 的会话
+    // 墙钟跨度不在这里（实测样本：status 记 229s，账本首轮→末轮跨度 10,709s）。与 `elapsedMs`
+    // 同族：派生值，所以只在 `jobView` 里给，不进 core 的同步载荷字段表。
+    elapsedMsScope: "lastInvocation",
     // —— 同步终局面：字段集从真值源派生，一个不拾（#276：`diagnostics` 就是这么丢的）
     ...projectTerminalFacts(job),
     // —— 异步面独有：落盘与进度

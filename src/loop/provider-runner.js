@@ -46,6 +46,8 @@ export async function callProvider(ctx, {
   // provider-method branch). One value, one answer: the two cannot fork.
   const streaming = streamsThisRun(ctx);
   while (true) {
+    // issue #1340：记录本轮尝试起点，catch 里据此算这一发已花的时长。
+    const attemptStartedAt = Date.now();
     normalizeMessages(ctx.messages);
     // issue #790：请求视图兜底 —— **只改这一份要出网的数组**，`ctx.messages` 一个块都不加。
     //
@@ -210,10 +212,24 @@ export async function callProvider(ctx, {
       // 因此交给 provider / 宿主的 `request.messages` 是**本次请求的快照**；直接递 `requestMessages`
       // 会把实时 `ctx.messages` 的引用交出去，run 在调用之后追加的 assistant 轮会回流进
       // 宿主已经拿到的视图里（#296 那格就是这样红的）。
+      // issue #1340（评审 blocking）：把下一次尝试本身封顶到剩余预算——当
+      // `ctx.remainingMs()` 返回有限数时，给该发请求的 signal 加一条 run 死线（与
+      // 宿主 signal 并联）；超时则 provider 抛无 `retryable` 的 AbortError ⇒ 不会再起一发。
+      // `remaining` 非有限或 `remainingMs` 缺席时，`signal` 逐字保持 `ctx.signal`。
+      const requestSignalBudget = typeof ctx.remainingMs === "function"
+        ? ctx.remainingMs()
+        : undefined;
+      let requestSignal = ctx.signal;
+      if (Number.isFinite(requestSignalBudget)) {
+        const deadlineSignal = AbortSignal.timeout(Math.max(1, requestSignalBudget));
+        requestSignal = ctx.signal
+          ? AbortSignal.any([ctx.signal, deadlineSignal])
+          : deadlineSignal;
+      }
       const request = {
         system: ctx.mainSystem,
         messages: requestMessages.slice(),
-        signal: ctx.signal,
+        signal: requestSignal,
       };
       request.tools = ctx.tools;
       if (ctx.maxTokens !== undefined) request.maxTokens = ctx.maxTokens;
@@ -318,13 +334,22 @@ export async function callProvider(ctx, {
       ctx.latestApiInputTokens = snapshot.latestApiInputTokens;
       ctx.latestApiEstimatedTokens = snapshot.latestApiEstimatedTokens;
       ctx.roundStopReason = snapshot.stopReason;
-      if (retryIndex >= ctx.retryAttempts) {
-        throw error;
-      }
+      // issue #1340（评审二轮 should-fix）：预算判据必须在快照恢复**之后**——预算不足也要先把失败
+      // attempt 对共享 ctx 的改动回滚干净再原样抛（与 `retryIndex >= ctx.retryAttempts` 同位次）。
+      const attemptElapsedMs = Date.now() - attemptStartedAt;
       const delay = Math.min(
         ctx.backoffBaseMs * (2 ** retryIndex),
         ctx.backoffMaxMs,
       );
+      const remaining = typeof ctx.remainingMs === "function" ? ctx.remainingMs() : undefined;
+      if (Number.isFinite(remaining)) {
+        if (remaining <= 0) throw error;
+        if (remaining <= delay) throw error;
+        if (remaining - delay < attemptElapsedMs) throw error;
+      }
+      if (retryIndex >= ctx.retryAttempts) {
+        throw error;
+      }
       retryIndex += 1;
       recovered = true;
       const emitEvent = ctx.emitEvent;
