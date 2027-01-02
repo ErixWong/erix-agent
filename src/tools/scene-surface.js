@@ -11,7 +11,8 @@
 //
 // 契约：
 //   createSceneSurface({ store, selected = [], loadState })
-//     → { tools(), executeTool, scenes(), catalog() }
+//     → { tools(), definitions(), executeTool, scenes(), catalog() }
+//   （issue #1306：`definitions` 与 `tools` 是**同一个 thunk**，只为满足 assembly port 的字段名）
 //   · `store` 必须是 `createSceneStore()` 的产出（要 resolve/get/list）；
 //   · `selected` 必须是数组（**`[]` 允许**：表示「一个场景都不给」，`tools()` 因此是 `[]`，不是全部）；
 //   · 装配前先 `store.resolve(selected)`：`missing` 非空 ⇒ **构造时 `TypeError`**，消息列出缺的 id
@@ -49,7 +50,7 @@ function extractLoaded(loadState) {
  *   selected?: string[],
  *   loadState?: { loaded?: any } | Set<string> | string[] | { has: (name: string) => boolean },
  * }} config
- * @returns {{ tools: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined, deferred: () => any[], deferredByScene: () => Map<string, any[]>, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
+ * @returns {{ tools: () => any[], definitions: () => any[], executeTool: (firstArg: any, positionalInput?: any, positionalContext?: any) => Promise<any>, scenes: () => any[], catalog: () => string | undefined, deferred: () => any[], deferredByScene: () => Map<string, any[]>, executors: Record<string, Function>, errors: Array<{name: string, error: string}> }}
  */
 export function createSceneSurface({ store, selected = [], loadState } = /** @type {any} */ ({})) {
   if (!store || typeof store.resolve !== "function"
@@ -165,6 +166,10 @@ export function createSceneSurface({ store, selected = [], loadState } = /** @ty
 
   return {
     tools,
+    // issue #1306：同一个 thunk 的**契约名**（assembly port 认 `tools.definitions`，而本面一直叫 `tools`，
+    // 于是 `createSceneSurface` 当 `port.tools` 递进去会被报「缺 tools.definitions」）。两个名字指同一个
+    // 函数（不是两份事实），`tools` 保留给现有调用方。
+    definitions: tools,
     executeTool,
     scenes,
     catalog,

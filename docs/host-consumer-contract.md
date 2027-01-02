@@ -2447,7 +2447,10 @@ await runToolLoop({ assemblyPort });
 be synchronous zero-argument factories when passed to `createAssemblyPort`.
 The required methods are checked at assembly/startup: `modelConfig.resolve`,
 either `provider.chat` or `provider.chatStream`, `tools.definitions`,
-`tools.executeTool`, and `session.id`. When supplied, `store` must implement
+`tools.executeTool`, and `session.id`. `tools.definitions` accepts an array **or** a per-round thunk
+`() => ToolSchema[]` (issue #1306) — the same shape the top-level `tools` option takes; the port hands
+it to the loop untouched, so a host surface that recomputes its declared set every round
+(`createSceneSurface`) can be passed as `port.tools` directly instead of a startup snapshot. When supplied, `store` must implement
 the six required `TranscriptStore` methods — `appendRound`, `load`, the events
 channel `appendEvent` / `loadEvents` (since issue #1261, store v2 phase 2-d
 review ①), and the messages channel `appendMessage` / `loadMessages` (since

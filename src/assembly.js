@@ -662,7 +662,12 @@ function missingAssemblyMethods(port) {
   }
   missing.push(...validateModelConfigResolver(port.modelConfig));
   missing.push(...validateProviderBoundary(port.provider));
-  if (!port.tools || !Array.isArray(port.tools.definitions)) {
+  // issue #1306：`definitions` 允许**数组**或 **thunk `() => ToolSchema[]`**。契约（docs/host-consumer-contract.md
+  // 的 `tools` 形状一节）与 loop（`src/loop/tool-surface.js` 的 `resolveToolSurface`）本来都认函数形态，
+  // 只有这里死认数组——于是「每轮重算」的场景面（`createSceneSurface`）永远只能递快照。
+  // `assemblyPortBaseOptions` 把 `port.tools.definitions` 原样交给 loop 的 `tools`，函数形态在每轮重解。
+  if (!port.tools
+    || (typeof port.tools.definitions !== "function" && !Array.isArray(port.tools.definitions))) {
     missing.push("tools.definitions");
   }
   if (!port.tools || typeof port.tools.executeTool !== "function") {
@@ -696,8 +701,9 @@ function missingAssemblyMethods(port) {
  *   ModelConfigProvider for the assembled session.
  * @property {{chat:(request:object)=>Promise<object>,chatStream?:Function}} provider
  *   Provider instance. The library never reads credentials from this boundary.
- * @property {{definitions:object[],executeTool:Function,getToolMetadata?:Function}} tools
- *   Tool definitions and the structured ToolExecutor.
+ * @property {{definitions:object[]|(()=>object[]),executeTool:Function,getToolMetadata?:Function}} tools
+ *   Tool definitions (an array, or a per-round thunk `() => ToolSchema[]` — issue #1306) and the
+ *   structured ToolExecutor.
  * @property {object} [store]
  *   Optional TranscriptStore. Required: `appendRound`, `load`, and — since
  *   issue #1261 (store v2 phase 2-d) — the events channel `appendEvent` /
