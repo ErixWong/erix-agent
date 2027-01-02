@@ -1915,13 +1915,28 @@ export async function runToolLoop(options) {
       if (typeof provider?.chat !== "function" && typeof provider?.chatStream !== "function") {
         throw new TypeError("fold-llm default summarizer requires a provider with chat/chatStream");
       }
+      // issue #1307：`summaryMaxTokens` 是 **run 级**上界（`maxTokens` 与 `context.maxSummaryTokens`
+      // 取小），而 `request.maxTokens` 是**逐调用**滚动输出预算（`src/compact/provider-summarizer.js`
+      // 的 `perCallMaxTokens`）。两者必须**都**参与取小：逐调用更小就用逐调用那个（否则它被盖成
+      // run 级大预算，#493 那笔「写满再剪」的白烧又回来了）；逐调用缺席 ⇒ 逐字退回 `summaryMaxTokens`。
+      const effectiveSummaryMaxTokens = Math.min(
+        Number.isFinite(summaryMaxTokens) ? summaryMaxTokens : Number.POSITIVE_INFINITY,
+        typeof request.maxTokens === "number" && request.maxTokens > 0
+          ? request.maxTokens
+          : Number.POSITIVE_INFINITY,
+      );
       const summarizerRequest = {
         ...request,
         // issue #469-①：摘要器自带超时时它已把 `request.signal` 换成子 controller 的 signal
         // （父 signal 已转发进去），这里不得再用 run 的 signal 覆盖；没配超时时无处赋值 ⇒ 逐字不变。
         signal: request.signal ?? signal,
         // issue #493：与摘要预算取小对齐（不再原样继承 run 的 maxTokens）。
-        ...(Number.isFinite(summaryMaxTokens) ? { maxTokens: summaryMaxTokens } : {}),
+        // issue #1307：这里还得对**逐调用**的 `request.maxTokens` 再取一次小——那个键是
+        // `fold-llm` 滚动改写逐块算出的输出预算（`provider-summarizer.js` 的 `perCallMaxTokens`，
+        // #1038 ② 才接进请求体），以前被下面的 `summaryMaxTokens` 直接盖掉 ⇒ 逐块预算白算、
+        // 模型按 run 级大预算写满再被剪回来。`request.maxTokens` 缺席时回落到 `summaryMaxTokens`，
+        // 与今天逐字一致。
+        ...(Number.isFinite(effectiveSummaryMaxTokens) ? { maxTokens: effectiveSummaryMaxTokens } : {}),
       };
       const response = await awaitWithAbort(
         typeof provider.chat === "function"
