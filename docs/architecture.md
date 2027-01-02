@@ -192,7 +192,6 @@ runToolLoop({
   modelConfig,
   session,
   runState,
-  finalGuard,
   signal,
   onRound,
   onJudge,
@@ -227,7 +226,7 @@ runToolLoop({
     tuning: { maxTokens, temperature, topP },
     timing: { timeoutMs, deadlineMs, retry = false },
     folding: { context, toolResultTtl = 2, toolResultFoldMinTokens = 4000 },
-    guard: { finalGuardMaxRetries = 2, finalGuardTimeoutMs = 30000 },
+    guard: { deliverablesTimeoutMs = 30000 },
     metadata: { modelMetadata, model, expert, user, task, requestId, toolContext },
   },
 }) => Promise<{
@@ -326,36 +325,31 @@ the response complete and replaces `finalText` with `output` or `summary`;
 normalization is enabled by `ERIX_WRAPUP_NORMALIZE=1` or
 `config.run.reflection.wrapupNormalize === true`.
 
-`finalGuard` is an optional host-supplied provenance or completion check:
+The **deliverables gate** is the engine's terminal check. Issue #1338 deletes the
+host-supplied `finalGuard` provenance callback that used to sit here, together with its
+`accept` / `skip` / `revise` verdict, its retry budget and its `findings` comparison:
 
 ```js
-finalGuard({
-  finalText,
-  messages,
-  round,
-  rounds,
-  signal,
-  termination,
-  rerunDetected,
-}) => Promise<
-  {action:"accept", rerunCited?:boolean} |
-  {action:"skip", reason:string} |
-  {action:"revise", message:string}
->
+deliverables: [
+  { name: "report-exists", check: (facts) => existsSync(path.join(facts.cwd, "report.md")) },
+  … at most 20 entries, unique non-empty names …
+]
 ```
 
-The default `config.guard.finalGuardMaxRetries` is `2`. A positive
-`config.guard.finalGuardTimeoutMs` is used as-is; a non-positive or non-finite
-value uses the default `30000` ms. The guard runs for non-abort stop paths including
-`end_turn`, `no_tool`, `judge_done`, `max_rounds_cap`, `stall`,
-`continuation_exhausted`. `accept` produces
-`verification.status === "verified"`. `skip` produces `"skipped"`.
-`revise` injects the returned message as a user message when the loop can
-continue. If a non-continuable stop path cannot be revised, or the retry
-limit is reached, the result is `"unverified"` with
-`termination.reason === "final_guard_unverified"`. A guard error or timeout
-returns the final text with `"error"` status; it is not treated as verified.
-No configured guard produces `"skipped"` with reason `"no_final_guard"`.
+`config.guard` now has exactly one leaf: `deliverablesTimeoutMs` (issue #1338 renames it
+from `finalGuardTimeoutMs`; value and default `30000` unchanged, a non-positive or
+non-finite value falls back to the default), and `finalGuardMaxRetries` is deleted with
+the revise loop. The gate runs on the terminal decision for the stop paths `end_turn`, `no_tool`,
+`judge_done`, `max_rounds_cap`, `stall`, `continuation_exhausted`, and an
+abort outranks it. All criteria passing produces `verification.status === "verified"`.
+Any criterion that fails — including one that throws, returns an invalid result, or
+exceeds the timeout — produces `"unverified"` with
+`verification.reason === "deliverables_failed"` and
+`termination.reason === "deliverables_unverified"`. Declaring no criterion produces
+`"skipped"` with reason `"no_checks"`: nothing was checked, which is not a claim that
+the answer is correct. On `judge_done`, `max_rounds_cap` or `continuation_exhausted` a
+failing criterion first buys **one** extra round (the gap round) before the verdict
+stands.
 
 The result shape is:
 
@@ -758,9 +752,11 @@ different strength are in play and must not be merged: the **tool-surface gate**
 rendered by `src/compact/fold-statistical.js` and `src/compact/fold-llm.js` (that file's own
 comment at line 352 calls it 机械替代物). Plus #746's aggregate-limit stub (`src/loop/aggregate-budget.js`)
 and the per-output stub (`src/loop/run-snapshot-executor.js`, same wording as the
-aggregate stub), plus three `bin/` sites: the guard's run-state summary and its revise pointer
-(`bin/final-guard.js`), and the fold-stub suffix plus the recovery hint
-(`bin/final-guard-support.js` and `bin/final-guard.js`'s `buildCaptureRecoveryHint`), plus the
+aggregate stub), plus the `bin/` sites that carried guard wording: the run-state summary,
+the fold-stub suffix and the recovery hint (issue #1338 deletes the guard verdict these
+sites spoke for — the revise pointer and the capture recovery hint leave with it, while
+the run-state summary and the fold-stub suffix survive as the deliverables gate's
+wording), plus the
 two child-run sites in `bin/delegation.js` (its fold stub and recovery hint), which share the
 **child's own tool surface** with the parent-side derivation — the single source of truth review
 round 2 asked for. The child's system prompt is not in this class: it is the child-side twin of
@@ -854,5 +850,6 @@ intentionally has no `src/providers/index.js`, and `src/skills/` ships
 7. The executor registry is code-owned. JSON or other provider data can select
    and constrain exposed schemas, but cannot add executable capabilities.
 8. `verification.status === "verified"` is the only result state that permits
-   a host to treat `finalText` as final-guard verified. `skipped`,
-   `unverified`, and `error` require host-specific handling.
+   a host to treat `finalText` as verified by the deliverables gate. `skipped` and
+   `unverified` require host-specific handling (issue #1338 deletes the `error` state
+   together with the guard it described).
