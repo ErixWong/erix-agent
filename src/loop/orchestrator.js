@@ -6476,13 +6476,24 @@ export async function runToolLoop(options) {
       governorState.noToolStreak = 0;
     }
 
-    // issue #1299：非标准形状「`stopReason: "stop"` 且 content 带 tool_use」也要派发——
-    // `isEndTurn`（上方）早已为此加了 `!hasToolUse(content)` 双保险，派发侧与 `shouldContinue`
-    // 此前只认 `tool_use`，于是那一轮既不执行工具也不续轮 ⇒ run 以悬空 tool_use 收尾、账本里
-    // 没有 tool_result。⚠ 判据刻意只补 `stop` 这一族：`end_turn` + tool_use 是 #394/#1192 钉住的
-    // 「尾部悬空 ⇒ 共享结清桩」分支（`normalizeOpenAIStopReason` 把 `finish_reason=stop` 映成
-    // `end_turn`，内置适配器那条路走不到这里），本刀不改它的语义。
-    if (response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))) {
+    // issue #1299（返工）：**带 `tool_use` 的轮一律进派发**。判据只看正文，不看 `stopReason`：
+    // 上一版补的是 `stopReason === "stop" && hasToolUse(content)`，但那是条**死分支**——内建
+    // OpenAI 适配器把 `finish_reason: "stop"` 映成 `end_turn`（`src/messages/openai-normalization.js`
+    // 的 `normalizeOpenAIStopReason`，`src/providers/openai.js` 与 `src/messages/canonical.js` 都走它），
+    // 于是 `stopReason === "stop"` 永不出现，真机可达的形状是 **`end_turn` + `tool_use`**，
+    // 它仍然不进派发、仍以悬空 `tool_use` 收尾。代码自己的意图早已写在 `isEndTurn` 那两条
+    // 注释里：「tool_calls 轮即使报 stop 也是要调工具」。
+    //
+    // 保留 `stopReason === "tool_use"` 那一支（**只扩不缩**）：上游报了 `tool_use` 却没带任何
+    // `tool_use` 块那一副退化形状，修前是进派发块的，本刀不顺手改它。
+    //
+    // 不会被 #1192 绕过：`max_tokens` + `tool_use` 那一格在**上方**就已整轮作废
+    //（`maxTokensToolUseDropped` 把 `content` 清成 `[]` 并弹出那条 assistant），走到这一刻
+    // `hasToolUse(content)` 已是 `false` ⇒ 那一轮照旧走下面的 `nudge`（整轮作废 + nudge 优先于
+    // 派发，`test/loop-forced-final-pending-tool-use.test.js` 钉着）。
+    // `end_turn` 且**无** `tool_use` 的普通结清路径逐字不变：`isEndTurn`（上方）依旧为真，
+    // wrapup 归一化 / judge / 结清那几处的 `!hasToolUse(content)` 一字未动。
+    if (response?.stopReason === "tool_use" || hasToolUse(content)) {
       const toolResults = [];
       // 工单 261021 写侧：本轮 `tool_result` 聚合消息的首片行 key（后续结果靠 `partOf` 接回同一条）。
       let toolResultRowKey = undefined;
@@ -6623,7 +6634,8 @@ export async function runToolLoop(options) {
       runLoopState.lastStallSignature = null;
     }
 
-    let shouldContinue = response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))
+    // issue #1299（返工）：与上面的派发判据**同一口径**（带 `tool_use` 就续轮，不看 `stopReason`）。
+    let shouldContinue = response?.stopReason === "tool_use" || hasToolUse(content)
       || (wrapupJson !== null && wrapupJson.done === false);
     let normalizedWrapup = null;
     let completionSignalDetected = wrapupJson?.done === true
