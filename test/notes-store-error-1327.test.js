@@ -107,6 +107,35 @@ test("#1327 写侧（note_take）与撤销侧（note_forget）同口径", async 
   });
 });
 
+// issue #1327 复审（major）：上一格只钉住了**带码的** `NotesStoreError`。旧写法在写入路径上只按
+// `error?.name === "NotesStoreError"` 分流，其余错误 `throw error` 原样上抛 ⇒ 工具执行层
+// （`src/loop/run-snapshot-executor.js`）把 `error.message` 放进**模型可见结果**，于是 store 抛的普通
+// `Error`（文案里嵌着宿主绝对路径）照样泄路径。现在写入路径上任何 store 错误都走 `storeErrorReason`。
+test("#1327 写侧普通 Error（非 NotesStoreError）：不泄漏宿主路径，且仍是 invalid 形状", async () => {
+  await withDirectory(async (directory) => {
+    const leaked = "/home/someone/secret/path";
+    const store = throwingStore(
+      "write",
+      new Error(`ENOSPC: no space left on device, write ${leaked}/k.json`),
+    );
+    // read 先跑（返回 null ⇒ 当作新记录），write 才抛；错误是普通 Error，没有 name/code。
+    const taken = JSON.parse(await note_take({
+      key: "k",
+      content: "v",
+      __erix: scopeOf(directory, { ...store, read: async () => null }),
+    }));
+    assert.equal(taken.status, "invalid", "必须是 invalid(...) 形状，不得上抛");
+    assert.equal(taken.key, "k", "invalid 形状仍带 key");
+    assert.match(taken.reason, /^store_error：/u, "无 code ⇒ store_error 前缀（机器可判）");
+    assert.ok(!taken.reason.includes(leaked), `绝对路径整段不得泄漏：${taken.reason}`);
+    assert.ok(!taken.reason.includes("/home/someone"), `宿主目录布局不得泄漏：${taken.reason}`);
+    assert.ok(taken.reason.includes("<path>"), "打码后仍有可读占位");
+    assert.ok(taken.reason.includes("ENOSPC"), "可读的那半句（ errno 文案）要留住");
+    // 无码的普通 Error 上抛时代码不同：同样不得把绝对路径漏进模型可见结果。
+    assert.ok(!JSON.stringify(taken).includes("someone"), `整个结果体里找不到路径片段：${JSON.stringify(taken)}`);
+  });
+});
+
 test("#1327 真 store 的符号链接目录：模型可见结果里找不到真实路径", async () => {
   await withDirectory(async (directory) => {
     const real = path.join(directory, "real");

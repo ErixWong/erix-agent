@@ -19,7 +19,7 @@ async function writeEmptyMcpConfig(dir) {
   return configPath;
 }
 
-test("writeNote classification: storage fault throws, NotesStoreError stays invalid", async () => {
+test("writeNote classification: storage fault and NotesStoreError both return invalid (#1327 复审改口径)", async () => {
   const notesDir = await makeTmp("erix-capture-cls-");
   try {
     const scope = { __erix: { runId: "classify-run", notesDir, notesStore: {
@@ -31,11 +31,18 @@ test("writeNote classification: storage fault throws, NotesStoreError stays inva
       purge: async () => ({ status: "found", scanned: 0, purged: 0 }),
     } } };
 
-    // 存储故障 → 上抛（不再伪装 invalid）
-    await assert.rejects(
-      note_take({ key: "k1", content: "v", __erix: scope.__erix }),
-      /EACCES/,
-    );
+    // issue #1327 复审（major）**改了这里的旧口径**：存储故障不再上抛，而是与 NotesStoreError
+    // 同一形状返回 invalid（reason 走 `storeErrorReason`：无码 ⇒ `store_error` 前缀 + 绝对路径打码）。
+    // 为什么要改：上抛时工具执行层（`src/loop/run-snapshot-executor.js`）会把 `error.message`
+    // 原样放进**模型可见结果** ⇒ 宿主的目录布局与用户名泄进上下文。
+    // **#109 的诚实性没丢**：存储故障仍不是“假装没发生”——依然明确报 invalid + `store_error` 码 +
+    // 原文案（只是路径被打码）；而**宿主侧**仍收到真实故障：装配器把 store 包在
+    // `withPersistenceReporting` 里（`REPORTABLE_STORE_METHODS` 含 write），抛出时先经
+    // `reportPersistenceFailure` 上报再上抛 ⇒ 工具层只是不再把原文转述给模型。
+    const faulty = JSON.parse(await note_take({ key: "k1", content: "v", __erix: scope.__erix }));
+    assert.equal(faulty.status, "invalid", "存储故障也是 invalid 形状（不假装成功，也不上抛）");
+    assert.match(faulty.reason, /^store_error：/u, "无码故障 ⇒ store_error 前缀（机器仍可判）");
+    assert.ok(faulty.reason.includes("EACCES"), "故障本身仍要说得出（诚实性不退）");
 
     // 主动拒绝（NotesStoreError = 输入/记录校验）→ 保持 invalid 返回
     const rejected = await note_take({ key: "k2", content: "v", __erix: {

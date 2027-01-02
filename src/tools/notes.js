@@ -396,8 +396,12 @@ async function writeNote(input = {}) {
       record,
     });
   } catch (error) {
-    if (error?.name === "NotesStoreError") return invalid(key, storeErrorReason(error));
-    throw error;
+    // issue #1327 复审（major）：旧写法只按 `error?.name === "NotesStoreError"` 分流，其余错误
+    // `throw error` 原样上抛；而工具执行层（`run-snapshot-executor.js`）会把 `error.message` 放进
+    // **模型可见结果** ⇒ store 的普通 `Error`（文案里嵌着宿主绝对路径）照样泄漏。
+    // 口径与写入路径上其它 catch（read/revoke/list）一致：**任何** store 错误都走
+    // `storeErrorReason(error)`（内部已 `scrubHostPaths`，无码 ⇒ `store_error` 前缀）。
+    return invalid(key, storeErrorReason(error));
   }
   return json({
     status: "found",
