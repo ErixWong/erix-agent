@@ -58,8 +58,34 @@ export function resolveNotesDir(notesDir) {
   return notesDir ?? process.env.ERIX_NOTES_DIR ?? path.join(homedir(), ".erix", "notes");
 }
 
+/**
+ * issue #1321（P1）：**引擎侧注入的 scope 走专属 Symbol 键**，不再占用模型可见的 `__erix` 字符串键。
+ *
+ * 为什么要换通道：`injectedNotesDir` / `injectedNotesStore` 直读 `input.__erix`，而 `__erix` 是普通
+ * 字符串键——模型只要在工具入参里拼一个 `__erix: { notesDir, notesStore }` 就能把笔记写到宿主任意
+ * 目录，或塞进一个自定义 store 让工具去调它送进来的函数。Symbol 键不进 JSON / `Object.keys`，
+ * 经 JSON 往返的模型入参**造不出它** ⇒ 引擎在场的路径上 scope 只能来自引擎注入；schema 校验也因此
+ * 不必再为 `__erix` 开例外（notes 的 registry / scene 不再声明 `internalInputFields: ["__erix"]`）。
+ *
+ * `input.__erix` 仍是**宿主直调独立执行器**（`import { note_take } from "erix-agent"`）的既有 seam
+ * （契约见 docs/host-consumer-contract）：只在**没有**引擎注入时兜底，引擎注入在场时优先且不回看。
+ * @type {symbol}
+ */
+const ERIX_ENGINE_SCOPE = Symbol("erixNotesEngineScope");
+
+/**
+ * 本次调用的 scope：引擎注入（Symbol 键，模型不可伪造）优先；无注入 ⇒ 退回宿主直调时的 `__erix`。
+ * @param {any} input
+ * @returns {any}
+ */
+function notesScope(input) {
+  const injected = input?.[ERIX_ENGINE_SCOPE];
+  if (injected && typeof injected === "object" && !Array.isArray(injected)) return injected;
+  return input?.__erix;
+}
+
 function injectedNotesDir(input) {
-  const value = input?.__erix?.notesDir;
+  const value = notesScope(input)?.notesDir;
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
@@ -68,7 +94,7 @@ function notesRoot(input) {
 }
 
 function injectedNotesStore(input) {
-  const store = input?.__erix?.notesStore;
+  const store = notesScope(input)?.notesStore;
   return store
     && typeof store.write === "function"
     && typeof store.read === "function"
@@ -96,7 +122,7 @@ function storeRequest(input, key) {
 }
 
 function injectedScopeRef(input) {
-  const erix = input?.__erix;
+  const erix = notesScope(input);
   if (typeof erix === "string" && erix.trim()) return erix.trim();
   if (!erix || typeof erix !== "object" || Array.isArray(erix)) return undefined;
   const scope = erix.scope && typeof erix.scope === "object" ? erix.scope : undefined;
@@ -603,10 +629,13 @@ function scopedToolInput(input, name, scope) {
       : [],
   );
   const filtered = input && typeof input === "object" && !Array.isArray(input)
+    // issue #1321：`__erix` 不在 schema 属性里 ⇒ 到这里就被剔掉：模型传的 `__erix` 根本不进执行器，
+    // scope 只从下面的引擎注入通道拿。
     ? Object.fromEntries(Object.entries(input).filter(([key]) => properties.has(key)))
     : {};
+  // issue #1321：引擎注入用 Symbol 键（旧版是 `__erix: scope`，与模型可传键同名⇒要靠这里覆盖）。
   return Object.keys(scope).length > 0
-    ? { ...filtered, __erix: scope }
+    ? { ...filtered, [ERIX_ENGINE_SCOPE]: scope }
     : filtered;
 }
 
@@ -720,12 +749,13 @@ export function createBuiltinNotesTools(options = {}) {
   };
 
   // lifecycle 输入同样强制覆盖调用方伪造的 __erix（评审修正项）。
+  // issue #1321：同样改走 Symbol 通道，于是 lifecycle 面上模型/宿主传的 `__erix` 也进不了 scope。
   const lifecycleInput = (input) => {
     const base = input && typeof input === "object" && !Array.isArray(input)
       ? input
       : {};
     const { __erix: _discarded, ...rest } = base;
-    return { ...rest, __erix: scope };
+    return { ...rest, [ERIX_ENGINE_SCOPE]: scope };
   };
 
   const registry = createToolRegistry({
@@ -736,9 +766,8 @@ export function createBuiltinNotesTools(options = {}) {
       ]),
     ),
     schemas: TOOL_DEFINITIONS,
-    // issue #1343 评审：`__erix` 是 notes 自己在校验前注入的内部 scope 字段（scopedToolInput /
-    // lifecycleInput），只在这一处豁免；共享校验器不再为它开后门。
-    internalInputFields: ["__erix"],
+    // issue #1321：不再豁免 `__erix`。引擎注入已改走 Symbol 键（对 `Object.keys` 不可见），于是
+    // 模型侧传进来的 `__erix` 在这里被 `additionalProperties: false` 直接拒掉——豁免后门关掉。
   });
 
   // registry 位置参数形态：(name, input, context)。
@@ -832,9 +861,8 @@ export function createBuiltinNotesTools(options = {}) {
   const scene = createScene({
     id: "notes",
     summary: "记录与读回 run 作用域笔记",
-    // issue #1343 评审：`__erix` 是 notes 在校验前注入的内部 scope 字段；声明到场景上，
-    // 于是无论 notes 工具经自己的 registry还是经上层 `assembleToolSurface` 面被调用，都能豁免。
-    internalInputFields: ["__erix"],
+    // issue #1321：不在此声明 `internalInputFields: ["__erix"]`——引擎注入走 Symbol 键，
+    // 模型侧的 `__erix` 应该被 schema 校验拒掉（而不是经豁免进执行器并被当真）。
     tools: TOOL_DEFINITIONS.map((definition) => ({
       ...definition,
       execute: (input, context) => executors(definition.name, input, context),
