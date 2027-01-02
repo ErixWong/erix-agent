@@ -1915,13 +1915,28 @@ export async function runToolLoop(options) {
       if (typeof provider?.chat !== "function" && typeof provider?.chatStream !== "function") {
         throw new TypeError("fold-llm default summarizer requires a provider with chat/chatStream");
       }
+      // issue #1307：`summaryMaxTokens` 是 **run 级**上界（`maxTokens` 与 `context.maxSummaryTokens`
+      // 取小），而 `request.maxTokens` 是**逐调用**滚动输出预算（`src/compact/provider-summarizer.js`
+      // 的 `perCallMaxTokens`）。两者必须**都**参与取小：逐调用更小就用逐调用那个（否则它被盖成
+      // run 级大预算，#493 那笔「写满再剪」的白烧又回来了）；逐调用缺席 ⇒ 逐字退回 `summaryMaxTokens`。
+      const effectiveSummaryMaxTokens = Math.min(
+        Number.isFinite(summaryMaxTokens) ? summaryMaxTokens : Number.POSITIVE_INFINITY,
+        typeof request.maxTokens === "number" && request.maxTokens > 0
+          ? request.maxTokens
+          : Number.POSITIVE_INFINITY,
+      );
       const summarizerRequest = {
         ...request,
         // issue #469-①：摘要器自带超时时它已把 `request.signal` 换成子 controller 的 signal
         // （父 signal 已转发进去），这里不得再用 run 的 signal 覆盖；没配超时时无处赋值 ⇒ 逐字不变。
         signal: request.signal ?? signal,
         // issue #493：与摘要预算取小对齐（不再原样继承 run 的 maxTokens）。
-        ...(Number.isFinite(summaryMaxTokens) ? { maxTokens: summaryMaxTokens } : {}),
+        // issue #1307：这里还得对**逐调用**的 `request.maxTokens` 再取一次小——那个键是
+        // `fold-llm` 滚动改写逐块算出的输出预算（`provider-summarizer.js` 的 `perCallMaxTokens`，
+        // #1038 ② 才接进请求体），以前被下面的 `summaryMaxTokens` 直接盖掉 ⇒ 逐块预算白算、
+        // 模型按 run 级大预算写满再被剪回来。`request.maxTokens` 缺席时回落到 `summaryMaxTokens`，
+        // 与今天逐字一致。
+        ...(Number.isFinite(effectiveSummaryMaxTokens) ? { maxTokens: effectiveSummaryMaxTokens } : {}),
       };
       const response = await awaitWithAbort(
         typeof provider.chat === "function"
@@ -6136,6 +6151,14 @@ export async function runToolLoop(options) {
     roundEngineCallCount = 0;
     const compactionStatsStart = compactionStats.length;
     const compaction = await compactBeforeRound(round);
+    // issue #1308：**本轮每一次折叠**都要落盘。轮顶这一折与后面两处轮内压缩（超窗自恢复 /
+    // max_tokens 续写）攢进同一份列表，轮末走**同一个写点**（九列折叠行 + 通道没接住时退回
+    // 轮记录 `foldedFacts`），一折一行、不重复。`stat` 必须**当场**取：此刻 `at(-1)` 就是这次
+    // 压缩自己那一行；轮末再取 `at(-1)` 会拿本轮最后一次压缩的行，九列行的 tokens 两列张冠李戴。
+    /** @type {{outcome: any, stat: any}[]} */
+    const foldOutcomes = compaction.folded
+      ? [{ outcome: compaction, stat: compactionStats.at(-1) }]
+      : [];
     let requestStateBlock = compaction.requestStateBlock;
     // ── issue #608：**显式劣化**的落地 ──────────────────────────────────────────────────────────
     // 折到这一步，工作集本身已经超过预算（`compactBeforeRound` 现算并已发过
@@ -6244,6 +6267,9 @@ export async function runToolLoop(options) {
       const recovery = await compactBeforeRound(round, { trigger: CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER });
       requestStateBlock = recovery.requestStateBlock;
       providerRequestArgs.requestStateBlock = requestStateBlock;
+      // issue #1308：这一折以前只更新内存里的 `requestStateBlock`，账本里查不到 ⇒ 续跑与审计
+      // 看不见它。现在只**登记**给轮末那同一个写点（不另造格式、不在这里抢写）。
+      if (recovery.folded) foldOutcomes.push({ outcome: recovery, stat: compactionStats.at(-1) });
       // 重试恰好一次。若重试又抛超窗，下一圈不会进这里（配额已用），直接冒泡到外层 catch。
       providerResult = await callProvider(providerRequestArgs);
     }
@@ -6316,6 +6342,10 @@ export async function runToolLoop(options) {
         } else {
           const continuationCompaction = await compactBeforeRound(round);
           requestStateBlock = continuationCompaction.requestStateBlock;
+          // issue #1308：续写前的这一折同样只改内存 ⇒ 登记给轮末同一个写点。
+          if (continuationCompaction.folded) {
+            foldOutcomes.push({ outcome: continuationCompaction, stat: compactionStats.at(-1) });
+          }
         }
       }
       tokenContinuationCount += 1;
@@ -6444,7 +6474,13 @@ export async function runToolLoop(options) {
       governorState.noToolStreak = 0;
     }
 
-    if (response?.stopReason === "tool_use") {
+    // issue #1299：非标准形状「`stopReason: "stop"` 且 content 带 tool_use」也要派发——
+    // `isEndTurn`（上方）早已为此加了 `!hasToolUse(content)` 双保险，派发侧与 `shouldContinue`
+    // 此前只认 `tool_use`，于是那一轮既不执行工具也不续轮 ⇒ run 以悬空 tool_use 收尾、账本里
+    // 没有 tool_result。⚠ 判据刻意只补 `stop` 这一族：`end_turn` + tool_use 是 #394/#1192 钉住的
+    // 「尾部悬空 ⇒ 共享结清桩」分支（`normalizeOpenAIStopReason` 把 `finish_reason=stop` 映成
+    // `end_turn`，内置适配器那条路走不到这里），本刀不改它的语义。
+    if (response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))) {
       const toolResults = [];
       // 工单 261021 写侧：本轮 `tool_result` 聚合消息的首片行 key（后续结果靠 `partOf` 接回同一条）。
       let toolResultRowKey = undefined;
@@ -6585,7 +6621,7 @@ export async function runToolLoop(options) {
       runLoopState.lastStallSignature = null;
     }
 
-    let shouldContinue = response?.stopReason === "tool_use"
+    let shouldContinue = response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))
       || (wrapupJson !== null && wrapupJson.done === false);
     let normalizedWrapup = null;
     let completionSignalDetected = wrapupJson?.done === true
@@ -7036,7 +7072,9 @@ export async function runToolLoop(options) {
     // 字段，顺带把这批已有类型错一并减掉（#214 棘轮只许降不许升）。
     /** @type {Record<string, any>} */
     const roundRecord = record;
-    if (compaction.folded) {
+    // issue #1308：逐折走这**一个**写点——轮顶那一折与轮内两折（超窗自恢复 / max_tokens 续写）
+    // 都在 `foldOutcomes` 里，九列行格式、幂等与「通道没接住 ⇒ 退回轮记录」的退路完全共用。
+    for (const { outcome: compaction, stat: foldStat } of foldOutcomes) {
       roundRecord.folded = true;
       // issue #1281（D8 剩余，停写）：轮记录不再写 `foldedPayload`（被折原文的咨询性归档副本）。
       // 它是「账本已有行的逐字节复制」——被折轮次的正文早已作为消息行入 `messages` 通道（fold-archive.js
@@ -7093,7 +7131,8 @@ export async function runToolLoop(options) {
           try {
             // 切片 2：持久化形状换成九列，边界仍给旧形状（由九列导出）。
             // cutRound = foldedRoundRange.to；cutMsgSeq 从 messageSeqByRound 取（拿不到就不传）
-            const foldStat = compactionStats.slice(compactionStatsStart).at(-1);
+            // issue #1308：`foldStat` 由登记处当场取下（带着在 `foldOutcomes` 里），不在这里再
+            // `at(-1)`——那一取会拿本轮**最后一次**压缩的行，轮内多折时 tokens 两列会张冠李戴。
             // copilot 复审 #993：**缺 `cut_round` 就不许写成九列行**。切点是局部日志的必需列，
             // 而 `foldRecordsToFacts` 拿不到 `to` 时，`foldRecordSegments` 会**整份账本放弃** ⇒
             // 一条缺切点的行会把整个折叠账本读废。这种情况下退回「只写轮记录」并留痕，不写坏行。
