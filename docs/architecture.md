@@ -752,10 +752,11 @@ different strength are in play and must not be merged: the **tool-surface gate**
 rendered by `src/compact/fold-statistical.js` and `src/compact/fold-llm.js` (that file's own
 comment at line 352 calls it 机械替代物). Plus #746's aggregate-limit stub (`src/loop/aggregate-budget.js`)
 and the per-output stub (`src/loop/run-snapshot-executor.js`, same wording as the
-aggregate stub), plus the `bin/` sites that carried guard wording: the run-state summary,
-the fold-stub suffix and the recovery hint (issue #1338 deletes the guard verdict these
-sites spoke for — the revise pointer and the capture recovery hint leave with it, while
-the run-state summary and the fold-stub suffix survive as the deliverables gate's
+aggregate stub), plus the `bin/` sites that carried guard wording: the run-state summary and the
+revise pointer (`bin/final-guard.js`), and the fold-stub suffix plus the capture recovery hint
+(`bin/final-guard-support.js` and that file's `buildCaptureRecoveryHint`) — issue #1338 deletes the
+guard verdict these sites spoke for, so the revise pointer and the capture recovery hint leave with
+it, while the run-state summary and the fold-stub suffix survive as the deliverables gate's
 wording), plus the
 two child-run sites in `bin/delegation.js` (its fold stub and recovery hint), which share the
 **child's own tool surface** with the parent-side derivation — the single source of truth review

@@ -4347,7 +4347,7 @@ real relay on that shape, so a host that forwards one owns that risk.
 `verification` is a separate axis from the termination reason: an `end_turn` can come back
 `unverified`. Since issue #1338 the axis has **three** states and one mechanism behind it — the
 deliverables gate — so every reason can reach `verified`: the guard-era rule that denied it to
-`max_rounds_cap` / `stall` / `continuation_exhausted` (`FINAL_GUARD_NON_CONTINUABLE_REASONS
+`max_rounds_cap` / `stall` / `continuation_exhausted` (`FINAL_GUARD_NON_CONTINUABLE_REASONS`
 (`src/loop/termination.js`)) is deleted together with the guard's verdict, and what decides the
 state is whether the criteria the host declared actually passed. The CLI mapping is
 `exitCodeForVerification` (`bin/cli.js`):
