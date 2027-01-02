@@ -7,6 +7,13 @@
 > same knob; the authoritative table is in `docs/host-consumer-contract.md`. The body below is left
 > **verbatim on purpose** — rewriting a decision record into today's spelling would forge history.
 
+> **Status (2027-01-02) — revised in part by issue #929.** The decision's *shape* (configuration behind
+> a model-config provider adapter) still stands, but the **published surface** has moved: as of 0.44.0 the
+> package entry exports **no** config-indirection factory at all — `createStaticModelConfigProvider`,
+> `createJsonFileModelConfigProvider` and the environment-variable variant are internal modules under
+> `src/config/`, and the host-facing path is `loadModelSlot` / `createProviderForSlot`
+> (`src/config/slot-provider.js`). Body left verbatim for the same reason as above.
+
 > Chinese version: [001-config-adapters_cn.md](001-config-adapters_cn.md)
 
 - Status: Decided (2026-08-29)

@@ -57,7 +57,6 @@ test/
 ├── governor.test.js
 ├── judge.test.js
 ├── loop-callback-this.test.js
-├── loop-final-guard.test.js
 ├── loop-fr2.test.js
 ├── loop-resume.test.js
 ├── loop-stream.test.js
@@ -70,7 +69,6 @@ test/
 ├── notes-candidates-and-scopes.test.js
 ├── notes-directory.test.js
 ├── notes-experiment-script.test.js
-├── notes-final-guard.test.js
 ├── notes.test.js
 ├── output-aggregate-budget.test.js
 ├── output-hygiene.test.js
@@ -84,12 +82,10 @@ test/
 ├── tools.test.js
 ├── wrapup.test.js
 ├── compact/
-│   ├── anchors.test.js
 │   ├── budget.test.js
 │   ├── enforce-size.test.js
 │   ├── fold-llm.test.js
 │   ├── fold-statistical.test.js
-│   ├── sliding-window.test.js
 │   └── v020-rc.test.js
 ├── config/
 │   ├── api-key.test.js
@@ -152,7 +148,7 @@ The example E2E coverage is no longer a single `node examples/exec-demo.test.mjs
 |---|---|---|
 | OpenAI protocol paths | `test/providers/openai-stream.test.js`, `test/messages/rounds.test.js` | Non-streaming and SSE conversion, streamed text and tool-call assembly, usage, malformed streamed input, error classification, tool pairing, and validation errors. (The Anthropic cells were deleted with the adapter, issue #926.) |
 | Loop retries and completion | `test/loop-fr2.test.js`, `test/loop-stream.test.js`, `test/loop-termination.test.js` | Retryable versus non-retryable errors, original-message retries, capped backoff, completion signals, no-tool completion, `max_tokens` continuation, adjacent-assistant merging, streaming observers, streaming retries, fallback to `chat`, and termination reasons |
-| Budget and compaction | `test/compact/budget.test.js`, `test/compact/sliding-window.test.js`, `test/compact/fold-statistical.test.js`, `test/compact/enforce-size.test.js` | Budget calculation, whole-round sliding windows, deterministic statistical folding, bounded navigation and recovery stubs, protected heads, and deterministic field-priority size enforcement |
+| Budget and compaction | `test/compact/budget.test.js`, `test/compact/fold-archive.test.js`, `test/compact/fold-statistical.test.js`, `test/compact/enforce-size.test.js` | Budget calculation (`computeBudget(messages, samplingParameters, toolDefinitionTokens)`), the bounded fold archive and its `foldedPayloadMeta` accounting, fold-summary/navigation helpers, and deterministic field-priority size enforcement for fold-llm summaries (the mechanical sliding-window and statistical fold left the product path with issues #1289 / 261201-07, so no test asserts a message-level truncation any more) |
 | Model configuration | `test/config/static.test.js`, `test/config/env.test.js`, `test/config/api-key.test.js` | Static and environment-backed providers, numeric and boolean parsing, invalid configuration errors, and direct/environment/file API-key precedence |
 
 The migration acceptance criterion remains external to this repository: after `app_container` completes its `runToolLoop` migration, its own `npm test` must be green. The repository tests cover the library behavior; they do not claim to measure the separate 24-round application comparison.
@@ -178,9 +174,9 @@ The later/current suite is represented by:
 | Area | Files | Coverage |
 |---|---|---|
 | Judge and governor | `test/judge.test.js`, `test/governor.test.js` | Round and tool-use judging, transparent interception, direction hints, degraded judge behavior, progress/error governance, reflection requests, wrap-up nudges, and observable judge decisions |
-| Reflection and final verification | `test/reflection.test.js`, `test/wrapup.test.js`, `test/loop-final-guard.test.js` | Reflection decisions, wrap-up parsing and loop behavior, final-guard acceptance/revision, provenance, retry limits, timeout/error reporting, and fail-closed verification |
-| Notes and capture | `test/notes.test.js`, `test/notes-candidates-and-scopes.test.js`, `test/notes-final-guard.test.js`, `test/notes-experiment-script.test.js` | Note lifecycle and scoping, provenance, automatic capture and archival (credential filtering retired, #136/#55), final-guard integration, experiment planning/cost gates, usage summaries, and reproducibility reporting |
-| Output hygiene and folding | `test/output-hygiene.test.js`, `test/output-aggregate-budget.test.js`, `test/persistence-diagnostics.test.js`, `test/error-ledger.test.js`, `test/capture-honesty.test.js`, `test/compact/anchors.test.js`, `test/tool-result-ttl.test.js` | Full checkpoint output retention, request-view TTL placeholders, warning-round note extraction, per-round aggregate gates, persistence diagnostics, repeated-error accounting, mechanical anchors, and capture honesty |
+| Reflection and final verification | `test/reflection.test.js`, `test/wrapup.test.js` | Reflection decisions, wrap-up parsing and loop behavior, deliverables-gate acceptance/revision and provenance, timeout reporting, and fail-closed verification (issue #1338 deleted the final guard, so `test/loop-final-guard.test.js` is gone with it) |
+| Notes and capture | `test/notes.test.js`, `test/notes-candidates-and-scopes.test.js`, `test/notes-experiment-script.test.js` | Note lifecycle and scoping, provenance, automatic capture and archival (credential filtering retired, #136/#55), deliverables-gate integration (issue #1338 retired `test/notes-final-guard.test.js` with the guard), experiment planning/cost gates, usage summaries, and reproducibility reporting |
+| Output hygiene and folding | `test/output-hygiene.test.js`, `test/output-aggregate-budget.test.js`, `test/persistence-diagnostics.test.js`, `test/error-ledger.test.js`, `test/capture-honesty.test.js`, `test/compact/fold-host-selfreport-1289.test.js`, `test/tool-result-ttl.test.js` | Full checkpoint output retention, request-view TTL placeholders, warning-round note extraction, per-round aggregate gates, persistence diagnostics, repeated-error accounting, the fail-closed rule that a fold with no self-reported body ends the run (`fold_body_missing`, issue #1289), and capture honesty |
 
 These files are current product-surface tests rather than a new replacement for the version-tagged regression files above; `npm test` runs them together.
 

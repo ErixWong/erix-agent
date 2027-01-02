@@ -176,22 +176,27 @@ The public entry point is `src/index.js`. The source is laid out by area — a f
 src/
   index.js                 Public exports (package root)
   assembly.js              AssemblyPort validation (host boundary)
+  assembly-validators.js   Shared boundary validators for the assembly port and the fine-grained loop
+                           options (single source of the missing-capability reports)
+  board-budget.js          Fold-context board budget: window-derived board cap (0.5%, clamped 300–4000)
+                           and summarizer output cap — one source for run-state / fold-llm / orchestrator
   run-state.js             Bounded deterministic and semantic run state
   tokens.js                Conservative token estimation
   tool-fact.js             Tool-result fact contract: single builder + owner constant
   project-instructions.js  Project instruction discovery: <cwd>/AGENTS.md only, bounded
   loop/                    Orchestration core: runToolLoop (orchestrator.js), provider runner, judge/recall
                            runners, termination, resume, budget, tool-result TTL, event tiers
-  compact/                 Context compaction: strategies (fold-llm / fold-statistical), fold ledger and
-                           archive, resume trim, rolling rewrite, split-round
+  compact/                 Context compaction: the one live whole-round strategy (fold-llm; the
+                           foldStatistical id survives only as a retired compactionStats key — #1289),
+                           fold ledger and archive, resume trim, rolling rewrite, split-round
   store/                   Transcript / run-state / recovery-row stores (memory, file), notes store,
                            append-user-turn, cancel-user-turn, folds
   providers/               OpenAI-compatible provider, payload/timeout, error classification
   messages/                Canonical message/tool conversion, OpenAI normalization, tool-argument repair
   reflection/              Round governance (judge, governor, l0 facts, wrap-up protocol)
   config/                  Model configuration providers (env, json-file, slot, static) and API keys
-  tools/                   Tool registry, provider adapters, canonical file tools, notes/recall tools,
-                           delegation/ (child-run bookkeeping)
+  tools/                   Tool registry, canonical file tools, notes tools, the ledger recall layer
+                           (recall.js / recall-ask.js), delegation/ (child-run bookkeeping)
   text/                    Model-JSON parsing/repair and label normalization
   normalization/           normalizeModelJson (model-output normalization substrate)
   skills/                  Skill-package discovery and loader
@@ -199,11 +204,13 @@ src/
 
 `src/index.js` exports the providers, canonical message conversions, token
 and compaction helpers, transcript stores, run-state helpers, the multi-turn pre-write helper
-(`appendUserTurn`), configuration providers, `runToolLoop`, and reflection
+(`appendUserTurn`), `runToolLoop`, and reflection
 helpers, plus the model-output normalization substrate (`normalizeModelJson`, issue
 #406 — the asynchronous entry with deterministic repair plus an optional LLM
 fallback; it does **not** replace the synchronous L0 `parseModelJson`) and the
-slot → provider constructors (`loadModelSlot` / `createProviderForSlot`). The optional
+slot → provider constructors (`loadModelSlot` / `createProviderForSlot`) — the **only** host-facing
+configuration surface, because issue #929 removed the config-indirection factories
+(`createStaticModelConfigProvider` / `createJsonFileModelConfigProvider`) from the package entry. The optional
 `erix-agent/tools` subpath exports the tool registry and provider helpers, the
 canonical file and notes factories, and the skill-package loader
 (`discoverSkills` / `loadSkill` / `buildSkillTools`, issue #197 — the bundled skill

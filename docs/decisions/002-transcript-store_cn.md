@@ -6,6 +6,8 @@
 > 路径，权威对照表见 `docs/host-consumer-contract.md`。下面正文**一字未改**，这是**有意**的：
 > 把决定记录改写成今天的拼写等于伪造历史。
 
+> **状态（2027-01-02）—— 被 issue #1261 / #1270 / #1281 修正。** 适配器这个决定仍成立，但必需面变宽、快照通道已消失。今天的 `TranscriptStore` 必需**六个**方法（`appendRound`、`load`、`appendEvent`、`loadEvents`、`appendMessage`、`loadMessages`），folds / 恢复行 / 探针仍是可选 capability；`saveRunState`、`loadRunState`、`markRunState`、`loadRunStateStatus` 已删除（run-state 由账本 + `events` 通道重算），轮记录也不再带 `textPreview` / `l0facts` / `foldedPayload`。权威口径见 `docs/host-consumer-contract.md`；正文一字未改。
+
 > English version: [002-transcript-store.md](002-transcript-store.md)
 
 - 状态：已决策（2026-08-29）

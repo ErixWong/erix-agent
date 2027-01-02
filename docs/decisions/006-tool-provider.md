@@ -7,6 +7,13 @@
 > same knob; the authoritative table is in `docs/host-consumer-contract.md`. The body below is left
 > **verbatim on purpose** — rewriting a decision record into today's spelling would forge history.
 
+> **Status (2027-01-03) — the mechanism this ADR built is retired.** The `ToolProvider` layer no longer
+> exists in the product: the static / json-file / composite tool providers retired with the 0.31 breaking
+> bundle (issue #1163), `src/tools/` ships no provider module, `src/tools/index.js` exports no
+> `*ToolProvider` factory, and a grep for `ToolProvider` across `src/` returns nothing today. What
+> survived is this ADR's second half — executors stay code-owned (`src/tools/registry.js`). Body left
+> verbatim.
+
 > Chinese version: [006-tool-provider_cn.md](006-tool-provider_cn.md)
 
 - Status: Decided (2026-08-29)
