@@ -12,6 +12,7 @@ import {
   resolveContinueSessionId,
   scanSessions,
   sessionScanPrefix,
+  stripControlChars,
   truncateFirstUserText,
 } from "../bin/session-scan.js";
 import { defaultSessionId } from "../bin/repl.js";
@@ -167,6 +168,27 @@ test("truncateFirstUserText collapses whitespace and caps at 80 chars", () => {
   assert.equal(truncated.length, FIRST_USER_TEXT_MAX + 1);
   assert.ok(truncated.endsWith("…"));
   assert.equal(truncateFirstUserText(undefined), "");
+});
+
+// issue #1328：终端控制字符不得原样渲染进会话选择器。
+test("stripControlChars 剥掉 C0/DEL/C1 控制字符，保留可打印（#1328）", () => {
+  assert.equal(stripControlChars(""), "");
+  assert.equal(stripControlChars(null), "");
+  assert.equal(stripControlChars(undefined), "");
+  // ESC(0x1b)、BEL(0x07)、NUL(0x00)、DEL(0x7f)、NEL(0x85) 删除；CSI 的可打印参数字节保留
+  assert.equal(stripControlChars("a\u001b[2Ab\u0007c\u0000d\u007fe\u0085f"), "a[2Abcdef");
+  // 空格类不是控制字符，不删（\u00a0 不在 C1 范围）
+  assert.equal(stripControlChars("a b"), "a b");
+  assert.equal(stripControlChars("a\u00a0b"), "a\u00a0b");
+});
+
+test("truncateFirstUserText 剥控制序列后再折叠/截断，结果不含任何控制字符（#1328）", () => {
+  // transcript 里的 CSI 序列不许原样进 picker（ESC 被剥，可打印参数当普通文本）
+  assert.equal(truncateFirstUserText("你好\u001b[31m世界\u0007"), "你好[31m世界");
+  // 换行/制表仍是空白折叠（旧行为不变）
+  assert.equal(truncateFirstUserText("  你好\n\t世界  "), "你好 世界");
+  const out = truncateFirstUserText("x\u0000y\u001b[2Az");
+  assert.equal(/[\u0000-\u001F\u007F-\u009F]/u.test(out), false, `结果不应残留控制字符：${JSON.stringify(out)}`);
 });
 
 test("defaultTranscriptsDir 落在 <home>/.erix/transcripts", () => {
