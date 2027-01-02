@@ -43,11 +43,14 @@ test("F-1 早退路径：接管前的 fail() 读到默认桩（usage 全 0 / rou
       maxRounds: 2,
       completion: false,
       reflection: false,
-      // 有 finalGuard：接管后的 verification 会是 {status:"unverified"...}；
+      // 声明了交付物判据：接管后的 verification 会是 {status:"unverified"...}；
       // 早退路径读到的是默认桩 ⇒ 字段必须**缺席**，而不是写一个假状态。
+      // （issue #1338：这个「会让 verification 变真」的开关从 finalGuard 回调换成交付物闸门。）
       capabilities: {
+        checks: {
+          deliverables: [{ name: "always-fail", check: () => false }],
+        },
         hooks: {
-          finalGuard: async () => ({ action: "accept" }),
           onEvent: (event) => events.push(event),
         },
       },
@@ -110,8 +113,8 @@ test("F-1 接管路径：接管后的 fail() 读到累计量实值与真实 veri
   assert.equal(outcomes[0].rounds, 1);
   assert.deepEqual(
     outcomes[0].verification,
-    { status: "skipped", reason: "no_final_guard" },
-    "verificationReader 已接管 ⇒ run_outcome 带的是 verification 变量的实值",
+    { status: "skipped", reason: "no_checks" },
+    "verificationReader 已接管 ⇒ run_outcome 带的是 verification 变量的实值（#1338：无判据 = skipped/no_checks）",
   );
 });
 

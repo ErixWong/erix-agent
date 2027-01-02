@@ -109,15 +109,19 @@ async function payloadOf(options) {
   await runToolLoop(base({
     ...options,
     capabilities: {
-      hooks: {
-        finalGuard: async (value) => {
-          seen = value;
-          return { action: "accept" };
-        },
+      // issue #1338：观察面从 `finalGuard` 载荷换成**交付物闸门的 facts**（cwd 的唯一新读者）。
+      checks: {
+        deliverables: [{
+          name: "capture-facts",
+          check: (facts) => {
+            seen = facts;
+            return true;
+          },
+        }],
       },
     },
   }));
-  assert.equal(typeof seen, "object", "finalGuard 必须被调用（否则下面关于 payload 的断言都是空转）");
+  assert.equal(typeof seen, "object", "交付物判据必须被调用（否则下面关于 facts 的断言都是空转）");
   return seen;
 }
 
@@ -288,11 +292,11 @@ test(`R1 展开相逐字写回 effectiveOptions.${KEY}（读侧一行未改）`,
   assert.deepEqual(configSchemaSelfCheck(RUN_TOOL_LOOP_OPTION_NAMES), []);
 });
 
-test(`R2 行为不变：规位里的 ${KEY} 进 finalGuard 载荷；空串在场；不给就没有该键`, async () => {
+test(`R2 行为不变：规位里的 ${KEY} 进交付物闸门 facts；空串在场；不给就没有该键`, async () => {
   const provided = await payloadOf({
     config: { input: { initialUserMessage: "go" }, run: { [KEY]: "/tmp/a15-host" } },
   });
-  assert.equal(provided.cwd, "/tmp/a15-host", "config.run.cwd 必须逐字进 finalGuard 载荷");
+  assert.equal(provided.cwd, "/tmp/a15-host", "config.run.cwd 必须逐字进交付物闸门的 facts");
 
   const empty = await payloadOf({
     config: { input: { initialUserMessage: "go" }, run: { [KEY]: "" } },
