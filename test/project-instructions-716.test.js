@@ -15,7 +15,7 @@
 // 不触达真实 `~/.erix`。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { parseChatArgs, runChat } from "../bin/cli.js";
@@ -34,6 +34,9 @@ import {
 } from "../src/project-instructions.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
+// issue #1305 的读取上限就是复用的这个常量（见 `src/project-instructions.js` 的 import 注释），
+// 用例直接拿它做尺寸边界，避免把 1 MiB 写死在断言里。
+import { MAX_FILE_BYTES } from "../src/tools/file-tools.js";
 
 /** 唯一哨兵：断言只看它，绝不把约定文件原文抄进用例。 */
 const SENTINEL = "SENTINEL-716-DO-NOT-INJECT-VERBATIM";
@@ -514,6 +517,68 @@ test("#721 今天两页实测合计（63,197 字节）在上限内 ⇒ truncated
 
     // 反向证：旧上限装不下这份形状 ⇒ 这一例在旧值下是红的，不是恒真格。
     assert.equal(discoverProjectInstructions({ cwd: dir, maxBytes: 32 * 1024 }).truncated, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── issue #1305：发现面不跟随符号链接 + 读取有界 ────────────────────────────────
+// 两条都是「外部仓库（克隆来的）能牵着走」的形态：一句 `ln -s ~/secrets AGENTS.md` 或一份巨型
+// `AGENTS.md`，代价落在**每一轮** system 提示上，而不是这一次调用上。
+
+test("#1305 发现函数：AGENTS.md 是符号链接 ⇒ 不读、不注入，留痕行报 ESYMLINK", async () => {
+  const dir = await makeTmp("erix-1305-symlink-");
+  // 链接目标放在目录外（就是「指向凭据文件」那个形状）：内容里放哨兵，注入与否一眼可辨。
+  // 它也走 makeTmp ⇒ 必须一并收尾（"临时目录谁建谁收尾"）。
+  const outside = await makeTmp("erix-1305-outside-");
+  try {
+    const target = join(outside, "credentials");
+    writeFileSync(target, `SECRET-LINE ${SENTINEL}\n`, "utf8");
+    const link = join(dir, PROJECT_INSTRUCTIONS_FILENAME);
+    symlinkSync(target, link);
+
+    const discovery = discoverProjectInstructions({ cwd: dir });
+    assert.deepEqual(discovery.files, [], "符号链接不得被跟进去读");
+    assert.equal(discovery.totalBytes, 0);
+    assert.equal(discovery.skipped.length, 1);
+    assert.equal(discovery.skipped[0].code, "ESYMLINK");
+    assert.equal(discovery.skipped[0].path, link);
+
+    // 装配面：既不进提示词，也要在留痕行里说清「有这个东西但不可用」（不是「没有」）。
+    const assembled = buildCliSystemPrompt({ cwd: dir });
+    assert.ok(!assembled.systemPrompt.includes(SENTINEL), "链接目标的内容不得进 system 提示");
+    assert.match(String(assembled.notice), /不可用：ESYMLINK/u);
+
+    // 反向证：同一目录里换成普通文件就必须照旧读出来——拒绝的是「链接」而不是这个目录。
+    rmSync(link, { force: true });
+    writeFileSync(link, `# 约定\n${SENTINEL}\n`, "utf8");
+    assert.equal(discoverProjectInstructions({ cwd: dir }).files.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("#1305 发现函数：AGENTS.md 超过读取上限 ⇒ 读完之前就被拒（EFBIG），正常尺寸的截断行为不变", async () => {
+  const dir = await makeTmp("erix-1305-huge-");
+  try {
+    // 比上限多一个字节就够：判据是「读之前就拒」，不是「读完再看」。
+    writeAgents(dir, "x".repeat(MAX_FILE_BYTES + 1));
+    const discovery = discoverProjectInstructions({ cwd: dir });
+    assert.deepEqual(discovery.files, [], "超限文件不得进 files");
+    assert.equal(discovery.totalBytes, 0);
+    assert.equal(discovery.originalBytes, 0, "未读 ⇒ 不得报出全文字节数");
+    assert.equal(discovery.skipped.length, 1);
+    assert.equal(discovery.skipped[0].code, "EFBIG");
+    assert.match(String(buildCliSystemPrompt({ cwd: dir }).notice), /不可用：EFBIG/u);
+
+    // 反向证：刚好在上限内的文件照旧被读进来（并按注入上限截断），拒的不是「大文件」而是超限。
+    writeAgents(dir, "y".repeat(MAX_FILE_BYTES));
+    const inside = discoverProjectInstructions({ cwd: dir });
+    assert.equal(inside.files.length, 1, `恰好 ${MAX_FILE_BYTES} 字节的文件必须照旧被读`);
+    assert.equal(inside.skipped.length, 0);
+    assert.equal(inside.truncated, true, "截断口径不变：读完按注入上限切尾");
+    assert.equal(inside.files[0].originalBytes, MAX_FILE_BYTES);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

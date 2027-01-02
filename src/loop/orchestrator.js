@@ -51,8 +51,10 @@ import { mergeFoldNavigationRecords } from "../compact/fold-statistical.js";
 import {
   buildFoldedRecordArchive,
   createFoldArchiveLedger,
+  mergeRoundFoldedPayloadMeta,
   payloadByteLength,
 } from "../compact/fold-archive.js";
+import { mergeFoldedRoundRanges } from "../compact/fold-range.js";
 import {
   estimateMessageTokens,
   estimateTokens,
@@ -211,7 +213,7 @@ import {
   readFoldProvenance,
   stableFingerprint,
 } from "../compact/fold-summary-journal.js";
-import { foldRecordsFromRoundRecords, mergeFoldRecords } from "../store/folds.js";
+import { foldRecordsFromRoundRecords, mergeFoldRecords, mergeSameRoundFoldFacts } from "../store/folds.js";
 
 /**
  * issue #469（裁决 A）：账本自己声明的最大已折轮号（三种落盘形状都收）。只在 run 的水位线还
@@ -1915,13 +1917,28 @@ export async function runToolLoop(options) {
       if (typeof provider?.chat !== "function" && typeof provider?.chatStream !== "function") {
         throw new TypeError("fold-llm default summarizer requires a provider with chat/chatStream");
       }
+      // issue #1307：`summaryMaxTokens` 是 **run 级**上界（`maxTokens` 与 `context.maxSummaryTokens`
+      // 取小），而 `request.maxTokens` 是**逐调用**滚动输出预算（`src/compact/provider-summarizer.js`
+      // 的 `perCallMaxTokens`）。两者必须**都**参与取小：逐调用更小就用逐调用那个（否则它被盖成
+      // run 级大预算，#493 那笔「写满再剪」的白烧又回来了）；逐调用缺席 ⇒ 逐字退回 `summaryMaxTokens`。
+      const effectiveSummaryMaxTokens = Math.min(
+        Number.isFinite(summaryMaxTokens) ? summaryMaxTokens : Number.POSITIVE_INFINITY,
+        typeof request.maxTokens === "number" && request.maxTokens > 0
+          ? request.maxTokens
+          : Number.POSITIVE_INFINITY,
+      );
       const summarizerRequest = {
         ...request,
         // issue #469-①：摘要器自带超时时它已把 `request.signal` 换成子 controller 的 signal
         // （父 signal 已转发进去），这里不得再用 run 的 signal 覆盖；没配超时时无处赋值 ⇒ 逐字不变。
         signal: request.signal ?? signal,
         // issue #493：与摘要预算取小对齐（不再原样继承 run 的 maxTokens）。
-        ...(Number.isFinite(summaryMaxTokens) ? { maxTokens: summaryMaxTokens } : {}),
+        // issue #1307：这里还得对**逐调用**的 `request.maxTokens` 再取一次小——那个键是
+        // `fold-llm` 滚动改写逐块算出的输出预算（`provider-summarizer.js` 的 `perCallMaxTokens`，
+        // #1038 ② 才接进请求体），以前被下面的 `summaryMaxTokens` 直接盖掉 ⇒ 逐块预算白算、
+        // 模型按 run 级大预算写满再被剪回来。`request.maxTokens` 缺席时回落到 `summaryMaxTokens`，
+        // 与今天逐字一致。
+        ...(Number.isFinite(effectiveSummaryMaxTokens) ? { maxTokens: effectiveSummaryMaxTokens } : {}),
       };
       const response = await awaitWithAbort(
         typeof provider.chat === "function"
@@ -6136,6 +6153,14 @@ export async function runToolLoop(options) {
     roundEngineCallCount = 0;
     const compactionStatsStart = compactionStats.length;
     const compaction = await compactBeforeRound(round);
+    // issue #1308：**本轮每一次折叠**都要落盘。轮顶这一折与后面两处轮内压缩（超窗自恢复 /
+    // max_tokens 续写）攢进同一份列表，轮末走**同一个写点**（九列折叠行 + 通道没接住时退回
+    // 轮记录 `foldedFacts`），一折一行、不重复。`stat` 必须**当场**取：此刻 `at(-1)` 就是这次
+    // 压缩自己那一行；轮末再取 `at(-1)` 会拿本轮最后一次压缩的行，九列行的 tokens 两列张冠李戴。
+    /** @type {{outcome: any, stat: any}[]} */
+    const foldOutcomes = compaction.folded
+      ? [{ outcome: compaction, stat: compactionStats.at(-1) }]
+      : [];
     let requestStateBlock = compaction.requestStateBlock;
     // ── issue #608：**显式劣化**的落地 ──────────────────────────────────────────────────────────
     // 折到这一步，工作集本身已经超过预算（`compactBeforeRound` 现算并已发过
@@ -6244,6 +6269,9 @@ export async function runToolLoop(options) {
       const recovery = await compactBeforeRound(round, { trigger: CONTEXT_WINDOW_EXCEEDED_COMPACTION_TRIGGER });
       requestStateBlock = recovery.requestStateBlock;
       providerRequestArgs.requestStateBlock = requestStateBlock;
+      // issue #1308：这一折以前只更新内存里的 `requestStateBlock`，账本里查不到 ⇒ 续跑与审计
+      // 看不见它。现在只**登记**给轮末那同一个写点（不另造格式、不在这里抢写）。
+      if (recovery.folded) foldOutcomes.push({ outcome: recovery, stat: compactionStats.at(-1) });
       // 重试恰好一次。若重试又抛超窗，下一圈不会进这里（配额已用），直接冒泡到外层 catch。
       providerResult = await callProvider(providerRequestArgs);
     }
@@ -6316,6 +6344,10 @@ export async function runToolLoop(options) {
         } else {
           const continuationCompaction = await compactBeforeRound(round);
           requestStateBlock = continuationCompaction.requestStateBlock;
+          // issue #1308：续写前的这一折同样只改内存 ⇒ 登记给轮末同一个写点。
+          if (continuationCompaction.folded) {
+            foldOutcomes.push({ outcome: continuationCompaction, stat: compactionStats.at(-1) });
+          }
         }
       }
       tokenContinuationCount += 1;
@@ -6444,7 +6476,24 @@ export async function runToolLoop(options) {
       governorState.noToolStreak = 0;
     }
 
-    if (response?.stopReason === "tool_use") {
+    // issue #1299（返工）：**带 `tool_use` 的轮一律进派发**。判据只看正文，不看 `stopReason`：
+    // 上一版补的是 `stopReason === "stop" && hasToolUse(content)`，但那是条**死分支**——内建
+    // OpenAI 适配器把 `finish_reason: "stop"` 映成 `end_turn`（`src/messages/openai-normalization.js`
+    // 的 `normalizeOpenAIStopReason`，`src/providers/openai.js` 与 `src/messages/canonical.js` 都走它），
+    // 于是 `stopReason === "stop"` 永不出现，真机可达的形状是 **`end_turn` + `tool_use`**，
+    // 它仍然不进派发、仍以悬空 `tool_use` 收尾。代码自己的意图早已写在 `isEndTurn` 那两条
+    // 注释里：「tool_calls 轮即使报 stop 也是要调工具」。
+    //
+    // 保留 `stopReason === "tool_use"` 那一支（**只扩不缩**）：上游报了 `tool_use` 却没带任何
+    // `tool_use` 块那一副退化形状，修前是进派发块的，本刀不顺手改它。
+    //
+    // 不会被 #1192 绕过：`max_tokens` + `tool_use` 那一格在**上方**就已整轮作废
+    //（`maxTokensToolUseDropped` 把 `content` 清成 `[]` 并弹出那条 assistant），走到这一刻
+    // `hasToolUse(content)` 已是 `false` ⇒ 那一轮照旧走下面的 `nudge`（整轮作废 + nudge 优先于
+    // 派发，`test/loop-forced-final-pending-tool-use.test.js` 钉着）。
+    // `end_turn` 且**无** `tool_use` 的普通结清路径逐字不变：`isEndTurn`（上方）依旧为真，
+    // wrapup 归一化 / judge / 结清那几处的 `!hasToolUse(content)` 一字未动。
+    if (response?.stopReason === "tool_use" || hasToolUse(content)) {
       const toolResults = [];
       // 工单 261021 写侧：本轮 `tool_result` 聚合消息的首片行 key（后续结果靠 `partOf` 接回同一条）。
       let toolResultRowKey = undefined;
@@ -6585,7 +6634,8 @@ export async function runToolLoop(options) {
       runLoopState.lastStallSignature = null;
     }
 
-    let shouldContinue = response?.stopReason === "tool_use"
+    // issue #1299（返工）：与上面的派发判据**同一口径**（带 `tool_use` 就续轮，不看 `stopReason`）。
+    let shouldContinue = response?.stopReason === "tool_use" || hasToolUse(content)
       || (wrapupJson !== null && wrapupJson.done === false);
     let normalizedWrapup = null;
     let completionSignalDetected = wrapupJson?.done === true
@@ -7036,7 +7086,33 @@ export async function runToolLoop(options) {
     // 字段，顺带把这批已有类型错一并减掉（#214 棘轮只许降不许升）。
     /** @type {Record<string, any>} */
     const roundRecord = record;
-    if (compaction.folded) {
+    // issue #1308：逐折走这**一个**写点——轮顶那一折与轮内两折（超窗自恢复 / max_tokens 续写）
+    // 都在 `foldOutcomes` 里，九列行格式、幂等与「通道没接住 ⇒ 退回轮记录」的退路完全共用。
+    // issue #1308 返工：**一轮里多折时，轮记录上的折叠元数据必须满足读侧契约**。
+    // 契约在 `src/store/folds.js#mergeSameRoundFacts` 的头注释里写死了（#326-C 钉的那一格）：
+    // 同一轮上落到多条折 ⇒ 那份 `foldedFacts` 是**最后被赋值的那一条**，但区间取**并**，
+    // `rounds` 是各折自己那一份之和。修前：`foldedRoundRange` / `foldedPayloadMeta` /
+    // `navigationRecord` 在循环里被**后一折覆盖**，而 `attachFoldedFactsFallback` 的
+    // `=== undefined` 守卫只留**第一折**的 facts ⇒ 同一轮里两折的元数据被写成两种相反的语义，
+    // 且区间与读侧 `applyFoldRecordsToRoundRecords` 的 `contain` 那遍对不上（它的注释原文：
+    // 「一轮里连折两次 ⇒ 写侧把两次的区间并成一条」）。
+    // 现在四格各自按契约合，并且**复用既有那一份口径**（不另造第二套）：
+    //   · `foldedRoundRange`：`mergeFoldedRoundRanges`（from 取小、to 取大，就是轮顶那两折用的同一个）；
+    //   · 退路那份 `foldedFacts`：`mergeSameRoundFoldFacts`（就是读侧那个 `mergeSameRoundFacts`）；
+    //   · `navigationRecord`：`mergeFoldNavigationRecords`（artifact 并集 + 同一份尺寸夹断，
+    //     `fold-statistical` 重渲染多折摘要块用的就是它）；
+    //   · `foldedPayloadMeta`：`mergeRoundFoldedPayloadMeta`（丢了多少是逐折累加的事实，
+    //     后一折「没丢」不许抹掉前一折的留痕）。
+    // 单折时四格都**逐字不变**（三个合并入口在只有一条时原样返回，区间合并也只有一条时直接返原值）。
+    /** @type {{from?: number, to?: number}|undefined} 本轮各折区间的并 */
+    let roundFoldedRangeUnion;
+    /** @type {object[]} 已退回轮记录的折事实（折叠顺序），交给读侧那一份合并逻辑 */
+    const roundFallbackFacts = [];
+    /** @type {object[]} 本轮各折的导航记录（折叠顺序） */
+    const roundNavigationRecords = [];
+    /** @type {Record<string, any>[]} 本轮各折的归档夹断留痕（折叠顺序） */
+    const roundPayloadMetas = [];
+    for (const { outcome: compaction, stat: foldStat } of foldOutcomes) {
       roundRecord.folded = true;
       // issue #1281（D8 剩余，停写）：轮记录不再写 `foldedPayload`（被折原文的咨询性归档副本）。
       // 它是「账本已有行的逐字节复制」——被折轮次的正文早已作为消息行入 `messages` 通道（fold-archive.js
@@ -7046,13 +7122,38 @@ export async function runToolLoop(options) {
       // 夹断留痕 `foldedPayloadMeta`（§2.2 待定、有读者）照旧写；旧记录带 `foldedPayload` 时读侧照旧兼容。
       // issue #460：丢了多少要留痕，否则「归档被夹断」与「本来就没折过」在账本上同形。
       if (compaction.foldedPayloadMeta !== undefined) {
-        roundRecord.foldedPayloadMeta = compaction.foldedPayloadMeta;
+        // 多折：留痕按「逐折累加」合（只有一条时原样，单折形状逐字不变）。
+        roundPayloadMetas.push(compaction.foldedPayloadMeta);
+        roundRecord.foldedPayloadMeta = mergeRoundFoldedPayloadMeta(roundPayloadMetas);
       }
       if (compaction.foldedRoundRange !== undefined) {
-        roundRecord.foldedRoundRange = compaction.foldedRoundRange;
+        // 区间取并：与轮顶那两折（策略折 + 预算兼底折）用的同一个合并函数。
+        roundFoldedRangeUnion = mergeFoldedRoundRanges(
+          roundFoldedRangeUnion,
+          compaction.foldedRoundRange,
+        );
+        roundRecord.foldedRoundRange = roundFoldedRangeUnion;
       }
       if (compaction.navigationRecord !== undefined) {
-        roundRecord.navigationRecord = compaction.navigationRecord;
+        roundNavigationRecords.push(compaction.navigationRecord);
+        if (roundNavigationRecords.length === 1) {
+          roundRecord.navigationRecord = compaction.navigationRecord;
+        } else {
+          // 多折 ⇒ artifact 取并。**顺序必须与读侧一致**：`mergedFoldSummaryContent`
+          // （`src/compact/fold-statistical.js`）传入的是 `[...merged].reverse()`，而 `merged` 是
+          // 「最新在最前」⇒ 读侧给的入参是**最旧在前**（折叠顺序）。`boundedNavigationRecord`
+          // 按入参顺序保留前 10 项、超长从尾部剔 ⇒ 顺序反了会在截断时留下不同的产物。
+          // 收集侧 `roundNavigationRecords` 本来就是折叠顺序（最旧在前）⇒ **不反转**。
+          const navRange = mergeFoldedRoundRanges(roundFoldedRangeUnion, {
+            from: compaction.navigationRecord?.roundFrom,
+            to: compaction.navigationRecord?.roundTo,
+          }) ?? { from: undefined, to: undefined };
+          const mergedNavigation = mergeFoldNavigationRecords(
+            roundNavigationRecords,
+            navRange,
+          );
+          if (mergedNavigation !== undefined) roundRecord.navigationRecord = mergedNavigation;
+        }
       }
       // issue #1284（阶段 3-d，设计稿 §2.2 停写清单最后一项）：轮记录**停写 `foldedFacts`**。
       // #470-A1 那份是「兼容期双写」，折叠事实从 #971 起就有独立通道（`store.appendFold`），
@@ -7079,8 +7180,14 @@ export async function runToolLoop(options) {
       const attachFoldedFactsFallback = () => {
         if (compaction.foldedFacts === undefined) return;
         const target = /** @type {Record<string, any>} */ (record);
-        if (target[FOLDED_FACTS_RECORD_FIELD] === undefined) {
-          target[FOLDED_FACTS_RECORD_FIELD] = cloneState(compaction.foldedFacts);
+        // issue #1308 返工：这里不能再是「只留第一折」。本轮已退回的 facts 攢起来，每次重写
+        // **按读侧契约合成的那一份**（后者赢 + 区间取并 + rounds 求和）。
+        // 只攒「通道没接住」的那几折：通道收下的那一折事实已在 `folds` 通道里，再进轮记录会被
+        // 合并读算成两折（去重按 `foldId`，合成体与通道行不同身份）。
+        roundFallbackFacts.push(cloneState(compaction.foldedFacts));
+        const mergedFacts = mergeSameRoundFoldFacts(roundFallbackFacts);
+        if (mergedFacts !== undefined) {
+          target[FOLDED_FACTS_RECORD_FIELD] = cloneState(mergedFacts);
         }
       };
       if (compaction.foldedFacts !== undefined) {
@@ -7093,7 +7200,8 @@ export async function runToolLoop(options) {
           try {
             // 切片 2：持久化形状换成九列，边界仍给旧形状（由九列导出）。
             // cutRound = foldedRoundRange.to；cutMsgSeq 从 messageSeqByRound 取（拿不到就不传）
-            const foldStat = compactionStats.slice(compactionStatsStart).at(-1);
+            // issue #1308：`foldStat` 由登记处当场取下（带着在 `foldOutcomes` 里），不在这里再
+            // `at(-1)`——那一取会拿本轮**最后一次**压缩的行，轮内多折时 tokens 两列会张冠李戴。
             // copilot 复审 #993：**缺 `cut_round` 就不许写成九列行**。切点是局部日志的必需列，
             // 而 `foldRecordsToFacts` 拿不到 `to` 时，`foldRecordSegments` 会**整份账本放弃** ⇒
             // 一条缺切点的行会把整个折叠账本读废。这种情况下退回「只写轮记录」并留痕，不写坏行。

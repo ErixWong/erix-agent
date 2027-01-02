@@ -482,10 +482,12 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   // 修后：收尾注入前先结清 ⇒ 终稿正常产出、verification 仍是 `skipped / no_final_guard`
   // ⇒ `exitCodeForVerification` 给 **4**（与不带 guard 的成功 run 同一档），5 发全发。
   // ⚠ issue #1192：截断帧（`finish_reason:"length"` + `tool_calls`）现在整轮作废、不再产生悬空尾部
-  // ⇒ 本格改用另一条仍能造出悬空尾部、且不让续写循环插手的帧：`finish_reason:"stop"` + `tool_calls`
-  // + 1 个预算轮（`max_rounds_cap` 那一发强制收尾就撞上结清路径）。本格钉的还是同一件事：
-  // 退出码 4（不是 1）、终稿产出、结清行入账。
-  it("#394 默认关 + 尾部悬空工具调用轮：退出码 1 → 4，收尾那一次请求真的发出去，结清结果落在 transcript 里", async (t) => {
+  // ⇒ 本格改用另一条帧：`finish_reason:"stop"` + `tool_calls` + 1 个预算轮。
+  // ⚠ issue #1299（返工）：那一副帧经 `normalizeOpenAIStopReason` 映的是 **`end_turn` + `tool_use`**
+  //（不是 `stop`），而派发判据现在只看正文 ⇒ 这一轮的工具**真的被执行**，尾部从一开始就不悬空。
+  // 本格钉的东西因此从「注入前先结清」变成「派发修好后同一格仍不崩、退出码仍 4、终稿仍产出，
+  // 且账本里是真结果而不是桩」——断言已按新语义改写（见下方三行 doesNotMatch/match）。
+  it("#394 默认关 + end_turn+tool_use 那一轮（#1299 后真派发）：退出码 1 → 4，收尾请求真发出去，真 tool_result 入账", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
         replyWithEndTurnToolCall("call_t1"),
@@ -508,14 +510,27 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.doesNotMatch(result.stderr, /tool_use has no immediately following/u);
     assert.match(result.stdout, /收尾 T4-FORCED-FINAL-394/u, "终稿必须真的产出（修前它是丢的）");
 
-    // 落盘证据：结清产生的那条引擎自写 `tool_result` 在 transcript 里（`[erix]` marker 开头）。
+    // 落盘证据（issue #1299 返工后）：`finish_reason:"stop"` + `tool_calls` 经内建适配器归一化是
+    // **`end_turn` + `tool_use`**，而带 `tool_use` 的轮现在**一律进派发** ⇒ transcript 里是工具真跑
+    // 出来的 `tool_result`，而共享结清桩一条也不许多写（修前这里写的正是桩正文 + 一条
+    // `:control:forced-final-tool-result` ⇒ 下面三行都红）。退出码仍是 4、终稿仍产出：救它的不再是
+    // 结清桩，而是「工具真的跑了、尾巴自己合法」。
     const sessionFile = listJsonl(sandbox.transcriptsDir)[0];
     assert.ok(sessionFile, "这次 run 必须落一份 transcript");
-    const journal = readFileSync(join(sandbox.transcriptsDir, sessionFile), "utf8");
-    assert.match(journal, /engine holds no evidence either way about whether it ran/u,
-      "结清产生的 tool_result 必须入账（引擎自写正文）");
-    assert.match(journal, /forced-final-tool-result/u,
-      "入账行必须是 :control:forced-final-tool-result（不是 kind:message 消息行）");
+    // #1274 之后正文在 `<runId>.messages.jsonl` 侧车里（`listJsonl` 有意只看主账本）⇒ 两条通道一起
+    // 读才叫「账本」，否则 `tool_result` 根本没机会出现在比对方里。
+    const journal = [
+      ...listJsonl(sandbox.transcriptsDir),
+      ...readdirSync(sandbox.transcriptsDir).filter((name) => name.endsWith(".messages.jsonl")),
+    ].map((name) => readFileSync(join(sandbox.transcriptsDir, name), "utf8")).join("\n");
+    assert.match(journal, /call_t1/u, "那条 tool_use 必须入账");
+    assert.match(journal, /"toolUses":1/u, "轮记录必须记着本轮派发了 1 条工具调用");
+    assert.match(journal, /"type":"tool_result"/u,
+      "#1299：工具被真派发 ⇒ 账本里必须有真 tool_result（修前它是悬空的）");
+    assert.doesNotMatch(journal, /engine holds no evidence either way about whether it ran/u,
+      "尾部不悬空 ⇒ 不许再写共享结清桩的正文");
+    assert.doesNotMatch(journal, /forced-final-tool-result/u,
+      ":control:forced-final-tool-result 那一行本轮不该出现（工具真跑了，不需要桩）");
   });
 
   it("--dir 覆盖归档目录：transcripts 落在指定目录，假 HOME 的默认目录不产生", async (t) => {

@@ -22,7 +22,7 @@
 // 状态」。所以「不得以 `judge_done` 结束」在这里的落地口径是：**不得以 `verified` 的 `judge_done`
 // 结束**，且必须真的花过一轮去补。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
@@ -32,6 +32,7 @@ import { makeTmp } from "./helpers/tmp.js";
 import {
   PLACEHOLDER_MARKERS,
   createContentDeliverableChecks,
+  createDeliverableChecks,
 } from "../bin/final-guard.js";
 
 const JUDGE_DONE = {
@@ -302,4 +303,54 @@ test("#435 ⑥ CLI 旗标：与 --final-guard 同用才放行，重复报错，�
   assert.equal(combined.requireDeliverable, true);
   assert.equal(combined.requireDeliverableContent, true);
   assert.deepEqual(combined.deliverablePaths, ["a.md"]);
+});
+
+// ── ⑧ issue #1310：交付物判据按 `facts.cwd` 解析相对路径 ──────────────────────────────
+// 改造前：`createDeliverableChecks`（bin/final-guard.js）与 `createContentDeliverableChecks`
+// （bin/final-guard-support.js）都把 `fileWrites[].path` 直接交给 `existsSync` / `readFileSync`
+// ⇒ 相对路径按**进程 cwd** 解析。宿主用 `--cwd <别处>` 时：真写在 `--cwd` 下的交付物被判缺失
+// （`unverified: deliverables_failed`），而启动 cwd 里的同名文件反而**假通过**。同文件的
+// `createNamedDeliverableChecks` 早就按 `facts.cwd` 解析（#391），这两条是漏改的。
+test("#1310：相对交付物按 facts.cwd 解析（--cwd ≠ 进程 cwd 时既不误报缺失也不假通过）", async () => {
+  const runDir = await makeTmp("erix-deliverable-cwd-1310-");
+  const emptyDir = await makeTmp("erix-deliverable-cwd-1310-empty-");
+  try {
+    const name = "deliverable-1310-report.md";
+    writeFileSync(join(runDir, name), "真实正文\n", "utf8");
+    // 反向锚的前提：进程 cwd（= 仓库根）里**确实有** package.json，而 facts.cwd 指向的目录里没有。
+    assert.equal(
+      existsSync(join(process.cwd(), "package.json")),
+      true,
+      `反向锚前提不成立：进程 cwd=${process.cwd()} 里没有 package.json`,
+    );
+
+    // ① 真交付物在 `facts.cwd` 下 ⇒ 两条判据都必须判「过」（改造前在这里误报缺失）
+    const facts = { cwd: runDir, fileWrites: [{ path: name }] };
+    assert.equal(createDeliverableChecks()[0].check(facts), true, "存在性判据没按 facts.cwd 解析");
+    assert.equal(createContentDeliverableChecks()[0].check(facts), true, "内容判据没按 facts.cwd 解析");
+
+    // ② 启动 cwd 里的同名文件不得假通过（改造前在这里假绿）
+    const fakePass = { cwd: emptyDir, fileWrites: [{ path: "package.json" }] };
+    const existOutcome = createDeliverableChecks()[0].check(fakePass);
+    assert.equal(existOutcome?.ok, false, `存在性判据按进程 cwd 假通过了：${JSON.stringify(existOutcome)}`);
+    assert.match(existOutcome.detail, /package\.json/u, `文案要指认到声明的原值：${existOutcome.detail}`);
+    const contentOutcome = createContentDeliverableChecks()[0].check(fakePass);
+    assert.equal(contentOutcome?.ok, false, `内容判据按进程 cwd 假通过了：${JSON.stringify(contentOutcome)}`);
+    assert.match(contentOutcome.detail, /不在盘上/u, `应报缺失而不是去读进程 cwd 的文件：${contentOutcome.detail}`);
+
+    // ③ 绝对路径不受影响；`facts.cwd` 缺位时仍退回进程 cwd（改造前行为，不把没接线的宿主弄坏）
+    assert.equal(
+      createDeliverableChecks()[0].check({ fileWrites: [{ path: join(runDir, name) }] }),
+      true,
+      "绝对路径不该被 base 重拼",
+    );
+    assert.equal(
+      createDeliverableChecks()[0].check({ fileWrites: [{ path: "package.json" }] }),
+      true,
+      "没有 facts.cwd 时退回 process.cwd()（保留改造前语义）",
+    );
+  } finally {
+    rmSync(runDir, { recursive: true, force: true });
+    rmSync(emptyDir, { recursive: true, force: true });
+  }
 });

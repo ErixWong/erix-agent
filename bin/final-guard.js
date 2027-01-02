@@ -7,6 +7,7 @@ import {
   inspectRun,
   readCaptureManifests,
   readLedger,
+  deliverableBase,
 } from "./final-guard-support.js";
 import { normalizedLabel } from "../src/text/label.js";
 // issue #746（B2）：取回指引从证据里取，不再硬写「先用 note_list 查找，再用 note_read 读取」。
@@ -17,7 +18,7 @@ import { DELIVERABLES_LIMIT as ENGINE_DELIVERABLES_LIMIT } from "../src/loop/del
 export { buildCaptureStub };
 // issue #435：内容判据的**本体**住在 `final-guard-support.js`（ADR-013 的 300 行上限约束的是本文件，
 // 而这条判据带一整段「为什么判得这么松」的说明）。本文件只做转出，调用方 import 路径不变。
-export { PLACEHOLDER_MARKERS, createContentDeliverableChecks } from "./final-guard-support.js";
+export { PLACEHOLDER_MARKERS, createContentDeliverableChecks, deliverableBase } from "./final-guard-support.js";
 function warningMessage(message) {
   return `finalGuard warning: ${message}`;
 }
@@ -186,8 +187,11 @@ export function createDeliverableChecks({ exists = existsSync } = {}) {
     name: "files_written_exist",
     check: (facts) => {
       const writes = Array.isArray(facts?.fileWrites) ? facts.fileWrites : [];
+      // issue #1310：相对路径按 `facts.cwd` 解析（见 `deliverableBase`）。
+      const base = deliverableBase(facts);
       const missing = writes.filter((write) => (
-        typeof write?.path !== "string" || !exists(write.path)
+        typeof write?.path !== "string"
+        || !exists(path.resolve(base, write.path))
       ));
       if (missing.length > 0) {
         return {

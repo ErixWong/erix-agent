@@ -34,6 +34,27 @@ function messageError(index, detail) {
 }
 
 /**
+ * 块级角色合法性（issue #1309：抽成**共享判据**）。“配对已确认、循环要整条跳过”的消息
+ * 也必须过它——否则那条消息里的非法块（典型：配对的 user 里混进的 `tool_use`）能过
+ * 校验、到下游被静默丢弃。报错位置由调用方传入（被跳过的消息用它在 `messages` 里的真实下标）。
+ *
+ * @param {CanonicalMessage | undefined} message
+ * @param {number} index 报错位置（与调用方的位置语义一致）
+ * @returns {void}
+ */
+function assertBlockRoles(message, index) {
+  const role = message?.role;
+  for (const block of blocksFor(message)) {
+    if (block?.type === "tool_use" && role !== "assistant") {
+      throw messageError(index, "tool_use is only legal in assistant messages");
+    }
+    if (block?.type === "tool_result" && role !== "user") {
+      throw messageError(index, "tool_result is only legal in user messages");
+    }
+  }
+}
+
+/**
  * Validate canonical message roles and adjacent tool-call/result pairs.
  *
  * @param {CanonicalMessage[]} messages
@@ -60,14 +81,7 @@ export function validateMessages(messages, { allowPendingToolUse = false } = {})
     }
     if (role !== "system") seenConversationMessage = true;
 
-    for (const block of blocksFor(message)) {
-      if (block?.type === "tool_use" && role !== "assistant") {
-        throw messageError(index, "tool_use is only legal in assistant messages");
-      }
-      if (block?.type === "tool_result" && role !== "user") {
-        throw messageError(index, "tool_result is only legal in user messages");
-      }
-    }
+    assertBlockRoles(message, index);
 
     const uses = message?.role === "assistant" ? toolUses(message) : [];
 
@@ -109,6 +123,12 @@ export function validateMessages(messages, { allowPendingToolUse = false } = {})
           throw messageError(index + 1, "tool_result ids do not match assistant tool_use ids");
         }
       }
+
+      // issue #1309：配对核对通过后，以前这里直接 `index += 1` 跳过那条 user 消息 ⇒ 它的**块级
+      // 角色校验一次都没跑**：配对的 user 里混进 `tool_use` 也能过校验，到下游才被静默丢弃。
+      // 跳过之前先按它**自己的位置**（`index + 1`，与上面 tool_result 配对错误的报位同格）跑
+      // 同一套判据（`assertBlockRoles`，不另造第二套）。既有配对文案与位置语义逐字不动。
+      assertBlockRoles(next, index + 1);
 
       index += 1;
       continue;

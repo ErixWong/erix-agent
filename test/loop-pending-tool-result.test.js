@@ -67,11 +67,14 @@ test("#394 R1 结构判据：造「is_error 收尾 tool_result」的构造点都
 });
 
 // ── R5-1 兄弟洞正面：`end_turn` + `tool_use` + guard 判 `revise` ⇒ 不再 reject，run 继续走 guard 流程 ──
-// 形状：`stopReason:"end_turn"` 但 content 带 `tool_use`（`isEndTurn` 那条注释点名的非标准边界）
-// ⇒ 不进工具执行 ⇒ 尾部悬空；reason 落到 `end_turn` ⇒ `forceFinalIfNeeded` 直接早退（不结清也不报错），
-// run 正常返回。若挂了 `finalGuard` 且判 `revise`，那条续跑消息就是**下一个**注入点：修前**下一次**
-// 请求在 `src/loop/provider-runner.js#callProvider`（`allowPendingToolUse:false`）以
-// `invalid_messages` 崩（实测栈在 provider-runner 而不是 termination）。
+// 形状：`stopReason:"end_turn"` 但 content 带 `tool_use`（`isEndTurn` 那条注释点名的非标准边界）。
+// issue #1299（返工）改了这一形状的下半场：派发判据已改成「带 `tool_use` 就派发」（内建 OpenAI
+// 适配器把 `finish_reason:stop` 映成 `end_turn` ⇒ 这就是真机可达的那一副），于是那一轮的工具**真的
+// 被执行**、`tool_result` 真的跟上 ⇒ 尾部不再悬空、共享结清桩不需要跑。本格的**主题不变**：
+// `finalGuard` 判 `revise` 时那条续跑消息是一个注入点，修前它在发请求之前就 `invalid_messages`
+// 崩（栈在 `src/loop/provider-runner.js#callProvider`）——现在它既不该崩，也不该再靠桩圆场。
+// 结清桩自己的行为面另有活发射点钉着：`test/loop-resume-ledger-crash-boundary.test.js`（#736
+// 崩溃现场被宿主预写行盖住 ⇒ 尾部结清）与上面的 #838 单元格。
 const endTurnWithToolUse = (id) => ({
   content: [
     { type: "text", text: "我先看一眼目录结构，然后" },
@@ -147,21 +150,24 @@ test("#394 R5-1 兄弟洞：end_turn + 悬空 tool_use + guard 判 revise ⇒ �
   assert.equal(result.verification.metrics.revised, 1, "guard 的第一轮裁决是 revise（前置：这一格真的走到了）");
   assert.ok(provider.requests.length >= 2,
     `revise 之后必须**真的**再发一次请求（修前它在发出去之前就崩了），实测 ${provider.requests.length}`);
-  // 历史合法：悬空尾巴已结清，整份消息序通过严格配对（`allowPendingToolUse:false` 那一档）。
+  // 历史合法：#1299 之后这条尾巴由**真执行**的 `tool_result` 接上（不再是结清桩），仍通过严格配对。
   assert.deepEqual(pendingTrailingToolUses(result.messages), []);
   validateMessages(result.messages);
-  // 结清的那条结果紧跟它的 `tool_use`，revise 的控制文本排在它**之后**（顺序反了就是同一个洞）。
+  // 那条 `tool_use` 后面紧跟的必须是**真结果**（`executeTool` 的返回），而不是共享结清桩的正文：
+  // 修前（`end_turn + tool_use` 不派发）这里是一条「引擎无从知道它跑没跑」的桩 ⇒ 本行红。
   const at = result.messages.findIndex((message) => Array.isArray(message.content)
     && message.content.some((block) => block?.type === "tool_use" && block.id === "t1"));
-  assert.ok(at >= 0, "历史里必须有那条悬空的 tool_use");
+  assert.ok(at >= 0, "历史里必须有那条 tool_use");
   assert.equal(result.messages[at + 1]?.role, "user", "tool_use 后面必须紧跟 user 消息");
   assert.deepEqual(
     result.messages[at + 1].content.map((block) => block.tool_use_id),
     ["t1"],
-    "紧跟的那条必须是补出来的 tool_result（不是 revise 的控制文本）",
+    "紧跟的那条必须是指向 t1 的 tool_result（不是 revise 的控制文本）",
   );
-  assert.match(String(result.messages[at + 2]?.content?.[0]?.text ?? ""), /请补做缺失的一步/u,
-    "revise 的控制文本必须排在 tool_result 之后");
+  assert.match(String(result.messages[at + 1].content[0]?.content ?? ""), /^ok\b/u,
+    "#1299：那条结果必须是工具真跑出来的正文（不再是结清桩替它圆场；允许引擎在后面拼预算提示）");
+  assert.ok(!JSON.stringify(result.messages).includes(NO_EVIDENCE_TOOL_RESULT_TEXT),
+    "尾部不悬空 ⇒ 共享结清桩一条也不许多写");
 });
 
 // ── R5-2 入账形状：`:control:` 记录 + `load()` 回来仍在 `tool_use` 之后（防 resume 复发）──────────
@@ -175,13 +181,12 @@ const rowsCarrying = (records, needle) => records.filter((record) => (
   JSON.stringify(record.messages ?? []).includes(needle)
 ));
 
-/** 一个真 store + 一条**仍然可达**的「尾部悬空 tool_use」形状：
- *  `stopReason:"end_turn"` 但 content 带 `tool_use`（非标准边界，不进工具执行 ⇒ 尾部悬空），
- *  再由 `finalGuard` 判 `revise` ⇒ 那一条续跑消息就是下一个注入点 ⇒ 结清动作在注入前跑。
- *  ⚠ issue #1192：**只有「`max_tokens` 截断 + `tool_use`」这条形状不可达了**（现在整轮作废：不进续写
- *  循环、尾部不再悬空）；`end_turn + tool_use` 仍然能造出悬空尾部 ⇒ 下面这条路径依旧可达
- *  （`forced-final` 结清那一条的入账回调也仍在，`cli-process` 测试仍断言 `:control:forced-final-tool-result`
- *  入账）。行为面改由这条同源路径（同一个共享结清实现、同一个入账口）钉。 */
+/** 一个真 store + 一条**曾经**造悬空尾部的形状：`stopReason:"end_turn"` 但 content 带 `tool_use`。
+ *  issue #1299（返工）之后这一形状**不再悬空**（带 `tool_use` 的轮一律派发 ⇒ 真 `tool_result` 跟上），
+ *  所以本格钉的是一件事的两面：① guard 判 `revise` 时注入点仍不崩（主题未变）；② 派发判据修好后，
+ *  账本里必须是**真结果**且**不多写结清桩**（修前写的是 `NO_EVIDENCE` 桩 + 一条 `:control:` 行 ⇒ 红）。
+ *  ⚠ issue #1192：「`max_tokens` 截断 + `tool_use`」这条形状同样造不出悬空尾部（整轮作废）。
+ *  结清桩自己的行为面由 `test/loop-resume-ledger-crash-boundary.test.js`（#736，resume 崩溃现场）钉。 */
 async function settledPendingTail(store, runId) {
   const provider = createFakeProvider([
     endTurnWithToolUse("t1"),
@@ -211,28 +216,32 @@ async function settledPendingTail(store, runId) {
   return { result, provider };
 }
 
-test("#394 R5-2 入账形状：结清产生的 tool_result 落在 `:control:guard-revise-tool-result` 行，且全档只有一条", async () => {
+test("#394 R5-2 入账形状：end_turn+tool_use 派发后只有一条真 tool_result，且不再多写结清桩行", async () => {
   const store = createMemoryTranscriptStore();
   const runId = "394-pending-tail-row";
   const { result } = await settledPendingTail(store, runId);
   assert.notEqual(result.termination.reason, "failed",
-    `结清路径必须真的走完（修前这里是 failed / invalid_messages），实得 ${JSON.stringify(result.termination)}`);
+    `注入点必须走完而不报 invalid_messages（#394 修前这里是 failed），实得 ${JSON.stringify(result.termination)}`);
   assert.equal(result.verification.metrics.revised, 1, "前提：guard 真的判过一次 revise（那一支就是注入点）");
 
   const records = await store.load(runId);
-  const carriers = rowsCarrying(records, NO_EVIDENCE_TOOL_RESULT_TEXT);
-  assert.equal(carriers.length, 1,
-    `带那条结清正文的行必须**恰好** 1 行（0 = 没入账，2 = 双喂；实测 ${JSON.stringify(records.map((record) => record.dedupKey))}）`);
-  // `:control:` 行（不带 `seq` 的引擎控制行），**不是** `kind:"message"` 消息行：消息行会被
-  // `foldMessageRows` 折回轮载体行，恢复时插到控制消息之前，把配对重新打散。
-  assert.equal(carriers[0].kind, undefined, "结清行不许是 kind:\"message\" 消息行");
-  assert.match(String(carriers[0].dedupKey),
-    new RegExp(`^${runId}:engine:round:\\d+:control:guard-revise-tool-result$`, "u"),
-    "结清行必须是本轮 `:control:<slot>` 引擎控制行（slot 逐字取自发射处）");
-  // 双喂的**具体形态**是「同一条结果两行」：journal 的切片必须把它排除掉。
+  // ① #1299：这一轮的工具真的跑了 ⇒ 账本里那条结果是**真结果**，不是结清桩正文。
+  //    修前（不派发）实测是 1 行带 `NO_EVIDENCE` 桩、真结果 0 行 ⇒ 下面两行都红。
+  const stubCarriers = rowsCarrying(records, NO_EVIDENCE_TOOL_RESULT_TEXT);
+  assert.deepEqual(stubCarriers.map((record) => record.dedupKey), [],
+    `尾部不悬空 ⇒ 不该有 :control: 结清桩行，实测 ${JSON.stringify(stubCarriers.map((record) => record.dedupKey))}`);
+  const realResults = messagesOf(records).flatMap((message) => (
+    Array.isArray(message?.content)
+      ? message.content.filter((block) => block?.type === "tool_result"
+        && String(block.content ?? "").startsWith("ok")
+        && !String(block.content ?? "").startsWith("[erix]"))
+      : []
+  ));
+  assert.equal(realResults.length, 1, `必须恰好一条真 tool_result，实测 ${realResults.length}`);
+  // ② 双喂仍旧不许：全档指向 t1 的结果只能有一条。
   assert.deepEqual(toolResultIds(messagesOf(records)), ["t1"],
     `全档只能有一条指向 t1 的 tool_result，实测 ${JSON.stringify(toolResultIds(messagesOf(records)))}`);
-  // 强制收尾那一路的入账口仍在（issue #1192 之后它造不出悬空尾部，但回调与行名一字未动）。
+  // 强制收尾那一路的入账口仍在（issue #1192 / #1299 之后它都造不出悬空尾部，但回调与行名一字未动）。
   assert.match(codeOf("src/loop/orchestrator.js"),
     /appendEngineMessagesToTranscript\(message, roundNumber, "forced-final-tool-result"\)/u,
     "强制收尾那一路的结清入账口（:control:forced-final-tool-result）必须还在");

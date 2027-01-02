@@ -15,6 +15,13 @@ import {
   truncateFirstUserText,
 } from "../bin/session-scan.js";
 import { defaultSessionId } from "../bin/repl.js";
+// issue #1302：侧车名字不手抄——走 store 自己的路径算子（与扫描侧同一份后缀表）
+import {
+  eventsPath,
+  foldsPath,
+  messagesPath,
+  recoveryRowsPath,
+} from "../src/store/file.js";
 import { makeTmp } from "./helpers/tmp.js";
 
 // 测试一律注入 home / cwd / transcriptsDir（AGENTS.md 测试隔离规矩），不碰真实 ~/.erix。
@@ -364,4 +371,51 @@ test("#326-D conversationMessages：事实行与引擎提示都不计入正文�
   // 非数组入参不抛（宿主/老行传垃圾也要给空数组而不是崩）
   assert.deepEqual(conversationMessages(undefined), []);
   assert.deepEqual(conversationMessages([null, {}, { messages: null }]), []);
+});
+
+// ---------------------------------------------------------------------------
+// issue #1302：**store 侧车不是会话**。一个 run 在盘上有 5 份文件（主账本 + messages /
+// events / folds / recovery 四份侧车），它们**全都以 `.jsonl` 结尾**；改造前扫描只看
+// `entry.name.endsWith(".jsonl")`，而 `belongsToCwd` 又是前缀匹配 ⇒ `<runId>` 能过则
+// `<runId>.events` 照样能过 ⇒ 一个 run 扫出 4 行幽灵会话，`-c` 还可能选中侧车名去「续跑」。
+// 判据：含侧车的目录只返回 1 行；`-c` 取到的是真会话 id；大写侧车后缀同样被排除。
+// ---------------------------------------------------------------------------
+test("#1302：store 侧车不进扫描集（一个 run 只返回 1 行，-c 取到真会话）", async () => {
+  const { transcriptsDir } = await makeTranscriptsDir();
+  try {
+    const session = `${defaultSessionId(DIR_A)}-with-sidecars`;
+    await writeFile(join(transcriptsDir, `${session}.jsonl`), line("真会话的账本"));
+    await writeFile(eventsPath(transcriptsDir, session), '{"eventKey":"e:1"}\n', "utf8");
+    await writeFile(messagesPath(transcriptsDir, session), '{"round":1,"seq":0}\n', "utf8");
+    await writeFile(foldsPath(transcriptsDir, session), '{"foldId":"f:1"}\n', "utf8");
+    await writeFile(recoveryRowsPath(transcriptsDir, session), '{"round":1}\n', "utf8");
+    await writeFile(join(transcriptsDir, `${session}.state.json`), "{}", "utf8");
+
+    // 改造前实测：这里返回 5 行（真会话 + 四份侧车）
+    const listed = await scanSessions({ cwd: DIR_A, transcriptsDir });
+    assert.deepEqual(
+      listed.map((entry) => entry.sessionId),
+      [session],
+      `侧车被当会话扫出来了：${JSON.stringify(listed.map((entry) => entry.sessionId))}`,
+    );
+    assert.equal(
+      await resolveContinueSessionId({ cwd: DIR_A, transcriptsDir }),
+      session,
+      "-c 必须取到真会话 id，而不是侧车名",
+    );
+
+    // 大写侧车后缀一并排除（`safeRunId` 的后缀比对本就大小写不敏感：大小写不敏感卷上
+    // `job.EVENTS.jsonl` 与 `job.events.jsonl` 是同一个文件）；另一个真会话不受牵连
+    const other = `${defaultSessionId(DIR_A)}-plain`;
+    await writeFile(join(transcriptsDir, `${other}.EVENTS.jsonl`), '{"eventKey":"e:2"}\n', "utf8");
+    await writeFile(join(transcriptsDir, `${other}.jsonl`), line("另一个真会话"));
+    const listed2 = await scanSessions({ cwd: DIR_A, transcriptsDir });
+    assert.deepEqual(
+      listed2.map((entry) => entry.sessionId).sort(),
+      [session, other].sort(),
+      `大写侧车或别的真会话处理错了：${JSON.stringify(listed2.map((entry) => entry.sessionId))}`,
+    );
+  } finally {
+    await rm(join(transcriptsDir, "..", ".."), { recursive: true, force: true });
+  }
 });

@@ -989,10 +989,38 @@ function executeExecCommand(input, cwd, execCeilingMs) {
       ["-c", command],
       { cwd, detached: true, stdio: "ignore" },
     );
-    child.unref();
-    return Promise.resolve(
-      `服务已启动（PID ${child.pid ?? "未知"}）：${truncateDisplayText(command.trim(), 200)}`,
-    );
+    // issue #1304：**spawn 的失败是异步的 `error` 事件**（ENOENT / EPERM / EMFILE …），不是抛。
+    // 原先这里只 `child.unref()` 就走 ⇒ 没人监听 `error` ⇒ 未处理的 'error' 事件把整个进程
+    // 打死（一次工具调用本该回一段错误文本给模型，而不是带走 CLI）。现在立刻挂上监听，
+    // 把失败转成工具结果文本；`unref()` 保留（后台服务不得拖住进程退出）。
+    // 错误信息不吞：`code` 与 `message` 逐字进文案。
+    return new Promise((resolve) => {
+      let settled = false;
+      /** @type {string | null} */
+      let failureDetail = null;
+      child.on("error", (error) => {
+        failureDetail = [error?.code, error?.message ?? String(error)]
+          .filter((part) => part !== undefined && part !== null && part !== "")
+          .join("：");
+        if (settled) return;
+        settled = true;
+        resolve(`错误：后台命令启动失败：${failureDetail}`);
+      });
+      child.unref();
+      // spawn 的失败在下一个宏任务之前报出来；没报出来就算启动成功（保持改造前
+      // 「立即返回」的语义）。`pid === undefined` 是 spawn 根本没起子进程的兜底。
+      setImmediate(() => {
+        if (settled) return;
+        settled = true;
+        if (child.pid === undefined) {
+          resolve(`错误：后台命令启动失败：${failureDetail ?? "spawn 未产生子进程（无 pid）"}`);
+          return;
+        }
+        resolve(
+          `服务已启动（PID ${child.pid ?? "未知"}）：${truncateDisplayText(command.trim(), 200)}`,
+        );
+      });
+    });
   }
 
   const timeoutMs = getCommandTimeoutMs(command, { ceilingMs: execCeilingMs });
