@@ -117,6 +117,9 @@ const OUTPUT_LIMIT = 4096;
 // 尾部保留比例（截断时）：结局（报错 / exit / 汇总）留在尾部可见
 const TRUNCATE_TAIL_SHARE = 0.25;
 const DEFAULT_EXEC_TIMEOUT_MS = 120_000;
+// issue #1343 二轮评审：`execFile` 的 `timeout` 超过 Node 定时器上限 2^31-1 ms 会被截成 1ms（秒超时）。
+// 这是模型可传 `timeoutMs` 的硬上界：schema 按它拒（`maximum`），`getCommandTimeoutMs` 再钳一道（防御）。
+const MAX_EXEC_TIMEOUT_MS = 2_147_483_647;
 // 安装/编译类命令（apt/pip/make 等）给更长时间——但**必须短于 chat 的 idle 窗口**（issue #433 T0）：
 // idle 的计时起点更早（模型请求期就开始走），同值时 idle 必然先响 ⇒ 这条「命令超时」事实上不可达，
 // 一条挂住的安装命令的结局是「整个 run 被打死」而不是「命令超时」。所以它由 idle 默认窗口减去
@@ -333,7 +336,9 @@ export function getCommandTimeoutMs(command, { ceilingMs, requestedMs } = {}) {
   const install = isInstallCommand(command);
   // issue #1343：模型可传的 `requestedMs`（来自 exec 入参 `timeoutMs`）优先于按档默认，但低于显式配置
   // `ERIX_EXEC_TIMEOUT_MS`（运维钉死的口径最大），最后仍被 `ceilingMs` 收口——天花板不许被绕过。
-  const requested = Number.isInteger(requestedMs) && requestedMs > 0 ? requestedMs : null;
+  const requested = Number.isInteger(requestedMs) && requestedMs > 0
+    ? Math.min(requestedMs, MAX_EXEC_TIMEOUT_MS)
+    : null;
   const tier = explicit ?? requested ?? (install ? INSTALL_EXEC_TIMEOUT_MS : DEFAULT_EXEC_TIMEOUT_MS);
   if (!Number.isFinite(ceilingMs) || ceilingMs <= 0) return tier;
   return Math.min(tier, ceilingMs);
@@ -416,6 +421,7 @@ const schemas = [
         timeoutMs: {
           type: "integer",
           minimum: 1,
+          maximum: MAX_EXEC_TIMEOUT_MS,
           description: "optional per-call timeout in ms (clamped by the exec ceiling); default 120000 (install tier 240000)",
         },
       },

@@ -11,6 +11,7 @@ import test from "node:test";
 
 import { getCommandTimeoutMs } from "../bin/tools.js";
 import { createToolRegistry } from "../src/tools/registry.js";
+import { assembleToolSurface } from "../src/tools/surface.js";
 import { makeTmp } from "./helpers/tmp.js";
 
 /** 显式配置（ERIX_EXEC_TIMEOUT_MS）优先级高于 requestedMs，会盖掉本用例的取值断言：进用例前摘掉。 */
@@ -112,3 +113,50 @@ test("exec 带 timeoutMs:1 ⇒ 不被 minimum 拒（#1343 评审：minimum 边�
   assert.doesNotMatch(result, /minimum/u, "下界处的正当值不得被当越界拒掉");
   assert.doesNotMatch(result, /unknown field/u);
 });
+
+// —— 以下：#1343 二轮评审 ——
+
+test("assembleToolSurface 按工具限定豁免：__erix 只放行给声明它的 part 的工具（#1343 二轮 SF1）", async () => {
+  const partNotes = {
+    id: "notes",
+    summary: "s",
+    definitions: [{ name: "note_take", inputSchema: { type: "object", properties: { key: { type: "string" } }, required: ["key"], additionalProperties: false } }],
+    internalInputFields: ["__erix"],
+    executeTool: async (name) => `ran:${name}`,
+  };
+  const partOther = {
+    definitions: [{ name: "other", inputSchema: { type: "object", properties: { a: { type: "string" } }, required: ["a"], additionalProperties: false } }],
+    executeTool: async (name) => `ran:${name}`,
+  };
+  const surface = assembleToolSurface({ parts: [partNotes, partOther] });
+  // notes 工具带 __erix ⇒ 豁免、进 executor。
+  assert.equal(await surface.executeTool("note_take", { key: "k", __erix: { runId: "r" } }), "ran:note_take");
+  // 同一面上的另一个 additionalProperties:false 工具带 __erix ⇒ 必须被拒（不再连带豁免）。
+  assert.match(await surface.executeTool("other", { a: "x", __erix: {} }), /unknown field .*__erix/u);
+});
+
+test("createToolRegistry internalInputFieldsByTool：豁免只作用于声明它的那个工具（#1343 二轮 SF1）", async () => {
+  const mk = (name) => ({ name, inputSchema: { type: "object", properties: { a: { type: "string" } }, additionalProperties: false } });
+  const ex = (name) => () => `ran:${name}`;
+  const reg = createToolRegistry({
+    executors: { x: ex("x"), y: ex("y") },
+    schemas: [mk("x"), mk("y")],
+    internalInputFieldsByTool: { x: ["__erix"] },
+  });
+  assert.equal(await reg.executeTool("x", { a: "v", __erix: {} }), "ran:x");
+  assert.match(await reg.executeTool("y", { a: "v", __erix: {} }), /unknown field .*__erix/u);
+});
+
+test("exec 带 timeoutMs 超过上界 ⇒ 被 schema 拒（#1343 二轮 SF2）", async () => {
+  const cliTools = await cli();
+  const result = await cliTools.executeTool("exec", { command: "echo hi", timeoutMs: 2147483648 }, {});
+  assert.match(result, /timeoutMs/u, "错误文案要点名字段");
+  assert.match(result, /maximum/u, "要报上界（超过 Node 定时器上限会被截成 1ms）");
+  assert.doesNotMatch(result, /hi/, "超限值不得执行");
+});
+
+test("getCommandTimeoutMs 对超大 requested 钳到 <= 2147483647（#1343 二轮 SF2）", withoutExplicitEnv(() => {
+  const capped = getCommandTimeoutMs("node --test", { requestedMs: 5_000_000_000 });
+  assert.ok(capped <= 2_147_483_647, `超大 requested 必须被钳到 Node 定时器上限，实际 ${capped}`);
+  assert.equal(capped, 2_147_483_647);
+}));

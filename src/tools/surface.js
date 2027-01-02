@@ -95,10 +95,10 @@ export function assembleToolSurface({ parts, loaded } = {}) {
   /** issue #1093（F6）：id → 已建场景条目，用于同 id 去重（合并到同一条，不重复出条目）。 */
   /** @type {Map<string, { id: string, summary: string, declared: any[], deferred: any[] }>} */
   const sceneById = new Map();
-  // issue #1343 评审：汇聚各 part 声明的内部注入字段（如 notes 的 `__erix`），嗂给共享 registry。
-  // 只有真正做注入的那个 part 才声明，于是含 notes 的面才豁免 `__erix`，其余面（如纯 exec / skills）照拒。
-  /** @type {Set<string>} */
-  const internalInputFields = new Set();
+  // issue #1343 二轮评审：按**工具名**记内部注入字段（如 notes part 给 note_* 声明 `__erix`），而不是
+  // 全局聚合——于是同一面上的其它 `additionalProperties:false` 工具（如 exec）不会连带豁免。
+  /** @type {Map<string, Set<string>>} */
+  const internalInputFieldsByTool = new Map();
   const isLoaded = createLoadedMatcher(loaded);
 
   for (const part of partList) {
@@ -130,13 +130,11 @@ export function assembleToolSurface({ parts, loaded } = {}) {
         scenes.push(sceneEntry);
       }
     }
-    // issue #1343 评审：收该 part 声明的内部注入字段（只有带 executeTool 且真进面的 part 才参与，
-    // 上面已对缺 executeTool 的 part continue）。
-    if (Array.isArray(part.internalInputFields)) {
-      for (const field of part.internalInputFields) {
-        if (typeof field === "string" && field.length > 0) internalInputFields.add(field);
-      }
-    }
+    // issue #1343 二轮评审：把该 part 声明的内部注入字段解析成一份集，稍后只挂到**该 part 真正进面的工具**上
+    // （先到者赢：被忽略的重复定义不记）。
+    const partInternalFields = Array.isArray(part.internalInputFields)
+      ? new Set(part.internalInputFields.filter((field) => typeof field === "string" && field.length > 0))
+      : null;
     for (const definition of partDefinitions) {
       const name = definition?.name;
       if (typeof name !== "string" || name.length === 0) {
@@ -155,6 +153,10 @@ export function assembleToolSurface({ parts, loaded } = {}) {
       seen.add(name);
       // 装配器唯一调用的形态：位置参数。context（含 signal）原样透传（执行器已在上面整份校过）。
       executors[name] = (input, context) => partExecuteTool(name, input, context);
+      // issue #1343 二轮评审：豁免按工具限定——只有声明了内部注入字段的 part，它自己进面的工具才记名。
+      if (partInternalFields !== null && partInternalFields.size > 0) {
+        internalInputFieldsByTool.set(name, partInternalFields);
+      }
       // **执行器面与 schema 面永远是全量**（direct + deferred）：声明集只是其中被挑出去的那一份。
       catalog.push(definition);
       if (definition.exposure === "deferred") {
@@ -185,7 +187,7 @@ export function assembleToolSurface({ parts, loaded } = {}) {
 
   // registry 拿的是**全量 catalog**：被模型直点的 deferred 工具必须能跑（要同时有 schema 与 executor），
   // 没有 deferred 工具时 catalog 与 definitions 逐字相同 ⇒ 行为与今天无异。
-  const registry = createToolRegistry({ executors, schemas: catalog, internalInputFields });
+  const registry = createToolRegistry({ executors, schemas: catalog, internalInputFieldsByTool });
   // issue #1306：返回的 `executeTool` 归一两种形态（结构化单对象 + 位置参数），于是这个面直接
   // 可以当 `port.tools` 交给 `createAssemblyPort`；位置形态的老调用方行为逐字不变。
   return {
