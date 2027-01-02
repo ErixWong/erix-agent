@@ -187,7 +187,7 @@ function storeErrorReason(error) {
  * 两道：① 已知宿主根目录（homedir / cwd）整串替换——连不带前导 `/` 的后缀也打掉；
  * ② 通用形状：边界（行首/空白/引号/全形冒号/开括号）后紧跟 `/…` 或 `C:\…` 的一串。
  * 不碰 URL（`https://x/y` 的前导是 ASCII 冒号，不在边界集里）也不碰 `read/write` 这类词内斜杠。
- * `(` 作边界时**不算 `](` 形态**（Markdown 链接）——见下方复审三轮的注释。
+ * `(` 一律是边界（**包括** `](` 形态）—— 宁可把 Markdown 链接打坏，不可漏路径；取舍见下方注释。
  * @param {string} text
  * @returns {string}
  */
