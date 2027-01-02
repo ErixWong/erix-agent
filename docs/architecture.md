@@ -367,7 +367,10 @@ The result shape is:
     reason?,
     detail?,
     metrics: {
-      verified, skipped, revised, unverified, guard_error
+      // issue #1338：guard 时代的键（`verified` / `skipped` / `revised` / `unverified` /
+      // `guard_error`）已删——它们与 `status` 是同一条事实的第二把尺。剩下的键只做可观测性：
+      deliverables_checked, deliverables_failed,   // present only when criteria were declared
+      deliverable_gap_rounds,                      // present only when a gap round actually ran
     }
   },
   runState?,

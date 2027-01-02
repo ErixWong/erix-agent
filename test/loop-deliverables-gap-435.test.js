@@ -214,11 +214,8 @@ test("#435 ④ 未声明 deliverables ⇒ 逐字不变（不补跑、不多发�
   assert.equal(result.termination.reason, "judge_done");
   assert.equal(provider.requests.length, 1, "没有判据就没有补齐轮");
   assert.equal(gapEvents(events).length, 0);
-  assert.deepEqual(result.verification.metrics, {
-    verified: 0,
-    skipped: 0,
-    unverified: 0,
-  }, "未声明判据时 metrics 只有三个基础计数（无 deliverables_*、无 deliverable_gap_rounds）");
+  assert.deepEqual(result.verification.metrics, {},
+    "未声明判据 ⇒ `metrics` 是空对象（无 deliverables_*、无 deliverable_gap_rounds，也无 guard 时代的三态计数）");
 });
 
 // ── ⑤ 判据本体：非空且整份不等于占位符 ─────────────────────────────────────────────────

@@ -272,7 +272,10 @@ deliverables: [
     reason?,
     detail?,
     metrics: {
-      verified, skipped, revised, rerun_cited, unverified, guard_error
+      // issue #1338：guard 时代的键（`verified` / `skipped` / `revised` / `unverified` /
+      // `guard_error`）已删——它们与 `status` 是同一条事实的第二把尺。剩下的键只做可观测性：
+      deliverables_checked, deliverables_failed,   // 只在声明了判据时存在
+      deliverable_gap_rounds,                      // 只在真的补过一轮时存在
     }
   },
   runState?,

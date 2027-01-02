@@ -589,7 +589,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.equal(sandbox.upstream.requestCount, 2, "一轮工具调用 + 一轮终稿，共两次模型请求");
     assert.equal(result.code, EXIT_OK, `verified 的 run 才退 0；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
     assert.match(result.stdout, /已核验/u);
-    assert.match(result.stdout, /guard=\{verified:1/u);
+    assert.match(result.stdout, /guard=\{deliverables_checked:1/u);
     // 工具是在这个真子进程里真的执行的：它的副作用必须在项目目录里看得见。
     assert.equal(readFileSync(join(sandbox.project, "t2-tool-side-effect.txt"), "utf8"), "side");
     assert.match(result.stdout, /T2MARKER=alpha-777/u, "工具输出要在 stdout 里可见");
@@ -625,7 +625,8 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     );
     assert.match(result.stdout, /deliverables_failed/u, "输出必须点名原因");
     assert.match(result.stdout, /交付物判据没过/u);
-    assert.match(result.stdout, /guard=\{verified:0,skipped:0,revised:0,unverified:1,guard_error:0,deliverables_checked:1,deliverables_failed:1\}/u,
+    // issue #1338（验收第 3 条）：统计行只剩契约里的判据计数（guard 时代的五个位已删）。
+    assert.match(result.stdout, /guard=\{deliverables_checked:1,deliverables_failed:1\}/u,
       `统计行要同时给出判据计数；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
     assert.match(result.stdout, /未核验，不可信/u);
     // 盘上确实没有那个文件（判据判的是磁盘事实，不是模型的嘴）
@@ -715,13 +716,12 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       `判据全通过必须是 verified（退 0，不再是「没验」的 4）；实得 ${result.code}；`
       + `stdout=${JSON.stringify(result.stdout.slice(-500))} stderr=${JSON.stringify(result.stderr.slice(-300))}`);
     assert.match(result.stdout, /已核验/u, "判据过的 run 终稿标题应是「已核验」");
-    // 统计行的前五个位现在就是 `verification.status` 的计数（#1338：guard 裁决已整面退位）：
-    // verified:1 / skipped:0 / unverified:0，而 `revised` 与 `guard_error` 是为行形稳定留的永远 0 位；
-    // 后两位是判据计数（跑了 1 条、0 条没过）。
+    // 统计行现在只给判据计数（#1338 验收第 3 条：核验状态只住在 `verification.status`，
+    // metrics 不再重复它）：跑了 1 条、0 条没过。
     assert.match(
       result.stdout,
-      /guard=\{verified:1,skipped:0,revised:0,unverified:0,guard_error:0,deliverables_checked:1,deliverables_failed:0\}/u,
-      `统计行要同时给出核验状态与判据计数；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
+      /guard=\{deliverables_checked:1,deliverables_failed:0\}/u,
+      `统计行要给出判据计数（核验状态看终稿标题与退出码）；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
     );
   });
 
@@ -748,8 +748,8 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.match(result.stdout, /交付物判据没过/u);
     assert.match(
       result.stdout,
-      /guard=\{verified:0,skipped:0,revised:0,unverified:1,guard_error:0,deliverables_checked:1,deliverables_failed:1\}/u,
-      `统计行要同时给出核验状态与判据计数（真空通过那格这里会是 failed:0）；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
+      /guard=\{deliverables_checked:1,deliverables_failed:1\}/u,
+      `统计行要给出判据计数（真空通过那格这里会是 failed:0）；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
     );
   });
 
@@ -777,8 +777,8 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       `判据没过必须是 unverified:deliverables_failed（退 2，不再是「没验」的 4）；`
       + `实得 ${result.code}；stdout=${JSON.stringify(result.stdout.slice(-500))}`);
     assert.match(result.stdout, /未核验，不可信/u, "终稿必须被标成不可信（文案与退出码不许再自相矛盾）");
-    // 状态计数（unverified:1）与判据计数同排可见，互不掩盖。
-    assert.match(result.stdout, /guard=\{verified:0,skipped:0,revised:0,unverified:1,/u,
+    // 判据计数与机器结论同排可见（#1338：状态计数已从 metrics 删，状态只住在 `verification.status`）。
+    assert.match(result.stdout, /guard=\{deliverables_checked:1,deliverables_failed:1/u,
       `统计行要同时给出核验状态与机器结论；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
   });
 
@@ -1100,7 +1100,9 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     assert.match(line, /deliverables_checked:1/u,
       `统计行必须给出判据计数；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.match(line, /deliverables_failed:1/u, "判据没过必须计数（这是 #391「真空通过」的反例）");
-    assert.match(line, /unverified:1/u, "终局是 unverified（不是 verified，也不是「没验」）");
+    // issue #1338（验收第 3 条）：状态计数已从 metrics 删——这一行里的状态证据就是
+    // `deliverables_failed:1`（它存在本身也证明闸门跑过，不是 `guard=off` 那种「没验」）。
+    assert.doesNotMatch(line, /guard=off/u, "声明了判据 ⇒ 不许渲染成 off");
     // repl 没有退出码承诺：终局 unverified 也退 0（与 chat 的 exit 2 是两条承诺面，别混）。
     assert.equal(result.code, 0, `repl 只在非 TTY 时置退出码 1；实得 ${result.code}，stderr=${JSON.stringify(result.stderr.slice(-300))}`);
   });
@@ -1134,7 +1136,9 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     const line = guardStatsLine(result.stdout);
     assert.match(line, /deliverables_checked:1/u, `stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.match(line, /deliverables_failed:0/u, "判据成立时必须是 0（不是「没跑」）");
-    assert.match(line, /unverified:0/u);
+    // #1338：metrics 里不再有状态计数；`guard` 不是 off 且 `deliverables_failed:0` 就是这一格
+    // 拿到 verified 的全部证据（上面两条断言已钉住）。
+    assert.doesNotMatch(line, /guard=off/u);
   });
 
   it("② 反证：同一声明，文件写到**会话目录之外** ⇒ 判据不过（deliverables_failed:1）", async (t) => {
@@ -1168,7 +1172,8 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     assert.match(line, /deliverables_checked:1/u);
     assert.match(line, /deliverables_failed:1/u,
       "同名文件在别的目录里不算交付：判据锚在会话进程目录，不是「盘上随便哪个 report.md」");
-    assert.match(line, /unverified:1/u);
+    assert.doesNotMatch(line, /guard=off/u,
+      "#1338：状态计数不在 metrics 里 ⇒ 这一行的状态证据是 failed 计数与非-off");
   });
 });
 
@@ -1223,13 +1228,13 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
       "裸判据按进程 cwd 解析原始路径——这里钉住它解析的是子进程的那个 cwd");
     const line = guardStatsLine(result.stdout);
     assert.match(line,
-      /guard=\{verified:1,skipped:0,revised:0,unverified:0,guard_error:0,deliverables_checked:1,deliverables_failed:0\}/u,
-      `判据成立时必须 checked:1 / failed:0 且核验状态是 verified；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
+      /guard=\{deliverables_checked:1,deliverables_failed:0\}/u,
+      `判据成立时必须 checked:1 / failed:0（核验状态看退出码与终稿标题）；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.equal(result.code, 0,
       `repl 只在非 TTY 时置退出码 1；实得 ${result.code}，stderr=${JSON.stringify(result.stderr.slice(-300))}`);
   });
 
-  it("② 相对路径写过又被删掉 ⇒ deliverables_checked:1 / deliverables_failed:1 / unverified:1（收尾时的磁盘事实）", async (t) => {
+  it("② 相对路径写过又被删掉 ⇒ deliverables_checked:1 / deliverables_failed:1（收尾时的磁盘事实）", async (t) => {
     if (PTY_DRIVER === null) {
       t.skip("本环境没有可用的 PTY 驱动（`script`）：repl 非交互终端会拒绝启动，进程级证据无法在此机上取");
       return;
@@ -1261,7 +1266,8 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
       `统计行必须给出判据计数；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.match(line, /deliverables_failed:1/u,
       "裸判据必须在收尾时重新 stat 一次原始路径（读过就忘 = 假阳）");
-    assert.match(line, /unverified:1/u, "终局是 unverified（不是 verified，也不是「没验」）");
+    // #1338：状态计数不在 metrics 里 ⇒ failed:1 + 非 off 就是终局未过的证据（上面已钉）。
+    assert.doesNotMatch(line, /guard=off/u);
     assert.equal(result.code, 0,
       "repl 没有退出码承诺：终局 unverified 也退 0（chat 的 exit 2 是另一条承诺面，别混）");
   });

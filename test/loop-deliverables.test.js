@@ -129,8 +129,10 @@ test("#386-2 R4-1 未声明 deliverables：verification=skipped/no_checks，metr
     maxRounds: 3,
     executeTool: async () => "ok",
   });
-  assert.deepEqual(result.verification, { status: "skipped", reason: "no_checks", metrics: { verified: 0, skipped: 0, unverified: 0 } });
-  assert.deepEqual(result.verification.metrics, { verified: 0, skipped: 0, unverified: 0 });
+  assert.deepEqual(result.verification, { status: "skipped", reason: "no_checks", metrics: {} });
+  // issue #1338（验收第 3 条）：未声明判据 ⇒ 闸门没跑 ⇒ `metrics` 是空对象（guard 时代那三个
+  // 永远 0 的残留位已删）。
+  assert.deepEqual(result.verification.metrics, {});
   assert.equal(events.some((e) => e.type === "deliverables"), false, "未声明判据不许发 deliverables 事件");
   assert.equal(events.some((e) => e.type === "final_guard"), false);
 });
@@ -157,7 +159,8 @@ test("#386-2 R4-2 声明的判据全过 ⇒ verified，deliverables_checked/fail
   const outcome = result.verification.metrics;
   assert.equal(outcome.deliverables_checked, 1);
   assert.equal(outcome.deliverables_failed, 0);
-  assert.equal(outcome.verified, 1);
+  // issue #1338：三态计数已从 metrics 删除（「过了」就是 `status: "verified"`，不留第二把尺）。
+  assert.equal("verified" in outcome, false, "metrics 里不许再出现 guard 时代的 verified 计数");
   const ev = events.filter((e) => e.type === "deliverables");
   assert.equal(ev.length, 1, "每次终局核一遍");
   assert.equal(ev[0].action, "verified");
@@ -178,8 +181,9 @@ test("#386-2 R4-3 判据失败 ⇒ unverified:deliverables_failed（机器证据
   assert.equal(verification.reason, "deliverables_failed");
   assert.equal(verification.metrics.deliverables_checked, 2);
   assert.equal(verification.metrics.deliverables_failed, 1);
-  assert.equal(verification.metrics.verified, 0);
-  assert.equal(verification.metrics.unverified, 1);
+  // issue #1338：旧的两个状态计数已删——状态只住在 `verification.status` 里。
+  assert.equal("verified" in verification.metrics, false);
+  assert.equal("unverified" in verification.metrics, false);
   const ev = events.filter((e) => e.type === "deliverables")[0];
   assert.equal(ev.action, "unverified", "事件里也留机器结论");
   assert.equal(ev.deliverables_failed, 1);
@@ -212,7 +216,8 @@ test("#386-2 R4-5a check 抛异常 ⇒ 闸门判未过（fail-closed），且绝
     deliverables: [{ name: "boom", check: async () => { throw new Error("宿主判据炸了"); } }],
   });
   assert.equal(result.verification.status, "unverified");
-  assert.equal(result.verification.metrics.unverified, 1);
+  // issue #1338：不再看 `metrics.unverified`（那个计数已删）；抛错的判据就是「那条没过」。
+  assert.equal("unverified" in result.verification.metrics, false);
 });
 
 test("#386-2 R4-5b check 超时 ⇒ 闸门判未过（复用 deliverablesTimeoutMs），且绝不出现 verified", async () => {

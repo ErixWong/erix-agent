@@ -383,7 +383,8 @@ export function createTerminationManager(ctx) {
     const emitEvent = ctx.emitEvent;
     // **机器闸门**：宿主声明的判据没过 ⇒ 不许盖 `verified` 章（机器证据 = 唯一验收事实）。
     if (outcome.allPassed) {
-      ctx.verificationMetrics.verified += 1;
+      // issue #1338（验收第 3 条）：不再 `verificationMetrics.verified += 1`——「过了几遍」与
+      // `verification.status` 同事，只留 `status` 这一把尺；计数只留 `deliverables_checked/failed`。
       ctx.verification = { status: "verified" };
       emitEvent({
         type: "deliverables",
@@ -393,7 +394,7 @@ export function createTerminationManager(ctx) {
       });
       return { ran: true, allPassed: true, failed: 0, failures: [] };
     }
-    ctx.verificationMetrics.unverified += 1;
+    // issue #1338（验收第 3 条）：同上，不再 `verificationMetrics.unverified += 1`。
     ctx.verification = { status: "unverified", reason: "deliverables_failed" };
     emitEvent({
       type: "deliverables",

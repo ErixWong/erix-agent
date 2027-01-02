@@ -265,19 +265,18 @@ test("CLI uses distinct nonzero exits for unverified and skipped verification (#
   );
 });
 
-test("CLI formats guard metrics and shows disabled guards explicitly", () => {
+test("CLI formats deliverable metrics and shows a gate without criteria as off", () => {
+  // issue #1338（验收第 3 条）：`verification.metrics` 的键集只剩契约里那几个（`deliverables_checked`
+  // / `deliverables_failed`，外加只在补过一轮时出现的 `deliverable_gap_rounds`）。
+  // guard 时代的 `verified` / `skipped` / `revised` / `unverified` / `guard_error` 没有任何生产者：
+  // 即使调用方的载荷里还躺着它们（旧行），渲染也不给缺席的键补 0。
   assert.equal(
     formatGuardMetrics({
       status: "verified",
-      metrics: {
-        verified: 1,
-        skipped: 0,
-        revised: 1,
-        unverified: 0,
-        guard_error: 0,
-      },
+      metrics: { deliverables_checked: 1, deliverables_failed: 0, revised: 7, guard_error: 9 },
     }),
-    "guard={verified:1,skipped:0,revised:1,unverified:0,guard_error:0}",
+    "guard={deliverables_checked:1,deliverables_failed:0}",
+    "死键不得被渲染回来（即使载荷里有）",
   );
   // issue #1338：闸门不再挂在 guard 里面 ⇒ 理由从 `no_final_guard` 改名为 `no_checks`
   // （没声明任何判据 = 「闸门根本没跑」，退出码仍是 4）。渲染面依旧逐字 `guard=off`。
@@ -285,31 +284,35 @@ test("CLI formats guard metrics and shows disabled guards explicitly", () => {
     formatGuardMetrics({ status: "skipped", reason: "no_checks" }),
     "guard=off",
   );
-  // issue #391 R3：声明了交付物判据时（引擎才写这两个计数）多渲染两个键。
+  assert.equal(
+    formatGuardMetrics({ status: "skipped", reason: "no_final_guard" }),
+    "guard=off",
+    "旧版本的 `no_final_guard` 依旧当 off 渲染（行形承诺逐字不变）",
+  );
+  // 判据没过：两个计数都在，但没有一个 guard 残留位。
   assert.equal(
     formatGuardMetrics({
       status: "unverified",
       reason: "deliverables_failed",
-      metrics: {
-        verified: 0,
-        skipped: 0,
-        revised: 0,
-        unverified: 1,
-        guard_error: 0,
-        deliverables_checked: 1,
-        deliverables_failed: 1,
-      },
+      metrics: { deliverables_checked: 1, deliverables_failed: 1 },
     }),
-    "guard={verified:0,skipped:0,revised:0,unverified:1,guard_error:0,deliverables_checked:1,deliverables_failed:1}",
+    "guard={deliverables_checked:1,deliverables_failed:1}",
   );
-  // 未声明判据时那一行**逐字不变**（既有五个键、同序、无多余尾巴）——上面第一条就是这一格的锁。
+  // 补齐轮发生过 ⇒ `deliverable_gap_rounds` 按契约排在最后（只在真补过时有这个键）。
   assert.equal(
     formatGuardMetrics({
-      status: "verified",
-      metrics: { verified: 1, skipped: 0, revised: 0, unverified: 0, guard_error: 0 },
+      status: "unverified",
+      reason: "deliverables_failed",
+      metrics: { deliverables_checked: 2, deliverables_failed: 1, deliverable_gap_rounds: 1 },
     }),
-    "guard={verified:1,skipped:0,revised:0,unverified:0,guard_error:0}",
+    "guard={deliverables_checked:2,deliverables_failed:1,deliverable_gap_rounds:1}",
   );
+  // 闸门没过遍（没有判据计数可报）⇒ 空集合，而不是给五个死位补 0。
+  assert.equal(
+    formatGuardMetrics({ status: "verified", metrics: {} }),
+    "guard={}",
+  );
+  assert.equal(formatGuardMetrics(undefined), "guard=off", "没有 verification 载荷就是 off");
 });
 
 test("archive guidance is present once in the system prompt", async () => {

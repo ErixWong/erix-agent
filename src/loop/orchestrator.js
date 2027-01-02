@@ -3065,15 +3065,15 @@ export async function runToolLoop(options) {
   // issue #165：verification 已进入作用域，接管读取器（在此之前的早退 fail() 读到 undefined
   // → run_outcome 记录不带 verification 字段，而不是写一个假状态）。
   runLoopState.verificationReader = () => verification;
-  // issue #1338：`verificationMetrics`（原 `guardMetrics`）是验收计数的唯一之家。三态计数
-  // （verified/skipped/unverified）恒在；`deliverables_checked` / `deliverables_failed` 只在
-  // 声明了 `deliverables` 时存在；`deliverable_gap_rounds` 只在**真的补跑过**时现写。
-  /** @type {{ verified: number, skipped: number, unverified: number, deliverables_checked?: number, deliverables_failed?: number, deliverable_gap_rounds?: number }} */
+  // issue #1338（验收第 3 条）：`verificationMetrics`（原 `guardMetrics`）是验收计数的**唯一之家**，
+  // 键集与契约逐字对齐：`deliverables_checked` / `deliverables_failed`（跳多次闸门过遍计数）**只在
+  // 声明了 `deliverables` 时存在**；`deliverable_gap_rounds` 只在**真的补跑过**时现写。
+  // guard 时代的三态计数（`verified` / `skipped` / `unverified`）已删——它们与
+  // `verification.status` 是同一条事实的第二把尺（裁决：只留 `status`，`metrics` 只做可观测性）。
+  /** @type {{ deliverables_checked?: number, deliverables_failed?: number, deliverable_gap_rounds?: number }} */
   const verificationMetrics = {
-    verified: 0,
-    skipped: 0,
-    unverified: 0,
-    // 这两个键**只在声明了 `deliverables` 时才存在**——未声明时 metrics 与今天逐字一致。
+    // 这两个键**只在声明了 `deliverables` 时才存在**——未声明时 `metrics` 是 `{}`（闸门没跑就
+    // 没有任何可观测的计数，而不是三个永远 0 的 guard 残留位）。
     ...(resolvedDeliverables === undefined
       ? {}
       : { deliverables_checked: 0, deliverables_failed: 0 }),
