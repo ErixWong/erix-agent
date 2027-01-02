@@ -127,27 +127,30 @@ Agent 行为难以预测。统一 Headless Agent 的价值，就是让业务代�
 src/
   index.js                 公共导出（包根）
   assembly.js              AssemblyPort 校验（宿主边界）
+  assembly-validators.js   装配入口与细粒度 loop 选项共用的边界校验器（缺 capability 报告的唯一来源）
+  board-budget.js          折叠上下文白板预算：由窗口推导的白板上限（0.5%，夹在 300–4000）与
+                           摘要器输出上限——run-state / fold-llm / orchestrator 三处同源
   run-state.js             有界确定性与语义 run state
   tokens.js                保守 token 估算
   tool-fact.js             tool-result 事实契约：唯一构造器 + owner 常量
   project-instructions.js  项目指令发现：只读 <cwd>/AGENTS.md，有界
   loop/                    编排核心：runToolLoop（orchestrator.js）、provider runner、judge/recall runner、
                            终止分类、续跑、预算、tool-result TTL、事件分层
-  compact/                 上下文压缩：策略（fold-llm / fold-statistical）、折叠账本与归档、续跑裁剪、
-                           滚动改写、拆轮
+  compact/                 上下文压缩：唯一在跑的整轮策略（fold-llm；foldStatistical 这个 id 只作为已退役的
+                           compactionStats 键留着——#1289）、折叠账本与归档、续跑裁剪、滚动改写、拆轮
   store/                   transcript / run-state / recovery-row 存储（memory、file）、notes store、
                            append-user-turn、cancel-user-turn、folds
   providers/               OpenAI 兼容 provider、payload/timeout、错误分类
   messages/                规范消息/工具转换、OpenAI 归一化、工具参数修复
   reflection/              轮次治理（judge、governor、l0 facts、收尾协议）
   config/                  模型配置提供器（env、json-file、slot、static）与 API key
-  tools/                   工具注册表、provider 适配器、出厂文件工具、notes/recall 工具、delegation/（子 run 记账）
+  tools/                   工具注册表、文件规范工具、notes 工具、账本回忆层（recall.js / recall-ask.js）、delegation/（子 run 记账）
   text/                    模型 JSON 解析/修复与标签归一化
   normalization/           normalizeModelJson（模型输出归一化基底）
   skills/                  skill 包发现与加载器
 ```
 
-`src/index.js` 导出 provider、规范消息转换、token 与压缩辅助函数、transcript store、run-state 辅助函数、多轮预写辅助函数（`appendUserTurn`）、配置 provider、`runToolLoop` 以及 reflection 辅助函数，另有模型输出归一化底座（`normalizeModelJson`，issue #406——带确定性修复与可选 LLM 兜底的**异步**入口，**不**取代同步 L0 的 `parseModelJson`）与槽位 → provider 构造件（`loadModelSlot` / `createProviderForSlot`）。可选的 `erix-agent/tools` 子路径导出工具 registry 和 provider 辅助函数、文件与 notes 的规范工厂，
+`src/index.js` 导出 provider、规范消息转换、token 与压缩辅助函数、transcript store、run-state 辅助函数、多轮预写辅助函数（`appendUserTurn`）、`runToolLoop` 以及 reflection 辅助函数，另有模型输出归一化底座（`normalizeModelJson`，issue #406——带确定性修复与可选 LLM 兜底的**异步**入口，**不**取代同步 L0 的 `parseModelJson`）与槽位 → provider 构造件（`loadModelSlot` / `createProviderForSlot`——issue #929 把配置间接层工厂（`createStaticModelConfigProvider` / `createJsonFileModelConfigProvider`）从包入口摘掉之后，这就是宿主唯一可见的配置面）。可选的 `erix-agent/tools` 子路径导出工具 registry 和 provider 辅助函数、文件与 notes 的规范工厂，
 以及技能包 loader（`discoverSkills` / `loadSkill` / `buildSkillTools`，issue #197——内置技能
 目录由调用方以 `bundledDir` 传入，库内不按自身文件层级猜路径）；模型侧取回采用 note-first（`note_list` → `note_read`）。
 
