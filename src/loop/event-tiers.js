@@ -132,7 +132,11 @@ export const EVENT_TIERS = Object.freeze({
   budget_below_working_set: EVENT_TIER_FACT,
   forced_final: EVENT_TIER_FACT,
   deliverables: EVENT_TIER_FACT,
-  deliverables_extend: EVENT_TIER_FACT,
+  // 扩轮事件**名字不变**（issue #1338 之后它服务交付物补齐轮 + 常规扩轮两张脸）：契约中英两份的
+  // 分级表都仍写 `final_guard_extend`（`docs/host-consumer-contract.md` / `_cn.md` 的分级表那一行
+  // 由 #1338 改写过说明、没有改名），而 `test/event-tier-coverage-743.test.js` T9 逐行比对两边 ⇒
+  // 改这个名等于同时改宿主可见的事件面。只改名的是 `final_guard` → `deliverables`。
+  final_guard_extend: EVENT_TIER_FACT,
   resume_journal_skipped: EVENT_TIER_FACT,
   // issue #261127-17（新格）：续跑只认账本 ⇒ 调用方这次递进来的 `initialUserMessage` /
   // `initialMessages` 不进上下文。**行为是设计，静默是缺陷**：宿主把新问题塞进 `initialUserMessage`

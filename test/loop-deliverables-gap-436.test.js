@@ -59,7 +59,8 @@ const REFLECTION = Object.freeze({
 });
 
 const gapEvents = (events) => events.filter((event) => (
-  event.type === "deliverables_extend" && event.reason === "deliverables_failed"
+  // 事件名沿用 `final_guard_extend`（契约分级表未改名，#1338 只改了 `final_guard` → `deliverables`）。
+  event.type === "final_guard_extend" && event.reason === "deliverables_failed"
 ));
 
 /**

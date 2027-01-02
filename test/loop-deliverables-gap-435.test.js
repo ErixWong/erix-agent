@@ -105,7 +105,9 @@ async function runCell({
 }
 
 const gapEvents = (events) => events.filter((event) => (
-  event.type === "deliverables_extend" && event.reason === "deliverables_failed"
+  // 事件名**没改**（#1338 只改了 `final_guard` → `deliverables`）：分级表中英两侧仍写 `final_guard_extend`，
+  // 而它现在报的就是「引擎多给了一轮」这件事（补齐轮 / 扩轮两张脸，靠 `stop_reason` 区分）。
+  event.type === "final_guard_extend" && event.reason === "deliverables_failed"
 ));
 
 // ── ① 主格：判据失败 + guard accept + judge_done ⇒ 补齐轮，补上之后 verified ────────────

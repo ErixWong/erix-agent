@@ -228,6 +228,37 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
 export const RUN_TOOL_LOOP_OPTION_SET = new Set(RUN_TOOL_LOOP_OPTION_NAMES);
 
 /**
+ * 已退役扁平名的**文案之家**（issue #1338）：只参与闸口判词的措辞，**不是**接受面、也不是活的配置叶子。
+ *
+ * 为什么需要它：`config.guard.finalGuardTimeoutMs` 这个叶子已被改名为
+ * `config.guard.deliverablesTimeoutMs`，于是 `configPathForOption("finalGuardTimeoutMs")` 回答了「无家」，
+ * 闸口那句降级成 `unknown runToolLoop option: "finalGuardTimeoutMs"`。但契约中英两份的「扁平拼写版本政策」
+ * 表里那一行仍然**逐字引用**带家的整句（`docs/host-consumer-contract.md` 的 0.28.0 行 / `_cn.md` 同位行），
+ * 而 `test/contract-verbatim-verdicts-553.test.js` 把「文档里的逐字引用 == 运行时真值」钉成机器判据（#553）：
+ * 宿主照文档抄到的那句必须是引擎真的会说的。改名是叶子的改名，不是那句升级线索的消失。
+ *
+ * 只登那一个名字：`finalGuardMaxRetries` / `finalGuardExtend` 在 #1338 里**整块删除**（没有家可指），
+ * 契约对它们的写法是「deleted outright (no canonical home to name)」⇒ 它们的判词就是无前缀的短句。
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+export const RETIRED_FLAT_OPTION_CONFIG_HOMES = Object.freeze({
+  finalGuardTimeoutMs: "guard.finalGuardTimeoutMs",
+});
+
+/**
+ * 已退役扁平名的文案之家（`config.<group>.<leaf>` 去掉 `config.` 前缀的形式），没有则 `undefined`。
+ *
+ * @param {string} optionName
+ * @returns {string|undefined}
+ */
+export function retiredFlatOptionConfigHome(optionName) {
+  return Object.hasOwn(RETIRED_FLAT_OPTION_CONFIG_HOMES, optionName)
+    ? RETIRED_FLAT_OPTION_CONFIG_HOMES[optionName]
+    : undefined;
+}
+
+/**
  * 编辑距离（Levenshtein），滚动数组实现。
  *
  * @param {string} left
@@ -299,7 +330,8 @@ export function assertRunToolLoopOptionNames(options) {
   for (const optionName of Object.keys(options)) {
     if (!RUN_TOOL_LOOP_OPTION_SET.has(optionName)) {
       const suggestion = optionSuggestion(optionName);
-      const configHome = configPathForOption(optionName);
+      // 活配置叶子优先；已退役的名字退到文案之家（见 `RETIRED_FLAT_OPTION_CONFIG_HOMES` 那段）。
+      const configHome = configPathForOption(optionName) ?? retiredFlatOptionConfigHome(optionName);
       throw new TypeError(
         `unknown runToolLoop option: ${JSON.stringify(optionName)}`
         + (suggestion ? ` (did you mean ${JSON.stringify(suggestion)}?)` : "")

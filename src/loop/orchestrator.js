@@ -456,7 +456,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  * "the additive table is a subset of the union" does not imply "the emitters are a subset".
  *
  * @typedef {object} LoopEvent
- * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"max_tokens_tool_use_dropped"|"compaction_strategy_fallback"|"board_rejected"|"deliverables"|"deliverables_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
+ * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"max_tokens_tool_use_dropped"|"compaction_strategy_fallback"|"board_rejected"|"deliverables"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
  * @property {number} [round]
  * @property {string[]} [fields] issue #261127-17（additive）：`resume_input_dropped` 专用——这次续跑
  *   被丢掉的调用方输入字段名（`initialUserMessage` / `initialMessages`）。续跑只认账本，这些字段本来
@@ -604,12 +604,12 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *     folding?: {context?: {strategy?: object, budgetTokens?: number,
  *       keepRounds?: number, foldAtRatio?: number, toolContext?: object, task?: string, session?: any},
  *       toolResultTtl?: number, toolResultFoldMinTokens?: number},
- *     guard?: {finalGuardMaxRetries?: number, finalGuardTimeoutMs?: number, finalGuardExtend?: boolean},
+ *     guard?: {deliverablesTimeoutMs?: number}, // issue #1338：这一组只剩这一个叶子（原 `finalGuardTimeoutMs` 改名，只管判据超时）；`finalGuardMaxRetries` / `finalGuardExtend` 随 guard 一起删除
  *     metadata?: {expert?: any, user?: any, task?: any, requestId?: string, toolContext?: object,
  *       model?: {contextWindowTokens?: number, maxOutputTokens?: number},
  *       modelMetadata?: {contextWindowTokens?: number, maxOutputTokens?: number}},
  *   },
- *   capabilities?: { // issue #498 (S4a / S4b / S4c): the capability container. Three groups: `hooks` (17 host callbacks + 2 polymorphic knobs), `checks` (deliverables checks), `ports` (infrastructure / strategy implementations).
+ *   capabilities?: { // issue #498 (S4a / S4b / S4c): the capability container. Three groups: `hooks` (16 host callbacks + the polymorphic `recoveryHint` knob — issue #1338 removed `finalGuard`), `checks` (deliverables checks), `ports` (infrastructure / strategy implementations).
  *     hooks?: {onEvent?: (event: LoopEvent) => void, onObserverError?: (error: Error, context: {channel: string, runId?: string, parentRunId?: string, type?: string, round?: number, toolName?: string, method?: string, reason?: string}) => void, // channel 通常是回调名；引擎主动上报的缺陷用一个自定的通道名（目前：`transcript_write` + `reason: "message_channel_capability_lost"` + `round`），字段清单见契约「onObserverError」那张表
  *       onPersistenceError?: (error: Error) => void,
  *       onRound?: (record: object) => void, onJudge?: (info: JudgeEvent) => void,
@@ -5732,7 +5732,7 @@ export async function runToolLoop(options) {
       // 计数键**只在真的发生过时才出现**（没走这条路的 run，`verification.metrics` 的键集合与今天逐字一致）。
       verificationMetrics.deliverable_gap_rounds = (verificationMetrics.deliverable_gap_rounds ?? 0) + 1;
       emitEvent({
-        type: "deliverables_extend",
+        type: "final_guard_extend",
         round: runLoopState.rounds,
         from_max_rounds: fromMaxRounds,
         to_max_rounds: governorState.effectiveMaxRounds,
