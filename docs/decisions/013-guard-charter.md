@@ -109,3 +109,33 @@ This note does **not** change the decision recorded above; it withdraws one mech
    (a restatement), `docs/design/2026-09-15-release-0.5.0-review.md` (a dated review), and
    `docs/analysis/2027-01-02-deep-audit_cn.md` (W5-F58, which proposed re-basing the cap to file-family level; the
    decision taken here was to withdraw it instead).
+
+
+## Revision note (2027-01-02, issue #1338) — the guard this charter governs is deleted; rules 1–5 no longer bind anything
+
+**The body above is untouched: this note is an append.** The mechanism this charter bounds is removed
+from the product — the final guard's provenance verification (read the captured tool evidence, compare
+it against the `findings` the completion envelope declared, answer `accept` / `skip` / `revise`), its
+flags (`--final-guard` / `--no-final-guard` / `ERIX_FINAL_GUARD`), its host hook (`finalGuard` /
+`capabilities.hooks.finalGuard`), its knobs (`finalGuardMaxRetries` / `finalGuardExtend`), and the
+`findings` field itself.
+
+1. **Rules 1–5 lose their subject.** No guard-like mechanism is left in the product for them to
+   constrain. Rule 1 ("exact comparison only") and rule 2 ("do not parse model natural language") were
+   the rules the deleted comparison obeyed; rule 3 ("before adding a rule, first answer *can it be
+   eliminated at the source?*") is now answered in the strongest available form — the mechanism itself
+   was eliminated at the source; rule 4 ("every new state must have a clear consumer") is satisfied
+   trivially by the three-state `verification` that replaced the guard's verdicts; rule 5 ("keep it
+   opt-in") has nothing left to opt in.
+2. **What survives is not under this charter.** The deliverable criteria
+   (`files_written_exist`, `files_written_content_not_placeholder`, and host-declared
+   `{ name, check }` entries) are still mechanical criteria, but they are evaluated by the engine's own
+   **deliverables gate**: a terminal check with no verdict callback, no revise loop, and no
+   natural-language reading, reporting `verified` / `unverified` (`reason: deliverables_failed`) /
+   `skipped` (`reason: no_checks`), and on failure `termination.reason: deliverables_unverified`. The
+   gate inherits no authority from this charter, and no new mechanism may cite this charter as a
+   licence to grow it either — its face is pinned by `docs/host-consumer-contract.md`
+   ("Final-answer verification") and its migration by `docs/host-upgrade-guide-0.45.0.md`.
+3. **This charter remains as a record.** It stays the reason a mechanical checker is not allowed to
+   turn into a semantic judge, which is why the body above is kept verbatim and rules 1–5 are not
+   rewritten here.

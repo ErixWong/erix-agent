@@ -75,3 +75,12 @@ guard 的输出是**状态**（`verified` / `suspect` / `mismatch` / `skipped` /
 6. **本工单之外、行文仍按旧上限**：`docs/decisions/012-engine-truth-model-efficiency-host-policy_cn.md`（转述）、
    `docs/design/2026-09-15-release-0.5.0-review.md`（dated 评审快照）、`docs/analysis/2027-01-02-deep-audit_cn.md`
    （W5-F58 当时建议改成文件家族级上限；本次已定结论是撤销）。
+
+
+## 修订注（2027-01-02，issue #1338）——本宪章所管辖的 guard 已删除；规则 1–5 不再约束任何东西
+
+**上面的正文一字未改：本注是追加。** 本宪章所围住的那台机制已从产品移除——final guard 的来源核验（读捕获的工具证据、与完成信封声明的 `findings` 比对、回答 `accept` / `skip` / `revise`）、它的旗标（`--final-guard` / `--no-final-guard` / `ERIX_FINAL_GUARD`）、它的宿主钩子（`finalGuard` / `capabilities.hooks.finalGuard`）、它的旋钮（`finalGuardMaxRetries` / `finalGuardExtend`），以及 `findings` 字段本身。
+
+1. **规则 1–5 失去了约束对象。** 产品里再没有 guard 类机制可供它们约束：规则 1（「只做精确比对」）与规则 2（「禁止解析模型自然语言」）正是被删掉的那次比对所遵守的规则；规则 3（「新增规则前必须先回答『能否在源头消除』」）如今以可得的最强形式被回答——机制本身就在源头被消除了；规则 4（「新增状态必须有明确消费者」）由取代 guard 裁决的三态 `verification` 平凡满足；规则 5（「保持 opt-in」）已无东西可 opt-in。
+2. **留下来的东西不归本宪章管辖。** 交付物判据（`files_written_exist`、`files_written_content_not_placeholder`，以及宿主声明的 `{ name, check }` 条目）仍是机械判据，但它们由引擎自己的**交付物闸门**评估：一台没有裁决回调、没有 revise 循环、不读自然语言的终局核验，报 `verified` / `unverified`（`reason: deliverables_failed`）/ `skipped`（`reason: no_checks`），失败时 `termination.reason: deliverables_unverified`。该闸门不继承本宪章的任何授权，也不许有新增机制引本宪章为它扩张的许可证——它的对外形状由 `docs/host-consumer-contract.md`（「终答核验」）钉住，迁移路径由 `docs/host-upgrade-guide-0.45.0.md` 承担。
+3. **本宪章作为记录留存。** 它仍是「机械核对器不得长成语义裁判」的理由所在，所以上面正文保持一字未改、规则 1–5 也不在此改写。

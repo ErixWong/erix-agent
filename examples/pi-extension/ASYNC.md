@@ -394,7 +394,7 @@ two different shapes on the synchronous and asynchronous paths).
 
 - **Synchronous surface: no hook is installed.** `runErixRun` only writes
   `capabilities.hooks.nextUserTurn` when `deps.nextUserTurn` is a function (the same constraint as
-  `finalGuard`'s "no regression on the default path"): without it, the assembled options do not gain
+  the deliverables gate's "no change when no criterion is declared" — the guard this comparison named is deleted by #1338): without it, the assembled options do not gain
   a single byte, and the final result has no `diagnostics.steer` key.
 - A background job is born with its hook (the engine captures it once at the `runToolLoop` entry
   point; installing it later is too late). With no steer, it returns `null` every round ⇒ no line,
