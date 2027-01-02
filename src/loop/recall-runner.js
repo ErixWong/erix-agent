@@ -16,6 +16,10 @@
 // 不是缺陷：回忆是可选增强，缺了它主流程照常跑，但绝不能悄悄拿主 provider 凑数。
 
 import { createHash } from "node:crypto";
+// issue #1311：模型可控 pattern 的匹配判据合并到 `src/tools/pattern-matcher.js`（旧版本文件里
+// 抄了第二遍），正则的 `exec` 改走 worker + 硬超时。pattern-matcher 不 import 任何 loop/tools 模块，
+// 无循环依赖。
+import { compilePatternMatcher } from "../tools/pattern-matcher.js";
 import { blocksFor, textFromBlocks } from "./messages.js";
 
 /** `maxTokens` 硬顶：与 judge 同量级（只输出一段 JSON，过大纯浪费）。 */
@@ -163,7 +167,8 @@ export const RECALL_SUBAGENT_TOOLS = [
       "在已装入的归档正文里做确定性检索（默认子串；pattern 含正则元字符时按正则、非法回落子串）。"
       + "返回每条命中的行身份 {round_no,row_key,msg_seq,charRange:[start,end],excerpt}——refs 照抄这些标签。"
       + "主路工具：先想抓手再 grep，命中不够就换 pattern 再 grep。只展示命中片段（外加左右各 40 字上下文 excerpt），"
-      + "refs 的 charRange 只能落在命中的那段里。",
+      + "refs 的 charRange 只能落在命中的那段里。正则没跑完会返回 `→ timeout` 而不是 no_match（那代表尚未搜完，"
+      + "请换更简单的 pattern 或直接给子串）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -734,36 +739,8 @@ async function runRecallProviderCall(evaluator, deps, { system, text, messages, 
  */
 export const RECALL_SUBAGENT_ACC_MAX_TOKENS = 2000;
 
-/** 含这些字符 ⇒ pattern 走正则；正则非法回落子串（与 `recall_read` 的 grep 同一判据，不新造语义）。 */
-const SUB_REGEX_META = /[.*+?^${}()|[\]\\]/;
-
-/**
- * 与 `recall.js` 的 `compileMatcher` **同一口径**的 matcher（子串默认，含正则元字符按正则、非法回落子串）。
- * `recall.js` 那份是私有函数、且本任务不许改 `recall.js`，故在 recall-runner 侧按同一判据就地实现——
- * 检索语义一致，不新造第三种匹配逻辑。
- * @param {string} pattern
- * @returns {{ matchedBy: "substring" | "regex", match: (text: string) => { matched: boolean, start: number, end: number } }}
- */
-function compileSubMatcher(pattern) {
-  const substring = (/** @type {string} */ text) => {
-    const i = text.indexOf(pattern);
-    return i >= 0 ? { matched: true, start: i, end: i + pattern.length } : { matched: false, start: -1, end: -1 };
-  };
-  if (!SUB_REGEX_META.test(pattern)) return { matchedBy: "substring", match: substring };
-  try {
-    const re = new RegExp(pattern);
-    return {
-      matchedBy: "regex",
-      match: (/** @type {string} */ text) => {
-        const m = re.exec(text);
-        return m ? { matched: true, start: m.index, end: m.index + m[0].length } : { matched: false, start: -1, end: -1 };
-      },
-    };
-  } catch {
-    return { matchedBy: "substring", match: substring };
-  }
-}
-
+// （旧版的 `SUB_REGEX_META` / `compileSubMatcher` 已删：那是 `recall.js` 的 `compileMatcher`
+// 同一判据抄的第二遍，issue #1311 合并成一份 → `compilePatternMatcher`。）
 /**
  * 按 token 预算截断（与 `estimateTokens` 同口径）：逐字累加，超过预算即止。
  * @param {string} text
@@ -887,34 +864,59 @@ function snippetWithinUnit(line, snippet) {
  * `collectHits` 逐块报命中同口径）；不带（测试里手造的 folds）行为逐字不变。
  * @param {Array<{round_no:number,row_key:string,msg_seq:number,body:string,unitRanges?:Array<[number,number]>}>} lines
  * @param {string} pattern
- * @returns {{ status: "found" | "no_match" | "empty" | "invalid", matchedBy: string, hits: any[] }}
+ * @param {number} [timeoutMs] issue #1311：单次正则匹配的硬超时（缺省走 pattern-matcher 的 2000ms）。
+ * @returns {Promise<{ status: "found" | "no_match" | "empty" | "invalid" | "timeout" | "error", matchedBy: string, hits: any[], patternTimedOut: boolean, patternTooLong?: boolean, timeoutMs?: number, scanError?: string }>}
+ *   `status`：正则超时 ⇒ `"timeout"`、worker 故障 ⇒ `"error"`——两者都是**没搜完**，绝不能混进
+ *   `no_match`（那会告诉子模型「确实没有」，它就此换路或答 insufficient）。
  */
-function grepFolds(lines, pattern) {
+async function grepFolds(lines, pattern, timeoutMs) {
   if (typeof pattern !== "string" || pattern.length === 0) {
-    return { status: "invalid", matchedBy: "none", hits: [] };
+    return { status: "invalid", matchedBy: "none", hits: [], patternTimedOut: false };
   }
-  if (lines.length === 0) return { status: "empty", matchedBy: "none", hits: [] };
-  const { matchedBy, match } = compileSubMatcher(pattern);
+  if (lines.length === 0) return { status: "empty", matchedBy: "none", hits: [], patternTimedOut: false };
+  const { matchedBy, match, patternTooLong, timeoutMs: appliedTimeoutMs } = compilePatternMatcher(pattern, { timeoutMs });
   /** @type {any[]} */
   const hits = [];
+  // issue #1311：正则跑在 worker 里 ⇒ 逐行匹配要 await；超时/故障就**停扫**并如实回报。
+  // 为什么不接着扫剩下的行：worker 已被 terminate，剩下的行会一块接一块各自再撞一次超时
+  // （N × timeoutMs），而「只扫了一半」这个事实本来就必须告知子模型。
+  let timedOut = false;
+  /** @type {string | null} */
+  let scanError = null;
+  scan:
   for (const line of lines) {
     // #1156 复审 D：`null` = 行根本没带 `unitRanges`（手造 folds）⇒ 整行匹配；数组（含空数组）⇒ 按 unit
     // 匹配，可用区间为 0 时该行**不产命中**（fail-closed，绝不退回整行，否则跳块命中复活）。
     const ranges = usableUnitRanges(line);
     if (ranges === null) {
-      const m = match(line.body);
+      const m = await match(line.body);
+      if (m.timedOut === true) { timedOut = true; break scan; }
+      if (typeof m.error === "string" && m.error !== "") { scanError = m.error; break scan; }
       if (!m.matched) continue;
       hits.push(hitInUnit(line, m.start, m.end, 0, line.body.length));
       continue;
     }
     // 逐 unit 匹配：命中坐标换回 body 全局偏移；多个 unit 都命中 ⇒ 逐 unit 各报一条 hit（#1154 同口径）。
     for (const [a, b] of ranges) {
-      const m = match(line.body.slice(a, b));
+      const m = await match(line.body.slice(a, b));
+      if (m.timedOut === true) { timedOut = true; break scan; }
+      if (typeof m.error === "string" && m.error !== "") { scanError = m.error; break scan; }
       if (!m.matched) continue;
       hits.push(hitInUnit(line, a + m.start, a + m.end, a, b));
     }
   }
-  return { status: hits.length > 0 ? "found" : "no_match", matchedBy, hits };
+  if (scanError !== null) {
+    return { status: "error", matchedBy, hits: [], patternTimedOut: false, scanError };
+  }
+  return {
+    // 命中优先：超时前拿到的命中是真的（`patternTimedOut` 另说「没搜完」）；无命中且超时 ⇒ timeout。
+    status: hits.length > 0 ? "found" : (timedOut ? "timeout" : "no_match"),
+    matchedBy: timedOut ? "regex_timeout" : matchedBy,
+    hits,
+    patternTimedOut: timedOut,
+    patternTooLong,
+    timeoutMs: appliedTimeoutMs,
+  };
 }
 
 /**
@@ -1378,11 +1380,19 @@ export async function runRecallSubagent(deps, { question, folds, knobs }) {
         const id = use.id;
         if (use.name === "grep") {
           if (toolCallCount >= knobs.maxToolCalls) return insufficient("budget_exhausted");
-          const res = grepFolds(lines, input.pattern);
+          // issue #1311：grep 的正则匹配走 worker + 硬超时 ⇒ 必须 await（子循环本就是 async）。
+          const res = await grepFolds(lines, input.pattern, knobs.patternTimeoutMs);
           // #1052 复审③：grep 只把**命中片段**展示给模型 ⇒ 已展示范围记到片段级（不是整行、不是整轮）。
           // #1156 复审 B：候选带上自己的渲染行在 rendered 里的**偏移**（块序号 + 块内偏移 + 行长），
           // 轮末按偏移判可见；第一行紧跟在 `[grep …] ` 前缀之后，后续行用 `\n` 连接。
-          const head = `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}] `;
+          // issue #1311：超时/故障必须在给子模型的文本里逐字说明——「没搜完」不是「没命中」。
+          // （只改前缀 `head`，偏移口径不变：下面的 lineCursor 仍从 `head.length` 起算。）
+          const grepNote = res.status === "timeout"
+            ? `（正则超时：${res.timeoutMs}ms 内没搜完 ⇒ 没命中不代表不存在，请换更安全的 pattern 或直接给子串）`
+            : res.status === "error"
+              ? `（正则没能跑完：${res.scanError}）`
+              : "";
+          const head = `[grep pattern=${JSON.stringify(String(input.pattern ?? ""))} → ${res.status}]${grepNote} `;
           const hitLines = res.hits.map((h) => `round_no=${h.round_no} row_key=${h.row_key} msg_seq=${h.msg_seq} charRange=[${h.charRange[0]},${h.charRange[1]}] 「${h.excerpt}」`);
           const blockSeq = resultBlocks.length;
           resultBlocks.push(subToolResultBlock(id, head + hitLines.join("\n")));
