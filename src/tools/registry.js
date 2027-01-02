@@ -54,6 +54,21 @@ function validationError(schema, input) {
       return `Tool ${schema.name} field "${name}" exceeds maxLength ${propertySchema.maxLength}`;
     }
   }
+  // issue #1343：schema 声明 `additionalProperties: false` 时必须真拒——否则模型传错的多余键
+  // 会被伪装成有效配置静默吞掉（实测 69 次 exec 带 `timeout` 全被忽略）。只看 `value` 的自有可枚举键：
+  // `value` 非对象的情况上面已 `return null`，这里必是对象。
+  if (inputSchema.additionalProperties === false) {
+    const known = inputSchema.properties ?? {};
+    for (const key of Object.keys(value)) {
+      // `__erix` 是全仓通用的**内部注入**约定（宿主/assembler 在校验前把 run scope 注进 input，
+      // 如 notes.js 的 `scopedToolInput`）：它不是模型可传字段，也不是多余键，必须豁免。
+      // 模型侧伪造的 `__erix` 由 assembler 强制覆盖（见 notes.js 的 `lifecycleInput`），不依赖本处拦截。
+      if (key === "__erix") continue;
+      if (!hasOwn(known, key)) {
+        return `Tool ${schema.name} input has unknown field "${key}"`;
+      }
+    }
+  }
   return null;
 }
 

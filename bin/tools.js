@@ -324,13 +324,17 @@ export function getExecTimeoutMs() {
  * 已被本刀推翻，旧行为只保留在历史注释里。
  *
  * @param {string} command
- * @param {{ ceilingMs?: number | null }} [options]
+ * @param {{ ceilingMs?: number | null, requestedMs?: number | null }} [options] `requestedMs`（issue #1343）：
+ *   模型可传的每调用超时（exec 入参 `timeoutMs`），仅当无显式配置时生效，且仍被 `ceilingMs` 收口。
  * @returns {number} 毫秒
  */
-export function getCommandTimeoutMs(command, { ceilingMs } = {}) {
+export function getCommandTimeoutMs(command, { ceilingMs, requestedMs } = {}) {
   const explicit = explicitExecTimeoutMs();
   const install = isInstallCommand(command);
-  const tier = explicit ?? (install ? INSTALL_EXEC_TIMEOUT_MS : DEFAULT_EXEC_TIMEOUT_MS);
+  // issue #1343：模型可传的 `requestedMs`（来自 exec 入参 `timeoutMs`）优先于按档默认，但低于显式配置
+  // `ERIX_EXEC_TIMEOUT_MS`（运维钉死的口径最大），最后仍被 `ceilingMs` 收口——天花板不许被绕过。
+  const requested = Number.isInteger(requestedMs) && requestedMs > 0 ? requestedMs : null;
+  const tier = explicit ?? requested ?? (install ? INSTALL_EXEC_TIMEOUT_MS : DEFAULT_EXEC_TIMEOUT_MS);
   if (!Number.isFinite(ceilingMs) || ceilingMs <= 0) return tier;
   return Math.min(tier, ceilingMs);
 }
@@ -407,7 +411,13 @@ const schemas = [
       + "detached branch and returns immediately with a `服务已启动（PID …）` line instead of the command output.",
     inputSchema: {
       type: "object",
-      properties: { command: { type: "string" } },
+      properties: {
+        command: { type: "string" },
+        timeoutMs: {
+          type: "integer",
+          description: "optional per-call timeout in ms (clamped by the exec ceiling); default 120000 (install tier 240000)",
+        },
+      },
       required: ["command"],
       additionalProperties: false,
     },
@@ -1023,7 +1033,10 @@ function executeExecCommand(input, cwd, execCeilingMs) {
     });
   }
 
-  const timeoutMs = getCommandTimeoutMs(command, { ceilingMs: execCeilingMs });
+  const timeoutMs = getCommandTimeoutMs(command, {
+    ceilingMs: execCeilingMs,
+    requestedMs: input?.timeoutMs,
+  });
   return new Promise((resolve) => {
     execFile(
       "/bin/sh",
