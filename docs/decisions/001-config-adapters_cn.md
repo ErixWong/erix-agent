@@ -6,6 +6,8 @@
 > 路径，权威对照表见 `docs/host-consumer-contract.md`。下面正文**一字未改**，这是**有意**的：
 > 把决定记录改写成今天的拼写等于伪造历史。
 
+> **状态（2027-01-02）—— 被 issue #929 部分修正。** 本决定的**形状**（配置走在 model-config provider 适配器后面）仍然成立，但**发布面**已迁移：截至 0.44.0，包入口**不导出任何**配置间接层工厂——`createStaticModelConfigProvider`、`createJsonFileModelConfigProvider` 与环境变量形态都是 `src/config/` 下的内部模块，对宿主的路径是 `loadModelSlot` / `createProviderForSlot`（`src/config/slot-provider.js`）。正文同上，一字未改。
+
 > English version: [001-config-adapters.md](001-config-adapters.md)
 
 - 状态：已决策（2026-08-29）
