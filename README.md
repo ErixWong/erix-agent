@@ -553,10 +553,13 @@ cannot return a normal result.
   closed — a broken check blocks, it never passes.
 - `verification.status` has **three** states: `verified` (every criterion in force
   passed), `unverified` (a criterion failed or the gate timed out;
-  `reason: "deliverables_failed"`, and `termination.reason` becomes
-  `deliverables_unverified`), and `skipped` (nothing declared; `reason: "no_checks"` —
-  not a claim that the answer is correct). `verification.metrics` is a counter, not a
-  second verdict.
+  `reason: "deliverables_failed"`), and `skipped` (nothing declared;
+  `reason: "no_checks"` — not a claim that the answer is correct).
+  `verification.metrics` is a counter, not a second verdict. When the stop was a
+  budget stop (`max_rounds_cap` / `continuation_exhausted`) the failing gate also
+  rewrites `termination.reason` to `deliverables_unverified`; every other stop keeps
+  its own reason (`end_turn` + a failing criterion stays `end_turn` with
+  `verification.status: "unverified"`).
 - When the run stopped at `judge_done`, `max_rounds_cap` or `continuation_exhausted` and
   a criterion failed, the gate grants **one** extra round to put the deliverable on disk
   (the gap round; `verification.metrics.deliverable_gap_rounds` appears only when it ran).
@@ -567,16 +570,16 @@ cannot return a normal result.
   instruction, JSON parsing, `finalText` replacement, and LLM
   normalization together.
 
-Only `verification.status === "verified"` means that a final text passed a
-guard. `skipped` means that no verification was performed or no comparable
-capture existed; it is not a positive correctness result. The CLI therefore
+Only `verification.status === "verified"` means that every criterion in force
+passed. `skipped` means that no criterion was declared, so nothing was checked;
+it is not a positive correctness result. The CLI therefore
 uses a distinct exit code (`4`) for `skipped`, so callers cannot mistake
 "not checked" for "checked and passed". A **failed terminal state** has its own
 code as well: since issue #661 a run that ends `termination.reason === "failed"`
 (the fold summarizer failing is one such case) exits **`5`**, so a scripted
 caller never has to parse stdout to tell "ran but unverified" (`4`) from
-"really failed". Verification covers the values declared in `findings`;
-statements that never enter `findings` are not checked.
+"really failed". The gate checks only the criteria you declare; statements that
+no criterion reads are not checked.
 
 ### Reflection and judge governance
 

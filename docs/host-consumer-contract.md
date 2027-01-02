@@ -5071,10 +5071,12 @@ The vocabulary is closed on both fields: `verification.status` ∈ `skipped` / `
 `non_continuable`, `max_retries`) are deleted. A run that ends `end_turn` with no criterion declared
 is `skipped` / `no_checks`, and the host's own check must not rewrite that as a proof.
 
-The gate runs on the terminal decision, and a failing gate renames the stop:
-`termination.reason: "deliverables_unverified"` (the guard-era spelling `final_guard_unverified` is
-renamed, issue #1338). `aborted` still outranks it, and `end_turn` with passing criteria stays
-`end_turn`.
+The gate runs on the terminal decision, and a failing gate renames the stop **when that stop is a
+budget stop** (`max_rounds_cap` / `continuation_exhausted`): `termination.reason:
+"deliverables_unverified"` (the guard-era spelling `final_guard_unverified` is renamed, issue
+#1338). `aborted` still outranks it, `end_turn` with passing criteria stays `end_turn`, and an
+`end_turn` / `judge_done` stop with a failing criterion keeps its own reason with
+`verification.status: "unverified"`.
 
 `verification.metrics` is the gate's **counter**, not a second verdict: `deliverables_checked` /
 `deliverables_failed` count criterion evaluations across the run's gate passes, and

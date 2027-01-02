@@ -3910,7 +3910,7 @@ provider 给的 stop reason——`stopReasonOf`（`src/normalization/parse-model
 会发一次）。归一化器自己的回答也过同一套 L1 规则（`{"done":true,}` 以前算失败并关断本 run 的
 归一化，现在会被修好）。
 
-`summary` / `output` 是给用户看的散文、不是声明的事实，所以**不**做逐字核验；只核 `findings`。
+`summary` / `output` 是给用户看的散文、不是声明的事实，所以**不**做逐字核验。信封里唯一那个本闸门能逐字核的字段 `findings` 已由 issue #1338 删除，所以存活的 `selfReport` 信封（`{ done, summary, output }`）里没有任何逐字核验字段。
 
 ## 可复用的归一化原语
 
@@ -3941,7 +3941,7 @@ provider 给的 stop reason——`stopReasonOf`（`src/normalization/parse-model
 
 两个字段的词表都是闭合的：`verification.status` ∈ `skipped` / `verified` / `unverified`，`verification.reason` ∈ `no_checks` / `deliverables_failed`（`verified` 时不带该字段）。guard 时代的 reason（`guard_error`、`machine_only`、`pending`、`no_final_guard`、`non_continuable`、`max_retries`）随之删除。没声明判据的 `end_turn` run 落在 `skipped` / `no_checks`，宿主自己的检查不得把它改写成证明。
 
-闸门在终局判定处运行，判据没过会改写停机名：`termination.reason: "deliverables_unverified"`（guard 时代的拼写 `final_guard_unverified` 由 issue #1338 改名）。`aborted` 仍然优先；判据过的 `end_turn` 仍是 `end_turn`。
+闸门在终局判定处运行；当停机是**预算类停机**（`max_rounds_cap` / `continuation_exhausted`）时，没过的闸门会改写停机名：`termination.reason: "deliverables_unverified"`（guard 时代的拼写 `final_guard_unverified` 由 issue #1338 改名）。`aborted` 仍然优先；判据过的 `end_turn` 仍是 `end_turn`；而 `end_turn` / `judge_done` 停机且判据没过时保留自己的 reason，只是 `verification.status` 是 `"unverified"`。
 
 `verification.metrics` 是闸门的**计数器**，不是第二份裁决：`deliverables_checked` / `deliverables_failed` 累计判据评估结果，`deliverable_gap_rounds` **只在**真的补过一轮时出现。guard 时代的键（`verified` / `skipped` / `revised` / `unverified` / `guard_error` / `guard_extensions` / `deliverables_machine_only`）随 guard 删除，整个对象现在由引擎自己的 `verificationMetrics` 计数器产出。要判断答案是否被接受，**只**读 `verification.status`；`metrics` 是可观测性，永远不许当状态读。
 

@@ -376,12 +376,12 @@ failed
 
 - **交付物闸门**是引擎的终局核验：你声明的判据对着 run 自己的事实评估，结果落在 `verification` 上。issue #1338 删掉了坐在这里的来源核验 guard——`finalGuard` 回调、它的重试预算（`finalGuardMaxRetries`）、它的预算类停机补跑桥（`finalGuardExtend`）、它的 `findings` 比对，以及它回答的 `accept` / `skip` / `revise` 裁决。
 - `deliverables` 是可选的 `{ name, check }` 数组（至多 **20** 条，名字非空且唯一）。`check(facts)` 可同步可异步，`facts` 是闸门自己的引擎事实（`fileWrites`、`fileWritesBlind`、`fileWritesBlindToExec`、`execWriteCount`、`execWriteUnresolvedCount`、`cwd`，外加 `filesWritten`、`toolStats`、`taskBrief`、`selfReport`、`finalText`、`attempt`、`rounds`）。抛错、返回非法结果、或跑过 `config.guard.deliverablesTimeoutMs` 的判据一律 fail closed——坏掉的检查是拦住，不是放行。
-- `verification.status` 只有**三个**状态：`verified`（生效判据全过）、`unverified`（有判据没过或闸门超时；`reason: "deliverables_failed"`，且 `termination.reason` 变成 `deliverables_unverified`）、`skipped`（什么都没声明；`reason: "no_checks"`——这不是「答案对」的主张）。`verification.metrics` 是计数器，不是第二份裁决。
+- `verification.status` 只有**三个**状态：`verified`（生效判据全过）、`unverified`（有判据没过或闸门超时；`reason: "deliverables_failed"`）、`skipped`（什么都没声明；`reason: "no_checks"`——这不是「答案对」的主张）。`verification.metrics` 是计数器，不是第二份裁决。停机是预算类停机（`max_rounds_cap` / `continuation_exhausted`）时，没过的闸门还会把 `termination.reason` 改写成 `deliverables_unverified`；其余停机保留自己的 reason（`end_turn` + 判据没过仍是 `end_turn`，只是 `verification.status: "unverified"`）。
 - 停机是 `judge_done`、`max_rounds_cap` 或 `continuation_exhausted` 且有判据没过时，闸门**多给一轮**去把交付物落到盘上（补齐轮；`verification.metrics.deliverable_gap_rounds` 只在真的补过时出现）。
 
 - `wrapup` 默认为 `true`。启用后，循环可以在 `end_turn` 解释顶层 JSON 协议 `{"done":true,"summary":"...","output":"..."}`。传入 `wrapup: false` 或设置 `ERIX_NO_WRAPUP_INSTRUCTION=1`，会同时禁用指令、JSON 解析、`finalText` 替换和 LLM 规范化。
 
-只有 `verification.status === "verified"` 表示终稿通过了 guard。`skipped` 表示没有执行核验，或没有可比较的 capture；它不是正确性的正面结论。
+只有 `verification.status === "verified"` 表示生效的判据全过。`skipped` 表示没有声明任何判据、什么都没核；它不是正确性的正面结论。
 
 **失败终局**也有自己的退出码：自 issue #661 起，`termination.reason === "failed"` 的 run（折叠摘要器失败就是其中一种）退出 **`5`**，于是脚本化调用方不必解析 stdout 就能把「跑完但没核验」（`4`）与「真的失败了」分开。
 

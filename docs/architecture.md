@@ -344,8 +344,9 @@ the revise loop. The gate runs on the terminal decision for the stop paths `end_
 abort outranks it. All criteria passing produces `verification.status === "verified"`.
 Any criterion that fails — including one that throws, returns an invalid result, or
 exceeds the timeout — produces `"unverified"` with
-`verification.reason === "deliverables_failed"` and
-`termination.reason === "deliverables_unverified"`. Declaring no criterion produces
+`verification.reason === "deliverables_failed"`. The termination reason becomes
+`deliverables_unverified` only when the stop was a budget stop (`max_rounds_cap` /
+`continuation_exhausted`); every other stop keeps its own reason. Declaring no criterion produces
 `"skipped"` with reason `"no_checks"`: nothing was checked, which is not a claim that
 the answer is correct. On `judge_done`, `max_rounds_cap` or `continuation_exhausted` a
 failing criterion first buys **one** extra round (the gap round) before the verdict

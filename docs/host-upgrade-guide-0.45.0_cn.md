@@ -89,9 +89,10 @@ final guard 原本有两半。**A** 是来源核验：读捕获的工具证据�
 * `grep -rn -- "--final-guard\|ERIX_FINAL_GUARD\|finalGuard\|final_guard\|findings" <你的宿主>`
   除了说明本次升级的注释之外没有命中。
 * 带 `--require-deliverable report.md` 且 `report.md` 存在时退出 **0** 且
-  `verification.status === "verified"`；文件缺失时退出 **2**，`unverified:deliverables_failed`，
-  且 `termination.reason === "deliverables_unverified"`。**不带**任何 guard 旗标的这一对就是预期形态
-  （issue #1338 删掉了那条用法错误）。
+  `verification.status === "verified"`；文件缺失时退出 **2**，`unverified:deliverables_failed`。
+  只有停机是预算类停机（`max_rounds_cap` / `continuation_exhausted`）时 `termination.reason`
+  才会变成 `deliverables_unverified`；`end_turn` / `judge_done` 停机保留自己的 reason。
+  **不带**任何 guard 旗标的这一对就是预期形态（issue #1338 删掉了那条用法错误）。
 * 一条判据都没声明的 run 退出 **4**，`verification = { status: "skipped", reason: "no_checks" }`——
   旧的 `no_final_guard` / `no_capture_evidence` 不该再出现在任何地方。
 * `verification.status` 永远不读 `error`；`verification.reason` 永不是 `guard_error` / `machine_only` /
