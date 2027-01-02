@@ -6444,7 +6444,13 @@ export async function runToolLoop(options) {
       governorState.noToolStreak = 0;
     }
 
-    if (response?.stopReason === "tool_use") {
+    // issue #1299：非标准形状「`stopReason: "stop"` 且 content 带 tool_use」也要派发——
+    // `isEndTurn`（上方）早已为此加了 `!hasToolUse(content)` 双保险，派发侧与 `shouldContinue`
+    // 此前只认 `tool_use`，于是那一轮既不执行工具也不续轮 ⇒ run 以悬空 tool_use 收尾、账本里
+    // 没有 tool_result。⚠ 判据刻意只补 `stop` 这一族：`end_turn` + tool_use 是 #394/#1192 钉住的
+    // 「尾部悬空 ⇒ 共享结清桩」分支（`normalizeOpenAIStopReason` 把 `finish_reason=stop` 映成
+    // `end_turn`，内置适配器那条路走不到这里），本刀不改它的语义。
+    if (response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))) {
       const toolResults = [];
       // 工单 261021 写侧：本轮 `tool_result` 聚合消息的首片行 key（后续结果靠 `partOf` 接回同一条）。
       let toolResultRowKey = undefined;
@@ -6585,7 +6591,7 @@ export async function runToolLoop(options) {
       runLoopState.lastStallSignature = null;
     }
 
-    let shouldContinue = response?.stopReason === "tool_use"
+    let shouldContinue = response?.stopReason === "tool_use" || (response?.stopReason === "stop" && hasToolUse(content))
       || (wrapupJson !== null && wrapupJson.done === false);
     let normalizedWrapup = null;
     let completionSignalDetected = wrapupJson?.done === true
