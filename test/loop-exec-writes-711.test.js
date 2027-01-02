@@ -78,14 +78,7 @@ async function runExecOnly(commands, options = {}) {
         ...(options.resumeFrom ? { runId: options.resumeFrom.runId, resume: true } : {}),
       },
     },
-    capabilities: {
-      hooks: {
-        finalGuard: async (value) => {
-          payload = value;
-          return { action: "accept" };
-        },
-      },
-    },
+    deliverables: [{ name: "cap", check: async (facts) => { payload = facts; return { ok: true }; } }],
   });
   return { dir, payload, result, store };
 }
@@ -430,14 +423,7 @@ test("#711 判据 5：同一个 run 从账本重建，fileWrites 与非 resume �
       input: { initialUserMessage: "write the files", wrapup: false },
       run: { cwd: dir, runId, resume: true, maxRounds: 1, completion: false, reflection: false },
     },
-    capabilities: {
-      hooks: {
-        finalGuard: async (value) => {
-          resumedPayload = value;
-          return { action: "accept" };
-        },
-      },
-    },
+    deliverables: [{ name: "cap", check: async (facts) => { resumedPayload = facts; return { ok: true }; } }],
   });
 
   assert.ok(Array.isArray(resumedPayload.fileWrites), "resume 的 payload 必须带 fileWrites 键");

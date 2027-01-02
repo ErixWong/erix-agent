@@ -84,14 +84,7 @@ test("#711 d: resume rebuilds an exec count from ledger tool_use blocks when run
       input: { wrapup: false },
       run: { runId, resume: true, maxRounds: 1, completion: false, reflection: false },
     },
-    capabilities: {
-      hooks: {
-        finalGuard: async (value) => {
-          payload = value;
-          return { action: "accept" };
-        },
-      },
-    },
+    deliverables: [{ name: "cap", check: async (facts) => { payload = facts; return { ok: true }; } }],
   });
 
   assert.equal(payload.fileWritesBlind, true, "ledger-backed exec history must prevent a silent blind spot");
