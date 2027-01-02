@@ -58,3 +58,26 @@
   触发阈值：外部建议有效窗口 ~70% 即压缩（context rot）；本库公式余量 max(2000,10%) ≈ 90% 触发，
   但 token 估算宁高勿低 +15% 等效提前，默认暂不改，待 app_container 实测校准。
   fold-llm 摘要模板必须含"已完成项禁止重做"（外部实证：摘要掩盖停止信号 → 轨迹延长 13–15%）。
+
+
+---
+
+## 修订注（2027-01-02，issue #1332）——谱系已收敛为唯一策略 `fold-llm`
+
+本注**不改动**上面记录的决定；它只登记实际发货的东西，因为上面的表格已不再描述本产品。2027-01-02 逐条对照 `src/` 核实。
+
+1. **在役的只有一种策略：`fold-llm`（LLM 摘要），且它是缺省。** `src/compact/strategy-resolution.js` 里，
+   `context.strategy` 为 `undefined` / `null` 时解析成 `createFoldLlmStrategy({ ...options, ...foldLlmOptions })`——
+   引擎内置策略，携带宿主注入的默认 summarizer；对象形态原样返回（注入策略通道不变）。
+2. **① `sliding-window`、② `fold-statistical`、①a `clear-results` 均已退役或未实现。** 机械折叠正文由
+   issue #1289 删除（折叠正文只由 LLM 写）；滑动窗口、预算兜底与 `safeTruncateMessages` 安全截断由
+   issue 261201-07 删除。`src/` 里没有 `createSlidingWindowStrategy` / `createFoldStatisticalStrategy`；
+   ①a `clear-results` 从未有实现。
+3. **`src/compact/pipeline.js` 里的 `slidingWindow` / `foldStatistical` 是统计键，不是会跑的层。** 两个 id
+   只剩作为 `compactionStats.layers` / `state.json` 稳定键的存在理由，运行时不触发，层自身注释亦如此写明。
+4. **策略的名字形态已删（issue 261127-12）。** `context.strategy` 只接受策略对象；字符串——包括曾经的
+   `"fold-llm"`——在启动期就抛 `TypeError`，而不是等到第一次折叠。
+5. 因此正文有两处作废：表格 ② 行「**工具循环默认**（v0.1）」，以及后果里「v0.1 只实现 ①②；③ 随 v0.2」。
+   ③ `fold-llm` 是**唯一**实现且为缺省；① / ② / ①a 没活到它面前。
+
+今天在役的口径记于 `docs/host-consumer-contract.md` § *Compaction strategy selection*。

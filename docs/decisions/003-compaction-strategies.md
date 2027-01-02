@@ -58,3 +58,31 @@ Folding changes from lossy to nearly lossless.
   Trigger threshold: external guidance recommends compaction at an effective window of about 70% (context rot); this library's headroom formula max(2000,10%) triggers at approximately 90%,
   but conservative token estimation plus +15% is equivalent to triggering earlier. The default is not changed for now, pending app_container calibration with real measurements.
   The fold-llm summary template must contain "completed items must not be redone" (external evidence: when a summary hides the stop signal, the trajectory lengthens by 13–15%).
+
+
+---
+
+## Revision note (2027-01-02, issue #1332) — the lineage has collapsed to a single strategy: `fold-llm`
+
+This note does **not** change the decision recorded above; it logs what actually shipped, because the table
+above no longer describes the product. Verified against `src/` on 2027-01-02.
+
+1. **One strategy is in force: `fold-llm` (LLM summary), and it is the default.** In
+   `src/compact/strategy-resolution.js`, a `context.strategy` of `undefined` / `null` resolves to
+   `createFoldLlmStrategy({ ...options, ...foldLlmOptions })` — the engine-built-in strategy carrying the
+   host's default summarizer; an object is returned unchanged (the injected-strategy channel).
+2. **① `sliding-window`, ② `fold-statistical` and ①a `clear-results` are retired or were never implemented.**
+   The mechanical fold body was deleted by issue #1289 (a fold body is written by the LLM only); the sliding
+   window, the budget fallback and the `safeTruncateMessages` safety truncation were deleted by issue
+   261201-07. There is no `createSlidingWindowStrategy` / `createFoldStatisticalStrategy` anywhere under
+   `src/`, and ①a `clear-results` never got an implementation.
+3. **`slidingWindow` / `foldStatistical` in `src/compact/pipeline.js` are stats keys, not layers that run.**
+   Both ids survive only as stable `compactionStats.layers` / `state.json` keys; nothing triggers them at
+   runtime, and each layer's own comment says so.
+4. **The strategy *name* form is gone (issue 261127-12).** `context.strategy` accepts a strategy object only;
+   a string — including the former `"fold-llm"` — throws a `TypeError` at run startup instead of at the first fold.
+5. Two statements in the body are consequently void: table row ②'s use column "**Default for tool loops**
+   (v0.1)", and Consequences' "v0.1 implements only ①②; ③ arrives with v0.2". ③ `fold-llm` is the **only**
+   implementation and the default; ① / ② / ①a did not survive to it.
+
+What is in force today is recorded in `docs/host-consumer-contract.md` § *Compaction strategy selection*.
