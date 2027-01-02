@@ -524,13 +524,17 @@ budget is configured without a strategy, the loop injects the built-in
 more.
 
 ```js
-computeBudget({ contextWindowTokens, maxOutputTokens }) => number
+computeBudget({ contextWindowTokens, maxOutputTokens, toolDefinitionTokens = 0 }) => number
 ```
 
-`computeBudget` subtracts `maxOutputTokens` and safety headroom from
-`contextWindowTokens`; headroom is the greater of `2000` tokens and 10% of
-the context window, rounded up. Both inputs must be safe integer token counts,
-and the resulting budget must be positive.
+`computeBudget` subtracts `maxOutputTokens`, safety headroom and the tool-definition
+cost from `contextWindowTokens`; headroom is the greater of `2000` tokens and 10% of
+the context window, rounded up. `toolDefinitionTokens` is the estimated cost of the
+serialized tool definitions that travel with the request (issue #892) and defaults to
+`0`; the loop recomputes it whenever the tool surface changes
+(`src/loop/tool-surface.js`), because it is a subtrahend of both the derived budget
+and the hard window input limit. All inputs must be safe integer token counts, and
+the resulting budget must be positive.
 
 The built-in strategy is:
 
@@ -585,35 +589,44 @@ Checkpoint and transcript persistence retain the full tool-result text.
 ### 3.4 Model configuration providers
 
 ```js
-createStaticModelConfigProvider(configOrSlots)
-createJsonFileModelConfigProvider({ path })
-resolveApiKey(config = {})
+// published from the package entry (issue #929)
+loadModelSlot(source) => slot        // one model slot, from a config object or a JSON path
+createProviderForSlot(slot) => LlmProvider
 ```
 
-`createStaticModelConfigProvider` accepts one config object or
-`{ slots: { default, ... } }`. Its `resolve(slot = "default")` selects the
-requested slot, falling back to `default`. **The environment-variable provider
-is no longer published** (`createEnvModelConfigProvider` retired with the 0.31
-bundle): a host that reads its configuration out of the environment implements
-the same duck-typed `resolve(slot)` itself. The JSON-file provider requires a
-JSON object with a `slots` object and uses the same slot fallback. The
-environment provider reads one config from the supplied prefix and ignores the
-slot argument.
+**Since issue #929 the package entry publishes no model-config factory at all.**
+`createStaticModelConfigProvider`, `createJsonFileModelConfigProvider`,
+`createModelConfigResolver`, `resolveApiKey` and `CONFIG_LEAF_BINDING` were removed
+from `.`; the modules stay in `src/config/` and `bin/` imports them by path, but a
+host must not reach for them through `erix-agent`. The published route is
+`loadModelSlot` → `createProviderForSlot`, or feeding `endpoint` / `apiKey` / `model`
+straight into `createOpenAIProvider`. **The environment-variable provider is not
+published either** (`createEnvModelConfigProvider` retired with the 0.31 bundle; the
+`src/config/env.js` module simply reads one config from a prefix and ignores the slot
+argument): a host that reads its configuration out of the environment implements the
+same duck-typed `resolve(slot)` itself.
 
-`resolveApiKey` checks `apiKey`, then the environment variable named by
-`apiKeyEnv`, then the file named by `apiKeyFile`. A readable credential file is
-warned about when group/other-readable, but is not rejected. The resolved
-configuration is passed to a provider factory by the host.
+`resolveApiKey` (module-level in `src/config/api-key.js`, **not** a package export)
+checks `apiKey`, then the environment variable named by `apiKeyEnv`, then the file
+named by `apiKeyFile`. A readable credential file is warned about when
+group/other-readable, but is not rejected. The resolved configuration is passed to a
+provider factory by the host.
 
 ### 3.5 `TranscriptStore`
 
 ```js
 /**
  * @typedef {Object} TranscriptStore
- *   Required methods (issue #78):
+ *   Required methods (issue #78, widened by #1261 and #1270):
  * @property {(runId:string, record:object) => Promise<void>} appendRound
  * @property {(runId:string) => Promise<object[]>} load
- *   Optional run-state capability:
+ * @property {(runId:string, event:object) => Promise<boolean|void>} appendEvent
+ * @property {(runId:string) => Promise<object[]>} loadEvents
+ * @property {(runId:string, message:object) => Promise<boolean|void>} appendMessage
+ * @property {(runId:string) => Promise<object[]>} loadMessages
+ *   Optional folds channel (ADR-022):
+ * @property {(runId:string, fold:object) => Promise<object>} appendFold
+ * @property {(runId:string) => Promise<object[]>} loadFolds
  *   Host-facing optional terminal-status reader (not consumed or validated by the engine):
  *   Optional ledger recovery-row capability (issue #769):
  * @property {(runId:string, record:object) => Promise<boolean|void>} appendRecoveryRow
@@ -627,8 +640,14 @@ implementation stores one JSON object per line in
 `<safeRunId(runId)>.jsonl`, plus the run-state **event rows** (the facts the
 ledger cannot recompute: whiteboard, todo, semantic slot, the two one-shot
 quotas, the fold-channel degradations) in
-`<safeRunId(runId)>.events.jsonl`; recovery rows are appended to a separate
-per-run `<safeRunId(runId)>.recovery.jsonl`. The former snapshot sidecars
+`<safeRunId(runId)>.events.jsonl`, the **messages channel** rows (issue #1270,
+`appendMessage` / `loadMessages`) in `<safeRunId(runId)>.messages.jsonl`, and the
+**folds channel** rows (ADR-022, optional) in `<safeRunId(runId)>.folds.jsonl`;
+recovery rows are appended to a separate
+per-run `<safeRunId(runId)>.recovery.jsonl`. Every sidecar is a file of its own,
+append-only, read through its own reader, and each `.jsonl` suffix it owns is a
+reserved runId suffix, so one run's main ledger can never land on another run's
+sidecar. The former snapshot sidecars
 `<safeRunId(runId)>.state.json` and `<safeRunId(runId)>.status.json` are gone:
 issue #1261 (store v2 phase 2-d) deleted the whole snapshot channel.
 `appendRound` is idempotent by
@@ -643,10 +662,12 @@ is what makes it safe for one process to read a transcript another one is
 appending to. Cross-process locking is outside the store contract.
 
 `runToolLoop` uses `config.run.persistence: "required"` by default when a store is
-provided and validates the **four** required methods before the provider is
-called — `appendRound`, `load`, `appendEvent`, `loadEvents` (issue #1261 review
+provided and validates the **six** required methods before the provider is
+called — `appendRound`, `load`, `appendEvent`, `loadEvents`, `appendMessage`,
+`loadMessages` (issue #1261 review
 ① promoted the events pair, because with the snapshot channel deleted it is the
-only durable home of those facts). The recovery-row methods remain optional
+only durable home of those facts; issue #1270 promoted the messages pair the same
+way). The recovery-row and folds methods remain optional
 capabilities; the four run-state methods (`saveRunState` / `loadRunState` /
 `markRunState` / `loadRunStateStatus`) no longer exist on the contract at all.
 When an optional method is absent, the engine emits one
@@ -825,7 +846,7 @@ and the consequence are recorded in the issue #746 work report.
 ## 4. Source layout
 
 The authoritative, current source tree lives in the **Module map** section of
-`src/`, so this document keeps a single pointer instead of a second tree that
+`README.md`, so this document keeps a single pointer instead of a second tree that
 would drift out of date. The responsibilities of each area are described in the
 interface sections above (Providers, runToolLoop, compaction, TranscriptStore,
 and the tool-provider / registry section). The structural facts stated below do
@@ -844,11 +865,16 @@ intentionally has no `src/providers/index.js`, and `src/skills/` ships
 2. Canonical tool-call rounds are folded as complete assistant/tool-result
    groups, so normal compaction does not create orphan tool messages.
 3. Whole-round strategies keep system messages and the first real user message
-   in the head. The emergency safe-truncation fallback may reduce or remove
-   content if the request still exceeds its budget (issue #898: nothing is exempt).
+   in the head. Nothing truncates content to fit afterwards: issue 261201-07
+   deleted the emergency safe-truncation fallback together with the post-strategy
+   budget fit, so an over-budget request is sent as it is and the provider reports
+   `context_window_exceeded` (issue #898: nothing is exempt, and there is no
+   exempting truncation either).
 4. LLM-generated fold summaries pass deterministic size enforcement before they
    are inserted into the context.
-5. Context compaction may return `foldedPayload` for persistence, while
+5. Context compaction may return `foldedPayload` for persistence — the copy that
+   reaches the round record is the deduplicated, byte-capped fold archive of issue
+   #460, while the full text of every folded message stays in the ledger's own rows.
    tool-result TTL folding changes only the provider request view; the ledger
    retains the complete tool-result text.
 6. No secret is embedded in the library source. API keys can be supplied

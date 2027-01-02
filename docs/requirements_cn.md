@@ -2,7 +2,7 @@
 
 > English version: [requirements.md](requirements.md)
 
-本文档初稿于 2026-08-29，现已与 0.39.2 版本交付的实现完成对照。
+本文档初稿于 2026-08-29，现已与 0.44.0 版本交付的实现、以及已合入 `main` 将随 0.45.0 发布的改动完成对照（见 `docs/host-upgrade-guide-0.45.0.md`）。
 它描述的是库的实际范围与 API，而不是未经限定的未来计划清单。
 
 ## 1. 消费方背景与痛点
@@ -29,9 +29,9 @@
 
 1. 提供 OpenAI 兼容（`chat/completions`）适配器，支持流式与非流式调用、统一的规范内部块格式，以及通用错误分类。
 2. 提供 `runToolLoop` 单任务生命周期：注入工具与执行器、`config.run.maxRounds`、可选的轮内 provider 重试、停滞检测、完成与无工具策略、`max_tokens` 续写、检查点/恢复、可选的反思/裁决治理，以及可观测事件。
-3. 提供可插拔的上下文预算压缩：**内置策略名形态已由 issue #261127-12 删除**：`context.strategy` 只接受策略对象，不写即用引擎内置 `fold-llm`（`sliding-window` / `fold-statistical` 仍以对象形态留在引擎里——预算兜底还在用其中一个）；checkpoint 保留完整折叠载荷，而请求视图可以使用 TTL 折叠。
-4. 让配置与持久化处于适配器契约之后。包内包含 static、environment、JSON-file、memory 和 JSONL-file 实现；数据库适配器仍保留在消费方项目中。
-5. 保持零运行时依赖、纯 ESM、兼容 Node 22+，并可使用 `node --test` 测试。
+3. 提供可插拔的上下文预算压缩：**内置策略名形态已由 issue #261127-12 删除**：`context.strategy` 只接受策略对象，不写即用引擎内置 `fold-llm`。折叠正文只由 LLM 写（issue #1289）：机械 `sliding-window` 策略、`budget-fit` 与最后关头的 `safeTruncateMessages` 兜底都随 issue 261201-07 删除，不会再静默降级成统计摘要。轮记录里留的是**去重且有字节上限**的折叠归档（`record.foldedPayload` 加 `record.foldedPayloadMeta`，issue #460），被折走正文的全文仍在账本自己的行里，而请求视图可以使用 TTL 折叠。
+4. 让配置与持久化处于适配器契约之后。包内交付 memory 与 JSONL-file 账本 store，以及 notes store；模型配置对宿主的公共入口是 `loadModelSlot` 与 `createProviderForSlot`（issue #929 把配置间接层的工厂从包入口摘掉，环境变量提供器随 0.31 破坏包退役）；数据库适配器仍保留在消费方项目中。
+5. 保持零运行时依赖、纯 ESM、兼容 Node 22.5 及以上（`engines.node: ">=22.5"`），并可使用 `node --test` 测试。
 
 库的边界止于单个 agent 任务的生命周期：启动、运行、停止、恢复，以及为该任务发出事件。多 agent 编排、裁决、任务队列和跨任务重试调度由宿主负责，并有意排除在本包之外。
 
@@ -54,7 +54,7 @@
 | FR-1.1 | OpenAI 兼容（`chat/completions`）协议，支持流式与非流式 | **已交付。** `createOpenAIProvider` 暴露 `chat` 与 `chatStream`。**已撤回：Anthropic（`messages`）适配器与其协议助手**——issue #926 退役；走 Anthropic 的宿主自带 provider 对象。 |
 | FR-1.2 | 将 wire 格式归一为一种内部块格式（`text` / `tool_use` / `tool_result`） | **已交付。** `src/messages/canonical.js` 还会在需要时保留 `raw`、图片和 reasoning 块。 |
 | FR-1.3 | 通用错误类别：`timeout` / `rate_limited` / `auth` / `network` / `server`，并带有可重试标记 | **已交付。** `src/providers/errors.js` 提供 `KitError`、HTTP 分类、fetch 异常分类和 `retryable`；它还暴露显式的 `aborted`、`provider_config`、`invalid_messages` 及相关不可重试错误。 |
-| FR-1.4 | 对于包含错误正文的 HTTP 2xx 响应，保留上游返回的错误正文，而不是报告误导性的 missing-choice 错误 | **已交付。** 两个 provider 都会检查成功响应正文中的 provider 错误并保留上游消息；缺少 `choices` 的 OpenAI 响应会包含有界的响应预览。 |
+| FR-1.4 | 对于包含错误正文的 HTTP 2xx 响应，保留上游返回的错误正文，而不是报告误导性的 missing-choice 错误 | **已交付。** 包内唯一的 provider（`src/providers/openai.js`）会检查成功响应正文中的 provider 错误并保留上游消息；缺少 `choices` 的响应会包含有界的响应预览。（这条原本写「两个 provider」：Anthropic 适配器已由 issue #926 撤走。） |
 | FR-1.5 | 将模型元数据（`contextWindowTokens` / `maxOutputTokens`）传入循环，使其能够推导压缩预算 | **已交付，并带有明确的输入契约。** Provider 工厂会返回这些元数据字段，`runToolLoop` 可从 `modelConfig`、`config.metadata.modelMetadata`、`config.metadata.model`、`provider` 或 `config.folding.context` 接收它们，并在两个值都可用时调用 `computeBudget`。任一值缺失时都不会推断预算。 |
 
 ### FR-2 工具循环（`runToolLoop`）
@@ -65,26 +65,26 @@
 | FR-2.2 | 从轮内快照重试可重试的 provider 失败或存在但为空的 assistant 响应，默认重试两次，并以 1.5s 起步、上限 10s 的指数退避；重试耗尽后抛出 | **已交付。** 使用 `retry: {}` 时，`runToolLoop` 默认重试两次、基础延迟为 1.5s、上限为 10s，恢复轮内快照，并仅重试可重试失败。存在但为空的 assistant 响应会标记为可重试；CLI 默认值可由 `ERIX_RETRY_ATTEMPTS` 覆盖。工具执行本身不会自动重试。 |
 | FR-2.3 | 通过滑动窗口比较工具签名检测停滞，先 nudge，只有在重复超限后才以 `termination.reason="stall"` 正常停止 | **已交付。** `config.run.stallDetection` 默认为四签名窗口且使用 `consecutive` 模式（`{ window: 4, mode: "consecutive" }`），也支持 `appear`，早期命中时发送 nudge，并在停滞连续命中达到三次上限后停止。 |
 | FR-2.4 | 应用完成信号与无工具轮策略：有工具历史后，将没有完成信号的响应视为过渡文本并继续；默认连续三轮无工具后强制终止；合并相邻 assistant 消息以避免 400 | **已交付，并提供显式开关。** `completion` 默认为 `{ signals: [], maxNoToolRounds: 3 }`；收尾 JSON 协议支持 `done: false` 继续和 `done: true` 完成，`normalizeMessages` 会合并相邻 assistant 消息。`completion: false` 会为对话式宿主禁用无工具策略。 |
-| FR-2.5 | 继续被 `max_tokens` 截断的响应 | **已交付，并带有上限。** 循环最多继续 `config.run.maxTokenContinuations` 次（默认 `3`），达到上限后报告 `termination.reason="continuation_exhausted"`。 |
+| FR-2.5 | 继续被 `max_tokens` 截断的响应 | **已交付，并带有上限。** 循环最多续写三次，达到上限后报告 `termination.reason="continuation_exhausted"`。这个上限是**引擎内部默认值**（`src/loop/orchestrator.js` 里的 `maxTokenContinuations = 3`），不是宿主旋钮：issue #229 退役了 `config.run.maxTokenContinuations` 这一叶，写它会被名字闸门拒掉。 |
 | FR-2.6 | 每次 LLM 调用前执行压缩检查，并将压缩事件纳入返回的统计信息 | **在配置预算或策略时已交付。** 循环会在每轮请求前检查，并在请求超出预算时于续写前再次检查；返回的 `compactionStats` 包含压缩结果和 token 数量。 |
 
 ### FR-3 上下文压缩
 
 | # | 需求 | 状态与实现 |
 |---|---|---|
-| FR-3.1 | `budget = contextWindowTokens − maxOutputTokens − max(2000, 10% of the window)` | **已交付。** `computeBudget` 实现该公式，并拒绝无效或非正预算。 |
+| FR-3.1 | `budget = contextWindowTokens − maxOutputTokens − max(2000, 10% of the window) − toolDefinitionTokens` | **已交付。** `src/compact/budget.js` 的 `computeBudget({ contextWindowTokens, maxOutputTokens, toolDefinitionTokens })` 实现该公式，并拒绝无效或非正预算。第三项 `toolDefinitionTokens`——序列化工具定义的估算开销——由 issue #892 加入，默认 `0`，因此不带工具面的调用者拿到的仍是 #892 之前的数字。 |
 | FR-3.2 | 按每个 CJK 字符 1.5 tokens、每个非 CJK token 3.5 个字符估算 token，再加 15% 余量；保持保守，并使系数可配置 | **已交付，并增加了额外计费。** `estimateTokens` 使用这些默认值和可配置系数，消息估算还会在适用时加入每条消息开销以及图片、reasoning、raw-block、工具名和工具输入成本。 |
-| FR-3.3 | 折叠整组：一轮是一个 assistant 消息及其紧随的工具结果消息，遵循各协议的配对规则；永不折叠 system header 或首个 user 消息 | **由压缩策略交付。** `validateMessages` 和 `groupIntoRounds` 强制相邻工具配对，策略会保留头部直到首个真实 user 消息。`protectedMessage` 可以增加保护。如果必须执行最后一道安全截断才能满足预算，受保护消息可能被降级，或者单条超预算的受保护消息可能以 `invalid_budget` 失败；这并不无条件保证每个回退视图都能保留头部。 |
-| FR-3.4 | 提供策略演进 `sliding-window` → `fold-statistical` → `fold-llm`（可选 summarizer）。**自 issue #261127-12 起不再有任何可选名字（名字形态已删；不写 `context.strategy` 即用引擎内置 `fold-llm`）**；两个机械策略只剩引擎内部对象形态（预算兜底仍在用），不再是选项；将 Psyche 定义为独立的、面向对话的上下文塑形理念，而不是第四种已交付策略 | **三个策略均已交付；Psyche 已明确拆分。** `createSlidingWindowStrategy` 和 `createFoldLlmStrategy` 已交付（机械策略 `createFoldStatisticalStrategy` 已由 **261130-02** 从产品面退役，仅作为测试夹具存活，产品只走 LLM 折叠），且自 issue #261127-12 起 `context.strategy` **只接受策略对象**（名字形态与旧名 `"sliding-window" | "fold-statistical" | "fold-llm"` 已删，字符串——含曾经的 `"fold-llm"`——启动期抛错；对象形式行为逐字不变）。**不写策略即用引擎内置 `fold-llm`。**`fold-llm` 不再需要宿主自写胶水：不写策略时引擎会注入一个复用本 run 主力 provider 的默认 summarizer（`src/compact/provider-summarizer.js`），手动注入 summarizer 的对象形式保留为覆盖通道；CLI 不再暴露策略选择（`--compaction` / `slots.default.compaction` 已由 #926 退役），只是省略策略让引擎内置 `fold-llm` 生效。`src/` 中不存在 `psyche` 策略；`src/reflection/` 是独立的 judge/governor/wrap-up/L0 治理层，而非压缩策略。 |
-| FR-3.5 | 通过在代码中修剪字段，而不是信任 LLM，强制限制 LLM 生成摘要的确定性大小 | **`fold-llm` 已交付（含引擎自带的默认 summarizer）；不适用于未交付的 Psyche 策略。** `src/compact/enforce-size.js` 应用字段优先级，`src/compact/fold-llm.js` 通过确定性回退截断强制执行 `maxSummaryTokens`——无论 summarizer 是宿主注入的还是引擎提供的（issue #167），同一上限都生效；且默认 summarizer 的摘要 usage 会计入 run 总账；自 issue #661 起摘要器失败是**终局错误**（`summarizer_failed`，run 以 failed 结束、CLI 退出码 5），不再降级成统计摘要——想要「一次 LLM 都不调、永不失败」的折叠就显式选 `fold-statistical`。`fold-statistical` 是确定性的，不依赖 LLM 摘要。 |
-| FR-3.6 | 跟踪折叠轮次，并在 `TranscriptStore` 中保留完整载荷；将请求视图折叠与 checkpoint 数据分离 | **已交付。** `runToolLoop` 跟踪折叠范围，并在持久化轮次/checkpoint 数据中记录 `foldedPayload`。工具结果 TTL 折叠只作用于请求视图：旧且大的结果替换为导航摘要/JSON 骨架占位符，而 checkpoint 保留全文。预警轮给模型在折叠前提炼笔记的机会。 |
+| FR-3.3 | 折叠整组：一轮是一个 assistant 消息及其紧随的工具结果消息，遵循各协议的配对规则；永不折叠 system header 或首个 user 消息 | **由压缩策略交付。** `validateMessages` 和 `groupIntoRounds` 强制相邻工具配对，策略会保留头部直到首个真实 user 消息。`protectedMessage` 已由 issue #898 退役，没有任何消息是例外。最后关头的安全截断**已经没了**：issue 261201-07 把 `safeTruncateMessages` 连同策略之后的预算兜底一起删除，因为裁完却不进 `foldedPayload` 的视图是在静默丢内容。整轮折叠与（必要时）最新轮切分仍超预算时，请求原样发出，由 provider 报 `context_window_exceeded`；产品路径里不再有任何消息级截断。 |
+| FR-3.4 | 提供策略演进 `sliding-window` → `fold-statistical` → `fold-llm`（可选 summarizer）。**自 issue #261127-12 起不再有任何可选名字（名字形态已删；不写 `context.strategy` 即用引擎内置 `fold-llm`）**；机械策略已不存在（issue #1289 把机械折叠移出产品路径，issue 261201-07 删掉 `sliding-window` 策略及其预算兜底），不再是选项；将 Psyche 定义为独立的、面向对话的上下文塑形理念，而不是第四种已交付策略 | **`fold-llm` 是唯一已交付的策略；Psyche 已明确拆分。** 包入口只导出 `createFoldLlmStrategy` 这一个策略工厂（**261130-02** 退役了 `createFoldStatisticalStrategy`，而 `createSlidingWindowStrategy` 在 `src/` 里已不存在——`src/compact/fold-statistical.js` 留下的统计 helper 只服务折叠摘要形状与测试夹具，产品侧零调用者），且自 issue #261127-12 起 `context.strategy` **只接受策略对象**（名字形态与旧名 `"sliding-window" | "fold-statistical" | "fold-llm"` 已删，字符串——含曾经的 `"fold-llm"`——启动期抛错；对象形式行为逐字不变）。**不写策略即用引擎内置 `fold-llm`。**`fold-llm` 不再需要宿主自写胶水：不写策略时引擎会注入一个复用本 run 主力 provider 的默认 summarizer（`src/compact/provider-summarizer.js`），手动注入 summarizer 的对象形式保留为覆盖通道；CLI 不再暴露策略选择（`--compaction` / `slots.default.compaction` 已由 #926 退役），只是省略策略让引擎内置 `fold-llm` 生效。`src/` 中不存在 `psyche` 策略；`src/reflection/` 是独立的 judge/governor/wrap-up/L0 治理层，而非压缩策略。 |
+| FR-3.5 | 通过在代码中修剪字段，而不是信任 LLM，强制限制 LLM 生成摘要的确定性大小 | **`fold-llm` 已交付（含引擎自带的默认 summarizer）；不适用于未交付的 Psyche 策略。** `src/compact/enforce-size.js` 应用字段优先级，`src/compact/fold-llm.js` 通过确定性回退截断强制执行 `maxSummaryTokens`——无论 summarizer 是宿主注入的还是引擎提供的（issue #167），同一上限都生效；且默认 summarizer 的摘要 usage 会计入 run 总账；自 issue #661 起摘要器失败是**终局错误**（`summarizer_failed`，run 以 failed 结束、CLI 退出码 5），不再降级成统计摘要。已经没有任何零 LLM 的替代项可选：issue #1289 起折叠正文只由 LLM 写，策略名不可选（issue #261127-12），也不再导出机械策略工厂，所以摘要器失败是终局而不是降级。 |
+| FR-3.6 | 跟踪折叠轮次，并把折叠载荷归档进 `TranscriptStore`（issue #460 起有界）；将请求视图折叠与 checkpoint 数据分离 | **已交付。** `runToolLoop` 跟踪折叠范围，并把折叠归档写进轮记录。issue #460 起这份归档是**去重且有字节上限的差分**（默认 256 KiB；`context.maxFoldedPayloadBytes` 或 `ERIX_FOLD_ARCHIVE_MAX_BYTES`，`0` 只留指针不写正文），被夹断掉的条数/字节记在 `record.foldedPayloadMeta`——#460 之前的全量拷贝会随会话长度线性增长，把宿主的单记录上限换算成 `persistence_failed` 整 run 终局。策略自己的 `result.foldedPayload` 仍是 `onAfterFold` / `recoveryHint` / stub 解析读取的内存全量，而被折走的原文在账本自己的行里仍可通过 `recall_read` 取回（issue #896）。工具结果 TTL 折叠只作用于请求视图：旧且大的结果替换为导航摘要/JSON 骨架占位符，而 checkpoint 保留全文。预警轮给模型在折叠前提炼笔记的机会。 |
 
 ### FR-4 配置与持久化适配器
 
 | # | 需求 | 状态与实现 |
 |---|---|---|
-| FR-4.1 | `ModelConfigProvider` 契约，提供 static 和 JSON-file 实现；`apiKey` 可间接引用环境变量或文件 | **已交付，但实现为 duck-typed 的 `resolve(slot)` 契约，而非类或正式接口。** `createStaticModelConfigProvider` 与 `createJsonFileModelConfigProvider` 已发布，宿主在同一个 `resolve(slot)` 形状里自己读环境变量（环境变量工厂不再是公共入口）；`resolveApiKey` 支持直接值、`apiKeyEnv` 和 `apiKeyFile`。 |
-| FR-4.2 | `TranscriptStore` 契约，提供 memory 和 JSONL-file 实现，包括崩溃恢复 | **已交付。** `createMemoryTranscriptStore` 和 `createFileTranscriptStore` 实现四个必需方法（`appendRound`、`load`、`appendEvent`、`loadEvents`），外加可选的 recovery-row 方法；run-state 快照方法已在 issue #1261 删除。file store 会修复或隔离损坏的末尾 JSONL 片段，`runToolLoop({ store, runId, resume: true })` 会恢复 transcript 与 recovery rows，并从账本加事件行重算 run state（事件通道读不到时用 `run_state_events_unreadable` 拒绝续跑）。恰好一次的副作用仍由宿主负责。 |
+| FR-4.1 | `ModelConfigProvider` 契约，提供 static 和 JSON-file 实现；`apiKey` 可间接引用环境变量或文件 | **已交付，但实现为 duck-typed 的 `resolve(slot)` 契约，而非类或正式接口——且不导出任何工厂。** issue #929 起包入口**不再**导出配置工厂：`createStaticModelConfigProvider`、`createJsonFileModelConfigProvider`、`createModelConfigResolver`、`resolveApiKey` 与 `CONFIG_LEAF_BINDING` 都从 `.` 摘掉（模块留在原处，`bin/` 按模块路径直引）。已发布的配置路径是 `loadModelSlot` → `createProviderForSlot`，或把 `endpoint` / `apiKey` / `model` 直接喂给 `createOpenAIProvider`。从环境变量读配置的宿主自己实现同一个 `resolve(slot)` 形状（环境变量工厂随 0.31 破坏包退役）；`apiKey` / `apiKeyEnv` / `apiKeyFile` 间接引用在 `src/config/api-key.js` 里实现，依次解析直接值、环境变量与文件。 |
+| FR-4.2 | `TranscriptStore` 契约，提供 memory 和 JSONL-file 实现，包括崩溃恢复 | **已交付。** `createMemoryTranscriptStore` 和 `createFileTranscriptStore` 实现**六个必需方法**（`appendRound`、`load`、`appendEvent`、`loadEvents`、`appendMessage`、`loadMessages`——issue #1261 把 events 成对、issue #1270 把 messages 成对从可选能力升为必需面），外加可选的 folds 与 recovery-row 方法；run-state 快照方法已在 issue #1261 删除。file store 会修复或隔离损坏的末尾 JSONL 片段，`runToolLoop({ store, runId, resume: true })` 会恢复 transcript 与 recovery rows，并从账本加事件行重算 run state（事件通道读不到时用 `run_state_events_unreadable` 拒绝续跑）。恰好一次的副作用仍由宿主负责。 |
 
 ### FR-5 工具体系
 
@@ -96,7 +96,8 @@
 
 ## 4. 分期与实现状态
 
-下面将原始分期计划与 package 版本 0.39.2 中已有的内容对齐。
+下面将原始分期计划与 package 版本 0.44.0 中已有的内容对齐，另含已合入、将随 0.45.0 发布的改动（`docs/host-upgrade-guide-0.45.0.md`）。
+每一行写的是**那个版本**交付的东西；后来撤走的机制在上面的 FR 表与 `CHANGELOG.md` 里更正，不改写历史行。
 “已交付”描述仓库代码；消费方迁移和真实 provider
 基准运行仍属于外部验收工作。
 
@@ -108,7 +109,7 @@
 | **v0.3.x–v0.4.x — 已交付** | 检查点/恢复强化，以及 `src/reflection/` 中的可选反思层：governor 决策、L0 facts、收尾解析/归一化、轮次 judge、透明工具拦截、方向提示与核验钩子（issue #1338 之后是交付物闸门——`finalGuard` 钩子已删除） | 循环通过 `reflection`、`onJudge`、交付物闸门（宿主声明的判据；issue #1338 删掉了 `finalGuard` 钩子）以及返回的终止/验证数据暴露这些行为。当 `maxRounds >= 16` 时，反思会自动启用，除非显式禁用。 |
 | **v0.5.0–v0.7.x — 已被取代** | 早期档案/取回实验、确定性运行状态、折叠导航记录和可安全恢复的状态持久化 | 发布历史记录了这些变化；当前公共表面是 0.8.0 引入的 note-first 工作流与请求视图 TTL 折叠。 |
 | **v0.8.0 — 已交付** | Note-first 取回（`note_list` → `note_read`）、请求视图工具结果 TTL 折叠、可重试的空 assistant 响应、CLI `--tools` 能力白名单、纯 Node `grep` 工具、按语言的 system-prompt 指令以及更高效的 judge/最终轮次行为 | `ERIX_TOOL_RESULT_TTL` 默认 `2`（`0` 关闭折叠），`ERIX_TOOL_RESULT_FOLD_MIN_TOKENS` 默认 `4000`，`ERIX_RETRY_ATTEMPTS` 覆盖 CLI 重试次数。拦截预算为 6,000 token，round judge 输出上限为 1,024 且不启用 reasoning，保留原始 judge 输出，最终预算轮次不发送工具。 |
-| **v0.9.0–v0.39.2 — 当前** | 扩轮决策归 judge |
+| **v0.9.0–v0.44.0 — 当前** | 扩轮决策归 judge |
 |  | notes 迁到宿主侧 `NotesStore`，统一保留期旋钮 |
 |  | run snapshot 更名；`TranscriptStore` 能力分级 |
 |  | run-state 终态通道 |
@@ -143,4 +144,4 @@
 | 单维护者项目的发布摩擦 | 使用语义化版本和 changelog；消费方锁定版本并有意升级。 |
 | 消费方因即时收益抵不过集成成本而推迟迁移 | 将消费方迁移作为宿主项目的明确里程碑。本库不只是工具包，但不能声称本仓库中不存在的迁移已经完成。 |
 | 上游 API 吸收上下文编辑或服务端循环能力 | 将价值主张锚定在这些服务不可用的自托管 relay 和开放模型上；如果这一前提改变，重新评估项目边界。 |
-| 压缩演进变成四级承诺，但实际只使用第一级 | 不要描述 `psyche` 已交付。只有在行为足以支持时才从 `fold-statistical` 进入 `fold-llm`；单独评估延后的上下文塑形设计，不跳过实证门槛。 |
+| 压缩演进变成多级承诺，但实际只交付一级 | 不要描述 `psyche` 已交付。产品路径已经是 `fold-llm` 唯一（issue #1289 退役机械折叠、issue 261201-07 退役预算兜底），剩下的只是延后的上下文塑形设计：单独评估它，不跳过实证门槛。 |
