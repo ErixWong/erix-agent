@@ -44,9 +44,9 @@ The guard's output is a **state** (`verified` / `suspect` / `mismatch` / `skippe
 - Do not output judgments such as "quality/compliance/whether requirements are met" (those belong to the host, tests, or people).
 - Every new state must be **read in code or the host contract**; otherwise it must not be added.
 
-### 5. Keep it opt-in, with a code-size limit
+### 5. Keep it opt-in (the code-size limit was withdrawn — see the revision note)
 - The guard is disabled by default and explicitly enabled by the host (`--final-guard` / `ERIX_FINAL_GUARD=1` / library parameter).
-- ~~`bin/final-guard.js` **must not exceed 300 lines** (2026-09-14 baseline ≈215 lines). Exceeding the limit first requires review under rule 3 and an update to this ADR.~~ **Voided (2027-01-02, issue #1334)** — this line-count cap is withdrawn; see the revision note at the end of this file. The bullet above (opt-in by default) stands, and so does this heading's opt-in clause; its "with a code-size limit" clause is void together with this bullet.
+- ~~`bin/final-guard.js` **must not exceed 300 lines** (2026-09-14 baseline ≈215 lines). Exceeding the limit first requires review under rule 3 and an update to this ADR.~~ **Voided (2027-01-02, issue #1334)** — this line-count cap is withdrawn; see the revision note at the end of this file. The bullet above (opt-in by default) stands; the heading's code-size clause was withdrawn together with this bullet (heading reworded 2027-01-02, issue #1334).
 
 ## Known boundaries (explicit and not to be evaded)
 
@@ -92,7 +92,7 @@ This note does **not** change the decision recorded above; it withdraws one mech
 1. **The cap was bypassed by file-splitting within a year of being written.** Commit `35143dd6` (2026-09-15) moved guard
    bodies into a newly created `bin/final-guard-support.js`, taking `bin/final-guard.js` from **381 lines down to 251**—
    back under the cap, with the code simply living elsewhere. Nothing about the guard got smaller.
-2. **Today the family is 765 lines** (`bin/final-guard.js` 299 + `bin/final-guard-support.js` 466), and the host side
+2. **Today the family is 767 lines** (`bin/final-guard.js` 301 + `bin/final-guard-support.js` 466), and the host side
    (`examples/pi-extension/erix-run-final-guard.js`) is **751 lines**—about **3.6×** the ≈215-line baseline this rule
    quoted. The cap never stopped growth; it only relocated it.
 3. **Line count is not a proxy for "must not bloat", so the cap is withdrawn rather than re-based to a family-level
