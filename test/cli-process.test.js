@@ -613,7 +613,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       ],
     });
     const result = await sandbox.run([
-      "chat", "交付 report.md", 
+      "chat", "交付 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
     assert.equal(sandbox.upstream.requestCount, 2, "一轮工具调用 + 一轮终稿");
@@ -646,7 +646,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       ],
     });
     const result = await sandbox.run([
-      "chat", "交付 report.md", 
+      "chat", "交付 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
     assert.equal(result.code, EXIT_OK, `stdout=${JSON.stringify(result.stdout.slice(-500))}`);
@@ -704,7 +704,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     );
 
     const result = await sandbox.run([
-      "chat", "把 42 写进 report.md", 
+      "chat", "把 42 写进 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
 
@@ -735,7 +735,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     const reportPath = join(sandbox.project, "report.md");
 
     const result = await sandbox.run([
-      "chat", "交付 report.md", 
+      "chat", "交付 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
 
