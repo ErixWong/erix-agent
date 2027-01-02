@@ -615,3 +615,52 @@ test("#1320 引号包住的 `~` 是字面路径：进台账、不计未解析（
   assert.ok(mixed.unresolvedWriteCount >= 1, "未引号那一半仍计入未解析");
 });
 
+// issue #1320 复审二轮（major）：上一格拿 `quoted` 当「开头的 `~` 被引用」用，但 `quoted` 的语义是
+// 「词的**任何一段**来自引号/转义」。于是 `echo x > ~/out".txt"` 这类词：`quoted === true`，可首字符
+// `~` **没有**被引用 ⇒ bash 照样展成 `$HOME/out.txt`，而台账却记了一条 `<cwd>/~/out.txt`（盘上不存在，
+// 闸门去验它）。现在判据只看**词首**那一段（`headQuoted`）。四种形状逐个钉住，shell 行为写在注释里：
+//   `echo x > ~/file`        展 $HOME        ⇒ 不记（盲区）
+//   `echo x > '~/file'`      字面 `./~/file` ⇒ 记（按 cwd）
+//   `echo x > "~/file"`      字面           ⇒ 记
+//   `echo x > ~/out".txt"`   **展 $HOME**     ⇒ 不记 ← 本格的病灶
+//   `echo x > \~/file`       字面（转义）   ⇒ 记
+test("#1320 复审二轮 `~` 只看词首：`~/out\".txt\"` 的 `quoted` 为真但 shell 照展 ⇒ 不记台账", () => {
+  // 词首是裸字符（后面才出现引号/转义）：shell 展开 ⇒ 不记路径，但盲区旗照举。
+  for (const command of [
+    'echo x > ~/out".txt"',
+    "echo x > ~/out'.txt'",
+    "echo x > ~/a\"b/c",
+    "echo x > ~/out\\ q.txt",
+    "echo x >> ~/dir\"x\"",
+    "echo x | tee ~/tee\".txt\"",
+    "sed -i 's/a/b/' ~/.bash\"rc\"",
+    "echo x > ~other/\"f\"",
+  ]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.hasWriteForm, true, `写形态照计：${command}`);
+    assert.deepEqual(parsed.targets, [], `首字符未引用 ⇒ shell 展开，不得猜路径：${command}`);
+    assert.ok(parsed.unresolvedWriteCount >= 1, `盲区旗照举：${command}`);
+  }
+
+  // 词首被引号/转义包住：字面路径 ⇒ 照常按 cwd 解析进台账，不计未解析。
+  for (const command of [
+    "echo x > '~/file'",
+    'echo x > "~/file"',
+    "echo x > \\~/file",
+    'echo x > "~"/file',
+    "echo x > '~other/file'",
+  ]) {
+    const parsed = parseExecCommandWrites(command, { cwd: CWD });
+    assert.equal(parsed.targets.length, 1, `词首被引用 ⇒ 字面路径必须进台账：${command}`);
+    assert.ok(parsed.targets[0].path.startsWith(`${CWD}/~`),
+      `按 cwd 解析成字面绝对路径：${command} ⇒ ${parsed.targets[0].path}`);
+    assert.equal(parsed.unresolvedWriteCount, 0, `目标看得见 ⇒ 不得计未解析：${command}`);
+  }
+
+  // 同句不连坐：词首被引用的那半进台账，词首裸 `~` 的那半只计未解析。
+  const mixed = parseExecCommandWrites('echo a > ~/out".txt" && echo b > \\~/lit', { cwd: CWD });
+  assert.deepEqual(mixed.targets.map((target) => target.path), [`${CWD}/~/lit`],
+    "同一句里两种 `~` 各按自己的口径处理");
+  assert.ok(mixed.unresolvedWriteCount >= 1, "展开那一半仍计入未解析");
+});
+
