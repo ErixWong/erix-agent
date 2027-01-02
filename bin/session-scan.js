@@ -21,10 +21,37 @@ import { open, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
+// issue #1302：「保留侧车后缀」只有一份表（`src/store/file.js` 里那份，`safeRunId` 拿它判 id
+// 会不会撞侧车名）。扫描侧必须复用同一份：自己另抄五个后缀就是第二个真相来源，表里一加
+// 新后缀，抄的那份漏一个就多一类幽灵会话。
+import { RESERVED_RUN_ID_SIDECAR_SUFFIXES } from "../src/store/file.js";
+
 export const FIRST_USER_TEXT_MAX = 80;
 // picker 预览的读取上限：只读文件头部，绝不为「一行预览」把整个 transcript 读进内存。
 const PREVIEW_READ_BYTES = 64 * 1024;
 const TRANSCRIPT_SUFFIX = ".jsonl";
+
+/**
+ * issue #1302：去掉 `.jsonl` 之后的名字是不是**某个 run 的 store 侧车**（而不是一个会话）。
+ *
+ * 为什么需要它：侧车 `<safeRunId(runId)>.events.jsonl` / `.messages.jsonl` / `.folds.jsonl`
+ * / `.recovery.jsonl` / `.partial.jsonl` 同样以 `.jsonl` 结尾，于是旧过滤会把它们收进扫描集，
+ * 并把 `sessionId` 算成 `<runId>.events` 这类「幽灵会话」：`belongsToCwd` 只按前缀匹配，
+ * `<runId>` 能过 ⇒ `<runId>.events` 照样能过 ⇒ 一个 run 返回 4 行重复候选，`-c` 选中侧车名
+ * 后 `store.load("<runId>.events")` 又不为空（它自己也能当 run 读），于是「续跑」读到一堆
+ * 事件/消息行而不是账本。这一层在 `belongsToCwd` **之前**排除，不依赖后缀与目录名的关系。
+ *
+ * 为何不会误伤真会话：`safeRunId` 已把以这些后缀结尾的 id 一律哈希成 `run-h-*`（#1232），
+ * 那种 id 本身就不对目录扫描可见（见文件头「扫描不可见 ≠ 不可恢复」），因此名字以侧车后缀
+ * 结尾的 `*.jsonl` 只可能是侧车。比对跟 `safeRunId` 同款走**小写**（大小写不敏感卷上
+ * `job.EVENTS.jsonl` 与 `job.events.jsonl` 是同一个文件）。
+ *
+ * @param {string} name 已去掉 `.jsonl` 的文件名 @returns {boolean}
+ */
+function isStoreSidecarName(name) {
+  const lowered = name.toLowerCase();
+  return RESERVED_RUN_ID_SIDECAR_SUFFIXES.some((suffix) => lowered.endsWith(suffix));
+}
 
 /** transcripts 目录的默认位置（CLI 的 `--dir` 覆盖它）。 */
 export function defaultTranscriptsDir(home = homedir()) {
@@ -58,6 +85,8 @@ export function belongsToCwd(sessionId, cwd) {
  * - 目录不存在 / 不可读 → `[]`（不是错误：首次使用就是这个状态）；
  * - 空目录 → `[]`；
  * - 只认 `*.jsonl`（`.state.json` / `.snapshot.json` / `.checkpoint.json` / `judge.log` 等天然排除）；
+ * - store 侧车（`<runId>.events.jsonl` / `.messages.jsonl` / `.folds.jsonl` / `.recovery.jsonl`
+ *   / `.partial.jsonl`）**不算会话**（issue #1302，后缀表复用 store 那份，见 `isStoreSidecarName`）；
  * - 名字不对本目录形状的 id 不可见（见文件头「扫描不可见 ≠ 不可恢复」）；
  * - **0 字节 transcript 跳过**：`store.load` 也返回空，选它等于选了一个不可续跑的会话。
  *
@@ -76,7 +105,8 @@ export async function scanSessions({ home = homedir(), cwd = process.cwd(), tran
     if (!entry.isFile()) continue;
     if (!entry.name.endsWith(TRANSCRIPT_SUFFIX)) continue;
     const sessionId = entry.name.slice(0, -TRANSCRIPT_SUFFIX.length);
-    if (sessionId === "" || !belongsToCwd(sessionId, cwd)) continue;
+    if (sessionId === "" || isStoreSidecarName(sessionId)) continue;
+    if (!belongsToCwd(sessionId, cwd)) continue;
     const transcriptPath = path.join(dir, entry.name);
     let info;
     try {

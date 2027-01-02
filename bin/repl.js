@@ -30,7 +30,14 @@ import {
   idleTimeoutFailure,
   withToolHeartbeat,
 } from "./idle.js";
-import { safeRunId } from "../src/store/file.js";
+import {
+  eventsPath,
+  foldsPath,
+  messagesPath,
+  recoveryRowsPath,
+  safeRunId,
+  transcriptPath,
+} from "../src/store/file.js";
 import {
   buildCompactionContext,
   loadCliConfig,
@@ -458,12 +465,24 @@ async function deleteSession(dir, session) {
 }
 
 async function deleteTranscript(dir, session) {
-  const base = join(String(dir), safeRunId(session));
   // #838：`run snapshot` 已彻底退役（引擎不再写 `<runId>.snapshot.json` /
   // `.checkpoint.json`），删除时不再枚举这两个后缀；`.state.json` 仍在写，保留。
-  for (const suffix of [".jsonl", ".state.json"]) {
+  // issue #1301：原先只删 `.jsonl` 与 `.state.json` 两份，**侧车留在盘上**——
+  // `<id>.messages.jsonl` / `.events.jsonl` / `.folds.jsonl` / `.recovery.jsonl` 仍被
+  // `store.load()` 读到 ⇒ `/reset` 之后下一轮据此设 `resume=true`，旧记录复活。
+  // 修法：删该 sessionId 的**全部通道文件**；后缀不手抄，直接用 `src/store/file.js`
+  // 导出的路径算子（它们内部各自走 `safeRunId` ⇒ 这里传原始 session）。
+  const paths = [
+    transcriptPath(dir, session),
+    messagesPath(dir, session),
+    eventsPath(dir, session),
+    foldsPath(dir, session),
+    recoveryRowsPath(dir, session),
+    `${join(String(dir), safeRunId(session))}.state.json`,
+  ];
+  for (const path of paths) {
     try {
-      await unlink(`${base}${suffix}`);
+      await unlink(path);
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }

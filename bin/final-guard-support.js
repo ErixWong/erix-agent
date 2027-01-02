@@ -395,6 +395,11 @@ export function createContentDeliverableChecks({ exists = existsSync, readFile =
     name: "files_written_content_not_placeholder",
     check: (facts) => {
       const writes = Array.isArray(facts?.fileWrites) ? facts.fileWrites : [];
+      // issue #1310：相对路径按 `facts.cwd` 解析（与 `bin/final-guard.js` 的
+      // `createDeliverableChecks` / `createNamedDeliverableChecks` 同口径），不再拿进程 cwd：
+      // `--cwd` ≠ 启动 cwd 时，按进程 cwd 解析会读错文件（真的报缺失、启动 cwd 里同名文件假通过）。
+      // `facts.cwd` 缺位时退回 `process.cwd()`（保留改造前行为）。文案仍报**声明的原值**。
+      const base = typeof facts?.cwd === "string" && facts.cwd !== "" ? facts.cwd : process.cwd();
       const problems = [];
       for (const write of writes) {
         const target = typeof write?.path === "string" ? write.path : "";
@@ -402,13 +407,14 @@ export function createContentDeliverableChecks({ exists = existsSync, readFile =
           problems.push("<无路径>");
           continue;
         }
-        if (!exists(target)) {
+        const resolved = path.resolve(base, target);
+        if (!exists(resolved)) {
           problems.push(`${target}（不在盘上）`);
           continue;
         }
         let body;
         try {
-          body = String(readFile(target, "utf8"));
+          body = String(readFile(resolved, "utf8"));
         } catch {
           // fail-closed：读不出来不等于「内容没问题」（可能是目录、权限、编码）⇒ 不许当通过。
           problems.push(`${target}（读不出来）`);

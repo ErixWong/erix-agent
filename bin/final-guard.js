@@ -186,8 +186,15 @@ export function createDeliverableChecks({ exists = existsSync } = {}) {
     name: "files_written_exist",
     check: (facts) => {
       const writes = Array.isArray(facts?.fileWrites) ? facts.fileWrites : [];
+      // issue #1310：相对路径按**判据收到的 `facts.cwd`** 解析，而不是进程 `process.cwd()`。
+      // `--cwd` ≠ 启动 cwd 时，按进程 cwd 解析会把真实交付物报成缺失（unverified:
+      // deliverables_failed），而启动 cwd 里的同名文件反而假通过。口径对齐同文件的
+      // `createNamedDeliverableChecks`（#391 已按 `facts.cwd` 解析）；`facts.cwd` 缺位时
+      // 退回 `process.cwd()`（保留改造前行为，不把没接线的宿主新弄坏）。
+      const base = typeof facts?.cwd === "string" && facts.cwd !== "" ? facts.cwd : process.cwd();
       const missing = writes.filter((write) => (
-        typeof write?.path !== "string" || !exists(write.path)
+        typeof write?.path !== "string"
+        || !exists(path.resolve(base, write.path))
       ));
       if (missing.length > 0) {
         return {

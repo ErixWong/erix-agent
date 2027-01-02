@@ -110,6 +110,10 @@ class McpClient {
     this.reader = null;
     this.connectPromise = null;
     this.closed = false;
+    // issue #1303：`child.stdin` 这条流的错误**专用标记**（与 `this.error` 分开）：一旦置上，
+    // 这个 server 就判为不可用（后续调用直接拿错误，不再往断掉的管道写）；只有 `close()` 复位。
+    /** @type {Error | null} */
+    this.stdinFailure = null;
 
     // HTTP transport state
     this.url = serverConfig.url ?? null;
@@ -121,6 +125,8 @@ class McpClient {
   async connect() {
     if (this.connectPromise) return this.connectPromise;
     if (this.status === "connected") return;
+    // issue #1303：stdin 已断过的 server 不再重连也不再写管道 ⇒ 直接报错（原因体里带真实错误）。
+    if (this.stdinFailure) throw this.stdinFailure;
     this.connectPromise = this._doConnect();
     try {
       await this.connectPromise;
@@ -173,6 +179,25 @@ class McpClient {
         this.serverName,
         `启动失败：${error?.message ?? String(error)}`,
       ));
+    });
+    // issue #1303：**`child.stdin` 的 `error` 事件必须有人接**。
+    // 现象：server 子进程已死后下一次 `tools/call` 往已关的管道里写，stdin 这条流会异步 emit
+    // 一个 EPIPE / ERR_STREAM_DESTROYED 的 `error`。上面的 `child.on("error")` 只覆盖
+    // **进程级**错误（spawn 失败等），**不覆盖子流** ⇒ 无人监听 ⇒ 未处理的 stream error
+    // 直接把宿主（CLI / repl）打死：一次外部工具调用带走整个会话。
+    // 修法：接住它 + 把该 server 标为不可用（后续调用直接拿错误，不再写管道）；
+    // **不吞真实错误**：`code` 与 `message` 逐字进文案，并挂到 `this.error` 上供状态面读。
+    child.stdin.on("error", (error) => {
+      const detail = [error?.code, error?.message ?? String(error)]
+        .filter((part) => part !== undefined && part !== null && part !== "")
+        .join("：");
+      const failure = new McpConnectionError(this.serverName, `stdin 已断开：${detail}`);
+      this.stdinFailure = failure;
+      if (this.proc === child) {
+        this.status = "error";
+        this.error = failure;
+        failPending(failure);
+      }
     });
     child.on("exit", (code, signal) => {
       if (this.proc !== child) return;
@@ -286,6 +311,12 @@ class McpClient {
 
   _stdioRequest(method, params, isNotification = false) {
     return new Promise((resolve, reject) => {
+      // issue #1303：stdin 已断 ⇒ 不再写管道（写了也只是再触发一次流错误），直接报不可用；
+      // 原错误对象原样交出（文案里带着真实 `code`/`message`），不另编一个假原因。
+      if (this.stdinFailure) {
+        reject(this.stdinFailure);
+        return;
+      }
       if (!this.proc || this.proc.killed || this.closed) {
         reject(new McpConnectionError(this.serverName, "连接不可用"));
         return;
@@ -553,6 +584,8 @@ class McpClient {
     this.httpControllers.clear();
     this.status = "idle";
     this.error = null;
+    // issue #1303：`close()` 是唯一的复位口（连接已被显式关掉，下次用当新连接看）。
+    this.stdinFailure = null;
   }
 
   _waitForProcessExit(proc) {
