@@ -155,15 +155,16 @@ test("#1327 写侧普通 Error 里路径前是 ASCII `(`：一样要打码", asy
   });
 });
 
-// issue #1327 复审三轮（minor）：上一格为了接住 `(/srv/…)` 把 ASCII `(` 无条件当成边界，
-// 连带把 Markdown 链接也打了码：`[guide](/docs/setup)` ⇒ `[guide](<path>)`。那是错误文案里的
-// 站内相对链接，不是宿主路径。现在 `(` 在 `](` 形态下不算边界（负向后顾），
-// 其余边界行为一字不动 ⇒ 同一句里的 `(/srv/tenant/db)` **仍要打码**（不能为了链接把 `(` 整个撤掉）。
-test("#1327 Markdown 链接 `](/docs/setup)` 原样保留，同一句里的 `(/srv/tenant/db)` 照旧打码", async () => {
+// issue #1327 复审四轮（major）：三轮那个负向后顾把 `](` 后面的**所有**绝对路径都放过了，
+// 于是 `[mount](/srv/tenant/db)` 这种把真的宿主路径包成链接目标的形状漏了。
+// 取舍（已裁定）：**宁可把链接打坏，不可漏路径**——`(` 无条件当边界，`[guide](/docs/setup)`
+// 也跟着变成 `[guide](<path>)`（可读性损失，可接受）；漏一个 `/srv/tenant/db` 是泄漏。
+// 路径形状里没有可机械区分「站内链接」与「宿主路径」的信号，所以不去猜语义。
+test("#1327 链接目标里的绝对路径也要打码（`](` 不是例外）", async () => {
   await withDirectory(async (directory) => {
     const store = throwingStore(
       "write",
-      new Error("see [guide](/docs/setup) for help; mount failed (/srv/tenant/db) for key k"),
+      new Error("see [mount](/srv/tenant/db) for details; mount failed (/srv/tenant/other) for key k"),
     );
     const taken = JSON.parse(await note_take({
       key: "k",
@@ -171,13 +172,13 @@ test("#1327 Markdown 链接 `](/docs/setup)` 原样保留，同一句里的 `(/s
       __erix: scopeOf(directory, { ...store, read: async () => null }),
     }));
     assert.equal(taken.status, "invalid");
-    assert.ok(taken.reason.includes("[guide](/docs/setup)"),
-      `站内链接必须逐字留住，不被当成宿主路径：${taken.reason}`);
     assert.ok(!taken.reason.includes("/srv/tenant/db"),
-      `ASCII 括号后的路径仍要打码：${taken.reason}`);
-    // 只有一处被码：多出一个 `<path>` 就意味着链接也被吃了。
-    assert.equal(taken.reason.split("<path>").length - 1, 1,
-      `整句只能有 1 个占位（链接那半不得码）：${taken.reason}`);
+      `链接目标里的宿主路径不得泄漏：${taken.reason}`);
+    assert.ok(!taken.reason.includes("/srv/tenant/other"),
+      `普通括号后的路径照旧打码：${taken.reason}`);
+    // 两处都被码：`](` 不再是例外。
+    assert.equal(taken.reason.split("<path>").length - 1, 2,
+      `两处路径都要成占位（]( 不得豁免）：${taken.reason}`);
   });
 });
 
