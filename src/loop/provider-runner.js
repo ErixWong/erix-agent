@@ -323,19 +323,6 @@ export async function callProvider(ctx, {
       if (ctx.retryOptions === null || error?.retryable !== true) {
         throw error;
       }
-      // issue #1340（评审 blocking）：下一次尝试要先等退避 delay、再花一整发的时长；
-      // 剩余预算撑不起（连退避都等不完，或退避后装不下一次与上一发同等时长的尝试）就收手。
-      const attemptElapsedMs = Date.now() - attemptStartedAt;
-      const delay = Math.min(
-        ctx.backoffBaseMs * (2 ** retryIndex),
-        ctx.backoffMaxMs,
-      );
-      const remaining = typeof ctx.remainingMs === "function" ? ctx.remainingMs() : undefined;
-      if (Number.isFinite(remaining)) {
-        if (remaining <= 0) throw error;
-        if (remaining <= delay) throw error;
-        if (remaining - delay < attemptElapsedMs) throw error;
-      }
       ctx.messages = cloneState(snapshot.messages);
       ctx.finalText = snapshot.finalText;
       ctx.usage.input_tokens = snapshot.usage.input_tokens;
@@ -347,6 +334,19 @@ export async function callProvider(ctx, {
       ctx.latestApiInputTokens = snapshot.latestApiInputTokens;
       ctx.latestApiEstimatedTokens = snapshot.latestApiEstimatedTokens;
       ctx.roundStopReason = snapshot.stopReason;
+      // issue #1340（评审二轮 should-fix）：预算判据必须在快照恢复**之后**——预算不足也要先把失败
+      // attempt 对共享 ctx 的改动回滚干净再原样抛（与 `retryIndex >= ctx.retryAttempts` 同位次）。
+      const attemptElapsedMs = Date.now() - attemptStartedAt;
+      const delay = Math.min(
+        ctx.backoffBaseMs * (2 ** retryIndex),
+        ctx.backoffMaxMs,
+      );
+      const remaining = typeof ctx.remainingMs === "function" ? ctx.remainingMs() : undefined;
+      if (Number.isFinite(remaining)) {
+        if (remaining <= 0) throw error;
+        if (remaining <= delay) throw error;
+        if (remaining - delay < attemptElapsedMs) throw error;
+      }
       if (retryIndex >= ctx.retryAttempts) {
         throw error;
       }

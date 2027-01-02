@@ -150,3 +150,27 @@ test("issue #1340(评审): 剩余预算封顶下一次尝试（chat 永挂也应
   const elapsed = Date.now() - started;
   assert.ok(elapsed >= 25 && elapsed < 1000, `期望 ~30ms reject，实测 ${elapsed}ms`);
 });
+
+test("issue #1340(二轮): 预算不足 throw 前先把失败 attempt 对 ctx 的改动回滚到快照", async () => {
+  const counter = { calls: 0 };
+  const ctx = makeContext({ remainingMs: () => -1, chat: async () => {
+    counter.calls += 1;
+    // attempt 内污染共享 ctx：push 一条消息 + 改 finalText / usage / roundStopReason。
+    ctx.messages.push({ role: "assistant", content: [{ type: "text", text: "dirty" }] });
+    ctx.finalText = "dirty final";
+    ctx.usage.input_tokens = 999;
+    ctx.roundStopReason = "tool_use";
+    const e = new Error("Request timed out");
+    e.retryable = true;
+    throw e;
+  } });
+  await assert.rejects(() => callProvider(ctx), (e) => e.message === "Request timed out");
+  assert.equal(counter.calls, 1);
+  // 回滚：预算判据在恢复之后才 throw ⇒ ctx 回到调用前快照值，失败 attempt 的脏改动被抹掉。
+  assert.equal(ctx.messages.length, 1);
+  assert.equal(ctx.messages[0]?.content?.[0]?.text, "first");
+  assert.ok(!ctx.messages.some((m) => JSON.stringify(m).includes("dirty")));
+  assert.equal(ctx.finalText, "");
+  assert.equal(ctx.usage.input_tokens, 0);
+  assert.equal(ctx.roundStopReason, undefined);
+});
