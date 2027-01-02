@@ -785,7 +785,17 @@ export function createOpenAIProvider({
         || reasoning.length > 0
         || isReasoningProvider({ ...req, model: selectedModel })
       )) {
-        lastUsage = await probeStreamUsage(req);
+        // issue #1317：这一发探测是**锦上添花**（补一个本来就没有的 usage），不是请求的一部分。
+        // 以前它 `await` 在「组装并返回 canonical response」**之前**且没有兜底：探测一发 400/500/
+        // 超时会把**已经收到的整段流内容**一起抹掉（调用方拿到的是报错，不是正文）。
+        // 现在的口径：探测失败就**不补 usage**，正文照旧返回。例外只有一种——外部中止
+        // （宿主 abort）必须照旧抛，否则取消会被吃成一次「正常结束」。
+        try {
+          lastUsage = await probeStreamUsage(req);
+        } catch {
+          if (context.didExternalAbort()) throw context.externalError();
+          lastUsage = undefined;
+        }
       }
 
       const content = [];
