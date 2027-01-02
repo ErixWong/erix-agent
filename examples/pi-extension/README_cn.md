@@ -221,7 +221,11 @@ pi --extension ./examples/pi-extension/erix-run.ts
 ### 语义（四件必须知道的事）
 
 1. **历史不重置**：`restoreResume` 从账本重建上下文，所以续跑的第一次请求里就有上一次的
-   task / assistant 正文 / 工具结果；轮号接着数（`rounds` 不是从 0 重数），用量也不再从零开始。
+   task / assistant 正文 / 工具结果；轮号接着数（`rounds` 不是从 0 重数——它是**身份轮号**，载荷里标着
+   `roundsScope: "identity"`）。但**用量确实每次都从 0 重算**：引擎循环状态每次 `runToolLoop` 都以
+   `usage: { input_tokens: 0, output_tokens: 0 }` 开场，所以续跑那份载荷报的只是**最后一段**
+   （`usageScope: "lastInvocation"`，issue #1342——实测：status 记 1.27M input，账本逐轮累加是 41.4M）。
+   `elapsedMs` 同理（`elapsedMsScope` 只算本次宿主调用）；跨段总成本要读的人自己回 transcript 累加。
 2. **新任务 = 一条新的用户轮**：传了 `task` 就用引擎公共导出 `appendUserTurn`
    （`src/store/append-user-turn.js`，与 CLI `-c|--continue` 同一条通道）写进账本；不传 `task` 就是
    「纯接着跑」（账本里不追加任何宿主轮）。`appendUserTurn` 的 round 推导 / 去重键 / 记录形状都是
@@ -447,9 +451,11 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
 {
   "ok": true,                              // termination 是 end_turn/judge_done
   "finalText": "任务已完成\n\n- 改动：…",
-  "rounds": 4,
+  "rounds": 4,                               // #1342：这是跨 resume 累计的**身份轮号**，不是本段轮数（见 roundsScope）
+  "roundsScope": "identity",
   "truncated": false,
   "usage": { "input_tokens": 6003, "output_tokens": 396, "cacheRead": 4096 },
+  "usageScope": "lastInvocation",            // #1342：只算本次调用；续跑过的会话要自己回账本逐轮累加
   "termination": { "reason": "end_turn", "errorCode": "…(仅 failed)", "detail": "…" },
   "timeout": false,
   "aborted": false,

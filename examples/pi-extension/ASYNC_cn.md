@@ -90,6 +90,29 @@
 
 两者的键集合都有测试钉死（`#234 R1` / `#234 R2` / `#237 R2` / `#276 R2⑤`），改它们必须是有意识的决定。
 
+#### 同一份 status 里的两套口径：`roundsScope` / `usageScope` / `elapsedMsScope`（issue #1342）
+
+**缺陷**：同一份 `status.json` 把两套口径混在一起而不标注。`rounds` 是 resume manager 从账本恢复的
+**身份轮号**（跨 resume 单调递增，`src/loop/resume-manager.js:928-933`）；而 `usage` 每次
+`runToolLoop` 都从 `0` 起（引擎循环状态 `usage: { input_tokens: 0, output_tokens: 0 }`），`elapsedMs` 也只跨
+**本次宿主调用**（派工起表、结算停表）。实测样本 `~/.erix/sessions/261231-09-1347-7/`（续跑 5 段）：
+status 记 `rounds=369` / `usage.input_tokens=1,273,833` / `elapsedMs=229072`，而账本逐轮累加是
+41,354,071 input tokens（**低估 32 倍**），首轮→末轮跨度 10,709 s。同批 9 个会话里 5 个续跑过，
+不是边角情形。
+
+**修法是 additive 的口径标注**（issue 「建议 3」）：同步载荷带 `roundsScope: "identity"` 与
+`usageScope: "lastInvocation"`，`jobView` 在 `elapsedMs` 旁带 `elapsedMsScope: "lastInvocation"` ⇒
+三处异步面（`result` / `status` / `status.json`）都有。数值原样透传。两个载荷键在 `outputSchema` 里是
+**Optional**（抛错路径 `buildErrorPayload` 不给它们；写成必填就是把错误路径报成 schema 违反——与 #277
+对 `verification` / `error` 的同一条例），并在 `TERMINAL_FIELD_SHAPES` 登记了投影口径，所以
+`UNPROJECTED_SYNC_FIELDS` 仍恒为空（#276 R2②），且 job 未终局时说明键也恒在场（口径是恒定事实，
+不是测量值）。
+
+**无事实不造键**：本层**不**发明 `runRounds`（「本段轮数」住在逐轮事件 `round_end.budget.runRounds`），
+也不发明「整个 `sessionDir` 总成本」（这里没人去累加账本）。说明键的存在，就是让读的人自己去做那个累加。
+钉在 `examples/pi-extension/erix-run-status-scope-270102.test.mjs`（4 格离线，含「凭空造无来源的键就红」
+的反向守卫）与 `test/examples/erix-run-pi-load.test.js` 的 #1342 断言（schema 镜像清单 15 → 17 键）。
+
 ### 3. `action` 面：为什么是同一个工具加参数
 
 | `action` | 需要 `runId` | 返回 |
