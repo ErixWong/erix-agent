@@ -195,7 +195,10 @@ function scrubHostPaths(text) {
   for (const root of [homedir(), process.cwd()]) {
     if (typeof root === "string" && root.length > 1) out = out.split(root).join("<path>");
   }
-  return out.replace(/(^|[\s"'`：(（【])((?:[A-Za-z]:[\\/]|\/)[^\s"'`)）】\]]*)/g, (_all, lead) => `${lead}<path>`);
+  // issue #1327 复审（major）：边界集里原本只有全角括号，没有 ASCII `(` / `[` / `{` ⇒
+  // `failed (/srv/tenant/db)` 这类文案里的路径根本进不了打码分支（路径又不在 home/cwd 下时
+  // 连根替换也拦不住）。边界集补上 ASCII 开括号与常见的 `,;=`（英文文案里路径前面常是它们）。
+  return out.replace(/(^|[\s"'`：(（【(\[{,;=])((?:[A-Za-z]:[\\/]|\/)[^\s"'`)）】\]]*)/g, (_all, lead) => `${lead}<path>`);
 }
 
 function stable(value) {

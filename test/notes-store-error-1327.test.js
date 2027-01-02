@@ -136,6 +136,25 @@ test("#1327 写侧普通 Error（非 NotesStoreError）：不泄漏宿主路径�
   });
 });
 
+test("#1327 写侧普通 Error 里路径前是 ASCII `(`：一样要打码", async () => {
+  await withDirectory(async (directory) => {
+    // 复审第二轮（major）：边界集原本只有全角括号，`failed (/srv/tenant/db)` 这种文案里的
+    // 路径（又不在 home/cwd 下）根本进不了打码分支。
+    const store = throwingStore(
+      "write",
+      new Error("mount failed (/srv/tenant/db) for key k"),
+    );
+    const taken = JSON.parse(await note_take({
+      key: "k",
+      content: "v",
+      __erix: scopeOf(directory, { ...store, read: async () => null }),
+    }));
+    assert.equal(taken.status, "invalid");
+    assert.ok(!taken.reason.includes("/srv/tenant/db"), `ASCII 括号后的路径不得泄漏：${taken.reason}`);
+    assert.ok(taken.reason.includes("<path>"), "打码后仍有可读占位");
+  });
+});
+
 test("#1327 真 store 的符号链接目录：模型可见结果里找不到真实路径", async () => {
   await withDirectory(async (directory) => {
     const real = path.join(directory, "real");
