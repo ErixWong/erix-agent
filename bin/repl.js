@@ -1138,10 +1138,23 @@ async function runReplInner(argv, io = {}) {
           output,
           `[rounds=${result.rounds} usage=${JSON.stringify(result.usage)} compacted=${compacted} ${formatGuardMetrics(result.verification)}${reasoningStatsSuffix(turnReasoning)}]`,
         );
-        if (result.termination?.reason === "deliverables_unverified") {
+        // issue #1338 第二轮：判据是 `verification.status`，**不是** `termination.reason`。
+        // `deliverables_unverified` 那个 reason 只在**预算类停机**（orchestrator 的 `BUDGET_STOP_REASONS`
+        // 分支）才被改写上去；`end_turn` / `judge_done` 收口而判据没过时它保持原样，于是旧判据在
+        // **最常见**的那种形状下一声不吭，屏幕上只剩一行 `guard={...deliverables_failed:1}`——而契约
+        // 明写 metrics 是计数、不是状态。
+        // 文案一起离开 guard 时代：「未核验的一次性值 / 核实归档」是已删的 `findings` 协议口径，
+        // 现在按交付物闸门说（与 `bin/cli.js` 的 unverified 分支同一口径）。唯一差别：repl 没有
+        // 退出码承诺（终局 unverified 也退 0），所以那句「退 0 不等于判据过了」写进文案里当面讲清。
+        if (result.verification?.status === "unverified") {
+          const failedCount = result.verification?.metrics?.deliverables_failed;
           writeLine(
             output,
-            "⚠️ 终稿含未核验的一次性值，已按 fail-closed 标记；请核实归档或明确说明不可恢复。",
+            `⚠️ 交付物判据没过（${result.verification?.reason ?? "deliverables_failed"}`
+            + `${Number.isSafeInteger(failedCount) ? `，失败 ${failedCount} 条` : ""}）：`
+            + "声明的交付物没真的交付（不在盘上 / 内容不合格），本次运行不视为成功结果。"
+            + "（声明方式：--require-deliverable <path> / --require-deliverable-content / deliverablePaths；"
+            + "repl 不置退出码，退 0 不等于判据过了）",
           );
         }
         if (protectedDowngraded > 0) {

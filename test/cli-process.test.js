@@ -1103,6 +1103,19 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     // issue #1338（验收第 3 条）：状态计数已从 metrics 删——这一行里的状态证据就是
     // `deliverables_failed:1`（它存在本身也证明闸门跑过，不是 `guard=off` 那种「没验」）。
     assert.doesNotMatch(line, /guard=off/u, "声明了判据 ⇒ 不许渲染成 off");
+    // issue #1338 第二轮（验收第 1 条）：这一轮**不是**预算类停机——`--max-rounds 3` 而模型一句
+    // 收口 ⇒ `rounds=1`，`termination.reason` 保持原样（预算分支才会把它改写成
+    // `deliverables_unverified`）。旧判据只看那个 reason，在这种**最常见**的形状下一声不吭，
+    // 屏幕上只剩 `guard={…deliverables_failed:1}` 一行——而契约明写 metrics 是计数、不是状态。
+    // 所以这一格钉的是：非预算类停机 + 判据没过 ⇒ 警告必须当面打出来。
+    assert.match(result.stdout, /\[rounds=1[^\d]/u,
+      "本用例的前提是非预算类停机（一轮收口）；rounds 不是 1 ⇒ 预算分支也会改写 reason，这格就白钉了");
+    assert.match(result.stdout, /交付物判据没过/u,
+      `判据没过却没有当面警告（宿主只剩 metrics 一行可看）；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
+    assert.match(result.stdout, /失败 1 条/u, "警告要把失败的条数说出来（与 bin/cli.js 的 unverified 分支同口径）");
+    assert.match(result.stdout, /不视为成功结果/u);
+    assert.doesNotMatch(result.stdout, /未核验的一次性值|核实归档/u,
+      "guard / `findings` 时代的旧文案不许回来（`findings` 已删）");
     // repl 没有退出码承诺：终局 unverified 也退 0（与 chat 的 exit 2 是两条承诺面，别混）。
     assert.equal(result.code, 0, `repl 只在非 TTY 时置退出码 1；实得 ${result.code}，stderr=${JSON.stringify(result.stderr.slice(-300))}`);
   });

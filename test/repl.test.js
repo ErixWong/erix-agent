@@ -242,6 +242,95 @@ test("runRepl：--require-deliverable ⇒ loopOptions.deliverables 是默认判�
   }
 });
 
+test("runRepl：未核验警告的判据是 verification.status，不是 termination.reason（issue #1338 第二轮）", async () => {
+  const home = await makeTmp("erix-repl-unverified-warn-");
+  const mcpConfigPath = await writeEmptyMcpConfig(home);
+
+  /**
+   * 跑一轮 repl（stub 掉 `loop`），回本轮屏幕上的全部文本。
+   *
+   * @param {string} session
+   * @param {Record<string, any>|undefined} verification
+   * @param {string} terminationReason
+   * @returns {Promise<string>}
+   */
+  async function runTurn(session, verification, terminationReason) {
+    const input = new PassThrough();
+    input.isTTY = true;
+    const output = new PassThrough();
+    output.setEncoding("utf8");
+    let text = "";
+    output.on("data", (chunk) => { text += chunk; });
+    try {
+      const run = runRepl(["--session", session, "--dir", home, "--config", mcpConfigPath], {
+        input,
+        output,
+        sessionDir: home,
+        home,
+        notesDir: join(home, "notes"),
+        config: { model: "fake-model", maxOutputTokens: 1000 },
+        providerFactory: () => ({}),
+        loop: async () => ({
+          finalText: "done",
+          messages: [],
+          rounds: 1,
+          usage: { input_tokens: 0, output_tokens: 0 },
+          compactionStats: [],
+          termination: { reason: terminationReason },
+          ...(verification === undefined ? {} : { verification }),
+        }),
+      });
+      input.end("hi\n/exit\n");
+      await run;
+    } finally {
+      input.destroy();
+      output.destroy();
+    }
+    return text;
+  }
+
+  try {
+    // ① 非预算类停机（`end_turn` / `judge_done`）+ `verification.status === "unverified"`：
+    //   `termination.reason` 保持原样（只有预算类停机才会被改写成 `deliverables_unverified`），
+    //   旧判据在这里一声不吭 ⇒ 这就是本格要钉的形状。
+    for (const reason of ["end_turn", "judge_done"]) {
+      const warn = await runTurn(`unverified-${reason}`, {
+        status: "unverified",
+        reason: "deliverables_failed",
+        metrics: { deliverables_checked: 1, deliverables_failed: 1 },
+      }, reason);
+      assert.match(warn, /交付物判据没过/u, `${reason} 收口且判据没过 ⇒ 必须当面警告`);
+      assert.match(warn, /失败 1 条/u, "要说出失败的条数（与 bin/cli.js:1680-1686 同口径）");
+      assert.match(warn, /不视为成功结果/u);
+      assert.doesNotMatch(warn, /未核验的一次性值|核实归档/u,
+        "guard / `findings` 时代的旧文案不许回来（`findings` 协议已删）");
+      // repl 没有退出码承诺：警告只能靠文案，所以文案里得当面说清退 0 不是成功。
+      assert.match(warn, /不置退出码/u);
+    }
+
+    // ② 反向证：预算类停机（reason 已被改写）与上面**同路**——判据换掉后不漏旧形状。
+    const budget = await runTurn("budget", {
+      status: "unverified",
+      reason: "deliverables_failed",
+      metrics: { deliverables_checked: 2, deliverables_failed: 2 },
+    }, "deliverables_unverified");
+    assert.match(budget, /失败 2 条/u);
+
+    // ③ 判据过了 / 根本没声明判据 ⇒ 不许打这条警告。
+    const verified = await runTurn("verified", {
+      status: "verified",
+      metrics: { deliverables_checked: 1, deliverables_failed: 0 },
+    }, "end_turn");
+    assert.doesNotMatch(verified, /交付物判据没过/u, "判据全过不许打警告");
+    const skipped = await runTurn("skipped", { status: "skipped", reason: "no_checks" }, "end_turn");
+    assert.doesNotMatch(skipped, /交付物判据没过/u, "skipped 不是 unverified，不许报同一句");
+    const absent = await runTurn("absent", undefined, "end_turn");
+    assert.doesNotMatch(absent, /交付物判据没过/u, "载荷里没有 verification 时不许报（也不能炸）");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("runRepl：没给 --require-deliverable ⇒ options 里连 deliverables 键都没有（#391 R3）", async () => {
   const home = await makeTmp("erix-repl-no-deliverable-");
   const input = new PassThrough();
