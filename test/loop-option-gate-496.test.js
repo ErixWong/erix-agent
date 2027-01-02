@@ -12,11 +12,11 @@
 //      只差 `error.via`；正例两条路线都不抛。
 //   C. 旋钮家族闭集**派生**：对 `FOLD_SUMMARIZER_CAP_NAMES` 每个键造一次手滑 ⇒ 两条路线都抛；
 //      合法键 ⇒ 都不抛；宿主业务键 ⇒ 两条路线都不抛；`context_unknown_option` 事件只在装配口有（直连从不发）（#469 的回归）。
-//   D. 回调形状：语义相管 **6** 个承载宿主回调的字段（`finalGuard` /
+//   D. 回调形状：语义相管 **5** 个承载宿主回调的字段（
 //      `reflection.onReflection` / `diagnostics.error` / 顶层 `onFoldSummary` / `context.onBeforeFold` /
 //      `context.onAfterFold`），另加闸口之外的 `deliverables[].check`；给错则启动即抛。给对时**逐格分开说**：
-//      六格在 D① 里**真跑一次**并断言投递次数（`context.onBeforeFold` / `context.onAfterFold` /
-//      顶层 `onFoldSummary` / `capabilities.ports.sleepImpl` / `finalGuard` / `deliverables[].check`），
+//      五格在 D① 里**真跑一次**并断言投递次数（`context.onBeforeFold` / `context.onAfterFold` /
+//      顶层 `onFoldSummary` / `capabilities.ports.sleepImpl` / `deliverables[].check`），
 //      `diagnostics.error` 用「投递失败落持久化账本」这个真条件触发并断言；
 //      `reflection.onReflection` 的投递条件是 judge 扩轮（要跑到 nearLimit），本格只把它当**形状正例**，
 //      **不声称**被断言过（以前那个计数器写了不断言，等于装样子）。
@@ -262,12 +262,10 @@ const GATE_RULES = [
     message: "context.onAfterFold must be a function (or omitted)",
   },
   {
-    id: "finalGuard-shape",
-    bad: { finalGuard: true },
-    good: { finalGuard: async () => ({ action: "accept" }) },
-    message: "finalGuard must be a function (or omitted)",
-  },
-  {
+    // issue #1338：这里原本有一格 `finalGuard-shape`（`finalGuard: true` ⇒
+    // "finalGuard must be a function (or omitted)"）。回调整块删除 ⇒ 字段本身不再存在，
+    // 它的旧反例现在归名称闸口管（见 `test/loop-option-normalization.test.js` 与
+    // `test/loop-capabilities-namespace-498.test.js` S5c/S11：写它就是 unknown option）。
     // #520：这一格以前钉的是**形状规则**（`sleepImpl: 10` ⇒ "retry.sleepImpl must be a function
     // (or omitted)"）。那条规则退役了（读点已删、无生产者可达），所以这一格翻成它原本该钉的那一面：
     // **配置面拒函数**。值从 `10` 改成函数——因为拒函数的从来不是被撤掉的那条形状规则，而是
@@ -531,8 +529,8 @@ test("C④ 端到端（装配口路线）同一个未知键发**恰好 2 条** `
 });
 
 // ================================================================ D. 回调形状（旧位置投递 + 新规则）
-test("D① 承载宿主回调的字段：省略 = 不订阅，给对就**真的被投递**（折叠 / 重试 / 终局 / 交付物四处各断言一次，外加投递失败落 `diagnostics.error`）", async () => {
-  // 这一格以前只断言 `finalGuard` 与 `deliverables[].check`，其余 5 个计数器**写了不断言** ⇒
+test("D① 承载宿主回调的字段：省略 = 不订阅，给对就**真的被投递**（折叠 / 重试 / 交付物终局闸门各断言一次，外加投递失败落 `diagnostics.error`）", async () => {
+  // 这一格以前只断言 `finalGuard` 与 `deliverables[].check`，其余计数器**写了不断言** ⇒
   // 删掉 orchestrator 里 `context.onBeforeFold` 的透传，全量测试 0 红。现在改成**真跑一次折叠**：
   // `budgetTokens: 300` + `keepRounds: 1` + `sliding-window`（零 LLM）⇒ 6 发工具调用后必然折叠，
   // `context.onBeforeFold` / `context.onAfterFold` / 顶层 `onFoldSummary` 三格都必须 >= 1。
@@ -541,7 +539,9 @@ test("D① 承载宿主回调的字段：省略 = 不订阅，给对就**真的�
   //     本格给的是一个**不被计数**的真函数，只用来证明「形状对 ⇒ 不抛」；
   //   · `diagnostics.error` 由本格的真条件触发：`onFoldSummary` 抱错 ⇒ `persistence_error{port:"notes"}`
   //     ⇒ `diagnostics.error` 真的被调一次（不是空计数器）。
-  const calls = { onBeforeFold: 0, onAfterFold: 0, onFoldSummary: 0, finalGuard: 0, check: 0, sleepImpl: 0, error: 0 };
+  // issue #1338：`finalGuard` 不再是承载回调的字段（写它 = unknown option），计数器从 6 降到 5；
+  // 终局那一路的观察面现在就是 `deliverables[].check` 本身（闸门在终局跑，它被调 = 闸门真跑了）。
+  const calls = { onBeforeFold: 0, onAfterFold: 0, onFoldSummary: 0, check: 0, sleepImpl: 0, error: 0 };
   const sleeps = [];
   const persistenceEvents = [];
 
@@ -552,7 +552,6 @@ test("D① 承载宿主回调的字段：省略 = 不订阅，给对就**真的�
     maxRounds: 20,
     wrapup: false,
     stallDetection: false,
-    finalGuard: async () => { calls.finalGuard += 1; return { action: "accept" }; },
     deliverables: [{ name: "always", check: async () => { calls.check += 1; return true; } }],
     // 首步是一次可重试失败 ⇒ 重试闸口必须真的走一遍 `sleepImpl`（否则这一格又是死计数器）。
     config: { folding: { context: {
@@ -588,15 +587,14 @@ test("D① 承载宿主回调的字段：省略 = 不订阅，给对就**真的�
   );
   assert.equal(direct.termination.reason, "end_turn", "钩子抱错不得改写终局");
 
-  // 旧位置投递：六个计数器各断言一次（这才是「行为逐字不变」的可证伪面）。
+  // 旧位置投递：五个计数器各断言一次（这才是「行为逐字不变」的可证伪面）。
   assert.ok(calls.onBeforeFold >= 1, `context.onBeforeFold 必须被投递，实测 ${calls.onBeforeFold} 次`);
   assert.ok(calls.onAfterFold >= 1, `context.onAfterFold 必须被投递，实测 ${calls.onAfterFold} 次`);
   assert.equal(calls.onAfterFold, calls.onBeforeFold, "同一次折叠的 before/after 必须成对（不多不少）");
   assert.ok(calls.onFoldSummary >= 1, `顶层 onFoldSummary 必须被投递，实测 ${calls.onFoldSummary} 次`);
   assert.equal(calls.sleepImpl, 1, `capabilities.ports.sleepImpl 必须被重试闸口调一次，实测 ${calls.sleepImpl} 次`);
   assert.deepEqual(sleeps, [1500], "重试退避起点沿用既有口径");
-  assert.equal(calls.finalGuard, 1, "finalGuard 旧位置必须照旧被调用");
-  assert.equal(calls.check, 1, "deliverables[].check 旧位置必须照旧被调用");
+  assert.equal(calls.check, 1, "deliverables[].check 旧位置必须照旧被调用（#1338 后它就是终局闸门的唯一宿主回调）");
   assert.ok(calls.error >= 1, `投递失败必须落到 diagnostics.error，实测 ${calls.error} 次`);
   assert.ok(
     persistenceEvents.every((event) => event.port === "notes" && event.operation === "onFoldSummary"),
@@ -623,8 +621,8 @@ test("D② 承载回调的字段给错就启动即抛：反例清单逐条（含
     // 给一个被忽略的键校形状只会反过来暗示它有用。
     [{ onFoldSummary: null }, "assembly policy option onFoldSummary must be a function (or omitted)"],
     [{ onFoldSummary: {} }, "assembly policy option onFoldSummary must be a function (or omitted)"],
-    [{ finalGuard: null }, "finalGuard must be a function (or omitted)"],
-    [{ finalGuard: "accept" }, "finalGuard must be a function (or omitted)"],
+    // issue #1338：`finalGuard` 的反例消失（字段不存在 ⇒ 报的是 unknown option，不是形状文案），
+    // 那两面归 `test/loop-capabilities-namespace-498.test.js` S5c/S11 钉。
     // #520: the `retry.sleepImpl` shape rule is retired, so `null` / `{}` there are plain data now
     // (silently unread, exactly like any other unknown member of `retry`) — pinned as such in D③.
     // What still throws is a **function**, refused by the config-plane intake rule.

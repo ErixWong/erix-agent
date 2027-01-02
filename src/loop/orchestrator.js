@@ -584,8 +584,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   tools?: object[] | (() => object[]),
  *   executeTool?: (options:{id:string, name:string, input:object, context:object, signal:AbortSignal})
  *     => Promise<string|{content:any, metadata?:object, success?:boolean}|Error>,
- *   finalGuard?:(payload:{finalText:string,messages:object[],round:number,rounds:number,signal:AbortSignal,termination:object}) => Promise<{action:"accept"}|{action:"skip",reason:string}|{action:"revise",message:string}>,
- *   deliverables?: {name: string, check: (facts: object) => any}[], // issue #386 slice 2: host-declared delivery checks, verified before every guard call (the canonical home is `capabilities.checks.deliverables`; the flat spelling is a live option).
+ *   deliverables?: {name: string, check: (facts: object) => any}[], // issue #386 slice 2: host-declared delivery checks; since issue #1338 the engine reads them at the terminal deliverables gate (the canonical home is `capabilities.checks.deliverables`; the flat spelling is a live option).
  *   config?: { // issue #497（S2）：嵌套配置命名空间，八组见下（叶子名逐字等于同名顶层选项，类型也一致；唯一例外是 `input.messages` → `initialMessages`，见 `CONFIG_LEAF_ALIASES`）。
  *     input?: {system?: string, initialUserMessage?: string, messages?: object[], wrapup?: boolean, tools?: object[]},
  *     run?: {maxRounds?: number,
@@ -616,8 +615,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *       onToolResult?: (name: string, result: string, metadata?: object) => any,
  *       onDelta?: (chunk: string) => void, onReasoningDelta?: (chunk: string) => void,
  *       onToolCall?: (fragment: object) => void, onUsage?: (usage: object) => void,
- *       onFoldSummary?: (payload: object) => void|Promise<void>,
- *       finalGuard?: (payload: object) => Promise<{action: "accept"}|{action: "skip", reason: string}|{action: "revise", message: string}>,
+ *       onFoldSummary?: (payload: object) => void|Promise<void>, // issue #1338：`finalGuard` 回调已删（来源核验不存在），hooks 因此从 17 个成员降到 16 个回调 + `recoveryHint`
  *       onReflection?: (info: {round: number, decision: object, extendedTo: number}) => void,
  *       onBeforeFold?: (payload: object) => void|Promise<void>, onAfterFold?: (payload: object) => void|Promise<void>,
  *       stubFor?: (message: object) => string|Promise<string|undefined>, // per-message fold stub text
@@ -1062,7 +1060,7 @@ export async function runToolLoop(options) {
   // 已初始化不改变可观察行为；其余声明（含 `emitEvent` 在 `notifyModelMetadataMissing` 下方
   // 这个次序）一行没动。
   // 【C resume 尾队列】`resumePendingTools` / `resumeTailMessages` 与 `resumeTranscriptStart`。
-  /** @type {{ rounds: number, foldedThrough: number, maxTokensToolUseStreak: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundOutputTokens: { round: number, outputTokens: number }[] }} */
+  /** @type {{ rounds: number, foldedThrough: number, maxTokensToolUseStreak: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, roundStopReason: string|undefined, roundOutputTokens: { round: number, outputTokens: number }[] }} */
   const runLoopState = {
     rounds: 0,
     foldedThrough: 0,
@@ -1252,7 +1250,7 @@ export async function runToolLoop(options) {
     judgeInterceptCount: 0,
     interceptJudgeDecision: undefined,
     // 【G provider 面（issue #246 第 1 步）】`usage` / `latestApiInputTokens` / `latestApiEstimatedTokens`
-    //   / `finalText` / `declaredFindings` / `roundStopReason` 六格原本是
+    //   / `finalText` / `roundStopReason` 五格原本是
     //   `runToolLoop` 里的闭包 `const`/`let`，由 `providerContext` 上五对手写 get/set 加
     //   一枚只读 getter（`usage`）转发给 `src/loop/provider-runner.js`。本刀把**存储**搬进本状态对象，
     //   转发面改由 `makeStateView()` 按显式字段清单生成（接线点见 `providerContext` 字面量之后）。
@@ -3041,7 +3039,8 @@ export async function runToolLoop(options) {
   const continuationLimit = Number.isInteger(maxTokenContinuations)
     ? Math.max(0, maxTokenContinuations)
     : 3;
-  // `finalText` / `declaredFindings` 已迁入上方 `runLoopState`（issue #246 第 1 步，初值 `""` / `undefined`）。
+  // `finalText` 已迁入上方 `runLoopState`（issue #246 第 1 步，初值 `""`）。
+  // 以前并列的 `declaredFindings` 随 findings 协议一起删除（issue #1338），所以本状态对象里再也没有它。
   // issue #180：累计量就绪，接管 fail() 的载荷读取器（闭包在调用时读实值，含逐轮累加的
   // cacheRead/cacheWrite；usage 与 makeResult 交出的是同一个对象）。
   runLoopState.readLoopPayload = () => ({
@@ -3050,8 +3049,8 @@ export async function runToolLoop(options) {
     finalText: runLoopState.finalText,
   });
   // issue #386 切片 1：模型最后一次 wrap-up 对象（**已归一化**的那一份，不重新解析）。
-  // 与 `declaredFindings` 永远在同一处赋值（`wrapupJson` / `normalizedWrapup` / 强制收尾三处），
-  // 所以 `finalGuard` payload 的 `selfReport` 与 `findings` 是同源的。
+  // issue #1338：`findings` 协议已删，`selfReport` 只剩 `{ done, summary, output }`；它是交付物闸门
+  // 事实里的 `selfReport`（与终稿正文同源），不再是 guard 载荷的一部分。
   let selfReport;
   let forcedFinal = false;
   let lastAssistantContent = [];
