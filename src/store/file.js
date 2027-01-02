@@ -83,7 +83,10 @@ const HASHED_RUN_ID_PREFIX = "run-h-";
 // issue #1270（store v2 3-a-1）：`.messages` 是同款坑——messages 侧车 `<base>.messages.jsonl` 一落地，
 // 以 `.messages` 结尾的 runId（`job.messages`）的主账本 `job.messages.jsonl` 就恰好是 `job` 的那份
 // 侧车 ⇒ 与上面同一条迁移口径适用（以 `.messages` 结尾的存量 id 从本版起改走哈希名）。
-const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [".recovery", ".partial", ".folds", ".events", ".messages"];
+const RESERVED_RUN_ID_SIDECAR_SUFFIXES = [
+  ".recovery", ".partial", ".folds", ".events", ".messages",
+];
+export { RESERVED_RUN_ID_SIDECAR_SUFFIXES };
 
 export function safeRunId(runId) {
   const value = String(runId);
