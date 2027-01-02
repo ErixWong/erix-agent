@@ -81,6 +81,17 @@ function argumentFragment(value) {
   return String(value);
 }
 
+/**
+ * issue #1319：上游 `delta.tool_calls[].index` 是**不可信输入**，而它被直接当数组下标用。
+ * 以前一个 `index: 1_000_000` 就把累加器的 `slots` 撑到一百万长（稀疏数组：中间全是空洞），
+ * 于是后续遍历（`getToolCalls` / `getToolUseBlocks` 的 `map`）与序列化成本**由上游决定**。
+ *
+ * 判据：一个尚未见过的槽位最多只能落在「已收到的 delta 数 + 本常数」之内（并行工具调用在
+ * 同一 chunk 里就是 0..n-1 连号，真实流量远落在界内）；越界就按 `fallbackIndex` 处理。
+ * 后果：`slots.length ≤ 已收到的 delta 数 + 本常数 + 1`——长度只跟**实际收到的量**成正比。
+ */
+const TOOL_CALL_INDEX_SLACK = 32;
+
 function toolCallParts(value) {
   if (!isRecord(value)) return undefined;
 
@@ -125,18 +136,26 @@ function toolCallParts(value) {
  *   getToolCalls: () => object[],
  *   getToolUseBlocks: () => object[],
  * }}
+ * 上游给的 `index` 越界（超出「已收到的 delta 数 + `TOOL_CALL_INDEX_SLACK`」）时按 `fallbackIndex`
+ * 安置（issue #1319）；`fallbackIndex` 缺省就是下一个空槽。
  */
 export function createOpenAIStreamAccumulator() {
   const slots = [];
+  // issue #1319：已处理的 delta 数，是上面那个下标上限的基准（每收到一条可处理的 delta 加一）。
+  let receivedDeltas = 0;
 
   function addToolCallDelta(value, fallbackIndex = slots.length) {
     const parts = toolCallParts(value);
     if (!parts) return undefined;
 
+    // issue #1319：`requestedIndex` 来自上游，只能用在界内。上限跟着**已收到的 delta 数**长，
+    // 所以合法流量（含并行工具调用的连号）一律不受影响，而「一个大 index」再也无法决定长度。
+    const maxIndex = receivedDeltas + TOOL_CALL_INDEX_SLACK;
     const requestedIndex = Number(parts.index);
-    const index = Number.isInteger(requestedIndex) && requestedIndex >= 0
+    const index = Number.isInteger(requestedIndex) && requestedIndex >= 0 && requestedIndex <= maxIndex
       ? requestedIndex
       : fallbackIndex;
+    receivedDeltas += 1;
     const slot = slots[index] ?? {
       id: undefined,
       name: undefined,
