@@ -19,33 +19,38 @@ export const TRUNCATED_TERMINATION_REASONS = new Set([
   "deliverables_unverified",
 ]);
 
-export const FINAL_GUARD_TERMINATION_REASONS = new Set([
-  "end_turn",
-  "no_tool",
-  "judge_done",
-  "max_rounds_cap",
-  "stall",
-  "continuation_exhausted",
-]);
+// issue #1338（验收第 6 条）：`FINAL_GUARD_TERMINATION_REASONS` 已删——它没有任何读者（唯一
+// 的 import 在 `orchestrator.js` 里从不使用），而且「guard 会在哪些停机上跑」这个问句随 guard
+// 一起消失了：交付物闸门跑在**终局判定**上，与停机原因是哪一类无关。
 
-export const FINAL_GUARD_NON_CONTINUABLE_REASONS = new Set([
+/**
+ * 预算类停机（被轮次/时间预算掐停的那三类）。issue #1338 从 `FINAL_GUARD_NON_CONTINUABLE_REASONS`
+ * 改名而来（名字里的 guard 已无对应物），**内容一字未改**。
+ *
+ * 它今天只回答一个问题：预算类停机上交付物判据没过（且补齐轮补不动）时，**停机原因**要不要
+ * 改写成 `deliverables_unverified`（旧名 `final_guard_unverified`）。读者：
+ * `src/loop/orchestrator.js` 的终局那一段。它**不再**决定 `verification.status`——状态只由
+ * 判据自过决定。
+ */
+export const BUDGET_STOP_REASONS = new Set([
   "max_rounds_cap",
   "stall",
   "continuation_exhausted",
 ]);
 
 /**
- * issue #386 切片 3：`FINAL_GUARD_NON_CONTINUABLE_REASONS` 里**允许补跑**的那两类。
+ * issue #386 切片 3：`BUDGET_STOP_REASONS` 里**允许跑补齐轮**的那两类（issue #1338 从
+ * `FINAL_GUARD_EXTENDABLE_REASONS` 改名，**内容一字未改**）。
  *
  * ⚠ 它不是上面那个集合的改名，也不是它的子集变量：两个集合的**内容都一个字没改**（上面那个仍是
  * 三类，`TRUNCATED_TERMINATION_REASONS` 也不动）。本集合只回答「预算类停机里哪些可以借中途扩轮
  * 的机制再跑一次」，而 `stall` 被**显式排除**——stall 的定义就是「连续无进展」，给它轮次是纯烧钱，
- * 这一条由 `test/loop-guard-extend.test.js` 单独钉住（含 opt-in 下的反向证）。
+ * 这一条由 `test/loop-deliverables-gap-436.test.js` 钉住（含预算闸拒绝与 stall 的反向证）。
  *
- * 补跑是否真的发生还取决于另外三个条件（宿主 opt-in / guard 判 `revise` / 扩轮准入与预算闸），
- * 见 `src/loop/orchestrator.js#extendAfterGuard`。
+ * 补齐轮是否真的发生还取决于另外三个条件（判据**真的有失败** / 一次性配额与 governor 准入 /
+ * 两份预算闸），见 `src/loop/orchestrator.js#deliverableGapAfterStop`。
  */
-export const FINAL_GUARD_EXTENDABLE_REASONS = new Set([
+export const GAP_ROUND_ELIGIBLE_REASONS = new Set([
   "max_rounds_cap",
   "continuation_exhausted",
 ]);
@@ -136,15 +141,16 @@ export function terminationReasonForAction(action, continuationExhausted) {
 
 /** 文件台账的**唯一**上限（issue #388）：
  *  `governorState.filesWritten` / `governorState.fileWrites` 的裁剪（orchestrator 的 `trimFilesWritten` /
- *  `trimFileWrites`）与 payload 里对应键的截断（`FINAL_GUARD_PAYLOAD_LIMITS`）都读这一个常量。
+ *  `trimFileWrites`）与 payload 里对应键的截断（`DELIVERABLES_FACTS_LIMITS`）都读这一个常量。
  *
  *  为什么必须是共享常量：切片 1 的报告点名过「payload 里一份 50、引擎 `trimFilesWritten` 一份 50」——
  *  改一处就会出现「引擎留着 50 条、payload 只发 30 条」这类隐蔽不一致，而两边都不会报错。
  *  本常量是**台账**口径（条目数），不是字节口径。 */
 export const FILE_LEDGER_LIMIT = 50;
 
-/** `finalGuard` 时代沿用下来的可变长键上限（现读者是交付物闸门的 `buildDeliverablesFacts`，
- *  issue #1338：guard 已删，常量名与数值不改——台账口径只有一个数才是纪律）。
+/** 交付物事实（`buildDeliverablesFacts`）的可变长键上限。
+ *  issue #1338（验收第 6 条）：从 `FINAL_GUARD_PAYLOAD_LIMITS` 改名为 `DELIVERABLES_FACTS_LIMITS`——
+ *  它的现读者就是 `buildDeliverablesFacts`，**数值一个没改**（台账口径只有一个数才是纪律）。
  *
  * 上限不是审美：`messages` 才是 payload 的字节大头（30 轮 × 4KB 工具输出 ≈ 130KB），新键必须
  * 小到可以忽略（探针 `scripts/final-guard-probe.mjs` 把「新键总字节 < messages 字节的 2%」
@@ -152,7 +158,7 @@ export const FILE_LEDGER_LIMIT = 50;
  * （旧尾巴丢掉），`taskBrief` / `selfReport` 的文本按 Unicode 码点截断（与 `capTaskBrief` 同口径，
  * 不会切碎代理对）。两个文件台账键的上限都指 `FILE_LEDGER_LIMIT`（同一个数，不是两个 50）。
  */
-export const FINAL_GUARD_PAYLOAD_LIMITS = Object.freeze({
+export const DELIVERABLES_FACTS_LIMITS = Object.freeze({
   filesWritten: FILE_LEDGER_LIMIT,
   fileWrites: FILE_LEDGER_LIMIT,
   toolStats: 40,
@@ -268,14 +274,14 @@ export function buildDeliverablesFacts(ctx, attempt = 1) {
   // 顺序固定，便于宿主与探针逐键对账。每个键「探不到就不写」。
   if (typeof ctx.cwd === "string") facts.cwd = ctx.cwd;
   if (typeof ctx.runId === "string") facts.runId = ctx.runId;
-  const files = plainFilesWritten(ctx.filesWritten, FINAL_GUARD_PAYLOAD_LIMITS.filesWritten);
+  const files = plainFilesWritten(ctx.filesWritten, DELIVERABLES_FACTS_LIMITS.filesWritten);
   if (files !== null) {
     facts.filesWritten = files.files;
     if (files.truncated) facts.filesWrittenTruncated = true;
   }
   // issue #388：原始写路径（可直接 `stat()`）。与 `filesWritten` 的分工写进契约：
   // `filesWritten` = 提示用摘要，`fileWrites` = 机器判据用原值。
-  const writes = plainFileWrites(ctx.fileWrites, FINAL_GUARD_PAYLOAD_LIMITS.fileWrites);
+  const writes = plainFileWrites(ctx.fileWrites, DELIVERABLES_FACTS_LIMITS.fileWrites);
   if (writes !== null) {
     facts.fileWrites = writes.files;
     if (writes.truncated) facts.fileWritesTruncated = true;
@@ -298,17 +304,17 @@ export function buildDeliverablesFacts(ctx, attempt = 1) {
   }
   // ── run 形状面（契约：判据也收「它们一直都在读」的那几个字段，见
   // `docs/host-consumer-contract.md` 的 "The gate's facts"）。同样遵守「探不到就不写」。
-  const stats = plainToolStats(ctx.toolStats, FINAL_GUARD_PAYLOAD_LIMITS.toolStats);
+  const stats = plainToolStats(ctx.toolStats, DELIVERABLES_FACTS_LIMITS.toolStats);
   if (stats !== null) {
     facts.toolStats = stats.stats;
     if (stats.truncated) facts.toolStatsTruncated = true;
   }
   if (typeof ctx.taskBrief === "string" && ctx.taskBrief !== "") {
-    const brief = capCodePoints(ctx.taskBrief, FINAL_GUARD_PAYLOAD_LIMITS.taskBrief);
+    const brief = capCodePoints(ctx.taskBrief, DELIVERABLES_FACTS_LIMITS.taskBrief);
     facts.taskBrief = brief.text;
     if (brief.truncated) facts.taskBriefTruncated = true;
   }
-  const selfReport = plainSelfReport(ctx.selfReport, FINAL_GUARD_PAYLOAD_LIMITS.selfReportText);
+  const selfReport = plainSelfReport(ctx.selfReport, DELIVERABLES_FACTS_LIMITS.selfReportText);
   if (selfReport !== null) {
     facts.selfReport = selfReport.report;
     if (selfReport.summaryTruncated) facts.selfReportSummaryTruncated = true;
@@ -456,8 +462,9 @@ export function createTerminationManager(ctx) {
     //   `isEndTurn` 同式、恒真 ⇒ 它与「正文非空吗」等价（#467 上面那段已经写过这件事）。
     // 成本面：`end_turn` / `no_tool` 只在**哑局**（终稿正文为空）才多一发请求，末轮有正文照旧一发不发；
     // `tools: []` + `ctx.forcedFinal` 一次性 ⇒ 开不出新轮、不重试，与 #467 同一道界。
-    // ⚠ 二阶风险不在本单里改：`FINAL_GUARD_TERMINATION_REASONS` **含** `end_turn` / `no_tool`，宿主接了
-    //   finalGuard 时这两格本来就会跑 guard；「guard 覆盖了这两格」≠「这两格是安全的」。
+    // ⚠ 二阶风险不在本单里改：guard 时代 `end_turn` / `no_tool` 这两格本来就会跑闸门（旧常量
+    //   `FINAL_GUARD_TERMINATION_REASONS` 含它们，#1338 已删该常量）；「闸门会跑这两格」
+    //   ≠「这两格是安全的」。
     if (
       ctx.forcedFinal
       || !(FORCED_FINAL_TRUNCATED_REASONS.has(reason)

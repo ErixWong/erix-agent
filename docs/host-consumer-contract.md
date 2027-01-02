@@ -4348,9 +4348,12 @@ real relay on that shape, so a host that forwards one owns that risk.
 `verification` is a separate axis from the termination reason: an `end_turn` can come back
 `unverified`. Since issue #1338 the axis has **three** states and one mechanism behind it — the
 deliverables gate — so every reason can reach `verified`: the guard-era rule that denied it to
-`max_rounds_cap` / `stall` / `continuation_exhausted` (`FINAL_GUARD_NON_CONTINUABLE_REASONS`
-(`src/loop/termination.js`)) is deleted together with the guard's verdict, and what decides the
-state is whether the criteria the host declared actually passed. The CLI mapping is
+`max_rounds_cap` / `stall` / `continuation_exhausted` — the set `BUDGET_STOP_REASONS`
+(`src/loop/termination.js`, renamed from `FINAL_GUARD_NON_CONTINUABLE_REASONS` by issue #1338) —
+no longer gates that status: it still exists, but its only job now is to decide when a budget-class
+stop whose deliverable criteria failed has its **termination reason** rewritten to
+`deliverables_unverified`; what decides the **status** is whether the criteria the host declared
+actually passed. The CLI mapping is
 `exitCodeForVerification` (`bin/cli.js`):
 
 | `verification.status` | Meaning | `verification.reason` seen in practice | CLI exit code |

@@ -3386,8 +3386,10 @@ provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二
 
 核验结论与终局 reason 是两个独立的轴：`end_turn` 可以 `unverified`。issue #1338 之后这条轴只有
 **三个**状态、背后只有一个机制——交付物闸门——于是任何 reason 都可能拿到 `verified`：guard 时代那条
-「`max_rounds_cap` / `stall` / `continuation_exhausted` 拿不到 `verified`」的规则
-（`FINAL_GUARD_NON_CONTINUABLE_REASONS`（`src/loop/termination.js`））随裁决一起删除，决定状态的是
+「`max_rounds_cap` / `stall` / `continuation_exhausted` 拿不到 `verified`」的规则已不再卡状态——那个集合
+（`BUDGET_STOP_REASONS`（`src/loop/termination.js`），issue #1338 从 `FINAL_GUARD_NON_CONTINUABLE_REASONS`
+改名而来）**还在**，但它现在只决定一件事：预算类停机上交付物判据没过时，要不要把**停机原因**改写成
+`deliverables_unverified`；决定**状态**的是
 宿主声明的判据有没有真的过。CLI 映射在 `exitCodeForVerification`（`bin/cli.js`）：
 
 | `verification.status` | 含义 | 实际会看到的 `verification.reason` | CLI 退出码 |

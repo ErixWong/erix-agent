@@ -3,7 +3,7 @@
 // 病灶（按 #435 的现场）：`termination.js` 的 accept 分支把「判据没过」压成
 // `unverified / deliverables_failed`，但 `deliverablesAllPassed` 在控制流里**没有读者**，
 // 于是 `finish(reason)` 一路走到底。#435 给 `judge_done`（最省钱的出口）接了一轮补齐动作；
-// 本单把**同一套落地动作**接到 `FINAL_GUARD_EXTENDABLE_REASONS`（= `max_rounds_cap` /
+// 本单把**同一套落地动作**接到 `GAP_ROUND_ELIGIBLE_REASONS`（= `max_rounds_cap` /
 // `continuation_exhausted`）——那两格恰恰是「算出来了但没时间写」最常撞上的停机面。
 //
 // 本文件钉四件事（三格 + 反向证），每一条都对应工单的一个判据：
@@ -32,7 +32,7 @@ import { runDirect } from "./helpers/run-direct.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
 import { makeTmp } from "./helpers/tmp.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
-import { FINAL_GUARD_EXTENDABLE_REASONS } from "../src/loop/termination.js";
+import { GAP_ROUND_ELIGIBLE_REASONS } from "../src/loop/termination.js";
 import { decideRoundAction } from "../src/reflection/governor.js";
 import { projectDurableRunState } from "./helpers/durable-run-state.js";
 
@@ -308,8 +308,8 @@ test("#436 ④ stall + 判据失败 + accept ⇒ 如实收尾（stall 不在可�
   assert.equal(result.termination.reason, "deliverables_unverified");
   assert.equal("deliverable_gap_rounds" in result.verification.metrics, false);
   // 集合本身一个字没改：补齐轮读的就是这个集合，`stall` 不在里面是**结构**保证而不是巧合。
-  assert.deepEqual([...FINAL_GUARD_EXTENDABLE_REASONS], ["max_rounds_cap", "continuation_exhausted"]);
-  assert.equal(FINAL_GUARD_EXTENDABLE_REASONS.has("stall"), false);
+  assert.deepEqual([...GAP_ROUND_ELIGIBLE_REASONS], ["max_rounds_cap", "continuation_exhausted"]);
+  assert.equal(GAP_ROUND_ELIGIBLE_REASONS.has("stall"), false);
 });
 
 // ── ⑤ 顺带做的那句文案：wrapUp nudge 也要点名「先落盘」 ───────────────────────────────────

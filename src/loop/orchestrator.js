@@ -15,8 +15,9 @@
 //                                  transcript 与 recovery 写手 / injectHostSteerTurn /
 //                                  refreshRunState / terminationContext / finish / toolExecutorContext（#2）
 //   P6 轮前压缩                      compactBeforeRound（策略折叠 / 工作集 / 历史块重排 / fold 事实落账）
-//   P7 Guard 扩轮桥与进圈前补跑      mainLoop: for (;;) / applyGovernorExtension / extendAfterGuard /
+//   P7 预算类停机的补齐轮与进圈前补跑  mainLoop: for (;;) / applyGovernorExtension /
 //                                  deliverableGapAfterStop / 进圈前 resume 结清与重放
+//                                  （guard 时代的 `extendAfterGuard` 随 #1338 一起删）
 //   P8 单轮执行与治理 while          while 圈顶 / callProvider（含超窗自愈与 max_tokens 续写）/ 工具执行 /
 //                                  wrapup 归一化 / callRoundJudge / 轮记录落盘与 round_end / 分支派发
 //   P9 轮预算耗尽终局与回跳桥        外层 catch → fail / max_rounds_cap / 回跳 mainLoop
@@ -142,9 +143,8 @@ import {
 } from "./control-text.js";
 import {
   FILE_LEDGER_LIMIT,
-  FINAL_GUARD_EXTENDABLE_REASONS,
-  FINAL_GUARD_NON_CONTINUABLE_REASONS,
-  FINAL_GUARD_TERMINATION_REASONS,
+  GAP_ROUND_ELIGIBLE_REASONS,
+  BUDGET_STOP_REASONS,
   annotateTermination,
   createTerminationManager,
   failureFactsForRunState,
@@ -5619,7 +5619,7 @@ export async function runToolLoop(options) {
 
     // ── issue #386 切片 3：guard 补跑桥的两个唯一实现 ────────────────────────────────────
     // 背景（#386 探针 E4）：`max_rounds_cap` 掐停时模型还在正常调工具、交付物还差一步，guard
-    // 明确知道差什么（`revise`），但 `FINAL_GUARD_NON_CONTINUABLE_REASONS` 那三类停机上它没有
+    // 明确知道差什么（`revise`），但 `BUDGET_STOP_REASONS` 那三类停机上它没有
     // continuation 可走 ⇒ 只能贴标签。本切片给它开一条**窄桥**：不是再发明一套扩轮，而是复用
     // 中途 judge 扩轮的同一份判据（`extensionAllowed`）与同一段落地动作（下面这个闭包）。
     //
@@ -5673,14 +5673,14 @@ export async function runToolLoop(options) {
      *
      * 为什么这是**行为变更**（对声明了 `deliverables` 的宿主是 breaking）：从前这些格子必然终局，
      * 现在可能多跑一轮。闸门由三个条件共同把住，缺一个就逐字回到今天：
-     *   1. 停机原因 ∈ `{judge_done}` ∪ `FINAL_GUARD_EXTENDABLE_REASONS`（= `max_rounds_cap` /
+     *   1. 停机原因 ∈ `{judge_done}` ∪ `GAP_ROUND_ELIGIBLE_REASONS`（= `max_rounds_cap` /
      *      `continuation_exhausted`）。`stall` **不在**这个并集里 ⇒ 如实收尾、不硬扩（stall 的
-     *      定义就是连续无进展，给它轮次是纯烧钱；那条由 `test/loop-guard-extend.test.js` 钉着）。
+     *      定义就是连续无进展，给它轮次是纯烧钱；那条由 `test/loop-deliverables-gap-436.test.js` 钉着）。
      *      这两个面共用**同一个闭包**，不存在第二套 nudge；
-     *   2. guard 本轮裁决是 `accept`（`skip` / `error` 那两格的语义是「没人验收」，不该向模型要东西；
-     *      而且机器证据只在这一格被带出来——见 `callFinalGuard` 的 accept 分支）；
-     *   3. 判据**有失败**（`deliverablesAllPassed === false`）——未声明判据时这一位恒为 `true`
-     *      ⇒ 健康的 run 一个字都不会多说。
+     *   2. 闸门**真的跑过**（`gate.ran === true`）——未声明判据时闸门一步都不走 ⇒
+     *      健康的 run 一个字都不会多说（issue #1338：guard 裁决时代的
+     *      `accept` / `skip` / `error` 三格条件已不存在，机器证据就是闸门自报的 `gate`）；
+     *   3. 判据**有失败**（`gate.allPassed === false`）。
      * 再加三道既有的成本闸，一个都不新造：一次性配额（与补跑桥**共用** `guardExtensionUsed`，
      * 所以一个 run 最多领一次「额外一轮」）、`extensionAllowed`（governor 的扩轮判据与计数器）、
      * `guardExtensionBudgetAllows`（上下文/聚合输出两份预算事实）。
@@ -5692,10 +5692,10 @@ export async function runToolLoop(options) {
      */
     const deliverableGapAfterStop = async (reason, gate) => {
       // ① 停机面：`judge_done`（#435）与预算类停机（#436）共用同一段落地动作。写成**两个判据**
-      //    而不是往 `FINAL_GUARD_EXTENDABLE_REASONS` 里塞 `judge_done`：那个集合的语义是「预算类
-      //    停机里哪些可以借中途扩轮再跑一次」，`judge_done` 不是预算类停机，混进去会让
-      //    `extendAfterGuard` 也开始对 `judge_done` 生效（那是另一张单的事）。
-      if (reason !== "judge_done" && !FINAL_GUARD_EXTENDABLE_REASONS.has(reason)) return false;
+      //    而不是往 `GAP_ROUND_ELIGIBLE_REASONS` 里塞 `judge_done`：那个集合的语义是「预算类
+      //    停机里哪些可以借中途扩轮再跑一次」，`judge_done` 不是预算类停机，混进去会让这个补齐入口
+      //    也开始对 `judge_done` 生效（那是另一张单的事）。
+      if (reason !== "judge_done" && !GAP_ROUND_ELIGIBLE_REASONS.has(reason)) return false;
       // ② **机器证据**：闸门跑过、且本轮核验真的有失败才补（未声明判据时闸门 `ran` 为 false ⇒
       //    健康的 run 一个字都不会多说，#436 的第一格）。撤 guard 后不再有 accept/skip 之分。
       if (gate?.ran !== true || gate.allPassed !== false) return false;
@@ -6774,7 +6774,7 @@ export async function runToolLoop(options) {
       // issue #1192：本轮作废的处置**优先于**其他裁决（judge / 治理层）——形状已经不合法，先把
       // 「为什么失败 + 下次怎么做」告诉模型。连续撞限（`continuationLimit`）⇒ 走既有
       // `continuation_exhausted` 终局（`termination.js#terminationReasonForAction` 见到
-      // `continuationExhausted` 就返回它；`extendAfterGuard` / `deliverableGapAfterStop` 那两条桥照旧接通）。
+      // `continuationExhausted` 就返回它；`deliverableGapAfterStop` 那条补齐桥照旧接通）。
       action = continuationExhausted
         ? { kind: "stop", value: "cap", truncated: true }
         : {
@@ -7266,7 +7266,7 @@ export async function runToolLoop(options) {
         if (await deliverableGapAfterStop(reason, gate)) continue;
         // 预算类停机（`max_rounds_cap` / `continuation_exhausted`）+ 交付物没过 ⇒ 停机原因
         // 改写成 `deliverables_unverified`（`verification` 已由闸门置 `unverified/deliverables_failed`）。
-        if (FINAL_GUARD_NON_CONTINUABLE_REASONS.has(reason)) {
+        if (BUDGET_STOP_REASONS.has(reason)) {
           return finish("deliverables_unverified");
         }
       }
