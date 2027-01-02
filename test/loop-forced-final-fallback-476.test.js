@@ -64,9 +64,9 @@ test("#476 ① max_rounds_cap：收尾一发仍返回空正文 ⇒ 固定兜底�
   // 兜底只落在结果面：对话历史里那条 assistant 仍是模型真正产出的那一条（没有 text 块）。
   assert.deepEqual(textBlocks(result.messages.at(-1)), [],
     "不许把兜底文案塞进对话历史（`store.load()` 之后会被当成模型说的话读回来）");
-  // 诚实界：没接 finalGuard ⇒ 照旧 skipped，兜底正文不改善 verification。
+  // 诚实界：不声明判据 ⇒ 照旧 skipped/no_checks（#1338：`no_final_guard` 随 guard 一起消失），兜底正文不改善 verification。
   assert.equal(result.verification.status, "skipped");
-  assert.equal(result.verification.reason, "no_final_guard");
+  assert.equal(result.verification.reason, "no_checks");
 });
 
 // ── ② `stop` 分支（`end_turn`）────────────────────────────────────────────────────────
@@ -162,41 +162,57 @@ test("#476 ④ 对照：末轮已有正文 ⇒ 一发都不多花，finalText �
   assert.equal(forcedFinalEvents(events).length, 0);
 });
 
-// ── ⑤ 诚实界：兜底不改善 verification（guard 看到的是空正文）────────────────────────────
+// ── ⑤ 诚实界：兜底不改善 verification（#1338 重写：guard 已删 ⇒ 改拿机器闸门证同一件事）──────
 
-test("#476 ⑤ guard 判 revise ⇒ 兜底正文不改善 verification（仍 unverified/non_continuable），且 guard 看到的是空正文", async () => {
-  /** @type {string[]} */
-  const guardSaw = [];
-  const provider = createFakeProvider([toolUse("c1"), reasoningOnly("收尾那一发也只想了一下")]);
+test("#476 ⑤ 判据不过 ⇒ 兜底正文不改善 verification（补齐轮也补不出正文，reason 被闸门改写）", async () => {
+  /** @type {any[]} */
+  const checkSaw = [];
+  // 轮 1 工具轮 → 出圈收尾（空正文）→ 闸门拦下 → 补齐轮（#435/#436，无需 opt-in）→
+  // 补齐轮又是空正文 → 再收尾 → 闸门第二次拦下 ⇒ 扩轮配额用完才终局。
+  const provider = createFakeProvider([
+    toolUse("c1"),
+    reasoningOnly("收尾那一发也只想了一下"),
+    reasoningOnly("补齐轮还是只想了一下"),
+    reasoningOnly("补齐轮的收尾也空正文"),
+  ]);
   const result = await runDirect({
     provider,
     seed: "task",
     store: createMemoryTranscriptStore(),
     executeTool: async () => "ok",
-    config: { run: { runId: "forced-final-fallback-guard", maxRounds: 1, completion: false } },
+    config: { run: { runId: "forced-final-fallback-gate", maxRounds: 1, completion: false } },
     capabilities: {
-      hooks: {
-        finalGuard: async (payload) => {
-          guardSaw.push(payload.finalText);
-          return { action: "revise", message: "还差一步" };
-        },
+      checks: {
+        deliverables: [{
+          name: "has-final-body",
+          check: (facts) => {
+            checkSaw.push({ finalText: facts.finalText, attempt: facts.attempt });
+            return facts.finalText.trim() !== "";
+          },
+        }],
       },
     },
   });
 
-  assert.deepEqual(guardSaw, [""],
-    "兜底晚于 guard ⇒ payload 里的 finalText 仍是空的那一份（兜底正文不许当验收依据）");
-  assert.deepEqual(result.termination, { reason: "final_guard_unverified", forcedFinal: true });
-  assert.equal(result.verification.status, "unverified", "跑了 guard 但没过 ⇒ 照旧 unverified");
-  assert.equal(result.verification.reason, "non_continuable");
-  assert.equal(result.verification.detail, "max_rounds_cap");
+  assert.deepEqual(checkSaw, [
+    { finalText: "", attempt: 1 },
+    { finalText: "", attempt: 2 },
+  ], "闸门每次都拿得到当时的事实（兜底晚于闸门 ⇒ 两次都是空正文）；attempt 单调递增");
+  assert.deepEqual(result.termination, { reason: "end_turn", forcedFinal: true },
+    "补齐轮把出圈停机接成了正常的 end_turn 停机（只有「补齐也救不回且停机仍是预算类」才改名 deliverables_unverified，那一格由 gap-436 钉）");
+  assert.equal(result.verification.status, "unverified");
+  assert.equal(result.verification.reason, "deliverables_failed",
+    "旧 reason `non_continuable` 已随 guard 删除，新契约只有两个 reason");
+  assert.equal("detail" in result.verification, false, "verification.detail 那一面也已退役");
+  assert.equal(result.verification.metrics.deliverable_gap_rounds, 1,
+    "补齐轮真的跑过一发 ⇒ 这个键才存在（#435/#436）");
   assert.equal(result.finalText, FORCED_FINAL_FALLBACK_TEXT);
   assert.equal(result.finalTextFallback, true);
 });
 
 // ── ⑥ 诚实界：交付物判据读 facts.finalText ⇒ 机器闸门不被兜底正文骗过 ────────────────────
 
-test("#476 ⑥ 交付物判据读 facts.finalText ⇒ 兜底正文骗不过机器闸门（accept 也被拦成 deliverables_failed）", async () => {
+test("#476 ⑥ 交付物判据读 facts.finalText ⇒ 兜底正文骗不过机器闸门（判据不过就是 deliverables_failed）", async () => {
   /** @type {string[]} */
   const checkSaw = [];
   const provider = createFakeProvider([
@@ -211,7 +227,6 @@ test("#476 ⑥ 交付物判据读 facts.finalText ⇒ 兜底正文骗不过机�
     executeTool: async () => "ok",
     config: { run: { runId: "forced-final-fallback-deliverables", maxRounds: 4, completion: false } },
     capabilities: {
-      hooks: { finalGuard: async () => ({ action: "accept" }) },
       checks: {
         deliverables: [{
           name: "has-final-body",
@@ -225,9 +240,9 @@ test("#476 ⑥ 交付物判据读 facts.finalText ⇒ 兜底正文骗不过机�
   });
 
   assert.deepEqual(checkSaw, [""],
-    "判据拿到的是 guard 那一刻的事实（此时还没有兜底正文）");
+    "判据拿到的是闸门那一刻的事实（此时还没有兜底正文）");
   assert.equal(result.termination.reason, "end_turn");
-  assert.equal(result.verification.status, "unverified", "guard 说 accept 也照样被机器闸门拦下");
+  assert.equal(result.verification.status, "unverified", "判据不过就是 unverified，兜底正文不得橡皮章");
   assert.equal(result.verification.reason, "deliverables_failed");
   assert.equal(result.finalText, FORCED_FINAL_FALLBACK_TEXT);
   assert.equal(result.finalTextFallback, true);

@@ -246,7 +246,7 @@ const OPTION_WHITELIST = [
   // `config.run.completion`. The copy tracks the source list verbatim (that is what A0 checks), so it
   // is gone here too; the flat spelling is now a **rejection** cell, see
   // `test/loop-run-slice-498s3a22.test.js` (G2) and `test/loop-run-slice-498s3a23b.test.js`.
-  "finalGuard",
+  // issue #1338：`finalGuard` 从顶层选项整块删除（回调不存在了，也没有新家）⇒ 内联副本跟着源名单走。
   // #498 S3 (`guard` slice): `finalGuardMaxRetries` / `finalGuardTimeoutMs` left the allowlist —
   // their canonical home is `config.guard.*`. The copy tracks the source list verbatim (that is
   // exactly what A0 checks), so they are gone here too; the flat spellings are now **rejection**
@@ -297,12 +297,14 @@ const OPTION_WHITELIST = [
   "onToolCall",
   "onUsage",
   "onEvent",
-  // issue #386 切片 1：`cwd` 只透传给 `finalGuard` payload（引擎不解释）。追加在末尾，
+  // issue #386 切片 1：`cwd` 过去只透传给 `finalGuard` payload；issue #1338 之后它进交付物闸门的事实
+  // （命名判据的相对路径按它解析）。引擎本身依旧不解释它。追加在末尾，
   // 所以上面那些未知键的建议结果逐字不变。
   // #498 S3（`run` 片 A15）：`cwd` 已退役扁平写法（家 `config.run.cwd`），内联副本跟着源名单走。
   "deliverables",
   // issue #386 切片 3：预算类停机上的补跑开关（默认 `false`）。
-  // #498 S3 (`guard` slice): it left the allowlist too — canonical home `config.guard.finalGuardExtend`.
+  // #498 S3 (`guard` slice): it left the allowlist too — canonical home `config.guard.finalGuardExtend`;
+  // issue #1338 连那个叶子一起删了（补齐轮不再需要 opt-in）。
   // issue #409 需求②：引数解析失败时的裁决（默认 `"reject"`）。
   // #498 S3 (`run` slice A11): it left the allowlist too — canonical home `config.run.invalidArguments`.
   // issue #470-D：折叠替代物的强制投递出口。**这一项此前漏在这份内联副本里**（源名单 65 项、
@@ -385,9 +387,11 @@ const SUGGESTION_MATRIX = [
   { key: "zzztem", distance: 3, threshold: 2, suggested: undefined, note: "长度 6：超出阈值 1 → 不建议" },
   // ── `⌊len/3⌋` 分支：阈值随长度放大（阈值恒为 2 就会红）
   // #498 S3 A21：原来是 `zzzRounds` → `maxRounds`（长度 9），`maxRounds` 退役后换成
-  // `finalGuxyz` → `finalGuard`（长度 10 ⇒ 阈值 ⌊10/3⌋ = 3，距离 3）：距离 3 **大于**下限 2，
-  // 所以这一行仍然只在「阈值随长度放大」时才绿。
-  { key: "finalGuxyz", distance: 3, threshold: 3, suggested: "finalGuard", note: "长度 10：阈值放大到 3" },
+  // `finalGuxyz` → `finalGuard`。issue #1338 把 `finalGuard` 也从选项面删了（建议候选池 = 白名单，
+  // 删了的键不再是候选），换成 `ozToolqsll` → `onToolCall`（长度 10 ⇒ 阈值 ⌊10/3⌋ = 3，距离 3）：
+  // 距离 3 **大于**下限 2，所以这一行仍然只在「阈值随长度放大」时才绿（候选唯一性已用
+  // `optionSuggestion` 实测：除 `onToolCall` 外没有任何现役名在距离 3 以内）。
+  { key: "ozToolqsll", distance: 3, threshold: 3, suggested: "onToolCall", note: "长度 10：阈值放大到 3" },
   // #498 S3：这一行原来用 `toolResultTxxx` → `toolResultTtl`，而后者已随 `folding` 切片离开白名单
   // （建议候选池 = 白名单，删了键就不再是候选）。换一个**仍在白名单里**的 14 字键，钉的是同一条
   // 分支：长度 14 ⇒ 阈值 ⌊14/3⌋ = 4，距离落在阈内 ⇒ 必须给建议。

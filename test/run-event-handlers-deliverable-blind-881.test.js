@@ -70,7 +70,7 @@ test("#881 ② 其它事件 ⇒ 不打这一行（避免把正常 run 刷成噪�
   onEvent({ type: "attempt" });
   onEvent({ type: "run_outcome", rounds: 1 });
   onEvent({ type: "compaction", compaction: { compacted: false } });
-  onEvent({ type: "final_guard", round: 1, action: "accept" });
+  onEvent({ type: "deliverables", round: 1, action: "verified", deliverables_failed: 0 });
   assert.equal(lines.filter((line) => line.includes(BLIND_KEYWORD)).length, 0,
     `非本事件不得产出这一行：${JSON.stringify(lines)}`);
 });
@@ -96,8 +96,11 @@ async function runWithCliHandlers(commands) {
       run: { cwd: dir, maxRounds: commands.length + 3, completion: false, reflection: false },
     },
     capabilities: {
+      checks: {
+        // #1338：这里的「会跑闸门」不再靠 guard 回调，而是声明一条总能过的判据（= 旧 guard 的 accept）。
+        deliverables: [{ name: "always-pass", check: () => true }],
+      },
       hooks: {
-        finalGuard: async () => ({ action: "accept" }),
         onEvent: (event) => {
           events.push(event);
           onEvent(event);

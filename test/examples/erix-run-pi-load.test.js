@@ -103,16 +103,24 @@ test("pi 装载器能加载 erix-run.ts 并注册 erix_run（离线，不触网�
   assert.equal(schema.properties.foldAtRatio.maximum, 1);
   assert.match(schema.properties.foldAtRatio.description, /foldAtRatio/u);
   assert.match(schema.properties.foldAtRatio.description, /不传 = 引擎缺省/u);
-  // #314：终稿核验开关的参数面。**默认关**写在说明里（模型只有看到这一行才知道要显式开），
-  // 代价与超时约束也必须写在模型眼前，不然它会以为开启是免费的。
-  assert.equal(schema.properties.finalGuard.type, "boolean");
-  assert.equal(schema.properties.finalGuardTimeoutMs.minimum, 200);
-  assert.equal(schema.properties.finalGuardTimeoutMs.maximum, 600_000);
-  assert.match(schema.properties.finalGuard.description, /默认关/u);
-  assert.match(schema.properties.finalGuard.description, /≤2 个模型往返/u);
-  assert.match(schema.properties.finalGuardTimeoutMs.description, /只在 finalGuard: true 时有意义/u);
+  // issue #1338：终稿核验开关（finalGuard / finalGuardTimeoutMs）已从参数面删除，这里改钉**活着的那两个
+  // 交付物开关**：闸门口径（verified / unverified+deliverables_failed / skipped+no_checks）与
+  // 「独立可用」必须写在模型看得见的 description 里，否则它只会以为「不传就是没得验」。
+  assert.equal(schema.properties.finalGuard, undefined, "finalGuard 参数已随 guard 退役");
+  assert.equal(schema.properties.finalGuardTimeoutMs, undefined, "finalGuardTimeoutMs 已随 guard 退役");
+  assert.equal(schema.properties.requireDeliverable.type, "boolean");
+  assert.match(schema.properties.requireDeliverable.description, /默认关/u);
+  assert.match(schema.properties.requireDeliverable.description, /deliverables_failed/u);
+  assert.match(schema.properties.requireDeliverable.description, /独立可用/u);
+  assert.match(
+    schema.properties.requireDeliverable.description,
+    /deliverables_unverified/u,
+    "停机改写口径要给模型看得见",
+  );
+  assert.match(schema.properties.deliverablePaths.description, /独立可用/u);
+  assert.equal(schema.properties.deliverablePaths.maxItems, 20);
   for (const key of ["sessionDir", "transcript", "maxExtensions", "maxRoundsCap", "extensionStep",
-    "finalGuard", "finalGuardTimeoutMs", "budgetTokens", "foldAtRatio"]) {
+    "requireDeliverable", "deliverablePaths", "budgetTokens", "foldAtRatio"]) {
     assert.equal(schema.properties[key].description.length > 20, true, `${key} 要给模型看得见的说明`);
   }
   // #234：异步与查询参数面

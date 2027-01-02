@@ -13,15 +13,13 @@
 | 文件 | 作用 |
 |---|---|
 | `erix-run.ts` | pi 扩展本体：`defineTool` 注册 `erix_run`、参数 schema、分流（同步 / 异步派工 / `action` 查询）、进度通道（`onUpdate`）、完成通知投递与生命周期接线。**结果形状不在这里**（→ `erix-run-format.js`） |
-| `erix-run-core.js` | 纯逻辑：库装载、配置装配、`runToolLoop` 选项装配、事件→进度、终局载荷组装。**不 import pi**，`node --test` 可测。终稿核验的开关与**账本读口**（`readLedgerEvidence` / `deps.finalGuardLedger`，#797）在这层，谓词本体不在 |
+| `erix-run-core.js` | 纯逻辑：库装载、配置装配、`runToolLoop` 选项装配、事件→进度、终局载荷组装。**不 import pi**，`node --test` 可测。交付物判据的开关与**账本读口**（`readLedgerEvidence`，#797）在这层——核验的开关与它的账本孪生 `deps.finalGuardLedger` 已随 guard 被 #1338 删除，谓词本体不在 |
 | `erix-run-format.js` | **结果形状层（issue #237）**：`outcome` / 同步载荷 → `AgentToolResult`（`content` / `details` / `structuredContent` / `isError` / `usage`）。按 `kind` 组装 `details`，只放纯数据，**`details` 必须可 JSON 序列化**这条由它保证。同样**不 import pi**，`node --test` 可测 |
 | `erix-run-jobs.js` | **异步执行层（issue #234）**：job 注册表 + `status.json` 落盘（tmp + rename 原子写，写失败开 `deps` 注入缝，#237 R4）+ 立即返回句柄 + `action` 面（`status`/`result`/`list`/`cancel`）+ run 级超时看门狗 + 完成投递去重注册表 + 唤醒策略。同样**不 import pi** |
-| `erix-run-final-guard.js` | **#314：终稿核验的谓词层**（零依赖：不 import `src/**`、不读配置、不碰网络）：四段存在性、**基点溯源**（#797 起：证据面 = **存活窗口 ∪ 本次 run 的账本**，见下文「证据面」）、比值提醒、成本计数 `tally`、`summarizeFinalGuard`（含证据面那段尾巴）。开关与透传在 `erix-run-core.js` |
 | `erix-run-parent-wake.js` | 唤醒父会话的双分支（idle 真触发 / 忙时追加 + `deliverAs:"steer"` 排队）+ `WAKE_PENDING_MS` pending 窗口 + `Symbol.for` WeakMap（`/reload` 不丢）。**逐分支对照** `pi-subagents` 的 `src/shared/parent-wake.js`（全文 46 行，分支结构一一对应，另多一个测试用的 `peekReservation`），**不 import pi** |
 | `erix-run-liveness.js` | **#875：向 pi-web 申报会话活性**（`globalThis[Symbol.for("@agegr/pi-web/session-liveness/v1")]`）——宿主按 `isRunning() \|\| hasActiveProvider({sessionId, sessionFile})` 决定空闲回收，后台 run 从会话角度**不算 running**，不申报就必然被回收（终局通知只能记 `delivery:"orphaned"`）。返回的 `release` **幂等**且**绑单次注册**（不读任何可变的会话 id ⇒ 迟到的事件放不掉后来者的 lease）；**registry 缺席时（pi CLI / 老版本 pi-web）降级为今天的行为**（`{registered:false, release:noop}`，不抛、不自己造表）。判据 = `ACTIVE_JOB_STATUSES` 里的 job ∪ 还有待投递重试的 job（`sessionHasLiveWork`），口径只有一份。**不 import pi**，`node --test` 可测 |
 | `index.ts` | 目录形态的入口（pi 把「含 `index.ts` 的子目录」当成一条扩展加载） |
 | `../../test/examples/erix-run-core.test.js` | core 单测（fake provider / 注入 fake lib，全离线）；**#797 的 H1–H6** 是「证据面 = 存活窗口 ∪ 账本」的宿主格（预置折叠前取证行 ⇒ `verified`；**同一棵 fixture 只关掉账本回落 ⇒ 重新红**；账本 0 命中 ⇒ `not_in_ledger`；无折叠行 / 读失败 ⇒ 逐字回到今天；默认关 ⇒ 一条读口也不建） |
-| `erix-run-final-guard.test.mjs` | **#314：谓词层单测**（四段存在性 / 基点溯源 / 比值提醒 / 成本计数 / `summarizeFinalGuard`）；**#797 的 P1–P6** 钉证据面回落：只在账本里 ⇒ `accept` 并记 `source:"ledger"` / `round` / `survivesLastCompaction`，两处都找不到 ⇒ `notInLedger`，账本不完整 ⇒ **不许下 0 命中的结论**，`ledger` 不给 ⇒ 判定与返回形状逐字照今天 |
 | `../../test/examples/erix-run-async.test.js` | **#234 异步面单测**：立即返回、`status`→`result` 生命周期、`cancel` 终局 `aborted`、`status.json` 落盘与跨 `/reload` 回落读盘、去重注册表、parent-wake 两条分支 + pending 窗口 + reload 安全、run 级看门狗、`quiet` 唤醒策略；**#276 八条**钉住「异步终局视图覆盖同步结果的每个字段」（字段表从 core 载荷构造器派生、`UNPROJECTED_SYNC_FIELDS` 恒空、`result`/`status`/`status.json` 三处同形、未终局零值形状、句柄/摘要子集钉死）；**#654 七条**按会话隔离投递句柄与投递可观测性；**#658/#875** 一条钉 `shutdown` 按会话归属收口**且看门狗归 run**（A 的 `session_shutdown` 不动 B 的任何定时器，A 自己的看门狗连 `quit` 也不摘 ⇒ 到点仍写 `aborted`）；**#875 S2 三格**（主判据）钉定时器归属：`reload` 一根都不摘**且那一档真的投成 `sent`**、`quit` 只摘投递重试**且留下的看门狗真的把 `aborted` 写进 `status.json`**、`requeueOrphaned` 现在也收 `failed` **且仍受「只补一次」上界**；**#659** 八条钉有界重试（假时钟推三档）/ `isPending()` 的补偿回路（`agent_end` 与 `session_start`）/ `sent` 的上界 / reload 窗口内的失败事实 / `no-owner` 的根因 / 顶层 `resume` 坐标 |
 | `../../test/examples/erix-run-liveness.test.js` | **#875 会话活性申报单测**（全离线）：假 registry **照抄宿主 0.13.0 `pi-web:lib/session-liveness.ts` 的校验与簿记口径**（`name` / `sessionId` / `sessionFile` 非空、`isActive` 是函数，任一不满足就抛；provider 按 `Symbol(name)` 键；`release` 幂等），并**额外**按本层自己更严的 `name` 字面（`^[A-Za-z0-9_-]{1,64}$`）挡一遍 —— 宿主 `register` **只校非空**，那条正则在宿主里是另一处的 `HOLDER_PATTERN`，不是 provider 名校验；14 格钉住「正常注册 / 幂等释放 / 迟到的释放动不了后来者的 lease / registry 缺席不造表 / `version !== 1` 当它不存在 / 坏参数不劳驾宿主 / 宿主抛异常不降级成异常 / 空 `sessionFile` 不许递 / `notifyRetry` 那段窗口也算活 / 多会话隔离」 |
 | `../../test/examples/pi-web-liveness-contract.test.js` | **#875 契约测试：拿宿主的真代码当参照**（上一单的假 registry 是**手抄宿主口径**写的，它证的是「我抄对了」而不是「宿主真按这个判」——两边错在一起就是自证）。参照物是 `fixtures/pi-web-session-liveness-e533d9b3.ts`（住在**根 `fixtures/`**，不在 `test/fixtures/`：裸 `node --test` 会把 `test/` 下每个文件当一个测试文件白跑一格，而那正是静态守卫「test/ 下不放会被收集执行的支撑文件」要挡的那一类）：宿主 `pi-web:lib/session-liveness.ts` 在 `e533d9b3` 的**逐字拷贝**（一个字节未改），捕获点与 sha256 记在同名 `.json` 的 `_meta` 里，由 `fixtures/capture-pi-web-liveness-875.mjs` 现采（硬校验宿主 HEAD == 捕获点、工作树干净、源可读）——那份 `.ts` 零 import，宿主的 `getRegistry()` 在**模块顶层**跑，`import()` 那一刻它自己把注册表挂上 `globalThis[Symbol.for("@agegr/pi-web/session-liveness/v1")]`，所以这里**没有假 registry**、也不在 `beforeEach` 里删那个键（删了宿主不会重建）；9 格钉住「fixture 字节 == 登记的 sha256、我们抄的注册表键 == 宿主导出的常量、我们的读口认的就是那张真表 / 真注册 / 我们的 `sessionHasLiveWork` 被宿主真实现消费且随 job 状态转假 / `notifyRetry` 那段窗口也算活 / `release` 生效且幂等 / 多会话隔离 / `sessionFile` 匹配维度真递到了宿主 / 坏参数被前置校验挡在门外（先现场证明宿主 `validateProvider` 对空 `sessionId` / 非函数 `isActive` 真会 `throw`；另配一个**不往宿主任何东西里写**的判别器 —— 宿主对 `name` 只校非空（带空格的 provider 名它照收），而 `^[A-Za-z0-9_-]{1,64}$` 是本层自己加的，所以这一格能红只可能是本层那道 name 校验挂了；配合法 `name` 的对照组，以及拿宿主自己导出的注册口量出来的「宿主确实接受带空格的 provider 名」）/ 宿主 `isActive` 抛错时 fail-safe 保留会话（并要它确实记了那条日志）」——**文件级 skip 闸**：运行时缺 type-stripping 时整文件只注册**一条** skip（不是 9 条，否则会把整套顶穿登记的 skip 上限），支持时 9 格全跑、`# skipped 0`（两个读数都是实测） |
@@ -30,7 +28,7 @@
 | `../../test/examples/erix-run-resume.test.js` | **#207 R2 续跑单测**：第一次 run 停在 `max_rounds_cap` ⇒ 第二次从账本接着跑（历史 / 轮号 / 账本都不重置）、纯续跑不追加用户轮、三种坐标（transcript / `runId`+`sessionDir` / `status.json`）指到同一份账本、坐标不存在 / 空账本 / 坏 `status.json` 的明确报错、`bad_params` 形状校验、异步面「`status.json` 即续跑坐标 + job 沿用原 `runId`」 |
 | `../../test/examples/erix-run-details.test.js` | **#237 R2：`details` 必须可 JSON 序列化**。对 `started` / `status` / `result` / `list` / `cancel` / `unknown-run` / `error` / `crashed` + **同步终局**逐条断言 `JSON.stringify(details)` 不抛、`content[0].text` 非空、`details` 只含 plain 数据（+#276：视图带了嵌套 `diagnostics`/`verification` 后仍不触发 `detailsDropped`，失败终局的文本面要点名 `termination.errorCode`）（无函数 / 定时器 / promise / 循环引用），并把每个 `kind` 的键集合钉死 |
 | `../../test/examples/plain-data.js` | 测试侧**独立实现**的「活对象」扫描器与 `assertMachineReadableResult`（故意不回读生产码的守卫，否则两边错在一起就是自证） |
-| `erix-run-e2e.test.mjs` | 本目录的**真模型端点 e2e**（`ERIX_E2E_MODEL=1` 才跑，闸门关着一律 skip；闸门开着而配置/凭据/端点不可用则**红**）：真 run 的终局四件套 + transcript 新形状 + 进度行带耗时（`#284/#285`）、显式 `finalGuard` 后 `verification` 不再是 `skipped`（`#314`）、以及 **`#654` 多会话**一格——同一个扩展工厂对 A/B 两个会话各调一次、**两个会话先注册完（A 先 B 后）再派工**（#670 第 2 格：注册顺序在派工之前就定死 ⇒ 「run 比 B 快」的假绿窗口从结构上不存在），断言完成通知只回到 A（`notifyTargetSessionId` / `delivery:"sent"` / B 收件箱为空 / `status.json` 里 `delivery`、`notifyTargetSessionId`、`deliveryNote` 恒在场）。另有一段**始终跑、不联网**的确定性回归（`formatLoopEvent` 的耗时读法、`#373` 的窗口账、选项名闸、以及多会话格的**形状自证**：零延迟结算下「取最后注册的句柄」与「按 owner 查」仍可区分） |
+| `erix-run-e2e.test.mjs` | 本目录的**真模型端点 e2e**（`ERIX_E2E_MODEL=1` 才跑，闸门关着一律 skip；闸门开着而配置/凭据/端点不可用则**红**）：真 run 的终局四件套 + transcript 新形状 + 进度行带耗时（`#284/#285`）、声明的交付物判据过后 `verification` 不再是 `skipped`（`#314` 的 guard 那格由 #1338 退役）、以及 **`#654` 多会话**一格——同一个扩展工厂对 A/B 两个会话各调一次、**两个会话先注册完（A 先 B 后）再派工**（#670 第 2 格：注册顺序在派工之前就定死 ⇒ 「run 比 B 快」的假绿窗口从结构上不存在），断言完成通知只回到 A（`notifyTargetSessionId` / `delivery:"sent"` / B 收件箱为空 / `status.json` 里 `delivery`、`notifyTargetSessionId`、`deliveryNote` 恒在场）。另有一段**始终跑、不联网**的确定性回归（`formatLoopEvent` 的耗时读法、`#373` 的窗口账、选项名闸、以及多会话格的**形状自证**：零延迟结算下「取最后注册的句柄」与「按 owner 查」仍可区分） |
 
 ## 安装
 
@@ -98,10 +96,8 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | `maxExtensions` | | 引擎缺省：**派生值**（issue #1219） | 扩轮上限，落到引擎的 `reflection.maxExtensions`（#498 S6 起装配位置是 `config.run.reflection`，见下文「参数 ⇒ 引擎选项的落点」）。**不传时不是一个固定数**：它就是引擎的 `maxRoundsCap` 真能容纳的扩轮次数——`maxRoundsCap > maxRounds` 时为 `max(1, ceil((maxRoundsCap - maxRounds) / extensionStep))`，否则为 `1`（例：只传 `maxRounds: 20` ⇒ 步长 `10`、硬顶 `256` ⇒ `24`）。**扩不扩由 judge 说了算**：`maxRoundsCap` 是唯一的轮数硬顶；不能扩轮时也不再在 0.8 的 `nearLimit` 提前停；除非其他停路径先结束（`judge_done`、completion、`stall`、`no_tool`、中止），否则把 `effectiveMaxRounds` 跑满后以 `max_rounds_cap` 收轮。显式传入的值始终优先，包括 `0`。**`0` 是有效值 = 关掉扩轮**（引擎侧是 `>= 0` 判断，所以本层不能用「正整数」卡它；这种 run 同样不再在 80% 阈值提前停，若无其他停路径会把起始预算跑满）。非法值（负数 / 小数 / 非数字 / >1000）归 `bad_params` |
 | `maxRoundsCap` | | 引擎缺省 `256` | 扩轮后的总轮数硬顶，落到 `reflection.maxRoundsCap`（正整数；引擎会抬到不低于 `maxRounds`）。上限 100000 |
 | `extensionStep` | | 引擎缺省 `max(8, ⌊maxRounds/2⌋)` | 每次扩轮加的轮数，落到 `reflection.extensionStep`（正整数，上限 10000） |
-| `finalGuard` | | **`false`** | **#314：终稿核验开关。`true` = 把 `finalGuard` 回调交给 `runToolLoop`**（#498 S6 起的规位是 `capabilities.hooks.finalGuard`），终局 `verification` 才可能是 `verified`；默认关 ⇒ 递过去的 options 里连这个键都没有（不是写 `undefined`），`verification` 恒 `skipped`。只认真布尔：`"true"` / `1` 归 `bad_params`（详见下文「终稿核验 finalGuard」） |
-| `finalGuardTimeoutMs` | | `10000` | 单次 guard 等待上限（200..600000）；**只在 `finalGuard: true` 时有意义**，没开却传 ⇒ `bad_params`。**不靠引擎默认的 30000**，理由见下文坑 ①。⚠ 它**同时**是交付物判据的超时（引擎复用同一个旋钮，不新增配置）：一次 attempt 的最坏等待 = 判据条数 × 该上限 + guard 上限 |
-| `requireDeliverable` | | **`false`** | **#391：交付物机器判据（命名开关）。** 为 `true` 时启用一条磁盘事实判据——「本次 run 用写工具声明过的每个路径，收尾时都必须真的在盘上」（读 `fileWrites` 原始路径，不是 40 码点摘要）。判据跑在 guard **之前**：guard 说 `accept` 而判据没过 ⇒ `verification.status = "unverified"` + `reason: "deliverables_failed"`（机器证据压过 guard 意见），`termination.reason` 不变。**必须与 `finalGuard: true` 同用**（判据是拦 `accept` 的闸门，没有 guard 就没有闸门；单独开是 `bad_params`，不静默空转）。只认真布尔。判据本体复用 `bin/final-guard.js` 的 `createDeliverableChecks()`；**本工具不开放宿主自定义 `check` 函数**——跨扩展边界传函数不安全（pi 的扩展装载面与 `details`/`structuredContent` 都要求纯数据），所以这里只给「用不用」这个命名开关，不给你塞谓词。⚠ **它判的是「你说过要写的东西还在盘上」，模型什么都不声明时空集合恒真 ⇒ 一次工具都没调也能 `verified`**（#391 回帖实测）；要「这次必须交付 report.md」请用 `deliverablePaths`（见下文「交付物判据的两种语义」） |
-| `deliverablePaths` | | — | **#391：命名交付物判据（`string[]`，1..20 条）。** 每条一个判据：**这次任务必须交付的这个文件**收尾时必须在盘上。与 `requireDeliverable` 是**两种语义**（不是同一个开关的细化，见下文「交付物判据的两种语义」）：这一条不读模型说了什么，只读你声明的清单 ⇒ 模型一次工具都没调也照样判不过。相对路径按本次 run 的 `cwd` 解析（引擎不 join，它把宿主传的 `cwd` 原样放进 payload）；绝对路径不需要 `cwd`。非数组 / 空串 / 空数组 / 超 20 条 / 重复路径 ⇒ `bad_params`（**宿主侧就挡**，不等引擎 `TypeError`）；**必须与 `finalGuard: true` 同用**。成本：每条判据让每次 attempt 的上限再加一个 `finalGuardTimeoutMs` |
+| `requireDeliverable` | | **`false`** | **#391：交付物机器判据（命名开关）。** 为 `true` 时启用一条盘上事实判据——「本 run 用写工具声明过的每个路径，收尾时都必须真的在盘上」（读 `fileWrites` 原始路径，不是 40 码点摘要）。issue #1338 之后这条判据**独立成立**：由引擎的交付物闸门评估，没过就是 `verification.status = "unverified"` + `reason: "deliverables_failed"`（只有停机是预算类停机 `max_rounds_cap` / `stall` / `continuation_exhausted` 时 `termination.reason` 才改写成 `deliverables_unverified`，其余停机保留自己的 reason），不经过任何 guard 回调；过去那条配对要求（必须配 `finalGuard: true`，单独给 ⇒ `bad_params`）已作废。只收真布尔。**本工具不开放宿主自定义 `check` 函数**——跨扩展边界传函数不安全（pi 的扩展装载面与 `details`/`structuredContent` 都要求纯数据），所以只给「用不用」的命名开关，不让你塞判据进去。⚠ **它判的是「你说你要写的东西还在盘上」；模型什么都不声明时空集合恒真 ⇒ 一次工具都没调也可能一条判据都不失败**（#391 复核实测）；要「本次必须交付 report.md」请用 `deliverablePaths`（见下面「交付物判据的两种语义」） |
+| `deliverablePaths` | | — | **#391：命名交付物判据（`string[]`，1..20 条）。** 每条一个判据：**这次任务必须交付的这个文件**收尾时必须在盘上。与 `requireDeliverable` 是**两种不同语义**（不是同一开关的精化，见下面「交付物判据的两种语义」）：这一条不看模型说了什么，只看你声明的清单 ⇒ 模型一次工具都没调也照样判不过。相对路径按本次 run 的 `cwd` 解析（引擎不拼路径，它把宿主传的 `cwd` 逐字放进闸门事实）；绝对路径不需要 `cwd`。非数组 / 空字符串 / 空数组 / 超过 20 条 / 路径重复 ⇒ `bad_params`（**宿主侧就拦下**，不等引擎的 `TypeError`）。issue #1338 之后不再需要 guard；代价是每条判据的等待上限为 `config.guard.deliverablesTimeoutMs` |
 | `judgeDoneAdvisory` | | **`false`** | **引擎 `reflection.judgeDoneAdvisory` 的透传口（#322）。** `true` = 中途治理（judge）判定「目标已达成」时，把它那句评审意见作为**一条普通用户文本消息**在下一个安全点递给内层模型（于是模型能知道「为什么说它已经做完了」）。**那是软提示，不是硬停止**：不打断当前轮、不拦工具调用、不提前收尾，`termination.reason` 也不因它改变（模型收到后继续干活是允许的）。只认真布尔：`"true"` / `1` 归 `bad_params`；**没传就不下发**（引擎缺省 `false`，本层不替它造默认值）。与三个扩轮参数同一条 judge 闸门，没生效时 `diagnostics.reflection.judgeDoneAdvisory` 会写清（见下方 ⚠） |
 | `async` | | `true` | **#234 / #1144：派工即返回句柄**（主会话不阻塞），内层 run 在同进程后台跑，终局经通知回到本会话。**缺省 `true`（#1144）**——要等到底的旧同步语义现在必须显式传 `false`（那次工具调用会阻塞，也没有 `action:"steer"` 通道）。句柄形状：`{runId, status:"running", cwd, model, modelRequested, maxRounds, timeoutMs, sessionDir, statusPath, quiet}`。**`model` 与 `modelRequested` 答的是两个问题（#1295）**：`model` = **本次 run 真用的模型**（终局后 = `diagnostics.model`；终局前解析值未知 ⇒ `null`，不编名字）；`modelRequested` = 派工参数里的 override（没传就是 `null`） |
 | `quiet` | | `false` | 只在 `async:true` 时有意义：**成功的完成不唤醒**父会话（只落 `status.json`），失败 / 中止仍然唤醒。一次派一批切片时用它免得把主会话打断成筛子 |
@@ -137,11 +133,9 @@ pi --extension ./examples/pi-extension/erix-run.ts
 | `task` / `cwd` / `maxRounds` / `timeoutMs` / `strategy` | 同名扁平键 / `context.strategy` | `config.metadata.task` / `config.run.cwd` / `config.run.maxRounds` / `config.timing.timeoutMs` / `config.folding.context.strategy` |
 | `budgetTokens` / `foldAtRatio`（#1295） | `context.budgetTokens` / `context.foldAtRatio` | `config.folding.context.budgetTokens` / `config.folding.context.foldAtRatio`（**只在宿主真传了时才写**；不传 ⇒ 连这个键都没有，options 逐字不变） |
 | `maxExtensions` / `maxRoundsCap` / `extensionStep` / `judgeDoneAdvisory` | `reflection.*`（judge 闸门关着时整块不下发） | `config.run.reflection.*` |
-| `finalGuard` | `finalGuard`（回调） | `capabilities.hooks.finalGuard` |
-| `finalGuardTimeoutMs` | `finalGuardTimeoutMs` | `config.guard.finalGuardTimeoutMs` |
 | `requireDeliverable` / `deliverablePaths` | `deliverables`（`{name, check}` 数组） | `capabilities.checks.deliverables` |
 | `sessionDir` / `transcript` / `async` / `quiet` / `action` / `model` | —（本层的落盘与异步面，不是引擎选项） | 不进 `runToolLoop` |
-| `runId` | `runId` | `config.run.runId`（**会**进引擎选项：它是 run 自己的 id，`finalGuard` / `deliverables` 载荷与落盘文件名都读它）|
+| `runId` | `runId` | `config.run.runId`（**会**进引擎选项：它是 run 自己的 id，闸门事实与落盘文件名都读它）|
 | `resume` | `resume` | `config.run.resume`（#207 R2：续跑开关，只在宿主传了 `resume` 时出现；**不传就连这个键都没有**。扁平 `resume` 已在引擎侧退役）|
 
 留在顶层的只有 `provider` / `executeTool` / `store` / `signal` / `diagnostics`：它们是引擎的适配器端口对象、
@@ -493,7 +487,7 @@ system prompt 也复用 `buildCliToolsSystemPrompt()`，再叠加「交付物落
       { "channel": "unpersisted", "message": "…", "kind": "transcript", "port": "store", "operation": "append", "repeat": 3 },
       { "channel": "judgeLog", "message": "…" },
       { "channel": "unpersisted", "message": "", "kind": "ledger_overflow", "port": "diagnostics", "operation": "unknown", "repeat": 1, "dropped": 7 } ] },
-    // 0.34 #881（feat-261204-05）：交付物判据**这一次判不了**（只在配了 finalGuard/deliverables 的 run 里
+    // 0.34 #881（feat-261204-05）：交付物判据**这一次判不了**（只在有交付物判据生效的 run 里
     // 可能发，每 run 最多一条）。含义是「没结论」，不是「判了不合格」。两个 exec 计数取不到就是 `null`
     // ——写 0 会被读成「数过了，一次也没写过文件」；`observed:false` = 事件流未建立，此时 count=0 不是事实。
     "deliverableBlind": { "count": 0, "observed": true, "source": "onEvent:deliverable_blind",
@@ -556,7 +550,7 @@ judge 闸门关着 = `0`（根本没额度），闸门开着且没传参 = 引�
 `diagnostics.resume.reason` 会写明是「没落盘」还是「落盘失败」。
 
 `termination.reason` 一律是**引擎给的**（`end_turn` / `judge_done` / `no_tool` / `stall` /
-`max_rounds_cap` / `continuation_exhausted` / `final_guard_unverified` / `aborted` / `failed` /
+`max_rounds_cap` / `continuation_exhausted` / `deliverables_unverified` / `aborted` / `failed` /
 `persistence_failed`），语义与宿主处置建议见
 [`docs/host-consumer-contract.md`「Termination decision table」](../../docs/host-consumer-contract.md#termination-decision-table-issue-170)。
 本层不发明 reason、不把 abort 粉饰成成功。`failed` 时读 `termination.errorCode`（#176：引擎只透传，
@@ -567,7 +561,7 @@ judge 闸门关着 = `0`（根本没额度），闸门开着且没传参 = 引�
 ## 进度
 
 内层事件（`round_start` / `tool_use` / `tool_result` / `round_end` / `compaction` /
-`model_metadata_missing` / `persistence_error` / `recovering` / `final_guard` / `run_outcome`）
+`model_metadata_missing` / `persistence_error` / `recovering` / `deliverables` / `run_outcome`）
 经 `formatLoopEvent` 压成一行，走 pi 的 `onUpdate` 进度通道（节流 150ms，窗口保留最后 12 行，
 终局强制刷一次）。观察者一律自防：进度通道抛错只计入 `diagnostics.observerErrors`，绝不反打内层 run。
 落盘模式还会多两行：启动时的「落盘：transcript=… judgeLog=…」与每次扩轮的
@@ -608,17 +602,12 @@ judge 闸门关着 = `0`（根本没额度），闸门开着且没传参 = 引�
 - 收尾用 `completion.signals`（中文完成词表，与 `bin/cli.js` 同一份）+ system prompt 里的
   「首行写「任务已完成」」提前收口，否则模型纯文本收尾会白烧到 `no_tool`（默认 3 轮无工具才停）。
 - `wrapup: false`：对话型宿主不收 JSON 信封，终稿就是模型原文。
-- **终稿核验 `finalGuard` 默认关** ⇒ `verification.status` 恒为 `skipped` —— **`end_turn` 不是交付证明**，
-  验证要靠内层自己跑的 `exec`（或外层 pi 再跑一次测试）。**显式传 `finalGuard: true` 开启后才可能
-  `verified`**；代价账、四段格式与两个坑见 [FINAL-GUARD_cn.md](FINAL-GUARD_cn.md)，引擎侧对应契约
-  「Host-side guard wiring and the deadline tail（issue #314）」。
-- **声明交付物判据（`requireDeliverable` / `deliverablePaths`）会再加一份等待预算**（#391）：每条判据让每次 attempt
-  的上限再加一个 `finalGuardTimeoutMs`。逐条算式与验收见 [FINAL-GUARD_cn.md](FINAL-GUARD_cn.md)。
+- **已经没有 guard 开关（issue #1338）。** `erix-run` 过去在 `finalGuard: true` 时把 `finalGuard` 回调交给 `runToolLoop`；那个回调、它的 `finalGuardTimeoutMs` 等待上限，以及 `FINAL-GUARD.md` / `FINAL-GUARD_cn.md` 都已删除。`verification.status` 现在只取决于你声明的判据：一条都没声明就是 `skipped`，而 **`end_turn` 不是交付证明**——验证要靠内层自己跑的 `exec`（或外层 pi 再跑一次测试）。
+- **交付物判据就是现在的开关**（`requireDeliverable` / `deliverablePaths`）。每条判据的等待上限是 `config.guard.deliverablesTimeoutMs`（从 `finalGuardTimeoutMs` 改名，数值不变）；判据没过 ⇒ `unverified` / `deliverables_failed`；只有停机是预算类停机（`max_rounds_cap` / `stall` / `continuation_exhausted`）时 `termination.reason` 才改写成 `deliverables_unverified`，其余停机保留自己的 reason——停机是 `judge_done` / `max_rounds_cap` / `continuation_exhausted` 时会先补一轮再落裁决。
 
-## 终稿核验 finalGuard（issue #314，默认关）
+## 交付物闸门（issue #1338）
 
-**已移到 [FINAL-GUARD_cn.md](FINAL-GUARD_cn.md)**（英文：[FINAL-GUARD.md](FINAL-GUARD.md)）：四段格式、基点溯源
-这道唯一硬闸、证据面（存活窗口 ∪ 账本，issue #797）、交付物判据的两种语义（#391）、最坏开销与红线。
+本示例里 final guard 那一半已经移除：`erix-run-final-guard.js`（谓词层）、`erix-run-final-guard.test.mjs` 与 `FINAL-GUARD.md` / `FINAL-GUARD_cn.md` 都删除，`erix-run` 也不再接受 `finalGuard` / `finalGuardTimeoutMs`。留下的是机械判据面——`requireDeliverable`（本 run 声明写过的都必须还在盘上）与 `deliverablePaths`（这次任务必须交付的文件必须在盘上），如今不依赖任何 guard，每条判据的等待上限是 `config.guard.deliverablesTimeoutMs`，结果一律走 `verification`（`verified` / `unverified` + `deliverables_failed` / `skipped` + `no_checks`）。两种判据语义（「没撒谎」与「这些文件必须存在」）不变；引擎侧契约见 `docs/host-consumer-contract.md`（「终答核验」），过去传过 `finalGuard: true` 的宿主按 `docs/host-upgrade-guide-0.45.0.md` 迁移。
 
 
 ## 测试

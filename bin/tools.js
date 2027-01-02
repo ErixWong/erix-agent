@@ -711,7 +711,6 @@ const CLI_TOOLS_SYSTEM_PROMPT_BASE_MIDDLE_HEAD = `
 export const CLI_TOOLS_SYSTEM_PROMPT_PLAN_BULLET = "- 复杂任务先规划并逐步执行";
 
 const CLI_TOOLS_SYSTEM_PROMPT_BASE_MIDDLE_TAIL = `内部思考（reasoning）一律使用英文；对用户的可见输出不受此限，跟随用户语言。
-终稿的结束协议 JSON 必须带 findings 字段，只把归档输出中出现过的字面值声明为 label→精确值（如 "findings":{"nonce":"abc123"}）；不要声明计数/次数/引用等派生结论；没有关键值时省略该字段。
 
 [工具纪律]
 ${CLI_TOOLS_SYSTEM_PROMPT_PLAN_BULLET}`;
@@ -933,9 +932,11 @@ export function buildCliToolsSystemPrompt({
  */
 export function buildArchiveNotice(archiveDir, { notes = true } = {}) {
   if (typeof archiveDir !== "string" || archiveDir.length === 0) return "";
+  // issue #1338：`findings` 协议随 final guard 一起删除 ⇒ 归档提示不再引导「省略 findings 声明」，
+  // 只留下取回动作本身（重读源文件 / note_list+note_read）。
   return notes === false
-    ? "\n\n[工具输出归档]\n大输出已由引擎全量归档。本场没装配笔记工具：后续需要精确值时请重读源文件（只读复核），不要凭记忆补值，也不要重跑命令；无法确定性重算时请省略对应 findings 声明。"
-    : "\n\n[工具输出归档]\n大输出已由引擎全量归档。后续需要精确值时先用 note_list 查找记录，再用 note_read 读取；若未记录且无法确定性重算，请省略对应 findings 声明，不要凭记忆补值，也不要重跑命令。";
+    ? "\n\n[工具输出归档]\n大输出已由引擎全量归档。本场没装配笔记工具：后续需要精确值时请重读源文件（只读复核），不要凭记忆补值，也不要重跑命令。"
+    : "\n\n[工具输出归档]\n大输出已由引擎全量归档。后续需要精确值时先用 note_list 查找记录，再用 note_read 读取；若未记录，不要凭记忆补值，也不要重跑命令。";
 }
 
 

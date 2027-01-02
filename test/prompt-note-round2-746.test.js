@@ -20,7 +20,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { buildChildSystemPrompt, createCliDelegation } from "../bin/delegation.js";
-import { buildCaptureRecoveryHint, createFinalGuard } from "../bin/final-guard.js";
+import { buildCaptureRecoveryHint } from "../bin/final-guard.js";
 import { runRepl } from "../bin/repl.js";
 import { readRecord } from "../src/tools/delegation/roster.js";
 import { makeTmp } from "./helpers/tmp.js";
@@ -185,22 +185,12 @@ test("必修 2d：子侧折叠桩不再撞 ReferenceError（noteToolSurface 必�
   );
 });
 
-// ────────────── 必修 3：guard 不许把「账本读不出来」伪装成空账本 ──────────────
+// ────────────── 必修 3：笔记指针不许把「账本读不出来」伪装成空账本 ──────────────
+// issue #1338：本单原本还有「必修 3b：guard 的打回指针同样分读不出来/读到空」，
+// 它测的是 `createFinalGuard`（已删）；同一个事实的现存副本就是下面 3a（折叠桩 recoveryHint）。
 
 const NOTE_TOOLS = ["note_take", "note_list", "note_read"];
 
-/** 一条能抽出可核验值的捕获（guard 的 `inspectRun` 需要它才走 revise 分支）。 */
-function captureRecord(messages = []) {
-  return {
-    round: 1,
-    toolOutputs: [{ toolUseId: "c1", name: "exec", content: "nonce=gold-4173\n" }],
-    messages: [
-      { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "exec", input: { command: "printf x" } }] },
-      { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "nonce=gold-4173\n" }] },
-      ...messages,
-    ],
-  };
-}
 
 test("必修 3a：store.load 抛错 / 没有 store ⇒ 条件式；读到且确实为空 ⇒ 才说「没写过」", async () => {
   const throwing = { load: async () => { throw new Error("EIO: disk gone"); } };
@@ -232,62 +222,11 @@ test("必修 3a：store.load 抛错 / 没有 store ⇒ 条件式；读到且确�
   assert.match(hintEmpty, /重读源文件/u);
 });
 
-test("必修 3b：guard 的打回指针同样分「读不出来 / 读到空」，且读失败要留痕", async () => {
-  // 捕获从 legacy manifest 来（与账本无关），这样「账本读不出来」与「有捕获可核」能同时成立——
-  // 否则 store 一挂就 `readableArtifacts: 0` ⇒ skip，指针那一句根本到不了模型眼前。
-  const archiveDir = await makeTmp("erix-746-r2-manifest-");
-  const { writeFile } = await import("node:fs/promises");
-  const body = "nonce=gold-4173\n";
-  const digest = (await import("node:crypto")).createHash("sha256").update(body, "utf8").digest("hex");
-  await writeFile(join(archiveDir, "cap.txt"), body, "utf8");
-  await writeFile(join(archiveDir, "cap.meta.json"), JSON.stringify({
-    kind: "erix.tool-capture",
-    schemaVersion: 1,
-    truncated: false,
-    digest,
-    archivePath: join(archiveDir, "cap.txt"),
-    locator: { lineStart: 1, lineEnd: 1 },
-  }), "utf8");
-
-  const noteWrite = [
-    { role: "assistant", content: [{ type: "tool_use", id: "n1", name: "note_take", input: { key: "k-1", content: "nonce=gold-4173" } }] },
-    { role: "user", content: [{ type: "tool_result", tool_use_id: "n1", content: '{"status":"found","action":"saved","key":"k-1","scope":"run"}' }] },
-  ];
-  const reviseOf = async (store, warnings = []) => createFinalGuard({
-    archiveDir, store, runId: "guard-run", noteTools: NOTE_TOOLS, onWarning: (line) => warnings.push(line),
-  })({ finalText: "随便写" });
-
-  // ① 读得到 + 有写入 ⇒ note-first。
-  const knownWarnings = [];
-  const known = await reviseOf({ load: async () => [captureRecord(noteWrite)] }, knownWarnings);
-  assert.equal(known.action, "revise", `有捕获无声明 ⇒ 打回（现文：${JSON.stringify(known)}）`);
-  assert.match(known.message, /note_list[\s\S]*note_read/u, "读得到且有写入 ⇒ note-first 指针");
-
-  // ② 同样的捕获，但账本**读不出来** ⇒ 条件式 + 留痕（不许断言「本场没记过笔记」）。
-  const unknownWarnings = [];
-  const unknown = await reviseOf({ load: async () => { throw new Error("EIO: 盘挂了"); } }, unknownWarnings);
-  assert.match(
-    unknown.message,
-    /如本 run 写过笔记/u,
-    `账本读不出来 ⇒ 指针只说条件式（现文：${unknown.message}）`,
-  );
-  assert.equal(/无笔记写入/u.test(unknown.message), false, "指针不许把读失败伪装成「没写过」");
-  assert.ok(
-    unknownWarnings.some((line) => /transcript 读取失败/u.test(line)),
-    `读失败必须留痕，不许静默降级（warnings：${JSON.stringify(unknownWarnings)}）`,
-  );
-
-  // ③ 读得到、确实一条笔记都没写过 ⇒ 这才是「无证据」（重读 + 原因）。
-  const emptyLedger = await reviseOf({ load: async () => [captureRecord()] });
-  assert.equal(/note_/u.test(emptyLedger.message), false, `读到空账本 ⇒ 无证据那一份（现文：${emptyLedger.message}）`);
-  assert.match(emptyLedger.message, /重读源文件/u);
-});
-
 // ────────── 必修 4：同一个 REPL 会话里，折叠钩子与 final guard 拿同一份工具面 ──────────
 
 /**
  * 跑一轮 `runRepl`，把每样**宿主递给引擎的事实**抓下来：
- * 工具面（`loopOptions.tools`）、折叠桩后缀、final guard 的打回指针。
+ * 工具面（`loopOptions.tools`）、折叠桩后缀、宿主拿到的 hook 名单。
  */
 async function runReplProbe({ tag, toolsFlag, noteWrite = false }) {
   const home = await makeTmp(`erix-746-r2-${tag}-`);
@@ -321,7 +260,7 @@ async function runReplProbe({ tag, toolsFlag, noteWrite = false }) {
   const output = new PassThrough();
   let captured;
   const run = runRepl(
-    ["--session", "repl-746", "--dir", home, "--final-guard", "--config", mcpConfigPath, ...toolsFlag],
+    ["--session", "repl-746", "--dir", home, "--config", mcpConfigPath, ...toolsFlag],
     {
       input,
       output,
@@ -352,30 +291,28 @@ async function runReplProbe({ tag, toolsFlag, noteWrite = false }) {
       { content: [{ type: "tool_result", tool_use_id: "c1", content: "nonce=gold-4173\n" }] },
       { round: 2 },
     ),
-    guard: captured.capabilities.hooks.finalGuard,
+    hookNames: Object.keys(captured.capabilities.hooks),
   };
 }
 
-test("必修 4：--tools 滤掉笔记 ⇒ 同一个会话里折叠桩与 final guard 一起闭嘴（同一份工具面）", async () => {
+// ────────── 必修 4（#1338 改写）：同一个 REPL 会话里，折叠桩用的就是那份工具面；guard 面已退役 ──────────
+
+test("必修 4：--tools 滤掉笔记 ⇒ 折叠桩闭嘴，且引擎侧不再有 finalGuard 钩子", async () => {
   const seen = await runReplProbe({ tag: "repl-filtered", toolsFlag: ["--tools", "readFile,exec"] });
   assert.equal(seen.toolNames.includes("note_take"), false, "前提：这一轮真把笔记工具滤掉了");
   assert.equal(/note_/u.test(seen.stub), false, `折叠桩不提笔记（现文：${seen.stub}）`);
-  const verdict = await seen.guard({ finalText: "随便写" });
-  assert.equal(verdict.action, "revise", `有捕获无声明 ⇒ 打回（现文：${JSON.stringify(verdict)}）`);
-  assert.equal(
-    /note_/u.test(verdict.message),
-    false,
-    `同一会话的打回指针也不许提笔记——它必须和折叠桩用同一份工具面（现文：${verdict.message}）`,
-  );
+  // issue #1338：`capabilities.hooks.finalGuard` 这个观察面已整面删除（不是改名）。
+  assert.equal("finalGuard" in seen.captured.capabilities.hooks, false,
+    `finalGuard 钩子不得还挂在 loopOptions 上：${JSON.stringify(seen.hookNames)}`);
 });
 
-test("必修 4 反向：工具面留着笔记且账本有写入 ⇒ 折叠桩与 final guard **都**给 note-first", async () => {
+test("必修 4 反向：工具面留着笔记且账本有写入 ⇒ 折叠桩给 note-first", async () => {
   const seen = await runReplProbe({
     tag: "repl-notes",
     toolsFlag: ["--tools", "readFile,exec,note_take,note_list,note_read,note_forget"],
     noteWrite: true,
   });
   assert.match(seen.stub, /note_list[\s\S]*note_read/u, `折叠桩应给 note-first（现文：${seen.stub}）`);
-  const verdict = await seen.guard({ finalText: "随便写" });
-  assert.match(verdict.message, /note_list[\s\S]*note_read/u, `final guard 应给同一句（现文：${verdict.message}）`);
+  assert.equal("finalGuard" in seen.captured.capabilities.hooks, false,
+    `同一个会话的 loopOptions 里也不该再有 finalGuard：${JSON.stringify(seen.hookNames)}`);
 });

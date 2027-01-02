@@ -297,13 +297,15 @@ test("W1c 引擎：一次 run 里白板变两次 ⇒ 恰好两行 whiteboard-upd
 test("W2c 引擎：guardExtensionUsed false→true ⇒ 恰好一行 quota-consumed{name:guardExtension}", async () => {
   const store = createMemoryTranscriptStore();
   const runId = "events-quota-1257";
-  let guardCalls = 0;
+  /** @type {any[]} */
+  const gateRuns = [];
+  // issue #1338：配额的现活触发面是**交付物补齐轮**（`deliverables-gap` 与旧 `guard-extend`
+  // 共用同一份 `guardExtensionUsed` 旗标与同一个事件名）：判据不过 ⇒ 引擎多给一轮 ⇒ 旗标置 true。
   await runDirect({
     provider: createFakeProvider([
       toolUse("w1"),
       text("强制收尾"),
-      toolUse("fix"),
-      wrapup({ done: true, summary: "已补做", output: "完成" }),
+      text("补齐轮正文"),
       { times: 12, ...text("idle") },
     ]),
     initialUserMessage: "做点事",
@@ -311,20 +313,22 @@ test("W2c 引擎：guardExtensionUsed false→true ⇒ 恰好一行 quota-consum
     completion: false,
     reflection: REFLECTION,
     executeTool: async () => "ok",
-    config: { guard: { finalGuardExtend: true } },
     capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          guardCalls += 1;
-          return guardCalls === 1 ? { action: "revise", message: "还差一步" } : { action: "accept" };
-        },
+      checks: {
+        deliverables: [{
+          name: "always-fail",
+          check: (facts) => {
+            gateRuns.push(facts.attempt);
+            return false;
+          },
+        }],
       },
     },
     store,
     runId,
   });
 
-  assert.ok(guardCalls >= 2, "前置：guard 补跑桥真的被走过（第二次 accept 才算领用配额）");
+  assert.ok(gateRuns.length >= 2, "前置：补齐轮真的发生过（闸门跑了不止一发）");
   const state = await projectDurableRunState(store, runId);
   assert.equal(state?.deterministic?.guardExtension?.used, true, "前置：快照里配额是 true");
 

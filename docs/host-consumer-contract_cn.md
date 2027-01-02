@@ -66,7 +66,7 @@ resume 取源（`resume-fold-trim#pickCoveringFoldSummary`，按被折轮区间�
 
 ```text
 assemblyPort, provider, tools, executeTool,
-reflection, finalGuard,
+reflection,
 todoStateProvider, semanticStateProvider,
 modelConfig, session, store,
 onRound, onJudge, onToolResult, onPersistenceError, diagnostics, onObserverError, signal,
@@ -74,9 +74,9 @@ onDelta, onReasoningDelta, onToolCall, onUsage, onEvent, deliverables, onFoldSum
 config, capabilities
 ```
 
-这份清单就是白名单本身（issue #530 起 **26 个**名字，那一片退役了扁平的 `reflection`
-——最后一个还有扁平孪生的配置叶子；issue #498 S3 A23b 在它之前退役了扁平的
-`completion`）：凡离开它的名字都在名称闸口当场被拒，文案点名它的 `config.*`（或
+这份清单就是白名单本身（**26 个**名字——issue #1338 删掉 `finalGuard`，从原来的 27 个降下来；更早，issue #530
+退役了扁平的 `reflection`——最后一个还有扁平孪生的配置叶子，issue #498 S3 A23b 在它之前退役了扁平的
+`completion`）；这个数以 `RUN_TOOL_LOOP_OPTION_NAMES.length` 为准，测试里不许手抄：凡离开它的名字都在名称闸口当场被拒，文案点名它的 `config.*`（或
 `capabilities.*`）新家——见下文「扁平写法的版本口径」。一个键**可以**保留 `config` 叶子而不再
 保留扁平拼写，所以 `config.run` 里仍列着 `maxRounds` / `stallDetection` / `completion` 这些叶子。
 
@@ -119,7 +119,7 @@ executeTool({ id, name, input, context, signal })
 `did you mean` 后缀（那个后缀只属于顶层名称白名单）。
 
 语义相只管这几条：`context` 给了就必须是对象（省略或 `null` = 没配）；`context` 里**拼错的摘要
-旋钮名**抛；旋钮取值必须是正安全整数；每个承载宿主回调的字段给了就必须是函数——`finalGuard`、`capabilities.ports.sleepImpl`（#520：定时器已离开配置面——写在
+旋钮名**抛；旋钮取值必须是正安全整数；每个承载宿主回调的字段给了就必须是函数——`capabilities.ports.sleepImpl`（#520：定时器已离开配置面——写在
   `config` 下的函数是启动错误，不是形状校验）、`capabilities.hooks.onReflection`（#530 已把它搬出
   `reflection`）、`diagnostics.error`、`onFoldSummary`（顶层）、`capabilities.hooks.onBeforeFold` /
   `capabilities.hooks.onAfterFold`。有两族**刻意留在原地**：
@@ -130,7 +130,7 @@ executeTool({ id, name, input, context, signal })
 回调字段只有一条口径：**省略 = 不订阅**；`null` 与其余非函数值一律 = 给了但给错 ⇒ 启动即抛。
 **唯一例外**是 `context: null`，它逐字等于省略 `context`——理由不是宽容，而是引擎在那里的读取本来
 就对 `undefined` 与 `null` 完全相同，把它改成抛错只会破坏「把可空字段原样传下去」的宿主，买不到
-任何性质。顶层回调**刻意不给**这条例外：`finalGuard: null` / `onFoldSummary: null` 一律抛。
+任何性质。顶层回调**刻意不给**这条例外：`onFoldSummary: null` 一律抛。
 `config.timing.retry.sleepImpl: null` 已经**不属于这一族**（#520）：它在配置面只是惰性数据，那里会抛的是**函数**。口径统一优先于少一类半破坏，而「`null` 钩子悄悄等于没钩子」正是本
 版要喊出来的那类静默配置。
 
@@ -262,7 +262,7 @@ executeTool({ id, name, input, context, signal })
 | `config.tuning` | `maxTokens`、`temperature`、`topP`、`cacheCapable` |
 | `config.timing` | `timeoutMs`、`deadlineMs`、`retry` |
 | `config.folding` | `context`、`toolResultTtl`、`toolResultFoldMinTokens` |
-| `config.guard` | `finalGuardMaxRetries`、`finalGuardTimeoutMs`、`finalGuardExtend` |
+| `config.guard` | `deliverablesTimeoutMs` —— issue #1338 之后这一组**只有**这一个叶子：交付物闸门的单次等待上限，旧名 `config.guard.finalGuardTimeoutMs`。`finalGuardMaxRetries` 与 `finalGuardExtend` 已删除（guard 的 revise 循环不在了，于是既没有重试预算，也没有预算类停机的补跑桥要配） |
 | `config.metadata` | `expert`、`user`、`task`、`requestId`、`toolContext`、`model`、`modelMetadata`——**没有** `session`：身份容器是永久顶层面、第三站（issue #531），而不透明载荷住在 `config.folding.context.session`（issue #551） |
 
 **issue #229 从这份名单里拿走了三个名字。**`writeToolNames`（`["writeFile", "edit"]`）、
@@ -401,24 +401,25 @@ feeder **不退役**：它是端口对种子的写法（issue #513 / #544 / #550
 | --- | --- |
 | 0.26.0 及以前（最后一个**已发布**版本） | 顶层可写——那些版本只认这一种写法 |
 | 0.27.0 | **从未发布**（`versions` 里没有 `0.27.0`——发布行跳过了它，而这份名单由门禁当场对账），所以没有任何宿主装到过「这件事有影响」的树 |
-| 0.28.0 及以后（issue #498 S3 第六片） | **当场拒**——请写 `config.guard.finalGuardMaxRetries` / `config.guard.finalGuardTimeoutMs` / `config.guard.finalGuardExtend`。名称闸口抛 `unknown runToolLoop option: "finalGuardTimeoutMs" (its canonical home is config.guard.finalGuardTimeoutMs; the flat spelling is rejected)` |
+| 0.28.0 及以后（issue #498 S3 第六片） | **当场拒**——当时请写 `config.guard.finalGuardMaxRetries` / `config.guard.finalGuardTimeoutMs` / `config.guard.finalGuardExtend`；三个里今天只剩超时那一个还有叶子，而且只以**改名后**的名字存在（见下一行）。名称闸口抛 `unknown runToolLoop option: "finalGuardTimeoutMs" (its canonical home is config.guard.deliverablesTimeoutMs; the flat spelling is rejected)` ——闸口点的是**今天**的叶子，绝不是 0.28.0 当年那个拼法：那个叶子已经没了，写它本身就是一次未知名错误 |
+| 0.45.0 及以后（issue #1338） | 三个**旧名字**作为选项拼写全部消失：`finalGuardMaxRetries` 与 `finalGuardExtend` 直接删除（没有规位可指），第三个改名成 `config.guard.deliverablesTimeoutMs`。扁平写法继续被拒 |
 
-两条性质都由机器核住：
+issue #1338 之后成立的两条性质，都由机器核住：
 
-* 展开相仍把它们逐字写到 `effectiveOptions.finalGuardMaxRetries` / `.finalGuardTimeoutMs` /
-  `.finalGuardExtend`，所以**引擎读侧一字未改**——三个读者分别是重试上限、每次 guard 的等待上限、
-  预算类停机上的补跑桥，一个都没动。叶子仍留在 `CONFIG_NAMESPACE_SCHEMA.guard`
-  （`src/loop/config-namespace.js`）里，尽管顶层键已经离开 `RUN_TOOL_LOOP_OPTION_NAMES`
-  （`src/loop/option-normalization.js`）：**删顶层键 ≠ 删叶子**。与前面五片一样，这是一次
-  **写侧拼写**变更，不是行为变更；
-* 拒绝文案**只点一站**。三个值都是标量，`CAPABILITY_SLOT_DESTINATIONS`
-  （`src/loop/capabilities-namespace.js`）里没为它们登记任何东西 ⇒ 文案**故意不夹**
-  `capabilities.*` 那一句。这是**派生**事实而不是承诺：哪天它们长出行为成员，第二站会自己出现。
+* 这一组现在**只有**一个叶子：`config.guard.deliverablesTimeoutMs`
+  （`CONFIG_NAMESPACE_SCHEMA.guard`（`src/loop/config-namespace.js`））——交付物闸门的单次等待上限，
+  也就是改名后的 `finalGuardTimeoutMs`。`finalGuardMaxRetries` 与 `finalGuardExtend` **被删除**：来源
+  裁决与它的 revise 循环一起走后，既没有重试预算可配，也没有预算类停机的补跑桥可配。三个旧名字
+  无论扁平写还是嵌套写，都是闸口上的未知名错误；
+* 拒绝文案**只点一站**。这个值是标量，`CAPABILITY_SLOT_DESTINATIONS`
+  （`src/loop/capabilities-namespace.js`）里没为它登记任何东西 ⇒ 文案**故意不夹** `capabilities.*`
+  那一句。这是**派生**事实而不是承诺：哪天它长出行为成员，第二站会自己出现。
 
-**本片不碰的两个名字，以及一个不许混淆的。** `finalGuard` 是**回调**而不是数据：它的值必须是函数，
-所以在配置树里根本没有家——它住在 `capabilities.hooks.finalGuard`，顶层扁平写法一直合法到 **S9**
-退役它为止。`finalGuardVerdict` 是**引擎内部键**：宿主既不许写、也不会在配置树里找到它，所以写了照旧被拒，
-且文案**不夹**规位提示（没有家可指）。两个名字都不在 `CONFIG_NAMESPACE_SCHEMA.guard` 里。
+**离开两个面的名字（issue #1338）。** `finalGuard` 过去是**回调**而不是数据：它的值必须是函数，
+所以它在配置树里从来没有家——它住在 `capabilities.hooks.finalGuard`，旁边还有一个顶层扁平孪生。
+issue #1338 把**两种写法**连同它们配置的来源核验机制一起删掉。`finalGuardVerdict` 过去是**引擎
+内部键**：宿主既不许写、也不会在配置树里找到它，这一点不变——写了照旧被拒，且文案**不夹**规位
+提示（没有家可指）。这些名字都不在 `CONFIG_NAMESPACE_SCHEMA.guard` 里。
 
 **`tuning` 组的扁平写法版本口径**（issue #498 S3，`tuning` 切片的 A5 段——第七片，也是**收口
 `config.tuning` 的那一片**：`cacheCapable` 在 A3 段退役，这三个是该组剩下的成员）：
@@ -646,7 +647,8 @@ unknown runToolLoop option: "context" (its canonical home is config.folding.cont
 0.27.0 里那张 `config.observers` 分组在 **0.28.0 已被整组删除**（issue #498 S4a）：回调不是数据，
 装着一个回调的 `config` 子树过不了 JSON round-trip。回调住在 `capabilities.hooks`（下一节）。
 `finalGuard` 因同一个理由离开了这张表——它的值**必须**是函数，按下面的判据它是行为载体、不是数据；
-顶层扁平 `finalGuard` 一字未动，它的嵌套之家是 `capabilities.hooks.finalGuard`（issue #498 S4b）。
+它搬进 `capabilities.hooks.finalGuard`（issue #498 S4b），而 issue #1338 把这个钩子在**两个面**上都删掉了，
+于是两种写法都不存在了。
 同一刀里 `deliverables` 也离开了这张表，理由相同：它的每一条都带函数 `check`，所以住在
 `capabilities.checks.deliverables`。`prompt` 组改名为 `input`（issue #498 S4b），并收进了
 `tools`——`tools` 那段历史见下面的披露。
@@ -691,7 +693,7 @@ unknown runToolLoop option: "context" (its canonical home is config.folding.cont
   `there is no capability home for it: …`，不编一个出来。
   **不存在「收下再在展开时丢函数」**——抛发生在**任何宿主端口被读取之前**。两个曾经是这条规则
   尴尬处的叶子现在**根本不在配置面上**：`config.guard.finalGuard` 与 `config.guard.deliverables`
-  （issue #498 S4b）——见上面那张表与下面的 `capabilities` 一节。
+  （issue #498 S4b；`finalGuard` 这一支连同它配置的来源核验机制已被 issue #1338 连根删除）——见上面那张表与下面的 `capabilities` 一节。
   **历史**：issue #498 S4c 之前，这句的尾巴是「其余是对应的能力面端口位」——而那个端口位当时
   **并不存在**（`capabilities.ports` 还没开）。上面那些路径是现在逐条点出来的结果。
 - **能力键一律拒绝** —— `CAPABILITY_OPTION_NAMES`（`src/loop/config-namespace.js`）里的 22 项能力
@@ -699,7 +701,7 @@ unknown runToolLoop option: "context" (its canonical home is config.folding.cont
   `signal`、`todoStateProvider`、`semanticStateProvider`、`onEvent`、
   `onObserverError`、`onPersistenceError`、`diagnostics`、八个观察者通道（`onRound`、`onJudge`、
   `onToolResult`、`onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage`、`onFoldSummary`）、
-  `finalGuard` 与 `deliverables`。把它们写进 `config`（顶层或组内）⇒ 启动即抛并点名该键；有
+  `deliverables`（这份名单在 issue #1338 删掉 `finalGuard` 之前是 22 个，现在 21 个）。把它们写进 `config`（顶层或组内）⇒ 启动即抛并点名该键；有
   新家的还会点出新家（`capabilities.hooks.<name>` / `capabilities.checks.<leaf>`），错误带着与
   其他闸口相同的 `via` 标签（`"direct"` / `"assembly"`）。
   只以**能力面槽位**存在的 9 个叶子（issue #498 S4c 起了头八个，issue #753 C1 加了 `hooks.nextUserTurn`；`hooks.continuityProvider` 随会话续接整包退役，issue #568/#589/#598/#640）不在这份名单里，因为它们根本不是顶层选项：
@@ -1091,7 +1093,7 @@ A12 落的翻译点（`test/helpers/run-direct.js` 的 `withRunFamily`）本来�
 | 0.28.0 及以后（issue #498 S3，第十五片） | **当场拒**——改写 `config.run.cwd`。名称闸口抛 `unknown runToolLoop option: "cwd" (its canonical home is config.run.cwd; the flat spelling is rejected)` |
 
 **`cwd` 是纯透传的字符串，类型校验跟着搬家但一句没改。** 引擎从不解释它（不 `chdir`、不校验存在性、
-不拼路径）：它只被转发到 `finalGuard` 载荷的 `cwd` 键，宿主没给时那个键根本不在。issue #386 的校验器跑在
+不拼路径）：它只被转发到交付物闸门事实里的 `cwd` 键，宿主没给时那个键根本不在。issue #386 的校验器跑在
 **展开之后**（`typeof cwd !== "string"` → `cwd must be a string`），所以任何非法形状在规位侧仍被同一句话拒
 ——退役**没有**放宽接受面。闸口二：
 
@@ -1385,9 +1387,9 @@ capabilities.hooks.onReflection`），而写在 `capabilities.hooks.onReflection
 为的是不让 `hooks` 变成口袋；issue #498 S4c 加了第三组，为的是让「住在壳里嵌套槽中的行为载体」
 有一个**真实归宿**）：`capabilities.hooks` 装宿主回调，`capabilities.checks` 装交付物判据，
 `capabilities.ports` 装引擎会解引用/调用的基础设施与策略实现。
-**18 个**宿主回调——`onEvent`、`onObserverError`、`onPersistenceError`、`onRound`、`onJudge`、
+**17 个**宿主回调——`onEvent`、`onObserverError`、`onPersistenceError`、`onRound`、`onJudge`、
 `onToolResult`、`onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage`、`onFoldSummary`、
-`finalGuard`、`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、
+`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、
 `nextUserTurn`——逐个写在
 `CAPABILITY_HOOK_NAMES`（`src/loop/capabilities-namespace.js`）里，分组表
 `CAPABILITIES_NAMESPACE_SCHEMA`（`src/loop/capabilities-namespace.js`）是它唯一手写的来源：别名表
@@ -1397,7 +1399,7 @@ capabilities.hooks.onReflection`），而写在 `capabilities.hooks.onReflection
 
 | 命名空间 | 成员 |
 | --- | --- |
-| `capabilities.hooks` | 18 个成员 —— **17 个回调**（下方逐个列出）**加一个形态多态旋钮** `recoveryHint`（函数形态在这里、数据形态留在 `config.folding.context`）；issue #898 退役了这对旋钮里的另一个 `protectedMessage`，会话续接退役（issue #568/#589/#598/#640）又去掉了 `continuityProvider`：`onEvent`、`onObserverError`、`onPersistenceError`、`onRound`、`onJudge`、`onToolResult`、`onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage`、`onFoldSummary`、`finalGuard`、`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、`nextUserTurn`——外加这个形态多态旋钮的**函数形态**：`recoveryHint` |
+| `capabilities.hooks` | 17 个成员 —— **16 个回调**（下方逐个列出）**加一个形态多态旋钮** `recoveryHint`（函数形态在这里、数据形态留在 `config.folding.context`）；issue #898 退役了这对旋钮里的另一个 `protectedMessage`，会话续接退役（issue #568/#589/#598/#640）又去掉了 `continuityProvider`；issue #1338 连同来源核验一起去掉了 `finalGuard`：`onEvent`、`onObserverError`、`onPersistenceError`、`onRound`、`onJudge`、`onToolResult`、`onDelta`、`onReasoningDelta`、`onToolCall`、`onUsage`、`onFoldSummary`、`onReflection`、`onBeforeFold`、`onAfterFold`、`stubFor`、`nextUserTurn`——外加这个形态多态旋钮的**函数形态**：`recoveryHint` |
 | `capabilities.checks` | `deliverables`（每项 `{ name, check }`；`check` 是函数、`name` 是标签） |
 | `capabilities.ports` | `sleepImpl`、`judgeProvider`、`strategy`——见下面「`capabilities.ports`」那一节 |
 
@@ -1527,7 +1529,7 @@ capabilities.hooks.onReflection`），而写在 `capabilities.hooks.onReflection
 `resume_input_dropped` 事件点名丢掉了哪些字段（issue #261127-17）。要给已有会话加一轮，请在续跑**之前**调 `appendUserTurn`；其余每个叶子都是 `init`。机器答案在
 `configLeafNamesForBinding`（`src/loop/config-namespace.js`）——请读它，而不是信这句话。其中三处是
 灰色，逐个给过理由：`run.stream` 属 `call`，因为它只回答「**这一次**请求怎么走传输」（引擎不跨调用
-留状态）；`run.cwd` 属 `init`，因为它是 agent 的**环境**——工具上下文与 `finalGuard` 载荷都读它，
+留状态）；`run.cwd` 属 `init`，因为它是 agent 的**环境**——工具上下文与交付物闸门的事实都读它，
 而一个 agent 就是一个工作目录；`metadata.model` / `metadata.modelMetadata` 属 `call`，因为它们描述
 的是「**这一次**请求发给哪个模型」（窗口数字直接决定这一次的压缩预算），与 `metadata.requestId`
 同一个性质。
@@ -1686,7 +1688,7 @@ promise，与经 `runToolLoop` 进来时逐字相同。
 
 这条通道只覆盖上述回调。`executeTool` 的错误会变成工具结果，`onPersistenceError` 与
 `diagnostics.error` 走持久化账本与 `delivery_failure`（见「持久化失败上报」），
-`finalGuard` 以 `verification.status: "error"` 呈现，`reflection.onReflection` 与压缩钩子
+`reflection.onReflection` 与压缩钩子
 `onBeforeFold` / `onAfterFold` 的未捕获抛错仍会抵达 `fail()`，`todoStateProvider` 与
 `semanticStateProvider` 则以 `status: "error"` 的 run-state 片段呈现。别把观察者隔离
 外推到这些回调上。
@@ -1840,8 +1842,8 @@ await provider.chat({ messages });
   文本归一化器（`normalizeWrapupWithLlm`，`src/reflection/wrapup.js`）、以及 `fold-llm` 默认 summarizer
   （`finalPersistence`，`src/loop/orchestrator.js`）。它们都不消耗本预算。
 - **run 本身从不重试。** 整 run 重跑/重排队策略属于宿主（ADR-012），而
-  `maxTokenContinuations`（引擎内部默认值 `3`，issue #229 之后不再是宿主旋钮）与 `finalGuardMaxRetries` 是另外的预算：前者续写被
-  `max_tokens` 截断的响应，后者重新询问终答 guard。两者都不是错误重试预算，也不受
+  `maxTokenContinuations`（引擎内部默认值 `3`，issue #229 之后不再是宿主旋钮）续写被 `max_tokens` 截断的响应；曾写作
+  `finalGuardMaxRetries` 的那份预算随 guard 的 revise 循环一起删除（issue #1338）。两者都不是错误重试预算，也不受
   `retry` 影响。
 
 ### 流式：同一份预算，一处需要知道的行为变化
@@ -2183,7 +2185,7 @@ run-state 事实住在引擎本就拥有的两条只追加通道里 —— **账
 `deriveRunStateFromLedger` 重算）与 **事件通道**（`appendEvent` / `loadEvents`，装账本重算不出来的
 那些：白板、todo、语义槽、两格一次性配额、以及折叠通道那两条降级诊断）。内存里的 run-state 对象、
 `runState.rendered`（模型看到的）与 `result.runState`（宿主读面）都不变。终态现在是宿主自己的判断，
-从结果派生：`verification.status` → `succeeded` / `unverified_error` / `guard_error`，抛错则
+从结果派生：`verification.status` → `succeeded` / `unverified_error`（issue #1338 删掉了 `guard_error` 这一格曾经映射的来源——guard 走后没有任何核验状态能表示「核验者自己坏了」），抛错则
 信号 aborted 时 `aborted`、否则 `failed`。`stateVersion` 不再持久化（续跑后从 0 重新计数），因此
 比较版本号的宿主语义 provider 在续跑后可能先看到一次 `status=stale`。迁移表见
 `docs/host-upgrade-guide-0.42.0_cn.md`
@@ -2684,7 +2686,7 @@ slot 拿预算元数据。一个确实需要换模型的 run 应当结束，随�
   与事实行 `"…:fold:<fp>"` / `"…:ttl:<fp>"`（见下一条）下，
   宿主 `:input:` 键永不与引擎行碰撞。
 - **引擎控制行（issue #326）：** 引擎在当前轮记录**已经落盘之后**注入给模型的文本——judge 评审意见
-  nudge、扩轮续跑提示、finalGuard revise 意见、强制收尾指令及其终稿 assistant——在**产生的那一刻**
+  nudge、扩轮续跑提示、交付物补齐轮提示、强制收尾指令及其终稿 assistant——在**产生的那一刻**
   入账，写成引擎命名空间的一行，键为 `"<runId>:engine:round:<n>:control:<slot>"`（`slot` ∈
   `judge-nudge` / `extend` / `guard-revise` / `forced-final`）。这一行就是普通 `RoundRecord`，
   `messages` 里是带 `meta.source`（#323 标记）的普通消息：**没有新增 record kind，也没有新增消息字段**。
@@ -2735,15 +2737,15 @@ slot 拿预算元数据。一个确实需要换模型的 run 应当结束，随�
 
 - **它是 `messages` 里的一条消息。** 形状 `{ role: "user", content: [{ type: "text", text }], meta:
   { source: "judge-control" } }`——#323 的 marker，于是 judge 输入照旧跳过它，而主模型读得到。
-  它**不是**新的 payload 键，`finalGuard` payload 里也一个字节都没加。
+  它**不是**新的 payload 键，交付物闸门的事实里也一个字节都没加。
 - **它按既有的 `:control:` 行入账**，`dedupKey` 是 `<runId>:engine:round:<n>:control:resume-notice:<fp>`
   （`<fp>` 是正文指纹）。同一份事实 ⇒ 同 key ⇒ 崩溃重跑不写第二行、本次恢复也不再注入第二份；事实变了
   （例如上一次崩溃把 `termination` 记成了 `failed`）⇒ 换 key ⇒ 多一行，旧那条仍留在上下文里。
   所以按轮数行的宿主在恢复的 run 上看到的是**行数比轮数多**，与 judge nudge / 扩轮 / 强制收尾那几行同一个口径。
 - **`messages` 会多一条。** 恢复的第一次请求比崩溃时的账本多一条消息（账本多一行 `:control:`）；
   轮号记账、`result.messages`、输入 token 计数都包含它。首次（非 resume）运行一个字节都不变。
-- **它不是验收机制。** 它是给模型的忠告，不是闸门：验收仍看 `finalGuard` / 交付物判据，一个 guard 判
-  `accept` 的恢复 run 就是 `verified`，与模型有没有照告示去做无关。引擎无法让模型一定去勘验——所以
+- **它不是验收机制。** 它是给模型的忠告，不是闸门：验收仍看交付物闸门，判据全过的恢复 run 就是
+  `verified`，与模型有没有照告示去做无关。引擎无法让模型一定去勘验——所以
   有副作用的工具**仍然应该由宿主自己加幂等键**（键 / 锁 / 去重表）。见升级指南的「没变的」那一节。
 - **它一般不会被折掉。** 告示是最新的一轮，而按预算比例折叠**永远至少保留一轮**（最新一轮永不被切
   开——见 `computeKeepWindow`，issue 261201-06），所以它留在保留窗口内，而不是被折进摘要。
@@ -2978,7 +2980,7 @@ abort 载荷的存在理由：用户点「停止」的 run 真的花了 token。
 把累计量留在函数作用域里，宿主只能在 `catch` 分支写死
 `usage: { input_tokens: 0, output_tokens: 0 }, rounds: 0`——于是最长（最贵）的那批 run 记账为
 0；靠累加 `usage` 事件也求不出真值：该事件只在 provider 响应完成后才发，而收尾的
-`final_guard` / 强制收尾请求根本不发 `usage` 事件。宿主必须从接到的错误上读这份载荷；
+judge / 强制收尾请求根本不发 `usage` 事件。宿主必须从接到的错误上读这份载荷；
 「停掉的 run 就不记账」不是合法行为。
 
 `aborted` 仍然意味着「循环抛错」——本次改动不把 abort 变成正常返回，正常返回路径也不会
@@ -3100,17 +3102,17 @@ run**，既不死等，也不把任务从头重跑：
 
 ### 终局前的增值调用在中止时的行为（issue #282）
 
-end-turn judge 与 finalGuard 都是卡在「最后一轮模型回答」与「终局判定」之间的**增值调用**：
-每一个都实打实地烧一次 provider 往返，而且它们都没有资格覆盖用户的中止。规则只有一句话，
+end-turn judge 与交付物闸门卡在「最后一轮模型回答」与「终局判定」之间：judge 实打实地烧一次
+provider 往返，闸门是机械的、一次调用都不花。两者都没有资格覆盖用户的中止。规则只有一句话，
 issue #282 之后它收口在终局判定本身，而不是在每个调用点各补一个洞：
-**`aborted` 永远优先于 `judge_done` 与 `final_guard_*`**。
+**`aborted` 永远优先于 `judge_done` 与 `deliverables_unverified`**。
 
 | 场景 | 引擎行为 | 宿主看到什么 |
 |---|---|---|
 | end-turn judge 将要发起时 `signal.abort()` 已置位 | 整次 judge 调用被**直接跳过**——入口守卫是 `src/loop/orchestrator.js` 里的 `roundJudgeEnabled && isEndTurn && !signal?.aborted` | 比 issue #282 之前少一次模型请求，停止体感延迟从「一次 LLM 往返」降到「立即」 |
 | judge 请求在飞期间中止 | judge 调用被中断，abort 错误抵达 `fail()` | `reason: "aborted"` 并携带 issue #180 载荷 |
 | judge 已返回、终局 reason 尚未推导时中止 | 终局 `stop` 分支先查信号（分支入口的 `throwIfAborted(signal)`），宁可抛错也不把 judge 的结论当终态 | `reason: "aborted"` 加 `{usage, rounds, partial:true}`——**绝不是** `judge_done` |
-| finalGuard 执行期间中止 | `finish(reason)` 之前的同一个检查点再查一次信号 | `reason: "aborted"`，绝不会是 `final_guard_unverified` |
+| 交付物闸门执行期间中止 | `finish(reason)` 之前的同一个检查点再查一次信号 | `reason: "aborted"`，绝不会是 `deliverables_unverified` |
 
 模型已产出的文本不会因中止而丢：它仍在 `error.finalText` 上（issue #180）。judge 真的跑过时，
 它的结论仍会记到 judge 记录渠道（见「judge 记录关联与 run 级 outcome（issue #165）」），
@@ -3197,9 +3199,9 @@ issue #1250 拿走的正好只有一件事：那个选项原本降低**续跑时
   这正是「模型话多」与「引擎开销大」还能分开的原因。轮记录上的 `engineUsage`：本轮没有这类调用
   ⇒ **缺键**；有调用但 provider 没报用量 ⇒ 零值。run 级那个键恒在。两个桶都只在唯一记账点
   （`addUsage`（`src/loop/orchestrator.js`））按一个 `account` 参数入桶，不存在第二本会漂的账。
-- **`finalGuard` 的用量两个桶都不计，中止载荷也不带分账。** guard 是**宿主**回调：引擎不发起那次
-  调用、也测不到它，所以它既不能算模型输出、也不能算引擎开销——guard 里真调了模型的宿主自己记。
-  另外中止的 run 仍然只抛 `error.usage` / `termination.usage`（issue #180）。两个桶的加法关系**只成
+- **被删掉的 `finalGuard` 调用过去两个桶都不计，中止载荷也不带分账。** guard 过去是**宿主**回调：
+  引擎不发起那次调用、也测不到它，所以它既不算模型输出、也不算引擎开销——guard 里真调了模型的宿主
+  自己记。issue #1338 删掉了这个回调，而站在同一个位置的机械闸门不发任何 provider 调用。中止的 run 仍然只抛 `error.usage` / `termination.usage`（issue #180）。两个桶的加法关系**只成
   立在成功结果上**：那里 `usage` 依旧等于 `modelUsage` + `engineUsage` 逐字段相加。`RoundRecord`
   上没有这样一个键——轮记录**没有** `modelUsage`，所以 `record.usage` 就是**模型桶本身**（上面表格那
   行写的正是「本轮**模型**用量」），本轮的总账是 `record.usage`（模型桶）+ `record.engineUsage`
@@ -3306,10 +3308,10 @@ provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二
 | `compaction_deferred` 事件 | `onEvent`，每推迟一发压缩一条 | **additive（issue #588）。** `{ type: "compaction_deferred", runId?, round, reason: "pending_tool_use", detail: string }`——续写（`max_tokens` continuation）循环里那一发压缩被跳过时发出，原因是请求尾部是一条 `tool_result` 还没回来的 assistant `tool_use`（`pendingTailToolUses` (`src/loop/pending-tool-result.js`)）。既不结清、也不放宽配对规则；下一轮开圈的压缩面对的就是跑完的轮。终止语义一个字没动。 |
 | `max_tokens_tool_use_dropped` 事件 | `onEvent`，每一轮作废一条 | **additive（issue #1192）。** `{ type: "max_tokens_tool_use_dropped", runId?, parentRunId?, round, maxTokens?, droppedToolCalls: [{ id?, name?, toolCallKey? }] }`——响应被 `max_tokens` 截断（`stopReason: "max_tokens"`）**且**已经带上了 `tool_use` 时发出（真机形状：`writeFile` 的参数 JSON 被切半）。这一轮**整条作废**：assistant 消息从 `messages`（与 `messageRounds`）弹出、**不写消息行**（⇒ resume 重建一致），被截断的 `tool_calls` 绝不再发回上游（没有悬空的 `tool_calls` 尾巴——那正是上游 400——也不合成 `tool_result`），模型收到的是一条 `nudge` 控制消息（`meta.source: "judge-control"`）：点名被丢弃的块、写进**实际**的 `maxTokens` 数值，并要求拆小批次重发。`toolCallKey` 取**流式阶段已绑**的那个（`src/tool-fact.js` 的 `peek`，绝不新分配），宿主的流式 `tool_call` 卡片因此能收口；`maxTokens` 推不出时不写该键。纯文本 `max_tokens` 截断（无 `tool_use`）续写循环一字不动；连续 3 次作废走既有 `continuation_exhausted` 终局。 |
 | `user_turn_guard_unrecoverable` 事件 | `onEvent`，每个退到守卫最后一格的请求视图一条（也就是每次 provider attempt 一条） | **additive（issue #296）。** `{ type: "user_turn_guard_unrecoverable", runId?, parentRunId?, round, channel: "chat" \| "chatStream", reason: "empty_view" \| "no_user_turn" \| "invalid_view", detail: string }`——请求视图的 user 轮不变量退完了所有退让格：`ensureUserTurnView` (`src/loop/request-user-view.js`) 在请求视图里找不到可用的 user 轮，**并且**未折叠的源视图里也没有可回补的 user 轮，于是这个请求**原样发出**——引擎既不伪造一条 user 轮，也不抛错。要求 user query 的上游会回 `400`；本事件在**那个请求发出之前**就到，因此它是「失败」与「原因」之间的 join 键（#296 之前这一格被滤掉，对外完全无痕）。`reason` 是子原因：`empty_view`（视图空了）、`no_user_turn`（非空但没有真 user 轮——纯 `tool_result` 载体不算）、`invalid_view`（有 user 轮但 `tool_use`/`tool_result` 配对非法）。`detail` 首句是宿主可直接断言的固定原文。另外两个守卫动作（`preserved_latest_user_turn` / `abandoned_fold`）照旧落进 `compactionStats.userTurnGuard`、永不发本事件；本事件**刻意不写进** `compactionStats`——它可能在一轮**完全没有压缩**时触发，写进去会让「这一轮到底有没有折叠」不可判读。 |
-| `host_steer_injected` 事件 | `onEvent`，轮边界注入成功一次一条 | **additive（issue #753 C1）。** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }`——`capabilities.hooks.nextUserTurn` 回了非空字符串，引擎把它当成**轮边界**上的一条真 `role: "user"` 轮追加：在 `throwIfAborted(signal)` 之后、轮切片（`const roundStart = messages.length`）开窗之前。这个位置就是契约本身：注入那条落进**下一轮**的轮记录，因此不需要另开一行 `:control:`，resume 后也当作普通 user 轮读得到（`store.load()` 读得到正文；账本行是带 `seq` 的 `kind: "message"`，不是 `:control:` 行）。`round` 是被问的那个轮边界（正文由紧接着开启的那一轮消费，那一轮的 `round_start` 带的是 `round + 1`）；`chars` 是注入文本的长度。档位 `fact`——见事件分级表。静默回绝是设计：`null` / `undefined` ⇒ 无事件、无行、账本逐字不变；抛错或返回非字符串记进 `diagnostics.steer.rejected`，并走 `reportObserverError(..., { channel: "nextUserTurn" })`，口径同 `finalGuard` 校验失败——**绝不**改终局。 |
-| `finalTextShape` 结果键 + `final_text_textualized_tool_call` 事件 | 每一条**非抛错的 `finish()` 路径**上的 `result.finalTextShape`——凡经 `finish()` 收尾的终局都带：`end_turn` *以及* `max_rounds_cap` / `final_guard_unverified` / `no_tool` / `stall` 同样带键、同样发事件（`test/loop-final-text-shape-862.test.js` 钉住了 `max_rounds_cap`）；`failed` / `aborted` 走 `fail()` / 中止，既无该键也无该事件；`onEvent` 每次终局至多一条（resume 重跑是新的终局，会再发一条） | **additive（issue #862，修法 A）。** 有些上游/网关把 tool call 编进了 `content`，引擎最后一轮看到的就是「无 `tool_use` + `end_turn` + 正文非空」，于是被判 `completed`，而它交付的其实是一次**被文本化的调用**。**终稿正文**命中共享特征集时 `result.finalTextShape` = `{ textualizedToolCall: true, marker: string }`；**缺席就是未命中** —— 这个键绝不写成 `false`，与 `finalTextFallback` 同一条「没事实就没键」的口径。`marker` 是命中的那条特征**原文**（按清单顺序取第一条 = 优先级）。配套事件带 `{ type: "final_text_textualized_tool_call", runId?, round, marker }`。**两者都不改任何终态语义**：`termination.reason` 仍是 `end_turn`，`rounds` / `usage` / `verification` 一个字节都不动。（「把这种正文挡在终局门外」是修法 B，而修法 B 已以 issue #865 落地——它拒的是 **`judge_done` 那道停门**，不是终局：普通 `end_turn` 的 run 仍会把这段正文当终稿收下，所以 `termination.reason` 仍是 `end_turn`、本键的含义也不变。）特征集以 `DEFAULT_TOOLCALL_MARKERS` 出口 （`src/loop/final-text-shape.js`，包根再导出一份），正是为了让宿主删掉**自己那份特征集与匹配口径** —— 两个真相源是那张票写死的禁止项。宿主**必须留下的**：`parseToolCallMarkers`（env 解析期那道形状闸）与 `TEXTUALIZED_MARKER_MAX_CHARS` 上界截断 —— kit 版两者都无对应（没有 env 面、没有 120 字符上界，且 `detectTextualizedToolCall` 返回 `string|null` 而不是宿主那个 `{ hit, marker, chars }`）。匹配前先跑 `stripCode`，所以 **围栏代码块或行内码里**引用的标记**不算命中**。 |
+| `host_steer_injected` 事件 | `onEvent`，轮边界注入成功一次一条 | **additive（issue #753 C1）。** `{ type: "host_steer_injected", runId?, parentRunId?, round: number, chars: number }`——`capabilities.hooks.nextUserTurn` 回了非空字符串，引擎把它当成**轮边界**上的一条真 `role: "user"` 轮追加：在 `throwIfAborted(signal)` 之后、轮切片（`const roundStart = messages.length`）开窗之前。这个位置就是契约本身：注入那条落进**下一轮**的轮记录，因此不需要另开一行 `:control:`，resume 后也当作普通 user 轮读得到（`store.load()` 读得到正文；账本行是带 `seq` 的 `kind: "message"`，不是 `:control:` 行）。`round` 是被问的那个轮边界（正文由紧接着开启的那一轮消费，那一轮的 `round_start` 带的是 `round + 1`）；`chars` 是注入文本的长度。档位 `fact`——见事件分级表。静默回绝是设计：`null` / `undefined` ⇒ 无事件、无行、账本逐字不变；抛错或返回非字符串记进 `diagnostics.steer.rejected`，并走 `reportObserverError(..., { channel: "nextUserTurn" })`——**绝不**改终局。 |
+| `finalTextShape` 结果键 + `final_text_textualized_tool_call` 事件 | 每一条**非抛错的 `finish()` 路径**上的 `result.finalTextShape`——凡经 `finish()` 收尾的终局都带：`end_turn` *以及* `max_rounds_cap` / `deliverables_unverified` / `no_tool` / `stall` 同样带键、同样发事件（`test/loop-final-text-shape-862.test.js` 钉住了 `max_rounds_cap`）；`failed` / `aborted` 走 `fail()` / 中止，既无该键也无该事件；`onEvent` 每次终局至多一条（resume 重跑是新的终局，会再发一条） | **additive（issue #862，修法 A）。** 有些上游/网关把 tool call 编进了 `content`，引擎最后一轮看到的就是「无 `tool_use` + `end_turn` + 正文非空」，于是被判 `completed`，而它交付的其实是一次**被文本化的调用**。**终稿正文**命中共享特征集时 `result.finalTextShape` = `{ textualizedToolCall: true, marker: string }`；**缺席就是未命中** —— 这个键绝不写成 `false`，与 `finalTextFallback` 同一条「没事实就没键」的口径。`marker` 是命中的那条特征**原文**（按清单顺序取第一条 = 优先级）。配套事件带 `{ type: "final_text_textualized_tool_call", runId?, round, marker }`。**两者都不改任何终态语义**：`termination.reason` 仍是 `end_turn`，`rounds` / `usage` / `verification` 一个字节都不动。（「把这种正文挡在终局门外」是修法 B，而修法 B 已以 issue #865 落地——它拒的是 **`judge_done` 那道停门**，不是终局：普通 `end_turn` 的 run 仍会把这段正文当终稿收下，所以 `termination.reason` 仍是 `end_turn`、本键的含义也不变。）特征集以 `DEFAULT_TOOLCALL_MARKERS` 出口 （`src/loop/final-text-shape.js`，包根再导出一份），正是为了让宿主删掉**自己那份特征集与匹配口径** —— 两个真相源是那张票写死的禁止项。宿主**必须留下的**：`parseToolCallMarkers`（env 解析期那道形状闸）与 `TEXTUALIZED_MARKER_MAX_CHARS` 上界截断 —— kit 版两者都无对应（没有 env 面、没有 120 字符上界，且 `detectTextualizedToolCall` 返回 `string|null` 而不是宿主那个 `{ hit, marker, chars }`）。匹配前先跑 `stripCode`，所以 **围栏代码块或行内码里**引用的标记**不算命中**。 |
 | `extensionCount` / `maxExtensions` 结果键 | 每一条**非抛错的 `finish()` 路径**上的 `result.extensionCount` 与 `result.maxExtensions`（含 `max_rounds_cap`），且仅在 reflection 生效时 | **additive（issue #1219）。** 两个顶层**数字**，报的是终局时刻的**扩轮额度状态**：`extensionCount` 是本 run 真正落地了几次中途扩轮（就是 governor 消耗的那一份计数器，没有第二套账），`maxExtensions` 是本 run 配置的额度上限。**没事实就没键：** reflection 未生效时（`reflection: false`、未传且 `maxRounds` 低于自动开启阈值 16、或未传且 `ERIX_NO_REFLECTION=1`——该环境变量只闸自动开启路径，显式 `reflection: true` / `{ enabled: true }` 仍会开启 reflection）**两个键都缺席** —— 绝不写 `false` / `null`，与 `finalTextShape` / `finalTextFallback` 同一条口径。**两个键都不改任何终态语义**：`termination.reason` / `rounds` / `usage` / `verification` 与之前逐字一致。宿主的用法是在 `termination.reason === "max_rounds_cap"` 上做归因：`extensionCount >= maxExtensions` 说这次停是**扩轮额度用完**，`extensionCount < maxExtensions` 说它是其他原因（judge 一直未判 `extend`、`timeGuarded`、预算闸……）——本 issue 之前终局对象上区分不了这两件事。`test/loop-extension-terminal-fields-1219.test.js` 钉住了三格（额度用完 / 额度未用完 / reflection 未生效）。 |
-| `deliverable_blind` 事件 | `onEvent`，**一个 run 至多一条**（one-shot 旗标 `deliverableBlindEmitted`，在 `runLoopState` 里，与 `finalTextShapeEmitted` 同族） | **additive（issue #881）。**「交付物判据这次判不了」现在被说出来了。发射点在 `callFinalGuard`（`src/loop/termination.js`），**紧接在** `buildFinalGuardPayload` 返回之后、宿主 `deliverables` 判据之前，载荷 `{ type: "deliverable_blind", runId?, round, execWriteCount?, execWriteUnresolvedCount? }`。判定条件**直读 payload 自己的三个盲区键**——任一成立即可：`fileWritesBlind === true` \|\| `fileWritesBlindToExec === true` \|\| `(execWriteUnresolvedCount ?? 0) > 0`（只有一个真相源：发射处不另推一份「盲不盲」）。数字键只在 payload 真带着时才写（`0` 从不写，与 payload 同口径），`runId` 只在宿主传了时才写。**故意不在 `buildFinalGuardPayload` 里发**：它是导出的**纯构造器**，测试直接当纯函数调，在里面发事件会把副作用漏给只想拿载荷的调用方。**不改任何裁决**：`createDeliverableChecks` 仍返回 `ok: true` + 一句「无法判定」的 detail（#711 的语义保留——改成 fail-closed 会把所有 shell 落盘的 run 全判红），`termination.reason` 与退出码也不动。档位 `fact`——三个计数只在载荷里，本事件是那条事实唯一的 durable 副本。**两条边界都是故意的：** (1) 它**只在配了 `finalGuard` 时**才可能发——`callFinalGuard` 本身就在 `typeof finalGuard === "function"` 那道闸后面，而交付物判据本来就挂在 guard 上，没配 guard 就没有「判不了」这回事；(2) 它**不覆盖**「模型一个写都没声明」——但注意这个前提：**只在根本没跑过 `exec` 时才成立**。跑过**只读** `exec`（`ls -la`）的 run 仍会踩到 #386 的粗旗 `fileWritesBlind`（跑过 exec + 台账空）⇒ 本事件**会**发，载荷也确实在说「判不了」。只有「既没有声明、也没跑过任何 `exec`」的 run 才是台账空 + 判据集空（空集恒真）、三个盲区键一个都不出现、**静默通过**；那是 issue #391 的另一半，**本单明确不做**。人眼面：`bin/run-event-handlers.js` 出口 `formatDeliverableBlindLine(event)`（与 `formatTextualizedToolCallLine` 同一形状、同一通道：命中⇒一行中性 stderr，否则 `null`），点名两个数字——请把它读成「别把‘台账没东西’当成‘没写文件’」，要确定交付某几个文件就声明 `deliverablePaths`（或在命令里用能解析出目标的写形态）。 |
+| `deliverable_blind` 事件 | `onEvent`，**一个 run 至多一条**（one-shot 旗标 `deliverableBlindEmitted`，在 `runLoopState` 里，与 `finalTextShapeEmitted` 同族） | **additive（issue #881）。**「交付物判据这次判不了」现在被说出来了。发射点在交付物闸门（`src/loop/termination.js`），**紧接在**引擎事实组装完成之后、宿主 `deliverables` 判据之前，载荷 `{ type: "deliverable_blind", runId?, round, execWriteCount?, execWriteUnresolvedCount? }`。判定条件**直读闸门事实自己的三个盲区键**——任一成立即可：`fileWritesBlind === true` \|\| `fileWritesBlindToExec === true` \|\| `(execWriteUnresolvedCount ?? 0) > 0`（只有一个真相源：发射处不另推一份「盲不盲」）。数字键只在闸门事实真带着时才写（`0` 从不写，同一口径），`runId` 只在宿主传了时才写。**故意不在事实构造器里发**：它是**纯构造函数**，测试直接当纯函数调，在里面发事件会把副作用漏给只想拿载荷的调用方。**不改任何裁决**：机械交付物判据仍返回 `ok: true` + 一句「无法判定」的 detail（#711 的语义保留——改成 fail-closed 会把所有 shell 落盘的 run 全判红），`termination.reason` 与退出码也不动。档位 `fact`——三个计数只在载荷里，本事件是那条事实唯一的 durable 副本。**两条边界都是故意的：** (1) 它**只在有交付物判据生效时**才可能发——issue #1338 之后闸门独立成立，前置条件是判据集（`requireDeliverable` / `deliverablePaths` / 宿主 `deliverables` 判据），不再是有没有 guard 回调；没有判据就没有「判不了」这回事；(2) 它**不覆盖**「模型一个写都没声明」——但注意这个前提：**只在根本没跑过 `exec` 时才成立**。跑过**只读** `exec`（`ls -la`）的 run 仍会踩到 #386 的粗旗 `fileWritesBlind`（跑过 exec + 台账空）⇒ 本事件**会**发，事实也确实在说「判不了」。只有「既没有声明、也没跑过任何 `exec`」的 run 才是台账空 + 判据集空（空集恒真）、三个盲区键一个都不出现、**静默通过**；那是 issue #391 的另一半，**本单明确不做**。人眼面：`bin/run-event-handlers.js` 出口 `formatDeliverableBlindLine(event)`（与 `formatTextualizedToolCallLine` 同一形状、同一通道：命中⇒一行中性 stderr，否则 `null`），点名两个数字——请把它读成「别把‘台账没东西’当成‘没写文件’」，要确定交付某几个文件就声明 `deliverablePaths`（或在命令里用能解析出目标的写形态）。 |
 | `run_outcome` 事件 | `onEvent`，一次 run 恰好一条——judge 从未运行的 run 同样发 | `{ type: "run_outcome", runId?, model?, judgeModel?, rounds, judgeRecordCount, termination, verification }`。成功路径在持久化落地后发，抛错路径在 `fail()` 里发；去重门保证一个 run 恰好一条。`termination` / `verification` 是 `runToolLoop` 返回值（或 `fail()` 构造出的终局）的副本。 |
 
 **事件在本文档里住哪张表（issue #641）。** 上面那张表是**加法**事件表：只列本契约已经存在之后新增的事件，
@@ -3320,7 +3322,7 @@ provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二
 第三道闸：`test/event-tier-coverage-743.test.js` 把同一批发射点与每一个名字的**保留档位**对账，
 两个方向都判（issue #743）—— 那张表与它喂的那条清理判据写在「事件分级与清理判据（issue #743）」。
 属于联合、但文档写在本表之外的事件：`tool_use` / `tool_result` / `tool_replay_decision_required` / `tool_output_aggregate` 在
-「onEvent 工具事件字段表」；`forced_final` 在「停止与验证」一节；`final_guard_extend` 在终稿核验扩轮各节；
+「onEvent 工具事件字段表」；`forced_final` 在「停止与验证」一节；扩轮事件在「终答核验」的补齐轮各节；
 `context_unknown_option` 在装配端口的未知键一节；（会话续接写者的 `continuity_written` / `continuity_write_failed` 已随 issue #568/#589/#598/#640 退役）。
 两道面向「⊆ 联合」的闸刻意并排：「加法表 ⊆ 联合」与「发射处 ⊆ 联合」是两个不同的真命题，一边绿从不意味着另一边也绿；
 而为了同一个理由加上去的档位闸（issue #743）是**第三个**真命题，不是前两者的复述：
@@ -3352,19 +3354,19 @@ provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二
 返回路径上可枚举的 reason 共 9 个（`runToolLoop`，`src/loop/orchestrator.js`）；
 `persistence_failed` 是第十个，且只在抛错路径出现，另加第十一个 `run_id_not_fresh` 与第十二个 `run_id_occupancy_unknown`（都属 issue #1263，见「runId 生命周期」段），
 两个都只在抛错路径上出现，所以也列出。`truncated` 恰好
-对 `max_rounds_cap`、`continuation_exhausted`、`stall`、`final_guard_unverified` 为
+对 `max_rounds_cap`、`continuation_exhausted`、`stall`、`deliverables_unverified` 为
 `true`——这条成员判定就是 `TRUNCATED_TERMINATION_REASONS`（`src/loop/termination.js`）。
 
 | `termination.reason` | 触发机制（file:line） | 在优先级链中的位置 | 宿主开关 | 推荐宿主动作 |
 |---|---|---|---|---|
 | `end_turn` | 治理层 stop `completion`（`src/reflection/governor.js`）或兜底 stop `complete`（`src/reflection/governor.js`），均由 `terminationReasonForAction`（`src/loop/termination.js`）映射。输入：`shouldContinue`（`src/loop/orchestrator.js`）、`completionSignalDetected`（来自 wrapup 信封 `done:true`、`completion.signals` 关键词命中，或 LLM 归一化器（`src/loop/orchestrator.js` 的 end-turn 收尾块，内部调 `normalizeWrapupText`（`src/reflection/wrapup.js`））） | 轮内优先级**最低**的 stop——其余 stop 与 nudge 都先被试过，且本轮 judge 可以用 `judge_done` 抢走它（`callRoundJudge`（`src/loop/judge-runner.js`）） | 不可关（它是正常成功出口）。`wrapup:false` 拆掉 JSON 信封通路（`src/loop/orchestrator.js`）；`completion:{signals:[…]}` 拓宽关键词探测（`src/loop/orchestrator.js`） | **接受**，但必须先看 `verification.status`——`end_turn` 本身不是交付证明 |
-| `judge_done` | 本轮 judge `done:true` 且 `confidence >= 0.7` 且发生在 end-turn 轮（`isEndTurn`（`src/loop/orchestrator.js`）），映射在 `terminationReasonForAction`（`src/loop/termination.js`）。**issue #473 起**还要求被判的那一轮产出了**交付物**（`text`）块，或模型自己的信封没有写 `done:false`——见上文轮内链条第 6 步；**issue #865 起**，一段内容是被文本化的工具调用的 `text` 块**不算**这种交付物块 | 轮内**最高**的 stop：先于治理层评估，因此压过 stall 与 completion | `reflection:false`、`reflection:{roundJudge:false}`、`ERIX_NO_ROUND_JUDGE=1`、`ERIX_NO_REFLECTION=1`（`src/loop/orchestrator.js`）。注意 `maxRounds >= 16` 时 reflection 默认自动开启（`src/loop/orchestrator.js`、`DEFAULT_REFLECTION_MIN_ROUNDS`（`src/loop/reflection.js`）） | **先接受再核验**：这是模型侧的主张而不是检查。交给下游前先过 `finalGuard` / CI |
+| `judge_done` | 本轮 judge `done:true` 且 `confidence >= 0.7` 且发生在 end-turn 轮（`isEndTurn`（`src/loop/orchestrator.js`）），映射在 `terminationReasonForAction`（`src/loop/termination.js`）。**issue #473 起**还要求被判的那一轮产出了**交付物**（`text`）块，或模型自己的信封没有写 `done:false`——见上文轮内链条第 6 步；**issue #865 起**，一段内容是被文本化的工具调用的 `text` 块**不算**这种交付物块 | 轮内**最高**的 stop：先于治理层评估，因此压过 stall 与 completion | `reflection:false`、`reflection:{roundJudge:false}`、`ERIX_NO_ROUND_JUDGE=1`、`ERIX_NO_REFLECTION=1`（`src/loop/orchestrator.js`）。注意 `maxRounds >= 16` 时 reflection 默认自动开启（`src/loop/orchestrator.js`、`DEFAULT_REFLECTION_MIN_ROUNDS`（`src/loop/reflection.js`）） | **先接受再核验**：这是模型侧的主张而不是检查。交给下游前先过交付物闸门 / CI |
 | `no_tool` | 治理层 stop `noTool`（`src/reflection/governor.js`），门在 `noToolRound`（`src/loop/orchestrator.js`）且连续数 `>= maxNoToolRounds`（默认 3，`maxNoToolRounds`，`src/loop/orchestrator.js`） | 在 completion stop 之下、`complete` 兜底之上 | `completion:false` 使 `noToolRound` 恒为 `false`，此 reason 因此**不可达**，run 会改以 `end_turn` 结束；`completion:{maxNoToolRounds:n}` 可调阈值（`0` 为首次即停） | **重试 / 重新提问**：既没声明完成、`truncated` 又为 `false`（什么都没被截断）——它只是在散文里空转。反复出现则告警 |
 | `stall` | 同一工具调用签名在处理窗口内重复（`stallWindow`（`src/loop/orchestrator.js`））叠加 streak 累加（`stallStreak`（`src/loop/orchestrator.js`）），stop 在 `decideRoundAction`（`src/reflection/governor.js`），`STALL_STREAK_LIMIT` = 3（`src/reflection/governor.js`），映射在 `terminationReasonForAction`（`src/loop/termination.js`） | 仅次于 `continuation_exhausted` 的 stop；设计上就高于收尾/错误重复 nudge，不能被饿死——这个排序就在 `decideRoundAction`（`src/reflection/governor.js`）里 | `stallDetection:false` 使其**不可达**（`errorHashes`，`src/loop/orchestrator.js`）；`stallDetection:{window,mode}` 可调；`ERIX_STALL_MODE` 覆盖 mode（选项为 `false` 时不覆盖） | **告警 + 换思路重试**：`truncated:true`，不要把文本当答案接受。宿主自己的重复检测应当在这一点上触发 |
 | `continuation_exhausted` | provider 连续返 `max_tokens` 且补全预算耗尽（`continuationExhausted`，`src/loop/orchestrator.js`，读它的 token 补全循环）；治理层 stop `cap`（`src/reflection/governor.js`）被映射成本 reason，**优先于** `max_rounds_cap`（`src/loop/termination.js`） | 两个治理入口的**首要**检查——链顶 | `maxTokenContinuations`（`messageRounds`，`src/loop/orchestrator.js`，**引擎内部默认值 3**——#229 之后宿主无法设置；`0` 会使首次 `max_tokens` 就终局） | **用更多输出空间重试**（抬高 `maxTokens`/`maxOutputTokens`），或接受部分文本并告警；`truncated:true` |
-| `max_rounds_cap` | 轮循环把 `effectiveMaxRounds` 跑完（`runToolLoop`，`src/loop/orchestrator.js`，最后一轮之后的收尾）。issue #1219 起，**不能扩轮**时的收口也在这里（额度用完，或 `effectiveMaxRounds` 已达 `maxRoundsCap`）：`decideWithEvaluation`（`src/reflection/governor.js`）这种情况下**不再**在 `nearLimit` 停，而是交给 `decideRoundAction`，把剩下的预算跑完。governor 里唯一剩下的 `cap` 停是 `continuationExhausted` 那一条，而 `terminationReasonForAction`（`src/loop/termination.js`）会**先**把它映射成 `continuation_exhausted` | 在最后一轮之后、任何停止后核验结论生效之前 | `maxRounds`（必需选项）；扩轮余量走 `reflection:{maxExtensions, maxRoundsCap, extensionStep}`（`termination`，`src/loop/orchestrator.js`）；`ERIX_NO_REFLECTION=1` 关掉自动 reflection | **续跑或按部分交付记账**：用多轮续跑契约继续，否则拿部分结果记账并告警；`truncated:true` |
-| `final_guard_unverified` | 配了 `finalGuard` 且它没能认证：不可续跑降级（`FINAL_GUARD_NON_CONTINUABLE_REASONS`（`src/loop/termination.js`））、修订次数触顶（`finalGuardRetryLimit`（`src/loop/orchestrator.js`））、或轮循环跑完的收尾（`forceFinalIfNeeded`（`src/loop/termination.js`））。只对 6 个 guard 适用 reason 生效（名单在 `FINAL_GUARD_TERMINATION_REASONS`（`src/loop/termination.js`）），且仅当 `finalGuard` 是函数（`src/loop/orchestrator.js`） | 严格位于 stop 之后的**后阶段**：它替换 reason，不介入轮内治理 | 整体不传 `finalGuard`（此时 `verification` 为 `skipped` / `no_final_guard`（`src/loop/orchestrator.js`））；`finalGuardMaxRetries` 调修订上限（默认 2，`budgetRounds`，`src/loop/orchestrator.js`） | **不得当已验事实消费**：`verification.status === "unverified"`（`non_continuable` / `max_retries`）。转人工复核或测试系统 |
-| `aborted` | 终局 `fail`（`src/loop/orchestrator.js`）路径且宿主 signal 已 abort | 在抛错路径上压过失败分类——信号先被检查。issue #173 之后，宿主回调无法靠抛错抵达本行：`signal.abort()` 是回调侧唯一的触发器，上面那条 issue #180 载荷规则对它照常生效。issue #282 之后，同一个检查也跑到终局 `stop` 分支的入口以及 `finish(reason)` 之前，因此「终局前的增值调用」（end-turn judge / finalGuard）再也不能把用户的中止改写成 `judge_done` 或 `final_guard_unverified`——见「终局前的增值调用在中止时的行为（issue #282）」 | 没有可关项：触发者是宿主自己的 `AbortSignal` | **记账，不自建重跑**：读 `error.usage` / `error.rounds` / `error.finalText`（issue #180）与 `termination.partial`；是用户要停的。**静默** run 不再必然落到这一行：issue #441 之后 CLI 接上了引擎的可重试相位截止，静默在重试用尽后以 `failed` / `errorCode: "timeout"` 收尾（见「静默是一条可重试的截止」）；本行现在的含义是「信号真的被 abort 了」——宿主动的手，或者没有任何相位截止能先响时 idle 看门狗动的手；看门狗动的手时，载荷仍以 `code: "idle_timeout"` 挂在抛出的错误上（issue #440，见「CLI 的 idle 判死保留载荷」） |
+| `max_rounds_cap` | 轮循环把 `effectiveMaxRounds` 跑完（`runToolLoop`，`src/loop/orchestrator.js`，最后一轮之后的收尾）。issue #1219 起，**不能扩轮**时的收口也在这里（额度用完，或 `effectiveMaxRounds` 已达 `maxRoundsCap`）：`decideWithEvaluation`（`src/reflection/governor.js`）这种情况下**不再**在 `nearLimit` 停，而是交给 `decideRoundAction`，把剩下的预算跑完。governor 里唯一剩下的 `cap` 停是 `continuationExhausted` 那一条，而 `terminationReasonForAction`（`src/loop/termination.js`）会**先**把它映射成 `continuation_exhausted` | 在最后一轮之后、终答核验的判据生效之前 | `maxRounds`（必需选项）；扩轮余量走 `reflection:{maxExtensions, maxRoundsCap, extensionStep}`（`termination`，`src/loop/orchestrator.js`）；`ERIX_NO_REFLECTION=1` 关掉自动 reflection | **续跑或按部分交付记账**：用多轮续跑契约继续，否则拿部分结果记账并告警；`truncated:true` |
+| `deliverables_unverified` | 交付物闸门跑了而判据没过：某条声明的判据没过（宿主 `check`，或 `files_written_exist` 这类机械判据），或闸门跑过了 `config.guard.deliverablesTimeoutMs`。**issue #1338 从 `final_guard_unverified` 改名而来**——guard 自己的失败格（`non_continuable` / `max_retries` / `guard_error`）已删除，于是一个没过判据的闸门只有一种形状 | 一条判据都不声明（此时 run 以自己的 reason 终局，`verification` 是 `skipped` / `no_checks`） | **不得当已验事实消费**：`verification.reason` 是 `deliverables_failed`；停机是 `judge_done` / `max_rounds_cap` / `continuation_exhausted` 时，补齐轮（issue #435 / #436）已经先试过一次 |
+| `aborted` | 终局 `fail`（`src/loop/orchestrator.js`）路径且宿主 signal 已 abort | 在抛错路径上压过失败分类——信号先被检查。issue #173 之后，宿主回调无法靠抛错抵达本行：`signal.abort()` 是回调侧唯一的触发器，上面那条 issue #180 载荷规则对它照常生效。issue #282 之后，同一个检查也跑到终局 `stop` 分支的入口以及 `finish(reason)` 之前，因此「终局前的增值调用」（end-turn judge / 交付物闸门）再也不能把用户的中止改写成 `judge_done` 或 `deliverables_unverified`——见「终局前的增值调用在中止时的行为（issue #282）」 | 没有可关项：触发者是宿主自己的 `AbortSignal` | **记账，不自建重跑**：读 `error.usage` / `error.rounds` / `error.finalText`（issue #180）与 `termination.partial`；是用户要停的。**静默** run 不再必然落到这一行：issue #441 之后 CLI 接上了引擎的可重试相位截止，静默在重试用尽后以 `failed` / `errorCode: "timeout"` 收尾（见「静默是一条可重试的截止」）；本行现在的含义是「信号真的被 abort 了」——宿主动的手，或者没有任何相位截止能先响时 idle 看门狗动的手；看门狗动的手时，载荷仍以 `code: "idle_timeout"` 挂在抛出的错误上（issue #440，见「CLI 的 idle 判死保留载荷」） |
 | `failed` | run 生命周期内抛出的任意错误，经 `fail`（`src/loop/orchestrator.js`），汇进 `fail` 的那个轮循环 catch，并透传 `termination.errorCode`（由 `withErrorCode`（`src/loop/termination.js`）挂上）；宿主观察者抛错不再是它的来源之一（issue #173） | 兜底：轮根本没跑完，因此压过任何尚未完成的治理决策 | `retry:{attempts, backoffBaseMs, backoffMaxMs}` 决定到这步前重试多少（`src/loop/orchestrator.js`）；reason 本身不可关 | **按 `termination.errorCode` 分流**（issue #176）：可重试（`timeout`、`rate_limited`、`server`）→ 退避重试；`auth` → 告警并停；`invalid_request` / `not_found` / `conflict`（issue #179）→ 去修请求体、模型名或冲突的资源，重发同一份 payload 帮不上忙；`unknown` → 转去查 `termination.detail` |
 | `persistence_failed` | 同一个 `fail`（`src/loop/orchestrator.js`）路径，在错误携带持久化信息时被选中，并额外挂上 `operation` / `phase` / `sideEffect`（`src/loop/orchestrator.js`） | 替换 `failed`，不会反向发生；不带 `errorCode`（该字段为 `failed` 专属） | `persistence:"none"` 直接移除 transcript 写入路径；可选 store 能力是降级而非失败（见能力分级） | **告警**：副作用被跟踪过，所以这是完整性信号（ADR-013），不是重试候选 |
 | `run_id_not_fresh` | 在第一轮之前、也在任何写入之前抛出（`src/loop/run-start-guard.js`，经 `src/loop/orchestrator.js` 同一个 `fail` 路由），在**不续跑**的新起发现该 `runId` 的账本非空时被选中；额外挂 `runId` / `nonEmptyChannels` / `ledgerRowCounts`，错误自己的 `code` 重复同一个值 | 是对 **runId 的拒绝**，不是 store 故障：store 把每个读都答上了，所以它故意**不带** `operation` / `phase` / `sideEffect`（那三格为 `persistence_failed` 专属） | `resume === true` 时永不出现；`persistence:"none"` 时永不出现；空账本上永不出现；恢复行通道的三个方法全缺（`appendRecoveryRow` / `listRecoveryRows` / `clearRecoveryRows`）时那条通道直接跳过——它对 `nonEmptyChannels` 不贡献任何东西，而 `load` / `loadEvents` 照旧各自计数 | **改身份**：要么递 `resume: true` 接着这条 lineage，要么给新一代换一个**新 `runId`** —— 同一个组合重试只会再拒一次，而期间盘上什么都没写 |
@@ -3382,18 +3384,27 @@ provider 会报 `context_window_exceeded`。没有降级阶梯，也没有第二
 
 ### 核验状态与 CLI 退出码
 
-核验结论与终局 reason 是两个独立的轴：`end_turn` 可以 `unverified`；而
-`max_rounds_cap` / `stall` / `continuation_exhausted` 只能以 `skipped` 或 `error`
-收尾——配了 guard 之后它们拿不到 `verified`，因为 guard 对这三个 reason 返回
-`accept` 也仍然以 `final_guard_unverified` 终局（`FINAL_GUARD_NON_CONTINUABLE_REASONS`（`src/loop/termination.js`））。
-CLI 映射在 `exitCodeForVerification`（`bin/cli.js`）：
+核验结论与终局 reason 是两个独立的轴：`end_turn` 可以 `unverified`。issue #1338 之后这条轴只有
+**三个**状态、背后只有一个机制——交付物闸门——于是任何 reason 都可能拿到 `verified`：guard 时代那条
+「`max_rounds_cap` / `stall` / `continuation_exhausted` 拿不到 `verified`」的规则已不再卡状态——那个集合
+（`BUDGET_STOP_REASONS`（`src/loop/termination.js`），issue #1338 从 `FINAL_GUARD_NON_CONTINUABLE_REASONS`
+改名而来）**还在**，但它现在只决定一件事：预算类停机上交付物判据没过时，要不要把**停机原因**改写成
+`deliverables_unverified`；决定**状态**的是
+宿主声明的判据有没有真的过。CLI 映射在 `exitCodeForVerification`（`bin/cli.js`）：
 
 | `verification.status` | 含义 | 实际会看到的 `verification.reason` | CLI 退出码 |
 |---|---|---|---|
-| `verified` | 已配置的 guard 接受了一份终答 | —（无 reason 字段） | `0` |
-| `skipped` | 什么都没查——**不是**「答案对」的主张，不得改写成 `verified` | `no_final_guard`（`src/loop/orchestrator.js`）；CLI guard 的 `no_capture_evidence`（`bin/final-guard.js`）/ `no_extractable_candidates`（`bin/final-guard.js`） | `4` |
-| `unverified` | 核验执行了但未通过 | `non_continuable`（`src/loop/orchestrator.js`）、`max_retries`（`src/loop/orchestrator.js` 里 `finalGuardRetries >= finalGuardRetryLimit` 那一支） | `2` |
-| `error` | guard 抛错、返回非法裁决或超时（对可用性 fail-open，但永远不会变 `verified`） | `timeout` 或 `error`——两者都由 `errorReason`（`src/loop/termination.js`）决出 | `3` |
+| `verified` | 生效的判据全部通过 | —（无 reason 字段） | `0` |
+| `skipped` | 什么都没查——**不是**「答案对」的主张，不得改写成 `verified` | `no_checks` | `4` |
+| `unverified` | 闸门跑了，判据没过 | `deliverables_failed` | `2` |
+
+`error` 状态不复存在：抛错的判据或挂住的判据都被记成**判据没过**（`detail: "timeout"` / `"threw"`），
+落在 `unverified` / `deliverables_failed`，于是退出码 `3` 不再有生产者，只作为已退役的编号留在 CLI 的
+编号表里。
+
+`verification.reason` 的词表只有两个值：判据没过（或闸门超时）是 `deliverables_failed`，没有任何判据
+生效是 `no_checks`；`verified` 时不带该字段。guard 时代的拼写（`guard_error`、`machine_only`、
+`pending`、`no_final_guard`、`non_continuable`、`max_retries`）随 guard 删除。
 
 `exitCodeForVerification` 对其他任何 status（包括根本没有 `verification` 对象）都返回
 `0`，所以**退出码 0 本身不是已验答案的证明**——请读 `verification.status`。
@@ -3486,15 +3497,14 @@ CLI 映射在 `exitCodeForVerification`（`bin/cli.js`）：
    这次调用是否发出，
    由下面更严的那条判据决定：`hasFinalDraft`（`src/loop/termination.js`）为假时——
    也就是这个 run 本来会以零终稿收场时（强制收尾在 `forceFinalIfNeeded`（`src/loop/termination.js`）里）——才发。
-   发完之后 `finalGuard` 才可以 accept / skip / revise / 失败。`revise` 不是终局：它注入一条用户消息，本轮治理重新开始
-   （`appendEngineMessagesToTranscript`（`src/loop/orchestrator.js`））。修订重试次数受 `finalGuardMaxRetries`
-   约束（默认 2，`budgetRounds`，`src/loop/orchestrator.js`），guard 自身超时默认 30s
-   （`budgetRounds`，`src/loop/orchestrator.js`）。
-   **覆盖 ≠ 安全（issue #475 §2）**：`FINAL_GUARD_TERMINATION_REASONS`
-   （`src/loop/termination.js`）**含** `end_turn` 与 `no_tool`，宿主只要接了
-   `finalGuard`，这两格本来就一直在跑 guard。guard 若以交付物为据，哑局会被拦下；
-   guard 若只是 `finalText.trim() !== ""` 的橡皮章，它会把哑局一并洗成 `verified`。
-   ⇒ 把「guard 覆盖了这两格」读成「这两格是安全的」，就是本条要拦的那个错。
+   返回之后，交付物闸门读本次 run 的事实并对照声明的判据：判据没过会把停机改名成
+   `deliverables_unverified`，判据过则不动 reason（见「终答核验」）。已经没有裁决回调可问，也没有 revise
+   循环——能回答 `accept` / `skip` / `revise` 的 guard 被删除（issue #1338），连同 `finalGuardMaxRetries` 和
+   过去配在这里的 guard 自身超时（留下来的旋钮是 `config.guard.deliverablesTimeoutMs`，它约束的是判据）。
+   **覆盖 ≠ 安全（issue #475 §2）**这条断言仍然成立，只是现在说的是判据：一条只要
+   `finalText.trim() !== ""` 就通过的判据，会把哑局洗成 `verified`；⇒ 要声明读机械事实
+   （`fileWrites` / `execWriteCount`）的判据，而不是读正文。把「闸门会在这几格上跑」读成
+   「这几格是安全的」，就是本条要拦的那个错。
    强制收尾产出的正文是**只在 payload 面**的（issue #467）：它经 `result.finalText`
    到达宿主，另在账本里多出一条由 `appendEngineMessagesToTranscript`
    （`src/loop/orchestrator.js`）写的行，而这条行的 `roundKey` 与最后一条轮记录
@@ -3506,9 +3516,9 @@ CLI 映射在 `exitCodeForVerification`（`bin/cli.js`）：
    此时 `result.finalText` 是一条固定的引擎兜底文案 —— 常量 `FORCED_FINAL_FALLBACK_TEXT`
    （`src/loop/termination.js`），它只陈述「收尾未产出正文」这个事实 —— 同时
    `result.finalTextFallback` 为 `true`，宿主不必比字符串就能分清「引擎兜底」与「模型正文」。
-   兜底在 `finalGuard` **之后**落地（它从不进 guard 的 payload，也不进 `deliverables` 的
-   `check`），因此它不会让 `verification` 变好（没接 guard 仍 `skipped`，guard 没过仍
-   `unverified`）；它也不写进 `messages` / 账本 —— 那两处保持模型真正产出的那份。
+   兜底在交付物闸门读完模型正文**之后**才落地（它从不进任何 `deliverables` 的 `check`），因此它不会让
+   `verification` 变好（没声明判据仍是 `skipped`，判据没过仍是 `unverified`）；它也不写进 `messages` /
+   账本 —— 那两处保持模型真正产出的那份。
    第三种「终稿不是一个结论」的形态只**上报不改写**（issue #862）：终稿正文命中共享的
    「文本化工具调用」特征集时，`result.finalTextShape` = `{ textualizedToolCall: true, marker }`
    —— run 仍然以 `end_turn` 收场，因为「这种正文不许终局」从来不是本键的决定（issue #865 从它手里
@@ -3900,7 +3910,7 @@ provider 给的 stop reason——`stopReasonOf`（`src/normalization/parse-model
 会发一次）。归一化器自己的回答也过同一套 L1 规则（`{"done":true,}` 以前算失败并关断本 run 的
 归一化，现在会被修好）。
 
-`summary` / `output` 是给用户看的散文、不是声明的事实，所以**不**做逐字核验；只核 `findings`。
+`summary` / `output` 是给用户看的散文、不是声明的事实，所以**不**做逐字核验。信封里唯一那个本闸门能逐字核的字段 `findings` 已由 issue #1338 删除，所以存活的 `selfReport` 信封（`{ done, summary, output }`）里没有任何逐字核验字段。
 
 ## 可复用的归一化原语
 
@@ -3921,449 +3931,126 @@ provider 给的 stop reason——`stopReasonOf`（`src/normalization/parse-model
 
 ## 终答核验
 
-宿主消费 `runToolLoop` 结果前，必须检查 `verification.status`：
+宿主在消费 `runToolLoop` 的结果之前必须看 `verification.status`。issue #1338 之后，它背后只剩一个机制：**交付物闸门**——对「这个 run 被声明要交付什么」做机械核对。坐在这个位置上的来源核验 guard（一个读捕获证据、回答 `accept` / `skip` / `revise` 的宿主回调）被删除，连同它的旗标（`--final-guard` / `--no-final-guard` / `ERIX_FINAL_GUARD`）、它的回调（`finalGuard` / `capabilities.hooks.finalGuard`）、它的重试预算（`finalGuardMaxRetries`）、它的预算类停机补跑桥（`finalGuardExtend`）、它的 `findings` 协议，以及它能产出的那些状态与 reason。逐名字的映射写在升级指南里。
 
 | 状态 | 契约 |
 |---|---|
-| `verified` | loop 用于表示由已配置 guard 接受的终答的唯一状态。 |
-| `skipped` | 没有可供 guard 比较的内容，或 guard 未启用。**这不表示答案正确**，不得改写为 `verified`。CLI 退出码为 4，因此“没核验”与 `verified`（退出码 0）可区分。 |
-| `unverified` | 未满足所需的来源核验。CLI 退出码为 2；宿主不得将该结果作为成功结果消费。 |
-| `error` | guard 抛出异常、返回无效决策或超时。CLI 退出码为 3；宿主不得将该结果作为已核验事实消费。 |
+| `verified` | 生效的判据全部通过。这是下游唯一可以当作「已证明的终答」来消费的状态。 |
+| `skipped` | 没有任何判据生效，所以什么都没查。**这不代表答案是对的**，也不许改写成 `verified`。`verification.reason` 是 `no_checks`。CLI 退出码 4，于是「没查」与 `verified`（退出码 0）仍可区分。 |
+| `unverified` | 闸门跑了，判据没过。`verification.reason` 是 `deliverables_failed`。CLI 退出码 2；宿主不得把结果当成功结果消费。 |
 
-`finalGuard` 在 `runToolLoop` 和 CLI 中均为 opt-in。在 `runToolLoop` 中省略它会产生
-`status: "skipped"` 且 `reason: "no_final_guard"`。CLI 用 `--final-guard` 或
-`ERIX_FINAL_GUARD=1` 启用；默认关闭，`--no-final-guard` 是兼容 no-op。`finalGuardTimeoutMs`
-默认 30000，非正值使用默认值。上述退出码只描述核验结果；常规 provider、工具或循环失败
-走正常失败路径。
+两个字段的词表都是闭合的：`verification.status` ∈ `skipped` / `verified` / `unverified`，`verification.reason` ∈ `no_checks` / `deliverables_failed`（`verified` 时不带该字段）。guard 时代的 reason（`guard_error`、`machine_only`、`pending`、`no_final_guard`、`non_continuable`、`max_retries`）随之删除。没声明判据的 `end_turn` run 落在 `skipped` / `no_checks`，宿主自己的检查不得把它改写成证明。
 
-`verification.metrics` 是 guard 的**裁决计数**，不是第二个判决：`metrics.verified` 数的是
-返回 `accept` 的 guard 调用次数，所以一次被 `max_rounds_cap` 掐停、guard 判 `accept` 的 run
-会读到 `metrics.verified: 1`，而 `verification.status` 仍是 `unverified`
-（`reason: "non_continuable"`、`termination.reason: "final_guard_unverified"`）——计数说的是
-「裁决发生过」，状态说的是「什么都没被接受」。判「是否验收」只准读 `verification.status`；
-`metrics` 是观测面，任何时候都不得当成状态来读。
+闸门在终局判定处运行；当停机是**预算类停机**（`max_rounds_cap` / `stall` / `continuation_exhausted`）时，没过的闸门会改写停机名：`termination.reason: "deliverables_unverified"`（guard 时代的拼写 `final_guard_unverified` 由 issue #1338 改名）。`aborted` 仍然优先；判据过的 `end_turn` 仍是 `end_turn`；而 `end_turn` / `judge_done` 停机且判据没过时保留自己的 reason，只是 `verification.status` 是 `"unverified"`。
 
-loop 在因 `end_turn`、`no_tool`、`judge_done`、`max_rounds_cap`、`stall`、
-`continuation_exhausted` 停机前，会调用已配置的 guard。guard 收到
-`finalText`、`findings`、`messages`、`round`、`rounds`、`signal` 与 `termination`。
-`findings` 是结束信封声明的 `label -> 精确值` 映射，是可核验断言的权威载体；核验不解析
-`finalText`。`{ action: "accept" }` 允许正常终止。`{ action: "skip", reason }` 以
-`skipped` 终止。`{ action: "revise", message }` 会作为独立 user 文本消息注入并继续循环，
-最多 `finalGuardMaxRetries` 次修正重试（默认 2）。若到上限仍需修正，loop 保留最后的
-`finalText`，把 `verification.status` 置为 `unverified`，并以
-`termination.reason === "final_guard_unverified"` 终止（fail-closed）。
+`verification.metrics` 是闸门的**计数器**，不是第二份裁决：`deliverables_checked` / `deliverables_failed` 累计判据评估结果，`deliverable_gap_rounds` **只在**真的补过一轮时出现。guard 时代的键（`verified` / `skipped` / `revised` / `unverified` / `guard_error` / `guard_extensions` / `deliverables_machine_only`）随 guard 删除，整个对象现在由引擎自己的 `verificationMetrics` 计数器产出。要判断答案是否被接受，**只**读 `verification.status`；`metrics` 是可观测性，永远不许当状态读。
 
-不可续的停机原因 `max_rounds_cap`、`stall`、`continuation_exhausted`
-不会仅因 guard 返回 `accept` 就变成 verified；它们降级为
-`final_guard_unverified`。guard 抛错、返回无效决策或超时，对循环可用性是 fail-open：
-原终止原因保留，但 `verification.status` 为 `error`，结果永远不会是 `verified`。
-每种 guard 结果都发出 `onEvent` 事件，`type: "final_guard"`，`action` 为 `accept`、
-`skip`、`revise`、`degraded` 或 `error`。宿主从这些结论派生的终态是：
-未核验结果 `unverified_error`、guard 错误 `guard_error`、其余 `succeeded`。
+一条 `onEvent` 事实记录本次 run 的闸门结果：`type: "deliverables"`（issue #1338 从 `final_guard` 改名而来）。它原先携带的裁决字段（`action` 为 `accept` / `skip` / `revise`，以及其后的降级裁决）随裁决一起删除。
 
-#### 预算类停机上的补跑桥：`finalGuardExtend`（issue #386 切片 3）
+### 判据：「交付了」到底指什么
 
-`finalGuardExtend: boolean`，**默认 `false`**——自 0.28.0 起写在 `config.guard.finalGuardExtend`
-（扁平写法当场被拒，见上文 `guard` 组的版本口径）。不传或传 `false` 时，每一类预算停机都与上面那段
-逐字一致。传 `true` 时，**预算类**停机（`max_rounds_cap`、`continuation_exhausted`）上的 `revise`
-裁决可以借引擎**既有**的中途扩轮机制——`extensionAllowed`（`src/reflection/governor.js`），落地动作
-`applyGovernorExtension`（`src/loop/orchestrator.js`）：同一份计数器、同一种
-`meta.source: "judge-control"` 的 user 消息——**最多补跑一次**，而不是直接降级。四个条件必须同时成立：
+「交付了什么」由宿主声明，而**引擎**掌握*何时检查*与*没过付出什么代价*。这正是对 guard 留下的橡皮图章问题的回答：一个只要 `finalText.trim() !== ""` 就 accept 的裁决，会把缺失的交付物认证成 `verified`；机械判据不会。
 
-| 条件 | 细节 |
-|---|---|
-| 停机原因 ∈ `{max_rounds_cap, continuation_exhausted}` | **`stall` 永远不补**——stall 的定义就是「连续无进展」，给它轮次是纯烧钱。集合是 `FINAL_GUARD_EXTENDABLE_REASONS`（`src/loop/termination.js`）；`FINAL_GUARD_NON_CONTINUABLE_REASONS` 与每一个 `termination.reason` 取值都一字未改 |
-| `finalGuardExtend === true` | 宿主显式 opt-in；`null` / 数字 / 字符串一律 `TypeError`（`"false"` 这种写法绝不许把它打开） |
-| guard 本轮裁决是 `revise` | `accept` / `skip` / guard 报错都不触发——桥只服务「guard 知道还差什么」那一格 |
-| `extensionAllowed` **且** 预算闸 | 与中途扩轮**同一份**计数器（`extensionCount < reflection.maxExtensions && effectiveMaxRounds < reflection.maxRoundsCap`），外加：最近一次真实 API 输入已超 `context.budgetTokens`（`isApiInputOverBudget`（`src/loop/budget.js`））、或本 run 的单轮聚合输出预算已经归档/stub 过工具结果（`src/loop/aggregate-budget.js`）时拒绝。给一个已经超预算的 run 补轮 = 撕掉预算承诺 |
+判据有两类，由同一个闸门读取：
 
-成本与观测面：
+- **宿主声明的判据**——`deliverables` 选项（嵌套之家 `capabilities.checks.deliverables`）；
+- **CLI 自带的机械判据**——`files_written_exist`（经 `--deliverable-path <p>` / `--require-deliverable` 声明，即 `deliverablePaths` / `requireDeliverable`），以及 `files_written_content_not_placeholder`（`--require-deliverable-content`）。
 
-- **每个 run 最多 1 次**（`governorState.guardExtensionUsed`），与 governor 自己的扩轮额度
-  **互相独立**——guard 拿不到第二份「继续跑」的预算；
-- 配额**进 run state**（`deterministic.guardExtension.used`，`src/run-state.js`，由
-  `src/loop/resume-manager.js` 恢复），且**跨 resume 不重置**：「跑 → 崩 → resume」不许每次
-  都铸一份新配额。没有该字段的旧 state 读作「没用过」；
-- 新事件 `{ type: "final_guard_extend", round, from_max_rounds, to_max_rounds, guard_extension: true }`，
-  以及 `verification.metrics.guard_extensions: 1`——**只在真的补跑过时**出现。未 opt-in（或 opt-in
-  但一次都没补）的 run，其 `verification` / `metrics` 与今天逐字相同；
-- 补跑发生在触发它的那次停机**已经强制收尾之后**，所以补跑过的 run 即使最后以 `end_turn` 收场，
-  `termination` 里也可能带 `forcedFinal: true`（强制收尾确实跑过，之后才继续）。桥不改写任何
-  `termination.reason` 取值，也不引入新的停机原因。
-- 若那次停机在末条 assistant 上留下了**悬空 `tool_use`**（强制收尾那一轮模型回的是工具调用而不是
-  纯文本），桥会先用一条引擎自写的 `tool_result` 把它结清（`is_error: true`，正文取
-  `PENDING_TOOL_RESULT_TEXT`（`src/loop/pending-tool-result.js`），以 `[erix]` marker 开头），**然后**才注入
-  控制文本（issue #393）。注入的 user 消息绝不能把 `tool_use` 与它的结果隔开——否则**本库自己的消息
-  校验器**会在任何一个请求发出**之前**本地抛 `invalid_messages` 拒掉整份历史，宿主收到
-  `termination: failed`（2026-10-22 实测更正：**零 HTTP**，拒的不是 provider；规矩按本库说的两协议里
-  最严的那一档立——严格的上述游对这个形状回 400，而实跑的 OpenAI 兼容中转会回 200 并让模型自己编
-  一个结局）。那条 `tool_result` 陈述的是事实
-  （「这次调用根本没跑」），所以该调用**不会**被执行；`tool_use` 的 id 读不出来的畸形尾巴补不出合法
-  结果，这一格**不补跑**，行为与未 opt-in 完全一致。
-- **同一个结清动作在**每一条**引擎自写控制消息之前都会跑，不只是补跑桥**（issue #394）。另外两个注入点
-  原先有同一个洞：**强制收尾**（`forceFinalIfNeeded`（`src/loop/termination.js`），它的
-  `【强制收尾】` 指令从前是**先 push、后**校验消息序）与 **`revise` 续跑消息**（
-  `applyGovernorExtension`（`src/loop/orchestrator.js`）覆盖的是扩轮那一路；停机后那条 `revise`
-  消息是兄弟洞）。三处现在都调同一个共享实现 `answerPendingTailToolUses`
-  （`src/loop/pending-tool-result.js`），判据复用 `pendingTrailingToolUses`
-  （`src/messages/rounds.js`）、结果块复用唯一构造点 `buildToolResultFact`（`src/tool-fact.js`）。
-  于是「末条 assistant 带一条没人回答的 `tool_use`」的 run——**被截断的工具调用轮**：provider 回了
-  `max_tokens` / `finish_reason: "length"` 且带 `tool_calls` / `tool_use` 块，续写预算又用尽——
-  现在能拿到真实终局，而不是 `failed` / `invalid_messages`。**这是行为变化**：这种 run 从前以
-  `termination: { reason: "failed", errorCode: "invalid_messages" }` 被拒（CLI 退出码 **1**）且
-  **终稿丢失**；现在以 `continuation_exhausted` 收场、`finalText` 有值（没配 `finalGuard` 时 CLI
-  退出码 **4**，因为 `verification` 仍是 `skipped` / `no_final_guard`），并多出一条引擎自写的
-  `tool_result` 与一行 `:control:` 档案行。那条 `tool_result` 同样只是陈述事实——该调用**不会**被执行，
-  模型可以重新发起；`tool_use` 的 id 读不出来的畸形尾巴**不结清**，run 仍如实报 `invalid_messages`。
-  把 `failed`（或退出码 1）当「可重试」的宿主需要重新判断：这些 run 现在会正常跑完。
+issue #1338 之后这些判据**独立成立**：声明了的判据永远有人读，因为闸门不再经由 guard 回调才可达。`--require-deliverable` 不带 `--final-guard` 过去是**用法错误**（`requireDeliverable` / `deliverablePaths` 不带 `finalGuard: true` 同理），这条配对要求已经消失，每个判据旗标都能单独用。什么都不声明才是「不要核验」的唯一写法，其结果是 `skipped` / `no_checks`。
 
-引擎没有独立的“交付认证”或“完成认证”层。它报告轮数、工具、文件调用、归档、终止与核验
-等事实。任务是否完成、交付物是否满足要求、能否自动进入下游，仍由宿主、测试系统或人工
-审核决定。
-
-### `finalGuard` 载荷：既有 7 键 + 15 个加法事实（issue #386）
-
-payload 由 `callFinalGuard`（`src/loop/termination.js`）组装。上面列的 7 个键
-（`finalText`、`findings`、`messages`、`round`、`rounds`、`signal`、`termination`）是原有契约：
-名字、类型、**顺序**与取值一律不变。其后是 15 个**加法**键，每个都只在引擎真读得到那份事实时才写
-——**缺席就是「没探到 / 没提供」的信号**，绝不用 `null`、`0`、`""` 或 `{}` 冒充：
-
-| 键 | 类型 | 含义 | 上限 |
-|---|---|---|---|
-| `cwd` | string | 宿主传给 `runToolLoop` 的 `cwd`，原样 | 无——引擎从不解释它（不 `chdir`、不校验存在性、不拼路径） |
-| `runId` | string | 宿主传的 `runId`，原样 | 无 |
-| `filesWritten` | `[{ path, round }]` | run 的时间线台账里记录的写工具调用 | **最后 50 条**；更早的被丢掉并置 `filesWrittenTruncated: true` |
-| `fileWrites` | `[{ path, round, tool, via? }]` | 本 run 的写入台账（issue #388）：写工具调用的**原始** `tool_use.input[pathKey]` 值；issue #711 起**另含从 `exec` 命令里解析出的目标**（`heredoc` / `redirect` / `tee` / `sed -i`），这类条目带 `tool: "exec"` 与 `via`。一律绝对路径，可直接 `stat()` | **最后 50 条**（`FILE_LEDGER_LIMIT`，与引擎台账同一个常量）；更早的被丢掉并置 `fileWritesTruncated: true` |
-| `execWriteCount` | number | issue #711：带写形态（heredoc / `>` / `>>` / `tee` / `sed -i`）的 `exec` **命令条数**。解析不出目标也照算 —— 它说的是「这里有写、我不全知道」 | 为 0 时缺席 |
-| `execWriteUnresolvedCount` | number | issue #711（阻断④）：这些写形态里有多少个**目标没进台账**（目标解析不出 / 结构读不懂 / 命令不可执行 / 来自不透明包装如 `bash -c '… > …'`）。不透明包装处，它数的是载荷**里面**写形态的出现次数（`>` / `>>` / `<<` / `tee` / `sed -i`，上界 32），所以是一个**下界**——「至少这么多处没解析出来」，而不是精确目标数。它是 `fileWritesBlindToExec` 的唯一触发条件，且「有几个我没解析出来」比一个布尔更可诊断 | 为 0 时缺席 |
-| `fileWritesBlindToExec` | `true` | issue #711：`execWriteUnresolvedCount > 0` ⇒ 本 run 的台账对 `exec` 不完整。不再看「台账里有没有 exec 条目」：混合命令 `echo a > known && echo b > "$OUT"` 有已知条目也照样举旗。比 `fileWritesBlind` 更细的那面旗（那条只在台账全空时才会举） | 其它情形缺席 |
-| `fileWritesBlind` | `true` | 引擎的 `toolStats` Map 记录过至少一次 `exec` 调用，且 `fileWrites` 台账为空；空台账**不等于没有写入文件** | 其它情形缺席；持久化为 `deterministic.fileWritesBlind` |
-| `toolStats` | `{ [工具名]: { calls, failures } }` | run 的工具计数，**plain object**（`JSON.stringify(new Map())` 是 `{}`，直接交 `Map` 你只会读到空对象） | 按 `calls` 取**前 40** 个工具名；`toolStatsTruncated: true` |
-| `taskBrief` | string | 本次 run 由 `resolveTaskBrief`（`src/loop/task-brief.js`）产出、judge 与收尾看到的那份任务简报 | 2000 码点；`taskBriefTruncated: true` |
-| `selfReport` | `{ done, summary, output, findings }` | 模型**最后一次归一化后**的 wrap-up 信封（跑过归一化就用归一化那份；绝不重新解析散文） | `summary` 与 `output` 各 2000 码点；`selfReportSummaryTruncated` / `selfReportOutputTruncated` |
-| `usage` | `{ input_tokens, output_tokens, cacheRead?, cacheWrite? }` | run 累计 usage，与结果里那份是同一份 | 无 |
-| `elapsedMs` | number | 从 loop 起算的墙钟毫秒 | 无 |
-| `attempt` | number | 这是第几次 guard 调用，**1 起且单调递增**（跨 `revise` 重试） | 无 |
-| `guardBudget` | number | 本次 run 生效的 `finalGuardMaxRetries` | 无 |
-
-这个面有四条性质必须写明，因为它们最容易读错：
-
-- **`selfReport.findings` 与 `findings` 是同一个对象。** 不存在「`findings` 有值而 `selfReport`
-  缺该键」的路径：组装时把 payload 自己的 `findings` 注进 `selfReport`，两者不可能分叉。信封没声明
-  任何值时，**两边都没有该键**。
-- **`filesWritten[].path` 是摘要参数，不是规范路径。** 它来自 judge 的时间线（`summarizeArgument`
-  （`src/reflection/judge.js`）），被截到 40 个码点且**不带任何截断标记**。把它当提示（「这个 run
-  写过一条长这样的路径」），核事实请用文件系统、`messages` 里的 tool_result 或 `cwd`；别拿它当 join 键。
-  **要精确值就用 `fileWrites[].path`**（issue #388）：它是原始入参值，`stat()`/`existsSync()` 才有意义；
-  摘要不是（>40 码点的路径被无声截断，拿它建判据会系统性误拦已经做对的 run）。issue #711 起台账
-  里还有 **`exec` 来源**的条目——那些路径是**从命令文本里解析出来的**（不是声明），一律绝对路径
-  （相对路径按该 run 的 `cwd` 绝对化；没有 `cwd` 或命令里先 `cd` 过 ⇒ **不记**），而解析不出目标
-  （变量、`$(…)`、通配符、结构读不懂，或藏在 `bash -c '… > …'` 这种不透明包装里）时**绝不猜**——
-  只累加 `execWriteCount` 与 `execWriteUnresolvedCount`，并由
-  `fileWritesBlindToExec: true` 告诉你「这个 run 的台账对 shell 是瞎的」。
-- **`filesWritten` 与 `toolStats` 在任何一次 `runToolLoop` 里都在场**（空数组 / 空对象的意思是
-  「这个 run 什么都没记」——这本身就是事实）。`cwd`、`runId`、`taskBrief`、`selfReport` 只在真有
-  东西可报时在场。
-- **`fileWritesBlind` 只在出现过 `exec` 调用且 `fileWrites` 为空时出现。** 没有这个键不证明没有写文件；
-  它只表示没有观察到这一个「写入台账盲区」条件。issue #711 另加了更细的三个：`execWriteCount`
-  （多少条 `exec` 命令写了东西）、`execWriteUnresolvedCount`（其中有多少目标没进台账）与
-  `fileWritesBlindToExec`（这个未解析数 > 0 ⇒ 举旗；即使混合命令留下了已知条目也照样举，因为未解析的那一半仍是未知）。
-  **下「这个 run 什么都没写」的结论之前，三个键要一起读**：空台账 + `execWriteCount: 3`
-  与空台账 + 两个键都没有，**不是同一个事实**。
-  `messages` 257,618 字节、加法键 4,789 字节 = **1.86%**（`fileWrites` 落地前是 2,242 字节），
-  预算上限是 < 2%。所以宿主可以整包落盘/入队
-  而不用怕体积，guard 也可以读事实而不是重解析 transcript（小 run 的 `messages` 是 611 字节，真实 run
-  几十 KB 到 MB）。
-
-**终局 `verification` 还会带上 guard 的非 accept 判定（issue #648）。** 从前 `revise` 只留下
-`metrics.revised`，宿主分不清「guard 判过 revise，但重试或轮预算先用完了」与「guard 从来没跑过」。
-现在每一种非 `accept` 裁决都会在终局 `verification` 上写一个 `guardVerdict` 块。它是纯加法：
-`accept`、或压根没配 guard 的 run，不会多出这个键。
-
-| 字段 | 类型 | 含义 |
-|---|---|---|
-| `action` | `"revise"` \| `"skip"` \| `"error"` | 判定，拼写与 `final_guard` 事件逐字一致 |
-| `reason` | string | 原因类别：`revise` 恒为 `unverified`；`skip` 用 guard 自己给的 `reason`；`error` 是 `timeout` 或 `error` |
-| `attempt` | number | 这是第几次 guard 调用（1 起，与 payload 的 `attempt` 同一个计数器） |
-| `message` | string | guard 自己写的修订文本（`revise`）或抛错的 message（`error`）；`skip` 不带。按 2000 码点截断，截断时置 `messageTruncated: true` |
-| `failures` | `[{ name, detail? }]` | 只在宿主声明了 `deliverables` 且至少一条没过时出现：与 payload 的 `deliverables` 同一个 `{ name, detail? }` 形状 |
-
-它记的是**最后一次**非 accept 判定，所以 `revise` → `accept` 之后修订证据仍然在。判终局只读
-`verification.status`，不要读这个块：`max_retries` / `non_continuable` 的语义一字未动，
-`guardVerdict` 说的是 guard 说了什么，status 说的是引擎拿它做了什么。
-
-**权威地位的前提：`verified` 只和 guard 手里的证据一样硬。** `accept` 必须建立在**独立事实**上——磁盘上
-的文件、命令的退出码、store 里的一行——绝不是「`finalText` 非空」。探针把这个反例钉成了一个场景（`S6a`）：
-只看 `finalText.trim() !== ""` 的 guard，会为一个交付物**根本不存在**的 run 返回 `verified`；而同一份撒谎
-脚本交给查磁盘的 guard，在 `attempt: 1` 被抓住、`attempt: 2` 被补救。这个反例现在还多了一格（`S6b`）：同一个
-橡皮章 guard 加上宿主声明的 `deliverables` 判据之后，终局是 `unverified` / `deliverables_failed`——拦住它的是
-可复现——不是口口相传的经验。
-
-### 交付物机器判据：宿主声明、引擎执行的闸门（issue #386 切片 2）
-
-`deliverables` 让**宿主**声明「什么算交付完成」，而**引擎**决定两件事：判据**何时**核、
-核不过**有什么后果**。这就是「橡皮章」问题的解药——只看 `finalText.trim() !== ""` 就
-`accept` 的 guard，再也不能把「交付物根本不存在」变成 `verified`。
-
-选项形状与校验（任何一条不满足都在 run 启动**之前**抛 `TypeError`，与其它选项同一口径）：
+选项形态与校验（每一条违规都在 run 开始**之前**抛 `TypeError`，与其他选项同一约定）：
 
 ```text
 deliverables?: [
-  { name: string（非空、同一 run 内唯一）, check: (facts) => boolean | {ok, detail?} | Promise<…> },
-  …… 至多 20 条 ……
+  { name: string（非空、一个 run 内唯一）, check: (facts) => boolean | {ok, detail?} | Promise<…> },
+  … 至多 20 条 …
 ]
 ```
 
-- `deliverables` 可选，至多 **20** 条；`[]` 等价于**未声明**（零条判据等于没有判据，行为
-  与不传该选项完全相同）。
-- `name` 必须是非空字符串，且在同一 run 内唯一。
-- `check(facts)` 允许同步或异步。`facts` 就是 **guard 即将拿到的那一份**事实
-  （`buildFinalGuardPayload` 的输出，至少含 `cwd` / `fileWrites` / `filesWritten` /
-  `toolStats` / `taskBrief` / `selfReport` / `findings` / `finalText` / `attempt` /
-  `rounds`）。它**不含** `deliverables` 自己（不自我指涉）。
+- `deliverables` 可选；至多 **20** 条；`[]` 视作**未声明**（零条判据不算判据，行为与省略该选项一字不差）。
+- `name` 必须是非空字符串，且在一个 run 内唯一。
+- `check(facts)` 可同步可异步。`facts` 是**闸门自己的事实对象**，由引擎从 run 记录里组装——见下一节。它永远不包含 `deliverables` 自身（不自指）。
 
-两条 fail-closed 纪律由契约写死——判据写错或卡住必须**拦住**，不许白放：
+两条 fail-closed 规则由契约钉死——判据坏了或挂住必须**拦住**，不是放行：
 
-| `check` 的结果 | 记账结果 |
+| `check` 的返回 | 记录的结果 |
 |---|---|
 | 返回 `true` | `{ ok: true }` |
 | 返回 `false` | `{ ok: false }` |
-| 返回 `{ ok: boolean, detail? }` | 原样搬 |
-| 返回其它任何值（字符串 / 数字 / `{ ok: "yes" }` / `undefined`） | `{ ok: false, detail: "invalid_result" }` |
-| 抛异常 | `{ ok: false, detail: "threw" }` |
-| 耗时超过 `finalGuardTimeoutMs` | `{ ok: false, detail: "timeout" }` |
+| 返回 `{ ok: boolean, detail? }` | 逐字带过 |
+| 返回其他任何值（字符串、数字、`{ ok: "yes" }`、`undefined`） | `{ ok: false, detail: "invalid_result" }` |
+| 抛错 | `{ ok: false, detail: "threw" }` |
+| 耗时超过 `config.guard.deliverablesTimeoutMs` | `{ ok: false, detail: "timeout" }` |
 
-超时**复用** `finalGuardTimeoutMs`——没有单独的 `deliverablesTimeoutMs` 旋钮；计时是
-**逐条**的（前一条慢不会让后一条被判超时）。
+超时旋钮是 `config.guard.deliverablesTimeoutMs`（issue #1338 从 `config.guard.finalGuardTimeoutMs` 改名；取值与默认值不变，非正数回落到默认值）。计时按**每条判据**计，一条慢判据不会让下一条看起来慢。
 
-**核验时机：每次调用 guard 之前都核一遍**，不是每个 run 只核一次。于是 guard 判 `revise`
-之后，下一次 `attempt` 的判据会自动重算：真补做了的模型能拿到 `verified`，只是换了个
-说法的模型拿不到。
+### 闸门的事实
 
-结果进两个面，且只在宿主声明了判据时出现：
+闸门不再把 payload 交给宿主回调，它读**引擎自己的字段**并把这些交给判据。决定机械判据的字段是：
 
-- payload：`deliverables: [{ name, ok, detail? }]` 与 `deliverablesAllPassed: boolean`。
-  guard 因此能看见机器判据的结论，而不是只能读模型的嘴。
-- `verification.metrics`：`deliverables_checked` / `deliverables_failed`，一个 run 内累计
-  （多次 guard 调用各自累加），与既有的 `verified` / `skipped` / `revised` /
-  `unverified` / `guard_error` 并列（既有五个键的语义一字不变），另有
-  `deliverables_machine_only`——**只**在「单靠判据就产出了 `verified`」那一格出现
-  （guard `skip`，issue #392）。
+| 事实 | 含义 |
+|---|---|
+| `fileWrites` | 本次 run 的写工具调用，以及每次调用点名的路径 |
+| `fileWritesBlind` | run 写了文件，但写证据无法解析（盲区） |
+| `fileWritesBlindToExec` | 写证据**相对 exec 写入**是盲的 |
+| `execWriteCount` | 由台账 exec-write 行归因给 `exec` 的写入 |
+| `execWriteUnresolvedCount` | 目标无法解析的 exec 写入（issue #1022） |
+| `cwd` | 宿主传入的 `config.run.cwd`，逐字转发；宿主没传时该键缺席 |
 
-闸门本身——这个选项存在的理由。它在**每一种** guard 裁决下都成立，不只是 `accept`
-（issue #392）：`skip` 的意思是「这次 guard 验不了」，从来不是「交付物没交付」，所以机器结论
-在**两个方向**上都压过它。
+判据同时拿到它们一直读取的 run 形态字段（`filesWritten`、`toolStats`、`taskBrief`、`selfReport`、`finalText`、`attempt`、`rounds`）。`selfReport` 保留完成信封的 `{ done, summary, output }`；信封的 **`findings`** 字段被删除（issue #1338），所以想要可核验的精确值，宿主就声明一条从事实上读的判据，而不是信一份 `label -> exact value` 映射。
 
-| 判据结果 | guard 意见 | `verification.status` |
+这些字段里有三个是盲区信号，由 `deliverable_blind` 事件报告（见加法面清单）：机械判据把无法解析的信号当作「没写过」，不去猜成命中，于是只通过 exec 写入的 run 会落到 `deliverable_blind` 并且 `files_written_exist` 判不过。
+
+### 一个裁决的代价
+
+guard 走后只剩一张映射，而且全部由机械证据决定：
+
+| 判据 | `verification.status` | `termination.reason` |
 |---|---|---|
-| 全部通过 | `accept` | `verified`——与今天一致，只是多记两个计数 |
-| **有失败** | `accept` | **`unverified`，`reason: "deliverables_failed"`**——机器证据压过 guard 意见 |
-| **有失败** | `skip` | **`unverified`，`reason: "deliverables_failed"`**——证据压过「我验不了」 |
-| **全部通过** | `skip` | **`verified`，`reason: "machine_only"`**——机器判据**本身**构成验收，而且要标明这一点 |
-| **有失败** | guard 报错 / 超时 | **`unverified`，`reason: "deliverables_failed"`**——机器说了「没过」，这比「不知道」更强 |
-| 全部通过 | guard 报错 / 超时 | **`error`——刻意不升级**（理由见下面的边界） |
-| 有失败 | `revise` | `verification.status` 与今天一致（修订次数触顶 ⇒ `unverified`；预算类停机 ⇒ `non_continuable`）；`verification.guardVerdict.failures` 点名没过的那几条判据（issue #648） |
-| 未声明判据 | 任意 | **逐字不变**：payload 无键、metrics 无键、事件无字段 |
+| 全部通过 | `verified` | run 本来会取的那个 reason |
+| 任一条没过 | `unverified`，`reason: "deliverables_failed"` | `deliverables_unverified`（当这个停机是闸门可以改写的） |
+| 一条都没声明 | `skipped`，`reason: "no_checks"` | 不变 |
 
-`reason: "machine_only"` 是宿主**必须逐字读**的那一格：它的意思是「引擎用**宿主自己的判据**
-验收了这次 run」，**不是**「guard 判过了」。如果你的策略要求 guard 本身必须判过，那就该把
-`machine_only` 当成「我的 guard 跳过了——去收紧判据或 guard」，因为它描述的正是这件事。
-聚合形式的同一个事实是 `metrics.deliverables_machine_only`（**只**在这一格出现）；
-`metrics.verified` 在这一格**刻意不涨**：它数的是 guard 的 `accept` 裁决，语义一字不变。
+闸门超时同样是 `unverified` / `deliverables_failed`：没被证明的答案就照没被证明上报，run 自己的停机 reason 不会被改写成失败。
 
-因为 `machine_only` 就是 `verified`，所以一条声明了判据、guard 又 `skip` 的 CLI run：
-判据全通过时退出码是 **0**（不再是 4），判据有失败时是 **2**。
+### 补齐轮：判据没过换来一轮（issue #435 / #436）
 
-改之前这两个面是**自相矛盾**的：判据已经**失败**的 run 仍然退 **4**（「没人验过」）、终稿标题
-还是朴素的 `=== 终稿 ===`，而这次 run 自己的 metrics 里明明记着 `deliverables_failed: 1`——
-机器已经判了，CI 读到的退出码却说它没判。本机修前实测的那一对是 `4` / `4`（判据通过 / 失败），
-修后是 `0` / `2`。
+机械裁决过去只在两个出口上改标签：`judge_done`（issue #435）与预算类停机 `max_rounds_cap` / `continuation_exhausted`（issue #436）。两处都会查判据、没过就降级 `verification`，但控制流里没有任何东西读这个结果，于是 run 带一个标签收场，盘上什么都没有（`judge_done` 实测精确率 **77%**，中位置信度 **1.00**——自信地错）。两个出口现在都**再给一轮**：
 
-**没有声明 `deliverables` 的宿主完全不受影响。** 没有判据就没有「机器结论」可以压过任何东西：
-guard `skip` 仍然产出 `{ status: "skipped", reason: <guard 自己的 skip 原因> }`，CLI 仍然退 **4**，
-payload 无键、metrics 无键、事件无字段。引擎自己的发布冒烟也属于这一类——
+1. 停机 reason 是 `judge_done`、`max_rounds_cap` 或 `continuation_exhausted`；
+2. 至少一条判据没过（`deliverablesAllPassed === false`）。
 
-四条边界是刻意的：
+引擎随后注入一条 `judge-control` 用户消息，点名叫出没过的判据（它们的 `name` 与你的 `check` 返回的 `detail`——引擎从不解读判据内容），循环继续。模型真的把交付物写出来了，下一遍就重算判据并可能走到 `verified`；没写出来，run 仍以本来会取的那个裁决收场。三处调用点（governor 的停机分支、圈外的强制收尾、`judge_done` 出口）跑同一个闭包，所以每一张脸上的行为都一致。
 
-- **`termination.reason` 不被改写。** 闸门只改 `verification`，不引入新的停机原因；
-  既有的 `final_guard_unverified` 路径（修订次数触顶、不可续跑降级）一字未动。判据唯一
-  影响到的控制流是下面那一节「`judge_done` 的交付物补齐轮」——它**多给一轮**，不改写停机原因。
-- **guard 报错 + 判据全通过仍然是 `error`。** guard 抛异常/超时是**基础设施故障**
-  （宿主回调写错、依赖挂了），把它升级成 `verified: machine_only` 等于用一条机器判据
-  盖掉一次真实故障——宿主会读到「至少机器验过了」，而它该去修的那次故障被藏起来了。
-  这个不对称是故意的：判据**失败**照样赢（`unverified`），因为「机器说没过」是一个
-  已决的答案，而「guard 坏了」不是。
-- **不可续跑终局也照核一次。** `max_rounds_cap` / `stall` /
-  `continuation_exhausted` 上判据会跑一遍并记账，`revise` 收尾仍是既有的
-  `non_continuable`。闸门只贴标签，不新造停止行为。这一面唯一的控制流后果是下面那节
-  **预算类停机的补齐轮**（issue #436）：判据没过、且停机原因在引擎允许扩的集合里时，run 先多跑
-  一轮把答案写下来，再降级。
-- **事件只多字段。** `type: "final_guard"` 的事件带 `deliverables_failed: <n>`
-  （只在声明了判据时出现），machine-only 那一格另带 `machine_only: true`——
-  它的 `action` 仍是 `"skip"`、`reason` 仍是 guard 自己的 skip 原因，宿主不必读 metrics
-  就能观测闸门。既有事件字段一律不动。
+三道边界，全部复用而不是新造：
 
-判据里该用哪个路径键：`fileWrites[].path` 是 `tool_use.input[pathKey]` 的**原始值**
-（逐字，可直接 `stat()`）；`filesWritten[].path` 是 judge timeline 的 40 码点摘要
-（只能当提示，见上面那张载荷表）。拿摘要建判据会**系统性误拦**已经做对的 run。
+- **一个 run 一次。** 补齐轮占用那个**落盘**的一次性旗标（run state 里的 `deterministic.guardExtension.used`，由 `src/loop/resume-manager.js` 恢复），于是一个 run 最多只多一轮，崩溃 + 续跑也不会再铸一份配额。没有上界时的实测形态是「judge 一直说完成 + 判据一直没过 ⇒ 剩下每一轮都被花掉」（4 轮 → 8 次 provider 调用）。
+- **governor 自己的扩轮闸门**（`extensionAllowed`）与**预算闸门**（上一次真实 API 输入已超过 `context.budgetTokens` 时拒；本轮的每轮聚合输出预算已经归档/打 stub 过工具结果时拒）逐字适用。
+- **`stall` 永远不补**——stall 本身就是「没有进展」，给它轮数只是烧预算。未声明判据时 byte-for-byte 不变：不多一轮、不多一次请求、不多一个指标键。健康的 run 不会被训话。
 
-**本仓出厂的宿主只给「命名判据」，不开放谓词（issue #391）。** CLI（`erix chat` / `erix repl`）
-有 `--require-deliverable [<path>]`，pi 扩展有 `requireDeliverable: true` 与 `deliverablePaths: string[]`。
-两个工厂都在 `bin/final-guard.js`：`createDeliverableChecks`（`bin/final-guard.js`）产出
-`files_written_exist`，`createNamedDeliverableChecks`（`bin/final-guard.js`）按宿主声明的路径
-逐条产出一条判据。**都不接受宿主自带 `check` 函数**：
-函数没法安全穿过扩展/工具边界（pi 要序列化 `details` 与 `structuredContent`，扩展装载面不是数据通道），
-所以那个面只能选「跑哪几条命名判据」。
+**补齐轮不重写 `termination.reason`。** 它只是多给一轮；把交付物写出来的 run 仍走它本来会走的那个出口（通常是 `end_turn` 且 `verified`）。
 
-**两种语义，都刻意保留。** 它们回答不同的问题，谁也不是谁的细化：
+**每一张脸上的指令是同一句话。** 注入的控制文本点名没过的判据，并以工单认定的那句缺失指令开头：**先把结论写进交付物路径**（落盘优先——只许写工具与只读检查，不许新增计算，正文里说「我早就做了」不算）。
 
-| 声明方式 | 它问的问题 | 判据 | 模型什么都不声明时 |
-|---|---|---|---|
-| `requireDeliverable: true`（裸 `--require-deliverable`） | 「**你说过要写的东西**还在盘上吗」 | `createDeliverableChecks()` 读 `fileWrites` | 空集合时**通过**；`fileWritesBlind` 为真时仍通过，但附带可见的 `detail` 降级，因为空台账不证明没有写入文件 |
-| `deliverablePaths: [...]`（`--require-deliverable <path>`） | 「**这次任务要求的这些文件**在盘上吗」 | `createNamedDeliverableChecks(paths)` 读宿主清单 | **不通过**（判据与模型的嘴无关） |
+宿主能观测到什么：报告「引擎又给了一轮」的那条扩轮事件（issue #435 / #436 的形态，带区分两张脸的 `stop_reason` 与失败判据条数），外加 `verification.metrics.deliverable_gap_rounds`（**只在**真的补过一轮时出现）。
 
-#### `judge_done` 的交付物补齐轮（issue #435）
+### 自带的机械判据
 
-`judge_done` 是最省钱的出圈方式，而它从前是**唯一一处「机器结论只换来一个标签」**的地方：
-判据一直有核（`judge_done` 本来就在 guard 的停机原因集合里），失败也会把 `verification` 压成
-`unverified` / `deliverables_failed`——但 `deliverablesAllPassed` 在控制流里**一个读者都没有**，
-于是 run 照样收尾。按 run 口径实测：`judge_done` 的 precision 只有 **77%**，confidence 中位
-**1.00**（很自信地错）。
+- `files_written_exist`——每个被声明的路径都必须在盘上存在。它读 `fileWrites` / `execWriteCount` / `execWriteUnresolvedCount`，并把盲区当作「没写过」。
+- `files_written_content_not_placeholder`——用 `--require-deliverable-content` 声明（默认关闭，计入 20 条判据上限）：
+  - `fileWrites` 里的每个路径都必须存在、可读、**非空**，且**不整篇只是** `TBD` / `TODO` / `FIXME` / `<placeholder>`（大小写不敏感；markdown 装饰与结尾标点忽略，于是 `## TODO` 与反引号包住的 FIXME 会被抓）；
+  - 正文里**含有**但不**等于**占位符**按设计通过**（`TBD: fill in tomorrow` 是普通正文）。这条反向锚点不是客气：一条见到含就判负的判据会把普通笔记变成失败；
+  - 闸门只在 run 自己的事实说「写过」时才读被声明的路径。两条判据都是机械的，**不发**模型调用，所以闸门不花 provider 往返，也不会被说动。
 
-**这是行为变更，对声明了 `deliverables` 的宿主是 breaking。** 下面三条**同时**成立时，run 会多跑
-**一轮**而不是停机：
+### 待答应的 `tool_use` 在引擎自产控制文本之前先结清（issue #393 / #394）
 
-1. 停机原因是 `judge_done`；
-2. 本轮 guard 裁决是 `accept`；
-3. 至少一条声明的判据没过（`deliverablesAllPassed === false`）。
+如果这次停机在最后的 assistant 消息上留下一个**未答应的 `tool_use`**——强制收尾那一轮答的是工具调用而不是文本——闸门先用一条引擎自写的 `tool_result` 把它结清（`is_error: true`，内容是 `PENDING_TOOL_RESULT_TEXT`（`src/loop/pending-tool-result.js`），以 `[erix]` 标记开头），然后才注入控制文本。注入的用户消息绝不能把 `tool_use` 与它的结果拆开，否则类库自己的消息校验器会在**请求一个字节都没发出**时本地抛 `invalid_messages`（2026-10-22 实测：零 HTTP；严格一点的上游对这种形态答 400，宽容的 OpenAI 兼容中继答 200 并让模型自己编一个结果），宿主拿到 `termination: failed`。那条 `tool_result` 陈述的是一个事实（「这次调用从未执行」），所以调用本身**不**执行；`tool_use` id 读不出来的尾巴不可修复，run 就以没有补齐轮时的样子降级。
 
-引擎随后注入**一条** `judge-control` 用户消息，点名失败的判据（判据的 `name` 与你 `check` 返回的
-`detail`——引擎从不解释判据语义），循环继续。模型真把交付物补上，下一次 attempt 重算判据就能拿到
-`verified`；补不上则与从前逐字一致（`judge_done` + `unverified` / `deliverables_failed`）。
+**结清同样发生在每一条引擎自产控制文本之前，不只在这条桥上**（issue #394）。另外两个注入口有过同一个洞：**强制收尾**（`forceFinalIfNeeded`（`src/loop/termination.js`），它的 `【强制收尾】`指令过去是在校验消息顺序**之前**push 进去的）与**补齐轮的续跑消息**（`applyGovernorExtension`（`src/loop/orchestrator.js`）覆盖扩轮路径；停机后的续跑消息是它的兄弟）。三处现在都调同一个实现 `answerPendingTailToolUses`（`src/loop/pending-tool-result.js`），它复用配对判据 `pendingTrailingToolUses`（`src/messages/rounds.js`）与唯一的结果构造器 `buildToolResultFact`（`src/tool-fact.js`）。于是最后一条 assistant 消息带着未答应 `tool_use` 的 run——**被截断的工具调用轮**：provider 以 `max_tokens` / `finish_reason: "length"` 回了 `tool_calls` / `tool_use` 块，而续跑预算用尽——现在会走到它真正的终局，而不是 `failed` / `invalid_messages`。**行为变化：**这类 run 过去被 `termination: { reason: "failed", errorCode: "invalid_messages" }` 拒掉（CLI 退出码 **1**）并**丢掉终稿**；现在以 `continuation_exhausted` 收场、`finalText` 有值（没声明判据时退出码 **4**，因为 `verification` 仍是 `skipped` / `no_checks`），并多出一条引擎自写的 `tool_result` 与一条 `:control:` transcript 行。这条 `tool_result` 同样只陈述事实——调用**不**执行，模型可以重发；`tool_use` id 读不出来的尾巴**不**结清，于是 run 照旧上报 `invalid_messages`。把 `failed`（或退出码 1）当「可重试」的宿主必须重读这些 run：它们现在能跑完。
 
-四条上界，全部复用既有机制、不新造：
+### 引擎仍然不主张什么
 
-- **每 run 一次。** 补齐轮与预算类停机的补跑桥（#386 切片 3）**共用** `guardExtensionUsed` 配额，
-  所以一个 run 无论谁先开口，总共只能领一次「额外一轮」；配额随 run-state 落盘，崩溃后重新续跑
-  不会再领一份。不设限的实测形状是「评审恒 done + 判据恒失败 ⇒ 剩余轮次全被烧掉」（4 轮烧成
-  8 次 provider 调用，终局反而变 `final_guard_unverified` / `non_continuable`）。
-- **governor 自己的扩轮闸**（`extensionAllowed`）与**预算闸**（`guardExtensionBudgetAllows`：
-  上下文预算 + 聚合输出预算）逐字照用。
-- **`skip` / `error` 永不触发。** 「没人验收」不等于「交付物没交付」，那两格保持既有的
-  `unverified` / `error` 结论。
-- **未声明判据 ⇒ 逐字不变**：不多跑一轮、不多发一次请求、不多一个 metrics 键。
-
-宿主能观测到什么：一条 `type: "final_guard_extend"` 事件，带 `guard_extension: false`、
-`reason: "deliverables_failed"` 与 `deliverables_failed: <n>`（与 guard 补跑桥同一个事件名——
-它就是「引擎又给了一轮」这件事，两个触发面仍然可区分），以及
-`verification.metrics.deliverable_gap_rounds`（**只在**真的发生过补齐轮时出现）。
-
-#### 预算类停机的补齐轮（issue #436）
-
-`judge_done` 不是唯一「机器结论没有读者」的停机面。另一半是**预算类停机**，而且它们恰恰是
-「算出来了但没地方写」撞上的那两格：循环被 `max_rounds_cap`（或 `continuation_exhausted`）掐停，
-判据核过一遍、没过，run 带着一个标签收尾，盘上什么都没有。#435 只接了其中一个停机面；本单把
-**同一段落地动作**接到 `FINAL_GUARD_EXTENDABLE_REASONS` 上，并且**两条出口都接**——
-`src/loop/orchestrator.js` 里 governor 的 stop 分支，以及出圈后的强制收尾那一段。**没有第二套
-nudge**：三个调用点跑的是同一个闭包，它复用的还是 `extensionAllowed` 那道闸、同一道预算闸，以及
-#386 补跑桥那**同一份**一次性配额（`guardExtensionUsed`）。所以一个 run 仍然最多只多领一轮——
-无论哪个机制先开口——而且「跑 → 崩 → 续跑」不会凭空多出一份（旗标落在 run state 里）。
-
-三格就是这份契约的全部：
-
-| 机器证据 | 停机原因 | 结果 |
-| --- | --- | --- |
-| `deliverablesAllPassed !== false`（没声明判据，或全过） | 任意 | **逐字不变**——不多跑一轮、不多发一次请求、不多一个 `deliverable_gap_rounds` 键。健康的 run 不会被啰嗦 |
-| 任一条判据没过 | `max_rounds_cap` / `continuation_exhausted` | **一轮**补齐轮：引擎注入**一条** `judge-control` 用户消息，循环继续；模型真把交付物写下去，下一次 attempt 重算判据就可能拿到 `verified` |
-| 任一条判据没过 | 这个集合之外的任何原因（含 `stall`） | **不补**——run 与从前逐字一致（`final_guard_unverified` / `non_continuable`）。stall 的定义就是「连续无进展」，给它轮次是纯烧钱 |
-
-三条值得逐字读的边界：
-
-- **触发面是机器证据，不是 guard 的意见。** 补齐轮读的是 #435 读的**同一份**「本轮
-  `deliverablesAllPassed === false`」，所以 `skip` / `error` 那两格照旧永不触发（「没人验收」
-  不等于「交付物没交付」）；`revise` 有它自己那条 opt-in 补跑桥——两个触发面互不顶替。
-- **`termination.reason` 仍然不被改写。** 补齐轮多给一轮，不改写停机原因：真把交付物写下去的 run
-  走它本来那条出口（实测形状是 `end_turn` + `verified`），补不上的与从前逐字一致。
-- **每个面用的是同一句话。** 注入的控制文本点名失败的判据（判据的 `name` 与你 `check` 返回的
-  `detail`），并以工单点名缺失的那句开头：**先把结论写进交付物路径**（`落盘优先`——
-  只做写入与只读核对，不开启新的计算，正文里一句「我已经做了」不算数）。governor 的收尾 nudge
-  现在也说同一句话：那条 nudge 是撞墙之前最后一次带工具的真实轮，而工单里的失败形状是「根本没
-  得到把东西写下来的那一轮」，不是「算不出来」。
-
-宿主能观测到什么：与 #435 同一个 `type: "final_guard_extend"` 事件，但多带一个 `stop_reason`
-字段（`"judge_done"` / `"max_rounds_cap"` / `"continuation_exhausted"`），两个触发面因此仍然可
-区分；外加 `verification.metrics.deliverable_gap_rounds`（**只在**真的发生过补齐轮时出现）。
-
-#### 内容判据：`files_written_content_not_placeholder`（issue #435）
-
-引擎**不内置**任何判据、也不读盘（就是上面那条分工纪律）。按 run 口径暴露出来的缺口在**出厂**
-这一侧：`bin/final-guard.js` 的两个工厂都只问 `exists()`，于是「文件在盘上」被当成「交付物已交付」。
-在判完成却 0 分的实测 run 里，**8 个有 7 个是文件都在、内容错**；一次提示词实验还把失败模式推得更
-具体——系统提示词加上「开局先建交付物骨架」之后，两个 run 第 1 轮写了 `TBD` 骨架、再没回去填。
-
-`createContentDeliverableChecks()` 追加一条**可选**命名判据，CLI 面是
-`--require-deliverable-content`（默认关闭，计入 20 条判据上限，且与其他判据一样**必须与
-`--final-guard` 同用**）：
-
-- `fileWrites` 里的每个路径都必须存在、读得出来、**非空**，且**整份不等于** `TBD` / `TODO` /
-  `FIXME` / `<placeholder>`（大小写不敏感；忽略 markdown 装饰与句末标点，所以 `## TODO` 与
-  被反引号包住的 FIXME 都会被抓住）；
-- **含但不等于**占位符的正文**刻意放行**（`TBD: 明天补数据` 是正常正文）。这条反向锚不是客套：
-  一条会误杀正常内容的判据会被宿主直接关掉，而关掉的闸门比没有闸门更弱；
-- 它**不**声称内容**对**。机器判不了语义，一个错答案只要不是占位符照样过。要判正确性，请用你自己
-  的 `check` 或外部评分器。
-
-布尔那条是「没撒谎」判据，不是「做了事」判据：**一次工具都没调**的 run 不会声明任何写路径，
-于是判据通过、`verification` 变成 `verified`（issue #391 回帖里的实测）。「这次必须交付
-`report.md`」只能靠命名路径表达。反过来命名那条也替代不了布尔那条——探索型任务事先不知道文件名，
-但「别声称写了 A 又把 A 写丢」仍然要核——所以宿主可以两条都给（条数相加，合计受
-`DELIVERABLES_LIMIT` 约束）。
-
-四条随之而来的事实：
-
-- **两者都不能单独用。** 判据是拦 guard `accept` 的闸门，而引擎只在 `finalGuard` 存在时才核它
-  ——所以 `--require-deliverable` 不带 `--final-guard`（以及 `requireDeliverable` / `deliverablePaths`
-  不带 `finalGuard: true`）是**用法错误**，不是静默空转。CLI 那一种组合的行为从 `exit 4` 变成了 `exit 1`。
-- **`cwd` 是宿主的责任。** 判据按 `cwd` 解析相对路径，而那个 `cwd` 只在宿主传了
-  `runToolLoop({ config: { run: { cwd } } })` 时才存在（扁平 `cwd` 已在 issue #498 S3 的 A15 退役）；引擎永远不补、不 `chdir`、也不检查它是否存在——判据于是 fail-closed
-  （`ok:false`），这正是 #391 的原始症状。`erix chat --cwd <dir>`（缺省进程工作目录）与 `erix_run`
-  必填的 `cwd` 参数就是这处接线。绝对路径不需要 `cwd`。
-- **判据与 guard 共享一份预算。** 两者的上限都是 `finalGuardTimeoutMs`，而判据在**每次** attempt
-  里跑在 guard **之前**，所以按「3 × 超时」算硬 abort 余量的宿主，每声明一条判据就要多留一个超时
-  （1 条判据 + pi 扩展的 10s ⇒ 3 × (10s + 10s) = 60s；N 条 ⇒ 3 × (10s + N × 10s)）。
-- **布尔那条的已知局限。** `fileWrites[].path` 是模型给的**原始**路径：若它是相对路径而宿主 `cwd`
-  与进程工作目录不同，存在性检查会按进程 cwd 解析、可能误判。要求「某个具体文件必须在盘上」请用命名判据。
-
-### 宿主侧的 guard 接线与截止线余量（issue #314）
-
-pi 宿主扩展（`examples/pi-extension/erix-run-core.js`）带一个 `finalGuard` 开关，**默认关**。
-开关关着时，扩展交给 `runToolLoop` 的 options 里**根本没有 `finalGuard` 这个键**（而不是一个值为
-`undefined` 的键），所以 `verification` 仍是 `{ status: "skipped", reason: "no_final_guard" }`，
-`end_turn` 依旧是一个声称而不是一个证明。传 `finalGuard: true` 时，循环才会拿到回调，并拿到一个
-**显式给小的** `finalGuardTimeoutMs`（`FINAL_GUARD_TIMEOUT_MS`（`examples/pi-extension/erix-run-final-guard.js`）= 10000），
-而不是依赖引擎默认的 30000。
-
-这个超时必须显式给，理由在 guard 所处的位置：引擎只在**轮边界**查 run 截止线
-（`remainingMs`（`src/loop/orchestrator.js`）），stop 判定 → guard 调用之间**没有** deadline 检查；
-而骑在循环之上的宿主自己还有一根硬 abort 定时器（`runErixRun`（`examples/pi-extension/erix-run-core.js`））。
-靠引擎默认值时，一次 guard 调用 + 最多 `finalGuardMaxRetries` 次 revise 可以等 `3 × 30000` ms
-——全部落在宿主定时器早已过期**之后**：token 花了，结论被自己的 abort 抢掉。所以扩展同时做两件事：
-把单次等待预算压低，并把硬 abort 往后挪 `FINAL_GUARD_WORST_CASE_MS`（`examples/pi-extension/erix-run-final-guard.js`，= 3 × 10000 ms），
-而下发给引擎的 run 截止线**不动**（不拿它掩盖额外开销）。
-
-开启的最坏成本：**最多 2 个额外模型往返**（引擎 `finalGuardMaxRetries` 默认 2）+ **最多 3 次
-guard 等待**（每次上限是 `finalGuardTimeoutMs`）。成本落在宿主载荷的 `diagnostics.finalGuard`
-（调用次数 / 累计墙钟 / `reviseRounds` / 声明与对不上的基点 / 派生结论提醒），与压缩、notes 两层
-平级；引擎自己的计数仍在 `verification.metrics` 上（`guardMetrics`（`src/loop/orchestrator.js`））。
-宿主不得把自己的计数当成引擎的，所以两边各带一个 `source` 字段。
-
-扩展的谓词（`inspectFinalDraft`（`examples/pi-extension/erix-run-final-guard.js`））故意做得很窄：
-终稿四段（`FINAL_DRAFT_SECTIONS`（`examples/pi-extension/erix-run-final-guard.js`），段名槽位也只在开关打开时
-才写进系统提示词），外加**一个**硬闸——「基点」段声明的每个字面值必须在**本次** run 的
-`tool_result` 块里逐字出现（`collectToolResultText`（`examples/pi-extension/erix-run-final-guard.js`））。
-其余（比值、百分比、「总计」类）只提醒不拦。声明的基点对不上时，**任何分支都不 accept**：
-重试用尽后循环以 `final_guard_unverified` 收尾，`verification.status` 为 `unverified`（`max_retries`）——
-这是 fail-closed 规矩过了，不是答案过了。
+引擎没有「交付认证」或「完成认证」层。它报告轮数、工具、文件调用、归档、终止与核验这些事实，并检查宿主声明的判据。任务是否完成、交付物是否满足要求、能否自动流向下游，仍然由宿主、测试系统或人工评审决定。
 
 ### NotesStore 接口、作用域与写契约（0.12.0）
 
@@ -4947,30 +4634,20 @@ scope 目录数，`purged` 为删除的记录文件数）。可选 `before` 参�
 契约的生命周期义务只有 `complete`（把整个 scope 的 `active` 置成 `done`）与一个
 真的按自己的时钟删到期记录、并对不可解析的 `before` 报错的 `purge`。
 
-### CLI 侧来源 guard
+### CLI 侧交付物判据
 
-`bin/final-guard.js` 中的 CLI guard 是确定性的来源检查器，而不是任务完成度评估器
-（ADR-016）。证据是本 run transcript 里的 `tool_result` 文本（账本自身的字节）；没有可重放性过滤——每条工具结果都是证据。issue #1266（P9）删掉了字节保真的 `toolOutputs` 归档：超限结果只留开头片段 + 引擎桩，因此只存在于被丢掉尾部里的值不再可取。（旧 transcript 的 legacy capture manifest 仍可读，但新 run 不再写。）guard 用字符串相等
-比对信封声明的 `findings` 与归档捕获值；**从不解析自由散文**。
+issue #1338 删掉了 CLI 的来源检查器：捕获/证据比对（`bin/final-guard.js` 与
+`bin/final-guard-support.js`）、把完成信封声明的 `findings` 与归档里的 `label=value` 候选按逐字
+相等比对的规则，以及驱动「重新询问」的那条 revise 循环。`findings` 字段本身也从 wrap-up 信封里
+删除（只留 `selfReport` 的 `{ done, summary, output }`），于是已经没有可比对的东西——一个必须成立
+的值现在声明成一条读引擎事实的判据，而不是一个指望在归档里被找到的标签。
 
-- 声明的 label 命中归档值 → 该条通过；
-- 声明的 label 在归档里存在但值不符 → `action: "revise"`（伪造信号），消息里带上捕获值；
-- 声明的 label 在归档里完全不存在（例如派生计数）→ 告警并跳过该条：既无法核验也无法
-  证伪，在此处打回只会诱发绕路（已实测）；
-- 归档里有捕获值、信封却一条都不声明 → `action: "revise"`。有东西可比却不声明，是模型
-  跳过了声明步骤，并不等于“本任务没有可核验值”。guard 在 `finalGuardMaxRetries` 内重试，
-  之后 fail-closed 到 `unverified`；绝不会静默放过。
-
-整个 run 没有归档输出时返回 `action: "skip"` 与 `reason: "no_capture_evidence"`。
-归档输出里没有可提取候选值时返回 `action: "skip"` 与
-`reason: "no_extractable_candidates"`。guard 不添加自然语言推断、关键词猜测或相似度
-规则。跳过检查仍不等于 `verified`。
-
-当 loop 必须用 LLM 把散文终答归一化成信封时（`ERIX_WRAPUP_NORMALIZE=1` 或
-`reflection.wrapupNormalize`），归一化器只许搬运：每个归一化后的 finding 值都必须逐字
-出现在模型自己的终答文本里，否则该条在 guard 看到之前就被丢弃。LLM 不得在通往核验的
-路上“修好”模型的值，那会让核验不可复现。这道闸门就是 `normalizeModelJson` 给收尾信封的
-同一道（issue #406 B2-b）——引擎与公开归一化器不可能对「什么叫逐字」各持一说。
+活下来的是机械的那一半，并且直接接进交付物闸门（见「终答核验」）：`files_written_exist`
+（`--deliverable-path` / `--require-deliverable`）与 `files_written_content_not_placeholder`
+（`--require-deliverable-content`）。宿主可以依赖的两个结论：guard 时代的 reason
+`no_capture_evidence` / `no_extractable_candidates` 消失——没声明判据的 run 是 `skipped` / `no_checks`；
+而没声明判据依然不是证明：wrap-up 归一化器的「只许搬运」规则（issue #406 B2-b：归一化出的值必须
+逐字出现在模型自己的终答文本里，否则该条丢弃）不变，因为它属于信封，不属于 guard。
 
 ## 取回与 request-view 折叠
 
@@ -5186,7 +4863,7 @@ navigation digest，并在适用时包含 JSON skeleton；配对的 `tool_use` �
   「从没传过钩子的 run」的全量档案行与全量事件序列逐字比一遍（除时钟 `ts`、随机 `toolCallKey` 与时钟粒度
   的 `durationMs`）。
 - **抛错 / 返回非字符串永不致命。** 记进 `diagnostics.steer.rejected`，并走
-  `reportObserverError(..., { channel: "nextUserTurn" })`——口径同 `finalGuard` 校验失败（计数 + 降级）：
+  `reportObserverError(..., { channel: "nextUserTurn" })`（计数 + 降级）：
   run 的 `termination`、`verification` 与账本一毫不动，该边界就是不注入。
 - **终局诊断。** 用了钩子的 run 返回
   `result.diagnostics.steer = { offered, injected, rejected, lastRound }`（`offered` = 被问的边界数，
@@ -5581,8 +5258,8 @@ T1 承诺的双写期到一个 minor 为止，本刀就是结束它的那一刀�
 | `max_tokens_tool_use_dropped` | `fact` | 不可删 | 一轮被 `max_tokens` 截断且带 `tool_use` 的响应连整轮一起被丢弃——账本里没有那一轮的消息行，所以「丢了哪几个调用、它们的 `toolCallKey`、当时的 `maxTokens`」只有这条事件记得。 |
 | `compaction_strategy_fallback` | `fact` | 不可删 | **名字保留、发射点已删（issue 261201-07）。** 它是已发布的契约名，所以仍留在分级表里；但曾经发它的机械预算兜底已删除，run 不再发它。折完仍装不下改由拆轮（`splitRoundForBudget`）处理；拆轮也装不下就让它自己失败（`context_window_exceeded`）。 |
 | `board_rejected` | `fact` | 不可删 | 新白板被拒收（超窗口派生的白板上限 `clamp(floor(窗口 × 0.5%), 300, 4000)` token，没有窗口配置时退回 `1500`（issue #1195） / 空板覆盖非空板）、白板保持旧值 —— 「这一折的白板被丢了、不是静默截断」的唯一记录。一个特例：续跑时上下文窗口比上次小（同一个 run 中途不再改窗口），这条拒收带 `round: 0`，且语义是**清空**旧板而不是保持（盘上那块板已不合当前窗口的预算；落盘的 run state 里 `board` 键缺席，`board_rejected` 记录就是原因）。 |
-| `final_guard` | `fact` | 不可删 | 本 run 的核验结论（见核验那节；`guard_error` / `unverified_error` 的 run 恰恰是宿主会重审的那批）。 |
-| `final_guard_extend` | `fact` | 不可删 | 扩轮请求与它的结果。 |
+| `deliverables` | `fact` | 不可删 | 本次 run 的闸门结果（见「终答核验」那节）。issue #1338 把本事件从 `final_guard` 改名而来；guard 的裁决字段（`accept` / `skip` / `revise` 与其后的降级裁决）随裁决一起删除。 |
+| `final_guard_extend` | `fact` | 不可删 | 多给一轮的请求与它的结果（issue #435 / #436）：交付物补齐轮，或扩轮。 |
 | `forced_final` | `fact` | 不可删 | 收尾阶段强迫交卷，它是终止故事的一部分。 |
 | `run_outcome` | `fact` | 不可删 | 终局的 run 级汇总记录（`runOutcomeRecord()`，append-only，跟在 `markRunState` **之后**），宿主按 `runId` 把它与 judge 记录 join。 |
 | `judge` | `fact` | 不可删 | `onJudge` 通道的那条决策记录。它**不是** `LoopEvent` 的一格 —— 那条记录里根本没有 `type` 字段（`emitJudge` 铺的是 `{ ...correlation, ...info }`）—— 所以档位按「宿主拿它入库时用的通道名」登记。 |
@@ -5598,7 +5275,7 @@ T1 承诺的双写期到一个 minor 为止，本刀就是结束它的那一刀�
 | `user_turn_guard_unrecoverable` | `fact` | 不可删 | 同上。 |
 | `final_text_textualized_tool_call` | `fact` | 不可删 | issue #862：引擎把**终稿正文**判成了「被文本化的工具调用」（上游把这次调用编进了 `content`）。判定本身就是那条事实 —— `result.finalTextShape` 只住在内存里（随 `result` 一起消失，不落账本行），而轮记录里那条 assistant 只有原始字节，既没记「引擎当时做过这个判定」也没带命中的 `marker`。删了它，一个「静默未交付却判 `completed`」的 run 就又无法事后审计了。 |
 | `host_steer_injected` | `fact` | 不可删 | issue #753（C1）：轮边界注入成功一条，带 `round` 与 `chars`。注入那条的正文在账本里是 durable 的，但「这一条是宿主转向、注入在第 N 轮」只在这里——宿主没看到注入时，本事件也是「钩子回了 null」与「根本没人装钩子」的分开凭据。 |
-| `deliverable_blind` | `fact` | 不可删 | issue #881：交付物判据这次**判不了**（finalGuard payload 的三个盲区键任一成立：`fileWritesBlind` / `fileWritesBlindToExec` / `execWriteUnresolvedCount > 0`）。那三个计数**只住在载荷里**（随 `result` 消失在内存，不落账本行），而裁决面仍是 `ok:true`（#711 的语义，本单不改）⇒ 这条事件是「判不了」这件事唯一的 durable 副本。删了它，「判据通过」与「本来就判不了」就又分不开了。 |
+| `deliverable_blind` | `fact` | 不可删 | issue #881：交付物判据这次**判不了**（闸门事实的三个盲区键任一成立：`fileWritesBlind` / `fileWritesBlindToExec` / `execWriteUnresolvedCount > 0`）。那三个计数**只住在载荷里**（随 `result` 消失在内存，不落账本行），而裁决面仍是 `ok:true`（#711 的语义，本单不改）⇒ 这条事件是「判不了」这件事唯一的 durable 副本。删了它，「判据通过」与「本来就判不了」就又分不开了。 |
 | `tool_output_aggregate` | `fact` | 不可删 | 聚合**判定**（`action`、`reason`、`budgetTokens`、`inlineTokens`、`costTokens`、`projectedTokens`、`contentLength`）。transcript 与归档只留字节，不留这些数 —— 见上面那段降级说明。 |
 | `recovering` | `fact` | 不可删 | 在退避等待**之前**发出；等待中被中止就没有下一次 `attempt` 可供重算。 |
 | `recovered` | `fact` | 不可删 | 这是**重试**成功告知（不是续跑）。没有任何 durable 处记着「答案是第几次尝试成的」。 |
@@ -5669,7 +5346,7 @@ assert.equal(
 
 **「已终」不等于「答案已落盘」。** `runStatus` 是**本仓的**状态名，引擎经 `markRunState` 写出去的那个
 值，不是宿主数据库的那一列。终态集合是 `RUN_TERMINAL_STATUSES` —— `succeeded`、`unverified_error`、
-`guard_error`（三个都由 `finish()` 按核验状态选出）、`aborted`、`failed`（抛异常那条路上的
+`guard_error`（前两个自 issue #1338 起由 `finish()` 按核验状态选出；`guard_error` 只为旧行保留在名字集合里，已经没有生产者——抛错或挂住的判据是**判据没过**，于是 `unverified` 是唯一不干净的核验状态）、`aborted`、`failed`（抛异常那条路上的
 `markRunState(signal?.aborted ? "aborted" : "failed")`）。而判据只认 `RUN_CLEANUP_SAFE_STATUSES` =
 `succeeded` / `unverified_error` / `guard_error`：这三个只在循环走到正常结尾、结果已经做出之后才写。
 `failed` 与 `aborted` 被排除在外，因为抛异常可以发生在 provider 已经流出碎片**之后**、任何成型
@@ -5707,32 +5384,20 @@ DELETE FROM run_events
 - 老轮次的打字机回放没了。碎片是逐 token 的唯一记录，所以删过的轮次重放时会看到终文「整块出现」
   而不是一点点打出来。
 - 成型那份全部留着：拼好的 `tool_use` / `tool_result` 事实（同一个 `toolCallKey`、同一个 `erix`）、
-  轮边界与 `usage` 台账、`attempt` 重试轨迹，以及裁决 —— `judge`、`final_guard`、`run_outcome`。
+  轮边界与 `usage` 台账、`attempt` 重试轨迹，以及裁决 —— `judge`、`deliverables`、`run_outcome`。
   这个 run 从头到尾仍然可审；丢的只是「它是怎么被打出来」那一层。
 - `derived` 当前是空集，所以这条判据根本不会有「宿主自定」那一类行：曾在那一档上的三个类型
   （`tool_output_aggregate`、`recovering`、`recovered`）现在是 `fact`，这是一个没证住的主张该有的
   保守一侧 —— 宿主删不掉它们，多留的是字节。
 - 删 `fact` 行不是这条判据的事，本节也没有任何一句话背书它。
 
-### 终稿核验与 recall 读不读这些行？（现验，不是推测）
+### 交付物闸门与 recall 读不读这些行？（现验，不是推测）
 
-- **终稿核验：不读。** 它的证据源是 **transcript**，不是事件流。它读的东西逐条列出 ——
-  下面这份是从 `bin/final-guard-support.js` 里逐字读出来的，不是推测：
-  - `store.load(runId)`，然后逐条轮记录：`messages[].content[]` 中 `type === "tool_result"` 的那些块，
-    经 `block.tool_use_id` 与 `block.content`（一个字符串，或一组 `{ text }` 块），以及 `record.round`
-    （只有当它是安全整数才用；否则标签里写成 `?`，但这条取证仍然计数）。issue #1266 起**没有
-    `toolOutputs` 归档可读**：超限结果是以「开头片段 + 引擎桩」的形状进候选池的；
-  - 兼容源：归档目录下的 `<archiveDir>/*.meta.json`，走 `readCaptureManifests` → `readArtifact`，
-    它读**并校验** `kind`（必为 `erix.tool-capture`）、`schemaVersion`（必为 `1`）、`truncated`
-    （必为 `false`）、`digest`（对工件重算 sha256 对比）、`archivePath`（必为清单同名的 `.txt`、
-    必在归档根内、必为普通非软链文件）与 `locator.lineStart` / `locator.lineEnd`（要验的那一段），
-    而 `display` / `round` 只用来拼标签与告警文案 —— 加上工件文件本身的字节；
-  - 交付物判据：`facts.fileWrites[].path`（按 `facts.cwd` 解析），然后盘上那些被声明的文件
-    （`exists`、非空、不是只有占位符）。
-  没有被读的（不管读者多容易预期它在）：`command` 在这份文件的任何一条读路径上都不存在；
-  `legacy: true` 是 guard **写在自己 capture 对象上的标记**（`archiveSourceTarget` 从 capture 上读它，
-  从不从清单上读）。`bin/final-guard*.js` 里没有任何一处读 `delta` / `tool_call` /
-  `reasoning_delta`。删 `stream` 行不可能改变核验结论。
+- **交付物闸门：不读。** 它的证据是引擎自己的 run 事实（写工具调用、台账的 exec-write 行、宿主传的
+  `cwd`），既不是事件流，也不是归档的工具输出。issue #1338 删掉了来源 guard 与它读 transcript 的
+  证据来源（`bin/final-guard*.js`）以及它所驱动的 `findings` 比对，于是本节原本要回答的问题——删
+  `stream` 行会不会挪动一个裁决——已经没有主体。剩下的答案对闸门依旧成立：它不读任何事件行，
+  所以删 `stream` 行不可能改变裁决。
 - **recall：没有可读的东西。** bounded recall 在本仓已退役 —— store 上**没有** recall 读方法；
   它的读面是 `load`、`loadRawRows`、`loadRunState` 与 `loadRunStateStatus`。（标识符 `recall` 仍会出现在
   `src/` 里——作为工具结果 TTL 检索提示的笔记证据参数：`src/loop/note-prompt-hint.js` 的 `resolveNoteRecall`
@@ -5918,8 +5583,7 @@ issue #407 起，流式一侧也会把 `delta.reasoning`（字符串或 `{ conte
 - 每个非用户撰写轮次都带 `meta.synthetic: true`；真实用户与 assistant 轮带
   `meta.synthetic: false`。
 - transcript 带标记时 `meta.source` 标明注入方：`judge-control`（引擎自写的控制文本：
-  round-judge 方向提示与续跑催促、extend / extend+redirect 续跑文本、`finalGuard` 的
-  `revise` 消息、强制收尾指令，以及 blocked 拦截路径写进快照的方向提示——issue #323）、
+  round-judge 方向提示与续跑催促、extend / extend+redirect 续跑文本、交付物补齐轮的提示、强制收尾指令，以及 blocked 拦截路径写进快照的方向提示——issue #323）、
   `audit-intercept`（重复命令拦截文本）、`system`、`fold-summary`（折叠横幅）、
   `wrapup`，或 `textPreview`（assistant 轮的旧版预览兜底）。
 - `judge-control` 消息仍留在模型可见的会话里（主模型必须仍能看到它们）；它们只被排除在
@@ -5954,7 +5618,7 @@ provider 会拒收纯文本的 assistant 历史。受支持的模式是单 store
 状态、折叠/导航计数、终止原因，以及工具/checkpoint/未存上（`unpersisted`）计数。
 当前终止原因使用与 loop 相同的取值，包括 `end_turn`、`no_tool`、`stall`、
 `max_rounds_cap`、`judge_done`、`continuation_exhausted`、
-`final_guard_unverified`、`aborted`、`failed`。
+`deliverables_unverified`、`aborted`、`failed`。
 
 `todoStateProvider` 是可选的宿主 todo 状态回调。`semanticStateProvider` 是可选的宿主回调，
 提供有界语义文本与版本。版本不匹配会把语义部分标为 `stale`；语义数据是增量，不能覆盖
@@ -6612,7 +6276,7 @@ run-state 的**快照通道已删除**。`TranscriptStore` 上不再有 `markRun
 
 1. **durable 账本**——轮记录、消息行、折叠行、恢复行、`events` 行。`events` 承载不可重算的事实，其余事实在续跑时从账本重算。还可能续跑的 run，请不要删它的 `events` 行。
 2. **内存态 run state**——引擎每轮重建，并以 `runState.rendered` 注入模型；同一个对象作为 `result.runState`（抛错路径上是 `error.runState`）交给宿主。它是 run 内的值，不再是落盘形状。
-3. **宿主自己的状态**——引擎不再写任何 run 状态。请自行派生：跑出结果时按 `result.verification.status` 记 `succeeded` / `unverified_error` / `guard_error`；抛错时按 `error.termination.reason` 记 `aborted` / `failed`。`RUN_TERMINAL_STATUSES`、`RUN_CLEANUP_SAFE_STATUSES` 与 `streamCleanupEligible` 仍是流清理判据的词汇表。
+3. **宿主自己的状态**——引擎不再写任何 run 状态。请自行派生：跑出结果时按 `result.verification.status` 记 `succeeded` / `unverified_error`（issue #1338：`verification.status` 只有三档——`skipped` / `verified` / `unverified`，而 `guard_error` 已**没有任何生产者**，它只为旧版本写下的行留在 `RUN_TERMINAL_STATUSES` / `RUN_CLEANUP_SAFE_STATUSES` 的名字集合里）；抛错时按 `error.termination.reason` 记 `aborted` / `failed`。`RUN_TERMINAL_STATUSES`、`RUN_CLEANUP_SAFE_STATUSES` 与 `streamCleanupEligible` 仍是流清理判据的词汇表。
 
 轮记录不再带 `runState` / `runStateMeta`，`deterministic.eventsWatermark` 一并删除。仍在实现那四个已删方法的 store 依然被接受（多出来的属性被忽略），但没人会再调它们。
 

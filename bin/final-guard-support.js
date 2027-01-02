@@ -75,7 +75,8 @@ async function captureStubForResult(block, evidence) {
 }
 
 /**
- * 折叠桩的后缀（200 字码点预算内）。两格都以「省略 findings」收尾，区别只在取回动作指哪里：
+ * 折叠桩的后缀（200 字码点预算内）。两格的取回动作指哪里不同（issue #1338：尾部「请省略 findings」已随 findings 协议删掉，
+ * 现在只剩取回动作本身）：
  * 有证据 ⇒ note-first；无证据 ⇒ 重读 + 一句「本场无可复原的笔记记录」（不伪报「有记录」）。
  *
  * ⚠ 本处的无证据分支**不**拄 `noteRecallHint().clause` 的全文：那个 `clause` 带 #741 的完整原因子
@@ -91,7 +92,7 @@ function guardRecallSuffix(evidence) {
   // （无证据那一格它本身就写着「本场无可复原的笔记记录」）。在这里再分叉一次就是第二把尺——
   // 实测会把同一句话写两遍，而这条桩是 200 码点 + `budgetTokens` 双预算的受保护消息（memento S2
   // 就是这样死在 `invalid_budget` 上的）。
-  return `；后续${noteRecallHint(evidence).shortClause}；若无法确定性重算，请省略对应 findings 声明`;
+  return `；后续${noteRecallHint(evidence).shortClause}`;
 }
 
 /**

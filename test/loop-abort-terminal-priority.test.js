@@ -224,8 +224,9 @@ test("abort in the judge nudge window terminates as aborted and issues no furthe
 });
 
 // ── issue #282 漏网面 · 路径 B：循环**自然耗尽**后的 cap 收尾整段原先在 try/catch 之外 ────────────────
-// 中止落在收尾的 finalGuard 里（宿主点停止 → guard 正常返回）：改前既不查 signal，也拿不到 error，
-// 终局照原样是 final_guard_unverified / max_rounds_cap，且**不抛错**。
+// 中止落在收尾的交付物闸门里（宿主点停止 → 判据正常返回）：改前既不查 signal，也拿不到 error，
+// 终局照原样是 max_rounds_cap / deliverables_unverified，且**不抛错**。
+// （issue #1338：原先驱动这一格的是 `finalGuard` 回调，现在同一个 await 边界是交付物闸门的 `check`。）
 test("abort inside the post-loop max_rounds_cap finalization terminates as aborted (issue #282 漏网面 · 路径 B)", async () => {
   const controller = new AbortController();
   // 两轮都调工具 ⇒ 轮数自然耗尽（第三轮是 cap 收尾的 forced final）
@@ -233,7 +234,7 @@ test("abort inside the post-loop max_rounds_cap finalization terminates as abort
     { times: 2, content: [{ type: "tool_use", id: "work", name: "work", input: {} }], stopReason: "tool_use" },
     { content: [{ type: "text", text: FINAL_TEXT }], stopReason: "end_turn" },
   ]);
-  let guardCalls = 0;
+  let gateCalls = 0;
 
   const error = await settle(runDirect({
     provider,
@@ -244,12 +245,15 @@ test("abort inside the post-loop max_rounds_cap finalization terminates as abort
     stallDetection: false,
     signal: controller.signal,
     capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          guardCalls += 1;
-          controller.abort(new Error("user stop during finalization"));
-          return { action: "accept" };
-        },
+      checks: {
+        deliverables: [{
+          name: "abort-during-gate",
+          check: () => {
+            gateCalls += 1;
+            controller.abort(new Error("user stop during finalization"));
+            return true;
+          },
+        }],
       },
     },
   }));
@@ -257,9 +261,9 @@ test("abort inside the post-loop max_rounds_cap finalization terminates as abort
   assert.ok(error, "cap 收尾期间的中止必须抛错，不能返回一个正常终局");
   assert.equal(error?.termination?.reason, "aborted");
   assert.notEqual(error?.termination?.reason, "max_rounds_cap");
-  assert.notEqual(error?.termination?.reason, "final_guard_unverified");
+  assert.notEqual(error?.termination?.reason, "deliverables_unverified");
   assert.equal(error?.termination?.partial, true);
-  assert.equal(guardCalls, 1, "中止确实落在 cap 收尾的 finalGuard 里（否则本测试没测到这段）");
+  assert.equal(gateCalls, 1, "中止确实落在 cap 收尾的交付物闸门里（否则本测试没测到这段）");
 });
 
 // ── issue #282 漏网面 · 路径 B 的第二面：中止落在 cap 收尾的**模型调用**里 ⇒ 抛出的错误也必须带 #180 载荷 ──

@@ -15,8 +15,9 @@
 //                                  transcript 与 recovery 写手 / injectHostSteerTurn /
 //                                  refreshRunState / terminationContext / finish / toolExecutorContext（#2）
 //   P6 轮前压缩                      compactBeforeRound（策略折叠 / 工作集 / 历史块重排 / fold 事实落账）
-//   P7 Guard 扩轮桥与进圈前补跑      mainLoop: for (;;) / applyGovernorExtension / extendAfterGuard /
+//   P7 预算类停机的补齐轮与进圈前补跑  mainLoop: for (;;) / applyGovernorExtension /
 //                                  deliverableGapAfterStop / 进圈前 resume 结清与重放
+//                                  （guard 时代的 `extendAfterGuard` 随 #1338 一起删）
 //   P8 单轮执行与治理 while          while 圈顶 / callProvider（含超窗自愈与 max_tokens 续写）/ 工具执行 /
 //                                  wrapup 归一化 / callRoundJudge / 轮记录落盘与 round_end / 分支派发
 //   P9 轮预算耗尽终局与回跳桥        外层 catch → fail / max_rounds_cap / 回跳 mainLoop
@@ -142,9 +143,8 @@ import {
 } from "./control-text.js";
 import {
   FILE_LEDGER_LIMIT,
-  FINAL_GUARD_EXTENDABLE_REASONS,
-  FINAL_GUARD_NON_CONTINUABLE_REASONS,
-  FINAL_GUARD_TERMINATION_REASONS,
+  GAP_ROUND_ELIGIBLE_REASONS,
+  BUDGET_STOP_REASONS,
   annotateTermination,
   createTerminationManager,
   failureFactsForRunState,
@@ -405,8 +405,8 @@ export const JUDGE_DONE_GAP_NUDGE_LIMIT = 1;
  *
  * 为什么不复用既有枚举（`src/loop/termination.js` 里查全过）：`max_rounds_cap` 是「轮数用完」
  * （issue 正文明确禁止把它当成本格的出口——那正是「静默打转」的形状）；`continuation_exhausted`
- * 是「续写预算用完」；`stall` 是「连续无进展」；`failed` 是「抛错」；`final_guard_unverified` 是
- * 「guard 没验过」。这一格是**请求预算小于工作集**这一件独立的事实（引擎当场算得出来，且给出
+ * 是「续写预算用完」；`stall` 是「连续无进展」；`failed` 是「抛错」；`deliverables_unverified`（旧名
+ * `final_guard_unverified`，issue #1338 改名）是「交付物判据没过」。这一格是**请求预算小于工作集**这一件独立的事实（引擎当场算得出来，且给出
  * 建议预算），任何既有 reason 都会让宿主读错根因 ⇒ 新增一个。
  *
  * ⚠ 它**不**进 `TRUNCATED_TERMINATION_REASONS`（`termination.js` 不在本单的可改范围）：于是
@@ -456,7 +456,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  * "the additive table is a subset of the union" does not imply "the emitters are a subset".
  *
  * @typedef {object} LoopEvent
- * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"max_tokens_tool_use_dropped"|"compaction_strategy_fallback"|"board_rejected"|"final_guard"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
+ * @property {"round_start"|"attempt"|"recovering"|"recovered"|"usage"|"round_usage"|"tool_use"|"tool_result"|"tool_output_aggregate"|"tool_replay_decision_required"|"round_end"|"compaction"|"compaction_deferred"|"max_tokens_tool_use_dropped"|"compaction_strategy_fallback"|"board_rejected"|"deliverables"|"final_guard_extend"|"forced_final"|"persistence_capability_degraded"|"model_metadata_missing"|"store_folds_channel_absent"|"resume_journal_skipped"|"resume_input_dropped"|"config_override_conflict"|"context_unknown_option"|"budget_below_working_set"|"user_turn_guard_unrecoverable"|"host_steer_injected"|"final_text_textualized_tool_call"|"deliverable_blind"|"history_block_budget"|"run_outcome"} type
  * @property {number} [round]
  * @property {string[]} [fields] issue #261127-17（additive）：`resume_input_dropped` 专用——这次续跑
  *   被丢掉的调用方输入字段名（`initialUserMessage` / `initialMessages`）。续跑只认账本，这些字段本来
@@ -584,8 +584,7 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   tools?: object[] | (() => object[]),
  *   executeTool?: (options:{id:string, name:string, input:object, context:object, signal:AbortSignal})
  *     => Promise<string|{content:any, metadata?:object, success?:boolean}|Error>,
- *   finalGuard?:(payload:{finalText:string,messages:object[],round:number,rounds:number,signal:AbortSignal,termination:object}) => Promise<{action:"accept"}|{action:"skip",reason:string}|{action:"revise",message:string}>,
- *   deliverables?: {name: string, check: (facts: object) => any}[], // issue #386 slice 2: host-declared delivery checks, verified before every guard call (the canonical home is `capabilities.checks.deliverables`; the flat spelling is a live option).
+ *   deliverables?: {name: string, check: (facts: object) => any}[], // issue #386 slice 2: host-declared delivery checks; since issue #1338 the engine reads them at the terminal deliverables gate (the canonical home is `capabilities.checks.deliverables`; the flat spelling is a live option).
  *   config?: { // issue #497（S2）：嵌套配置命名空间，八组见下（叶子名逐字等于同名顶层选项，类型也一致；唯一例外是 `input.messages` → `initialMessages`，见 `CONFIG_LEAF_ALIASES`）。
  *     input?: {system?: string, initialUserMessage?: string, messages?: object[], wrapup?: boolean, tools?: object[]},
  *     run?: {maxRounds?: number,
@@ -604,20 +603,19 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *     folding?: {context?: {strategy?: object, budgetTokens?: number,
  *       keepRounds?: number, foldAtRatio?: number, toolContext?: object, task?: string, session?: any},
  *       toolResultTtl?: number, toolResultFoldMinTokens?: number},
- *     guard?: {finalGuardMaxRetries?: number, finalGuardTimeoutMs?: number, finalGuardExtend?: boolean},
+ *     guard?: {deliverablesTimeoutMs?: number}, // issue #1338：这一组只剩这一个叶子（原 `finalGuardTimeoutMs` 改名，只管判据超时）；`finalGuardMaxRetries` / `finalGuardExtend` 随 guard 一起删除
  *     metadata?: {expert?: any, user?: any, task?: any, requestId?: string, toolContext?: object,
  *       model?: {contextWindowTokens?: number, maxOutputTokens?: number},
  *       modelMetadata?: {contextWindowTokens?: number, maxOutputTokens?: number}},
  *   },
- *   capabilities?: { // issue #498 (S4a / S4b / S4c): the capability container. Three groups: `hooks` (17 host callbacks + 2 polymorphic knobs), `checks` (deliverables checks), `ports` (infrastructure / strategy implementations).
+ *   capabilities?: { // issue #498 (S4a / S4b / S4c): the capability container. Three groups: `hooks` (16 host callbacks + the polymorphic `recoveryHint` knob — issue #1338 removed `finalGuard`), `checks` (deliverables checks), `ports` (infrastructure / strategy implementations).
  *     hooks?: {onEvent?: (event: LoopEvent) => void, onObserverError?: (error: Error, context: {channel: string, runId?: string, parentRunId?: string, type?: string, round?: number, toolName?: string, method?: string, reason?: string}) => void, // channel 通常是回调名；引擎主动上报的缺陷用一个自定的通道名（目前：`transcript_write` + `reason: "message_channel_capability_lost"` + `round`），字段清单见契约「onObserverError」那张表
  *       onPersistenceError?: (error: Error) => void,
  *       onRound?: (record: object) => void, onJudge?: (info: JudgeEvent) => void,
  *       onToolResult?: (name: string, result: string, metadata?: object) => any,
  *       onDelta?: (chunk: string) => void, onReasoningDelta?: (chunk: string) => void,
  *       onToolCall?: (fragment: object) => void, onUsage?: (usage: object) => void,
- *       onFoldSummary?: (payload: object) => void|Promise<void>,
- *       finalGuard?: (payload: object) => Promise<{action: "accept"}|{action: "skip", reason: string}|{action: "revise", message: string}>,
+ *       onFoldSummary?: (payload: object) => void|Promise<void>, // issue #1338：`finalGuard` 回调已删（来源核验不存在），hooks 因此从 17 个成员降到 16 个回调 + `recoveryHint`
  *       onReflection?: (info: {round: number, decision: object, extendedTo: number}) => void,
  *       onBeforeFold?: (payload: object) => void|Promise<void>, onAfterFold?: (payload: object) => void|Promise<void>,
  *       stubFor?: (message: object) => string|Promise<string|undefined>, // per-message fold stub text
@@ -792,7 +790,8 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *   rounds:number,
  *   truncated:boolean,
  *   termination:{
- *     reason:"end_turn"|"no_tool"|"stall"|"max_rounds_cap"|"judge_done"|"continuation_exhausted"|"final_guard_unverified"|"aborted"|"failed"|"run_id_not_fresh"|"run_id_occupancy_unknown",
+ *     reason:"end_turn"|"no_tool"|"stall"|"max_rounds_cap"|"judge_done"|"continuation_exhausted"|"deliverables_unverified"|"aborted"|"failed"|"run_id_not_fresh"|"run_id_occupancy_unknown",
+ *     // issue #1338：联合里的 `final_guard_unverified` 已改名 `deliverables_unverified`（判据不再挂在 guard 上）。
  *     // issue #1263（评审二轮 P3）：`run_id_occupancy_unknown` 是运行时真会发出的第 12 个 reason（恢复行
  *     // 那张表读不准 ⇒ 占用未知 ⇒ 新起被拒），漏在联合里 ⇒ 宿主按返回类型 narrow 时接不住。
  *     // 两个 `run_id_*` 与 `persistence_failed` 一样**只在抛错路径**出现（`fail()` 之后还 `throw`），
@@ -804,7 +803,9 @@ export { PENDING_TOOL_RESULT_TEXT } from "./pending-tool-result.js";
  *     rounds?:number,      // issue #180：仅 reason==="aborted" 携带
  *     partial?:boolean     // issue #180：reason==="aborted" 时恒为 true
  *   },
- *   verification:{status:"verified"|"unverified"|"skipped"|"error", reason?:string, detail?:string},
+ *   verification:{status:"verified"|"unverified"|"skipped", reason?:string, detail?:string},
+ *   // issue #1338：`status` 只有三档——guard 时代的第四档 `"error"` 已删（抛错/挂住的判据被记成
+ *   // 「那条没过」⇒ `unverified`），与 docs/architecture.md 与 host-consumer-contract 的三态口径一致。
  *   runState?:object,
  *   usage:{input_tokens:number, output_tokens:number, cacheRead?:number, cacheWrite?:number},
  *   modelUsage:{input_tokens:number, output_tokens:number, cacheRead?:number, cacheWrite?:number},  // issue #438：run 累计里主模型自己的那份（含续写每一发）
@@ -856,13 +857,10 @@ export async function runToolLoop(options) {
     stallDetection = { window: 4, mode: "consecutive" },
     retry = false,
     completion = { signals: [], maxNoToolRounds: 3 },
-    finalGuard,
-    finalGuardMaxRetries = 2,
-    finalGuardTimeoutMs = 30_000,
-    // issue #386 切片 3：预算类停机上的补跑开关。**默认 `false`** ⇒ 不传时行为与今天逐字一致
-    // （这一条会改停机时的行为，不是纯加法；默认关让升级风险为零，宿主侧启用放在切片 4）。
-    finalGuardExtend = false,
-    // issue #386 切片 2：宿主声明的交付物判据（引擎在每次 guard 调用前核一遍）。
+    // issue #1338：撤掉 final guard（A）；交付物判据（B）改为引擎侧独立终局闸门。
+    // `deliverablesTimeoutMs` 是判据超时（原 `finalGuardTimeoutMs` 只剩这个用途）。
+    deliverablesTimeoutMs = 30_000,
+    // issue #386 切片 2：宿主声明的交付物判据（引擎在终局前独立核一遗）。
     deliverables,
     maxTokenContinuations = 3,
     context,
@@ -982,21 +980,15 @@ export async function runToolLoop(options) {
   if (persistenceMode !== "none" && persistenceMode !== "required") {
     throw new TypeError('persistence must be "none" or "required"');
   }
-  // issue #386 切片 1：`cwd` 是**纯透传**选项（只进 `finalGuard` payload），所以这里只校类型。
+  // issue #1338：`cwd` 是**纯透传**选项（只进交付物 facts），所以这里只校类型。
   // 引擎不解释它：不 chdir、不校验目录存在、不把它拼进任何路径。`undefined`（未提供）与
-  // `""`（提供了空串）必须可区分——缺省时 payload 里根本不写 `cwd` 键。
+  // `""`（提供了空串）必须可区分——缺省时 facts 里根本不写 `cwd` 键。
   if (cwd !== undefined && typeof cwd !== "string") {
     throw new TypeError("cwd must be a string");
   }
   // issue #386 切片 2：`deliverables` 的校验必须**早于**任何宿主端口被调用（与其它选项同一口径），
   // 且校验结果就是后续唯一被读的那一份（`undefined` = 未声明 ⇒ 下面所有分支都走「今天」的路）。
   const resolvedDeliverables = normalizeDeliverables(deliverables);
-  // issue #386 切片 3：`finalGuardExtend` 只接受布尔。`undefined`（未提供）已由解构默认值折成
-  // `false`，所以这里拒的是 `null` / 数字 / 字符串这类显式错型——静默当 truthy 处理会让
-  // 「补跑」这个**会改停机行为**的开关被 `"false"` 这种写法意外打开。
-  if (typeof finalGuardExtend !== "boolean") {
-    throw new TypeError("finalGuardExtend must be a boolean");
-  }
   // 输出卫生（issue #1266）：全文归档通道（旧轮记录上的那一个键）已删，超限尾部当场丢弃——这里保留
   // 「必须有 store」的闸口，理由换了：没有账本就没有任何可审计的地方记下「这一条被截过」，
   // 桩本身也只是模型上下文里一句会随会话消失的话。闸口行为不变（不静默放宽宿主契约）。
@@ -1071,7 +1063,7 @@ export async function runToolLoop(options) {
   // 已初始化不改变可观察行为；其余声明（含 `emitEvent` 在 `notifyModelMetadataMissing` 下方
   // 这个次序）一行没动。
   // 【C resume 尾队列】`resumePendingTools` / `resumeTailMessages` 与 `resumeTranscriptStart`。
-  /** @type {{ rounds: number, foldedThrough: number, maxTokensToolUseStreak: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, declaredFindings: any, roundStopReason: string|undefined, roundOutputTokens: { round: number, outputTokens: number }[] }} */
+  /** @type {{ rounds: number, foldedThrough: number, maxTokensToolUseStreak: number, modelMetadataNoticeSent: boolean, runOutcomeEmitted: boolean, toolExecutedThisRound: boolean, hadToolUse: boolean, stallStreak: number, lastStallSignature: any, resumePendingTools: any[], resumeUnledgeredToolResults: any[], resumeTailMessages: any[], resumeToolResultRowKey: string|undefined, resumeTranscriptStart: number|undefined, runStateVersion: number, runStateAvailability: any, todoState: any, semanticState: any, currentRunState: any, ttlInjectArmed: boolean, ttlInjectConsumed: boolean, lowBudgetInjectFired: boolean, roundRunStateInject: { lowBudget: boolean, request: boolean, persist: boolean, remainingRounds: number, injections: number }|undefined, deliverableBlindEmitted: boolean, foldedRoundCount: number, navigationRecordCount: number, board: string, boardEvents: { type: string, detail: string, round: number }[], lowBudgetPrompted: boolean, toolErrorCount: number, aggregateBudgetHit: boolean, lastToolCall: { summary: string, streak?: number }|undefined, budgetBelowWorkingSetStreak: number, currentTerminationReason: string, readLoopPayload: () => { usage: any; rounds: number; finalText: string }, verificationReader: () => any, judgeRecordCorrelation: Record<string, any>, judgeRecordCount: number, roundJudgeEnabled: boolean, roundJudgeFailures: number, wrapupNormalizationEnabled: boolean, judgeInterceptCount: number, interceptJudgeDecision: any, messageSeqByRound: Map<number, number>, usage: { input_tokens: number, output_tokens: number, cacheRead?: number, cacheWrite?: number }, latestApiInputTokens: number|undefined, latestApiEstimatedTokens: number|undefined, finalText: string, roundStopReason: string|undefined, roundOutputTokens: { round: number, outputTokens: number }[] }} */
   const runLoopState = {
     rounds: 0,
     foldedThrough: 0,
@@ -1261,7 +1253,7 @@ export async function runToolLoop(options) {
     judgeInterceptCount: 0,
     interceptJudgeDecision: undefined,
     // 【G provider 面（issue #246 第 1 步）】`usage` / `latestApiInputTokens` / `latestApiEstimatedTokens`
-    //   / `finalText` / `declaredFindings` / `roundStopReason` 六格原本是
+    //   / `finalText` / `roundStopReason` 五格原本是
     //   `runToolLoop` 里的闭包 `const`/`let`，由 `providerContext` 上五对手写 get/set 加
     //   一枚只读 getter（`usage`）转发给 `src/loop/provider-runner.js`。本刀把**存储**搬进本状态对象，
     //   转发面改由 `makeStateView()` 按显式字段清单生成（接线点见 `providerContext` 字面量之后）。
@@ -1277,7 +1269,6 @@ export async function runToolLoop(options) {
     latestApiInputTokens: undefined,
     latestApiEstimatedTokens: undefined,
     finalText: "",
-    declaredFindings: undefined,
     roundStopReason: undefined,
     // issue #437 观测面（纯加法，不改任何行为）：**逐轮输出账**，每元素 `{ round, outputTokens }`，
     // 每轮收尾追加一条、同一轮重试/续写累加到同一条，只留最后 32 条（与 compactionStats 同窗口口径）。
@@ -3051,7 +3042,8 @@ export async function runToolLoop(options) {
   const continuationLimit = Number.isInteger(maxTokenContinuations)
     ? Math.max(0, maxTokenContinuations)
     : 3;
-  // `finalText` / `declaredFindings` 已迁入上方 `runLoopState`（issue #246 第 1 步，初值 `""` / `undefined`）。
+  // `finalText` 已迁入上方 `runLoopState`（issue #246 第 1 步，初值 `""`）。
+  // 以前并列的 `declaredFindings` 随 findings 协议一起删除（issue #1338），所以本状态对象里再也没有它。
   // issue #180：累计量就绪，接管 fail() 的载荷读取器（闭包在调用时读实值，含逐轮累加的
   // cacheRead/cacheWrite；usage 与 makeResult 交出的是同一个对象）。
   runLoopState.readLoopPayload = () => ({
@@ -3060,40 +3052,28 @@ export async function runToolLoop(options) {
     finalText: runLoopState.finalText,
   });
   // issue #386 切片 1：模型最后一次 wrap-up 对象（**已归一化**的那一份，不重新解析）。
-  // 与 `declaredFindings` 永远在同一处赋值（`wrapupJson` / `normalizedWrapup` / 强制收尾三处），
-  // 所以 `finalGuard` payload 的 `selfReport` 与 `findings` 是同源的。
+  // issue #1338：`findings` 协议已删，`selfReport` 只剩 `{ done, summary, output }`；它是交付物闸门
+  // 事实里的 `selfReport`（与终稿正文同源），不再是 guard 载荷的一部分。
   let selfReport;
   let forcedFinal = false;
   let lastAssistantContent = [];
-  const finalGuardRetryLimit = Number.isSafeInteger(finalGuardMaxRetries)
-    && finalGuardMaxRetries >= 0
-    ? finalGuardMaxRetries
-    : 2;
-  const finalGuardTimeout = Number.isFinite(finalGuardTimeoutMs) && finalGuardTimeoutMs > 0
-    ? finalGuardTimeoutMs
+  // issue #1338：交付物判据的超时（原 `finalGuardTimeoutMs` 只剩这个用途）。
+  const deliverablesTimeout = Number.isFinite(deliverablesTimeoutMs) && deliverablesTimeoutMs > 0
+    ? deliverablesTimeoutMs
     : 30_000;
-  let finalGuardRetries = 0;
-  let verification = typeof finalGuard !== "function"
-    ? { status: "skipped", reason: "no_final_guard" }
-    : { status: "unverified", reason: "pending" };
+  let verification = { status: "skipped", reason: "no_checks" };
   // issue #165：verification 已进入作用域，接管读取器（在此之前的早退 fail() 读到 undefined
   // → run_outcome 记录不带 verification 字段，而不是写一个假状态）。
   runLoopState.verificationReader = () => verification;
-  // issue #386 切片 3：`guard_extensions` 只在**真的补跑过**时由 `extendAfterGuard` 现写（未 opt-in
-  // 或 opt-in 但一次没补的 run，`metrics` 必须与今天逐字一致），所以这里只声明成可选键——纯注解，
-  // 不往字面量里加任何键（加了就等于给未补跑的 run 多一个 `guard_extensions: 0`）。
-  // issue #392：`deliverables_machine_only` 同理——只在 guard `skip` + 判据全通过（机器证据单独构成
-  // 验收）那一格由 `callFinalGuard` 现写，其余任何一格都不出现这个键。
-  /** @type {{ verified: number, skipped: number, revised: number, unverified: number, guard_error: number, deliverables_checked?: number, deliverables_failed?: number, deliverables_machine_only?: number, guard_extensions?: number, deliverable_gap_rounds?: number }} */
-  const guardMetrics = {
-    verified: 0,
-    skipped: 0,
-    revised: 0,
-    unverified: 0,
-    guard_error: 0,
-    // issue #386 切片 2：这两个键**只在声明了 `deliverables` 时才存在**——未声明时 metrics 必须与
-    // 今天逐字一致（`test/loop-deliverables.test.js` 的 R4-1 回归锚逐字比的就是这份对象）。
-    // 语义与既有五个计数同口径：一个 run 内**累计**（多次 guard 调用/多次 revise 各自累加）。
+  // issue #1338（验收第 3 条）：`verificationMetrics`（原 `guardMetrics`）是验收计数的**唯一之家**，
+  // 键集与契约逐字对齐：`deliverables_checked` / `deliverables_failed`（跳多次闸门过遍计数）**只在
+  // 声明了 `deliverables` 时存在**；`deliverable_gap_rounds` 只在**真的补跑过**时现写。
+  // guard 时代的三态计数（`verified` / `skipped` / `unverified`）已删——它们与
+  // `verification.status` 是同一条事实的第二把尺（裁决：只留 `status`，`metrics` 只做可观测性）。
+  /** @type {{ deliverables_checked?: number, deliverables_failed?: number, deliverable_gap_rounds?: number }} */
+  const verificationMetrics = {
+    // 这两个键**只在声明了 `deliverables` 时才存在**——未声明时 `metrics` 是 `{}`（闸门没跑就
+    // 没有任何可观测的计数，而不是三个永远 0 的 guard 残留位）。
     ...(resolvedDeliverables === undefined
       ? {}
       : { deliverables_checked: 0, deliverables_failed: 0 }),
@@ -3524,7 +3504,7 @@ export async function runToolLoop(options) {
   };
   // issue #246 第 1 步（正文 §4 step 1 点名的那一条）：`providerContext` 的**状态转发面**改由
   // `makeStateView()` 按这份**显式字段清单**生成——清单 = 本 ctx 能碰的 provider 面状态白名单。
-  // 原来这里是五对手写 get/set（`finalText` / `declaredFindings` /
+  // 原来这里是四对手写 get/set（`finalText` /
   // `latestApiInputTokens` / `latestApiEstimatedTokens` / `roundStopReason`）加一枚只读 getter
   // （`usage`）；语义逐字相同：活引用、可写（`usage` 仍只读：ESM 严格模式下对它整体赋值抛
   // `TypeError`，而它的**内容**必须可改——provider-runner 用 `ctx.usage.input_tokens = …` 原地
@@ -3539,7 +3519,6 @@ export async function runToolLoop(options) {
   Object.defineProperties(providerContext, Object.getOwnPropertyDescriptors(
     makeStateView(runLoopState, [
       "finalText",
-      "declaredFindings",
       { key: "usage", getOnly: true },
       "latestApiInputTokens",
       "latestApiEstimatedTokens",
@@ -4108,15 +4087,15 @@ export async function runToolLoop(options) {
   };
 
   const terminationContext = {
-    finalGuard,
-    finalGuardTimeout,
+    // issue #1338：交付物闸门只需判据超时 + 判据清单（无 guard 回调）。
+    deliverablesTimeoutMs: deliverablesTimeout,
     // issue #386 切片 2：已规范化的判据清单（`undefined` = 未声明 ⇒ 引擎侧一条分支都不走）。
     deliverables: resolvedDeliverables,
     toolSignal,
     signal,
     awaitWithAbort,
     emitEvent,
-    guardMetrics,
+    verificationMetrics,
     addUsage,
     estimateMessageTokens,
     // issue #1093（M4）：getter —— 与 providerContext 同源，终态/收尾也读本轮重算后的 system。
@@ -4158,13 +4137,7 @@ export async function runToolLoop(options) {
     set finalText(value) {
       runLoopState.finalText = value;
     },
-    get declaredFindings() {
-      return runLoopState.declaredFindings;
-    },
-    set declaredFindings(value) {
-      runLoopState.declaredFindings = value;
-    },
-    // issue #386 切片 1：`finalGuard` payload 的加法键读取口（全部读引擎**既有**状态，零新采集）。
+    // issue #386 切片 1：交付物 facts 的加法键读取口（全部读引擎**既有**状态，零新采集）。
     cwd,
     runId,
     // issue #862：`final_text_textualized_tool_call` 的 one-shot 旗标（读写都在
@@ -4186,7 +4159,6 @@ export async function runToolLoop(options) {
     taskBrief,
     toolStats,
     elapsedMs,
-    finalGuardRetryLimit,
     // issue #1219：终局加法字段（extensionCount / maxExtensions）的读取口。
     // reflection 未生效 ⇒ 无事实 ⇒ undefined（makeResult 因此不写键）。
     get extensionState() {
@@ -4257,7 +4229,7 @@ export async function runToolLoop(options) {
   };
   const terminationManager = createTerminationManager(terminationContext);
   const {
-    callFinalGuard,
+    runDeliverablesGate,
     forceFinalIfNeeded,
     finish: finishTermination,
   } = terminationManager;
@@ -5649,7 +5621,7 @@ export async function runToolLoop(options) {
 
     // ── issue #386 切片 3：guard 补跑桥的两个唯一实现 ────────────────────────────────────
     // 背景（#386 探针 E4）：`max_rounds_cap` 掐停时模型还在正常调工具、交付物还差一步，guard
-    // 明确知道差什么（`revise`），但 `FINAL_GUARD_NON_CONTINUABLE_REASONS` 那三类停机上它没有
+    // 明确知道差什么（`revise`），但 `BUDGET_STOP_REASONS` 那三类停机上它没有
     // continuation 可走 ⇒ 只能贴标签。本切片给它开一条**窄桥**：不是再发明一套扩轮，而是复用
     // 中途 judge 扩轮的同一份判据（`extensionAllowed`）与同一段落地动作（下面这个闭包）。
     //
@@ -5693,69 +5665,9 @@ export async function runToolLoop(options) {
       return true;
     };
 
-    /** guard 补跑桥的**唯一**准入 + 落地收口。
-     *  @param {string} reason 停机原因（`terminationReasonForAction` 的取值）
-     *  @param {{action?:string, message?:string}} guardDecision `callFinalGuard` 的返回
-     *  @returns {Promise<boolean>} true = 已经补跑，调用方应回到主循环；false = 一律走既有降级分支
-     *
-     *  四个条件必须**同时**成立（缺一个都退回今天的行为，逐字一致）：
-     *    1. 停机原因 ∈ `{max_rounds_cap, continuation_exhausted}`；`stall` 永远不补；
-     *    2. 宿主 opt-in（`finalGuardExtend === true`）；
-     *    3. guard 本轮裁决是 `revise`（`accept` / `skip` / `error` 都不触发——桥只服务
-     *       「guard 知道还差什么」那一格）；
-     *    4. `extensionAllowed` 等价判据通过（复用同一份 `extensionCount` / `effectiveMaxRounds`）、
-     *       配额没用过、且预算闸放行。
-     */
-    const extendAfterGuard = async (reason, guardDecision) => {
-      if (finalGuardExtend !== true) return false;
-      if (guardDecision?.action !== "revise") return false;
-      // `stall` 永远不补：stall 的定义就是「连续无进展」，给它轮次是纯烧钱。写成**显式**判据
-      // （而不是只靠集合里没有它），并由 `test/loop-guard-extend.test.js` 单独钉住。
-      if (reason === "stall") return false;
-      if (!FINAL_GUARD_EXTENDABLE_REASONS.has(reason)) return false;
-      // 一次性配额：每个 run 最多 1 次，即使 governor 还有扩轮额度（成本闸，R3）。
-      if (governorState.guardExtensionUsed === true) return false;
-      // issue #393 的退路 B（兜底，不是主路）：尾部悬空 `tool_use` 的 id 必须是**非空字符串**
-      // （canonical 的配对要求，见 `validateMessages`），连 id 都读不出来的畸形尾巴补不出一条
-      // 合法的 `tool_result`。这一格**不补跑**、落回今天的 `unverified / non_continuable`，
-      // 而不是让宿主收到 `failed / invalid_messages`（工单明禁的那一格）。判据取共享实现那一份
-      // （`pendingTailToolUsesAreAnswerable`），本文件不再自己写一遍 id 校验。
-      if (!pendingTailToolUsesAreAnswerable(messages)) return false;
-      // 复用 governor 的**同一份**判据与**同一份**计数器，不另写「还剩几次」的第二套算术。
-      if (!extensionAllowed({
-        extensionCount: governorState.extensionCount,
-        maxExtensions: reflectionMaxExtensions,
-        effectiveMaxRounds: governorState.effectiveMaxRounds,
-        maxRoundsCap: reflectionMaxRoundsCap,
-      })) return false;
-      if (!guardExtensionBudgetAllows()) return false;
-      const fromMaxRounds = governorState.effectiveMaxRounds;
-      // 配额先记账再落地：`applyGovernorExtension` 里有 await（落账本），若那一步抛错，
-      // 「已经领过配额」这个事实不该被抹掉（否则重跑又会领一份）。
-      governorState.guardExtensionUsed = true;
-      await applyGovernorExtension(guardDecision.message, runLoopState.rounds, "guard-extend");
-      guardMetrics.guard_extensions = (guardMetrics.guard_extensions ?? 0) + 1;
-      emitEvent({
-        type: "final_guard_extend",
-        round: runLoopState.rounds,
-        from_max_rounds: fromMaxRounds,
-        to_max_rounds: governorState.effectiveMaxRounds,
-        guard_extension: true,
-      });
-      // 配额**消费即入账**：这里的 `refreshRunState` 把旗标追成事件行（`quota-consumed`）；
-      // 跨 resume 的主证据还是 `applyGovernorExtension` 刚落的 `…:control:guard-extend` 账本行
-      // ——issue #1234（D5b）：若只靠一份可陈旧的存档，「补跑 → 崩 → resume」会让新进程读到
-      // `guardExtensionUsed:false` 再领一份（无界成本）；resume 侧按「账本有那条行 OR 事件有那一行」
-      // 判据（见 `quota-ledger.js` 与 `run-state-events.js`）。issue #1261（2-d）：快照腿已删，
-      // 事件写走 `persist("appendEvent", ...)` —— 与 `appendRound` 同一条重试链，重试耗尽即抛
-      // `persistence_failed`（**会**致命），所以这里不再另套一层落盘失败的 try/catch 壳。
-      await refreshRunState();
-      return true;
-    };
-
     /** issue #435 + #436：**交付物补齐轮**（唯一实现，与上面的 guard 补跑桥共用落地动作）。
      *
-     * 病灶：机器判据在停机格只做到「不许盖 `verified` 章」（`termination.js` 的 accept 分支把
+     * 病灶：机器判据在停机格只做到「不许盖 `verified` 章」（`termination.js` 的闸门把
      * `verification` 压成 `unverified / deliverables_failed`），却**不影响控制流**——
      * `deliverablesAllPassed` 从前在 orchestrator 里一个读者都没有。于是宿主声明的「什么算交付
      * 完成」只能记账，不能要东西：#435 先接上了 `judge_done` 那条**最省钱**的停机路径，本闭包
@@ -5763,34 +5675,32 @@ export async function runToolLoop(options) {
      *
      * 为什么这是**行为变更**（对声明了 `deliverables` 的宿主是 breaking）：从前这些格子必然终局，
      * 现在可能多跑一轮。闸门由三个条件共同把住，缺一个就逐字回到今天：
-     *   1. 停机原因 ∈ `{judge_done}` ∪ `FINAL_GUARD_EXTENDABLE_REASONS`（= `max_rounds_cap` /
+     *   1. 停机原因 ∈ `{judge_done}` ∪ `GAP_ROUND_ELIGIBLE_REASONS`（= `max_rounds_cap` /
      *      `continuation_exhausted`）。`stall` **不在**这个并集里 ⇒ 如实收尾、不硬扩（stall 的
-     *      定义就是连续无进展，给它轮次是纯烧钱；那条由 `test/loop-guard-extend.test.js` 钉着）。
+     *      定义就是连续无进展，给它轮次是纯烧钱；那条由 `test/loop-deliverables-gap-436.test.js` 钉着）。
      *      这两个面共用**同一个闭包**，不存在第二套 nudge；
-     *   2. guard 本轮裁决是 `accept`（`skip` / `error` 那两格的语义是「没人验收」，不该向模型要东西；
-     *      而且机器证据只在这一格被带出来——见 `callFinalGuard` 的 accept 分支）；
-     *   3. 判据**有失败**（`deliverablesAllPassed === false`）——未声明判据时这一位恒为 `true`
-     *      ⇒ 健康的 run 一个字都不会多说。
+     *   2. 闸门**真的跑过**（`gate.ran === true`）——未声明判据时闸门一步都不走 ⇒
+     *      健康的 run 一个字都不会多说（issue #1338：guard 裁决时代的
+     *      `accept` / `skip` / `error` 三格条件已不存在，机器证据就是闸门自报的 `gate`）；
+     *   3. 判据**有失败**（`gate.allPassed === false`）。
      * 再加三道既有的成本闸，一个都不新造：一次性配额（与补跑桥**共用** `guardExtensionUsed`，
      * 所以一个 run 最多领一次「额外一轮」）、`extensionAllowed`（governor 的扩轮判据与计数器）、
      * `guardExtensionBudgetAllows`（上下文/聚合输出两份预算事实）。
      *
      * @param {string} reason 停机原因
-     * @param {{action?:string, deliverablesAllPassed?:boolean, deliverablesFailed?:number,
-     *   deliverablesFailures?:{name:string, detail?:any}[]}} guardDecision `callFinalGuard` 的返回
+     * @param {{ran?:boolean, allPassed?:boolean, failed?:number,
+     *   failures?:{name:string, detail?:any}[]}} gate `runDeliverablesGate()` 的返回
      * @returns {Promise<boolean>} true = 已注入补齐指令并回到主循环
      */
-    const deliverableGapAfterStop = async (reason, guardDecision) => {
+    const deliverableGapAfterStop = async (reason, gate) => {
       // ① 停机面：`judge_done`（#435）与预算类停机（#436）共用同一段落地动作。写成**两个判据**
-      //    而不是往 `FINAL_GUARD_EXTENDABLE_REASONS` 里塞 `judge_done`：那个集合的语义是「预算类
-      //    停机里哪些可以借中途扩轮再跑一次」，`judge_done` 不是预算类停机，混进去会让
-      //    `extendAfterGuard` 也开始对 `judge_done` 生效（那是另一张单的事）。
-      if (reason !== "judge_done" && !FINAL_GUARD_EXTENDABLE_REASONS.has(reason)) return false;
-      // ② `skip` / `error` 两格的语义是「没人验收」，不该向模型要东西（#435 的既有边界）。
-      if (guardDecision?.action !== "accept") return false;
-      // ③ **机器证据**：本轮核验真的有失败才补。这一位是「判据全过」与「判据没过」的唯一分界，
-      //    未声明判据时它恒为 `true` ⇒ 健康的 run 一个字都不会多说（#436 的第一格）。
-      if (guardDecision.deliverablesAllPassed !== false) return false;
+      //    而不是往 `GAP_ROUND_ELIGIBLE_REASONS` 里塞 `judge_done`：那个集合的语义是「预算类
+      //    停机里哪些可以借中途扩轮再跑一次」，`judge_done` 不是预算类停机，混进去会让这个补齐入口
+      //    也开始对 `judge_done` 生效（那是另一张单的事）。
+      if (reason !== "judge_done" && !GAP_ROUND_ELIGIBLE_REASONS.has(reason)) return false;
+      // ② **机器证据**：闸门跑过、且本轮核验真的有失败才补（未声明判据时闸门 `ran` 为 false ⇒
+      //    健康的 run 一个字都不会多说，#436 的第一格）。撤 guard 后不再有 accept/skip 之分。
+      if (gate?.ran !== true || gate.allPassed !== false) return false;
       // ④ 一次性配额：与补跑桥共用同一份**落盘**的旗标（`guardExtensionUsed`），不是第二个计数器。
       if (governorState.guardExtensionUsed === true) return false;
       if (!pendingTailToolUsesAreAnswerable(messages)) return false;
@@ -5801,9 +5711,7 @@ export async function runToolLoop(options) {
         maxRoundsCap: reflectionMaxRoundsCap,
       })) return false;
       if (!guardExtensionBudgetAllows()) return false;
-      const failures = Array.isArray(guardDecision.deliverablesFailures)
-        ? guardDecision.deliverablesFailures
-        : [];
+      const failures = Array.isArray(gate.failures) ? gate.failures : [];
       // 控制消息只说**机器判据说的话**（判据名 + 它自己给的 detail）：引擎不解释判据语义，
       // 也不替模型猜该补什么。没有明细时退化成一句可读的事实，而不是静默什么都不说。
       const listed = failures
@@ -5818,26 +5726,20 @@ export async function runToolLoop(options) {
       // 为什么是引擎说而不是提示词说（#436 正文的口径）：提示词管不到「根本没得到收尾那一轮」的
       // run——它们连「把答案说一遍」都没做——所以「先写文件」必须由引擎写进控制文本，而不是靠
       // 系统提示词里一句泛泛的「确保产物可判定」。
-      const failedCount = Number.isSafeInteger(guardDecision.deliverablesFailed)
-        ? guardDecision.deliverablesFailed
-        : failures.length;
+      const failedCount = Number.isSafeInteger(gate.failed) ? gate.failed : failures.length;
       const lead = controlStrings.deliverableBackfillLead(reason);
       const text = controlStrings.deliverableBackfill({ lead, failedCount, listed });
       const fromMaxRounds = governorState.effectiveMaxRounds;
       // 配额先记账再落地（与补跑桥同一条纪律：落地里有 await，抛错也不该抹掉「已领过」）。
       governorState.guardExtensionUsed = true;
       await applyGovernorExtension(text, runLoopState.rounds, "deliverables-gap");
-      // 计数键**只在真的发生过时才出现**（与 `deliverables_machine_only` 同一条加法纪律：
-      // 没走这条路的 run，`verification.metrics` 的键集合与今天逐字一致）。
-      guardMetrics.deliverable_gap_rounds = (guardMetrics.deliverable_gap_rounds ?? 0) + 1;
+      // 计数键**只在真的发生过时才出现**（没走这条路的 run，`verification.metrics` 的键集合与今天逐字一致）。
+      verificationMetrics.deliverable_gap_rounds = (verificationMetrics.deliverable_gap_rounds ?? 0) + 1;
       emitEvent({
         type: "final_guard_extend",
         round: runLoopState.rounds,
         from_max_rounds: fromMaxRounds,
         to_max_rounds: governorState.effectiveMaxRounds,
-        // 复用同一个事件名（它就是「引擎又给了一轮」这件事），但把触发面标清楚：
-        // 不是 guard 判 revise，而是机器判据说交付物没交付。
-        guard_extension: false,
         reason: "deliverables_failed",
         deliverables_failed: failures.length,
         // #436：同一段落地动作现在服务两类停机面，宿主必须能区分「这一轮是为哪个停机给的」
@@ -6436,8 +6338,7 @@ export async function runToolLoop(options) {
       ? tryParseWrapupJson(responseText)
       : null;
     const parsedSummary = parseL1Summary(responseText);
-    runLoopState.declaredFindings = wrapupJson?.findings;
-    // issue #386：自报对象与 `declaredFindings` 同源同刻（`null` 就是不写该键）。
+    // issue #1338：findings 协议已删；`selfReport`（{done,summary,output}）仍保留（judge 用）。
     selfReport = wrapupJson ?? undefined;
     let roundSummary = wrapupJson === null
       ? parsedSummary.summary
@@ -6698,13 +6599,8 @@ export async function runToolLoop(options) {
         // 归一化失败降级：走现有 noToolStreak/completion 兑底，不崩 loop
       }
     }
-    // LLM 归一化路径也要把 findings 透给 guard——否则模型没用 JSON 信封时，
-    // 归一化出来的声明会静默消失，guard 只能看到“没声明”
-    if (normalizedWrapup?.findings !== undefined) {
-      runLoopState.declaredFindings = normalizedWrapup.findings;
-    }
-    // issue #386：归一化产出的那一份才是「模型自报」的可读版本（LLM 归一化只许搬运，不改写），
-    // 所以自报对象换成它；`findings` 仍以 `declaredFindings` 为准（上面那条 `if` 的语义没动）。
+    // issue #1338：归一化产出的那一份才是「模型自报」的可读版本（LLM 归一化只许搬运，不改写），
+    // 所以自报对象换成它（findings 协议已删）。
     if (normalizedWrapup !== null) selfReport = normalizedWrapup;
     // 失忆兑底：超过 5 轮后模型若输出欢迎语（误以为新会话），注入任务提醒并继续
     // （上下文折叠可能让模型丢失任务感；此处把主线拉回，避免空转）
@@ -6880,7 +6776,7 @@ export async function runToolLoop(options) {
       // issue #1192：本轮作废的处置**优先于**其他裁决（judge / 治理层）——形状已经不合法，先把
       // 「为什么失败 + 下次怎么做」告诉模型。连续撞限（`continuationLimit`）⇒ 走既有
       // `continuation_exhausted` 终局（`termination.js#terminationReasonForAction` 见到
-      // `continuationExhausted` 就返回它；`extendAfterGuard` / `deliverableGapAfterStop` 那两条桥照旧接通）。
+      // `continuationExhausted` 就返回它；`deliverableGapAfterStop` 那条补齐桥照旧接通）。
       action = continuationExhausted
         ? { kind: "stop", value: "cap", truncated: true }
         : {
@@ -7365,90 +7261,19 @@ export async function runToolLoop(options) {
       throwIfAborted(signal);
       const reason = terminationReasonForAction(action, continuationExhausted);
       await forceFinalAndJournal(reason);
-      if (
-        typeof finalGuard === "function"
-        && FINAL_GUARD_TERMINATION_REASONS.has(reason)
-      ) {
-        const guardDecision = await callFinalGuard(reason);
-        if (guardDecision.action === "error") {
-          return finish(reason);
+      // issue #1338：终局前独立跑交付物闸门（不再依赖 finalGuard 回调）。
+      const gate = await runDeliverablesGate();
+      // 交付物判据没过 ⇒ 先试补齐轮（#435/#436），补不动才终局。
+      if (gate.ran && gate.allPassed === false) {
+        if (await deliverableGapAfterStop(reason, gate)) continue;
+        // 预算类停机（`max_rounds_cap` / `continuation_exhausted`）+ 交付物没过 ⇒ 停机原因
+        // 改写成 `deliverables_unverified`（`verification` 已由闸门置 `unverified/deliverables_failed`）。
+        if (BUDGET_STOP_REASONS.has(reason)) {
+          return finish("deliverables_unverified");
         }
-        if (guardDecision.action === "skip") {
-          return finish(reason);
-        }
-        if (FINAL_GUARD_NON_CONTINUABLE_REASONS.has(reason)) {
-          // issue #386 切片 3：预算类停机（`max_rounds_cap` / `continuation_exhausted`）+ guard 判
-          // `revise` + 宿主 opt-in ⇒ 借中途扩轮那套机制补跑一次，然后回到主循环。
-          // 任一条件不成立 ⇒ 下面这段与今天**逐字一致**（`unverified / non_continuable` +
-          // `final_guard_unverified`）。`stall` 在 `extendAfterGuard` 里被显式拒绝。
-          if (await extendAfterGuard(reason, guardDecision)) continue;
-          // issue #436：预算类停机（`max_rounds_cap` / `continuation_exhausted`）上，机器判据说
-          // 「交付物没交付」时也补一轮——与 #435 的 `judge_done` **同一个闭包、同一份配额**。
-          // 触发面是机器证据（不是 guard 的 `revise`），所以它与上面那条 opt-in 桥互不顶替：
-          // 桥管「guard 知道还差什么」，本闸门管「宿主声明的判据说没交付」。`stall` 在闭包里
-          // 被 reason 闸挡掉（如实收尾，不硬扩）。
-          if (await deliverableGapAfterStop(reason, guardDecision)) continue;
-          guardMetrics.unverified += 1;
-          verification = {
-            status: "unverified",
-            reason: "non_continuable",
-            detail: reason,
-          };
-          emitEvent({
-            type: "final_guard",
-            round: runLoopState.rounds,
-            action: "degraded",
-            reason: "non_continuable",
-          });
-          return finish("final_guard_unverified");
-        }
-        if (guardDecision.action === "revise") {
-          if (finalGuardRetries >= finalGuardRetryLimit) {
-            guardMetrics.unverified += 1;
-            verification = {
-              status: "unverified",
-              reason: "max_retries",
-            };
-            emitEvent({
-              type: "final_guard",
-              round: runLoopState.rounds,
-              action: "degraded",
-              reason: "max_retries",
-            });
-            return finish("final_guard_unverified");
-          }
-          finalGuardRetries += 1;
-          // ── issue #394（兄弟洞）：这条续跑消息也是一个「往尾部注入 user 控制文本」的注入点 ────
-          // 形状：`stopReason:"end_turn"` 但 content 带 `tool_use`（非标准边界，`isEndTurn` 那条
-          // 注释点名的那个）⇒ 不进工具执行 ⇒ 尾部留一条悬空 `tool_use`，而 reason 落到 `end_turn`
-          // ⇒ `forceFinalIfNeeded` 直接早退（不结清，也不报错），run 正常返回。于是**下一次**请求
-          // （下面那条 `continue` 回到主循环）在 `src/loop/provider-runner.js#callProvider`
-          // （`allowPendingToolUse:false`）以同一句 `invalid_messages` 崩。修法同源：注入之前先
-          // 结清（共享实现），入账走 `:control:` 行。这是**行为变化**（多一条 `tool_result` +
-          // 一条 `:control:` 行），契约与 CHANGELOG 已写。
-          await answerPendingTailToolUses(round, "guard-revise-tool-result");
-          const continuationMessage = {
-            role: "user",
-            // issue #323：finalGuard revise 的 message 是引擎注入的控制文本，打 marker 防 judge
-            // 自读回（主模型仍可见）。
-            meta: { source: "judge-control" },
-            content: [{ type: "text", text: guardDecision.message }],
-          };
-          messages.push(continuationMessage);
-          messageRounds.set(continuationMessage, round);
-          // issue #326（B1）：finalGuard revise 的意见同样是轮记录落盘后才注入的引擎文本。
-          await appendEngineMessagesToTranscript(continuationMessage, round, "guard-revise");
-          continue;
-        }
-        // ── issue #435：机器判据说「交付物没交付」时，**最省钱的停机路径不许一停了之** ────────
-        // 位置说明：它在 `revise` 那一段**之后**（`revise` 是 guard 自己的意见，走它自己的重试预算），
-        // 在 `error` / `skip` / `non_continuable` 三条 return 之后 ⇒ 走到这里的 `judge_done` 只可能是
-        // `accept`。未声明 `deliverables` 时 `deliverablesAllPassed` 恒为 `true` ⇒ 本闸门不触发，
-        // 行为与今天逐字一致。
-        if (await deliverableGapAfterStop(reason, guardDecision)) continue;
       }
-      // finalGuard 同样是「终局前的增值调用」：中止若落在它自己那一次调用里，也必须以 aborted 收口，
-      // 不得把用户的中止改写成 final_guard 给出的终态（issue #282 期望 3）。
+      // 闸门同样是「终局前的增值调用」：中止若落在它里面，必须以 aborted 收口，
+      // 不得把用户的中止改写成判据给出的终态（issue #282 期望 3）。
       throwIfAborted(signal);
       return finish(reason);
     }
@@ -7478,30 +7303,19 @@ export async function runToolLoop(options) {
   try {
     throwIfAborted(signal);
     await forceFinalAndJournal("max_rounds_cap");
-    if (typeof finalGuard !== "function") return finish("max_rounds_cap");
-    const guardDecision = await callFinalGuard("max_rounds_cap");
-    if (guardDecision.action === "error") return finish("max_rounds_cap");
-    if (guardDecision.action === "skip") return finish("max_rounds_cap");
-    // issue #386 切片 3：**E4 那一格**——轮预算被掐停、模型还在正常调工具、guard 明确知道差什么
-    // （`revise`）时，opt-in 的宿主可以让它补跑一轮再收尾。条件不成立 ⇒ 下面与今天逐字一致。
-    if (await extendAfterGuard("max_rounds_cap", guardDecision)) continue mainLoop;
-    // issue #436：轮预算自然跑完（撞墙）这条出口与上面 stop 分支那条是**同一个停机面**，
-    // 所以接同一个补齐轮。少接这一处，最常见的「算完了但没时间写」就正好漏在门外。
-    if (await deliverableGapAfterStop("max_rounds_cap", guardDecision)) continue mainLoop;
-    guardMetrics.unverified += 1;
-    verification = {
-      ...verification,
-      status: "unverified",
-      reason: "non_continuable",
-      detail: "max_rounds_cap",
-    };
-    emitEvent({
-      type: "final_guard",
-      round: runLoopState.rounds,
-      action: "degraded",
-      reason: "non_continuable",
-    });
-    return finish("final_guard_unverified");
+    // issue #1338：出圈收尾（轮预算撞墙）——终局前独立跑交付物闸门。
+    const gate = await runDeliverablesGate();
+    // issue #282 期望 3（#1338 后同样成立）：闸门是「终局前的增值调用」，它里面的 await
+    //（判据可能是 `stat()` / 子进程）若落在中止窗口里，必须以 aborted 收口：不得把用户的
+    // 中止改写成判据给的终态（`deliverables_unverified` / 补齐轮都算改写）。与 `stop` 分支同一条纪律。
+    throwIfAborted(signal);
+    if (gate.ran && gate.allPassed === false) {
+      // #436：轮预算自然跑完这条出口与 stop 分支同一个停机面 ⇒ 接同一个补齐轮。
+      if (await deliverableGapAfterStop("max_rounds_cap", gate)) continue mainLoop;
+      // `max_rounds_cap` 是预算类停机 ⇒ 交付物没过时改写为 `deliverables_unverified`。
+      return finish("deliverables_unverified");
+    }
+    return finish("max_rounds_cap");
   } catch (error) {
     return await fail(error);
   }

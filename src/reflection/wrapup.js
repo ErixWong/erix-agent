@@ -9,7 +9,8 @@
  *     内部转调 `normalizeWrapupText`，与引擎内联那条收尾归一化走**同一个**实现）。
  *
  * 「同一个实现」= 同一份 L2 提示词（`normalizeModelJson` 的 `buildL2Request` + 本文件的
- * `WRAPUP_SHAPE_SCHEMA`）、同一道闸门（`wrapupGate`：`findings` 的每个值必须逐字摘自**原文**）、
+ * `WRAPUP_SHAPE_SCHEMA`）、同一道闸门（`wrapupGate`：只判信封形状；issue #1338 后 `findings`
+ * 那一层「每个值必须逐字摘自原文」已随协议删掉）、
  * 同一个「思考恒关」取值（`NORMALIZATION_REASONING_EFFORT`）。删除薄壳属 breaking，不在 B2-b。
  *
  * 零依赖：只用 `node:` 内建与相对路径。
@@ -32,34 +33,7 @@ function normalizedWrapup(value) {
     done: value.done,
     summary: value.summary ?? "",
     output: value.output ?? "",
-    ...(normalizeFindings(value.findings) === undefined
-      ? {}
-      : { findings: normalizeFindings(value.findings) }),
   };
-}
-
-/**
- * ADR-016 后续（2026-09-17 实测裁定）：终稿关键值声明的唯一权威载体是信封的
- * findings 字段（label→原始值字符串）；guard 不再解析散文。值必须是可字符串化的
- * 原始值；非法条目逐条丢弃，全部非法时视为未声明。
- *
- * @param {any} value
- * @returns {Record<string, string>|undefined}
- */
-function normalizeFindings(value) {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "object" || Array.isArray(value)) return undefined;
-  /** @type {Record<string, string>} */
-  const findings = {};
-  let count = 0;
-  for (const [key, item] of Object.entries(value)) {
-    if (typeof key !== "string" || key.length === 0) continue;
-    if (!["string", "number", "boolean"].includes(typeof item)) continue;
-    if (!Number.isFinite(item) && typeof item === "number") continue;
-    findings[key] = String(item);
-    count += 1;
-  }
-  return count > 0 ? findings : undefined;
 }
 
 /**
@@ -102,62 +76,32 @@ export { NORMALIZATION_REASONING_EFFORT } from "../normalization/parse-model-jso
  * L2 的「正确形状示例」来源（`exampleToolArguments`，issue #409 的同一个示例器）。
  *
  * 四个键都列进 `required`，示例才是**完整信封**而不是只给 `{"done": false}`：归一化器要抄的
- * 是 `summary` / `output` / `findings` 这三个字段，示例里没有它们等于没给形状。
+ * 是 `summary` / `output` 这两个字段，示例里没有它们等于没给形状。
  */
 export const WRAPUP_SHAPE_SCHEMA = Object.freeze({
   type: "object",
-  required: ["done", "summary", "output", "findings"],
+  required: ["done", "summary", "output"],
   properties: {
     done: { type: "boolean" },
     summary: { type: "string" },
     output: { type: "string" },
-    findings: { type: "object" },
   },
 });
 
 /**
- * 把 findings 按「值必须逐字出现在原文里」分成保留与丢弃两组。
+ * 收尾归一化的闸门：形状。
  *
- * 空串一律丢弃（与旧内联 `filterFindingsBySource` 的 `text.length > 0` 同口径）：
- * `"".includes` 恒真，不先挡掉就会让一条**空声明**混进 guard 的核验面。
+ * issue #1338：撤掉 findings 后，闸门只校验信封形状（`normalizedWrapup`）；不再有
+ * 「findings 只许搬运」这一层（findings 协议已随 final guard 一起删）。
  *
- * @param {Record<string, string>|undefined} findings
- * @param {string} sourceText agent 的**原文**（不是归一化器的回答）
- * @returns {{kept: Record<string, string>, dropped: string[]}}
- */
-function splitFindings(findings, sourceText) {
-  const source = typeof sourceText === "string" ? sourceText : "";
-  /** @type {Record<string, string>} */
-  const kept = {};
-  /** @type {string[]} */
-  const dropped = [];
-  for (const [key, value] of Object.entries(findings ?? {})) {
-    if (value.length > 0 && source.includes(value)) kept[key] = value;
-    else dropped.push(key);
-  }
-  return { kept, dropped };
-}
-
-/**
- * 收尾归一化的闸门：形状 + 「findings 只许搬运」。
- *
- * **判据永远是 `sourceText`（agent 的原文），不是候选自己的字节。** `normalizeModelJson`
- * 会把「该候选的原始切片」作为第二个参数递进来，但对收尾归一化来说那不是原文：L2 候选的
- * `source` 是**归一化器的回答**，拿它判 `findings` 等于让归一化器自己给自己作证（它改写的值
- * 当然出现在它自己的回答里）。所以这里闭包捕获 agent 原文，第二个参数刻意不用。
- *
- * 不合格的 finding **逐条丢弃**（`dropped`），不是整条信封拒收——与旧内联路径的
- * `filterFindingsBySource` 同语义：归一化器顺手改写一个值，不该把整轮归一化一起废掉。
- *
- * @param {string} sourceText agent 的**原文**
- * @returns {(value: any, source?: string) => {ok: boolean, dropped?: string[]}}
+ * @param {string} sourceText agent 的**原文**（保留形参位，不再参与判定）
+ * @returns {(value: any, source?: string) => {ok: boolean}}
  */
 export function wrapupGate(sourceText) {
   return (value) => {
     const normalized = normalizedWrapup(value);
     if (normalized === null) return { ok: false };
-    const { dropped } = splitFindings(normalized.findings, sourceText);
-    return dropped.length === 0 ? { ok: true } : { ok: true, dropped };
+    return { ok: true };
   };
 }
 
@@ -168,18 +112,16 @@ export function wrapupGate(sourceText) {
  * 被丢掉的那几条剔掉，否则「闸门判掉了」与「值还在」会同时成立。
  *
  * @param {any} value
- * @param {string} sourceText
- * @returns {{done: boolean, summary: string, output: string, findings?: Record<string, string>}|null}
+ * @param {string} sourceText（保留形参位，不再参与判定）
+ * @returns {{done: boolean, summary: string, output: string}|null}
  */
 export function wrapupValue(value, sourceText) {
   const normalized = normalizedWrapup(value);
   if (normalized === null) return null;
-  const { kept } = splitFindings(normalized.findings, sourceText);
   return {
     done: normalized.done,
     summary: normalized.summary,
     output: normalized.output,
-    ...(Object.keys(kept).length === 0 ? {} : { findings: kept }),
   };
 }
 
@@ -240,7 +182,7 @@ export async function normalizeWrapupText(text, { provider, temperature, signal,
  * @param {string} text
  * @param {{chat?: (request: object) => Promise<object>}|((request: object) => Promise<object>)} evaluator
  * @param {{signal?: any, maxTokens?: number, temperature?: number}} [options]
- * @returns {Promise<{done: boolean, summary: string, output: string, findings?: Record<string, string>}|null>}
+ * @returns {Promise<{done: boolean, summary: string, output: string}|null>}
  */
 export async function normalizeWrapupWithLlm(
   text,

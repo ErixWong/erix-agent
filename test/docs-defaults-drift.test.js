@@ -60,10 +60,24 @@ test("keepRatio defaults 0.5", () => {
   assert.match(codeOnly(read("src/compact/helpers.js")), /export const DEFAULT_KEEP_RATIO = 0\.5;/); // 真值：DEFAULT_KEEP_RATIO（helpers.js:242）
 });
 
-test("final guard timeout defaults 30s", () => {
-  assert.match(EN, /the guard's own timeout defaults to 30 s/); // 文档句（EN，单位：秒）
-  assert.match(CN, /guard 自身超时默认 30s/); // 文档句（CN，单位：秒）
-  assert.match(ORCH, /finalGuardTimeoutMs = 30_000,/); // 真值：finalGuardTimeoutMs（orchestrator.js:871，单位：毫秒 = 30s）
+test("deliverables gate timeout defaults 30s (issue #1338: renamed deliverablesTimeoutMs)", () => {
+  // issue #1338：guard 自身超时随 guard 一起消失，这个旋钮现在只管交付物闸门的**每条判据**截止线。
+  // 文档侧的真值句改了名与口径，于是本条锚三处：契约里点名旋钮的中英原句、升级指南里「默认值
+  // `30000` 不变」的中英两行、架构文档里那行解构默认（EN + CN），最后钉代码真值。
+  assert.match(EN, /The timeout knob is `config\.guard\.deliverablesTimeoutMs`/); // 文档句（EN）
+  assert.match(CN, /超时旋钮是 `config\.guard\.deliverablesTimeoutMs`/); // 文档句（CN）
+  assert.match(
+    read("docs/host-upgrade-guide-0.45.0.md"),
+    /renamed `config\.guard\.deliverablesTimeoutMs`\*\* \(value and default `30000` unchanged/,
+  ); // 升级指南（EN）：取值与默认值不变
+  assert.match(
+    read("docs/host-upgrade-guide-0.45.0_cn.md"),
+    /改名 `config\.guard\.deliverablesTimeoutMs`\*\*（取值与默认值 `30000` 不变/,
+  ); // 升级指南（CN）
+  assert.match(read("docs/architecture.md"), /guard: \{ deliverablesTimeoutMs = 30000 \},/); // 架构文档（EN）
+  assert.match(read("docs/architecture_cn.md"), /guard: \{ deliverablesTimeoutMs = 30000 \},/); // 架构文档（CN）
+  assert.match(ORCH, /deliverablesTimeoutMs = 30_000,/); // 真值：runToolLoop 解构默认（orchestrator.js，单位：毫秒 = 30s）
+  assert.doesNotMatch(ORCH, /finalGuardTimeoutMs/); // 旧名在代码侧已无消费者（注释已被 codeOnly 剥掉，写在注释里的旧名骗不过这条）
 });
 
 // issue #261202-08：`recall_ask` subagent + grep 子循环的四个旋钮默认值——文档 EN/CN 原句 + 代码真值必须相等。

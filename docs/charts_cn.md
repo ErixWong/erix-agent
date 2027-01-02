@@ -22,9 +22,9 @@ flowchart LR
     TOOLS["executeTool<br/>宿主工具边界"]
     STORE[("TranscriptStore<br/>转录档案")]
     JUDGE["Reflection 治理<br/>round judge + intercept judge<br/>+ governor（可选）"]
-    GUARD["finalGuard<br/>（宿主可选注入）"]
+    GUARD["交付物闸门<br/>（宿主声明判据 + 引擎事实）"]
 
-    HOST -- "① 注入 provider / executeTool /<br/>store / modelConfig / finalGuard" --> LOOP
+    HOST -- "① 注入 provider / executeTool /<br/>store / modelConfig / deliverables 判据" --> LOOP
     LOOP -- "② 规范消息 + 工具 schema" --> PROV
     PROV -- "③ HTTPS 流式请求" --> LLM
     LLM -- "④ SSE / JSON 流" --> PROV
@@ -34,14 +34,14 @@ flowchart LR
     LOOP -- "⑧ 每轮 appendRound（账本）+ saveRunState" --> STORE
     LOOP -- "⑨ round judge 评估 end_turn / 定期工具审计" --> JUDGE
     JUDGE -- "⑩ 裁决：放行 / 拦截 / 纠偏" --> LOOP
-    LOOP -- "⑪ 终稿核验" --> GUARD
-    GUARD -- "⑫ accept / revise / skip" --> LOOP
+    LOOP -- "⑪ 交付物闸门：判据 vs run 事实" --> GUARD
+    GUARD -- "⑫ verified / unverified / skipped" --> LOOP
     LOOP -- "⑬ result + 事件流<br/>onRound/onDelta/onToolCall/onUsage/onJudge/onEvent" --> HOST
 ```
 
 ### 要点
 
-- **五个注入点全部显式**：`provider`（模型 I/O）、`executeTool`（工具边界）、`store`（持久化）、`modelConfig`（模型配置）、`finalGuard`（终稿核验）。引擎不发现工具、不实现工具、不读凭据——库源码零密钥
+- **四个注入点全部显式**：`provider`（模型 I/O）、`executeTool`（工具边界）、`store`（持久化）、`modelConfig`（模型配置）。交付物闸门不是注入点：宿主声明**判据**，引擎拿自己的事实去评估（issue #1338 删掉了原先作为第五个注入点的 `finalGuard` 回调）。引擎不发现工具、不实现工具、不读凭据——库源码零密钥
 - **单向数据流**：任务进、事件出。`runToolLoop` 只拥有**一个**任务生命周期（start/run/stop/resume/event stream）；队列、仲裁、重试调度、收割都属于宿主（ADR-012）
 - **模型视图 ≠ 档案源**：compaction 只改写发给模型的上下文。折叠改变"模型看到什么"，不改"档案存了什么"——被折轮原文作为其自身的 `messages` 行留在账本里（`load()` 折回）。轮记录上旧的那个 `foldedPayload` 副本已于 issue #1281 停写；恢复读的是持久的 `messages`，不是那份副本。
 - **治理在环内、策略在环外**：judge/governor 是引擎内可选层（做“建议与纠偏”），但**执行什么策略**（哪个项目跑哪个 agent、什么操作要确认、网络与写权限）由宿主负责（ADR-009）
@@ -116,7 +116,7 @@ flowchart TB
         CLI1["cli.js chat<br/>单发任务入口（可作 bench 入口）"]
         REPL["repl.js<br/>交互 TUI"]
         MCPB["mcp.js / skills.js<br/>MCP 代理工具 / 技能发现"]
-        FGB["final-guard.js + guard-metrics.js<br/>provenance 核验实现"]
+        FGB["交付物判据 + verification metrics<br/>机械闸门实现"]
         ASMROOT["assembly-root.js<br/>composition root：文件 store +<br/>notesStore + archiveDir"]
     end
 
@@ -170,7 +170,7 @@ flowchart TB
 - **纯 ESM、零 npm 依赖**：只 import `node:` 内置模块 + 相对路径；编排核心集中在一个 `orchestrator.js`（行数不写死，用 `wc -l` 现查），周边模块按职责切小文件，依赖单向指向（compact/reflection/store/tools 不反向依赖 loop）
 - **编排核心（`src/loop/`）是心脏**：主循环、provider 调用、检查点执行、预算、终态、恢复、错误记账全部在这里被组装；`src/reflection/` 与 `src/compact/` 是由 loop 驱动的“决策/变换”模块、只被 loop 调用——governor/judge 提示构造是纯函数，fold-llm/wrapup 可调用注入的 summarizer/evaluator（外部调用，绝不硬编码）
 - **消息层是唯一适配点**：内部只有一套 CanonicalMessage/Block；OpenAI 兼容的转换 + 流式聚合在 `src/messages/` + `src/providers/`，别的协议由宿主自带 provider 对象、在库外转换，新增协议只需加一对适配器
-- **CLI 不是产品**：`bin/` 是校验器/调试器（chat 单发 + repl 交互 + MCP/技能/final-guard 实现），真正验收面是外部 erix-bench 无头 harness；CLI 的 archive/输出捕获行为不属于库契约
+- **CLI 不是产品**：`bin/` 是校验器/调试器（chat 单发 + repl 交互 + MCP/技能/交付物判据实现），真正验收面是外部 erix-bench 无头 harness；CLI 的 archive/输出捕获行为不属于库契约
 - **`erix-agent/tools` 是可选子路径**：工具注册表、文件工具、笔记工具、技能 loader、以及派生工具（`createDelegateTool` + roster/capacity/notify 簿记）。旧的工具 provider（static/json-file/composite）已随 0.31 bundle 退役、不再是发布面（`src/tools/index.js` 不导出）——宿主可按需取用，不是隐式安装进 runToolLoop 的工具集（recall 已退役，issue #36）
 
 ---
@@ -227,9 +227,9 @@ sequenceDiagram
 
     rect rgb(255, 240, 240)
     Note over H,L: 阶段 3 —— 终止与终稿核验
-    L->>H: finalGuard({finalText, messages, termination, ...})
-    H-->>L: accept → verified / revise → 注入续跑 / skip
-    Note over L: 重试上限 2 次 / 超时 30s；<br/>不可续停因 → unverified
+    L->>L: 交付物闸门：声明的判据 vs run 事实<br/>（fileWrites / execWriteCount / cwd）
+    L-->>H: verified / unverified（deliverables_failed）/ skipped（no_checks）
+    Note over L: 每条判据的超时上限 deliverablesTimeoutMs；<br/>judge_done / 预算类停机上只补一轮
     end
 
     rect rgb(245, 240, 255)

@@ -174,31 +174,45 @@ test("#326-B1 扩轮续跑提示（extend，纯文本 judge-control）：journal
   assert.deepEqual(duplicated(messagesOf(records)), [], "journal 不得出现重复行");
 });
 
-test("#326-B1 finalGuard revise 意见（纯文本 judge-control）：journal 里恰有一条", async () => {
+// issue #1338：这一格原本拿 `finalGuard` 的 revise 意见当「引擎注入的纯文本 judge-control」样本；
+// guard 已删 ⇒ 同一个入账面现在的活样本是**交付物补齐指令**（#435：控制文本里逐条列出失败的判据名）。
+test("#326-B1 交付物补齐指令（纯文本 judge-control）：journal 里恰有一条", async () => {
   const store = createMemoryTranscriptStore();
   const provider = createFakeProvider([endTurn("第一版结论"), endTurn("第二版结论")]);
-  let guardCalls = 0;
+  const judge = createFakeProvider([
+    judgeJson({ done: true, confidence: 0.95, reason: "任务已完成", evidence: "模型说写完了", direction: "on_track", directionReason: "在推进" }),
+    judgeJson({ done: true, confidence: 0.95, reason: "任务已完成", evidence: "模型说写完了", direction: "on_track", directionReason: "在推进" }),
+  ]);
   const result = await runDirect({
-    ...baseOptions, maxRounds: 6, store, runId: "326-revise",
-    initialUserMessage: "local task", provider,
-    capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          guardCalls += 1;
-          return guardCalls === 1
-            ? { action: "revise", message: "MARKER_326_REVISE 请补充证据" }
-            : { action: "accept" };
-        },
+    ...baseOptions,
+    maxRounds: 6,
+    store,
+    runId: "326-revise",
+    initialUserMessage: "local task",
+    provider,
+    config: {
+      run: {
+        completion: false,
+        reflection: { enabled: true, roundJudge: true, extensionStep: 2, maxExtensions: 2, maxRoundsCap: 10 },
       },
+    },
+    capabilities: {
+      checks: {
+        // 判据名会被逐字拄进补齐指令 ⇒ 用名字当 MARKER（引擎不编内容，只搬判据说的话）。
+        deliverables: [{ name: "MARKER_326_REVISE", check: () => ({ ok: false, detail: "请补充证据" }) }],
+      },
+      ports: { judgeProvider: judge },
     },
   });
 
-  assert.equal(result.termination.reason, "end_turn", "revise 后终局仍是 end_turn（判定语义不变）");
+  assert.equal(result.termination.reason, "judge_done", "补齐轮的终局不重写停机 reason（#435 契约边界）");
+  assert.equal(result.verification.status, "unverified", "判据始终没过 ⇒ 不许盖 verified");
+  assert.equal(result.verification.metrics.deliverable_gap_rounds, 1, "前提：这一格真走过补齐轮");
   assert.equal(countIn(provider.requests.at(-1).messages, "MARKER_326_REVISE"), 1);
 
   const records = await store.load("326-revise");
   assert.equal(countIn(messagesOf(records), "MARKER_326_REVISE"), 1,
-    "revise 意见必须在产生的那一刻入账，且只有一条");
+    "补齐指令必须在产生的那一刻入账，且只有一条");
   assert.deepEqual(duplicated(messagesOf(records)), [], "journal 不得出现重复行");
 });
 

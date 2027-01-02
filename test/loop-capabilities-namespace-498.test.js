@@ -239,24 +239,22 @@ test("S2 18 个回调逐个点名：名单、别名表、schema 三者互相对�
     "onToolCall",
     "onUsage",
     "onFoldSummary",
-    // #498 S4b：第 12 个（值必须是函数，消费点是 `callFinalGuard` 里那行 `finalGuard(payload)`
-    // （`src/loop/termination.js`）；`hasFinalDraft()` 是强制收尾的私有判定，与 `finalGuard` 无关）。
-    "finalGuard",
+    // issue #1338：`finalGuard` 从本组删除（来源核验不存在）⇒ 回调从 17 降到 16。
     // #498 S4c：四个**壳内**回调（旧住处是嵌套槽，没有顶层扁平别名）。
     "onReflection",
     "onBeforeFold",
     "onAfterFold",
     "stubFor",
     // #753 C1：宿主的轮边界注入口。它是**嵌套槽**叶子（无顶层扁平别名），
-    // 但不同于观察者那九家：它的**返回值会进模型看得见的那一份**（与 `finalGuard` / `stubFor` 同族）。
+    // 但不同于观察者那九家：它的**返回值会进模型看得见的那一份**（与 `stubFor` 同族）。
     // （#568 的续接内容源曾排在这里、把名单抬到 18；那一整套会话续接功能退役后回到 17。）
     "nextUserTurn",
-  ], "17 个回调的名单是本刀的判据面，逐字钉住（#568 退役后从 18 变 17）");
-  assert.equal(CAPABILITY_HOOK_NAMES.length, 17);
+  ], "16 个回调的名单是本刀的判据面，逐字钉住（#568 从 18 到 17；#1338 删 `finalGuard` 后从 17 到 16）");
+  assert.equal(CAPABILITY_HOOK_NAMES.length, 16);
   assert.deepEqual(
     [...CAPABILITIES_NAMESPACE_GROUPS],
     ["hooks", "checks", "ports"],
-    "三组：hooks（17 回调 + 1 形态多态旋钮，#898 退役了 `protectedMessage`，#568 退役了续接 provider）+ checks（1）+ ports（4，#498 S4c + #896 §3-C）",
+    "三组：hooks（16 回调 + 1 形态多态旋钮，#898 退役了 `protectedMessage`，#568 退役了续接 provider，#1338 退役了 `finalGuard`）+ checks（1）+ ports（4，#498 S4c + #896 §3-C）",
   );
   assert.deepEqual(Object.keys(CAPABILITIES_NAMESPACE_SCHEMA), ["hooks", "checks", "ports"]);
   assert.deepEqual([...CAPABILITY_CHECK_NAMES], ["deliverables"], "checks 组只有交付物判据");
@@ -265,9 +263,13 @@ test("S2 18 个回调逐个点名：名单、别名表、schema 三者互相对�
   // issue #898 退役了 `protectedMessage` ⇒ 这张表从 2 降到 1，只剩 `recoveryHint`）。
   assert.deepEqual([...CAPABILITY_POLYMORPHIC_HOOK_NAMES], ["recoveryHint"]);
   assert.deepEqual([...CAPABILITY_PORT_SLOT_NAMES], ["sleepImpl", "judgeProvider", "recallProvider", "strategy"]);
-  assert.equal(CAPABILITIES_NAMESPACE_SCHEMA.hooks.length, 18, "hooks 接受 17 + 1 = 18 个叶子（#898 删了 `protectedMessage`；#568 的续接 provider 退役后从 19 变 18）");
-  assert.equal(CAPABILITIES_ALIAS_PATHS.size, 13, "12 个扁平回调 + 1 个 checks 叶子，一条别名路径不多不少");
-  assert.equal(CAPABILITIES_SURFACE_OPTION_NAMES.length, 13, "能力面 schema 的**扁平**叶子全集 = 13");
+  assert.equal(
+    CAPABILITIES_NAMESPACE_SCHEMA.hooks.length,
+    17,
+    "hooks 接受 16 回调 + 1 形态多态旋钮 = 17 个叶子（#898 删 `protectedMessage`；#568 退役续接 provider；#1338 删 `finalGuard` ⇒ 18 到 17）",
+  );
+  assert.equal(CAPABILITIES_ALIAS_PATHS.size, 12, "11 个扁平回调 + 1 个 checks 叶子，一条别名路径不多不少（#1338 删了 `finalGuard` 的扁平孪生 ⇒ 13 到 12）");
+  assert.equal(CAPABILITIES_SURFACE_OPTION_NAMES.length, 12, "能力面 schema 的**扁平**叶子全集 = 12（#1338 前是 13）");
   assert.equal(CAPABILITIES_SLOT_LEAF_NAMES.length, 10, "#498 S4c：9 个嵌套槽叶子（4 ports + 5 hooks，#898 把 hooks 那一侧从 6 降到 5）+ #753 C1 的 nextUserTurn（#896 §3-C ports 从 3 加到 4；#568 的续接 provider 退役后从 11 降到 10）");
   assert.equal(
     CAPABILITIES_SURFACE_OPTION_NAMES.length + CAPABILITIES_SLOT_LEAF_NAMES.length,
@@ -562,23 +564,26 @@ test("S5b 函数拒绝不是「收下再丢」：抛在 intake（任何宿主端
   assert.equal(ok.termination.reason, "end_turn");
 });
 
-test("S5c finalGuard 属能力面：config.guard.finalGuard 抛，顶层扁平键照旧生效", async () => {
-  const error = await directError({ config: { guard: { finalGuard: async () => ({ action: "accept" }) } } });
-  assert.equal(error instanceof TypeError, true);
-  assert.match(error.message, /config\.guard\.finalGuard is not accepted/u);
-  assert.match(error.message, /capability\/injection option/u);
-  assert.equal(CAPABILITY_OPTION_NAMES.includes("finalGuard"), true, "finalGuard 的值必须是函数 ⇒ 能力面");
-  assert.equal(configPathForOption("finalGuard"), undefined, "配置面不许再给它别名");
+// issue #1338：本用例曾是「finalGuard 属能力面」（`config.guard.finalGuard` 抛 + 顶层扁平键生效）。
+// 回调本身没了 ⇒ 现在钉的是**删掉之后的三面形状**：`guard` 组只剩 `deliverablesTimeoutMs` 一个数据叶子，
+// 旧名 `finalGuard` 在配置面 / 顶层选项面都是硬错（不是静默忽略）。
+test("S5c guard 组只剩一个数据叶子：旧名 `finalGuard` 两处写法一律抛（#1338）", async () => {
+  const nested = await directError({ config: { guard: { finalGuard: async () => ({ action: "accept" }) } } });
+  assert.equal(nested instanceof TypeError, true, "写一个已删的 guard 叶子必须是硬错，不是静默忽略");
+  assert.match(nested.message, /unknown config\.guard option: "finalGuard"/u);
+  assert.match(nested.message, /accepted: deliverablesTimeoutMs/u, "报错的接受名单里只能有新叶子");
 
-  let calls = 0;
-  const result = await runDirect({
-    finalGuard: async () => {
-      calls += 1;
-      return { action: "accept" };
-    },
-  });
-  assert.equal(result.termination.reason, "end_turn");
-  assert.equal(calls, 1, "顶层 finalGuard 一字未动");
+  const flat = await directError({ finalGuard: async () => ({ action: "accept" }) });
+  assert.equal(flat instanceof TypeError, true);
+  assert.equal(
+    flat.message,
+    'unknown runToolLoop option: "finalGuard"',
+    "顶层扁平名被名称闸口拒；新家不存在 ⇒ 不挂 canonical-home 后缀",
+  );
+
+  // 新的唯一叶子是数据：写数字就过。
+  const ok = await runDirect({ config: { guard: { deliverablesTimeoutMs: 5_000 } } });
+  assert.equal(ok.termination.reason, "end_turn");
 });
 
 test("S5d 配置面只拒函数：`config.timing.retry.sleepImpl` 写函数 ⇒ 当场拒并指新家；扁平写法被名称闸口先拒（#520）", async () => {
@@ -681,10 +686,9 @@ const REPRESENTATIVE_CONFIG_VALUES = {
   },
   toolResultTtl: 1,
   toolResultFoldMinTokens: 10,
-  // guard
-  finalGuardMaxRetries: 1,
-  finalGuardTimeoutMs: 5000,
-  finalGuardExtend: false,
+  // guard（issue #1338：这一组只剩一个叶子；旧三键 `finalGuardMaxRetries` / `finalGuardTimeoutMs` /
+  // `finalGuardExtend` 整块删除 ⇒ 代表性取值跟着改名，否则 S7 ④ 的逐叶子覆盖度会红）
+  deliverablesTimeoutMs: 5000,
   // metadata
   expert: "expert",
   user: "user",
@@ -782,7 +786,7 @@ test("S7 逐叶子构造的 config 子树过 JSON round-trip 等值（函数叶�
   assert.equal(leafPaths.length, configLeafCount(), "leafPaths 必须覆盖 schema 的全部叶子");
 });
 
-test("S8 逐叶子穷举：config.<group>.<leaf> 展开后与扁平形态逐键深度相等（43 条）", () => {
+test(`S8 逐叶子穷举：config.<group>.<leaf> 展开后与扁平形态逐键深度相等（条数 ${configLeafCount()}，派生自 schema）`, () => {
   let covered = 0;
   for (const group of CONFIG_NAMESPACE_GROUPS) {
     for (const leaf of CONFIG_NAMESPACE_SCHEMA[group]) {
@@ -894,7 +898,6 @@ test("S10 capabilities.checks.deliverables：展开回扁平键、形状逐条�
 test("S10b capabilities.checks.deliverables 真被引擎核（不是「展开了但没人读」）", async () => {
   const seen = [];
   const result = await runDirect({
-    finalGuard: async () => ({ action: "accept" }),
     capabilities: {
       checks: {
         deliverables: [{
@@ -908,12 +911,11 @@ test("S10b capabilities.checks.deliverables 真被引擎核（不是「展开了
     },
   });
   assert.equal(result.termination.reason, "end_turn");
-  assert.equal(seen.length, 1, "判据恰好被核一次（guard 调用之前）");
-  assert.equal(result.verification.status, "verified", "判据通过 + guard accept ⇒ verified");
+  assert.equal(seen.length, 1, "判据恰好被核一次（issue #1338：终局闸门一处，不多不少）");
+  assert.equal(result.verification.status, "verified", "判据通过 ⇒ verified（引擎自己的终局就是证据，不再靠 guard 盖章）");
   // 对照组：同一份判据写扁平写法必须同形（纯加法，不是搬家）。
   const flatSeen = [];
   const flatRun = await runDirect({
-    finalGuard: async () => ({ action: "accept" }),
     deliverables: [{ name: "report", check: () => { flatSeen.push(1); return true; } }],
   });
   assert.equal(flatRun.verification.status, "verified");
@@ -929,31 +931,25 @@ test("S10c 能力键那条闸口覆盖 deliverables：写进 config 抛并指向
   assert.equal(configPathForOption("deliverables"), undefined, "配置面不许再给它别名");
 });
 
-// ================================================================ S11. `capabilities.hooks.finalGuard`（#498 S4b）
-test("S11 finalGuard 是 hooks 的第 12 个成员：config.guard.finalGuard 抛，capabilities.hooks.finalGuard 真被调", async () => {
-  // 形状闸口：hooks 的叶子给了就必须是函数（与其它 11 个同一条规则）。
-  assert.deepEqual(
-    collectCapabilitiesNamespaceProblems({ hooks: { finalGuard: "nope" } }),
-    ["capabilities.hooks.finalGuard must be a function (or omitted)"],
-  );
-  // 配置面里仍然拒绝（值必须是函数 ⇒ 按判据它是行为载体）。
-  const error = await directError({ config: { guard: { finalGuard: async () => ({ action: "accept" }) } } });
-  assert.match(error.message, /config\.guard\.finalGuard is not accepted/u);
-  assert.match(error.message, /capabilities\.hooks\.finalGuard/u, "报错必须点出新家");
+// ================================================================ S11. `finalGuard` 已从能力面删除（#498 S4b → #1338）
+// 本用例原来是「finalGuard 是 hooks 的第 12 个成员，且真被调一次」。issue #1338 把回调整块删了
+// （A 的 provenance 核验不存在），所以这里改钉两件事：旧名在 hooks 是**未知叶子**（硬错），
+// 而 hooks 的**形状闸口没跟着松**（幸存的回调给非函数仍然当场报「must be a function」）。
+test("S11 hooks 里没有 finalGuard：写它就是未知叶子硬错；形状闸口照旧（#1338）", async () => {
+  const problems = collectCapabilitiesNamespaceProblems({ hooks: { finalGuard: async () => ({ action: "accept" }) } });
+  assert.equal(problems.length, 1, "一个名字只报一条");
+  assert.match(problems[0], /^unknown capabilities\.hooks option: "finalGuard"/u);
+  assert.match(problems[0], /accepted: onEvent, .*recoveryHint\)/u, "接受名单必须是现役的 16 回调 + recoveryHint");
+  assert.equal(/finalGuard/.test(problems[0].slice(problems[0].indexOf("accepted:"))), false, "已删的名字不许出现在接受名单里");
 
-  // 行为证据：`capabilities.hooks.finalGuard` 与顶层扁平 `finalGuard` 是同一个键（真被调一次）。
-  let calls = 0;
-  const result = await runDirect({
-    capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          calls += 1;
-          return { action: "accept" };
-        },
-      },
-    },
-  });
-  assert.equal(result.termination.reason, "end_turn");
-  assert.equal(calls, 1, "capabilities.hooks.finalGuard 必须被调用（消费点 `callFinalGuard` → `finalGuard(payload)`）");
-  assert.equal(result.verification.status, "verified");
+  // 启动即抛（不是静默忽略）。
+  const error = await directError({ capabilities: { hooks: { finalGuard: async () => ({ action: "accept" }) } } });
+  assert.equal(error instanceof TypeError, true);
+  assert.match(error.message, /unknown capabilities\.hooks option: "finalGuard"/u);
+
+  // 反验：形状闸口没被顺手放宽——幸存的 hooks 叶子给非函数 ⇒ 仍报「must be a function」。
+  assert.deepEqual(
+    collectCapabilitiesNamespaceProblems({ hooks: { stubFor: "nope" } }),
+    ["capabilities.hooks.stubFor must be a function (or omitted)"],
+  );
 });

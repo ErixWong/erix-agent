@@ -243,13 +243,13 @@ test("C1 账目：白名单被四个面恰好切一遍，10 个新叶子一律�
 
   // 能力面 schema 的三组与成员数（本刀的判据面）。
   assert.deepEqual([...CAPABILITIES_NAMESPACE_GROUPS], ["hooks", "checks", "ports"]);
-  assert.equal(CAPABILITY_HOOK_NAMES.length, 17, "hooks 的回调 12 → 16 → 17（#753 C1 的 nextUserTurn）；#568 的续接 provider 退役后从 18 回到 17");
+  assert.equal(CAPABILITY_HOOK_NAMES.length, 16, "hooks 的回调 12 → 16 → 17（#753 C1 的 nextUserTurn）；#568 退役续接 provider 后回到 17；#1338 删 `finalGuard` ⇒ 16");
   assert.deepEqual([...CAPABILITY_POLYMORPHIC_HOOK_NAMES], ["recoveryHint"]);
   assert.deepEqual([...CAPABILITY_PORT_SLOT_NAMES], ["sleepImpl", "judgeProvider", "recallProvider", "strategy"]);
-  assert.equal(CAPABILITIES_NAMESPACE_SCHEMA.hooks.length, 18, "hooks 接受 17 + 1 = 18 个叶子（#898 退役了 `protectedMessage`；#568 的续接 provider 退役后从 19 变 18）");
+  assert.equal(CAPABILITIES_NAMESPACE_SCHEMA.hooks.length, 17, "hooks 接受 16 + 1 = 17 个叶子（#898 退役 `protectedMessage`；#568 退役续接 provider；#1338 删 `finalGuard` ⇒ 18 到 17）");
   assert.equal(CAPABILITIES_SLOT_LEAF_NAMES.length, 10, "10 个嵌套槽叶子（#498 S4c 的 8 个 + #753 C1 的 nextUserTurn + #896 §3-C 的 recallProvider；#898 从 9 降到 8，#568 的续接 provider 退役后再从 11 降到 10）");
-  assert.equal(CAPABILITIES_SURFACE_OPTION_NAMES.length, 13, "扁平叶子仍是 13（别名表 13 条）");
-  assert.equal(CAPABILITIES_ALIAS_PATHS.size, 13);
+  assert.equal(CAPABILITIES_SURFACE_OPTION_NAMES.length, 12, "扁平叶子 12（别名表 12 条；#1338 删了 `finalGuard` 的扁平孪生 ⇒ 13 到 12）");
+  assert.equal(CAPABILITIES_ALIAS_PATHS.size, 12);
 
   // **本刀的核心硬判据**：这些新叶子一个都不许出现在顶层白名单里——它们不是「搬过来的扁平键」，
   // 而是从来就没有过的容器成员位。若哪天有人给它们发明了顶层别名，这里先红。

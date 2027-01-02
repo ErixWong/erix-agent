@@ -54,8 +54,8 @@ const CHILD_TIMEOUT_MS = 30_000;
 // 退出码：以 `bin/cli.js` 的 `HELP_TEXT` 退出码段 + `exitCodeForVerification` 为准。
 const EXIT_OK = 0;
 const EXIT_USAGE = 1;
-// guard=off 时 verification 是 `skipped`，`exitCodeForVerification` 给它 4——
-// 于是「不带 --final-guard 的一次成功 chat」当前**不**退 0（README/帮助里那行「0 成功」
+// 未声明判据时 verification 是 `skipped / no_checks`（统计行 `guard=off`），`exitCodeForVerification` 给它 4——
+// 于是「没有声明任何交付物判据的一次成功 chat」当前**不**退 0（README/帮助里那行「0 成功」
 // 只在 verified 时成立）。本文件按**当前真实行为**钉住，差异写进 REPORT-T2.md。
 const EXIT_NOT_VERIFIED = 4;
 // issue #391 R3：交付物判据没过 ⇒ `verification.status = "unverified"` ⇒ exit 2
@@ -473,14 +473,14 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.deepEqual(leaked, [], `真实 ~/.erix/transcripts 被写了：${JSON.stringify(leaked)}`);
   });
 
-  // issue #394：**默认关**（不传 `--final-guard`）就复现的那一格，进程级。
+  // issue #394：**默认关**（不给 `--require-deliverable`）就复现的那一格，进程级。
   // 修前的现场：`forceFinalIfNeeded` 先 push【强制收尾】指令、再 `validateMessages(..., {
   // allowPendingToolUse: true })`，而尾部是一条悬空的 `assistant[tool_use]` ⇒ 必然抛
   // `invalid_messages` ⇒ run reject ⇒ `bin/cli.js` 的 catch 把 `process.exitCode` 置成 **1**，
   // stderr 打「Invalid message at index 1: assistant tool_use has no immediately following user
   // tool_result」，**终稿丢失**（第 5 次请求根本没发出去，实测上游只收到 4 发）。
-  // 修后：收尾注入前先结清 ⇒ 终稿正常产出、verification 仍是 `skipped / no_final_guard`
-  // ⇒ `exitCodeForVerification` 给 **4**（与不带 guard 的成功 run 同一档），5 发全发。
+  // 修后：收尾注入前先结清 ⇒ 终稿正常产出、verification 仍是 `skipped / no_checks`
+  // ⇒ `exitCodeForVerification` 给 **4**（与未声明判据的成功 run 同一档），5 发全发。
   // ⚠ issue #1192：截断帧（`finish_reason:"length"` + `tool_calls`）现在整轮作废、不再产生悬空尾部
   // ⇒ 本格改用另一条帧：`finish_reason:"stop"` + `tool_calls` + 1 个预算轮。
   // ⚠ issue #1299（返工）：那一副帧经 `normalizeOpenAIStopReason` 映的是 **`end_turn` + `tool_use`**
@@ -570,7 +570,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.match(result.stdout, /重试后片段/u);
   });
 
-  it("--final-guard + 工具调用 + findings：退出 0，且工具真的在磁盘上留了痕", async (t) => {
+  it("工具调用 + --require-deliverable：退出 0，且工具真的在磁盘上留了痕", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
         replyWithToolCall("exec", { command: "echo T2MARKER=alpha-777 && printf side > t2-tool-side-effect.txt" }, "call-1"),
@@ -582,11 +582,14 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
         })),
       ],
     });
-    const result = await sandbox.run(["chat", "跑个工具", "--final-guard", ...MINIMAL_CHAT_FLAGS]);
+    // issue #1338：这一格原先靠 `--final-guard` 让 verification 变真；旗标已删
+    // ⇒ 现在显式声明交付物判据（裸旗标读 `fileWrites`；本格只调 exec ⇒ `fileWritesBlind`
+    // ⇒ 出厂判据 `ok:true`（带盲报 detail）⇒ verified ⇒ 退 0）。
+    const result = await sandbox.run(["chat", "跑个工具", "--require-deliverable", ...MINIMAL_CHAT_FLAGS]);
     assert.equal(sandbox.upstream.requestCount, 2, "一轮工具调用 + 一轮终稿，共两次模型请求");
     assert.equal(result.code, EXIT_OK, `verified 的 run 才退 0；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
     assert.match(result.stdout, /已核验/u);
-    assert.match(result.stdout, /guard=\{verified:1/u);
+    assert.match(result.stdout, /guard=\{deliverables_checked:1/u);
     // 工具是在这个真子进程里真的执行的：它的副作用必须在项目目录里看得见。
     assert.equal(readFileSync(join(sandbox.project, "t2-tool-side-effect.txt"), "utf8"), "side");
     assert.match(result.stdout, /T2MARKER=alpha-777/u, "工具输出要在 stdout 里可见");
@@ -597,7 +600,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   // 承诺面。这一格是 #391 报的「真空通过」在 CLI 层的反例转正：
   // guard 说 accept（findings 逐字对得上归档捕获值 ⇒ 否则它会 revise），但声明的交付物不在盘上
   // ⇒ 机器闸门拦下盖章，终局 unverified:deliverables_failed ⇒ 退出 2。
-  it("--final-guard --require-deliverable <缺失路径>：退出 2 + 输出 deliverables_failed（机器证据压过 guard accept）", async (t) => {
+  it("--require-deliverable <缺失路径>：退出 2 + 输出 deliverables_failed（机器证据压过 guard accept）", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
         replyWithToolCall("exec", { command: "echo T2MARKER=delta-391" }, "call-1"),
@@ -610,7 +613,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       ],
     });
     const result = await sandbox.run([
-      "chat", "交付 report.md", "--final-guard",
+      "chat", "交付 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
     assert.equal(sandbox.upstream.requestCount, 2, "一轮工具调用 + 一轮终稿");
@@ -622,14 +625,15 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     );
     assert.match(result.stdout, /deliverables_failed/u, "输出必须点名原因");
     assert.match(result.stdout, /交付物判据没过/u);
-    assert.match(result.stdout, /guard=\{verified:0,skipped:0,revised:0,unverified:1,guard_error:0,deliverables_checked:1,deliverables_failed:1\}/u,
+    // issue #1338（验收第 3 条）：统计行只剩契约里的判据计数（guard 时代的五个位已删）。
+    assert.match(result.stdout, /guard=\{deliverables_checked:1,deliverables_failed:1\}/u,
       `统计行要同时给出判据计数；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
     assert.match(result.stdout, /未核验，不可信/u);
     // 盘上确实没有那个文件（判据判的是磁盘事实，不是模型的嘴）
     assert.equal(existsSync(join(sandbox.project, "report.md")), false);
   });
 
-  it("--final-guard --require-deliverable <已写入的路径>：退出 0（判据不是恒假，写到位就放行）", async (t) => {
+  it("--require-deliverable <已写入的路径>：退出 0（判据不是恒假，写到位就放行）", async (t) => {
     const sandbox = await makeSandbox(t, {
       script: [
         replyWithToolCall("exec", { command: "printf done > report.md && echo T2MARKER=epsilon-391" }, "call-1"),
@@ -642,7 +646,7 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
       ],
     });
     const result = await sandbox.run([
-      "chat", "交付 report.md", "--final-guard",
+      "chat", "交付 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
     assert.equal(result.code, EXIT_OK, `stdout=${JSON.stringify(result.stdout.slice(-500))}`);
@@ -651,23 +655,31 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.equal(readFileSync(join(sandbox.project, "report.md"), "utf8"), "done");
   });
 
-  it("--require-deliverable <path> 不带 --final-guard：用法错误（exit 1），一次模型调用都不花", async (t) => {
-    const sandbox = await makeSandbox(t, { script: [replyWithText("不该被用到 T2-UNUSED-3 任务已完成")] });
-    const result = await sandbox.run(["chat", "随便", "--require-deliverable", "report.md"]);
-    assert.equal(result.code, EXIT_USAGE, `stdout=${JSON.stringify(result.stdout.slice(-300))}`);
-    assert.match(result.stderr, /--require-deliverable 必须与 --final-guard 同用/u);
-    assert.equal(sandbox.upstream.requestCount, 0);
+  // issue #1338：final guard 已撤 ⇒ 这一格从「用法错误（exit 1，一次调用都不花）」改成
+  // 「单独给就生效」：deliverables 是引擎侧独立的终局闸门，不需要任何伴侣旗标。
+  it("--require-deliverable <path> 单独给就生效：闸门真的跑，判据不过 ⇒ exit 2（#1338 前是用法错误）", async (t) => {
+    const sandbox = await makeSandbox(t, { script: [replyWithText("交付 report.md 任务已完成")] });
+    const result = await sandbox.run(["chat", "随便", "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS]);
+    assert.equal(
+      result.code,
+      EXIT_UNVERIFIED,
+      `stdout=${JSON.stringify(result.stdout.slice(-400))} stderr=${JSON.stringify(result.stderr.slice(-200))}`,
+    );
+    assert.match(result.stdout, /deliverables_failed:1/u, "命名判据没交付 ⇒ 必须留下计数（不是静默）");
+    assert.ok(
+      sandbox.upstream.requestCount >= 1,
+      "闸门独立之后，单独给旗标就会真的跑一次 run（旧行为：exit 1 且一次调用都不花）",
+    );
   });
 
-  // issue #392：机器判据在 guard `skip` 下也算数——这是 #392 现场在 CLI 层的**正面对账**，
-  // 而且**两个方向都要钉**（今天的 `4` 在两个方向上都变，只钉一边会漏）：
+  // issue #392（#1338 后重写的口径）：**机器判据自己就是终局裁决**——这是 #392 现场在 CLI 层的
+  // 正面对账，而且**两个方向都要钉**（今天的 `4` 在两个方向上都变，只钉一边会漏）：
   //   · 判据不成立 ⇒ `unverified / deliverables_failed` ⇒ 退 **2**（从前也是 4）；
-  //   · 判据成立   ⇒ `verified` + `reason:"machine_only"` ⇒ 退 **0**（从前是 4）。
+  //   · 判据成立   ⇒ `verified` ⇒ 退 **0**（从前是 4）。
   //
-  // 现场：`erix chat … --final-guard --require-deliverable` 的**来源 guard** 在没有归档捕获可比对时
-  // 只能 `skip`（真上游实测：`skipped:1`，`no_capture_evidence` / `no_extractable_candidates`）。
-  // 从前 `skip` 把机器结论整包丢掉，于是**判据跑了、判对了、结论被丢掉**：给人看的文案说判据没过，
-  // 给 CI 用的退出码却说「没验」——本单要杀的就是这个自相矛盾。
+  // 旧文案里的那个「来源 guard 在没有归档捕获时只能 `skip`、于是把机器结论整包丢掉」的矛盾体
+  // 已随 A（provenance 核验）整面删除：现在没有「另一个裁决」能押住机器结论，统计行上的
+  // 状态计数就是 `verification.status` 本身（`revised` / `guard_error` 两个位永远 0，只为行形稳定留着）。
   //
   // 旗标形状（issue #398-4）：`--require-deliverable <path>` 已进 main，所以前两格从**裸旗标**升级成
   // **命名路径**形状——判据不再读模型「声明过什么」（`fileWrites`），只读宿主声明的清单：
@@ -678,8 +690,8 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
   // 布尔形状（裸旗标）那一格**没有删**，留在最后：它钉的是另一件事——`fileWrites` 语义
   // （「你说过要写的东西还在盘上吗」）在进程边界上仍然咬得住（先写再删 ⇒ 判据不过）。
   // 删掉它等于把这个语义唯一的进程级负面证据一起丢掉，断言强度会降。
-  // 正面格（命名路径）：宿主声明 `report.md`，模型**真把它写出来** ⇒ 判据成立 ⇒ machine_only ⇒ 退 0。
-  it("--final-guard --require-deliverable report.md + 模型真写出该文件：退 0（guard skip ⇒ machine_only）（issue #398-4，升级自 #392）", async (t) => {
+  // 正面格（命名路径）：宿主声明 `report.md`，模型**真把它写出来** ⇒ 判据成立 ⇒ verified ⇒ 退 0。
+  it("--require-deliverable report.md + 模型真写出该文件：退 0（判据成立 ⇒ verified）（issue #398-4，升级自 #392）", async (t) => {
     // 先拿住 script 数组的引用：交付物路径要等 `makeSandbox` 把项目目录建出来才知道。
     const script = [];
     const sandbox = await makeSandbox(t, { script });
@@ -687,12 +699,12 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     script.push(
       // 相对路径：`chat` 把进程目录交给引擎，`writeFile` 也按它落盘——判据解析的是同一个锚点。
       replyWithToolCall("writeFile", { path: "report.md", content: "42" }, "call-3984-ok"),
-      // 终稿**不声明 findings**：来源 guard 没有可核验的声明，于是它只能 `skip`。
+      // 终稿**不声明 findings**：findings 协议已随 #1338 删除 ⇒ 纯文本终稿就是本格的形状。
       replyWithText("已写入 report.md，内容 42。任务已完成"),
     );
 
     const result = await sandbox.run([
-      "chat", "把 42 写进 report.md", "--final-guard",
+      "chat", "把 42 写进 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
 
@@ -701,21 +713,21 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     assert.equal(readFileSync(reportPath, "utf8"), "42");
     assert.equal(sandbox.upstream.requestCount, 2, "一轮工具调用 + 一轮终稿，共两次模型请求");
     assert.equal(result.code, EXIT_OK,
-      `判据全通过 + guard skip 必须是 verified:machine_only（退 0，不再是「没验」的 4）；实得 ${result.code}；`
+      `判据全通过必须是 verified（退 0，不再是「没验」的 4）；实得 ${result.code}；`
       + `stdout=${JSON.stringify(result.stdout.slice(-500))} stderr=${JSON.stringify(result.stderr.slice(-300))}`);
-    assert.match(result.stdout, /已核验/u, "machine_only 也是 verified，终稿标题应是「已核验」");
-    // 机器裁决与 guard 裁决在 CLI 的统计行上**同时可见且可区分**：guard 没有 accept（verified:0），
-    // 它确实 skip 了一次（skipped:1）；命名判据跑了 1 条、0 条没过。
+    assert.match(result.stdout, /已核验/u, "判据过的 run 终稿标题应是「已核验」");
+    // 统计行现在只给判据计数（#1338 验收第 3 条：核验状态只住在 `verification.status`，
+    // metrics 不再重复它）：跑了 1 条、0 条没过。
     assert.match(
       result.stdout,
-      /guard=\{verified:0,skipped:1,revised:0,unverified:0,guard_error:0,deliverables_checked:1,deliverables_failed:0\}/u,
-      `统计行要同时给出 guard 裁决与判据计数；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
+      /guard=\{deliverables_checked:1,deliverables_failed:0\}/u,
+      `统计行要给出判据计数（核验状态看终稿标题与退出码）；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
     );
   });
 
   // 负面格（命名路径）：模型**一次写工具都不调** ⇒ 判据照样不成立 ⇒ 退 2。
   // 这一格就是 #391「布尔旗标真空通过」的进程级反例：同样的脚本换成裸旗标会退 0（`fileWrites` 空集恒真）。
-  it("--final-guard --require-deliverable report.md + 模型一次写工具都不调：退 2（unverified:deliverables_failed）（issue #398-4，升级自 #392）", async (t) => {
+  it("--require-deliverable report.md + 模型一次写工具都不调：退 2（unverified:deliverables_failed）（issue #398-4，升级自 #392）", async (t) => {
     const sandbox = await makeSandbox(t, {
       // 只有一句纯文本终稿：没有 tool_use，也就没有 `fileWrites`（布尔形状下这正是「真空通过」）。
       script: [replyWithText("好的，任务已完成")],
@@ -723,28 +735,28 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     const reportPath = join(sandbox.project, "report.md");
 
     const result = await sandbox.run([
-      "chat", "交付 report.md", "--final-guard",
+      "chat", "交付 report.md",
       "--require-deliverable", "report.md", ...MINIMAL_CHAT_FLAGS,
     ]);
 
     assert.equal(sandbox.upstream.requestCount, 1, "一次终稿请求，没有任何工具轮");
     assert.equal(existsSync(reportPath), false, `本用例的前提是交付物**从未**被写出来；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
     assert.equal(result.code, EXIT_UNVERIFIED,
-      `命名判据没过 + guard skip 必须是 unverified:deliverables_failed（退 2，不再是「没验」的 4）；`
+      `命名判据没过必须是 unverified:deliverables_failed（退 2，不再是「没验」的 4）；`
       + `实得 ${result.code}；stdout=${JSON.stringify(result.stdout.slice(-500))}`);
     assert.match(result.stdout, /未核验，不可信/u, "终稿必须被标成不可信（文案与退出码不许再自相矛盾）");
     assert.match(result.stdout, /交付物判据没过/u);
     assert.match(
       result.stdout,
-      /guard=\{verified:0,skipped:1,revised:0,unverified:1,guard_error:0,deliverables_checked:1,deliverables_failed:1\}/u,
-      `统计行要同时给出 guard 裁决与判据计数（真空通过那格这里会是 failed:0）；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
+      /guard=\{deliverables_checked:1,deliverables_failed:1\}/u,
+      `统计行要给出判据计数（真空通过那格这里会是 failed:0）；stdout=${JSON.stringify(result.stdout.slice(-400))}`,
     );
   });
 
   // 布尔形状（裸旗标）保留：它钉的是 `createDeliverableChecks()` 的语义——「本 run 用写工具
   // **声明过**的每个路径都必须真的在盘上」。要让它在裸旗标下失败，只能先写再删（`fileWrites`
   // 里有路径、盘上没有）。命名形状覆盖不到这条语义，所以这一格不升级、不删。
-  it("--final-guard --require-deliverable（裸旗标）+ 写过但被删掉：退 2（unverified:deliverables_failed）（issue #392，布尔语义保留）", async (t) => {
+  it("--require-deliverable（裸旗标）+ 写过但被删掉：退 2（unverified:deliverables_failed）（issue #392，布尔语义保留）", async (t) => {
     const script = [];
     const sandbox = await makeSandbox(t, { script });
     const answerPath = join(sandbox.project, "answer.txt");
@@ -757,17 +769,17 @@ describe("真起 CLI 子进程：参数、退出码、stdout/stderr、落盘（i
     );
 
     const result = await sandbox.run([
-      "chat", "先写再删 answer.txt", "--final-guard", "--require-deliverable", ...MINIMAL_CHAT_FLAGS,
+      "chat", "先写再删 answer.txt", "--require-deliverable", ...MINIMAL_CHAT_FLAGS,
     ]);
 
     assert.equal(existsSync(answerPath), false, `本用例的前提是交付物收尾时**不在**盘上；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
     assert.equal(result.code, EXIT_UNVERIFIED,
-      `判据没过 + guard skip 必须是 unverified:deliverables_failed（退 2，不再是「没验」的 4）；`
+      `判据没过必须是 unverified:deliverables_failed（退 2，不再是「没验」的 4）；`
       + `实得 ${result.code}；stdout=${JSON.stringify(result.stdout.slice(-500))}`);
     assert.match(result.stdout, /未核验，不可信/u, "终稿必须被标成不可信（文案与退出码不许再自相矛盾）");
-    // guard 仍然 skip 了一次，而 `unverified` 计数涨了 1：两件事同时可见，互不掩盖。
-    assert.match(result.stdout, /guard=\{verified:0,skipped:1,revised:0,unverified:1,/u,
-      `统计行要同时给出 guard 裁决与机器结论；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
+    // 判据计数与机器结论同排可见（#1338：状态计数已从 metrics 删，状态只住在 `verification.status`）。
+    assert.match(result.stdout, /guard=\{deliverables_checked:1,deliverables_failed:1/u,
+      `统计行要同时给出核验状态与机器结论；stdout=${JSON.stringify(result.stdout.slice(-400))}`);
   });
 
   it("--session <存在的 id>：退出 0/4 同一次成功、且上游第二发带上了历史", async (t) => {
@@ -1068,14 +1080,14 @@ function guardStatsLine(stdout) {
 }
 
 describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物按它判定（issue #398-3）", () => {
-  it("① --final-guard --require-deliverable <缺失路径>：终局 unverified / deliverables_failed（统计行可见）", async (t) => {
+  it("① --require-deliverable <缺失路径>：终局 unverified / deliverables_failed（统计行可见）", async (t) => {
     if (PTY_DRIVER === null) {
       t.skip("本环境没有可用的 PTY 驱动（`script`）：repl 非交互终端会拒绝启动，进程级证据无法在此机上取");
       return;
     }
     const sandbox = await makeSandbox(t, { script: [sseResponse({ frames: sseOpenAI(openAITextChunks(["没写任何文件。任务已完成"])) })] });
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "missing-report.md", "--max-rounds", "3"],
+      args: ["repl", "--require-deliverable", "missing-report.md", "--max-rounds", "3"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "随便说一句",
@@ -1088,7 +1100,22 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     assert.match(line, /deliverables_checked:1/u,
       `统计行必须给出判据计数；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.match(line, /deliverables_failed:1/u, "判据没过必须计数（这是 #391「真空通过」的反例）");
-    assert.match(line, /unverified:1/u, "终局是 unverified（不是 verified，也不是「没验」）");
+    // issue #1338（验收第 3 条）：状态计数已从 metrics 删——这一行里的状态证据就是
+    // `deliverables_failed:1`（它存在本身也证明闸门跑过，不是 `guard=off` 那种「没验」）。
+    assert.doesNotMatch(line, /guard=off/u, "声明了判据 ⇒ 不许渲染成 off");
+    // issue #1338 第二轮（验收第 1 条）：这一轮**不是**预算类停机——`--max-rounds 3` 而模型一句
+    // 收口 ⇒ `rounds=1`，`termination.reason` 保持原样（预算分支才会把它改写成
+    // `deliverables_unverified`）。旧判据只看那个 reason，在这种**最常见**的形状下一声不吭，
+    // 屏幕上只剩 `guard={…deliverables_failed:1}` 一行——而契约明写 metrics 是计数、不是状态。
+    // 所以这一格钉的是：非预算类停机 + 判据没过 ⇒ 警告必须当面打出来。
+    assert.match(result.stdout, /\[rounds=1[^\d]/u,
+      "本用例的前提是非预算类停机（一轮收口）；rounds 不是 1 ⇒ 预算分支也会改写 reason，这格就白钉了");
+    assert.match(result.stdout, /交付物判据没过/u,
+      `判据没过却没有当面警告（宿主只剩 metrics 一行可看）；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
+    assert.match(result.stdout, /失败 1 条/u, "警告要把失败的条数说出来（与 bin/cli.js 的 unverified 分支同口径）");
+    assert.match(result.stdout, /不视为成功结果/u);
+    assert.doesNotMatch(result.stdout, /未核验的一次性值|核实归档/u,
+      "guard / `findings` 时代的旧文案不许回来（`findings` 已删）");
     // repl 没有退出码承诺：终局 unverified 也退 0（与 chat 的 exit 2 是两条承诺面，别混）。
     assert.equal(result.code, 0, `repl 只在非 TTY 时置退出码 1；实得 ${result.code}，stderr=${JSON.stringify(result.stderr.slice(-300))}`);
   });
@@ -1106,7 +1133,7 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "report.md", "--max-rounds", "3"],
+      args: ["repl", "--require-deliverable", "report.md", "--max-rounds", "3"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "把 42 写进 report.md",
@@ -1122,7 +1149,9 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     const line = guardStatsLine(result.stdout);
     assert.match(line, /deliverables_checked:1/u, `stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.match(line, /deliverables_failed:0/u, "判据成立时必须是 0（不是「没跑」）");
-    assert.match(line, /unverified:0/u);
+    // #1338：metrics 里不再有状态计数；`guard` 不是 off 且 `deliverables_failed:0` 就是这一格
+    // 拿到 verified 的全部证据（上面两条断言已钉住）。
+    assert.doesNotMatch(line, /guard=off/u);
   });
 
   it("② 反证：同一声明，文件写到**会话目录之外** ⇒ 判据不过（deliverables_failed:1）", async (t) => {
@@ -1141,7 +1170,7 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "report.md", "--max-rounds", "3"],
+      args: ["repl", "--require-deliverable", "report.md", "--max-rounds", "3"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "把 42 写进 report.md",
@@ -1156,7 +1185,8 @@ describe("真起 repl 子进程：会话目录 = 进程目录，相对交付物�
     assert.match(line, /deliverables_checked:1/u);
     assert.match(line, /deliverables_failed:1/u,
       "同名文件在别的目录里不算交付：判据锚在会话进程目录，不是「盘上随便哪个 report.md」");
-    assert.match(line, /unverified:1/u);
+    assert.doesNotMatch(line, /guard=off/u,
+      "#1338：状态计数不在 metrics 里 ⇒ 这一行的状态证据是 failed 计数与非-off");
   });
 });
 
@@ -1194,7 +1224,7 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "--max-rounds", "4"],
+      args: ["repl", "--require-deliverable", "--max-rounds", "4"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "把 42 写进 report.md",
@@ -1211,13 +1241,13 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
       "裸判据按进程 cwd 解析原始路径——这里钉住它解析的是子进程的那个 cwd");
     const line = guardStatsLine(result.stdout);
     assert.match(line,
-      /guard=\{verified:0,skipped:1,revised:0,unverified:0,guard_error:0,deliverables_checked:1,deliverables_failed:0\}/u,
-      `判据成立时必须 checked:1 / failed:0 且终局不是 unverified；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
+      /guard=\{deliverables_checked:1,deliverables_failed:0\}/u,
+      `判据成立时必须 checked:1 / failed:0（核验状态看退出码与终稿标题）；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.equal(result.code, 0,
       `repl 只在非 TTY 时置退出码 1；实得 ${result.code}，stderr=${JSON.stringify(result.stderr.slice(-300))}`);
   });
 
-  it("② 相对路径写过又被删掉 ⇒ deliverables_checked:1 / deliverables_failed:1 / unverified:1（收尾时的磁盘事实）", async (t) => {
+  it("② 相对路径写过又被删掉 ⇒ deliverables_checked:1 / deliverables_failed:1（收尾时的磁盘事实）", async (t) => {
     if (PTY_DRIVER === null) {
       t.skip("本环境没有可用的 PTY 驱动（`script`）：repl 非交互终端会拒绝启动，进程级证据无法在此机上取");
       return;
@@ -1233,7 +1263,7 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
     );
 
     const result = await runReplSession({
-      args: ["repl", "--final-guard", "--require-deliverable", "--max-rounds", "5"],
+      args: ["repl", "--require-deliverable", "--max-rounds", "5"],
       home: sandbox.home,
       cwd: sandbox.project,
       prompt: "先写再删 report.md",
@@ -1249,7 +1279,8 @@ describe("真起 repl 子进程：裸 --require-deliverable 读 fileWrites 原�
       `统计行必须给出判据计数；stdout=${JSON.stringify(result.stdout.slice(-600))}`);
     assert.match(line, /deliverables_failed:1/u,
       "裸判据必须在收尾时重新 stat 一次原始路径（读过就忘 = 假阳）");
-    assert.match(line, /unverified:1/u, "终局是 unverified（不是 verified，也不是「没验」）");
+    // #1338：状态计数不在 metrics 里 ⇒ failed:1 + 非 off 就是终局未过的证据（上面已钉）。
+    assert.doesNotMatch(line, /guard=off/u);
     assert.equal(result.code, 0,
       "repl 没有退出码承诺：终局 unverified 也退 0（chat 的 exit 2 是另一条承诺面，别混）");
   });

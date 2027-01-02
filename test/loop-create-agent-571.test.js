@@ -90,7 +90,7 @@ function init(extra = {}) {
 // 键集合来自 `CONFIG_LEAF_BINDING`），所以**没有第二份手写清单**可以跟它各改各的。
 // 加一个叶子却忘了标绑定 ⇒ 这里少一条（集合不等）；删一个叶子却留着绑定 ⇒ 这里多一条。
 
-test("A1 绑定表覆盖的叶子集合 == schema 的 39 叶集合（不多、不少、拼写逐字一致）", () => {
+test("A1 绑定表覆盖的叶子集合 == schema 的 37 叶集合（不多、不少、拼写逐字一致）", () => {
   const bound = Object.keys(CONFIG_LEAF_BINDING).sort();
   const schema = [...SCHEMA_LEAF_PATHS].sort();
   assert.deepEqual(bound, schema,
@@ -103,9 +103,11 @@ test("A1 绑定表覆盖的叶子集合 == schema 的 39 叶集合（不多、�
   // `continuity.handoff` 这一叶从 schema 与绑定表同删 ⇒ 40 → 39。** 这一格本来就是「数字变了要连这条一起改」的锁：删的是叶子，
   // 绑定表同删一条，所以集合相等照旧成立，只有这条计数跟着走。** issue #1127：`run.controlTextLanguage`
   // （引擎控制文案语言，标 `init`——它仍是扁平孪生，而 call 叶一律没有扁平拼写）入表 ⇒ 39 → 40。**
-  assert.equal(bound.length, 39, `配置面是 39 叶（现测 ${bound.length}）——数字变了就要连这条一起改，别让它空转`);
+  assert.equal(bound.length, 37, `配置面是 37 叶（现测 ${bound.length}）——数字变了就要连这条一起改，别让它空转`);
   // issue #1250 再删一叶（`run.partialPersistence`）：绑定表与 schema **同删**，这一格跟着从 40 走到 39。
-  // 上一行那句 40 的断言已经跟着改口——数字变了就连这条一起改，本格不许空转。
+  // issue #1338：`guard.finalGuardMaxRetries` / `guard.finalGuardExtend` 随 guard 整块删除（`guard` 组
+  // 只剩 `deliverablesTimeoutMs`，它是 `finalGuardTimeoutMs` 的改名而不是新增）⇒ 39 → 37。
+  // 上一行那句断言已跟着改口——数字变了就连这条一起改，本格不许空转。
   assert.equal(new Set(bound).size, bound.length, "绑定表的键不许重复（重复 = 一张表被写成了两张）");
 });
 
@@ -286,7 +288,10 @@ test("E1 run(input) 的未知键：接受名单从绑定表派生（call 叶 + s
   return agent.run({ signal: new AbortController().signal });
 });
 
-test("F1 同一个 agent 两次调用：call 叶逐次不同，init 那棵树不动（finalGuard 载荷的 runId 证据）", async () => {
+// issue #1338：这一格原来拿 `capabilities.hooks.finalGuard` 的 payload 当「call 叶真的到了引擎」的证据。
+// 回调已删 ⇒ 换成**引擎自己的观察面** `onEvent` 里的 `run_outcome`（它带 `runId`，每次 run 恰好一条）：
+// 证的仍是同一件事——`runId` 是 call 叶，两次调用必须给出两个不同的身份。
+test("F1 同一个 agent 两次调用：call 叶逐次不同，init 那棵树不动（run_outcome 事件的 runId 为证）", async () => {
   const seen = [];
   const agent = createAgent({
     provider: provider([...DONE, ...DONE]),
@@ -294,16 +299,15 @@ test("F1 同一个 agent 两次调用：call 叶逐次不同，init 那棵树不
     config: QUIET,
     capabilities: {
       hooks: {
-        finalGuard: async (payload) => {
-          seen.push(payload);
-          return { action: "accept" };
+        onEvent: (event) => {
+          if (event?.type === "run_outcome") seen.push(event);
         },
       },
     },
   });
   await agent.run({ runId: "run-a" });
   await agent.run({ runId: "run-b" });
-  assert.deepEqual(seen.map((payload) => payload.runId), ["run-a", "run-b"],
+  assert.deepEqual(seen.map((event) => event.runId), ["run-a", "run-b"],
     "runId 是 call 叶：同一个 agent 连着两次调用必须给出两个不同的身份（且都真的到了引擎）");
 });
 
@@ -659,9 +663,10 @@ test("J4 旁路载体口径：session.initialMessages 是 feeder、config.input.
   });
   await createAgent({
     assemblyPort: idPort,
-    capabilities: { hooks: { finalGuard: async (payload) => { seen.push(payload); return { action: "accept" }; } } },
+    // issue #1338：证据面从 `finalGuard` 载荷换成引擎自己的 `run_outcome` 事件（带 runId，每 run 一条）。
+    capabilities: { hooks: { onEvent: (event) => { if (event?.type === "run_outcome") seen.push(event); } } },
   }).run({ messages: callB });
-  assert.equal(seen[0]?.runId, "j4-run-id", "session.id ⇒ config.run.runId 必须真的到引擎（finalGuard 载荷为证）");
+  assert.equal(seen[0]?.runId, "j4-run-id", "session.id ⇒ config.run.runId 必须真的到引擎（run_outcome 事件为证）");
 });
 
 test("J5 init 级 signal 的语义裁定：**有意**——它是 agent 级取消，run({ signal }) 只覆盖本次", async () => {

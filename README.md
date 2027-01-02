@@ -528,7 +528,7 @@ stall
 max_rounds_cap
 judge_done
 continuation_exhausted
-final_guard_unverified
+deliverables_unverified
 aborted
 failed
 ```
@@ -536,26 +536,33 @@ failed
 `aborted` and `failed` are also attached to thrown errors when the loop
 cannot return a normal result.
 
-### Final guard and wrap-up
+### Deliverables gate and wrap-up
 
-- `finalGuard` is optional. Before a normal stop (`end_turn`, `no_tool`,
-  `judge_done`, completion, or a non-continuable cap), it receives
-  `{ finalText, findings, messages, round, rounds, signal, termination }`,
-  where `findings` is the completion envelope's declared `label -> exact
-  value` map (the authoritative carrier for verifiable claims; the guard
-  does not parse free prose).
-  It can return `{ action: "accept" }`, `{ action: "skip", reason }`, or
-  `{ action: "revise", message }`.
-- `finalGuardMaxRetries` defaults to `2`; `finalGuardTimeoutMs` defaults to
-  `30000`. A revise decision injects the returned `message` as a user
-  message and continues while retries remain. A revise decision on a
-  non-continuable stop, or after retries are exhausted, returns
-  `termination.reason === "final_guard_unverified"` with
-  `verification.status === "unverified"`. A guard error or an explicit skip
-  keeps the original termination reason.
-  Guard errors and timeouts are reported as `verification.status ===
-  "error"` and fail open for availability, but the text is not verified.
-  Without a guard, verification is `skipped` with reason `no_final_guard`.
+- The **deliverables gate** is the engine's terminal check: the criteria you declare are
+  evaluated against the run's own facts, and the outcome lands on `verification`.
+  Issue #1338 deletes the provenance guard that used to sit here — the `finalGuard`
+  callback, its retry budget (`finalGuardMaxRetries`), its budget-stop bridge
+  (`finalGuardExtend`), its `findings` comparison and the `accept` / `skip` / `revise`
+  verdict it answered.
+- `deliverables` is an optional array of `{ name, check }` (at most **20** entries,
+  unique non-empty names). `check(facts)` may be sync or async, and `facts` are the
+  gate's own engine facts (`fileWrites`, `fileWritesBlind`, `fileWritesBlindToExec`,
+  `execWriteCount`, `execWriteUnresolvedCount`, `cwd`, plus `filesWritten`, `toolStats`,
+  `taskBrief`, `selfReport`, `finalText`, `attempt`, `rounds`). A criterion that throws,
+  returns an invalid result, or runs past `config.guard.deliverablesTimeoutMs` fails
+  closed — a broken check blocks, it never passes.
+- `verification.status` has **three** states: `verified` (every criterion in force
+  passed), `unverified` (a criterion failed or the gate timed out;
+  `reason: "deliverables_failed"`), and `skipped` (nothing declared;
+  `reason: "no_checks"` — not a claim that the answer is correct).
+  `verification.metrics` is a counter, not a second verdict. When the stop was a
+  budget stop (`max_rounds_cap` / `stall` / `continuation_exhausted`) the failing gate also
+  rewrites `termination.reason` to `deliverables_unverified`; every other stop keeps
+  its own reason (`end_turn` + a failing criterion stays `end_turn` with
+  `verification.status: "unverified"`).
+- When the run stopped at `judge_done`, `max_rounds_cap` or `continuation_exhausted` and
+  a criterion failed, the gate grants **one** extra round to put the deliverable on disk
+  (the gap round; `verification.metrics.deliverable_gap_rounds` appears only when it ran).
 - `wrapup` defaults to `true`. With it enabled, the loop can interpret the
   top-level JSON protocol
   `{"done":true,"summary":"...","output":"..."}` at `end_turn`. Passing
@@ -563,16 +570,16 @@ cannot return a normal result.
   instruction, JSON parsing, `finalText` replacement, and LLM
   normalization together.
 
-Only `verification.status === "verified"` means that a final text passed a
-guard. `skipped` means that no verification was performed or no comparable
-capture existed; it is not a positive correctness result. The CLI therefore
+Only `verification.status === "verified"` means that every criterion in force
+passed. `skipped` means that no criterion was declared, so nothing was checked;
+it is not a positive correctness result. The CLI therefore
 uses a distinct exit code (`4`) for `skipped`, so callers cannot mistake
 "not checked" for "checked and passed". A **failed terminal state** has its own
 code as well: since issue #661 a run that ends `termination.reason === "failed"`
 (the fold summarizer failing is one such case) exits **`5`**, so a scripted
 caller never has to parse stdout to tell "ran but unverified" (`4`) from
-"really failed". Verification covers the values declared in `findings`;
-statements that never enter `findings` are not checked.
+"really failed". The gate checks only the criteria you declare; statements that
+no criterion reads are not checked.
 
 ### Reflection and judge governance
 
@@ -805,7 +812,7 @@ the other observer callbacks except `onFoldSummary` (issue #173, detailed below;
 Persistence failures use `onPersistenceError`. `onEvent` receives structured
 events including `round_start`, `round_end`, `tool_use`, `tool_result`,
 `attempt`, `recovering`, `recovered`, `delta`, `reasoning_delta`, `tool_call`,
-`usage`, `forced_final`, `final_guard`, and
+`usage`, `forced_final`, `deliverables`, and
 `persistence_capability_degraded` (one shot per missing method name, deduped
 for the whole run — it fires when an optional store capability the engine would
 call is absent, the recovery-row **write** method `appendRecoveryRow` and
@@ -841,8 +848,8 @@ headless runtime's product interface.
 ```text
 erix --version, -v
 erix --help, -h
-erix chat "<prompt>" [--stream] [--tools <names>] [--reflection <on|off>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--no-notes] [--no-todo] [--no-agents] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--timeout <ms>] [--cwd <dir>] [--config <path>] [--skills-dir <path>] [--session <id>] [-c|--continue] [-r] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--idle-retry-budget <seconds>] [--judge-log <path>] [--error-log <path>]
-erix repl [--tools <names>] [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--no-agents]
+erix chat "<prompt>" [--stream] [--tools <names>] [--reflection <on|off>] [--require-deliverable [<path>]] [--require-deliverable-content] [--no-notes] [--no-todo] [--no-agents] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--timeout <ms>] [--cwd <dir>] [--config <path>] [--skills-dir <path>] [--session <id>] [-c|--continue] [-r] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--idle-retry-budget <seconds>] [--judge-log <path>] [--error-log <path>]
+erix repl [--tools <names>] [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--effort <level>] [--max-rounds <n>] [--idle-timeout <seconds>] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--no-agents]
 erix skills [--skills-dir <path>]
 erix mcp [--config <path>]
 ```
@@ -854,7 +861,7 @@ implemented by `bin/cli.js`; the `repl` flags above are implemented by
 
 `chat` defaults to 64 rounds, a 300-second idle timeout, reflection enabled
 at `max-rounds >= 16` (`DEFAULT_REFLECTION_MIN_ROUNDS`, shared with the
-library), and the final guard disabled. `repl` defaults to 32 rounds, no idle
+library), and no deliverable criteria. `repl` defaults to 32 rounds, no idle
 timeout, `reflection: false`, and completion after one no-tool round.
 
 The shared CLI flags are:
@@ -874,9 +881,6 @@ The shared CLI flags are:
   `~/.erix/transcripts`.
 - `--max-rounds <n>` sets the tool-loop round limit.
 - `--reflection <on|off>` selects chat reflection behavior.
-- `--final-guard` enables the CLI provenance guard;
-  `--no-final-guard` is a compatibility no-op because the default is already
-  off.
 - `--require-deliverable [<path>]` turns on machine deliverable criteria. It is
   **off by default**, **repeatable**, and has **two semantics** (issue #391):
   - **bare** — "every path this run *declared it wrote* must still exist on
@@ -890,10 +894,10 @@ The shared CLI flags are:
   `--require-deliverable=report.md`. The value is optional, so a bare flag must
   not be followed by a non-flag token (put the prompt first, or the bare flag
   last). At most 20 criteria in total (`DELIVERABLES_LIMIT`), paths unique.
-  It must be used **together with `--final-guard`** (or `ERIX_FINAL_GUARD=1`):
-  the criteria gate the guard's `accept`, so without a guard there is nothing to
-  gate — giving it alone is a usage error (exit 1), not a silent no-op. A failed
-  criterion ends the run as `unverified:deliverables_failed` (exit 2).
+  Since issue #1338 it **stands on its own**: the gate reads the criteria directly, so
+  the retired pairing requirement ("use it together with `--final-guard`", which was a
+  usage error when given alone, exit 1) no longer applies. A failed criterion ends the
+  run as `unverified:deliverables_failed` (exit 2).
 - `--require-deliverable-content` (default **off**, issue #435) adds one
   **content** criterion: every path this run declared it wrote must be non-empty
   **and not consist solely of a placeholder** (`TBD` / `TODO` / `FIXME` /
@@ -907,12 +911,12 @@ The shared CLI flags are:
   (`TBD: fill in tomorrow` is normal prose). Same "did not lie" reading as the
   bare flag (it reads `fileWrites`), so pair it with
   `--require-deliverable report.md` when the task demands a specific file. Must
-  also be used **with `--final-guard`**, and it counts toward the 20-criteria
-  limit.
-- `--cwd <dir>` sets the working directory this run reports to the guard and to
-  the model (default: the process working directory; must be an existing
-  directory). It is what the `finalGuard` / `deliverables` payload carries as
-  `cwd`, so a criterion that stats `path.join(cwd, …)` works out of the box.
+  needs no guard flag either (issue #1338), and it counts toward the
+  20-criteria limit.
+- `--cwd <dir>` sets the working directory this run reports to the deliverables gate
+  and to the model (default: the process working directory; must be an existing
+  directory). It is what the gate's facts carry as `cwd`, so a criterion that stats
+  `path.join(cwd, …)` works out of the box.
 - `--no-notes` (or `ERIX_NO_NOTES=1`) skips the notes factory assembly (`note_*` tools become unavailable); other skills stay loaded.
 - `--no-todo` (or `ERIX_NO_TODO=1`) disables `todo` entirely: the four built-in
   `todo_*` tools are not registered, the system prompt has no todo section, and
@@ -1172,7 +1176,8 @@ no longer lists a bundled notes skill; user and project skills can still be
 supplied from `~/.erix/skills/`, the project `.erix/skills/`, or
 `--skills-dir <path>`. `erix skills` lists discovered skills. Note `provenance` fields other than
 `source` (`verified`, `toolUseId`, `round`) are caller-reported metadata and
-never an authorization or guard basis; ground truth is the archived transcript
+never an authorization basis; the deliverables gate reads the engine's own facts,
+not note provenance, and ground truth is the archived transcript
 (ADR-016).
 
 MCP uses standard `.mcp.json` configuration and supports both stdio and HTTP
@@ -1217,7 +1222,7 @@ MCP configuration is read from the current directory's `.mcp.json` or
 ```
 
 `ERIX_NOTES_DIR` changes the notes root. Both CLI modes honor
-`ERIX_EXEC_TIMEOUT_MS` and `ERIX_FINAL_GUARD`; `chat` additionally honors
+`ERIX_EXEC_TIMEOUT_MS`; `chat` additionally honors
 `ERIX_NO_TOOL_ROUNDS`, `ERIX_MAX_ROUNDS`, `ERIX_REFLECTION`,
 `ERIX_NO_REFLECTION`, `ERIX_NO_NOTES`, `ERIX_RETRY_ATTEMPTS`,
 `ERIX_TOOL_RESULT_TTL`, `ERIX_TOOL_RESULT_FOLD_MIN_TOKENS`, and
@@ -1304,7 +1309,7 @@ whoever reads them:
   (`docs/host-consumer-contract.md` / `docs/host-consumer-contract_cn.md`), **every** `docs/host-upgrade-guide*.md`,
   plus the architecture pair (`docs/architecture.md` / `docs/architecture_cn.md`), the chart pair (`docs/charts.md` / `docs/charts_cn.md`),
   the requirements pair (`docs/requirements.md` / `docs/requirements_cn.md`), the `erix_run` README
-  (`examples/pi-extension/README.md`, plus its `ASYNC.md` / `FINAL-GUARD.md` split-offs). That is the anchor face: a renamed file, a
+  (`examples/pi-extension/README.md`, plus its `ASYNC.md` split-off — its `FINAL-GUARD.md` pair is deleted by issue #1338). That is the anchor face: a renamed file, a
   moved symbol or a reference that no longer resolves is a bug, and nothing reports
   it for you.
   The `erix_run` README is Chinese only today.
@@ -1389,7 +1394,8 @@ migration steps remain in
   extensions only in `metadata.*`; the flattened top-level aliases (`erixRound`, `duration`, `executionStatus`,
   `success`, and any host key that used to be spread onto the top level) **stop being written**, with one
   generation of read compatibility kept for records written before the upgrade. A stop now outranks the
-  end-turn judge and the final guard (the terminal reason is `aborted`, not `judge_done`), and
+  end-turn judge and the final guard — that guard is itself deleted by issue #1338 — (the terminal
+  reason is `aborted`, not `judge_done`), and
   `termination.partial: true` describes the terminal payload, not the store (issue #283, ruling = β). The four
   success shapes of `createFileTools().executeTool()` are pinned by the packaged contract suite, together with
   the new `classifyFileToolResult` discriminator exported from `erix-agent/tools`.

@@ -25,7 +25,7 @@ import { execFileSync } from "node:child_process";
 import test from "node:test";
 
 import { runToolLoop } from "../src/loop/orchestrator.js";
-import { buildFinalGuardPayload } from "../src/loop/termination.js";
+import { buildDeliverablesFacts } from "../src/loop/termination.js";
 import {
   EXEC_TOOL_NAME,
   EXEC_WRITE_VIA,
@@ -78,14 +78,7 @@ async function runExecOnly(commands, options = {}) {
         ...(options.resumeFrom ? { runId: options.resumeFrom.runId, resume: true } : {}),
       },
     },
-    capabilities: {
-      hooks: {
-        finalGuard: async (value) => {
-          payload = value;
-          return { action: "accept" };
-        },
-      },
-    },
+    deliverables: [{ name: "cap", check: async (facts) => { payload = facts; return { ok: true }; } }],
   });
   return { dir, payload, result, store };
 }
@@ -239,14 +232,14 @@ test("#711 P6 tee / sed -i 的操作数：包装词、选项、脚本与 -- 都�
 
 // ── K 组：payload 两个加法键的形状 ───────────────────────────────────────────────────
 function payloadFor(extra) {
-  return buildFinalGuardPayload({
+  return buildDeliverablesFacts({
     finalText: "",
     declaredFindings: undefined,
     messages: [],
     rounds: 0,
     toolSignal: undefined,
     ...extra,
-  }, "end_turn", undefined, 1);
+  });
 }
 
 test("#711 K1 execWriteUnresolvedCount>0 ⇒ 三键都在（计数 / 未解析 / 旗），旗是真", () => {
@@ -430,14 +423,7 @@ test("#711 判据 5：同一个 run 从账本重建，fileWrites 与非 resume �
       input: { initialUserMessage: "write the files", wrapup: false },
       run: { cwd: dir, runId, resume: true, maxRounds: 1, completion: false, reflection: false },
     },
-    capabilities: {
-      hooks: {
-        finalGuard: async (value) => {
-          resumedPayload = value;
-          return { action: "accept" };
-        },
-      },
-    },
+    deliverables: [{ name: "cap", check: async (facts) => { resumedPayload = facts; return { ok: true }; } }],
   });
 
   assert.ok(Array.isArray(resumedPayload.fileWrites), "resume 的 payload 必须带 fileWrites 键");

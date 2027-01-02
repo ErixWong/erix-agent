@@ -61,9 +61,10 @@ const text = (value) => ({ content: [{ type: "text", text: value }], stopReason:
 const assertSettledForcedFinal = (result, expectedRequests, provider) => {
   assert.deepEqual(result.termination, { reason: "continuation_exhausted", forcedFinal: true },
     `终局必须是「续写用尽 + 强制收尾」，实得 ${JSON.stringify(result.termination)}`);
-  // 没挂 finalGuard ⇒ 核验面与 #394 之前**逐字一致**（修复不改核验语义，只补一条 tool_result）。
+  // 不声明交付物判据 ⇒ 核验面与 #394 之前**逐字一致**（修复不改核验语义，只补一条 tool_result）。
+  // （issue #1338：旧 reason `no_final_guard` 随 guard 一起退位 ⇒ 现在叫 `no_checks`。）
   assert.equal(result.verification.status, "skipped");
-  assert.equal(result.verification.reason, "no_final_guard");
+  assert.equal(result.verification.reason, "no_checks");
   assert.equal(result.finalText, "收尾", "终稿必须落到结果里（修复前这一步是丢的）");
   assert.equal(pendingTrailingToolUses(result.messages).length, 0,
     "收尾注入前尾部已结清：结清之后再没有悬空 tool_use");
@@ -75,7 +76,7 @@ const assertSettledForcedFinal = (result, expectedRequests, provider) => {
 const droppedRound = (id) => truncatedToolUse(id);
 
 // ── 1（默认预算的最小形状）：三轮作废 ⇒ `continuation_exhausted` ──
-test("#394 R1-1 默认关（不传 finalGuard / finalGuardExtend）：三轮作废轮 ⇒ continuation_exhausted + 强制收尾（4 发请求）", async () => {
+test("#394 R1-1 默认面（不声明判据、不开扩轮）：三轮作废轮 ⇒ continuation_exhausted + 强制收尾（4 发请求）", async () => {
   const provider = createFakeProvider([
     droppedRound("t1"),
     droppedRound("t2"),

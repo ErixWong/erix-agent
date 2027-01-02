@@ -52,8 +52,9 @@ function makeTmpDir(label) {
 }
 
 /**
- * 一组「把每条分支都点亮」的入参：所有条件键（strategy / reflection / finalGuard /
+ * 一组「把每条分支都点亮」的入参：所有条件键（strategy / reflection /
  * deliverables / diagnostics / 观察者）都在场，等价断言才覆盖得到它们。
+ * issue #1338：`finalGuard` / `finalGuardTimeoutMs` 已随宿主侧 guard 退役，不再是条件键。
  */
 function richInput() {
   const onEvent = () => {};
@@ -61,7 +62,6 @@ function richInput() {
   const onPersistenceError = () => {};
   const onJudge = () => {};
   const onReflection = () => {};
-  const finalGuard = async () => ({ action: "accept" });
   const deliverables = [{ name: "report.md", check: () => [] }];
   return {
     params: {
@@ -70,7 +70,6 @@ function richInput() {
       maxRounds: 9,
       timeoutMs: 60_000,
       // issue #261127-12：`strategy` 选项已删（删名字形态）——不再出现在入参里。
-      finalGuardTimeoutMs: 12_345,
     },
     slot: { contextWindowTokens: 200_000, maxOutputTokens: 4_096 },
     provider: { chat: async () => ({ content: [], stopReason: "end_turn" }) },
@@ -85,7 +84,6 @@ function richInput() {
     onJudge,
     diagnostics: { error: () => {} },
     reflection: { enabled: true, maxExtensions: 3, extensionStep: 8, judgeDoneAdvisory: true, onReflection },
-    finalGuard,
     deliverables,
   };
 }
@@ -113,7 +111,7 @@ function legacyFlatOptions(input) {
   const {
     params, slot, provider, tools, store, signal, runId,
     system, onEvent, onObserverError, onPersistenceError, onJudge, diagnostics,
-    reflection, finalGuard, deliverables,
+    reflection, deliverables,
   } = input;
   const options = {
     provider,
@@ -165,7 +163,6 @@ function legacyFlatOptions(input) {
     ...(onPersistenceError === undefined ? {} : { onPersistenceError }),
     ...(onJudge === undefined ? {} : { onJudge }),
     ...(diagnostics === undefined ? {} : { diagnostics }),
-    ...(finalGuard === undefined ? {} : { finalGuard }),
     ...(deliverables === undefined ? {} : { deliverables }),
   };
   // #530: the `reflection` shell lost its flat spelling. The golden keeps the same shape the shipped
@@ -186,13 +183,9 @@ function legacyFlatOptions(input) {
   }
   // issue #261127-12：删名字形态后 `context`/`strategy` 整体退役——引擎只接受策略对象，本层
   // 不再写 `config.folding.context.strategy`（名字串会被引擎 TypeError 拒）。folding 组不再下发。
-  // #498 S3 (`guard` slice): `finalGuardTimeoutMs` is retired as a flat option too — the golden writes
-  // it at its canonical home `config.guard.finalGuardTimeoutMs`. Same mechanism as the `timing` /
-  // `folding` keys above: the expansion phase writes it back to `effectiveOptions.finalGuardTimeoutMs`,
-  // so the equivalence claim is unaffected. Merged into the **same** `config` tree.
-  if (finalGuard !== undefined) {
-    options.config.guard = { finalGuardTimeoutMs: params.finalGuardTimeoutMs ?? 10_000 };
-  }
+  // issue #1338：`finalGuard` / `finalGuardTimeoutMs` 这两个扁平键已随宿主侧 guard 退役——
+  // 本层不再写 `config.guard.*`（判据超时是引擎自己的 `config.guard.deliverablesTimeoutMs`，
+  // 不写就用缺省 30_000）。golden 里因此没有 guard 组，等价断言仍成立。
   // #498 S3 (`metadata` slice, segment A8): `modelMetadata` / `requestId` / `toolContext` / `expert`
   // are retired as flat options as well. Their canonical home is `config.metadata.*`; the expansion
   // phase writes them back onto `effectiveOptions.modelMetadata` / `.requestId` / `.toolContext` /
@@ -329,7 +322,7 @@ test("S6-A 迁移前的每个扁平键都有唯一新规位，且顶层不再有
   }
 });
 
-test("S6-A2 默认路径一个字节都不多：没开 finalGuard / 没声明判据 / 没传观察者时两个容器都瘦", () => {
+test("S6-A2 默认路径一个字节都不多：没声明判据 / 没传观察者时两个容器都瘦", () => {
   const options = core.buildLoopOptions({
     params: { task: "t", cwd: "/w", maxRounds: 8, timeoutMs: 1_000 },
     slot: {},
@@ -341,7 +334,7 @@ test("S6-A2 默认路径一个字节都不多：没开 finalGuard / 没声明判
     system: "SYS",
   });
   assert.equal(Object.hasOwn(options.config.run, "reflection"), false, "reflection 未指定时不下发（引擎缺省）");
-  assert.equal(Object.hasOwn(options.config, "guard"), false, "finalGuard 未开时连 guard 组都没有");
+  assert.equal(Object.hasOwn(options.config, "guard"), false, "issue #1338：本层不再下发 config.guard（guard 组随 finalGuard 退役）");
   // issue #261127-12 的「不写 strategy」仍成立；但 `folding.context` 的**两个时间键**从
   // 261204 起**必须**下发（引擎缺省 30s/30s 在长任务上必超 ⇒ 摘要器失败是终态错误 ⇒ 整条 run 死）。
   // 所以这里钉的是「只有那两个键」而不是「整个 folding 组不存在」。
@@ -573,9 +566,9 @@ test("S6-D 离线 e2e：四件套 / verification.status / sessionDir 产物位�
     assert.equal(payload.termination.reason, "end_turn", "termination 仍由引擎裁决");
     assert.deepEqual(payload.verification, {
       status: "skipped",
-      reason: "no_final_guard",
-      metrics: { verified: 0, skipped: 0, revised: 0, unverified: 0, guard_error: 0 },
-    }, "verification 语义不变：本层不开 finalGuard ⇒ 恒 skipped / no_final_guard");
+      reason: "no_checks",
+      metrics: { verified: 0, skipped: 0, unverified: 0 },
+    }, "issue #1338：本层没声明交付物判据 ⇒ 闸门不进 ⇒ skipped / no_checks（旧契约的 no_final_guard + revised/guard_error 已删）");
     assert.equal(payload.ok, true);
     assert.equal(payload.rounds, 1);
     assert.deepEqual(payload.usage, { input_tokens: 11, output_tokens: 5 });

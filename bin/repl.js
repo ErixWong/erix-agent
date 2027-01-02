@@ -60,7 +60,6 @@ import {
   buildCaptureStub,
   createContentDeliverableChecks,
   createDeliverableChecks,
-  createFinalGuard,
   createNamedDeliverableChecks,
   DELIVERABLES_LIMIT,
   normalizeDeliverablePaths,
@@ -109,7 +108,7 @@ const NON_TTY_MESSAGE =
   'repl 需要交互式终端，单次对话请用：erix chat "<prompt>"';
 
 const REPL_HELP_TEXT = `REPL 用法：
-  erix repl [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--max-rounds <n>] [--idle-timeout <seconds>] [--final-guard|--no-final-guard] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--tools <逗号分隔工具名>] [--no-agents]
+  erix repl [--config <path>] [--skills-dir <path>] [--session <id>] [--dir <path>] [--compact-budget <tokens>] [--max-rounds <n>] [--idle-timeout <seconds>] [--require-deliverable [<path>]] [--require-deliverable-content] [--delegate] [--delegate-max-children <n>] [--delegate-timeout-ms <n>] [--tools <逗号分隔工具名>] [--no-agents]
   --session <id>        会话 ID（默认按工作目录自动派生）。repl 里它是**命名**：新名字直接开新会话；
                       注意 chat 的 --session 是续跑入口，id 不存在会报错（issue #168）
   --dir <path>          Transcript 存档目录（默认：~/.erix/transcripts）
@@ -117,20 +116,19 @@ const REPL_HELP_TEXT = `REPL 用法：
                         --dir 只影响 transcript，不改变笔记作用域
   --max-rounds <n>      工具循环最大轮数（默认：16）
   --idle-timeout <秒>   无进展自动中止（默认：0=不启用）
-  --final-guard         开启终稿 provenance 核验（默认关闭）
-  --no-final-guard      兼容别名（默认已关闭，no-op）
-  --require-deliverable [<path>]  交付物机器判据（默认关闭，**必须与 --final-guard 同用**）。
+  --require-deliverable [<path>]  交付物机器判据（默认关闭，**独立可用**）。
                       裸用：本会话用写工具**声明过的**每个路径收尾时都必须真的在盘上（读 fileWrites
                       原始路径）——模型什么都不声明时集合为空 ⇒ 判据恒真，它判的是「没撒谎」。
                       带值（可重复）：**这次必须交付这些文件**，每条一个判据，相对路径按会话工作目录
                       （进程目录）解析。两种写法都收：--require-deliverable report.md 与
                       --require-deliverable=report.md；值可选，裸用时别让后面紧跟非旗标 token。
-                      判据没过 ⇒ 终局 unverified:deliverables_failed。条数合计 ≤ 20，路径不许重复。
-                      没有 guard 就没有闸门 ⇒ 单独给报用法错误（issue #391 R2）
+                      判据就是**终局闸门本身**：没过 ⇒ 终局 unverified:deliverables_failed；全过 ⇒ verified。
+                      条数合计 ≤ 20，路径不许重复。**不需要与任何旗标配对**（issue #1338：
+                      旧的「必须与 --final-guard 同用」已随旗标退役）
   --require-deliverable-content  **内容判据**（默认关闭，issue #435）：声明过的每个写路径收尾时必须
                       非空、且整份不等于占位符（TBD / TODO / FIXME / <placeholder>，忽略 markdown
                       装饰与句末标点）。它不声称「内容对不对」；含但不等于占位符必须通过。
-                      同样必须与 --final-guard 同用，判据合计 ≤ 20 条
+                      同样**独立可用**（issue #1338：与 --final-guard 的配对要求已删），判据合计 ≤ 20 条
   --tools <名1,名2>     工具白名单：只保留列表内的工具（内置+skill+MCP+回忆）；未知名字警告并忽略，过滤后为空则报错
                       回忆工具名：recall_read、recall_ask
   --delegate            注册 delegate 工具（派生一个同进程子 run；**默认关闭**，issue #617）。
@@ -157,7 +155,6 @@ const REPL_HELP_TEXT = `REPL 用法：
   LLM_KIT_MODEL         初始模型名称（必填，除非配置文件或 ERIX_DEFAULT_MODEL 已提供）
   ERIX_DEFAULT_MODEL    无配置模型时使用的显式默认模型（可选）
   ERIX_EXEC_TIMEOUT_MS  exec 前台命令超时毫秒数（默认：120000）
-  ERIX_FINAL_GUARD=1   开启终稿 provenance 核验
   ERIX_NO_NOTES=1       不装配 notes 工厂（note_* 工具不再可用）
   ERIX_NO_TODO=1        彻底关闭 todo（内置 todo_* 四工具不注册、系统提示不含 todo、用户级 todo skill 一并排除）
   ERIX_DELEGATION_DIR   派生名册目录（默认：~/.erix/delegation/）；子 run 的 transcript 也在它下面
@@ -278,14 +275,7 @@ export function parseReplArgs(argv, cwd = process.cwd(), home = homedir()) {
       }
       continue;
     }
-    if (argument === "--final-guard" || argument === "--no-final-guard") {
-      if (seenOptions.has(argument)) {
-        usageError(`参数重复：${argument}`);
-      }
-      seenOptions.add(argument);
-      options.finalGuard = argument === "--final-guard";
-      continue;
-    }
+    // issue #1338：--final-guard / --no-final-guard 已删（guard 不再存在）。
     // issue #716：项目约定（`<cwd>/AGENTS.md`）注入**默认开**，与 chat 同一个旗标、同一个缺省。
     if (argument === "--no-agents") {
       if (seenOptions.has(argument)) {
@@ -350,21 +340,10 @@ export function parseReplArgs(argv, cwd = process.cwd(), home = homedir()) {
     usageError(`未知参数：${argument}`);
   }
 
-  // issue #391 R2/R3：与 chat **逐字同口径**——闸门跑在 guard 之内，没有 guard 就没有闸门，
-  // 单独给 `--require-deliverable` 是静默空转，所以显式失败（不是自动装一个天真 guard：
-  // 那会把「不带 --final-guard 的 repl 会话」的既有承诺面改掉）。
-  if (
-    (options.requireDeliverable === true
-      || options.requireDeliverableContent === true
-      || (options.deliverablePaths?.length ?? 0) > 0)
-    && options.finalGuard !== true
-    && process.env.ERIX_FINAL_GUARD?.trim() !== "1"
-  ) {
-    usageError(
-      "--require-deliverable 必须与 --final-guard 同用（或设 ERIX_FINAL_GUARD=1）："
-      + "交付物判据是拦 guard accept 的**闸门**，引擎只在 guard 存在时才核它；单独用等于什么都不核",
-    );
-  }
+  // issue #1338：final guard 已撤 ⇒ issue #391 R2/R3 的「`--require-deliverable` 必须与
+  // `--final-guard` 同用（或 ERIX_FINAL_GUARD=1）」这条同用规则随之退役：deliverables 是引擎侧
+  // **独立**的终局闸门，单独给旗标就生效（与 `bin/cli.js` 同口径）。旧规则留着只会把一个
+  // 本来能工作的写法报成 usage error。
   // issue #391 R2：条数上限是**合计**的（布尔那条也占一个 `deliverables` 槽位），与 chat 同口径。
   const declaredCriteria = (options.requireDeliverable === true ? 1 : 0)
     + (options.requireDeliverableContent === true ? 1 : 0)
@@ -1052,22 +1031,6 @@ async function runReplInner(argv, io = {}) {
       if (Array.isArray(namedDeliverables) && namedDeliverables.length > 0) {
         deliverableCriteria.push(...createNamedDeliverableChecks(namedDeliverables));
       }
-      const finalGuardImpl = (
-        options.finalGuard === true
-        || process.env.ERIX_FINAL_GUARD?.trim() === "1"
-      )
-        ? createFinalGuard({
-          runId: options.session,
-          notesDir,
-          notesStore,
-          archiveDir,
-          store,
-          // issue #746（必修 4）：guard 的打回指针与**同一轮**的折叠桩 / 恢复提示必须拿同一份笔记工具面，
-          // 否则同一个 REPL 会话里两条取回指引会各说一套（上面两个钩子早就在用这一份了）。
-          // 口径仍是 `replPromptToolSurface()`：过了 `ERIX_NO_NOTES` 与 `--tools` 之后的真面。
-          noteTools: noteToolSurface(replPromptToolSurface()),
-        })
-        : undefined;
       const loopOptions = {
         // —————————— 能力面：端口对象（顶层位，`capabilities` 无此成员位） ——————————
         provider,
@@ -1098,7 +1061,7 @@ async function runReplInner(argv, io = {}) {
           },
           run: {
             runId: options.session,
-            // issue #391 R1：`cwd` 是引擎的**纯透传**选项（只进 finalGuard/deliverables 的事实载荷）。
+            // issue #391 R1：`cwd` 是引擎的**纯透传**选项（只进 deliverables 判据的事实载荷）。
             // repl 没有 `--cwd`：交互会话的工作目录就是进程工作目录，工具/session 派生也都用它，
             // 再造一个「run 的 cwd 与工具的 cwd 不同」的旗标只会让磁盘判据与写入位置错位。
             cwd,
@@ -1114,14 +1077,14 @@ async function runReplInner(argv, io = {}) {
           folding: {
             ...(compactionData === undefined ? {} : { context: compactionData }),
           },
-          // `finalGuard` 自己属能力面（值必须是函数），这里只放它的预算（与迁移前形状逐字一致）。
-          guard: finalGuardImpl === undefined ? {} : { finalGuardMaxRetries: 2 },
+          // issue #1338：`guard` 组只剩引擎自己的 `deliverablesTimeoutMs`（不写 = 缺省 30_000）；
+          // 宿主侧 finalGuard 及其预算已退役，所以这里是一个空组（保持迁移后的形状）。
+          guard: {},
         },
         // —————————— 能力面：宿主回调 / 交付物判据 ——————————
         capabilities: {
           hooks: {
-            ...(finalGuardImpl === undefined ? {} : { finalGuard: finalGuardImpl }),
-            ...(compactionHooks ?? {}),
+                        ...(compactionHooks ?? {}),
             onDelta: (chunk) => {
               idle?.touch();
               output.write(chunk);
@@ -1175,10 +1138,23 @@ async function runReplInner(argv, io = {}) {
           output,
           `[rounds=${result.rounds} usage=${JSON.stringify(result.usage)} compacted=${compacted} ${formatGuardMetrics(result.verification)}${reasoningStatsSuffix(turnReasoning)}]`,
         );
-        if (result.termination?.reason === "final_guard_unverified") {
+        // issue #1338 第二轮：判据是 `verification.status`，**不是** `termination.reason`。
+        // `deliverables_unverified` 那个 reason 只在**预算类停机**（orchestrator 的 `BUDGET_STOP_REASONS`
+        // 分支）才被改写上去；`end_turn` / `judge_done` 收口而判据没过时它保持原样，于是旧判据在
+        // **最常见**的那种形状下一声不吭，屏幕上只剩一行 `guard={...deliverables_failed:1}`——而契约
+        // 明写 metrics 是计数、不是状态。
+        // 文案一起离开 guard 时代：「未核验的一次性值 / 核实归档」是已删的 `findings` 协议口径，
+        // 现在按交付物闸门说（与 `bin/cli.js` 的 unverified 分支同一口径）。唯一差别：repl 没有
+        // 退出码承诺（终局 unverified 也退 0），所以那句「退 0 不等于判据过了」写进文案里当面讲清。
+        if (result.verification?.status === "unverified") {
+          const failedCount = result.verification?.metrics?.deliverables_failed;
           writeLine(
             output,
-            "⚠️ 终稿含未核验的一次性值，已按 fail-closed 标记；请核实归档或明确说明不可恢复。",
+            `⚠️ 交付物判据没过（${result.verification?.reason ?? "deliverables_failed"}`
+            + `${Number.isSafeInteger(failedCount) ? `，失败 ${failedCount} 条` : ""}）：`
+            + "声明的交付物没真的交付（不在盘上 / 内容不合格），本次运行不视为成功结果。"
+            + "（声明方式：--require-deliverable <path> / --require-deliverable-content / deliverablePaths；"
+            + "repl 不置退出码，退 0 不等于判据过了）",
           );
         }
         if (protectedDowngraded > 0) {

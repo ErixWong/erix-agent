@@ -15,7 +15,6 @@ import {
   ARCHIVED_HEAD,
   ARCHIVED_INFIX,
   ARCHIVED_SUFFIX,
-  FINDINGS_OMISSION_CLAUSE,
   NO_RERUN_SIDE_EFFECT_CLAUSE,
   createRoundAggregateGate,
   errorSnippet,
@@ -384,7 +383,7 @@ export function createRunSnapshotExecutor(ctx) {
         content: `${fullText.slice(0, ctx.outputHygieneLimit)}`
           + `\n[${ARCHIVED_HEAD}${round}${ARCHIVED_INFIX}${fullText.length}${ARCHIVED_SUFFIX}`
           + `后续需要该值：${retrievalHintFor(toolName, block.input).clause}；`
-          + `${FINDINGS_OMISSION_CLAUSE}，不要猜测。不要重跑有副作用的命令。`
+          + "不确定时不要猜测。不要重跑有副作用的命令。"
           + NO_RERUN_SIDE_EFFECT_CLAUSE + "]",
       };
     }

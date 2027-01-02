@@ -707,7 +707,6 @@ export function collectSessionContainerProblems(session) {
  * @type {Array<[string[], string]>}
  */
 const CALLBACK_OPTION_PATHS = [
-  [["finalGuard"], "finalGuard"],
   [["reflection", "onReflection"], "reflection.onReflection"],
   [["diagnostics", "error"], "diagnostics.error"],
 ];

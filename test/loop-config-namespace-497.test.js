@@ -403,6 +403,7 @@ test("A4 按新判据改归的四个键真被引擎读：persistence / modelMeta
 test("A5 移到配置面的 runId / cwd 真被引擎读：run_outcome 的 runId 与 finalGuard 载荷的 cwd", async () => {
   const events = [];
   let payload;
+  const captureCheck = (name) => ({ name, check: async (facts) => { payload = facts; return { ok: true }; } });
   const result = await runDirect({
     // #498 S3（`metadata` A8）：预算元数据的写点已搬进规位 `config.metadata.modelMetadata`；
     // 并进**同一个** `config` 容器（第二个 `config` 键会静默盖掉 `run.runId` / `run.cwd`）。
@@ -410,10 +411,8 @@ test("A5 移到配置面的 runId / cwd 真被引擎读：run_outcome 的 runId 
       metadata: { modelMetadata: { contextWindowTokens: 100000, maxOutputTokens: 1024 } },
       run: { runId: "config-497-runid", cwd: "/tmp/config-497-cwd" },
     },
-    finalGuard: async (captured) => {
-      payload = captured;
-      return { action: "accept" };
-    },
+    // issue #1338：final guard 已撤——用独立交付物闸门捕获引擎事实载荷。
+    deliverables: [captureCheck("capture")],
     onEvent: (event) => events.push(event),
   });
   assert.equal(result.termination.reason, "end_turn");
@@ -421,17 +420,14 @@ test("A5 移到配置面的 runId / cwd 真被引擎读：run_outcome 的 runId 
   assert.equal(outcome.length, 1, "样本自证：run_outcome 恰一条");
   assert.equal(outcome[0].runId, "config-497-runid", "config.run.runId 被读（不是死别名）");
   assert.equal(payload?.runId, "config-497-runid");
-  assert.equal(payload?.cwd, "/tmp/config-497-cwd", "config.run.cwd 进 finalGuard 载荷");
+  assert.equal(payload?.cwd, "/tmp/config-497-cwd", "config.run.cwd 进交付物事实载荷");
 
   // 对照：不给这两个键 ⇒ 两个字段都缺省（与扁平键「没给就不编造字段」同口径）。
   const bareEvents = [];
   let barePayload;
   await runDirect({
     config: { metadata: { modelMetadata: { contextWindowTokens: 100000, maxOutputTokens: 1024 } } },
-    finalGuard: async (captured) => {
-      barePayload = captured;
-      return { action: "accept" };
-    },
+    deliverables: [{ name: "capture", check: async (facts) => { barePayload = facts; return { ok: true }; } }],
     onEvent: (event) => bareEvents.push(event),
   });
   assert.equal(Object.hasOwn(bareEvents.filter((event) => event.type === "run_outcome")[0], "runId"), false);
@@ -504,7 +500,9 @@ const VALUES = {
   // 样本搬到 `RETIRED_FLAT_VALUES` —— `config` 家由此**清零**。
   // #498 S3 (`guard` slice): `finalGuardMaxRetries` / `finalGuardTimeoutMs` / `finalGuardExtend` are no
   // longer flat top-level keys — they moved to `RETIRED_FLAT_VALUES` below (their home is
-  // `config.guard.*`). `finalGuard` (the hook) stays: its home is `capabilities.hooks.finalGuard`.
+  // `config.guard.*`). issue #1338 之后这一组只剩 `config.guard.deliverablesTimeoutMs`：
+  // `finalGuard`（回调）与 `finalGuardMaxRetries` / `finalGuardExtend` 整块删除（无家可指），
+  // 只有超时旋钮活下来并改了名 ⇒ 本表的 guard 一行跟着改名，两个死键从 `RETIRED_FLAT_VALUES` 退场。
   // #498 S3 (`metadata` slice, segment A8): `expert` / `requestId` / `toolContext` /
   // `modelMetadata` are no longer flat top-level keys — they moved to `RETIRED_FLAT_VALUES` below
   // (their home is `config.metadata.*`).
@@ -567,10 +565,10 @@ const RETIRED_FLAT_VALUES = {
   maxTokens: 512,
   temperature: 0.2,
   topP: 0.9,
-  // #498 S3（`guard` 片）：强制收尾的三个数据旋钮（hook 本体 `finalGuard` 不在此——它属能力面）。
-  finalGuardMaxRetries: 1,
-  finalGuardTimeoutMs: 5000,
-  finalGuardExtend: false,
+  // #498 S3（`guard` 片）：曾在这里的是三个 guard 旋钮；issue #1338 后只剩**改名后的超时旋钮**。
+  // 它仍是标量：扁平写法（`deliverablesTimeoutMs`）被名称闸口拒，只剩
+  // `config.guard.deliverablesTimeoutMs` 一个家；展开相逐字写回引擎侧的解构默认值。
+  deliverablesTimeoutMs: 5000,
   // #498 S3（`metadata` 组 A8 段）：四个小键。`expert` / `requestId` 是标量，`toolContext` /
   // `modelMetadata` 是**结构已知的对象**（`budget.js` 的 `modelMetadataFor` / `toolContextFor`
   // 读的就是它们，读侧一行未改）。扁平写法一退役就只剩 `config.metadata.*` 一个家。
@@ -583,7 +581,7 @@ const RETIRED_FLAT_VALUES = {
   // #498 S3 A9：`model`——`modelMetadataFor`（`budget.js`）仍从展开后的 `effectiveOptions.model`
   // 读窗口数字（读侧一行未改）。
   model: { contextWindowTokens: 100000, maxOutputTokens: 1024 },
-  // #498 S3 A9：`task`——judge 简报 / 工具上下文 / `finalGuard` 的 `taskBrief` 都从展开后的
+  // #498 S3 A9：`task`——judge 简报 / 工具上下文 / 交付物闸门事实里的 `taskBrief` 都从展开后的
   // `effectiveOptions.task` 读（`task-brief.js` 只做字符串检查），读侧一行未改。
   task: "task-497",
   // #498 S3（`run` 片 A11 段）：`run` 组的小四件里的两个**枚举标量**（引擎只认两个字面量）。
@@ -925,8 +923,8 @@ test("C7 两个 config 源同值 / 只给一边 ⇒ 不发事件（判据与扁�
 });
 
 // ================================================================ D. 能力面不收配置覆盖（判据 3）
-test("D1 22 个能力键写进 config 顶层 ⇒ 启动即抛，点名该键，via=direct", async () => {
-  assert.equal(CAPABILITY_OPTION_NAMES.length, 22);
+test("D1 21 个能力键写进 config 顶层 ⇒ 启动即抛，点名该键，via=direct", async () => {
+  assert.equal(CAPABILITY_OPTION_NAMES.length, 21);
   // 逐条枚举（**不是抽样**）：每一条都跑一次真 run，报错点名该键、带能力面文案与 via 标签。
   const enumerated = [];
   for (const name of CAPABILITY_OPTION_NAMES) {
@@ -1024,7 +1022,9 @@ test("E2 装配口路线的 policy.config.folding.context 走同一道语义相�
 // #498 S4a 把这条**反过来**了：0.27 里 `config.observers.onFoldSummary` 与
 // `config.guard.finalGuard`（函数值）是「合法 config 值」；0.28 起 `config` 只装数据，
 // 两者都是能力面，写进 config 一律启动即抛并指出去处。合法的**数据**照旧不被误杀。
-test("E3 config 只装数据：context 照旧过，observers 组与 finalGuard 一律抛并指出去处", async () => {
+// issue #1338：`finalGuard` 回调已删 ⇒ 它在配置面现在是一个**未知叶子**（同样是硬错），
+// 而 `guard` 组只剩 `deliverablesTimeoutMs` 一个数据叶子。
+test("E3 config 只装数据：context 照旧过，observers 组与已删的 finalGuard 一律抛并指出去处", async () => {
   const result = await runDirect({
     config: { folding: { context: { budgetTokens: 1000, summarizerBudgetMs: 5000 } } },
   });
@@ -1036,12 +1036,12 @@ test("E3 config 只装数据：context 照旧过，observers 组与 finalGuard �
   const finalGuardError = await directError({
     config: { guard: { finalGuard: async () => ({ action: "accept" }) } },
   });
-  assert.match(finalGuardError.message, /config\.guard\.finalGuard is not accepted/u);
-  assert.match(finalGuardError.message, /capability\/injection option/u);
+  assert.match(finalGuardError.message, /unknown config\.guard option: "finalGuard"/u);
+  assert.match(finalGuardError.message, /accepted: deliverablesTimeoutMs/u, "接受名单必须只点现役的那个叶子");
 });
 
-// #498 S4a：`config.guard.finalGuard` 已是能力键（见 E3 / S5c），所以这条改用**仍在配置面**的
-// 回调字段 `retry.sleepImpl` 做同一件事。
+// #498 S4a：`config.guard.finalGuard` 已是能力键（见 E3 / S5c，#1338 后它连能力面也不在了），
+// 所以这条改用**仍在配置面**的回调字段 `retry.sleepImpl` 做同一件事。
 // #498 S3：`retry` 已经没有扁平写法（写了会在**名称闸口**当场拒）。
 // #520：`retry.sleepImpl` 的**形状规则退役**（它的读点 `retryOptions?.sleepImpl` 已删，无生产者可达），
 // 所以这一格改钉它退役后仅剩的那一面——**配置面拒函数**（值是函数才抛，且判词点名新家），

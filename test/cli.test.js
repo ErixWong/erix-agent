@@ -249,61 +249,69 @@ test("CLI tool result TTL honors explicit environment and cacheCapable config", 
   }
 });
 
-test("CLI uses distinct nonzero exits for unverified, guard errors, and skipped verification", () => {
+test("CLI uses distinct nonzero exits for unverified and skipped verification (#1338: no error status)", () => {
   assert.equal(exitCodeForVerification({ status: "verified" }), 0);
   assert.equal(exitCodeForVerification({ status: "unverified" }), 2);
-  assert.equal(exitCodeForVerification({ status: "error" }), 3);
+  // issue #1338 第二轮：`error` **不是**契约里的 `verification.status`（它已从词表删掉，退出码 3
+  // 随之退役：抛错/挂住的判据记成「那条没过」，走上面的 2）⇒ 测试里不给它留一格。给它断言
+  // 等于替一个没有生产者的值立承诺，而且实现把未知状态一律落到兵底 0 ⇒ 意外回流也照样放行。
   // skipped 不能与 verified 同为 0：调用方必须能区分"核过了"和"根本没核"
-  assert.equal(exitCodeForVerification({ status: "skipped", reason: "no_capture_evidence" }), 4);
+  assert.equal(exitCodeForVerification({ status: "skipped", reason: "no_checks" }), 4);
+  assert.equal(exitCodeForVerification(undefined), 0);
   assert.notEqual(
     exitCodeForVerification({ status: "skipped" }),
     exitCodeForVerification({ status: "verified" }),
   );
 });
 
-test("CLI formats guard metrics and shows disabled guards explicitly", () => {
+test("CLI formats deliverable metrics and shows a gate without criteria as off", () => {
+  // issue #1338（验收第 3 条）：`verification.metrics` 的键集只剩契约里那几个（`deliverables_checked`
+  // / `deliverables_failed`，外加只在补过一轮时出现的 `deliverable_gap_rounds`）。
+  // guard 时代的 `verified` / `skipped` / `revised` / `unverified` / `guard_error` 没有任何生产者：
+  // 即使调用方的载荷里还躺着它们（旧行），渲染也不给缺席的键补 0。
   assert.equal(
     formatGuardMetrics({
       status: "verified",
-      metrics: {
-        verified: 1,
-        skipped: 0,
-        revised: 1,
-        unverified: 0,
-        guard_error: 0,
-      },
+      metrics: { deliverables_checked: 1, deliverables_failed: 0, revised: 7, guard_error: 9 },
     }),
-    "guard={verified:1,skipped:0,revised:1,unverified:0,guard_error:0}",
+    "guard={deliverables_checked:1,deliverables_failed:0}",
+    "死键不得被渲染回来（即使载荷里有）",
+  );
+  // issue #1338：闸门不再挂在 guard 里面 ⇒ 理由从 `no_final_guard` 改名为 `no_checks`
+  // （没声明任何判据 = 「闸门根本没跑」，退出码仍是 4）。渲染面依旧逐字 `guard=off`。
+  assert.equal(
+    formatGuardMetrics({ status: "skipped", reason: "no_checks" }),
+    "guard=off",
   );
   assert.equal(
     formatGuardMetrics({ status: "skipped", reason: "no_final_guard" }),
     "guard=off",
+    "旧版本的 `no_final_guard` 依旧当 off 渲染（行形承诺逐字不变）",
   );
-  // issue #391 R3：声明了交付物判据时（引擎才写这两个计数）多渲染两个键。
+  // 判据没过：两个计数都在，但没有一个 guard 残留位。
   assert.equal(
     formatGuardMetrics({
       status: "unverified",
       reason: "deliverables_failed",
-      metrics: {
-        verified: 0,
-        skipped: 0,
-        revised: 0,
-        unverified: 1,
-        guard_error: 0,
-        deliverables_checked: 1,
-        deliverables_failed: 1,
-      },
+      metrics: { deliverables_checked: 1, deliverables_failed: 1 },
     }),
-    "guard={verified:0,skipped:0,revised:0,unverified:1,guard_error:0,deliverables_checked:1,deliverables_failed:1}",
+    "guard={deliverables_checked:1,deliverables_failed:1}",
   );
-  // 未声明判据时那一行**逐字不变**（既有五个键、同序、无多余尾巴）——上面第一条就是这一格的锁。
+  // 补齐轮发生过 ⇒ `deliverable_gap_rounds` 按契约排在最后（只在真补过时有这个键）。
   assert.equal(
     formatGuardMetrics({
-      status: "verified",
-      metrics: { verified: 1, skipped: 0, revised: 0, unverified: 0, guard_error: 0 },
+      status: "unverified",
+      reason: "deliverables_failed",
+      metrics: { deliverables_checked: 2, deliverables_failed: 1, deliverable_gap_rounds: 1 },
     }),
-    "guard={verified:1,skipped:0,revised:0,unverified:0,guard_error:0}",
+    "guard={deliverables_checked:2,deliverables_failed:1,deliverable_gap_rounds:1}",
   );
+  // 闸门没过遍（没有判据计数可报）⇒ 空集合，而不是给五个死位补 0。
+  assert.equal(
+    formatGuardMetrics({ status: "verified", metrics: {} }),
+    "guard={}",
+  );
+  assert.equal(formatGuardMetrics(undefined), "guard=off", "没有 verification 载荷就是 off");
 });
 
 test("archive guidance is present once in the system prompt", async () => {
@@ -1728,20 +1736,18 @@ test("#326-D 账本里有 messages 缺失/为 null 的老行时续跑也不崩",
 });
 
 // issue #386 切片 2：CLI 侧**默认关闭**的交付物判据（`--require-deliverable`）。
-// issue #391 R2：它必须与 `--final-guard` 同用——单独给是 usage error（不是静默空转）。
-test("parseChatArgs parses --require-deliverable, and it is off by default (issue #386 slice 2)", () => {
+// issue #1338：它是**独立可用**的——交付物判据是引擎侧的终局闸门，不再与谁同用
+// （旧规则「必须与 `--final-guard` 同用、单独给是 usage error」随旗标一起退役）。
+test("parseChatArgs parses --require-deliverable, and it is off by default (issue #386 slice 2 → #1338)", () => {
   assert.equal(parseChatArgs(["hello"], "/tmp/project").requireDeliverable, undefined,
-    "默认必须关闭：开了它会改掉「成功 + 无 --final-guard ⇒ exit 4」的既有退出码承诺");
-  // #391 R2：这一格从「单独给也能解析」改成「必须与 --final-guard 同用」——**不是放宽**：
-  // 单独给的那一格现在由下面那条 assert.throws 钉着（闸门跑在 guard 之内，没有 guard 就没有闸门，
-  // 旧行为是静默空转：用户以为在要求交付物，实际一个字都没核）。
+    "默认必须关闭：开了它会改掉「没有判据 ⇒ exit 4」的既有退出码承诺");
+  // issue #1338：final guard 已撤，`--require-deliverable` **不再需要与谁同用**——
+  // deliverables 是引擎侧独立的终局闸门，单独给就生效（旧规则「必须与 --final-guard 同用」
+  // 随旗标一起退役）。
   assert.equal(
-    parseChatArgs(["hello", "--final-guard", "--require-deliverable"], "/tmp/project").requireDeliverable,
+    parseChatArgs(["hello", "--require-deliverable"], "/tmp/project").requireDeliverable,
     true,
-  );
-  assert.throws(
-    () => parseChatArgs(["hello", "--require-deliverable"], "/tmp/project"),
-    /--require-deliverable 必须与 --final-guard 同用/u,
+    "单独给就解析成功",
   );
   assert.throws(
     () => parseChatArgs(["hello", "--require-deliverable", "--require-deliverable"], "/tmp/project"),
@@ -1816,7 +1822,7 @@ test("createNamedDeliverableChecks：每条一个判据、name = 声明路径、
 // issue #391 R2：`--require-deliverable <path>`（可重复）＝**命名**交付物判据。
 // 裸用保持现语义（布尔判据），带值 = 「这次任务必须交付这些文件」——两种语义在 CLI 层也分开。
 test("parseChatArgs：--require-deliverable 带值 = 命名路径（可重复，空格与 = 两种写法都收）", () => {
-  const parse = (args) => parseChatArgs(["hello", "--final-guard", ...args], "/tmp/project");
+  const parse = (args) => parseChatArgs(["hello", ...args], "/tmp/project");
   // 默认：既没有布尔开关，也没有命名清单
   const bare = parseChatArgs(["hello"], "/tmp/project");
   assert.equal(bare.requireDeliverable, undefined);
@@ -1839,10 +1845,10 @@ test("parseChatArgs：--require-deliverable 带值 = 命名路径（可重复，
   assert.deepEqual(both.deliverablePaths, ["a.md"]);
 });
 
-test("parseChatArgs：--require-deliverable 的坏值逐格报 usage error（空值 / 重复 / 超限 / 缺 guard）", () => {
+test("parseChatArgs：--require-deliverable 的坏值逐格报 usage error（空值 / 重复 / 超限）", () => {
   const code = (args) => {
     try {
-      parseChatArgs(["hello", "--final-guard", ...args], "/tmp/project");
+      parseChatArgs(["hello", ...args], "/tmp/project");
       return "no-throw";
     } catch (error) {
       return error.message;
@@ -1859,14 +1865,15 @@ test("parseChatArgs：--require-deliverable 的坏值逐格报 usage error（空
     code(["--require-deliverable", ...full.flatMap((name) => ["--require-deliverable", name])]),
     /合计最多 20 条/u,
   );
-  // 命名路径同样必须与 --final-guard 同用（闸门在 guard 之内）
-  assert.throws(
-    () => parseChatArgs(["hello", "--require-deliverable", "report.md"], "/tmp/project"),
-    /--require-deliverable 必须与 --final-guard 同用/u,
+  // issue #1338：命名路径不再需要与 `--final-guard` 同用（闸门已独立）⇒ 单独给必须解析成功。
+  assert.deepEqual(
+    parseChatArgs(["hello", "--require-deliverable", "report.md"], "/tmp/project").deliverablePaths,
+    ["report.md"],
+    "单独给命名判据就生效（旧规则「必须与 --final-guard 同用」已随旗标退役）",
   );
   // 裸旗标重复仍然报重复（既有断言不动）
   assert.throws(
-    () => parseChatArgs(["hello", "--final-guard", "--require-deliverable", "--require-deliverable"], "/tmp/project"),
+    () => parseChatArgs(["hello", "--require-deliverable", "--require-deliverable"], "/tmp/project"),
     /参数重复/u,
   );
 });

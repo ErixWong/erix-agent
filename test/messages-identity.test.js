@@ -461,59 +461,9 @@ test("E1 返回载荷的键集合与相邻字段形状（防止接线时顺手�
   assert.ok(Array.isArray(result.transcript));
 });
 
-test("E2 finalGuard 载荷的 messages 是深拷贝，宿主回调改不动循环内部状态", async () => {
-  const payloads = [];
-  const spy = spyStrategy();
-  const result = await runDirect({
-    provider: createFakeProvider(toolScript(1)),
-    initialUserMessage: "start",
-    executeTool: async () => "worked",
-    completion: false,
-    tools: TOOL,
-    config: { folding: { context: { } } },
-    capabilities: {
-      hooks: {
-        finalGuard: (payload) => {
-          payloads.push(payload);
-          return { action: "accept" };
-        },
-      },
-    },
-  });
-
-  assert.equal(payloads.length, 1);
-  // issue #386 切片 1：payload 是**纯加法**富化的——既有 7 键的名字与**顺序**逐字不变（前 7 个），
-  // 新增键只许落在它们之后，且必须属于已登记的加法键集合。
-  const payloadKeys = Object.keys(payloads[0]);
-  assert.deepEqual(payloadKeys.slice(0, 7), [
-    "finalText",
-    "findings",
-    "messages",
-    "round",
-    "rounds",
-    "signal",
-    "termination",
-  ]);
-  const additive = new Set([
-    "cwd", "runId", "filesWritten", "filesWrittenTruncated", "fileWrites", "fileWritesTruncated",
-    "toolStats", "toolStatsTruncated",
-    "taskBrief", "taskBriefTruncated", "selfReport", "selfReportSummaryTruncated",
-    "selfReportOutputTruncated", "usage", "elapsedMs", "attempt", "guardBudget",
-  ]);
-  const unknownKeys = payloadKeys.slice(7).filter((key) => !additive.has(key));
-  assert.deepEqual(unknownKeys, [], "payload 多了未登记的键：加法键集合要跟着契约一起改");
-  // 这几个在「引擎一定探得到」的那一类里，本 run 必须逐个在场（不在场就不是「纯加法」了）。
-  for (const key of ["filesWritten", "toolStats", "usage", "elapsedMs", "attempt", "guardBudget"]) {
-    assert.ok(payloadKeys.includes(key), `payload 缺了引擎一定探得到的加法键：${key}`);
-  }
-  // 当前行为：callFinalGuard 里 `messages: cloneState(ctx.messages)`——载荷不是活引用。
-  assert.notEqual(payloads[0].messages, result.messages);
-  assert.notEqual(payloads[0].messages[0], result.messages[0]);
-  assert.deepEqual(payloads[0].messages, result.messages);
-
-  const snapshotLength = payloads[0].messages.length;
-  payloads[0].messages.push({ role: "user", content: [{ type: "text", text: "guard push" }] });
-  payloads[0].messages[0].content[0].text = "mutated by guard";
-  assert.equal(result.messages.length, snapshotLength, "回调改载荷不得影响真实上下文");
-  assert.notEqual(result.messages[0].content[0].text, "mutated by guard");
-});
+// issue #1338：原本的 E2「finalGuard 载荷的 messages 是深拷贝，宿主回调改不动循环内部状态」
+// 已整格删除。它钉的观察面（`finalGuard(payload)` 里那份 `payload.messages` 快照）随 final
+// guard 一起消失：交付物闸门的 `facts` 不再携带 `messages`（见
+// `docs/host-consumer-contract.md` 的 "The gate's facts"），也没有任何宿主回调能改写循环内部
+// 状态 ⇒ 这条不变量失去了读者。载荷拷贝面的现存副本由 `src/loop/state-view.js` 的 clone 面
+// 与 `test/loop-deliverables.test.js` 的 facts 形状用例承担。
