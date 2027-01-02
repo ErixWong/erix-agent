@@ -160,6 +160,44 @@ function invalid(key, reason) {
   });
 }
 
+/**
+ * issue #1327（P2）：store 的原始错误文本**不逐字回给模型**。
+ *
+ * `src/store/notes.js` 抛的 `NotesStoreError` 文案里嵌着宿主绝对路径（
+ * `拒绝使用符号链接目录：/home/<user>/.erix/notes/run/<id>`、`笔记路径不是普通文件：…`），
+ * 旧写法 `invalid(key, error?.message ?? String(error))` 把这些直接回显 ⇒ 宿主的目录布局、
+ * 用户名与磁盘结构泄进模型上下文，而且同一事实的文案随宿主而变，模型拿它什么都做不了。
+ *
+ * 口径：**错误码 + 路径打码后的文案**。码（`unsafe_path` / `invalid_record` …，见
+ * `NotesStoreError.code`）机器可判；非 `NotesStoreError`（宿主自研 store 抛的普通 Error）
+ * 无码 ⇒ 归 `store_error`。文案保留可读部分，但把绝对路径换成 `<path>`。
+ * @param {any} error
+ * @returns {string}
+ */
+function storeErrorReason(error) {
+  const code = typeof error?.code === "string" && error.code !== "" ? error.code : "store_error";
+  const raw = typeof error?.message === "string" && error.message !== ""
+    ? String(error.message)
+    : String(error);
+  return `${code}：${scrubHostPaths(raw)}`;
+}
+
+/**
+ * 把文本里的绝对路径打码成 `<path>`。
+ * 两道：① 已知宿主根目录（homedir / cwd）整串替换——连不带前导 `/` 的后缀也打掉；
+ * ② 通用形状：边界（行首/空白/引号/全形冒号/开括号）后紧跟 `/…` 或 `C:\…` 的一串。
+ * 不碰 URL（`https://x/y` 的前导是 ASCII 冒号，不在边界集里）也不碰 `read/write` 这类词内斜杠。
+ * @param {string} text
+ * @returns {string}
+ */
+function scrubHostPaths(text) {
+  let out = String(text);
+  for (const root of [homedir(), process.cwd()]) {
+    if (typeof root === "string" && root.length > 1) out = out.split(root).join("<path>");
+  }
+  return out.replace(/(^|[\s"'`：(（【])((?:[A-Za-z]:[\\/]|\/)[^\s"'`)）】\]]*)/g, (_all, lead) => `${lead}<path>`);
+}
+
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
   if (value && typeof value === "object") {
@@ -310,7 +348,8 @@ async function writeNote(input = {}) {
   try {
     old = await store.read(storeRequest(input, key));
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    // issue #1327：不回 store 的原始文案（里面嵌着宿主绝对路径）。
+    return invalid(key, storeErrorReason(error));
   }
   const timestamp = now();
   const supplied = input.provenance ?? {};
@@ -357,7 +396,7 @@ async function writeNote(input = {}) {
       record,
     });
   } catch (error) {
-    if (error?.name === "NotesStoreError") return invalid(key, error?.message ?? String(error));
+    if (error?.name === "NotesStoreError") return invalid(key, storeErrorReason(error));
     throw error;
   }
   return json({
@@ -410,7 +449,7 @@ export async function note_read(input = {}) {
   try {
     record = await notesStoreFor(input).read(storeRequest(input, key));
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    return invalid(key, storeErrorReason(error));
   }
   if (!record) return missing(key);
   // 注入 store 不经过 file adapter 的 readRecord 统一出口：防御性 normalize。
@@ -468,7 +507,7 @@ export async function note_list(input = {}) {
       sort: "relevance",
     });
   } catch (error) {
-    return invalid(undefined, error?.message ?? String(error));
+    return invalid(undefined, storeErrorReason(error));
   }
   // 注入 store 的记录缺时间字段时 normalize 兜底（排序/展示不崩）。
   const notes = records.map((record) => listEntry(normalizeNoteRecord(record)));
@@ -490,7 +529,7 @@ export async function note_forget(input = {}) {
   try {
     record = await store.read(storeRequest(input, key));
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    return invalid(key, storeErrorReason(error));
   }
   if (!record) return missing(key);
   if (record.state === "revoked") return json({ status: "revoked", key });
@@ -499,7 +538,7 @@ export async function note_forget(input = {}) {
     const result = await store.revoke(storeRequest(input, key));
     if (result.status === "missing") return missing(key);
   } catch (error) {
-    return invalid(key, error?.message ?? String(error));
+    return invalid(key, storeErrorReason(error));
   }
   return json({ status: "revoked", key, next: "已写入撤销墓碑；历史 current 与 superseded 均不可作为当前值" });
 }
