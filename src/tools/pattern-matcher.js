@@ -51,8 +51,10 @@ const WORKER_URL = new URL("./pattern-matcher-worker.js", import.meta.url);
 const NO_MATCH = { matched: false, start: -1, end: -1 };
 
 /**
- * 在途任务：`{ id, pattern, text, timeoutMs, resolve }`。
- * @typedef {{ id: number, pattern: string, text: string, timeoutMs: number, resolve: (o: MatchOutcome) => void }} Job
+ * 排队 / 在途任务：`{ id, pattern, text, timeoutMs, resolve, timer }`。
+ * `timer` 在**入队**那一刻就起（#1311 返工），出队执行时沿用同一把——故一个任务始终只有一把表，
+ * 不存在「排队一把 + 执行一把」的双计时。
+ * @typedef {{ id: number, pattern: string, text: string, timeoutMs: number, resolve: (o: MatchOutcome) => void, timer: ReturnType<typeof setTimeout> }} Job
  */
 
 /**
@@ -89,7 +91,13 @@ class RegexWorkerRunner {
       return Promise.resolve({ matched: false, start: -1, end: -1, error: this.brokenReason });
     }
     return new Promise((resolve) => {
-      this.queue.push({ id: 0, pattern, text, timeoutMs, resolve });
+      /** @type {Job} */
+      const job = { id: 0, pattern, text, timeoutMs, resolve, timer: /** @type {any} */ (null) };
+      // issue #1311 返工：超时表在**入队**时起，不在出队时起。旧写法下排队不消耗预算：
+      // 投递持续快于处理时，队列（连同它持有的正文）可无限增长，调用方的总等待也可远超单次
+      // `timeoutMs`。从入队起算 ⇒ 一个任务的**总**占用（排队 + 执行）被 `timeoutMs` 钉住。
+      job.timer = setTimeout(() => this._onDeadline(job), timeoutMs);
+      this.queue.push(job);
       this._pump();
     });
   }
@@ -112,6 +120,8 @@ class RegexWorkerRunner {
     this.inFlight.clear();
     // 排队中的任务也必须 resolve：它们永远等不到结果了，留着就是调用方挂在这里。
     for (const job of this.queue) {
+      // 排队任务的表也已在入队时起：不拆掉就是定时器泄漏（最长拖住事件循环 `timeoutMs`）。
+      clearTimeout(job.timer);
       job.resolve({ matched: false, start: -1, end: -1, error: "worker 已关闭" });
     }
     this.queue.length = 0;
@@ -132,12 +142,14 @@ class RegexWorkerRunner {
     } catch (err) {
       // worker 起不来 ⇒ 这次正则**没跑**，报 error（绝不当成没命中），并短路后续任务避免反复重建。
       this.brokenReason = errMessage(err);
+      clearTimeout(job.timer); // 表在入队时就起，这里必须拆（否则任务已结、表还挂着）
       job.resolve({ matched: false, start: -1, end: -1, error: this.brokenReason });
       this._pump();
       return;
     }
     job.id = ++this.seq;
-    const timer = setTimeout(() => this._onTimeout(job.id), job.timeoutMs);
+    // 出队**不重新起表**：沿用入队时那把（#1311 返工）——排队已用掉的预算要从执行里扣。
+    const timer = job.timer;
     const entry = { job, timer };
     this.running = entry;
     this.inFlight.set(job.id, entry);
@@ -190,6 +202,25 @@ class RegexWorkerRunner {
     this._pump();
   }
 
+  /**
+   * 入队时起的那把表到点（#1311 返工）。此时这个任务可能在两种位置：
+   * - **正在执行**（`this.running.job === job`）⇒ 走原路：`terminate` 当前 worker、重建、报超时；
+   * - **还在队列里等**（排队没轮到）⇒ 直接从队列移掉并按超时 resolve，**不去动 worker**：
+   *   它正在执行别的任务，为这个排队的任务 terminate 它会把那个任务误伤成超时。
+   * @param {Job} job
+   */
+  _onDeadline(job) {
+    if (this.running !== null && this.running.job === job) {
+      this._onTimeout(job.id);
+      return;
+    }
+    const i = this.queue.indexOf(job);
+    if (i < 0) return; // 已完成 / 已作废（表早被 clearTimeout，正常到不了这里）
+    this.queue.splice(i, 1);
+    job.resolve({ matched: false, start: -1, end: -1, timedOut: true });
+    this._pump();
+  }
+
   /** @param {number} id */
   _onTimeout(id) {
     const entry = this.inFlight.get(id);
@@ -227,6 +258,7 @@ class RegexWorkerRunner {
     // 排队中的任务一并报错（而不是让它们等一个不会来的结果）：worker 已不可用，下一轮会重建。
     const queued = this.queue.splice(0, this.queue.length);
     for (const job of queued) {
+      clearTimeout(job.timer); // 排队任务的表也在入队时起 ⇒ 一并拆掉，不留泄漏
       job.resolve({ matched: false, start: -1, end: -1, error: reason });
     }
     for (const entry of entries) {

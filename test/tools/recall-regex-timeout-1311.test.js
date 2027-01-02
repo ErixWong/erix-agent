@@ -20,6 +20,7 @@ import { createBuiltinRecallTools } from "../../src/index.js";
 import {
   compilePatternMatcher,
   DEFAULT_PATTERN_TIMEOUT_MS,
+  disposePatternMatcherWorker,
   MAX_PATTERN_CHARS,
 } from "../../src/tools/pattern-matcher.js";
 import { runRecallSubagent } from "../../src/loop/recall-runner.js";
@@ -77,7 +78,10 @@ test("#1311-3 灾难性回溯 `(a+)+$` + 长输入：超时内返回、报 regex
   assert.equal(r.truncated, true);
   assert.equal(r.matchCount, 0);
   assert.ok(String(r.message).includes("未搜完"), `message 必须说明是没搜完，实得：${r.message}`);
-  assert.ok(elapsed < 3000, `必须在超时预算附近返回（不许挂住），实得 ${elapsed}ms`);
+  // 返工（#1311 验收）：旧的 `< 3000` 太松——缺省超时 2000ms 也能过 ⇒ 锁不住「用的就是传进来的
+  // 200ms」。上限 1500 < 缺省 2000 ⇒ 只能是真的用了传入值；下限 100 ⇒ 不许靠「秒返」绕上限。
+  assert.ok(elapsed < 1500, `必须在传入的 200ms 预算附近返回（绝不能是缺省的 2000ms），实得 ${elapsed}ms`);
+  assert.ok(elapsed >= 100, `不该在 200ms 预算到点前就返回（那说明根本没按这个预算等），实得 ${elapsed}ms`);
 });
 
 // ─── 格 3b：可自动跑的反向证——旧写法（同步 exec）确实会挂 ──────────────────────────
@@ -201,9 +205,87 @@ test("#1311-7 recall_ask 的 grep：超时在子模型侧显示为 → timeout�
   const elapsed = Date.now() - started;
 
   assert.equal(res.grepCalls, 1, "grep 必须真的被调过一次");
-  assert.ok(elapsed < 3000, `必须在超时预算附近返回（不许挂住），实得 ${elapsed}ms`);
+  // 返工（#1311 验收）：`< 3000` 在预算 150ms 时形同不写（缺省 2000ms 也能过）。
+  // 上限 1500 ⇒ 锁住用的是 `knobs.patternTimeoutMs: 150`；下限 100 ⇒ 不许靠秒返绕过。
+  assert.ok(elapsed < 1500, `必须在传入的 150ms 预算附近返回（不许挂住、不许退回缺省 2000ms），实得 ${elapsed}ms`);
+  assert.ok(elapsed >= 100, `不该在 150ms 预算到点前就返回，实得 ${elapsed}ms`);
   const shown = JSON.stringify((requests[1] && requests[1].messages) ?? []);
   assert.ok(shown.includes("→ timeout"), `子模型必须看见「→ timeout」，实得：${shown.slice(0, 200)}`);
   assert.ok(!shown.includes("→ no_match"), "超时绝不能显示成 no_match");
   assert.ok(shown.includes("没搜完"), "必须写明「没搜完」并给出下一步（换 pattern / 给子串）");
+});
+
+// ─── 格 7b：`recall_ask` 的「先命中、后超时」（#1311 返工）─────────────────────────
+
+test("#1311-7b recall_ask 的 grep 先命中后超时：status 仍是 found，但必须告诉子模型这是部分结果", async () => {
+  /** @type {any[]} */
+  const requests = [];
+  let i = 0;
+  const turns = [{ tool: "grep", pattern: BOMB_PATTERN }, { answer: "", refs: [], sufficient: false }];
+  const provider = async (/** @type {any} */ request) => {
+    requests.push(request);
+    const spec = turns[i++] ?? { answer: "", refs: [], sufficient: false };
+    if (typeof spec.tool === "string") {
+      const { tool: name, ...input } = spec;
+      return { content: [{ type: "tool_use", id: `call_${i}`, name, input }], usage: { input_tokens: 5, output_tokens: 2 } };
+    }
+    return { content: [{ type: "text", text: JSON.stringify(spec) }], usage: { input_tokens: 5, output_tokens: 2 } };
+  };
+  // 第一行 `(a+)+$` 秒命中（末尾的 aaa），第二行才爆炸 ⇒ grepFolds 给出 status:"found" 但
+  // patternTimedOut:true——旧写法下这一格只有 `→ found`，没有任何「没搜完」提示。
+  const folds = [
+    { round_no: 1, row_key: "msg-row:1:0", msg_seq: 0, text: "tail ends with baaa" },
+    { round_no: 2, row_key: "msg-row:2:0", msg_seq: 0, text: bombText(28) },
+  ];
+
+  const started = Date.now();
+  const res = await runRecallSubagent(
+    { recallProviderPort: provider, addUsage: () => {}, awaitWithAbort: (/** @type {any} */ p) => Promise.resolve(p) },
+    {
+      question: "找那个词",
+      folds,
+      knobs: { maxToolCalls: 6, budgetTokens: 100000, sliceTokens: 15000, patternTimeoutMs: 150 },
+    },
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(res.grepCalls, 1, "grep 必须真的被调过一次");
+  assert.ok(elapsed < 1500, `必须在传入的 150ms 预算附近返回，实得 ${elapsed}ms`);
+  const shown = JSON.stringify((requests[1] && requests[1].messages) ?? []);
+  assert.ok(shown.includes("→ found"), `超时前的命中是真的 ⇒ 这一格 status 仍要是 found，实得：${shown.slice(0, 300)}`);
+  assert.ok(!shown.includes("→ no_match"), "命中在前 ⇒ 这一格绝不能显示成 no_match");
+  // 反向证：删掉 grepNote 里的 `patternTimedOut` 分支 ⇒ 模型只看见 `→ found` + 一条命中，
+  // 这两条必红（它会把「只扫了两行里的第一行」当成完整结果）。
+  assert.ok(shown.includes("部分结果"), `必须写明这是部分结果，不能只有 → found，实得：${shown.slice(0, 300)}`);
+  assert.ok(shown.includes("没搜完"), "必须写明后面还有没扫的部分（命中只覆盖已扫过的部分）");
+});
+
+// ─── 格 8：排队等待也算在超时预算内（#1311 返工）─────────────────────────────────
+
+test("#1311-8 排队不另计预算：排在爆炸任务后面的任务，在**自己**的 timeoutMs 内就被判超时", async () => {
+  const warm = compilePatternMatcher("R[0-9]+");
+  assert.equal((await warm.match("R42")).matched, true, "前置：常驻 worker 已就绪");
+
+  // 串行队列：前一个任务真的陷进回溯（1500ms 才超时），后一个任务只能排队。
+  const slow = compilePatternMatcher(BOMB_PATTERN, { timeoutMs: 1500 });
+  const quick = compilePatternMatcher("bet[a-z]", { timeoutMs: 200 }); // 含元字符 ⇒ 同样走 worker 队列
+  const pSlow = slow.match(bombText(28));
+  const started = Date.now();
+  const queuedOutcome = await quick.match("beta found");
+  const waited = Date.now() - started;
+
+  assert.equal(
+    queuedOutcome.timedOut,
+    true,
+    `排队没轮到也要在**自己**的 200ms 预算内被判超时（否则队列与它持有的正文无上界），实得 ${JSON.stringify(queuedOutcome)}`,
+  );
+  assert.equal(queuedOutcome.matched, false, "排队超时不许报命中");
+  // 反向证：旧写法出队时才起表 ⇒ 它要等前一个任务 1500ms 超时后才开始跑，实得会是
+  // matched:true 且 waited ≳ 1500ms ⇒ 这一条必红（总等待重新变成无上界）。
+  assert.ok(waited < 1000, `总等待（排队 + 执行）必须被传入的 200ms 锁住，不许等前一个任务跑完，实得 ${waited}ms`);
+
+  // 既有行为不许变：**已在执行**的任务超时后仍然 terminate + 重建。
+  assert.equal((await pSlow).timedOut, true, "在执行的任务仍按自身超时结束（terminate 后重建）");
+  disposePatternMatcherWorker();
+  assert.equal((await compilePatternMatcher("R[0-9]+").match("R7")).matched, true, "超时之后还能重建 worker 正常匹配");
 });
