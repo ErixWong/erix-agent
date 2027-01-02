@@ -62,7 +62,6 @@ import {
   buildCaptureStub,
   createContentDeliverableChecks,
   createDeliverableChecks,
-  createFinalGuard,
   createNamedDeliverableChecks,
   DELIVERABLES_LIMIT,
   normalizeDeliverablePaths,
@@ -404,29 +403,7 @@ export function splitReflectionShell(resolved) {
   };
 }
 
-function resolveFinalGuard(
-  finalGuard,
-  runId,
-  archiveDir,
-  notesDir,
-  notesStore,
-  store,
-  noteTools,
-) {
-  if (typeof finalGuard === "function") return finalGuard;
-  if (
-    finalGuard !== true
-    && process.env.ERIX_FINAL_GUARD?.trim() !== "1"
-  ) return undefined;
-  return createFinalGuard({
-    runId,
-    archiveDir,
-    notesDir,
-    notesStore,
-    store,
-    noteTools,
-  });
-}
+// issue #1338：final guard 已撤——不再解析 --final-guard、不再造 guard 回调。
 
 export function parseChatArgs(args, cwd = process.cwd()) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -452,14 +429,7 @@ export function parseChatArgs(args, cwd = process.cwd()) {
       options.stream = true;
       continue;
     }
-    if (argument === "--final-guard" || argument === "--no-final-guard") {
-      if (seenOptions.has(argument)) {
-        usageError(`参数重复：${argument}`);
-      }
-      seenOptions.add(argument);
-      options.finalGuard = argument === "--final-guard";
-      continue;
-    }
+    // issue #1338：--final-guard / --no-final-guard 已删（guard 不再存在）。
     // issue #391 R2：`--require-deliverable` **可重复**，且值是可选的（裸用 = 布尔判据，现语义）。
     // 两种写法都收：`--require-deliverable <path>`（照本文件既有惯例：空格分隔）与
     // `--require-deliverable=<path>`（可重复的带值旗标用 `=` 更清楚，空值当场报错）。
@@ -678,25 +648,8 @@ export function parseChatArgs(args, cwd = process.cwd()) {
     options.session = defaultSessionId(options.cwd, { unique: true });
   }
 
-  // issue #391 R2：`--require-deliverable` 单独用是**空转**——引擎只在
-  // `typeof finalGuard === "function"` 时才跑 deliverables 闸门（`src/loop/termination.js`
-  // 的 callFinalGuard 入口），没有 guard 就没有闸门。静默空转比报错更坏：用户以为自己已经
-  // 要求了交付物，实际一个字都没核（这正是 #391 报的「旗标看起来能用、其实不生效」）。
-  // 所以选**显式失败**（exit 1 + 点名两个旗标必须同用），而不是自动替用户装一个天真 guard——
-  // 那会把「不带 --final-guard 的一次成功 chat ⇒ exit 4」这个既有承诺面改掉。
-  if (
-    (options.requireDeliverable === true
-      || options.requireDeliverableContent === true
-      || (options.deliverablePaths?.length ?? 0) > 0)
-    && options.finalGuard !== true
-    && process.env.ERIX_FINAL_GUARD?.trim() !== "1"
-  ) {
-    usageError(
-      "--require-deliverable 必须与 --final-guard 同用（或设 ERIX_FINAL_GUARD=1）："
-      + "交付物判据是拦 guard accept 的**闸门**，引擎只在 guard 存在时才核它；"
-      + "单独用等于什么都不核（静默空转）。--require-deliverable-content 同理",
-    );
-  }
+  // issue #1338：`--require-deliverable` / `--require-deliverable-content` 不再要求与
+  // `--final-guard` 同用——deliverables 现在是引擎侧独立终局闸门，不需要 guard。
   // issue #391 R2：条数上限是**合计**的（布尔那条也占一个 `deliverables` 槽位，引擎看的是数组长度）。
   // 单条路径在解析时已挡过重复/空串，这里只补「合计超限」这一格。
   const declaredCriteria = (options.requireDeliverable === true ? 1 : 0)
@@ -1070,8 +1023,7 @@ async function runChatWithNotes({
   compactBudget,
   maxRounds,
   reflection,
-  finalGuard,
-  finalGuardMaxRetries = 2,
+  // issue #1338：guard 已撤——不再解析 finalGuard / finalGuardMaxRetries。
   requireDeliverable,
   requireDeliverableContent,
   deliverablePaths,
@@ -1392,17 +1344,7 @@ async function runChatWithNotes({
     getToolMetadata: cliTools.getLastToolMetadata,
     returnMetadata: true,
   });
-  const resolvedFinalGuard = resolveFinalGuard(
-    finalGuard,
-    runId,
-    archiveDir,
-    notesDir,
-    notesStore,
-    store,
-    // issue #746（B2）：guard 打回文案里的取回指针要知道笔记工具在不在场上。`tools` 是过了
-    // `--no-notes` / `ERIX_NO_NOTES` / `--tools` 之后的真面。
-    noteToolSurface(tools.tools),
-  );
+  // issue #1338：guard 已撤——resolvedFinalGuard 路径删除；deliverables 闸门由引擎自跑。
   // judge 决策日志默认跟随 run 归档（与工具捕获同目录）；--judge-log / ERIX_JUDGE_LOG 可覆盖。
   // issue #165：注入路径与默认路径共用下面同一个写入器 appendJudgeLogRecord，两类记录
   // （judge 决策 + run 级 outcome 汇总）因此逐字段同形，不存在“走默认路径才多字段”的分叉。
@@ -1569,14 +1511,12 @@ async function runChatWithNotes({
         toolResultTtl: resolveToolResultTtl(config),
         toolResultFoldMinTokens: resolveToolResultFoldMinTokens(),
       },
-      // ⚠ 只有真给了 guard 才写这个预算（与迁移前的形状逐字一致：没有 guard 时顶层连
-      // `finalGuardMaxRetries` 都没有）。`finalGuard` 自己属能力面（值必须是函数）。
-      guard: resolvedFinalGuard === undefined ? {} : { finalGuardMaxRetries },
+      // issue #1338：guard 预算叶子已删（deliverables 超时可由 config.guard.deliverablesTimeoutMs 写）。
+      guard: {},
     },
     // —————————— 能力面：宿主回调 / 交付物判据 / 壳内端口 ——————————
     capabilities: {
       hooks: {
-        ...(resolvedFinalGuard === undefined ? {} : { finalGuard: resolvedFinalGuard }),
         ...(compactionHooks ?? {}),
         ...(reflectionHooks ?? {}),
         // issue #433 T0：`onDelta` **无条件**注册（此前是 `stream ? (chunk) => { touch; write } : undefined`）。

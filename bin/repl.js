@@ -60,7 +60,6 @@ import {
   buildCaptureStub,
   createContentDeliverableChecks,
   createDeliverableChecks,
-  createFinalGuard,
   createNamedDeliverableChecks,
   DELIVERABLES_LIMIT,
   normalizeDeliverablePaths,
@@ -278,14 +277,7 @@ export function parseReplArgs(argv, cwd = process.cwd(), home = homedir()) {
       }
       continue;
     }
-    if (argument === "--final-guard" || argument === "--no-final-guard") {
-      if (seenOptions.has(argument)) {
-        usageError(`参数重复：${argument}`);
-      }
-      seenOptions.add(argument);
-      options.finalGuard = argument === "--final-guard";
-      continue;
-    }
+    // issue #1338：--final-guard / --no-final-guard 已删（guard 不再存在）。
     // issue #716：项目约定（`<cwd>/AGENTS.md`）注入**默认开**，与 chat 同一个旗标、同一个缺省。
     if (argument === "--no-agents") {
       if (seenOptions.has(argument)) {
@@ -1052,22 +1044,8 @@ async function runReplInner(argv, io = {}) {
       if (Array.isArray(namedDeliverables) && namedDeliverables.length > 0) {
         deliverableCriteria.push(...createNamedDeliverableChecks(namedDeliverables));
       }
-      const finalGuardImpl = (
-        options.finalGuard === true
-        || process.env.ERIX_FINAL_GUARD?.trim() === "1"
-      )
-        ? createFinalGuard({
-          runId: options.session,
-          notesDir,
-          notesStore,
-          archiveDir,
-          store,
-          // issue #746（必修 4）：guard 的打回指针与**同一轮**的折叠桩 / 恢复提示必须拿同一份笔记工具面，
-          // 否则同一个 REPL 会话里两条取回指引会各说一套（上面两个钩子早就在用这一份了）。
-          // 口径仍是 `replPromptToolSurface()`：过了 `ERIX_NO_NOTES` 与 `--tools` 之后的真面。
-          noteTools: noteToolSurface(replPromptToolSurface()),
-        })
-        : undefined;
+      // issue #1338：guard 已撤——finalGuardImpl 恒 undefined（deliverables 闸门由引擎自跑）。
+      const finalGuardImpl = undefined;
       const loopOptions = {
         // —————————— 能力面：端口对象（顶层位，`capabilities` 无此成员位） ——————————
         provider,
@@ -1115,13 +1093,12 @@ async function runReplInner(argv, io = {}) {
             ...(compactionData === undefined ? {} : { context: compactionData }),
           },
           // `finalGuard` 自己属能力面（值必须是函数），这里只放它的预算（与迁移前形状逐字一致）。
-          guard: finalGuardImpl === undefined ? {} : { finalGuardMaxRetries: 2 },
+          guard: {},
         },
         // —————————— 能力面：宿主回调 / 交付物判据 ——————————
         capabilities: {
           hooks: {
-            ...(finalGuardImpl === undefined ? {} : { finalGuard: finalGuardImpl }),
-            ...(compactionHooks ?? {}),
+                        ...(compactionHooks ?? {}),
             onDelta: (chunk) => {
               idle?.touch();
               output.write(chunk);
@@ -1175,7 +1152,7 @@ async function runReplInner(argv, io = {}) {
           output,
           `[rounds=${result.rounds} usage=${JSON.stringify(result.usage)} compacted=${compacted} ${formatGuardMetrics(result.verification)}${reasoningStatsSuffix(turnReasoning)}]`,
         );
-        if (result.termination?.reason === "final_guard_unverified") {
+        if (result.termination?.reason === "deliverables_unverified") {
           writeLine(
             output,
             "⚠️ 终稿含未核验的一次性值，已按 fail-closed 标记；请核实归档或明确说明不可恢复。",
