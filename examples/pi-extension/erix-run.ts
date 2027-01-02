@@ -388,8 +388,19 @@ const payloadSchema = Type.Object({
   ok: Type.Boolean(),
   finalText: Type.String(),
   rounds: Type.Integer(),
+  // issue #1342：**口径范围说明键**。引擎侧从来就是两套口径（`rounds` 由 resume manager 从账本恢复成
+  // 跨 resume 累计的**身份轮号**，`usage` 每次 `runToolLoop` 从 0 起只算本次调用），而 status 里
+  // 它们长得像一组总量 ⇒ 续跑过的会话按它算成本会低估一个数量级（实测 32×）。这里只标注范围。
+  // 都是 Optional：成功载荷恒在场，而抛错路径（`buildErrorPayload`）不给——声明成必填就是把
+  // 「错误路径没这两个键」报成 schema 违反（与 #277 对 `verification`/`error` 的同一条口径）。
+  roundsScope: Type.Optional(Type.String({
+    description: "rounds 的口径范围：\"identity\" = 跨 resume 累计的身份轮号高水位（不是本段轮数，也不是轮预算计数）。",
+  })),
   truncated: Type.Boolean(),
   usage: usageSchema,
+  usageScope: Type.Optional(Type.String({
+    description: "usage 的口径范围：\"lastInvocation\" = 只算本次 runToolLoop 调用；续跑过的会话要自己回账本逐轮累加。",
+  })),
   termination: terminationSchema,
   // issue #277：这两个键真值源（core 的 `buildSuccessPayload`/`buildErrorPayload`）一直在给，
   // 异步视图（#276 起从真值源派生）也一直在投，而 schema 漏声明 → 按 schema 读的宿主会看不见。
@@ -417,6 +428,8 @@ const payloadSchema = Type.Object({
  * issue #277：同步终局面本身是 **15 个键**（含 `verification` 与错误路径的 `error`）——数字写在这里
  * 会过期，真正的看守是 `test/examples/erix-run-pi-load.test.js` 那条「`SYNC_RESULT_FIELDS` ⊆
  * `outputSchema.properties` 的键」锚点（真值源加字段而 schema 不补 → 当场红）。
+ * issue #1342：上面那句“数字会过期”当场应验——本单给真值源加了 `roundsScope` / `usageScope`
+ * （16/17 个键，取决于数的是成功面还是含错误路径的全集），靠的就是那条锚点而不是这里的手抄计数。
  */
 
 export const erixRunTool = defineTool({
@@ -434,7 +447,10 @@ export const erixRunTool = defineTool({
     + "之后用 action:\"status\"/\"result\"/\"list\"/\"cancel\" 查与控；完成时终局摘要会作为通知回到本会话。"
     + "派工之后还可以用 action:\"steer\" + message 往那个后台 run 投一句话（issue #753 C2）：它会在内层 run 的下一个轮边界"
     + "被追加成一条真的用户轮；一次只消费一条，其余排队（steerPending）。同步调用没有这个通道（那次工具调用正阻塞着）。"
-    + "每次调用都是一次完整多轮 run，成本不低。",
+    + "每次调用都是一次完整多轮 run，成本不低。"
+    + "⚠ 续跑过的会话别看错口径（issue #1342）：载荷里的 `roundsScope` / `usageScope`（异步面的 `elapsedMsScope`）"
+    + "就是口径标注——`rounds` 是跨 resume 累计的身份轮号，而 `usage` / `elapsedMs` **只算本次调用**；"
+    + "要「整个会话的总成本」得自己回 transcript 逐轮累加，拿 status 里的 usage 当总量会低估一个数量级。",
   promptSnippet: "把自包含的编码子任务交给内嵌 erix-agent 多轮执行（绝对 cwd；缺省异步派工即返回句柄，async:false 才同步）",
   promptGuidelines: [
     "erix_run 的 cwd 必须是绝对路径，task 必须自包含（内层 run 看不到本次会话历史）。",

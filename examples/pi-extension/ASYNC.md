@@ -114,6 +114,35 @@ with `syncOnlyFields`)**:
 Both key sets are pinned by tests (`#234 R1` / `#234 R2` / `#237 R2` / `#276 R2⑤`), so changing them has to
 be a conscious decision.
 
+#### Two counting scopes inside one status: `roundsScope` / `usageScope` / `elapsedMsScope` (issue #1342)
+
+**The defect**: one `status.json` mixed two counting scopes without saying so. `rounds` is the **identity**
+round number the resume manager restores from the ledger (monotonically increasing across resumes,
+`src/loop/resume-manager.js:928-933`), while `usage` starts from `0` in **every** `runToolLoop` (engine loop
+state: `usage: { input_tokens: 0, output_tokens: 0 }`) and `elapsedMs` only spans the current host call
+(started at dispatch, stopped at settle). Measured sample `~/.erix/sessions/261231-09-1347-7/` (5 resumed
+segments): status said `rounds=369` / `usage.input_tokens=1,273,833` / `elapsedMs=229072`, while the ledger
+summed round by round is 41,354,071 input tokens (**32×**) and the first→last round span is 10,709 s.
+Anyone computing cost from `status` under-estimated by an order of magnitude — and 5 of the 9 sessions in
+that batch had been resumed, so this is not an edge case.
+
+**The fix is additive labelling** (issue suggestion 3): the synchronous payload carries
+`roundsScope: "identity"` and `usageScope: "lastInvocation"`, and `jobView` carries
+`elapsedMsScope: "lastInvocation"` next to `elapsedMs` — so all three asynchronous surfaces (`result` /
+`status` / `status.json`) have them. Numbers are passed through untouched. Both payload keys are declared in
+`outputSchema` as **Optional** (the throwing path `buildErrorPayload` does not emit them; making them required
+would report the error path as a schema violation — the rule #277 already applies to `verification` /
+`error`), and both are registered in `TERMINAL_FIELD_SHAPES`, so `UNPROJECTED_SYNC_FIELDS` stays empty
+(#276 R2②) and the labels are always present even when the job is not final (a scope is a constant fact,
+not a measurement).
+
+**No keys without a source of truth**: this layer does **not** invent `runRounds` ("rounds of this segment"
+lives in the per-round event `round_end.budget.runRounds`) nor a "total cost of the whole `sessionDir`" key
+(nothing here sums the ledger). The labels exist to tell the reader to do that summation themselves. Pinned
+by `examples/pi-extension/erix-run-status-scope-270102.test.mjs` (4 offline cases, including the reverse
+guard “inventing a key that has no source fails”) and the #1342 assertions in
+`test/examples/erix-run-pi-load.test.js` (schema mirror: 15 → 17 keys).
+
 ### 3. The `action` surface: why it is the same tool with an extra parameter
 
 | `action` | Needs `runId` | Returns |

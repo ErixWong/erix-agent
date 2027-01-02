@@ -143,7 +143,7 @@ test("pi 装载器能加载 erix-run.ts 并注册 erix_run（离线，不触网�
   assert.match(schema.properties.resume.description, /transcript/u);
   // #234：outputSchema 仍只描述同步终局面（异步句柄与 action 结果的可机读数据在 details）
   assert.equal("kind" in (definition.outputSchema.properties ?? {}), false,
-    "异步面不能把同步终局的 15 个字段（#277 后含 verification/error）改软");
+    "异步面不能把同步终局的 17 个字段（#277 后含 verification/error，#1342 后含 roundsScope/usageScope）改软");
   // —— issue #277 的锚点（主看守，先跑）：把「真值源派生的字段表」与「已发布的 outputSchema 承诺」绑在一起。
   // 方向 = SYNC_RESULT_FIELDS ⊆ schema.properties 的键（schema 是承诺的下限，视图允许额外给运行时事实）：
   //   ① 从 schema 删一个键 → 本锚点红；② 真值源（core 的两个载荷构造器）加一个字段而 schema 不补 → 也红。
@@ -160,10 +160,13 @@ test("pi 装载器能加载 erix-run.ts 并注册 erix_run（离线，不触网�
   // #207 R4：返回面形状（artifacts 可空，但不允许缺）。
   // #277：下面这份写死清单是上面那条锚点的**镜像**（13 键 → 15 键：补 `verification`、`error`）；
   // 它还能钉住另一个方向——schema 多声明一个真值源不返的键时，锚点不红、它红。
+  // issue #1342：再 +2 键（15 → 17）：`roundsScope` / `usageScope` 是口径范围说明键，真值源在返、
+  // 锚点自己就把它探进来了——本清单跟着长，是#276/#277 那套「镜像」预期行为，不是手抄漂移。
   assert.deepEqual(
     Object.keys(definition.outputSchema.properties).sort(),
     ["aborted", "artifacts", "diagnostics", "error", "extensionCount", "finalText", "maxExtensions",
-      "ok", "resumable", "rounds", "termination", "timeout", "truncated", "usage", "verification"],
+      "ok", "resumable", "rounds", "roundsScope", "termination", "timeout", "truncated", "usage",
+      "usageScope", "verification"],
   );
   assert.equal("artifacts" in definition.outputSchema.properties, true);
 
@@ -181,6 +184,18 @@ test("pi 装载器能加载 erix-run.ts 并注册 erix_run（离线，不触网�
     "timeout", "aborted", "artifacts", "extensionCount", "maxExtensions", "resumable"]) {
     assert.equal(outRequired.includes(field), true, `#277 只许加键：${field} 的必填性不得被改软`);
   }
+
+  // issue #1342：两个口径说明键也要有模型看得见的承诺。都是 Optional：成功载荷恒在场，
+  // 而抛错路径（`buildErrorPayload`）不给 ⇒ 必填就是把错误路径报成 schema 违反（#277 同口径）。
+  // 值内容本身（"identity" / "lastInvocation"）在 examples/pi-extension/erix-run-status-scope-270102.test.mjs 钉死。
+  for (const field of ["roundsScope", "usageScope"]) {
+    assert.equal(field in outProps, true, `#1342：${field} 必须在 outputSchema 里（按 schema 读的宿主看不见口径就仍会算错总成本）`);
+    assert.equal(outRequired.includes(field), false, `#1342：${field} 是 Optional（错误路径不给）`);
+    assert.equal(outProps[field].description.length > 20, true, `#1342：${field} 要给模型看得见的说明`);
+  }
+  assert.match(outProps.roundsScope.description, /identity/u, "roundsScope 的说明要写出那个常量值");
+  assert.match(outProps.usageScope.description, /lastInvocation/u, "usageScope 的说明要写出那个常量值");
+  assert.match(definition.description, /#1342/u, "工具描述要让模型知道两套口径（否则它仍会把 status 的 usage 当总量）");
 
   // execute() 的失败路径：参数不合法时返回 isError 结果（docs：failure that still carries data 用 isError，别抛）
   const updates = [];
