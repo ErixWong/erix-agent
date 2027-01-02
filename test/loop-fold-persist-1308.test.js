@@ -417,3 +417,73 @@ test("#1308 返工 T6 一轮内折两次且通道接住 ⇒ 两折都读得回�
     [[1, 1, 1, 1], [2, 2, 2, 1]],
   );
 });
+
+// ── issue #1308 返工（第二轮验收）：导航记录的**合并顺序**必须与读侧一致 ──────────────────────
+// 读侧 `mergedFoldSummaryContent`（`src/compact/fold-statistical.js:1008`）传进
+// `mergeFoldNavigationRecords` 的是 `[...merged].reverse()`，而 `merged` 是「最新在最前」
+// ⇒ 读侧的入参是**最旧在前**（折叠顺序）。写侧收集 `roundNavigationRecords` 本来就是折叠顺序，
+// 却多做了 `.reverse()` ⇒ 变成最新在前。`boundedNavigationRecord` 按入参顺序保留前 10 项、
+// 超长从**尾部**剔 ⇒ 顺序反了会在截断时留下**不同的产物**（不是等价变形）。
+test("#1308 返工 T7 多折导航记录按折叠顺序合（与读侧同序，不是最新在前）", async () => {
+  const runId = "1308-navigation-order";
+  const inner = createMemoryTranscriptStore();
+  const store = new Proxy(inner, {
+    get(target, property) {
+      if (property === "appendFold" || property === "loadFolds") return undefined;
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has(target, property) {
+      if (property === "appendFold" || property === "loadFolds") return false;
+      return Reflect.has(target, property);
+    },
+  });
+
+  // 每一折自带一条导航记录，artifact 的 id 就写本折的起轮号（1 或 2）⇒ 顺序一眼可辨。
+  const base = createStrategy({ shouldFold: () => true });
+  const strategy = {
+    ...base,
+    async compact(messages, options = {}) {
+      const result = await base.compact(messages, options);
+      const offset = Number.isSafeInteger(options.roundOffset) ? options.roundOffset : 0;
+      const from = offset + 1;
+      return {
+        ...result,
+        navigationRecord: {
+          roundFrom: from,
+          roundTo: result.foldedRoundRange?.to ?? from,
+          artifacts: [{
+            id: `art-${from}`,
+            display: `产物 ${from}`,
+            locator: `archive:${from}`,
+            digest: `digest-${from}`,
+            status: "archived",
+          }],
+        },
+      };
+    },
+  };
+  const provider = createFakeProvider([
+    { throw: cwError() },
+    { content: [{ type: "text", text: "收尾完成" }], stopReason: "end_turn" },
+  ]);
+
+  const result = await runDirect(optionsForTwoRounds({
+    strategy, provider, store, runId, chars: 200, budgetTokens: 1_200,
+  }));
+  const stats = foldedStats(result);
+  assert.equal(stats.length, 2, `前提：同一轮里必须折两次，实测 ${stats.length}`);
+
+  const records = await inner.load(runId);
+  const roundRecord = records.find((record) => record?.folded === true);
+  const navigation = roundRecord?.navigationRecord;
+  assert.ok(navigation, "两折都带导航记录 ⇒ 轮记录上必须有一份合并结果");
+  assert.deepEqual(
+    navigation.artifacts.map((artifact) => artifact.id),
+    ["art-1", "art-2"],
+    "合并顺序必须是**折叠顺序（最旧在前）**，与读侧 `[...merged].reverse()` 同序；"
+      + "修前写侧多做了 `.reverse()` ⇒ 这里是 [art-2, art-1]",
+  );
+  assert.equal(navigation.roundFrom, 1, "合并区间取各折的并");
+  assert.equal(navigation.roundTo, 2);
+});

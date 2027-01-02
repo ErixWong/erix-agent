@@ -7139,14 +7139,17 @@ export async function runToolLoop(options) {
         if (roundNavigationRecords.length === 1) {
           roundRecord.navigationRecord = compaction.navigationRecord;
         } else {
-          // 多折 ⇒ artifact 取并（新折在前，与 `fold-statistical` 重渲染那处同序），区间取本轮各折
-          // 区间的并。合并结果为 `undefined`（artifact 全被尺子刷掉）时**不抹掉**已有的那一份。
+          // 多折 ⇒ artifact 取并。**顺序必须与读侧一致**：`mergedFoldSummaryContent`
+          // （`src/compact/fold-statistical.js`）传入的是 `[...merged].reverse()`，而 `merged` 是
+          // 「最新在最前」⇒ 读侧给的入参是**最旧在前**（折叠顺序）。`boundedNavigationRecord`
+          // 按入参顺序保留前 10 项、超长从尾部剔 ⇒ 顺序反了会在截断时留下不同的产物。
+          // 收集侧 `roundNavigationRecords` 本来就是折叠顺序（最旧在前）⇒ **不反转**。
           const navRange = mergeFoldedRoundRanges(roundFoldedRangeUnion, {
             from: compaction.navigationRecord?.roundFrom,
             to: compaction.navigationRecord?.roundTo,
           }) ?? { from: undefined, to: undefined };
           const mergedNavigation = mergeFoldNavigationRecords(
-            [...roundNavigationRecords].reverse(),
+            roundNavigationRecords,
             navRange,
           );
           if (mergedNavigation !== undefined) roundRecord.navigationRecord = mergedNavigation;
