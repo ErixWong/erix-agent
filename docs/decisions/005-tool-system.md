@@ -70,6 +70,8 @@ Summaries uniformly say "the early N rounds have been folded; use recall(fromRou
 **Folding thereby changes from lossy to nearly lossless**—this is the library's core increment over the two predecessors,
 and also why recall must be built in: it and the compaction strategy are two sides of the same coin; separating them breaks the link.
 
+> **(2027-01-02, issue #1333)** This entry's `recall` tool was retired by issue #36; what stands in its place today is **a different mechanism**, not a revival of this one — see the revision note in ADR-016.
+
 ### Layer Three: Never part of the library
 
 Whitelist validation policy, container exec, network tools, and business tools (document retrieval/notes/embedding…).
