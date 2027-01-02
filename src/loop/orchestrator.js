@@ -4432,7 +4432,7 @@ export async function runToolLoop(options) {
     // 的 `let`，轮圈顶 `refreshToolSurfaceForRound` 已刷成当轮值）——自恢复那一发不再发明
     // 预算覆盖，直接复用既有折叠预算（也就是**本轮**那份）。（旧写法在此 shadow 一个
     // `recovery.targetBudgetTokens`，已删：那个「窗口 × 0.7」没有实测依据，还可能大于刚被上游拒掉的预算。）
-    normalizeMessages(messages);
+    normalizeMessages(messages, messageRounds);
     // 每次折叠前清空「引擎自产摘要现场」：只有本次 compact 真的调了摘要器才会重新赋值（#326 wo-C）。
     lastFoldSummaryOutcome = undefined;
     const configuredStrategy = compactionContext?.strategy;
@@ -5542,7 +5542,7 @@ export async function runToolLoop(options) {
     if (compacted) {
       runLoopState.lastToolCall = resetLastToolCallStreak(runLoopState.lastToolCall);
     }
-    normalizeMessages(messages);
+    normalizeMessages(messages, messageRounds);
     return {
       folded: compacted,
       // issue #460：轮记录里那份是**有界差分**；`foldedPayload` 局部量（全量原文）继续喂给

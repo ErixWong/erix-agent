@@ -551,7 +551,9 @@ const runnerSource = readFileSync(new URL("../src/loop/provider-runner.js", impo
 const pendingSource = readFileSync(new URL("../src/loop/pending-tool-result.js", import.meta.url), "utf8");
 
 test("T9 结构判据：兜底在 normalize 之后 / validate 之前；provider-runner 不碰 store；桩正文定义点唯一", () => {
-  const normalizeAt = runnerSource.indexOf("normalizeMessages(ctx.messages)");
+  // issue #1312 给这次调用加了第二个实参（轮号表），所以这里按**前缀**找——本格钉的是
+  // 「normalize → 插页 → 校验」的**顺序**，不是实参个数。
+  const normalizeAt = runnerSource.indexOf("normalizeMessages(ctx.messages");
   const stubAt = runnerSource.indexOf("stubUnsettledToolUsesForRequestView(ctx.messages");
   const validateAt = runnerSource.indexOf("validateMessages(requestView.messages");
   assert.ok(normalizeAt >= 0 && stubAt > normalizeAt && validateAt > stubAt,

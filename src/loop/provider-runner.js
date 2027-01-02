@@ -1,5 +1,5 @@
 import { cloneState } from "./budget.js";
-import { normalizeMessages } from "./messages.js";
+import { normalizeMessages, restoreRoundLabels, snapshotRoundLabels } from "./messages.js";
 import { throwIfAborted } from "./abort.js";
 import { validateMessages } from "../messages/rounds.js";
 import { foldToolResultsForRequest } from "./tool-result-ttl.js";
@@ -48,7 +48,8 @@ export async function callProvider(ctx, {
   while (true) {
     // issue #1340：记录本轮尝试起点，catch 里据此算这一发已花的时长。
     const attemptStartedAt = Date.now();
-    normalizeMessages(ctx.messages);
+    // issue #1312：合并相邻 assistant 会**换消息对象**，轮号表（`WeakMap`，按对象身份键）必须跟着搬。
+    normalizeMessages(ctx.messages, ctx.messageRounds);
     // issue #790：请求视图兜底 —— **只改这一份要出网的数组**，`ctx.messages` 一个块都不加。
     //
     // 盖住的两类（#789 把结清前移到宿主预写用户轮**之前**，但两类它管不到）：
@@ -161,6 +162,9 @@ export async function callProvider(ctx, {
     }
     const snapshot = {
       messages: cloneState(ctx.messages),
+      // issue #1312：与 `snapshot.messages` 逐位对齐的轮号留档——重试把 `ctx.messages` 整批换成
+      // 克隆体（身份键全断），恢复时按下标把轮号回填到新对象上，否则折叠/续跑读到的是「无轮号」。
+      roundLabels: snapshotRoundLabels(ctx.messageRounds, ctx.messages),
       finalText: ctx.finalText,
       usage: { ...ctx.usage },
       latestApiInputTokens: ctx.latestApiInputTokens,
@@ -324,6 +328,8 @@ export async function callProvider(ctx, {
         throw error;
       }
       ctx.messages = cloneState(snapshot.messages);
+      // issue #1312：克隆体是新对象，轮号表按下标回填（留档与克隆体同序等长）。
+      restoreRoundLabels(ctx.messageRounds, ctx.messages, snapshot.roundLabels);
       ctx.finalText = snapshot.finalText;
       ctx.usage.input_tokens = snapshot.usage.input_tokens;
       ctx.usage.output_tokens = snapshot.usage.output_tokens;
