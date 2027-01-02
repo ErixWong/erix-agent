@@ -46,6 +46,8 @@ export async function callProvider(ctx, {
   // provider-method branch). One value, one answer: the two cannot fork.
   const streaming = streamsThisRun(ctx);
   while (true) {
+    // issue #1340：记录本轮尝试起点，catch 里据此算这一发已花的时长。
+    const attemptStartedAt = Date.now();
     normalizeMessages(ctx.messages);
     // issue #790：请求视图兜底 —— **只改这一份要出网的数组**，`ctx.messages` 一个块都不加。
     //
@@ -307,6 +309,12 @@ export async function callProvider(ctx, {
       if (ctx.retryOptions === null || error?.retryable !== true) {
         throw error;
       }
+      // issue #1340：剩余 run 预算不足时不再起下一次尝试。
+      const remaining = typeof ctx.remainingMs === "function" ? ctx.remainingMs() : undefined;
+      if (Number.isFinite(remaining) && remaining <= 0) throw error;
+      // 这一发已花 attemptElapsedMs；剩余预算撑不起再来一发同等时长的尝试就收手。
+      const attemptElapsedMs = Date.now() - attemptStartedAt;
+      if (Number.isFinite(remaining) && remaining < attemptElapsedMs) throw error;
       ctx.messages = cloneState(snapshot.messages);
       ctx.finalText = snapshot.finalText;
       ctx.usage.input_tokens = snapshot.usage.input_tokens;
