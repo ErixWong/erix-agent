@@ -27,7 +27,6 @@ import {
   ARCHIVED_HEAD,
   ARCHIVED_INFIX,
   ARCHIVED_SUFFIX,
-  FINDINGS_OMISSION_CLAUSE,
   NO_RERUN_JUDGE_CLAUSE,
   NO_RERUN_RERUN_CLAUSE,
   NO_RERUN_SIDE_EFFECT_CLAUSE,
@@ -70,7 +69,7 @@ const CLAUSE_CONSTANTS = Object.freeze({
   "src/loop/aggregate-budget.js#ARCHIVED_HEAD": ARCHIVED_HEAD,
   "src/loop/aggregate-budget.js#ARCHIVED_INFIX": ARCHIVED_INFIX,
   "src/loop/aggregate-budget.js#ARCHIVED_SUFFIX": ARCHIVED_SUFFIX,
-  "src/loop/aggregate-budget.js#FINDINGS_OMISSION_CLAUSE": FINDINGS_OMISSION_CLAUSE,
+  // issue #1338：`FINDINGS_OMISSION_CLAUSE` 随 findings 协议一起删除 ⇒ 不再钉它。
   "src/loop/aggregate-budget.js#NO_RERUN_JUDGE_CLAUSE": NO_RERUN_JUDGE_CLAUSE,
   "src/loop/aggregate-budget.js#NO_RERUN_RERUN_CLAUSE": NO_RERUN_RERUN_CLAUSE,
   "src/loop/aggregate-budget.js#NO_RERUN_SIDE_EFFECT_CLAUSE": NO_RERUN_SIDE_EFFECT_CLAUSE,

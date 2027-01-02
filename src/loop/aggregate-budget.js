@@ -55,13 +55,9 @@ export const NO_RERUN_SIDE_EFFECT_CLAUSE =
   `${NO_RERUN_JUDGE_CLAUSE}，${NO_RERUN_RERUN_CLAUSE}；` + "改用只读方式复核。";
 
 /**
- * 「没记下来就省略 findings 声明」那半句（聚合桩与逐条卫生桩都说它，261126-45 抽出）。
- * 两个位点的**尾巴**不同（一个「；」接下一句、一个「。」收尾），所以只抽共同的前半。
- */
-export const FINDINGS_OMISSION_CLAUSE = "若未记录且无法确定性重算，请省略对应 findings 声明";
-
-/**
  * 「完整输出不再保留（第 N 轮，共 M 字符）。」这个形状（逐条卫生桩与聚合桩共用，261126-45 抽出）。
+ * issue #1338：同一批抽出过的 `FINDINGS_OMISSION_CLAUSE`（「没记下来就省略 findings 声明」）
+ * 已随 `findings` 协议与 final guard 一起删除——桩文案不再引导模型声明/省略 findings。
  * 只抽文案，数字仍由各调用方填；输出逐字不变。
  *
  * issue #1266（D2 / P9 拍板）：文案从「完整输出**已由引擎归档**」改成「完整输出**不再保留**」。
@@ -141,7 +137,7 @@ export function aggregateStubText({ round, length, errorSnippet: snippet, retrie
   const hint = retrieval ?? noteRecallHint({});
   return `[${AGGREGATE_STUB_BUDGET_PREFIX}${ARCHIVED_HEAD}${round}${ARCHIVED_INFIX}${length}${ARCHIVED_SUFFIX}${failed}`
     + `后续需要该值：${hint.clause}；`
-    + `${FINDINGS_OMISSION_CLAUSE}，不要猜测；`
+    + "不确定时不要猜测；"
     + NO_RERUN_SIDE_EFFECT_CLAUSE + "]";
 }
 

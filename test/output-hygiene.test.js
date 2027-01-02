@@ -7,7 +7,7 @@ import { runToolLoop } from "../src/loop/orchestrator.js";
 import { runDirect, withSeed } from "./helpers/run-direct.js";
 import { createMemoryTranscriptStore } from "../src/store/memory.js";
 import { createFakeProvider } from "./helpers/fake-provider.js";
-import { NO_RERUN_JUDGE_CLAUSE, NO_RERUN_RERUN_CLAUSE, FINDINGS_OMISSION_CLAUSE } from "../src/loop/aggregate-budget.js";
+import { NO_RERUN_JUDGE_CLAUSE, NO_RERUN_RERUN_CLAUSE } from "../src/loop/aggregate-budget.js";
 
 const BIG_TAIL = "UNIQUE_TAIL_MARKER_ADR015_尾部证据";
 /** 已删的全文归档通道键：引擎不再写、也没人读（反向证就钉在这一格上）。 */
@@ -291,7 +291,8 @@ test("archive stub warns about side effects of the truncated command", async () 
   // issue #32：补副作用提示——不得仅凭截断输出判成败，也不得为重跑补全而重复副作用命令
   assert.ok(stub.includes(NO_RERUN_JUDGE_CLAUSE));
   assert.ok(stub.includes(NO_RERUN_RERUN_CLAUSE));
-  assert.ok(stub.includes(FINDINGS_OMISSION_CLAUSE));
+  // issue #1338：`findings` 协议已删 ⇒ 桩里不许再引导「省略 findings 声明」。
+  assert.equal(/findings/u.test(stub), false, `桩不许再提 findings（现文：${stub}）`);
 });
 
 // 载体已退役（#838 S2）：runSnapshot 的全文归档副本不再存在；结果正文未进入账本时无从恢复，

@@ -9,7 +9,8 @@
  *     内部转调 `normalizeWrapupText`，与引擎内联那条收尾归一化走**同一个**实现）。
  *
  * 「同一个实现」= 同一份 L2 提示词（`normalizeModelJson` 的 `buildL2Request` + 本文件的
- * `WRAPUP_SHAPE_SCHEMA`）、同一道闸门（`wrapupGate`：`findings` 的每个值必须逐字摘自**原文**）、
+ * `WRAPUP_SHAPE_SCHEMA`）、同一道闸门（`wrapupGate`：只判信封形状；issue #1338 后 `findings`
+ * 那一层「每个值必须逐字摘自原文」已随协议删掉）、
  * 同一个「思考恒关」取值（`NORMALIZATION_REASONING_EFFORT`）。删除薄壳属 breaking，不在 B2-b。
  *
  * 零依赖：只用 `node:` 内建与相对路径。
