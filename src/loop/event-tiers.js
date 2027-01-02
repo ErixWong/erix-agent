@@ -131,8 +131,8 @@ export const EVENT_TIERS = Object.freeze({
   store_folds_channel_absent: EVENT_TIER_FACT,
   budget_below_working_set: EVENT_TIER_FACT,
   forced_final: EVENT_TIER_FACT,
-  final_guard: EVENT_TIER_FACT,
-  final_guard_extend: EVENT_TIER_FACT,
+  deliverables: EVENT_TIER_FACT,
+  deliverables_extend: EVENT_TIER_FACT,
   resume_journal_skipped: EVENT_TIER_FACT,
   // issue #261127-17（新格）：续跑只认账本 ⇒ 调用方这次递进来的 `initialUserMessage` /
   // `initialMessages` 不进上下文。**行为是设计，静默是缺陷**：宿主把新问题塞进 `initialUserMessage`

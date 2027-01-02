@@ -114,7 +114,6 @@ export const RUN_TOOL_LOOP_OPTION_NAMES = [
   // is unchanged. A function is rejected on **both** spellings (the `stream`
   // precedent: the engine only tests `false` / reads two fields, never calls it)
   // ⇒ a narrowing, not a lost capability. Gate 2: `test/loop-run-slice-498s3a23b.test.js`.
-  "finalGuard",
   // #498 S3 (`guard` slice): `finalGuardMaxRetries` / `finalGuardTimeoutMs` left the allowlist here.
   // Their canonical home is `config.guard.*` (`CONFIG_NAMESPACE_SCHEMA.guard` in
   // `src/loop/config-namespace.js`). The expansion phase writes them back onto

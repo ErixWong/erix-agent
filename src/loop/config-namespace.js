@@ -248,9 +248,7 @@ export const CONFIG_NAMESPACE_SCHEMA = Object.freeze({
   // ⚠ `deliverables` 也不在这里（#498 S4b）：每一条都带函数 `check`，所以它整键搬进了
   // `capabilities.checks.deliverables`，配置面里能写的只有 `[]` 的那个过渡态随之消失。
   guard: Object.freeze([
-    "finalGuardMaxRetries",
-    "finalGuardTimeoutMs",
-    "finalGuardExtend",
+    "deliverablesTimeoutMs",
   ]),
   // 宿主带来的数据：引擎**按已知字段**读其中的值，其余键原样透传 / 拼进 payload。
   //   · `model` / `modelMetadata`：`contextWindowTokens` / `maxOutputTokens` 两个数字被读
@@ -748,9 +746,7 @@ export const CONFIG_LEAF_BINDING = Object.freeze({
   "folding.toolResultTtl": "init",
   "folding.toolResultFoldMinTokens": "init",
   // guard —— 强制收尾与它的预算。
-  "guard.finalGuardMaxRetries": "init",
-  "guard.finalGuardTimeoutMs": "init",
-  "guard.finalGuardExtend": "init",
+  "guard.deliverablesTimeoutMs": "init",
   // metadata —— 宿主带来的**每次请求**的身份与上下文（谁在问、问什么、这一次的模型窗口）。
   "metadata.expert": "call",
   "metadata.user": "call",

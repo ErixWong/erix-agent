@@ -16,7 +16,7 @@ export const TRUNCATED_TERMINATION_REASONS = new Set([
   "max_rounds_cap",
   "continuation_exhausted",
   "stall",
-  "final_guard_unverified",
+  "deliverables_unverified",
 ]);
 
 export const FINAL_GUARD_TERMINATION_REASONS = new Set([
@@ -159,35 +159,6 @@ export const FINAL_GUARD_PAYLOAD_LIMITS = Object.freeze({
   selfReportText: 2000,
 });
 
-/** 按**码点**截断（不按 UTF-16 码元：那会把 emoji/生僻字切成半个）。
- *  @returns {{text:string, truncated:boolean}} */
-function capCodePoints(value, limit) {
-  const chars = Array.from(String(value ?? ""));
-  if (chars.length <= limit) return { text: chars.join(""), truncated: false };
-  return { text: chars.slice(0, limit).join(""), truncated: true };
-}
-
-/** `Map` → plain object（`JSON.stringify(new Map())` 是 `{}`，宿主会读到空对象）。
- *  保留**调用次数最多**的 `limit` 个工具（calls 降序、同数按名字升序 ⇒ 可复现）；
- *  字段只搬引擎已有的 `calls` / `failures`，不新造统计。
- *  @returns {{stats:Record<string,{calls:number,failures:number}>, truncated:boolean}|null} */
-function plainToolStats(toolStats, limit) {
-  if (!(toolStats instanceof Map)) return null;
-  const rows = [];
-  for (const [name, value] of toolStats) {
-    rows.push({
-      name: String(name),
-      calls: Number.isFinite(value?.calls) ? value.calls : 0,
-      failures: Number.isFinite(value?.failures) ? value.failures : 0,
-    });
-  }
-  rows.sort((a, b) => b.calls - a.calls || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const kept = rows.slice(0, limit);
-  /** @type {Record<string, {calls:number, failures:number}>} */
-  const stats = {};
-  for (const row of kept) stats[row.name] = { calls: row.calls, failures: row.failures };
-  return { stats, truncated: kept.length < rows.length };
-}
 
 /** 写文件台账 → `[{path, round}]`，只留**最后** `limit` 条（= 最新；`governorState.filesWritten`
  *  本来就是 append 顺序）。`round` 缺失时写 `null` 而不是编一个 0（0 是一个合法轮号，编不得）。
@@ -234,152 +205,74 @@ function plainFileWrites(fileWrites, limit) {
   return { files: kept, truncated: kept.length < rows.length };
 }
 
-/** run 累计 usage → plain object（只搬引擎自己写的四个计数，不做换算、不补 0）。 */
-function plainUsage(usage) {
-  if (usage === null || typeof usage !== "object") return undefined;
-  const out = {};
-  for (const key of ["input_tokens", "output_tokens", "cacheRead", "cacheWrite"]) {
-    if (Number.isFinite(usage[key])) out[key] = usage[key];
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-/** 模型最后一次 wrap-up 对象（**已归一化**的那一份，不重新解析）→ JSON-safe 的 `{done,summary,output,findings}`。
- *
- *  `findings` **不是**从这里原样搬的：它取 `ctx.declaredFindings`（即 payload 的 `findings` 键），
- *  两者同源 ⇒ 永远不会出现「`findings` 有值而 `selfReport` 缺该键」的分裂。
- *  @returns {{report:object, summaryTruncated:boolean, outputTruncated:boolean}|null} */
-function plainSelfReport(raw, findings, limit) {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const summary = capCodePoints(raw.summary, limit);
-  const output = capCodePoints(raw.output, limit);
-  const report = { done: raw.done === true, summary: summary.text, output: output.text };
-  if (findings !== undefined) report.findings = findings;
-  return {
-    report,
-    summaryTruncated: summary.truncated,
-    outputTruncated: output.truncated,
-  };
-}
 
 /**
- * 组装 `finalGuard` 的 payload。
+ * 组装交付物判据（deliverables）拿到的 `facts`。
  *
- * 前 7 个键（`finalText` / `findings` / `messages` / `round` / `rounds` / `signal` / `termination`）
- * 是既有契约，名字、类型、取值与顺序**逐字不变**（`test/loop-final-guard.test.js` 钉住）。
- * 其后全是 issue #386 的加法键，每个都「探不到就不写」。
+ * issue #1338：这些事实全部来自**引擎自己的** ctx 字段，不再依赖任何 guard 回调 / guard payload。
+ * 宿主声明的每条 `check(facts)` 只能看到引擎算得出的客观事实：原始写路径台账、写台账摘要、
+ * cwd / runId、以及 exec 写形态的盲区旗与计数。判据自己写的副作用产物不在此列。
  *
  * @param {object} ctx 引擎侧终局上下文（`createTerminationManager` 的入参）
- * @param {string} reason 终局 reason
- * @param {string|undefined} detail 终局 detail
- * @param {number} attempt 第几次 guard 调用（1 起，单调递增）
- * @returns {object} 可直接 `JSON.stringify` 的 payload（无 Map、无函数、无循环引用、无 Error）
+ * @returns {object} 可直接 `JSON.stringify` 的 facts（无 Map、无函数、无循环引用、无 Error）
  */
-export function buildFinalGuardPayload(ctx, reason, detail, attempt) {
-  const payload = {
-    finalText: ctx.finalText,
-    findings: ctx.declaredFindings,
-    messages: cloneState(ctx.messages),
-    round: ctx.rounds,
-    rounds: ctx.rounds,
-    signal: ctx.toolSignal,
-    termination: makeTermination(reason, detail),
-  };
-  // ── 以下为 issue #386 加法键。顺序固定，便于宿主与探针逐键对账。
-  if (typeof ctx.cwd === "string") payload.cwd = ctx.cwd;
-  if (typeof ctx.runId === "string") payload.runId = ctx.runId;
+export function buildDeliverablesFacts(ctx) {
+  /** @type {any} */
+  const facts = {};
+  // 顺序固定，便于宿主与探针逐键对账。每个键「探不到就不写」。
+  if (typeof ctx.cwd === "string") facts.cwd = ctx.cwd;
+  if (typeof ctx.runId === "string") facts.runId = ctx.runId;
   const files = plainFilesWritten(ctx.filesWritten, FINAL_GUARD_PAYLOAD_LIMITS.filesWritten);
   if (files !== null) {
-    payload.filesWritten = files.files;
-    if (files.truncated) payload.filesWrittenTruncated = true;
+    facts.filesWritten = files.files;
+    if (files.truncated) facts.filesWrittenTruncated = true;
   }
   // issue #388：原始写路径（可直接 `stat()`）。与 `filesWritten` 的分工写进契约：
   // `filesWritten` = 提示用摘要，`fileWrites` = 机器判据用原值。
   const writes = plainFileWrites(ctx.fileWrites, FINAL_GUARD_PAYLOAD_LIMITS.fileWrites);
   if (writes !== null) {
-    payload.fileWrites = writes.files;
-    if (writes.truncated) payload.fileWritesTruncated = true;
+    facts.fileWrites = writes.files;
+    if (writes.truncated) facts.fileWritesTruncated = true;
   }
-  if (isFileWritesBlind(ctx.toolStats, ctx.fileWrites)) payload.fileWritesBlind = true;
+  if (isFileWritesBlind(ctx.toolStats, ctx.fileWrites)) facts.fileWritesBlind = true;
   // issue #711：exec 写形态的三面（**计数面**、**未解析面**、**盲区旗**），都是加法键，探不到就不写。
   //   - `execWriteCount`：出现写形态（heredoc / `>` / `>>` / `tee` / `sed -i`）的 exec **命令条数**，
   //     解析不出目标也算 —— 它说的是「这里有写、我不全知道」，不是「我写了几次文件」。
   //   - `execWriteUnresolvedCount`（阻断④）：这些写形态里「没进台账」的**目标个数**（目标解析不出 /
-  //     结构读不懂 / 被截断 / 不可执行）—— 比一个布尔更可诊断（「有几个我没解析出来」）。
-  //     不透明包装（`bash -c '… > …'`）处它数的是载荷里的写形态个数（上界 32）⇒ 是**下界**（至少这么多处
-  //     没解析），不是精确目标数；判据 6。
+  //     结构读不懂 / 被截断 / 不可执行）。
   //   - `fileWritesBlindToExec`：`execWriteUnresolvedCount > 0` ⇒ 台账对 exec 不完整，宿主别把
-  //     「台账没东西」读成「没写文件」。**不再看「台账里有没有 exec 条目」**：混合命令
-  //     `echo a > known && echo b > "$OUT"` 有已知条目但仍有未解析的一半 ⇒ 旗必须举。
-  // 与 #386 的 `fileWritesBlind` 并存不合并：那条是「台账完全空 + 跑过 exec」的粗旗，
-  // 这条是「读过命令内容」的细旗（见 `isFileWritesBlind` 的分工注释）。裁决一字未动。
+  //     「台账没东西」读成「没写文件」。
   const execWriteCount = Number.isSafeInteger(ctx.execWriteCount) && ctx.execWriteCount > 0 ? ctx.execWriteCount : 0;
-  if (execWriteCount > 0) payload.execWriteCount = execWriteCount;
+  if (execWriteCount > 0) facts.execWriteCount = execWriteCount;
   const execWriteUnresolvedCount = Number.isSafeInteger(ctx.execWriteUnresolvedCount)
     && ctx.execWriteUnresolvedCount > 0 ? ctx.execWriteUnresolvedCount : 0;
   if (execWriteUnresolvedCount > 0) {
-    payload.execWriteUnresolvedCount = execWriteUnresolvedCount;
-    payload.fileWritesBlindToExec = true;
+    facts.execWriteUnresolvedCount = execWriteUnresolvedCount;
+    facts.fileWritesBlindToExec = true;
   }
-  const stats = plainToolStats(ctx.toolStats, FINAL_GUARD_PAYLOAD_LIMITS.toolStats);
-  if (stats !== null) {
-    payload.toolStats = stats.stats;
-    if (stats.truncated) payload.toolStatsTruncated = true;
-  }
-  if (typeof ctx.taskBrief === "string" && ctx.taskBrief !== "") {
-    const brief = capCodePoints(ctx.taskBrief, FINAL_GUARD_PAYLOAD_LIMITS.taskBrief);
-    payload.taskBrief = brief.text;
-    if (brief.truncated) payload.taskBriefTruncated = true;
-  }
-  const selfReport = plainSelfReport(
-    ctx.selfReport,
-    ctx.declaredFindings,
-    FINAL_GUARD_PAYLOAD_LIMITS.selfReportText,
-  );
-  if (selfReport !== null) {
-    payload.selfReport = selfReport.report;
-    if (selfReport.summaryTruncated) payload.selfReportSummaryTruncated = true;
-    if (selfReport.outputTruncated) payload.selfReportOutputTruncated = true;
-  }
-  const usage = plainUsage(ctx.usage);
-  if (usage !== undefined) payload.usage = usage;
-  if (typeof ctx.elapsedMs === "function") {
-    const elapsed = ctx.elapsedMs();
-    if (Number.isFinite(elapsed)) payload.elapsedMs = elapsed;
-  }
-  if (Number.isSafeInteger(attempt) && attempt > 0) payload.attempt = attempt;
-  if (Number.isSafeInteger(ctx.finalGuardRetryLimit)) {
-    payload.guardBudget = ctx.finalGuardRetryLimit;
-  }
-  return payload;
+  return facts;
 }
 
 export function createTerminationManager(ctx) {
-  // issue #386：`attempt` 是「这是第几次 guard 调用」（1 起，单调递增）。计数器放在本模块的闭包里
-  // 而不是 `guardMetrics`：后者是**结果**计数（verified/skipped/revised/unverified/guard_error），
-  // 一个 run 里多次 revise 会让它们分散增长，反推不出调用序号。
-  let guardAttempt = 0;
-  const callFinalGuard = async (reason, detail) => {
-    guardAttempt += 1;
-    const payload = buildFinalGuardPayload(ctx, reason, detail, guardAttempt);
+  // issue #1338：交付物闸门（deliverables）在终局前独立跑，不再需要 guard 回调 / guard payload。
+  const runDeliverablesGate = async () => {
+    // facts 全部来自引擎自己的 ctx 字段（见 `buildDeliverablesFacts`）。
+    const facts = buildDeliverablesFacts(ctx);
     // ── issue #881（新事件，纯加法）：交付物判据这次**判不了** ⇒ 说出来 ──────────────────
     // 现场：#711 让 exec 落盘进台账，但「看不见」只写在 payload 的三个盲区键里——宿主不读 payload
     // 就只会看到「判据通过」，与「真的通过」无法区分；裸 `--require-deliverable` 命中盲区时返回
     // `ok:true` + 一句 detail，人眼面什么都没变。这条事件就是「这次判不了」唯一 durable 的副本
-    //（三个计数只在 payload 里、随内存消失）⇒ 分级表 `fact`（`src/loop/event-tiers.js`）。
-    // 判定**直接读刚构造好的 payload 自己的三个键**（任一成立即盲区），不另写一份判定逻辑——
-    // 两份口径迟早会漂。**不在 `buildFinalGuardPayload` 里发**：它是导出的纯构造器，测试与
-    // `scripts/final-guard-probe.mjs` 当纯函数调，在里面发事件会让纯函数产生副作用。
-    // **one-shot**：本函数按 `guardAttempt` 1..3 反复调（guard 判 revise ⇒ 补做 ⇒ 再来一次），
-    // 不设旗标一个 run 会发 3 条。旗标 `ctx.deliverableBlindEmitted` 住在 `runLoopState`，与
-    // `finalTextShapeEmitted` / `lowBudgetInjectFired` 同族（本次进程的现场，不是跨 resume 的
-    // 持久判据）。**中性事实**：不改任何裁决（`ok:true` 语义一字未动，见 `bin/final-guard.js` 的
-    // `createDeliverableChecks`）。载荷：`runId` 只在宿主传了时才写键（与 #182 /
-    // #862 同口径，引擎不自编标识），两个计数**只在 payload 里有值时才写**。
-    // 三个键的读法套一个**局部视图类型**：`buildFinalGuardPayload` 的返回声明是 `object`（#417 的
-    // strict 存量债，本单不还），而这里只是**读同一份 payload**、不另造一份事实。
+    //（三个计数只在 facts 里、随内存消失）⇒ 分级表 `fact`（`src/loop/event-tiers.js`）。
+    // 判定**直接读刚构造好的 facts 自己的三个键**（任一成立即盲区），不另写一份判定逻辑——
+    // 两份口径迟早会漂。**不在 `buildDeliverablesFacts` 里发**：它是导出的纯构造器，测试与
+    // 探针当纯函数调，在里面发事件会让纯函数产生副作用。
+    // **one-shot**：一个 run 只发一条（不反复重发）。旗标 `ctx.deliverableBlindEmitted` 住在
+    // `runLoopState`，与 `finalTextShapeEmitted` / `lowBudgetInjectFired` 同族（本次进程的现场，
+    // 不是跨 resume 的持久判据）。**中性事实**：不改任何裁决（`ok:true` 语义一字未动，见
+    // `bin/final-guard-support.js` 的 `createContentDeliverableChecks`）。载荷：`runId` 只在宿主
+    // 传了时才写键（与 #182 / #862 同口径，引擎不自编标识），两个计数**只在 facts 里有值时才写**。
     const blindView = /** @type {{ fileWritesBlind?: boolean, fileWritesBlindToExec?: boolean, execWriteCount?: number, execWriteUnresolvedCount?: number }} */ (
-      payload
+      facts
     );
     const deliverableBlind = blindView.fileWritesBlind === true
       || blindView.fileWritesBlindToExec === true
@@ -399,204 +292,47 @@ export function createTerminationManager(ctx) {
           : { execWriteUnresolvedCount: blindView.execWriteUnresolvedCount }),
       });
     }
-    // ── issue #386 切片 2 R2：**每次**调用 guard 之前核一遍宿主声明的交付物判据 ─────────────
-    // 「每次」是核心：guard 判 revise → 模型补做 → 下一轮 attempt 的判据自动重算，补做之后才可能
-    // 拿到 verified。只核一次（比如只在第一次调用前核）会把「补做后通过」的 run 永久拦在门外。
-    //
-    // 判据拿到的 `payload` 就是**这次**要交给 guard 的那一份事实（`buildFinalGuardPayload` 的输出，
-    // 此时还没挂 `deliverables` 键，所以宿主判据看不到自己的结论——不会出现自我指涉的判据）。
-    // 结果随后**写回同一份 payload**：guard 因此能看见机器判据的结论，而不只是模型的自报。
+    // ── 交付物判据（deliverables）在终局前独立核一遗 ────────────
+    // facts 已在此前构好（上方 `buildDeliverablesFacts`），宿主判据看不到自己的结论——
+    // 不会出现自我指涉的判据。
     const deliverables = ctx.deliverables;
-    let deliverablesAllPassed = true;
-    let deliverablesFailed = 0;
-    // issue #435：**失败的条目本身**要带出去。宿主声明的判据是「什么算交付完成」的唯一表达，
-    // 所以「哪几条没过、为什么」只有它自己说得清；补齐轮（`orchestrator.js` 的
-    // `deliverableGapAfterStop`，#435 的 `judge_done` 与 #436 的预算类停机共用那一个闭包）
-    // 要把它写进引擎控制消息，模型才知道该补什么。
-    // 形状与 payload 里那份 `deliverables` 同源（同一次 `runDeliverables` 的结果），不重算。
-    let deliverablesFailures = [], failedChecks = /** @type {{name:string, detail?:any}[]} */ ([]);
-    if (deliverables !== undefined) {
-      const outcome = await runDeliverables(deliverables, payload, {
-        timeoutMs: ctx.finalGuardTimeout,
-      });
-      payload.deliverables = outcome.results;
-      payload.deliverablesAllPassed = outcome.allPassed;
-      ctx.guardMetrics.deliverables_checked += outcome.checked;
-      ctx.guardMetrics.deliverables_failed += outcome.failed;
-      deliverablesAllPassed = outcome.allPassed;
-      deliverablesFailed = outcome.failed;
-      const failedResults = outcome.results.filter((result) => result.ok !== true); deliverablesFailures = failedResults; failedChecks = /** @type {{name:string, detail?:any}[]} */ (failedResults);
+    // 未声明判据 ⇒ `skipped / no_checks`（唯一「没跑」的形状，与「跑了但没过」可区分）。
+    if (deliverables === undefined) {
+      ctx.verificationMetrics.skipped += 1;
+      ctx.verification = { status: "skipped", reason: "no_checks" };
+      ctx.emitEvent({ type: "deliverables", round: ctx.rounds, action: "skipped" });
+      return { ran: false, allPassed: true, failed: 0, failures: [] };
     }
-    let timeoutId;
-    try {
-      const finalGuard = ctx.finalGuard;
-      const guardPromise = Promise.resolve().then(() => finalGuard(payload));
-      const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(() => {
-          const error = new Error("Final guard timed out");
-          error.code = "timeout";
-          reject(error);
-        }, ctx.finalGuardTimeout);
-      });
-      const awaitWithAbort = ctx.awaitWithAbort;
-      const decision = await Promise.race([
-        awaitWithAbort(guardPromise),
-        timeoutPromise,
-      ]);
-      if (decision?.action === "accept") {
-        const emitEvent = ctx.emitEvent;
-        // ── issue #386 切片 2 R3：**机器闸门**。guard 说 accept，但宿主声明的判据没过 ⇒
-        // 不许盖 `verified` 章（这就是「橡皮章」的解药：机器证据压过 LLM 意见）。
-        // 只改 `verification`，**不动** `termination.reason`：闸门不引入新的停机原因，
-        // `final_guard_unverified` 那条既有路径也一字未改（它在 orchestrator 里，不在这里）。
-        // 未声明 `deliverables` 时 `deliverablesAllPassed` 恒为 true ⇒ 这条分支永不进入（纯加法）。
-        if (!deliverablesAllPassed) {
-          ctx.guardMetrics.unverified += 1;
-          ctx.verification = { status: "unverified", reason: "deliverables_failed" };
-          emitEvent({
-            type: "final_guard",
-            round: ctx.rounds,
-            action: "accept",
-            deliverables_failed: deliverablesFailed,
-          });
-          // issue #435：把失败清单一起带出去（`deliverablesAllPassed:false` 是「控制流要用的那一位」，
-          // `deliverablesFailures` 是「补齐轮要念给模型听的那几句」）。两个都是**同一次核验**的结果。
-          return {
-            action: "accept",
-            deliverablesAllPassed: false,
-            deliverablesFailed,
-            deliverablesFailures,
-          };
-        }
-        ctx.guardMetrics.verified += 1;
-        ctx.verification = { status: "verified" };
-        emitEvent({
-          type: "final_guard",
-          round: ctx.rounds,
-          action: "accept",
-          // 新增字段只在声明了判据时出现（未声明 ⇒ 事件形状与今天逐字一致）。
-          ...(deliverables === undefined ? {} : { deliverables_failed: 0 }),
-        });
-        return { action: "accept" };
-      }
-      if (
-        decision?.action === "skip"
-        && typeof decision.reason === "string"
-        && decision.reason.length > 0
-      ) {
-        ctx.guardMetrics.skipped += 1; recordGuardVerdict("skip", decision.reason, { failures: failedChecks });
-        const emitEvent = ctx.emitEvent;
-        // ── issue #392：**机器判据在任何 guard 裁决下都算数** ─────────────────────────────
-        // `skip` 的意思是「guard 这次没验」（没有捕获证据 / 没有可抽取候选 / 宿主自己放弃），
-        // 不是「交付物没交付」。它从前把机器证据整包丢掉，两个方向的代价都是真的：
-        //   · 判据全通过的 run 永远拿不到 `verified`（真上游：`erix chat --final-guard
-        //     --require-deliverable` 且交付物真在盘上 ⇒ 退出码 4）；
-        //   · 判据失败的 run 报 `skipped`（状态说「没验」，而机器其实说了「没过」）。
-        // 两条都以「证据优先于『我验不了』」收口：
-        //   · 有失败 ⇒ `unverified / deliverables_failed`（与 accept 那格同一个 reason、同一个形状）
-        //   · 全通过 ⇒ `verified` + `reason: "machine_only"`（机器证据本身构成验收，但**可区分**：
-        //     它不是 guard 验收，宿主据此知道自己该收紧判据）
-        // 未声明 `deliverables` 时这两条都不进入 ⇒ 逐字回到今天（`test/loop-deliverables.test.js`
-        // 的 R4-1 回归锚钉的就是这一格）。
-        if (deliverables !== undefined) {
-          if (!deliverablesAllPassed) {
-            ctx.guardMetrics.unverified += 1;
-            ctx.verification = { status: "unverified", reason: "deliverables_failed" };
-            emitEvent({
-              type: "final_guard",
-              round: ctx.rounds,
-              action: "skip",
-              reason: decision.reason,
-              deliverables_failed: deliverablesFailed,
-            });
-            return { action: "skip", reason: decision.reason };
-          }
-          // 这个键**只**在这一格出现：未声明 / accept / revise / error / skip+失败 都不写它
-          // （`deliverables_machine_only` 就是「这条 verified 不是 guard 给的」的可计数凭据）。
-          ctx.guardMetrics.deliverables_machine_only =
-            (ctx.guardMetrics.deliverables_machine_only ?? 0) + 1;
-          ctx.verification = { status: "verified", reason: "machine_only" };
-          emitEvent({
-            type: "final_guard",
-            round: ctx.rounds,
-            action: "skip",
-            reason: decision.reason,
-            deliverables_failed: 0,
-            machine_only: true,
-          });
-          return { action: "skip", reason: decision.reason };
-        }
-        ctx.verification = { status: "skipped", reason: decision.reason };
-        emitEvent({
-          type: "final_guard",
-          round: ctx.rounds,
-          action: "skip",
-          reason: decision.reason,
-        });
-        return { action: "skip", reason: decision.reason };
-      }
-      if (
-        decision?.action === "revise"
-        && typeof decision.message === "string"
-        && decision.message.length > 0
-      ) {
-        ctx.guardMetrics.revised += 1; recordGuardVerdict("revise", "unverified", { message: decision.message, failures: failedChecks });
-        const emitEvent = ctx.emitEvent;
-        emitEvent({
-          type: "final_guard",
-          round: ctx.rounds,
-          action: "revise",
-          reason: "unverified",
-        });
-        return { action: "revise", message: decision.message };
-      }
-      throw new TypeError("finalGuard returned an invalid decision");
-    } catch (error) {
-      if (ctx.signal?.aborted) {
-        const throwIfAborted = ctx.throwIfAborted;
-        throwIfAborted(ctx.signal);
-      }
-      const errorReason = error?.code === "timeout"
-        || error?.name === "TimeoutError"
-        ? "timeout"
-        : "error";
-      ctx.guardMetrics.unverified += 1; recordGuardVerdict("error", errorReason, { message: terminationDetailForError(error), failures: failedChecks });
-      ctx.guardMetrics.guard_error += 1;
-      const emitEvent = ctx.emitEvent;
-      // ── issue #392：guard 崩了 / 超时，机器判据仍然算数（**只有一个方向**）────────────────
-      // 判据**有失败** ⇒ `unverified / deliverables_failed`：机器给出了「没过」这个可判定结论，
-      // 它比「guard 崩了，所以不知道」更强，而且它与 accept/skip 两格是同一个 reason、同一个形状。
-      // 判据**全通过** ⇒ **刻意保持 `error`**：guard 抛异常/超时是**基础设施故障**（宿主回调写错、
-      // 依赖挂了），把它升级成 `verified: machine_only` 等于用一条机器判据盖掉一次真实的故障——
-      // 宿主会以为「这条 verified 至少是机器验过的」，而这次 run 的 guard 面根本没跑成。
-      // 未声明 `deliverables` ⇒ 逐字回到今天（这一格是回归锚的一半）。
-      if (deliverables !== undefined && !deliverablesAllPassed) {
-        ctx.verification = { status: "unverified", reason: "deliverables_failed" };
-        emitEvent({
-          type: "final_guard",
-          round: ctx.rounds,
-          action: "error",
-          reason: errorReason,
-          deliverables_failed: deliverablesFailed,
-        });
-        return { action: "error", reason: errorReason };
-      }
-      ctx.verification = {
-        status: "error",
-        reason: errorReason,
-        detail: terminationDetailForError(error),
-      };
+    const outcome = await runDeliverables(deliverables, facts, {
+      timeoutMs: ctx.deliverablesTimeoutMs,
+    });
+    ctx.verificationMetrics.deliverables_checked += outcome.checked;
+    ctx.verificationMetrics.deliverables_failed += outcome.failed;
+    const failures = /** @type {{name:string, detail?:any}[]} */ (
+      outcome.results.filter((result) => result.ok !== true)
+    );
+    const emitEvent = ctx.emitEvent;
+    // **机器闸门**：宿主声明的判据没过 ⇒ 不许盖 `verified` 章（机器证据 = 唯一验收事实）。
+    if (outcome.allPassed) {
+      ctx.verificationMetrics.verified += 1;
+      ctx.verification = { status: "verified" };
       emitEvent({
-        type: "final_guard",
+        type: "deliverables",
         round: ctx.rounds,
-        action: "error",
-        reason: errorReason,
-        ...(deliverables === undefined ? {} : { deliverables_failed: deliverablesFailed }),
+        action: "verified",
+        deliverables_failed: 0,
       });
-      return { action: "error", reason: errorReason };
-    } finally {
-      clearTimeout(timeoutId);
+      return { ran: true, allPassed: true, failed: 0, failures: [] };
     }
+    ctx.verificationMetrics.unverified += 1;
+    ctx.verification = { status: "unverified", reason: "deliverables_failed" };
+    emitEvent({
+      type: "deliverables",
+      round: ctx.rounds,
+      action: "unverified",
+      deliverables_failed: outcome.failed,
+    });
+    return { ran: true, allPassed: false, failed: outcome.failed, failures };
   };
 
   // issue #475：强制收尾里**保留 `hasFinalDraft()` 截断语义**的那三条 reason（函数作用域内私有，**不导出**）。
@@ -709,7 +445,7 @@ export function createTerminationManager(ctx) {
       tools: [],
       signal: ctx.signal,
       // issue #419 ② 的**终态裁定：有意不发 `reasoning_effort`**（见 CHANGELOG #419 ① 的覆盖面清单里
-      // 「强制收尾」那一格）：强制收尾同时是终稿正文载体（`finalText` / `declaredFindings` / `selfReport`
+      // 「强制收尾」那一格）：强制收尾同时是终稿正文载体（`finalText` / `selfReport`
       // 都从它取），预算用 run 的 `maxTokens`（不是归一化那种 120 小预算）⇒ 不适用「小预算被思考吃光」的现场。
     };
     if (ctx.maxTokens !== undefined) request.maxTokens = ctx.maxTokens;
@@ -735,9 +471,9 @@ export function createTerminationManager(ctx) {
     ctx.finalText = wrapup === null
       ? responseText
       : wrapup.output || wrapup.summary;
-    ctx.declaredFindings = wrapup?.findings;
-    // issue #386：强制收尾同样产出一份 wrap-up（与 `declaredFindings` 同源、同一时刻），
-    // 所以自报对象也要跟着换——否则 guard 拿到的是收尾**之前**那份自报，甚至没有。
+    // issue #1338：findings 协议已删；`selfReport`（{done,summary,output}）仍保留——
+    // `judgeDoneBlocker` 还在用 `selfReport.done`。强制收尾同样产出一份 wrap-up（与终稿正文同源、
+    // 同一时刻），所以自报对象要跟着换——否则 judge 拿到的是收尾**之前**那份自报，甚至没有。
     ctx.selfReport = wrapup ?? undefined;
     ctx.forcedFinal = true;
     const emitEvent = ctx.emitEvent;
@@ -770,8 +506,7 @@ export function createTerminationManager(ctx) {
         }),
       verification: {
         ...ctx.verification,
-        ...(lastGuardVerdict === undefined ? {} : { guardVerdict: lastGuardVerdict }),
-        metrics: { ...ctx.guardMetrics },
+        metrics: { ...ctx.verificationMetrics },
       },
       ...(ctx.currentRunState === undefined
         ? {}
@@ -810,52 +545,6 @@ export function createTerminationManager(ctx) {
     ctx.forcedFinal === true && ctx.finalText.trim() === ""
   );
 
-  // ── issue #648：guard 的非 accept 判定必须留下**机器可读**的结论 ─────────────────────────────
-  // 病灶：`revise` 从前只涨 `metrics.revised` 并发一条 `final_guard` 事件，终局 `verification`
-  // 里一个字都没有。宿主因此只看得见「有没有被重写过」这个计数，分不清
-  // 「guard 判过 revise、但预算/重试先耗尽」与「guard 从来没跑过」——两者的 `verification`
-  // 在 revise 那条路上都停在 `unverified/pending` 或只带一个降级 reason。
-  //
-  // 口径（纯加法，不动任何裁决语义与 exit code）：
-  //   · 只在 guard **真的裁决过且不是 accept** 时写（accept / 从未调用 ⇒ 一个字节都不加）；
-  //   · `action` / `reason` 沿用 guard 决策与 `final_guard` 事件的字段名；`failures` 沿用
-  //     `deliverablesFailures` 的 `{name, detail?}` 形状（不新造第三套命名）；
-  //   · 记录的是**最后一次**非 accept 判定；`attempt` 是那次调用的序号（1 起），
-  //     重试预算的消耗因此可复算，不必从 `messages` 里反推。
-  // 为什么不写进 `guardMetrics`：那一组是**计数**（一个 run 内累计），塞进对象会让
-  // `Object.keys(metrics)` 的形状随裁决漂移，正是 #392 用 deepEqual 钉死的那一格。
-  /** @type {{action:string, reason:string, attempt:number, message?:string, messageTruncated?:boolean, failures?:{name:string, detail?:string}[]}|undefined} */
-  let lastGuardVerdict;
-  /** 上限只保护控制消息（guard 自己写的散文），与 payload 的 `selfReport` 同口径按码点截断。 */
-  const GUARD_VERDICT_MESSAGE_LIMIT = 2000;
-  /**
-   * @param {string} action guard 的裁决（`revise` / `skip` / `error`）
-   * @param {string} reason 原因类别（revise 固定 `unverified`；skip 用 guard 自己给的 reason；
-   *   error 用 `timeout` / `error`）
-   * @param {{message?:string, failures?:{name?:string, detail?:string}[]}} [facts]
-   */
-  const recordGuardVerdict = (action, reason, { message, failures } = {}) => {
-    /** @type {{action:string, reason:string, attempt:number, message?:string, messageTruncated?:boolean, failures?:{name:string, detail?:string}[]}} */
-    const verdict = { action, reason, attempt: guardAttempt };
-    if (typeof message === "string" && message !== "") {
-      const capped = capCodePoints(message, GUARD_VERDICT_MESSAGE_LIMIT);
-      verdict.message = capped.text;
-      if (capped.truncated) verdict.messageTruncated = true;
-    }
-    if (Array.isArray(failures) && failures.length > 0) {
-      verdict.failures = failures.map((failure) => ({
-        name: typeof failure?.name === "string" && failure.name !== "" ? failure.name : "<unnamed>",
-        ...(typeof failure?.detail === "string" && failure.detail !== ""
-          ? { detail: failure.detail }
-          : {}),
-      }));
-    }
-    lastGuardVerdict = verdict;
-    // 抛错路径（fail / abort）读的是 `ctx.verification`，不经过 `makeResult`；同步挂一份，
-    // 让「guard 判过 revise 之后 run 被中止」也带得出原因。后续分支若整包替换 verification，
-    // `makeResult` 会再从 `lastGuardVerdict` 补回来。
-    ctx.verification = { ...ctx.verification, guardVerdict: verdict };
-  };
 
   const finish = async (reason, detail, error) => {
     ctx.currentTerminationReason = reason;
@@ -913,7 +602,7 @@ export function createTerminationManager(ctx) {
   };
 
   return {
-    callFinalGuard,
+    runDeliverablesGate,
     forceFinalIfNeeded,
     finish,
   };

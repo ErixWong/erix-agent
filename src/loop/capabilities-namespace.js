@@ -118,7 +118,6 @@ export const CAPABILITY_HOOK_NAMES = Object.freeze([
   "onFoldSummary",
   // #498 S4b：值必须是函数的那个叶子（`collectSemanticOptionProblems` 里那条
   // `finalGuard must be a function (or omitted)`）⇒ 按判据它是行为载体。顶层扁平键一字未动。
-  "finalGuard",
   // #498 S4c: four **in-shell** callbacks. Their legacy homes are nested slots
   // (`reflection.onReflection` / `context.onBeforeFold` / `context.onAfterFold` / `context.stubFor`)
   // and they have **no** top-level flat alias — so their destinations are registered in
