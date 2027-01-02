@@ -7300,6 +7300,10 @@ export async function runToolLoop(options) {
     await forceFinalAndJournal("max_rounds_cap");
     // issue #1338：出圈收尾（轮预算撞墙）——终局前独立跑交付物闸门。
     const gate = await runDeliverablesGate();
+    // issue #282 期望 3（#1338 后同样成立）：闸门是「终局前的增值调用」，它里面的 await
+    //（判据可能是 `stat()` / 子进程）若落在中止窗口里，必须以 aborted 收口：不得把用户的
+    // 中止改写成判据给的终态（`deliverables_unverified` / 补齐轮都算改写）。与 `stop` 分支同一条纪律。
+    throwIfAborted(signal);
     if (gate.ran && gate.allPassed === false) {
       // #436：轮预算自然跑完这条出口与 stop 分支同一个停机面 ⇒ 接同一个补齐轮。
       if (await deliverableGapAfterStop("max_rounds_cap", gate)) continue mainLoop;

@@ -119,35 +119,54 @@ test("#838 C-b 无执行证据 ⇒ 结清桩正文是 NO_EVIDENCE，且不等于
   assert.notEqual(stub.content, PENDING_TOOL_RESULT_TEXT);
 });
 
-test("#394 R5-1 兄弟洞：end_turn + 悬空 tool_use + guard 判 revise ⇒ 不再 reject，续跑请求真的发出去了", async () => {
+// issue #1338：终局处那个「注入续跑消息」的口子原先用 `finalGuard` 判 revise 驱动；guard 已删
+// ⇒ 现在由**交付物补齐轮**驱动（评审判 done + 判据不过 ⇒ 引擎抬轮预算并注入一条补齐指令）。
+// 注入点本体 (`applyGovernorExtension`) 一字未动，换的只是踩到它的开关。
+const JUDGE_DONE = {
+  done: true,
+  confidence: 0.95,
+  reason: "任务已完成",
+  evidence: "模型说写完了",
+  direction: "on_track",
+  directionReason: "在推进",
+};
+const judgeDoneProvider = () => createFakeProvider([0, 1].map(() => ({
+  content: [{ type: "text", text: JSON.stringify(JUDGE_DONE) }],
+  stopReason: "end_turn",
+})));
+const gapDriver = () => ({
+  config: {
+    run: {
+      completion: false,
+      reflection: { enabled: true, roundJudge: true, extensionStep: 2, maxExtensions: 2, maxRoundsCap: 8 },
+    },
+  },
+  capabilities: {
+    checks: { deliverables: [{ name: "missing-deliverable", check: () => false }] },
+    ports: { judgeProvider: judgeDoneProvider() },
+  },
+});
+
+test("#394 R5-1 兄弟洞：end_turn + 悬空 tool_use + 判据不过要续跑 ⇒ 不再 reject，续跑请求真的发出去了", async () => {
   const provider = createFakeProvider([
     endTurnWithToolUse("t1"),
     textTurn("收尾"),
     textTurn("再收尾"),
     textTurn("还没收"),
   ]);
-  let guardCalls = 0;
   const result = await runDirect({
     provider,
     initialUserMessage: "做点事",
     maxRounds: 3,
     executeTool: async () => "ok",
-    capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          guardCalls += 1;
-          return guardCalls === 1
-            ? { action: "revise", message: "请补做缺失的一步" }
-            : { action: "accept" };
-        },
-      },
-    },
+    ...gapDriver(),
   });
 
-  // 核心：run 没有以 `failed / invalid_messages` 收场，而且 guard 真的走过 revise 那一格。
+  // 核心：run 没有以 `failed / invalid_messages` 收场，而且续跑那一格真的走到了。
   assert.notEqual(result.termination.reason, "failed",
     `修前这里是 failed / invalid_messages，实得 ${JSON.stringify(result.termination)}`);
-  assert.equal(result.verification.metrics.revised, 1, "guard 的第一轮裁决是 revise（前置：这一格真的走到了）");
+  assert.equal(result.verification.metrics.deliverable_gap_rounds, 1,
+    "前置：补齐轮真的发生过（它就是那个续跑注入点，否则下面的断言都是空转）");
   assert.ok(provider.requests.length >= 2,
     `revise 之后必须**真的**再发一次请求（修前它在发出去之前就崩了），实测 ${provider.requests.length}`);
   // 历史合法：#1299 之后这条尾巴由**真执行**的 `tool_result` 接上（不再是结清桩），仍通过严格配对。
@@ -194,7 +213,6 @@ async function settledPendingTail(store, runId) {
     textTurn("再收尾"),
     textTurn("还没收"),
   ]);
-  let guardCalls = 0;
   const result = await runDirect({
     provider,
     initialUserMessage: "做点事",
@@ -202,16 +220,7 @@ async function settledPendingTail(store, runId) {
     executeTool: async () => "ok",
     store,
     runId,
-    capabilities: {
-      hooks: {
-        finalGuard: async () => {
-          guardCalls += 1;
-          return guardCalls === 1
-            ? { action: "revise", message: "请补做缺失的一步" }
-            : { action: "accept" };
-        },
-      },
-    },
+    ...gapDriver(),
   });
   return { result, provider };
 }
@@ -222,7 +231,7 @@ test("#394 R5-2 入账形状：end_turn+tool_use 派发后只有一条真 tool_r
   const { result } = await settledPendingTail(store, runId);
   assert.notEqual(result.termination.reason, "failed",
     `注入点必须走完而不报 invalid_messages（#394 修前这里是 failed），实得 ${JSON.stringify(result.termination)}`);
-  assert.equal(result.verification.metrics.revised, 1, "前提：guard 真的判过一次 revise（那一支就是注入点）");
+  assert.equal(result.verification.metrics.deliverable_gap_rounds, 1, "前提：补齐轮真的发生过（那一支就是注入点）");
 
   const records = await store.load(runId);
   // ① #1299：这一轮的工具真的跑了 ⇒ 账本里那条结果是**真结果**，不是结清桩正文。
@@ -296,18 +305,20 @@ test("#394 R5-3 结构判据：结清动作只有一份实现，且两个注入�
   assert.ok(settleInTermination < injectInTermination,
     "结清必须在【强制收尾】指令 push **之前**（放到之后就还是同一个非法消息序）");
 
-  // ④ 注入点二：orchestrator 的两处（中途扩轮/补跑桥的共享闭包 + guard 判 revise 的续跑消息）。
+  // ④ 注入点二：orchestrator 的两处（中途扩轮/交付物补齐轮共用的共享闭包 + resume 通告）。
   const orchestratorText = codeOf("src/loop/orchestrator.js");
   const calls = [...orchestratorText.matchAll(/await answerPendingTailToolUses\(/gu)]
     .map((match) => match.index);
   assert.ok(calls.length >= 2,
-    `orchestrator 里必须有两处注入点调它（applyGovernorExtension + guard-revise），实测 ${calls.length}`);
+    `orchestrator 里必须有两处注入点调它（applyGovernorExtension + resume 通告），实测 ${calls.length}`);
   // 扩轮/补跑桥那一处：结清在「抬上限 + 注入续跑消息」之前。
   const extendAnchor = orchestratorText.indexOf("governorState.effectiveMaxRounds = Math.min(");
   assert.ok(extendAnchor >= 0, "锚点 governorState.effectiveMaxRounds = Math.min( 必须还在（口径失效了）");
   assert.ok(calls[0] < extendAnchor, "applyGovernorExtension 里的结清必须在扩轮落地之前");
-  // guard-revise 那一处：结清在 push 那条续跑消息之前（锚点用那句唯一的控制文本）。
-  const reviseAnchor = orchestratorText.indexOf("text: guardDecision.message");
-  assert.ok(reviseAnchor >= 0, "锚点 text: guardDecision.message 必须还在（口径失效了）");
-  assert.ok(calls.at(-1) < reviseAnchor, "guard-revise 那条续跑消息之前必须先结清");
+  // resume 通告那一处（#1338：guard 判 revise 那条续跑消息随 guard 退役）：注入通告文本之前同样先结清。
+  const noticeAnchor = orchestratorText.indexOf('await answerPendingTailToolUses(notice.round, "resume-notice-tool-result")');
+  assert.ok(noticeAnchor >= 0,
+    "锚点 await answerPendingTailToolUses(notice.round, \"resume-notice-tool-result\") 必须还在（口径失效了）");
+  assert.ok(calls.includes(noticeAnchor),
+    "resume 通告那一处必须是上面那些调用点之一（同一个实现，没有另写一份）");
 });
