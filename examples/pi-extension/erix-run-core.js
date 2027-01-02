@@ -1476,6 +1476,16 @@ export function createInnerTools({
     const name = typeof execution === "object" ? execution.name : execution;
     const input = typeof execution === "object" ? execution.input : undefined;
     onToolEvent?.({ phase: "start", name, input });
+    // issue #1341（二轮评审）：`name` 非字符串时**不碰 surface**——`normalizeExecuteTool`
+    // （src/tools/surface.js:47-60）会把「带字符串 `.name` 的对象」当成结构化调用去**真执行**，
+    // 于是模型传 `name: { name: "exec", input: {...} }` 时会真的跑一次 exec，随后又被
+    // `knownToolNames.has(对象)` 判成失败——真跑了却报失败。未注册的合法工具名只会是字符串，
+    // 所以非字符串 name 一律当场记结构化失败，不下发到工具面。
+    if (typeof name !== "string") {
+      const text = `Unknown tool: ${String(name)}`;
+      onToolEvent?.({ phase: "end", name, chars: text.length, isError: true });
+      return { content: text, success: false };
+    }
     try {
       // 结果**原样返回**（体积护栏是引擎 outputHygiene + aggregate-budget + exec maxBuffer 的职责，
       // 不是这里的）。context（含 toolUseId / signal）原样透传给 part 的位置形态 executeTool。

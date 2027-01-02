@@ -57,6 +57,27 @@ function stubLibReturning(returnText) {
   };
 }
 
+/**
+ * 记账假 lib：同样只挂一个叫 `exec` 的工具，但 executor 每次被真调用就往 `calls` 里推一条。
+ * 用来断言「非字符串 name 不碰 surface」（⑤）——真跑了 `calls` 会长，未跑则保持空。
+ */
+function stubLibRecording(calls) {
+  return {
+    source: "file://stub-lib-rec",
+    index: libIndex,
+    binTools: {
+      ...binTools,
+      createCliTools: () => ({
+        definitions: [{ name: "exec", description: "recording exec", inputSchema: { type: "object", properties: {} } }],
+        executeTool: async (name, input) => {
+          calls.push({ name, input });
+          return "exec ran";
+        },
+      }),
+    },
+  };
+}
+
 function tempDir(prefix = "erix-run-unknown-tool-") {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
   test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -179,4 +200,42 @@ test("④ 引擎侧记账：未知名工具走完整 loop ⇒ 结果块 erix.suc
   }
   assert.ok(found, "账本里必须有一条 call-unknown 的 tool_result 块");
   assert.equal(found.erix?.success, false, `未知名工具的结果块必须 erix.success:false，实测 ${JSON.stringify(found.erix)}`);
+});
+
+test("⑤ 非字符串 name（对象 {name, input}）：不碰 surface、不真跑工具 ⇒ success:false", async () => {
+  const cwd = tempDir();
+  const calls = [];
+  const events = [];
+  const tools = core.createInnerTools({
+    lib: stubLibRecording(calls),
+    cwd,
+    runId: "unk-5",
+    sessionDir: tempDir(),
+    notes: false,
+    onToolEvent: (info) => events.push(info),
+  });
+
+  // 模型把 name 传成了一个带字符串 .name 的对象：旧行为会被 normalizeExecuteTool 当结构化调用去**真跑** exec，
+  // 随后又被 knownToolNames.has(对象) 记成失败——真跑了却报失败。
+  const result = await tools.executeTool({
+    id: "t5",
+    name: { name: "exec", input: { command: "echo hi" } },
+    input: {},
+  });
+
+  // 核心：工具面根本没被下发——`exec` 没真跑（修复前这里 calls 会有一条）。
+  assert.equal(calls.length, 0, `非字符串 name 不得下发到工具面、不得真跑 exec，实测 calls=${JSON.stringify(calls)}`);
+  // 且返回结构化失败，而不是“真跑了却报 success”的窗口。
+  assert.equal(typeof result, "object", "非字符串 name 必须返回结构化失败对象");
+  assert.equal(result.success, false, "success 必须为 false");
+  assert.match(String(result.content ?? ""), /Unknown tool: /u, "content 必须带 Unknown tool 文案");
+
+  const end = events.find((e) => e.phase === "end");
+  assert.ok(end, "必须照常发一条 end 事件");
+  assert.equal(end.isError, true, "end 事件必须 isError:true");
+
+  // 反向锁（证 stub 工具面真的接对了，否则 calls.length===0 是空断言）：字符串 name "exec" 会真跑。
+  const okResult = await tools.executeTool({ id: "t5b", name: "exec", input: { command: "echo hi" } });
+  assert.equal(calls.length, 1, "字符串 name 的同名工具必须真跑（证明工具面已正确接线）");
+  assert.equal(okResult, "exec ran", "字符串 name 的成功路径仍返回工具原样字符串");
 });
